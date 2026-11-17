@@ -1,0 +1,82 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export interface AccountView {
+  id: string; handle: string; platform: string; phoneId: string; personaId: string; personaName: string;
+  status: string; statusNote: string; followers: number | null; followersAt: number | null; delta: number | null;
+  trend: (number | null)[]; needsYou: number; replyTrust: string | null;
+}
+export interface PhoneView {
+  id: string; name: string; region: "cn" | "gl"; serial: string; city: string | null; exitIp: string | null; timezone: string;
+  quietFrom: string; quietTo: string; persona: string | null; accounts: string[]; running: string | null; next: string | null; needsYou: number;
+}
+export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
+export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
+export interface RunView {
+  id: string; skillId: string; accountId: string | null; handle: string | null; phoneId: string; status: string; priority: number;
+  plannedAt: number | null; startedAt: number | null; endedAt: number | null; error: string | null; costCny: number; steps: number;
+}
+export interface JobView { id: string; skillId: string; schedule: string; priority: number; trust: string; enabled: boolean; nextAt: number | null; runs30d: number; ok30d: number; lastAt: number | null; params: any }
+export interface MemoryView { id: string; kind: string; source: string; text: string; createdAt: number }
+export interface TraceStep { seq: number; stepPath: string; intent: string; method: string; action: string; result: string; reason: string; screenshot: string | null; ms: number }
+export interface Content { id: string; accountId: string; kind: string; title: string; body: string; media: string[]; status: string; plannedAt: number | null; brief: string }
+export interface TodayView { sentence: string; asks: AskView[]; drafts: DraftView[]; accounts: AccountView[]; recent: RunView[]; updatedAt: number }
+export interface AccountDetail {
+  account: AccountView | null; jobs: JobView[]; runs: RunView[]; memories: MemoryView[]; persona: any;
+  snapshot: { at: number; followers: number | null; posts: any[] } | null; vsUsual: { title: string; engagement: number | null; ratio: number | null }[]; contents: Content[];
+}
+
+export const loop = {
+  today: () => invoke<TodayView>("loop_today"),
+  phones: () => invoke<PhoneView[]>("loop_phones"),
+  accounts: () => invoke<AccountView[]>("loop_accounts"),
+  account: (id: string) => invoke<AccountDetail>("loop_account", { id }),
+  phoneRuns: (phoneId: string | null, since: number) => invoke<RunView[]>("loop_phone_runs", { phoneId, since }),
+  trace: (runId: string) => invoke<TraceStep[]>("loop_trace", { runId }),
+  sendDraft: (id: string, text?: string) => invoke("loop_send_draft", { id, text }),
+  dropDraft: (id: string, reason?: string) => invoke("loop_drop_draft", { id, reason }),
+  closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),
+  takeover: (phoneId: string, take: boolean) => invoke("loop_takeover", { phoneId, take }),
+  takeoverState: () => invoke<string[]>("loop_takeover_state"),
+  setTrust: (jobId: string, trust: string) => invoke("loop_set_trust", { jobId, trust }),
+  runJob: (jobId: string) => invoke<string>("loop_run_job", { jobId }),
+  deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
+  addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
+  flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
+  setPersona: (accountId: string, name: string, voice: string, rules: string[]) => invoke("loop_set_persona", { accountId, name, voice, rules }),
+  addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[]) =>
+    invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules }),
+  newPost: (accountId: string, brief: string, files: string[]) => invoke<any>("loop_new_post", { accountId, brief, files }),
+  confirmPost: (draftId: string, title?: string, body?: string, at?: number) => invoke<any>("loop_confirm_post", { draftId, title, body, at }),
+  cancelPost: (contentId: string) => invoke("loop_cancel_post", { contentId }),
+  usage: () => invoke<any>("loop_usage"),
+  restartAgent: () => invoke<boolean>("loop_restart_agent"),
+  listDevices: () => invoke<{ serial: string; online: boolean; model: string | null }[]>("list_devices"),
+};
+
+/** Re-run `fn` whenever the engine reports a change (and every `ms` as a fallback). */
+export function onChanged(fn: () => void, ms = 15000): () => void {
+  const t = setInterval(fn, ms);
+  const un = listen("loop://changed", () => fn());
+  return () => {
+    clearInterval(t);
+    un.then((u) => u());
+  };
+}
+
+// ---- formatting (UI_SPEC §8) ----
+export const hhmm = (t: number | null | undefined) => {
+  if (!t) return "—";
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+export const fans = (n: number | null | undefined) => (n == null ? "—" : n >= 10000 ? `${(n / 10000).toFixed(2).replace(/\.?0+$/, "")} 万` : n.toLocaleString("en-US"));
+export const signed = (n: number | null | undefined) => (n == null || n === 0 ? "—" : n > 0 ? `+${n.toLocaleString("en-US")}` : `−${Math.abs(n).toLocaleString("en-US")}`);
+export const skillTitle = (id: string) =>
+  ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
+export const TRUST: Record<string, string> = { confirm: "每条先给我看", sample: "抽查 20%", auto: "放心交给它" };
+export const STATUS: Record<string, string> = { hot: "爆了 · 接管中", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "养号期" };
+export const ago = (t: number) => {
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? "刚刚" : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.round(m / 60)} 小时前` : `${Math.round(m / 1440)} 天前`;
+};

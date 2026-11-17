@@ -11,7 +11,8 @@ use tauri::State;
 
 pub struct AppState {
     pub mgr: Arc<SessionManager>,
-    pub store: Store,
+    pub store: Arc<Store>,
+    pub engine: Arc<crate::engine::Engine>,
     pub ws_port: u16,
     pub ws_token: String,
 }

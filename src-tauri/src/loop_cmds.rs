@@ -1,0 +1,269 @@
+//! Commands for the Loop UI. Pages call these and re-read after each change; the engine also
+//! emits a `loop://changed` event whenever the orchestrator reports something.
+
+use crate::commands::AppState;
+use loop_core::view;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tauri::State;
+
+type R<T> = Result<T, String>;
+fn e(err: anyhow::Error) -> String {
+    format!("{err:#}")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayView {
+    sentence: String,
+    asks: Vec<view::AskView>,
+    drafts: Vec<view::DraftView>,
+    accounts: Vec<view::AccountView>,
+    /// 刚刚处理完: recent finished runs, newest first.
+    recent: Vec<view::RunView>,
+    updated_at: i64,
+}
+
+#[tauri::command]
+pub fn loop_today(state: State<'_, AppState>) -> R<TodayView> {
+    let s = &state.engine.store;
+    let facts = loop_core::summary::facts(s, 24).map_err(e)?;
+    let since = loop_core::runlog::now_ms() - 24 * 3_600_000;
+    let mut recent: Vec<view::RunView> = view::runs(s, None, None, since).map_err(e)?.into_iter().filter(|r| r.status == "done").collect();
+    recent.reverse();
+    recent.truncate(8);
+    Ok(TodayView {
+        sentence: loop_core::summary::one_line(&facts),
+        asks: view::asks(s).map_err(e)?,
+        drafts: view::drafts(s).map_err(e)?,
+        accounts: view::accounts(s).map_err(e)?,
+        recent,
+        updated_at: loop_core::runlog::now_ms(),
+    })
+}
+
+#[tauri::command]
+pub fn loop_phones(state: State<'_, AppState>) -> R<Vec<view::PhoneView>> {
+    view::phones(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_accounts(state: State<'_, AppState>) -> R<Vec<view::AccountView>> {
+    view::accounts(&state.engine.store).map_err(e)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDetail {
+    account: Option<view::AccountView>,
+    jobs: Vec<view::JobView>,
+    runs: Vec<view::RunView>,
+    memories: Vec<view::MemoryView>,
+    persona: Value,
+    snapshot: Option<loop_core::stats::Snapshot>,
+    vs_usual: Vec<loop_core::stats::VsUsual>,
+    contents: Vec<loop_core::publish::Content>,
+}
+
+#[tauri::command]
+pub fn loop_account(state: State<'_, AppState>, id: String) -> R<AccountDetail> {
+    let s = &state.engine.store;
+    let account = view::accounts(s).map_err(e)?.into_iter().find(|a| a.id == id);
+    let since = loop_core::runlog::now_ms() - 7 * 86_400_000;
+    let snapshot = loop_core::stats::latest(s, &id).map_err(e)?;
+    let vs = snapshot.as_ref().map(|sn| loop_core::stats::vs_usual(&sn.posts)).unwrap_or_default();
+    let persona = match &account {
+        Some(a) => s.persona_json(&a.persona_id).map_err(e)?,
+        None => Value::Null,
+    };
+    Ok(AccountDetail {
+        jobs: view::jobs(s, &id).map_err(e)?,
+        runs: view::runs(s, None, Some(&id), since).map_err(e)?,
+        memories: view::memories(s, &id).map_err(e)?,
+        persona,
+        snapshot,
+        vs_usual: vs,
+        contents: loop_core::publish::list(s, Some(&id)).map_err(e)?,
+        account,
+    })
+}
+
+#[tauri::command]
+pub fn loop_phone_runs(state: State<'_, AppState>, phone_id: Option<String>, since: i64) -> R<Vec<view::RunView>> {
+    view::runs(&state.engine.store, phone_id.as_deref(), None, since).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_trace(state: State<'_, AppState>, run_id: String) -> R<Vec<loop_core::runlog::TraceStep>> {
+    loop_core::runlog::trace(&state.engine.store, &run_id).map_err(e)
+}
+
+// ---- actions ----
+
+#[tauri::command]
+pub fn loop_send_draft(state: State<'_, AppState>, id: String, text: Option<String>) -> R<Value> {
+    let s = &state.engine.store;
+    let kind: String = s.draft_kind(&id).map_err(e)?;
+    if kind == "caption" {
+        return Err("文案请在「账号 · 内容」里确认（要推素材、排时间）".into());
+    }
+    let d = loop_core::memory::confirm(s, &id, text.as_deref()).map_err(e)?;
+    Ok(json!(d))
+}
+
+#[tauri::command]
+pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<String>) -> R<()> {
+    loop_core::memory::drop_draft(&state.engine.store, &id, reason.as_deref()).map(|_| ()).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_close_ask(state: State<'_, AppState>, id: String, done: bool) -> R<()> {
+    view::close_ask(&state.engine.store, &id, done).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_takeover(state: State<'_, AppState>, phone_id: String, take: bool) -> R<()> {
+    let t = state.engine.orch.takeover(&phone_id);
+    if take {
+        t.take();
+    } else {
+        t.release();
+        // Handing back clears any「只能由你」freeze the user just handled on that phone.
+        state.engine.store.resolve_human_asks(&phone_id).map_err(e)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn loop_takeover_state(state: State<'_, AppState>) -> R<Vec<String>> {
+    let s = &state.engine.store;
+    Ok(view::phones(s).map_err(e)?.into_iter().filter(|p| state.engine.orch.takeover(&p.id).is_held()).map(|p| p.id).collect())
+}
+
+#[tauri::command]
+pub fn loop_set_trust(state: State<'_, AppState>, job_id: String, trust: String) -> R<()> {
+    loop_core::memory::set_trust(&state.engine.store, &job_id, &trust).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_run_job(state: State<'_, AppState>, job_id: String) -> R<String> {
+    state.engine.orch.trigger(&job_id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_delete_memory(state: State<'_, AppState>, id: String) -> R<()> {
+    loop_core::memory::delete(&state.engine.store, &id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_add_memory(state: State<'_, AppState>, account_id: String, kind: String, text: String) -> R<String> {
+    loop_core::memory::add(&state.engine.store, &account_id, &kind, "you", &text, json!({})).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_flag_step(state: State<'_, AppState>, run_id: String, seq: u32, reason: String, note: String) -> R<Value> {
+    loop_core::feedback::flag_step(&state.engine.store, &run_id, seq, &reason, &note).map(|r| json!(r)).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_set_persona(state: State<'_, AppState>, account_id: String, name: String, voice: String, rules: Vec<String>) -> R<()> {
+    state.engine.store.set_persona(&account_id, &name, &voice, &rules).map_err(e)
+}
+
+/// 添加手机 + 第一个号 (首次使用). The phone id is the adb serial.
+#[tauri::command]
+pub fn loop_add_account(state: State<'_, AppState>, serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>) -> R<String> {
+    let s = &state.engine.store;
+    let id = s.add_phone_account(&serial, &region, &handle).map_err(e)?;
+    s.set_persona(&id, &persona, &voice, &rules).map_err(e)?;
+    // Default jobs (MVP): morning check, reads twice a day, replies every 2 hours (先给我看).
+    use loop_core::orchestrator::{PRIO_READ, PRIO_REPLY, ensure_job};
+    use loop_core::policy::Trust;
+    ensure_job(s, &id, "xhs.morning_check", "at 07:20 jitter 10m", PRIO_READ, Trust::Auto).map_err(e)?;
+    ensure_job(s, &id, "xhs.read_stats", "at 07:30,19:30 jitter 10m", PRIO_READ, Trust::Auto).map_err(e)?;
+    ensure_job(s, &id, "xhs.reply_comments", "every 2h jitter 15m", PRIO_REPLY, Trust::Confirm).map_err(e)?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn loop_new_post(state: State<'_, AppState>, account_id: String, brief: String, files: Vec<String>) -> R<Value> {
+    let engine = state.engine.clone();
+    let s = &engine.store;
+    let content_id = loop_core::publish::create(s, &account_id, &files, &brief).map_err(e)?;
+    let c = loop_core::publish::get(s, &content_id).map_err(e)?;
+    let ctx = loop_core::memory::reply_context(s, &account_id, &brief).map_err(e)?;
+    let images: Vec<String> = files
+        .iter()
+        .take(4)
+        .filter_map(|f| std::fs::read(f).ok())
+        .filter_map(|b| loop_core::agent::model_image_any(&b).ok())
+        .map(|j| {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(j)
+        })
+        .collect();
+    let req = json!({
+        "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
+        "rules": ctx.rules, "memories": ctx.memories, "examples": [],
+        "brief": brief, "images": images, "kind": c.kind,
+    });
+    use loop_core::agent::Agent as _;
+    let res = engine.agent.call("caption", req).await.map_err(e)?;
+    let draft = loop_core::publish::propose_caption(s, &content_id, res["title"].as_str().unwrap_or_default(), res["body"].as_str().unwrap_or_default()).map_err(e)?;
+    Ok(json!({ "contentId": content_id, "draftId": draft, "title": res["title"], "body": res["body"], "flags": res["flags"], "costCny": res["costCny"] }))
+}
+
+#[tauri::command]
+pub async fn loop_confirm_post(state: State<'_, AppState>, draft_id: String, title: Option<String>, body: Option<String>, at: Option<i64>) -> R<Value> {
+    let engine = state.engine.clone();
+    let s = &engine.store;
+    let sch = loop_core::publish::confirm(s, &draft_id, title.as_deref(), body.as_deref(), at).map_err(e)?;
+    let c = loop_core::publish::get(s, &sch.content_id).map_err(e)?;
+    let serial = s.phone_serial_of(&c.account_id).map_err(e)?;
+    let dev = loop_device::device::Device::new(serial, state.mgr.clone());
+    let files: Vec<std::path::PathBuf> = c.media.iter().map(Into::into).collect();
+    let paths = dev.push_media(loop_core::publish::DEVICE_DIR, &files).await.map_err(e)?;
+    loop_core::publish::set_device_media(s, &sch.content_id, &paths).map_err(e)?;
+    Ok(json!(sch))
+}
+
+#[tauri::command]
+pub fn loop_cancel_post(state: State<'_, AppState>, content_id: String) -> R<()> {
+    loop_core::publish::cancel(&state.engine.store, &content_id).map_err(e)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    today: loop_core::runlog::UsageSummary,
+    month: loop_core::runlog::UsageSummary,
+    routes: Value,
+    agent_running: bool,
+    env_path: String,
+}
+
+#[tauri::command]
+pub async fn loop_usage(state: State<'_, AppState>) -> R<Usage> {
+    let engine = state.engine.clone();
+    let now = loop_core::runlog::now_ms();
+    let day = now - (now + 8 * 3_600_000).rem_euclid(86_400_000);
+    let month = now - 30 * 86_400_000;
+    let routes = match engine.agent.get() {
+        Some(a) => a.call("routes", json!({})).await.unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    Ok(Usage {
+        today: loop_core::runlog::usage_since(&engine.store, None, day).map_err(e)?,
+        month: loop_core::runlog::usage_since(&engine.store, None, month).map_err(e)?,
+        agent_running: engine.agent.get().is_some(),
+        routes,
+        env_path: engine.repo.join(".env").display().to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn loop_restart_agent(state: State<'_, AppState>) -> R<bool> {
+    let engine = state.engine.clone();
+    engine.restart_agent().await;
+    Ok(engine.agent.get().is_some())
+}

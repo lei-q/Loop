@@ -1,0 +1,90 @@
+/**
+ * Dev-only: lets the UI run in a plain browser (`pnpm dev`, open /?mock) with sample data, for
+ * layout checks. Never loaded inside the app.
+ */
+const now = Date.now();
+const H = 3_600_000;
+const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+const at = (h: number, m = 0) => day0.getTime() + h * H + m * 60_000;
+
+const accounts = [
+  { id: "a2", handle: "@小鹿的厨房", platform: "xhs", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "hot", statusNote: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", followers: 86400, followersAt: now - 2 * H, delta: 1204, trend: [80100, 81000, 82300, 83000, 84100, 85200, 86400], needsYou: 3, replyTrust: "sample" },
+  { id: "shuyu", handle: "@树语", platform: "xhs", phoneId: "A", personaId: "p1", personaName: "树语", status: "ok", statusNote: "", followers: 9, followersAt: now - 3 * H, delta: 1, trend: [8, 8, 8, 8, 8, 8, 9], needsYou: 0, replyTrust: "confirm" },
+  { id: "a3", handle: "@猫与书房", platform: "xhs", phoneId: "C", personaId: "p3", personaName: "猫与书房", status: "bad", statusNote: "登录失效", followers: 9820, followersAt: now - 20 * H, delta: -12, trend: [9900, 9880, 9860, 9850, 9840, 9832, 9820], needsYou: 1, replyTrust: "auto" },
+  { id: "a4", handle: "@小鹿厨房日常", platform: "xhs", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "new", statusNote: "", followers: 312, followersAt: now - 5 * H, delta: 18, trend: [200, 230, 250, 270, 290, 300, 312], needsYou: 0, replyTrust: "confirm" },
+];
+const phones = [
+  { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0 },
+  { id: "B", name: "小鹿", region: "cn", serial: "172.25.58.4:5555", city: "杭州", exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "小鹿", accounts: ["@小鹿的厨房", "@小鹿厨房日常"], running: "回评论", next: "发布", needsYou: 2 },
+  { id: "C", name: "猫与书房", region: "gl", serial: "x:3", city: "洛杉矶", exitIp: null, timezone: "America/Los_Angeles", quietFrom: "23:00", quietTo: "07:00", persona: "猫与书房", accounts: ["@猫与书房"], running: null, next: "晨检", needsYou: 1 },
+];
+const runs = [
+  { id: "r1", skillId: "xhs.morning_check", accountId: "shuyu", handle: "@树语", phoneId: "A", status: "done", priority: 30, plannedAt: at(7, 20), startedAt: at(7, 22), endedAt: at(7, 23), error: null, costCny: 0, steps: 11 },
+  { id: "r2", skillId: "xhs.read_stats", accountId: "shuyu", handle: "@树语", phoneId: "A", status: "done", priority: 30, plannedAt: at(7, 30), startedAt: at(7, 31), endedAt: at(7, 33), error: null, costCny: 0.002, steps: 45 },
+  { id: "r3", skillId: "xhs.reply_comments", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", status: "done", priority: 20, plannedAt: at(9), startedAt: at(9, 2), endedAt: at(9, 14), error: null, costCny: 0.01, steps: 80 },
+  { id: "r4", skillId: "xhs.publish", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", status: "done", priority: 10, plannedAt: at(11), startedAt: at(11), endedAt: at(11, 2), error: null, costCny: 0, steps: 37 },
+  { id: "r5", skillId: "xhs.warmup", accountId: "shuyu", handle: "@树语", phoneId: "A", status: "done", priority: 40, plannedAt: at(14), startedAt: at(14), endedAt: at(14, 15), error: null, costCny: 0, steps: 120 },
+  { id: "r6", skillId: "xhs.reply_comments", accountId: "a3", handle: "@猫与书房", phoneId: "C", status: "failed", priority: 20, plannedAt: at(10), startedAt: at(10, 1), endedAt: at(10, 2), error: "需要重新登录", costCny: 0, steps: 6 },
+  { id: "r7", skillId: "xhs.read_stats", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", status: "queued", priority: 30, plannedAt: at(19, 30), startedAt: null, endedAt: null, error: null, costCny: 0, steps: 0 },
+];
+const today = {
+  sentence: "4 个号，2 个照常。@小鹿的厨房 正在爆，Loop 已接管评论区。4 件事需要你，其余都处理好了：回了 41 条评论，发了 1 篇，粉丝 +1,211。",
+  asks: [
+    { id: "k1", kind: "login", accountId: "a3", handle: "@猫与书房", phoneId: "C", title: "小红书需要重新登录", body: "登录状态失效，请接管手机登录后交还给 Loop", payload: {}, createdAt: now - H },
+    { id: "k2", kind: "decide", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", title: "「阿杰」的评论需要你看一下", body: "这个锅在哪买的？多少钱（询价）", payload: {}, createdAt: now - 2 * H },
+  ],
+  drafts: [
+    { id: "d1", kind: "reply", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { comment: { user: "阿花", text: "看饿了！求酱汁配方" } }, text: "下周就出酱汁教程～先收藏不迷路", createdAt: now - 30 * 60_000 },
+    { id: "d2", kind: "reply", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { comment: { user: "小王", text: "盘子好好看" } }, text: "谢谢喜欢，是在一家小店淘的～", createdAt: now - 20 * 60_000 },
+  ],
+  accounts,
+  recent: runs.filter((r) => r.status === "done").reverse(),
+  updatedAt: now,
+};
+const detail = (id: string) => ({
+  account: accounts.find((a) => a.id === id) ?? null,
+  jobs: [
+    { id: "j1", skillId: "xhs.reply_comments", schedule: "every 2h jitter 15m", priority: 20, trust: id === "a2" ? "sample" : "confirm", enabled: true, nextAt: now + H, runs30d: 41, ok30d: 40, lastAt: now - H, params: {} },
+    { id: "j2", skillId: "xhs.read_stats", schedule: "at 07:30,19:30 jitter 10m", priority: 30, trust: "auto", enabled: true, nextAt: at(19, 30), runs30d: 30, ok30d: 30, lastAt: now - 3 * H, params: {} },
+    { id: "j3", skillId: "xhs.warmup", schedule: "at 14:00 jitter 30m", priority: 40, trust: "confirm", enabled: true, nextAt: at(14) + 86400000, runs30d: 12, ok30d: 12, lastAt: at(14, 15), params: {} },
+  ],
+  runs: runs.filter((r) => r.accountId === id),
+  memories: [
+    { id: "m1", kind: "rule", source: "you", text: "不聊价格和购买", createdAt: now - 86400000 },
+    { id: "m2", kind: "lesson", source: "you", text: "回复不像这个人：她说话更平实，少用感叹和表情", createdAt: now - H },
+  ],
+  persona: { id: "p", name: accounts.find((a) => a.id === id)?.personaName ?? "", voice: "记录孩子和生活的日常，语气温柔随和", rules: ["不露脸"] },
+  snapshot: { at: now - 3 * H, followers: 9, posts: [
+    { title: "去吹海风看云海，把周末交给大好河山🌊", likes: 12, saves: 3, comments: 2 }, { title: "谁家小孩这么玩？？", likes: 2, saves: 0, comments: 0 },
+    { title: "看看大山里的夏天🍃", likes: 1, saves: 1, comments: 0 }, { title: "几个小朋友在商场玩捉迷藏", likes: 3, saves: 0, comments: 1 } ] },
+  vsUsual: [{ title: "", engagement: 17, ratio: 6.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 4, ratio: 1.6 }],
+  contents: [{ id: "c1", accountId: id, kind: "image", title: "周末野餐的三明治", body: "早上起来做了三种三明治……\n#周末 #野餐", media: ["/a.jpg", "/b.jpg"], status: "draft", plannedAt: null, brief: "周末野餐" }],
+});
+const trace = [
+  { seq: 1, stepPath: "steps[0]", intent: "", method: "auto", action: "{}", result: "ok", reason: "", screenshot: null, ms: 517 },
+  { seq: 2, stepPath: "steps[1]", intent: "小红书首页或登录页", method: "auto", action: "{}", result: "ok", reason: 'matched {"desc":"首页"}', screenshot: null, ms: 3429 },
+  { seq: 3, stepPath: "steps[4]", intent: "底部导航最右边的「我」", method: "vision", action: "{}", result: "ok", reason: "看屏幕（界面结构）：编号 60 是「我」（置信度 1.00）", screenshot: null, ms: 3300 },
+  { seq: 4, stepPath: "steps[7].do#0[3]", intent: "", method: "ai", action: "{}", result: "ok", reason: "reply：是呀，附近的小风景也挺治愈～", screenshot: null, ms: 8979 },
+  { seq: 5, stepPath: "steps[7].do#0[6]", intent: "回复框右边的「发送」", method: "auto", action: "{}", result: "skip", reason: "等你确认", screenshot: null, ms: 0 },
+];
+const usage = { today: { calls: 6, tokensIn: 4200, tokensOut: 800, costCny: 0.0123 }, month: { calls: 40, tokensIn: 30000, tokensOut: 6000, costCny: 0.21 }, agentRunning: true, envPath: "/…/echo-hand/.env",
+  routes: { locate: { provider: "myco", model: "uhub-optic-plus", price: { input: 1.5, output: 7.5 }, configured: true }, reply: { provider: "myco", model: "uhub-muse-lite", price: { input: 0, output: 0 }, configured: true }, caption: { provider: "anthropic", model: "claude-sonnet-5-5", price: { input: 22, output: 108 }, configured: false }, explore: { provider: "anthropic", model: "claude-opus-5-5", price: { input: 36, output: 180 }, configured: false } } };
+
+const handlers: Record<string, (a: any) => any> = {
+  loop_today: () => today, loop_phones: () => phones, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
+  loop_phone_runs: () => runs, loop_trace: () => trace, loop_takeover_state: () => [], loop_usage: () => usage,
+  list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => ({ port: 1, token: "x" }),
+};
+
+export function installMock() {
+  let n = 0;
+  (window as any).__TAURI_INTERNALS__ = {
+    transformCallback: () => ++n,
+    invoke: async (cmd: string, args: any) => {
+      if (cmd.startsWith("plugin:event")) return n;
+      const h = handlers[cmd];
+      if (!h) { console.log("mock: no-op", cmd, args); return null; }
+      return h(args ?? {});
+    },
+  };
+}

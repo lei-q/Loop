@@ -1,4 +1,6 @@
 mod commands;
+mod engine;
+mod loop_cmds;
 
 use commands::AppState;
 use loop_core::Store;
@@ -18,7 +20,17 @@ pub fn run() {
                 .path()
                 .resolve("resources/scrcpy-server", tauri::path::BaseDirectory::Resource)?;
             let mgr = SessionManager::new(jar);
-            let store = Store::open(&app.path().app_data_dir()?.join("echo-hand.db"))?;
+            // TECH_DESIGN §3.3: one stream per phone at 720p / 15 fps, shared by the dock,
+            // picture-in-picture and「需要你」cards (the developer wall can raise it).
+            {
+                let mut o = mgr.options.lock().unwrap();
+                o.max_size = 720;
+                o.bit_rate = 1_500_000;
+                o.max_fps = 15;
+            }
+            let db = std::env::var("LOOP_DB").map(std::path::PathBuf::from).unwrap_or(app.path().app_data_dir()?.join("loop.db"));
+            log::info!("database {}", db.display());
+            let store = std::sync::Arc::new(Store::open(&db)?);
 
             let remotes = store.remote_addrs().unwrap_or_default();
             let info = tauri::async_runtime::block_on(ws::start(mgr.clone()))?;
@@ -34,12 +46,30 @@ pub fn run() {
                 }
             });
 
-            app.manage(AppState { mgr, store, ws_port: info.port, ws_token: info.token });
+            let engine = tauri::async_runtime::block_on(async { engine::Engine::start(store.clone(), mgr.clone()) });
+            // Tell the UI when the orchestrator reports something, so pages refresh.
+            {
+                use tauri::Emitter;
+                let handle = app.handle().clone();
+                let orch = engine.orch.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        let events = orch.drain_events();
+                        if !events.is_empty() {
+                            let _ = handle.emit("loop://changed", &events);
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                    }
+                });
+            }
+            app.manage(AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token });
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                window.state::<AppState>().mgr.stop_all();
+                let st = window.state::<AppState>();
+                st.engine.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                st.mgr.stop_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -62,6 +92,29 @@ pub fn run() {
             commands::act,
             commands::device_info,
             commands::run_skill,
+            loop_cmds::loop_today,
+            loop_cmds::loop_phones,
+            loop_cmds::loop_accounts,
+            loop_cmds::loop_account,
+            loop_cmds::loop_phone_runs,
+            loop_cmds::loop_trace,
+            loop_cmds::loop_send_draft,
+            loop_cmds::loop_drop_draft,
+            loop_cmds::loop_close_ask,
+            loop_cmds::loop_takeover,
+            loop_cmds::loop_takeover_state,
+            loop_cmds::loop_set_trust,
+            loop_cmds::loop_run_job,
+            loop_cmds::loop_delete_memory,
+            loop_cmds::loop_add_memory,
+            loop_cmds::loop_flag_step,
+            loop_cmds::loop_set_persona,
+            loop_cmds::loop_add_account,
+            loop_cmds::loop_new_post,
+            loop_cmds::loop_confirm_post,
+            loop_cmds::loop_cancel_post,
+            loop_cmds::loop_usage,
+            loop_cmds::loop_restart_agent,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

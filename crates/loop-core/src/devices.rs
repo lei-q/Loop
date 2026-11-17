@@ -127,6 +127,48 @@ impl Store {
         Ok(ep.split_once(':').map(|(_, s)| s.to_string()).unwrap_or(ep))
     }
 
+    pub fn persona_json(&self, persona_id: &str) -> Result<serde_json::Value> {
+        let (name, voice, rules): (String, String, String) =
+            self.conn().query_row("SELECT name, voice, rules FROM persona WHERE id=?1", params![persona_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(serde_json::json!({ "id": persona_id, "name": name, "voice": voice, "rules": serde_json::from_str::<serde_json::Value>(&rules).unwrap_or_default() }))
+    }
+
+    pub fn draft_kind(&self, draft_id: &str) -> Result<String> {
+        Ok(self.conn().query_row("SELECT kind FROM draft WHERE id=?1", params![draft_id], |r| r.get(0))?)
+    }
+
+    /// After the user hands a phone back: its「只能由你」asks are considered handled.
+    pub fn resolve_human_asks(&self, phone_id: &str) -> Result<()> {
+        let ids: Vec<String> = {
+            let c = self.conn();
+            let mut st = c.prepare("SELECT id FROM ask WHERE phone_id=?1 AND status='open' AND kind IN ('verify','pay','face','login')")?;
+            st.query_map(params![phone_id], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        for id in ids {
+            crate::orchestrator::resolve_ask(self, &id)?;
+        }
+        Ok(())
+    }
+
+    /// 添加手机 + 号 (首次使用). Region is fixed at creation.
+    pub fn add_phone_account(&self, serial: &str, region: &str, handle: &str) -> Result<String> {
+        anyhow::ensure!(region == "cn" || region == "gl", "区域只能是国内或海外");
+        let handle = handle.trim();
+        anyhow::ensure!(!handle.is_empty(), "需要填账号名");
+        let c = self.conn();
+        c.execute(
+            "INSERT OR IGNORE INTO phone(id, name, region, endpoint, timezone) VALUES (?1, ?1, ?2, ?3, ?4)",
+            params![serial, region, format!("adb:{serial}"), if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" }],
+        )?;
+        let id = format!("acc_{}", crate::runlog::new_id("x").trim_start_matches("x_"));
+        c.execute("INSERT OR IGNORE INTO persona(id, name) VALUES ('dev', 'dev')", [])?;
+        c.execute(
+            "INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES (?1, ?2, 'dev', 'xhs', ?3)",
+            params![id, serial, handle],
+        )?;
+        Ok(id)
+    }
+
     /// Open「需要你」(dev helper).
     pub fn open_asks(&self) -> Result<Vec<String>> {
         let c = self.conn();

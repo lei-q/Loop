@@ -17,6 +17,7 @@ pub mod selector;
 pub mod skill;
 pub mod stats;
 pub mod summary;
+pub mod view;
 pub mod store;
 
 pub use store::Store;

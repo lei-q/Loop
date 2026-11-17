@@ -4,7 +4,7 @@ import { DeviceScreen } from "./components/DeviceScreen";
 import { BatchPanel } from "./components/BatchPanel";
 import { DeviceEditor } from "./components/DeviceEditor";
 import { ObservePanel } from "./components/ObservePanel";
-import "./App.css";
+import "./DevApp.css";
 
 const QUALITY = {
   grid: { maxSize: 480, bitRate: 800_000, maxFps: 15, label: "流畅（群控墙）" },
@@ -15,7 +15,7 @@ type Quality = keyof typeof QUALITY;
 
 const name = (d?: Device) => (d ? d.alias || d.model || d.serial : "");
 
-export default function App() {
+export default function DevApp() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState<string | null>(null);
@@ -118,7 +118,7 @@ export default function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="brand">Echo Hand</div>
+        <div className="brand">Echo Hand <button style={{ marginLeft: 8, fontSize: 11 }} onClick={() => { localStorage.removeItem("loop-dev"); location.reload(); }}>回到 Loop</button></div>
         <div className="connect">
           <input
             value={addr}
