@@ -42,3 +42,4 @@ agent/dist/
 # compiled model process (built by scripts/build-agent.sh)
 src-tauri/binaries/
 soak/
+soak.db*

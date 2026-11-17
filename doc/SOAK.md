@@ -37,3 +37,9 @@ sh scripts/soak.sh soak.db 7
 cargo run -p loopd -- health 7 --db soak.db
 ```
 把结果贴进 `doc/W8_REPORT.md`。
+
+## 本次运行（2026-11-17 起）
+- 开始：2026-11-17 19:53，`caffeinate -i sh scripts/soak.sh soak.db 7`，日志 `soak/run.log`，报告 `soak/health-*.txt`。
+- 账号：小米上的「树语」；日常：07:20 晨检、07:30 / 19:30 读数据、每 2 小时回评论（每条先给我看）、14:00 养号（只浏览，关键词：周末去哪儿 / 城市散步 / 治愈风景）。
+- 第一次回评论（19:53）就把 W4 已经回过的「这么近那么美」又起草了一条：新数据库不知道这条已经回过。已在测试库里丢弃（不会发出）。**这是个真问题**：新装或换库后会重复起草已回复的评论；修法是在评论详情里看到「作者」的回复就跳过，测试结束后处理。
+- 停止：`pkill -f "soak.sh"; pkill -f "loopd serve"`。
