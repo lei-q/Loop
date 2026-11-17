@@ -82,8 +82,9 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
       } else {
         if (!cur) return;
         const params = isWarmup && topics.trim() ? { topics: topics.split(/[、,，;；\s]+/).filter(Boolean) } : null;
-        for (const a of accts) await loop.assign(a, cur.id, freq, trust, params, freq === "manual");
-        ctx.toast(accts.length > 1 ? `已交给 ${accts.length} 个号 · ${cur.title}` : `已交给这个号 · ${cur.title}`);
+        // Handing it over also runs it once now, so the user sees it work (night rest doesn't apply).
+        for (const a of accts) await loop.assign(a, cur.id, freq, trust, params, true);
+        ctx.toast(`已交给${accts.length > 1 ? ` ${accts.length} 个号` : "这个号"} · ${cur.title}马上先做一次`);
         ctx.go({ page: "acct", id: accts[0], tab: "jobs" });
       }
       ctx.refresh();
@@ -207,7 +208,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
           {kind === "pub"
             ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>我先按这个号的人设写标题和正文，你在「账号 · 内容」里改好、确认后才发；同一部手机上的发布会自动错开 20 分钟。</>
             : cur
-              ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>用「{cur.title}」技能，{freq === "manual" ? "现在就排进队列做一次" : `${schedText(freq || cur.schedule)}做一遍`}。{cur.commits.length > 0 ? `${TRUST[trust ?? cur.trust]}；` : ""}验证码、登录这类事永远停下来叫你。</>
+              ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>用「{cur.title}」技能，{freq === "manual" ? "现在就做一次" : `现在先做一次，之后${schedText(freq || cur.schedule)}做一遍`}。{cur.commits.length > 0 ? `${TRUST[trust ?? cur.trust]}；` : ""}验证码、登录这类事永远停下来叫你。</>
               : "说一句想要的结果，或直接选一个技能。"}
         </span>
       </div>

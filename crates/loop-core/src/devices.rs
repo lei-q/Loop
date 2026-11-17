@@ -108,8 +108,8 @@ impl Store {
     /// Queue a run for a job right now (dev helper; the orchestrator does the same on schedule).
     pub fn queue_job_now(&self, job_id: &str) -> Result<()> {
         let n = self.conn().execute(
-            "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at)
-             SELECT ?2, j.id, j.account_id, a.phone_id, j.skill_id, 0, j.priority, 'queued', ?3
+            "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, manual)
+             SELECT ?2, j.id, j.account_id, a.phone_id, j.skill_id, 0, j.priority, 'queued', ?3, 1
              FROM job j JOIN account a ON a.id = j.account_id WHERE j.id = ?1",
             params![job_id, crate::runlog::new_id("run"), crate::runlog::now_ms()],
         )?;

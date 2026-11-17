@@ -5,54 +5,68 @@ import { DeviceStream } from "./stream";
  * 今天, 账号, 画中画, 手机). Each frame is decoded once into an offscreen canvas and copied to the
  * visible ones; a canvas that attaches later gets the last frame at once.
  *
- * Why: a new viewer used to open its own connection and decoder. When the phone's screen was
- * still, no new frames came and that viewer could stay black; WebView also limits how many
- * hardware decoders can be open at the same time.
+ * - Thumbnails (`every`) copy the latest frame at most once per interval (the dock: every 3 s).
+ * - The server sends a fresh keyframe when a viewer attaches or a decoder breaks, and ends a
+ *   stalled stream; this side reconnects on its own and offers `reconnect()` for the 重连 button.
  */
-type Sink = { canvas: HTMLCanvasElement; onLive: () => void; onOff: () => void };
+export type FeedState = "connecting" | "live" | "off";
+type Sink = { canvas: HTMLCanvasElement; onState: (s: FeedState, msg?: string) => void; every: number; last: number };
 
 class Feed {
   private src = document.createElement("canvas");
   private stream: DeviceStream;
   private sinks = new Set<Sink>();
-  private live = false;
+  private state: FeedState = "connecting";
+  private msg?: string;
   private linger: ReturnType<typeof setTimeout> | null = null;
+  private timer: ReturnType<typeof setInterval>;
 
   constructor(serial: string, private onIdle: () => void) {
     this.stream = new DeviceStream(serial, this.src, {
-      onPaint: () => this.paint(),
-      onError: () => {
-        this.live = false;
-        this.sinks.forEach((s) => s.onOff());
-      },
-      onEnded: () => {
-        this.live = false;
-      },
+      onPaint: () => this.paint(false),
+      onError: (m) => this.set("off", m),
+      onEnded: () => this.set("connecting"),
     });
+    // Thumbnails refresh on their own clock even when no new frame comes (still screen).
+    this.timer = setInterval(() => this.paint(true), 1000);
   }
 
-  private paint() {
+  private set(s: FeedState, msg?: string) {
+    if (s === this.state && msg === this.msg) return;
+    this.state = s;
+    this.msg = msg;
+    this.sinks.forEach((k) => k.onState(s, msg));
+  }
+
+  private paint(tick: boolean) {
     const { width: w, height: h } = this.src;
     if (!w || !h) return;
-    this.live = true;
-    for (const s of this.sinks) this.copy(s, w, h);
+    if (!tick) this.set("live");
+    const now = Date.now();
+    for (const s of this.sinks) {
+      if (s.every > 0 ? now - s.last >= s.every : !tick) this.copy(s, w, h, now);
+    }
   }
 
-  private copy(s: Sink, w: number, h: number) {
+  private copy(s: Sink, w: number, h: number, now: number) {
     const c = s.canvas;
-    if (c.width !== w || c.height !== h) {
-      c.width = w;
-      c.height = h;
+    // Thumbnails are drawn small: keep their backing store small too.
+    const scale = s.every > 0 ? Math.min(1, 240 / h) : 1;
+    const cw = Math.round(w * scale), ch = Math.round(h * scale);
+    if (c.width !== cw || c.height !== ch) {
+      c.width = cw;
+      c.height = ch;
     }
-    c.getContext("2d", { alpha: false })?.drawImage(this.src, 0, 0);
-    s.onLive();
+    c.getContext("2d", { alpha: false })?.drawImage(this.src, 0, 0, cw, ch);
+    s.last = now;
   }
 
   attach(s: Sink) {
     if (this.linger) clearTimeout(this.linger);
     this.linger = null;
     this.sinks.add(s);
-    if (this.live && this.src.width) this.copy(s, this.src.width, this.src.height);
+    s.onState(this.state, this.msg);
+    if (this.src.width) this.copy(s, this.src.width, this.src.height, Date.now());
   }
 
   detach(s: Sink) {
@@ -61,7 +75,13 @@ class Feed {
     if (this.sinks.size === 0) this.linger = setTimeout(() => this.close(), 15000);
   }
 
+  reconnect() {
+    this.set("connecting");
+    this.stream.reconnect();
+  }
+
   close() {
+    clearInterval(this.timer);
     this.stream.close();
     this.onIdle();
   }
@@ -69,14 +89,22 @@ class Feed {
 
 const feeds = new Map<string, Feed>();
 
-/** Show `serial` on `canvas` until the returned function is called. */
-export function watch(serial: string, canvas: HTMLCanvasElement, onLive: () => void, onOff: () => void): () => void {
+/**
+ * Show `serial` on `canvas` until the returned function is called. `every` > 0 makes it a
+ * thumbnail refreshed at most once per `every` ms.
+ */
+export function watch(serial: string, canvas: HTMLCanvasElement, onState: (s: FeedState, msg?: string) => void, every = 0): () => void {
   let f = feeds.get(serial);
   if (!f) {
     f = new Feed(serial, () => feeds.delete(serial));
     feeds.set(serial, f);
   }
-  const sink = { canvas, onLive, onOff };
+  const sink: Sink = { canvas, onState, every, last: 0 };
   f.attach(sink);
   return () => f!.detach(sink);
+}
+
+/** Drop and re-open the phone's stream now. */
+export function reconnect(serial: string) {
+  feeds.get(serial)?.reconnect();
 }

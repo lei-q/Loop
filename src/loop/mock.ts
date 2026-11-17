@@ -80,6 +80,24 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40 },
     { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1 },
     { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 14:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0 } ],
+  loop_live: () => [{ accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", note: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", title: "周末早午餐", publishedAt: now - 2 * H,
+    series: [[now - 110 * 60000, 40], [now - 90 * 60000, 160], [now - 70 * 60000, 420], [now - 50 * 60000, 760], [now - 30 * 60000, 1100]], median: 300,
+    comments: [{ draftId: "d1", user: "阿花", text: "看饿了！求酱汁配方", reply: "下周就出酱汁教程～先收藏不迷路", status: "pending", at: now - 600000 }, { draftId: "d9", user: "Momo", text: "第二次翻车太真实了", reply: "失败是这个厨房的传统（认真脸）", status: "sent", at: now - 1200000 }] }],
+  loop_posts: () => [
+    { accountId: "a2", handle: "@小鹿的厨房", title: "周末早午餐", likes: 820, comments: 96, saves: 1490, saveRatio: 1.82, vsUsual: 4.2, delta: 340, readAt: now - 600000, brief: "周末 brunch", publishedAt: now - 2 * H },
+    { accountId: "shuyu", handle: "@树语", title: "去吹海风看云海，把周末交给大好河山🌊", likes: 12, comments: 2, saves: 3, saveRatio: 0.25, vsUsual: 6.8, delta: 1, readAt: now - 3 * H, brief: null, publishedAt: null },
+    { accountId: "shuyu", handle: "@树语", title: "谁家小孩这么玩？？", likes: 2, comments: 0, saves: 0, saveRatio: 0, vsUsual: 0.8, delta: 0, readAt: now - 3 * H, brief: null, publishedAt: null } ],
+  loop_calendar: () => [
+    { accountId: "shuyu", at: at(7, 22), kind: "morning_check", title: "晨检", status: "done", phoneId: "A" },
+    { accountId: "shuyu", at: at(9), kind: "reply_comments", title: "回评论", status: "done", phoneId: "A" },
+    { accountId: "shuyu", at: at(11), kind: "reply_comments", title: "回评论", status: "done", phoneId: "A" },
+    { accountId: "a2", at: at(10), kind: "publish", title: "周末早午餐", status: "published", phoneId: "B" },
+    { accountId: "a2", at: at(19, 30) + 86400000, kind: "read_stats", title: "读数据", status: "planned", phoneId: "B" } ],
+  loop_threads: () => [{ id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] }],
+  loop_messages: () => [
+    { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, at: now - H },
+    { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, at: now - H + 5000 } ],
+  loop_chat: (a: any) => ({ threadId: a.threadId || "t1", messageId: "m3", text: "收到", action: null }),
   list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => {
     // `/?mock&ws=<port>:<token>` connects the mock UI to a running debug app's video server.
     const ws = new URLSearchParams(location.search).get("ws")?.split(":");

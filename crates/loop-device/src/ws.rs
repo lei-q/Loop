@@ -96,6 +96,8 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
     for p in snapshot {
         tx.send(Message::Binary(p.to_vec().into())).await?;
     }
+    // A fresh keyframe for this viewer (the cached one can be minutes old on a still screen).
+    let _ = session.request_keyframe().await;
     loop {
         tokio::select! {
             // The viewer holds the session, so its sender never closes on its own: without this
@@ -113,6 +115,8 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
             },
             m = rx.next() => match m {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                // The viewer's decoder broke: send a new keyframe.
+                Some(Ok(Message::Text(t))) if t.as_str() == "key" => { let _ = session.request_keyframe().await; }
                 _ => {}
             },
         }

@@ -98,6 +98,7 @@ struct QueuedRun {
     checkpoint: Option<Value>,
     trust: Trust,
     params: Value,
+    manual: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -189,7 +190,15 @@ impl<A: Agent + 'static> Orchestrator<A> {
             params![job_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        self.enqueue(Some(job_id), &account_id, &phone_id, &skill_id, priority, now_ms())
+        let id = self.enqueue(Some(job_id), &account_id, &phone_id, &skill_id, priority, now_ms())?;
+        // Started by hand: run now, even in night rest (the user is clearly awake).
+        self.store.conn().execute("UPDATE run SET manual=1 WHERE id=?1", params![id])?;
+        // A run of the same job already waiting (e.g. deferred to the morning) is replaced.
+        self.store.conn().execute(
+            "UPDATE run SET status='cancelled', ended_at=?3, error='replaced by a manual run' WHERE job_id=?1 AND id != ?2 AND status IN ('queued','yielded') AND checkpoint IS NULL",
+            params![job_id, id, now_ms()],
+        )?;
+        Ok(id)
     }
 
     fn enqueue(&self, job_id: Option<&str>, account_id: &str, phone_id: &str, skill_id: &str, priority: i64, at: i64) -> Result<String> {
@@ -275,11 +284,11 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .store
             .conn()
             .query_row(
-                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}')
+                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual
                  FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
                  WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
                    AND (a.status IS NULL OR a.status != 'paused')
-                 ORDER BY r.priority, r.planned_at LIMIT 1",
+                 ORDER BY r.manual DESC, r.priority, r.planned_at LIMIT 1",
                 params![phone_id, now],
                 |r| {
                     Ok((
@@ -290,11 +299,13 @@ impl<A: Agent + 'static> Orchestrator<A> {
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)? == 1,
                     ))
                 },
             )
             .optional()?;
-        Ok(row.map(|(id, account_id, skill_id, priority, cp, trust, params)| QueuedRun {
+        Ok(row.map(|(id, account_id, skill_id, priority, cp, trust, params, manual)| QueuedRun {
+            manual,
             id,
             phone_id: phone_id.into(),
             account_id,
@@ -322,7 +333,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 continue;
             }
             if let Some(until) = quiet_until(now, phone.tz, phone.quiet.0, phone.quiet.1) {
-                if next.priority > PRIO_HUMAN {
+                if next.priority > PRIO_HUMAN && !next.manual {
                     self.defer_phone(&phone.id, until)?;
                     continue;
                 }
@@ -340,7 +351,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Push due runs of a phone to the end of its quiet window.
     fn defer_phone(&self, phone_id: &str, until: i64) -> Result<()> {
         let n = self.store.conn().execute(
-            "UPDATE run SET planned_at=?2 WHERE phone_id=?1 AND status IN ('queued','yielded') AND coalesce(planned_at,0) < ?2 AND priority > ?3",
+            "UPDATE run SET planned_at=?2 WHERE phone_id=?1 AND status IN ('queued','yielded') AND coalesce(planned_at,0) < ?2 AND priority > ?3 AND manual = 0",
             params![phone_id, until, PRIO_HUMAN],
         )?;
         if n > 0 {
@@ -479,8 +490,8 @@ impl<A: Agent + 'static> Orchestrator<A> {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(
-                "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, attempt)
-                 SELECT ?1, job_id, account_id, phone_id, skill_id, skill_version, priority, 'queued', ?2, attempt + 1 FROM run WHERE id=?3",
+                "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, attempt, manual)
+                 SELECT ?1, job_id, account_id, phone_id, skill_id, skill_version, priority, 'queued', ?2, attempt + 1, manual FROM run WHERE id=?3",
                 params![id, now_ms() + delay, run.id],
             )?;
             self.emit("retry", Some(&id), &run.phone_id, format!("attempt {} in {}s", attempt + 1, delay / 1000));

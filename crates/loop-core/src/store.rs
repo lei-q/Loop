@@ -14,6 +14,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0002_loop_schema", include_str!("migrations/0002_loop_schema.sql")),
     ("0003_orchestrator", include_str!("migrations/0003_orchestrator.sql")),
     ("0004_publish", include_str!("migrations/0004_publish.sql")),
+    ("0005_manual_runs", include_str!("migrations/0005_manual_runs.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

@@ -31,7 +31,24 @@ export interface SkillCard { id: string; title: string; app: string; version: nu
 
 export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; error: string | null; checkedAt: number | null }
 
+export interface LiveComment { draftId: string; user: string; text: string; reply: string; status: string; at: number }
+export interface LiveView { accountId: string; handle: string; phoneId: string; note: string; title: string | null; publishedAt: number | null; series: [number, number][]; median: number | null; comments: LiveComment[] }
+export interface PostRow { accountId: string; handle: string; title: string; likes: number | null; comments: number | null; saves: number | null; saveRatio: number | null; vsUsual: number | null; delta: number | null; readAt: number; brief: string | null; publishedAt: number | null }
+export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
+export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
+export interface ChatAction { kind: "assign" | "open"; skillId: string | null; accountId: string | null; schedule: string | null; page: string | null; label: string; done?: boolean }
+export interface MessageView { id: string; role: "user" | "loop"; text: string; action: ChatAction | null; at: number }
+
 export const loop = {
+  live: () => invoke<LiveView[]>("loop_live"),
+  posts: () => invoke<PostRow[]>("loop_posts"),
+  calendar: (from: number) => invoke<CalItem[]>("loop_calendar", { from }),
+  threads: () => invoke<ThreadView[]>("loop_threads"),
+  messages: (threadId: string) => invoke<MessageView[]>("loop_messages", { threadId }),
+  newThread: (title: string, refs: string[]) => invoke<string>("loop_new_thread", { title, refs }),
+  deleteThread: (threadId: string) => invoke("loop_delete_thread", { threadId }),
+  actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),
+  chat: (threadId: string, text: string) => invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null }>("loop_chat", { threadId, text }),
   updateState: () => invoke<UpdateState>("loop_update_state"),
   updateCheck: () => invoke<UpdateState>("loop_update_check"),
   updateConfirm: () => invoke("loop_update_confirm"),

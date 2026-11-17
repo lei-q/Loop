@@ -1,21 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 import { control, ControlMsg } from "../../lib/api";
-import { watch } from "../../lib/hub";
+import { FeedState, reconnect, watch } from "../../lib/hub";
 
 /**
  * Live phone screen. `interactive` sends touches (only while the user has taken over —
  * otherwise the screen is a picture: watching never interferes with Loop).
  */
-export function Screen({ serial, interactive = false }: { serial: string; interactive?: boolean }) {
+export function Screen({ serial, interactive = false, thumb = 0 }: { serial: string; interactive?: boolean; thumb?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const [state, setState] = useState<"connecting" | "live" | "off">("connecting");
+  const [state, setState] = useState<FeedState>("connecting");
+  const [msg, setMsg] = useState<string | undefined>();
+  const [slow, setSlow] = useState(false);
   const down = useRef(false);
   useEffect(() => {
     if (!ref.current) return;
     setState("connecting");
     // Shared per phone (see lib/hub): the last frame shows at once, even on a still screen.
-    return watch(serial, ref.current, () => setState("live"), () => setState("off"));
-  }, [serial]);
+    // `thumb` > 0: a thumbnail refreshed every `thumb` ms (the dock).
+    return watch(serial, ref.current, (s, m) => { setState(s); setMsg(m); }, thumb);
+  }, [serial, thumb]);
+  // Still not live after 8 s: offer a manual reconnect (it also keeps retrying by itself).
+  useEffect(() => {
+    setSlow(false);
+    if (state === "live") return;
+    const t = setTimeout(() => setSlow(true), 8000);
+    return () => clearTimeout(t);
+  }, [state]);
 
   const send = (m: ControlMsg) => control.send([serial], m);
   const norm = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -55,8 +65,12 @@ export function Screen({ serial, interactive = false }: { serial: string; intera
         }}
       />
       {state !== "live" && (
-        <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", color: "var(--fg4)", fontSize: 10 }}>
-          {state === "connecting" ? "…" : "离线"}
+        <div className="scr-st" title={msg}>
+          <span>{state === "connecting" ? (slow ? "连不上" : "连接中…") : "离线"}</span>
+          {(slow || state === "off") && !thumb && msg && <small>{msg.slice(0, 60)}</small>}
+          {(slow || state === "off") && (
+            <button className="btn sm" onClick={(e) => { e.stopPropagation(); setSlow(false); reconnect(serial); }}>{thumb ? "↻" : "重连"}</button>
+          )}
         </div>
       )}
     </>

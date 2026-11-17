@@ -384,11 +384,14 @@ impl Device {
             }
             Action::Launch { package } => {
                 check_package(package)?;
-                let out = self
-                    .shell(&format!("monkey -p {package} -c android.intent.category.LAUNCHER 1"))
-                    .await?;
+                // monkey exits non-zero when the app is missing; say so plainly.
+                let out = match self.shell(&format!("monkey -p {package} -c android.intent.category.LAUNCHER 1")).await {
+                    Ok(o) => o,
+                    Err(e) => format!("{e:#}"),
+                };
                 if out.contains("No activities found") {
-                    bail!("{package} is not installed or has no launcher activity");
+                    let name = if package == "com.xingin.xhs" { "小红书" } else { package.as_str() };
+                    bail!("这部手机上没有安装{name}（{package}），请先在手机上安装并登录");
                 }
             }
             Action::Stop { package } => {

@@ -163,3 +163,38 @@ test("caption prompt and guard", () => {
   expect([...g.title].length).toBe(20);
   expect(g.flags).toContain("出现了联系方式、链接或其他平台");
 });
+
+import { buildChatPrompt, checkAction, parseChat } from "./chat";
+
+test("chat: parses answer and keeps only real actions", () => {
+  const req = {
+    messages: [{ role: "user" as const, text: "每 2 小时帮我回一下评论" }],
+    context: "1 个号：@树语",
+    skills: [{ id: "xhs.reply_comments", title: "回评论" }],
+    accounts: [{ id: "acc1", handle: "@树语" }],
+  };
+  expect(buildChatPrompt(req)).toContain("回评论=xhs.reply_comments");
+  const ok = parseChat('{"text":"好","action":{"kind":"assign","skillId":"xhs.reply_comments","accountId":null,"schedule":"every 2h","page":null,"label":"交给 Loop"},"title":"回评论"}');
+  expect(checkAction(ok, req).action?.accountId).toBe("acc1");
+  const bad = parseChat('{"text":"好","action":{"kind":"assign","skillId":"xhs.nope","accountId":"acc1","schedule":null,"page":null,"label":"x"}}');
+  expect(checkAction(bad, req).action).toBeNull();
+  expect(parseChat("纯文本回答").text).toBe("纯文本回答");
+});
+
+import { ensureAction } from "./chat";
+
+test("chat: adds the skill button the model forgot, and never claims it is done", () => {
+  const req = {
+    messages: [{ role: "user" as const, text: "每天下午帮我刷 15 分钟同类笔记养号" }],
+    context: "",
+    skills: [{ id: "xhs.warmup", title: "养号" }, { id: "xhs.reply_comments", title: "回评论" }],
+    accounts: [{ id: "acc_x", handle: "@树语" }],
+  };
+  const a = ensureAction({ text: "已安排每天下午用 @树语 做 15 分钟同类笔记养号。", action: null, title: null }, req);
+  expect(a.action?.skillId).toBe("xhs.warmup");
+  expect(a.action?.schedule).toBe("at 14:00 jitter 40m");
+  expect(a.text).not.toContain("已安排");
+  expect(a.text).toContain("按钮");
+  const plain = ensureAction({ text: "粉丝 9 个。", action: null, title: null }, { ...req, messages: [{ role: "user", text: "现在多少粉丝" }] });
+  expect(plain.action).toBeNull();
+});

@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { hhmm, loop, RunView, skillTitle } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
+import { registerStage } from "../ui/stage";
 
 const START_H = 6, END_H = 24;
 const KIND = (s: string) => (/publish/.test(s) ? "publish" : /reply/.test(s) ? "reply" : /warmup/.test(s) ? "warmup" : "read");
@@ -87,6 +88,8 @@ export function Phones({ ctx, id, tick }: { ctx: Ctx; id?: string; tick: number 
 function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: string) => void }) {
   const p = ctx.phones.find((x) => x.id === sel);
   const taken = p ? ctx.taken.includes(p.id) : false;
+  const stage = useRef<HTMLDivElement>(null);
+  useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
   return (
     <div className="dev">
       <div className="card" style={{ padding: 8 }}>
@@ -101,7 +104,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
       {p && (
         <>
           <div>
-            <div className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} /></div></div>
+            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} /></div></div>
             <div className="row2" style={{ marginTop: 10 }}>
               <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { await loop.takeover(p.id, !taken); ctx.refresh(); }}>{taken ? "交还给 Loop" : "接管"}</button>
               <button className="btn" onClick={() => ctx.addAccount(p.id)}>＋ 在这部手机上添加账号</button>

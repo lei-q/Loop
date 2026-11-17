@@ -240,3 +240,232 @@ mod tests {
         assert_eq!(jobs[0].params["topics"][0], "城市散步");
     }
 }
+
+// ---- 空间 · 运营：实时 / 内容表现 / 日历 (read models) ----
+
+/// 实时: accounts that are hot right now, with the comments Loop is handling.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveView {
+    pub account_id: String,
+    pub handle: String,
+    pub phone_id: String,
+    pub note: String,
+    /// Title of the post being watched and when it was published.
+    pub title: Option<String>,
+    pub published_at: Option<i64>,
+    /// Engagement series of that post from the snapshots since publishing: (at, engagement).
+    pub series: Vec<(i64, i64)>,
+    /// Median engagement of the account's other recent posts (the dashed line).
+    pub median: Option<f64>,
+    pub comments: Vec<LiveComment>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveComment {
+    pub draft_id: String,
+    pub user: String,
+    pub text: String,
+    pub reply: String,
+    /// pending (waiting for you) | sent | edited | dropped
+    pub status: String,
+    pub at: i64,
+}
+
+pub fn live(store: &Store) -> Result<Vec<LiveView>> {
+    let c = store.conn();
+    let hot: Vec<(String, String, String, String)> = {
+        let mut st = c.prepare("SELECT id, handle, phone_id, status_note FROM account WHERE status='hot' ORDER BY handle")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
+    };
+    drop(c);
+    let mut out = vec![];
+    for (id, handle, phone_id, note) in hot {
+        let c = store.conn();
+        let post: Option<(String, i64)> = c
+            .query_row(
+                "SELECT title, published_at FROM content WHERE account_id=?1 AND status='published' ORDER BY published_at DESC LIMIT 1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let since = post.as_ref().map(|p| p.1).unwrap_or(crate::runlog::now_ms() - 86_400_000);
+        let snaps: Vec<(i64, String)> = {
+            let mut st = c.prepare("SELECT at, posts FROM snapshot WHERE account_id=?1 AND at >= ?2 ORDER BY at")?;
+            st.query_map(params![id, since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+        };
+        let comments: Vec<LiveComment> = {
+            let mut st = c.prepare(
+                "SELECT id, context, text, coalesce(final_text, text), status, created_at FROM draft
+                 WHERE account_id=?1 AND kind='reply' AND created_at >= ?2 ORDER BY created_at DESC LIMIT 40",
+            )?;
+            st.query_map(params![id, since], |r| {
+                let ctx: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null);
+                Ok(LiveComment {
+                    draft_id: r.get(0)?,
+                    user: ctx["comment"]["user"].as_str().unwrap_or("").to_string(),
+                    text: ctx["comment"]["text"].as_str().unwrap_or("").to_string(),
+                    reply: r.get(3)?,
+                    status: r.get(4)?,
+                    at: r.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        drop(c);
+        let title = post.as_ref().map(|p| p.0.clone());
+        let mut series = vec![];
+        let mut median = None;
+        for (at, posts) in snaps {
+            let posts: Vec<crate::stats::PostStat> = serde_json::from_str(&posts).unwrap_or_default();
+            if let Some(t) = &title {
+                if let Some(e) = posts.iter().find(|p| p.title.trim() == t.trim()).and_then(|p| p.engagement()) {
+                    series.push((at, e));
+                }
+                median = crate::stats::median(posts.iter().filter(|p| p.title.trim() != t.trim()).filter_map(|p| p.engagement()).collect());
+            }
+        }
+        out.push(LiveView { account_id: id, handle, phone_id, note, title, published_at: post.map(|p| p.1), series, median, comments });
+    }
+    Ok(out)
+}
+
+/// 内容表现: every post Loop has read, newest first, with 比平时 and the change between the
+/// two latest reads.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostRow {
+    pub account_id: String,
+    pub handle: String,
+    pub title: String,
+    pub likes: Option<i64>,
+    pub comments: Option<i64>,
+    pub saves: Option<i64>,
+    /// saves ÷ likes (② 收藏比)
+    pub save_ratio: Option<f64>,
+    /// engagement ÷ median of the account's other posts
+    pub vs_usual: Option<f64>,
+    /// engagement change since the previous read
+    pub delta: Option<i64>,
+    pub read_at: i64,
+    /// Published by Loop (with its brief), if it was.
+    pub brief: Option<String>,
+    pub published_at: Option<i64>,
+}
+
+pub fn posts(store: &Store) -> Result<Vec<PostRow>> {
+    let accounts: Vec<(String, String)> = {
+        let c = store.conn();
+        let mut st = c.prepare("SELECT id, handle FROM account ORDER BY handle")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+    };
+    let mut out = vec![];
+    for (id, handle) in accounts {
+        let two: Vec<(i64, String)> = {
+            let c = store.conn();
+            let mut st = c.prepare("SELECT at, posts FROM snapshot WHERE account_id=?1 ORDER BY at DESC LIMIT 2")?;
+            st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+        };
+        let Some((at, cur)) = two.first() else { continue };
+        let cur: Vec<crate::stats::PostStat> = serde_json::from_str(cur).unwrap_or_default();
+        let prev: Vec<crate::stats::PostStat> = two.get(1).and_then(|p| serde_json::from_str(&p.1).ok()).unwrap_or_default();
+        let vs = crate::stats::vs_usual(&cur);
+        let published = crate::publish::list(store, Some(&id))?;
+        for (i, p) in cur.iter().enumerate() {
+            let pub_ = published.iter().find(|c| c.status == "published" && c.title.trim() == p.title.trim());
+            let before = prev.iter().find(|q| q.title.trim() == p.title.trim()).and_then(|q| q.engagement());
+            out.push(PostRow {
+                account_id: id.clone(),
+                handle: handle.clone(),
+                title: p.title.clone(),
+                likes: p.likes,
+                comments: p.comments,
+                saves: p.saves,
+                save_ratio: match (p.saves, p.likes) {
+                    (Some(s), Some(l)) if l > 0 => Some((s as f64 / l as f64 * 100.0).round() / 100.0),
+                    _ => None,
+                },
+                vs_usual: vs.get(i).and_then(|v| v.ratio),
+                delta: match (p.engagement(), before) {
+                    (Some(a), Some(b)) => Some(a - b),
+                    _ => None,
+                },
+                read_at: *at,
+                brief: pub_.map(|c| c.brief.clone()).filter(|b| !b.is_empty()),
+                published_at: pub_.and_then(|c| c.planned_at),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 日历: each account's posts and runs for 7 days from `from` (local midnight, ms).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalItem {
+    pub account_id: String,
+    pub at: i64,
+    /// publish (planned / done) | draft | run kinds: reply_comments, read_stats, warmup, morning_check
+    pub kind: String,
+    pub title: String,
+    pub status: String,
+    pub phone_id: String,
+}
+
+pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
+    let to = from + 7 * 86_400_000;
+    let c = store.conn();
+    let mut out: Vec<CalItem> = {
+        let mut st = c.prepare(
+            "SELECT c.account_id, coalesce(c.published_at, c.planned_at), c.title, c.status, a.phone_id FROM content c JOIN account a ON a.id = c.account_id
+             WHERE coalesce(c.published_at, c.planned_at) BETWEEN ?1 AND ?2",
+        )?;
+        st.query_map(params![from, to], |r| {
+            Ok(CalItem { account_id: r.get(0)?, at: r.get(1)?, kind: "publish".into(), title: r.get(2)?, status: r.get(3)?, phone_id: r.get(4)? })
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let runs: Vec<CalItem> = {
+        let mut st = c.prepare(
+            "SELECT r.account_id, coalesce(r.started_at, r.planned_at), r.skill_id, r.status, r.phone_id FROM run r
+             WHERE r.account_id IS NOT NULL AND r.skill_id NOT LIKE '%publish' AND r.status != 'cancelled'
+               AND coalesce(r.started_at, r.planned_at) BETWEEN ?1 AND ?2",
+        )?;
+        st.query_map(params![from, to], |r| {
+            let skill: String = r.get(2)?;
+            Ok(CalItem {
+                account_id: r.get(0)?,
+                at: r.get(1)?,
+                kind: skill.rsplit('.').next().unwrap_or("").to_string(),
+                title: crate::view::skill_title(&skill).to_string(),
+                status: r.get(3)?,
+                phone_id: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    out.extend(runs);
+    // Upcoming scheduled jobs (next run of each job inside the window, not yet queued).
+    let jobs: Vec<CalItem> = {
+        let mut st = c.prepare(
+            "SELECT j.account_id, j.next_at, j.skill_id, a.phone_id FROM job j JOIN account a ON a.id = j.account_id
+             WHERE j.enabled=1 AND j.next_at BETWEEN ?1 AND ?2 AND j.skill_id NOT LIKE '%publish'",
+        )?;
+        st.query_map(params![from.max(crate::runlog::now_ms()), to], |r| {
+            let skill: String = r.get(2)?;
+            Ok(CalItem {
+                account_id: r.get(0)?,
+                at: r.get(1)?,
+                kind: skill.rsplit('.').next().unwrap_or("").to_string(),
+                title: crate::view::skill_title(&skill).to_string(),
+                status: "planned".into(),
+                phone_id: r.get(3)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    out.extend(jobs);
+    out.sort_by_key(|i| i.at);
+    Ok(out)
+}

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AccountDetail, AccountView, ago, fans, hhmm, loop, signed, skillTitle, STATUS, TRUST } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
+import { registerStage } from "../ui/stage";
 
 const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "它在做的事"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
@@ -49,6 +50,7 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
               <div><h2 className="h2">{a.handle}</h2><div className="dim" style={{ fontSize: 12 }}>◆ 社媒运营 · 小红书 · 手机 {phone?.name ?? a.phoneId}</div></div>
               <span style={{ flex: 1 }} />
               {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote || STATUS[a.status]}</span>}
+              <button className="btn sm" onClick={() => ctx.go({ page: "chat", id: a.id })}>在对话里聊它</button>
             </div>
             <div className="tabs">
               {TABS.map(([k, l]) => <button key={k} className={t === k ? "on" : ""} onClick={() => setT(k)}>{l}{k === "content" && pending > 0 && <span className="badge">{pending}</span>}</button>)}
@@ -68,12 +70,24 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
   const a = d.account!;
   const posts = d.snapshot?.posts ?? [];
   const engagement = posts.reduce((s, p) => s + (p.likes ?? 0) + (p.comments ?? 0) + (p.saves ?? 0), 0);
+  // This mirror is the phone's big screen while the page is open: taking over happens here,
+  // and the dock thumbnail of the same phone just flashes it.
+  const stage = useRef<HTMLDivElement>(null);
+  useEffect(() => (stage.current ? registerStage(a.phoneId, stage.current) : undefined), [a.phoneId]);
+  const taken = ctx.taken.includes(a.phoneId);
+  const toggle = async () => {
+    try {
+      await loop.takeover(a.phoneId, !taken);
+      ctx.toast(taken ? "已交还给 Loop · 它从安全点继续" : "你在接管：直接在画面上点和滑，右键返回");
+      ctx.refresh();
+    } catch (e) { ctx.toast(String(e), true); }
+  };
   return (
     <div className="ov">
       <div>
-        <div className="phone" style={{ width: 252 }}><div className="scr">{phoneSerial && <Screen serial={phoneSerial} />}</div></div>
+        <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 252 }}><div className="scr">{phoneSerial && <Screen serial={phoneSerial} interactive={taken} />}</div></div>
         <div className="row2" style={{ marginTop: 10 }}>
-          <button className="btn or sm" onClick={() => ctx.pip(a.phoneId)}>接管</button>
+          <button className={`btn sm ${taken ? "pri" : "or"}`} onClick={toggle}>{taken ? "交还给 Loop" : "接管"}</button>
           {d.runs.length > 0 && <button className="btn sm" onClick={() => ctx.trace(d.runs[d.runs.length - 1].id)}>看每一步</button>}
         </div>
       </div>
@@ -210,7 +224,10 @@ function JobsTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () =>
           <div key={j.id} className="card job">
             <div className="row2"><b className="h3">{skillTitle(j.skillId)}</b><span className="dim mono" style={{ fontSize: 11 }}>{j.schedule}</span><span style={{ flex: 1 }} />
               <span className="dim" style={{ fontSize: 12 }}>30 天 {j.runs30d} 次{rate != null ? ` · 成功率 ${rate}%` : ""}{j.nextAt ? ` · 下次 ${hhmm(j.nextAt)}` : ""}</span>
-              <button className="btn sm" onClick={async () => { await loop.runJob(j.id); ctx.toast(`${skillTitle(j.skillId)} 已排进队列`); }}>现在跑一次</button>
+              <button className="btn sm" onClick={async () => {
+                try { await loop.runJob(j.id); ctx.toast(`${skillTitle(j.skillId)} 马上开始 · 手机正忙时排在下一个`); ctx.refresh(); }
+                catch (e) { ctx.toast(String(e), true); }
+              }}>现在跑一次</button>
             </div>
             {trustable && (
               <>

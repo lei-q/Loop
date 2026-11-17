@@ -7,6 +7,8 @@ pub const TYPE_INJECT_TOUCH: u8 = 2;
 pub const TYPE_INJECT_SCROLL: u8 = 3;
 pub const TYPE_BACK_OR_SCREEN_ON: u8 = 4;
 pub const TYPE_SET_CLIPBOARD: u8 = 9;
+/// scrcpy ≥ 3.0: restart the encoder, which sends a new config + keyframe.
+pub const TYPE_RESET_VIDEO: u8 = 17;
 
 pub const ACTION_DOWN: u8 = 0;
 pub const ACTION_UP: u8 = 1;
@@ -104,6 +106,10 @@ pub fn set_clipboard_paste(sequence: u64, s: &str) -> Vec<u8> {
 }
 
 /// Back, or wake the screen if it is off.
+pub fn reset_video() -> Vec<u8> {
+    vec![TYPE_RESET_VIDEO]
+}
+
 pub fn back_or_screen_on(action: u8) -> Vec<u8> {
     vec![TYPE_BACK_OR_SCREEN_ON, action]
 }

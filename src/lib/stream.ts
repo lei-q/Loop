@@ -41,7 +41,13 @@ export class DeviceStream {
   }
 
   private async open() {
-    const url = await wsUrl(`/video/${encodeURIComponent(this.serial)}`);
+    let url: string;
+    try {
+      url = await wsUrl(`/video/${encodeURIComponent(this.serial)}`);
+    } catch {
+      setTimeout(() => !this.closed && this.open(), 2000);
+      return;
+    }
     if (this.closed) return;
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
@@ -63,6 +69,22 @@ export class DeviceStream {
     this.ws = ws;
   }
 
+  /** Ask the phone for a fresh keyframe (after a decoder error or a lag). */
+  private askKey() {
+    const now = Date.now();
+    if (now - this.lastAsk < 1500) return;
+    this.lastAsk = now;
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send("key");
+  }
+  private lastAsk = 0;
+
+  /** Drop the connection and start over now (the 重连 button). */
+  reconnect() {
+    this.retries = 0;
+    if (this.ws && this.ws.readyState <= WebSocket.OPEN) this.ws.close();
+    else this.open();
+  }
+
   private retries = 0;
   /** False after a disconnect until the first frame of the new connection. */
   private live = false;
@@ -71,7 +93,10 @@ export class DeviceStream {
     const m = JSON.parse(s);
     if (m.type === "meta") this.cb.onMeta?.(m.info);
     else if (m.type === "error") this.cb.onError?.(m.message);
-    else if (m.type === "lagged") this.waitKey = true;
+    else if (m.type === "lagged") {
+      this.waitKey = true;
+      this.askKey();
+    }
     else if (m.type === "ended") this.cb.onEnded?.();
   }
 
@@ -85,7 +110,10 @@ export class DeviceStream {
     if (this.decoder?.state === "closed" && key) this.createDecoder();
     const dec = this.decoder;
     if (!dec || dec.state !== "configured") return;
-    if (dec.decodeQueueSize > 20) this.waitKey = true;
+    if (dec.decodeQueueSize > 20) {
+      this.waitKey = true;
+      this.askKey();
+    }
     if (this.waitKey && !key) return;
     this.waitKey = false;
     try {
@@ -93,6 +121,7 @@ export class DeviceStream {
     } catch (e) {
       console.warn("decode", this.serial, e);
       this.waitKey = true;
+      this.askKey();
     }
   }
 
@@ -113,12 +142,11 @@ export class DeviceStream {
     this.decoder = new VideoDecoder({
       output: (frame) => this.paint(frame),
       error: (e) => {
-        // On a still screen no new keyframe may come for a long time, so waiting for one can
-        // leave the picture black for good. Reconnect instead: the server resends the config
-        // and the last keyframe to every new viewer.
+        // On a still screen no keyframe comes by itself; ask the encoder for one. The decoder
+        // is rebuilt when it arrives (see onPacket).
         console.warn("decoder error", this.serial, e);
         this.waitKey = true;
-        this.ws?.close();
+        this.askKey();
       },
     });
     this.decoder.configure({ codec: this.codec, optimizeForLatency: true });

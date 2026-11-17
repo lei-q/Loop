@@ -164,6 +164,20 @@ async fn quiet_hours_defer_runs() {
 }
 
 #[tokio::test]
+async fn manual_run_ignores_quiet_hours_and_replaces_the_deferred_one() {
+    let e = env(("00:00", "23:59"));
+    let job = ensure_job(&e.store, "a1", "t.quick", "every 2h", PRIO_READ, Trust::Auto).unwrap();
+    let deferred = e.orch.enqueue(Some(&job), "a1", "B", "t.quick", PRIO_READ, 0).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    assert!(e.orch.is_idle(), "scheduled run waits for the morning");
+    let manual = e.orch.trigger(&job).unwrap();
+    assert_eq!(status(&e.store, &deferred), "cancelled");
+    let store = e.store.clone();
+    let m = manual.clone();
+    tick_until(&e.orch, move || status(&store, &m) == "done").await;
+}
+
+#[tokio::test]
 async fn failures_retry_then_pause_the_account() {
     let e = env(("00:00", "00:00"));
     e.orch.enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0).unwrap();

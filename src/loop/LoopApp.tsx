@@ -12,6 +12,7 @@ import { Settings } from "./pages/Settings";
 import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
 import { Logo } from "./ui/Logo";
+import { flashStage } from "./ui/stage";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { Space, SpaceStore } from "./pages/Space";
@@ -121,7 +122,8 @@ export default function LoopApp() {
 
   const ctx: Ctx = {
     go: setNav,
-    pip: setPip,
+    // A phone already shown big on this page flashes instead of opening a second mirror.
+    pip: (id: string) => { if (!flashStage(id)) setPip(id); },
     trace: setTrace,
     toast: (msg, err) => setToast({ msg, err }),
     phones,
@@ -180,7 +182,7 @@ export default function LoopApp() {
         <main className="main">
           {nav.page === "today" && <Today ctx={ctx} data={today} />}
           {nav.page === "acct" && <Accounts ctx={ctx} id={nav.id} tab={nav.tab} tick={tick} />}
-          {nav.page === "chat" && <Chat ctx={ctx} data={today} />}
+          {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} mention={nav.id} />}
           {nav.page === "phones" && <Phones ctx={ctx} id={nav.id} tick={tick} />}
           {nav.page === "settings" && <Settings ctx={ctx} />}
           {nav.page === "first" && <FirstRun ctx={ctx} />}
@@ -189,8 +191,8 @@ export default function LoopApp() {
         {!hideDock && (
           <aside className="dock">
             {phones.map((p, i) => (
-              <button key={p.id} className="ph" onClick={() => setPip(p.id)} title={`${p.name} · ${p.region === "cn" ? "国内" : "海外"}`}>
-                <div className="mini" style={{ position: "relative" }}><Screen serial={p.serial} /></div>
+              <button key={p.id} className="ph" onClick={() => ctx.pip(p.id)} title={`${p.name} · ${p.region === "cn" ? "国内" : "海外"}`}>
+                <div className="mini" style={{ position: "relative" }}><Screen serial={p.serial} thumb={3000} /></div>
                 <span className={`pd ${p.needsYou ? "need" : taken.includes(p.id) ? "need" : "ok"}`} />
                 <span className="lbl"><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>{String.fromCharCode(65 + i)}</span>
               </button>

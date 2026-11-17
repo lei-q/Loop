@@ -3,6 +3,7 @@
  * Methods: ping, locate. stdout carries protocol only; logs go to stderr.
  */
 import { caption, type CaptionRequest } from "./caption";
+import { chat, type ChatRequest } from "./chat";
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
 import { reply, type ReplyRequest } from "./reply";
@@ -27,6 +28,7 @@ export function handlers(router: Router): Record<string, Handler> {
     explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
     reply: (p: ReplyRequest) => reply(router, p),
     caption: (p: CaptionRequest) => caption(router, p),
+    chat: (p: ChatRequest) => chat(router, p),
   };
 }
 

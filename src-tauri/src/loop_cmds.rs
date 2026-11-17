@@ -335,3 +335,85 @@ pub async fn loop_add_phone(state: State<'_, AppState>, serial: String, region: 
     loop_core::spaces::add_phone(&state.engine.store, &serial, &region, &name, model.as_deref()).map_err(e)?;
     Ok(serial)
 }
+
+// ---- 空间 · 运营：实时 / 内容表现 / 日历 ----
+
+#[tauri::command]
+pub fn loop_live(state: State<'_, AppState>) -> R<Vec<loop_core::spaces::LiveView>> {
+    loop_core::spaces::live(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_posts(state: State<'_, AppState>) -> R<Vec<loop_core::spaces::PostRow>> {
+    loop_core::spaces::posts(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_calendar(state: State<'_, AppState>, from: i64) -> R<Vec<loop_core::spaces::CalItem>> {
+    loop_core::spaces::calendar(&state.engine.store, from).map_err(e)
+}
+
+// ---- 对话 ----
+
+#[tauri::command]
+pub fn loop_threads(state: State<'_, AppState>) -> R<Vec<loop_core::chat::ThreadView>> {
+    loop_core::chat::threads(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_messages(state: State<'_, AppState>, thread_id: String) -> R<Vec<loop_core::chat::MessageView>> {
+    loop_core::chat::messages(&state.engine.store, &thread_id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_new_thread(state: State<'_, AppState>, title: String, refs: Vec<String>) -> R<String> {
+    loop_core::chat::new_thread(&state.engine.store, &title, &refs).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_delete_thread(state: State<'_, AppState>, thread_id: String) -> R<()> {
+    loop_core::chat::delete(&state.engine.store, &thread_id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_action_done(state: State<'_, AppState>, message_id: String) -> R<()> {
+    loop_core::chat::action_done(&state.engine.store, &message_id).map_err(e)
+}
+
+/// Send a message: stores it, asks the model with the app's state, stores and returns the answer.
+/// `thread_id` empty = start a new thread (titled by the model).
+#[tauri::command]
+pub async fn loop_chat(state: State<'_, AppState>, thread_id: String, text: String) -> R<Value> {
+    let engine = state.engine.clone();
+    let s = &engine.store;
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("说点什么".into());
+    }
+    let fresh = thread_id.is_empty();
+    let tid = if fresh { loop_core::chat::new_thread(s, &text.chars().take(12).collect::<String>(), &[]).map_err(e)? } else { thread_id };
+    loop_core::chat::add_message(s, &tid, "user", &text, &Value::Null).map_err(e)?;
+    let history: Vec<Value> = loop_core::chat::messages(s, &tid).map_err(e)?.into_iter().map(|m| json!({ "role": m.role, "text": m.text })).collect();
+    let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "ops")
+        .map_err(e)?
+        .into_iter()
+        .filter(|k| !k.id.ends_with(".publish"))
+        .map(|k| json!({ "id": k.id, "title": k.title }))
+        .collect();
+    let accounts: Vec<Value> = view::accounts(s).map_err(e)?.into_iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
+    let req = json!({ "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts });
+    use loop_core::agent::Agent as _;
+    let (reply, action) = match engine.agent.call("chat", req).await {
+        Ok(r) => {
+            if fresh {
+                if let Some(t) = r["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                    loop_core::chat::rename(s, &tid, t.trim()).map_err(e)?;
+                }
+            }
+            (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone())
+        }
+        Err(err) => (format!("我现在答不上来：{err:#}\n可以在「设置」里检查模型配置，或者稍后再问。"), Value::Null),
+    };
+    let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &action).map_err(e)?;
+    Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action }))
+}

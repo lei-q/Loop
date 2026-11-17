@@ -65,9 +65,26 @@ pub struct Session {
     size: Mutex<(u16, u16)>,
     clipboard_seq: Mutex<u64>,
     cancel: CancellationToken,
+    /// When the last video packet arrived (ms since UNIX epoch), for the stall watchdog.
+    last_packet: std::sync::atomic::AtomicI64,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 impl Session {
+    /// Ask the encoder for a fresh config + keyframe (a viewer that joined late, or a decoder
+    /// that broke, can repaint without waiting for the screen to change).
+    pub async fn request_keyframe(&self) -> Result<()> {
+        self.send(control::reset_video()).await
+    }
+
+    /// Milliseconds since the last video packet.
+    pub fn idle_ms(&self) -> i64 {
+        now_ms() - self.last_packet.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Subscribe and get the cached packets needed to start decoding.
     pub fn subscribe(&self) -> (Vec<Packet>, broadcast::Receiver<Packet>) {
         // Hold the gop lock so no packet is both in the snapshot and in the receiver.
@@ -324,12 +341,45 @@ impl SessionManager {
             size: Mutex::new((width as u16, height as u16)),
             clipboard_seq: Mutex::new(0),
             cancel: cancel.clone(),
+            last_packet: std::sync::atomic::AtomicI64::new(now_ms()),
         });
 
         let (control_read, control_write) = control.into_split();
         tokio::spawn(control_writer(control_write, control_rx, cancel.clone()));
         tokio::spawn(drain(control_read, cancel.clone()));
         tokio::spawn(video_reader(video, session.clone()));
+
+        // Stall watchdog. A still screen sends no packets, which is normal; but when the WiFi
+        // link drops, the tunnel can hang without an error and the viewer stays black forever.
+        // After 20 s of silence, ask for a keyframe; if none arrives within 5 s, the stream is
+        // dead: end the session so viewers reconnect (which starts a fresh one).
+        {
+            let sess = session.clone();
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    }
+                    if sess.idle_ms() < 20_000 {
+                        continue;
+                    }
+                    let asked = now_ms();
+                    if sess.request_keyframe().await.is_err() {
+                        log::warn!("mirror {}: control channel gone, restarting", sess.info.serial);
+                        cancel.cancel();
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if sess.last_packet.load(std::sync::atomic::Ordering::Relaxed) < asked {
+                        log::warn!("mirror {}: no video after a keyframe request, restarting", sess.info.serial);
+                        cancel.cancel();
+                        return;
+                    }
+                }
+            });
+        }
 
         // Supervisor: tear down the session when anything ends.
         let mgr = Arc::downgrade(self);
@@ -390,6 +440,7 @@ async fn video_reader(mut sock: TcpStream, session: Arc<Session>) {
             } else if !gop.since_key.is_empty() {
                 gop.since_key.push(pkt.clone());
             }
+            session.last_packet.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
             let _ = session.video_tx.send(pkt);
         }
     }
