@@ -1,0 +1,373 @@
+//! `observe` and `act`: the only two ways Loop reads and drives a phone.
+//!
+//! Everything above this layer (skill runtime, vision fallback, explore) goes through these
+//! functions, so timing, logging and (from W1) the gateway's safety checks live in one place.
+//!
+//! W0 implementation notes:
+//! - Actions use `adb shell input`, which works without a mirror session but costs ~0.3–0.6 s
+//!   per call (JVM start). Routing through the scrcpy control socket is a later optimisation.
+//! - Non-ASCII text cannot go through `input text`; it is pasted via the scrcpy session,
+//!   starting one if needed.
+//! - `uiautomator dump` costs ~2 s per call (its own startup) on the test phones; a resident
+//!   on-device service is the planned fix if that becomes the bottleneck.
+
+use crate::adb;
+use crate::scrcpy::SessionManager;
+use crate::uitree::UiTree;
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DUMP_TIMEOUT: Duration = Duration::from_secs(12);
+const SCREENCAP_TIMEOUT: Duration = Duration::from_secs(8);
+const DUMP_FILE: &str = "/data/local/tmp/loop-ui.xml";
+const PASTE_SETTLE: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ObserveMode {
+    Tree,
+    Screen,
+    #[default]
+    Both,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timings {
+    pub screencap_ms: Option<u64>,
+    pub dump_ms: Option<u64>,
+    pub foreground_ms: Option<u64>,
+    pub total_ms: u64,
+}
+
+/// One look at the phone. Parts that failed carry their error instead of failing the whole call:
+/// a dump often fails on animated screens while the screenshot is still useful.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Observation {
+    pub serial: String,
+    /// Unix time in milliseconds when the observation started.
+    pub at: u64,
+    #[serde(skip)]
+    pub screenshot: Option<Vec<u8>>,
+    pub screenshot_error: Option<String>,
+    pub tree: Option<UiTree>,
+    pub tree_error: Option<String>,
+    /// Focused window as `package/activity`.
+    pub foreground: Option<String>,
+    pub timings: Timings,
+}
+
+impl Observation {
+    pub fn foreground_package(&self) -> Option<&str> {
+        self.foreground.as_deref().map(|f| f.split('/').next().unwrap_or(f))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Action {
+    Tap { x: i32, y: i32 },
+    LongPress { x: i32, y: i32, ms: Option<u32> },
+    Swipe { x1: i32, y1: i32, x2: i32, y2: i32, ms: Option<u32> },
+    Text { text: String },
+    Key { code: i32 },
+    Back,
+    Home,
+    /// Start an app's launcher activity by package name.
+    Launch { package: String },
+    /// Force-stop an app (used to reset to a known state before a skill).
+    Stop { package: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActResult {
+    pub ms: u64,
+    /// How text was entered, when relevant: `input` or `paste`.
+    pub via: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub serial: String,
+    pub model: String,
+    pub brand: String,
+    pub android: String,
+    pub sdk: u32,
+    pub width: u32,
+    pub height: u32,
+    pub density: u32,
+    pub timezone: String,
+}
+
+/// A handle to one phone. Cheap to create; holds no connection of its own.
+#[derive(Clone)]
+pub struct Device {
+    pub serial: String,
+    mirrors: Arc<SessionManager>,
+}
+
+impl Device {
+    pub fn new(serial: impl Into<String>, mirrors: Arc<SessionManager>) -> Self {
+        Self { serial: serial.into(), mirrors }
+    }
+
+    async fn shell(&self, cmd: &str) -> Result<String> {
+        adb::run_serial(&self.serial, &["shell", cmd]).await
+    }
+
+    pub async fn info(&self) -> Result<DeviceInfo> {
+        let props = self
+            .shell("getprop ro.product.model; getprop ro.product.brand; getprop ro.build.version.release; getprop ro.build.version.sdk; getprop persist.sys.timezone; wm size; wm density")
+            .await?;
+        let mut lines = props.lines().map(str::trim);
+        let mut info = DeviceInfo {
+            serial: self.serial.clone(),
+            model: lines.next().unwrap_or_default().to_string(),
+            brand: lines.next().unwrap_or_default().to_string(),
+            android: lines.next().unwrap_or_default().to_string(),
+            sdk: lines.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+            timezone: lines.next().unwrap_or_default().to_string(),
+            ..Default::default()
+        };
+        let rest: Vec<&str> = lines.collect();
+        if let Some((w, h)) = parse_wm_size(&rest.join("\n")) {
+            info.width = w;
+            info.height = h;
+        }
+        info.density = rest
+            .iter()
+            .rev()
+            .find_map(|l| l.rsplit(':').next()?.trim().parse().ok())
+            .unwrap_or(0);
+        Ok(info)
+    }
+
+    pub async fn screencap(&self) -> Result<Vec<u8>> {
+        let png = tokio::time::timeout(
+            SCREENCAP_TIMEOUT,
+            adb::run_bytes(&["-s", &self.serial, "exec-out", "screencap", "-p"]),
+        )
+        .await
+        .map_err(|_| anyhow!("screencap timed out"))??;
+        if !png.starts_with(b"\x89PNG") {
+            bail!("screencap returned no PNG ({} bytes)", png.len());
+        }
+        Ok(png)
+    }
+
+    /// Dump the UI hierarchy to a file and read it back in one adb round trip.
+    /// (`uiautomator dump /dev/tty` prints no XML without a pty on Android 15, so it is not used.)
+    pub async fn ui_dump(&self) -> Result<UiTree> {
+        let fut = async {
+            let out = self
+                .shell(&format!("uiautomator dump --compressed {DUMP_FILE} >/dev/null && cat {DUMP_FILE}"))
+                .await
+                .context("uiautomator dump")?;
+            let xml = extract_xml(&out).ok_or_else(|| anyhow!("uiautomator dump failed: {}", out.trim()))?;
+            UiTree::parse(xml)
+        };
+        tokio::time::timeout(DUMP_TIMEOUT, fut).await.map_err(|_| anyhow!("uiautomator dump timed out"))?
+    }
+
+    /// Focused window as `package/activity`, if any.
+    pub async fn foreground(&self) -> Result<Option<String>> {
+        let out = self.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'").await.unwrap_or_default();
+        Ok(parse_focus(&out))
+    }
+
+    /// Screenshot, UI tree and foreground app, fetched in parallel.
+    pub async fn observe(&self, mode: ObserveMode) -> Observation {
+        let start = Instant::now();
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let want_screen = mode != ObserveMode::Tree;
+        let want_tree = mode != ObserveMode::Screen;
+
+        let timed = |s: Instant| Some(s.elapsed().as_millis() as u64);
+        let screen = async {
+            if !want_screen {
+                return (None, None);
+            }
+            let s = Instant::now();
+            let r = self.screencap().await;
+            (Some(r), timed(s))
+        };
+        let tree = async {
+            if !want_tree {
+                return (None, None);
+            }
+            let s = Instant::now();
+            let r = self.ui_dump().await;
+            (Some(r), timed(s))
+        };
+        let fg = async {
+            let s = Instant::now();
+            (self.foreground().await.ok().flatten(), timed(s))
+        };
+        let ((shot, screencap_ms), (tree, dump_ms), (foreground, foreground_ms)) = tokio::join!(screen, tree, fg);
+
+        let mut obs = Observation { serial: self.serial.clone(), at, foreground, ..Default::default() };
+        match shot {
+            Some(Ok(png)) => obs.screenshot = Some(png),
+            Some(Err(e)) => obs.screenshot_error = Some(format!("{e:#}")),
+            None => {}
+        }
+        match tree {
+            Some(Ok(t)) => obs.tree = Some(t),
+            Some(Err(e)) => obs.tree_error = Some(format!("{e:#}")),
+            None => {}
+        }
+        obs.timings = Timings { screencap_ms, dump_ms, foreground_ms, total_ms: start.elapsed().as_millis() as u64 };
+        obs
+    }
+
+    pub async fn act(&self, action: &Action) -> Result<ActResult> {
+        let start = Instant::now();
+        let mut via = None;
+        match action {
+            Action::Tap { x, y } => {
+                self.shell(&format!("input tap {x} {y}")).await?;
+            }
+            Action::LongPress { x, y, ms } => {
+                let ms = ms.unwrap_or(600);
+                self.shell(&format!("input swipe {x} {y} {x} {y} {ms}")).await?;
+            }
+            Action::Swipe { x1, y1, x2, y2, ms } => {
+                let ms = ms.unwrap_or(300);
+                self.shell(&format!("input swipe {x1} {y1} {x2} {y2} {ms}")).await?;
+            }
+            Action::Text { text } => {
+                if let Some(escaped) = input_text_arg(text) {
+                    self.shell(&format!("input text {escaped}")).await?;
+                    via = Some("input");
+                } else {
+                    let session = self.mirrors.ensure(&self.serial).await.context("start session for paste")?;
+                    session.paste_text(text).await?;
+                    // paste_text only queues the message; give the device time to apply it so the
+                    // next observe sees the text (and a short-lived caller doesn't drop it).
+                    tokio::time::sleep(PASTE_SETTLE).await;
+                    via = Some("paste");
+                }
+            }
+            Action::Key { code } => {
+                self.shell(&format!("input keyevent {code}")).await?;
+            }
+            Action::Back => {
+                self.shell("input keyevent 4").await?;
+            }
+            Action::Home => {
+                self.shell("input keyevent 3").await?;
+            }
+            Action::Launch { package } => {
+                check_package(package)?;
+                let out = self
+                    .shell(&format!("monkey -p {package} -c android.intent.category.LAUNCHER 1"))
+                    .await?;
+                if out.contains("No activities found") {
+                    bail!("{package} is not installed or has no launcher activity");
+                }
+            }
+            Action::Stop { package } => {
+                check_package(package)?;
+                self.shell(&format!("am force-stop {package}")).await?;
+            }
+        }
+        Ok(ActResult { ms: start.elapsed().as_millis() as u64, via })
+    }
+}
+
+fn check_package(p: &str) -> Result<()> {
+    if p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+        bail!("invalid package name: {p:?}");
+    }
+    Ok(())
+}
+
+/// Quote `text` for `input text`, or `None` if it must be pasted instead
+/// (non-ASCII, control characters, or `%`, which `input` treats as an escape).
+fn input_text_arg(text: &str) -> Option<String> {
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_graphic() || c == ' ') || text.contains('%') {
+        return None;
+    }
+    let body = text.replace(' ', "%s").replace('\'', r"'\''");
+    Some(format!("'{body}'"))
+}
+
+/// Extract `<?xml ...</hierarchy>` from command output that may carry trailing status text.
+fn extract_xml(out: &str) -> Option<&str> {
+    let start = out.find("<?xml").or_else(|| out.find("<hierarchy"))?;
+    let end = out.rfind("</hierarchy>")? + "</hierarchy>".len();
+    (end > start).then(|| &out[start..end])
+}
+
+fn parse_focus(out: &str) -> Option<String> {
+    for key in ["mCurrentFocus", "mFocusedApp"] {
+        for line in out.lines().filter(|l| l.contains(key)) {
+            if let Some(tok) = line
+                .split(|c: char| c.is_whitespace() || c == '}' || c == '{')
+                .find(|t| t.contains('/') && t.contains('.') && !t.starts_with("Window"))
+            {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_wm_size(out: &str) -> Option<(u32, u32)> {
+    let pick = |prefix: &str| {
+        out.lines().find_map(|l| {
+            let v = l.trim().strip_prefix(prefix)?.trim();
+            let (w, h) = v.split_once('x')?;
+            Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+        })
+    };
+    pick("Override size:").or_else(|| pick("Physical size:"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_xml_from_dump_output() {
+        let out = "<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>UI hierchary dumped to: /dev/tty\n";
+        assert_eq!(extract_xml(out), Some("<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>"));
+        assert_eq!(extract_xml("ERROR: null root node returned by UiTestAutomationBridge."), None);
+    }
+
+    #[test]
+    fn parses_focused_window() {
+        let out = "  mCurrentFocus=Window{a1b2c3 u0 com.xingin.xhs/com.xingin.index.v2.IndexActivityV2}\n  mFocusedApp=ActivityRecord{x u0 com.xingin.xhs/.Index t12}";
+        assert_eq!(parse_focus(out).as_deref(), Some("com.xingin.xhs/com.xingin.index.v2.IndexActivityV2"));
+        let out = "  mCurrentFocus=null\n  mFocusedApp=ActivityRecord{x u0 com.android.launcher3/.Launcher t1}";
+        assert_eq!(parse_focus(out).as_deref(), Some("com.android.launcher3/.Launcher"));
+        assert_eq!(parse_focus(""), None);
+    }
+
+    #[test]
+    fn quotes_ascii_text_and_defers_the_rest_to_paste() {
+        assert_eq!(input_text_arg("hello world").as_deref(), Some("'hello%sworld'"));
+        assert_eq!(input_text_arg("it's").as_deref(), Some(r"'it'\''s'"));
+        assert_eq!(input_text_arg("好看"), None);
+        assert_eq!(input_text_arg("100%"), None);
+        assert_eq!(input_text_arg("a\nb"), None);
+        assert_eq!(input_text_arg(""), None);
+    }
+
+    #[test]
+    fn parses_wm_size_prefers_override() {
+        assert_eq!(parse_wm_size("Physical size: 1080x2400"), Some((1080, 2400)));
+        assert_eq!(parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"), Some((720, 1600)));
+    }
+
+    #[test]
+    fn rejects_bad_package_names() {
+        assert!(check_package("com.xingin.xhs").is_ok());
+        assert!(check_package("com.x; reboot").is_err());
+    }
+}

@@ -26,7 +26,19 @@ crates.io 访问慢时可用镜像（仅当次生效）：
 CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse+https://rsproxy.cn/index/ CARGO_REGISTRIES_RSPROXY_INDEX=sparse+https://rsproxy.cn/index/ pnpm tauri dev
 ```
 
-## 架构
-- `src-tauri/src/core/`：与 UI 无关的设备节点逻辑（adb、scrcpy 会话、控制协议、H.264 SPS、存储），后续可拆成独立节点进程支持多主控机
-- `src-tauri/src/server.rs`：本地 WebSocket（随机端口 + 启动令牌），`/video/<serial>` 推 H.264 包，`/control` 收 JSON 控制指令（每条带目标设备列表，即一控多）
+## 架构（Cargo workspace）
+- `crates/loop-device/`：设备层，不依赖 Tauri。adb、scrcpy 会话与控制协议、H.264 SPS、本地 WebSocket（`ws.rs`）、UI 树解析（`uitree.rs`）、`observe`（截图 + UI 树 + 前台 App）与 `act`（点按 / 滑动 / 输入 / 按键 / 启动 / 停止）（`device.rs`）
+- `crates/loop-core/`：领域数据与 SQLite 存储（WAL、版本化迁移 `src/migrations/`）；W1 起放技能运行时、网关、编排
+- `crates/loopd/`：无界面入口。W0 是设备调试命令行：
+  ```bash
+  cargo run -p loopd -- devices
+  cargo run -p loopd -- observe <serial> both --out /tmp/loop-observe
+  cargo run -p loopd -- bench <serial> 10
+  cargo run -p loopd -- act <serial> '{"type":"tap","x":540,"y":1200}'
+  cargo run -p loopd -- probe <serial> 60 60 --package com.xingin.xhs
+  ```
+- `src-tauri/`：桌面端薄壳（命令转发、窗口）
 - `src/lib/stream.ts`：Annex-B → AVCC 转换 + WebCodecs 解码，落后时跳到下一个关键帧
+- 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按
+
+产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md`。

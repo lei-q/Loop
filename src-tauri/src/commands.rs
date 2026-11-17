@@ -1,6 +1,10 @@
-//! Tauri commands: thin wrappers over `core`.
-use crate::core::{adb, scrcpy::SessionManager, store::{DeviceMeta, Store}};
+//! Tauri commands: thin wrappers over `loop-device` and `loop-core`.
+use base64::Engine;
 use futures_util::future::join_all;
+use loop_core::{Store, devices::DeviceMeta};
+use loop_device::adb;
+use loop_device::device::{ActResult, Action, Device, DeviceInfo, ObserveMode, Observation};
+use loop_device::scrcpy::SessionManager;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::State;
@@ -47,7 +51,7 @@ pub struct DeviceView {
 #[tauri::command]
 pub async fn list_devices(state: State<'_, AppState>) -> CmdResult<Vec<DeviceView>> {
     let live = adb::list_devices().await.map_err(err)?;
-    let mut metas = state.store.all().map_err(err)?;
+    let mut metas = state.store.device_metas().map_err(err)?;
     let active = state.mgr.active_serials();
     let mut out: Vec<DeviceView> = live
         .into_iter()
@@ -83,13 +87,13 @@ pub async fn list_devices(state: State<'_, AppState>) -> CmdResult<Vec<DeviceVie
 
 #[tauri::command]
 pub fn save_device_meta(state: State<'_, AppState>, meta: DeviceMeta) -> CmdResult<()> {
-    state.store.upsert(&meta).map_err(err)
+    state.store.upsert_device_meta(&meta).map_err(err)
 }
 
 #[tauri::command]
 pub fn forget_device(state: State<'_, AppState>, serial: String) -> CmdResult<()> {
     state.mgr.stop(&serial);
-    state.store.delete(&serial).map_err(err)
+    state.store.delete_device_meta(&serial).map_err(err)
 }
 
 /// Connect a WiFi/remote/cloud-phone adb address and remember it for auto-reconnect.
@@ -103,12 +107,12 @@ pub async fn connect_remote(state: State<'_, AppState>, addr: String) -> CmdResu
 }
 
 fn remember_remote(state: &AppState, addr: &str) -> CmdResult<()> {
-    let mut meta = state.store.all().map_err(err)?.remove(addr).unwrap_or_else(|| DeviceMeta {
+    let mut meta = state.store.device_metas().map_err(err)?.remove(addr).unwrap_or_else(|| DeviceMeta {
         serial: addr.to_string(),
         ..Default::default()
     });
     meta.remote_addr = Some(addr.to_string());
-    state.store.upsert(&meta).map_err(err)
+    state.store.upsert_device_meta(&meta).map_err(err)
 }
 
 #[tauri::command]
@@ -120,7 +124,7 @@ pub async fn disconnect_remote(addr: String) -> CmdResult<String> {
 #[tauri::command]
 pub async fn enable_wifi(state: State<'_, AppState>, serial: String) -> CmdResult<String> {
     let addr = adb::enable_wifi(&serial).await.map_err(err)?;
-    let metas = state.store.all().map_err(err)?;
+    let metas = state.store.device_metas().map_err(err)?;
     if let Some(old) = metas.get(&serial) {
         let mut m = old.clone();
         m.serial = addr.clone();
@@ -128,7 +132,7 @@ pub async fn enable_wifi(state: State<'_, AppState>, serial: String) -> CmdResul
         if !m.alias.is_empty() {
             m.alias = format!("{} (WiFi)", m.alias);
         }
-        state.store.upsert(&m).map_err(err)?;
+        state.store.upsert_device_meta(&m).map_err(err)?;
     } else {
         remember_remote(&state, &addr)?;
     }
@@ -241,4 +245,35 @@ pub async fn batch_launch(serials: Vec<String>, package: String) -> Vec<BatchRes
 #[tauri::command]
 pub fn adb_location() -> String {
     adb::adb_path().display().to_string()
+}
+
+// ---- observe / act (W0 developer page) -------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserveView {
+    #[serde(flatten)]
+    obs: Observation,
+    /// PNG as base64, so the page can show it with a data URL.
+    screenshot_b64: Option<String>,
+    /// Compact text form of the UI tree (what a model would see).
+    tree_lines: Option<String>,
+}
+
+#[tauri::command]
+pub async fn observe(state: State<'_, AppState>, serial: String, mode: Option<ObserveMode>) -> CmdResult<ObserveView> {
+    let obs = Device::new(serial, state.mgr.clone()).observe(mode.unwrap_or_default()).await;
+    let screenshot_b64 = obs.screenshot.as_ref().map(|p| base64::engine::general_purpose::STANDARD.encode(p));
+    let tree_lines = obs.tree.as_ref().map(|t| t.to_lines());
+    Ok(ObserveView { obs, screenshot_b64, tree_lines })
+}
+
+#[tauri::command]
+pub async fn act(state: State<'_, AppState>, serial: String, action: Action) -> CmdResult<ActResult> {
+    Device::new(serial, state.mgr.clone()).act(&action).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn device_info(state: State<'_, AppState>, serial: String) -> CmdResult<DeviceInfo> {
+    Device::new(serial, state.mgr.clone()).info().await.map_err(err)
 }

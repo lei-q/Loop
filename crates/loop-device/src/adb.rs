@@ -66,6 +66,20 @@ pub async fn run(args: &[&str]) -> Result<String> {
     Ok(stdout)
 }
 
+/// Like [`run`] but returns raw stdout bytes (for `exec-out screencap -p`).
+pub async fn run_bytes(args: &[&str]) -> Result<Vec<u8>> {
+    let out = adb_cmd()
+        .args(args)
+        .output()
+        .await
+        .with_context(|| format!("failed to execute adb at {}", adb_path().display()))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("adb {} failed: {}", args.join(" "), stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
 pub async fn run_serial(serial: &str, args: &[&str]) -> Result<String> {
     let mut full = vec!["-s", serial];
     full.extend_from_slice(args);

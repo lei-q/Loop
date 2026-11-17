@@ -3,6 +3,7 @@ import { api, control, Device, KEY } from "./lib/api";
 import { DeviceScreen } from "./components/DeviceScreen";
 import { BatchPanel } from "./components/BatchPanel";
 import { DeviceEditor } from "./components/DeviceEditor";
+import { ObservePanel } from "./components/ObservePanel";
 import "./App.css";
 
 const QUALITY = {
@@ -25,6 +26,7 @@ export default function App() {
   const [msg, setMsg] = useState("");
   const [editing, setEditing] = useState<Device | null>(null);
   const [filter, setFilter] = useState("");
+  const [observing, setObserving] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -161,6 +163,7 @@ export default function App() {
                   </div>
                   <div className="device-actions">
                     {d.online && <button title="单机操作" onClick={() => setFocus(d.serial)}>⤢</button>}
+                    {d.online && <button title="Observe（截图 + UI 树）" onClick={() => setObserving(d.serial)}>👁</button>}
                     {d.online && d.transport === "usb" && <button title="切换为 WiFi 连接" onClick={() => toWifi(d)}>📶</button>}
                     <button title="编辑" onClick={() => setEditing(d)}>✎</button>
                   </div>
@@ -241,6 +244,8 @@ export default function App() {
       <aside className="right">
         <BatchPanel serials={active} label={(s) => name(byId.get(s)) || s} />
       </aside>
+
+      {observing && <ObservePanel serial={observing} onClose={() => setObserving(null)} />}
 
       {editing && (
         <DeviceEditor

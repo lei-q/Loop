@@ -22,6 +22,43 @@ export interface BatchResult {
   output: string;
 }
 
+export type ObserveMode = "tree" | "screen" | "both";
+
+export interface UiNode {
+  idx: number;
+  parent: number | null;
+  id: string;
+  text: string;
+  desc: string;
+  class: string;
+  bounds: { left: number; top: number; right: number; bottom: number };
+  clickable: boolean;
+  scrollable: boolean;
+}
+
+export interface Observation {
+  serial: string;
+  at: number;
+  screenshotError: string | null;
+  tree: { rotation: number; nodes: UiNode[] } | null;
+  treeError: string | null;
+  foreground: string | null;
+  timings: { screencapMs: number | null; dumpMs: number | null; foregroundMs: number | null; totalMs: number };
+  screenshotB64: string | null;
+  treeLines: string | null;
+}
+
+export type Action =
+  | { type: "tap"; x: number; y: number }
+  | { type: "longPress"; x: number; y: number; ms?: number }
+  | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; ms?: number }
+  | { type: "text"; text: string }
+  | { type: "key"; code: number }
+  | { type: "back" }
+  | { type: "home" }
+  | { type: "launch"; package: string }
+  | { type: "stop"; package: string };
+
 export const api = {
   serverConfig: () => invoke<{ port: number; token: string }>("server_config"),
   listDevices: () => invoke<Device[]>("list_devices"),
@@ -40,6 +77,8 @@ export const api = {
   batchReboot: (serials: string[]) => invoke<BatchResult[]>("batch_reboot", { serials }),
   batchLaunch: (serials: string[], pkg: string) => invoke<BatchResult[]>("batch_launch", { serials, package: pkg }),
   adbLocation: () => invoke<string>("adb_location"),
+  observe: (serial: string, mode: ObserveMode = "both") => invoke<Observation>("observe", { serial, mode }),
+  act: (serial: string, action: Action) => invoke<{ ms: number; via: string | null }>("act", { serial, action }),
 };
 
 let cfg: Promise<{ port: number; token: string }> | null = null;

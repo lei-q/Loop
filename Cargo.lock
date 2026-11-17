@@ -978,11 +978,12 @@ name = "echo-hand"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "env_logger",
  "futures-util",
  "log",
- "rand 0.9.5",
- "rusqlite",
+ "loop-core",
+ "loop-device",
  "serde",
  "serde_json",
  "tauri",
@@ -990,9 +991,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "urlencoding",
 ]
 
 [[package]]
@@ -2227,6 +2225,45 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "loop-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "loop-device"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "log",
+ "quick-xml",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "urlencoding",
+]
+
+[[package]]
+name = "loopd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "loop-device",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "markup5ever"

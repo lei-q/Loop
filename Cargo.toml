@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["src-tauri", "crates/loop-device", "crates/loop-core", "crates/loopd"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+loop-device = { path = "crates/loop-device" }
+loop-core = { path = "crates/loop-core" }
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.30.0"
+tokio-util = "0.7.20"
+futures-util = "0.3.34"
+rand = "0.9"
+urlencoding = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+quick-xml = "0.42"
+base64 = "0.23"
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

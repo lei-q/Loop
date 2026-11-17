@@ -1,0 +1,12 @@
+[package]
+name = "loopd"
+description = "Headless Loop daemon entry (W0: device debugging CLI)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+loop-device.workspace = true
+anyhow.workspace = true
+env_logger.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

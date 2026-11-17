@@ -1,9 +1,8 @@
 mod commands;
-mod core;
-mod server;
 
 use commands::AppState;
-use core::{adb, scrcpy::SessionManager, store::Store};
+use loop_core::Store;
+use loop_device::{adb, scrcpy::SessionManager, ws};
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -22,7 +21,7 @@ pub fn run() {
             let store = Store::open(&app.path().app_data_dir()?.join("echo-hand.db"))?;
 
             let remotes = store.remote_addrs().unwrap_or_default();
-            let info = tauri::async_runtime::block_on(server::start(mgr.clone()))?;
+            let info = tauri::async_runtime::block_on(ws::start(mgr.clone()))?;
             log::info!("ws server on 127.0.0.1:{}", info.port);
 
             // Reconnect remembered WiFi / cloud phones in the background.
@@ -59,6 +58,9 @@ pub fn run() {
             commands::batch_reboot,
             commands::batch_launch,
             commands::adb_location,
+            commands::observe,
+            commands::act,
+            commands::device_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

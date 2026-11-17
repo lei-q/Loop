@@ -1,11 +1,10 @@
-//! Local SQLite store for device metadata (alias, group, tags). Later milestones add
-//! accounts, proxies, tasks and run records here.
+//! adb device metadata (alias, group, tags, remembered remote address).
+//! Kept from the echo-hand prototype; the developer device page still uses it.
+use crate::store::Store;
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Mutex;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,44 +18,9 @@ pub struct DeviceMeta {
     pub remote_addr: Option<String>,
 }
 
-pub struct Store {
-    conn: Mutex<Connection>,
-}
-
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let conn = Connection::open(path)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE IF NOT EXISTS devices (
-               serial      TEXT PRIMARY KEY,
-               alias       TEXT NOT NULL DEFAULT '',
-               group_name  TEXT NOT NULL DEFAULT '',
-               tags        TEXT NOT NULL DEFAULT '[]',
-               note        TEXT NOT NULL DEFAULT '',
-               remote_addr TEXT,
-               updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
-             );",
-        )?;
-        Ok(Self { conn: Mutex::new(conn) })
-    }
-
-    #[cfg(test)]
-    pub fn memory() -> Result<Self> {
-        let s = Self { conn: Mutex::new(Connection::open_in_memory()?) };
-        s.conn.lock().unwrap().execute_batch(
-            "CREATE TABLE devices (serial TEXT PRIMARY KEY, alias TEXT NOT NULL DEFAULT '',
-             group_name TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]',
-             note TEXT NOT NULL DEFAULT '', remote_addr TEXT, updated_at INTEGER NOT NULL DEFAULT 0);",
-        )?;
-        Ok(s)
-    }
-
-    pub fn all(&self) -> Result<HashMap<String, DeviceMeta>> {
-        let conn = self.conn.lock().unwrap();
+    pub fn device_metas(&self) -> Result<HashMap<String, DeviceMeta>> {
+        let conn = self.conn();
         let mut stmt =
             conn.prepare("SELECT serial, alias, group_name, tags, note, remote_addr FROM devices")?;
         let rows = stmt.query_map([], |r| {
@@ -78,8 +42,8 @@ impl Store {
         Ok(map)
     }
 
-    pub fn upsert(&self, m: &DeviceMeta) -> Result<()> {
-        self.conn.lock().unwrap().execute(
+    pub fn upsert_device_meta(&self, m: &DeviceMeta) -> Result<()> {
+        self.conn().execute(
             "INSERT INTO devices (serial, alias, group_name, tags, note, remote_addr, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%s','now'))
              ON CONFLICT(serial) DO UPDATE SET alias=?2, group_name=?3, tags=?4, note=?5,
@@ -89,13 +53,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete(&self, serial: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute("DELETE FROM devices WHERE serial=?1", params![serial])?;
+    pub fn delete_device_meta(&self, serial: &str) -> Result<()> {
+        self.conn().execute("DELETE FROM devices WHERE serial=?1", params![serial])?;
         Ok(())
     }
 
     pub fn remote_addrs(&self) -> Result<Vec<String>> {
-        Ok(self.all()?.into_values().filter_map(|m| m.remote_addr).collect())
+        Ok(self.device_metas()?.into_values().filter_map(|m| m.remote_addr).collect())
     }
 }
 
@@ -108,14 +72,14 @@ mod tests {
         let s = Store::memory().unwrap();
         let mut m = DeviceMeta { serial: "abc".into(), alias: "一号机".into(), ..Default::default() };
         m.tags = vec!["抖音".into()];
-        s.upsert(&m).unwrap();
+        s.upsert_device_meta(&m).unwrap();
         m.group_name = "A组".into();
-        s.upsert(&m).unwrap();
-        let all = s.all().unwrap();
+        s.upsert_device_meta(&m).unwrap();
+        let all = s.device_metas().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all["abc"].group_name, "A组");
         assert_eq!(all["abc"].tags, vec!["抖音".to_string()]);
-        s.delete("abc").unwrap();
-        assert!(s.all().unwrap().is_empty());
+        s.delete_device_meta("abc").unwrap();
+        assert!(s.device_metas().unwrap().is_empty());
     }
 }

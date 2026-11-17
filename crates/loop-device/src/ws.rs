@@ -4,7 +4,7 @@
 //! `/control?token=..`        JSON messages; each carries a list of target serials, which is
 //!                            how "one-to-many" sync control fans a gesture out to many phones.
 
-use crate::core::scrcpy::SessionManager;
+use crate::scrcpy::SessionManager;
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;

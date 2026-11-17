@@ -5,8 +5,8 @@
 //! H.264 packet stream out to any number of viewers. The packets since the latest
 //! keyframe are cached so a newly attached viewer can start decoding immediately.
 
-use super::adb;
-use super::control;
+use crate::adb;
+use crate::control;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -369,7 +369,7 @@ async fn video_reader(mut sock: TcpStream, session: Arc<Session>) {
             sock.read_exact(&mut buf[9..]).await?;
             if is_config {
                 // A new config is sent on rotation; track the frame size for touch mapping.
-                if let Some((w, h)) = super::h264::sps_size(&buf[9..]) {
+                if let Some((w, h)) = crate::h264::sps_size(&buf[9..]) {
                     session.set_size(w as u16, h as u16);
                 }
             }

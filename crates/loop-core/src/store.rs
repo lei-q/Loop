@@ -1,0 +1,138 @@
+//! Local SQLite store (WAL) with forward-only, versioned migrations.
+//!
+//! Each file in `migrations/` is applied once, in order, inside a transaction, and recorded
+//! in `PRAGMA user_version`. Never edit a migration that has shipped; add a new one.
+
+use anyhow::{Context, Result};
+use rusqlite::Connection;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+/// Ordered migrations. Index + 1 is the schema version after applying it.
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_devices", include_str!("migrations/0001_devices.sql")),
+    ("0002_loop_schema", include_str!("migrations/0002_loop_schema.sql")),
+];
+
+pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        Self::init(conn)
+    }
+
+    pub fn memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self> {
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        migrate(&mut conn)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn schema_version(&self) -> Result<u32> {
+        Ok(self.conn().query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    }
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let current: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        let version = i as u32 + 1;
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql).with_context(|| format!("migration {name}"))?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+        log::info!("store migrated to v{version} ({name})");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_fresh_db_to_latest() {
+        let s = Store::memory().unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let tables: Vec<String> = s
+            .conn()
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for t in ["devices", "phone", "persona", "account", "memory", "memory_fts", "skill", "skill_version",
+            "skill_patch", "job", "run", "run_step", "progress", "commit_log", "ask", "draft", "content",
+            "snapshot", "thread", "message", "ledger", "setting"]
+        {
+            assert!(tables.iter().any(|x| x == t), "missing table {t}");
+        }
+    }
+
+    #[test]
+    fn reopening_is_idempotent_and_keeps_data() {
+        let dir = std::env::temp_dir().join(format!("loop-store-{}", std::process::id()));
+        let path = dir.join("t.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.conn().execute("INSERT INTO setting(key, value) VALUES ('theme', '\"dark\"')", []).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let v: String = s.conn().query_row("SELECT value FROM setting WHERE key='theme'", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, "\"dark\"");
+        drop(s);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn upgrades_prototype_db_without_losing_devices() {
+        // A database created by the echo-hand prototype: devices table, user_version 0.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE devices (serial TEXT PRIMARY KEY, alias TEXT NOT NULL DEFAULT '',
+             group_name TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '',
+             remote_addr TEXT, updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+             INSERT INTO devices(serial, alias) VALUES ('10.0.0.2:5555', '一号机');",
+        )
+        .unwrap();
+        let s = Store::init(conn).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(s.device_metas().unwrap()["10.0.0.2:5555"].alias, "一号机");
+    }
+
+    #[test]
+    fn memory_fts_tracks_inserts_and_deletes() {
+        let s = Store::memory().unwrap();
+        let c = s.conn();
+        c.execute_batch(
+            "INSERT INTO persona(id, name) VALUES ('p1', '小鹿');
+             INSERT INTO phone(id, name, region, endpoint) VALUES ('B', '小鹿', 'cn', 'usb:R58M');
+             INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES ('a1', 'B', 'p1', 'xhs', '@小鹿的厨房');
+             INSERT INTO memory(id, account_id, kind, source, text) VALUES ('m1', 'a1', 'rule', 'you', 'never mention price');",
+        )
+        .unwrap();
+        let hit: i64 = c.query_row("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'price'", [], |r| r.get(0)).unwrap();
+        assert_eq!(hit, 1);
+        c.execute("DELETE FROM memory WHERE id='m1'", []).unwrap();
+        let hit: i64 = c.query_row("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'price'", [], |r| r.get(0)).unwrap();
+        assert_eq!(hit, 0);
+    }
+}
