@@ -1,0 +1,69 @@
+[1] LinearLayout (720,1280) focused
+[2] ViewGroup #0_resource_name_obfuscated (720,1316)
+[3] RecyclerView #0_resource_name_obfuscated (720,1316)
+[4] ViewGroup (720,729) click
+[5] TextView "周末想出门透透气，这几个适合放松散步、亲近自然的好去处值得安排：" (720,481)
+[6] TextView "1" (82,608)
+[7] TextView "地坛公园" (684,608)
+[8] TextView "40%人推荐" (1280,607)
+[9] TextView "2" (83,704)
+[10] TextView "香山公园" (685,704)
+[11] TextView "35%人推荐" (1280,703)
+[12] TextView "3" (83,800)
+[13] TextView "朝阳公园" (685,800)
+[14] TextView "35%人推荐" (1280,799)
+[15] TextView "4" (83,896)
+[16] TextView "奥林匹克森林公园" (685,896)
+[17] TextView "30%人推荐" (1280,895)
+[18] TextView "5" (83,992)
+[19] TextView "颐和园" (685,992)
+[20] TextView "30%人推荐" (1280,991)
+[21] ViewGroup (720,972) click
+[22] ViewGroup (720,1113) click
+[23] TextView "ai参考4812人真实经验生成" (303,1113)
+[24] ViewGroup (1329,1113) click
+[25] FrameLayout #0_resource_name_obfuscated (364,1779) click
+[26] TextView #0_resource_name_obfuscated "去吹海风看云海，把周末交给大好河山 趁着最近天气好，带小家伙出门走走啦🎒。古人说…" (364,1985)
+[27] FrameLayout #0_resource_name_obfuscated (1076,1965) click
+[28] TextView #0_resource_name_obfuscated "上海本周（11.16-11.22）活动汇总 新的一周开启！活动上新 帮大家整理了…" (1076,2391)
+[29] RecyclerView #0_resource_name_obfuscated (720,1290)
+[30] FrameLayout (114,1290) click
+[31] TextView #0_resource_name_obfuscated "综合" (114,1289) selected
+[32] FrameLayout (271,1290) click
+[33] TextView #0_resource_name_obfuscated "最新" (271,1289)
+[34] FrameLayout (427,1290) click
+[35] TextView #0_resource_name_obfuscated "上海" (427,1289)
+[36] FrameLayout (583,1290) click
+[37] TextView #0_resource_name_obfuscated "话题" (583,1289)
+[38] FrameLayout (760,1290) click
+[39] TextView #0_resource_name_obfuscated "成都人" (760,1289)
+[40] FrameLayout (979,1290) click
+[41] TextView #0_resource_name_obfuscated "周边推荐" (979,1289)
+[42] FrameLayout (1219,1290) click
+[43] TextView #0_resource_name_obfuscated "广州附近" (1219,1289)
+[44] FrameLayout (1395,1290) click
+[45] TextView #0_resource_name_obfuscated "九月" (1407,1289)
+[46] ViewGroup #0_resource_name_obfuscated (720,216) click
+[47] ViewGroup #0_resource_name_obfuscated (720,150) click
+[48] ImageView #0_resource_name_obfuscated desc="返回" (57,150) click
+[49] View #0_resource_name_obfuscated (762,150)
+[50] TextView #0_resource_name_obfuscated "周末去哪儿" (650,150) click
+[51] ImageView #0_resource_name_obfuscated desc="全部删除" (1165,150) click
+[52] TextView #0_resource_name_obfuscated "搜索" (1308,150) click
+[53] HorizontalScrollView #0_resource_name_obfuscated (578,294) scroll
+[54] ActionBar$Tab (120,294) click selected
+[55] TextView #0_resource_name_obfuscated "全部" (96,293) selected
+[56] ActionBar$Tab (312,294) click
+[57] TextView "用户" (312,293)
+[58] ActionBar$Tab (480,294) click
+[59] TextView "商品" (480,293)
+[60] ActionBar$Tab (648,294) click
+[61] TextView "图片" (648,293)
+[62] ActionBar$Tab (816,294) click
+[63] TextView "视频" (816,293)
+[64] ActionBar$Tab (984,294) click
+[65] TextView "地点" (984,293)
+[66] ActionBar$Tab (1106,294) click
+[67] TextView "群聊" (1124,293)
+[68] LinearLayout #0_resource_name_obfuscated (1274,294) click
+[69] TextView #0_resource_name_obfuscated "问点点" (1324,293)

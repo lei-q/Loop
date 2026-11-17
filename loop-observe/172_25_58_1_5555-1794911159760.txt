@@ -1,0 +1,28 @@
+[1] TextView #0_resource_name_obfuscated "按住提问 有问必答" (701,2313)
+[4] ViewGroup (720,1279) click
+[5] ViewGroup (1117,264) click
+[6] TextView "拍照/上传图片，一问便知" (1117,264)
+[8] FrameLayout #0_resource_name_obfuscated (57,150) click
+[9] ImageView #0_resource_name_obfuscated desc="返回" (81,150)
+[10] LinearLayout #0_resource_name_obfuscated (762,150) click
+[11] EditText #0_resource_name_obfuscated "家常下饭菜" (605,150) click focused
+[12] ImageView #0_resource_name_obfuscated desc="拍照搜索" (1162,150) click
+[13] TextView #0_resource_name_obfuscated "搜索" (1308,150) click
+[15] TextView "历史记录" (669,300)
+[16] ViewGroup (1365,300) click
+[17] ViewGroup (196,420) click
+[18] TextView "周末去哪儿" (196,420)
+[20] TextView "猜你想搜" (675,561)
+[21] ViewGroup (1371,561) click
+[22] ViewGroup (732,669) click
+[23] TextView "家常下饭菜" (160,669)
+[24] ViewGroup (1080,669) click
+[25] TextView "有生活感的文案" (901,669)
+[26] ViewGroup (732,783) click
+[27] TextView "耐看高级美甲" (183,783)
+[28] ViewGroup (1080,783) click
+[29] TextView "小卧室布置灵感" (901,783)
+[30] ViewGroup (732,897) click
+[31] TextView "日常画画素材" (183,897)
+[32] ViewGroup (1080,897) click
+[33] TextView "小众且有创意的礼物" (946,897)

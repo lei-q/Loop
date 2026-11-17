@@ -93,6 +93,7 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     emits: Vec<Vec<Value>>,
     /// The skill switched to ADBKeyboard; switch back when the run ends.
     keyboard_switched: bool,
+    started: Instant,
     /// True while `obs` still reflects the screen (no action since it was taken). Read / if
     /// steps reuse it instead of paying ~2 s for another UI dump.
     fresh: bool,
@@ -105,7 +106,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if let Some(content) = opts.resume.as_ref().and_then(|r| r.get("send")).and_then(|s| s.get("content")) {
             vars.insert("post".into(), content.clone());
         }
-        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, fresh: false }
+        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -243,6 +244,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     /// Poll until any selector matches. Returns (selector index, node) or None on timeout.
     /// A failed UI dump while polling just retries.
+    /// The skill's `max_minutes` has passed: loops wind down.
+    fn out_of_time(&self) -> bool {
+        self.skill.budget.max_minutes.is_some_and(|m| self.started.elapsed().as_secs_f64() >= m * 60.0)
+    }
+
     async fn wait_for(&mut self, sels: &[&Selector], timeout: Duration) -> Result<Option<(usize, Node)>, StepError> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -526,7 +532,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 }
             }
             Step::If(s) => {
-                let hit = if let Some(var) = &s.var {
+                let hit = if let Some(c) = s.chance {
+                    rand::random::<f64>() < c
+                } else if let Some(var) = &s.var {
                     let v = self.render_value(&Value::String(format!("{{{var}}}")));
                     match (&s.equals, s.set) {
                         (Some(want), _) => &v == want || v.as_str().is_some_and(|x| Some(x) == want.as_str()),
@@ -607,6 +615,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 return Ok(Flow::Stop(Outcome::Waiting { ask_id: id, kind: a.kind, reason: title }));
             }
             Step::Commit(c) => return self.commit(c, path, t0).await,
+            Step::Pick(pk) => {
+                let i = (rand::random::<f64>() * pk.from.len() as f64) as usize;
+                let v = self.render_value(&pk.from[i.min(pk.from.len() - 1)]);
+                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, &format!("{} = {}", pk.into, clip(&v.to_string(), 40)), el(t0));
+                self.vars.insert(pk.into.clone(), v);
+            }
             Step::Keyboard(k) => {
                 let action = Action::Keyboard { ime: k.clone() };
                 self.act(&action).await?;
@@ -759,6 +773,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         }
         let result: Result<Option<Outcome>, StepError> = async {
             'outer: loop {
+                if self.out_of_time() {
+                    self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Skip, &format!("到时间了（已处理 {done} 个）"), 0);
+                    break 'outer;
+                }
                 let tree = self.look_retry().await?;
                 let mut next = None;
                 for n in items_sel.find_all(&tree) {
@@ -844,6 +862,13 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let confirmed = !target.is_empty() && (self.opts.confirmed.contains(&target) || self.confirmed_send(&target).is_some());
         let decision = decide_commit(self.opts.trust, confirmed, rand::random::<f64>());
         let commit_id = self.log.commit(&c.kind, &target, &payload, decision.as_str()).map_err(StepError::Other)?;
+        if !decision.allowed() && !c.confirmable {
+            // Small social actions (like / follow) are not worth a confirmation: when the trust
+            // level doesn't allow them, they just don't happen.
+            let _ = self.log.commit_status(&commit_id, "dropped");
+            self.record(path, &c.intent, Method::Auto, json!({ "commit": c.kind, "decision": decision.as_str() }), StepResult::Skip, "没有放行，跳过", el());
+            return Ok(Flow::Next);
+        }
         if !decision.allowed() {
             self.log.draft(&commit_id, &c.kind, &payload).map_err(StepError::Other)?;
             self.record(path, &c.intent, Method::Auto, json!({ "commit": c.kind, "decision": decision.as_str() }), StepResult::Skip, "等你确认", el());
@@ -1025,6 +1050,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             desc: r(&s.desc),
             desc_contains: r(&s.desc_contains),
             desc_regex: s.desc_regex.clone(),
+            label_regex: s.label_regex.clone(),
             class: s.class.clone(),
             clickable: s.clickable,
             scrollable: s.scrollable,

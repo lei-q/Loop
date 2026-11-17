@@ -535,3 +535,69 @@ async fn both_publish_buttons_are_guarded() {
     let (out, _, _, _) = run_skill(&skill, &[post_page()], &NoAgent, RunOptions { resume: Some(post), ..Default::default() }).await;
     assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("网关拒绝")), "{out:?}");
 }
+
+// ---- warm-up (W6) ----
+
+const WARMUP: &str = r#"
+id: t.warmup
+app: com.xingin.xhs
+version: 1
+budget: { steps: 200, max_minutes: 0.02 }
+commits:
+  like: { button: { desc_regex: "^点赞" } }
+steps:
+  - foreach:
+      items: { label_regex: "^笔记 ", clickable: true }
+      max: 50
+      key: "{item.desc}"
+      do:
+        - tap_item: {}
+        - sleep: { time: 200ms }
+        - if:
+            var: like
+            equals: true
+            then:
+              - commit: { kind: like, target: "like|{item.desc}", intent: 点赞, confirmable: false }
+        - back
+  - finish: { result: { ok: true } }
+"#;
+
+fn feed() -> String {
+    let items: Vec<(String, [i32; 4])> = (0..8).map(|i| (format!("笔记 第{i}篇 来自x 3赞"), [0, 300 + i * 200, 700, 480 + i * 200])).collect();
+    let mut nodes: Vec<(&str, &str, [i32; 4], bool)> = items.iter().map(|(d, b)| ("", d.as_str(), *b, true)).collect();
+    nodes.push(("", "点赞 3", [800, 2380, 950, 2460], true));
+    screen(&nodes)
+}
+
+#[tokio::test]
+async fn warmup_browses_until_time_runs_out_and_never_likes_by_default() {
+    let skill = Skill::parse(WARMUP).unwrap();
+    let started = std::time::Instant::now();
+    let (out, actions, store, run) = run_skill(&skill, &[feed()], &NoAgent, RunOptions { trust: Trust::Auto, ..Default::default() }).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "ok": true }) });
+    assert!(started.elapsed().as_secs_f64() < 5.0);
+    assert!(!actions.iter().any(|a| matches!(a, Action::Tap { x: 875, y: 2420 })), "no like without `like: true`");
+    let stopped: i64 = store.conn().query_row("SELECT count(*) FROM run_step WHERE run_id=?1 AND reason LIKE '到时间了%'", [&run], |r| r.get(0)).unwrap();
+    assert_eq!(stopped, 1, "loop stopped by max_minutes, not by running out of items");
+}
+
+#[tokio::test]
+async fn likes_are_skipped_not_drafted_without_trust() {
+    let skill = Skill::parse(WARMUP).unwrap();
+    let mut vars = BTreeMap::new();
+    vars.insert("like".into(), json!(true));
+    let (_, actions, store, _) = run_skill(&skill, &[feed()], &NoAgent, RunOptions { vars: vars.clone(), ..Default::default() }).await;
+    assert!(!actions.iter().any(|a| matches!(a, Action::Tap { x: 875, y: 2420 })));
+    let drafts: i64 = store.conn().query_row("SELECT count(*) FROM draft", [], |r| r.get(0)).unwrap();
+    assert_eq!(drafts, 0, "likes never go to the confirm stream");
+    // With trust auto and like on, the gateway lets the like through.
+    let (_, actions, _, _) = run_skill(&skill, &[feed()], &NoAgent, RunOptions { vars, trust: Trust::Auto, ..Default::default() }).await;
+    assert!(actions.iter().any(|a| matches!(a, Action::Tap { x: 875, y: 2420 })));
+}
+
+#[test]
+fn chance_and_pick_validate() {
+    assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 1.5, then: [] }\n").is_err());
+    assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - pick: { into: t, from: [] }\n").is_err());
+    assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 0.5, then: [ back ] }\n  - pick: { into: t, from: [a, b] }\n").is_ok());
+}

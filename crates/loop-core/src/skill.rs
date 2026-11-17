@@ -55,6 +55,10 @@ pub struct Budget {
     pub steps: u32,
     #[serde(default = "default_vision")]
     pub vision_calls: u32,
+    /// Wall-clock limit for one run. When reached, `foreach` loops stop at their next element
+    /// and the run finishes normally (it is not a failure).
+    #[serde(default)]
+    pub max_minutes: Option<f64>,
 }
 
 fn default_steps() -> u32 {
@@ -66,7 +70,7 @@ fn default_vision() -> u32 {
 
 impl Default for Budget {
     fn default() -> Self {
-        Budget { steps: default_steps(), vision_calls: default_vision() }
+        Budget { steps: default_steps(), vision_calls: default_vision(), max_minutes: None }
     }
 }
 
@@ -117,6 +121,8 @@ pub enum Step {
     /// `keyboard: adb` / `keyboard: restore` (see Action::Keyboard). The runtime restores the
     /// keyboard when the run ends, whatever happened.
     Keyboard(String),
+    /// Pick one value at random into a variable (e.g. a search keyword for this session).
+    Pick(PickStep),
     /// Hand over to the user ("需要你") and stop the run.
     Ask(AskStep),
     /// Irreversible submit, decided by trust level and enforced by the gateway.
@@ -263,6 +269,9 @@ pub struct IfStep {
     /// With `var` only: true when the variable is set and not empty / null.
     #[serde(default)]
     pub set: Option<bool>,
+    /// Random condition: true with this probability (0..1), e.g. like ~1 in 6 notes.
+    #[serde(default)]
+    pub chance: Option<f64>,
     #[serde(default)]
     pub then: Vec<Step>,
     #[serde(default, rename = "else")]
@@ -357,6 +366,13 @@ pub struct AskStep {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct PickStep {
+    pub into: String,
+    pub from: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmStep {
     /// Capability: `reply`.
     pub cap: String,
@@ -387,6 +403,10 @@ pub struct CommitStep {
     /// Proof that the submit worked.
     #[serde(default)]
     pub assert: Option<WaitStep>,
+    /// When the trust level doesn't allow it, put it in the confirm stream (true, default) or
+    /// just skip it (false; for likes / follows).
+    #[serde(default = "yes")]
+    pub confirmable: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -464,6 +484,14 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
                 }
             }
             Step::If(s) => {
+                if let Some(c) = s.chance {
+                    if !(0.0..=1.0).contains(&c) || s.exists.is_some() || s.any.is_some() || s.var.is_some() {
+                        bail!("{p}: if chance must be within 0..1 and used alone");
+                    }
+                    validate_steps(&s.then, &format!("{p}.then"), skill)?;
+                    validate_steps(&s.otherwise, &format!("{p}.else"), skill)?;
+                    continue;
+                }
                 match (&s.exists, &s.any, &s.var) {
                     (Some(e), None, None) => check(e, "exists")?,
                     (None, Some(list), None) if !list.is_empty() => {
@@ -484,6 +512,11 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
             Step::Ask(a) => {
                 if a.keep_going && a.kind.is_human_only() {
                     bail!("{p}: ask of kind {:?} must stop the run (continue: true is not allowed)", a.kind);
+                }
+            }
+            Step::Pick(pk) => {
+                if pk.from.is_empty() {
+                    bail!("{p}: pick needs a non-empty `from`");
                 }
             }
             Step::Keyboard(k) => {

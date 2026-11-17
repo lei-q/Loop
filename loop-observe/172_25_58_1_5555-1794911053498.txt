@@ -1,0 +1,25 @@
+[1] LinearLayout #0_resource_name_obfuscated (720,120) click
+[2] RelativeLayout #0_resource_name_obfuscated (720,156)
+[3] LinearLayout #0_resource_name_obfuscated (135,156)
+[4] ImageView #0_resource_name_obfuscated (60,156) click
+[5] FrameLayout #0_resource_name_obfuscated (180,156)
+[6] TextView #nickNameTV "饭团吃奶酪" (382,155)
+[7] FrameLayout (1183,156) click
+[8] TextView "关注" (1183,156)
+[9] ImageView #moreOperateIV (1353,156) click
+[10] FrameLayout desc="图片,第1张,共1张,双指左划或右划即可查看更多内容" (720,1200)
+[11] RecyclerView #0_resource_name_obfuscated (720,1200)
+[12] FrameLayout #0_resource_name_obfuscated (720,1200)
+[13] FrameLayout #0_resource_name_obfuscated (126,306) click
+[14] TextView #0_resource_name_obfuscated "实况" (132,305)
+[15] FrameLayout #0_resource_name_obfuscated (1371,2091) click
+[16] TextView #0_resource_name_obfuscated "#马路生活节 #鸭马路日记 " (720,2254)
+[17] ViewGroup (247,2358) click
+[18] TextView "活动" (150,2358)
+[19] TextView "马路生活节" (329,2358)
+[20] FrameLayout #0_resource_name_obfuscated (720,2476)
+[21] ViewGroup #0_resource_name_obfuscated (720,2476) click
+[22] TextView #0_resource_name_obfuscated "说点什么..." desc="评论框" (393,2476) click
+[23] LinearLayout #0_resource_name_obfuscated desc="点赞 0" (885,2476) click
+[24] LinearLayout #0_resource_name_obfuscated desc="收藏 0" (1101,2476) click
+[25] LinearLayout #0_resource_name_obfuscated desc="评论 0" (1324,2476) click

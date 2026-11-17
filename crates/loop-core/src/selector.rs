@@ -29,6 +29,9 @@ pub struct Selector {
     pub desc_contains: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desc_regex: Option<String>,
+    /// Matches text OR content-desc (feeds put the card title in either, depending on page).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_regex: Option<String>,
     /// Short (`TextView`) or full class name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
@@ -67,12 +70,13 @@ impl Selector {
             || self.desc.is_some()
             || self.desc_contains.is_some()
             || self.desc_regex.is_some()
+            || self.label_regex.is_some()
             || self.class.is_some()
             || self.clickable.is_some();
         if !has_criterion {
             bail!("selector needs at least one of id/text/text_contains/text_any/text_regex/desc/desc_contains/class");
         }
-        for r in self.text_regex.iter().chain(self.desc_regex.iter()) {
+        for r in self.text_regex.iter().chain(self.desc_regex.iter()).chain(self.label_regex.iter()) {
             Regex::new(r)?;
         }
         if let Some(w) = &self.within {
@@ -81,7 +85,7 @@ impl Selector {
         Ok(())
     }
 
-    fn matches_node(&self, n: &Node, re: Option<&Regex>, dre: Option<&Regex>) -> bool {
+    fn matches_node(&self, n: &Node, re: Option<&Regex>, dre: Option<&Regex>, lre: Option<&Regex>) -> bool {
         if n.bounds.is_empty() {
             return false;
         }
@@ -125,6 +129,11 @@ impl Selector {
                 return false;
             }
         }
+        if let Some(re) = lre {
+            if !(re.is_match(&n.text) || re.is_match(&n.desc)) {
+                return false;
+            }
+        }
         if let Some(c) = &self.class {
             if n.class != *c && n.short_class() != c {
                 return false;
@@ -148,6 +157,7 @@ impl Selector {
     pub fn find_all<'t>(&self, tree: &'t UiTree) -> Vec<&'t Node> {
         let re = self.text_regex.as_deref().and_then(|r| Regex::new(r).ok());
         let dre = self.desc_regex.as_deref().and_then(|r| Regex::new(r).ok());
+        let lre = self.label_regex.as_deref().and_then(|r| Regex::new(r).ok());
         let scope = match &self.within {
             Some(w) => match w.find(tree) {
                 Some(anchor) => Some(anchor.idx),
@@ -158,7 +168,7 @@ impl Selector {
         tree.nodes
             .iter()
             .filter(|n| scope.is_none_or(|a| is_descendant(tree, n.idx, a)))
-            .filter(|n| self.matches_node(n, re.as_ref(), dre.as_ref()))
+            .filter(|n| self.matches_node(n, re.as_ref(), dre.as_ref(), lre.as_ref()))
             .collect()
     }
 

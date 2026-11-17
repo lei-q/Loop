@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod devices;
 pub mod explore;
+pub mod feedback;
 pub mod gateway;
 pub mod memory;
 pub mod orchestrator;
@@ -15,6 +16,7 @@ pub mod schedule;
 pub mod selector;
 pub mod skill;
 pub mod stats;
+pub mod summary;
 pub mod store;
 
 pub use store::Store;

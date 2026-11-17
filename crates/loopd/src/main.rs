@@ -27,6 +27,9 @@
 //! loopd post ok   <draft_id> [--title T] [--body B] [--at HH:MM] [--db PATH]  # confirm + schedule
 //! loopd post list [--db PATH]
 //! loopd post cancel <content_id> [--db PATH]
+//! loopd today    [--db PATH]                                 # 每天早上一句话 (last 24 h)
+//! loopd trace    <run_id> [--db PATH]                        # every step of a run
+//! loopd flag     <run_id> <seq> wrong_place|misread|not_like_me|should_not ["note"] [--db PATH]
 //! loopd serve    [--db PATH] [--agent CMD] [--gap 120-300] [--quiet HH:MM-HH:MM]
 //!                # run the orchestrator: due jobs -> per-phone queues; type `take <serial>` /
 //!                # `give <serial>` on stdin to take over / hand back a phone
@@ -111,6 +114,26 @@ async fn main() -> Result<()> {
             }
         }
         Some("job") => job_cmd(&args[1..], flag("--db")).await?,
+        Some("today") => {
+            let store = open_db(flag("--db"))?;
+            let f = loop_core::summary::facts(&store, 24)?;
+            println!("{}", loop_core::summary::one_line(&f));
+            println!("（24 小时：跑完 {} 次、失败 {} 次，模型花费 ¥{:.4}）", f.runs_done, f.runs_failed, f.cost_cny);
+        }
+        Some("trace") => {
+            let store = open_db(flag("--db"))?;
+            let run = arg(1).context("missing <run_id>")?;
+            for s in loop_core::runlog::trace(&store, run)? {
+                println!("{:>3} {:<6} {:<7} {:>6}ms  {:<28} {}  {}", s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason);
+            }
+        }
+        Some("flag") => {
+            let store = open_db(flag("--db"))?;
+            let (run, seq, reason) = (arg(1).context("run")?, arg(2).context("seq")?.parse()?, arg(3).context("reason")?);
+            let note = arg(4).filter(|a| !a.starts_with("--")).unwrap_or("");
+            let r = loop_core::feedback::flag_step(&store, run, seq, reason, note)?;
+            println!("{}", serde_json::to_string(&r)?);
+        }
         Some("post") => post_cmd(&args[1..], flag("--db"), flag("--agent"), &mirrors).await?,
         Some("drafts") => {
             let store = open_db(flag("--db"))?;
