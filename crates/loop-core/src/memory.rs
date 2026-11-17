@@ -185,31 +185,34 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
     let final_text = edited.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&d.text).to_string();
     let changed = final_text != d.text;
     let comment = d.context["comment"]["text"].as_str().unwrap_or_default().to_string();
-    let c = store.conn();
-    c.execute(
-        "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1",
-        params![draft_id, if changed { "edited" } else { "sent" }, final_text],
-    )?;
-    drop(c);
-    let ex = Example { comment, draft: d.text.clone(), final_text: changed.then(|| final_text.clone()), drop_reason: None };
-    add(store, &d.account_id, "example", "you", &format!("{} → {}", ex.comment, final_text), serde_json::to_value(&ex)?)?;
 
     // Which job / run produced it: the commit's run.
     let (run_id, target): (Option<String>, String) = match &d.commit_id {
         Some(cid) => store.conn().query_row("SELECT run_id, target FROM commit_log WHERE id=?1", params![cid], |r| Ok((r.get(0)?, r.get(1)?)))?,
         None => (None, String::new()),
     };
+    // The job of the run that drafted it; for runs started by hand (no job), the account's
+    // job for the same skill.
     let job: Option<(String, String, i64, String)> = match &run_id {
         Some(r) => store
             .conn()
             .query_row(
-                "SELECT j.id, j.skill_id, j.priority, a.phone_id FROM run r JOIN job j ON j.id=r.job_id JOIN account a ON a.id=j.account_id WHERE r.id=?1",
+                "SELECT j.id, j.skill_id, j.priority, a.phone_id FROM run r
+                 JOIN job j ON j.id = coalesce(r.job_id, (SELECT id FROM job WHERE account_id = r.account_id AND skill_id = r.skill_id LIMIT 1))
+                 JOIN account a ON a.id = j.account_id WHERE r.id=?1",
                 params![r],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?,
         None => None,
     };
+    anyhow::ensure!(job.is_some(), "no job to send this draft with (draft {draft_id})");
+    store.conn().execute(
+        "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1",
+        params![draft_id, if changed { "edited" } else { "sent" }, final_text],
+    )?;
+    let ex = Example { comment, draft: d.text.clone(), final_text: changed.then(|| final_text.clone()), drop_reason: None };
+    add(store, &d.account_id, "example", "you", &format!("{} → {}", ex.comment, final_text), serde_json::to_value(&ex)?)?;
     let send_run = match job {
         Some((job_id, skill_id, priority, phone_id)) => {
             let id = new_id("run");
@@ -345,6 +348,11 @@ mod tests {
         // edited -> streak reset
         let streak: i64 = s.conn().query_row("SELECT agree_streak FROM job WHERE id='j1'", [], |r| r.get(0)).unwrap();
         assert_eq!(streak, 0);
+        // A draft from a run without a job uses the account's job for that skill.
+        s.conn().execute("INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status) VALUES ('r2', 'a1', 'B', 'xhs.reply_comments', 1, 20, 'done')", []).unwrap();
+        draft(&s, "d3", "小李", "好看", "谢谢");
+        s.conn().execute("UPDATE commit_log SET run_id='r2' WHERE id='cd3'", []).unwrap();
+        assert!(confirm(&s, "d3", None).unwrap().send_run.is_some());
     }
 
     #[test]

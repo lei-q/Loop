@@ -70,9 +70,15 @@ async fn main() -> Result<()> {
             bench(&device(1)?, n).await;
         }
         Some("act") => {
-            let action: Action = serde_json::from_str(arg(2).context("missing action json")?)?;
-            let r = device(1)?.act(&action).await?;
-            println!("{}", serde_json::to_string(&r)?);
+            // Several actions in one process (keeps the scrcpy session for pastes alive):
+            // loopd act <serial> '<json>' ['<json>' ...]
+            let d = device(1)?;
+            for raw in args.iter().skip(2).filter(|a| a.starts_with('{')) {
+                let action: Action = serde_json::from_str(raw)?;
+                let r = d.act(&action).await?;
+                println!("{}", serde_json::to_string(&r)?);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
         }
         Some("probe") => {
             let minutes: u64 = arg(2).and_then(|s| s.parse().ok()).context("missing <minutes>")?;
