@@ -13,6 +13,7 @@ import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
 import { Logo } from "./ui/Logo";
 import { flashStage } from "./ui/stage";
+import { FilesSheet } from "./ui/Files";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { Space, SpaceStore } from "./pages/Space";
@@ -20,7 +21,7 @@ import { UpdateDialog, useUpdate } from "./ui/Update";
 
 export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string };
 
-type SheetState = { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
+type SheetState = { kind: "files"; phoneId: string } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
 
 export interface Ctx {
   go: (n: Nav) => void;
@@ -34,6 +35,8 @@ export interface Ctx {
   newTask: (skill?: string, kind?: NewKind) => void;
   addPhone: () => void;
   addAccount: (phoneId?: string) => void;
+  /** 传文件 with a phone */
+  files: (phoneId: string) => void;
 }
 
 // Rail icons: doc/loop.html ICON (22×22, stroke 1.3).
@@ -132,6 +135,7 @@ export default function LoopApp() {
     newTask: (skill, newKind) => setSheet({ kind: "new", skill, newKind }),
     addPhone: () => setSheet({ kind: "phone" }),
     addAccount: (phoneId) => setSheet({ kind: "account", phoneId }),
+    files: (phoneId) => setSheet({ kind: "files", phoneId }),
   };
   const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
   const curSpace = nav.page === "space" ? spaces.catalog.find((c) => c.id === nav.id) : undefined;
@@ -208,6 +212,7 @@ export default function LoopApp() {
         </>
       )}
       {sheet?.kind === "new" && <NewTask ctx={ctx} kind={sheet.newKind} skill={sheet.skill} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "files" && <FilesSheet ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}

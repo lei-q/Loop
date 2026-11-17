@@ -39,7 +39,14 @@ export interface ThreadView { id: string; title: string; sub: string; createdAt:
 export interface ChatAction { kind: "assign" | "open"; skillId: string | null; accountId: string | null; schedule: string | null; page: string | null; label: string; done?: boolean }
 export interface MessageView { id: string; role: "user" | "loop"; text: string; action: ChatAction | null; at: number }
 
+export interface PhoneFile { path: string; name: string; size: number; modified: number; kind: "image" | "video" | "doc" }
+
 export const loop = {
+  filesToPhone: (serial: string, files: string[]) => invoke<string[]>("loop_files_to_phone", { serial, files }),
+  phoneFiles: (serial: string) => invoke<PhoneFile[]>("loop_phone_files", { serial }),
+  filesFromPhone: (serial: string, paths: string[]) => invoke<string[]>("loop_files_from_phone", { serial, paths }),
+  clipToPhone: (serial: string, text: string, paste: boolean) => invoke("loop_clip_to_phone", { serial, text, paste }),
+  clipFromPhone: (serial: string, pressCopy: boolean) => invoke<string | null>("loop_clip_from_phone", { serial, pressCopy }),
   live: () => invoke<LiveView[]>("loop_live"),
   posts: () => invoke<PostRow[]>("loop_posts"),
   calendar: (from: number) => invoke<CalItem[]>("loop_calendar", { from }),

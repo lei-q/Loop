@@ -437,3 +437,12 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .kv { display: flex; justify-content: space-between; font-size: 12.5px; padding: 5px 0; border-top: 1px solid var(--line); }
 .kv span { color: var(--fg3); } .kv b { font-weight: 500; }
 .dock .mini canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.flist { display: grid; gap: 2px; max-height: 340px; overflow: auto; }
+.fi { display: grid; grid-template-columns: 18px 22px 1fr 70px 80px auto; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 9px; cursor: pointer; font-size: 13px; }
+.fi:hover { background: var(--panel2); }
+.fi.on { background: color-mix(in srgb, var(--mint) 10%, transparent); }
+.fi .ck { width: 16px; height: 16px; border-radius: 5px; border: 1px solid var(--line2); display: grid; place-items: center; font-size: 10px; }
+.fi.on .ck { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.fi .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fi .nm small { display: block; font-size: 11px; color: var(--fg3); }
+.phone.drop { box-shadow: 0 0 0 3px var(--mint) !important; }

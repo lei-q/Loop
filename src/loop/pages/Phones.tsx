@@ -3,6 +3,7 @@ import { hhmm, loop, RunView, skillTitle } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
+import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
 
 const START_H = 6, END_H = 24;
 const KIND = (s: string) => (/publish/.test(s) ? "publish" : /reply/.test(s) ? "reply" : /warmup/.test(s) ? "warmup" : "read");
@@ -90,6 +91,8 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
   const taken = p ? ctx.taken.includes(p.id) : false;
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
+  useClipKeys(ctx, p?.serial, taken);
+  useDropToPhone(ctx, p?.serial, taken, stage);
   return (
     <div className="dev">
       <div className="card" style={{ padding: 8 }}>
@@ -108,6 +111,9 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
             <div className="row2" style={{ marginTop: 10 }}>
               <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { await loop.takeover(p.id, !taken); ctx.refresh(); }}>{taken ? "交还给 Loop" : "接管"}</button>
               <button className="btn" onClick={() => ctx.addAccount(p.id)}>＋ 在这部手机上添加账号</button>
+            </div>
+            <div className="row2" style={{ marginTop: 6 }}>
+              {taken && <ClipButtons ctx={ctx} serial={p.serial} phoneId={p.id} />}
             </div>
           </div>
           <div className="card" style={{ padding: "14px 16px", alignSelf: "start" }}>

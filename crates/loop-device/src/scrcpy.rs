@@ -67,6 +67,8 @@ pub struct Session {
     cancel: CancellationToken,
     /// When the last video packet arrived (ms since UNIX epoch), for the stall watchdog.
     last_packet: std::sync::atomic::AtomicI64,
+    /// Phone clipboard changes (text), for phone → computer copy.
+    clipboard_tx: broadcast::Sender<String>,
 }
 
 fn now_ms() -> i64 {
@@ -78,6 +80,27 @@ impl Session {
     /// that broke, can repaint without waiting for the screen to change).
     pub async fn request_keyframe(&self) -> Result<()> {
         self.send(control::reset_video()).await
+    }
+
+    /// Text the phone copies from now on (the phone announces each clipboard change).
+    pub fn clipboard_changes(&self) -> broadcast::Receiver<String> {
+        self.clipboard_tx.subscribe()
+    }
+
+    /// Put text on the phone's clipboard without pasting (computer → phone copy).
+    pub async fn set_clipboard(&self, s: &str) -> Result<()> {
+        let seq = {
+            let mut g = self.clipboard_seq.lock().unwrap();
+            *g += 1;
+            *g
+        };
+        self.send(control::set_clipboard(seq, s)).await
+    }
+
+    /// Ask for the phone's clipboard text; it arrives on `clipboard_changes`. `press_copy`
+    /// first presses COPY on the phone (copies the current selection).
+    pub async fn request_clipboard(&self, press_copy: bool) -> Result<()> {
+        self.send(control::get_clipboard(press_copy)).await
     }
 
     /// Milliseconds since the last video packet.
@@ -253,10 +276,7 @@ impl SessionManager {
         scid: u32,
         port: u16,
     ) -> Result<Arc<Session>> {
-        let args: Vec<String> = vec![
-            "-s".into(),
-            serial.into(),
-            "shell".into(),
+        let server: Vec<String> = vec![
             format!("CLASSPATH={DEVICE_SERVER_PATH}"),
             "app_process".into(),
             "/".into(),
@@ -272,9 +292,22 @@ impl SessionManager {
             format!("max_fps={}", opts.max_fps),
             // Short GOP so new viewers attach fast and the keyframe cache stays small.
             "video_codec_options=i-frame-interval:int=2".into(),
+            // Phone → computer copy reads the clipboard on request (GET_CLIPBOARD). Autosync
+            // (the phone pushing every change) is off: on Android 15 the change listener fires
+            // for the app's own copies and often reads nothing.
             "clipboard_autosync=false".into(),
             "power_off_on_close=false".into(),
         ];
+        // On phones whose adb runs as root (many cloud / dev ROMs), Android 15 refuses
+        // clipboard reads from root claiming to be com.android.shell. Run the server as the
+        // shell user there, so phone → computer copy works; elsewhere run it as usual.
+        let as_shell = adbd_is_root(serial).await;
+        let mut args: Vec<String> = vec!["-s".into(), serial.into(), "shell".into()];
+        if as_shell {
+            args.extend(["su".into(), "shell".into(), "sh".into(), "-c".into(), format!("'{}'", server.join(" "))]);
+        } else {
+            args.extend(server);
+        }
         let mut child = adb::adb_cmd()
             .args(&args)
             .stdout(Stdio::piped())
@@ -342,11 +375,12 @@ impl SessionManager {
             clipboard_seq: Mutex::new(0),
             cancel: cancel.clone(),
             last_packet: std::sync::atomic::AtomicI64::new(now_ms()),
+            clipboard_tx: broadcast::channel(16).0,
         });
 
         let (control_read, control_write) = control.into_split();
         tokio::spawn(control_writer(control_write, control_rx, cancel.clone()));
-        tokio::spawn(drain(control_read, cancel.clone()));
+        tokio::spawn(device_messages(control_read, session.clone()));
         tokio::spawn(video_reader(video, session.clone()));
 
         // Stall watchdog. A still screen sends no packets, which is normal; but when the WiFi
@@ -401,6 +435,17 @@ impl SessionManager {
         });
 
         Ok(session)
+    }
+}
+
+/// Whether `adb shell` runs as root on this phone (and `su shell` is available to drop it).
+async fn adbd_is_root(serial: &str) -> bool {
+    match adb::run_serial(serial, &["shell", "id -u; su shell id -u 2>/dev/null"]).await {
+        Ok(out) => {
+            let mut l = out.lines().map(str::trim);
+            l.next() == Some("0") && l.next() == Some("2000")
+        }
+        Err(_) => false,
     }
 }
 
@@ -468,13 +513,27 @@ async fn control_writer(
     cancel.cancel();
 }
 
-/// Device -> client messages (clipboard, ack) are not used yet; read and discard them.
-async fn drain(mut r: tokio::net::tcp::OwnedReadHalf, cancel: CancellationToken) {
-    let mut buf = [0u8; 4096];
+/// Device -> client messages: the phone's clipboard (sent whenever it changes, since
+/// clipboard_autosync is on) and paste acks.
+async fn device_messages(mut r: tokio::net::tcp::OwnedReadHalf, session: Arc<Session>) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
     loop {
         tokio::select! {
-            n = r.read(&mut buf) => match n { Ok(0) | Err(_) => break, Ok(_) => {} },
-            _ = cancel.cancelled() => break,
+            n = r.read(&mut chunk) => match n {
+                Ok(0) | Err(_) => break,
+                        Ok(n) => { if std::env::var_os("LOOP_CLIP_DEBUG").is_some() { eprintln!("device msg bytes {n}: {:02x?}", &chunk[..n.min(16)]); } buf.extend_from_slice(&chunk[..n]) },
+            },
+            _ = session.cancel.cancelled() => break,
+        }
+        while let Some((msg, used)) = control::parse_device_msg(&buf) {
+            buf.drain(..used);
+            if let control::DeviceMsg::Clipboard(text) = msg {
+                let _ = session.clipboard_tx.send(text);
+            }
+        }
+        if buf.len() > 1 << 20 {
+            buf.clear(); // garbage; resync on the next message
         }
     }
 }

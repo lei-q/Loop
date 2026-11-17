@@ -601,3 +601,114 @@ mod tests {
         assert!(check_package("com.x; reboot").is_err());
     }
 }
+
+/// A file on the phone the user may want on the computer (recent photos, screenshots, downloads).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneFile {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    /// Seconds since the epoch.
+    pub modified: i64,
+    /// image | video | doc
+    pub kind: String,
+}
+
+/// Folders searched for "recent files", newest first.
+const RECENT_DIRS: &[&str] = &["DCIM/Camera", "DCIM/Screenshots", "Pictures/Screenshots", "Pictures", "Download", "Documents", "Movies"];
+
+fn file_kind(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "bmp" => "image",
+        "mp4" | "mov" | "3gp" | "mkv" | "webm" => "video",
+        _ => "doc",
+    }
+}
+
+/// Only plain file names travel through a shell command (no quoting games).
+fn safe_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\'', '"', '`', '$', '\\', '\n']) && name != "." && name != ".."
+}
+
+impl Device {
+    /// Computer → phone: copy files into /sdcard/Download/Loop (photos and videos also show up
+    /// in the gallery). Returns the paths on the phone.
+    pub async fn send_files(&self, files: &[std::path::PathBuf]) -> Result<Vec<String>> {
+        const DIR: &str = "/sdcard/Download/Loop";
+        self.shell(&format!("mkdir -p {DIR}")).await?;
+        let mut out = vec![];
+        for f in files {
+            let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            let name = if safe_name(&name) { name } else { format!("file-{}", out.len() + 1) };
+            let remote = format!("{DIR}/{name}");
+            adb::run_serial(&self.serial, &["push", &f.to_string_lossy(), &remote]).await.with_context(|| format!("push {}", f.display()))?;
+            // Index it so the gallery / file pickers see it right away.
+            let _ = self.shell(&format!("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://{remote}' >/dev/null")).await;
+            out.push(remote);
+        }
+        Ok(out)
+    }
+
+    /// Phone → computer candidates: recent files in the usual folders, newest first.
+    pub async fn recent_files(&self, limit: usize) -> Result<Vec<PhoneFile>> {
+        // toybox stat: size, mtime, name — one per line; folders that don't exist are skipped.
+        let dirs: Vec<String> = RECENT_DIRS.iter().map(|d| format!("/sdcard/{d}")).collect();
+        let cmd = format!(
+            "for d in {}; do [ -d \"$d\" ] && find \"$d\" -maxdepth 2 -type f -mtime -30 -exec stat -c '%s|%Y|%n' {{}} + 2>/dev/null; done",
+            dirs.join(" ")
+        );
+        let out = self.shell(&cmd).await?;
+        let mut files: Vec<PhoneFile> = out
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.trim().splitn(3, '|');
+                let size = p.next()?.parse().ok()?;
+                let modified = p.next()?.parse().ok()?;
+                let path = p.next()?.to_string();
+                let name = path.rsplit('/').next()?.to_string();
+                if name.starts_with('.') {
+                    return None;
+                }
+                Some(PhoneFile { kind: file_kind(&name).into(), path, name, size, modified })
+            })
+            .collect();
+        files.sort_by(|a, b| b.modified.cmp(&a.modified));
+        files.dedup_by(|a, b| a.path == b.path);
+        files.truncate(limit);
+        Ok(files)
+    }
+
+    /// Phone → computer: copy one file from the phone into `dest_dir`; returns the local path.
+    pub async fn pull_file(&self, remote: &str, dest_dir: &std::path::Path) -> Result<std::path::PathBuf> {
+        if !remote.starts_with("/sdcard/") || remote.contains("..") {
+            bail!("only files under /sdcard can be copied");
+        }
+        let name = remote.rsplit('/').next().unwrap_or("file");
+        std::fs::create_dir_all(dest_dir)?;
+        let mut local = dest_dir.join(name);
+        let mut n = 1;
+        while local.exists() {
+            let (stem, ext) = name.rsplit_once('.').map(|(s, e)| (s.to_string(), format!(".{e}"))).unwrap_or((name.to_string(), String::new()));
+            local = dest_dir.join(format!("{stem} ({n}){ext}"));
+            n += 1;
+        }
+        adb::run_serial(&self.serial, &["pull", remote, &local.to_string_lossy()]).await?;
+        Ok(local)
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    #[test]
+    fn kinds_and_names() {
+        assert_eq!(file_kind("a.JPG"), "image");
+        assert_eq!(file_kind("报价.pdf"), "doc");
+        assert_eq!(file_kind("v.mp4"), "video");
+        assert!(safe_name("周报 v2.docx"));
+        assert!(!safe_name("a'b"));
+        assert!(!safe_name(".."));
+    }
+}

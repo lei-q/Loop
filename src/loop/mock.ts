@@ -98,6 +98,9 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, at: now - H },
     { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, at: now - H + 5000 } ],
   loop_chat: (a: any) => ({ threadId: a.threadId || "t1", messageId: "m3", text: "收到", action: null }),
+  loop_phone_files: () => [
+    { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },
+    { path: "/sdcard/Download/报价单.pdf", name: "报价单.pdf", size: 180_000, modified: Math.round(now / 1000) - 86400, kind: "doc" } ],
   list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => {
     // `/?mock&ws=<port>:<token>` connects the mock UI to a running debug app's video server.
     const ws = new URLSearchParams(location.search).get("ws")?.split(":");

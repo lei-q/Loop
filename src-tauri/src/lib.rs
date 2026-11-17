@@ -19,6 +19,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let jar = app
                 .path()
@@ -144,6 +145,11 @@ pub fn run() {
             loop_cmds::loop_delete_thread,
             loop_cmds::loop_action_done,
             loop_cmds::loop_chat,
+            loop_cmds::loop_clip_to_phone,
+            loop_cmds::loop_clip_from_phone,
+            loop_cmds::loop_files_to_phone,
+            loop_cmds::loop_phone_files,
+            loop_cmds::loop_files_from_phone,
             updates::loop_update_check,
             updates::loop_update_confirm,
             updates::loop_update_state,

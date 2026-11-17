@@ -417,3 +417,55 @@ pub async fn loop_chat(state: State<'_, AppState>, thread_id: String, text: Stri
     let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &action).map_err(e)?;
     Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action }))
 }
+
+// ---- 电脑 ↔ 手机 拷贝粘贴 ----
+
+/// Computer → phone: put text on the phone's clipboard; `paste` also pastes it into the
+/// focused field on the phone.
+#[tauri::command]
+pub async fn loop_clip_to_phone(state: State<'_, AppState>, serial: String, text: String, paste: bool) -> R<()> {
+    let s = state.mgr.ensure(&serial).await.map_err(e)?;
+    if paste { s.paste_text(&text).await } else { s.set_clipboard(&text).await }.map_err(e)
+}
+
+/// Phone → computer: the phone's clipboard text. `press_copy` first copies the phone's current
+/// selection (like pressing 复制 there). Returns None if the phone has no text on its clipboard.
+#[tauri::command]
+pub async fn loop_clip_from_phone(state: State<'_, AppState>, serial: String, press_copy: bool) -> R<Option<String>> {
+    let s = state.mgr.ensure(&serial).await.map_err(e)?;
+    let mut rx = s.clipboard_changes();
+    s.request_clipboard(press_copy).await.map_err(e)?;
+    match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await {
+        Ok(Ok(t)) => Ok(Some(t)),
+        _ => Ok(None),
+    }
+}
+
+/// Computer → phone files (images, documents): into /sdcard/Download/Loop, indexed for the
+/// gallery and file pickers.
+#[tauri::command]
+pub async fn loop_files_to_phone(state: State<'_, AppState>, serial: String, files: Vec<String>) -> R<Vec<String>> {
+    let d = loop_device::device::Device::new(serial, state.mgr.clone());
+    let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
+    d.send_files(&files).await.map_err(e)
+}
+
+/// Recent photos, screenshots and downloads on the phone (last 30 days, newest first).
+#[tauri::command]
+pub async fn loop_phone_files(state: State<'_, AppState>, serial: String) -> R<Vec<loop_device::device::PhoneFile>> {
+    let d = loop_device::device::Device::new(serial, state.mgr.clone());
+    d.recent_files(60).await.map_err(e)
+}
+
+/// Phone → computer files: into ~/Downloads/Loop; returns the local paths.
+#[tauri::command]
+pub async fn loop_files_from_phone(app: tauri::AppHandle, state: State<'_, AppState>, serial: String, paths: Vec<String>) -> R<Vec<String>> {
+    use tauri::Manager;
+    let dest = app.path().download_dir().map_err(|x| x.to_string())?.join("Loop");
+    let d = loop_device::device::Device::new(serial, state.mgr.clone());
+    let mut out = vec![];
+    for p in paths {
+        out.push(d.pull_file(&p, &dest).await.map_err(e)?.to_string_lossy().into_owned());
+    }
+    Ok(out)
+}

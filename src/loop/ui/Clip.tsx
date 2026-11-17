@@ -1,0 +1,83 @@
+import React, { useEffect } from "react";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { loop } from "../api";
+import type { Ctx } from "../LoopApp";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { sendToPhone } from "./Files";
+
+/** Computer → phone: paste the computer's clipboard into the focused field on the phone. */
+export async function pasteToPhone(ctx: Ctx, serial: string) {
+  try {
+    const t = await readText();
+    if (!t) return ctx.toast("电脑剪贴板里没有文字", true);
+    await loop.clipToPhone(serial, t, true);
+    ctx.toast(`已粘贴到手机 · ${t.length} 个字`);
+  } catch (e) {
+    ctx.toast(String(e), true);
+  }
+}
+
+/** Phone → computer: copy the phone's selection (or what it last copied) to the computer. */
+export async function copyFromPhone(ctx: Ctx, serial: string) {
+  try {
+    const t = (await loop.clipFromPhone(serial, true)) ?? (await loop.clipFromPhone(serial, false));
+    if (!t) return ctx.toast("手机剪贴板里没有文字：先在手机上选中或复制", true);
+    await writeText(t);
+    ctx.toast(`已复制到电脑 · ${t.length > 24 ? t.slice(0, 24) + "…" : t}`);
+  } catch (e) {
+    ctx.toast(String(e), true);
+  }
+}
+
+/**
+ * While the user has taken over a phone: ⌘V / Ctrl V pastes the computer's clipboard into it,
+ * ⌘C / Ctrl C copies the phone's selection to the computer. Ignored while typing in a field.
+ */
+export function useClipKeys(ctx: Ctx, serial: string | undefined, active: boolean) {
+  useEffect(() => {
+    if (!serial || !active) return;
+    const k = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
+      if (window.getSelection()?.toString()) return; // copying text from Loop itself
+      const key = e.key.toLowerCase();
+      if (key === "v") { e.preventDefault(); pasteToPhone(ctx, serial); }
+      if (key === "c") { e.preventDefault(); copyFromPhone(ctx, serial); }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [serial, active]);
+}
+
+/**
+ * While taking over: files dropped onto the window go to that phone (images also land in its
+ * gallery). `stage` gets a highlight while files hover.
+ */
+export function useDropToPhone(ctx: Ctx, serial: string | undefined, active: boolean, stage?: React.RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    if (!serial || !active) return;
+    let un: Promise<() => void>;
+    try {
+      un = getCurrentWebview().onDragDropEvent((ev) => {
+      const t = ev.payload.type;
+      stage?.current?.classList.toggle("drop", t === "over" || t === "enter");
+      if (t === "drop" && ev.payload.paths.length) sendToPhone(ctx, serial, ev.payload.paths);
+    });
+    } catch {
+      return; // not inside the app window (dev preview): no file drop
+    }
+    return () => { un.then((f) => f()).catch(() => {}); stage?.current?.classList.remove("drop"); };
+  }, [serial, active]);
+}
+
+/** The two buttons, for a phone being taken over. */
+export function ClipButtons({ ctx, serial, phoneId }: { ctx: Ctx; serial: string; phoneId?: string }) {
+  return (
+    <>
+      {phoneId && <button className="btn sm gh" title="图片、视频、文档：拖到手机画面上，或在这里选" onClick={() => ctx.files(phoneId)}>传文件</button>}
+      <button className="btn sm gh" title="⌘V：把电脑剪贴板粘贴到手机正在输入的地方" onClick={() => pasteToPhone(ctx, serial)}>粘贴到手机 ⌘V</button>
+      <button className="btn sm gh" title="⌘C：把手机上选中（或刚复制）的文字复制到电脑" onClick={() => copyFromPhone(ctx, serial)}>复制到电脑 ⌘C</button>
+    </>
+  );
+}

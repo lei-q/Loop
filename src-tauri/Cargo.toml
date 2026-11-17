@@ -37,3 +37,4 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tauri-plugin-clipboard-manager = "2"

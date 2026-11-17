@@ -4,6 +4,7 @@ import { AccountDetail, AccountView, ago, fans, hhmm, loop, signed, skillTitle, 
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
+import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
 
 const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "它在做的事"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
@@ -75,10 +76,12 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (stage.current ? registerStage(a.phoneId, stage.current) : undefined), [a.phoneId]);
   const taken = ctx.taken.includes(a.phoneId);
+  useClipKeys(ctx, phoneSerial, taken);
+  useDropToPhone(ctx, phoneSerial, taken, stage);
   const toggle = async () => {
     try {
       await loop.takeover(a.phoneId, !taken);
-      ctx.toast(taken ? "已交还给 Loop · 它从安全点继续" : "你在接管：直接在画面上点和滑，右键返回");
+      ctx.toast(taken ? "已交还给 Loop · 它从安全点继续" : "你在接管：直接在画面上点和滑，右键返回；⌘V 粘贴到手机，⌘C 复制回电脑");
       ctx.refresh();
     } catch (e) { ctx.toast(String(e), true); }
   };
@@ -90,6 +93,7 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
           <button className={`btn sm ${taken ? "pri" : "or"}`} onClick={toggle}>{taken ? "交还给 Loop" : "接管"}</button>
           {d.runs.length > 0 && <button className="btn sm" onClick={() => ctx.trace(d.runs[d.runs.length - 1].id)}>看每一步</button>}
         </div>
+        {taken && phoneSerial && <div className="row2" style={{ marginTop: 6 }}><ClipButtons ctx={ctx} serial={phoneSerial} phoneId={a.phoneId} /></div>}
       </div>
       <div style={{ display: "grid", gap: 16, alignContent: "start" }}>
         <div className="kpis">

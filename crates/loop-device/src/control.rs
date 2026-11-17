@@ -6,6 +6,7 @@ pub const TYPE_INJECT_TEXT: u8 = 1;
 pub const TYPE_INJECT_TOUCH: u8 = 2;
 pub const TYPE_INJECT_SCROLL: u8 = 3;
 pub const TYPE_BACK_OR_SCREEN_ON: u8 = 4;
+pub const TYPE_GET_CLIPBOARD: u8 = 8;
 pub const TYPE_SET_CLIPBOARD: u8 = 9;
 /// scrcpy ≥ 3.0: restart the encoder, which sends a new config + keyframe.
 pub const TYPE_RESET_VIDEO: u8 = 17;
@@ -105,7 +106,19 @@ pub fn set_clipboard_paste(sequence: u64, s: &str) -> Vec<u8> {
     b
 }
 
-/// Back, or wake the screen if it is off.
+/// Set the device clipboard without pasting (computer → phone copy).
+pub fn set_clipboard(sequence: u64, s: &str) -> Vec<u8> {
+    let mut b = set_clipboard_paste(sequence, s);
+    b[9] = 0;
+    b
+}
+
+/// Ask the phone for its clipboard (answered with a clipboard device message while autosync
+/// is off). `press_copy` presses COPY first (copy_key 1).
+pub fn get_clipboard(press_copy: bool) -> Vec<u8> {
+    vec![TYPE_GET_CLIPBOARD, press_copy as u8]
+}
+
 pub fn reset_video() -> Vec<u8> {
     vec![TYPE_RESET_VIDEO]
 }
@@ -125,6 +138,8 @@ mod tests {
         assert_eq!(keycode(ACTION_DOWN, keycode::HOME).len(), 14);
         assert_eq!(text("ab").len(), 7);
         assert_eq!(set_clipboard_paste(1, "你好").len(), 14 + 6);
+        assert_eq!(set_clipboard(1, "a")[9], 0);
+        assert_eq!(set_clipboard_paste(1, "a")[9], 1);
     }
 
     #[test]
@@ -135,5 +150,55 @@ mod tests {
         assert_eq!(&m[10..14], &100i32.to_be_bytes());
         assert_eq!(&m[18..20], &720u16.to_be_bytes());
         assert_eq!(&m[22..24], &0xffffu16.to_be_bytes());
+    }
+}
+
+/// Device → computer messages (scrcpy v3: app/src/device_msg.c).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeviceMsg {
+    Clipboard(String),
+    AckClipboard(u64),
+    Other,
+}
+
+/// Parse one device message from the front of `buf`. Returns the message and its length, or
+/// `None` if more bytes are needed.
+pub fn parse_device_msg(buf: &[u8]) -> Option<(DeviceMsg, usize)> {
+    let t = *buf.first()?;
+    match t {
+        0 => {
+            let len = u32::from_be_bytes(buf.get(1..5)?.try_into().ok()?) as usize;
+            let text = buf.get(5..5 + len)?;
+            Some((DeviceMsg::Clipboard(String::from_utf8_lossy(text).into_owned()), 5 + len))
+        }
+        1 => {
+            let seq = u64::from_be_bytes(buf.get(1..9)?.try_into().ok()?);
+            Some((DeviceMsg::AckClipboard(seq), 9))
+        }
+        2 => {
+            // UHID output: id u16, size u16, data
+            let size = u16::from_be_bytes(buf.get(3..5)?.try_into().ok()?) as usize;
+            buf.get(5..5 + size)?;
+            Some((DeviceMsg::Other, 5 + size))
+        }
+        _ => Some((DeviceMsg::Other, buf.len())),
+    }
+}
+
+#[cfg(test)]
+mod device_msg_tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_message() {
+        let mut b = vec![0u8];
+        b.extend_from_slice(&6u32.to_be_bytes());
+        b.extend_from_slice("你好".as_bytes());
+        b.push(1);
+        assert_eq!(parse_device_msg(&b), Some((DeviceMsg::Clipboard("你好".into()), 11)));
+        assert_eq!(parse_device_msg(&b[..7]), None, "incomplete");
+        let mut a = vec![1u8];
+        a.extend_from_slice(&7u64.to_be_bytes());
+        assert_eq!(parse_device_msg(&a), Some((DeviceMsg::AckClipboard(7), 9)));
     }
 }
