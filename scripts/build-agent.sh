@@ -8,6 +8,7 @@ case "$TRIPLE" in
   aarch64-apple-darwin) BT=bun-darwin-arm64 ;;
   x86_64-apple-darwin) BT=bun-darwin-x64 ;;
   x86_64-pc-windows-msvc) BT=bun-windows-x64 ;;
+  aarch64-pc-windows-msvc) BT=bun-windows-arm64 ;; # needs Bun >= 1.4
   *) echo "unsupported target $TRIPLE" >&2; exit 1 ;;
 esac
 EXT=""; [ "${TRIPLE#*windows}" != "$TRIPLE" ] && EXT=".exe"

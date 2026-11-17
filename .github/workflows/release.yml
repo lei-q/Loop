@@ -1,0 +1,158 @@
+# Installers for macOS and Windows, each for Apple silicon / ARM64 and Intel / x64.
+#   - Push a tag like v0.1.0 → builds all four and publishes a draft GitHub Release.
+#   - Run manually (Actions → Release → Run workflow) → builds all four as downloadable artifacts.
+#
+# Signing is optional. Without secrets the mac app is ad-hoc signed (first launch: right-click → Open)
+# and the Windows installer is unsigned (SmartScreen warns). Add these repository secrets to sign:
+#   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#   APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID   → signed + notarized .dmg
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BUN_VERSION: 1.4.4 # >= 1.4 is needed to compile the model process for Windows ARM64
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - name: macOS x64
+            os: macos-14
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          - name: Windows arm64
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
+            bundles: nsis # WiX (msi) cannot build ARM64 installers
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build model process (loop-agent)
+        run: sh scripts/build-agent.sh ${{ matrix.target }}
+
+      - name: Version from tag
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+          else
+            v="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "{\"version\":\"$v\"}" > "$RUNNER_TEMP/version.json"
+
+      - name: Mac signing (certificate if provided, else ad-hoc)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for k in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              v="${!k}"; [ -n "$v" ] && { echo "::add-mask::$v"; echo "$k=$v" >> "$GITHUB_ENV"; }
+            done
+            echo "signing with the Developer ID certificate"
+          else
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "no certificate: ad-hoc signing"
+          fi
+
+      - name: Build installer
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "$RUNNER_TEMP/version.json" --ci
+
+      - name: Collect installers
+        run: |
+          v=${{ steps.version.outputs.version }}
+          d=target/${{ matrix.target }}/release/bundle
+          mkdir -p out
+          case "${{ matrix.target }}" in
+            aarch64-apple-darwin) cp "$d"/dmg/*.dmg "out/Loop_${v}_macos_arm64.dmg" ;;
+            x86_64-apple-darwin)  cp "$d"/dmg/*.dmg "out/Loop_${v}_macos_x64.dmg" ;;
+            x86_64-pc-windows-msvc)
+              cp "$d"/nsis/*.exe "out/Loop_${v}_windows_x64-setup.exe"
+              cp "$d"/msi/*.msi "out/Loop_${v}_windows_x64.msi" ;;
+            aarch64-pc-windows-msvc) cp "$d"/nsis/*.exe "out/Loop_${v}_windows_arm64-setup.exe" ;;
+          esac
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loop-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Draft GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: out/*
+          body: |
+            | 系统 | 文件 |
+            |---|---|
+            | macOS（Apple 芯片 M1–M4） | `Loop_*_macos_arm64.dmg` |
+            | macOS（Intel） | `Loop_*_macos_x64.dmg` |
+            | Windows 10/11（x64） | `Loop_*_windows_x64-setup.exe`（或 `.msi`） |
+            | Windows 11（ARM） | `Loop_*_windows_arm64-setup.exe` |
+
+            未签名的版本：mac 首次打开请右键 →「打开」；Windows 若提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
+            手机需要电脑上装有 adb（Android platform-tools）。
