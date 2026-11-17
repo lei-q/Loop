@@ -12,7 +12,7 @@
 - **脚本能力**：`llm`（调模型）、`next`（跳过这一条）、`if var`（按变量判断）、不阻塞的 `ask`（「只能由你」类不允许）、`commit.prepare`（只有放行后才打开回复框、输入）、`keyboard: adb / restore`、`read above_item`、`item.above* / item.author`（读同一张卡片里的文字和可点击的昵称）。
 - **通知轮询**：每分钟读一次手机通知（不碰屏幕），有新评论通知就把回评论任务提前到现在。
 - **回评论脚本** `skills/xhs/reply_comments.yaml`（v2）。
-- 测试：Rust 73 个（loop-core 59、loop-device 14），agent 16 个，全部通过。
+- 测试：Rust 73 个（loop-core 59、loop-device 14），agent 14 个，全部通过。
 
 ## 真机结果
 测试评论：「薯条🍟」在「树语」的笔记下留了「这么近那么美」和「[微笑R]×3」。人设（测试用）：「记录孩子和生活的日常，语气温柔随和」，底线「不露脸、不聊价格和购买」。
