@@ -174,6 +174,12 @@ impl Device {
         tokio::time::timeout(DUMP_TIMEOUT, fut).await.map_err(|_| anyhow!("uiautomator dump timed out"))?
     }
 
+    /// Posted notifications (from `dumpsys notification --noredact`), optionally for one app.
+    pub async fn notifications(&self, package: Option<&str>) -> Result<Vec<Notice>> {
+        let out = self.shell("dumpsys notification --noredact").await?;
+        Ok(parse_notifications(&out).into_iter().filter(|n| package.is_none_or(|p| n.package == p)).collect())
+    }
+
     /// Focused window as `package/activity`, if any.
     pub async fn foreground(&self) -> Result<Option<String>> {
         let out = self.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'").await.unwrap_or_default();
@@ -280,6 +286,72 @@ impl Device {
     }
 }
 
+/// One posted notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub key: String,
+    pub package: String,
+    /// Post time in ms (`when=`).
+    pub when: i64,
+    pub title: String,
+    pub text: String,
+}
+
+/// Parse `dumpsys notification --noredact`. Each record starts with `NotificationRecord(` and
+/// carries `pkg=`, `key=`, `when=` and an `extras={ android.title=String (…) … }` block.
+pub fn parse_notifications(out: &str) -> Vec<Notice> {
+    let mut list = vec![];
+    let mut cur: Option<Notice> = None;
+    let value = |l: &str, k: &str| -> Option<String> {
+        let i = l.find(k)? + k.len();
+        let rest = &l[i..];
+        let rest = rest.strip_prefix("String (").or_else(|| rest.strip_prefix("SpannableString (")).unwrap_or(rest);
+        Some(rest.trim_end().trim_end_matches(')').to_string())
+    };
+    for line in out.lines() {
+        let l = line.trim();
+        if l.starts_with("NotificationRecord(") {
+            if let Some(n) = cur.take() {
+                list.push(n);
+            }
+            let mut n = Notice::default();
+            for tok in l.split_whitespace() {
+                if let Some(p) = tok.strip_prefix("pkg=") {
+                    n.package = p.to_string();
+                } else if let Some(k) = tok.strip_prefix("key=") {
+                    n.key = k.trim_end_matches(':').to_string();
+                }
+            }
+            cur = Some(n);
+            continue;
+        }
+        let Some(n) = cur.as_mut() else { continue };
+        if n.when == 0 {
+            if let Some(w) = l.strip_prefix("when=") {
+                n.when = w.split('/').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            }
+        }
+        if n.title.is_empty() {
+            if let Some(t) = value(l, "android.title=") {
+                n.title = t;
+            }
+        }
+        if n.text.is_empty() {
+            if let Some(t) = value(l, "android.text=") {
+                n.text = t;
+            }
+        }
+    }
+    if let Some(n) = cur {
+        list.push(n);
+    }
+    // dumpsys lists each record twice (by section); keep one per key.
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|n| seen.insert(n.key.clone()));
+    list
+}
+
 fn check_package(p: &str) -> Result<()> {
     if p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
         bail!("invalid package name: {p:?}");
@@ -363,6 +435,34 @@ mod tests {
     fn parses_wm_size_prefers_override() {
         assert_eq!(parse_wm_size("Physical size: 1080x2400"), Some((1080, 2400)));
         assert_eq!(parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"), Some((720, 1600)));
+    }
+
+    #[test]
+    fn parses_notifications() {
+        let out = "  Notification List:
+    NotificationRecord(0x01: pkg=com.xingin.xhs user=UserHandle{0} id=7 tag=null importance=4 key=0|com.xingin.xhs|7|null|10234: Notification(channel=comment))
+      uid=10234 userId=0
+      notification=
+            when=1794900000000/1794900000000
+            extras={
+                android.title=String (阿花评论了你的笔记)
+                android.text=String (好可爱，求教程)
+            }
+    NotificationRecord(0x02: pkg=android user=UserHandle{-1} id=19 tag=null importance=2 key=-1|android|19|null|1000: Notification(channel=X))
+            when=1/1
+            extras={
+                android.title=String (配置键盘)
+            }
+  mEnqueuedNotifications:
+    NotificationRecord(0x01: pkg=com.xingin.xhs user=UserHandle{0} id=7 tag=null importance=4 key=0|com.xingin.xhs|7|null|10234: Notification(channel=comment))
+";
+        let n = parse_notifications(out);
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].package, "com.xingin.xhs");
+        assert_eq!(n[0].when, 1794900000000);
+        assert_eq!(n[0].title, "阿花评论了你的笔记");
+        assert_eq!(n[0].text, "好可爱，求教程");
+        assert_eq!(n[1].title, "配置键盘");
     }
 
     #[test]

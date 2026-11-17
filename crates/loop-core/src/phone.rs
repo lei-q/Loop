@@ -2,7 +2,7 @@
 //! phones; tests use a scripted fake, so the runtime is testable without hardware.
 
 use anyhow::Result;
-use loop_device::device::{ActResult, Action, Device, ObserveMode, Observation};
+use loop_device::device::{ActResult, Action, Device, Notice, ObserveMode, Observation};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -12,6 +12,10 @@ pub trait Phone: Send + Sync {
     fn serial(&self) -> &str;
     fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation>;
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>>;
+    /// Posted notifications for an app. Read-only, does not touch the screen.
+    fn notifications<'a>(&'a self, _package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
+        Box::pin(async { Ok(vec![]) })
+    }
 }
 
 impl Phone for Device {
@@ -24,6 +28,9 @@ impl Phone for Device {
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
         Box::pin(Device::act(self, action))
     }
+    fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
+        Box::pin(Device::notifications(self, Some(package)))
+    }
 }
 
 impl Phone for Box<dyn Phone> {
@@ -35,5 +42,8 @@ impl Phone for Box<dyn Phone> {
     }
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
         (**self).act(action)
+    }
+    fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
+        (**self).notifications(package)
     }
 }

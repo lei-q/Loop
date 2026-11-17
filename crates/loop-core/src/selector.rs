@@ -214,6 +214,25 @@ pub fn tap_target(tree: &UiTree, idx: usize) -> Option<&Node> {
     }
 }
 
+/// Labelled nodes above `item` (closest first) whose top is within `max_dy` px of the item's
+/// top. Used to read the text of the card a button belongs to.
+pub fn labels_above<'t>(tree: &'t UiTree, item: &Node, max_dy: i32) -> Vec<&'t Node> {
+    let top = item.bounds.top;
+    let mut v: Vec<&Node> = tree
+        .nodes
+        .iter()
+        .filter(|n| !n.bounds.is_empty() && !n.text.trim().is_empty() && n.bounds.bottom <= top + 4 && top - n.bounds.top <= max_dy)
+        .collect();
+    v.sort_by_key(|n| (top - n.bounds.bottom, n.bounds.left));
+    v
+}
+
+/// The clickable label farthest above `item` within the card: on comment / notification
+/// cards that is the author's nickname (tags like「你的粉丝」on the same line are not clickable).
+pub fn author_above<'t>(tree: &'t UiTree, item: &Node, max_dy: i32) -> Option<&'t Node> {
+    labels_above(tree, item, max_dy).into_iter().filter(|n| n.clickable).last()
+}
+
 /// Deepest visible node containing the point, preferring clickable ones. Used by the gateway to
 /// know what a tap at (x, y) will hit.
 pub fn node_at(tree: &UiTree, x: i32, y: i32) -> Option<&Node> {
@@ -416,5 +435,32 @@ mod tests {
         let row = UiTree::parse(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.LinearLayout" package="p" content-desc="" clickable="true" bounds="[0,1400][1080,1550]"><node text="应用" class="android.widget.TextView" package="p" content-desc="" bounds="[200,1420][500,1480]" /></node></hierarchy>"#).unwrap();
         assert_eq!(Selector::suggest(&row.nodes[0]), None);
         assert_eq!(Selector::suggest_in(&row, &row.nodes[0]), Some(Selector::text("应用")));
+    }
+}
+
+#[cfg(test)]
+mod xhs_comments {
+    use super::*;
+
+    /// Shape of Xiaohongshu's「收到的评论和@」card, from the real dump (2026-11-17).
+    #[test]
+    fn labels_above_reply_button() {
+        let xml = r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="com.xingin.xhs" content-desc="" bounds="[0,0][1440,2560]">
+<node text="薯条🍟" class="android.widget.TextView" package="p" content-desc="" clickable="true" bounds="[200,270][346,332]" />
+<node text="你的粉丝" class="android.widget.TextView" package="p" content-desc="" bounds="[380,280][502,322]" />
+<node text="评论了你的笔记" class="android.widget.TextView" package="p" content-desc="" bounds="[200,355][442,401]" />
+<node text="4分钟前" class="android.widget.TextView" package="p" content-desc="" bounds="[470,355][598,401]" />
+<node text="这么近那么美" class="android.widget.TextView" package="p" content-desc="" bounds="[200,410][442,460]" />
+<node text="回复" class="android.widget.TextView" package="p" content-desc="" bounds="[280,525][350,573]" />
+<node text="赞" class="android.widget.TextView" package="p" content-desc="" bounds="[490,525][536,573]" />
+</node></hierarchy>"#;
+        let t = UiTree::parse(xml).unwrap();
+        let reply = Selector::text("回复").find(&t).unwrap();
+        let above: Vec<&str> = labels_above(&t, reply, 300).iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(above[0], "这么近那么美");
+        assert_eq!(&above[1..3], &["评论了你的笔记", "4分钟前"]);
+        assert!(above.contains(&"薯条🍟"));
+        // The nickname is clickable; the「你的粉丝」tag next to it is not.
+        assert_eq!(author_above(&t, reply, 300).unwrap().text, "薯条🍟");
     }
 }

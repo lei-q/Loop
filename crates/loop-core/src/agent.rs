@@ -92,6 +92,10 @@ pub fn model_image(png: &[u8]) -> Result<(Vec<u8>, f64)> {
 
 pub trait Agent: Send + Sync {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>>;
+    /// Any other capability (`reply`, `caption`, ...): JSON in, JSON out.
+    fn call<'a>(&'a self, method: &'a str, _params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+        Box::pin(async move { Err(anyhow!("model capability `{method}` is not available")) })
+    }
 }
 
 /// No model configured: the fallback reports "not found" and the step fails normally.
@@ -100,6 +104,18 @@ pub struct NoAgent;
 impl<T: Agent + ?Sized> Agent for &T {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
         (**self).locate(req)
+    }
+    fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+        (**self).call(method, params)
+    }
+}
+
+impl<T: Agent + ?Sized> Agent for Box<T> {
+    fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
+        (**self).locate(req)
+    }
+    fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+        (**self).call(method, params)
     }
 }
 
@@ -204,15 +220,21 @@ pub mod sidecar {
     impl Agent for Sidecar {
         fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
             Box::pin(async move {
-                let v = self.call("locate", serde_json::to_value(req)?).await?;
+                let v = Sidecar::call(self, "locate", serde_json::to_value(req)?).await?;
                 Ok(serde_json::from_value(v).context("bad locate result")?)
             })
+        }
+        fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+            Box::pin(Sidecar::call(self, method, params))
         }
     }
 
     impl Agent for Arc<Sidecar> {
         fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
-            (**self).locate(req)
+            Agent::locate(&**self, req)
+        }
+        fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+            Agent::call(&**self, method, params)
         }
     }
 }

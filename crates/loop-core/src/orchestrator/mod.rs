@@ -38,6 +38,14 @@ pub const PRIO_READ: i64 = 30;
 pub const PRIO_WARMUP: i64 = 40;
 
 pub const MAX_ATTEMPTS: i64 = 3;
+/// How often to read notifications (dumpsys is cheap and does not touch the UI).
+pub const NOTICE_POLL_MS: i64 = 60_000;
+
+/// Notification that means someone commented on / replied to / mentioned the account.
+pub fn is_comment_notice(title: &str, text: &str) -> bool {
+    let t = format!("{title} {text}");
+    ["评论", "回复", "@了你", "提到了你", "comment", "replied", "mentioned"].iter().any(|w| t.contains(w))
+}
 pub const FAILS_TO_PAUSE: i64 = 3;
 const RETRY_DELAYS_MS: [i64; 2] = [60_000, 300_000];
 
@@ -112,6 +120,8 @@ pub struct Orchestrator<A: Agent + 'static> {
     gap_until: Mutex<HashMap<String, (i64, Option<String>)>>,
     events: Mutex<Vec<Event>>,
     skills: Mutex<HashMap<String, Arc<Skill>>>,
+    /// Newest comment-notification time seen per reply job.
+    notice_seen: Mutex<HashMap<String, i64>>,
 }
 
 impl<A: Agent + 'static> Orchestrator<A> {
@@ -126,6 +136,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             gap_until: Mutex::default(),
             events: Mutex::default(),
             skills: Mutex::default(),
+            notice_seen: Mutex::default(),
         })
     }
 
@@ -467,6 +478,54 @@ impl<A: Agent + 'static> Orchestrator<A> {
         Ok(())
     }
 
+    /// Poll each idle phone's notifications (cheap, does not touch the screen). A new
+    /// comment / @ notification from the app pulls that phone's reply job forward to now.
+    pub async fn poll_notifications(&self) -> Result<()> {
+        let jobs: Vec<(String, String, String, String)> = {
+            let c = self.store.conn();
+            let mut stmt = c.prepare(
+                "SELECT j.id, a.phone_id, p.endpoint, j.skill_id FROM job j JOIN account a ON a.id = j.account_id
+                 JOIN phone p ON p.id = a.phone_id
+                 WHERE j.enabled = 1 AND a.status != 'paused' AND j.skill_id LIKE '%reply_comments'",
+            )?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
+        };
+        for (job_id, phone_id, endpoint, skill_id) in jobs {
+            if self.busy.lock().unwrap().contains_key(&phone_id) || self.takeover(&phone_id).is_held() {
+                continue;
+            }
+            let app = self.skill(&skill_id).map(|s| s.app.clone()).unwrap_or_default();
+            let phone = (self.phones)(&endpoint);
+            let notes = match phone.notifications(&app).await {
+                Ok(n) => n,
+                Err(e) => {
+                    log::debug!("notifications on {phone_id}: {e:#}");
+                    continue;
+                }
+            };
+            let newest = notes
+                .iter()
+                .filter(|n| is_comment_notice(&n.title, &n.text))
+                .map(|n| n.when)
+                .max()
+                .unwrap_or(0);
+            let mut seen = self.notice_seen.lock().unwrap();
+            let last = seen.entry(job_id.clone()).or_insert(newest);
+            if newest > *last {
+                *last = newest;
+                drop(seen);
+                let n = self.store.conn().execute(
+                    "UPDATE job SET next_at=?2 WHERE id=?1 AND (next_at IS NULL OR next_at > ?2)",
+                    params![job_id, now_ms()],
+                )?;
+                if n > 0 {
+                    self.emit("notice", None, &phone_id, "新评论通知 → 提前回评论");
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_idle(&self) -> bool {
         self.busy.lock().unwrap().is_empty()
     }
@@ -474,7 +533,14 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Run the scheduling loop forever (or until `stop` is set).
     pub async fn serve(self: Arc<Self>, stop: Arc<AtomicBool>) -> Result<()> {
         self.recover()?;
+        let mut last_poll = 0i64;
         while !stop.load(Ordering::SeqCst) {
+            if now_ms() - last_poll >= NOTICE_POLL_MS {
+                last_poll = now_ms();
+                if let Err(e) = self.poll_notifications().await {
+                    log::warn!("notification poll: {e:#}");
+                }
+            }
             if let Err(e) = self.tick(now_ms()) {
                 log::error!("orchestrator tick: {e:#}");
             }

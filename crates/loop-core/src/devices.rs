@@ -117,6 +117,30 @@ impl Store {
         Ok(())
     }
 
+    /// Open「需要你」(dev helper).
+    pub fn open_asks(&self) -> Result<Vec<String>> {
+        let c = self.conn();
+        let mut stmt = c.prepare("SELECT id, kind, coalesce(account_id,'-'), title, body FROM ask WHERE status='open' ORDER BY created_at")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(format!("{}  [{}] @{}  {}  {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Give a dev account its own persona (name, voice, bottom lines).
+    pub fn set_persona(&self, account_id: &str, name: &str, voice: &str, rules: &[String]) -> Result<()> {
+        let pid = format!("p_{account_id}");
+        let c = self.conn();
+        c.execute(
+            "INSERT INTO persona(id, name, voice, rules) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name=?2, voice=?3, rules=?4",
+            params![pid, name, voice, serde_json::to_string(rules)?],
+        )?;
+        let n = c.execute("UPDATE account SET persona_id=?2 WHERE id=?1", params![account_id, pid])?;
+        anyhow::ensure!(n == 1, "no account {account_id}");
+        Ok(())
+    }
+
     /// Set quiet hours on every phone (dev helper).
     pub fn set_quiet_all(&self, from: &str, to: &str) -> Result<()> {
         crate::schedule::parse_hhmm(from)?;

@@ -4,6 +4,7 @@
  */
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
+import { reply, type ReplyRequest } from "./reply";
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
@@ -23,6 +24,7 @@ export function handlers(router: Router): Record<string, Handler> {
       ),
     locate: (p: LocateRequest) => locate(router, p),
     explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
+    reply: (p: ReplyRequest) => reply(router, p),
   };
 }
 

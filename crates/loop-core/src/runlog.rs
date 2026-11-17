@@ -169,6 +169,10 @@ impl<'s> RunLog<'s> {
         Ok(())
     }
 
+    pub fn store(&self) -> &'s Store {
+        self.store
+    }
+
     pub fn steps_logged(&self) -> u32 {
         self.seq
     }
@@ -199,6 +203,17 @@ impl<'s> RunLog<'s> {
             )
             .optional()?
             .is_some())
+    }
+
+    /// A draft for this target is still waiting for the user (don't draft it twice).
+    pub fn is_pending(&self, target: &str) -> Result<bool> {
+        let Some(acc) = &self.account_id else { return Ok(false) };
+        Ok(self.store.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM commit_log c JOIN draft d ON d.commit_id = c.id
+             WHERE c.account_id=?1 AND c.target=?2 AND d.status='pending')",
+            params![acc, target],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn mark_done(&self, key: &str, data: &serde_json::Value) -> Result<()> {

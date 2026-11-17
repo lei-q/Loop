@@ -110,6 +110,10 @@ pub enum Step {
     Parse(ParseStep),
     /// Append a value to the enclosing `foreach`'s `into` list.
     Emit(serde_json::Value),
+    /// Ask the model (reply writer etc.); the JSON answer goes into a variable.
+    Llm(LlmStep),
+    /// Skip the rest of this `foreach` element and go to the next one.
+    Next,
     /// Hand over to the user ("需要你") and stop the run.
     Ask(AskStep),
     /// Irreversible submit, decided by trust level and enforced by the gateway.
@@ -225,6 +229,13 @@ pub struct ReadStep {
     pub near: Option<Near>,
     #[serde(default, rename = "as")]
     pub read_as: ReadAs,
+    /// Inside `foreach`: read the n-th labelled node above the current item (1 = closest),
+    /// within the same card (`max_dy` px, default 300). Lets a skill iterate over buttons
+    /// (e.g. 「回复」) and read the text that belongs to each.
+    #[serde(default)]
+    pub above_item: Option<u32>,
+    #[serde(default)]
+    pub max_dy: Option<i32>,
     /// Take the first capture group (or the whole match) of this regex before converting.
     #[serde(default)]
     pub regex: Option<String>,
@@ -241,6 +252,14 @@ pub struct IfStep {
     pub exists: Option<Selector>,
     #[serde(default)]
     pub any: Option<Vec<Selector>>,
+    /// Variable condition, e.g. `{ var: r.action, equals: reply }`.
+    #[serde(default)]
+    pub var: Option<String>,
+    #[serde(default)]
+    pub equals: Option<serde_json::Value>,
+    /// With `var` only: true when the variable is set and not empty / null.
+    #[serde(default)]
+    pub set: Option<bool>,
     #[serde(default)]
     pub then: Vec<Step>,
     #[serde(default, rename = "else")]
@@ -324,6 +343,23 @@ pub struct AskStep {
     pub title: String,
     #[serde(default)]
     pub body: String,
+    /// Create the「需要你」and keep going instead of stopping the run (for decisions that
+    /// don't block the phone, e.g. a sensitive comment). Never allowed for human-only kinds.
+    #[serde(default, rename = "continue")]
+    pub keep_going: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LlmStep {
+    /// Capability: `reply`.
+    pub cap: String,
+    /// Input; for `reply`, the comment object `{user, text, note}`.
+    pub input: serde_json::Value,
+    pub into: String,
+    /// Identity of the item, so a confirmed send run uses the user's text instead of asking again.
+    #[serde(default)]
+    pub target: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -338,6 +374,10 @@ pub struct CommitStep {
     pub payload: serde_json::Value,
     #[serde(default)]
     pub intent: String,
+    /// Steps that set the submit up (open the reply box, type). They run only after the
+    /// decision allows the submit, so a draft waiting for confirmation never types anything.
+    #[serde(default)]
+    pub prepare: Vec<Step>,
     /// Proof that the submit worked.
     #[serde(default)]
     pub assert: Option<WaitStep>,
@@ -405,10 +445,10 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
                 }
             }
             Step::Read(r) => {
-                match (&r.sel, &r.near) {
-                    (Some(s), None) => check(s, "sel")?,
-                    (None, Some(_)) => {}
-                    _ => bail!("{p}: read needs exactly one of sel / near"),
+                match (&r.sel, &r.near, r.above_item) {
+                    (Some(s), None, None) => check(s, "sel")?,
+                    (None, Some(_), None) | (None, None, Some(_)) => {}
+                    _ => bail!("{p}: read needs exactly one of sel / near / above_item"),
                 }
                 if r.into.trim().is_empty() {
                     bail!("{p}: read needs `into`");
@@ -418,22 +458,41 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
                 }
             }
             Step::If(s) => {
-                match (&s.exists, &s.any) {
-                    (Some(e), None) => check(e, "exists")?,
-                    (None, Some(list)) if !list.is_empty() => {
+                match (&s.exists, &s.any, &s.var) {
+                    (Some(e), None, None) => check(e, "exists")?,
+                    (None, Some(list), None) if !list.is_empty() => {
                         for sel in list {
                             check(sel, "any")?;
                         }
                     }
-                    _ => bail!("{p}: if needs exactly one of exists / any"),
+                    (None, None, Some(_)) => {
+                        if s.equals.is_none() == s.set.is_none() {
+                            bail!("{p}: if var needs exactly one of equals / set");
+                        }
+                    }
+                    _ => bail!("{p}: if needs exactly one of exists / any / var"),
                 }
                 validate_steps(&s.then, &format!("{p}.then"), skill)?;
                 validate_steps(&s.otherwise, &format!("{p}.else"), skill)?;
+            }
+            Step::Ask(a) => {
+                if a.keep_going && a.kind.is_human_only() {
+                    bail!("{p}: ask of kind {:?} must stop the run (continue: true is not allowed)", a.kind);
+                }
+            }
+            Step::Llm(l) => {
+                if l.cap != "reply" {
+                    bail!("{p}: unknown llm cap `{}` (supported: reply)", l.cap);
+                }
             }
             Step::Commit(c) => {
                 if !skill.commits.contains_key(&c.kind) {
                     bail!("{p}: commit kind `{}` is not declared under `commits`", c.kind);
                 }
+                if c.prepare.iter().any(|s| matches!(s, Step::Commit(_))) {
+                    bail!("{p}: commit.prepare cannot contain another commit");
+                }
+                validate_steps(&c.prepare, &format!("{p}.prepare"), skill)?;
                 if let Some(a) = &c.assert {
                     validate_wait(a, &format!("{p}.assert"))?;
                 }

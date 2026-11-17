@@ -212,3 +212,11 @@ fn priorities_by_skill() {
     assert_eq!(default_priority("xhs.read_stats"), PRIO_READ);
     assert_eq!(default_priority("xhs.warmup"), PRIO_WARMUP);
 }
+
+#[test]
+fn comment_notices() {
+    assert!(is_comment_notice("阿花评论了你的笔记", "好可爱"));
+    assert!(is_comment_notice("小红书", "小王回复了你"));
+    assert!(is_comment_notice("", "@了你"));
+    assert!(!is_comment_notice("小红书", "你关注的人发布了新笔记"));
+}

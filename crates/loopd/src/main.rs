@@ -18,6 +18,11 @@
 //! loopd job add  <serial> <account> <skill_id> "<schedule>" [--priority N] [--trust confirm|sample|auto] [--db PATH]
 //! loopd job list [--db PATH]                                 # jobs, next run, recent runs
 //! loopd job run  <job_id> [--db PATH]                        # queue a run now
+//! loopd drafts   [--db PATH]                                 # the confirm stream: pending drafts
+//! loopd send     <draft_id> ["edited text"] [--db PATH]      # 发送 (queues a send run)
+//! loopd drop     <draft_id> ["reason"] [--db PATH]           # 不发; a reason becomes a rule
+//! loopd asks     [--db PATH]                                 # open「需要你」
+//! loopd persona  <account> "<name>" "<voice>" ["底线1;底线2"] [--db PATH]
 //! loopd serve    [--db PATH] [--agent CMD] [--gap 120-300] [--quiet HH:MM-HH:MM]
 //!                # run the orchestrator: due jobs -> per-phone queues; type `take <serial>` /
 //!                # `give <serial>` on stdin to take over / hand back a phone
@@ -96,6 +101,43 @@ async fn main() -> Result<()> {
             }
         }
         Some("job") => job_cmd(&args[1..], flag("--db")).await?,
+        Some("drafts") => {
+            let store = open_db(flag("--db"))?;
+            let drafts = loop_core::memory::pending_drafts(&store, None)?;
+            if drafts.is_empty() {
+                println!("没有等你确认的草稿");
+            }
+            for d in drafts {
+                println!("{}  @{}  「{}」：{}\n    → {}", d.id, d.account_id, d.comment_user, d.comment_text, d.text);
+            }
+        }
+        Some("send") => {
+            let store = open_db(flag("--db"))?;
+            let id = arg(1).context("missing <draft_id>")?;
+            let edited = arg(2).filter(|a| !a.starts_with("--"));
+            let d = loop_core::memory::confirm(&store, id, edited)?;
+            println!("confirmed; send run {:?}{}", d.send_run, d.suggest_ask.map(|a| format!("; suggest ask {a}")).unwrap_or_default());
+        }
+        Some("drop") => {
+            let store = open_db(flag("--db"))?;
+            let id = arg(1).context("missing <draft_id>")?;
+            let reason = arg(2).filter(|a| !a.starts_with("--"));
+            loop_core::memory::drop_draft(&store, id, reason)?;
+            println!("dropped{}", reason.map(|r| format!("; new rule: {r}")).unwrap_or_default());
+        }
+        Some("asks") => {
+            let store = open_db(flag("--db"))?;
+            for a in store.open_asks()? {
+                println!("{a}");
+            }
+        }
+        Some("persona") => {
+            let store = open_db(flag("--db"))?;
+            let (acc, name, voice) = (arg(1).context("account")?, arg(2).context("name")?, arg(3).unwrap_or(""));
+            let rules: Vec<String> = arg(4).filter(|a| !a.starts_with("--")).map(|r| r.split([';', '；']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            store.set_persona(acc, name, voice, &rules)?;
+            println!("persona for {acc}: {name} / {voice} / {rules:?}");
+        }
         Some("serve") => serve(flag("--db"), flag("--agent"), flag("--gap"), flag("--quiet")).await?,
         Some("check") => {
             let mut bad = 0;

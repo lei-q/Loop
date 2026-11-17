@@ -351,3 +351,141 @@ async fn foreach_yields_at_safe_point_and_resumes() {
     let titles: Vec<&str> = result["posts"].as_array().unwrap().iter().map(|p| p["title"].as_str().unwrap()).collect();
     assert_eq!(titles, vec!["夏天", "捉迷藏", "大山"], "items from before the yield are kept");
 }
+
+// ---- replies (W4) ----
+
+const REPLIES: &str = r#"
+id: t.reply_comments
+app: com.xingin.xhs
+version: 1
+commits:
+  reply: { button: { text: 发送 } }
+steps:
+  - foreach:
+      items: { desc_regex: "^评论," }
+      key: "{item.desc}"
+      max: 5
+      checkpoint: true
+      do:
+        - parse: { from: "{item.desc}", regex: "^评论,(?P<user>[^,]+),(?P<text>.+)$", into: c }
+        - llm: { cap: reply, input: { user: "{c.user}", text: "{c.text}" }, into: r, target: "{c.user}|{c.text|head:20}" }
+        - if:
+            var: r.action
+            equals: ask
+            then:
+              - ask: { kind: decide, title: "「{c.user}」的评论需要你看一下", body: "{c.text}", continue: true }
+              - next
+        - if: { var: r.action, equals: skip, then: [ next ] }
+        - commit:
+            kind: reply
+            target: "{c.user}|{c.text|head:20}"
+            payload: { text: "{r.text}", comment: { user: "{c.user}", text: "{c.text}" } }
+            intent: 发送按钮
+            prepare:
+              - tap_item: {}
+              - input: { text: "{r.text}", verify: false }
+"#;
+
+fn comments_page() -> String {
+    screen(&[
+        ("", "评论,阿花,好可爱", [0, 200, 1080, 400], true),
+        ("", "评论,路人,多少钱怎么买", [0, 450, 1080, 650], true),
+        ("", "评论,机器人,[赞R]", [0, 700, 1080, 900], true),
+        ("发送", "", [900, 1800, 1060, 1900], true),
+    ])
+}
+
+/// Reply writer stub: price questions -> ask, emoji -> skip, else a reply.
+struct Writer(std::sync::Mutex<Vec<String>>);
+impl Agent for Writer {
+    fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
+        Box::pin(async { anyhow::bail!("no") })
+    }
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
+        let text = params["comment"]["text"].as_str().unwrap_or_default().to_string();
+        self.0.lock().unwrap().push(format!("{method}:{text}"));
+        Box::pin(async move {
+            Ok(if text.contains("多少钱") {
+                json!({ "action": "ask", "sensitive": "询价", "text": null, "reason": "询价", "costCny": 0.001, "model": "w" })
+            } else if text.starts_with('[') {
+                json!({ "action": "skip", "text": null, "reason": "表情", "costCny": 0.001, "model": "w" })
+            } else {
+                json!({ "action": "reply", "text": "谢谢喜欢～", "reason": "夸奖", "costCny": 0.001, "model": "w" })
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn confirm_mode_drafts_without_touching_the_phone_then_send_run_sends_once() {
+    let skill = Skill::parse(REPLIES).unwrap();
+    let writer = Writer(Default::default());
+    let store = store_with_account();
+    let run_once = |resume: Option<Value>| {
+        let store = &store;
+        let skill = &skill;
+        let writer = &writer;
+        async move {
+            let gw = Gateway::new(FakePhone::new(&[comments_page()]), Takeover::default(), skill.commit_buttons(), vec![]);
+            let log = RunLog::start(store, NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: 1, priority: 20 }, None).unwrap();
+            let out = Runtime::new(&gw, writer, log, skill, RunOptions { phone_id: "B".into(), resume, ..Default::default() }).run().await;
+            let actions = gw.phone_ref().actions.lock().unwrap().clone();
+            (out, actions)
+        }
+    };
+
+    // 1) 先给我看: one draft, one ask, one skip, and nothing typed or tapped.
+    let (out, actions) = run_once(None).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert!(actions.is_empty(), "confirm mode must not touch the phone: {actions:?}");
+    let drafts = crate::memory::pending_drafts(&store, Some("a1")).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!((drafts[0].comment_user.as_str(), drafts[0].text.as_str()), ("阿花", "谢谢喜欢～"));
+    let asks: Vec<String> = {
+        let c = store.conn();
+        let mut st = c.prepare("SELECT title FROM ask").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().flatten().collect()
+    };
+    assert_eq!(asks, vec!["「路人」的评论需要你看一下"]);
+    let ledger: i64 = store.conn().query_row("SELECT count(*) FROM ledger WHERE cap='reply'", [], |r| r.get(0)).unwrap();
+    assert_eq!(ledger, 3);
+
+    // 2) The user edits and confirms; the send run uses the edited text and sends exactly once.
+    store.conn().execute_batch(
+        "INSERT INTO skill(id, app) VALUES ('t.reply_comments', 'x');
+         INSERT INTO job(id, account_id, skill_id, schedule, priority) VALUES ('j1', 'a1', 't.reply_comments', 'every 2h', 20);",
+    ).unwrap();
+    store.conn().execute("UPDATE run SET job_id='j1'", []).unwrap();
+    let d = crate::memory::confirm(&store, &drafts[0].id, Some("谢谢你呀，下次多拍点～")).unwrap();
+    let send_run = d.send_run.unwrap();
+    let cp: String = store.conn().query_row("SELECT checkpoint FROM run WHERE id=?1", [&send_run], |r| r.get(0)).unwrap();
+    let calls_before = writer.0.lock().unwrap().len();
+    let (out, actions) = run_once(Some(serde_json::from_str(&cp).unwrap())).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "sent": "阿花|好可爱" }) });
+    assert_eq!(writer.0.lock().unwrap().len(), calls_before, "send run must not call the model");
+    assert!(matches!(actions.as_slice(), [Action::Tap { .. }, Action::Text { text }, Action::Tap { x: 980, y: 1850 }] if text == "谢谢你呀，下次多拍点～"), "{actions:?}");
+
+    // 3) A later normal run does not reply to 阿花 again.
+    let (_, actions) = run_once(None).await;
+    assert!(actions.is_empty());
+    let pending = crate::memory::pending_drafts(&store, Some("a1")).unwrap();
+    assert!(pending.is_empty(), "no new draft for an already-sent comment: {pending:?}");
+}
+
+#[tokio::test]
+async fn auto_trust_types_and_sends_through_the_gateway() {
+    let skill = Skill::parse(REPLIES).unwrap();
+    let writer = Writer(Default::default());
+    let (out, actions, store, _) = run_skill(&skill, &[comments_page()], &writer, RunOptions { trust: Trust::Auto, ..Default::default() }).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    let sends = actions.iter().filter(|a| matches!(a, Action::Tap { x: 980, y: 1850 })).count();
+    assert_eq!(sends, 1, "only the normal comment is replied to");
+    let done: i64 = store.conn().query_row("SELECT count(*) FROM commit_log WHERE status='done'", [], |r| r.get(0)).unwrap();
+    assert_eq!(done, 1);
+}
+
+#[test]
+fn human_only_asks_cannot_continue() {
+    let bad = REPLIES.replace("kind: decide", "kind: verify");
+    assert!(Skill::parse(&bad).is_err());
+}

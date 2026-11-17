@@ -4,6 +4,7 @@ pub mod agent;
 pub mod devices;
 pub mod explore;
 pub mod gateway;
+pub mod memory;
 pub mod orchestrator;
 pub mod phone;
 pub mod policy;

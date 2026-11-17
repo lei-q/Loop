@@ -70,6 +70,8 @@ impl Default for RunOptions {
 
 enum Flow {
     Next,
+    /// `next`: leave the current foreach element.
+    SkipItem,
     Stop(Outcome),
 }
 
@@ -84,6 +86,10 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     obs: Option<Observation>,
     /// Current `foreach` element (innermost loop) and collected outputs per loop.
     item: Option<Node>,
+    /// Text labels just above the current element (closest first), as `item.above1..`,
+    /// and the clickable one farthest up (`item.author`).
+    item_above: Vec<String>,
+    item_author: Option<String>,
     emits: Vec<Vec<Value>>,
     /// True while `obs` still reflects the screen (no action since it was taken). Read / if
     /// steps reuse it instead of paying ~2 s for another UI dump.
@@ -93,7 +99,7 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
 impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     pub fn new(gw: &'a Gateway<P>, agent: &'a A, log: RunLog<'a>, skill: &'a Skill, opts: RunOptions) -> Self {
         let vars = opts.vars.clone();
-        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, emits: vec![], fresh: false }
+        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], fresh: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -103,7 +109,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     pub async fn run(mut self) -> Outcome {
         let steps = self.skill.steps.clone();
         let outcome = match self.run_steps(&steps, "steps").await {
-            Ok(Flow::Next) => Outcome::Done { result: Value::Null },
+            Ok(Flow::Next | Flow::SkipItem) => Outcome::Done { result: Value::Null },
             Ok(Flow::Stop(o)) => o,
             Err(e) => Outcome::Failed { step: "?".into(), reason: format!("{e:#}") },
         };
@@ -140,8 +146,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     Ok(f) => f,
                     Err(e) => self.on_gate_error(e, &p).await,
                 };
-                if let Flow::Stop(o) = flow {
-                    return Ok(Flow::Stop(o));
+                match flow {
+                    Flow::Next => {}
+                    other => return Ok(other),
                 }
             }
             Ok(Flow::Next)
@@ -473,9 +480,13 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             Step::Read(r) => {
                 let tree = self.look_retry().await?;
-                let node = match (&r.sel, &r.near) {
-                    (Some(sel), _) => self.render_sel(sel).find(&tree).cloned(),
-                    (None, Some(near)) => Near { label: self.render(&near.label), dir: near.dir }.find(&tree).cloned(),
+                let node = match (&r.sel, &r.near, r.above_item) {
+                    (Some(sel), _, _) => self.render_sel(sel).find(&tree).cloned(),
+                    (None, Some(near), _) => Near { label: self.render(&near.label), dir: near.dir }.find(&tree).cloned(),
+                    (None, None, Some(n)) => match self.item.as_ref().and_then(|it| tree.nodes.iter().find(|x| x.bounds == it.bounds)) {
+                        Some(it) => crate::selector::labels_above(&tree, it, r.max_dy.unwrap_or(300)).into_iter().nth(n.saturating_sub(1) as usize).cloned(),
+                        None => None,
+                    },
                     _ => None,
                 };
                 let mut text = node.map(|n| if n.text.trim().is_empty() { n.desc } else { n.text });
@@ -503,16 +514,29 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 }
             }
             Step::If(s) => {
-                let tree = self.look_retry().await?;
-                let hit = match (&s.exists, &s.any) {
-                    (Some(sel), _) => self.render_sel(sel).find(&tree).is_some(),
-                    (None, Some(list)) => list.iter().any(|sel| self.render_sel(sel).find(&tree).is_some()),
-                    _ => false,
+                let hit = if let Some(var) = &s.var {
+                    let v = self.render_value(&Value::String(format!("{{{var}}}")));
+                    match (&s.equals, s.set) {
+                        (Some(want), _) => &v == want || v.as_str().is_some_and(|x| Some(x) == want.as_str()),
+                        (None, Some(want)) => {
+                            let is_set = !(v.is_null() || v.as_str().is_some_and(str::is_empty));
+                            is_set == want
+                        }
+                        _ => false,
+                    }
+                } else {
+                    let tree = self.look_retry().await?;
+                    match (&s.exists, &s.any) {
+                        (Some(sel), _) => self.render_sel(sel).find(&tree).is_some(),
+                        (None, Some(list)) => list.iter().any(|sel| self.render_sel(sel).find(&tree).is_some()),
+                        _ => false,
+                    }
                 };
                 self.record(path, "", Method::Auto, json!(null), StepResult::Ok, if hit { "then" } else { "else" }, el(t0));
                 let (branch, sub) = if hit { (&s.then, format!("{path}.then")) } else { (&s.otherwise, format!("{path}.else")) };
-                if let Flow::Stop(o) = self.run_steps(branch, &sub).await.map_err(StepError::Other)? {
-                    return Ok(Flow::Stop(o));
+                match self.run_steps(branch, &sub).await.map_err(StepError::Other)? {
+                    Flow::Next => {}
+                    other => return Ok(other),
                 }
             }
             Step::Foreach(f) => return self.foreach(f, path).await,
@@ -563,10 +587,68 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let title = self.render(&a.title);
                 let body = self.render(&a.body);
                 let id = self.log.ask(&self.opts.phone_id, a.kind, &title, &body).map_err(StepError::Other)?;
+                if a.keep_going && !a.kind.is_human_only() {
+                    self.record(path, "", Method::Auto, json!({ "type": "ask", "kind": a.kind }), StepResult::Skip, &format!("需要你：{title}"), el(t0));
+                    return Ok(Flow::Next);
+                }
                 self.record(path, "", Method::Auto, json!({ "type": "ask", "kind": a.kind }), StepResult::Blocked, &title, el(t0));
                 return Ok(Flow::Stop(Outcome::Waiting { ask_id: id, kind: a.kind, reason: title }));
             }
             Step::Commit(c) => return self.commit(c, path, t0).await,
+            Step::Next => {
+                self.record(path, "", Method::Auto, json!(null), StepResult::Skip, "跳过这一条", el(t0));
+                return Ok(Flow::SkipItem);
+            }
+            Step::Llm(l) => {
+                let input = self.render_value(&l.input);
+                let target = self.render(&l.target);
+                // A send run after the user confirmed: use exactly what the user approved.
+                if let Some(send) = self.confirmed_send(&target) {
+                    self.vars.insert(l.into.clone(), json!({ "action": "reply", "text": send, "confirmed": true }));
+                    self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "用你确认过的文字", el(t0));
+                    return Ok(Flow::Next);
+                }
+                // A send run only handles the item the user confirmed; leave the rest alone.
+                if self.opts.resume.as_ref().is_some_and(|r| r.get("send").is_some()) {
+                    self.vars.insert(l.into.clone(), json!({ "action": "skip", "reason": "发送任务只处理你确认的那条" }));
+                    self.record(path, "", Method::Auto, json!(null), StepResult::Skip, "不是这次要发的那条", el(t0));
+                    return Ok(Flow::Next);
+                }
+                if !target.is_empty() && (self.log.is_done(&target).map_err(StepError::Other)? || self.log.is_pending(&target).map_err(StepError::Other)?) {
+                    self.vars.insert(l.into.clone(), json!({ "action": "skip", "reason": "已处理过" }));
+                    self.record(path, "", Method::Auto, json!(null), StepResult::Skip, &format!("{target} 已处理过"), el(t0));
+                    return Ok(Flow::Next);
+                }
+                let params = match l.cap.as_str() {
+                    "reply" => {
+                        let acc = self.log.account_id.clone().ok_or_else(|| StepError::Other(anyhow!("reply needs an account")))?;
+                        let comment = input.get("text").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                        let ctx = crate::memory::reply_context(self.log.store(), &acc, &comment).map_err(StepError::Other)?;
+                        json!({
+                            "persona": ctx.persona,
+                            "account": { "handle": ctx.handle, "goal": ctx.goal },
+                            "rules": ctx.rules,
+                            "memories": ctx.memories,
+                            "examples": ctx.examples.iter().map(|e| json!({ "comment": e.comment, "draft": e.draft, "final": e.final_text, "dropReason": e.drop_reason })).collect::<Vec<_>>(),
+                            "comment": input,
+                        })
+                    }
+                    other => return Err(StepError::Other(anyhow!("unknown llm cap {other}"))),
+                };
+                let res = self.agent.call(&l.cap, params).await.map_err(StepError::Other)?;
+                let cost = res.get("costCny").and_then(|c| c.as_f64()).unwrap_or(0.0);
+                if let Some(model) = res.get("model").and_then(|m| m.as_str()) {
+                    let usage: Option<crate::agent::Usage> = res.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok());
+                    let _ = self.log.ledger(&l.cap, model, usage.as_ref(), cost);
+                }
+                let summary = format!(
+                    "{}：{}",
+                    res.get("action").and_then(|a| a.as_str()).unwrap_or("?"),
+                    res.get("text").and_then(|t| t.as_str()).or_else(|| res.get("reason").and_then(|t| t.as_str())).unwrap_or_default()
+                );
+                self.vars.insert(l.into.clone(), res);
+                self.record_full(path, "", Method::Ai, json!({ "cap": l.cap }), StepResult::Ok, &clip(&summary, 80), el(t0), None, cost);
+            }
             Step::Finish(f) => {
                 let result = self.render_value(&f.result);
                 self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "finish", el(t0));
@@ -578,6 +660,28 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
         }
         Ok(Flow::Next)
+    }
+
+    fn item_json(&self, n: &Node) -> Value {
+        let mut v = item_value(n);
+        for (i, t) in self.item_above.iter().take(6).enumerate() {
+            v[format!("above{}", i + 1)] = json!(t);
+        }
+        // The farthest label in the card (top-most), e.g. the author's name.
+        if let Some(t) = self.item_above.last() {
+            v["top"] = json!(t);
+        }
+        if let Some(a) = &self.item_author {
+            v["author"] = json!(a);
+        }
+        v["above"] = json!(self.item_above);
+        v
+    }
+
+    /// Text the user confirmed for `target`, when this run is the send run after 确认.
+    fn confirmed_send(&self, target: &str) -> Option<String> {
+        let send = self.opts.resume.as_ref()?.get("send")?;
+        (!target.is_empty() && send.get("target")?.as_str()? == target).then(|| send.get("text")?.as_str().map(String::from))?
     }
 
     async fn swipe(&mut self, dir: SwipeDir, ratio: Option<f32>, duration: Option<Duration>, path: &str) -> Result<(), StepError> {
@@ -635,15 +739,21 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let tree = self.look_retry().await?;
                 let mut next = None;
                 for n in items_sel.find_all(&tree) {
+                    let above: Vec<String> = crate::selector::labels_above(&tree, n, 300).iter().map(|x| x.text.trim().to_string()).collect();
+                    let author = crate::selector::author_above(&tree, n, 300).map(|x| x.text.trim().to_string());
                     let prev = self.item.replace(n.clone());
+                    let prev_above = std::mem::replace(&mut self.item_above, above.clone());
+                    let prev_author = std::mem::replace(&mut self.item_author, author.clone());
                     let key = self.render(&f.key);
                     self.item = prev;
+                    self.item_above = prev_above;
+                    self.item_author = prev_author;
                     if !seen.contains(&key) {
-                        next = Some((key, n.clone()));
+                        next = Some((key, n.clone(), above, author));
                         break;
                     }
                 }
-                let Some((key, node)) = next else {
+                let Some((key, node, above, author)) = next else {
                     let Some(scroll) = &f.scroll else { break };
                     if swipes >= scroll.max_swipes {
                         break;
@@ -656,17 +766,23 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 seen.insert(key.clone());
                 swipes = 0;
                 self.item = Some(node.clone());
+                self.item_above = above;
+                self.item_author = author;
                 self.record(&format!("{path}#{done}"), &f.intent, Method::Auto, json!(null), StepResult::Ok, &clip(&item_label(&node), 60), 0);
                 let body_path = format!("{path}.do#{done}");
                 match self.run_steps(&f.body, &body_path).await.map_err(StepError::Other)? {
-                    Flow::Next => {}
+                    Flow::Next | Flow::SkipItem => {}
                     Flow::Stop(o) => return Ok(Some(o)),
                 }
                 done += 1;
                 done_keys.push(key.clone());
                 if f.checkpoint {
                     let emitted = if f.into.is_some() { self.emits.last().cloned().unwrap_or_default() } else { vec![] };
-                    let cp = json!({ "foreach": { path: done_keys }, "emits": { path: emitted } });
+                    let mut cp = json!({ "foreach": { path: done_keys }, "emits": { path: emitted } });
+                    // Keep the send instruction of a send run across yields.
+                    if let Some(send) = self.opts.resume.as_ref().and_then(|r| r.get("send")) {
+                        cp["send"] = send.clone();
+                    }
                     let _ = self.log.checkpoint(&cp);
                     if done < f.max && self.opts.yield_flag.as_ref().is_some_and(|y| y.load(std::sync::atomic::Ordering::SeqCst)) {
                         self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Skip, &format!("让出手机（已处理 {done} 个）"), 0);
@@ -702,13 +818,25 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             self.record(path, &c.intent, Method::Auto, json!(null), StepResult::Skip, &format!("{target} 已处理过"), el());
             return Ok(Flow::Next);
         }
-        let confirmed = !target.is_empty() && self.opts.confirmed.contains(&target);
+        let confirmed = !target.is_empty() && (self.opts.confirmed.contains(&target) || self.confirmed_send(&target).is_some());
         let decision = decide_commit(self.opts.trust, confirmed, rand::random::<f64>());
         let commit_id = self.log.commit(&c.kind, &target, &payload, decision.as_str()).map_err(StepError::Other)?;
         if !decision.allowed() {
             self.log.draft(&commit_id, &c.kind, &payload).map_err(StepError::Other)?;
             self.record(path, &c.intent, Method::Auto, json!({ "commit": c.kind, "decision": decision.as_str() }), StepResult::Skip, "等你确认", el());
             return Ok(Flow::Next);
+        }
+        // Set the submit up (open the box, type) only now that it is allowed.
+        match self.run_steps(&c.prepare, &format!("{path}.prepare")).await.map_err(StepError::Other)? {
+            Flow::Next => {}
+            Flow::SkipItem => {
+                let _ = self.log.commit_status(&commit_id, "dropped");
+                return Ok(Flow::SkipItem);
+            }
+            Flow::Stop(o) => {
+                let _ = self.log.commit_status(&commit_id, "failed");
+                return Ok(Flow::Stop(o));
+            }
         }
         let button = self.skill.commits[&c.kind].button.clone();
         let Some((x, y, method)) = self.locate(&button, &c.intent, DEFAULT_TIMEOUT, path).await? else {
@@ -743,6 +871,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             self.log.mark_done(&target, &payload).map_err(StepError::Other)?;
         }
         self.record(path, &c.intent, method, json!({ "type": "tap", "x": x, "y": y, "commit": c.kind }), StepResult::Ok, "submitted", el());
+        // A send run is finished once its one confirmed item is sent.
+        if self.confirmed_send(&target).is_some() {
+            return Ok(Flow::Stop(Outcome::Done { result: json!({ "sent": target }) }));
+        }
         Ok(Flow::Next)
     }
 
@@ -796,7 +928,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let mut parts = name.split('.');
         let mut v = match parts.next() {
             Some("item") => {
-                item_val = self.item.as_ref().map(item_value);
+                item_val = self.item.as_ref().map(|n| self.item_json(n));
                 item_val.as_ref()
             }
             Some(k) => self.vars.get(k),
@@ -840,7 +972,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     let name = &t[1..t.len() - 1];
                     let mut parts = name.split('.');
                     let mut cur = match parts.next() {
-                        Some("item") => self.item.as_ref().map(item_value),
+                        Some("item") => self.item.as_ref().map(|n| self.item_json(n)),
                         Some(k) => self.vars.get(k).cloned(),
                         None => None,
                     };

@@ -1,0 +1,74 @@
+# 回评论：「消息 → 评论和@」里逐条处理。
+# 每张评论卡片：昵称（可点）、「你的粉丝」等标签、「评论了你的笔记 · 4分钟前」、评论内容、「回复」「赞」按钮。
+# 以「回复」按钮为锚点逐条处理，往上读同一张卡片里的评论内容和昵称。
+# 提交用 commit：先给我看时只生成草稿，不打开回复框、不输入任何字；放行后才打开回复框、输入、点「发送」。
+id: xhs.reply_comments
+title: 回评论
+app: com.xingin.xhs
+app_versions: ">=8.0"
+version: 1
+budget: { steps: 400, vision_calls: 6 }
+commits:
+  reply: { button: { text: 发送 } }
+human_only:
+  - { text_any: ["账号异常", "账号已被封禁", "违反社区规范"], kind: verify }
+steps:
+  - launch: { fresh: true }
+  - wait:
+      any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
+      timeout: 20s
+      intent: 小红书首页或登录页
+  - if:
+      any: [{ text: 登录 }, { text_contains: 手机号登录 }, { text_contains: 一键登录 }]
+      then:
+        - ask: { kind: login, title: 小红书需要重新登录, body: 登录状态失效，请接管手机登录后交还给 Loop }
+  - tap: { sel: { desc_regex: "^消息" }, intent: 底部导航的「消息」, timeout: 5s }
+  - tap: { sel: { desc: 评论和@按钮 }, intent: 消息页顶部的「评论和@」, timeout: 8s }
+  - wait: { any: [{ text: 收到的评论和@ }, { text: 不再提醒 }], timeout: 8s, intent: 评论和@ 列表 }
+  # 首次进入会弹「开启互动消息实时通知」
+  - tap: { sel: { text: 不再提醒 }, optional: true, timeout: 1s }
+  - foreach:
+      items: { text: 回复, clickable: false }
+      max: 20
+      checkpoint: true
+      scroll: { max_swipes: 3, ratio: 0.5 }
+      # 同一张卡片里「回复」上方的文字（近 → 远）：评论内容、「评论了你的笔记」、时间、标签、昵称。
+      # item.above1 = 评论内容，item.author = 卡片里可点击的昵称（旁边的「你的粉丝」标签不可点）；
+      # key 不含「4分钟前」这种会变的时间。
+      key: "{item.author}|{item.above1}"
+      intent: 每条评论下面的「回复」
+      do:
+        - parse:
+            from: "{item.author}|{item.above1}|{item.above}"
+            regex: "^(?P<user>[^|]*)\\|(?P<text>[^|]*)\\|(?P<all>.*)$"
+            into: c
+        # 只处理评论 / 回复 / @，跳过「赞了你的评论」之类
+        - parse:
+            from: "{c.all}"
+            regex: "(?P<kind>评论了你的笔记|回复了你的评论|在评论中@了你|@了你)"
+            into: k
+            optional: true
+        - if: { var: k, set: false, then: [ next ] }
+        - llm:
+            cap: reply
+            input: { user: "{c.user}", text: "{c.text}", note: "{k.kind}" }
+            into: r
+            target: "{c.user}|{c.text|head:20}"
+        - if:
+            var: r.action
+            equals: ask
+            then:
+              - ask: { kind: decide, title: "「{c.user}」的评论需要你看一下", body: "{c.text}（{r.sensitive}）", continue: true }
+              - next
+        - if: { var: r.action, equals: skip, then: [ next ] }
+        - commit:
+            kind: reply
+            target: "{c.user}|{c.text|head:20}"
+            payload: { text: "{r.text}", comment: { user: "{c.user}", text: "{c.text}" } }
+            intent: 回复框右边的「发送」
+            prepare:
+              - tap_item: {}
+              - wait: { sel: { class: EditText }, timeout: 5s, intent: 回复输入框 }
+              - input: { text: "{r.text}" }
+            assert: { any: [{ text: 收到的评论和@ }, { text_contains: "{r.text|head:6}" }], timeout: 8s }
+  - finish: {}
