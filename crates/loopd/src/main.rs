@@ -9,9 +9,12 @@
 //! loopd act      <serial> '<action json>'                   # e.g. '{"type":"tap","x":540,"y":1200}'
 //! loopd probe    <serial> <minutes> [interval_s] [--package com.xingin.xhs]
 //!                # risk probe: periodic dumps while an app stays foreground; logs failures
-//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"]
+//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"] [--account ID]
 //!                # run a skill script through the gateway, print outcome and trace
 //! loopd check    <skill.yaml>...                            # validate skill files
+//! loopd explore  <serial> <package> "<goal>" --agent CMD [--steps N] [--out draft.yaml] [--db PATH]
+//!                # read-only exploration; the model drafts a skill YAML from what worked
+//! loopd usage    [--db PATH]                                # model spend today / all time
 //! ```
 use anyhow::{Context, Result, bail};
 use loop_device::device::{Action, Device, ObserveMode, Observation};
@@ -67,7 +70,24 @@ async fn main() -> Result<()> {
         }
         Some("run") => {
             let skill_path = PathBuf::from(arg(2).context("missing <skill.yaml>")?);
-            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent")).await?;
+            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent"), flag("--account")).await?;
+        }
+        Some("explore") => {
+            let package = arg(2).context("missing <package>")?.to_string();
+            let goal = arg(3).context("missing \"<goal>\"")?.to_string();
+            let steps = flag("--steps").and_then(|s| s.parse().ok()).unwrap_or(25);
+            explore(device(1)?, package, goal, steps, flag("--agent"), flag("--out"), flag("--db")).await?;
+        }
+        Some("usage") => {
+            let store = loop_core::Store::open(std::path::Path::new(&flag("--db").unwrap_or_else(|| "loop-dev.db".into())))?;
+            let midnight = {
+                let now = loop_core::runlog::now_ms();
+                now - now.rem_euclid(86_400_000) - 8 * 3_600_000 // Asia/Shanghai day start (approx.)
+            };
+            for (label, since) in [("today", midnight), ("all", 0)] {
+                let u = loop_core::runlog::usage_since(&store, None, since)?;
+                println!("{label:<6} calls {:>4}  in {:>8}  out {:>7}  ¥{:.4}", u.calls, u.tokens_in, u.tokens_out, u.cost_cny);
+            }
         }
         Some("check") => {
             let mut bad = 0;
@@ -219,7 +239,7 @@ fn risk_hint(t: &UiTree) -> String {
 }
 
 /// Run one skill against a real phone, using a scratch (or given) database for the run log.
-async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>) -> Result<()> {
+async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>, account: Option<String>) -> Result<()> {
     use loop_core::agent::{Agent, NoAgent, sidecar::Sidecar};
     use loop_core::gateway::{Gateway, Takeover};
     use loop_core::runlog::{NewRun, RunLog, trace};
@@ -231,6 +251,9 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
     let store = Store::open(&db)?;
     // A phone row is needed for the run log; register the serial on first use.
     store.ensure_dev_phone(&dev.serial)?;
+    if let Some(acc) = &account {
+        store.ensure_dev_account(&dev.serial, acc)?;
+    }
 
     let sidecar = match &agent_cmd {
         Some(cmd) => {
@@ -251,7 +274,7 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
     let gw = Gateway::new(dev, Takeover::default(), skill.commit_buttons(), extra_human_only(&skill));
     let log = RunLog::start(
         &store,
-        NewRun { phone_id: &serial, account_id: None, job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 },
+        NewRun { phone_id: &serial, account_id: account.as_deref(), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 },
         shots.as_deref().map(std::path::Path::new),
     )?;
     let run_id = log.run_id.clone();
@@ -263,5 +286,57 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
         println!("{:>3} {:<6} {:<7} {:>5}ms  {:<16} {}  {}", s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason);
     }
     println!("outcome: {}", serde_json::to_string_pretty(&outcome)?);
+    // Read-stats style results: show「比平时」for each post.
+    if let loop_core::runtime::Outcome::Done { result } = &outcome {
+        if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
+            let posts: Vec<loop_core::stats::PostStat> = posts.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
+            if let Some(acc) = &account {
+                let followers = result.get("followers").and_then(|f| f.as_i64());
+                match loop_core::stats::save_snapshot(&store, acc, followers, &posts) {
+                    Ok(at) => println!("snapshot saved for {acc} at {at}"),
+                    Err(e) => println!("snapshot not saved: {e:#}"),
+                }
+            }
+            println!("比平时（互动 = 赞 + 评 + 藏，对比其余笔记的中位数）：");
+            for v in loop_core::stats::vs_usual(&posts) {
+                let ratio = v.ratio.map(|r| format!("×{r}")).unwrap_or_else(|| "—".into());
+                println!("  {:<6} {:>6}  {}", ratio, v.engagement.map(|e| e.to_string()).unwrap_or_else(|| "?".into()), v.title);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_cmd: Option<String>, out: Option<String>, db: Option<String>) -> Result<()> {
+    use loop_core::agent::sidecar::Sidecar;
+    use loop_core::explore::{ExploreOptions, explore};
+    use loop_core::runlog::{NewRun, RunLog, trace};
+
+    let cmd = agent_cmd.context("explore needs --agent \"bun --env-file=.env agent/src/main.ts\"")?;
+    let mut parts = cmd.split_whitespace().map(String::from);
+    let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
+    let route = agent.call("routes", serde_json::json!({})).await?;
+    println!("explore model: {}", route.get("explore").map(|r| format!("{}:{}", r["provider"], r["model"])).unwrap_or_default());
+
+    let store = loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))?;
+    store.ensure_dev_phone(&dev.serial)?;
+    let serial = dev.serial.clone();
+    let log = RunLog::start(&store, NewRun { phone_id: &serial, account_id: None, job_id: None, skill_id: "explore", skill_version: 0, priority: 0 }, None)?;
+    let run_id = log.run_id.clone();
+    let started = Instant::now();
+    let outcome = explore(dev, agent.as_ref(), log, &ExploreOptions { goal, app: package, max_steps: steps, always_screenshot: false }).await?;
+    println!("explore {run_id}: {} in {} steps, {:.0}s, ¥{:.4}", outcome.status, outcome.steps, started.elapsed().as_secs_f32(), outcome.cost_cny);
+    for s in trace(&store, &run_id)? {
+        println!("{:>3} {:<7} {:>6}ms  {}  | {}  {}", s.seq, s.result, s.ms, s.step_path, s.intent, s.reason);
+    }
+    println!("reason: {}", outcome.reason);
+    if let Some(e) = &outcome.draft_error {
+        println!("draft does not validate: {e}");
+    }
+    if let Some(y) = &outcome.skill_yaml {
+        let path = out.unwrap_or_else(|| "explore-draft.yaml".into());
+        std::fs::write(&path, y)?;
+        println!("draft written to {path}");
+    }
     Ok(())
 }

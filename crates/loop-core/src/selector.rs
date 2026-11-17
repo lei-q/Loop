@@ -27,6 +27,8 @@ pub struct Selector {
     pub desc: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desc_contains: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc_regex: Option<String>,
     /// Short (`TextView`) or full class name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
@@ -56,11 +58,12 @@ impl Selector {
             || self.text_regex.is_some()
             || self.desc.is_some()
             || self.desc_contains.is_some()
+            || self.desc_regex.is_some()
             || self.class.is_some();
         if !has_criterion {
             bail!("selector needs at least one of id/text/text_contains/text_any/text_regex/desc/desc_contains/class");
         }
-        if let Some(r) = &self.text_regex {
+        for r in self.text_regex.iter().chain(self.desc_regex.iter()) {
             Regex::new(r)?;
         }
         if let Some(w) = &self.within {
@@ -69,7 +72,7 @@ impl Selector {
         Ok(())
     }
 
-    fn matches_node(&self, n: &Node, re: Option<&Regex>) -> bool {
+    fn matches_node(&self, n: &Node, re: Option<&Regex>, dre: Option<&Regex>) -> bool {
         if n.bounds.is_empty() {
             return false;
         }
@@ -108,6 +111,11 @@ impl Selector {
                 return false;
             }
         }
+        if let Some(re) = dre {
+            if !re.is_match(&n.desc) {
+                return false;
+            }
+        }
         if let Some(c) = &self.class {
             if n.class != *c && n.short_class() != c {
                 return false;
@@ -124,6 +132,7 @@ impl Selector {
 
     pub fn find_all<'t>(&self, tree: &'t UiTree) -> Vec<&'t Node> {
         let re = self.text_regex.as_deref().and_then(|r| Regex::new(r).ok());
+        let dre = self.desc_regex.as_deref().and_then(|r| Regex::new(r).ok());
         let scope = match &self.within {
             Some(w) => match w.find(tree) {
                 Some(anchor) => Some(anchor.idx),
@@ -134,7 +143,7 @@ impl Selector {
         tree.nodes
             .iter()
             .filter(|n| scope.is_none_or(|a| is_descendant(tree, n.idx, a)))
-            .filter(|n| self.matches_node(n, re.as_ref()))
+            .filter(|n| self.matches_node(n, re.as_ref(), dre.as_ref()))
             .collect()
     }
 
@@ -184,6 +193,25 @@ fn is_descendant(tree: &UiTree, mut idx: usize, ancestor: usize) -> bool {
         idx = p;
     }
     false
+}
+
+/// The node a tap should target when the model (or a human) points at `idx`: the node itself
+/// if clickable, else its nearest clickable ancestor (labels usually sit inside a clickable
+/// row, and tapping the label's centre can miss the row's touch target).
+pub fn tap_target(tree: &UiTree, idx: usize) -> Option<&Node> {
+    let mut cur = tree.nodes.get(idx)?;
+    let start = cur;
+    let screen = tree.nodes.iter().map(|n| n.bounds.width() as i64 * n.bounds.height() as i64).max().unwrap_or(0);
+    loop {
+        if cur.clickable && !cur.bounds.is_empty() {
+            return Some(cur);
+        }
+        match cur.parent.and_then(|p| tree.nodes.get(p)) {
+            // Don't climb to a near-full-screen container: that tap would hit something random.
+            Some(p) if (p.bounds.width() as i64 * p.bounds.height() as i64) * 10 < screen * 6 => cur = p,
+            _ => return (!start.bounds.is_empty()).then_some(start),
+        }
+    }
 }
 
 /// Deepest visible node containing the point, preferring clickable ones. Used by the gateway to
@@ -340,6 +368,17 @@ mod tests {
         assert_eq!(near("关注").as_deref(), Some("128"));
         assert_eq!(near("获赞与收藏").as_deref(), Some("3,456"));
         assert_eq!(near("没有"), None);
+    }
+
+    #[test]
+    fn tap_target_climbs_to_clickable_row() {
+        let t = profile();
+        // "我" label (idx 9) sits inside the clickable tab container (idx 8)
+        assert_eq!(tap_target(&t, 9).unwrap().idx, 8);
+        // a clickable node is its own target
+        assert_eq!(tap_target(&t, 8).unwrap().idx, 8);
+        // a label whose only ancestor is the full-screen root stays itself
+        assert_eq!(tap_target(&t, 4).unwrap().idx, 4);
     }
 
     #[test]

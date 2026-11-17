@@ -101,6 +101,15 @@ pub enum Step {
     /// Read text or a number off the screen into a variable.
     Read(ReadStep),
     If(IfStep),
+    /// Repeat `do` for each element matching `items`, scrolling for more. Inside, `{item.text}`,
+    /// `{item.desc}`, `{item.x}`, `{item.y}` describe the current element.
+    Foreach(ForeachStep),
+    /// Tap the current `foreach` element.
+    TapItem(TapItemStep),
+    /// Regex named groups from a string into an object variable.
+    Parse(ParseStep),
+    /// Append a value to the enclosing `foreach`'s `into` list.
+    Emit(serde_json::Value),
     /// Hand over to the user ("需要你") and stop the run.
     Ask(AskStep),
     /// Irreversible submit, decided by trust level and enforced by the gateway.
@@ -146,6 +155,9 @@ pub struct WaitStep {
     pub timeout: Option<Duration>,
     #[serde(default)]
     pub intent: String,
+    /// On timeout, carry on instead of failing.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -213,6 +225,9 @@ pub struct ReadStep {
     pub near: Option<Near>,
     #[serde(default, rename = "as")]
     pub read_as: ReadAs,
+    /// Take the first capture group (or the whole match) of this regex before converting.
+    #[serde(default)]
+    pub regex: Option<String>,
     #[serde(default)]
     pub optional: bool,
     #[serde(default)]
@@ -230,6 +245,76 @@ pub struct IfStep {
     pub then: Vec<Step>,
     #[serde(default, rename = "else")]
     pub otherwise: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForeachStep {
+    pub items: Selector,
+    #[serde(default = "default_max_items")]
+    pub max: u32,
+    /// Identity of an element, so it is handled once even after scrolling.
+    #[serde(default = "default_item_key")]
+    pub key: String,
+    #[serde(default)]
+    pub scroll: Option<ScrollSpec>,
+    /// Collect `emit`ted values into this variable (a list).
+    #[serde(default)]
+    pub into: Option<String>,
+    /// Each finished element is a safe point (recorded in the run's checkpoint).
+    #[serde(default)]
+    pub checkpoint: bool,
+    #[serde(default)]
+    pub intent: String,
+    #[serde(rename = "do")]
+    pub body: Vec<Step>,
+}
+
+fn default_max_items() -> u32 {
+    10
+}
+fn default_item_key() -> String {
+    "{item.text}|{item.desc}".into()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScrollSpec {
+    #[serde(default = "default_scroll_dir")]
+    pub dir: SwipeDir,
+    #[serde(default = "default_max_swipes")]
+    pub max_swipes: u32,
+    #[serde(default)]
+    pub ratio: Option<f32>,
+}
+
+fn default_scroll_dir() -> SwipeDir {
+    SwipeDir::Up
+}
+fn default_max_swipes() -> u32 {
+    3
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TapItemStep {
+    #[serde(default)]
+    pub long: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParseStep {
+    /// Template, e.g. "{item.desc}".
+    pub from: String,
+    /// Regex with named groups; each group becomes a field.
+    pub regex: String,
+    pub into: String,
+    /// Groups to parse as counts (`1.2万` -> 12000).
+    #[serde(default)]
+    pub counts: Vec<String>,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -328,6 +413,9 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
                 if r.into.trim().is_empty() {
                     bail!("{p}: read needs `into`");
                 }
+                if let Some(re) = &r.regex {
+                    regex::Regex::new(re).with_context(|| format!("{p}.regex"))?;
+                }
             }
             Step::If(s) => {
                 match (&s.exists, &s.any) {
@@ -348,6 +436,24 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
                 }
                 if let Some(a) = &c.assert {
                     validate_wait(a, &format!("{p}.assert"))?;
+                }
+            }
+            Step::Foreach(f) => {
+                check(&f.items, "items")?;
+                if f.max == 0 {
+                    bail!("{p}: foreach max must be at least 1");
+                }
+                validate_steps(&f.body, &format!("{p}.do"), skill)?;
+            }
+            Step::Parse(ps) => {
+                let re = regex::Regex::new(&ps.regex).with_context(|| format!("{p}.regex"))?;
+                if re.capture_names().flatten().next().is_none() {
+                    bail!("{p}: parse regex needs at least one named group, e.g. (?P<likes>...)");
+                }
+                for c in &ps.counts {
+                    if !re.capture_names().flatten().any(|n| n == c) {
+                        bail!("{p}: counts names unknown group `{c}`");
+                    }
                 }
             }
             Step::Swipe(s) => {

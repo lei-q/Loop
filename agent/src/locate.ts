@@ -5,6 +5,7 @@
  */
 import { generateText, Output } from "ai";
 import { z } from "zod";
+import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
 
 export interface LocateRequest {
@@ -130,15 +131,15 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
   ];
   if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = router.jsonMode(route.provider);
-  const res = await generateText({
+  const res = await withRetry(() => generateText({
     model,
     system: SYSTEM,
     messages: [{ role: "user", content }],
     // "none": don't send response_format at all; we parse the text ourselves.
     ...(jsonMode === "none" ? {} : { output: Output.object({ schema: Answer }) }),
     temperature: 0,
-    maxRetries: 1,
-  });
+    maxRetries: 0,
+  }));
   const usage = {
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,

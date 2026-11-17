@@ -48,6 +48,22 @@ pub struct LocateResult {
     pub reason: String,
     #[serde(default)]
     pub cost_cny: f64,
+    /// Model that answered, for the ledger.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub usage: Option<Usage>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    #[serde(default)]
+    pub input_tokens: Option<i64>,
+    #[serde(default)]
+    pub output_tokens: Option<i64>,
+    #[serde(default)]
+    pub cached_tokens: Option<i64>,
 }
 
 /// Long side of images sent to models. Phone screenshots are 1080–1440 px wide and 1–3 MB as
@@ -89,7 +105,7 @@ impl<T: Agent + ?Sized> Agent for &T {
 
 impl Agent for NoAgent {
     fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
-        Box::pin(async { Ok(LocateResult { node: None, x: None, y: None, found: false, confidence: 0.0, reason: "no model configured".into(), cost_cny: 0.0 }) })
+        Box::pin(async { Ok(LocateResult { node: None, x: None, y: None, found: false, confidence: 0.0, reason: "no model configured".into(), cost_cny: 0.0, model: None, usage: None }) })
     }
 }
 

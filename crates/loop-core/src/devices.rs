@@ -67,6 +67,17 @@ impl Store {
         Ok(())
     }
 
+    /// Register a developer account on a dev phone (`loopd run --account`), if not present.
+    pub fn ensure_dev_account(&self, phone_id: &str, account_id: &str) -> Result<()> {
+        let c = self.conn();
+        c.execute("INSERT OR IGNORE INTO persona(id, name) VALUES ('dev', 'dev')", [])?;
+        c.execute(
+            "INSERT OR IGNORE INTO account(id, phone_id, persona_id, platform, handle) VALUES (?1, ?2, 'dev', 'xhs', ?1)",
+            params![account_id, phone_id],
+        )?;
+        Ok(())
+    }
+
     pub fn remote_addrs(&self) -> Result<Vec<String>> {
         Ok(self.device_metas()?.into_values().filter_map(|m| m.remote_addr).collect())
     }

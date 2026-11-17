@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
+import { buildExplorePrompt, candidates, parseAction } from "./explore";
 import { handleLine, handlers } from "./main";
+import { withRetry } from "./retry";
 import { Router, cost } from "./router";
 
 const req: LocateRequest = {
@@ -90,4 +92,32 @@ test("parseAnswer tolerates fences and chatter", () => {
   const a = parseAnswer('好的：\n```json\n{"found":true,"node":60,"x":null,"y":null,"confidence":0.9,"reason":"r"}\n```');
   expect(a.node).toBe(60);
   expect(() => parseAnswer("no json here")).toThrow();
+});
+
+test("explore prompt and action parsing", () => {
+  const p = buildExplorePrompt({
+    goal: "读取粉丝数", app: "com.xingin.xhs", tree: req.tree, screenW: 1080, screenH: 1920, stepsLeft: 10,
+    history: [{ action: { kind: "launch" }, result: "ok", screenSummary: "首页" }],
+  });
+  expect(p).toContain("读取粉丝数");
+  expect(p).toContain('1. {"kind":"launch"} → ok（首页）');
+  const a = parseAction('```json\n{"kind":"tap","node":7,"dir":null,"text":null,"reason":"r","observation":"o","skillYaml":null}\n```');
+  expect(a.kind).toBe("tap");
+  expect(() => parseAction('{"kind":"pay","node":null,"dir":null,"text":null,"reason":"","observation":"","skillYaml":null}')).toThrow();
+});
+
+test("withRetry retries 5xx and gives up on 4xx", async () => {
+  let n = 0;
+  const v = await withRetry(async () => { if (++n < 3) throw Object.assign(new Error("x"), { statusCode: 503 }); return 7; }, 4, 1);
+  expect([v, n]).toEqual([7, 3]);
+  let m = 0;
+  await expect(withRetry(async () => { m++; throw Object.assign(new Error("bad"), { statusCode: 400 }); }, 4, 1)).rejects.toThrow("bad");
+  expect(m).toBe(1);
+});
+
+test("explore candidates surface likely entries", () => {
+  const tree = '[26] TextView #title "系统" (276,1493)\n[29] TextView #title "关于本机" (336,1759)\n[17] TextView #title "位置信息" (336,701)';
+  const c = candidates("读取这台手机的 Android 版本号", tree);
+  expect(c[0]).toContain("关于本机");
+  expect(c.join("\n")).toContain("系统");
 });

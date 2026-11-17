@@ -134,6 +134,20 @@ impl<'s> RunLog<'s> {
         Ok(())
     }
 
+    /// One row per model call (table `ledger`), the source for budgets and the usage page.
+    pub fn ledger(&self, cap: &str, model: &str, usage: Option<&crate::agent::Usage>, cost_cny: f64) -> Result<()> {
+        let u = usage.cloned().unwrap_or_default();
+        self.store.conn().execute(
+            "INSERT INTO ledger(account_id, run_id, cap, model, tokens_in, tokens_out, tokens_cached, cost_cny)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                self.account_id, self.run_id, cap, model,
+                u.input_tokens.unwrap_or(0), u.output_tokens.unwrap_or(0), u.cached_tokens.unwrap_or(0), cost_cny
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Count one model call made by the vision fallback.
     pub fn vision_call(&self) -> Result<()> {
         self.store.conn().execute("UPDATE run SET vision_calls = vision_calls + 1 WHERE id=?1", params![self.run_id])?;
@@ -266,4 +280,23 @@ pub fn trace(store: &Store, run_id: &str) -> Result<Vec<TraceStep>> {
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummary {
+    pub calls: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub cost_cny: f64,
+}
+
+/// Model spend since `since_ms`, optionally for one account. Budgets read this.
+pub fn usage_since(store: &Store, account_id: Option<&str>, since_ms: i64) -> Result<UsageSummary> {
+    Ok(store.conn().query_row(
+        "SELECT count(*), coalesce(sum(tokens_in),0), coalesce(sum(tokens_out),0), coalesce(sum(cost_cny),0)
+         FROM ledger WHERE at >= ?1 AND (?2 IS NULL OR account_id = ?2)",
+        params![since_ms, account_id],
+        |r| Ok(UsageSummary { calls: r.get(0)?, tokens_in: r.get(1)?, tokens_out: r.get(2)?, cost_cny: r.get(3)? }),
+    )?)
 }

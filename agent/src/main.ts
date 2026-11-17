@@ -2,6 +2,7 @@
  * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
  * Methods: ping, locate. stdout carries protocol only; logs go to stderr.
  */
+import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
@@ -21,6 +22,7 @@ export function handlers(router: Router): Record<string, Handler> {
         ]),
       ),
     locate: (p: LocateRequest) => locate(router, p),
+    explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
   };
 }
 

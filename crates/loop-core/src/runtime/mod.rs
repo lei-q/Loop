@@ -67,6 +67,9 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     vars: BTreeMap<String, Value>,
     vision_used: u32,
     obs: Option<Observation>,
+    /// Current `foreach` element (innermost loop) and collected outputs per loop.
+    item: Option<Node>,
+    emits: Vec<Vec<Value>>,
     /// True while `obs` still reflects the screen (no action since it was taken). Read / if
     /// steps reuse it instead of paying ~2 s for another UI dump.
     fresh: bool,
@@ -75,7 +78,7 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
 impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     pub fn new(gw: &'a Gateway<P>, agent: &'a A, log: RunLog<'a>, skill: &'a Skill, opts: RunOptions) -> Self {
         let vars = opts.vars.clone();
-        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, fresh: false }
+        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, emits: vec![], fresh: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -290,8 +293,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 }
             };
             let ms = start.elapsed().as_millis() as u64;
+            if let Some(model) = &res.model {
+                if let Err(e) = self.log.ledger("locate", model, res.usage.as_ref(), res.cost_cny) {
+                    log::warn!("ledger write failed: {e:#}");
+                }
+            }
             let node = res.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
-            let point = match (node, res.x, res.y) {
+            let target = res.node.and_then(|i| crate::selector::tap_target(&tree, i));
+            let point = match (target, res.x, res.y) {
                 (Some(n), _, _) => Some(n.bounds.center()),
                 (None, Some(x), Some(y)) => {
                     let (dx, dy) = ((x as f64 * scale).round() as i32, (y as f64 * scale).round() as i32);
@@ -398,6 +407,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             self.vars.insert("_matched".into(), json!(i));
                             self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Ok, &format!("matched {}", sels[i].describe()), el(t0));
                         }
+                        None if w.optional => {
+                            self.vars.insert("_matched".into(), Value::Null);
+                            self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Skip, "没等到，继续", el(t0));
+                        }
                         None => {
                             let list: Vec<String> = sels.iter().map(|s| s.describe()).collect();
                             return Ok(self.fail(path, &w.intent, &format!("等待超时：{}", list.join(" | ")), el(t0)));
@@ -425,22 +438,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 }
                 self.record(path, &s.intent, Method::Auto, json!({ "type": "text", "chars": text.chars().count() }), StepResult::Ok, "", el(t0));
             }
-            Step::Swipe(s) => {
-                let (w, h) = self.screen_size().await?;
-                let r = s.ratio.unwrap_or(0.5);
-                let (cx, cy) = (w / 2, h / 2);
-                let (dx, dy) = ((w as f32 * r / 2.0) as i32, (h as f32 * r / 2.0) as i32);
-                let (x1, y1, x2, y2) = match s.dir {
-                    SwipeDir::Up => (cx, cy + dy, cx, cy - dy),
-                    SwipeDir::Down => (cx, cy - dy, cx, cy + dy),
-                    SwipeDir::Left => (cx + dx, cy, cx - dx, cy),
-                    SwipeDir::Right => (cx - dx, cy, cx + dx, cy),
-                };
-                let ms = s.duration.map(|d| d.as_millis() as u32);
-                let action = Action::Swipe { x1, y1, x2, y2, ms };
-                self.act(&action).await?;
-                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", el(t0));
-            }
+            Step::Swipe(s) => self.swipe(s.dir, s.ratio, s.duration, path).await?,
             Step::Back | Step::Home => {
                 let action = if matches!(step, Step::Back) { Action::Back } else { Action::Home };
                 self.act(&action).await?;
@@ -459,7 +457,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     (None, Some(near)) => Near { label: self.render(&near.label), dir: near.dir }.find(&tree).cloned(),
                     _ => None,
                 };
-                let text = node.map(|n| if n.text.trim().is_empty() { n.desc } else { n.text });
+                let mut text = node.map(|n| if n.text.trim().is_empty() { n.desc } else { n.text });
+                if let (Some(t), Some(re)) = (&text, &r.regex) {
+                    text = regex::Regex::new(re)
+                        .ok()
+                        .and_then(|re| re.captures(t).map(|c| c.get(1).or_else(|| c.get(0)).map(|m| m.as_str().to_string()).unwrap_or_default()));
+                }
                 let value = match (text, r.read_as) {
                     (Some(t), ReadAs::Text) => Some(json!(t.trim())),
                     (Some(t), ReadAs::Count) => parse_count(&t).map(|v| json!(v)),
@@ -491,6 +494,50 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     return Ok(Flow::Stop(o));
                 }
             }
+            Step::Foreach(f) => return self.foreach(f, path).await,
+            Step::TapItem(t) => {
+                let Some(item) = self.item.clone() else {
+                    return Ok(self.fail(path, "", "tap_item 只能用在 foreach 里", el(t0)));
+                };
+                let (x, y) = item.bounds.center();
+                let action = if t.long { Action::LongPress { x, y, ms: None } } else { Action::Tap { x, y } };
+                self.act(&action).await?;
+                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, &clip(&item_label(&item), 40), el(t0));
+            }
+            Step::Parse(ps) => {
+                let from = self.render(&ps.from);
+                let re = regex::Regex::new(&ps.regex).map_err(|e| StepError::Other(e.into()))?;
+                match re.captures(&from) {
+                    Some(caps) => {
+                        let mut obj = serde_json::Map::new();
+                        for name in re.capture_names().flatten() {
+                            let v = caps.name(name).map(|m| m.as_str().trim().to_string());
+                            let v = match v {
+                                Some(t) if ps.counts.iter().any(|c| c == name) => parse_count(&t).map(|n| json!(n)).unwrap_or(Value::Null),
+                                Some(t) => json!(t),
+                                None => Value::Null,
+                            };
+                            obj.insert(name.to_string(), v);
+                        }
+                        let reason = format!("{} = {}", ps.into, Value::Object(obj.clone()));
+                        self.vars.insert(ps.into.clone(), Value::Object(obj));
+                        self.record(path, "", Method::Auto, json!(null), StepResult::Ok, &clip(&reason, 120), el(t0));
+                    }
+                    None if ps.optional => {
+                        self.vars.insert(ps.into.clone(), Value::Null);
+                        self.record(path, "", Method::Auto, json!(null), StepResult::Skip, &format!("{} 解析不到：{}", ps.into, clip(&from, 40)), el(t0));
+                    }
+                    None => return Ok(self.fail(path, "", &format!("{} 解析不到：{}", ps.into, clip(&from, 60)), el(t0))),
+                }
+            }
+            Step::Emit(v) => {
+                let v = self.render_value(v);
+                match self.emits.last_mut() {
+                    Some(list) => list.push(v),
+                    None => return Ok(self.fail(path, "", "emit 只能用在带 into 的 foreach 里", el(t0))),
+                }
+                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "emit", el(t0));
+            }
             Step::Ask(a) => {
                 let title = self.render(&a.title);
                 let body = self.render(&a.body);
@@ -510,6 +557,95 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
         }
         Ok(Flow::Next)
+    }
+
+    async fn swipe(&mut self, dir: SwipeDir, ratio: Option<f32>, duration: Option<Duration>, path: &str) -> Result<(), StepError> {
+        let t0 = Instant::now();
+        let (w, h) = self.screen_size().await?;
+        let r = ratio.unwrap_or(0.5);
+        let (cx, cy) = (w / 2, h / 2);
+        let (dx, dy) = ((w as f32 * r / 2.0) as i32, (h as f32 * r / 2.0) as i32);
+        let (x1, y1, x2, y2) = match dir {
+            SwipeDir::Up => (cx, cy + dy, cx, cy - dy),
+            SwipeDir::Down => (cx, cy - dy, cx, cy + dy),
+            SwipeDir::Left => (cx + dx, cy, cx - dx, cy),
+            SwipeDir::Right => (cx - dx, cy, cx + dx, cy),
+        };
+        let ms = duration.map(|d| d.as_millis() as u32);
+        let action = Action::Swipe { x1, y1, x2, y2, ms };
+        self.act(&action).await?;
+        self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", t0.elapsed().as_millis() as u64);
+        Ok(())
+    }
+
+    /// Visit up to `max` elements matching `items`, top to bottom, scrolling for more. Elements
+    /// are identified by `key` so each is handled once. Before each element the screen is
+    /// re-read, so `do` may navigate away and back.
+    async fn foreach(&mut self, f: &ForeachStep, path: &str) -> Result<Flow, StepError> {
+        let t0 = Instant::now();
+        let items_sel = self.render_sel(&f.items);
+        let mut seen: std::collections::HashSet<String> = Default::default();
+        let mut done = 0u32;
+        let mut swipes = 0u32;
+        let outer_item = self.item.take();
+        if f.into.is_some() {
+            self.emits.push(vec![]);
+        }
+        let result: Result<Option<Outcome>, StepError> = async {
+            'outer: loop {
+                let tree = self.look_retry().await?;
+                let mut next = None;
+                for n in items_sel.find_all(&tree) {
+                    let prev = self.item.replace(n.clone());
+                    let key = self.render(&f.key);
+                    self.item = prev;
+                    if !seen.contains(&key) {
+                        next = Some((key, n.clone()));
+                        break;
+                    }
+                }
+                let Some((key, node)) = next else {
+                    let Some(scroll) = &f.scroll else { break };
+                    if swipes >= scroll.max_swipes {
+                        break;
+                    }
+                    swipes += 1;
+                    self.swipe(scroll.dir, scroll.ratio, None, &format!("{path}.scroll")).await?;
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    continue;
+                };
+                seen.insert(key.clone());
+                swipes = 0;
+                self.item = Some(node.clone());
+                self.record(&format!("{path}#{done}"), &f.intent, Method::Auto, json!(null), StepResult::Ok, &clip(&item_label(&node), 60), 0);
+                let body_path = format!("{path}.do#{done}");
+                match self.run_steps(&f.body, &body_path).await.map_err(StepError::Other)? {
+                    Flow::Next => {}
+                    Flow::Stop(o) => return Ok(Some(o)),
+                }
+                done += 1;
+                if f.checkpoint {
+                    let _ = self.log.checkpoint(&json!({ "foreach": path, "done": done, "last": key }));
+                }
+                if done >= f.max {
+                    break 'outer;
+                }
+            }
+            Ok(None)
+        }
+        .await;
+        self.item = outer_item;
+        let collected = if f.into.is_some() { self.emits.pop() } else { None };
+        match result? {
+            Some(o) => Ok(Flow::Stop(o)),
+            None => {
+                if let (Some(name), Some(list)) = (&f.into, collected) {
+                    self.vars.insert(name.clone(), Value::Array(list));
+                }
+                self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Ok, &format!("处理了 {done} 个"), t0.elapsed().as_millis() as u64);
+                Ok(Flow::Next)
+            }
+        }
     }
 
     async fn commit(&mut self, c: &CommitStep, path: &str, t0: Instant) -> Result<Flow, StepError> {
@@ -610,8 +746,16 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Some((n, f)) => (n.trim(), Some(f.trim())),
             None => (expr.trim(), None),
         };
+        let item_val;
         let mut parts = name.split('.');
-        let mut v = parts.next().and_then(|k| self.vars.get(k));
+        let mut v = match parts.next() {
+            Some("item") => {
+                item_val = self.item.as_ref().map(item_value);
+                item_val.as_ref()
+            }
+            Some(k) => self.vars.get(k),
+            None => None,
+        };
         for p in parts {
             v = v.and_then(|x| x.get(p));
         }
@@ -652,7 +796,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 if t.starts_with('{') && t.ends_with('}') && t.matches('{').count() == 1 && !t.contains('|') {
                     let name = &t[1..t.len() - 1];
                     let mut parts = name.split('.');
-                    let mut cur = parts.next().and_then(|k| self.vars.get(k)).cloned();
+                    let mut cur = match parts.next() {
+                        Some("item") => self.item.as_ref().map(item_value),
+                        Some(k) => self.vars.get(k).cloned(),
+                        None => None,
+                    };
                     for p in parts {
                         cur = cur.and_then(|x| x.get(p).cloned());
                     }
@@ -677,6 +825,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             text_regex: s.text_regex.clone(),
             desc: r(&s.desc),
             desc_contains: r(&s.desc_contains),
+            desc_regex: s.desc_regex.clone(),
             class: s.class.clone(),
             clickable: s.clickable,
             scrollable: s.scrollable,
@@ -702,6 +851,19 @@ impl From<anyhow::Error> for StepError {
     fn from(e: anyhow::Error) -> Self {
         StepError::Other(e)
     }
+}
+
+fn item_value(n: &Node) -> Value {
+    let (x, y) = n.bounds.center();
+    json!({ "text": n.text, "desc": n.desc, "x": x, "y": y, "idx": n.idx })
+}
+
+fn item_label(n: &Node) -> String {
+    if n.text.trim().is_empty() { n.desc.clone() } else { n.text.clone() }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
 }
 
 /// Width and height from a PNG header.

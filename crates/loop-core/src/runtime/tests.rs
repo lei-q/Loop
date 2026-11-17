@@ -104,7 +104,11 @@ impl Agent for FindText {
             .find(|l| l.contains(&format!("\"{}\"", self.0)))
             .and_then(|l| l.trim_start_matches('[').split(']').next()?.parse().ok());
         Box::pin(async move {
-            Ok(LocateResult { node: idx, x: None, y: None, found: idx.is_some(), confidence: 0.9, reason: "stub".into(), cost_cny: 0.01 })
+            Ok(LocateResult {
+                node: idx, x: None, y: None, found: idx.is_some(), confidence: 0.9, reason: "stub".into(), cost_cny: 0.01,
+                model: Some("stub-vl".into()),
+                usage: Some(crate::agent::Usage { input_tokens: Some(800), output_tokens: Some(60), cached_tokens: Some(0) }),
+            })
         })
     }
 }
@@ -124,6 +128,11 @@ async fn vision_fallback_recovers_and_records_patch() {
     assert_eq!(patch["old"], json!({ "desc": "我" }));
     let vision: i64 = store.conn().query_row("SELECT vision_calls FROM run WHERE id=?1", [&run], |r| r.get(0)).unwrap();
     assert_eq!(vision, 1);
+    let u = crate::runlog::usage_since(&store, Some("a1"), 0).unwrap();
+    assert_eq!((u.calls, u.tokens_in, u.tokens_out), (1, 800, 60));
+    assert!((u.cost_cny - 0.01).abs() < 1e-9);
+    let cost: f64 = store.conn().query_row("SELECT cost_cny FROM run WHERE id=?1", [&run], |r| r.get(0)).unwrap();
+    assert!((cost - 0.01).abs() < 1e-9);
 }
 
 #[tokio::test]
@@ -246,7 +255,7 @@ impl Agent for NeedsImage {
         let has = req.screenshot_b64.is_some();
         self.0.lock().unwrap().push(has);
         Box::pin(async move {
-            Ok(LocateResult { node: None, x: has.then_some(490), y: has.then_some(925), found: has, confidence: 0.9, reason: "stub".into(), cost_cny: 0.0 })
+            Ok(LocateResult { node: None, x: has.then_some(490), y: has.then_some(925), found: has, confidence: 0.9, reason: "stub".into(), cost_cny: 0.0, model: None, usage: None })
         })
     }
 }
@@ -259,4 +268,64 @@ async fn vision_tries_tree_first_then_screenshot() {
     let (out, _, _, _) = run_skill(&skill, &[desktop(), home_renamed()], &agent, RunOptions::default()).await;
     assert!(matches!(out, Outcome::Failed { .. }));
     assert_eq!(*agent.0.lock().unwrap(), vec![false]);
+}
+
+const NOTES: &str = r#"
+id: t.notes
+app: com.xingin.xhs
+version: 1
+steps:
+  - foreach:
+      items: { desc_regex: "^笔记," }
+      max: 3
+      key: "{item.desc}"
+      into: posts
+      scroll: { max_swipes: 1 }
+      do:
+        - parse:
+            from: "{item.desc}"
+            regex: "^笔记,(?P<title>.*?),来自.*?,(?P<likes>[\\d.]+[万w]?)赞"
+            into: n
+            counts: [likes]
+        - emit: { title: "{n.title}", likes: "{n.likes}" }
+  - finish: { result: { posts: "{posts}" } }
+"#;
+
+fn notes_page(items: &[(&str, &str)]) -> String {
+    let nodes: Vec<(String, [i32; 4])> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (t, l))| (format!("笔记,{t},来自树语,{l}赞，3阅读"), [0, 300 + i as i32 * 400, 700, 650 + i as i32 * 400]))
+        .collect();
+    let refs: Vec<(&str, &str, [i32; 4], bool)> = nodes.iter().map(|(d, b)| ("", d.as_str(), *b, true)).collect();
+    screen(&refs)
+}
+
+#[tokio::test]
+async fn foreach_parses_items_and_scrolls_for_more() {
+    let skill = Skill::parse(NOTES).unwrap();
+    // First screen has two notes; after one swipe, the third appears (plus a repeat).
+    let first = notes_page(&[("夏天", "12"), ("捉迷藏", "1.2万")]);
+    let second = notes_page(&[("捉迷藏", "1.2万"), ("大山", "0")]);
+    let (out, actions, _, _) = run_skill(&skill, &[first, second], &NoAgent, RunOptions::default()).await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "posts": [
+                { "title": "夏天", "likes": 12 },
+                { "title": "捉迷藏", "likes": 12000 },
+                { "title": "大山", "likes": 0 },
+            ] })
+        }
+    );
+    assert_eq!(actions.iter().filter(|a| matches!(a, Action::Swipe { .. })).count(), 1);
+}
+
+#[tokio::test]
+async fn foreach_stops_when_nothing_new_after_scrolling() {
+    let skill = Skill::parse(NOTES).unwrap();
+    let page = notes_page(&[("夏天", "12")]);
+    let (out, actions, _, _) = run_skill(&skill, &[page.clone(), page], &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "posts": [{ "title": "夏天", "likes": 12 }] }) });
+    assert_eq!(actions.len(), 1, "one swipe, then give up");
 }

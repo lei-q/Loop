@@ -2,6 +2,7 @@
 //! (see doc/TECH_DESIGN.md §3).
 pub mod agent;
 pub mod devices;
+pub mod explore;
 pub mod gateway;
 pub mod phone;
 pub mod policy;
@@ -9,6 +10,7 @@ pub mod runlog;
 pub mod runtime;
 pub mod selector;
 pub mod skill;
+pub mod stats;
 pub mod store;
 
 pub use store::Store;
