@@ -61,6 +61,7 @@ pub fn run() {
             commands::observe,
             commands::act,
             commands::device_info,
+            commands::run_skill,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -28,7 +28,13 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
 
 ## 架构（Cargo workspace）
 - `crates/loop-device/`：设备层，不依赖 Tauri。adb、scrcpy 会话与控制协议、H.264 SPS、本地 WebSocket（`ws.rs`）、UI 树解析（`uitree.rs`）、`observe`（截图 + UI 树 + 前台 App）与 `act`（点按 / 滑动 / 输入 / 按键 / 启动 / 停止）（`device.rs`）
-- `crates/loop-core/`：领域数据与 SQLite 存储（WAL、版本化迁移 `src/migrations/`）；W1 起放技能运行时、网关、编排
+- `crates/loop-core/`：领域数据与 SQLite 存储（WAL、版本化迁移 `src/migrations/`），以及执行底座：
+  - `skill.rs` 技能脚本格式（YAML）、`selector.rs` 元素定位与读数（「1.2万」等）
+  - `gateway.rs` 网关：接管时拒绝一切动作；验证码 / 付款 / 人脸 / 登录页冻结手机；没有放行令牌时点不了「发送」等提交按钮
+  - `runtime/` 脚本执行器：找不到元素时看屏幕兜底，并把找到的新位置记成待审补丁；`runlog.rs` 步骤日志
+  - `agent.rs` 与模型进程的 JSON-RPC 连接
+- `agent/`：模型进程（TypeScript / Bun）。按用途选模型（`router.ts`），`locate` 看屏幕找元素。只和模型打交道，不碰手机
+- `skills/xhs/`：内置技能脚本
 - `crates/loopd/`：无界面入口。W0 是设备调试命令行：
   ```bash
   cargo run -p loopd -- devices
@@ -36,9 +42,14 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- bench <serial> 10
   cargo run -p loopd -- act <serial> '{"type":"tap","x":540,"y":1200}'
   cargo run -p loopd -- probe <serial> 60 60 --package com.xingin.xhs
+  cargo run -p loopd -- check skills/xhs/*.yaml
+  cargo run -p loopd -- run <serial> skills/xhs/morning_check.yaml --db /tmp/loop-dev.db
+  # 带看屏幕兜底（需要先 cd agent && bun install）：
+  LOOP_KEY_QWEN=sk-... cargo run -p loopd -- run <serial> skills/xhs/morning_check.yaml --agent "bun agent/src/main.ts"
   ```
+  模型配置用环境变量：`LOOP_MODEL_<用途>=provider:model`、`LOOP_KEY_<PROVIDER>`、`LOOP_PROVIDER_<PROVIDER>=<OpenAI 兼容地址>`；Anthropic 用 `ANTHROPIC_API_KEY`。`LOOP_MODEL_LOCATE=stub:text` 是离线的文字匹配替身，只用于联调。
 - `src-tauri/`：桌面端薄壳（命令转发、窗口）
 - `src/lib/stream.ts`：Annex-B → AVCC 转换 + WebCodecs 解码，落后时跳到下一个关键帧
 - 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按
 
-产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md`。
+产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md`、`doc/W1_REPORT.md`。

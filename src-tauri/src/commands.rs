@@ -277,3 +277,39 @@ pub async fn act(state: State<'_, AppState>, serial: String, action: Action) -> 
 pub async fn device_info(state: State<'_, AppState>, serial: String) -> CmdResult<DeviceInfo> {
     Device::new(serial, state.mgr.clone()).info().await.map_err(err)
 }
+
+// ---- skills (W1 developer page) ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRunView {
+    run_id: String,
+    outcome: loop_core::runtime::Outcome,
+    trace: Vec<loop_core::runlog::TraceStep>,
+}
+
+/// Run a skill YAML file on one phone through the gateway. Vision fallback is off here until
+/// the agent process is bundled; use `loopd run --agent` for that in W1.
+#[tauri::command]
+pub async fn run_skill(state: State<'_, AppState>, serial: String, path: String) -> CmdResult<SkillRunView> {
+    use loop_core::agent::NoAgent;
+    use loop_core::gateway::{Gateway, Takeover};
+    use loop_core::runlog::{NewRun, RunLog, trace};
+    use loop_core::runtime::{RunOptions, Runtime, extra_human_only};
+    use loop_core::skill::Skill;
+
+    let skill = Skill::load(std::path::Path::new(&path)).map_err(err)?;
+    state.store.ensure_dev_phone(&serial).map_err(err)?;
+    let dev = Device::new(serial.clone(), state.mgr.clone());
+    let gw = Gateway::new(dev, Takeover::default(), skill.commit_buttons(), extra_human_only(&skill));
+    let log = RunLog::start(
+        &state.store,
+        NewRun { phone_id: &serial, account_id: None, job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 },
+        None,
+    )
+    .map_err(err)?;
+    let run_id = log.run_id.clone();
+    let outcome = Runtime::new(&gw, &NoAgent, log, &skill, RunOptions { phone_id: serial, ..Default::default() }).run().await;
+    let trace = trace(&state.store, &run_id).map_err(err)?;
+    Ok(SkillRunView { run_id, outcome, trace })
+}

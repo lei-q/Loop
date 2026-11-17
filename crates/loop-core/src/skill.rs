@@ -1,0 +1,490 @@
+//! Skill scripts: declarative YAML that says how to do one job in one app (TECH_DESIGN §3.4).
+//!
+//! ```yaml
+//! id: xhs.morning_check
+//! app: com.xingin.xhs
+//! version: 1
+//! steps:
+//!   - launch: {}
+//!   - wait: { any: [{text: 首页}, {text: 登录}], timeout: 15s }
+//!   - if: { exists: {text: 登录}, then: [{ ask: { kind: login, title: 需要重新登录 } }] }
+//!   - tap: { sel: {desc: 我}, intent: 底部导航「我」 }
+//!   - read: { into: followers, near: {label: 粉丝}, as: count }
+//!   - finish: { result: { followers: "{followers}" } }
+//! ```
+//! Every element-finding step carries an `intent`: plain words the vision fallback uses when
+//! the selector stops matching (e.g. after an app update).
+
+use crate::policy::AskKind;
+use crate::selector::{Near, Selector};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skill {
+    pub id: String,
+    pub app: String,
+    #[serde(default = "any_version")]
+    pub app_versions: String,
+    pub version: u32,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub budget: Budget,
+    /// Irreversible submits this skill may perform, and the button that performs each one.
+    /// The gateway refuses taps on these buttons unless the runtime holds a commit token.
+    #[serde(default)]
+    pub commits: BTreeMap<String, CommitDef>,
+    /// Extra "only you" screens for this app, on top of the built-in constant rules.
+    #[serde(default)]
+    pub human_only: Vec<HumanOnlyRule>,
+    pub steps: Vec<Step>,
+}
+
+fn any_version() -> String {
+    "*".into()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    #[serde(default = "default_steps")]
+    pub steps: u32,
+    #[serde(default = "default_vision")]
+    pub vision_calls: u32,
+}
+
+fn default_steps() -> u32 {
+    200
+}
+fn default_vision() -> u32 {
+    5
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget { steps: default_steps(), vision_calls: default_vision() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitDef {
+    pub button: Selector,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanOnlyRule {
+    pub text_any: Vec<String>,
+    pub kind: AskKind,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    /// Start the app (`package` defaults to the skill's app). `fresh: true` force-stops it first.
+    Launch(LaunchStep),
+    Stop(LaunchStep),
+    Tap(TapStep),
+    /// Wait until an element appears (`sel` / `any`) or disappears (`gone`). Fails on timeout.
+    Wait(WaitStep),
+    /// Type text into the focused field, optionally tapping `sel` first. Verifies by default.
+    Input(InputStep),
+    Swipe(SwipeStep),
+    Back,
+    Home,
+    Sleep(SleepStep),
+    /// Read text or a number off the screen into a variable.
+    Read(ReadStep),
+    If(IfStep),
+    /// Hand over to the user ("需要你") and stop the run.
+    Ask(AskStep),
+    /// Irreversible submit, decided by trust level and enforced by the gateway.
+    Commit(CommitStep),
+    Finish(FinishStep),
+    Fail(FailStep),
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchStep {
+    #[serde(default)]
+    pub package: Option<String>,
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TapStep {
+    pub sel: Selector,
+    #[serde(default)]
+    pub intent: String,
+    /// Skip silently when the element is missing (no fallback, no failure).
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default, deserialize_with = "de_dur_opt")]
+    pub timeout: Option<Duration>,
+    #[serde(default)]
+    pub long: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitStep {
+    #[serde(default)]
+    pub sel: Option<Selector>,
+    #[serde(default)]
+    pub any: Option<Vec<Selector>>,
+    #[serde(default)]
+    pub gone: Option<Selector>,
+    #[serde(default, deserialize_with = "de_dur_opt")]
+    pub timeout: Option<Duration>,
+    #[serde(default)]
+    pub intent: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputStep {
+    pub text: String,
+    #[serde(default)]
+    pub sel: Option<Selector>,
+    #[serde(default)]
+    pub intent: String,
+    #[serde(default = "yes")]
+    pub verify: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SwipeDir {
+    /// Finger moves up: scrolls a list down to show more.
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwipeStep {
+    pub dir: SwipeDir,
+    /// Fraction of the screen to travel (default 0.5).
+    #[serde(default)]
+    pub ratio: Option<f32>,
+    #[serde(default, deserialize_with = "de_dur_opt")]
+    pub duration: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SleepStep {
+    #[serde(deserialize_with = "de_dur")]
+    pub time: Duration,
+    /// Random extra time up to this much, to avoid machine-like rhythm.
+    #[serde(default, deserialize_with = "de_dur_opt")]
+    pub jitter: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadAs {
+    #[default]
+    Text,
+    Count,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadStep {
+    pub into: String,
+    #[serde(default)]
+    pub sel: Option<Selector>,
+    #[serde(default)]
+    pub near: Option<Near>,
+    #[serde(default, rename = "as")]
+    pub read_as: ReadAs,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub intent: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IfStep {
+    #[serde(default)]
+    pub exists: Option<Selector>,
+    #[serde(default)]
+    pub any: Option<Vec<Selector>>,
+    #[serde(default)]
+    pub then: Vec<Step>,
+    #[serde(default, rename = "else")]
+    pub otherwise: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskStep {
+    pub kind: AskKind,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitStep {
+    /// Must be declared under the skill's `commits`.
+    pub kind: String,
+    /// Idempotency key, e.g. "{comment.user}|{comment.text|head:20}". Done keys are skipped.
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    #[serde(default)]
+    pub intent: String,
+    /// Proof that the submit worked.
+    #[serde(default)]
+    pub assert: Option<WaitStep>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishStep {
+    #[serde(default)]
+    pub result: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailStep {
+    pub reason: String,
+}
+
+impl Skill {
+    pub fn parse(yaml: &str) -> Result<Skill> {
+        // Go through JSON: serde_norway maps enums to YAML tags (`!launch`), while skills are
+        // written as plain single-key maps (`- launch: {}`), which serde_json understands.
+        let value: serde_json::Value = serde_norway::from_str(yaml).context("parse skill yaml")?;
+        let skill: Skill = serde_json::from_value(value).context("invalid skill")?;
+        skill.validate()?;
+        Ok(skill)
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Skill> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        Skill::parse(&text).with_context(|| format!("skill {}", path.display()))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.id.trim().is_empty() || self.app.trim().is_empty() {
+            bail!("skill needs id and app");
+        }
+        for (kind, def) in &self.commits {
+            def.button.validate().with_context(|| format!("commits.{kind}.button"))?;
+        }
+        for (i, r) in self.human_only.iter().enumerate() {
+            if r.text_any.is_empty() {
+                bail!("human_only[{i}] has no text_any");
+            }
+        }
+        validate_steps(&self.steps, "steps", self)
+    }
+
+    /// Selectors of every commit button: the gateway blocks taps on these without a token.
+    pub fn commit_buttons(&self) -> Vec<(String, Selector)> {
+        self.commits.iter().map(|(k, d)| (k.clone(), d.button.clone())).collect()
+    }
+}
+
+fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
+    for (i, step) in steps.iter().enumerate() {
+        let p = format!("{path}[{i}]");
+        let check = |s: &Selector, what: &str| s.validate().with_context(|| format!("{p}.{what}"));
+        match step {
+            Step::Tap(t) => check(&t.sel, "sel")?,
+            Step::Wait(w) => validate_wait(w, &p)?,
+            Step::Input(s) => {
+                if let Some(sel) = &s.sel {
+                    check(sel, "sel")?;
+                }
+            }
+            Step::Read(r) => {
+                match (&r.sel, &r.near) {
+                    (Some(s), None) => check(s, "sel")?,
+                    (None, Some(_)) => {}
+                    _ => bail!("{p}: read needs exactly one of sel / near"),
+                }
+                if r.into.trim().is_empty() {
+                    bail!("{p}: read needs `into`");
+                }
+            }
+            Step::If(s) => {
+                match (&s.exists, &s.any) {
+                    (Some(e), None) => check(e, "exists")?,
+                    (None, Some(list)) if !list.is_empty() => {
+                        for sel in list {
+                            check(sel, "any")?;
+                        }
+                    }
+                    _ => bail!("{p}: if needs exactly one of exists / any"),
+                }
+                validate_steps(&s.then, &format!("{p}.then"), skill)?;
+                validate_steps(&s.otherwise, &format!("{p}.else"), skill)?;
+            }
+            Step::Commit(c) => {
+                if !skill.commits.contains_key(&c.kind) {
+                    bail!("{p}: commit kind `{}` is not declared under `commits`", c.kind);
+                }
+                if let Some(a) = &c.assert {
+                    validate_wait(a, &format!("{p}.assert"))?;
+                }
+            }
+            Step::Swipe(s) => {
+                if s.ratio.is_some_and(|r| !(0.05..=0.95).contains(&r)) {
+                    bail!("{p}: swipe ratio must be within 0.05..0.95");
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_wait(w: &WaitStep, p: &str) -> Result<()> {
+    let n = w.sel.is_some() as u8 + w.any.is_some() as u8 + w.gone.is_some() as u8;
+    if n != 1 {
+        bail!("{p}: wait needs exactly one of sel / any / gone");
+    }
+    for s in w.sel.iter().chain(w.gone.iter()).chain(w.any.iter().flatten()) {
+        s.validate().with_context(|| p.to_string())?;
+    }
+    Ok(())
+}
+
+/// Accepts `1500` (ms), `"1500ms"`, `"2s"`, `"1.5s"`, `"3m"`.
+pub fn parse_duration(s: &str) -> Result<Duration> {
+    let s = s.trim();
+    let (num, unit) = match s.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(i) => s.split_at(i),
+        None => (s, "ms"),
+    };
+    let v: f64 = num.trim().parse().with_context(|| format!("bad duration {s:?}"))?;
+    let ms = match unit {
+        "ms" => v,
+        "s" => v * 1000.0,
+        "m" => v * 60_000.0,
+        _ => bail!("bad duration unit in {s:?} (use ms, s or m)"),
+    };
+    if !(0.0..=3_600_000.0).contains(&ms) {
+        bail!("duration out of range: {s:?}");
+    }
+    Ok(Duration::from_millis(ms as u64))
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DurRepr {
+    Ms(u64),
+    Text(String),
+}
+
+fn de_dur<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    match DurRepr::deserialize(d)? {
+        DurRepr::Ms(ms) => Ok(Duration::from_millis(ms)),
+        DurRepr::Text(s) => parse_duration(&s).map_err(serde::de::Error::custom),
+    }
+}
+
+fn de_dur_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+    de_dur(d).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const YAML: &str = r#"
+id: test.reply
+app: com.xingin.xhs
+version: 2
+budget: { steps: 50 }
+commits:
+  reply: { button: { text_any: [发送] } }
+human_only:
+  - { text_any: [账号异常], kind: verify }
+steps:
+  - launch: { fresh: true }
+  - wait: { any: [{text: 首页}, {text: 登录}], timeout: 15s }
+  - if:
+      exists: { text: 登录 }
+      then:
+        - ask: { kind: login, title: 需要重新登录 }
+      else:
+        - tap: { sel: { desc: 我 }, intent: 底部「我」, timeout: 3s }
+  - back
+  - sleep: { time: 1s, jitter: 500ms }
+  - swipe: { dir: up, ratio: 0.6 }
+  - read: { into: followers, near: { label: 粉丝 }, as: count }
+  - input: { text: "{draft.text}", sel: { class: EditText } }
+  - commit: { kind: reply, target: "{c}", payload: { text: hi }, assert: { sel: { text_contains: hi } } }
+  - finish: { result: { followers: "{followers}" } }
+"#;
+
+    #[test]
+    fn parses_full_example() {
+        let s = Skill::parse(YAML).unwrap();
+        assert_eq!(s.id, "test.reply");
+        assert_eq!(s.budget.steps, 50);
+        assert_eq!(s.budget.vision_calls, 5);
+        assert_eq!(s.steps.len(), 10);
+        assert!(matches!(s.steps[0], Step::Launch(LaunchStep { fresh: true, .. })));
+        assert!(matches!(s.steps[3], Step::Back));
+        match &s.steps[1] {
+            Step::Wait(w) => assert_eq!(w.timeout, Some(Duration::from_secs(15))),
+            _ => panic!(),
+        }
+        match &s.steps[2] {
+            Step::If(i) => {
+                assert_eq!(i.then.len(), 1);
+                assert!(matches!(&i.otherwise[0], Step::Tap(t) if t.timeout == Some(Duration::from_secs(3))));
+            }
+            _ => panic!(),
+        }
+        assert_eq!(s.commit_buttons()[0].0, "reply");
+    }
+
+    #[test]
+    fn rejects_bad_skills() {
+        let bad_commit = YAML.replace("commit: { kind: reply", "commit: { kind: publish");
+        assert!(format!("{:#}", Skill::parse(&bad_commit).unwrap_err()).contains("not declared"));
+        let unknown_step = YAML.replace("  - back\n", "  - jump: {}\n");
+        assert!(Skill::parse(&unknown_step).is_err());
+        let typo_field = YAML.replace("intent: 底部「我」", "intnet: 底部「我」");
+        assert!(Skill::parse(&typo_field).is_err());
+        let empty_sel = YAML.replace("sel: { desc: 我 }", "sel: {}");
+        assert!(Skill::parse(&empty_sel).is_err());
+        let two_waits = YAML.replace("wait: { any:", "wait: { sel: {text: x}, any:");
+        assert!(Skill::parse(&two_waits).is_err());
+    }
+
+    #[test]
+    fn parses_durations() {
+        assert_eq!(parse_duration("1500").unwrap(), Duration::from_millis(1500));
+        assert_eq!(parse_duration("2s").unwrap(), Duration::from_secs(2));
+        assert_eq!(parse_duration("1.5s").unwrap(), Duration::from_millis(1500));
+        assert_eq!(parse_duration("3m").unwrap(), Duration::from_secs(180));
+        assert!(parse_duration("2h").is_err());
+        assert!(parse_duration("abc").is_err());
+    }
+}

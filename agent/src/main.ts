@@ -1,0 +1,59 @@
+/**
+ * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
+ * Methods: ping, locate. stdout carries protocol only; logs go to stderr.
+ */
+import { locate, type LocateRequest } from "./locate";
+import { Router } from "./router";
+
+type Handler = (params: any) => Promise<unknown>;
+
+export function handlers(router: Router): Record<string, Handler> {
+  return {
+    ping: async () => ({ ok: true, version: "0.1.0" }),
+    routes: async () =>
+      Object.fromEntries(
+        (["locate", "extract", "reply", "caption", "classify_sensitive", "summary", "chat", "explore"] as const).map((c) => [
+          c,
+          { ...router.route(c), configured: router.configured(c) },
+        ]),
+      ),
+    locate: (p: LocateRequest) => locate(router, p),
+  };
+}
+
+export async function handleLine(line: string, h: Record<string, Handler>): Promise<string | null> {
+  let msg: any;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
+  }
+  const { id, method, params } = msg ?? {};
+  if (id === undefined) return null; // notification
+  const fn = h[method];
+  if (!fn) return JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method ${method}` } });
+  try {
+    return JSON.stringify({ jsonrpc: "2.0", id, result: await fn(params ?? {}) });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`[loop-agent] ${method} failed: ${message}`);
+    return JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message } });
+  }
+}
+
+if (import.meta.main) {
+  const h = handlers(new Router());
+  const decoder = new TextDecoder();
+  let buf = "";
+  for await (const chunk of Bun.stdin.stream()) {
+    buf += decoder.decode(chunk, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      // Requests run concurrently; responses carry their id.
+      handleLine(line, h).then((out) => out && process.stdout.write(out + "\n"));
+    }
+  }
+}

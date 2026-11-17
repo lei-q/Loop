@@ -1,0 +1,32 @@
+# 晨检：确认小红书登录正常，读取主页关键数字。
+# 小红书的 resource-id 都被混淆（0_resource_name_obfuscated），所以全部按文字 / 描述定位。
+id: xhs.morning_check
+title: 晨检
+app: com.xingin.xhs
+app_versions: ">=8.0"
+version: 1
+budget: { steps: 40, vision_calls: 3 }
+human_only:
+  - { text_any: ["账号异常", "账号已被封禁", "违反社区规范"], kind: verify }
+steps:
+  - launch: { fresh: true }
+  - wait:
+      any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }, { text: 同意 }]
+      timeout: 20s
+      intent: 小红书首页或登录页
+  - if:
+      exists: { text: 同意 }
+      then:
+        - ask: { kind: decide, title: 小红书需要你先同意隐私协议, body: 打开手机点「同意」后交还给 Loop }
+  - if:
+      any: [{ text: 登录 }, { text_contains: 手机号登录 }, { text_contains: 一键登录 }]
+      then:
+        - ask: { kind: login, title: 小红书需要重新登录, body: 登录状态失效，请接管手机登录后交还给 Loop }
+  - tap: { sel: { desc: 我 }, intent: 底部导航最右边的「我」, timeout: 5s }
+  - wait: { sel: { text: 粉丝 }, timeout: 10s, intent: 个人主页上的「粉丝」 }
+  - read: { into: handle, sel: { text_contains: 小红书号 }, optional: true, intent: 小红书号 }
+  - read: { into: following, near: { label: 关注, dir: left }, as: count, optional: true }
+  - read: { into: followers, near: { label: 粉丝, dir: left }, as: count, intent: 粉丝数 }
+  - read: { into: likes, near: { label: 获赞与收藏, dir: left }, as: count, optional: true }
+  - finish:
+      result: { handle: "{handle}", following: "{following}", followers: "{followers}", likes: "{likes}" }

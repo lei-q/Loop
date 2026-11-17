@@ -1,6 +1,14 @@
-//! Loop core: domain data and the local SQLite store. From W1 this crate also hosts the
-//! skill runtime, gateway, run log, orchestrator, policy and ledger (see doc/TECH_DESIGN.md).
+//! Loop core: domain data, the local SQLite store, and the skill execution base
+//! (see doc/TECH_DESIGN.md §3).
+pub mod agent;
 pub mod devices;
+pub mod gateway;
+pub mod phone;
+pub mod policy;
+pub mod runlog;
+pub mod runtime;
+pub mod selector;
+pub mod skill;
 pub mod store;
 
 pub use store::Store;

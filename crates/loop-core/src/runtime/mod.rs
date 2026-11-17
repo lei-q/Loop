@@ -1,0 +1,693 @@
+//! Skill runtime: runs a [`Skill`] step by step through the [`Gateway`].
+//!
+//! For each element-finding step: observe → match selector → act → (for input/commit) verify.
+//! When a selector stops matching, the vision fallback asks the agent to locate the step's
+//! `intent`; on success the action runs and a reviewable selector patch is recorded.
+
+use crate::agent::{Agent, LocateRequest};
+use crate::gateway::{GateError, Gateway};
+use crate::phone::Phone;
+use crate::policy::{AskKind, Trust, decide_commit};
+use crate::runlog::{Method, RunLog, StepRecord, StepResult};
+use crate::selector::{Near, Selector, parse_count};
+use crate::skill::*;
+use anyhow::{Result, anyhow};
+use base64::Engine;
+use loop_device::device::{Action, ObserveMode, Observation};
+use loop_device::uitree::{Node, UiTree};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(8);
+const POLL: Duration = Duration::from_millis(400);
+/// Below this, a vision answer is not trusted enough to act on.
+const MIN_CONFIDENCE: f64 = 0.6;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Outcome {
+    Done { result: Value },
+    /// Stopped for the user ("需要你").
+    Waiting { ask_id: String, kind: AskKind, reason: String },
+    /// The user took the phone over.
+    Interrupted,
+    Failed { step: String, reason: String },
+}
+
+pub struct RunOptions {
+    pub phone_id: String,
+    pub trust: Trust,
+    /// Commit targets the user already confirmed (the send run after 确认).
+    pub confirmed: Vec<String>,
+    /// Variables available to templates, e.g. a draft text.
+    pub vars: BTreeMap<String, Value>,
+    /// Save a screenshot per step for the trace (costs ~0.3–0.5 s each).
+    pub screenshots: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self { phone_id: String::new(), trust: Trust::Confirm, confirmed: vec![], vars: BTreeMap::new(), screenshots: false }
+    }
+}
+
+enum Flow {
+    Next,
+    Stop(Outcome),
+}
+
+pub struct Runtime<'a, P: Phone, A: Agent> {
+    gw: &'a Gateway<P>,
+    agent: &'a A,
+    log: RunLog<'a>,
+    skill: &'a Skill,
+    opts: RunOptions,
+    vars: BTreeMap<String, Value>,
+    vision_used: u32,
+    obs: Option<Observation>,
+    /// True while `obs` still reflects the screen (no action since it was taken). Read / if
+    /// steps reuse it instead of paying ~2 s for another UI dump.
+    fresh: bool,
+}
+
+impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
+    pub fn new(gw: &'a Gateway<P>, agent: &'a A, log: RunLog<'a>, skill: &'a Skill, opts: RunOptions) -> Self {
+        let vars = opts.vars.clone();
+        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, fresh: false }
+    }
+
+    pub fn run_id(&self) -> &str {
+        &self.log.run_id
+    }
+
+    pub async fn run(mut self) -> Outcome {
+        let steps = self.skill.steps.clone();
+        let outcome = match self.run_steps(&steps, "steps").await {
+            Ok(Flow::Next) => Outcome::Done { result: Value::Null },
+            Ok(Flow::Stop(o)) => o,
+            Err(e) => Outcome::Failed { step: "?".into(), reason: format!("{e:#}") },
+        };
+        let (status, err) = match &outcome {
+            Outcome::Done { .. } => ("done", None),
+            Outcome::Waiting { reason, .. } => ("waiting", Some(reason.clone())),
+            Outcome::Interrupted => ("yielded", Some("taken over".to_string())),
+            Outcome::Failed { step, reason } => ("failed", Some(format!("{step}: {reason}"))),
+        };
+        if let Err(e) = self.log.end(status, err.as_deref()) {
+            log::error!("could not close run {}: {e:#}", self.log.run_id);
+        }
+        outcome
+    }
+
+    fn run_steps<'s>(&'s mut self, steps: &'s [Step], path: &'s str) -> crate::phone::BoxFut<'s, Result<Flow>>
+    where
+        P: 's,
+        A: 's,
+    {
+        Box::pin(async move {
+            for (i, step) in steps.iter().enumerate() {
+                let p = format!("{path}[{i}]");
+                if self.log.steps_logged() >= self.skill.budget.steps {
+                    return Ok(Flow::Stop(Outcome::Failed { step: p, reason: "step budget exhausted".into() }));
+                }
+                let flow = match self.step(step, &p).await {
+                    Ok(f) => f,
+                    Err(e) => self.on_gate_error(e, &p).await,
+                };
+                if let Flow::Stop(o) = flow {
+                    return Ok(Flow::Stop(o));
+                }
+            }
+            Ok(Flow::Next)
+        })
+    }
+
+    async fn on_gate_error(&mut self, e: StepError, path: &str) -> Flow {
+        match e {
+            StepError::Gate(GateError::TakenOver) => {
+                self.record(path, "", Method::Human, json!(null), StepResult::Blocked, "user took over", 0);
+                Flow::Stop(Outcome::Interrupted)
+            }
+            StepError::Gate(GateError::HumanOnly(hit)) => {
+                let reason = format!("屏幕出现「{}」", hit.word);
+                self.record(path, "", Method::Auto, json!(null), StepResult::Blocked, &reason, 0);
+                let title = match hit.kind {
+                    AskKind::Verify => "需要你完成验证",
+                    AskKind::Pay => "需要你付款",
+                    AskKind::Face => "需要你本人验证",
+                    _ => "需要你重新登录",
+                };
+                match self.log.ask(&self.opts.phone_id, hit.kind, title, &reason) {
+                    Ok(id) => Flow::Stop(Outcome::Waiting { ask_id: id, kind: hit.kind, reason }),
+                    Err(e) => Flow::Stop(Outcome::Failed { step: path.into(), reason: format!("{e:#}") }),
+                }
+            }
+            StepError::Gate(GateError::CommitDenied { kind, button }) => {
+                let reason = format!("网关拒绝了未获放行的「{kind}」提交（{button}）");
+                self.record(path, "", Method::Auto, json!(null), StepResult::Blocked, &reason, 0);
+                Flow::Stop(Outcome::Failed { step: path.into(), reason })
+            }
+            StepError::Gate(GateError::Device(e)) | StepError::Other(e) => {
+                let reason = format!("{e:#}");
+                self.record(path, "", Method::Auto, json!(null), StepResult::Fail, &reason, 0);
+                Flow::Stop(Outcome::Failed { step: path.into(), reason })
+            }
+        }
+    }
+
+    fn record(&mut self, path: &str, intent: &str, method: Method, action: Value, result: StepResult, reason: &str, ms: u64) {
+        self.record_full(path, intent, method, action, result, reason, ms, None, 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_full(&mut self, path: &str, intent: &str, method: Method, action: Value, result: StepResult, reason: &str, ms: u64, confidence: Option<f64>, cost: f64) {
+        let screenshot = if self.opts.screenshots {
+            self.obs.as_ref().and_then(|o| o.screenshot.as_deref()).and_then(|png| self.log.save_screenshot(png))
+        } else {
+            None
+        };
+        let rec = StepRecord {
+            step_path: path.into(),
+            intent: intent.into(),
+            method,
+            action,
+            result,
+            reason: reason.into(),
+            confidence,
+            screenshot,
+            ms,
+            cost_cny: cost,
+        };
+        if let Err(e) = self.log.step(&rec) {
+            log::error!("run log write failed: {e:#}");
+        }
+    }
+
+    async fn look(&mut self) -> Result<&UiTree, StepError> {
+        let mode = if self.opts.screenshots { ObserveMode::Both } else { ObserveMode::Tree };
+        let obs = self.gw.observe(mode).await?;
+        if obs.tree.is_none() {
+            let err = obs.tree_error.clone().unwrap_or_default();
+            self.obs = Some(obs);
+            return Err(StepError::Other(anyhow!("ui dump failed: {err}")));
+        }
+        self.obs = Some(obs);
+        self.fresh = true;
+        Ok(self.obs.as_ref().unwrap().tree.as_ref().unwrap())
+    }
+
+    /// Poll until any selector matches. Returns (selector index, node) or None on timeout.
+    /// A failed UI dump while polling just retries.
+    async fn wait_for(&mut self, sels: &[&Selector], timeout: Duration) -> Result<Option<(usize, Node)>, StepError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.look().await {
+                Ok(tree) => {
+                    for (i, s) in sels.iter().enumerate() {
+                        if let Some(n) = s.find(tree) {
+                            return Ok(Some((i, n.clone())));
+                        }
+                    }
+                }
+                Err(StepError::Other(e)) => log::debug!("wait: {e:#}"),
+                Err(e) => return Err(e),
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    async fn wait_gone(&mut self, sel: &Selector, timeout: Duration) -> Result<bool, StepError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(tree) = self.look().await {
+                if sel.find(tree).is_none() {
+                    return Ok(true);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Ask the model where `intent` is on the current screen. Records a patch when it finds a node.
+    async fn vision_locate(&mut self, intent: &str, path: &str, failed_sel: Option<&Selector>) -> Result<Option<(i32, i32)>, StepError> {
+        if intent.is_empty() || self.vision_used >= self.skill.budget.vision_calls {
+            return Ok(None);
+        }
+        self.vision_used += 1;
+        if let Err(e) = self.log.vision_call() {
+            log::warn!("could not count vision call: {e:#}");
+        }
+        let obs = self.gw.observe(ObserveMode::Both).await?;
+        let Some(tree) = obs.tree.clone() else { return Ok(None) };
+        let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((tree.root_bounds().right.max(0) as u32, tree.root_bounds().bottom.max(0) as u32));
+        let req = LocateRequest {
+            intent: intent.into(),
+            tree: tree.to_lines(),
+            screenshot_b64: obs.screenshot.as_ref().map(|p| base64::engine::general_purpose::STANDARD.encode(p)),
+            screen_w: w,
+            screen_h: h,
+            account_id: self.log.account_id.clone(),
+            run_id: self.log.run_id.clone(),
+        };
+        self.obs = Some(obs);
+        let start = Instant::now();
+        let res = match self.agent.locate(&req).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.record(path, intent, Method::Vision, json!(null), StepResult::Fail, &format!("看屏幕失败：{e:#}"), start.elapsed().as_millis() as u64);
+                return Ok(None);
+            }
+        };
+        let ms = start.elapsed().as_millis() as u64;
+        let node = res.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
+        let point = match (node, res.x, res.y) {
+            (Some(n), _, _) => Some(n.bounds.center()),
+            (None, Some(x), Some(y)) if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h => Some((x, y)),
+            _ => None,
+        };
+        let ok = res.found && res.confidence >= MIN_CONFIDENCE && point.is_some();
+        let reason = format!("看屏幕：{}（置信度 {:.2}）", res.reason, res.confidence);
+        self.record_full(
+            path,
+            intent,
+            Method::Vision,
+            json!({ "node": res.node, "x": point.map(|p| p.0), "y": point.map(|p| p.1) }),
+            if ok { StepResult::Ok } else { StepResult::Fail },
+            &reason,
+            ms,
+            Some(res.confidence),
+            res.cost_cny,
+        );
+        if !ok {
+            return Ok(None);
+        }
+        if let (Some(n), Some(old)) = (node, failed_sel) {
+            if let Some(new_sel) = Selector::suggest(n) {
+                let patch = json!({ "old": old, "new": new_sel, "intent": intent });
+                if let Err(e) = self.log.patch(self.skill.version, path, &patch) {
+                    log::warn!("could not record patch: {e:#}");
+                }
+            }
+        }
+        Ok(point)
+    }
+
+    /// Find `sel` (waiting up to `timeout`), falling back to vision. Returns the tap point.
+    async fn locate(&mut self, sel: &Selector, intent: &str, timeout: Duration, path: &str) -> Result<Option<(i32, i32, Method)>, StepError> {
+        if let Some((_, n)) = self.wait_for(&[sel], timeout).await? {
+            let (x, y) = n.bounds.center();
+            return Ok(Some((x, y, Method::Auto)));
+        }
+        Ok(self.vision_locate(intent, path, Some(sel)).await?.map(|(x, y)| (x, y, Method::Vision)))
+    }
+
+    async fn act(&mut self, a: &Action) -> Result<u64, StepError> {
+        self.fresh = false;
+        Ok(self.gw.act(a).await?.ms)
+    }
+
+    async fn step(&mut self, step: &Step, path: &str) -> Result<Flow, StepError> {
+        let t0 = Instant::now();
+        let el = |t0: Instant| t0.elapsed().as_millis() as u64;
+        match step {
+            Step::Launch(l) | Step::Stop(l) => {
+                let pkg = l.package.clone().unwrap_or_else(|| self.skill.app.clone());
+                let is_launch = matches!(step, Step::Launch(_));
+                if l.fresh || !is_launch {
+                    self.act(&Action::Stop { package: pkg.clone() }).await?;
+                }
+                if is_launch {
+                    self.act(&Action::Launch { package: pkg.clone() }).await?;
+                }
+                let verb = if is_launch { "launch" } else { "stop" };
+                self.record(path, "", Method::Auto, json!({ "type": verb, "package": pkg }), StepResult::Ok, "", el(t0));
+            }
+            Step::Tap(t) => {
+                let sel = self.render_sel(&t.sel);
+                let timeout = t.timeout.unwrap_or(DEFAULT_TIMEOUT);
+                let found = if t.optional {
+                    self.wait_for(&[&sel], timeout).await?.map(|(_, n)| {
+                        let (x, y) = n.bounds.center();
+                        (x, y, Method::Auto)
+                    })
+                } else {
+                    self.locate(&sel, &t.intent, timeout, path).await?
+                };
+                match found {
+                    Some((x, y, method)) => {
+                        let action = if t.long { Action::LongPress { x, y, ms: None } } else { Action::Tap { x, y } };
+                        let ms = self.act(&action).await?;
+                        self.record(path, &t.intent, method, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, &sel.describe(), el(t0).max(ms));
+                    }
+                    None if t.optional => {
+                        self.record(path, &t.intent, Method::Auto, json!(null), StepResult::Skip, "optional element not present", el(t0));
+                    }
+                    None => return Ok(self.fail(path, &t.intent, &format!("找不到 {}", sel.describe()), el(t0))),
+                }
+            }
+            Step::Wait(w) => {
+                let timeout = w.timeout.unwrap_or(DEFAULT_TIMEOUT);
+                if let Some(gone) = &w.gone {
+                    let gone = self.render_sel(gone);
+                    if !self.wait_gone(&gone, timeout).await? {
+                        return Ok(self.fail(path, &w.intent, &format!("{} 一直没消失", gone.describe()), el(t0)));
+                    }
+                    self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Ok, "gone", el(t0));
+                } else {
+                    let sels: Vec<Selector> = w.sel.iter().chain(w.any.iter().flatten()).map(|s| self.render_sel(s)).collect();
+                    let refs: Vec<&Selector> = sels.iter().collect();
+                    match self.wait_for(&refs, timeout).await? {
+                        Some((i, _)) => {
+                            self.vars.insert("_matched".into(), json!(i));
+                            self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Ok, &format!("matched {}", sels[i].describe()), el(t0));
+                        }
+                        None => {
+                            let list: Vec<String> = sels.iter().map(|s| s.describe()).collect();
+                            return Ok(self.fail(path, &w.intent, &format!("等待超时：{}", list.join(" | ")), el(t0)));
+                        }
+                    }
+                }
+            }
+            Step::Input(s) => {
+                let text = self.render(&s.text);
+                if let Some(sel) = &s.sel {
+                    let sel = self.render_sel(sel);
+                    let Some((x, y, _)) = self.locate(&sel, &s.intent, DEFAULT_TIMEOUT, path).await? else {
+                        return Ok(self.fail(path, &s.intent, &format!("找不到输入框 {}", sel.describe()), el(t0)));
+                    };
+                    self.act(&Action::Tap { x, y }).await?;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                self.act(&Action::Text { text: text.clone() }).await?;
+                if s.verify {
+                    let probe: String = text.chars().take(8).collect();
+                    let want = Selector { text_contains: Some(probe.clone()), ..Default::default() };
+                    if self.wait_for(&[&want], Duration::from_secs(3)).await?.is_none() {
+                        return Ok(self.fail(path, &s.intent, &format!("输入后屏幕上看不到「{probe}」"), el(t0)));
+                    }
+                }
+                self.record(path, &s.intent, Method::Auto, json!({ "type": "text", "chars": text.chars().count() }), StepResult::Ok, "", el(t0));
+            }
+            Step::Swipe(s) => {
+                let (w, h) = self.screen_size().await?;
+                let r = s.ratio.unwrap_or(0.5);
+                let (cx, cy) = (w / 2, h / 2);
+                let (dx, dy) = ((w as f32 * r / 2.0) as i32, (h as f32 * r / 2.0) as i32);
+                let (x1, y1, x2, y2) = match s.dir {
+                    SwipeDir::Up => (cx, cy + dy, cx, cy - dy),
+                    SwipeDir::Down => (cx, cy - dy, cx, cy + dy),
+                    SwipeDir::Left => (cx + dx, cy, cx - dx, cy),
+                    SwipeDir::Right => (cx - dx, cy, cx + dx, cy),
+                };
+                let ms = s.duration.map(|d| d.as_millis() as u32);
+                let action = Action::Swipe { x1, y1, x2, y2, ms };
+                self.act(&action).await?;
+                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", el(t0));
+            }
+            Step::Back | Step::Home => {
+                let action = if matches!(step, Step::Back) { Action::Back } else { Action::Home };
+                self.act(&action).await?;
+                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", el(t0));
+            }
+            Step::Sleep(s) => {
+                let extra = s.jitter.map(|j| rand::random::<f64>() * j.as_millis() as f64).unwrap_or(0.0);
+                let d = s.time + Duration::from_millis(extra as u64);
+                tokio::time::sleep(d).await;
+                self.record(path, "", Method::Auto, json!({ "type": "sleep", "ms": d.as_millis() as u64 }), StepResult::Ok, "", el(t0));
+            }
+            Step::Read(r) => {
+                let tree = self.look_retry().await?;
+                let node = match (&r.sel, &r.near) {
+                    (Some(sel), _) => self.render_sel(sel).find(&tree).cloned(),
+                    (None, Some(near)) => Near { label: self.render(&near.label), dir: near.dir }.find(&tree).cloned(),
+                    _ => None,
+                };
+                let text = node.map(|n| if n.text.trim().is_empty() { n.desc } else { n.text });
+                let value = match (text, r.read_as) {
+                    (Some(t), ReadAs::Text) => Some(json!(t.trim())),
+                    (Some(t), ReadAs::Count) => parse_count(&t).map(|v| json!(v)),
+                    (None, _) => None,
+                };
+                match value {
+                    Some(v) => {
+                        let reason = format!("{} = {v}", r.into);
+                        self.vars.insert(r.into.clone(), v);
+                        self.record(path, &r.intent, Method::Auto, json!(null), StepResult::Ok, &reason, el(t0));
+                    }
+                    None if r.optional => {
+                        self.vars.insert(r.into.clone(), Value::Null);
+                        self.record(path, &r.intent, Method::Auto, json!(null), StepResult::Skip, &format!("{} 读不到", r.into), el(t0));
+                    }
+                    None => return Ok(self.fail(path, &r.intent, &format!("读不到 {}", r.into), el(t0))),
+                }
+            }
+            Step::If(s) => {
+                let tree = self.look_retry().await?;
+                let hit = match (&s.exists, &s.any) {
+                    (Some(sel), _) => self.render_sel(sel).find(&tree).is_some(),
+                    (None, Some(list)) => list.iter().any(|sel| self.render_sel(sel).find(&tree).is_some()),
+                    _ => false,
+                };
+                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, if hit { "then" } else { "else" }, el(t0));
+                let (branch, sub) = if hit { (&s.then, format!("{path}.then")) } else { (&s.otherwise, format!("{path}.else")) };
+                if let Flow::Stop(o) = self.run_steps(branch, &sub).await.map_err(StepError::Other)? {
+                    return Ok(Flow::Stop(o));
+                }
+            }
+            Step::Ask(a) => {
+                let title = self.render(&a.title);
+                let body = self.render(&a.body);
+                let id = self.log.ask(&self.opts.phone_id, a.kind, &title, &body).map_err(StepError::Other)?;
+                self.record(path, "", Method::Auto, json!({ "type": "ask", "kind": a.kind }), StepResult::Blocked, &title, el(t0));
+                return Ok(Flow::Stop(Outcome::Waiting { ask_id: id, kind: a.kind, reason: title }));
+            }
+            Step::Commit(c) => return self.commit(c, path, t0).await,
+            Step::Finish(f) => {
+                let result = self.render_value(&f.result);
+                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "finish", el(t0));
+                return Ok(Flow::Stop(Outcome::Done { result }));
+            }
+            Step::Fail(f) => {
+                let reason = self.render(&f.reason);
+                return Ok(self.fail(path, "", &reason, el(t0)));
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    async fn commit(&mut self, c: &CommitStep, path: &str, t0: Instant) -> Result<Flow, StepError> {
+        let target = self.render(&c.target);
+        let payload = self.render_value(&c.payload);
+        let el = || t0.elapsed().as_millis() as u64;
+        if !target.is_empty() && self.log.is_done(&target).map_err(StepError::Other)? {
+            self.record(path, &c.intent, Method::Auto, json!(null), StepResult::Skip, &format!("{target} 已处理过"), el());
+            return Ok(Flow::Next);
+        }
+        let confirmed = !target.is_empty() && self.opts.confirmed.contains(&target);
+        let decision = decide_commit(self.opts.trust, confirmed, rand::random::<f64>());
+        let commit_id = self.log.commit(&c.kind, &target, &payload, decision.as_str()).map_err(StepError::Other)?;
+        if !decision.allowed() {
+            self.log.draft(&commit_id, &c.kind, &payload).map_err(StepError::Other)?;
+            self.record(path, &c.intent, Method::Auto, json!({ "commit": c.kind, "decision": decision.as_str() }), StepResult::Skip, "等你确认", el());
+            return Ok(Flow::Next);
+        }
+        let button = self.skill.commits[&c.kind].button.clone();
+        let Some((x, y, method)) = self.locate(&button, &c.intent, DEFAULT_TIMEOUT, path).await? else {
+            let _ = self.log.commit_status(&commit_id, "failed");
+            return Ok(self.fail(path, &c.intent, &format!("找不到提交按钮 {}", button.describe()), el()));
+        };
+        // Re-observe right before tapping so the gateway judges the tap against fresh state,
+        // then grant exactly one submit of this kind.
+        self.look().await?;
+        self.gw.grant(&c.kind);
+        self.fresh = false;
+        let tapped = self.gw.act(&Action::Tap { x, y }).await;
+        self.gw.revoke();
+        tapped?;
+        if let Some(assert) = &c.assert {
+            let sels: Vec<Selector> = assert.sel.iter().chain(assert.any.iter().flatten()).map(|s| self.render_sel(s)).collect();
+            let refs: Vec<&Selector> = sels.iter().collect();
+            let timeout = assert.timeout.unwrap_or(DEFAULT_TIMEOUT);
+            let ok = if let Some(gone) = &assert.gone {
+                let gone = self.render_sel(gone);
+                self.wait_gone(&gone, timeout).await?
+            } else {
+                self.wait_for(&refs, timeout).await?.is_some()
+            };
+            if !ok {
+                let _ = self.log.commit_status(&commit_id, "failed");
+                return Ok(self.fail(path, &c.intent, "提交后没看到成功标志", el()));
+            }
+        }
+        let _ = self.log.commit_status(&commit_id, "done");
+        if !target.is_empty() {
+            self.log.mark_done(&target, &payload).map_err(StepError::Other)?;
+        }
+        self.record(path, &c.intent, method, json!({ "type": "tap", "x": x, "y": y, "commit": c.kind }), StepResult::Ok, "submitted", el());
+        Ok(Flow::Next)
+    }
+
+    /// Current UI tree: the last observation if nothing was done since, otherwise a new one
+    /// (retrying a failed UI dump a couple of times).
+    async fn look_retry(&mut self) -> Result<UiTree, StepError> {
+        if self.fresh {
+            if let Some(t) = self.obs.as_ref().and_then(|o| o.tree.clone()) {
+                return Ok(t);
+            }
+        }
+        let mut last = None;
+        for _ in 0..3 {
+            match self.look().await {
+                Ok(t) => return Ok(t.clone()),
+                Err(StepError::Other(e)) => {
+                    last = Some(e);
+                    tokio::time::sleep(POLL).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(StepError::Other(last.unwrap_or_else(|| anyhow!("ui dump failed"))))
+    }
+
+    async fn screen_size(&mut self) -> Result<(i32, i32), StepError> {
+        if let Some(png) = self.obs.as_ref().and_then(|o| o.screenshot.as_deref()) {
+            if let Some((w, h)) = png_size(Some(png)) {
+                return Ok((w as i32, h as i32));
+            }
+        }
+        let tree = self.look_retry().await?;
+        // The largest node approximates the screen (the root can be a dialog).
+        let b = tree.nodes.iter().map(|n| n.bounds).max_by_key(|b| b.width() * b.height()).unwrap_or_default();
+        Ok((b.right.max(720), b.bottom.max(1280)))
+    }
+
+    fn fail(&mut self, path: &str, intent: &str, reason: &str, ms: u64) -> Flow {
+        self.record(path, intent, Method::Auto, json!(null), StepResult::Fail, reason, ms);
+        Flow::Stop(Outcome::Failed { step: path.into(), reason: reason.into() })
+    }
+
+    // ---- templates: "{var}", "{a.b}", "{var|head:8}" ------------------------------------
+
+    fn lookup(&self, expr: &str) -> String {
+        let (name, filter) = match expr.split_once('|') {
+            Some((n, f)) => (n.trim(), Some(f.trim())),
+            None => (expr.trim(), None),
+        };
+        let mut parts = name.split('.');
+        let mut v = parts.next().and_then(|k| self.vars.get(k));
+        for p in parts {
+            v = v.and_then(|x| x.get(p));
+        }
+        let s = match v {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        };
+        match filter.and_then(|f| f.strip_prefix("head:")).and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) => s.chars().take(n).collect(),
+            None => s,
+        }
+    }
+
+    pub fn render(&self, s: &str) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(start) = rest.find('{') {
+            match rest[start..].find('}') {
+                Some(end) => {
+                    out.push_str(&rest[..start]);
+                    out.push_str(&self.lookup(&rest[start + 1..start + end]));
+                    rest = &rest[start + end + 1..];
+                }
+                None => break,
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Render strings inside a JSON value. A string that is exactly one `{var}` keeps the
+    /// variable's JSON type (so `"{followers}"` stays a number).
+    fn render_value(&self, v: &Value) -> Value {
+        match v {
+            Value::String(s) => {
+                let t = s.trim();
+                if t.starts_with('{') && t.ends_with('}') && t.matches('{').count() == 1 && !t.contains('|') {
+                    let name = &t[1..t.len() - 1];
+                    let mut parts = name.split('.');
+                    let mut cur = parts.next().and_then(|k| self.vars.get(k)).cloned();
+                    for p in parts {
+                        cur = cur.and_then(|x| x.get(p).cloned());
+                    }
+                    cur.unwrap_or(Value::Null)
+                } else {
+                    Value::String(self.render(s))
+                }
+            }
+            Value::Array(a) => Value::Array(a.iter().map(|x| self.render_value(x)).collect()),
+            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), self.render_value(x))).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn render_sel(&self, s: &Selector) -> Selector {
+        let r = |o: &Option<String>| o.as_ref().map(|x| self.render(x));
+        Selector {
+            id: r(&s.id),
+            text: r(&s.text),
+            text_contains: r(&s.text_contains),
+            text_any: s.text_any.as_ref().map(|l| l.iter().map(|x| self.render(x)).collect()),
+            text_regex: s.text_regex.clone(),
+            desc: r(&s.desc),
+            desc_contains: r(&s.desc_contains),
+            class: s.class.clone(),
+            clickable: s.clickable,
+            scrollable: s.scrollable,
+            index: s.index,
+            within: s.within.as_ref().map(|w| Box::new(self.render_sel(w))),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum StepError {
+    Gate(GateError),
+    Other(anyhow::Error),
+}
+
+impl From<GateError> for StepError {
+    fn from(e: GateError) -> Self {
+        StepError::Gate(e)
+    }
+}
+
+impl From<anyhow::Error> for StepError {
+    fn from(e: anyhow::Error) -> Self {
+        StepError::Other(e)
+    }
+}
+
+/// Width and height from a PNG header.
+pub fn png_size(png: Option<&[u8]>) -> Option<(u32, u32)> {
+    let p = png?;
+    if p.len() < 24 || !p.starts_with(b"\x89PNG") {
+        return None;
+    }
+    Some((u32::from_be_bytes(p[16..20].try_into().ok()?), u32::from_be_bytes(p[20..24].try_into().ok()?)))
+}
+
+/// Convenience: build gateway inputs from a skill.
+pub fn extra_human_only(skill: &Skill) -> Vec<(AskKind, Vec<String>)> {
+    skill.human_only.iter().map(|r| (r.kind, r.text_any.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests;

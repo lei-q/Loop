@@ -1,0 +1,23 @@
+{
+  "name": "loop-agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Loop model sidecar: JSON-RPC over stdio. Only talks to models; never touches the phone.",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build src/main.ts --compile --outfile dist/loop-agent"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.105",
+    "@ai-sdk/openai-compatible": "^3.0.92",
+    "ai": "^7.0.173",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "~6.0.3"
+  }
+}

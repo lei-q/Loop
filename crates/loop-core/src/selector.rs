@@ -1,0 +1,364 @@
+//! Selectors: how a skill step names an element on screen, and helpers to read numbers off it.
+//!
+//! Note: Xiaohongshu obfuscates resource ids (`0_resource_name_obfuscated`), so its skills rely
+//! on text / content-desc / position relative to a label rather than ids.
+
+use anyhow::{Result, bail};
+use loop_device::uitree::{Node, UiTree};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selector {
+    /// Full resource id or the part after `:id/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_contains: Option<String>,
+    /// Exact text equal to any of these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_any: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc_contains: Option<String>,
+    /// Short (`TextView`) or full class name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clickable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrollable: Option<bool>,
+    /// Pick the n-th match in document order (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    /// Only match descendants of the first node matching this selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Box<Selector>>,
+}
+
+impl Selector {
+    pub fn text(t: &str) -> Self {
+        Selector { text: Some(t.into()), ..Default::default() }
+    }
+
+    /// Reject selectors that would match everything, and bad regexes.
+    pub fn validate(&self) -> Result<()> {
+        let has_criterion = self.id.is_some()
+            || self.text.is_some()
+            || self.text_contains.is_some()
+            || self.text_any.is_some()
+            || self.text_regex.is_some()
+            || self.desc.is_some()
+            || self.desc_contains.is_some()
+            || self.class.is_some();
+        if !has_criterion {
+            bail!("selector needs at least one of id/text/text_contains/text_any/text_regex/desc/desc_contains/class");
+        }
+        if let Some(r) = &self.text_regex {
+            Regex::new(r)?;
+        }
+        if let Some(w) = &self.within {
+            w.validate()?;
+        }
+        Ok(())
+    }
+
+    fn matches_node(&self, n: &Node, re: Option<&Regex>) -> bool {
+        if n.bounds.is_empty() {
+            return false;
+        }
+        if let Some(id) = &self.id {
+            if n.id != *id && n.short_id() != id {
+                return false;
+            }
+        }
+        if let Some(t) = &self.text {
+            if n.text.trim() != t {
+                return false;
+            }
+        }
+        if let Some(t) = &self.text_contains {
+            if !n.text.contains(t.as_str()) {
+                return false;
+            }
+        }
+        if let Some(list) = &self.text_any {
+            if !list.iter().any(|t| n.text.trim() == t) {
+                return false;
+            }
+        }
+        if let Some(re) = re {
+            if !re.is_match(&n.text) {
+                return false;
+            }
+        }
+        if let Some(d) = &self.desc {
+            if n.desc.trim() != d {
+                return false;
+            }
+        }
+        if let Some(d) = &self.desc_contains {
+            if !n.desc.contains(d.as_str()) {
+                return false;
+            }
+        }
+        if let Some(c) = &self.class {
+            if n.class != *c && n.short_class() != c {
+                return false;
+            }
+        }
+        if self.clickable.is_some_and(|c| c != n.clickable) {
+            return false;
+        }
+        if self.scrollable.is_some_and(|s| s != n.scrollable) {
+            return false;
+        }
+        true
+    }
+
+    pub fn find_all<'t>(&self, tree: &'t UiTree) -> Vec<&'t Node> {
+        let re = self.text_regex.as_deref().and_then(|r| Regex::new(r).ok());
+        let scope = match &self.within {
+            Some(w) => match w.find(tree) {
+                Some(anchor) => Some(anchor.idx),
+                None => return vec![],
+            },
+            None => None,
+        };
+        tree.nodes
+            .iter()
+            .filter(|n| scope.is_none_or(|a| is_descendant(tree, n.idx, a)))
+            .filter(|n| self.matches_node(n, re.as_ref()))
+            .collect()
+    }
+
+    pub fn find<'t>(&self, tree: &'t UiTree) -> Option<&'t Node> {
+        self.find_all(tree).into_iter().nth(self.index.unwrap_or(0))
+    }
+
+    /// Selector a human would write for this node, used for "待审补丁" after the vision fallback.
+    pub fn suggest(node: &Node) -> Option<Selector> {
+        let text = node.text.trim();
+        if !text.is_empty() && text.chars().count() <= 20 {
+            return Some(Selector::text(text));
+        }
+        let desc = node.desc.trim();
+        if !desc.is_empty() && desc.chars().count() <= 30 {
+            return Some(Selector { desc: Some(desc.into()), ..Default::default() });
+        }
+        if !node.id.is_empty() && !node.id.contains("obfuscated") {
+            return Some(Selector { id: Some(node.short_id().into()), ..Default::default() });
+        }
+        None
+    }
+
+    /// Short human-readable form for logs and traces.
+    pub fn describe(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+fn is_descendant(tree: &UiTree, mut idx: usize, ancestor: usize) -> bool {
+    while let Some(p) = tree.nodes.get(idx).and_then(|n| n.parent) {
+        if p == ancestor {
+            return true;
+        }
+        idx = p;
+    }
+    false
+}
+
+/// Deepest visible node containing the point, preferring clickable ones. Used by the gateway to
+/// know what a tap at (x, y) will hit.
+pub fn node_at(tree: &UiTree, x: i32, y: i32) -> Option<&Node> {
+    let hits: Vec<&Node> = tree
+        .nodes
+        .iter()
+        .filter(|n| {
+            let b = n.bounds;
+            !b.is_empty() && x >= b.left && x < b.right && y >= b.top && y < b.bottom
+        })
+        .collect();
+    hits.iter().rev().find(|n| n.clickable).or(hits.last()).copied()
+}
+
+/// All nodes under the point (outermost first). A tap lands on the deepest one, but a submit
+/// button is often a clickable container whose label is a child, so the gateway checks them all.
+pub fn nodes_at(tree: &UiTree, x: i32, y: i32) -> Vec<&Node> {
+    tree.nodes
+        .iter()
+        .filter(|n| {
+            let b = n.bounds;
+            !b.is_empty() && x >= b.left && x < b.right && y >= b.top && y < b.bottom
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dir {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+/// "The number next to the label": e.g. followers is the count shown above the text「粉丝」.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Near {
+    pub label: String,
+    #[serde(default = "default_dir")]
+    pub dir: Dir,
+}
+
+fn default_dir() -> Dir {
+    Dir::Above
+}
+
+impl Near {
+    /// The closest node in `dir` from the label whose text parses as a count and which
+    /// overlaps the label on the cross axis.
+    pub fn find<'t>(&self, tree: &'t UiTree) -> Option<&'t Node> {
+        let label = tree
+            .nodes
+            .iter()
+            .find(|n| !n.bounds.is_empty() && (n.text.trim() == self.label || n.desc.trim() == self.label))?;
+        let lb = label.bounds;
+        let (lx, ly) = lb.center();
+        tree.nodes
+            .iter()
+            .filter(|n| n.idx != label.idx && !n.bounds.is_empty() && parse_count(&n.text).is_some())
+            .filter(|n| {
+                let b = n.bounds;
+                let (x, y) = b.center();
+                let x_overlap = b.left < lb.right && b.right > lb.left;
+                let y_overlap = b.top < lb.bottom && b.bottom > lb.top;
+                match self.dir {
+                    Dir::Above => x_overlap && y < ly,
+                    Dir::Below => x_overlap && y > ly,
+                    Dir::Left => y_overlap && x < lx,
+                    Dir::Right => y_overlap && x > lx,
+                }
+            })
+            .min_by_key(|n| {
+                let (x, y) = n.bounds.center();
+                (x - lx).abs() + (y - ly).abs()
+            })
+    }
+}
+
+/// Parse counts as apps display them: `9,820`, `1.2万`, `3.4w`, `1.1k`, `10万+`, `999+`.
+pub fn parse_count(s: &str) -> Option<i64> {
+    let t: String = s.trim().chars().filter(|c| !matches!(c, ',' | ' ' | '+')).collect();
+    if t.is_empty() {
+        return None;
+    }
+    let (num, mul) = if let Some(n) = t.strip_suffix('万').or_else(|| t.strip_suffix(['w', 'W'])) {
+        (n, 10_000.0)
+    } else if let Some(n) = t.strip_suffix('亿') {
+        (n, 100_000_000.0)
+    } else if let Some(n) = t.strip_suffix(['k', 'K', '千']) {
+        (n, 1_000.0)
+    } else {
+        (t.as_str(), 1.0)
+    };
+    if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit() || c == '.') || num.matches('.').count() > 1 {
+        return None;
+    }
+    let v: f64 = num.parse().ok()?;
+    Some((v * mul).round() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(idx: usize, parent: Option<usize>, text: &str, b: (i32, i32, i32, i32), clickable: bool) -> String {
+        let _ = (idx, parent);
+        format!(
+            r#"<node text="{text}" resource-id="com.xingin.xhs:id/0_resource_name_obfuscated" class="android.widget.TextView" package="com.xingin.xhs" content-desc="" clickable="{clickable}" enabled="true" bounds="[{},{}][{},{}]""#,
+            b.0, b.1, b.2, b.3
+        )
+    }
+
+    /// Profile header: three count/label columns, plus a bottom tab bar.
+    fn profile() -> UiTree {
+        let xml = format!(
+            r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" resource-id="" class="android.widget.FrameLayout" package="com.xingin.xhs" content-desc="" clickable="false" enabled="true" bounds="[0,0][1440,2560]">{} />{} />{} />{} />{} />{} />{} /><node text="" resource-id="" class="android.widget.LinearLayout" package="com.xingin.xhs" content-desc="我" clickable="true" enabled="true" bounds="[1152,2400][1440,2560]">{} /></node></node></hierarchy>"#,
+            node(1, Some(0), "128", (60, 700, 200, 760), false),
+            node(2, Some(0), "关注", (60, 770, 200, 820), false),
+            node(3, Some(0), "1.2万", (260, 700, 420, 760), false),
+            node(4, Some(0), "粉丝", (260, 770, 420, 820), false),
+            node(5, Some(0), "3,456", (480, 700, 640, 760), false),
+            node(6, Some(0), "获赞与收藏", (480, 770, 640, 820), false),
+            node(7, Some(0), "首页", (0, 2400, 288, 2560), true),
+            node(9, Some(8), "我", (1200, 2420, 1400, 2540), false),
+        );
+        UiTree::parse(&xml).unwrap()
+    }
+
+    #[test]
+    fn finds_by_text_and_index_and_within() {
+        let t = profile();
+        assert_eq!(Selector::text("粉丝").find(&t).unwrap().text, "粉丝");
+        let any = Selector { text_any: Some(vec!["关注".into(), "粉丝".into()]), index: Some(1), ..Default::default() };
+        assert_eq!(any.find(&t).unwrap().text, "粉丝");
+        let tab = Selector { desc: Some("我".into()), ..Default::default() };
+        let me = Selector { text: Some("我".into()), within: Some(Box::new(tab)), ..Default::default() };
+        assert_eq!(me.find(&t).unwrap().text, "我");
+        let id = Selector { id: Some("0_resource_name_obfuscated".into()), ..Default::default() };
+        assert_eq!(id.find_all(&t).len(), 8);
+        assert!(Selector::text("不存在").find(&t).is_none());
+        let re = Selector { text_regex: Some(r"^\d+$".into()), ..Default::default() };
+        assert_eq!(re.find(&t).unwrap().text, "128");
+    }
+
+    #[test]
+    fn reads_count_next_to_label() {
+        let t = profile();
+        let near = |label: &str| Near { label: label.into(), dir: Dir::Above }.find(&t).map(|n| n.text.clone());
+        assert_eq!(near("粉丝").as_deref(), Some("1.2万"));
+        assert_eq!(near("关注").as_deref(), Some("128"));
+        assert_eq!(near("获赞与收藏").as_deref(), Some("3,456"));
+        assert_eq!(near("没有"), None);
+    }
+
+    #[test]
+    fn node_at_prefers_clickable_container() {
+        let t = profile();
+        let n = node_at(&t, 1300, 2480).unwrap();
+        assert_eq!(n.desc, "我");
+        assert_eq!(nodes_at(&t, 1300, 2480).len(), 3);
+    }
+
+    #[test]
+    fn parses_counts() {
+        assert_eq!(parse_count("9,820"), Some(9820));
+        assert_eq!(parse_count("1.2万"), Some(12000));
+        assert_eq!(parse_count("3.4w"), Some(34000));
+        assert_eq!(parse_count("1.1k"), Some(1100));
+        assert_eq!(parse_count("10万+"), Some(100000));
+        assert_eq!(parse_count("999+"), Some(999));
+        assert_eq!(parse_count("2亿"), Some(200_000_000));
+        assert_eq!(parse_count("粉丝"), None);
+        assert_eq!(parse_count(""), None);
+        assert_eq!(parse_count("1.2.3"), None);
+    }
+
+    #[test]
+    fn validates_and_suggests() {
+        assert!(Selector::default().validate().is_err());
+        assert!(Selector { text_regex: Some("(".into()), ..Default::default() }.validate().is_err());
+        let t = profile();
+        assert_eq!(Selector::suggest(&t.nodes[4]), Some(Selector::text("粉丝")));
+        // obfuscated id and no label -> nothing to suggest
+        assert_eq!(Selector::suggest(&t.nodes[0]), None);
+    }
+}

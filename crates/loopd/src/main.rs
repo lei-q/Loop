@@ -9,6 +9,9 @@
 //! loopd act      <serial> '<action json>'                   # e.g. '{"type":"tap","x":540,"y":1200}'
 //! loopd probe    <serial> <minutes> [interval_s] [--package com.xingin.xhs]
 //!                # risk probe: periodic dumps while an app stays foreground; logs failures
+//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"]
+//!                # run a skill script through the gateway, print outcome and trace
+//! loopd check    <skill.yaml>...                            # validate skill files
 //! ```
 use anyhow::{Context, Result, bail};
 use loop_device::device::{Action, Device, ObserveMode, Observation};
@@ -62,8 +65,27 @@ async fn main() -> Result<()> {
             let interval: u64 = arg(3).and_then(|s| s.parse().ok()).unwrap_or(60);
             probe(&device(1)?, minutes, interval, flag("--package")).await?;
         }
+        Some("run") => {
+            let skill_path = PathBuf::from(arg(2).context("missing <skill.yaml>")?);
+            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent")).await?;
+        }
+        Some("check") => {
+            let mut bad = 0;
+            for p in args.iter().skip(1) {
+                match loop_core::skill::Skill::load(std::path::Path::new(p)) {
+                    Ok(s) => println!("ok   {p}  ({} v{}, {} steps)", s.id, s.version, s.steps.len()),
+                    Err(e) => {
+                        bad += 1;
+                        println!("FAIL {p}: {e:#}");
+                    }
+                }
+            }
+            if bad > 0 {
+                std::process::exit(1);
+            }
+        }
         _ => {
-            eprintln!("usage: loopd devices | info <s> | observe <s> [tree|screen|both] [--out DIR] | bench <s> [N] | act <s> <json> | probe <s> <min> [interval_s] [--package P]");
+            eprintln!("usage: loopd devices | info <s> | observe <s> [tree|screen|both] [--out DIR] | bench <s> [N] | act <s> <json> | probe <s> <min> [interval_s] [--package P] | run <s> <skill.yaml> [--db P] [--shots DIR] [--agent CMD] | check <skill.yaml>...");
             std::process::exit(2);
         }
     }
@@ -194,4 +216,52 @@ fn risk_hint(t: &UiTree) -> String {
         .filter(|w| t.nodes.iter().any(|n| n.text.contains(w) || n.desc.contains(w)))
         .collect();
     if hits.is_empty() { String::new() } else { format!("risk words: {}", hits.join(",")) }
+}
+
+/// Run one skill against a real phone, using a scratch (or given) database for the run log.
+async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>) -> Result<()> {
+    use loop_core::agent::{Agent, NoAgent, sidecar::Sidecar};
+    use loop_core::gateway::{Gateway, Takeover};
+    use loop_core::runlog::{NewRun, RunLog, trace};
+    use loop_core::runtime::{RunOptions, Runtime, extra_human_only};
+    use loop_core::{Store, skill::Skill};
+
+    let skill = Skill::load(path)?;
+    let db = PathBuf::from(db.unwrap_or_else(|| "loop-dev.db".into()));
+    let store = Store::open(&db)?;
+    // A phone row is needed for the run log; register the serial on first use.
+    store.ensure_dev_phone(&dev.serial)?;
+
+    let sidecar = match &agent_cmd {
+        Some(cmd) => {
+            let mut parts = cmd.split_whitespace().map(String::from);
+            let prog = parts.next().context("empty --agent")?;
+            let s = Sidecar::spawn(prog.into(), parts.collect(), vec![]).await?;
+            println!("agent: {}", s.call("routes", serde_json::json!({})).await?.get("locate").cloned().unwrap_or_default());
+            Some(s)
+        }
+        None => None,
+    };
+    let agent: &dyn Agent = match &sidecar {
+        Some(s) => s.as_ref(),
+        None => &NoAgent,
+    };
+
+    let serial = dev.serial.clone();
+    let gw = Gateway::new(dev, Takeover::default(), skill.commit_buttons(), extra_human_only(&skill));
+    let log = RunLog::start(
+        &store,
+        NewRun { phone_id: &serial, account_id: None, job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 },
+        shots.as_deref().map(std::path::Path::new),
+    )?;
+    let run_id = log.run_id.clone();
+    let opts = RunOptions { phone_id: serial, screenshots: shots.is_some(), ..Default::default() };
+    let started = Instant::now();
+    let outcome = Runtime::new(&gw, &agent, log, &skill, opts).run().await;
+    println!("run {run_id} in {:.1}s", started.elapsed().as_secs_f32());
+    for s in trace(&store, &run_id)? {
+        println!("{:>3} {:<6} {:<7} {:>5}ms  {:<16} {}  {}", s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason);
+    }
+    println!("outcome: {}", serde_json::to_string_pretty(&outcome)?);
+    Ok(())
 }

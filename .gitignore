@@ -29,3 +29,7 @@ src-tauri/gen/schemas/
 
 # Cargo workspace
 /target/
+
+# agent sidecar
+agent/node_modules/
+agent/dist/

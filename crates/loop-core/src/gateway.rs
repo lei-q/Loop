@@ -1,0 +1,324 @@
+//! The gateway: the only way the runtime (and later the vision fallback and explore) touches a
+//! phone. It enforces, in code and outside any model:
+//!
+//! 1. **Takeover** — while the user holds the phone, every automated action is refused.
+//! 2. **Only you** — every observation is screened for verification / payment / face / login
+//!    screens; when one shows up the phone is frozen until a human resolves it.
+//! 3. **Commit tokens** — a tap that would hit a declared submit button (or an Enter key while
+//!    the skill has submit buttons) is refused unless the runtime was granted a one-shot token
+//!    for that kind. A wrong model guess or prompt-injected comment cannot send anything.
+
+use crate::phone::Phone;
+use crate::policy::{AskKind, HumanOnlyHit, detect_human_only};
+use crate::selector::{Selector, nodes_at};
+use loop_device::device::{ActResult, Action, ObserveMode, Observation};
+use loop_device::uitree::UiTree;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const KEYCODE_ENTER: i32 = 66;
+const KEYCODE_NUMPAD_ENTER: i32 = 160;
+
+/// Shared per-phone switch flipped by the UI's 接管 / 交还给 Loop.
+#[derive(Debug, Clone, Default)]
+pub struct Takeover(Arc<AtomicBool>);
+
+impl Takeover {
+    pub fn take(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    pub fn release(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+    pub fn is_held(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug)]
+pub enum GateError {
+    TakenOver,
+    HumanOnly(HumanOnlyHit),
+    CommitDenied { kind: String, button: String },
+    Device(anyhow::Error),
+}
+
+
+impl std::fmt::Display for GateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GateError::TakenOver => write!(f, "the user has taken over this phone"),
+            GateError::HumanOnly(h) => write!(f, "only-you screen ({:?}): {}", h.kind, h.word),
+            GateError::CommitDenied { kind, button } => {
+                write!(f, "refused: tap on `{kind}` submit button {button} without a commit token")
+            }
+            GateError::Device(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for GateError {}
+
+impl From<anyhow::Error> for GateError {
+    fn from(e: anyhow::Error) -> Self {
+        GateError::Device(e)
+    }
+}
+
+pub struct Gateway<P: Phone> {
+    phone: P,
+    takeover: Takeover,
+    commit_buttons: Vec<(String, Selector)>,
+    extra_human_only: Vec<(AskKind, Vec<String>)>,
+    token: Mutex<Option<String>>,
+    /// Latest UI tree, used to see what a tap is about to hit.
+    last_tree: Mutex<Option<UiTree>>,
+    /// Set once an only-you screen is seen; cleared only by `resolve_human_only`.
+    frozen: Mutex<Option<HumanOnlyHit>>,
+}
+
+impl<P: Phone> Gateway<P> {
+    pub fn new(
+        phone: P,
+        takeover: Takeover,
+        commit_buttons: Vec<(String, Selector)>,
+        extra_human_only: Vec<(AskKind, Vec<String>)>,
+    ) -> Self {
+        Self {
+            phone,
+            takeover,
+            commit_buttons,
+            extra_human_only,
+            token: Mutex::new(None),
+            last_tree: Mutex::new(None),
+            frozen: Mutex::new(None),
+        }
+    }
+
+    pub fn serial(&self) -> &str {
+        self.phone.serial()
+    }
+
+    pub fn phone_ref(&self) -> &P {
+        &self.phone
+    }
+
+    pub fn takeover(&self) -> &Takeover {
+        &self.takeover
+    }
+
+    fn check_open(&self) -> Result<(), GateError> {
+        if self.takeover.is_held() {
+            return Err(GateError::TakenOver);
+        }
+        if let Some(hit) = self.frozen.lock().unwrap().clone() {
+            return Err(GateError::HumanOnly(hit));
+        }
+        Ok(())
+    }
+
+    /// Observe and screen for only-you pages. A screen with a failed UI dump is returned as is
+    /// (the caller decides); the next successful dump is screened again.
+    pub async fn observe(&self, mode: ObserveMode) -> Result<Observation, GateError> {
+        self.check_open()?;
+        let obs = self.phone.observe(mode).await;
+        if let Some(tree) = &obs.tree {
+            if let Some(hit) = detect_human_only(tree, &self.extra_human_only) {
+                *self.frozen.lock().unwrap() = Some(hit.clone());
+                *self.last_tree.lock().unwrap() = Some(tree.clone());
+                return Err(GateError::HumanOnly(hit));
+            }
+            *self.last_tree.lock().unwrap() = Some(tree.clone());
+        }
+        Ok(obs)
+    }
+
+    /// The user handled the only-you screen (e.g. typed the code and pressed 交还给 Loop).
+    pub fn resolve_human_only(&self) {
+        *self.frozen.lock().unwrap() = None;
+    }
+
+    /// One-shot permission for the next tap on this kind's submit button.
+    pub fn grant(&self, kind: &str) {
+        *self.token.lock().unwrap() = Some(kind.to_string());
+    }
+
+    pub fn revoke(&self) {
+        *self.token.lock().unwrap() = None;
+    }
+
+    /// Which declared submit button (if any) a tap at (x, y) would press, per the latest tree.
+    fn commit_hit(&self, x: i32, y: i32) -> Option<(String, Selector)> {
+        let guard = self.last_tree.lock().unwrap();
+        let tree = guard.as_ref()?;
+        let under: Vec<usize> = nodes_at(tree, x, y).iter().map(|n| n.idx).collect();
+        self.commit_buttons
+            .iter()
+            .find(|(_, sel)| sel.find_all(tree).iter().any(|n| under.contains(&n.idx)))
+            .cloned()
+    }
+
+    pub async fn act(&self, action: &Action) -> Result<ActResult, GateError> {
+        self.check_open()?;
+        let guarded: Option<(String, String)> = match action {
+            Action::Tap { x, y } | Action::LongPress { x, y, .. } => {
+                if self.last_tree.lock().unwrap().is_none() && !self.commit_buttons.is_empty() {
+                    // Never tap blind when submits are possible: look first.
+                    self.observe(ObserveMode::Tree).await?;
+                }
+                self.commit_hit(*x, *y).map(|(k, s)| (k, s.describe()))
+            }
+            Action::Key { code } if (*code == KEYCODE_ENTER || *code == KEYCODE_NUMPAD_ENTER) => {
+                self.commit_buttons.first().map(|(k, _)| (k.clone(), "<enter key>".into()))
+            }
+            _ => None,
+        };
+        if let Some((kind, button)) = guarded {
+            let mut token = self.token.lock().unwrap();
+            if token.as_deref() != Some(kind.as_str()) {
+                log::warn!("gateway refused {kind} submit on {}", self.phone.serial());
+                return Err(GateError::CommitDenied { kind, button });
+            }
+            *token = None; // consumed
+        }
+        let r = self.phone.act(action).await?;
+        // The screen changed; a stale tree must not be used to judge the next tap.
+        *self.last_tree.lock().unwrap() = None;
+        Ok(r)
+    }
+
+    /// Wait for the user to give the phone back. Polls; used by callers that choose to block.
+    pub async fn wait_released(&self, poll: Duration) {
+        while self.takeover.is_held() {
+            tokio::time::sleep(poll).await;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::phone::BoxFut;
+    use std::collections::VecDeque;
+
+    /// Fake phone. Shows `screens[0]` until the first action, then each action advances to the
+    /// next screen (staying on the last one), like a real phone that changes only when touched.
+    pub struct FakePhone {
+        pub screens: Mutex<VecDeque<String>>,
+        pub current: Mutex<String>,
+        pub actions: Mutex<Vec<Action>>,
+    }
+
+    impl FakePhone {
+        pub fn new(screens: &[String]) -> Self {
+            let mut q: VecDeque<String> = screens.iter().cloned().collect();
+            let current = q.pop_front().unwrap_or_default();
+            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]) }
+        }
+        pub fn show(&self, xml: String) {
+            *self.current.lock().unwrap() = xml;
+        }
+    }
+
+    impl Phone for FakePhone {
+        fn serial(&self) -> &str {
+            "fake"
+        }
+        fn observe(&self, _mode: ObserveMode) -> BoxFut<'_, Observation> {
+            let xml = self.current.lock().unwrap().clone();
+            Box::pin(async move {
+                let mut o = Observation { serial: "fake".into(), ..Default::default() };
+                match UiTree::parse(&xml) {
+                    Ok(t) => o.tree = Some(t),
+                    Err(e) => o.tree_error = Some(e.to_string()),
+                }
+                o
+            })
+        }
+        fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, anyhow::Result<ActResult>> {
+            self.actions.lock().unwrap().push(action.clone());
+            if let Some(next) = self.screens.lock().unwrap().pop_front() {
+                *self.current.lock().unwrap() = next;
+            }
+            Box::pin(async { Ok(ActResult { ms: 1, via: None }) })
+        }
+    }
+
+    /// Build a dump from `(text, desc, [l,t,r,b], clickable)` nodes under a full-screen root.
+    pub fn screen(nodes: &[(&str, &str, [i32; 4], bool)]) -> String {
+        let mut s = String::from(
+            r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="com.xingin.xhs" content-desc="" bounds="[0,0][1080,1920]">"#,
+        );
+        for (text, desc, b, click) in nodes {
+            s.push_str(&format!(
+                r#"<node text="{text}" class="android.widget.TextView" package="com.xingin.xhs" content-desc="{desc}" clickable="{click}" bounds="[{},{}][{},{}]" />"#,
+                b[0], b[1], b[2], b[3]
+            ));
+        }
+        s.push_str("</node></hierarchy>");
+        s
+    }
+
+    fn gateway(screens: &[String]) -> Gateway<FakePhone> {
+        Gateway::new(
+            FakePhone::new(screens),
+            Takeover::default(),
+            vec![("reply".into(), Selector { text_any: Some(vec!["发送".into()]), ..Default::default() })],
+            vec![],
+        )
+    }
+
+    #[tokio::test]
+    async fn refuses_submit_without_token_and_consumes_token() {
+        let s = screen(&[("发送", "", [900, 1800, 1060, 1900], true), ("取消", "", [0, 1800, 200, 1900], true)]);
+        let g = gateway(&[s.clone(), s.clone(), s.clone()]);
+        g.observe(ObserveMode::Tree).await.unwrap();
+        // tap on 取消 is fine
+        g.act(&Action::Tap { x: 100, y: 1850 }).await.unwrap();
+        // tap on 发送 without token is refused, and nothing reaches the phone
+        g.observe(ObserveMode::Tree).await.unwrap();
+        let err = g.act(&Action::Tap { x: 980, y: 1850 }).await.unwrap_err();
+        assert!(matches!(err, GateError::CommitDenied { ref kind, .. } if kind == "reply"));
+        assert_eq!(g.phone.actions.lock().unwrap().len(), 1);
+        // with a token it goes through once
+        g.grant("reply");
+        g.act(&Action::Tap { x: 980, y: 1850 }).await.unwrap();
+        g.observe(ObserveMode::Tree).await.unwrap();
+        assert!(matches!(g.act(&Action::Tap { x: 980, y: 1850 }).await, Err(GateError::CommitDenied { .. })));
+        // Enter key counts as a submit when the skill has submit buttons
+        assert!(matches!(g.act(&Action::Key { code: 66 }).await, Err(GateError::CommitDenied { .. })));
+    }
+
+    #[tokio::test]
+    async fn taps_blind_trigger_a_look_first() {
+        let s = screen(&[("发送", "", [900, 1800, 1060, 1900], true)]);
+        let g = gateway(&[s]);
+        assert!(matches!(g.act(&Action::Tap { x: 980, y: 1850 }).await, Err(GateError::CommitDenied { .. })));
+    }
+
+    #[tokio::test]
+    async fn freezes_on_only_you_screen_until_resolved() {
+        let verify = screen(&[("请输入验证码", "", [0, 500, 1080, 600], false)]);
+        let home = screen(&[("首页", "", [0, 1800, 200, 1900], true)]);
+        let g = gateway(&[verify]);
+        assert!(matches!(g.observe(ObserveMode::Tree).await, Err(GateError::HumanOnly(_))));
+        assert!(matches!(g.act(&Action::Back).await, Err(GateError::HumanOnly(_))));
+        assert!(g.phone.actions.lock().unwrap().is_empty());
+        // the user enters the code by hand, then gives the phone back
+        g.phone.show(home);
+        g.resolve_human_only();
+        g.observe(ObserveMode::Tree).await.unwrap();
+        g.act(&Action::Back).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn takeover_blocks_everything() {
+        let g = gateway(&[screen(&[])]);
+        g.takeover.take();
+        assert!(matches!(g.observe(ObserveMode::Tree).await, Err(GateError::TakenOver)));
+        assert!(matches!(g.act(&Action::Home).await, Err(GateError::TakenOver)));
+        g.takeover.release();
+        g.act(&Action::Home).await.unwrap();
+    }
+}

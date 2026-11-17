@@ -58,6 +58,15 @@ impl Store {
         Ok(())
     }
 
+    /// Register an adb serial as a phone for developer runs (`loopd run`), if not present.
+    pub fn ensure_dev_phone(&self, serial: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO phone(id, name, region, endpoint) VALUES (?1, ?1, 'cn', ?2)",
+            params![serial, format!("adb:{serial}")],
+        )?;
+        Ok(())
+    }
+
     pub fn remote_addrs(&self) -> Result<Vec<String>> {
         Ok(self.device_metas()?.into_values().filter_map(|m| m.remote_addr).collect())
     }
