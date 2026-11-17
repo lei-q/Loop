@@ -275,6 +275,9 @@ pub struct ForeachStep {
     pub items: Selector,
     #[serde(default = "default_max_items")]
     pub max: u32,
+    /// Template for the number of items to handle (overrides `max` when it renders to a number).
+    #[serde(default)]
+    pub count: Option<String>,
     /// Identity of an element, so it is handled once even after scrolling.
     #[serde(default = "default_item_key")]
     pub key: String,

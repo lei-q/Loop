@@ -23,6 +23,10 @@
 //! loopd drop     <draft_id> ["reason"] [--db PATH]           # 不发; a reason becomes a rule
 //! loopd asks     [--db PATH]                                 # open「需要你」
 //! loopd persona  <account> "<name>" "<voice>" ["底线1;底线2"] [--db PATH]
+//! loopd post new  <account> "<brief>" <file>... --agent CMD [--db PATH]   # Loop writes a caption draft
+//! loopd post ok   <draft_id> [--title T] [--body B] [--at HH:MM] [--db PATH]  # confirm + schedule
+//! loopd post list [--db PATH]
+//! loopd post cancel <content_id> [--db PATH]
 //! loopd serve    [--db PATH] [--agent CMD] [--gap 120-300] [--quiet HH:MM-HH:MM]
 //!                # run the orchestrator: due jobs -> per-phone queues; type `take <serial>` /
 //!                # `give <serial>` on stdin to take over / hand back a phone
@@ -107,6 +111,7 @@ async fn main() -> Result<()> {
             }
         }
         Some("job") => job_cmd(&args[1..], flag("--db")).await?,
+        Some("post") => post_cmd(&args[1..], flag("--db"), flag("--agent"), &mirrors).await?,
         Some("drafts") => {
             let store = open_db(flag("--db"))?;
             let drafts = loop_core::memory::pending_drafts(&store, None)?;
@@ -525,4 +530,113 @@ async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String
 fn hhmmss() -> String {
     let s = (loop_core::runlog::now_ms() / 1000 + 8 * 3600) % 86_400;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>, mirrors: &std::sync::Arc<SessionManager>) -> Result<()> {
+    use loop_core::agent::sidecar::Sidecar;
+    use loop_core::publish;
+    let store = open_db(db)?;
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let positional: Vec<&String> = {
+        let mut v = vec![];
+        let mut skip = false;
+        for a in args.iter().skip(1) {
+            if skip {
+                skip = false;
+                continue;
+            }
+            if a.starts_with("--") {
+                skip = true;
+                continue;
+            }
+            v.push(a);
+        }
+        v
+    };
+    match args.first().map(String::as_str) {
+        Some("new") => {
+            let (acc, brief) = match positional.as_slice() {
+                [a, b, ..] => (a.as_str(), b.as_str()),
+                _ => anyhow::bail!("usage: loopd post new <account> \"<brief>\" <file>..."),
+            };
+            let files: Vec<String> = positional[2..].iter().map(|f| std::fs::canonicalize(f).map(|p| p.to_string_lossy().into_owned())).collect::<std::io::Result<_>>()?;
+            let content_id = publish::create(&store, acc, &files, brief)?;
+            let c = publish::get(&store, &content_id)?;
+            let cmd = agent_cmd.context("post new needs --agent to write the caption")?;
+            let mut parts = cmd.split_whitespace().map(String::from);
+            let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
+            let ctx = loop_core::memory::reply_context(&store, acc, brief)?;
+            let images: Vec<String> = files
+                .iter()
+                .filter(|f| !f.to_lowercase().ends_with(".mp4"))
+                .take(4)
+                .filter_map(|f| std::fs::read(f).ok())
+                .filter_map(|bytes| loop_core::agent::model_image_any(&bytes).ok())
+                .map(|jpg| { use base64::Engine; base64::engine::general_purpose::STANDARD.encode(jpg) })
+                .collect();
+            let req = serde_json::json!({
+                "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
+                "rules": ctx.rules, "memories": ctx.memories,
+                "examples": ctx.examples.iter().filter(|e| e.comment.starts_with("（文案）")).map(|e| serde_json::json!({ "draft": e.draft, "final": e.final_text })).collect::<Vec<_>>(),
+                "brief": brief, "images": images, "kind": c.kind,
+            });
+            let res = agent.call("caption", req).await?;
+            let title = res["title"].as_str().unwrap_or_default();
+            let body = res["body"].as_str().unwrap_or_default();
+            let draft = publish::propose_caption(&store, &content_id, title, body)?;
+            let flags: Vec<String> = res["flags"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            println!("content {content_id}, caption draft {draft}  (¥{:.4}, {})", res["costCny"].as_f64().unwrap_or(0.0), res["model"].as_str().unwrap_or("?"));
+            println!("标题：{title}\n正文：\n{body}");
+            if !flags.is_empty() {
+                println!("⚠ 需要你注意：{}", flags.join("；"));
+            }
+            println!("\n确认：loopd post ok {draft} [--title ..] [--body ..] [--at HH:MM]");
+        }
+        Some("ok") => {
+            let draft = positional.first().context("missing <draft_id>")?;
+            let at = match flag("--at") {
+                Some(t) => Some(today_at(&t)?),
+                None => None,
+            };
+            let s = publish::confirm(&store, draft, flag("--title").as_deref(), flag("--body").as_deref(), at)?;
+            let c = publish::get(&store, &s.content_id)?;
+            // Push the media to the phone now so the publish run finds it in the album.
+            let serial: String = store.phone_serial_of(&c.account_id)?;
+            let dev = Device::new(serial, mirrors.clone());
+            let files: Vec<PathBuf> = c.media.iter().map(PathBuf::from).collect();
+            let paths = dev.push_media(publish::DEVICE_DIR, &files).await?;
+            publish::set_device_media(&store, &s.content_id, &paths)?;
+            println!("scheduled {} at {} (slipped {} min), run {}", s.content_id, hhmm(s.planned_at), s.slipped_ms / 60_000, s.run_id);
+            if let Some(n) = s.notice {
+                println!("顺延超过 30 分钟，已生成需要你：{n}");
+            }
+            println!("media on phone: {paths:?}\n`loopd serve` will post it at that time.");
+        }
+        Some("list") => {
+            for c in publish::list(&store, None)? {
+                println!("{}  @{}  {:<9}  {}  「{}」 {} 张", c.id, c.account_id, c.status, c.planned_at.map(hhmm).unwrap_or_else(|| "-".into()), c.title, c.media.len());
+            }
+        }
+        Some("cancel") => {
+            publish::cancel(&store, positional.first().context("missing <content_id>")?)?;
+            println!("cancelled");
+        }
+        _ => anyhow::bail!("usage: loopd post new|ok|list|cancel ..."),
+    }
+    Ok(())
+}
+
+fn hhmm(t: i64) -> String {
+    let s = (t / 1000 + 8 * 3600).rem_euclid(86_400);
+    format!("{:02}:{:02}", s / 3600, s / 60 % 60)
+}
+
+/// Today (Asia/Shanghai) at HH:MM, or tomorrow if that has passed.
+fn today_at(t: &str) -> Result<i64> {
+    let m = loop_core::schedule::parse_hhmm(t)? as i64;
+    let now = loop_core::runlog::now_ms();
+    let off = 8 * 3_600_000;
+    let day = (now + off).div_euclid(86_400_000) * 86_400_000 - off;
+    let at = day + m * 60_000;
+    Ok(if at <= now { at + 86_400_000 } else { at })
 }

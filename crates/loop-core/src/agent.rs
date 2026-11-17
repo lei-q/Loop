@@ -90,6 +90,14 @@ pub fn model_image(png: &[u8]) -> Result<(Vec<u8>, f64)> {
     Ok((out, scale))
 }
 
+/// Like [`model_image`] for any image format the decoder knows (PNG / JPEG).
+pub fn model_image_any(bytes: &[u8]) -> Result<Vec<u8>> {
+    let img = image::load_from_memory(bytes).context("decode image")?;
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(model_image(&png)?.0)
+}
+
 pub trait Agent: Send + Sync {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>>;
     /// Any other capability (`reply`, `caption`, ...): JSON in, JSON out.

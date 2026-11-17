@@ -36,6 +36,14 @@ pub struct Selector {
     pub clickable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scrollable: Option<bool>,
+    /// Only nodes at most this wide / tall (px), e.g. a grid cell's small checkbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_w: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_h: Option<i32>,
+    /// Only nodes at least this far down the screen (px).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_y: Option<i32>,
     /// Pick the n-th match in document order (default 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
@@ -59,7 +67,8 @@ impl Selector {
             || self.desc.is_some()
             || self.desc_contains.is_some()
             || self.desc_regex.is_some()
-            || self.class.is_some();
+            || self.class.is_some()
+            || self.clickable.is_some();
         if !has_criterion {
             bail!("selector needs at least one of id/text/text_contains/text_any/text_regex/desc/desc_contains/class");
         }
@@ -125,6 +134,12 @@ impl Selector {
             return false;
         }
         if self.scrollable.is_some_and(|s| s != n.scrollable) {
+            return false;
+        }
+        if self.max_w.is_some_and(|w| n.bounds.width() > w) || self.max_h.is_some_and(|h| n.bounds.height() > h) {
+            return false;
+        }
+        if self.min_y.is_some_and(|y| n.bounds.top < y) {
             return false;
         }
         true

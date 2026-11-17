@@ -4,6 +4,7 @@ import { buildExplorePrompt, candidates, parseAction } from "./explore";
 import { handleLine, handlers } from "./main";
 import { withRetry } from "./retry";
 import { buildReplyPrompt, guard, parseReply } from "./reply";
+import { buildCaptionPrompt, guard as captionGuard } from "./caption";
 import { Router, cost } from "./router";
 
 const req: LocateRequest = {
@@ -148,4 +149,17 @@ test("reply guard blocks contact info and empty replies", () => {
   expect(guard({ action: "reply", sensitive: null, text: "  ", reason: "" }).action).toBe("skip");
   expect(guard({ action: "reply", sensitive: null, text: " 谢谢喜欢～ ", reason: "" }).text).toBe("谢谢喜欢～");
   expect(parseReply('{"action":"skip","reason":"表情"}').action).toBe("skip");
+});
+
+test("caption prompt and guard", () => {
+  const p = buildCaptionPrompt({
+    persona: { name: "树语", voice: "温柔", rules: ["不露脸"] }, account: { handle: "@树语" }, rules: [], memories: [],
+    examples: [{ draft: "原来的", final: "改过的" }], brief: "周末带娃去公园", images: ["x"], kind: "image",
+  });
+  expect(p).toContain("周末带娃去公园");
+  expect(p).toContain("图文（1 张图已附上）");
+  expect(p).toContain("改成：改过的");
+  const g = captionGuard({ title: "一个超过二十个字的很长很长很长很长很长很长的标题啊", body: "加我微信看更多，今天天气很好我们去了公园玩", reason: "" });
+  expect([...g.title].length).toBe(20);
+  expect(g.flags).toContain("出现了联系方式、链接或其他平台");
 });

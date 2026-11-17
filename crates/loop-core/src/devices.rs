@@ -117,6 +117,16 @@ impl Store {
         Ok(())
     }
 
+    /// adb serial of the phone an account is on (endpoint `adb:<serial>` / `usb:` / `tcp:`).
+    pub fn phone_serial_of(&self, account_id: &str) -> Result<String> {
+        let ep: String = self.conn().query_row(
+            "SELECT p.endpoint FROM account a JOIN phone p ON p.id = a.phone_id WHERE a.id=?1",
+            params![account_id],
+            |r| r.get(0),
+        )?;
+        Ok(ep.split_once(':').map(|(_, s)| s.to_string()).unwrap_or(ep))
+    }
+
     /// Open「需要你」(dev helper).
     pub fn open_asks(&self) -> Result<Vec<String>> {
         let c = self.conn();

@@ -100,7 +100,11 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
 
 impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     pub fn new(gw: &'a Gateway<P>, agent: &'a A, log: RunLog<'a>, skill: &'a Skill, opts: RunOptions) -> Self {
-        let vars = opts.vars.clone();
+        let mut vars = opts.vars.clone();
+        // A publish run's post (title, body, media count) as `{post.*}`.
+        if let Some(content) = opts.resume.as_ref().and_then(|r| r.get("send")).and_then(|s| s.get("content")) {
+            vars.insert("post".into(), content.clone());
+        }
         Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, fresh: false }
     }
 
@@ -693,9 +697,13 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     }
 
     /// Text the user confirmed for `target`, when this run is the send run after 确认.
+    /// For a publish run (whose payload is a content object, not text) this is the title.
     fn confirmed_send(&self, target: &str) -> Option<String> {
         let send = self.opts.resume.as_ref()?.get("send")?;
-        (!target.is_empty() && send.get("target")?.as_str()? == target).then(|| send.get("text")?.as_str().map(String::from))?
+        if target.is_empty() || send.get("target")?.as_str()? != target {
+            return None;
+        }
+        send.get("text").and_then(|t| t.as_str()).or_else(|| send.get("content")?.get("title")?.as_str()).map(String::from)
     }
 
     async fn swipe(&mut self, dir: SwipeDir, ratio: Option<f32>, duration: Option<Duration>, path: &str) -> Result<(), StepError> {
@@ -723,6 +731,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     async fn foreach(&mut self, f: &ForeachStep, path: &str) -> Result<Flow, StepError> {
         let t0 = Instant::now();
         let items_sel = self.render_sel(&f.items);
+        let max = f.count.as_ref().and_then(|c| self.render(c).trim().parse::<u32>().ok()).filter(|n| *n > 0).unwrap_or(f.max);
         let mut seen: std::collections::HashSet<String> = Default::default();
         // Keys finished by a previous (yielded) run of this foreach.
         let mut done_keys: Vec<String> = self
@@ -798,12 +807,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         cp["send"] = send.clone();
                     }
                     let _ = self.log.checkpoint(&cp);
-                    if done < f.max && self.opts.yield_flag.as_ref().is_some_and(|y| y.load(std::sync::atomic::Ordering::SeqCst)) {
+                    if done < max && self.opts.yield_flag.as_ref().is_some_and(|y| y.load(std::sync::atomic::Ordering::SeqCst)) {
                         self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Skip, &format!("让出手机（已处理 {done} 个）"), 0);
                         return Ok(Some(Outcome::Yielded { checkpoint: cp }));
                     }
                 }
-                if done >= f.max {
+                if done >= max {
                     break 'outer;
                 }
             }
@@ -887,7 +896,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         self.record(path, &c.intent, method, json!({ "type": "tap", "x": x, "y": y, "commit": c.kind }), StepResult::Ok, "submitted", el());
         // A send run is finished once its one confirmed item is sent.
         if self.confirmed_send(&target).is_some() {
-            return Ok(Flow::Stop(Outcome::Done { result: json!({ "sent": target }) }));
+            let key = if c.kind == "publish" { "published" } else { "sent" };
+            return Ok(Flow::Stop(Outcome::Done { result: json!({ key: target }) }));
         }
         Ok(Flow::Next)
     }
@@ -1018,6 +1028,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             class: s.class.clone(),
             clickable: s.clickable,
             scrollable: s.scrollable,
+            max_w: s.max_w,
+            max_h: s.max_h,
+            min_y: s.min_y,
             index: s.index,
             within: s.within.as_ref().map(|w| Box::new(self.render_sel(w))),
         }

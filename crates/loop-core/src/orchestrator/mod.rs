@@ -410,9 +410,19 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
                         let posts: Vec<crate::stats::PostStat> = posts.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
                         let followers = result.get("followers").and_then(|f| f.as_i64());
-                        if let Err(e) = crate::stats::save_snapshot(&self.store, acc, followers, &posts) {
-                            log::warn!("snapshot not saved: {e:#}");
+                        match crate::stats::save_snapshot(&self.store, acc, followers, &posts) {
+                            Ok(_) => match crate::publish::check_hot(&self.store, acc) {
+                                Ok(Some(r)) => self.emit("pace", Some(&run.id), &run.phone_id, format!("新笔记互动是平时的 {r:.1} 倍")),
+                                Ok(None) => {}
+                                Err(e) => log::warn!("hot check: {e:#}"),
+                            },
+                            Err(e) => log::warn!("snapshot not saved: {e:#}"),
                         }
+                    }
+                    // A publish run reports the content it posted.
+                    if let Some(cid) = result.get("published").and_then(|p| p.as_str()) {
+                        crate::publish::published(&self.store, cid)?;
+                        self.emit("published", Some(&run.id), &run.phone_id, cid);
                     }
                 }
                 self.emit("done", Some(&run.id), &run.phone_id, result.to_string());

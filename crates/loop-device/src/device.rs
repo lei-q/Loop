@@ -236,6 +236,53 @@ impl Device {
         Ok(true)
     }
 
+    /// Replace the phone's `dir` (e.g. `/sdcard/Pictures/Loop`) with these local files, in
+    /// order, and wait until the gallery has indexed them (apps' pickers read the gallery
+    /// index, not the folder). Files are named 001.ext, 002.ext … so their order is stable.
+    pub async fn push_media(&self, dir: &str, files: &[std::path::PathBuf]) -> Result<Vec<String>> {
+        if !dir.starts_with("/sdcard/") || dir.contains("..") || dir.contains(['\'', '"', ';', '&', '|', ' ']) {
+            bail!("refusing to manage {dir:?}");
+        }
+        let rel = dir.trim_start_matches("/sdcard/").trim_end_matches('/');
+        // Clear the old files and their gallery entries.
+        let old = self.shell(&format!("ls {dir} 2>/dev/null")).await.unwrap_or_default();
+        for name in old.lines().map(str::trim).filter(|n| !n.is_empty() && !n.contains(['/', '\'', '"'])) {
+            let _ = self.shell(&format!("rm -f '{dir}/{name}'")).await;
+        }
+        let _ = self
+            .shell(&format!("content delete --uri content://media/external/images/media --where \"relative_path='{rel}/'\""))
+            .await;
+        let _ = self
+            .shell(&format!("content delete --uri content://media/external/video/media --where \"relative_path='{rel}/'\""))
+            .await;
+        self.shell(&format!("mkdir -p {dir}")).await?;
+        let mut out = vec![];
+        for (i, f) in files.iter().enumerate() {
+            let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_lowercase();
+            if !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                bail!("bad file extension: {}", f.display());
+            }
+            let remote = format!("{dir}/{:03}.{ext}", i + 1);
+            adb::run_serial(&self.serial, &["push", &f.to_string_lossy(), &remote]).await?;
+            self.shell(&format!("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{remote} >/dev/null")).await?;
+            out.push(remote);
+        }
+        // Wait for the index to show all of them.
+        for _ in 0..20 {
+            let rows = self
+                .shell(&format!(
+                    "content query --uri content://media/external/file --projection _display_name --where \"relative_path='{rel}/'\""
+                ))
+                .await
+                .unwrap_or_default();
+            if rows.lines().filter(|l| l.contains("_display_name=")).count() >= files.len() {
+                return Ok(out);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        bail!("gallery did not index the pushed media in time")
+    }
+
     /// Posted notifications (from `dumpsys notification --noredact`), optionally for one app.
     pub async fn notifications(&self, package: Option<&str>) -> Result<Vec<Notice>> {
         let out = self.shell("dumpsys notification --noredact").await?;

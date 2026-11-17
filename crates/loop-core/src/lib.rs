@@ -8,6 +8,7 @@ pub mod memory;
 pub mod orchestrator;
 pub mod phone;
 pub mod policy;
+pub mod publish;
 pub mod runlog;
 pub mod runtime;
 pub mod schedule;

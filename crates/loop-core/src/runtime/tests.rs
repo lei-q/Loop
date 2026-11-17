@@ -489,3 +489,49 @@ fn human_only_asks_cannot_continue() {
     let bad = REPLIES.replace("kind: decide", "kind: verify");
     assert!(Skill::parse(&bad).is_err());
 }
+
+// ---- publishing (W5) ----
+
+const PUBLISH: &str = r#"
+id: t.publish
+app: com.xingin.xhs
+version: 1
+commits:
+  publish: { button: { text: 发笔记 } }
+steps:
+  - tap: { sel: { text: 添加标题 }, intent: 标题 }
+  - input: { text: "{post.title}", verify: false }
+  - commit:
+      kind: publish
+      target: "{post.id}"
+      payload: { title: "{post.title}" }
+      intent: 发笔记
+  - finish: {}
+"#;
+
+fn post_page() -> String {
+    screen(&[("添加标题", "", [0, 400, 1440, 600], true), ("发笔记", "", [1200, 100, 1400, 200], true), ("发笔记", "", [800, 2380, 1100, 2460], true)])
+}
+
+#[tokio::test]
+async fn publish_only_with_a_confirmed_post_and_reports_it() {
+    let skill = Skill::parse(PUBLISH).unwrap();
+    let post = json!({ "send": { "target": "ct_1", "content": { "id": "ct_1", "title": "周末野餐", "body": "b", "count": 1 } } });
+    let (out, actions, _, _) = run_skill(&skill, &[post_page()], &NoAgent, RunOptions { resume: Some(post), ..Default::default() }).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "published": "ct_1" }) });
+    assert!(matches!(actions.last(), Some(Action::Tap { .. })));
+    assert!(actions.iter().any(|a| matches!(a, Action::Text { text } if text == "周末野餐")));
+    // Without a confirmed post (a plain scheduled run), 先给我看 means: draft only, never tap 发笔记.
+    let (out, actions, _, _) = run_skill(&skill, &[post_page()], &NoAgent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Done { .. }));
+    assert!(!actions.iter().any(|a| matches!(a, Action::Tap { x: 1300, y: 150 } | Action::Tap { x: 950, y: 2420 })), "{actions:?}");
+}
+
+#[tokio::test]
+async fn both_publish_buttons_are_guarded() {
+    let rogue = PUBLISH.replace("  - commit:\n      kind: publish\n      target: \"{post.id}\"\n      payload: { title: \"{post.title}\" }\n      intent: 发笔记\n", "  - tap: { sel: { text: 发笔记, index: 1 }, intent: 底部发笔记 }\n");
+    let skill = Skill::parse(&rogue).unwrap();
+    let post = json!({ "send": { "target": "ct_1", "content": { "id": "ct_1", "title": "t" } } });
+    let (out, _, _, _) = run_skill(&skill, &[post_page()], &NoAgent, RunOptions { resume: Some(post), ..Default::default() }).await;
+    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("网关拒绝")), "{out:?}");
+}
