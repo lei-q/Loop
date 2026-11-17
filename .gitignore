@@ -43,3 +43,4 @@ agent/dist/
 src-tauri/binaries/
 soak/
 soak.db*
+dist-local/
