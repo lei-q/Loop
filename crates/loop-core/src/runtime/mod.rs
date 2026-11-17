@@ -984,7 +984,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             None => None,
         };
         for p in parts {
-            v = v.and_then(|x| x.get(p));
+            v = v.and_then(|x| match p.parse::<usize>() {
+                Ok(i) if x.is_array() => x.get(i),
+                _ => x.get(p),
+            });
         }
         let s = match v {
             Some(Value::String(s)) => s.clone(),
@@ -1026,7 +1029,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         None => None,
                     };
                     for p in parts {
-                        cur = cur.and_then(|x| x.get(p).cloned());
+                        cur = cur.and_then(|x| match p.parse::<usize>() {
+                            Ok(i) if x.is_array() => x.get(i).cloned(),
+                            _ => x.get(p).cloned(),
+                        });
                     }
                     cur.unwrap_or(Value::Null)
                 } else {

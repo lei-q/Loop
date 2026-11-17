@@ -41,8 +41,9 @@ steps:
               - tap: { sel: { text: 搜索, clickable: true }, intent: 搜索框右边的「搜索」, timeout: 5s }
               - sleep: { time: 3s, jitter: 2s }
   - foreach:
-      # 首页卡片：可点击、描述以「笔记 / 视频 」开头；搜索结果：可点击的长标题
-      items: { label_regex: "^(笔记|视频) |.{14,}", clickable: true, min_y: 300 }
+      # 首页卡片在界面结构里不标「可点击」（点它照样能进），所以不加 clickable 条件；
+      # 搜索结果是长标题文字。min_y 跳过顶部导航。
+      items: { label_regex: "^(笔记|视频) |^.{16,}$", min_y: 200 }
       max: 30
       key: "{item.text|head:16}{item.desc|head:16}"
       scroll: { max_swipes: 6, ratio: 0.6 }

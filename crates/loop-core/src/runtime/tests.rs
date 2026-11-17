@@ -240,6 +240,8 @@ fn templates_render() {
     rt.vars.insert("d".into(), json!("笔记,夏天,来自树语,1.2万赞，30阅读"));
     assert_eq!(rt.render("{d|before:赞}"), "笔记,夏天,来自树语");
     assert_eq!(rt.render("{d|after:来自}"), "树语,1.2万赞，30阅读");
+    rt.vars.insert("topics".into(), json!(["周末", "散步"]));
+    assert_eq!(rt.render("{topics.1}|{topics.5}"), "散步|");
     assert_eq!(rt.render_value(&json!({ "n": "{c.n}", "s": "x{c.n}" })), json!({ "n": 3, "s": "x3" }));
 }
 

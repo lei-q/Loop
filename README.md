@@ -54,6 +54,8 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- send <draft_id> ["改后的文字"]   /   drop <draft_id> ["原因"]
   cargo run -p loopd -- post new <账号id> "一句要求" 图1.jpg 图2.jpg --agent "bun --env-file=.env agent/src/main.ts"
   cargo run -p loopd -- post ok <draft_id> [--title ..] [--body ..] [--at HH:MM]        # 确认文案、推素材、排期
+  cargo run -p loopd -- today                                                        # 每天早上一句话
+  cargo run -p loopd -- trace <run_id>  /  flag <run_id> <seq> not_like_me "说明"      # 每一步、这一步不对
   # 带看屏幕兜底（需要先 cd agent && bun install）：
   LOOP_KEY_QWEN=sk-... cargo run -p loopd -- run <serial> skills/xhs/morning_check.yaml --agent "bun agent/src/main.ts"
   ```
@@ -62,4 +64,4 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
 - `src/lib/stream.ts`：Annex-B → AVCC 转换 + WebCodecs 解码，落后时跳到下一个关键帧
 - 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按
 
-产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W5_REPORT.md`。
+产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W6_REPORT.md`。

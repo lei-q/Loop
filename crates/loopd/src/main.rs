@@ -30,7 +30,7 @@
 //! loopd today    [--db PATH]                                 # 每天早上一句话 (last 24 h)
 //! loopd trace    <run_id> [--db PATH]                        # every step of a run
 //! loopd flag     <run_id> <seq> wrong_place|misread|not_like_me|should_not ["note"] [--db PATH]
-//! loopd serve    [--db PATH] [--agent CMD] [--gap 120-300] [--quiet HH:MM-HH:MM]
+//! loopd serve    [--db PATH] [--agent CMD] [--gap 120-300] [--quiet HH:MM-HH:MM]   (LOOP_SKILLS_DIR overrides ./skills)
 //!                # run the orchestrator: due jobs -> per-phone queues; type `take <serial>` /
 //!                # `give <serial>` on stdin to take over / hand back a phone
 //! ```
@@ -488,7 +488,8 @@ async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String
         Some((a, b)) => (a.parse::<i64>()? * 1000, b.parse::<i64>()? * 1000),
         None => (120_000, 300_000),
     };
-    let cfg = Config { skills_dir: PathBuf::from("skills"), switch_gap_ms: gap_ms, ..Default::default() };
+    let skills_dir = std::env::var("LOOP_SKILLS_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("skills"));
+    let cfg = Config { skills_dir, switch_gap_ms: gap_ms, ..Default::default() };
     let stop = Arc::new(AtomicBool::new(false));
 
     struct Dyn(Box<dyn Agent>);
