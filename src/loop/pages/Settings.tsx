@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { loop } from "../api";
+import { ago, loop } from "../api";
+import { useUpdate } from "../ui/Update";
 import type { Ctx } from "../LoopApp";
 
 const CAPS: Record<string, string> = { locate: "看屏幕", reply: "写回复", caption: "写文案", explore: "探索新技能", summary: "每日总结", chat: "对话" };
@@ -9,6 +10,8 @@ export function Settings({ ctx }: { ctx: Ctx }) {
   const [u, setU] = useState<any>(null);
   const load = () => loop.usage().then(setU).catch((e) => ctx.toast(String(e), true));
   useEffect(() => { load(); }, []);
+  const [upd, setUpd] = useUpdate();
+  const PH: Record<string, string> = { idle: "", checking: "检查中…", latest: "已是最新版本", available: "有新版本", downloading: "下载中", ready: "已下载，空闲时安装", installing: "安装中", error: "检查失败" };
   return (
     <div className="page" style={{ maxWidth: 900 }}>
       <h1 className="h1" style={{ fontSize: 22, marginBottom: 18 }}>设置</h1>
@@ -34,6 +37,23 @@ export function Settings({ ctx }: { ctx: Ctx }) {
         </div>
         <div className="src">Key 和模型写在 {u?.envPath ?? ".env"}，改完点「重新加载」</div>
         <div style={{ marginTop: 10 }}><button className="btn" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重新加载" : "模型进程没起来，看看 .env", !ok); load(); }}>重新加载</button></div>
+      </div>
+      <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
+        <h4 className="h4">更新</h4>
+        <div className="row2">
+          <span>当前版本 <span className="mono">{upd?.current ?? "—"}</span></span>
+          <span className="dim" style={{ fontSize: 12 }}>
+            {upd ? PH[upd.phase] : ""}{upd?.phase === "available" || upd?.phase === "ready" ? ` ${upd.version}` : ""}
+            {upd?.checkedAt ? ` · ${ago(upd.checkedAt)}检查 · ${upd.source === "gitee" ? "Gitee" : "GitHub"}` : ""}
+            {upd?.phase === "error" && upd.error ? ` · ${upd.error}` : ""}
+          </span>
+          <span style={{ flex: 1 }} />
+          <button className="btn" disabled={upd?.phase === "checking" || upd?.phase === "downloading" || upd?.phase === "installing"} onClick={async () => {
+            try { const s = await loop.updateCheck(); setUpd(s); if (s.phase === "latest") ctx.toast("已是最新版本"); }
+            catch (e) { ctx.toast(String(e), true); }
+          }}>检查更新</button>
+        </div>
+        <div className="src">每天自动检查两次。国内走 Gitee，其他地区走 GitHub。确认后在后台下载，等手机都空闲时安装并重启。</div>
       </div>
       <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
         <h4 className="h4">开发者</h4>

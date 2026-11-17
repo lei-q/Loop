@@ -29,7 +29,12 @@ export interface AccountDetail {
 export interface SpaceDef { id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
 export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number }
 
+export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; error: string | null; checkedAt: number | null }
+
 export const loop = {
+  updateState: () => invoke<UpdateState>("loop_update_state"),
+  updateCheck: () => invoke<UpdateState>("loop_update_check"),
+  updateConfirm: () => invoke("loop_update_confirm"),
   spaces: () => invoke<{ catalog: SpaceDef[]; installed: string[] }>("loop_spaces"),
   setSpace: (id: string, on: boolean) => invoke<string[]>("loop_set_space", { id, on }),
   skills: (space: string) => invoke<SkillCard[]>("loop_skills", { space }),

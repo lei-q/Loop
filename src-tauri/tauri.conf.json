@@ -43,6 +43,18 @@
     "externalBin": [
       "binaries/loop-agent"
     ],
-    "shortDescription": "Loop · 替你运营账号的分身手机"
+    "shortDescription": "Loop · 替你运营账号的分身手机",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCODBBMjQwMzBBNzlGNkMKUldSc242Y3dRS0tBZThVaGdxb1Y1N0hSSmw4M0NndHN0eWRaRUJuVjU1dVEvYjdlTkYyVytidS8K",
+      "endpoints": [
+        "https://github.com/lei-q/loop-releases/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "quiet"
+      }
+    }
   }
 }

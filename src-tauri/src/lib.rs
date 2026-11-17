@@ -2,6 +2,7 @@ mod commands;
 mod engine;
 mod loop_cmds;
 mod tray;
+mod updates;
 
 use commands::AppState;
 use loop_core::Store;
@@ -16,6 +17,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let jar = app
                 .path()
@@ -66,6 +69,7 @@ pub fn run() {
                 });
             }
             tray::install(app.handle(), engine.clone())?;
+            updates::start(app.handle().clone(), engine.clone());
             app.manage(AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token });
             Ok(())
         })
@@ -131,6 +135,9 @@ pub fn run() {
             loop_cmds::loop_skills,
             loop_cmds::loop_assign,
             loop_cmds::loop_add_phone,
+            updates::loop_update_check,
+            updates::loop_update_confirm,
+            updates::loop_update_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -15,6 +15,7 @@ import { Logo } from "./ui/Logo";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { Space, SpaceStore } from "./pages/Space";
+import { UpdateDialog, useUpdate } from "./ui/Update";
 
 export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string };
 
@@ -68,6 +69,14 @@ export default function LoopApp() {
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
   const [tick, setTick] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
+  const [upd] = useUpdate();
+  // Show the dialog once per version when the background check finds one.
+  const [updSeen, setUpdSeen] = useState<string | null>(() => sessionStorage.getItem("loop-upd-seen"));
+  const [updOpen, setUpdOpen] = useState(false);
+  useEffect(() => {
+    if (upd?.phase === "available" && upd.version && upd.version !== updSeen) setUpdOpen(true);
+  }, [upd?.phase, upd?.version]);
+  const closeUpd = () => { setUpdOpen(false); if (upd?.version) { sessionStorage.setItem("loop-upd-seen", upd.version); setUpdSeen(upd.version); } };
   const [spaces, setSpaces] = useState<{ catalog: SpaceDef[]; installed: string[] }>({ catalog: [], installed: [] });
   useEffect(() => { loop.spaces().then(setSpaces).catch(() => {}); }, []);
 
@@ -136,6 +145,11 @@ export default function LoopApp() {
           {today ? <><span className={`pd ${needCount ? "need" : "ok"}`} style={{ marginRight: 8 }} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
         </div>
         <button className="tbb pri" onClick={() => setSheet({ kind: "new" })}>＋ 交代一件事 <span className="kbd">⌘N</span></button>
+        {upd && ["available", "downloading", "ready"].includes(upd.phase) && (
+          <button className="tbb" title="新版本" onClick={() => setUpdOpen(true)}>
+            <span className="pd ok" />{upd.phase === "available" ? `新版本 ${upd.version}` : upd.phase === "downloading" ? `下载中 ${Math.round((upd.progress ?? 0) * 100)}%` : "空闲时更新"}
+          </button>
+        )}
         <button className="tbb" title="主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
           <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="M7 1.6a5.4 5.4 0 0 1 0 10.8z" fill="currentColor" /></svg>
         </button>
@@ -195,6 +209,7 @@ export default function LoopApp() {
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}
+      {updOpen && upd && upd.version && <UpdateDialog s={upd} onClose={closeUpd} />}
       {toast && <div className={`toast ${toast.err ? "err" : ""}`}>{toast.msg}</div>}
     </div>
   );

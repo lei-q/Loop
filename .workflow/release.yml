@@ -1,0 +1,35 @@
+# Gitee Go：推送 tag（v*）时把 GitHub 上打好的安装包搬到 Gitee，给国内用户检查更新和下载。
+#
+# Gitee 的云端构建机只有 Linux，造不出 mac / Windows 安装包，所以安装包仍由 GitHub Actions
+# （.github/workflows/release.yml）在 tag 推送后构建，发布到公开仓库 lei-q/loop-releases。
+# 本仓库从 GitHub 同步过来后，这条流水线被同一个 tag 触发，等 GitHub 那边发布完成，然后：
+#   1. 在公开仓库 callfans/loop-releases 建同名发行版，上传所有安装包和更新包；
+#   2. 把 latest.json 改成 Gitee 下载地址，提交到 callfans/loop-releases 的 master 分支。
+# Loop 在国内读 https://gitee.com/callfans/loop-releases/raw/master/latest.json 。
+#
+# 首次使用前：
+#   - 在 Gitee 建公开仓库 callfans/loop-releases（勾选「使用 Readme 初始化」，需要有 master 分支）
+#   - 流水线 → 环境变量 / 密钥：添加 GITEE_TOKEN（私人令牌，勾选 projects），设为「私密」
+version: '1.0'
+name: loop-release
+displayName: Loop 发布到 Gitee（国内更新源）
+triggers:
+  trigger: auto
+  push:
+    tags:
+      prefix:
+        - v
+stages:
+  - name: publish
+    displayName: 搬运 GitHub 发行版
+    strategy: naturally
+    trigger: auto
+    steps:
+      - step: build@nodejs
+        name: gitee_release
+        displayName: 上传安装包与 latest.json
+        nodeVersion: 20.10.0
+        commands:
+          - node --version
+          - echo "tag ${GITEE_BRANCH} ${GITEE_REF}"
+          - WAIT_MINUTES=120 node scripts/gitee-release.mjs
