@@ -119,3 +119,13 @@ fn normal_pace_is_not_hot_and_cancel_works() {
     assert_ne!(st, "hot");
     assert!(cancel(&s, &c2).is_err(), "published posts cannot be cancelled");
 }
+
+#[test]
+fn set_device_media_updates_the_queued_run_without_deadlock() {
+    let (s, f) = store();
+    let (c, d) = draft(&s, "a1", &f);
+    let sch = confirm(&s, &d, None, None, None).unwrap();
+    set_device_media(&s, &c, &["/sdcard/Pictures/Loop/001.jpg".into()]).unwrap();
+    let cp: String = s.conn().query_row("SELECT checkpoint FROM run WHERE id=?1", [&sch.run_id], |r| r.get(0)).unwrap();
+    assert!(cp.contains("001.jpg"));
+}

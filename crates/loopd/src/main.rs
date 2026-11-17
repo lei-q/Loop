@@ -473,6 +473,10 @@ async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String
         fn locate<'a>(&'a self, req: &'a loop_core::agent::LocateRequest) -> loop_core::phone::BoxFut<'a, Result<loop_core::agent::LocateResult>> {
             self.0.locate(req)
         }
+        // Forward every other capability (reply, caption, ...) too.
+        fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> loop_core::phone::BoxFut<'a, Result<serde_json::Value>> {
+            self.0.call(method, params)
+        }
     }
     let agent: Box<dyn Agent> = match agent_cmd {
         Some(cmd) => {
@@ -611,6 +615,7 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
                 println!("顺延超过 30 分钟，已生成需要你：{n}");
             }
             println!("media on phone: {paths:?}\n`loopd serve` will post it at that time.");
+            mirrors.stop_all();
         }
         Some("list") => {
             for c in publish::list(&store, None)? {

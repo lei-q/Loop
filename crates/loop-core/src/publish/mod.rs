@@ -219,7 +219,10 @@ fn queue_publish(store: &Store, content_id: &str, account_id: &str, phone_id: &s
 pub fn set_device_media(store: &Store, content_id: &str, paths: &[String]) -> Result<()> {
     store.conn().execute("UPDATE content SET device_media=?2 WHERE id=?1", params![content_id, serde_json::to_string(paths)?])?;
     // Keep the queued run's copy in sync.
-    if let Some(run) = store.conn().query_row("SELECT run_id FROM content WHERE id=?1", params![content_id], |r| r.get::<_, Option<String>>(0))? {
+    // Bind first: a `store.conn()` guard inside an `if let` scrutinee lives until the end of the
+    // block, and the inner `store.conn()` would wait on it forever.
+    let run: Option<String> = store.conn().query_row("SELECT run_id FROM content WHERE id=?1", params![content_id], |r| r.get(0))?;
+    if let Some(run) = run {
         store.conn().execute(
             "UPDATE run SET checkpoint = json_set(checkpoint, '$.send.content.device_media', json(?2)) WHERE id=?1 AND status IN ('queued','yielded')",
             params![run, serde_json::to_string(paths)?],

@@ -102,7 +102,7 @@ pub trait Agent: Send + Sync {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>>;
     /// Any other capability (`reply`, `caption`, ...): JSON in, JSON out.
     fn call<'a>(&'a self, method: &'a str, _params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
-        Box::pin(async move { Err(anyhow!("model capability `{method}` is not available")) })
+        Box::pin(async move { Err(anyhow!("model capability `{method}` is not available (agent wrapper does not forward it)")) })
     }
 }
 
