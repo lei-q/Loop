@@ -78,6 +78,53 @@ impl Store {
         Ok(())
     }
 
+    /// Developer overview of jobs and their latest runs (`loopd job list`).
+    pub fn job_overview(&self) -> Result<Vec<String>> {
+        let c = self.conn();
+        let mut stmt = c.prepare(
+            "SELECT j.id, j.account_id, a.phone_id, j.skill_id, j.schedule, j.priority, j.trust, a.status,
+                    (SELECT datetime(j.next_at/1000, 'unixepoch', '+8 hours')),
+                    (SELECT group_concat(s, ' ') FROM (SELECT status AS s FROM run WHERE job_id=j.id ORDER BY coalesce(started_at, planned_at) DESC LIMIT 5))
+             FROM job j JOIN account a ON a.id = j.account_id ORDER BY a.phone_id, j.priority",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(format!(
+                "{}  {} @ {}  {}  \"{}\"  p{}  {}  account:{}  next:{}  recent:[{}]",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?.unwrap_or_else(|| "-".into()),
+                r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Queue a run for a job right now (dev helper; the orchestrator does the same on schedule).
+    pub fn queue_job_now(&self, job_id: &str) -> Result<()> {
+        let n = self.conn().execute(
+            "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at)
+             SELECT ?2, j.id, j.account_id, a.phone_id, j.skill_id, 0, j.priority, 'queued', ?3
+             FROM job j JOIN account a ON a.id = j.account_id WHERE j.id = ?1",
+            params![job_id, crate::runlog::new_id("run"), crate::runlog::now_ms()],
+        )?;
+        anyhow::ensure!(n == 1, "no job {job_id}");
+        Ok(())
+    }
+
+    /// Set quiet hours on every phone (dev helper).
+    pub fn set_quiet_all(&self, from: &str, to: &str) -> Result<()> {
+        crate::schedule::parse_hhmm(from)?;
+        crate::schedule::parse_hhmm(to)?;
+        self.conn().execute("UPDATE phone SET quiet_from=?1, quiet_to=?2", params![from, to])?;
+        Ok(())
+    }
+
     pub fn remote_addrs(&self) -> Result<Vec<String>> {
         Ok(self.device_metas()?.into_values().filter_map(|m| m.remote_addr).collect())
     }

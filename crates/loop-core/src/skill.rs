@@ -478,7 +478,7 @@ fn validate_wait(w: &WaitStep, p: &str) -> Result<()> {
     Ok(())
 }
 
-/// Accepts `1500` (ms), `"1500ms"`, `"2s"`, `"1.5s"`, `"3m"`.
+/// Accepts `1500` (ms), `"1500ms"`, `"2s"`, `"1.5s"`, `"3m"`, `"2h"` (up to 7 days).
 pub fn parse_duration(s: &str) -> Result<Duration> {
     let s = s.trim();
     let (num, unit) = match s.find(|c: char| c.is_ascii_alphabetic()) {
@@ -490,9 +490,10 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
         "ms" => v,
         "s" => v * 1000.0,
         "m" => v * 60_000.0,
-        _ => bail!("bad duration unit in {s:?} (use ms, s or m)"),
+        "h" => v * 3_600_000.0,
+        _ => bail!("bad duration unit in {s:?} (use ms, s, m or h)"),
     };
-    if !(0.0..=3_600_000.0).contains(&ms) {
+    if !(0.0..=7.0 * 86_400_000.0).contains(&ms) {
         bail!("duration out of range: {s:?}");
     }
     Ok(Duration::from_millis(ms as u64))
@@ -590,7 +591,8 @@ steps:
         assert_eq!(parse_duration("2s").unwrap(), Duration::from_secs(2));
         assert_eq!(parse_duration("1.5s").unwrap(), Duration::from_millis(1500));
         assert_eq!(parse_duration("3m").unwrap(), Duration::from_secs(180));
-        assert!(parse_duration("2h").is_err());
+        assert_eq!(parse_duration("2h").unwrap(), Duration::from_secs(7200));
+        assert!(parse_duration("2d").is_err());
         assert!(parse_duration("abc").is_err());
     }
 }

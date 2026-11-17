@@ -15,6 +15,12 @@
 //! loopd explore  <serial> <package> "<goal>" --agent CMD [--steps N] [--out draft.yaml] [--db PATH]
 //!                # read-only exploration; the model drafts a skill YAML from what worked
 //! loopd usage    [--db PATH]                                # model spend today / all time
+//! loopd job add  <serial> <account> <skill_id> "<schedule>" [--priority N] [--trust confirm|sample|auto] [--db PATH]
+//! loopd job list [--db PATH]                                 # jobs, next run, recent runs
+//! loopd job run  <job_id> [--db PATH]                        # queue a run now
+//! loopd serve    [--db PATH] [--agent CMD] [--gap 120-300] [--quiet HH:MM-HH:MM]
+//!                # run the orchestrator: due jobs -> per-phone queues; type `take <serial>` /
+//!                # `give <serial>` on stdin to take over / hand back a phone
 //! ```
 use anyhow::{Context, Result, bail};
 use loop_device::device::{Action, Device, ObserveMode, Observation};
@@ -89,6 +95,8 @@ async fn main() -> Result<()> {
                 println!("{label:<6} calls {:>4}  in {:>8}  out {:>7}  ¥{:.4}", u.calls, u.tokens_in, u.tokens_out, u.cost_cny);
             }
         }
+        Some("job") => job_cmd(&args[1..], flag("--db")).await?,
+        Some("serve") => serve(flag("--db"), flag("--agent"), flag("--gap"), flag("--quiet")).await?,
         Some("check") => {
             let mut bad = 0;
             for p in args.iter().skip(1) {
@@ -339,4 +347,134 @@ async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_c
         println!("draft written to {path}");
     }
     Ok(())
+}
+
+fn open_db(db: Option<String>) -> Result<loop_core::Store> {
+    loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))
+}
+
+async fn job_cmd(args: &[String], db: Option<String>) -> Result<()> {
+    use loop_core::orchestrator::{default_priority, ensure_job};
+    use loop_core::policy::Trust;
+    let store = open_db(db)?;
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    match args.first().map(String::as_str) {
+        Some("add") => {
+            let (serial, account, skill, sched) = match &args[1..] {
+                [a, b, c, d, ..] => (a, b, c, d),
+                _ => anyhow::bail!("usage: loopd job add <serial> <account> <skill_id> \"<schedule>\""),
+            };
+            store.ensure_dev_phone(serial)?;
+            store.ensure_dev_account(serial, account)?;
+            let prio = flag("--priority").and_then(|p| p.parse().ok()).unwrap_or_else(|| default_priority(skill));
+            let trust: Trust = serde_json::from_value(serde_json::json!(flag("--trust").unwrap_or_else(|| "confirm".into())))?;
+            let id = ensure_job(&store, account, skill, sched, prio, trust)?;
+            println!("job {id}: {account} {skill} \"{sched}\" priority {prio}");
+        }
+        Some("list") => {
+            for line in store.job_overview()? {
+                println!("{line}");
+            }
+        }
+        Some("run") => {
+            let job = args.get(1).context("missing <job_id>")?;
+            store.queue_job_now(job)?;
+            println!("queued; `loopd serve` will pick it up");
+        }
+        _ => anyhow::bail!("usage: loopd job add|list|run ..."),
+    }
+    Ok(())
+}
+
+async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String>, quiet: Option<String>) -> Result<()> {
+    use loop_core::agent::{Agent, NoAgent, sidecar::Sidecar};
+    use loop_core::orchestrator::{Config, Orchestrator, PhoneFactory};
+    use loop_core::phone::Phone;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::AsyncBufReadExt;
+
+    let store = Arc::new(open_db(db)?);
+    if let Some(q) = &quiet {
+        let (from, to) = q.split_once('-').context("--quiet wants HH:MM-HH:MM")?;
+        store.set_quiet_all(from, to)?;
+    }
+    let jar = std::env::var("LOOP_SCRCPY_SERVER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server"));
+    let mirrors = SessionManager::new(jar);
+    let m = mirrors.clone();
+    let factory: PhoneFactory = Arc::new(move |endpoint: &str| {
+        let serial = endpoint.split_once(':').map(|(_, s)| s).unwrap_or(endpoint);
+        Box::new(Device::new(serial, m.clone())) as Box<dyn Phone>
+    });
+    let gap_ms = match gap.as_deref().map(|g| g.split_once('-').unwrap_or((g, g))) {
+        Some((a, b)) => (a.parse::<i64>()? * 1000, b.parse::<i64>()? * 1000),
+        None => (120_000, 300_000),
+    };
+    let cfg = Config { skills_dir: PathBuf::from("skills"), switch_gap_ms: gap_ms, ..Default::default() };
+    let stop = Arc::new(AtomicBool::new(false));
+
+    struct Dyn(Box<dyn Agent>);
+    impl Agent for Dyn {
+        fn locate<'a>(&'a self, req: &'a loop_core::agent::LocateRequest) -> loop_core::phone::BoxFut<'a, Result<loop_core::agent::LocateResult>> {
+            self.0.locate(req)
+        }
+    }
+    let agent: Box<dyn Agent> = match agent_cmd {
+        Some(cmd) => {
+            let mut parts = cmd.split_whitespace().map(String::from);
+            let s = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
+            Box::new(s)
+        }
+        None => Box::new(NoAgent),
+    };
+    let orch = Orchestrator::new(store.clone(), Arc::new(Dyn(agent)), factory, cfg);
+    println!("orchestrator running (gap {}-{}s). stdin: take <serial> | give <serial> | run <job_id> | quit", gap_ms.0 / 1000, gap_ms.1 / 1000);
+
+    let o = orch.clone();
+    let st = stop.clone();
+    let s2 = store.clone();
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            match parts.as_slice() {
+                ["take", p] => {
+                    o.takeover(p).take();
+                    println!(">> {p} taken over by you");
+                }
+                ["give", p] => {
+                    o.takeover(p).release();
+                    println!(">> {p} handed back to Loop");
+                }
+                ["run", j] => match s2.queue_job_now(j) {
+                    Ok(()) => println!(">> queued {j}"),
+                    Err(e) => println!(">> {e:#}"),
+                },
+                ["quit"] | ["q"] => {
+                    st.store(true, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+                _ => println!(">> commands: take <serial> | give <serial> | run <job_id> | quit"),
+            }
+        }
+    });
+    let o = orch.clone();
+    tokio::spawn(async move {
+        loop {
+            for e in o.drain_events() {
+                println!("{} [{}] {:<11} {} {}", hhmmss(), e.phone_id, e.kind, e.run_id.as_deref().unwrap_or("-"), e.detail.chars().take(160).collect::<String>());
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+    orch.serve(stop).await?;
+    mirrors.stop_all();
+    Ok(())
+}
+
+fn hhmmss() -> String {
+    let s = (loop_core::runlog::now_ms() / 1000 + 8 * 3600) % 86_400;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }

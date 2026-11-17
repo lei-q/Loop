@@ -33,6 +33,8 @@ pub enum Outcome {
     Waiting { ask_id: String, kind: AskKind, reason: String },
     /// The user took the phone over.
     Interrupted,
+    /// Gave the phone to higher-priority work at a safe point; resume later.
+    Yielded { checkpoint: Value },
     Failed { step: String, reason: String },
 }
 
@@ -45,11 +47,24 @@ pub struct RunOptions {
     pub vars: BTreeMap<String, Value>,
     /// Save a screenshot per step for the trace (costs ~0.3–0.5 s each).
     pub screenshots: bool,
+    /// Set by the orchestrator when higher-priority work waits for this phone. Checked at
+    /// safe points (after each `foreach` element marked `checkpoint`).
+    pub yield_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Checkpoint of a previous yielded run: `foreach` keys already done are skipped.
+    pub resume: Option<Value>,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        Self { phone_id: String::new(), trust: Trust::Confirm, confirmed: vec![], vars: BTreeMap::new(), screenshots: false }
+        Self {
+            phone_id: String::new(),
+            trust: Trust::Confirm,
+            confirmed: vec![],
+            vars: BTreeMap::new(),
+            screenshots: false,
+            yield_flag: None,
+            resume: None,
+        }
     }
 }
 
@@ -96,6 +111,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Outcome::Done { .. } => ("done", None),
             Outcome::Waiting { reason, .. } => ("waiting", Some(reason.clone())),
             Outcome::Interrupted => ("yielded", Some("taken over".to_string())),
+            Outcome::Yielded { .. } => ("yielded", Some("preempted".to_string())),
             Outcome::Failed { step, reason } => ("failed", Some(format!("{step}: {reason}"))),
         };
         if let Err(e) = self.log.end(status, err.as_deref()) {
@@ -114,6 +130,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let p = format!("{path}[{i}]");
                 if self.log.steps_logged() >= self.skill.budget.steps {
                     return Ok(Flow::Stop(Outcome::Failed { step: p, reason: "step budget exhausted".into() }));
+                }
+                // Steps that don't touch the phone (sleep, reads from the last screen) never reach
+                // the gateway, so check the takeover here too: the user must get the phone at once.
+                if self.gw.takeover().is_held() {
+                    return Ok(self.on_gate_error(StepError::Gate(GateError::TakenOver), &p).await);
                 }
                 let flow = match self.step(step, &p).await {
                     Ok(f) => f,
@@ -585,11 +606,29 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let t0 = Instant::now();
         let items_sel = self.render_sel(&f.items);
         let mut seen: std::collections::HashSet<String> = Default::default();
-        let mut done = 0u32;
+        // Keys finished by a previous (yielded) run of this foreach.
+        let mut done_keys: Vec<String> = self
+            .opts
+            .resume
+            .as_ref()
+            .and_then(|r| r.get("foreach").and_then(|f| f.get(path)))
+            .and_then(|k| k.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        seen.extend(done_keys.iter().cloned());
+        // Values `emit`ted by earlier attempts, so the final list is complete.
+        let prior_emits: Vec<Value> = self
+            .opts
+            .resume
+            .as_ref()
+            .and_then(|r| r.get("emits").and_then(|e| e.get(path)))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let mut done = done_keys.len() as u32;
         let mut swipes = 0u32;
         let outer_item = self.item.take();
         if f.into.is_some() {
-            self.emits.push(vec![]);
+            self.emits.push(prior_emits);
         }
         let result: Result<Option<Outcome>, StepError> = async {
             'outer: loop {
@@ -624,8 +663,15 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     Flow::Stop(o) => return Ok(Some(o)),
                 }
                 done += 1;
+                done_keys.push(key.clone());
                 if f.checkpoint {
-                    let _ = self.log.checkpoint(&json!({ "foreach": path, "done": done, "last": key }));
+                    let emitted = if f.into.is_some() { self.emits.last().cloned().unwrap_or_default() } else { vec![] };
+                    let cp = json!({ "foreach": { path: done_keys }, "emits": { path: emitted } });
+                    let _ = self.log.checkpoint(&cp);
+                    if done < f.max && self.opts.yield_flag.as_ref().is_some_and(|y| y.load(std::sync::atomic::Ordering::SeqCst)) {
+                        self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Skip, &format!("让出手机（已处理 {done} 个）"), 0);
+                        return Ok(Some(Outcome::Yielded { checkpoint: cp }));
+                    }
                 }
                 if done >= f.max {
                     break 'outer;
@@ -764,10 +810,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Some(Value::Null) | None => String::new(),
             Some(other) => other.to_string(),
         };
-        match filter.and_then(|f| f.strip_prefix("head:")).and_then(|n| n.parse::<usize>().ok()) {
-            Some(n) => s.chars().take(n).collect(),
-            None => s,
-        }
+        apply_filter(s, filter)
     }
 
     pub fn render(&self, s: &str) -> String {
@@ -851,6 +894,29 @@ impl From<anyhow::Error> for StepError {
     fn from(e: anyhow::Error) -> Self {
         StepError::Other(e)
     }
+}
+
+/// Template filters: `head:N` (first N chars), `before:X` (text before the first X, after
+/// dropping a trailing number run, e.g. "…,来自树语,12赞" with before:赞 -> "…,来自树语"),
+/// `after:X` (text after the first X).
+fn apply_filter(s: String, filter: Option<&str>) -> String {
+    let Some(f) = filter else { return s };
+    if let Some(n) = f.strip_prefix("head:").and_then(|n| n.parse::<usize>().ok()) {
+        return s.chars().take(n).collect();
+    }
+    if let Some(x) = f.strip_prefix("before:") {
+        return match s.find(x) {
+            Some(i) => s[..i].trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '万' | 'w' | 'W' | 'k' | 'K' | ',' | '，')).to_string(),
+            None => s,
+        };
+    }
+    if let Some(x) = f.strip_prefix("after:") {
+        return match s.find(x) {
+            Some(i) => s[i + x.len()..].to_string(),
+            None => s,
+        };
+    }
+    s
 }
 
 fn item_value(n: &Node) -> Value {

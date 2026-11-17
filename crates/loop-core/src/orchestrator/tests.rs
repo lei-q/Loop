@@ -1,0 +1,214 @@
+use super::*;
+use crate::agent::NoAgent;
+use crate::gateway::tests::{FakePhone, screen};
+use std::sync::atomic::AtomicUsize;
+
+/// Skills written to a temp dir: `t.slow` loops over 5 items with a safe point after each
+/// (sleeping between them), `t.quick` finishes at once, `t.broken` always fails.
+fn skills_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("loop-orch-{}-{}", std::process::id(), rand::random::<u32>()));
+    std::fs::create_dir_all(dir.join("t")).unwrap();
+    std::fs::write(
+        dir.join("t/slow.yaml"),
+        r#"
+id: t.slow
+app: com.x
+version: 1
+steps:
+  - foreach:
+      items: { text_regex: "^item" }
+      max: 5
+      key: "{item.text}"
+      checkpoint: true
+      do:
+        - sleep: { time: 120ms }
+  - finish: { result: { ok: true } }
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("t/quick.yaml"), "id: t.quick\napp: com.x\nversion: 1\nsteps:\n  - finish: { result: { quick: true } }\n").unwrap();
+    std::fs::write(dir.join("t/broken.yaml"), "id: t.broken\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: boom }\n").unwrap();
+    dir
+}
+
+fn items_screen() -> String {
+    screen(&[
+        ("item1", "", [0, 100, 500, 200], true),
+        ("item2", "", [0, 300, 500, 400], true),
+        ("item3", "", [0, 500, 500, 600], true),
+        ("item4", "", [0, 700, 500, 800], true),
+        ("item5", "", [0, 900, 500, 1000], true),
+    ])
+}
+
+struct Env {
+    store: Arc<Store>,
+    orch: Arc<Orchestrator<NoAgent>>,
+    phones_made: Arc<AtomicUsize>,
+}
+
+fn env(quiet: (&str, &str)) -> Env {
+    let store = Arc::new(Store::memory().unwrap());
+    store
+        .conn()
+        .execute_batch(&format!(
+            "INSERT INTO persona(id, name) VALUES ('p', 'p');
+             INSERT INTO phone(id, name, region, endpoint, quiet_from, quiet_to) VALUES ('B', 'B', 'cn', 'fake', '{}', '{}');
+             INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES ('a1', 'B', 'p', 'xhs', '@a1');
+             INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES ('a2', 'B', 'p', 'xhs', '@a2');",
+            quiet.0, quiet.1
+        ))
+        .unwrap();
+    let made = Arc::new(AtomicUsize::new(0));
+    let m = made.clone();
+    let factory: PhoneFactory = Arc::new(move |_ep: &str| {
+        m.fetch_add(1, Ordering::SeqCst);
+        Box::new(FakePhone::new(&[items_screen()])) as Box<dyn Phone>
+    });
+    let cfg = Config { skills_dir: skills_dir(), tick: Duration::from_millis(20), switch_gap_ms: (0, 0), ..Default::default() };
+    let orch = Orchestrator::new(store.clone(), Arc::new(NoAgent), factory, cfg);
+    Env { store, orch, phones_made: made }
+}
+
+fn status(store: &Store, run: &str) -> String {
+    store.conn().query_row("SELECT status FROM run WHERE id=?1", [run], |r| r.get(0)).unwrap()
+}
+
+async fn wait_idle(o: &Arc<Orchestrator<NoAgent>>) {
+    for _ in 0..300 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if o.is_idle() {
+            return;
+        }
+    }
+    panic!("orchestrator did not go idle");
+}
+
+/// Tick until `cond` holds (or give up after ~3 s).
+async fn tick_until(o: &Arc<Orchestrator<NoAgent>>, cond: impl Fn() -> bool) {
+    for _ in 0..150 {
+        o.tick(now_ms()).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if cond() {
+            return;
+        }
+    }
+    panic!("condition not reached");
+}
+
+#[tokio::test]
+async fn runs_by_priority_one_at_a_time() {
+    let e = env(("00:00", "00:00"));
+    let low = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_WARMUP, 0).unwrap();
+    let high = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 1).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &high), "done");
+    assert_eq!(status(&e.store, &low), "queued", "only one run per tick per phone");
+    e.orch.tick(now_ms()).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &low), "done");
+}
+
+#[tokio::test]
+async fn urgent_run_preempts_at_safe_point_and_slow_run_resumes() {
+    let e = env(("00:00", "00:00"));
+    let slow = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await; // inside the loop
+    let urgent = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 0).unwrap();
+    let store = e.store.clone();
+    let (s1, u1) = (slow.clone(), urgent.clone());
+    tick_until(&e.orch, move || status(&store, &u1) == "done").await;
+    let events = e.orch.drain_events();
+    assert!(events.iter().any(|ev| ev.kind == "preempt"));
+    assert!(events.iter().any(|ev| ev.kind == "yielded" && ev.run_id.as_deref() == Some(s1.as_str())));
+    // The slow run resumes from its checkpoint and finishes without redoing items.
+    let store = e.store.clone();
+    let s2 = slow.clone();
+    tick_until(&e.orch, move || status(&store, &s2) == "done").await;
+    let done_items: i64 = e
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM run_step WHERE run_id=?1 AND step_path LIKE 'steps[0]#%'", [&slow], |r| r.get(0))
+        .unwrap();
+    assert_eq!(done_items, 5, "each of the 5 items handled exactly once across both attempts");
+}
+
+#[tokio::test]
+async fn takeover_interrupts_and_holds_the_queue() {
+    let e = env(("00:00", "00:00"));
+    let slow = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    e.orch.takeover("B").take();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &slow), "queued");
+    // While held, nothing starts.
+    e.orch.tick(now_ms()).unwrap();
+    assert!(e.orch.is_idle());
+    e.orch.takeover("B").release();
+    let store = e.store.clone();
+    tick_until(&e.orch, move || status(&store, &slow) == "done").await;
+}
+
+#[tokio::test]
+async fn quiet_hours_defer_runs() {
+    let e = env(("00:00", "23:59"));
+    let r = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_READ, 0).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    assert!(e.orch.is_idle());
+    let planned: i64 = e.store.conn().query_row("SELECT planned_at FROM run WHERE id=?1", [&r], |r| r.get(0)).unwrap();
+    assert!(planned > now_ms(), "deferred to the end of the quiet window");
+    assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn failures_retry_then_pause_the_account() {
+    let e = env(("00:00", "00:00"));
+    e.orch.enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0).unwrap();
+    for _ in 0..3 {
+        e.orch.tick(now_ms()).unwrap();
+        wait_idle(&e.orch).await;
+        // Retries are scheduled in the future; pull them forward for the test.
+        e.store.conn().execute("UPDATE run SET planned_at=0 WHERE status='queued'", []).unwrap();
+    }
+    let (st, note): (String, String) =
+        e.store.conn().query_row("SELECT status, status_note FROM account WHERE id='a1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(st, "paused");
+    assert!(note.contains("boom"));
+    let failed: i64 = e.store.conn().query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| r.get(0)).unwrap();
+    assert_eq!(failed, 3);
+    let asks: i64 = e.store.conn().query_row("SELECT count(*) FROM ask WHERE account_id='a1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(asks, 1);
+    // A paused account gets no more runs.
+    e.orch.tick(now_ms()).unwrap();
+    assert!(e.orch.is_idle());
+}
+
+#[tokio::test]
+async fn jobs_schedule_runs_and_recover_after_crash() {
+    let e = env(("00:00", "00:00"));
+    let job = ensure_job(&e.store, "a2", "t.quick", "every 1h", PRIO_READ, Trust::Confirm).unwrap();
+    e.orch.tick(now_ms()).unwrap(); // initialises next_at = now
+    let store = e.store.clone();
+    let j = job.clone();
+    tick_until(&e.orch, move || {
+        store.conn().query_row("SELECT count(*) FROM run WHERE job_id=?1 AND status='done'", [&j], |r| r.get::<_, i64>(0)).unwrap() == 1
+    })
+    .await;
+    let next: i64 = e.store.conn().query_row("SELECT next_at FROM job WHERE id=?1", [&job], |r| r.get(0)).unwrap();
+    assert!(next > now_ms() + 3_000_000);
+    // A run left `running` by a dead process is re-queued.
+    e.store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status) VALUES ('ghost', 'B', 't.quick', 1, 30, 'running')", []).unwrap();
+    assert_eq!(e.orch.recover().unwrap(), 1);
+    assert_eq!(status(&e.store, "ghost"), "queued");
+}
+
+#[test]
+fn priorities_by_skill() {
+    assert_eq!(default_priority("xhs.publish"), PRIO_PUBLISH);
+    assert_eq!(default_priority("xhs.reply_comments"), PRIO_REPLY);
+    assert_eq!(default_priority("xhs.read_stats"), PRIO_READ);
+    assert_eq!(default_priority("xhs.warmup"), PRIO_WARMUP);
+}

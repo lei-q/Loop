@@ -1,0 +1,535 @@
+//! Orchestrator (TECH_DESIGN §3.6): turns jobs into runs and runs them, one phone at a time.
+//!
+//! - **One queue per phone.** A phone runs one skill at a time (a second UI dump would kill the
+//!   first). Runs wait in the `run` table with status `queued`; the lowest `priority` number goes
+//!   first, then the earliest `planned_at`.
+//! - **Priorities** (lower runs first): 需要你 0 > 发布 10 > 回评论 20 > 读数据 30 > 养号 40.
+//! - **Preemption at safe points.** When a more urgent run is due on a busy phone, the running
+//!   skill is asked to yield at its next safe point; it is re-queued with its checkpoint.
+//! - **Quiet hours** per phone (local time); due runs wait until the window ends.
+//! - **App switch gap**: 2–5 min (random) between runs of different accounts on one phone.
+//! - **Takeover**: the user holding a phone pauses its queue; the interrupted run is re-queued.
+//! - **Failures**: a failed run is retried up to 2 more times (1 min, 5 min later). After 3 failed
+//!   runs in a row an account is paused and a「需要你」is created.
+//! - **Crash recovery**: runs left `running` by a previous process are re-queued on start.
+
+use crate::Store;
+use crate::agent::Agent;
+use crate::gateway::{Gateway, Takeover};
+use crate::phone::Phone;
+use crate::policy::Trust;
+use crate::runlog::{RunLog, new_id, now_ms};
+use crate::runtime::{Outcome, RunOptions, Runtime, extra_human_only};
+use crate::schedule::{Schedule, parse_hhmm, quiet_until, tz_offset_min};
+use crate::skill::Skill;
+use anyhow::{Context, Result};
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const PRIO_HUMAN: i64 = 0;
+pub const PRIO_PUBLISH: i64 = 10;
+pub const PRIO_REPLY: i64 = 20;
+pub const PRIO_READ: i64 = 30;
+pub const PRIO_WARMUP: i64 = 40;
+
+pub const MAX_ATTEMPTS: i64 = 3;
+pub const FAILS_TO_PAUSE: i64 = 3;
+const RETRY_DELAYS_MS: [i64; 2] = [60_000, 300_000];
+
+/// Builds a phone handle from a phone row's endpoint (`adb:<serial>`, `usb:…`, `tcp:…`).
+pub type PhoneFactory = Arc<dyn Fn(&str) -> Box<dyn Phone> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Config {
+    pub skills_dir: PathBuf,
+    pub runs_dir: Option<PathBuf>,
+    pub tick: Duration,
+    /// Random gap between runs of different accounts on one phone (ms range).
+    pub switch_gap_ms: (i64, i64),
+    pub screenshots: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            skills_dir: PathBuf::from("skills"),
+            runs_dir: None,
+            tick: Duration::from_secs(2),
+            switch_gap_ms: (120_000, 300_000),
+            screenshots: false,
+        }
+    }
+}
+
+struct Busy {
+    run_id: String,
+    priority: i64,
+    yield_flag: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone)]
+struct PhoneRow {
+    id: String,
+    endpoint: String,
+    tz: i32,
+    quiet: (u32, u32),
+}
+
+#[derive(Debug, Clone)]
+struct QueuedRun {
+    id: String,
+    phone_id: String,
+    account_id: Option<String>,
+    skill_id: String,
+    priority: i64,
+    checkpoint: Option<Value>,
+    trust: Trust,
+    params: Value,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub kind: String,
+    pub run_id: Option<String>,
+    pub phone_id: String,
+    pub detail: String,
+}
+
+pub struct Orchestrator<A: Agent + 'static> {
+    store: Arc<Store>,
+    agent: Arc<A>,
+    phones: PhoneFactory,
+    cfg: Config,
+    busy: Mutex<HashMap<String, Busy>>,
+    takeovers: Mutex<HashMap<String, Takeover>>,
+    /// Earliest time each phone may start its next run (switch gap).
+    gap_until: Mutex<HashMap<String, (i64, Option<String>)>>,
+    events: Mutex<Vec<Event>>,
+    skills: Mutex<HashMap<String, Arc<Skill>>>,
+}
+
+impl<A: Agent + 'static> Orchestrator<A> {
+    pub fn new(store: Arc<Store>, agent: Arc<A>, phones: PhoneFactory, cfg: Config) -> Arc<Self> {
+        Arc::new(Orchestrator {
+            store,
+            agent,
+            phones,
+            cfg,
+            busy: Mutex::default(),
+            takeovers: Mutex::default(),
+            gap_until: Mutex::default(),
+            events: Mutex::default(),
+            skills: Mutex::default(),
+        })
+    }
+
+    pub fn takeover(&self, phone_id: &str) -> Takeover {
+        self.takeovers.lock().unwrap().entry(phone_id.to_string()).or_default().clone()
+    }
+
+    /// Events since last call (for logs / UI).
+    pub fn drain_events(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+
+    fn emit(&self, kind: &str, run_id: Option<&str>, phone_id: &str, detail: impl Into<String>) {
+        let e = Event { kind: kind.into(), run_id: run_id.map(String::from), phone_id: phone_id.into(), detail: detail.into() };
+        log::info!("[{}] {} {} {}", e.phone_id, e.kind, e.run_id.as_deref().unwrap_or("-"), e.detail);
+        self.events.lock().unwrap().push(e);
+    }
+
+    pub fn skill(&self, id: &str) -> Result<Arc<Skill>> {
+        if let Some(s) = self.skills.lock().unwrap().get(id) {
+            return Ok(s.clone());
+        }
+        // `xhs.read_stats` -> skills/xhs/read_stats.yaml
+        let (app, name) = id.split_once('.').unwrap_or(("", id));
+        let path = self.cfg.skills_dir.join(app).join(format!("{name}.yaml"));
+        let skill = Arc::new(Skill::load(&path).with_context(|| format!("load skill {id}"))?);
+        if skill.id != id {
+            anyhow::bail!("skill file {} declares id {} (expected {id})", path.display(), skill.id);
+        }
+        self.skills.lock().unwrap().insert(id.to_string(), skill.clone());
+        Ok(skill)
+    }
+
+    /// Re-queue runs that were running when the previous process died.
+    pub fn recover(&self) -> Result<usize> {
+        let n = self.store.conn().execute(
+            "UPDATE run SET status='queued', planned_at=?1, error='recovered after restart' WHERE status='running'",
+            params![now_ms()],
+        )?;
+        if n > 0 {
+            log::warn!("re-queued {n} run(s) left running by a previous process");
+        }
+        Ok(n)
+    }
+
+    /// Queue a run for a job now (manual trigger), ignoring its schedule.
+    pub fn trigger(&self, job_id: &str) -> Result<String> {
+        let (account_id, skill_id, priority, phone_id): (String, String, i64, String) = self.store.conn().query_row(
+            "SELECT j.account_id, j.skill_id, j.priority, a.phone_id FROM job j JOIN account a ON a.id = j.account_id WHERE j.id=?1",
+            params![job_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        self.enqueue(Some(job_id), &account_id, &phone_id, &skill_id, priority, now_ms())
+    }
+
+    fn enqueue(&self, job_id: Option<&str>, account_id: &str, phone_id: &str, skill_id: &str, priority: i64, at: i64) -> Result<String> {
+        let version = self.skill(skill_id).map(|s| s.version).unwrap_or(0);
+        let id = new_id("run");
+        self.store.conn().execute(
+            "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8)",
+            params![id, job_id, account_id, phone_id, skill_id, version, priority, at],
+        )?;
+        self.emit("queued", Some(&id), phone_id, skill_id);
+        Ok(id)
+    }
+
+    /// Jobs whose `next_at` has passed get a queued run (unless one is already pending), and
+    /// their `next_at` moves forward. Jobs without `next_at` are initialised from the schedule.
+    pub fn schedule_due(&self, now: i64) -> Result<()> {
+        let jobs: Vec<(String, String, String, String, i64, Option<i64>, String, String)> = {
+            let c = self.store.conn();
+            let mut stmt = c.prepare(
+                "SELECT j.id, j.account_id, j.skill_id, j.schedule, j.priority, j.next_at, a.phone_id, p.timezone
+                 FROM job j JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
+                 WHERE j.enabled = 1 AND a.status != 'paused'",
+            )?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        for (id, account_id, skill_id, sched, priority, next_at, phone_id, tz) in jobs {
+            let schedule = match Schedule::parse(&sched) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!("job {id}: {e:#}");
+                    continue;
+                }
+            };
+            let tz = tz_offset_min(&tz);
+            match next_at {
+                None => {
+                    // First sight: `every` jobs run now, `at` jobs wait for their time.
+                    let first = match schedule {
+                        Schedule::Every { .. } => Some(now),
+                        _ => schedule.next_after(now, tz, rand::random()),
+                    };
+                    self.store.conn().execute("UPDATE job SET next_at=?2 WHERE id=?1", params![id, first])?;
+                }
+                Some(t) if t <= now => {
+                    let pending: bool = self.store.conn().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM run WHERE job_id=?1 AND status IN ('queued','running','yielded'))",
+                        params![id],
+                        |r| r.get(0),
+                    )?;
+                    if !pending {
+                        self.enqueue(Some(&id), &account_id, &phone_id, &skill_id, priority, t)?;
+                    }
+                    let next = schedule.next_after(now, tz, rand::random());
+                    self.store.conn().execute("UPDATE job SET next_at=?2 WHERE id=?1", params![id, next])?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn phones(&self) -> Result<Vec<PhoneRow>> {
+        let c = self.store.conn();
+        let mut stmt = c.prepare("SELECT id, endpoint, timezone, quiet_from, quiet_to FROM phone")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, endpoint, tz, qf, qt)| PhoneRow {
+                id,
+                endpoint,
+                tz: tz_offset_min(&tz),
+                quiet: (parse_hhmm(&qf).unwrap_or(0), parse_hhmm(&qt).unwrap_or(0)),
+            })
+            .collect())
+    }
+
+    fn next_queued(&self, phone_id: &str, now: i64) -> Result<Option<QueuedRun>> {
+        let row = self
+            .store
+            .conn()
+            .query_row(
+                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}')
+                 FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
+                 WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
+                   AND (a.status IS NULL OR a.status != 'paused')
+                 ORDER BY r.priority, r.planned_at LIMIT 1",
+                params![phone_id, now],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(|(id, account_id, skill_id, priority, cp, trust, params)| QueuedRun {
+            id,
+            phone_id: phone_id.into(),
+            account_id,
+            skill_id,
+            priority,
+            checkpoint: cp.and_then(|c| serde_json::from_str(&c).ok()),
+            trust: serde_json::from_value(json!(trust)).unwrap_or_default(),
+            params: serde_json::from_str(&params).unwrap_or(json!({})),
+        }))
+    }
+
+    /// One scheduling pass: create due runs, preempt where needed, start idle phones.
+    pub fn tick(self: &Arc<Self>, now: i64) -> Result<()> {
+        self.schedule_due(now)?;
+        for phone in self.phones()? {
+            if self.takeover(&phone.id).is_held() {
+                continue;
+            }
+            let Some(next) = self.next_queued(&phone.id, now)? else { continue };
+            // Busy phone: ask the running skill to yield if something more urgent is due.
+            if let Some(b) = self.busy.lock().unwrap().get(&phone.id) {
+                if next.priority < b.priority && !b.yield_flag.swap(true, Ordering::SeqCst) {
+                    self.emit("preempt", Some(&b.run_id), &phone.id, format!("for {} (priority {})", next.skill_id, next.priority));
+                }
+                continue;
+            }
+            if let Some(until) = quiet_until(now, phone.tz, phone.quiet.0, phone.quiet.1) {
+                if next.priority > PRIO_HUMAN {
+                    self.defer_phone(&phone.id, until)?;
+                    continue;
+                }
+            }
+            if let Some((until, last_account)) = self.gap_until.lock().unwrap().get(&phone.id).cloned() {
+                if now < until && last_account.is_some() && last_account != next.account_id {
+                    continue;
+                }
+            }
+            self.start(phone, next);
+        }
+        Ok(())
+    }
+
+    /// Push due runs of a phone to the end of its quiet window.
+    fn defer_phone(&self, phone_id: &str, until: i64) -> Result<()> {
+        let n = self.store.conn().execute(
+            "UPDATE run SET planned_at=?2 WHERE phone_id=?1 AND status IN ('queued','yielded') AND coalesce(planned_at,0) < ?2 AND priority > ?3",
+            params![phone_id, until, PRIO_HUMAN],
+        )?;
+        if n > 0 {
+            self.emit("quiet", None, phone_id, format!("{n} run(s) deferred to end of quiet hours"));
+        }
+        Ok(())
+    }
+
+    fn start(self: &Arc<Self>, phone: PhoneRow, run: QueuedRun) {
+        let yield_flag = Arc::new(AtomicBool::new(false));
+        self.busy.lock().unwrap().insert(
+            phone.id.clone(),
+            Busy { run_id: run.id.clone(), priority: run.priority, yield_flag: yield_flag.clone() },
+        );
+        let me = self.clone();
+        tokio::spawn(async move {
+            let phone_id = phone.id.clone();
+            let account = run.account_id.clone();
+            let result = me.execute(&phone, &run, yield_flag).await;
+            if let Err(e) = &result {
+                log::error!("run {} crashed: {e:#}", run.id);
+                let _ = me.store.conn().execute(
+                    "UPDATE run SET status='failed', error=?2, ended_at=?3 WHERE id=?1",
+                    params![run.id, format!("{e:#}"), now_ms()],
+                );
+                let _ = me.after_failure(&run, &format!("{e:#}"));
+            }
+            let (lo, hi) = me.cfg.switch_gap_ms;
+            let gap = lo + (rand::random::<f64>() * (hi - lo).max(0) as f64) as i64;
+            me.gap_until.lock().unwrap().insert(phone_id.clone(), (now_ms() + gap, account));
+            me.busy.lock().unwrap().remove(&phone_id);
+        });
+    }
+
+    async fn execute(&self, phone: &PhoneRow, run: &QueuedRun, yield_flag: Arc<AtomicBool>) -> Result<()> {
+        let skill = self.skill(&run.skill_id)?;
+        let device = (self.phones)(&phone.endpoint);
+        let gw = Gateway::new(device, self.takeover(&phone.id), skill.commit_buttons(), extra_human_only(&skill));
+        let log = RunLog::resume(&self.store, &run.id, self.cfg.runs_dir.as_deref())?;
+        let mut vars = std::collections::BTreeMap::new();
+        if let Value::Object(m) = &run.params {
+            for (k, v) in m {
+                vars.insert(k.clone(), v.clone());
+            }
+        }
+        self.emit("start", Some(&run.id), &phone.id, &run.skill_id);
+        let opts = RunOptions {
+            phone_id: phone.id.clone(),
+            trust: run.trust,
+            vars,
+            screenshots: self.cfg.screenshots,
+            yield_flag: Some(yield_flag),
+            resume: run.checkpoint.clone(),
+            ..Default::default()
+        };
+        let outcome = Runtime::new(&gw, self.agent.as_ref(), log, &skill, opts).run().await;
+        self.after(run, &outcome)
+    }
+
+    fn after(&self, run: &QueuedRun, outcome: &Outcome) -> Result<()> {
+        let c = || self.store.conn();
+        match outcome {
+            Outcome::Done { result } => {
+                c().execute("UPDATE run SET checkpoint=NULL WHERE id=?1", params![run.id])?;
+                if let Some(acc) = &run.account_id {
+                    // read_stats style results become a snapshot.
+                    if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
+                        let posts: Vec<crate::stats::PostStat> = posts.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
+                        let followers = result.get("followers").and_then(|f| f.as_i64());
+                        if let Err(e) = crate::stats::save_snapshot(&self.store, acc, followers, &posts) {
+                            log::warn!("snapshot not saved: {e:#}");
+                        }
+                    }
+                }
+                self.emit("done", Some(&run.id), &run.phone_id, result.to_string());
+            }
+            Outcome::Yielded { checkpoint } => {
+                c().execute(
+                    "UPDATE run SET status='yielded', checkpoint=?2, planned_at=?3 WHERE id=?1",
+                    params![run.id, checkpoint.to_string(), now_ms()],
+                )?;
+                self.emit("yielded", Some(&run.id), &run.phone_id, checkpoint.to_string());
+            }
+            Outcome::Interrupted => {
+                // Taken over: put it back; it continues after the phone is handed back.
+                c().execute("UPDATE run SET status='queued', planned_at=?2 WHERE id=?1", params![run.id, now_ms()])?;
+                self.emit("interrupted", Some(&run.id), &run.phone_id, "user took over");
+            }
+            Outcome::Waiting { ask_id, kind, reason } => {
+                self.emit("waiting", Some(&run.id), &run.phone_id, format!("{kind:?}: {reason} ({ask_id})"));
+            }
+            Outcome::Failed { step, reason } => {
+                self.emit("failed", Some(&run.id), &run.phone_id, format!("{step}: {reason}"));
+                self.after_failure(run, &format!("{step}: {reason}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Retry the run (up to MAX_ATTEMPTS) and pause the account after FAILS_TO_PAUSE failures
+    /// in a row.
+    fn after_failure(&self, run: &QueuedRun, reason: &str) -> Result<()> {
+        let attempt: i64 = self.store.conn().query_row("SELECT attempt FROM run WHERE id=?1", params![run.id], |r| r.get(0))?;
+        let Some(acc) = &run.account_id else { return Ok(()) };
+        // Consecutive failed runs of this account (most recent first, stop at the first success).
+        let recent: Vec<String> = {
+            let c = self.store.conn();
+            let mut stmt = c.prepare("SELECT status FROM run WHERE account_id=?1 AND status IN ('done','failed') ORDER BY coalesce(ended_at, 0) DESC LIMIT 10")?;
+            stmt.query_map(params![acc], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        let streak = recent.iter().take_while(|s| *s == "failed").count() as i64;
+        if streak >= FAILS_TO_PAUSE {
+            self.store.conn().execute(
+                "UPDATE account SET status='paused', status_note=?2 WHERE id=?1",
+                params![acc, format!("连续 {streak} 次失败：{reason}")],
+            )?;
+            let id = new_id("ask");
+            self.store.conn().execute(
+                "INSERT INTO ask(id, kind, account_id, phone_id, run_id, title, body) VALUES (?1, 'decide', ?2, ?3, ?4, ?5, ?6)",
+                params![id, acc, run.phone_id, run.id, "这个号连续失败，已暂停", reason],
+            )?;
+            self.emit("paused", Some(&run.id), &run.phone_id, format!("account {acc} paused after {streak} failures"));
+            return Ok(());
+        }
+        if attempt < MAX_ATTEMPTS {
+            let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
+            let id = new_id("run");
+            self.store.conn().execute(
+                "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, attempt)
+                 SELECT ?1, job_id, account_id, phone_id, skill_id, skill_version, priority, 'queued', ?2, attempt + 1 FROM run WHERE id=?3",
+                params![id, now_ms() + delay, run.id],
+            )?;
+            self.emit("retry", Some(&id), &run.phone_id, format!("attempt {} in {}s", attempt + 1, delay / 1000));
+        }
+        Ok(())
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.busy.lock().unwrap().is_empty()
+    }
+
+    /// Run the scheduling loop forever (or until `stop` is set).
+    pub async fn serve(self: Arc<Self>, stop: Arc<AtomicBool>) -> Result<()> {
+        self.recover()?;
+        while !stop.load(Ordering::SeqCst) {
+            if let Err(e) = self.tick(now_ms()) {
+                log::error!("orchestrator tick: {e:#}");
+            }
+            tokio::time::sleep(self.cfg.tick).await;
+        }
+        Ok(())
+    }
+}
+
+/// Make sure a job for (account, skill) exists; returns its id.
+pub fn ensure_job(store: &Store, account_id: &str, skill_id: &str, schedule: &str, priority: i64, trust: Trust) -> Result<String> {
+    Schedule::parse(schedule)?;
+    let c = store.conn();
+    if let Some(id) = c
+        .query_row("SELECT id FROM job WHERE account_id=?1 AND skill_id=?2", params![account_id, skill_id], |r| r.get::<_, String>(0))
+        .optional()?
+    {
+        c.execute(
+            "UPDATE job SET schedule=?2, priority=?3, trust=?4, enabled=1, next_at=NULL WHERE id=?1",
+            params![id, schedule, priority, serde_json::to_value(trust)?.as_str().unwrap_or("confirm")],
+        )?;
+        return Ok(id);
+    }
+    c.execute("INSERT OR IGNORE INTO skill(id, app, current) VALUES (?1, '', 1)", params![skill_id])?;
+    let id = new_id("job");
+    c.execute(
+        "INSERT INTO job(id, account_id, skill_id, schedule, priority, trust) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, account_id, skill_id, schedule, priority, serde_json::to_value(trust)?.as_str().unwrap_or("confirm")],
+    )?;
+    Ok(id)
+}
+
+/// Default priority for a skill id.
+pub fn default_priority(skill_id: &str) -> i64 {
+    match skill_id.rsplit('.').next().unwrap_or("") {
+        "publish" => PRIO_PUBLISH,
+        "reply_comments" => PRIO_REPLY,
+        "warmup" => PRIO_WARMUP,
+        _ => PRIO_READ,
+    }
+}
+
+/// Resolve the account that a human-only ask belongs to and let its runs continue: called
+/// when the user marks the ask done (e.g. after entering a verification code).
+pub fn resolve_ask(store: &Store, ask_id: &str) -> Result<()> {
+    let run_id: Option<String> = store.conn().query_row("SELECT run_id FROM ask WHERE id=?1", params![ask_id], |r| r.get(0))?;
+    store.conn().execute("UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1", params![ask_id, now_ms()])?;
+    if let Some(r) = run_id {
+        store.conn().execute(
+            "UPDATE run SET status='queued', planned_at=?2 WHERE id=?1 AND status='waiting'",
+            params![r, now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_devices", include_str!("migrations/0001_devices.sql")),
     ("0002_loop_schema", include_str!("migrations/0002_loop_schema.sql")),
+    ("0003_orchestrator", include_str!("migrations/0003_orchestrator.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

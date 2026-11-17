@@ -25,3 +25,15 @@ impl Phone for Device {
         Box::pin(Device::act(self, action))
     }
 }
+
+impl Phone for Box<dyn Phone> {
+    fn serial(&self) -> &str {
+        (**self).serial()
+    }
+    fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
+        (**self).observe(mode)
+    }
+    fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
+        (**self).act(action)
+    }
+}

@@ -236,6 +236,10 @@ fn templates_render() {
     vars.insert("c".into(), json!({ "user": "阿花", "n": 3 }));
     let rt = Runtime::new(&gw, &NoAgent, log, &skill, RunOptions { vars, ..Default::default() });
     assert_eq!(rt.render("{c.user}|{c.user|head:1}|{c.n}|{missing}|{"), "阿花|阿|3||{");
+    let mut rt = rt;
+    rt.vars.insert("d".into(), json!("笔记,夏天,来自树语,1.2万赞，30阅读"));
+    assert_eq!(rt.render("{d|before:赞}"), "笔记,夏天,来自树语");
+    assert_eq!(rt.render("{d|after:来自}"), "树语,1.2万赞，30阅读");
     assert_eq!(rt.render_value(&json!({ "n": "{c.n}", "s": "x{c.n}" })), json!({ "n": 3, "s": "x3" }));
 }
 
@@ -328,4 +332,22 @@ async fn foreach_stops_when_nothing_new_after_scrolling() {
     let (out, actions, _, _) = run_skill(&skill, &[page.clone(), page], &NoAgent, RunOptions::default()).await;
     assert_eq!(out, Outcome::Done { result: json!({ "posts": [{ "title": "夏天", "likes": 12 }] }) });
     assert_eq!(actions.len(), 1, "one swipe, then give up");
+}
+
+#[tokio::test]
+async fn foreach_yields_at_safe_point_and_resumes() {
+    let yaml = NOTES.replace("      into: posts\n", "      into: posts\n      checkpoint: true\n");
+    let skill = Skill::parse(&yaml).unwrap();
+    let page = notes_page(&[("夏天", "12"), ("捉迷藏", "1.2万"), ("大山", "0")]);
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let opts = RunOptions { yield_flag: Some(flag.clone()), ..Default::default() };
+    let (out, _, _, _) = run_skill(&skill, &[page.clone()], &NoAgent, opts).await;
+    let Outcome::Yielded { checkpoint } = out else { panic!("{out:?}") };
+    assert_eq!(checkpoint["foreach"]["steps[0]"], json!(["笔记,夏天,来自树语,12赞，3阅读"]));
+    // Resume without the flag: the first item is skipped, the other two are processed.
+    let opts = RunOptions { resume: Some(checkpoint), ..Default::default() };
+    let (out, _, _, _) = run_skill(&skill, &[page], &NoAgent, opts).await;
+    let Outcome::Done { result } = out else { panic!("{out:?}") };
+    let titles: Vec<&str> = result["posts"].as_array().unwrap().iter().map(|p| p["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, vec!["夏天", "捉迷藏", "大山"], "items from before the yield are kept");
 }

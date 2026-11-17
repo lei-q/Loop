@@ -110,6 +110,21 @@ impl<'s> RunLog<'s> {
         })
     }
 
+    /// Attach to a run row created by the orchestrator (status `queued` / `yielded`) and mark it
+    /// running. Step numbering continues after the steps of earlier attempts.
+    pub fn resume(store: &'s Store, run_id: &str, runs_dir: Option<&Path>) -> Result<Self> {
+        let (account_id, skill_id, seq): (Option<String>, String, u32) = store.conn().query_row(
+            "SELECT account_id, skill_id, (SELECT coalesce(max(seq), 0) FROM run_step WHERE run_id = run.id) FROM run WHERE id=?1",
+            params![run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        store.conn().execute(
+            "UPDATE run SET status='running', started_at=coalesce(started_at, ?2), ended_at=NULL, error=NULL WHERE id=?1",
+            params![run_id, now_ms()],
+        )?;
+        Ok(RunLog { store, run_id: run_id.into(), account_id, skill_id, runs_dir: runs_dir.map(Path::to_path_buf), seq })
+    }
+
     pub fn save_screenshot(&self, png: &[u8]) -> Option<String> {
         let dir = self.runs_dir.as_ref()?.join(&self.run_id);
         std::fs::create_dir_all(&dir).ok()?;

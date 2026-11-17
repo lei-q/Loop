@@ -47,6 +47,8 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- run <serial> skills/xhs/read_stats.yaml --account <账号id>   # 读数并存快照
   cargo run -p loopd -- explore <serial> <包名> "目标" --agent "bun --env-file=.env agent/src/main.ts"   # 只读探索，起草技能
   cargo run -p loopd -- usage                                                        # 模型花费
+  cargo run -p loopd -- job add <serial> <账号id> xhs.read_stats "at 07:30,19:30 jitter 10m"
+  cargo run -p loopd -- serve --agent "bun --env-file=.env agent/src/main.ts"        # 编排常驻；输入 take/give <serial> 接管/交还
   # 带看屏幕兜底（需要先 cd agent && bun install）：
   LOOP_KEY_QWEN=sk-... cargo run -p loopd -- run <serial> skills/xhs/morning_check.yaml --agent "bun agent/src/main.ts"
   ```
@@ -55,4 +57,4 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
 - `src/lib/stream.ts`：Annex-B → AVCC 转换 + WebCodecs 解码，落后时跳到下一个关键帧
 - 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按
 
-产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md`、`doc/W1_REPORT.md`、`doc/W2_REPORT.md`。
+产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W3_REPORT.md`。
