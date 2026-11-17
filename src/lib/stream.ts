@@ -1,0 +1,127 @@
+import { parseConfig } from "./h264";
+import { wsUrl } from "./api";
+
+const FLAG_CONFIG = 1;
+const FLAG_KEY = 2;
+
+export interface StreamMeta {
+  serial: string;
+  deviceName: string;
+  width: number;
+  height: number;
+}
+
+export interface StreamCallbacks {
+  onMeta?: (m: StreamMeta) => void;
+  onSize?: (w: number, h: number) => void;
+  onError?: (msg: string) => void;
+  onEnded?: () => void;
+}
+
+/**
+ * Receives the device's H.264 stream over WebSocket and paints it onto a canvas with WebCodecs.
+ * Drops to the next keyframe whenever the decoder or the socket falls behind, so a busy grid
+ * of 30 phones degrades to lower fps instead of growing latency.
+ */
+export class DeviceStream {
+  private ws: WebSocket | null = null;
+  private decoder: VideoDecoder | null = null;
+  private codec: string | null = null;
+  private waitKey = true;
+  private closed = false;
+  private w = 0;
+  private h = 0;
+  private ctx: CanvasRenderingContext2D;
+
+  constructor(private serial: string, private canvas: HTMLCanvasElement, private cb: StreamCallbacks) {
+    this.ctx = canvas.getContext("2d", { alpha: false })!;
+    this.open();
+  }
+
+  private async open() {
+    const url = await wsUrl(`/video/${encodeURIComponent(this.serial)}`);
+    if (this.closed) return;
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    ws.onmessage = (e) => {
+      if (typeof e.data === "string") return this.onText(e.data);
+      this.onPacket(new Uint8Array(e.data));
+    };
+    ws.onclose = () => {
+      if (!this.closed) this.cb.onEnded?.();
+    };
+    this.ws = ws;
+  }
+
+  private onText(s: string) {
+    const m = JSON.parse(s);
+    if (m.type === "meta") this.cb.onMeta?.(m.info);
+    else if (m.type === "error") this.cb.onError?.(m.message);
+    else if (m.type === "lagged") this.waitKey = true;
+    else if (m.type === "ended") this.cb.onEnded?.();
+  }
+
+  private onPacket(p: Uint8Array) {
+    const flags = p[0];
+    const pts = Number(new DataView(p.buffer, p.byteOffset + 1, 8).getBigUint64(0));
+    const data = p.subarray(9);
+    if (flags & FLAG_CONFIG) return this.configure(data);
+    const key = (flags & FLAG_KEY) !== 0;
+    // A decoder error closes the decoder for good; rebuild it and resume at the next keyframe.
+    if (this.decoder?.state === "closed" && key) this.createDecoder();
+    const dec = this.decoder;
+    if (!dec || dec.state !== "configured") return;
+    if (dec.decodeQueueSize > 20) this.waitKey = true;
+    if (this.waitKey && !key) return;
+    this.waitKey = false;
+    try {
+      dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: pts, data }));
+    } catch (e) {
+      console.warn("decode", this.serial, e);
+      this.waitKey = true;
+    }
+  }
+
+  private configure(annexb: Uint8Array) {
+    const cfg = parseConfig(annexb);
+    if (!cfg) return;
+    this.codec = cfg.codec;
+    this.createDecoder();
+  }
+
+  /**
+   * Annex-B mode (no description): scrcpy repeats SPS/PPS before every keyframe, and WKWebView
+   * fails on AVCC input from this stream while decoding Annex-B fine. WebView2 accepts both.
+   */
+  private createDecoder() {
+    if (!this.codec) return;
+    if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+    this.decoder = new VideoDecoder({
+      output: (frame) => this.paint(frame),
+      error: (e) => {
+        console.warn("decoder error", this.serial, e);
+        this.waitKey = true;
+      },
+    });
+    this.decoder.configure({ codec: this.codec, optimizeForLatency: true });
+    this.waitKey = true;
+  }
+
+  private paint(frame: VideoFrame) {
+    const w = frame.displayWidth;
+    const h = frame.displayHeight;
+    if (w !== this.w || h !== this.h) {
+      this.w = this.canvas.width = w;
+      this.h = this.canvas.height = h;
+      this.cb.onSize?.(w, h);
+    }
+    this.ctx.drawImage(frame, 0, 0);
+    frame.close();
+  }
+
+  close() {
+    this.closed = true;
+    this.ws?.close();
+    if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+  }
+}
