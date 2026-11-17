@@ -274,3 +274,64 @@ pub fn loop_health(state: State<'_, AppState>, days: f64) -> R<Value> {
     let h = state.engine.health.lock().unwrap().clone();
     Ok(json!({ "report": r, "selfHealing": h }))
 }
+
+// ---- 空间 · 可用技能 · 交代一件事 · 添加手机 ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spaces {
+    catalog: &'static [loop_core::spaces::SpaceDef],
+    installed: Vec<String>,
+}
+
+#[tauri::command]
+pub fn loop_spaces(state: State<'_, AppState>) -> R<Spaces> {
+    Ok(Spaces { catalog: loop_core::spaces::CATALOG, installed: loop_core::spaces::installed(&state.engine.store).map_err(e)? })
+}
+
+#[tauri::command]
+pub fn loop_set_space(state: State<'_, AppState>, id: String, on: bool) -> R<Vec<String>> {
+    loop_core::spaces::set_installed(&state.engine.store, &id, on).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_skills(state: State<'_, AppState>, space: String) -> R<Vec<loop_core::spaces::SkillCard>> {
+    loop_core::spaces::skills(&state.engine.store, &state.engine.paths.skills, &space).map_err(e)
+}
+
+/// 交代一件事: hand a skill to an account (creates or updates its job). `now` also queues a run.
+#[tauri::command]
+pub fn loop_assign(state: State<'_, AppState>, account_id: String, skill_id: String, schedule: String, trust: Option<String>, params: Value, now: bool) -> R<String> {
+    let trust = match trust.as_deref() {
+        Some("confirm") => Some(loop_core::policy::Trust::Confirm),
+        Some("sample") => Some(loop_core::policy::Trust::Sample),
+        Some("auto") => Some(loop_core::policy::Trust::Auto),
+        _ => None,
+    };
+    let job = loop_core::spaces::assign(&state.engine.store, &account_id, &skill_id, &schedule, trust, params).map_err(e)?;
+    if now {
+        state.engine.orch.trigger(&job).map_err(e)?;
+    }
+    Ok(job)
+}
+
+/// 添加手机: USB / WiFi phones already seen by adb, or a network / cloud-phone address.
+#[tauri::command]
+pub async fn loop_add_phone(state: State<'_, AppState>, serial: String, region: String, name: String) -> R<String> {
+    let mut serial = serial.trim().to_string();
+    let online = |s: &str, l: &[loop_device::adb::AdbDevice]| l.iter().any(|d| d.serial == s && d.state == "device");
+    let list = loop_device::adb::list_devices().await.map_err(e)?;
+    if !online(&serial, &list) && (serial.contains('.') || serial.contains(':')) {
+        if !serial.contains(':') {
+            serial = format!("{serial}:5555");
+        }
+        loop_device::adb::connect(&serial).await.map_err(|x| format!("连不上 {serial}：{x:#}"))?;
+    }
+    let list = loop_device::adb::list_devices().await.map_err(e)?;
+    let model = list.iter().find(|d| d.serial == serial).and_then(|d| d.model.clone());
+    if !online(&serial, &list) {
+        return Err(format!("{serial} 不在线：USB 连好并在手机上允许调试，或填写手机的 IP 地址"));
+    }
+    loop_core::spaces::add_phone(&state.engine.store, &serial, &region, &name, model.as_deref()).map_err(e)?;
+    Ok(serial)
+}

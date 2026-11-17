@@ -60,6 +60,7 @@ export function Phones({ ctx, id, tick }: { ctx: Ctx; id?: string; tick: number 
             );
           })}
           {ctx.phones.length === 0 && <div className="empty-state">还没有手机</div>}
+          <button className="addp" style={{ maxWidth: 420 }} onClick={ctx.addPhone}>＋ 添加一部手机<small>USB、WiFi 或云手机的 adb 地址 · 已有 {ctx.phones.length} 部</small></button>
           {cur && (
             <div className="card" style={{ padding: "12px 16px", marginTop: 18 }}>
               <h4 className="h4">{ctx.phones.find((p) => p.id === cur)?.name} 今天的安排</h4>
@@ -95,6 +96,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
             <span style={{ flex: 1 }} /><span className={`pd ${x.needsYou ? "need" : "ok"}`} />
           </div>
         ))}
+        <button className="addp" onClick={ctx.addPhone}>＋ 添加一部手机<small>已有 {ctx.phones.length} 部</small></button>
       </div>
       {p && (
         <>
@@ -102,6 +104,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
             <div className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} /></div></div>
             <div className="row2" style={{ marginTop: 10 }}>
               <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { await loop.takeover(p.id, !taken); ctx.refresh(); }}>{taken ? "交还给 Loop" : "接管"}</button>
+              <button className="btn" onClick={() => ctx.addAccount(p.id)}>＋ 在这部手机上添加账号</button>
             </div>
           </div>
           <div className="card" style={{ padding: "14px 16px", alignSelf: "start" }}>

@@ -15,7 +15,7 @@ const accounts = [
 ];
 const phones = [
   { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0 },
-  { id: "B", name: "小鹿", region: "cn", serial: "172.25.58.4:5555", city: "杭州", exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "小鹿", accounts: ["@小鹿的厨房", "@小鹿厨房日常"], running: "回评论", next: "发布", needsYou: 2 },
+  { id: "B", name: "小鹿", region: "cn", serial: new URLSearchParams(location.search).get("phone") ?? "172.25.58.4:5555", city: "杭州", exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "小鹿", accounts: ["@小鹿的厨房", "@小鹿厨房日常"], running: "回评论", next: "发布", needsYou: 2 },
   { id: "C", name: "猫与书房", region: "gl", serial: "x:3", city: "洛杉矶", exitIp: null, timezone: "America/Los_Angeles", quietFrom: "23:00", quietTo: "07:00", persona: "猫与书房", accounts: ["@猫与书房"], running: null, next: "晨检", needsYou: 1 },
 ];
 const runs = [
@@ -73,7 +73,18 @@ const usage = { today: { calls: 6, tokensIn: 4200, tokensOut: 800, costCny: 0.01
 const handlers: Record<string, (a: any) => any> = {
   loop_today: () => today, loop_phones: () => phones, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
   loop_phone_runs: () => runs, loop_trace: () => trace, loop_takeover_state: () => [], loop_usage: () => usage,
-  list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => ({ port: 1, token: "x" }),
+  loop_spaces: () => ({ installed: ["ops"], catalog: [
+    { id: "ops", name: "社媒运营", short: "运营", color: "#FF5A1F", desc: "小红书", features: ["账号一览与数据", "可用技能"], apps: ["小红书"], skillPrefixes: ["xhs."], available: true },
+    { id: "trade", name: "外贸客服", short: "外贸", color: "#8FB3FF", desc: "WhatsApp", features: ["询价看板"], apps: [], skillPrefixes: [], available: false } ] }),
+  loop_skills: () => [
+    { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40 },
+    { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1 },
+    { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 14:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0 } ],
+  list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => {
+    // `/?mock&ws=<port>:<token>` connects the mock UI to a running debug app's video server.
+    const ws = new URLSearchParams(location.search).get("ws")?.split(":");
+    return ws ? { port: Number(ws[0]), token: ws[1] } : { port: 1, token: "x" };
+  },
 };
 
 export function installMock() {

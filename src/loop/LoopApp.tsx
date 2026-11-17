@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import "./loop.css";
-import { loop, onChanged, PhoneView, TodayView } from "./api";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { loop, onChanged, PhoneView, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/Pip";
 import { Trace } from "./ui/Trace";
 import { Today } from "./pages/Today";
@@ -10,8 +11,14 @@ import { Chat } from "./pages/Chat";
 import { Settings } from "./pages/Settings";
 import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
+import { Logo } from "./ui/Logo";
+import { NewKind, NewTask } from "./ui/NewTask";
+import { AddAccount, AddPhone } from "./ui/AddSheets";
+import { Space, SpaceStore } from "./pages/Space";
 
-export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "first" | "dev"; id?: string; tab?: string };
+export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string };
+
+type SheetState = { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
 
 export interface Ctx {
   go: (n: Nav) => void;
@@ -21,14 +28,33 @@ export interface Ctx {
   phones: PhoneView[];
   taken: string[];
   refresh: () => void;
+  /** 交代一件事 / 添加手机 / 添加账号 */
+  newTask: (skill?: string, kind?: NewKind) => void;
+  addPhone: () => void;
+  addAccount: (phoneId?: string) => void;
 }
 
-const ICONS: Record<string, React.ReactElement> = {
-  today: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4" /></svg>,
-  acct: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="8.5" r="3.5" /><path d="M5 19.5c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5" /></svg>,
-  chat: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H10l-4 3v-3h0.5a2 2 0 0 1-2-2z" /></svg>,
-  phones: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="7" y="3" width="10" height="18" rx="2.5" /><path d="M11 17.5h2" /></svg>,
-  settings: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="3" /><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M6 18l1.4-1.4M16.6 7.4 18 6" /></svg>,
+// Rail icons: doc/loop.html ICON (22×22, stroke 1.3).
+const ICONS: Record<string, string> = {
+  today: '<circle cx="11" cy="11" r="7.5"/><path d="M11 6.5V11l3 2"/>',
+  acct: '<circle cx="11" cy="7.5" r="3.5"/><path d="M4 18c0-3 3-5.5 7-5.5s7 2.5 7 5.5"/>',
+  chat: '<path d="M3.5 5.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6l-4 3.5v-3.5h-1a2 2 0 0 1-2-2z"/><path d="M7.5 8.5h7M7.5 11.5h4"/>',
+  phones: '<rect x="6" y="2" width="10" height="18" rx="2.4"/><path d="M10 17h2"/>',
+};
+const RailIcon = ({ k }: { k: string }) => (
+  <svg width="23" height="23" viewBox="0 0 22 22" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" dangerouslySetInnerHTML={{ __html: ICONS[k] }} />
+);
+const SettingsIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.3"><circle cx="10" cy="10" r="2.6" /><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7" /></svg>
+);
+const SPACE_ICON: Record<string, string> = { ops: '<path d="M4 15V9M8 15V5M12 15v-4M16 15V7"/>' };
+
+/** Drag the window from empty parts of the title bar (double-click maximises, like a native bar). */
+const dragWindow = (e: React.MouseEvent) => {
+  if (e.button !== 0 || (e.target as HTMLElement).closest("button, input, a, [data-nodrag]")) return;
+  const w = getCurrentWindow();
+  if (e.detail === 2) w.toggleMaximize();
+  else w.startDragging();
 };
 
 export default function LoopApp() {
@@ -41,6 +67,9 @@ export default function LoopApp() {
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
   const [tick, setTick] = useState(0);
+  const [sheet, setSheet] = useState<SheetState>(null);
+  const [spaces, setSpaces] = useState<{ catalog: SpaceDef[]; installed: string[] }>({ catalog: [], installed: [] });
+  useEffect(() => { loop.spaces().then(setSpaces).catch(() => {}); }, []);
 
   const refresh = useCallback(() => {
     loop.phones().then(setPhones).catch(() => {});
@@ -67,6 +96,10 @@ export default function LoopApp() {
         setPip(null);
         setTrace(null);
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setSheet({ kind: "new" });
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
         e.preventDefault();
         setNav({ page: "chat" });
@@ -85,35 +118,50 @@ export default function LoopApp() {
     phones,
     taken,
     refresh,
+    newTask: (skill, newKind) => setSheet({ kind: "new", skill, newKind }),
+    addPhone: () => setSheet({ kind: "phone" }),
+    addAccount: (phoneId) => setSheet({ kind: "account", phoneId }),
   };
+  const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
+  const curSpace = nav.page === "space" ? spaces.catalog.find((c) => c.id === nav.id) : undefined;
   const needCount = (today?.asks.length ?? 0) + (today?.drafts.length ?? 0);
   const hideDock = nav.page === "phones" || nav.page === "first";
   const items: [Nav["page"], string][] = [["today", "今天"], ["acct", "账号"], ["chat", "对话"], ["phones", "手机"]];
 
   return (
     <div className={`loop ${theme}`}>
-      <div className="tb" data-tauri-drag-region>
-        <div className="logo">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4.5" /></svg>
-          Loop
-        </div>
-        <div className="status" data-tauri-drag-region>
+      <div className="tb" onMouseDown={dragWindow}>
+        <div className="logo"><Logo size={20} />Loop</div>
+        <div className="status">
           {today ? <><span className={`pd ${needCount ? "need" : "ok"}`} style={{ marginRight: 8 }} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
         </div>
-        <button className="btn sm gh" onClick={() => setNav({ page: "chat" })}>问 Loop<span className="kbd">⌘J</span></button>
-        <button className="btn sm gh" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "浅色" : "深色"}</button>
+        <button className="tbb pri" onClick={() => setSheet({ kind: "new" })}>＋ 交代一件事 <span className="kbd">⌘N</span></button>
+        <button className="tbb" title="主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="M7 1.6a5.4 5.4 0 0 1 0 10.8z" fill="currentColor" /></svg>
+        </button>
       </div>
       <div className={`frame ${hideDock ? "nodock" : ""}`}>
         <nav className="rail">
           {items.map(([p, label]) => (
             <button key={p} className={`it ${nav.page === p ? "on" : ""}`} onClick={() => setNav({ page: p })}>
-              {ICONS[p]}
+              <RailIcon k={p} />
               {label}
               {p === "today" && needCount > 0 && <span className="badge">{needCount}</span>}
             </button>
           ))}
+          <div className="sep" />
+          <div className="slb">空间</div>
+          {mySpaces.map((sp) => (
+            <button key={sp.id} className={`it ${nav.page === "space" && nav.id === sp.id ? "on" : ""}`} onClick={() => setNav({ page: "space", id: sp.id })}>
+              <span className="sq" style={{ background: `color-mix(in srgb, ${sp.color} 18%, transparent)`, color: sp.color }}>
+                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" dangerouslySetInnerHTML={{ __html: SPACE_ICON[sp.id] ?? '<circle cx="10" cy="10" r="5"/>' }} />
+              </span>
+              {sp.short}
+            </button>
+          ))}
+          <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}>＋</button>
           <div className="grow" />
-          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => setNav({ page: "settings" })}>{ICONS.settings}设置</button>
+          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => setNav({ page: "settings" })}><SettingsIcon />设置</button>
         </nav>
         <main className="main">
           {nav.page === "today" && <Today ctx={ctx} data={today} />}
@@ -122,6 +170,7 @@ export default function LoopApp() {
           {nav.page === "phones" && <Phones ctx={ctx} id={nav.id} tick={tick} />}
           {nav.page === "settings" && <Settings ctx={ctx} />}
           {nav.page === "first" && <FirstRun ctx={ctx} />}
+          {nav.page === "space" && curSpace && <Space ctx={ctx} space={curSpace} tab={nav.tab} tick={tick} newTask={ctx.newTask} />}
         </main>
         {!hideDock && (
           <aside className="dock">
@@ -142,6 +191,10 @@ export default function LoopApp() {
           <Trace ctx={ctx} runId={trace} onClose={() => setTrace(null)} />
         </>
       )}
+      {sheet?.kind === "new" && <NewTask ctx={ctx} kind={sheet.newKind} skill={sheet.skill} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}
       {toast && <div className={`toast ${toast.err ? "err" : ""}`}>{toast.msg}</div>}
     </div>
   );

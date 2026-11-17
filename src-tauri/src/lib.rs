@@ -126,6 +126,11 @@ pub fn run() {
             loop_cmds::loop_usage,
             loop_cmds::loop_restart_agent,
             loop_cmds::loop_health,
+            loop_cmds::loop_spaces,
+            loop_cmds::loop_set_space,
+            loop_cmds::loop_skills,
+            loop_cmds::loop_assign,
+            loop_cmds::loop_add_phone,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -39,8 +39,14 @@ pub fn install(app: &AppHandle, engine: Arc<Engine>) -> tauri::Result<()> {
                 show(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        b = b.icon(icon.clone());
+    // Monochrome template icon: macOS tints it for light / dark menu bars.
+    match tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")) {
+        Ok(icon) => b = b.icon(icon).icon_as_template(cfg!(target_os = "macos")),
+        Err(_) => {
+            if let Some(icon) = app.default_window_icon() {
+                b = b.icon(icon.clone());
+            }
+        }
     }
     let tray = b.build(app)?;
     // Keep the badge current.

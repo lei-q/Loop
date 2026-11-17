@@ -26,7 +26,16 @@ export interface AccountDetail {
   snapshot: { at: number; followers: number | null; posts: any[] } | null; vsUsual: { title: string; engagement: number | null; ratio: number | null }[]; contents: Content[];
 }
 
+export interface SpaceDef { id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
+export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number }
+
 export const loop = {
+  spaces: () => invoke<{ catalog: SpaceDef[]; installed: string[] }>("loop_spaces"),
+  setSpace: (id: string, on: boolean) => invoke<string[]>("loop_set_space", { id, on }),
+  skills: (space: string) => invoke<SkillCard[]>("loop_skills", { space }),
+  assign: (accountId: string, skillId: string, schedule: string, trust: string | null, params: any, now: boolean) =>
+    invoke<string>("loop_assign", { accountId, skillId, schedule, trust, params, now }),
+  addPhone: (serial: string, region: string, name: string) => invoke<string>("loop_add_phone", { serial, region, name }),
   today: () => invoke<TodayView>("loop_today"),
   phones: () => invoke<PhoneView[]>("loop_phones"),
   accounts: () => invoke<AccountView[]>("loop_accounts"),
@@ -74,6 +83,14 @@ export const fans = (n: number | null | undefined) => (n == null ? "—" : n >= 
 export const signed = (n: number | null | undefined) => (n == null || n === 0 ? "—" : n > 0 ? `+${n.toLocaleString("en-US")}` : `−${Math.abs(n).toLocaleString("en-US")}`);
 export const skillTitle = (id: string) =>
   ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
+/** Human words for a job schedule (`every 2h jitter 15m`, `at 07:30,19:30`, `manual`). */
+export const schedText = (s: string) => {
+  const m = s.replace(/ jitter .*/, "");
+  if (m === "manual" || !m) return "交代时才做";
+  if (m.startsWith("every ")) return `每 ${m.slice(6).replace("h", " 小时").replace("m", " 分钟")}`;
+  if (m.startsWith("at ")) return `每天 ${m.slice(3).split(",").join("、")}`;
+  return s;
+};
 export const TRUST: Record<string, string> = { confirm: "每条先给我看", sample: "抽查 20%", auto: "放心交给它" };
 export const STATUS: Record<string, string> = { hot: "爆了 · 接管中", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "养号期" };
 export const ago = (t: number) => {

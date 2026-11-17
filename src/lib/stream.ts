@@ -16,6 +16,8 @@ export interface StreamCallbacks {
   onSize?: (w: number, h: number) => void;
   onError?: (msg: string) => void;
   onEnded?: () => void;
+  /** Called after each frame is drawn onto the canvas. */
+  onPaint?: () => void;
 }
 
 /**
@@ -111,8 +113,12 @@ export class DeviceStream {
     this.decoder = new VideoDecoder({
       output: (frame) => this.paint(frame),
       error: (e) => {
+        // On a still screen no new keyframe may come for a long time, so waiting for one can
+        // leave the picture black for good. Reconnect instead: the server resends the config
+        // and the last keyframe to every new viewer.
         console.warn("decoder error", this.serial, e);
         this.waitKey = true;
+        this.ws?.close();
       },
     });
     this.decoder.configure({ codec: this.codec, optimizeForLatency: true });
@@ -130,6 +136,7 @@ export class DeviceStream {
     }
     this.ctx.drawImage(frame, 0, 0);
     frame.close();
+    this.cb.onPaint?.();
   }
 
   close() {

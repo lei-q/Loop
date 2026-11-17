@@ -46,6 +46,7 @@ export function FirstRun({ ctx }: { ctx: Ctx }) {
         </div>
       </div>
       <button className="btn pri" disabled={!serial || !handle.trim()} onClick={go}>开始</button>
+      <button className="btn gh" style={{ marginLeft: 8 }} onClick={ctx.addPhone}>手机不在列表里？用地址添加</button>
       <span className="dim" style={{ marginLeft: 12, fontSize: 12 }}>默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）</span>
     </div>
   );

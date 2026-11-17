@@ -23,7 +23,12 @@ pub struct ServerInfo {
 pub async fn start(mgr: Arc<SessionManager>) -> Result<ServerInfo> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-    let token = format!("{:032x}", rand::random::<u128>());
+    // Debug builds only: a fixed token lets the UI in a plain browser (`/?mock&ws=port:token`)
+    // watch real phones, for checking the video path without the app window.
+    let token = std::env::var("LOOP_WS_TOKEN")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
     let tok = token.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -93,6 +98,10 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
     }
     loop {
         tokio::select! {
+            // The viewer holds the session, so its sender never closes on its own: without this
+            // a viewer of a dead session waits forever on a black screen instead of reconnecting
+            // (which starts a fresh session).
+            _ = session.ended() => break,
             p = packets.recv() => match p {
                 Ok(p) => tx.send(Message::Binary(p.to_vec().into())).await?,
                 Err(RecvError::Lagged(n)) => {

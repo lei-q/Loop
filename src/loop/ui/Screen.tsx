@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { control, ControlMsg } from "../../lib/api";
-import { DeviceStream } from "../../lib/stream";
+import { watch } from "../../lib/hub";
 
 /**
  * Live phone screen. `interactive` sends touches (only while the user has taken over —
@@ -13,13 +13,8 @@ export function Screen({ serial, interactive = false }: { serial: string; intera
   useEffect(() => {
     if (!ref.current) return;
     setState("connecting");
-    const s = new DeviceStream(serial, ref.current, {
-      onSize: () => setState("live"),
-      onError: () => setState("off"),
-      // The stream reconnects by itself; show "…" until frames arrive again.
-      onEnded: () => setState("connecting"),
-    });
-    return () => s.close();
+    // Shared per phone (see lib/hub): the last frame shows at once, even on a still screen.
+    return watch(serial, ref.current, () => setState("live"), () => setState("off"));
   }, [serial]);
 
   const send = (m: ControlMsg) => control.send([serial], m);

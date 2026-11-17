@@ -39,6 +39,7 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
           </div>
         ))}
         {list.length === 0 && <div className="empty-state">还没有账号</div>}
+        <button className="addp" onClick={() => ctx.addAccount()}>＋ 添加账号<small>放进一部手机 · 填人设</small></button>
       </aside>
       <div className="page">
         {!a || !d ? <div className="dim">选一个账号</div> : (

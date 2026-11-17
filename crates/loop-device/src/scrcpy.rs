@@ -93,6 +93,11 @@ impl Session {
         self.cancel.cancel();
     }
 
+    /// Resolves when the session has ended (scrcpy-server exited, stream broke, or stopped).
+    pub async fn ended(&self) {
+        self.cancel.cancelled().await
+    }
+
     async fn send(&self, msg: Vec<u8>) -> Result<()> {
         self.control_tx.send(msg).await.map_err(|_| anyhow!("control channel closed"))
     }

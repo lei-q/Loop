@@ -16,6 +16,7 @@ pub mod runtime;
 pub mod schedule;
 pub mod selector;
 pub mod skill;
+pub mod spaces;
 pub mod stats;
 pub mod summary;
 pub mod view;
