@@ -5,6 +5,7 @@ pub mod devices;
 pub mod explore;
 pub mod feedback;
 pub mod gateway;
+pub mod health;
 pub mod memory;
 pub mod orchestrator;
 pub mod phone;

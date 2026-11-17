@@ -1,6 +1,7 @@
 mod commands;
 mod engine;
 mod loop_cmds;
+mod tray;
 
 use commands::AppState;
 use loop_core::Store;
@@ -46,7 +47,9 @@ pub fn run() {
                 }
             });
 
-            let engine = tauri::async_runtime::block_on(async { engine::Engine::start(store.clone(), mgr.clone()) });
+            let data_dir = app.path().app_data_dir()?;
+            let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
+            let engine = tauri::async_runtime::block_on(async { engine::Engine::start(store.clone(), mgr.clone(), paths) });
             // Tell the UI when the orchestrator reports something, so pages refresh.
             {
                 use tauri::Emitter;
@@ -62,10 +65,17 @@ pub fn run() {
                     }
                 });
             }
+            tray::install(app.handle(), engine.clone())?;
             app.manage(AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token });
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Closing the window keeps Loop working in the tray; 退出 is in the tray menu.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+                return;
+            }
             if let tauri::WindowEvent::Destroyed = event {
                 let st = window.state::<AppState>();
                 st.engine.stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -115,6 +125,7 @@ pub fn run() {
             loop_cmds::loop_cancel_post,
             loop_cmds::loop_usage,
             loop_cmds::loop_restart_agent,
+            loop_cmds::loop_health,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Echo Hand",
+  "productName": "Loop",
   "version": "0.1.0",
-  "identifier": "com.echohand.app",
+  "identifier": "com.loop.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,11 +12,14 @@
   "app": {
     "windows": [
       {
-        "title": "Echo Hand",
-        "width": 1400,
+        "title": "Loop",
+        "width": 1440,
         "height": 900,
-        "minWidth": 960,
-        "minHeight": 600
+        "minWidth": 1280,
+        "minHeight": 800,
+        "label": "main",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {
@@ -34,7 +37,12 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "resources/scrcpy-server": "resources/scrcpy-server"
-    }
+      "resources/scrcpy-server": "resources/scrcpy-server",
+      "../skills/": "skills/"
+    },
+    "externalBin": [
+      "binaries/loop-agent"
+    ],
+    "shortDescription": "Loop · 替你运营账号的分身手机"
   }
 }

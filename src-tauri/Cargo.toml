@@ -20,7 +20,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 loop-device.workspace = true
 loop-core.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2.8.4"
 serde.workspace = true

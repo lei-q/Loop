@@ -17,6 +17,12 @@
 - 手机开启「开发者选项 → USB 调试」；部分国产机还需开启「USB 调试（安全设置）」才能注入点击
 - 中文输入需要在手机上装 ADBKeyboard（github.com/senzhk/ADBKeyBoard）：`adb install ADBKeyboard.apk && adb shell ime enable com.android.adbkeyboard/.AdbIME`。小红书回复框不接受 `input text` 和剪贴板粘贴
 
+## 打包
+```bash
+pnpm release        # 编译模型进程（agent/）为单文件，再打 Loop.app / dmg（mac）或安装包（Windows）
+```
+安装后的模型配置放在 `~/Library/Application Support/com.loop.desktop/.env`（Windows：`%APPDATA%\com.loop.desktop\.env`），格式同 `.env.example`。7 天无人值守测试见 `doc/SOAK.md`。
+
 ## 开发
 ```bash
 pnpm install
@@ -56,6 +62,7 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- post ok <draft_id> [--title ..] [--body ..] [--at HH:MM]        # 确认文案、推素材、排期
   cargo run -p loopd -- today                                                        # 每天早上一句话
   cargo run -p loopd -- trace <run_id>  /  flag <run_id> <seq> not_like_me "说明"      # 每一步、这一步不对
+  cargo run -p loopd -- health 7                                                     # 对照 MVP 验收线的稳定性报告
   # 带看屏幕兜底（需要先 cd agent && bun install）：
   LOOP_KEY_QWEN=sk-... cargo run -p loopd -- run <serial> skills/xhs/morning_check.yaml --agent "bun agent/src/main.ts"
   ```
@@ -64,4 +71,4 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
 - `src/lib/stream.ts`：Annex-B → AVCC 转换 + WebCodecs 解码，落后时跳到下一个关键帧
 - 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按
 
-产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W6_REPORT.md`。
+产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W8_REPORT.md`。

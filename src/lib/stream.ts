@@ -48,10 +48,22 @@ export class DeviceStream {
       this.onPacket(new Uint8Array(e.data));
     };
     ws.onclose = () => {
-      if (!this.closed) this.cb.onEnded?.();
+      if (this.closed) return;
+      this.live = false;
+      this.cb.onEnded?.();
+      // MVP: a dropped stream recovers within 10 s. Reconnect with a short backoff.
+      const wait = Math.min(8000, 1000 * 2 ** this.retries++);
+      setTimeout(() => !this.closed && this.open(), wait);
+    };
+    ws.onopen = () => {
+      this.retries = 0;
     };
     this.ws = ws;
   }
+
+  private retries = 0;
+  /** False after a disconnect until the first frame of the new connection. */
+  private live = false;
 
   private onText(s: string) {
     const m = JSON.parse(s);
@@ -110,9 +122,10 @@ export class DeviceStream {
   private paint(frame: VideoFrame) {
     const w = frame.displayWidth;
     const h = frame.displayHeight;
-    if (w !== this.w || h !== this.h) {
+    if (w !== this.w || h !== this.h || !this.live) {
       this.w = this.canvas.width = w;
       this.h = this.canvas.height = h;
+      this.live = true;
       this.cb.onSize?.(w, h);
     }
     this.ctx.drawImage(frame, 0, 0);

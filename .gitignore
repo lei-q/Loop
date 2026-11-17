@@ -38,3 +38,7 @@ agent/dist/
 .env
 .env.*
 !.env.example
+
+# compiled model process (built by scripts/build-agent.sh)
+src-tauri/binaries/
+soak/

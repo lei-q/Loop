@@ -16,7 +16,8 @@ export function Screen({ serial, interactive = false }: { serial: string; intera
     const s = new DeviceStream(serial, ref.current, {
       onSize: () => setState("live"),
       onError: () => setState("off"),
-      onEnded: () => setState("off"),
+      // The stream reconnects by itself; show "…" until frames arrive again.
+      onEnded: () => setState("connecting"),
     });
     return () => s.close();
   }, [serial]);

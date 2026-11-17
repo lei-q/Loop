@@ -257,7 +257,7 @@ pub async fn loop_usage(state: State<'_, AppState>) -> R<Usage> {
         month: loop_core::runlog::usage_since(&engine.store, None, month).map_err(e)?,
         agent_running: engine.agent.get().is_some(),
         routes,
-        env_path: engine.repo.join(".env").display().to_string(),
+        env_path: engine.paths.env.display().to_string(),
     })
 }
 
@@ -266,4 +266,11 @@ pub async fn loop_restart_agent(state: State<'_, AppState>) -> R<bool> {
     let engine = state.engine.clone();
     engine.restart_agent().await;
     Ok(engine.agent.get().is_some())
+}
+
+#[tauri::command]
+pub fn loop_health(state: State<'_, AppState>, days: f64) -> R<Value> {
+    let r = loop_core::health::report(&state.engine.store, days).map_err(e)?;
+    let h = state.engine.health.lock().unwrap().clone();
+    Ok(json!({ "report": r, "selfHealing": h }))
 }

@@ -28,6 +28,7 @@
 //! loopd post list [--db PATH]
 //! loopd post cancel <content_id> [--db PATH]
 //! loopd today    [--db PATH]                                 # 每天早上一句话 (last 24 h)
+//! loopd health   [days] [--db PATH]                          # stability vs. MVP acceptance
 //! loopd trace    <run_id> [--db PATH]                        # every step of a run
 //! loopd flag     <run_id> <seq> wrong_place|misread|not_like_me|should_not ["note"] [--db PATH]
 //! loopd serve    [--db PATH] [--agent CMD] [--gap 120-300] [--quiet HH:MM-HH:MM]   (LOOP_SKILLS_DIR overrides ./skills)
@@ -119,6 +120,11 @@ async fn main() -> Result<()> {
             let f = loop_core::summary::facts(&store, 24)?;
             println!("{}", loop_core::summary::one_line(&f));
             println!("（24 小时：跑完 {} 次、失败 {} 次，模型花费 ¥{:.4}）", f.runs_done, f.runs_failed, f.cost_cny);
+        }
+        Some("health") => {
+            let store = open_db(flag("--db"))?;
+            let days: f64 = arg(1).and_then(|d| d.parse().ok()).unwrap_or(7.0);
+            print!("{}", loop_core::health::to_text(&loop_core::health::report(&store, days)?));
         }
         Some("trace") => {
             let store = open_db(flag("--db"))?;

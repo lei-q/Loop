@@ -161,13 +161,21 @@ pub mod sidecar {
         stdin: Mutex<ChildStdin>,
         pending: Pending,
         next: AtomicU64,
+        /// Set when the process's stdout closes (it exited or crashed).
+        dead: Arc<std::sync::atomic::AtomicBool>,
         _child: Child,
     }
 
     impl Sidecar {
         /// `program` + `args`, e.g. `bun agent/src/main.ts` in development or the compiled binary.
         pub async fn spawn(program: PathBuf, args: Vec<String>, envs: Vec<(String, String)>) -> Result<Arc<Sidecar>> {
-            let mut child = Command::new(&program)
+            #[allow(unused_mut)]
+            let mut cmd = Command::new(&program);
+            #[cfg(windows)]
+            {
+                cmd.creation_flags(0x0800_0000); // no console window
+            }
+            let mut child = cmd
                 .args(&args)
                 .envs(envs)
                 .stdin(Stdio::piped())
@@ -180,6 +188,8 @@ pub mod sidecar {
             let stdout = child.stdout.take().context("agent stdout")?;
             let pending: Pending = Arc::default();
             let p = pending.clone();
+            let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let d = dead.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -197,14 +207,23 @@ pub mod sidecar {
                     }
                 }
                 // Process ended: fail everything still waiting.
+                d.store(true, Ordering::SeqCst);
+                log::warn!("agent process exited");
                 for (_, tx) in p.lock().await.drain() {
                     let _ = tx.send(Err(anyhow!("agent process exited")));
                 }
             });
-            Ok(Arc::new(Sidecar { stdin: Mutex::new(stdin), pending, next: AtomicU64::new(1), _child: child }))
+            Ok(Arc::new(Sidecar { stdin: Mutex::new(stdin), pending, next: AtomicU64::new(1), dead, _child: child }))
+        }
+
+        pub fn is_dead(&self) -> bool {
+            self.dead.load(Ordering::SeqCst)
         }
 
         pub async fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+            if self.is_dead() {
+                bail!("agent process is not running");
+            }
             let id = self.next.fetch_add(1, Ordering::SeqCst);
             let (tx, rx) = oneshot::channel();
             self.pending.lock().await.insert(id, tx);
