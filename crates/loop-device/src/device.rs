@@ -23,6 +23,10 @@ const DUMP_TIMEOUT: Duration = Duration::from_secs(12);
 const SCREENCAP_TIMEOUT: Duration = Duration::from_secs(8);
 const DUMP_FILE: &str = "/data/local/tmp/loop-ui.xml";
 const PASTE_SETTLE: Duration = Duration::from_millis(400);
+/// ADBKeyboard (github.com/senzhk/ADBKeyBoard): an input method that types text received by
+/// broadcast. The most reliable way to enter Chinese; some apps' fields ignore both
+/// `input text` and clipboard paste (e.g. Xiaohongshu's reply box).
+pub const ADB_IME: &str = "com.android.adbkeyboard/.AdbIME";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,6 +80,10 @@ pub enum Action {
     Key { code: i32 },
     Back,
     Home,
+    /// Switch the input method: `adb` = ADBKeyboard (for typing any text), `restore` = back to
+    /// the first other enabled keyboard. Some apps close their input box when the keyboard
+    /// changes, so switch before opening the box and restore after submitting.
+    Keyboard { ime: String },
     /// Start an app's launcher activity by package name.
     Launch { package: String },
     /// Force-stop an app (used to reset to a known state before a skill).
@@ -174,6 +182,60 @@ impl Device {
         tokio::time::timeout(DUMP_TIMEOUT, fut).await.map_err(|_| anyhow!("uiautomator dump timed out"))?
     }
 
+    /// Type through ADBKeyboard if it is installed: switch the input method to it, broadcast
+    /// the text (base64, so any Unicode survives the shell), and switch back to the user's
+    /// keyboard. Returns false when ADBKeyboard is not installed.
+    /// `to_adb`: make ADBKeyboard current. Otherwise switch back to the first other enabled
+    /// keyboard. Returns false when ADBKeyboard is not installed (nothing changes).
+    async fn switch_keyboard(&self, to_adb: bool) -> Result<bool> {
+        let all = self.shell("ime list -a -s").await.unwrap_or_default();
+        if !all.lines().any(|l| l.trim() == ADB_IME) {
+            return Ok(false);
+        }
+        let current = self.shell("settings get secure default_input_method").await.unwrap_or_default().trim().to_string();
+        if to_adb {
+            if current != ADB_IME {
+                self.shell(&format!("ime enable {ADB_IME} >/dev/null; ime set {ADB_IME}")).await?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        } else if current == ADB_IME {
+            let enabled = self.shell("ime list -s").await.unwrap_or_default();
+            if let Some(other) = enabled.lines().map(str::trim).find(|l| *l != ADB_IME && is_ime_id(l)) {
+                self.shell(&format!("ime set {other}")).await?;
+            }
+        }
+        Ok(true)
+    }
+
+    async fn type_with_adb_ime(&self, text: &str) -> Result<bool> {
+        use base64::Engine;
+        let list = self.shell("ime list -a -s").await.unwrap_or_default();
+        if !list.lines().any(|l| l.trim() == ADB_IME) {
+            return Ok(false);
+        }
+        let current = self.shell("settings get secure default_input_method").await.unwrap_or_default().trim().to_string();
+        if current == ADB_IME {
+            // Already switched by the skill: just type.
+            let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+            self.shell(&format!("am broadcast -a ADB_INPUT_B64 --es msg {b64}")).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            return Ok(true);
+        }
+        if current != ADB_IME {
+            self.shell(&format!("ime enable {ADB_IME} >/dev/null; ime set {ADB_IME}")).await?;
+            // The new keyboard needs a moment to bind to the focused field.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+        let res = self.shell(&format!("am broadcast -a ADB_INPUT_B64 --es msg {b64}")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if current != ADB_IME && !current.is_empty() && current != "null" && is_ime_id(&current) {
+            let _ = self.shell(&format!("ime set {current}")).await;
+        }
+        res?;
+        Ok(true)
+    }
+
     /// Posted notifications (from `dumpsys notification --noredact`), optionally for one app.
     pub async fn notifications(&self, package: Option<&str>) -> Result<Vec<Notice>> {
         let out = self.shell("dumpsys notification --noredact").await?;
@@ -247,7 +309,9 @@ impl Device {
                 self.shell(&format!("input swipe {x1} {y1} {x2} {y2} {ms}")).await?;
             }
             Action::Text { text } => {
-                if let Some(escaped) = input_text_arg(text) {
+                if self.type_with_adb_ime(text).await? {
+                    via = Some("ime");
+                } else if let Some(escaped) = input_text_arg(text) {
                     self.shell(&format!("input text {escaped}")).await?;
                     via = Some("input");
                 } else {
@@ -261,6 +325,9 @@ impl Device {
             }
             Action::Key { code } => {
                 self.shell(&format!("input keyevent {code}")).await?;
+            }
+            Action::Keyboard { ime } => {
+                via = Some(if self.switch_keyboard(ime == "adb").await? { "ime" } else { "unchanged" });
             }
             Action::Back => {
                 self.shell("input keyevent 4").await?;
@@ -350,6 +417,11 @@ pub fn parse_notifications(out: &str) -> Vec<Notice> {
     let mut seen = std::collections::HashSet::new();
     list.retain(|n| seen.insert(n.key.clone()));
     list
+}
+
+/// `pkg/.Class` input method id, safe to put on a shell line.
+fn is_ime_id(s: &str) -> bool {
+    s.contains('/') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '$'))
 }
 
 fn check_package(p: &str) -> Result<()> {
@@ -463,6 +535,14 @@ mod tests {
         assert_eq!(n[0].title, "阿花评论了你的笔记");
         assert_eq!(n[0].text, "好可爱，求教程");
         assert_eq!(n[1].title, "配置键盘");
+    }
+
+    #[test]
+    fn ime_ids() {
+        assert!(is_ime_id("com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"));
+        assert!(is_ime_id(ADB_IME));
+        assert!(!is_ime_id("null"));
+        assert!(!is_ime_id("a/b; reboot"));
     }
 
     #[test]

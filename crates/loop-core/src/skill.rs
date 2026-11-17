@@ -114,6 +114,9 @@ pub enum Step {
     Llm(LlmStep),
     /// Skip the rest of this `foreach` element and go to the next one.
     Next,
+    /// `keyboard: adb` / `keyboard: restore` (see Action::Keyboard). The runtime restores the
+    /// keyboard when the run ends, whatever happened.
+    Keyboard(String),
     /// Hand over to the user ("需要你") and stop the run.
     Ask(AskStep),
     /// Irreversible submit, decided by trust level and enforced by the gateway.
@@ -478,6 +481,11 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
             Step::Ask(a) => {
                 if a.keep_going && a.kind.is_human_only() {
                     bail!("{p}: ask of kind {:?} must stop the run (continue: true is not allowed)", a.kind);
+                }
+            }
+            Step::Keyboard(k) => {
+                if k != "adb" && k != "restore" {
+                    bail!("{p}: keyboard must be `adb` or `restore`");
                 }
             }
             Step::Llm(l) => {

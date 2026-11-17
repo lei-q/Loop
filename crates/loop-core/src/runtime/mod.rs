@@ -91,6 +91,8 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     item_above: Vec<String>,
     item_author: Option<String>,
     emits: Vec<Vec<Value>>,
+    /// The skill switched to ADBKeyboard; switch back when the run ends.
+    keyboard_switched: bool,
     /// True while `obs` still reflects the screen (no action since it was taken). Read / if
     /// steps reuse it instead of paying ~2 s for another UI dump.
     fresh: bool,
@@ -99,7 +101,7 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
 impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     pub fn new(gw: &'a Gateway<P>, agent: &'a A, log: RunLog<'a>, skill: &'a Skill, opts: RunOptions) -> Self {
         let vars = opts.vars.clone();
-        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], fresh: false }
+        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, fresh: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -113,6 +115,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Ok(Flow::Stop(o)) => o,
             Err(e) => Outcome::Failed { step: "?".into(), reason: format!("{e:#}") },
         };
+        if self.keyboard_switched {
+            // Bypass the takeover check: giving the user their keyboard back is always fine.
+            if let Err(e) = self.gw.phone_ref().act(&Action::Keyboard { ime: "restore".into() }).await {
+                log::warn!("could not restore keyboard: {e:#}");
+            }
+        }
         let (status, err) = match &outcome {
             Outcome::Done { .. } => ("done", None),
             Outcome::Waiting { reason, .. } => ("waiting", Some(reason.clone())),
@@ -595,6 +603,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 return Ok(Flow::Stop(Outcome::Waiting { ask_id: id, kind: a.kind, reason: title }));
             }
             Step::Commit(c) => return self.commit(c, path, t0).await,
+            Step::Keyboard(k) => {
+                let action = Action::Keyboard { ime: k.clone() };
+                self.act(&action).await?;
+                self.keyboard_switched = k == "adb";
+                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", el(t0));
+            }
             Step::Next => {
                 self.record(path, "", Method::Auto, json!(null), StepResult::Skip, "跳过这一条", el(t0));
                 return Ok(Flow::SkipItem);

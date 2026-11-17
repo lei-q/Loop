@@ -6,7 +6,7 @@ id: xhs.reply_comments
 title: 回评论
 app: com.xingin.xhs
 app_versions: ">=8.0"
-version: 1
+version: 2
 budget: { steps: 400, vision_calls: 6 }
 commits:
   reply: { button: { text: 发送 } }
@@ -67,8 +67,11 @@ steps:
             payload: { text: "{r.text}", comment: { user: "{c.user}", text: "{c.text}" } }
             intent: 回复框右边的「发送」
             prepare:
+              # 小红书在切换输入法时会关掉回复框，所以先切到 ADBKeyboard 再打开回复框
+              - keyboard: adb
               - tap_item: {}
               - wait: { sel: { class: EditText }, timeout: 5s, intent: 回复输入框 }
               - input: { text: "{r.text}" }
             assert: { any: [{ text: 收到的评论和@ }, { text_contains: "{r.text|head:6}" }], timeout: 8s }
+  - keyboard: restore
   - finish: {}

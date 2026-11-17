@@ -15,6 +15,7 @@
 - Rust、Node 20+、pnpm
 - adb（Android platform-tools）。GUI 启动时找不到 adb 可设置环境变量 `ECHO_HAND_ADB=/path/to/adb`
 - 手机开启「开发者选项 → USB 调试」；部分国产机还需开启「USB 调试（安全设置）」才能注入点击
+- 中文输入需要在手机上装 ADBKeyboard（github.com/senzhk/ADBKeyBoard）：`adb install ADBKeyboard.apk && adb shell ime enable com.android.adbkeyboard/.AdbIME`。小红书回复框不接受 `input text` 和剪贴板粘贴
 
 ## 开发
 ```bash
@@ -49,6 +50,8 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- usage                                                        # 模型花费
   cargo run -p loopd -- job add <serial> <账号id> xhs.read_stats "at 07:30,19:30 jitter 10m"
   cargo run -p loopd -- serve --agent "bun --env-file=.env agent/src/main.ts"        # 编排常驻；输入 take/give <serial> 接管/交还
+  cargo run -p loopd -- drafts                                                       # 等你确认的回复草稿
+  cargo run -p loopd -- send <draft_id> ["改后的文字"]   /   drop <draft_id> ["原因"]
   # 带看屏幕兜底（需要先 cd agent && bun install）：
   LOOP_KEY_QWEN=sk-... cargo run -p loopd -- run <serial> skills/xhs/morning_check.yaml --agent "bun agent/src/main.ts"
   ```
@@ -57,4 +60,4 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
 - `src/lib/stream.ts`：Annex-B → AVCC 转换 + WebCodecs 解码，落后时跳到下一个关键帧
 - 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按
 
-产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W3_REPORT.md`。
+产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W4_REPORT.md`。
