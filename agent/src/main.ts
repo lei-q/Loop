@@ -3,6 +3,9 @@
  * Methods: ping, locate. stdout carries protocol only; logs go to stderr.
  */
 import { locate, type LocateRequest } from "./locate";
+
+// stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
+(globalThis as any).AI_SDK_LOG_WARNINGS = false;
 import { Router } from "./router";
 
 type Handler = (params: any) => Promise<unknown>;
@@ -14,7 +17,7 @@ export function handlers(router: Router): Record<string, Handler> {
       Object.fromEntries(
         (["locate", "extract", "reply", "caption", "classify_sensitive", "summary", "chat", "explore"] as const).map((c) => [
           c,
-          { ...router.route(c), configured: router.configured(c) },
+          router.describe(c),
         ]),
       ),
     locate: (p: LocateRequest) => locate(router, p),

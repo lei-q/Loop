@@ -236,68 +236,97 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         }
     }
 
-    /// Ask the model where `intent` is on the current screen. Records a patch when it finds a node.
+    /// Ask the model where `intent` is on the current screen: first from the UI tree text only
+    /// (cheap, ~800 tokens), then with a downscaled screenshot if that fails. Each model call
+    /// counts against the skill's vision budget. Records a selector patch on success.
     async fn vision_locate(&mut self, intent: &str, path: &str, failed_sel: Option<&Selector>) -> Result<Option<(i32, i32)>, StepError> {
         if intent.is_empty() || self.vision_used >= self.skill.budget.vision_calls {
             return Ok(None);
         }
-        self.vision_used += 1;
-        if let Err(e) = self.log.vision_call() {
-            log::warn!("could not count vision call: {e:#}");
-        }
         let obs = self.gw.observe(ObserveMode::Both).await?;
         let Some(tree) = obs.tree.clone() else { return Ok(None) };
         let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((tree.root_bounds().right.max(0) as u32, tree.root_bounds().bottom.max(0) as u32));
-        let req = LocateRequest {
-            intent: intent.into(),
-            tree: tree.to_lines(),
-            screenshot_b64: obs.screenshot.as_ref().map(|p| base64::engine::general_purpose::STANDARD.encode(p)),
-            screen_w: w,
-            screen_h: h,
-            account_id: self.log.account_id.clone(),
-            run_id: self.log.run_id.clone(),
-        };
+        let png = obs.screenshot.clone();
         self.obs = Some(obs);
-        let start = Instant::now();
-        let res = match self.agent.locate(&req).await {
-            Ok(r) => r,
-            Err(e) => {
-                self.record(path, intent, Method::Vision, json!(null), StepResult::Fail, &format!("看屏幕失败：{e:#}"), start.elapsed().as_millis() as u64);
-                return Ok(None);
+
+        for with_image in [false, true] {
+            if self.vision_used >= self.skill.budget.vision_calls {
+                break;
             }
-        };
-        let ms = start.elapsed().as_millis() as u64;
-        let node = res.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
-        let point = match (node, res.x, res.y) {
-            (Some(n), _, _) => Some(n.bounds.center()),
-            (None, Some(x), Some(y)) if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h => Some((x, y)),
-            _ => None,
-        };
-        let ok = res.found && res.confidence >= MIN_CONFIDENCE && point.is_some();
-        let reason = format!("看屏幕：{}（置信度 {:.2}）", res.reason, res.confidence);
-        self.record_full(
-            path,
-            intent,
-            Method::Vision,
-            json!({ "node": res.node, "x": point.map(|p| p.0), "y": point.map(|p| p.1) }),
-            if ok { StepResult::Ok } else { StepResult::Fail },
-            &reason,
-            ms,
-            Some(res.confidence),
-            res.cost_cny,
-        );
-        if !ok {
-            return Ok(None);
-        }
-        if let (Some(n), Some(old)) = (node, failed_sel) {
-            if let Some(new_sel) = Selector::suggest(n) {
-                let patch = json!({ "old": old, "new": new_sel, "intent": intent });
-                if let Err(e) = self.log.patch(self.skill.version, path, &patch) {
-                    log::warn!("could not record patch: {e:#}");
+            // Send a small JPEG; the model answers in its pixel space, which we scale back.
+            let image = if with_image {
+                match png.as_deref().map(crate::agent::model_image) {
+                    Some(Ok(v)) => Some(v),
+                    Some(Err(e)) => {
+                        log::warn!("screenshot not sent to model: {e:#}");
+                        break;
+                    }
+                    None => break,
+                }
+            } else {
+                None
+            };
+            let scale = image.as_ref().map(|(_, s)| *s).unwrap_or(1.0);
+            let req = LocateRequest {
+                intent: intent.into(),
+                tree: tree.to_lines(),
+                screenshot_b64: image.as_ref().map(|(jpg, _)| base64::engine::general_purpose::STANDARD.encode(jpg)),
+                screenshot_mime: image.as_ref().map(|_| "image/jpeg".to_string()),
+                screen_w: (w as f64 / scale).round() as u32,
+                screen_h: (h as f64 / scale).round() as u32,
+                account_id: self.log.account_id.clone(),
+                run_id: self.log.run_id.clone(),
+            };
+            self.vision_used += 1;
+            if let Err(e) = self.log.vision_call() {
+                log::warn!("could not count vision call: {e:#}");
+            }
+            let start = Instant::now();
+            let res = match self.agent.locate(&req).await {
+                Ok(r) => r,
+                Err(e) => {
+                    self.record(path, intent, Method::Vision, json!({ "image": with_image }), StepResult::Fail, &format!("看屏幕失败：{e:#}"), start.elapsed().as_millis() as u64);
+                    continue;
+                }
+            };
+            let ms = start.elapsed().as_millis() as u64;
+            let node = res.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
+            let point = match (node, res.x, res.y) {
+                (Some(n), _, _) => Some(n.bounds.center()),
+                (None, Some(x), Some(y)) => {
+                    let (dx, dy) = ((x as f64 * scale).round() as i32, (y as f64 * scale).round() as i32);
+                    (dx >= 0 && dy >= 0 && (dx as u32) < w && (dy as u32) < h).then_some((dx, dy))
+                }
+                _ => None,
+            };
+            let ok = res.found && res.confidence >= MIN_CONFIDENCE && point.is_some();
+            let how = if with_image { "截图" } else { "界面结构" };
+            let reason = format!("看屏幕（{how}）：{}（置信度 {:.2}）", res.reason, res.confidence);
+            self.record_full(
+                path,
+                intent,
+                Method::Vision,
+                json!({ "image": with_image, "node": res.node, "x": point.map(|p| p.0), "y": point.map(|p| p.1) }),
+                if ok { StepResult::Ok } else { StepResult::Fail },
+                &reason,
+                ms,
+                Some(res.confidence),
+                res.cost_cny,
+            );
+            if !ok {
+                continue;
+            }
+            if let (Some(n), Some(old)) = (node, failed_sel) {
+                if let Some(new_sel) = Selector::suggest_in(&tree, n) {
+                    let patch = json!({ "old": old, "new": new_sel, "intent": intent });
+                    if let Err(e) = self.log.patch(self.skill.version, path, &patch) {
+                        log::warn!("could not record patch: {e:#}");
+                    }
                 }
             }
+            return Ok(point);
         }
-        Ok(point)
+        Ok(None)
     }
 
     /// Find `sel` (waiting up to `timeout`), falling back to vision. Returns the tap point.

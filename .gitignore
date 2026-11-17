@@ -33,3 +33,8 @@ src-tauri/gen/schemas/
 # agent sidecar
 agent/node_modules/
 agent/dist/
+
+# local model keys (read by the agent process; Bun auto-loads .env from the working dir)
+.env
+.env.*
+!.env.example

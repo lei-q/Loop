@@ -19,9 +19,13 @@ pub struct LocateRequest {
     pub intent: String,
     /// Compact UI tree text (`[idx] Class #id "text" (x,y) click`).
     pub tree: String,
-    /// PNG screenshot, base64. Optional: tree-only locate is much cheaper.
+    /// Screenshot for the model, base64, downscaled (see [`model_image`]). Optional:
+    /// tree-only locate is much cheaper.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot_b64: Option<String>,
+    /// MIME type of `screenshot_b64`, e.g. `image/jpeg`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_mime: Option<String>,
     pub screen_w: u32,
     pub screen_h: u32,
     pub account_id: Option<String>,
@@ -46,6 +50,30 @@ pub struct LocateResult {
     pub cost_cny: f64,
 }
 
+/// Long side of images sent to models. Phone screenshots are 1080–1440 px wide and 1–3 MB as
+/// PNG; providers time out downloading them and bill by pixels. 1280 px keeps text readable.
+pub const MODEL_IMAGE_LONG_SIDE: u32 = 1280;
+
+/// Downscale a PNG screenshot to a JPEG for a model. Returns (jpeg bytes, scale) where
+/// `scale` maps model pixel coordinates back to the device (device = model × scale).
+pub fn model_image(png: &[u8]) -> Result<(Vec<u8>, f64)> {
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).context("decode screenshot")?;
+    let (w, h) = (img.width(), img.height());
+    let long = w.max(h);
+    let (img, scale) = if long > MODEL_IMAGE_LONG_SIDE {
+        let s = MODEL_IMAGE_LONG_SIDE as f64 / long as f64;
+        let nw = ((w as f64) * s).round().max(1.0) as u32;
+        let nh = ((h as f64) * s).round().max(1.0) as u32;
+        (img.resize_exact(nw, nh, image::imageops::FilterType::Triangle), long as f64 / MODEL_IMAGE_LONG_SIDE as f64)
+    } else {
+        (img, 1.0)
+    };
+    let mut out = Vec::new();
+    let rgb = img.to_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&rgb).context("encode jpeg")?;
+    Ok((out, scale))
+}
+
 pub trait Agent: Send + Sync {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>>;
 }
@@ -62,6 +90,23 @@ impl<T: Agent + ?Sized> Agent for &T {
 impl Agent for NoAgent {
     fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
         Box::pin(async { Ok(LocateResult { node: None, x: None, y: None, found: false, confidence: 0.0, reason: "no model configured".into(), cost_cny: 0.0 }) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downscales_png_to_jpeg_and_reports_scale() {
+        let img = image::RgbImage::from_pixel(1440, 2560, image::Rgb([240, 240, 240]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let (jpg, scale) = model_image(&png).unwrap();
+        assert!(jpg.starts_with(&[0xFF, 0xD8]));
+        assert!((scale - 2.0).abs() < 1e-9);
+        let back = image::load_from_memory(&jpg).unwrap();
+        assert_eq!((back.width(), back.height()), (720, 1280));
     }
 }
 

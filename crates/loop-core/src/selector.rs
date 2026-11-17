@@ -142,6 +142,18 @@ impl Selector {
         self.find_all(tree).into_iter().nth(self.index.unwrap_or(0))
     }
 
+    /// Selector for a node picked by the vision fallback. Clickable rows are often containers
+    /// whose label sits on a child, so fall back to the first labelled descendant: tapping the
+    /// label's centre lands inside the row.
+    pub fn suggest_in(tree: &UiTree, node: &Node) -> Option<Selector> {
+        Selector::suggest(node).or_else(|| {
+            tree.nodes
+                .iter()
+                .filter(|n| is_descendant(tree, n.idx, node.idx))
+                .find_map(Selector::suggest)
+        })
+    }
+
     /// Selector a human would write for this node, used for "待审补丁" after the vision fallback.
     pub fn suggest(node: &Node) -> Option<Selector> {
         let text = node.text.trim();
@@ -360,5 +372,10 @@ mod tests {
         assert_eq!(Selector::suggest(&t.nodes[4]), Some(Selector::text("粉丝")));
         // obfuscated id and no label -> nothing to suggest
         assert_eq!(Selector::suggest(&t.nodes[0]), None);
+        // the "我" tab container has desc; a labelless container falls back to its child
+        assert_eq!(Selector::suggest_in(&t, &t.nodes[8]), Some(Selector { desc: Some("我".into()), ..Default::default() }));
+        let row = UiTree::parse(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.LinearLayout" package="p" content-desc="" clickable="true" bounds="[0,1400][1080,1550]"><node text="应用" class="android.widget.TextView" package="p" content-desc="" bounds="[200,1420][500,1480]" /></node></hierarchy>"#).unwrap();
+        assert_eq!(Selector::suggest(&row.nodes[0]), None);
+        assert_eq!(Selector::suggest_in(&row, &row.nodes[0]), Some(Selector::text("应用")));
     }
 }

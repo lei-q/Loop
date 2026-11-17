@@ -238,3 +238,25 @@ fn reads_png_size() {
     assert_eq!(png_size(Some(&png)), Some((1080, 1920)));
     assert_eq!(png_size(Some(b"nope")), None);
 }
+
+/// Agent that only finds things when it gets a screenshot, and reports whether it got one.
+struct NeedsImage(std::sync::Mutex<Vec<bool>>);
+impl Agent for NeedsImage {
+    fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
+        let has = req.screenshot_b64.is_some();
+        self.0.lock().unwrap().push(has);
+        Box::pin(async move {
+            Ok(LocateResult { node: None, x: has.then_some(490), y: has.then_some(925), found: has, confidence: 0.9, reason: "stub".into(), cost_cny: 0.0 })
+        })
+    }
+}
+
+#[tokio::test]
+async fn vision_tries_tree_first_then_screenshot() {
+    // FakePhone returns no screenshot, so the image tier is skipped: one call, tree only.
+    let skill = Skill::parse(MORNING).unwrap();
+    let agent = NeedsImage(Default::default());
+    let (out, _, _, _) = run_skill(&skill, &[desktop(), home_renamed()], &agent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Failed { .. }));
+    assert_eq!(*agent.0.lock().unwrap(), vec![false]);
+}

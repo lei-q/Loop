@@ -6,6 +6,7 @@
   "description": "Loop model sidecar: JSON-RPC over stdio. Only talks to models; never touches the phone.",
   "scripts": {
     "start": "bun src/main.ts",
+    "check": "bun src/check.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "build": "bun build src/main.ts --compile --outfile dist/loop-agent"

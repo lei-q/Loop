@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildPrompt, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
+import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
 import { handleLine, handlers } from "./main";
 import { Router, cost } from "./router";
 
@@ -64,4 +64,30 @@ test("stub locate matches quoted words against clickable lines", () => {
   const tree = '[52] ViewGroup desc="首页" (144,2492) click selected\n[60] ViewGroup desc="我" (1296,2492) click\n[61] TextView "我" (1296,2494)\n';
   expect(stubLocate({ ...req, intent: "底部导航最右边的「我」", tree })).toMatchObject({ node: 60, found: true });
   expect(stubLocate({ ...req, intent: "「设置」", tree }).found).toBe(false);
+});
+
+test("custom providers: protocol, json mode, base url, describe hides keys", () => {
+  const env = {
+    LOOP_MODEL_LOCATE: "myco:vision-l",
+    LOOP_PROVIDER_MYCO: "https://api.myco.com/v1/",
+    LOOP_KEY_MYCO: "secret",
+    LOOP_JSON_MYCO: "none",
+  };
+  const r = new Router(env);
+  expect(r.configured("locate")).toBe(true);
+  expect(r.protocol("myco")).toBe("openai");
+  expect(r.jsonMode("myco")).toBe("none");
+  expect(JSON.stringify(r.describe("locate"))).not.toContain("secret");
+  expect(r.model("locate").route.model).toBe("vision-l");
+  // custom name without a base URL is not configured
+  expect(new Router({ LOOP_MODEL_LOCATE: "other:m", LOOP_KEY_OTHER: "k" }).configured("locate")).toBe(false);
+  const a = new Router({ LOOP_MODEL_LOCATE: "relay:claude-sonnet-5-5", LOOP_PROVIDER_RELAY: "https://relay.example.com", LOOP_KEY_RELAY: "k", LOOP_PROTOCOL_RELAY: "anthropic" });
+  expect(a.protocol("relay")).toBe("anthropic");
+  expect(a.model("locate").route.provider).toBe("relay");
+});
+
+test("parseAnswer tolerates fences and chatter", () => {
+  const a = parseAnswer('好的：\n```json\n{"found":true,"node":60,"x":null,"y":null,"confidence":0.9,"reason":"r"}\n```');
+  expect(a.node).toBe(60);
+  expect(() => parseAnswer("no json here")).toThrow();
 });

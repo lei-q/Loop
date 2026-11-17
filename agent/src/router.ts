@@ -1,13 +1,18 @@
 /**
  * Model routing: each capability ("cap") maps to a provider + model + price.
- * Configured by environment (W1) and later by the settings page via `configure`.
+ * Configured by environment (W1) and later by the settings page.
  *
- *   LOOP_MODEL_LOCATE   = "qwen:qwen-vl-max"          (provider:model)
- *   LOOP_PROVIDER_QWEN  = "https://dashscope.aliyuncs.com/compatible-mode/v1"
- *   LOOP_KEY_QWEN       = "sk-..."
- *   ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL for the "anthropic" provider.
+ *   LOOP_MODEL_<CAP>        = "provider:model"       e.g. LOOP_MODEL_LOCATE=myco:vision-large
+ *   LOOP_PROVIDER_<NAME>    = base URL               e.g. https://api.myco.com/v1
+ *   LOOP_KEY_<NAME>         = API key
+ *   LOOP_PROTOCOL_<NAME>    = openai (default) | anthropic
+ *   LOOP_JSON_<NAME>        = schema | object (default) | none
+ *                             how the provider is asked for JSON: response_format json_schema,
+ *                             json_object, or nothing (the prompt still spells out the format)
+ *   LOOP_PRICE_<MODEL>      = "input,cachedInput,output" in CNY per 1M tokens
  *
- * Any OpenAI-compatible endpoint works (DashScope / Volcengine Ark / DeepSeek ...).
+ * Built-in names: qwen, deepseek, ark (OpenAI-compatible) and anthropic (ANTHROPIC_API_KEY,
+ * ANTHROPIC_BASE_URL). Any other name is a custom provider and needs LOOP_PROVIDER_<NAME>.
  */
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
@@ -85,23 +90,58 @@ export class Router {
     const { provider } = this.route(cap);
     if (provider === "stub") return true;
     if (provider === "anthropic") return !!(this.env.ANTHROPIC_API_KEY || this.env.ANTHROPIC_AUTH_TOKEN);
-    return !!this.env[`LOOP_KEY_${envKey(provider)}`];
+    return !!this.env[`LOOP_KEY_${envKey(provider)}`] && !!this.baseURL(provider);
+  }
+
+  protocol(provider: string): "openai" | "anthropic" {
+    if (provider === "anthropic") return "anthropic";
+    return this.env[`LOOP_PROTOCOL_${envKey(provider)}`] === "anthropic" ? "anthropic" : "openai";
+  }
+
+  jsonMode(provider: string): "schema" | "object" | "none" {
+    const v = this.env[`LOOP_JSON_${envKey(provider)}`];
+    return v === "schema" || v === "none" ? v : "object";
+  }
+
+  baseURL(provider: string): string | undefined {
+    if (provider === "anthropic") return this.env.ANTHROPIC_BASE_URL;
+    return this.env[`LOOP_PROVIDER_${envKey(provider)}`] ?? DEFAULT_BASE[provider];
+  }
+
+  /** What `routes` reports: never includes keys. */
+  describe(cap: Cap) {
+    const r = this.route(cap);
+    return {
+      ...r,
+      configured: this.configured(cap),
+      protocol: this.protocol(r.provider),
+      json: this.jsonMode(r.provider),
+      baseURL: this.baseURL(r.provider) ?? null,
+    };
   }
 
   model(cap: Cap): { model: LanguageModel; route: Route } {
     const route = this.route(cap);
-    if (route.provider === "anthropic") {
+    const key = envKey(route.provider);
+    const baseURL = this.baseURL(route.provider);
+    if (this.protocol(route.provider) === "anthropic") {
+      const apiKey = route.provider === "anthropic" ? this.env.ANTHROPIC_API_KEY : this.env[`LOOP_KEY_${key}`];
       const p = createAnthropic({
-        apiKey: this.env.ANTHROPIC_API_KEY,
-        authToken: this.env.ANTHROPIC_API_KEY ? undefined : this.env.ANTHROPIC_AUTH_TOKEN,
-        baseURL: this.env.ANTHROPIC_BASE_URL ? `${this.env.ANTHROPIC_BASE_URL.replace(/\/$/, "")}/v1` : undefined,
+        apiKey,
+        authToken: apiKey ? undefined : this.env.ANTHROPIC_AUTH_TOKEN,
+        // The SDK expects the base to include /v1.
+        baseURL: baseURL ? `${baseURL.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1` : undefined,
       });
       return { model: p(route.model), route };
     }
-    const key = envKey(route.provider);
-    const baseURL = this.env[`LOOP_PROVIDER_${key}`] ?? DEFAULT_BASE[route.provider];
     if (!baseURL) throw new Error(`no base URL for provider ${route.provider} (set LOOP_PROVIDER_${key})`);
-    const p = createOpenAICompatible({ name: route.provider, baseURL, apiKey: this.env[`LOOP_KEY_${key}`] });
+    const p = createOpenAICompatible({
+      name: route.provider,
+      baseURL: baseURL.replace(/\/+$/, ""),
+      apiKey: this.env[`LOOP_KEY_${key}`],
+      supportsStructuredOutputs: this.jsonMode(route.provider) === "schema",
+      includeUsage: true,
+    });
     return { model: p(route.model), route };
   }
 }
