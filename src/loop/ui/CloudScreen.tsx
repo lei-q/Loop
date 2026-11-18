@@ -18,6 +18,9 @@ export function CloudScreen({ code, interactive = false, thumb = false }: { code
   useEffect(() => {
     let sdk: Sdk | null = null;
     let dead = false;
+    // Tickets are single-use: wait a tick so a mount that is immediately undone (React dev
+    // StrictMode, fast page switches) never spends one.
+    let started = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const again = (m?: string) => {
       if (dead) return;
@@ -25,7 +28,8 @@ export function CloudScreen({ code, interactive = false, thumb = false }: { code
       setMsg(m);
       retry = setTimeout(() => setGen((g) => g + 1), 5000);
     };
-    (async () => {
+    const start = setTimeout(async () => {
+      started = true;
       setState("connecting");
       try {
         const [{ WebRtcSdk }, t] = await Promise.all([import("@vmaos/webrtc-sdk"), loop.cloudTicket(code)]);
@@ -43,7 +47,7 @@ export function CloudScreen({ code, interactive = false, thumb = false }: { code
             hostTurn: t.turnServerUris ?? [],
             spareTurn: [],
             signAgain: false,
-            enableLogger: false,
+            enableLogger: localStorage.getItem("loop-webrtc-debug") === "1",
           },
           enabledIMEKeyboard: interactive,
           disabled: !interactive,
@@ -51,17 +55,19 @@ export function CloudScreen({ code, interactive = false, thumb = false }: { code
         });
         sdk.on(WebRtcSdk.EVENTS.CONNECTED, () => !dead && setState("live"));
         sdk.on(WebRtcSdk.EVENTS.LOADED_SUCCESS, () => !dead && setState("live"));
-        sdk.on(WebRtcSdk.EVENTS.ERROR, (e: any) => again(e?.message ?? String(e?.code ?? "连接出错")));
-        sdk.on(WebRtcSdk.EVENTS.STOP_CONNECT, () => again("连接已断开"));
+        sdk.on(WebRtcSdk.EVENTS.ERROR, (e: any) => again(`${e?.message ?? e?.description ?? "连接出错"}${e?.code ? `（${e.code}）` : ""}`));
+        sdk.on(WebRtcSdk.EVENTS.STOP_CONNECT, (e: any) => again(`连接已断开${e ? `：${typeof e === "string" ? e : JSON.stringify(e).slice(0, 80)}` : ""}`));
         sdk.on(WebRtcSdk.EVENTS.LOADED_FAILURE, () => again("画面加载失败"));
         sdk.init();
         if (!thumb) sdk.disableAudio();
       } catch (e) {
         again(String(e));
       }
-    })();
+    }, 300);
     return () => {
       dead = true;
+      clearTimeout(start);
+      void started;
       clearTimeout(retry);
       try { sdk?.destroy(); } catch { /* already gone */ }
     };

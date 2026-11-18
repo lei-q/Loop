@@ -44,3 +44,4 @@ src-tauri/binaries/
 soak/
 soak.db*
 dist-local/
+public/t.txt

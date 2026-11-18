@@ -16,7 +16,7 @@ const accounts = [
 const phones = [
   { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0 },
   { id: "B", name: "小鹿", region: "cn", serial: new URLSearchParams(location.search).get("phone") ?? "172.25.58.4:5555", city: "杭州", exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "小鹿", accounts: ["@小鹿的厨房", "@小鹿厨房日常"], running: "回评论", next: "发布", needsYou: 2 },
-  { id: "C", name: "猫与书房", region: "gl", serial: "x:3", city: "洛杉矶", exitIp: null, timezone: "America/Los_Angeles", quietFrom: "23:00", quietTo: "07:00", persona: "猫与书房", accounts: ["@猫与书房"], running: null, next: "晨检", needsYou: 1 },
+  { id: "C", name: "猫与书房", region: "gl", serial: "x:3", cloud: new URLSearchParams(location.search).get("cloud"), city: "洛杉矶", exitIp: null, timezone: "America/Los_Angeles", quietFrom: "23:00", quietTo: "07:00", persona: "猫与书房", accounts: ["@猫与书房"], running: null, next: "晨检", needsYou: 1 },
 ];
 const runs = [
   { id: "r1", skillId: "xhs.morning_check", accountId: "shuyu", handle: "@树语", phoneId: "A", status: "done", priority: 30, plannedAt: at(7, 20), startedAt: at(7, 22), endedAt: at(7, 23), error: null, costCny: 0, steps: 11 },
@@ -101,6 +101,8 @@ const handlers: Record<string, (a: any) => any> = {
   loop_phone_files: () => [
     { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },
     { path: "/sdcard/Download/报价单.pdf", name: "报价单.pdf", size: 180_000, modified: Math.round(now / 1000) - 86400, kind: "doc" } ],
+  // `/?mock&ticket=<base64 json>`: a real one-time WebRTC ticket for checking the cloud screen.
+  loop_cloud_ticket: () => JSON.parse(atob(new URLSearchParams(location.search).get("ticket") ?? "e30=")),
   list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => {
     // `/?mock&ws=<port>:<token>` connects the mock UI to a running debug app's video server.
     const ws = new URLSearchParams(location.search).get("ws")?.split(":");

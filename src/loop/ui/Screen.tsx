@@ -76,7 +76,7 @@ function AdbScreen({ serial, interactive = false, thumb = 0 }: { serial: string;
           <span>{state === "connecting" ? (slow ? "连不上" : "连接中…") : "离线"}</span>
           {(slow || state === "off") && !thumb && msg && <small>{msg.slice(0, 60)}</small>}
           {(slow || state === "off") && (
-            <button className="btn sm" onClick={(e) => { e.stopPropagation(); setSlow(false); reconnect(serial); }}>{thumb ? "↻" : "重连"}</button>
+            <span role="button" tabIndex={0} className="btn sm" onClick={(e) => { e.stopPropagation(); setSlow(false); reconnect(serial); }}>{thumb ? "↻" : "重连"}</span>
           )}
         </div>
       )}

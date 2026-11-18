@@ -1,6 +1,6 @@
 # 云机（vmaos）接入 · 调研记录
 
-> 状态：已接入（2026-11-18），待用真实 AK/SK 实测。文档：用户整理的 `vmaos-openapi-接口文档.md`；SDK：`@vmaos/webrtc-sdk` 0.3.2。
+> 状态：已接入并实测通过（2026-11-18，一台 Android 14 云机）。文档：用户整理的 `vmaos-openapi-接口文档.md`；SDK：`@vmaos/webrtc-sdk` 0.3.2。
 
 ## 已确认（来自 cloud.vmaos.com 前端代码里的接入说明）
 
@@ -30,3 +30,9 @@
 - `crates/loop-device/src/vmaos.rs`：HMAC-SHA-256 签名（Canonical Request 九行，SK 为 BASE64URL 32 字节）、`connection-ticket`、34001 创建 / 34003 停止 / `adb-sessions/info`，SSH 隧道（系统 OpenSSH，密码走 SSH_ASKPASS 环境变量不落盘，网关 Ed25519 公钥钉在私有 known_hosts）。
 - 引擎每轮看门狗检查云机隧道，断了重建会话并 `adb connect 127.0.0.1:<port>`，更新手机的 adb 地址。
 - 界面：设置 → 云机填 AK/SK（写 `.env`，权限 600）；添加一部手机 → 云机（填编号）。云机的大画面（画中画、概况、设备）走 WebRTC SDK，未接管时不可操作；右侧缩略图走 adb 隧道。
+
+## 实测（2026-11-18）
+- 签名：首次即通过，`connection-ticket` 返回 `signalServerUrl / roomId / token / turnServerUris / expiresAt`。
+- ADB：租户策略限制时长，超限返回 422「ADB 参数不合法」→ 依次降低通道时长重试；同一云机已有未结束会话时（409504001）直接复用它的 sessionId。会话就绪 → SSH 隧道 → `adb connect` 成功。
+- 隧道上：读界面（13 个节点 + 截图）、scrcpy 画面、剪贴板双向都正常。
+- WebRTC：720×1280 画面正常。票据只能用一次：React 开发模式下组件挂载两次会把票据用掉，返回 10015 AUTH_FAILED；现在延迟 300 ms 再取票据，被立即卸载的那次不会消耗票据。

@@ -161,17 +161,36 @@ impl Client {
     /// 34001: start preparing an ADB session. Returns the session id, also when one already
     /// exists for the phone (the platform rejects with that session's id).
     pub async fn create_adb_session(&self, phone_code: &str, channel_ms: i64) -> Result<String> {
-        let d = self
-            .post(
-                "/open-api/phone/adb/create",
-                &json!({
-                    "phoneCodes": [phone_code],
-                    "connectDurationMs": 600_000,
-                    "channelDurationMs": channel_ms.clamp(120_000, 172_800_000),
-                    "slidingEnabled": true,
-                }),
-            )
-            .await?;
+        // The tenant's policy caps the durations (below the platform's 1 h / 2 d), and an
+        // over-limit value is refused with 422. Try the wanted channel, then shorter ones;
+        // sliding renewal keeps an active session alive anyway.
+        let mut d = Value::Null;
+        let mut last = None;
+        for ch in [channel_ms, 86_400_000, 3_600_000, 600_000, 120_000] {
+            let ch = ch.clamp(120_000, 172_800_000);
+            for connect in [600_000i64, 30_000] {
+                match self
+                    .post(
+                        "/open-api/phone/adb/create",
+                        &json!({ "phoneCodes": [phone_code], "connectDurationMs": connect, "channelDurationMs": ch, "slidingEnabled": true }),
+                    )
+                    .await
+                {
+                    Ok(v) => {
+                        d = v;
+                        break;
+                    }
+                    Err(e) if format!("{e}").contains(" 422 ") => last = Some(e),
+                    Err(e) => return Err(e),
+                }
+            }
+            if !d.is_null() {
+                break;
+            }
+        }
+        if d.is_null() {
+            return Err(last.unwrap_or_else(|| anyhow!("ADB 会话参数都被拒绝")));
+        }
         if let Some(id) = d["acceptedTasks"][0]["sessionId"].as_str() {
             return Ok(id.to_string());
         }
@@ -179,7 +198,10 @@ impl Client {
         if let Some(id) = rej["sessionId"].as_str() {
             return Ok(id.to_string()); // an unfinished session for this phone: reuse it
         }
-        bail!("创建 ADB 会话被拒绝：{}", rej["reason"].as_str().or(rej["message"].as_str()).unwrap_or("未知原因"))
+        bail!(
+            "创建 ADB 会话被拒绝：{}",
+            rej["reasonMessage"].as_str().or(rej["reason"].as_str()).or(rej["message"].as_str()).unwrap_or("未知原因")
+        )
     }
 
     pub async fn adb_session(&self, id: &str) -> Result<AdbSession> {
