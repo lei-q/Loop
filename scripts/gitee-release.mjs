@@ -10,6 +10,14 @@
 //    Loop in China reads https://gitee.com/callfans/loop-releases/raw/master/latest.json.
 // Safe to re-run: files already on the Gitee release are skipped.
 import { execSync } from "node:child_process";
+import dns from "node:dns";
+import fs from "node:fs";
+import path from "node:path";
+import net from "node:net";
+
+// Some networks hang on the IPv6 address of GitHub / Gitee; try IPv4 first and fall back fast.
+dns.setDefaultResultOrder("ipv4first");
+try { net.setDefaultAutoSelectFamilyAttemptTimeout?.(2000); } catch { /* old Node */ }
 
 const GH_REPO = "lei-q/loop-releases";
 const GITEE_REPO = process.env.GITEE_RELEASES_REPO || "callfans/loop-releases";
@@ -17,6 +25,10 @@ const BRANCH = process.env.GITEE_RELEASES_BRANCH || "master";
 const TOKEN = process.env.LOOP_GITEE_TOKEN || process.env.GITEE_TOKEN;
 const WAIT_MIN = Number(process.env.WAIT_MINUTES || 90);
 const API = "https://gitee.com/api/v5";
+// RELEASE_DIR=out: take the files (and notes.md next to it / RELEASE_NOTES) from disk instead of
+// downloading them from GitHub — used by the GitHub Actions job, which has them already and a
+// fast link to Gitee (GitHub downloads from inside China can be 10 KB/s).
+const RELEASE_DIR = process.env.RELEASE_DIR;
 
 if (!TOKEN) {
   console.error("LOOP_GITEE_TOKEN is not set (Gitee 私人令牌, with projects scope; the variable name cannot start with GITEE_)");
@@ -95,6 +107,24 @@ async function upload(releaseId, name, buf) {
   throw new Error(`upload ${name} failed: ${last?.message}`);
 }
 
+/** One release file from GitHub, retried: they are 10–100 MB and the connection may drop. */
+async function download(a) {
+  if (a.path) return fs.readFileSync(a.path);
+  let last;
+  for (let t = 1; t <= 4; t++) {
+    try {
+      const res = await fetch(a.browser_download_url, { headers: { "User-Agent": "loop-release" } });
+      if (!res.ok) throw new Error(`download ${a.name}: ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      last = new Error(`${e.message}${e.cause ? ` (${e.cause.code || e.cause.message})` : ""}`);
+      console.log(`retry download ${a.name} (${t}): ${last.message}`);
+      await sleep(5000 * t);
+    }
+  }
+  throw new Error(`download ${a.name} failed: ${last.message}`);
+}
+
 async function main() {
   let tag = tagName();
   if (!tag) {
@@ -105,14 +135,21 @@ async function main() {
   if (!tag) throw new Error("no tag");
   console.log(`release ${tag}`);
 
-  // 1. Wait for the GitHub release (with latest.json, the last thing it uploads).
+  // 1. The files: from disk (GitHub Actions) or wait for the GitHub release (with latest.json,
+  //    the last thing it uploads).
   let rel;
-  for (let i = 0; ; i++) {
-    rel = await gh(`/releases/tags/${tag}`);
-    if (rel?.assets?.some((a) => a.name === "latest.json")) break;
-    if (i * 60 >= WAIT_MIN * 60) throw new Error(`GitHub release ${tag} not ready after ${WAIT_MIN} min`);
-    console.log(`waiting for GitHub release ${tag}… (${i} min)`);
-    await sleep(60_000);
+  if (RELEASE_DIR) {
+    const notes = process.env.RELEASE_NOTES && fs.existsSync(process.env.RELEASE_NOTES) ? fs.readFileSync(process.env.RELEASE_NOTES, "utf8") : tag;
+    rel = { name: `Loop ${tag.slice(1)}`, body: notes, assets: fs.readdirSync(RELEASE_DIR).map((n) => ({ name: n, path: path.join(RELEASE_DIR, n) })) };
+    if (!rel.assets.some((a) => a.name === "latest.json")) throw new Error(`no latest.json in ${RELEASE_DIR}`);
+  } else {
+    for (let i = 0; ; i++) {
+      rel = await gh(`/releases/tags/${tag}`);
+      if (rel?.assets?.some((a) => a.name === "latest.json")) break;
+      if (i * 60 >= WAIT_MIN * 60) throw new Error(`GitHub release ${tag} not ready after ${WAIT_MIN} min`);
+      console.log(`waiting for GitHub release ${tag}… (${i} min)`);
+      await sleep(60_000);
+    }
   }
 
   // 2. Gitee release + files.
@@ -125,9 +162,7 @@ async function main() {
   const giteeBase = `https://gitee.com/${GITEE_REPO}/releases/download/${tag}`;
   let manifest;
   for (const a of rel.assets) {
-    const res = await fetch(a.browser_download_url, { headers: { "User-Agent": "loop-release" } });
-    if (!res.ok) throw new Error(`download ${a.name}: ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
+    const buf = await download(a);
     if (a.name === "latest.json") {
       manifest = JSON.parse(buf.toString("utf8"));
       continue;
@@ -156,6 +191,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e.message || e);
+  console.error(e.message || e, e.cause ? `(${e.cause.code || e.cause.message})` : "");
   process.exit(1);
 });
