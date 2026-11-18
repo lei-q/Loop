@@ -102,7 +102,12 @@ const handlers: Record<string, (a: any) => any> = {
     { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },
     { path: "/sdcard/Download/报价单.pdf", name: "报价单.pdf", size: 180_000, modified: Math.round(now / 1000) - 86400, kind: "doc" } ],
   // `/?mock&ticket=<base64 json>`: a real one-time WebRTC ticket for checking the cloud screen.
-  loop_cloud_ticket: () => JSON.parse(atob(new URLSearchParams(location.search).get("ticket") ?? "e30=")),
+  // `/?mock&ticket=…` (one ticket) or `&tickets=<url>` (a fresh one per call, local check only).
+  loop_cloud_ticket: async () => {
+    const q = new URLSearchParams(location.search);
+    if (q.get("tickets")) { (window as any).__ticketCalls = ((window as any).__ticketCalls ?? 0) + 1; return (await fetch(q.get("tickets")!)).json(); }
+    return JSON.parse(atob(q.get("ticket") ?? "e30="));
+  },
   list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => {
     // `/?mock&ws=<port>:<token>` connects the mock UI to a running debug app's video server.
     const ws = new URLSearchParams(location.search).get("ws")?.split(":");

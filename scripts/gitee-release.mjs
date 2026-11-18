@@ -62,6 +62,39 @@ async function gitee(method, path, body) {
   return r.status === 204 ? null : r.json();
 }
 
+/**
+ * One file into a Gitee release. Gitee sometimes answers 200 with {"message": …} and no file,
+ * so success means "the response is an attached file"; anything else is retried (fresh form
+ * each time — a FormData body can't be sent twice).
+ */
+async function upload(releaseId, name, buf) {
+  let last;
+  for (let t = 1; t <= 4; t++) {
+    try {
+      const fd = new FormData();
+      fd.append("access_token", TOKEN);
+      fd.append("file", new Blob([buf]), name);
+      const r = await fetch(`${API}/repos/${GITEE_REPO}/releases/${releaseId}/attach_files`, { method: "POST", body: fd });
+      const text = await r.text();
+      if (r.ok) {
+        let j = null;
+        try { j = JSON.parse(text); } catch { /* not JSON */ }
+        if (j && (j.id || j.name)) return j;
+        last = new Error(`200 but no file in the answer: ${text.slice(0, 160)}`);
+      } else {
+        if (r.status >= 400 && r.status < 500 && r.status !== 429) throw new Error(`upload ${name}: ${r.status} ${text.slice(0, 200)}`);
+        last = new Error(`${r.status} ${text.slice(0, 160)}`);
+      }
+    } catch (e) {
+      if (/^upload .*: 4\d\d/.test(e.message)) throw e;
+      last = e;
+    }
+    console.log(`retry ${name} (${t}): ${last.message}`);
+    await sleep(8000 * t);
+  }
+  throw new Error(`upload ${name} failed: ${last?.message}`);
+}
+
 async function main() {
   let tag = tagName();
   if (!tag) {
@@ -103,20 +136,15 @@ async function main() {
       console.log(`skip ${a.name} (already on Gitee)`);
       continue;
     }
-    const fd = new FormData();
-    fd.append("file", new Blob([buf]), a.name);
-    for (let t = 1; ; t++) {
-      try {
-        await gitee("POST", `/releases/${gr.id}/attach_files`, fd);
-        break;
-      } catch (e) {
-        if (t >= 3) throw e;
-        console.log(`retry ${a.name}: ${e.message}`);
-        await sleep(5000 * t);
-      }
-    }
+    await upload(gr.id, a.name, buf);
     console.log(`uploaded ${a.name} (${(buf.length / 1048576).toFixed(1)} MB)`);
   }
+
+  // Check every file is really attached before pointing users at it.
+  const now = new Set(((await gitee("GET", `/releases/${gr.id}/attach_files?per_page=100`)) || []).map((f) => f.name));
+  const missing = rel.assets.map((a) => a.name).filter((n) => n !== "latest.json" && !now.has(n));
+  if (missing.length) throw new Error(`files missing on Gitee after upload: ${missing.join(", ")}`);
+  console.log(`all ${rel.assets.length - 1} files on Gitee`);
 
   // 3. latest.json → Gitee URLs, committed to the repo (Gitee has no /releases/latest/download).
   for (const p of Object.values(manifest.platforms)) p.url = `${giteeBase}/${p.url.split("/").pop()}`;

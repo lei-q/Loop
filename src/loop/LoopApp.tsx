@@ -14,6 +14,7 @@ import { Screen } from "./ui/Screen";
 import { Logo } from "./ui/Logo";
 import { flashStage } from "./ui/stage";
 import { FilesSheet } from "./ui/Files";
+import { useChat } from "./pages/chatStore";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { Space, SpaceStore } from "./pages/Space";
@@ -74,6 +75,8 @@ export default function LoopApp() {
   const [tick, setTick] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [upd] = useUpdate();
+  const chat = useChat();
+  const chatDot = chat.unread.length > 0 || Object.keys(chat.pending).length > 0;
   // Show the dialog once per version when the background check finds one.
   const [updSeen, setUpdSeen] = useState<string | null>(() => sessionStorage.getItem("loop-upd-seen"));
   const [updOpen, setUpdOpen] = useState(false);
@@ -105,7 +108,8 @@ export default function LoopApp() {
   }, [toast]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      // Esc goes to the phone (返回) while typing into a taken-over phone.
+      if (e.key === "Escape" && !(e.target as HTMLElement)?.closest?.("textarea[aria-label='输入到手机']")) {
         setPip(null);
         setTrace(null);
       }
@@ -148,12 +152,12 @@ export default function LoopApp() {
       <div className="tb" onMouseDown={dragWindow}>
         <div className="logo"><Logo size={20} />Loop</div>
         <div className="status">
-          {today ? <><span className={`pd ${needCount ? "need" : "ok"}`} style={{ marginRight: 8 }} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
+          {today ? <><span className={`pd ${needCount ? "need" : "ok"}`} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
         </div>
         <button className="tbb pri" onClick={() => setSheet({ kind: "new" })}>＋ 交代一件事 <span className="kbd">⌘N</span></button>
         {upd && ["available", "downloading", "ready"].includes(upd.phase) && (
           <button className="tbb" title="新版本" onClick={() => setUpdOpen(true)}>
-            <span className="pd ok" />{upd.phase === "available" ? `新版本 ${upd.version}` : upd.phase === "downloading" ? `下载中 ${Math.round((upd.progress ?? 0) * 100)}%` : "空闲时更新"}
+            <span className="pd ok" />{upd.phase === "available" ? `新版本 ${upd.version}` : upd.phase === "downloading" ? <>下载中 {upd.progress != null ? `${Math.round(upd.progress * 100)}%` : ""}<span className="tb-prog"><i style={{ width: `${(upd.progress ?? 0) * 100}%` }} /></span></> : "空闲时更新"}
           </button>
         )}
         <button className="tbb" title="主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -167,6 +171,7 @@ export default function LoopApp() {
               <RailIcon k={p} />
               {label}
               {p === "today" && needCount > 0 && <span className="badge">{needCount}</span>}
+              {p === "chat" && chatDot && nav.page !== "chat" && <span className="rdot" title={chat.unread.length ? "Loop 回复了" : "Loop 在想…"} />}
             </button>
           ))}
           <div className="sep" />
@@ -194,13 +199,18 @@ export default function LoopApp() {
         </main>
         {!hideDock && (
           <aside className="dock">
-            {phones.map((p, i) => (
-              <button key={p.id} className="ph" onClick={() => ctx.pip(p.id)} title={`${p.name} · ${p.region === "cn" ? "国内" : "海外"}`}>
-                <div className="mini" style={{ position: "relative" }}><Screen serial={p.serial} thumb={3000} /></div>
-                <span className={`pd ${p.needsYou ? "need" : taken.includes(p.id) ? "need" : "ok"}`} />
-                <span className="lbl"><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>{String.fromCharCode(65 + i)}</span>
-              </button>
-            ))}
+            <span className="lb">手机</span>
+            {phones.map((p, i) => {
+              const need = p.needsYou > 0 || taken.includes(p.id);
+              return (
+                <button key={p.id} className={`ph ${pip === p.id ? "on" : ""} ${need ? "need" : ""}`} onClick={() => ctx.pip(p.id)} title={`${p.name} · ${p.region === "cn" ? "国内" : "海外"}${p.running ? ` · 正在${p.running}` : ""}`}>
+                  <div className="mini"><Screen serial={p.serial} thumb={3000} /></div>
+                  <span className="st2" />
+                  <span className="lbl"><b>{String.fromCharCode(65 + i)}</b><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span></span>
+                </button>
+              );
+            })}
+            <button className="ph add" onClick={ctx.addPhone} title="添加一部手机"><div className="mini">＋</div><span className="lbl">添加</span></button>
           </aside>
         )}
       </div>

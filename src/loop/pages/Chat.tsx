@@ -2,59 +2,40 @@ import { useEffect, useRef, useState } from "react";
 import { ago, ChatAction, fans, hhmm, loop, MessageView, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
-
-const TODAY = "__today";
+import { ask, clearError, pendingIn, reload, select, setChatVisible, setDraft, TODAY, useChat } from "./chatStore";
 
 /**
  * 对话 (prototype `#v-chat`): threads on the left (「今日」pinned, then your topics), the
  * conversation in the middle, and what Loop knows right now on the right (各个号此刻 · 接下来).
  * Loop answers from the app's real state and can hand a skill to an account in one click.
+ * The open thread, the draft and questions in flight live in chatStore, so leaving the page
+ * and coming back keeps you where you were, with the answer when it arrives.
  */
 export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView | null; tick: number; mention?: string }) {
   const [threads, setThreads] = useState<ThreadView[]>([]);
-  const [sel, setSel] = useState<string>(TODAY);
-  const [msgs, setMsgs] = useState<MessageView[]>([]);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
+  const st = useChat();
+  const sel = st.sel;
+  const text = st.draft;
+  const msgs = sel === TODAY || sel === "" ? [] : st.msgs[sel] ?? [];
+  const waiting = pendingIn(sel);
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
 
   const loadThreads = () => loop.threads().then(setThreads).catch(() => {});
   useEffect(() => { loadThreads(); }, [tick]);
-  useEffect(() => {
-    if (sel === TODAY) setMsgs([]);
-    else loop.messages(sel).then(setMsgs).catch((e) => ctx.toast(String(e), true));
-  }, [sel]);
-  useEffect(() => { box.current?.scrollTo({ top: sel === TODAY ? 0 : 1e6 }); }, [msgs, sel]);
+  useEffect(() => { setChatVisible(true); if (sel && sel !== TODAY) reload(sel); return () => setChatVisible(false); }, []);
+  useEffect(() => { box.current?.scrollTo({ top: sel === TODAY ? 0 : 1e6 }); }, [msgs.length, waiting.length, sel]);
+  useEffect(() => { if (st.error) { ctx.toast(st.error, true); clearError(); } }, [st.error]);
   // 「在对话里聊它」: start a fresh thread with the account quoted.
   useEffect(() => {
     if (!mention) return;
     const a = data?.accounts.find((x) => x.id === mention);
-    setSel("");
-    setMsgs([]);
-    setText(a ? `关于 ${a.handle}：` : "");
+    select("");
+    setDraft(a ? `关于 ${a.handle}：` : "");
     setTimeout(() => input.current?.focus(), 50);
   }, [mention]);
 
-  const send = async (t = text) => {
-    const q = t.trim();
-    if (!q || busy) return;
-    setBusy(true);
-    setText("");
-    const tid = sel === TODAY ? "" : sel;
-    const pending: MessageView = { id: "p" + Date.now(), role: "user", text: q, action: null, at: Date.now() };
-    setMsgs((m) => (sel === TODAY ? [pending] : [...m, pending]));
-    try {
-      const r = await loop.chat(tid, q);
-      if (r.threadId !== sel) setSel(r.threadId);
-      setMsgs(await loop.messages(r.threadId));
-      loadThreads();
-    } catch (e) {
-      ctx.toast(String(e), true);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const send = (t = text) => { if (t.trim()) ask(t, loadThreads); };
 
   const act = async (m: MessageView) => {
     const a = m.action;
@@ -65,7 +46,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
         await loop.actionDone(m.id);
         ctx.toast(`已交给 Loop · ${skillTitle(a.skillId)}马上先做一次`);
         ctx.refresh();
-        setMsgs(await loop.messages(sel));
+        reload(sel);
       } else if (a.kind === "open" && a.page) {
         if (a.page === "space") ctx.go({ page: "space", id: "ops" });
         else ctx.go({ page: a.page as any, id: a.accountId ?? undefined });
@@ -86,16 +67,17 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
       <div className="cl">
         <div className="lead"><span className="ava"><Logo size={22} /></span><div><div className="t1">Loop</div><div className="t2">你的运营总监</div></div></div>
         <div className="cl-list">
-          <div className={`th ${sel === TODAY ? "on" : ""}`} onClick={() => setSel(TODAY)}>
+          <div className={`th ${sel === TODAY ? "on" : ""}`} onClick={() => select(TODAY)}>
             <span className="tic">☀</span>
             <div className="bx"><div className="tt">今日 · {new Date().getMonth() + 1} 月 {new Date().getDate()} 日</div><div className="ts">{need ? `${need} 件事需要你` : "都处理好了"}</div></div>
             {need > 0 && <span className="ur" />}
           </div>
-          <div className="gh2">话题<button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => { setSel(""); setMsgs([]); input.current?.focus(); }}>＋ 新话题</button></div>
+          <div className="gh2">话题<button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => { select(""); input.current?.focus(); }}>＋ 新话题</button></div>
           {threads.map((t) => (
-            <div key={t.id} className={`th ${sel === t.id ? "on" : ""}`} onClick={() => setSel(t.id)}>
+            <div key={t.id} className={`th ${sel === t.id ? "on" : ""}`} onClick={() => select(t.id)}>
               <span className="tic">#</span>
-              <div className="bx"><div className="tt">{t.title}</div><div className="ts">{t.sub || ago(t.lastAt)}</div></div>
+              <div className="bx"><div className="tt">{t.title}</div><div className="ts">{pendingIn(t.id).length ? "Loop 在想…" : t.sub || ago(t.lastAt)}</div></div>
+              {st.unread.includes(t.id) && <span className="ur" />}
             </div>
           ))}
           {threads.length === 0 && <div className="dim" style={{ fontSize: 12, padding: "6px 10px", lineHeight: 1.6 }}>说一件想要的结果，就会开一个话题</div>}
@@ -106,12 +88,12 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
         <div className="cc-h">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <h2>{sel === TODAY ? "今日" : cur?.title ?? "新话题"}</h2>
-            {cur && <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={async () => { await loop.deleteThread(cur.id); setSel(TODAY); loadThreads(); }}>删除话题</button>}
+            {cur && <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={async () => { await loop.deleteThread(cur.id); select(TODAY); loadThreads(); }}>删除话题</button>}
           </div>
           <div className="m">和 Loop · {sel === TODAY ? "每天早上的简报，说一句话就能交代事情" : cur ? `开始于 ${ago(cur.createdAt)}` : "说清楚想要的结果"}</div>
         </div>
         <div className="msgs" ref={box}>
-          {sel === TODAY && <TodayBrief ctx={ctx} data={data} />}
+          {sel === TODAY && waiting.length === 0 && <TodayBrief ctx={ctx} data={data} />}
           {msgs.map((m) => (
             <div key={m.id} className={`msg ${m.role === "user" ? "u" : "a"}`}>
               <span className="who">{m.role === "user" ? "你" : <Logo size={16} />}</span>
@@ -121,11 +103,16 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
               </div>
             </div>
           ))}
-          {busy && <div className="msg a"><span className="who"><Logo size={16} /></span><div className="bb"><span className="typing"><i /><i /><i /></span></div></div>}
+          {waiting.map((p) => (
+            <div key={p.at}>
+              <div className="msg u"><span className="who">你</span><div className="bb"><p style={{ margin: 0 }}>{p.text}</p></div></div>
+              <div className="msg a" style={{ marginTop: 20 }}><span className="who"><Logo size={16} /></span><div className="bb"><span className="typing"><i /><i /><i /></span></div></div>
+            </div>
+          ))}
         </div>
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}</div>
         <div className="comp">
-          <textarea ref={input} value={text} onChange={(e) => setText(e.target.value)} placeholder="说你想要的结果，比如「每天下午帮 @树语 刷 15 分钟同类笔记」…"
+          <textarea ref={input} value={text} onChange={(e) => setDraft(e.target.value)} placeholder="说你想要的结果，比如「每天下午帮 @树语 刷 15 分钟同类笔记」…"
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
           <div className="bt">
             <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>

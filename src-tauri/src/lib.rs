@@ -25,14 +25,9 @@ pub fn run() {
                 .path()
                 .resolve("resources/scrcpy-server", tauri::path::BaseDirectory::Resource)?;
             let mgr = SessionManager::new(jar);
-            // TECH_DESIGN §3.3: one stream per phone at 720p / 15 fps, shared by the dock,
-            // picture-in-picture and「需要你」cards (the developer wall can raise it).
-            {
-                let mut o = mgr.options.lock().unwrap();
-                o.max_size = 720;
-                o.bit_rate = 1_500_000;
-                o.max_fps = 15;
-            }
+            // One stream per phone, shared by the dock, picture-in-picture and every page.
+            // Default 高清; each phone can be set to 标清 / 流畅 (手机 · 设备).
+            *mgr.options.lock().unwrap() = loop_device::scrcpy::MirrorOptions::quality("hd");
             let db = std::env::var("LOOP_DB").map(std::path::PathBuf::from).unwrap_or(app.path().app_data_dir()?.join("loop.db"));
             log::info!("database {}", db.display());
             let store = std::sync::Arc::new(Store::open(&db)?);
@@ -68,6 +63,12 @@ pub fn run() {
                         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
                     }
                 });
+            }
+            // 投屏清晰度 per phone (default 高清).
+            for p in loop_core::view::phones(&store).unwrap_or_default() {
+                if p.cloud.is_none() {
+                    mgr.set_device_options(&p.serial, loop_device::scrcpy::MirrorOptions::quality(&p.quality));
+                }
             }
             tray::install(app.handle(), engine.clone())?;
             updates::start(app.handle().clone(), engine.clone());
@@ -155,8 +156,10 @@ pub fn run() {
             loop_cmds::loop_add_cloud_phone,
             loop_cmds::loop_cloud_ticket,
             loop_cmds::loop_close_cloud_phone,
+            loop_cmds::loop_set_quality,
             updates::loop_update_check,
             updates::loop_update_confirm,
+            updates::loop_update_cancel,
             updates::loop_update_state,
         ])
         .run(tauri::generate_context!())

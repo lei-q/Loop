@@ -28,6 +28,8 @@ pub struct PhoneView {
     pub needs_you: i64,
     /// Cloud phone code (vmaos) — its screen comes over WebRTC, not scrcpy.
     pub cloud: Option<String>,
+    /// 投屏清晰度: hd (default) / sd / smooth.
+    pub quality: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -167,6 +169,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
                 Some("vmaos") => serde_json::from_str::<Value>(&r.get::<_, String>(15)?).ok().and_then(|e| e["phoneCode"].as_str().map(String::from)),
                 _ => None,
             },
+            quality: serde_json::from_str::<Value>(&r.get::<_, String>(15)?).ok().and_then(|e| e["quality"].as_str().map(String::from)).unwrap_or_else(|| "hd".into()),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -429,5 +432,19 @@ pub fn cloud_phones(store: &Store) -> Result<Vec<(String, String)>> {
 /// Point a cloud phone at its current adb serial (the local tunnel port changes per tunnel).
 pub fn set_phone_serial(store: &Store, phone_id: &str, serial: &str) -> Result<()> {
     store.conn().execute("UPDATE phone SET endpoint=?2, status='online' WHERE id=?1", params![phone_id, format!("adb:{serial}")])?;
+    Ok(())
+}
+
+/// Save a phone's 投屏清晰度 (hd / sd / smooth) in its env JSON.
+pub fn set_phone_quality(store: &Store, phone_id: &str, quality: &str) -> Result<()> {
+    anyhow::ensure!(["hd", "sd", "smooth"].contains(&quality), "清晰度只能是 高清 / 标清 / 流畅");
+    let c = store.conn();
+    let env: String = c.query_row("SELECT env FROM phone WHERE id=?1", params![phone_id], |r| r.get(0))?;
+    let mut v: Value = serde_json::from_str(&env).unwrap_or_else(|_| serde_json::json!({}));
+    if !v.is_object() {
+        v = serde_json::json!({});
+    }
+    v["quality"] = Value::String(quality.into());
+    c.execute("UPDATE phone SET env=?2 WHERE id=?1", params![phone_id, v.to_string()])?;
     Ok(())
 }

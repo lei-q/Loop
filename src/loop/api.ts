@@ -11,6 +11,8 @@ export interface PhoneView {
   quietFrom: string; quietTo: string; persona: string | null; accounts: string[]; running: string | null; next: string | null; needsYou: number;
   /** vmaos cloud phone code; its big screen comes over WebRTC */
   cloud?: string | null;
+  /** 投屏清晰度 hd / sd / smooth */
+  quality?: string;
 }
 export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
 export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
@@ -31,7 +33,7 @@ export interface AccountDetail {
 export interface SpaceDef { id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
 export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number }
 
-export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; error: string | null; checkedAt: number | null }
+export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null }
 
 export interface LiveComment { draftId: string; user: string; text: string; reply: string; status: string; at: number }
 export interface LiveView { accountId: string; handle: string; phoneId: string; note: string; title: string | null; publishedAt: number | null; series: [number, number][]; median: number | null; comments: LiveComment[] }
@@ -44,6 +46,7 @@ export interface MessageView { id: string; role: "user" | "loop"; text: string; 
 export interface PhoneFile { path: string; name: string; size: number; modified: number; kind: "image" | "video" | "doc" }
 
 export const loop = {
+  setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; envPath: string }>("loop_cloud_status"),
   setCloudKeys: (accessKey: string, secretKey: string) => invoke("loop_set_cloud_keys", { accessKey, secretKey }),
   addCloudPhone: (phoneCode: string, region: string, name: string) => invoke<string>("loop_add_cloud_phone", { phoneCode, region, name }),
@@ -66,6 +69,7 @@ export const loop = {
   updateState: () => invoke<UpdateState>("loop_update_state"),
   updateCheck: () => invoke<UpdateState>("loop_update_check"),
   updateConfirm: () => invoke("loop_update_confirm"),
+  updateCancel: () => invoke("loop_update_cancel"),
   spaces: () => invoke<{ catalog: SpaceDef[]; installed: string[] }>("loop_spaces"),
   setSpace: (id: string, on: boolean) => invoke<string[]>("loop_set_space", { id, on }),
   skills: (space: string) => invoke<SkillCard[]>("loop_skills", { space }),

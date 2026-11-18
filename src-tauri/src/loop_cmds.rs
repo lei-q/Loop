@@ -533,3 +533,16 @@ pub async fn loop_close_cloud_phone(state: State<'_, AppState>, phone_code: Stri
     state.engine.tunnels.close(client.as_ref(), &phone_code).await;
     Ok(())
 }
+
+/// 投屏清晰度 for a phone (hd / sd / smooth); applied to its mirror right away.
+#[tauri::command]
+pub fn loop_set_quality(state: State<'_, AppState>, phone_id: String, quality: String) -> R<()> {
+    let s = &state.engine.store;
+    view::set_phone_quality(s, &phone_id, &quality).map_err(e)?;
+    if let Some(p) = view::phones(s).map_err(e)?.into_iter().find(|p| p.id == phone_id) {
+        if p.cloud.is_none() {
+            state.mgr.set_device_options(&p.serial, loop_device::scrcpy::MirrorOptions::quality(&quality));
+        }
+    }
+    Ok(())
+}

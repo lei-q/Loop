@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ago, loop } from "../api";
-import { useUpdate } from "../ui/Update";
+import { UpdateProgress, useUpdate } from "../ui/Update";
 import type { Ctx } from "../LoopApp";
 
 const CAPS: Record<string, string> = { locate: "看屏幕", reply: "写回复", caption: "写文案", explore: "探索新技能", summary: "每日总结", chat: "对话" };
@@ -63,7 +63,7 @@ export function Settings({ ctx }: { ctx: Ctx }) {
           <span>当前版本 <span className="mono">{upd?.current ?? "—"}</span></span>
           <span className="dim" style={{ fontSize: 12 }}>
             {upd ? PH[upd.phase] : ""}{upd?.phase === "available" || upd?.phase === "ready" ? ` ${upd.version}` : ""}
-            {upd?.checkedAt ? ` · ${ago(upd.checkedAt)}检查 · ${upd.source === "gitee" ? "Gitee" : "GitHub"}` : ""}
+            {upd?.checkedAt ? ` · ${ago(upd.checkedAt)}检查` : ""}
             {upd?.phase === "error" && upd.error ? ` · ${upd.error}` : ""}
           </span>
           <span style={{ flex: 1 }} />
@@ -72,7 +72,8 @@ export function Settings({ ctx }: { ctx: Ctx }) {
             catch (e) { ctx.toast(String(e), true); }
           }}>检查更新</button>
         </div>
-        <div className="src">每天自动检查两次。国内走 Gitee，其他地区走 GitHub。确认后在后台下载，等手机都空闲时安装并重启。</div>
+        {upd?.phase === "downloading" && <UpdateProgress s={upd} />}
+        <div className="src">每天自动检查两次。确认后在后台下载，等手机都空闲时安装并重启。</div>
       </div>
       <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
         <h4 className="h4">开发者</h4>

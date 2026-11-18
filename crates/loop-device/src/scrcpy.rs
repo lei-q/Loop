@@ -33,6 +33,17 @@ pub struct MirrorOptions {
     pub max_fps: u32,
 }
 
+impl MirrorOptions {
+    /// 投屏清晰度: hd (default) / sd / smooth.
+    pub fn quality(q: &str) -> MirrorOptions {
+        match q {
+            "smooth" => MirrorOptions { max_size: 720, bit_rate: 1_500_000, max_fps: 15 },
+            "sd" => MirrorOptions { max_size: 1024, bit_rate: 3_000_000, max_fps: 24 },
+            _ => MirrorOptions { max_size: 1280, bit_rate: 6_000_000, max_fps: 30 },
+        }
+    }
+}
+
 impl Default for MirrorOptions {
     fn default() -> Self {
         Self { max_size: 1024, bit_rate: 3_000_000, max_fps: 30 }
@@ -189,6 +200,8 @@ impl Session {
 pub struct SessionManager {
     server_jar: PathBuf,
     pub options: Mutex<MirrorOptions>,
+    /// Per-phone overrides of `options` (投屏清晰度).
+    per_device: Mutex<HashMap<String, MirrorOptions>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     start_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -198,6 +211,7 @@ impl SessionManager {
         Arc::new(Self {
             server_jar,
             options: Mutex::new(MirrorOptions::default()),
+            per_device: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             start_locks: Mutex::new(HashMap::new()),
         })
@@ -223,6 +237,14 @@ impl SessionManager {
         }
     }
 
+    /// Set a phone's mirror quality; a running session restarts with it (viewers reconnect).
+    pub fn set_device_options(&self, serial: &str, opts: MirrorOptions) {
+        let changed = self.per_device.lock().unwrap().insert(serial.to_string(), opts).map(|o| o.max_size != opts.max_size || o.bit_rate != opts.bit_rate || o.max_fps != opts.max_fps).unwrap_or(true);
+        if changed {
+            self.stop(serial);
+        }
+    }
+
     pub fn stop_all(&self) {
         for (_, s) in self.sessions.lock().unwrap().drain() {
             s.stop();
@@ -245,7 +267,7 @@ impl SessionManager {
         if let Some(s) = self.get(serial) {
             return Ok(s);
         }
-        let opts = *self.options.lock().unwrap();
+        let opts = self.per_device.lock().unwrap().get(serial).copied().unwrap_or(*self.options.lock().unwrap());
         let session = self.start(serial, opts).await?;
         self.sessions.lock().unwrap().insert(serial.to_string(), session.clone());
         Ok(session)

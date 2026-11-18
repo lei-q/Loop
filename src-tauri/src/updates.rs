@@ -35,6 +35,9 @@ pub struct UpdateState {
     /// gitee | github
     pub source: Option<String>,
     pub progress: Option<f64>,
+    /// Bytes downloaded / total (for "12.3 / 28.0 MB").
+    pub downloaded: Option<u64>,
+    pub total: Option<u64>,
     pub error: Option<String>,
     pub checked_at: Option<i64>,
 }
@@ -46,6 +49,8 @@ pub struct Updates {
     bytes: Mutex<Option<Vec<u8>>>,
     /// The user confirmed: install as soon as Loop is idle.
     confirmed: std::sync::atomic::AtomicBool,
+    /// Set by 取消 while downloading; the download loop stops at the next chunk.
+    cancel: std::sync::atomic::AtomicBool,
 }
 
 impl Updates {
@@ -162,29 +167,54 @@ pub async fn confirm(app: AppHandle) -> Result<(), String> {
     if up.bytes.lock().unwrap().is_some() {
         return Ok(());
     }
+    up.cancel.store(false, std::sync::atomic::Ordering::SeqCst);
     up.set(&app, |s| {
         s.phase = "downloading".into();
         s.progress = Some(0.0);
+        s.downloaded = Some(0);
+        s.total = None;
+        s.error = None;
     });
-    let mut got = 0usize;
+    let mut got = 0u64;
     let a2 = app.clone();
     let u2 = up.clone();
-    let mut last = 0.0;
-    let res = u
-        .download(
-            move |n, total| {
-                got += n;
-                if let Some(t) = total {
-                    let p = got as f64 / t as f64;
-                    if p - last >= 0.02 {
-                        last = p;
-                        u2.set(&a2, |s| s.progress = Some(p));
-                    }
-                }
-            },
-            || {},
-        )
-        .await;
+    let mut last = std::time::Instant::now() - Duration::from_secs(1);
+    // The updater has no cancel hook: race the download against the 取消 flag.
+    let dl = u.download(
+        move |n, total| {
+            got += n as u64;
+            // At most ~5 updates a second (smooth bar, no event flood).
+            if last.elapsed() >= Duration::from_millis(200) || total.is_some_and(|t| got >= t) {
+                last = std::time::Instant::now();
+                u2.set(&a2, |s| {
+                    s.downloaded = Some(got);
+                    s.total = total;
+                    s.progress = total.map(|t| (got as f64 / t.max(1) as f64).min(1.0));
+                });
+            }
+        },
+        || {},
+    );
+    let up3 = up.clone();
+    let cancelled = async move {
+        while !up3.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    };
+    let res = tokio::select! {
+        r = dl => r,
+        _ = cancelled => {
+            up.confirmed.store(false, std::sync::atomic::Ordering::SeqCst);
+            up.set(&app, |s| {
+                s.phase = "available".into();
+                s.progress = None;
+                s.downloaded = None;
+                s.total = None;
+                s.error = None;
+            });
+            return Err("已取消".into());
+        }
+    };
     match res {
         Ok(bytes) => {
             *up.bytes.lock().unwrap() = Some(bytes);
@@ -306,6 +336,22 @@ pub async fn loop_update_check(app: AppHandle) -> Result<UpdateState, String> {
 #[tauri::command]
 pub async fn loop_update_confirm(app: AppHandle) -> Result<(), String> {
     confirm(app).await
+}
+
+/// 取消: stop the download (or drop a finished one that waits for idle).
+#[tauri::command]
+pub fn loop_update_cancel(app: AppHandle) {
+    let up = app.state::<Arc<Updates>>().inner().clone();
+    up.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    up.confirmed.store(false, std::sync::atomic::Ordering::SeqCst);
+    if up.bytes.lock().unwrap().take().is_some() {
+        up.set(&app, |s| {
+            s.phase = "available".into();
+            s.progress = None;
+            s.downloaded = None;
+            s.total = None;
+        });
+    }
 }
 
 #[tauri::command]

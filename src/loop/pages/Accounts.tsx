@@ -4,6 +4,7 @@ import { AccountDetail, AccountView, ago, fans, hhmm, loop, signed, skillTitle, 
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
+import { TakeoverControls } from "../ui/NavBar";
 import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
 
 const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "它在做的事"], ["mem", "人设与记忆"]];
@@ -88,11 +89,12 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
   return (
     <div className="ov">
       <div>
-        <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 252 }}><div className="scr">{phoneSerial && <Screen serial={phoneSerial} interactive={taken} cloud={ctx.phones.find((x) => x.id === a.phoneId)?.cloud} />}</div></div>
+        <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 252 }}><div className="scr">{phoneSerial && <Screen serial={phoneSerial} interactive={taken} cloud={ctx.phones.find((x) => x.id === a.phoneId)?.cloud} quality={ctx.phones.find((x) => x.id === a.phoneId)?.quality} />}</div></div>
         <div className="row2" style={{ marginTop: 10 }}>
           <button className={`btn sm ${taken ? "pri" : "or"}`} onClick={toggle}>{taken ? "交还给 Loop" : "接管"}</button>
           {d.runs.length > 0 && <button className="btn sm" onClick={() => ctx.trace(d.runs[d.runs.length - 1].id)}>看每一步</button>}
         </div>
+        {taken && phoneSerial && <div style={{ marginTop: 8, width: 252 }}><TakeoverControls serial={phoneSerial} cloud={ctx.phones.find((x) => x.id === a.phoneId)?.cloud} /></div>}
         {taken && phoneSerial && <div className="row2" style={{ marginTop: 6 }}><ClipButtons ctx={ctx} serial={phoneSerial} phoneId={a.phoneId} /></div>}
       </div>
       <div style={{ display: "grid", gap: 16, alignContent: "start" }}>

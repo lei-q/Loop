@@ -38,8 +38,10 @@ export function useClipKeys(ctx: Ctx, serial: string | undefined, active: boolea
     if (!serial || !active) return;
     const k = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
+      const el = e.target as HTMLElement;
+      const phoneBox = el?.getAttribute?.("aria-label") === "输入到手机"; // typing into the phone
+      const tag = el?.tagName;
+      if (!phoneBox && (tag === "INPUT" || tag === "TEXTAREA" || el?.isContentEditable)) return;
       if (window.getSelection()?.toString()) return; // copying text from Loop itself
       const key = e.key.toLowerCase();
       if (key === "v") { e.preventDefault(); pasteToPhone(ctx, serial); }

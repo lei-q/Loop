@@ -3,6 +3,8 @@ import { hhmm, loop, RunView, skillTitle } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
+import { TakeoverControls } from "../ui/NavBar";
+import { QualityPicker } from "../ui/Quality";
 import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
 
 const START_H = 6, END_H = 24;
@@ -107,13 +109,16 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
       {p && (
         <>
           <div>
-            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} /></div></div>
+            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
             <div className="row2" style={{ marginTop: 10 }}>
               <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { await loop.takeover(p.id, !taken); ctx.refresh(); }}>{taken ? "交还给 Loop" : "接管"}</button>
               <button className="btn" onClick={() => ctx.addAccount(p.id)}>＋ 在这部手机上添加账号</button>
             </div>
             <div className="row2" style={{ marginTop: 6 }}>
               {taken && <ClipButtons ctx={ctx} serial={p.serial} phoneId={p.id} />}
+            </div>
+            <div style={{ marginTop: 6, width: 300 }}>
+              {taken && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
             </div>
           </div>
           <div className="card" style={{ padding: "14px 16px", alignSelf: "start" }}>
@@ -123,6 +128,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
               <div className="r"><span className="dim">连接</span><span /><span className="mono">{p.serial}</span><span /></div>
               <div className="r"><span className="dim">时区</span><span /><span>{p.timezone}</span><span /></div>
               <div className="r"><span className="dim">休息</span><span /><span>{p.quietFrom}–{p.quietTo}</span><span /></div>
+              <div className="r"><span className="dim">投屏</span><span /><span><QualityPicker ctx={ctx} phone={p} small /></span><span /></div>
               <div className="r"><span className="dim">出口 IP</span><span /><span>{p.exitIp ?? "未检测"}{p.city ? ` · ${p.city}` : ""}</span><span /></div>
               <div className="r"><span className="dim">人设</span><span /><span>{p.persona ?? "—"}</span><span /></div>
               <div className="r"><span className="dim">账号</span><span /><span>{p.accounts.join("、") || "—"}</span><span /></div>

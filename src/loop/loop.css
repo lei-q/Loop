@@ -17,8 +17,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 
 /* title bar */
 .tb { display: flex; align-items: center; gap: 12px; padding: 0 14px 0 84px; border-bottom: 1px solid var(--line); cursor: default; }
-.tb .logo { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.tb .status { flex: 1; text-align: center; color: var(--fg3); font-size: 12.5px; }
+.tb .logo { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; }
+.tb { position: relative; }
+.tb .status { flex: 1; display: flex; justify-content: center; align-items: center; gap: 9px; font-size: 12px; color: var(--fg2); white-space: nowrap; }
 .tb .status b { color: var(--fg2); font-weight: 500; }
 
 .kbd { font-family: var(--mono); font-size: 10.5px; color: var(--fg3); border: 1px solid var(--line2); border-radius: 5px; padding: 0 5px; margin-left: 6px; }
@@ -39,21 +40,32 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .main { min-width: 0; min-height: 0; overflow: auto; }
 .page { padding: 22px 28px 30px; }
 
-/* phone dock */
-.dock { border-left: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 12px 0; overflow-y: auto; }
-.dock .ph { cursor: pointer; display: grid; justify-items: center; gap: 4px; position: relative; background: none; border: 0; padding: 0; }
-.dock .mini { width: 46px; height: 96px; border-radius: 9px; overflow: hidden; background: #000; box-shadow: inset 0 0 0 1.5px #2b2a26; }
-.dock .lbl { font-size: 10px; color: var(--fg3); font-family: var(--mono); display: flex; gap: 4px; align-items: center; }
-.dock .ph .pd { position: absolute; top: -3px; right: -3px; }
+/* phone dock (prototype #dock / .dk) */
+.dock { border-left: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; overflow-y: auto; }
+.dock .lb { font-size: 11px; color: var(--fg3); }
+.dock .ph { width: 60px; display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; position: relative; background: none; border: 0; padding: 0; color: inherit; }
+.dock .mini { width: 46px; height: 96px; border-radius: 7px; background: #050505; padding: 2px; box-shadow: inset 0 0 0 1px #2b2a26; position: relative; overflow: hidden; transition: .2s; }
+.dock .ph:hover .mini { box-shadow: inset 0 0 0 1px var(--fg3), 0 0 0 2px var(--line2); }
+.dock .ph.on .mini { box-shadow: 0 0 0 2px var(--fg); }
+.dock .ph.need .mini { box-shadow: 0 0 0 2px var(--orange); }
+.dock .lbl { font-size: 10.5px; display: flex; align-items: center; gap: 4px; color: var(--fg2); }
+.dock .lbl b { font-weight: 600; }
+/* status dot on the thumbnail's top-right corner */
+.dock .st2 { position: absolute; top: -4px; right: -2px; width: 10px; height: 10px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 2px var(--bg); }
+.dock .ph.need .st2 { background: var(--orange); animation: pulse 1.2s infinite; }
+.dock .ph.bad .st2 { background: var(--red); animation: pulseR 1.2s infinite; }
+.dock .add .mini { background: transparent; border: 1.5px dashed var(--line2); box-shadow: none; display: grid; place-items: center; color: var(--fg3); font-size: 20px; }
 
 /* bits */
-.pd { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: var(--mint); flex: none; }
-.pd.need { background: var(--orange); animation: pulse 1.2s infinite; }
-.pd.bad { background: var(--red); animation: pulse 1.2s infinite; }
-.pd.rest { background: var(--fg4); }
-.pd.ok { animation: pulse 2s infinite; }
-@keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
-@media (prefers-reduced-motion: reduce) { .pd { animation: none !important; } }
+/* status dots (prototype .pd): a steady dot with a ring that spreads out and fades */
+.pd { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: var(--mint); animation: pulseM 2s infinite; flex: none; }
+.pd.need, .pd.or { background: var(--orange); animation: pulse 1.2s infinite; }
+.pd.bad, .pd.rd { background: var(--red); animation: pulseR 1.2s infinite; }
+.pd.rest { background: var(--fg4); animation: none; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,90,31,.55) } 100% { box-shadow: 0 0 0 8px rgba(255,90,31,0) } }
+@keyframes pulseR { 0% { box-shadow: 0 0 0 0 rgba(240,96,93,.6) } 100% { box-shadow: 0 0 0 8px rgba(240,96,93,0) } }
+@keyframes pulseM { 0% { box-shadow: 0 0 0 0 rgba(127,224,181,.5) } 100% { box-shadow: 0 0 0 6px rgba(127,224,181,0) } }
+@media (prefers-reduced-motion: reduce) { .pd, .dock .st2 { animation: none !important; } }
 .rg { font-size: 9px; font-weight: 600; padding: 0 4px; border-radius: 4px; }
 .rg.cn { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 .rg.gl { color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
@@ -446,3 +458,21 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .fi .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fi .nm small { display: block; font-size: 11px; color: var(--fg3); }
 .phone.drop { box-shadow: 0 0 0 3px var(--mint) !important; }
+.upd-prog { display: grid; gap: 8px; }
+.upd-prog .bar { height: 6px; border-radius: 3px; background: var(--panel3); overflow: hidden; position: relative; }
+.upd-prog .bar > div { height: 100%; background: var(--mint); border-radius: 3px; transition: width .25s linear; }
+.upd-prog .bar > div.ind { width: 30%; position: absolute; animation: indet 1.2s ease-in-out infinite; }
+@keyframes indet { 0% { left: -30% } 100% { left: 100% } }
+.upd-prog .meta { display: flex; gap: 12px; align-items: center; font-size: 12px; }
+.upd-prog .meta b { font-weight: 500; font-size: 13px; }
+.tb-prog { display: inline-block; width: 46px; height: 3px; border-radius: 2px; background: var(--panel3); overflow: hidden; margin-left: 6px; vertical-align: middle; }
+.tb-prog i { display: block; height: 100%; background: var(--mint); transition: width .25s linear; }
+/* takeover toolbar: 返回 / 主页 / 多任务 / 音量 / 键盘 */
+.navbar { display: flex; align-items: center; justify-content: center; gap: 2px; padding: 4px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); }
+.navb { width: 36px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--fg2); background: none; border: 0; cursor: pointer; }
+.navb:hover { background: var(--panel3); color: var(--fg); }
+.navb.on { color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); }
+.navbar .sep { width: 1px; height: 18px; background: var(--line2); margin: 0 4px; }
+.seg.seg-sm { padding: 2px; border-radius: 8px; }
+.seg.seg-sm button { padding: 2px 8px; font-size: 11px; border-radius: 6px; }
+.rail .it .rdot { position: absolute; top: 9px; right: 13px; width: 8px; height: 8px; border-radius: 50%; background: var(--orange); animation: pulse 1.2s infinite; }
