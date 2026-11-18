@@ -44,14 +44,14 @@ gh secret set RELEASES_TOKEN -R lei-q/Loop
 **3. Gitee**：
 - 新建**公开**仓库 `callfans/loop-releases`，勾选「使用 Readme 文件初始化」（要有 master 分支）。
 - 在 `callfans/Loop` 开通 Gitee Go 流水线，它会读取 `.workflow/release.yml`。
-- 流水线的环境变量里添加私密变量 `GITEE_TOKEN`：Gitee → 设置 → 私人令牌，勾选 `projects`。
+- 流水线的环境变量里添加私密变量 `LOOP_GITEE_TOKEN`（Gitee 不允许变量名以 `GITEE_` 开头）：Gitee → 设置 → 私人令牌，勾选 `projects`。
 
 ## 手动补发到 Gitee
 
 流水线失败或想重新搬运时，在本机：
 
 ```bash
-GITEE_TOKEN=你的令牌 node scripts/gitee-release.mjs v0.2.0
+LOOP_GITEE_TOKEN=你的令牌 node scripts/gitee-release.mjs v0.2.0
 ```
 
 已经上传过的文件会跳过。

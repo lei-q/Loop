@@ -1,6 +1,6 @@
 // Gitee side of a release: copy the GitHub release of a tag to Gitee, for users in China.
 //
-//   GITEE_TOKEN=… node scripts/gitee-release.mjs [tag]
+//   LOOP_GITEE_TOKEN=… node scripts/gitee-release.mjs [tag]
 //
 // 1. Waits until lei-q/loop-releases (public, on GitHub) has the release for the tag — the
 //    GitHub Actions build takes ~30 min after the tag is pushed.
@@ -14,12 +14,12 @@ import { execSync } from "node:child_process";
 const GH_REPO = "lei-q/loop-releases";
 const GITEE_REPO = process.env.GITEE_RELEASES_REPO || "callfans/loop-releases";
 const BRANCH = process.env.GITEE_RELEASES_BRANCH || "master";
-const TOKEN = process.env.GITEE_TOKEN;
+const TOKEN = process.env.LOOP_GITEE_TOKEN || process.env.GITEE_TOKEN;
 const WAIT_MIN = Number(process.env.WAIT_MINUTES || 90);
 const API = "https://gitee.com/api/v5";
 
 if (!TOKEN) {
-  console.error("GITEE_TOKEN is not set (Gitee 私人令牌, with projects scope)");
+  console.error("LOOP_GITEE_TOKEN is not set (Gitee 私人令牌, with projects scope; the variable name cannot start with GITEE_)");
   process.exit(1);
 }
 
