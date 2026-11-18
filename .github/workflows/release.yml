@@ -158,10 +158,12 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish to lei-q/loop-releases
+    name: Publish release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -192,12 +194,27 @@ jobs:
           cat notes.md
       - name: latest.json (update manifest)
         run: |
+          # Update packages exist only when TAURI_SIGNING_PRIVATE_KEY is set. Without them the
+          # installers are still published, but installed copies of Loop won't auto-update.
+          if ! ls out/*.sig >/dev/null 2>&1; then
+            echo "::warning::No signed update packages (TAURI_SIGNING_PRIVATE_KEY not set): publishing installers without latest.json"
+            exit 0
+          fi
           v="${GITHUB_REF_NAME#v}"
           node scripts/latest-json.mjs out "$v" "https://github.com/lei-q/loop-releases/releases/download/${GITHUB_REF_NAME}" changes.md > out/latest.json
           cat out/latest.json
       - name: Publish
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then echo "::error::RELEASES_TOKEN not set"; exit 1; fi
-          gh release create "$GITHUB_REF_NAME" out/* -R lei-q/loop-releases --title "Loop ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          title="Loop ${GITHUB_REF_NAME#v}"
+          if [ -n "$RELEASES_TOKEN" ]; then
+            # Public release repo: what users and the in-app updater download from.
+            GH_TOKEN="$RELEASES_TOKEN" gh release create "$GITHUB_REF_NAME" out/* -R lei-q/loop-releases --title "$title" --notes-file notes.md
+          else
+            # No token for the public repo yet: keep the installers on this (private) repo's
+            # release page so they can still be downloaded.
+            echo "::warning::RELEASES_TOKEN not set: publishing to ${GITHUB_REPOSITORY} instead of lei-q/loop-releases"
+            GH_TOKEN="$GITHUB_TOKEN" gh release create "$GITHUB_REF_NAME" out/* -R "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md
+          fi
