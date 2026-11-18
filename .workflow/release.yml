@@ -32,4 +32,7 @@ stages:
         commands:
           - node --version
           - echo "tag ${GITEE_BRANCH} ${GITEE_REF}"
+          # 通用变量要在这里显式引用才会交给脚本；下面只列变量名（不打值）方便排查
+          - env | cut -d= -f1 | grep -iE 'loop|token|gitee' | sort || true
+          - export LOOP_GITEE_TOKEN="${LOOP_GITEE_TOKEN}"
           - WAIT_MINUTES=120 node scripts/gitee-release.mjs
