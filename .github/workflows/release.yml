@@ -36,21 +36,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS arm64
+          # Both Mac targets in one job: GitHub starts at most one Mac runner per account, so a
+          # second concurrent Mac job gets cancelled (Apple Silicon cross-compiles x64 fine).
+          - name: macOS
             os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - name: macOS x64
-            os: macos-latest
-            target: x86_64-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: app,dmg
           - name: Windows x64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             bundles: nsis,msi
           - name: Windows arm64
             os: windows-latest
-            target: aarch64-pc-windows-msvc
+            targets: aarch64-pc-windows-msvc
             bundles: nsis # WiX (msi) cannot build ARM64 installers
     runs-on: ${{ matrix.os }}
     defaults:
@@ -61,10 +59,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.name }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -81,7 +79,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build model process (loop-agent)
-        run: sh scripts/build-agent.sh ${{ matrix.target }}
+        run: for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do sh scripts/build-agent.sh "$t" || exit 1; done
 
       - name: Version from tag
         id: version
@@ -124,17 +122,20 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set: building installers without update packages"
             node -e "const f=process.argv[1],c=require(f);c.bundle={createUpdaterArtifacts:false};require('fs').writeFileSync(f,JSON.stringify(c))" "$cfg"
           fi
-          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "$cfg" --ci
+          for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
+            pnpm tauri build --target "$t" --bundles ${{ matrix.bundles }} --config "$cfg" --ci || exit 1
+          done
 
       - name: Collect installers
         run: |
           v=${{ steps.version.outputs.version }}
-          d=target/${{ matrix.target }}/release/bundle
           mkdir -p out
           # Update package (+ .sig) per platform: the .app.tar.gz on mac, the NSIS installer on
           # Windows. Names: Loop_<platform>.<ext>, platform as in latest.json.
           upd() { [ -f "$1.sig" ] && { cp "$1" "out/$2"; cp "$1.sig" "out/$2.sig"; } || true; }
-          case "${{ matrix.target }}" in
+          for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
+          d=target/$t/release/bundle
+          case "$t" in
             aarch64-apple-darwin)
               cp "$d"/dmg/*.dmg "out/Loop_${v}_macos_arm64.dmg"
               upd "$(ls "$d"/macos/*.app.tar.gz 2>/dev/null | head -1)" "Loop_darwin-aarch64.app.tar.gz" ;;
@@ -149,11 +150,12 @@ jobs:
               cp "$d"/nsis/*.exe "out/Loop_${v}_windows_arm64-setup.exe"
               upd "$(ls "$d"/nsis/*.exe | head -1)" "Loop_windows-aarch64-setup.exe" ;;
           esac
+          done
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Loop-${{ matrix.target }}
+          name: Loop-${{ matrix.name }}
           path: out/*
           if-no-files-found: error
 
