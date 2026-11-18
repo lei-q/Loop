@@ -1,0 +1,18 @@
+name: probe gitee upload
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    env:
+      T: ${{ secrets.LOOP_GITEE_TOKEN }}
+    steps:
+      - name: probe
+        run: |
+          B=https://gitee.com/api/v5/repos/callfans/loop-releases/releases/1324358/attach_files
+          for mb in 1 8 30; do
+            head -c $((mb*1048576)) /dev/urandom > probe$mb.bin
+            curl -s --max-time 150 -o resp.json -w "upload ${mb}MB: %{speed_upload} B/s code %{http_code} time %{time_total}s\n" -F access_token=$T -F file=@probe$mb.bin $B || echo "upload ${mb}MB: curl exit $?"
+            id=$(python3 -c "import json;print(json.load(open('resp.json')).get('id',''))" 2>/dev/null || true)
+            [ -n "$id" ] && curl -s -o /dev/null -w "cleanup %{http_code}\n" -X DELETE "$B/$id?access_token=$T"
+          done
+          curl -s --max-time 20 -o /dev/null -w "ping gitee %{time_total}s\n" https://gitee.com
