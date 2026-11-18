@@ -14,6 +14,10 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [region, setRegion] = useState("cn");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"own" | "cloud">("own");
+  const [code, setCode] = useState("");
+  const [cloudOk, setCloudOk] = useState<boolean | null>(null);
+  useEffect(() => { loop.cloudStatus().then((s) => setCloudOk(s.configured)).catch(() => setCloudOk(false)); }, []);
   const known = ctx.phones.map((p) => p.serial);
   const scan = () => loop.listDevices().then((d) => {
     const fresh = d.filter((x) => x.online && !known.includes(x.serial));
@@ -25,7 +29,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const go = async () => {
     setBusy(true);
     try {
-      const id = await loop.addPhone(target, region, name);
+      const id = mode === "cloud" ? await loop.addCloudPhone(code.trim(), region, name) : await loop.addPhone(target, region, name);
       ctx.toast(`已添加手机 ${name || id} · 接着在它上面登录小红书、添加账号`);
       ctx.refresh();
       onClose();
@@ -42,7 +46,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       foot={<>
         <span className="nt">区域添加后不可更改：它决定了时区、作息和能用的 App</span><span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
-        <button className="btn pri" disabled={!target || busy} onClick={go}>{busy ? "连接中…" : "添加"}</button>
+        <button className="btn pri" disabled={(mode === "own" ? !target : !code.trim() || !cloudOk) || busy} onClick={go}>{busy ? (mode === "cloud" ? "建立隧道中…" : "连接中…") : "添加"}</button>
       </>}
     >
       <div className="step">
@@ -56,6 +60,18 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
           ))}
         </div>
       </div>
+      <div className="seg" style={{ alignSelf: "flex-start" }}>
+        <button className={mode === "own" ? "on" : ""} onClick={() => setMode("own")}>自有手机</button>
+        <button className={mode === "cloud" ? "on" : ""} onClick={() => setMode("cloud")}>云机（vmaos）</button>
+      </div>
+      {mode === "cloud" ? (
+        <div className="step">
+          <div className="lab">2 · 云机编号<small>在云机平台「资产 · 云机」里能看到，例如 P10001</small></div>
+          {cloudOk === false && <div className="dirn" style={{ background: "color-mix(in srgb, var(--orange) 10%, var(--panel2))" }}><span>还没填云机的 AK / SK：先到「设置 → 云机」里填好。</span><button className="btn sm" onClick={() => { onClose(); ctx.go({ page: "settings" }); }}>去设置</button></div>}
+          <input className="tin" value={code} onChange={(e) => setCode(e.target.value)} placeholder="云机编号" />
+          <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>Loop 会为它建 ADB 会话和 SSH 隧道（每次最长 2 天，到期自动续建），然后像自有手机一样跑技能；画面走 WebRTC。</div>
+        </div>
+      ) : (
       <div className="step">
         <div className="lab">2 · 选手机<small>连在这台电脑上、还没添加的</small><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={scan}>重新查找</button></div>
         <div className="pick">
@@ -68,6 +84,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         </div>
         <input className="tin" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="或填 WiFi / 云手机的 adb 地址，例如 192.168.1.23:5555" />
       </div>
+      )}
       <div className="step">
         <div className="lab">3 · 叫它什么<small>选填，例如「运营机 B」</small></div>
         <input className="tin" value={name} onChange={(e) => setName(e.target.value)} placeholder="手机名字" />

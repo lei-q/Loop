@@ -1,6 +1,6 @@
 # 云机（vmaos）接入 · 调研记录
 
-> 状态：调研中。下面是不登录就能确认的部分；ADB 的 SSH 隧道参数和 WebRTC SDK 的包名要登录后的文档才有。
+> 状态：已接入（2026-11-18），待用真实 AK/SK 实测。文档：用户整理的 `vmaos-openapi-接口文档.md`；SDK：`@vmaos/webrtc-sdk` 0.3.2。
 
 ## 已确认（来自 cloud.vmaos.com 前端代码里的接入说明）
 
@@ -25,3 +25,8 @@
 - 添加手机 → 云机：列出租户下的云机，选一台。
 - ADB：Loop 建 ADB 会话 → 本机起 SSH 本地端口转发 → `adb connect 127.0.0.1:<port>` → 和自有手机一样跑技能、读界面。会话到期前自动续期。
 - 画面：云机用 WebRTC SDK（票据由 Rust 侧签名获取），替代 scrcpy；接管、剪贴板走 SDK 的通道。
+
+## 实现（2026-11-18）
+- `crates/loop-device/src/vmaos.rs`：HMAC-SHA-256 签名（Canonical Request 九行，SK 为 BASE64URL 32 字节）、`connection-ticket`、34001 创建 / 34003 停止 / `adb-sessions/info`，SSH 隧道（系统 OpenSSH，密码走 SSH_ASKPASS 环境变量不落盘，网关 Ed25519 公钥钉在私有 known_hosts）。
+- 引擎每轮看门狗检查云机隧道，断了重建会话并 `adb connect 127.0.0.1:<port>`，更新手机的 adb 地址。
+- 界面：设置 → 云机填 AK/SK（写 `.env`，权限 600）；添加一部手机 → 云机（填编号）。云机的大画面（画中画、概况、设备）走 WebRTC SDK，未接管时不可操作；右侧缩略图走 adb 隧道。

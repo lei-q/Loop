@@ -182,6 +182,22 @@ pub fn assign(store: &Store, account_id: &str, skill_id: &str, schedule: &str, t
     Ok(id)
 }
 
+/// Register a vmaos cloud phone. Its id is `vmaos:<code>`; the adb endpoint is filled in by
+/// the tunnel (`127.0.0.1:<port>`).
+pub fn add_cloud_phone(store: &Store, code: &str, region: &str, name: &str) -> Result<String> {
+    anyhow::ensure!(region == "cn" || region == "gl", "区域只能是国内或海外");
+    let code = code.trim();
+    anyhow::ensure!(!code.is_empty() && code.len() <= 64, "需要云机编号");
+    let id = format!("vmaos:{code}");
+    let tz = if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" };
+    let n = store.conn().execute(
+        "INSERT OR IGNORE INTO phone(id, name, region, endpoint, timezone, provider, env) VALUES (?1, ?2, ?3, ?4, ?5, 'vmaos', ?6)",
+        params![id, if name.trim().is_empty() { code } else { name.trim() }, region, format!("cloud:vmaos:{code}"), tz, serde_json::json!({ "phoneCode": code }).to_string()],
+    )?;
+    anyhow::ensure!(n == 1, "这台云机已经添加过了");
+    Ok(id)
+}
+
 /// Register a phone (adb serial / address) without an account yet.
 pub fn add_phone(store: &Store, serial: &str, region: &str, name: &str, model: Option<&str>) -> Result<()> {
     anyhow::ensure!(region == "cn" || region == "gl", "区域只能是国内或海外");

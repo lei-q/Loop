@@ -12,4 +12,5 @@ pub mod device;
 pub mod h264;
 pub mod scrcpy;
 pub mod uitree;
+pub mod vmaos;
 pub mod ws;

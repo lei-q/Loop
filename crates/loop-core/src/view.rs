@@ -26,6 +26,8 @@ pub struct PhoneView {
     pub running: Option<String>,
     pub next: Option<String>,
     pub needs_you: i64,
+    /// Cloud phone code (vmaos) — its screen comes over WebRTC, not scrcpy.
+    pub cloud: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,7 +141,8 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
            (SELECT group_concat(handle, '、') FROM account a WHERE a.phone_id = p.id),
            (SELECT skill_id FROM run WHERE phone_id = p.id AND status = 'running' LIMIT 1),
            (SELECT skill_id || '|' || coalesce(planned_at, 0) FROM run WHERE phone_id = p.id AND status IN ('queued','yielded') ORDER BY planned_at LIMIT 1),
-           (SELECT count(*) FROM ask WHERE phone_id = p.id AND status = 'open')
+           (SELECT count(*) FROM ask WHERE phone_id = p.id AND status = 'open'),
+           p.provider, p.env
          FROM phone p LEFT JOIN persona pe ON pe.id = p.persona_id ORDER BY p.created_at",
     )?;
     let rows = st.query_map([], |r| {
@@ -160,6 +163,10 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
             running: r.get::<_, Option<String>>(11)?.map(|s| skill_title(&s).to_string()),
             next: next.map(|n| skill_title(n.split('|').next().unwrap_or("")).to_string()),
             needs_you: r.get(13)?,
+            cloud: match r.get::<_, Option<String>>(14)?.as_deref() {
+                Some("vmaos") => serde_json::from_str::<Value>(&r.get::<_, String>(15)?).ok().and_then(|e| e["phoneCode"].as_str().map(String::from)),
+                _ => None,
+            },
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -401,4 +408,26 @@ mod tests {
         close_ask(&s, "k1", false).unwrap();
         assert_eq!(asks(&s).unwrap().len(), 1);
     }
+}
+
+/// Cloud phones: (phone id, provider phone code). Endpoint `cloud:vmaos:<code>`.
+pub fn cloud_phones(store: &Store) -> Result<Vec<(String, String)>> {
+    let c = store.conn();
+    let mut st = c.prepare("SELECT id, env FROM phone WHERE provider = 'vmaos'")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = vec![];
+    for r in rows {
+        let (id, env) = r?;
+        let env: Value = serde_json::from_str(&env).unwrap_or(Value::Null);
+        if let Some(code) = env["phoneCode"].as_str() {
+            out.push((id, code.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// Point a cloud phone at its current adb serial (the local tunnel port changes per tunnel).
+pub fn set_phone_serial(store: &Store, phone_id: &str, serial: &str) -> Result<()> {
+    store.conn().execute("UPDATE phone SET endpoint=?2, status='online' WHERE id=?1", params![phone_id, format!("adb:{serial}")])?;
+    Ok(())
 }

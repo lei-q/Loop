@@ -82,6 +82,8 @@ impl Paths {
 }
 
 pub struct Engine {
+    /// SSH tunnels to cloud phones (vmaos), one per phone, kept adb-connected.
+    pub tunnels: Arc<loop_device::vmaos::Tunnels>,
     pub health: Mutex<Health>,
     pub store: Arc<Store>,
     pub orch: Arc<Orchestrator<AgentSlot>>,
@@ -120,7 +122,7 @@ impl Engine {
         let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: None, ..Default::default() };
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
-        let engine = Arc::new(Engine { health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -146,9 +148,42 @@ impl Engine {
                     backoff = 5;
                 }
                 e.reconnect_phones().await;
+                e.ensure_cloud_phones().await;
             }
         });
         engine
+    }
+
+    /// vmaos OpenAPI client from `.env` (LOOP_VMAOS_AK / LOOP_VMAOS_SK), if configured.
+    pub fn vmaos(&self) -> anyhow::Result<loop_device::vmaos::Client> {
+        let env = read_env_file(&self.paths.env);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(|| std::env::var(k).ok()).filter(|v| !v.is_empty());
+        let (Some(ak), Some(sk)) = (get("LOOP_VMAOS_AK"), get("LOOP_VMAOS_SK")) else {
+            anyhow::bail!("还没填云机的 AK / SK（设置 → 云机）");
+        };
+        loop_device::vmaos::Client::new(loop_device::vmaos::Credentials {
+            access_key: ak,
+            secret_key: sk,
+            base_url: get("LOOP_VMAOS_URL").unwrap_or_else(|| loop_device::vmaos::BASE_URL.into()),
+        })
+    }
+
+    /// Bring every cloud phone's tunnel up (or back up) and point its phone row at the
+    /// current adb serial `127.0.0.1:<port>`.
+    pub async fn ensure_cloud_phones(&self) {
+        let rows: Vec<(String, String)> = loop_core::view::cloud_phones(&self.store).unwrap_or_default();
+        if rows.is_empty() {
+            return;
+        }
+        let Ok(client) = self.vmaos() else { return };
+        for (phone_id, code) in rows {
+            match self.tunnels.ensure(&client, &code).await {
+                Ok(serial) => {
+                    let _ = loop_core::view::set_phone_serial(&self.store, &phone_id, &serial);
+                }
+                Err(e) => log::warn!("cloud phone {code}: {e:#}"),
+            }
+        }
     }
 
     /// `adb connect` every network phone that is not online (WiFi / cloud phones drop).

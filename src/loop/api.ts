@@ -9,6 +9,8 @@ export interface AccountView {
 export interface PhoneView {
   id: string; name: string; region: "cn" | "gl"; serial: string; city: string | null; exitIp: string | null; timezone: string;
   quietFrom: string; quietTo: string; persona: string | null; accounts: string[]; running: string | null; next: string | null; needsYou: number;
+  /** vmaos cloud phone code; its big screen comes over WebRTC */
+  cloud?: string | null;
 }
 export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
 export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
@@ -42,6 +44,11 @@ export interface MessageView { id: string; role: "user" | "loop"; text: string; 
 export interface PhoneFile { path: string; name: string; size: number; modified: number; kind: "image" | "video" | "doc" }
 
 export const loop = {
+  cloudStatus: () => invoke<{ configured: boolean; accessKey: string; envPath: string }>("loop_cloud_status"),
+  setCloudKeys: (accessKey: string, secretKey: string) => invoke("loop_set_cloud_keys", { accessKey, secretKey }),
+  addCloudPhone: (phoneCode: string, region: string, name: string) => invoke<string>("loop_add_cloud_phone", { phoneCode, region, name }),
+  cloudTicket: (phoneCode: string) => invoke<{ signalServerUrl: string; roomId: string; token: string; turnServerUris?: string[]; expiresAt?: string }>("loop_cloud_ticket", { phoneCode }),
+  closeCloudPhone: (phoneCode: string) => invoke("loop_close_cloud_phone", { phoneCode }),
   filesToPhone: (serial: string, files: string[]) => invoke<string[]>("loop_files_to_phone", { serial, files }),
   phoneFiles: (serial: string) => invoke<PhoneFile[]>("loop_phone_files", { serial }),
   filesFromPhone: (serial: string, paths: string[]) => invoke<string[]>("loop_files_from_phone", { serial, paths }),

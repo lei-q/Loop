@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { control, ControlMsg } from "../../lib/api";
 import { FeedState, reconnect, watch } from "../../lib/hub";
+import { CloudScreen } from "./CloudScreen";
 
 /**
  * Live phone screen. `interactive` sends touches (only while the user has taken over —
  * otherwise the screen is a picture: watching never interferes with Loop).
  */
-export function Screen({ serial, interactive = false, thumb = 0 }: { serial: string; interactive?: boolean; thumb?: number }) {
+export function Screen(props: { serial: string; interactive?: boolean; thumb?: number; cloud?: string | null }) {
+  // Cloud phones show their big screen over WebRTC; thumbnails use the adb tunnel like any phone.
+  if (props.cloud && !props.thumb) return <CloudScreen code={props.cloud} interactive={props.interactive} />;
+  return <AdbScreen {...props} />;
+}
+
+function AdbScreen({ serial, interactive = false, thumb = 0 }: { serial: string; interactive?: boolean; thumb?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [state, setState] = useState<FeedState>("connecting");
   const [msg, setMsg] = useState<string | undefined>();

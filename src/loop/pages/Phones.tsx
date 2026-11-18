@@ -107,7 +107,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
       {p && (
         <>
           <div>
-            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} /></div></div>
+            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} /></div></div>
             <div className="row2" style={{ marginTop: 10 }}>
               <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { await loop.takeover(p.id, !taken); ctx.refresh(); }}>{taken ? "交还给 Loop" : "接管"}</button>
               <button className="btn" onClick={() => ctx.addAccount(p.id)}>＋ 在这部手机上添加账号</button>

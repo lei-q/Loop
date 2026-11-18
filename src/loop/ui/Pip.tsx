@@ -35,7 +35,7 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
         <span style={{ flex: 1 }} />
         <button className="btn sm gh" onClick={onClose}>✕</button>
       </div>
-      <div className={`phone ${taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} /></div></div>
+      <div className={`phone ${taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} /></div></div>
       <div className="ft">
         <div className="say">
           {taken ? "你在接管：直接在画面上点和滑，右键返回；⌘V 粘贴到手机，⌘C 复制回电脑。完成后交还。" : p.running ? `正在${p.running}` : p.next ? `接下来：${p.next}` : "空闲"}

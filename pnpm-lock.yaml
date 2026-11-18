@@ -26,6 +26,9 @@ importers:
       '@tauri-apps/plugin-updater':
         specifier: ^2.14.1
         version: 2.14.1
+      '@vmaos/webrtc-sdk':
+        specifier: 0.3.2
+        version: 0.3.2
       react:
         specifier: ^19.1.0
         version: 19.3.1
@@ -298,12 +301,18 @@ packages:
       oxc-transform-react:
         optional: true
 
+  '@vmaos/webrtc-sdk@0.3.2':
+    resolution: {integrity: sha512-x1tlHJBR407uJOAGE2Ijp4pprHl6eH4VNLYhIUgvj8iXfI6Lp3sSrBnxPw9u2tKrupC6rXkOlyRQSPp2Dh0Bzw==}
+
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
 
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  eventemitter3@5.0.1:
+    resolution: {integrity: sha512-GWkBvjiSZK87ELrYOSESUYeVIc9mvLLf/nXalMOS5dYrgZq9o5OVkbZAVM06CVxYsCwH9BDZFPlQTlPA1j4ahA==}
 
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
@@ -653,9 +662,15 @@ snapshots:
       '@rolldown/pluginutils': 1.1.1
       vite: 8.3.8
 
+  '@vmaos/webrtc-sdk@0.3.2':
+    dependencies:
+      eventemitter3: 5.0.1
+
   csstype@3.2.3: {}
 
   detect-libc@2.1.2: {}
+
+  eventemitter3@5.0.1: {}
 
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
