@@ -1,0 +1,290 @@
+//! 设置: which model does what (provider, protocol, key, model, price, JSON mode), the model
+//! lists of built-in providers, and the cloud-phone AK/SK — all in `~/.loop/settings.json`.
+//! Keys go in and never come back out: the UI only sees whether one is set and a masked hint.
+
+use crate::AppState;
+use loop_core::settings::{self, Price, Provider, Route, Settings, BUILTINS, CAPS};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::State;
+
+type R<T> = Result<T, String>;
+fn e(x: impl std::fmt::Display) -> String {
+    x.to_string()
+}
+
+fn view(s: &Settings, path: &std::path::Path) -> Value {
+    let caps: Vec<Value> = CAPS
+        .iter()
+        .map(|(id, label, hint, vision)| {
+            json!({ "id": id, "label": label, "hint": hint, "vision": vision, "route": s.models.get(*id), "configured": s.configured(id) })
+        })
+        .collect();
+    let providers: serde_json::Map<String, Value> = s
+        .providers
+        .iter()
+        .map(|(id, p)| {
+            (id.clone(), json!({ "name": p.name, "baseUrl": p.base_url, "builtin": p.builtin, "auth": p.auth, "keySet": !p.api_key.is_empty(), "keyHint": settings::mask(&p.api_key) }))
+        })
+        .collect();
+    let catalog: Vec<Value> = BUILTINS
+        .iter()
+        .map(|b| json!({ "id": b.id, "name": b.name, "baseUrl": b.base_url, "protocol": b.protocol, "json": b.json, "modelsUrl": b.models_url, "keyUrl": b.key_url, "note": b.note }))
+        .collect();
+    json!({
+        "path": path.display().to_string(),
+        "usdCny": s.usd_cny,
+        "caps": caps,
+        "providers": providers,
+        "catalog": catalog,
+        "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
+    })
+}
+
+#[tauri::command]
+pub fn loop_settings(state: State<'_, AppState>) -> R<Value> {
+    let p = &state.engine.paths.settings;
+    Ok(view(&state.engine.settings(), p))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInput {
+    id: String,
+    name: String,
+    base_url: String,
+    /// None or "" = keep the saved key.
+    api_key: Option<String>,
+    #[serde(default)]
+    builtin: String,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Save one capability's model and its provider (key optional: blank keeps the saved one).
+#[tauri::command]
+pub fn loop_save_model(state: State<'_, AppState>, cap: String, route: Route, provider: ProviderInput) -> R<Value> {
+    if !CAPS.iter().any(|(id, ..)| *id == cap) {
+        return Err(format!("没有「{cap}」这项"));
+    }
+    if !valid_id(&provider.id) || route.provider != provider.id {
+        return Err("Provider 名字只能用小写字母、数字、- 和 _".into());
+    }
+    if route.model.trim().is_empty() {
+        return Err("还没填模型".into());
+    }
+    if !matches!(route.protocol.as_str(), "openai" | "anthropic") {
+        return Err("Protocol 只能是 openai 或 anthropic".into());
+    }
+    if !matches!(route.json.as_str(), "object" | "schema" | "none") {
+        return Err("Json 只能是 object、schema 或 none".into());
+    }
+    let pr = route.price;
+    if [pr.input, pr.cached_input, pr.output].iter().any(|n| !n.is_finite() || *n < 0.0) {
+        return Err("价格要填 0 或正数".into());
+    }
+    let base = provider.base_url.trim().trim_end_matches('/').to_string();
+    if !base.is_empty() && !(base.starts_with("https://") || base.starts_with("http://")) {
+        return Err("接口地址要以 https:// 开头".into());
+    }
+    if base.is_empty() && route.protocol != "anthropic" {
+        return Err("还没填接口地址（Base URL）".into());
+    }
+    let path = state.engine.paths.settings.clone();
+    let mut s = state.engine.settings();
+    let old = s.providers.remove(&provider.id).unwrap_or_default();
+    let key = provider.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).unwrap_or(old.api_key.clone());
+    s.providers.insert(
+        provider.id.clone(),
+        Provider {
+            name: if provider.name.trim().is_empty() { provider.id.clone() } else { provider.name.trim().into() },
+            base_url: base,
+            api_key: key,
+            builtin: provider.builtin,
+            ..old
+        },
+    );
+    s.models.insert(cap, Route { model: route.model.trim().into(), ..route });
+    settings::save(&path, &s).map_err(e)?;
+    Ok(view(&s, &path))
+}
+
+/// USD → CNY rate for prices listed in dollars.
+#[tauri::command]
+pub fn loop_set_usd_cny(state: State<'_, AppState>, rate: f64) -> R<Value> {
+    if !(rate.is_finite() && rate > 0.0 && rate < 100.0) {
+        return Err("汇率不对".into());
+    }
+    let path = state.engine.paths.settings.clone();
+    let mut s = state.engine.settings();
+    s.usd_cny = rate;
+    settings::save(&path, &s).map_err(e)?;
+    Ok(view(&s, &path))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    id: String,
+    /// Protocol the provider says this model speaks (Loop 官方), if it says.
+    protocol: Option<String>,
+    /// CNY / 1M tokens, from the provider's list or Loop's reference table.
+    price: Option<Price>,
+    /// "list" (from the provider) | "ref" (Loop's reference price)
+    price_from: Option<&'static str>,
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// Prices in a model list entry, in CNY / 1M tokens. Understands Loop 官方
+/// (`pricing.input_per_million`, USD) and OpenRouter-style (`pricing.prompt`, USD per token).
+fn listed_price(m: &Value, usd_cny: f64) -> Option<Price> {
+    let p = m.get("pricing")?;
+    if let Some(i) = p.get("input_per_million").and_then(num) {
+        let o = p.get("output_per_million").and_then(num).unwrap_or(0.0);
+        let c = p.get("cache_read_per_million").and_then(num).unwrap_or(i);
+        return Some(Price { input: round(i * usd_cny), cached_input: round(c * usd_cny), output: round(o * usd_cny) });
+    }
+    if let Some(i) = p.get("prompt").and_then(num) {
+        let o = p.get("completion").and_then(num).unwrap_or(0.0);
+        let c = p.get("input_cache_read").and_then(num).unwrap_or(i);
+        return Some(Price { input: round(i * 1e6 * usd_cny), cached_input: round(c * 1e6 * usd_cny), output: round(o * 1e6 * usd_cny) });
+    }
+    None
+}
+
+fn round(x: f64) -> f64 {
+    (x * 10_000.0).round() / 10_000.0
+}
+
+/// Parse a `/models` answer (OpenAI, Anthropic, Gemini-compatible, Loop 官方) into chat models.
+pub fn parse_models(body: &Value, usd_cny: f64) -> Vec<ModelInfo> {
+    let list = body.get("data").or_else(|| body.get("models")).and_then(|d| d.as_array()).cloned().unwrap_or_default();
+    let mut out: Vec<ModelInfo> = list
+        .iter()
+        .filter(|m| m.get("mode").and_then(|x| x.as_str()).map(|x| x == "chat").unwrap_or(true))
+        .filter_map(|m| {
+            let id = m.get("id").or_else(|| m.get("name")).and_then(|x| x.as_str())?;
+            let id = id.strip_prefix("models/").unwrap_or(id).to_string();
+            let listed = listed_price(m, usd_cny);
+            let refp = if listed.is_none() { settings::ref_price(&id) } else { None };
+            Some(ModelInfo {
+                protocol: m.get("protocol").and_then(|x| x.as_str()).map(String::from),
+                price_from: if listed.is_some() { Some("list") } else if refp.is_some() { Some("ref") } else { None },
+                price: listed.or(refp),
+                id,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.dedup_by(|a, b| a.id == b.id);
+    out
+}
+
+/// A provider's model list. Built-ins with a public list (Loop 官方) need no key; others use
+/// the key typed in the form or the saved one.
+#[tauri::command]
+pub async fn loop_list_models(state: State<'_, AppState>, provider_id: String, base_url: String, protocol: String, api_key: Option<String>) -> R<Vec<ModelInfo>> {
+    let s = state.engine.settings();
+    let saved = s.providers.get(&provider_id);
+    let key = api_key.filter(|k| !k.trim().is_empty()).map(|k| k.trim().to_string()).or_else(|| saved.map(|p| p.api_key.clone())).unwrap_or_default();
+    let public = settings::builtin(&provider_id).map(|b| b.models_url).filter(|u| !u.is_empty());
+    let base = base_url.trim().trim_end_matches('/');
+    let url = match public {
+        Some(u) => u.to_string(),
+        None if base.is_empty() && protocol == "anthropic" => "https://api.anthropic.com/v1/models?limit=1000".into(),
+        None if base.is_empty() => return Err("先填接口地址（Base URL）".into()),
+        None if protocol == "anthropic" => format!("{}/v1/models?limit=1000", base.trim_end_matches("/v1")),
+        None => format!("{base}/models"),
+    };
+    if public.is_none() && key.is_empty() {
+        return Err("先填 API Key，才能查模型列表".into());
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(e)?;
+    let mut req = client.get(&url).header("User-Agent", "Loop");
+    if public.is_none() {
+        let bearer = saved.map(|p| p.auth == "bearer").unwrap_or(false);
+        req = if protocol == "anthropic" && !bearer {
+            req.header("x-api-key", &key).header("anthropic-version", "2023-06-01")
+        } else {
+            req.bearer_auth(&key)
+        };
+    }
+    let res = req.send().await.map_err(|x| format!("连不上 {url}：{}", if x.is_timeout() { "超时".to_string() } else { x.to_string() }))?;
+    let code = res.status();
+    let text = res.text().await.map_err(e)?;
+    if !code.is_success() {
+        let why = match code.as_u16() {
+            401 | 403 => "Key 不对或没有权限",
+            404 => "这家没有提供模型列表",
+            429 => "请求太频繁",
+            _ => "服务端出错",
+        };
+        return Err(format!("拿不到模型列表（HTTP {}，{why}）。可以直接手动填模型名和价格", code.as_u16()));
+    }
+    let body: Value = serde_json::from_str(&text).map_err(|_| "模型列表不是 JSON，可以直接手动填模型名".to_string())?;
+    let list = parse_models(&body, s.usd_cny);
+    if list.is_empty() {
+        return Err("列表是空的，可以直接手动填模型名".into());
+    }
+    Ok(list)
+}
+
+// ---- 云机（vmaos） ----
+
+/// Whether AK/SK are set (never returns them).
+#[tauri::command]
+pub fn loop_cloud_status(state: State<'_, AppState>) -> R<Value> {
+    let s = state.engine.settings();
+    let ok = !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty();
+    Ok(json!({ "configured": ok, "accessKey": settings::mask(&s.vmaos.access_key), "path": state.engine.paths.settings.display().to_string() }))
+}
+
+/// Save AK/SK into the settings file (this computer only). Checks the SK format first.
+#[tauri::command]
+pub fn loop_set_cloud_keys(state: State<'_, AppState>, access_key: String, secret_key: String) -> R<()> {
+    let (ak, sk) = (access_key.trim().to_string(), secret_key.trim().to_string());
+    if ak.is_empty() || sk.is_empty() {
+        return Err("AK 和 SK 都要填".into());
+    }
+    loop_device::vmaos::Client::new(loop_device::vmaos::Credentials { access_key: ak.clone(), secret_key: sk.clone(), base_url: loop_device::vmaos::BASE_URL.into() }).map_err(e)?;
+    let path = state.engine.paths.settings.clone();
+    let mut s = state.engine.settings();
+    s.vmaos.access_key = ak;
+    s.vmaos.secret_key = sk;
+    settings::save(&path, &s).map_err(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_loop_official_list() {
+        let body = json!({ "object": "list", "data": [
+            { "id": "claude-haiku-5-5", "protocol": "anthropic", "mode": "chat", "pricing": { "input_per_million": 0.1, "output_per_million": 0.5, "cache_read_per_million": 0.01 } },
+            { "id": "gpt-image-2", "protocol": "openai", "mode": "image_generation", "pricing": { "per_image": 0.27 } },
+            { "id": "glm-5.3", "protocol": "openai", "mode": "chat", "pricing": { "input_per_million": 1.111111, "output_per_million": 3.888889 } }
+        ]});
+        let l = parse_models(&body, 7.2);
+        assert_eq!(l.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["claude-haiku-5-5", "glm-5.3"]);
+        assert_eq!(l[0].protocol.as_deref(), Some("anthropic"));
+        assert_eq!(l[0].price, Some(Price { input: 0.72, cached_input: 0.072, output: 3.6 }));
+        assert_eq!(l[1].price.unwrap().cached_input, l[1].price.unwrap().input);
+    }
+
+    #[test]
+    fn parses_openai_and_gemini_lists() {
+        let l = parse_models(&json!({ "data": [{ "id": "models/gemini-3.1-pro" }, { "id": "qwen-vl-max", "object": "model" }] }), 7.2);
+        assert_eq!(l[0].id, "gemini-3.1-pro");
+        assert!(l[0].price.is_none());
+        assert_eq!(l[1].price_from, Some("ref"));
+        let or = parse_models(&json!({ "data": [{ "id": "x", "pricing": { "prompt": "0.000001", "completion": "0.000002" } }] }), 7.0);
+        assert_eq!(or[0].price, Some(Price { input: 7.0, cached_input: 7.0, output: 14.0 }));
+    }
+}

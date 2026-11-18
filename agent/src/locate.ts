@@ -130,7 +130,7 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
     { type: "text", text: buildPrompt(req) },
   ];
   if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
-  const jsonMode = router.jsonMode(route.provider);
+  const jsonMode = route.json;
   const res = await withRetry(() => generateText({
     model,
     system: SYSTEM,

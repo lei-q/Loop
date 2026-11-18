@@ -13,7 +13,7 @@
 
 ## 环境要求
 - Rust、Node 20+、pnpm
-- adb（Android platform-tools）。GUI 启动时找不到 adb 可设置环境变量 `ECHO_HAND_ADB=/path/to/adb`
+- adb（Android platform-tools）。Loop 启动时会检查，没有就自动下载到 `~/.loop/platform-tools`；也可在 设置 → adb 里手动指定
 - 手机开启「开发者选项 → USB 调试」；部分国产机还需开启「USB 调试（安全设置）」才能注入点击
 - 中文输入需要在手机上装 ADBKeyboard（github.com/senzhk/ADBKeyBoard）：`adb install ADBKeyboard.apk && adb shell ime enable com.android.adbkeyboard/.AdbIME`。小红书回复框不接受 `input text` 和剪贴板粘贴
 
@@ -21,7 +21,7 @@
 ```bash
 pnpm release        # 编译模型进程（agent/）为单文件，再打 Loop.app / dmg（mac）或安装包（Windows）
 ```
-安装后的模型配置放在 `~/Library/Application Support/com.loop.desktop/.env`（Windows：`%APPDATA%\com.loop.desktop\.env`），格式同 `.env.example`。7 天无人值守测试见 `doc/SOAK.md`。
+所有配置（每项能力用哪个模型：Provider / Protocol / API Key / Model / Price / Json，云机 AK/SK，adb 路径）在 设置 页里改，保存在 `~/.loop/settings.json`（Windows：`%USERPROFILE%\.loop\settings.json`，权限 600），应用、`loopd` 和模型进程共用；第一次启动会把旧的 `.env` 导入一次，之后不再读 `.env`。7 天无人值守测试见 `doc/SOAK.md`。
 
 ## 开发
 ```bash
@@ -52,13 +52,13 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- check skills/xhs/*.yaml
   cargo run -p loopd -- run <serial> skills/xhs/morning_check.yaml --db /tmp/loop-dev.db
   cargo run -p loopd -- run <serial> skills/xhs/read_stats.yaml --account <账号id>   # 读数并存快照
-  cargo run -p loopd -- explore <serial> <包名> "目标" --agent "bun --env-file=.env agent/src/main.ts"   # 只读探索，起草技能
+  cargo run -p loopd -- explore <serial> <包名> "目标" --agent "bun agent/src/main.ts"   # 只读探索，起草技能
   cargo run -p loopd -- usage                                                        # 模型花费
   cargo run -p loopd -- job add <serial> <账号id> xhs.read_stats "at 07:30,19:30 jitter 10m"
-  cargo run -p loopd -- serve --agent "bun --env-file=.env agent/src/main.ts"        # 编排常驻；输入 take/give <serial> 接管/交还
+  cargo run -p loopd -- serve --agent "bun agent/src/main.ts"        # 编排常驻；输入 take/give <serial> 接管/交还
   cargo run -p loopd -- drafts                                                       # 等你确认的回复草稿
   cargo run -p loopd -- send <draft_id> ["改后的文字"]   /   drop <draft_id> ["原因"]
-  cargo run -p loopd -- post new <账号id> "一句要求" 图1.jpg 图2.jpg --agent "bun --env-file=.env agent/src/main.ts"
+  cargo run -p loopd -- post new <账号id> "一句要求" 图1.jpg 图2.jpg --agent "bun agent/src/main.ts"
   cargo run -p loopd -- post ok <draft_id> [--title ..] [--body ..] [--at HH:MM]        # 确认文案、推素材、排期
   cargo run -p loopd -- today                                                        # 每天早上一句话
   cargo run -p loopd -- trace <run_id>  /  flag <run_id> <seq> not_like_me "说明"      # 每一步、这一步不对

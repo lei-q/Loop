@@ -69,9 +69,9 @@ export function guard(a: z.infer<typeof Answer>) {
 }
 
 export async function caption(router: Router, req: CaptionRequest) {
-  if (!router.configured("caption")) throw new Error("写文案用的模型还没配置（LOOP_MODEL_CAPTION）");
+  if (!router.configured("caption")) throw new Error("写文案用的模型还没配置（设置 → 用哪个模型 → 写文案）");
   const { model, route } = router.model("caption");
-  const jsonMode = router.jsonMode(route.provider);
+  const jsonMode = route.json;
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
     { type: "text", text: buildCaptionPrompt(req) },
   ];

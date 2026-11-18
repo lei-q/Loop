@@ -2,42 +2,78 @@ use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 use tokio::process::Command;
 
-/// Locate the adb binary. GUI apps on macOS don't inherit the shell PATH, so we probe
-/// well-known locations before falling back to plain `adb`.
-pub fn adb_path() -> &'static PathBuf {
-    static ADB: OnceLock<PathBuf> = OnceLock::new();
-    ADB.get_or_init(|| {
-        let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(p) = std::env::var("ECHO_HAND_ADB") {
-            candidates.push(p.into());
+/// Where Loop installs its own copy of adb (platform-tools): `~/.loop/platform-tools`.
+pub fn loop_platform_tools() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".loop").join("platform-tools"))
+}
+
+fn adb_exe() -> &'static str {
+    if cfg!(windows) { "adb.exe" } else { "adb" }
+}
+
+/// Every place adb may be, in order of preference. GUI apps on macOS don't inherit the shell
+/// PATH, so well-known locations are probed before PATH.
+pub fn adb_candidates() -> Vec<PathBuf> {
+    let exe = adb_exe();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = CHOSEN.read().unwrap().clone() {
+        candidates.push(p);
+    }
+    if let Ok(p) = std::env::var("ECHO_HAND_ADB") {
+        candidates.push(p.into());
+    }
+    if let Some(d) = loop_platform_tools() {
+        candidates.push(d.join(exe));
+    }
+    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Ok(p) = std::env::var(var) {
+            candidates.push(PathBuf::from(p).join("platform-tools").join(exe));
         }
-        for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-            if let Ok(p) = std::env::var(var) {
-                candidates.push(PathBuf::from(p).join("platform-tools").join(exe));
-            }
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home = PathBuf::from(home);
+        candidates.push(home.join("Library/Android/sdk/platform-tools").join(exe));
+        candidates.push(home.join("Android/Sdk/platform-tools").join(exe));
+        candidates.push(home.join("AppData/Local/Android/Sdk/platform-tools").join(exe));
+    }
+    candidates.push("/opt/homebrew/bin/adb".into());
+    candidates.push("/usr/local/bin/adb".into());
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            candidates.push(dir.join(exe));
         }
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            let home = PathBuf::from(home);
-            candidates.push(home.join("Library/Android/sdk/platform-tools").join(exe));
-            candidates.push(home.join("Android/Sdk/platform-tools").join(exe));
-            candidates.push(home.join("AppData/Local/Android/Sdk/platform-tools").join(exe));
-        }
-        candidates.push("/opt/homebrew/bin/adb".into());
-        candidates.push("/usr/local/bin/adb".into());
-        if let Some(path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path) {
-                candidates.push(dir.join(exe));
-            }
-        }
-        candidates
-            .into_iter()
-            .find(|p| p.is_file())
-            .unwrap_or_else(|| PathBuf::from(exe))
-    })
+    }
+    candidates
+}
+
+/// A path set by the user or by Loop's installer (settings → adb.path); tried first.
+static CHOSEN: RwLock<Option<PathBuf>> = RwLock::new(None);
+static RESOLVED: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Use this adb from now on (after installing it or the user picking a file).
+pub fn set_adb_path(p: Option<PathBuf>) {
+    *CHOSEN.write().unwrap() = p;
+    *RESOLVED.write().unwrap() = None;
+}
+
+/// Look again (e.g. after adb was installed while Loop was running).
+pub fn reresolve_adb() -> Option<PathBuf> {
+    *RESOLVED.write().unwrap() = None;
+    let p = adb_path();
+    p.is_file().then_some(p)
+}
+
+/// The adb binary to run: the first candidate that exists, else plain `adb` (PATH lookup).
+pub fn adb_path() -> PathBuf {
+    if let Some(p) = RESOLVED.read().unwrap().clone() {
+        return p;
+    }
+    let p = adb_candidates().into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(adb_exe()));
+    *RESOLVED.write().unwrap() = Some(p.clone());
+    p
 }
 
 pub fn adb_cmd() -> Command {

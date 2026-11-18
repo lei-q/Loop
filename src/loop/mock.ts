@@ -70,7 +70,80 @@ const trace = [
 const usage = { today: { calls: 6, tokensIn: 4200, tokensOut: 800, costCny: 0.0123 }, month: { calls: 40, tokensIn: 30000, tokensOut: 6000, costCny: 0.21 }, agentRunning: true, envPath: "/…/echo-hand/.env",
   routes: { locate: { provider: "myco", model: "uhub-optic-plus", price: { input: 1.5, output: 7.5 }, configured: true }, reply: { provider: "myco", model: "uhub-muse-lite", price: { input: 0, output: 0 }, configured: true }, caption: { provider: "anthropic", model: "claude-sonnet-5-5", price: { input: 22, output: 108 }, configured: false }, explore: { provider: "anthropic", model: "claude-opus-5-5", price: { input: 36, output: 180 }, configured: false } } };
 
+// 设置 / adb. `?mock&adb=missing` (download runs) or `adb=fail` (download fails → manual steps).
+const catalog = [
+  { id: "loop", name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", protocol: "openai", json: "object", modelsUrl: "https://api.callfansai.com/models", keyUrl: "https://api.callfansai.com", note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好" },
+  { id: "anthropic", name: "Claude", baseUrl: "https://api.anthropic.com/v1", protocol: "anthropic", json: "object", modelsUrl: "", keyUrl: "https://console.anthropic.com/settings/keys", note: "Anthropic 官方" },
+  { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", protocol: "openai", json: "schema", modelsUrl: "", keyUrl: "", note: "支持 json_schema" },
+  { id: "qwen", name: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai", json: "object", modelsUrl: "", keyUrl: "", note: "" },
+];
+const settingsView: any = {
+  path: "/Users/you/.loop/settings.json", usdCny: 7.2, catalog,
+  providers: { loop: { name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", builtin: "loop", auth: "", keySet: false, keyHint: "" },
+    myco: { name: "myco", baseUrl: "https://relay.example.com/v1", builtin: "", auth: "", keySet: true, keyHint: "sk-…x9f" } },
+  caps: [
+    { id: "locate", label: "看屏幕", hint: "脚本找不到按钮时，看截图找位置；要能看图的模型", vision: true, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
+    { id: "reply", label: "写回复", hint: "回评论、判断哪些评论要你来回", vision: false, configured: true, route: { provider: "myco", model: "uhub-muse-lite", protocol: "openai", json: "none", price: { input: 0.5, cachedInput: 0.5, output: 2 } } },
+    { id: "caption", label: "写文案", hint: "发布笔记的标题和正文", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 14.4, cachedInput: 1.44, output: 72 } } },
+    { id: "chat", label: "对话", hint: "在「对话」里回答你、帮你交代事情", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 14.4, cachedInput: 1.44, output: 72 } } },
+    { id: "explore", label: "探索新技能", hint: "在手机上试走，写出新技能的草稿", vision: true, configured: false, route: { provider: "loop", model: "claude-opus-5-5", protocol: "anthropic", json: "object", price: { input: 28.8, cachedInput: 2.88, output: 144 } } } ],
+  vmaos: { configured: true, accessKey: "ak1…f3e" },
+};
+const adbMode = new URLSearchParams(location.search).get("adb");
+let adbSt: any = { phase: adbMode ? "missing" : "found", path: adbMode ? null : "/opt/homebrew/bin/adb", version: adbMode ? null : "1.0.41 (35.0.2-12147458)", source: adbMode ? null : "system",
+  downloaded: null, total: null, error: null, failedStep: null, dismissed: false, installDir: "/Users/you/.loop/platform-tools", os: "darwin",
+  urls: ["https://dl.google.com/android/repository/platform-tools-latest-darwin.zip", "https://mirrors.cloud.tencent.com/AndroidSDK/platform-tools-latest-darwin.zip"] };
+const emitAdb = () => { (window as any).__mockEmit?.("loop://adb", { ...adbSt }); };
+let adbTimer: any = null;
+function mockInstall() {
+  if (adbTimer) return;
+  const total = 16_110_554;
+  adbSt = { ...adbSt, phase: "downloading", downloaded: 0, total, error: null, failedStep: null };
+  emitAdb();
+  adbTimer = setInterval(() => {
+    if (adbSt.phase === "downloading") {
+      adbSt = { ...adbSt, downloaded: Math.min(total, adbSt.downloaded + 1_200_000) };
+      if (adbMode === "fail" && adbSt.downloaded > total / 2) {
+        adbSt = { ...adbSt, phase: "error", error: "下载失败：连接超时", failedStep: "download", downloaded: null, total: null };
+        clearInterval(adbTimer); adbTimer = null;
+      } else if (adbSt.downloaded >= total) adbSt = { ...adbSt, phase: "extracting" };
+    } else if (adbSt.phase === "extracting") adbSt = { ...adbSt, phase: "verifying" };
+    else if (adbSt.phase === "verifying") {
+      adbSt = { ...adbSt, phase: "found", path: "/Users/you/.loop/platform-tools/adb", version: "1.0.41 (36.0.0-13206524)", source: "loop", downloaded: null, total: null };
+      clearInterval(adbTimer); adbTimer = null;
+    }
+    emitAdb();
+  }, 300);
+}
+const loopModels = [
+  { id: "claude-haiku-5-5", protocol: "anthropic", price: { input: 0.72, cachedInput: 0.072, output: 3.6 }, priceFrom: "list" },
+  { id: "claude-opus-5-5", protocol: "anthropic", price: { input: 28.8, cachedInput: 2.88, output: 144 }, priceFrom: "list" },
+  { id: "claude-sonnet-5-5", protocol: "anthropic", price: { input: 14.4, cachedInput: 1.44, output: 72 }, priceFrom: "list" },
+  { id: "deepseek-v4.1-flash-1017", protocol: "openai", price: { input: 2, cachedInput: 0.04, output: 8 }, priceFrom: "list" },
+  { id: "gemini-3.8-flash-c-gcp", protocol: "openai", price: { input: 5.4, cachedInput: 0.54, output: 27 }, priceFrom: "list" },
+  { id: "glm-5.3", protocol: "openai", price: { input: 8, cachedInput: 2, output: 28 }, priceFrom: "list" },
+  { id: "gpt-6-sol", protocol: "openai", price: { input: 14.4, cachedInput: 1.44, output: 72 }, priceFrom: "list" } ];
+
 const handlers: Record<string, (a: any) => any> = {
+  loop_settings: () => settingsView,
+  loop_cloud_status: () => ({ configured: true, accessKey: "ak1…f3e", path: settingsView.path }),
+  loop_list_models: (a: any) => {
+    if (a.providerId === "loop") return loopModels;
+    if (!a.apiKey && !settingsView.providers[a.providerId]?.keySet) throw "先填 API Key，才能查模型列表";
+    throw "拿不到模型列表（HTTP 401，Key 不对或没有权限）。可以直接手动填模型名和价格";
+  },
+  loop_save_model: (a: any) => {
+    const p = settingsView.providers[a.provider.id] ?? {};
+    settingsView.providers[a.provider.id] = { ...p, name: a.provider.name, baseUrl: a.provider.baseUrl, builtin: a.provider.builtin, keySet: p.keySet || !!a.provider.apiKey, keyHint: a.provider.apiKey ? "sk-…new" : p.keyHint ?? "" };
+    settingsView.caps = settingsView.caps.map((c: any) => (c.id === a.cap ? { ...c, route: a.route, configured: settingsView.providers[a.provider.id].keySet } : c));
+    return settingsView;
+  },
+  loop_set_usd_cny: (a: any) => { settingsView.usdCny = a.rate; return settingsView; },
+  loop_adb_state: () => adbSt,
+  loop_adb_check: () => adbSt,
+  loop_adb_install: () => { mockInstall(); return null; },
+  loop_adb_cancel: () => { clearInterval(adbTimer); adbTimer = null; adbSt = { ...adbSt, phase: "missing", downloaded: null, total: null, failedStep: "download" }; emitAdb(); return null; },
+  loop_adb_dismiss: (a: any) => { adbSt = { ...adbSt, dismissed: a.dismissed }; return null; },
   loop_today: () => today, loop_phones: () => phones, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
   loop_phone_runs: () => runs, loop_trace: () => trace, loop_takeover_state: () => [], loop_usage: () => usage,
   loop_spaces: () => ({ installed: ["ops"], catalog: [
@@ -117,9 +190,13 @@ const handlers: Record<string, (a: any) => any> = {
 
 export function installMock() {
   let n = 0;
+  const cbs = new Map<number, (e: any) => void>();
+  const listeners = new Map<string, number[]>();
+  (window as any).__mockEmit = (event: string, payload: any) => (listeners.get(event) ?? []).forEach((id) => cbs.get(id)?.({ event, id: 0, payload }));
   (window as any).__TAURI_INTERNALS__ = {
-    transformCallback: () => ++n,
+    transformCallback: (f: (e: any) => void) => { const id = ++n; cbs.set(id, f); return id; },
     invoke: async (cmd: string, args: any) => {
+      if (cmd === "plugin:event|listen") { listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]); return args.handler; }
       if (cmd.startsWith("plugin:event")) return n;
       const h = handlers[cmd];
       if (!h) { console.log("mock: no-op", cmd, args); return null; }

@@ -33,7 +33,7 @@ futures-util.workspace = true
 base64.workspace = true
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls-no-provider"] }
 
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

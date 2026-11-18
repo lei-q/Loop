@@ -1,6 +1,8 @@
+mod adb_setup;
 mod commands;
 mod engine;
 mod loop_cmds;
+mod settings_cmds;
 mod tray;
 mod updates;
 
@@ -32,6 +34,10 @@ pub fn run() {
             log::info!("database {}", db.display());
             let store = std::sync::Arc::new(Store::open(&db)?);
 
+            // Settings first: they may say where adb is.
+            let data_dir = app.path().app_data_dir()?;
+            let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
+
             let remotes = store.remote_addrs().unwrap_or_default();
             let info = tauri::async_runtime::block_on(ws::start(mgr.clone()))?;
             log::info!("ws server on 127.0.0.1:{}", info.port);
@@ -46,8 +52,6 @@ pub fn run() {
                 }
             });
 
-            let data_dir = app.path().app_data_dir()?;
-            let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
             let engine = tauri::async_runtime::block_on(async { engine::Engine::start(store.clone(), mgr.clone(), paths) });
             // Tell the UI when the orchestrator reports something, so pages refresh.
             {
@@ -151,8 +155,19 @@ pub fn run() {
             loop_cmds::loop_files_to_phone,
             loop_cmds::loop_phone_files,
             loop_cmds::loop_files_from_phone,
-            loop_cmds::loop_cloud_status,
-            loop_cmds::loop_set_cloud_keys,
+            settings_cmds::loop_cloud_status,
+            settings_cmds::loop_set_cloud_keys,
+            settings_cmds::loop_settings,
+            settings_cmds::loop_save_model,
+            settings_cmds::loop_set_usd_cny,
+            settings_cmds::loop_list_models,
+            adb_setup::loop_adb_state,
+            adb_setup::loop_adb_check,
+            adb_setup::loop_adb_install,
+            adb_setup::loop_adb_cancel,
+            adb_setup::loop_adb_use,
+            adb_setup::loop_adb_dismiss,
+            adb_setup::loop_adb_open_dir,
             loop_cmds::loop_add_cloud_phone,
             loop_cmds::loop_cloud_ticket,
             loop_cmds::loop_close_cloud_phone,

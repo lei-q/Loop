@@ -19,10 +19,11 @@ import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { Space, SpaceStore } from "./pages/Space";
 import { UpdateDialog, useUpdate } from "./ui/Update";
+import { AdbSheet, useAdb } from "./ui/Adb";
 
 export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string };
 
-type SheetState = { kind: "files"; phoneId: string } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
+type SheetState = { kind: "adb" } | { kind: "files"; phoneId: string } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
 
 export interface Ctx {
   go: (n: Nav) => void;
@@ -38,6 +39,8 @@ export interface Ctx {
   addAccount: (phoneId?: string) => void;
   /** 传文件 with a phone */
   files: (phoneId: string) => void;
+  /** 安装 / 更换 adb */
+  adb: () => void;
 }
 
 // Rail icons: doc/loop.html ICON (22×22, stroke 1.3).
@@ -75,6 +78,18 @@ export default function LoopApp() {
   const [tick, setTick] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [upd] = useUpdate();
+  const [adb] = useAdb();
+  // adb at start: if it's missing, open 安装 adb and start the download (unless the user closed
+  // that dialog before — then 设置 → adb is where to do it).
+  useEffect(() => {
+    loop.adbCheck().then((s) => {
+      if (s.phase === "missing" && !s.dismissed) {
+        setSheet({ kind: "adb" });
+        loop.adbInstall().catch(() => {});
+      }
+    }).catch(() => {});
+  }, []);
+  const adbBad = !!adb && (adb.phase === "missing" || adb.phase === "error");
   const chat = useChat();
   const chatDot = chat.unread.length > 0 || Object.keys(chat.pending).length > 0;
   // Show the dialog once per version when the background check finds one.
@@ -140,6 +155,7 @@ export default function LoopApp() {
     addPhone: () => setSheet({ kind: "phone" }),
     addAccount: (phoneId) => setSheet({ kind: "account", phoneId }),
     files: (phoneId) => setSheet({ kind: "files", phoneId }),
+    adb: () => setSheet({ kind: "adb" }),
   };
   const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
   const curSpace = nav.page === "space" ? spaces.catalog.find((c) => c.id === nav.id) : undefined;
@@ -186,7 +202,9 @@ export default function LoopApp() {
           ))}
           <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}>＋</button>
           <div className="grow" />
-          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => setNav({ page: "settings" })}><SettingsIcon />设置</button>
+          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => setNav({ page: "settings" })}><SettingsIcon />设置
+            {adbBad && <span className="rdot" title="没有 adb，连不上手机" />}
+          </button>
         </nav>
         <main className="main">
           {nav.page === "today" && <Today ctx={ctx} data={today} />}
@@ -222,6 +240,7 @@ export default function LoopApp() {
         </>
       )}
       {sheet?.kind === "new" && <NewTask ctx={ctx} kind={sheet.newKind} skill={sheet.skill} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}
       {sheet?.kind === "files" && <FilesSheet ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}

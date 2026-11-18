@@ -1,0 +1,427 @@
+//! `~/.loop/settings.json`: everything configured on this computer — which model does what
+//! (provider, protocol, key, model, price, JSON mode), the cloud-phone AK/SK and where adb is.
+//! Read by the app, `loopd` and the model process (`LOOP_SETTINGS` points it at the file).
+//! Replaces the old `.env`; the first load imports an existing `.env` once.
+//!
+//! The file holds API keys, so it is written with mode 0600 in a 0700 directory.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Capabilities shown in 设置 → 用哪个模型 (id, label, what it is used for, needs images).
+pub const CAPS: [(&str, &str, &str, bool); 5] = [
+    ("locate", "看屏幕", "脚本找不到按钮时，看截图找位置；要能看图的模型", true),
+    ("reply", "写回复", "回评论、判断哪些评论要你来回", false),
+    ("caption", "写文案", "发布笔记的标题和正文", false),
+    ("chat", "对话", "在「对话」里回答你、帮你交代事情", false),
+    ("explore", "探索新技能", "在手机上试走，写出新技能的草稿", true),
+];
+
+/// CNY per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Price {
+    pub input: f64,
+    pub cached_input: f64,
+    pub output: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Provider {
+    /// Shown name ("通义千问", "我的中转"…).
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+    /// "bearer" = send the key as `Authorization: Bearer` on the Anthropic protocol
+    /// (relays that want ANTHROPIC_AUTH_TOKEN); default is `x-api-key`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub auth: String,
+    /// Id in the built-in catalog, if it is one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub builtin: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Route {
+    pub provider: String,
+    pub model: String,
+    /// "openai" | "anthropic"
+    pub protocol: String,
+    /// "object" (default) | "schema" (json_schema, steadier where supported) | "none"
+    pub json: String,
+    pub price: Price,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Vmaos {
+    pub access_key: String,
+    pub secret_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Adb {
+    /// adb chosen by the user or installed by Loop; empty = look in the usual places.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The user closed the「安装 adb」dialog: don't open it by itself again (设置 still can).
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub version: u32,
+    pub providers: BTreeMap<String, Provider>,
+    /// Capability → route.
+    pub models: BTreeMap<String, Route>,
+    pub vmaos: Vmaos,
+    pub adb: Adb,
+    /// USD → CNY for prices listed in dollars (Loop 官方, OpenAI…).
+    pub usd_cny: f64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { version: 1, providers: BTreeMap::new(), models: BTreeMap::new(), vmaos: Vmaos::default(), adb: Adb::default(), usd_cny: 7.2, extra: Map::new() }
+    }
+}
+
+// ---- built-in providers ----
+
+pub struct Builtin {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub base_url: &'static str,
+    /// Protocol of its chat API (Loop 官方 serves both; each model says which).
+    pub protocol: &'static str,
+    pub json: &'static str,
+    /// Public model list with protocol and prices (no key needed), if any.
+    pub models_url: &'static str,
+    /// Where to get a key.
+    pub key_url: &'static str,
+    pub note: &'static str,
+}
+
+pub const BUILTINS: &[Builtin] = &[
+    Builtin { id: "loop", name: "Loop 官方", base_url: "https://api.callfansai.com/v1", protocol: "openai", json: "object", models_url: "https://api.callfansai.com/models", key_url: "https://api.callfansai.com", note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好" },
+    Builtin { id: "anthropic", name: "Claude", base_url: "https://api.anthropic.com/v1", protocol: "anthropic", json: "object", models_url: "", key_url: "https://console.anthropic.com/settings/keys", note: "Anthropic 官方" },
+    Builtin { id: "openai", name: "OpenAI", base_url: "https://api.openai.com/v1", protocol: "openai", json: "schema", models_url: "", key_url: "https://platform.openai.com/api-keys", note: "支持 json_schema" },
+    Builtin { id: "gemini", name: "Gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", protocol: "openai", json: "object", models_url: "", key_url: "https://aistudio.google.com/apikey", note: "Google 的 OpenAI 兼容接口" },
+    Builtin { id: "deepseek", name: "DeepSeek", base_url: "https://api.deepseek.com/v1", protocol: "openai", json: "object", models_url: "", key_url: "https://platform.deepseek.com/api_keys", note: "" },
+    Builtin { id: "qwen", name: "通义千问", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai", json: "object", models_url: "", key_url: "https://bailian.console.aliyun.com/?apiKey=1", note: "阿里云百炼；看屏幕可用 qwen-vl 系列" },
+    Builtin { id: "zhipu", name: "智谱", base_url: "https://open.bigmodel.cn/api/paas/v4", protocol: "openai", json: "object", models_url: "", key_url: "https://open.bigmodel.cn/usercenter/apikeys", note: "GLM 系列" },
+    Builtin { id: "ark", name: "火山方舟（豆包 / Seed）", base_url: "https://ark.cn-beijing.volces.com/api/v3", protocol: "openai", json: "object", models_url: "", key_url: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", note: "字节的豆包、Seed 系列；模型名可填接入点 ID" },
+    Builtin { id: "moonshot", name: "Kimi", base_url: "https://api.moonshot.cn/v1", protocol: "openai", json: "object", models_url: "", key_url: "https://platform.moonshot.cn/console/api-keys", note: "月之暗面" },
+];
+
+pub fn builtin(id: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.id == id)
+}
+
+/// Reference prices (CNY / 1M tokens: input, cached input, output) for models whose provider
+/// doesn't publish prices through its API. Only a starting point — the user can edit them.
+pub const REF_PRICES: &[(&str, f64, f64, f64)] = &[
+    ("qwen-vl-max", 3.0, 0.6, 9.0),
+    ("qwen-vl-plus", 1.5, 0.3, 4.5),
+    ("deepseek-chat", 2.0, 0.5, 8.0),
+    ("claude-haiku-5-5", 0.72, 0.072, 3.6),
+    ("claude-sonnet-5-5", 14.4, 1.44, 72.0),
+    ("claude-opus-5-5", 28.8, 2.88, 144.0),
+    ("deepseek-v4.1-flash-1017", 2.0, 0.04, 8.0),
+];
+
+pub fn ref_price(model: &str) -> Option<Price> {
+    REF_PRICES.iter().find(|(m, ..)| *m == model).map(|&(_, input, cached_input, output)| Price { input, cached_input, output })
+}
+
+/// What a fresh install uses: everything through Loop 官方, so one key is enough.
+const DEFAULT_ROUTES: [(&str, &str, &str); 5] = [
+    ("locate", "claude-haiku-5-5", "anthropic"),
+    ("reply", "deepseek-v4.1-flash-1017", "openai"),
+    ("caption", "claude-sonnet-5-5", "anthropic"),
+    ("chat", "claude-sonnet-5-5", "anthropic"),
+    ("explore", "claude-opus-5-5", "anthropic"),
+];
+
+fn provider_from_builtin(b: &Builtin) -> Provider {
+    Provider { name: b.name.into(), base_url: b.base_url.into(), builtin: b.id.into(), ..Default::default() }
+}
+
+impl Settings {
+    /// Fill capabilities that have no route yet with the defaults (and their provider).
+    pub fn fill_defaults(&mut self) {
+        for (cap, model, protocol) in DEFAULT_ROUTES {
+            if self.models.contains_key(cap) {
+                continue;
+            }
+            self.providers.entry("loop".into()).or_insert_with(|| provider_from_builtin(builtin("loop").unwrap()));
+            self.models.insert(
+                cap.into(),
+                Route { provider: "loop".into(), model: model.into(), protocol: protocol.into(), json: "object".into(), price: ref_price(model).unwrap_or_default() },
+            );
+        }
+        if self.usd_cny <= 0.0 {
+            self.usd_cny = 7.2;
+        }
+    }
+
+    /// A route is usable when its provider has a key and an address.
+    pub fn configured(&self, cap: &str) -> bool {
+        let Some(r) = self.models.get(cap) else { return false };
+        let Some(p) = self.providers.get(&r.provider) else { return false };
+        !p.api_key.is_empty() && !r.model.is_empty() && (!p.base_url.is_empty() || r.protocol == "anthropic")
+    }
+}
+
+// ---- file ----
+
+/// `$LOOP_SETTINGS`, else `~/.loop/settings.json`.
+pub fn path() -> PathBuf {
+    if let Some(p) = std::env::var_os("LOOP_SETTINGS") {
+        return PathBuf::from(p);
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+    home.join(".loop").join("settings.json")
+}
+
+pub fn load(p: &Path) -> Result<Settings> {
+    let text = std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
+    let mut s: Settings = serde_json::from_str(&text).with_context(|| format!("{} is not valid settings JSON", p.display()))?;
+    s.fill_defaults();
+    Ok(s)
+}
+
+/// Write atomically (temp file + rename), readable only by this user.
+pub fn save(p: &Path, s: &Settings) -> Result<()> {
+    let dir = p.parent().context("settings path has no directory")?;
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let tmp = dir.join(format!(".settings.{}.tmp", std::process::id()));
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp).with_context(|| format!("write {}", tmp.display()))?;
+        f.write_all(serde_json::to_string_pretty(s)?.as_bytes())?;
+        f.write_all(b"\n")?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, p).with_context(|| format!("write {}", p.display()))?;
+    Ok(())
+}
+
+/// Load the file; if there is none yet, import the old `.env` files (later ones win), fill the
+/// defaults and write it. `.env` is not read again after that.
+pub fn load_or_migrate(p: &Path, env_files: &[PathBuf]) -> Result<Settings> {
+    if p.is_file() {
+        return load(p);
+    }
+    let mut env: Vec<(String, String)> = vec![];
+    for f in env_files {
+        let found = read_env_file(f);
+        if !found.is_empty() {
+            log::info!("importing {} settings from {}", found.len(), f.display());
+        }
+        env.extend(found);
+    }
+    let mut s = from_env(&env);
+    s.fill_defaults();
+    save(p, &s)?;
+    Ok(s)
+}
+
+/// `KEY=value` lines (comments and blank lines skipped; quotes trimmed).
+pub fn read_env_file(p: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            if l.is_empty() || l.starts_with('#') {
+                return None;
+            }
+            let (k, v) = l.split_once('=')?;
+            let v = v.split(" #").next().unwrap_or(v).trim().trim_matches('"').trim_matches('\'');
+            Some((k.trim().to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+fn env_key(s: &str) -> String {
+    s.to_uppercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// The old `.env` variables (LOOP_MODEL_<CAP>, LOOP_PROVIDER/KEY/PROTOCOL/JSON_<NAME>,
+/// LOOP_PRICE_<MODEL>, ANTHROPIC_*, LOOP_VMAOS_*) as settings.
+pub fn from_env(env: &[(String, String)]) -> Settings {
+    let get = |k: &str| env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+    let mut s = Settings::default();
+    // Providers named by any LOOP_<KIND>_<NAME> variable.
+    let mut names: Vec<String> = vec![];
+    for (k, _) in env {
+        for pre in ["LOOP_KEY_", "LOOP_PROVIDER_", "LOOP_PROTOCOL_", "LOOP_JSON_"] {
+            if let Some(n) = k.strip_prefix(pre) {
+                let n = n.to_lowercase();
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+    }
+    for n in &names {
+        let up = env_key(n);
+        let b = builtin(n);
+        s.providers.insert(
+            n.clone(),
+            Provider {
+                name: b.map(|b| b.name.to_string()).unwrap_or_else(|| n.clone()),
+                base_url: get(&format!("LOOP_PROVIDER_{up}")).or_else(|| b.map(|b| b.base_url.to_string())).unwrap_or_default(),
+                api_key: get(&format!("LOOP_KEY_{up}")).unwrap_or_default(),
+                builtin: b.map(|b| b.id.to_string()).unwrap_or_default(),
+                ..Default::default()
+            },
+        );
+    }
+    let anth_key = get("ANTHROPIC_API_KEY");
+    let anth_token = get("ANTHROPIC_AUTH_TOKEN");
+    if anth_key.is_some() || anth_token.is_some() {
+        s.providers.insert(
+            "anthropic".into(),
+            Provider {
+                name: "Claude".into(),
+                base_url: get("ANTHROPIC_BASE_URL").unwrap_or_else(|| builtin("anthropic").unwrap().base_url.into()),
+                api_key: anth_key.clone().or(anth_token.clone()).unwrap_or_default(),
+                auth: if anth_key.is_none() { "bearer".into() } else { String::new() },
+                builtin: "anthropic".into(),
+                ..Default::default()
+            },
+        );
+    }
+    for cap in ["locate", "extract", "reply", "classify_sensitive", "caption", "summary", "chat", "explore"] {
+        let Some(spec) = get(&format!("LOOP_MODEL_{}", env_key(cap))) else { continue };
+        let Some((provider, model)) = spec.split_once(':') else { continue };
+        let up = env_key(provider);
+        let protocol = if provider == "anthropic" || get(&format!("LOOP_PROTOCOL_{up}")).as_deref() == Some("anthropic") { "anthropic" } else { "openai" };
+        let json = match get(&format!("LOOP_JSON_{up}")).as_deref() {
+            Some("schema") => "schema",
+            Some("none") => "none",
+            _ => "object",
+        };
+        let price = get(&format!("LOOP_PRICE_{}", env_key(model)))
+            .and_then(|v| {
+                let n: Vec<f64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (n.len() == 3).then(|| Price { input: n[0], cached_input: n[1], output: n[2] })
+            })
+            .or_else(|| ref_price(model))
+            .unwrap_or_default();
+        if !s.providers.contains_key(provider) {
+            let b = builtin(provider);
+            s.providers.insert(provider.into(), Provider { name: b.map(|b| b.name.into()).unwrap_or_else(|| provider.into()), base_url: b.map(|b| b.base_url.into()).unwrap_or_default(), builtin: b.map(|b| b.id.into()).unwrap_or_default(), ..Default::default() });
+        }
+        s.models.insert(cap.into(), Route { provider: provider.into(), model: model.into(), protocol: protocol.into(), json: json.into(), price });
+    }
+    if let (Some(ak), Some(sk)) = (get("LOOP_VMAOS_AK"), get("LOOP_VMAOS_SK")) {
+        s.vmaos = Vmaos { access_key: ak, secret_key: sk, base_url: get("LOOP_VMAOS_URL").unwrap_or_default() };
+    }
+    s
+}
+
+/// `sk-…x9f` — enough to recognise a key, never the key.
+pub fn mask(key: &str) -> String {
+    let k: Vec<char> = key.chars().collect();
+    if k.len() <= 8 {
+        return if k.is_empty() { String::new() } else { "••••".into() };
+    }
+    format!("{}…{}", k[..3].iter().collect::<String>(), k[k.len() - 3..].iter().collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn imports_the_old_env() {
+        let env = kv(&[
+            ("LOOP_MODEL_LOCATE", "myco:uhub-optic-plus"),
+            ("LOOP_PROVIDER_MYCO", "https://relay.example.com/v1"),
+            ("LOOP_KEY_MYCO", "sk-secret-123456"),
+            ("LOOP_JSON_MYCO", "none"),
+            ("LOOP_PROTOCOL_MYCO", "openai"),
+            ("LOOP_PRICE_UHUB_OPTIC_PLUS", "1,0.1,4"),
+            ("LOOP_MODEL_REPLY", "myco:uhub-muse-lite"),
+            ("LOOP_VMAOS_AK", "ak1"),
+            ("LOOP_VMAOS_SK", "sk1"),
+            ("LOOP_GITEE_TOKEN", "not-ours"),
+        ]);
+        let mut s = from_env(&env);
+        s.fill_defaults();
+        let p = &s.providers["myco"];
+        assert_eq!((p.base_url.as_str(), p.api_key.as_str()), ("https://relay.example.com/v1", "sk-secret-123456"));
+        let l = &s.models["locate"];
+        assert_eq!((l.provider.as_str(), l.model.as_str(), l.json.as_str(), l.protocol.as_str()), ("myco", "uhub-optic-plus", "none", "openai"));
+        assert_eq!(l.price, Price { input: 1.0, cached_input: 0.1, output: 4.0 });
+        assert_eq!(s.models["reply"].model, "uhub-muse-lite");
+        // Not in .env → default through Loop 官方.
+        assert_eq!(s.models["chat"].provider, "loop");
+        assert!(s.configured("locate") && !s.configured("chat"));
+        assert_eq!(s.vmaos.access_key, "ak1");
+        assert!(!serde_json::to_string(&s).unwrap().contains("not-ours"));
+    }
+
+    #[test]
+    fn anthropic_token_and_roundtrip() {
+        let s = from_env(&kv(&[("ANTHROPIC_AUTH_TOKEN", "tok"), ("ANTHROPIC_BASE_URL", "https://relay"), ("LOOP_MODEL_CAPTION", "anthropic:claude-sonnet-5-5")]));
+        assert_eq!(s.providers["anthropic"].auth, "bearer");
+        assert_eq!(s.models["caption"].protocol, "anthropic");
+        let dir = std::env::temp_dir().join(format!("loop-settings-{}-{}", std::process::id(), rand::random::<u32>()));
+        let p = dir.join("settings.json");
+        let mut s2 = s.clone();
+        s2.extra.insert("future".into(), Value::from(1));
+        save(&p, &s2).unwrap();
+        let back = load(&p).unwrap();
+        assert_eq!(back.providers["anthropic"].api_key, "tok");
+        assert_eq!(back.extra.get("future"), Some(&Value::from(1)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // An existing file is not replaced by the .env import.
+        let again = load_or_migrate(&p, &[]).unwrap();
+        assert_eq!(again.providers["anthropic"].api_key, "tok");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn mask_never_shows_the_key() {
+        assert_eq!(mask("sk-abcdefghijkl"), "sk-…jkl");
+        assert_eq!(mask("short"), "••••");
+        assert_eq!(mask(""), "");
+    }
+}

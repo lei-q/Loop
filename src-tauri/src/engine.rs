@@ -49,12 +49,13 @@ pub struct Health {
 }
 
 /// Where things are: in development the repo; in an installed app the bundle's resources
-/// (skills, scrcpy-server), the sidecar binary next to the executable, and `.env` in the
-/// user's data directory (so it survives updates).
+/// (skills, scrcpy-server) and the sidecar binary next to the executable. Settings (models,
+/// keys, cloud-phone AK/SK, adb) live in `~/.loop/settings.json`, outside the app so they
+/// survive updates and reinstalls.
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub skills: PathBuf,
-    pub env: PathBuf,
+    pub settings: PathBuf,
     /// `bun agent/src/main.ts` in development, or the compiled `loop-agent` binary.
     pub agent: (PathBuf, Vec<String>),
 }
@@ -63,21 +64,33 @@ impl Paths {
     pub fn resolve(resource_dir: Option<PathBuf>, data_dir: PathBuf) -> Paths {
         let repo = repo_dir();
         let dev = repo.join("agent/src/main.ts").is_file() && repo.join("skills").is_dir();
-        let env = std::env::var("LOOP_ENV").map(PathBuf::from).unwrap_or_else(|_| {
-            if dev && repo.join(".env").is_file() { repo.join(".env") } else { data_dir.join(".env") }
-        });
+        let settings = loop_core::settings::path();
+        // First run with settings.json: bring over what the old .env files had (the app's
+        // data directory, and the repo's in development). They are not read after that.
+        let mut old_env = vec![];
         if dev {
-            let mut args = vec![];
-            if env.is_file() {
-                args.push(format!("--env-file={}", env.display()));
+            old_env.push(repo.join(".env"));
+        }
+        old_env.push(data_dir.join(".env"));
+        if let Ok(p) = std::env::var("LOOP_ENV") {
+            old_env.push(PathBuf::from(p));
+        }
+        match loop_core::settings::load_or_migrate(&settings, &old_env) {
+            Ok(s) => {
+                if !s.adb.path.is_empty() {
+                    loop_device::adb::set_adb_path(Some(PathBuf::from(&s.adb.path)));
+                }
             }
-            args.push(repo.join("agent/src/main.ts").to_string_lossy().into_owned());
-            return Paths { skills: repo.join("skills"), env, agent: (which_bun(), args) };
+            Err(e) => log::warn!("settings: {e:#}"),
+        }
+        if dev {
+            let args = vec![repo.join("agent/src/main.ts").to_string_lossy().into_owned()];
+            return Paths { skills: repo.join("skills"), settings, agent: (which_bun(), args) };
         }
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
         let bin = exe_dir.join(if cfg!(windows) { "loop-agent.exe" } else { "loop-agent" });
         let skills = resource_dir.map(|r| r.join("skills")).filter(|p| p.is_dir()).unwrap_or_else(|| repo.join("skills"));
-        Paths { skills, env, agent: (bin, vec![]) }
+        Paths { skills, settings, agent: (bin, vec![]) }
     }
 }
 
@@ -92,7 +105,7 @@ pub struct Engine {
     pub paths: Paths,
 }
 
-/// Where the repo (skills/, agent/, .env) is: `LOOP_HOME`, or found by walking up from the
+/// Where the repo (skills/, agent/) is: `LOOP_HOME`, or found by walking up from the
 /// executable (development builds live in <repo>/target/debug).
 pub fn repo_dir() -> PathBuf {
     if let Ok(p) = std::env::var("LOOP_HOME") {
@@ -112,7 +125,7 @@ pub fn repo_dir() -> PathBuf {
 
 impl Engine {
     pub fn start(store: Arc<Store>, mirrors: Arc<SessionManager>, paths: Paths) -> Arc<Engine> {
-        log::info!("skills {} · env {} · agent {}", paths.skills.display(), paths.env.display(), paths.agent.0.display());
+        log::info!("skills {} · settings {} · agent {}", paths.skills.display(), paths.settings.display(), paths.agent.0.display());
         let m = mirrors.clone();
         let phones: PhoneFactory = Arc::new(move |endpoint: &str| {
             let serial = endpoint.split_once(':').map(|(_, s)| s).unwrap_or(endpoint);
@@ -154,17 +167,26 @@ impl Engine {
         engine
     }
 
-    /// vmaos OpenAPI client from `.env` (LOOP_VMAOS_AK / LOOP_VMAOS_SK), if configured.
+    /// Current settings (re-read each time: the file is small and may have been edited).
+    pub fn settings(&self) -> loop_core::settings::Settings {
+        loop_core::settings::load(&self.paths.settings).unwrap_or_else(|e| {
+            log::warn!("settings: {e:#}");
+            let mut s = loop_core::settings::Settings::default();
+            s.fill_defaults();
+            s
+        })
+    }
+
+    /// vmaos OpenAPI client from the settings' AK / SK, if configured.
     pub fn vmaos(&self) -> anyhow::Result<loop_device::vmaos::Client> {
-        let env = read_env_file(&self.paths.env);
-        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(|| std::env::var(k).ok()).filter(|v| !v.is_empty());
-        let (Some(ak), Some(sk)) = (get("LOOP_VMAOS_AK"), get("LOOP_VMAOS_SK")) else {
+        let v = self.settings().vmaos;
+        if v.access_key.is_empty() || v.secret_key.is_empty() {
             anyhow::bail!("还没填云机的 AK / SK（设置 → 云机）");
-        };
+        }
         loop_device::vmaos::Client::new(loop_device::vmaos::Credentials {
-            access_key: ak,
-            secret_key: sk,
-            base_url: get("LOOP_VMAOS_URL").unwrap_or_else(|| loop_device::vmaos::BASE_URL.into()),
+            access_key: v.access_key,
+            secret_key: v.secret_key,
+            base_url: if v.base_url.is_empty() { loop_device::vmaos::BASE_URL.into() } else { v.base_url },
         })
     }
 
@@ -204,15 +226,15 @@ impl Engine {
         }
     }
 
-    /// Start (or restart) the model process. The compiled binary reads `.env` itself only via
-    /// environment, so in an installed app the file's variables are passed in.
+    /// Start (or restart) the model process. It reads the settings file itself (and again
+    /// whenever it changes), so saving a model or key doesn't need a restart.
     pub async fn restart_agent(&self) {
         let (prog, args) = self.paths.agent.clone();
         if !prog.is_file() && prog.components().count() > 1 {
             log::warn!("agent not found at {}", prog.display());
             return;
         }
-        let envs = if args.iter().any(|a| a.starts_with("--env-file=")) { vec![] } else { read_env_file(&self.paths.env) };
+        let envs = vec![("LOOP_SETTINGS".to_string(), self.paths.settings.to_string_lossy().into_owned())];
         match Sidecar::spawn(prog, args, envs).await {
             Ok(s) => {
                 log::info!("model process started");
@@ -224,23 +246,6 @@ impl Engine {
             }
         }
     }
-}
-
-/// `KEY=value` lines (comments and blank lines skipped; quotes trimmed).
-pub fn read_env_file(p: &std::path::Path) -> Vec<(String, String)> {
-    std::fs::read_to_string(p)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            if l.is_empty() || l.starts_with('#') {
-                return None;
-            }
-            let (k, v) = l.split_once('=')?;
-            let v = v.split(" #").next().unwrap_or(v).trim().trim_matches('"').trim_matches('\'');
-            Some((k.trim().to_string(), v.to_string()))
-        })
-        .collect()
 }
 
 fn which_bun() -> PathBuf {

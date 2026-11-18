@@ -1,6 +1,6 @@
 /**
  * Check a model configuration without touching a phone:
- *   bun src/check.ts            # uses the LOCATE route from .env
+ *   bun src/check.ts            # uses the 看屏幕 route from ~/.loop/settings.json
  * Sends a tiny fixed screen (Xiaohongshu bottom bar) and asks for 「我」. Prints the route
  * (without keys), the answer, latency, tokens and cost.
  */
@@ -12,7 +12,7 @@ const router = new Router();
 const info = router.describe("locate");
 console.log("route:", JSON.stringify({ provider: info.provider, model: info.model, protocol: info.protocol, json: info.json, baseURL: info.baseURL, configured: info.configured }));
 if (!info.configured) {
-  console.error("locate 还没配置好：需要 LOOP_MODEL_LOCATE、LOOP_PROVIDER_<名字>、LOOP_KEY_<名字>（见 .env.example）");
+  console.error("看屏幕的模型还没配置好：在 Loop 的 设置 → 用哪个模型 → 看屏幕 里填 Provider、API Key 和模型");
   process.exit(1);
 }
 const tree = [
@@ -28,7 +28,7 @@ try {
   const ms = Math.round(performance.now() - t0);
   console.log("answer:", JSON.stringify({ found: r.found, node: r.node, x: r.x, y: r.y, confidence: r.confidence, reason: r.reason }));
   console.log(`latency: ${ms}ms  tokens: in ${r.usage?.inputTokens ?? "?"} (cached ${r.usage?.cachedTokens ?? 0}) / out ${r.usage?.outputTokens ?? "?"}  cost: ¥${r.costCny.toFixed(5)}`);
-  if (router.price(info.model).input === 0) console.log(`提示：没设置 ${info.model} 的价格，花费按 0 计。可在 .env 加 LOOP_PRICE_${info.model.toUpperCase().replace(/[^A-Z0-9]/g, "_")}=输入,缓存输入,输出（元/百万 tokens）`);
+  if (info.price.input === 0) console.log(`提示：没设置 ${info.model} 的价格，花费按 0 计。可在 设置 → 用哪个模型 里填价格（元/百万 tokens）`);
   console.log(r.found && r.node === 60 ? "OK：找到了正确的元素 [60]" : "注意：没有选中预期的 [60]");
 } catch (e) {
   console.error("调用失败：", e instanceof Error ? e.message : e);

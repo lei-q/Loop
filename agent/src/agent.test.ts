@@ -18,7 +18,7 @@ const req: LocateRequest = {
 describe("router", () => {
   test("defaults and env overrides", () => {
     const r = new Router({ LOOP_MODEL_LOCATE: "ark:doubao-vision", LOOP_PRICE_DOUBAO_VISION: "1,0.2,3" });
-    expect(r.route("locate")).toEqual({ provider: "ark", model: "doubao-vision", price: { input: 1, cachedInput: 0.2, output: 3 } });
+    expect(r.route("locate")).toEqual({ provider: "ark", model: "doubao-vision", price: { input: 1, cachedInput: 0.2, output: 3 }, protocol: "openai", json: "object" });
     expect(r.route("caption").provider).toBe("anthropic");
     expect(r.configured("locate")).toBe(false);
     expect(new Router({ LOOP_KEY_QWEN: "k" }).configured("locate")).toBe(true);
@@ -79,15 +79,47 @@ test("custom providers: protocol, json mode, base url, describe hides keys", () 
   };
   const r = new Router(env);
   expect(r.configured("locate")).toBe(true);
-  expect(r.protocol("myco")).toBe("openai");
-  expect(r.jsonMode("myco")).toBe("none");
+  expect(r.protocol("locate")).toBe("openai");
+  expect(r.jsonMode("locate")).toBe("none");
   expect(JSON.stringify(r.describe("locate"))).not.toContain("secret");
   expect(r.model("locate").route.model).toBe("vision-l");
   // custom name without a base URL is not configured
   expect(new Router({ LOOP_MODEL_LOCATE: "other:m", LOOP_KEY_OTHER: "k" }).configured("locate")).toBe(false);
   const a = new Router({ LOOP_MODEL_LOCATE: "relay:claude-sonnet-5-5", LOOP_PROVIDER_RELAY: "https://relay.example.com", LOOP_KEY_RELAY: "k", LOOP_PROTOCOL_RELAY: "anthropic" });
-  expect(a.protocol("relay")).toBe("anthropic");
+  expect(a.protocol("locate")).toBe("anthropic");
   expect(a.model("locate").route.provider).toBe("relay");
+});
+
+test("settings file: per-route protocol/json/price, hot reload, keys hidden", () => {
+  const { mkdtempSync, writeFileSync, utimesSync } = require("node:fs");
+  const { join } = require("node:path");
+  const dir = mkdtempSync(join(require("node:os").tmpdir(), "loop-router-"));
+  const file = join(dir, "settings.json");
+  const write = (s: object, t: number) => { writeFileSync(file, JSON.stringify(s)); utimesSync(file, t, t); };
+  write({
+    providers: { loop: { name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", apiKey: "sk-secret" } },
+    models: {
+      locate: { provider: "loop", model: "claude-haiku-5-5", protocol: "anthropic", json: "object", price: { input: 0.72, cachedInput: 0.072, output: 3.6 } },
+      reply: { provider: "loop", model: "deepseek-v4.1-flash-1017", protocol: "openai", json: "schema", price: { input: 2, cachedInput: 0.04, output: 8 } },
+    },
+  }, 1000);
+  const f = new Router(() => JSON.parse(require("node:fs").readFileSync(file, "utf8")));
+  expect(f.route("locate")).toMatchObject({ provider: "loop", protocol: "anthropic", price: { input: 0.72 } });
+  expect(f.route("reply")).toMatchObject({ protocol: "openai", json: "schema" });
+  expect(f.configured("locate")).toBe(true);
+  expect(f.configured("caption")).toBe(false); // default anthropic route, no key
+  expect(JSON.stringify(f.describe("locate"))).not.toContain("sk-secret");
+  expect(f.model("locate").route.model).toBe("claude-haiku-5-5");
+  // the default loader re-reads the file when it changes
+  process.env.LOOP_SETTINGS = file;
+  try {
+    const live = new Router();
+    expect(live.route("reply").model).toBe("deepseek-v4.1-flash-1017");
+    write({ providers: { loop: { baseUrl: "https://api.callfansai.com/v1", apiKey: "k" } }, models: { reply: { provider: "loop", model: "glm-5.3", protocol: "openai" } } }, 2000);
+    expect(live.route("reply").model).toBe("glm-5.3");
+  } finally {
+    delete process.env.LOOP_SETTINGS;
+  }
 });
 
 test("parseAnswer tolerates fences and chatter", () => {

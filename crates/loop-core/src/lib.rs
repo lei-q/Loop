@@ -15,6 +15,7 @@ pub mod publish;
 pub mod runlog;
 pub mod runtime;
 pub mod schedule;
+pub mod settings;
 pub mod selector;
 pub mod skill;
 pub mod spaces;

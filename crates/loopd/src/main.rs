@@ -46,6 +46,12 @@ use std::time::{Duration, Instant};
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // ~/.loop/settings.json (models, keys, adb) — shared with the app; imports ./.env once.
+    match loop_core::settings::load_or_migrate(&loop_core::settings::path(), &[PathBuf::from(".env")]) {
+        Ok(st) if !st.adb.path.is_empty() => loop_device::adb::set_adb_path(Some(PathBuf::from(&st.adb.path))),
+        Ok(_) => {}
+        Err(e) => eprintln!("settings: {e:#}"),
+    }
     let arg = |i: usize| args.get(i).map(String::as_str);
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
 
@@ -402,7 +408,7 @@ async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_c
     use loop_core::explore::{ExploreOptions, explore};
     use loop_core::runlog::{NewRun, RunLog, trace};
 
-    let cmd = agent_cmd.context("explore needs --agent \"bun --env-file=.env agent/src/main.ts\"")?;
+    let cmd = agent_cmd.context("explore needs --agent \"bun agent/src/main.ts\"")?;
     let mut parts = cmd.split_whitespace().map(String::from);
     let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
     let route = agent.call("routes", serde_json::json!({})).await?;

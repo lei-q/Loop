@@ -29,7 +29,7 @@
 ## 实现（2026-11-18）
 - `crates/loop-device/src/vmaos.rs`：HMAC-SHA-256 签名（Canonical Request 九行，SK 为 BASE64URL 32 字节）、`connection-ticket`、34001 创建 / 34003 停止 / `adb-sessions/info`，SSH 隧道（系统 OpenSSH，密码走 SSH_ASKPASS 环境变量不落盘，网关 Ed25519 公钥钉在私有 known_hosts）。
 - 引擎每轮看门狗检查云机隧道，断了重建会话并 `adb connect 127.0.0.1:<port>`，更新手机的 adb 地址。
-- 界面：设置 → 云机填 AK/SK（写 `.env`，权限 600）；添加一部手机 → 云机（填编号）。云机的大画面（画中画、概况、设备）走 WebRTC SDK，未接管时不可操作；右侧缩略图走 adb 隧道。
+- 界面：设置 → 云机填 AK/SK（写 `~/.loop/settings.json`，权限 600）；添加一部手机 → 云机（填编号）。云机的大画面（画中画、概况、设备）走 WebRTC SDK，未接管时不可操作；右侧缩略图走 adb 隧道。
 
 ## 实测（2026-11-18）
 - 签名：首次即通过，`connection-ticket` 返回 `signalServerUrl / roomId / token / turnServerUris / expiresAt`。

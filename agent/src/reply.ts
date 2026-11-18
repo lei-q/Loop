@@ -101,9 +101,9 @@ export function parseReply(text: string): ReplyAnswer {
 }
 
 export async function reply(router: Router, req: ReplyRequest) {
-  if (!router.configured("reply")) throw new Error("回复用的模型还没配置（LOOP_MODEL_REPLY）");
+  if (!router.configured("reply")) throw new Error("回复用的模型还没配置（设置 → 用哪个模型 → 写回复）");
   const { model, route } = router.model("reply");
-  const jsonMode = router.jsonMode(route.provider);
+  const jsonMode = route.json;
   const res = await withRetry(() =>
     generateText({
       model,

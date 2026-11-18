@@ -1,24 +1,30 @@
 /**
- * Model routing: each capability ("cap") maps to a provider + model + price.
- * Configured by environment (W1) and later by the settings page.
+ * Model routing: each capability ("cap") maps to a provider + model + protocol + JSON mode +
+ * price. Configured in Loop's 设置 → 用哪个模型, stored in ~/.loop/settings.json
+ * (`LOOP_SETTINGS` overrides the path). The file is re-read when it changes, so a new key or
+ * model applies to the next call without restarting.
  *
- *   LOOP_MODEL_<CAP>        = "provider:model"       e.g. LOOP_MODEL_LOCATE=myco:vision-large
- *   LOOP_PROVIDER_<NAME>    = base URL               e.g. https://api.myco.com/v1
- *   LOOP_KEY_<NAME>         = API key
- *   LOOP_PROTOCOL_<NAME>    = openai (default) | anthropic
- *   LOOP_JSON_<NAME>        = schema | object (default) | none
- *                             how the provider is asked for JSON: response_format json_schema,
- *                             json_object, or nothing (the prompt still spells out the format)
- *   LOOP_PRICE_<MODEL>      = "input,cachedInput,output" in CNY per 1M tokens
+ *   { "providers": { "<id>": { "name", "baseUrl", "apiKey", "auth"? } },
+ *     "models":    { "<cap>": { "provider", "model", "protocol": "openai"|"anthropic",
+ *                               "json": "object"|"schema"|"none", "price": { input, cachedInput, output } } } }
  *
- * Built-in names: qwen, deepseek, ark (OpenAI-compatible) and anthropic (ANTHROPIC_API_KEY,
- * ANTHROPIC_BASE_URL). Any other name is a custom provider and needs LOOP_PROVIDER_<NAME>.
+ * json: how the provider is asked for JSON — response_format json_object (default),
+ * json_schema (steadier where supported) or nothing (the prompt still spells out the format).
+ * price: CNY per 1M tokens, for the ledger.
+ *
+ * Tests and old setups can still pass environment-style variables (LOOP_MODEL_<CAP>=p:m,
+ * LOOP_PROVIDER_/KEY_/PROTOCOL_/JSON_<NAME>, LOOP_PRICE_<MODEL>, ANTHROPIC_*), converted by fromEnv.
  */
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export type Cap = "locate" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
+export type Protocol = "openai" | "anthropic";
+export type JsonMode = "schema" | "object" | "none";
 
 /** Price in CNY per million tokens. */
 export interface Price {
@@ -31,6 +37,27 @@ export interface Route {
   provider: string;
   model: string;
   price: Price;
+  protocol: Protocol;
+  json: JsonMode;
+}
+
+export interface ProviderCfg {
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  /** "bearer": Anthropic protocol with Authorization: Bearer (relays); default x-api-key. */
+  auth?: string;
+}
+export interface RouteCfg {
+  provider: string;
+  model: string;
+  protocol?: string;
+  json?: string;
+  price?: Partial<Price>;
+}
+export interface ModelSettings {
+  providers: Record<string, ProviderCfg>;
+  models: Partial<Record<string, RouteCfg>>;
 }
 
 const DEFAULT_ROUTES: Record<Cap, string> = {
@@ -50,99 +77,177 @@ const DEFAULT_BASE: Record<string, string> = {
   ark: "https://ark.cn-beijing.volces.com/api/v3",
 };
 
-/**
- * Rough list prices (CNY / 1M tokens) used for the ledger until real bills are reconciled.
- * Override per model with LOOP_PRICE_<MODEL> = "input,cachedInput,output".
- */
+/** Rough list prices (CNY / 1M tokens) for routes without a price. */
 const DEFAULT_PRICES: Record<string, Price> = {
   "qwen-vl-max": { input: 3, cachedInput: 0.6, output: 9 },
   "qwen-vl-plus": { input: 1.5, cachedInput: 0.3, output: 4.5 },
   "deepseek-chat": { input: 2, cachedInput: 0.5, output: 8 },
-  "claude-sonnet-5-5": { input: 22, cachedInput: 2.2, output: 108 },
-  "claude-opus-5-5": { input: 36, cachedInput: 3.6, output: 180 },
+  "claude-sonnet-5-5": { input: 14.4, cachedInput: 1.44, output: 72 },
+  "claude-opus-5-5": { input: 28.8, cachedInput: 2.88, output: 144 },
 };
 
+const ZERO: Price = { input: 0, cachedInput: 0, output: 0 };
 const envKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+type Env = Record<string, string | undefined>;
+
+/** Old environment variables → settings. */
+export function fromEnv(env: Env): ModelSettings {
+  const providers: Record<string, ProviderCfg> = {};
+  const models: Record<string, RouteCfg> = {};
+  for (const k of Object.keys(env)) {
+    const m = /^LOOP_(?:KEY|PROVIDER|PROTOCOL|JSON)_(.+)$/.exec(k);
+    if (!m) continue;
+    const id = m[1].toLowerCase();
+    const up = envKey(id);
+    providers[id] = { name: id, baseUrl: env[`LOOP_PROVIDER_${up}`] ?? DEFAULT_BASE[id], apiKey: env[`LOOP_KEY_${up}`] };
+  }
+  if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) {
+    providers.anthropic = { name: "Claude", baseUrl: env.ANTHROPIC_BASE_URL, apiKey: env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN, auth: env.ANTHROPIC_API_KEY ? undefined : "bearer" };
+  }
+  for (const cap of Object.keys(DEFAULT_ROUTES)) {
+    const spec = env[`LOOP_MODEL_${envKey(cap)}`];
+    if (!spec) continue;
+    const i = spec.indexOf(":");
+    const provider = i > 0 ? spec.slice(0, i) : "";
+    const model = i > 0 ? spec.slice(i + 1) : spec;
+    const up = envKey(provider);
+    const p = env[`LOOP_PRICE_${envKey(model)}`]?.split(",").map(Number);
+    models[cap] = {
+      provider,
+      model,
+      protocol: provider === "anthropic" || env[`LOOP_PROTOCOL_${up}`] === "anthropic" ? "anthropic" : "openai",
+      json: env[`LOOP_JSON_${up}`],
+      price: p && p.length === 3 && p.every(Number.isFinite) ? { input: p[0], cachedInput: p[1], output: p[2] } : undefined,
+    };
+  }
+  // Default routes still need their built-in providers' addresses.
+  for (const [id, baseUrl] of Object.entries(DEFAULT_BASE)) providers[id] ??= { name: id, baseUrl };
+  return { providers, models };
+}
+
+export function settingsPath(env: Env = process.env): string {
+  return env.LOOP_SETTINGS || join(homedir(), ".loop", "settings.json");
+}
+
+/** Reads the settings file again whenever it changes; falls back to the environment. */
+function fileSource(path: string, env: Env): () => ModelSettings {
+  let mtime = -1;
+  let cached: ModelSettings | null = null;
+  return () => {
+    let m: number;
+    try {
+      m = statSync(path).mtimeMs;
+    } catch {
+      return (cached = cached ?? fromEnv(env));
+    }
+    if (m !== mtime || !cached) {
+      try {
+        const j = JSON.parse(readFileSync(path, "utf8"));
+        cached = { providers: j.providers ?? {}, models: j.models ?? {} };
+        mtime = m;
+      } catch (e) {
+        console.error(`[loop-agent] cannot read ${path}: ${e instanceof Error ? e.message : e}`);
+        cached = cached ?? fromEnv(env);
+      }
+    }
+    return cached;
+  };
+}
+
+const isSettings = (x: any): x is ModelSettings => x && typeof x === "object" && ("providers" in x || "models" in x);
 
 export class Router {
-  constructor(private env: Record<string, string | undefined> = process.env) {}
+  private src: () => ModelSettings;
+
+  /** No argument: the settings file. A settings object, a function returning one, or env-style variables (tests). */
+  constructor(src?: Env | ModelSettings | (() => ModelSettings)) {
+    if (src === undefined) this.src = fileSource(settingsPath(), process.env);
+    else if (typeof src === "function") this.src = src;
+    else if (isSettings(src)) {
+      const s = { providers: src.providers ?? {}, models: src.models ?? {} };
+      this.src = () => s;
+    } else {
+      const s = fromEnv(src as Env);
+      this.src = () => s;
+    }
+  }
+
+  private cfg(cap: Cap): { r: RouteCfg; p: ProviderCfg | undefined } {
+    const s = this.src();
+    let r = s.models[cap];
+    if (!r) {
+      const spec = DEFAULT_ROUTES[cap];
+      const i = spec.indexOf(":");
+      r = { provider: spec.slice(0, i), model: spec.slice(i + 1) };
+    }
+    if (!r.provider || !r.model) throw new Error(`bad model setting for ${cap}: ${r.provider}:${r.model} (want provider and model)`);
+    return { r, p: s.providers[r.provider] };
+  }
 
   route(cap: Cap): Route {
-    const spec = this.env[`LOOP_MODEL_${envKey(cap)}`] ?? DEFAULT_ROUTES[cap];
-    const i = spec.indexOf(":");
-    if (i <= 0) throw new Error(`bad model spec for ${cap}: ${spec} (want provider:model)`);
-    const provider = spec.slice(0, i);
-    const model = spec.slice(i + 1);
-    return { provider, model, price: this.price(model) };
+    const { r } = this.cfg(cap);
+    const given = r.price && [r.price.input, r.price.cachedInput, r.price.output].some((n) => Number(n) > 0);
+    const price: Price = given
+      ? { input: Number(r.price!.input) || 0, cachedInput: Number(r.price!.cachedInput) || 0, output: Number(r.price!.output) || 0 }
+      : DEFAULT_PRICES[r.model] ?? ZERO;
+    const protocol: Protocol = r.protocol === "anthropic" || (!r.protocol && r.provider === "anthropic") ? "anthropic" : "openai";
+    const json: JsonMode = r.json === "schema" || r.json === "none" ? r.json : "object";
+    return { provider: r.provider, model: r.model, price, protocol, json };
   }
 
   price(model: string): Price {
-    const o = this.env[`LOOP_PRICE_${envKey(model)}`];
-    if (o) {
-      const [input, cachedInput, output] = o.split(",").map(Number);
-      if ([input, cachedInput, output].every((n) => Number.isFinite(n))) return { input, cachedInput, output };
-    }
-    return DEFAULT_PRICES[model] ?? { input: 0, cachedInput: 0, output: 0 };
+    return DEFAULT_PRICES[model] ?? ZERO;
   }
 
-  /** Whether the provider for this cap has credentials, so the caller can fail fast. */
+  /** Whether the provider for this cap has a key and an address, so the caller can fail fast. */
   configured(cap: Cap): boolean {
-    const { provider } = this.route(cap);
-    if (provider === "stub") return true;
-    if (provider === "anthropic") return !!(this.env.ANTHROPIC_API_KEY || this.env.ANTHROPIC_AUTH_TOKEN);
-    return !!this.env[`LOOP_KEY_${envKey(provider)}`] && !!this.baseURL(provider);
+    const { r, p } = this.cfg(cap);
+    if (r.provider === "stub") return true;
+    if (!p?.apiKey) return false;
+    return !!this.baseURL(cap) || this.route(cap).protocol === "anthropic";
   }
 
-  protocol(provider: string): "openai" | "anthropic" {
-    if (provider === "anthropic") return "anthropic";
-    return this.env[`LOOP_PROTOCOL_${envKey(provider)}`] === "anthropic" ? "anthropic" : "openai";
+  protocol(cap: Cap): Protocol {
+    return this.route(cap).protocol;
   }
 
-  jsonMode(provider: string): "schema" | "object" | "none" {
-    const v = this.env[`LOOP_JSON_${envKey(provider)}`];
-    return v === "schema" || v === "none" ? v : "object";
+  jsonMode(cap: Cap): JsonMode {
+    return this.route(cap).json;
   }
 
-  baseURL(provider: string): string | undefined {
-    if (provider === "anthropic") return this.env.ANTHROPIC_BASE_URL;
-    return this.env[`LOOP_PROVIDER_${envKey(provider)}`] ?? DEFAULT_BASE[provider];
+  baseURL(cap: Cap): string | undefined {
+    const { r, p } = this.cfg(cap);
+    return p?.baseUrl || DEFAULT_BASE[r.provider] || undefined;
   }
 
   /** What `routes` reports: never includes keys. */
   describe(cap: Cap) {
-    const r = this.route(cap);
-    return {
-      ...r,
-      configured: this.configured(cap),
-      protocol: this.protocol(r.provider),
-      json: this.jsonMode(r.provider),
-      baseURL: this.baseURL(r.provider) ?? null,
-    };
+    return { ...this.route(cap), configured: this.configured(cap), baseURL: this.baseURL(cap) ?? null };
   }
 
   model(cap: Cap): { model: LanguageModel; route: Route } {
     const route = this.route(cap);
-    const key = envKey(route.provider);
-    const baseURL = this.baseURL(route.provider);
-    if (this.protocol(route.provider) === "anthropic") {
-      const apiKey = route.provider === "anthropic" ? this.env.ANTHROPIC_API_KEY : this.env[`LOOP_KEY_${key}`];
-      const p = createAnthropic({
-        apiKey,
-        authToken: apiKey ? undefined : this.env.ANTHROPIC_AUTH_TOKEN,
+    const { p } = this.cfg(cap);
+    const baseURL = this.baseURL(cap);
+    if (route.protocol === "anthropic") {
+      const bearer = p?.auth === "bearer";
+      const a = createAnthropic({
+        apiKey: bearer ? undefined : p?.apiKey,
+        authToken: bearer ? p?.apiKey : undefined,
         // The SDK expects the base to include /v1.
         baseURL: baseURL ? `${baseURL.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1` : undefined,
       });
-      return { model: p(route.model), route };
+      return { model: a(route.model), route };
     }
-    if (!baseURL) throw new Error(`no base URL for provider ${route.provider} (set LOOP_PROVIDER_${key})`);
-    const p = createOpenAICompatible({
+    if (!baseURL) throw new Error(`「${route.provider}」没有接口地址（设置 → 用哪个模型）`);
+    const o = createOpenAICompatible({
       name: route.provider,
       baseURL: baseURL.replace(/\/+$/, ""),
-      apiKey: this.env[`LOOP_KEY_${key}`],
-      supportsStructuredOutputs: this.jsonMode(route.provider) === "schema",
+      apiKey: p?.apiKey,
+      supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
     });
-    return { model: p(route.model), route };
+    return { model: o(route.model), route };
   }
 }
 

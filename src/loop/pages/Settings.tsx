@@ -1,15 +1,23 @@
 import { useEffect, useState } from "react";
-import { ago, loop } from "../api";
+import { ago, CapView, loop, SettingsView } from "../api";
 import { UpdateProgress, useUpdate } from "../ui/Update";
+import { AdbCard } from "../ui/Adb";
+import { ModelSheet } from "../ui/ModelSheet";
 import type { Ctx } from "../LoopApp";
 
-const CAPS: Record<string, string> = { locate: "看屏幕", reply: "写回复", caption: "写文案", explore: "探索新技能", summary: "每日总结", chat: "对话" };
-
-/** 设置: model routes and usage, theme lives in the title bar. Keys stay in .env. */
+/**
+ * 设置: which model does what (Provider / Protocol / API Key / Model / Price / Json per
+ * capability), cloud-phone AK/SK, adb, updates. All saved in ~/.loop/settings.json; the model
+ * process picks changes up on its next call.
+ */
 export function Settings({ ctx }: { ctx: Ctx }) {
   const [u, setU] = useState<any>(null);
   const load = () => loop.usage().then(setU).catch((e) => ctx.toast(String(e), true));
   useEffect(() => { load(); }, []);
+  const [st, setSt] = useState<SettingsView | null>(null);
+  useEffect(() => { loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true)); }, []);
+  const [edit, setEdit] = useState<CapView | null>(null);
+  const [rate, setRate] = useState("");
   const [upd, setUpd] = useUpdate();
   const [cloud, setCloud] = useState<{ configured: boolean; accessKey: string } | null>(null);
   const [ak, setAk] = useState("");
@@ -26,22 +34,37 @@ export function Settings({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="card" style={{ padding: "14px 16px" }}>
         <h4 className="h4">用哪个模型</h4>
-        <div className="log">
-          {u?.routes && Object.entries(CAPS).map(([k, l]) => {
-            const r = u.routes[k];
-            return r ? (
-              <div key={k} className="r" style={{ gridTemplateColumns: "100px 1fr 120px auto" }}>
-                <span>{l}</span><span className="mono dim">{r.provider}:{r.model}</span>
-                <span className="dim mono" style={{ fontSize: 11 }}>¥{r.price?.input}/{r.price?.output} 每百万</span>
-                <span className={r.configured ? "up" : "down"}>{r.configured ? "已配置" : "缺 Key"}</span>
+        <div className="caps">
+          {st?.caps.map((c) => {
+            const r = c.route;
+            const p = r ? st.providers[r.provider] : undefined;
+            return (
+              <div key={c.id} className="cap" onClick={() => setEdit(c)}>
+                <div><div className="t">{c.label}</div><div className="d">{c.hint}</div></div>
+                <div className="m">
+                  <div><span>{p?.name || r?.provider || "—"}</span> · <span className="mono">{r?.model || "没选模型"}</span></div>
+                  <div className="d mono">{r ? `${r.protocol} · json ${r.json} · ¥${r.price.input} / ¥${r.price.output} 每百万` : ""}</div>
+                </div>
+                <span className={c.configured ? "up" : "down"}>{c.configured ? "已配置" : p?.keySet === false || !p ? "缺 Key" : "未配置"}</span>
+                <button className="btn sm" onClick={(e) => { e.stopPropagation(); setEdit(c); }}>编辑</button>
               </div>
-            ) : null;
+            );
           })}
-          {!u?.routes && <div className="dim">模型进程没有启动，看不到配置</div>}
+          {!st && <div className="dim">读取中…</div>}
         </div>
-        <div className="src">Key 和模型写在 {u?.envPath ?? ".env"}，改完点「重新加载」</div>
-        <div style={{ marginTop: 10 }}><button className="btn" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重新加载" : "模型进程没起来，看看 .env", !ok); load(); }}>重新加载</button></div>
+        <div className="row2" style={{ marginTop: 10, fontSize: 12 }}>
+          <span className="dim">美元标价按 1 USD =</span>
+          <input style={{ width: 70, padding: "3px 8px" }} value={rate || String(st?.usdCny ?? "")} onChange={(e) => setRate(e.target.value)}
+            onBlur={async () => { if (!rate || Number(rate) === st?.usdCny) { setRate(""); return; } try { setSt(await loop.setUsdCny(Number(rate))); setRate(""); } catch (e) { ctx.toast(String(e), true); } }} />
+          <span className="dim">元换算（选模型时自动填价格用）</span>
+          <span style={{ flex: 1 }} />
+          <span className="dim">模型进程 {u?.agentRunning ? "运行中" : "未启动"}</span>
+          <button className="btn sm gh" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重启" : "模型进程没起来", !ok); load(); }}>重启</button>
+        </div>
+        <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效</div>
       </div>
+      {edit && st && <ModelSheet cap={edit} st={st} onSaved={(v) => { setSt(v); load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
+      <AdbCard onOpen={() => ctx.adb()} />
       <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
         <h4 className="h4">云机（vmaos）</h4>
         <div className="row2" style={{ marginBottom: 10 }}>
@@ -55,7 +78,7 @@ export function Settings({ ctx }: { ctx: Ctx }) {
             catch (e) { ctx.toast(String(e), true); }
           }}>保存</button>
         </div>
-        <div className="src">AK / SK 只保存在这台电脑的 .env 里，由 Loop 后台签名取连接票据；界面里拿到的只有一次性票据。保存后到「手机 → 添加一部手机 → 云机」添加。</div>
+        <div className="src">AK / SK 只保存在这台电脑的 {st?.path ?? "~/.loop/settings.json"} 里，由 Loop 后台签名取连接票据；界面里拿到的只有一次性票据。保存后到「手机 → 添加一部手机 → 云机」添加。</div>
       </div>
       <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
         <h4 className="h4">更新</h4>

@@ -1,0 +1,206 @@
+import { useEffect, useMemo, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { CapView, JsonMode, loop, ModelInfo, Price, Protocol, SettingsView } from "../api";
+import { Sheet } from "./Sheet";
+
+const CUSTOM = "__custom";
+const ZERO: Price = { input: 0, cachedInput: 0, output: 0 };
+const JSON_HINT: Record<JsonMode, string> = {
+  object: "object（默认）：要求返回 JSON 对象，大多数接口都支持",
+  schema: "schema：按 json_schema 约束，支持的接口上更稳",
+  none: "none：接口不支持 response_format 时用，只靠提示词要求格式",
+};
+
+/** A provider id for a new custom provider: its name if ASCII, else custom-xxxx. */
+function slug(name: string, taken: Record<string, unknown>) {
+  let s = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
+  if (!s || taken[s]) s = `custom-${Math.random().toString(36).slice(2, 6)}`;
+  return s;
+}
+
+/**
+ * 编辑一项能力用的模型: Provider（内置的官方接口或自定义）、Protocol、API Key、Model、Price、Json.
+ * Built-in providers can list their models (Loop 官方 with protocol and price per model);
+ * picking one fills protocol and price. Anything unreachable is typed in by hand.
+ */
+export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
+  cap: CapView; st: SettingsView; onSaved: (v: SettingsView) => void; onClose: () => void; toast: (m: string, bad?: boolean) => void;
+}) {
+  const r = cap.route;
+  const customs = Object.entries(st.providers).filter(([id, p]) => !p.builtin && !st.catalog.some((b) => b.id === id));
+  const [pid, setPid] = useState(r?.provider ?? "loop");
+  const [newName, setNewName] = useState("");
+  const saved = st.providers[pid];
+  const builtin = st.catalog.find((b) => b.id === pid);
+  const [baseUrl, setBaseUrl] = useState(saved?.baseUrl || builtin?.baseUrl || "");
+  const [protocol, setProtocol] = useState<Protocol>(r?.protocol ?? builtin?.protocol ?? "openai");
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState(r?.model ?? "");
+  const [price, setPrice] = useState<Price>(r?.price ?? ZERO);
+  const [json, setJson] = useState<JsonMode>(r?.json ?? "object");
+  const [list, setList] = useState<ModelInfo[] | null>(null);
+  const [listErr, setListErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [priceNote, setPriceNote] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const isCustom = pid === CUSTOM || (!builtin && pid !== CUSTOM);
+  const keyHint = pid !== CUSTOM && st.providers[pid]?.keySet ? st.providers[pid].keyHint : "";
+
+  const changeProvider = (id: string) => {
+    setPid(id);
+    setList(null);
+    setListErr(null);
+    setFilter("");
+    setKey("");
+    const b = st.catalog.find((x) => x.id === id);
+    const p = st.providers[id];
+    setBaseUrl(p?.baseUrl || b?.baseUrl || "");
+    if (b) { setProtocol(b.protocol); setJson(b.json); }
+    // Keep the model only if it was this provider's.
+    if (id !== r?.provider) { setModel(""); setPrice(ZERO); setPriceNote(null); }
+    else if (r) { setModel(r.model); setPrice(r.price); setProtocol(r.protocol); setJson(r.json); }
+  };
+
+  const fetchList = async (id = pid) => {
+    setLoading(true);
+    setListErr(null);
+    try {
+      const l = await loop.listModels(id, baseUrl, protocol, key.trim() || null);
+      setList(l);
+    } catch (e) {
+      setList(null);
+      setListErr(String(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+  // Loop 官方 publishes its list (with prices) without a key; others once a key is there.
+  useEffect(() => {
+    if (pid === CUSTOM) return;
+    const b = st.catalog.find((x) => x.id === pid);
+    if ((b && b.modelsUrl) || st.providers[pid]?.keySet) fetchList(pid);
+  }, [pid]);
+
+  const choose = (m: ModelInfo) => {
+    setModel(m.id);
+    if (m.protocol) setProtocol(m.protocol);
+    if (m.price) {
+      setPrice(m.price);
+      setPriceNote(m.priceFrom === "list" ? `价格来自 ${builtin?.name ?? "接口"} 的模型列表（美元按 ${st.usdCny} 换算）` : "参考价，按你的账单改");
+    } else {
+      setPriceNote("这个模型没有现成价格，请按官网价格填（元 / 百万 tokens）");
+    }
+  };
+
+  const shown = useMemo(() => {
+    const f = filter.trim().toLowerCase();
+    return (list ?? []).filter((m) => !f || m.id.toLowerCase().includes(f));
+  }, [list, filter]);
+
+  const save = async () => {
+    const id = pid === CUSTOM ? slug(newName, st.providers) : pid;
+    const name = pid === CUSTOM ? newName.trim() || id : saved?.name || builtin?.name || id;
+    if (pid === CUSTOM && !newName.trim()) { toast("给自定义的 Provider 起个名字", true); return; }
+    setSaving(true);
+    try {
+      const v = await loop.saveModel(cap.id, { provider: id, model: model.trim(), protocol, json, price }, { id, name, baseUrl: baseUrl.trim(), apiKey: key.trim() || null, builtin: builtin?.id ?? "" });
+      onSaved(v);
+      toast(`已保存 · ${cap.label}用 ${name} · ${model.trim()}，下一次调用就生效`);
+      onClose();
+    } catch (e) {
+      toast(String(e), true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const num = (k: keyof Price) => (
+    <label>{k === "input" ? "输入" : k === "cachedInput" ? "缓存输入" : "输出"}
+      <input type="number" min={0} step="0.01" value={price[k]} onChange={(e) => { setPrice({ ...price, [k]: Number(e.target.value) || 0 }); setPriceNote(null); }} />
+    </label>
+  );
+
+  return (
+    <Sheet icon="◇" title={`${cap.label} 用哪个模型`} sub={cap.hint} width={760} onClose={onClose}
+      foot={<>
+        <span className="dim" style={{ fontSize: 12, marginRight: "auto" }}>Key 只存在这台电脑的 {st.path}</span>
+        <button className="btn gh" onClick={onClose}>取消</button>
+        <button className="btn pri" disabled={saving || !model.trim() || (isCustom && !baseUrl.trim())} onClick={save}>{saving ? "保存中…" : "保存"}</button>
+      </>}>
+      <div className="form msheet">
+        <label>Provider
+          <select value={pid} onChange={(e) => changeProvider(e.target.value)}>
+            <optgroup label="官方接口">
+              {st.catalog.map((b) => <option key={b.id} value={b.id}>{b.name}{st.providers[b.id]?.keySet ? " · 已填 Key" : ""}</option>)}
+            </optgroup>
+            {customs.length > 0 && (
+              <optgroup label="你加的">
+                {customs.map(([id, p]) => <option key={id} value={id}>{p.name || id}{p.keySet ? " · 已填 Key" : ""}</option>)}
+              </optgroup>
+            )}
+            <option value={CUSTOM}>＋ 自定义（任意 OpenAI / Anthropic 兼容接口）</option>
+          </select>
+          {builtin?.note && <span className="hint">{builtin.note}</span>}
+        </label>
+        {pid === CUSTOM && (
+          <label>名字<input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="比如：我的中转" /></label>
+        )}
+        <label>Base URL
+          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
+          {builtin && baseUrl !== builtin.baseUrl && <span className="hint">官方地址：<span className="mono">{builtin.baseUrl}</span> <a onClick={() => setBaseUrl(builtin.baseUrl)}>恢复</a></span>}
+        </label>
+        <div className="mrow">
+          <label>Protocol
+            <div className="seg">
+              {(["openai", "anthropic"] as Protocol[]).map((p) => <button key={p} className={protocol === p ? "on" : ""} onClick={() => setProtocol(p)}>{p}</button>)}
+            </div>
+          </label>
+          <label>Json
+            <div className="seg">
+              {(["object", "schema", "none"] as JsonMode[]).map((j) => <button key={j} className={json === j ? "on" : ""} onClick={() => setJson(j)}>{j}</button>)}
+            </div>
+          </label>
+        </div>
+        <span className="hint" style={{ marginTop: -6 }}>{JSON_HINT[json]}</span>
+        <label>API Key
+          <div className="row2">
+            <input type="password" style={{ flex: 1 }} value={key} onChange={(e) => setKey(e.target.value)} placeholder={keyHint ? `已填 ${keyHint}，不改就留空` : "sk-…"} autoComplete="off" />
+            {builtin?.keyUrl && <button className="btn sm gh" onClick={() => openUrl(builtin.keyUrl)}>去拿 Key</button>}
+          </div>
+          <span className="hint">同一个 Provider 的 Key 各项能力共用，填一次就行</span>
+        </label>
+        <label>Model
+          <div className="row2">
+            <input style={{ flex: 1 }} value={model} onChange={(e) => { setModel(e.target.value); setPriceNote(null); }}
+              onBlur={() => { const m = list?.find((x) => x.id === model.trim()); if (m && m.id !== r?.model) choose(m); }}
+              placeholder={cap.vision ? "要能看图的模型，比如 qwen-vl-max" : "模型名"} />
+            <button className="btn sm" disabled={loading || (pid === CUSTOM && !baseUrl.trim())} onClick={() => fetchList()}>{loading ? "查询中…" : list ? "刷新列表" : "查看模型列表"}</button>
+          </div>
+          {listErr && <span className="hint down">{listErr}</span>}
+        </label>
+        {list && (
+          <div className="mlist">
+            <input placeholder={`在 ${list.length} 个模型里搜…`} value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <div className="ml">
+              {shown.map((m) => (
+                <div key={m.id} className={`mi ${m.id === model ? "on" : ""}`} onClick={() => choose(m)}>
+                  <span className="mono">{m.id}</span>
+                  {m.protocol && <span className="tag">{m.protocol}</span>}
+                  <span className="dim mono">{m.price ? `¥${m.price.input} / ¥${m.price.output}` : "—"}</span>
+                </div>
+              ))}
+              {shown.length === 0 && <div className="dim" style={{ padding: 8 }}>没有匹配的模型，可以直接在上面手动填</div>}
+            </div>
+          </div>
+        )}
+        <div>
+          <div className="lbl">Price <span className="dim">（元 / 百万 tokens，用来记账和算预算）</span></div>
+          <div className="mrow3">{num("input")}{num("cachedInput")}{num("output")}</div>
+          {priceNote && <span className="hint">{priceNote}</span>}
+        </div>
+      </div>
+    </Sheet>
+  );
+}

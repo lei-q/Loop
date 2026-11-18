@@ -113,13 +113,13 @@ export function parseAction(text: string): ExploreAction {
 }
 
 export async function exploreStep(router: Router, req: ExploreStepRequest) {
-  if (!router.configured("explore")) throw new Error("探索用的模型还没配置（LOOP_MODEL_EXPLORE）");
+  if (!router.configured("explore")) throw new Error("探索用的模型还没配置（设置 → 用哪个模型 → 探索新技能）");
   const { model, route } = router.model("explore");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
     { type: "text", text: buildExplorePrompt(req) },
   ];
   if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
-  const jsonMode = router.jsonMode(route.provider);
+  const jsonMode = route.json;
   // Parse the text ourselves instead of failing hard on schema drift: models often omit
   // nullable fields. Missing fields are filled before validation.
   const res = await withRetry(() => generateText({

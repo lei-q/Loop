@@ -476,3 +476,35 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .seg.seg-sm { padding: 2px; border-radius: 8px; }
 .seg.seg-sm button { padding: 2px 8px; font-size: 11px; border-radius: 6px; }
 .rail .it .rdot { position: absolute; top: 9px; right: 13px; width: 8px; height: 8px; border-radius: 50%; background: var(--orange); animation: pulse 1.2s infinite; }
+/* 设置 → 用哪个模型 */
+.caps { display: grid; }
+.cap { display: grid; grid-template-columns: 170px 1fr 56px auto; gap: 12px; align-items: center; padding: 10px 6px; border-top: 1px solid var(--line); cursor: pointer; border-radius: 8px; }
+.cap:first-child { border-top: 0; }
+.cap:hover { background: var(--panel2); }
+.cap .t { font-size: 13.5px; }
+.cap .d { font-size: 11px; color: var(--fg4); margin-top: 2px; line-height: 1.4; }
+.cap .m { font-size: 12.5px; min-width: 0; }
+.cap .m > div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msheet { gap: 14px; }
+.msheet .hint { font-size: 11px; color: var(--fg4); line-height: 1.5; }
+.msheet .hint a { color: var(--mint); cursor: pointer; margin-left: 6px; }
+.msheet .lbl { font-size: 12px; color: var(--fg3); margin-bottom: 6px; }
+.msheet .seg { width: fit-content; }
+.mrow { display: grid; grid-template-columns: auto 1fr; gap: 24px; }
+.mrow3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.mlist { display: grid; gap: 6px; margin-top: -6px; }
+.mlist .ml { max-height: 210px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; }
+.mlist .mi { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 6px 10px; font-size: 12px; cursor: pointer; border-top: 1px solid var(--line); }
+.mlist .mi:first-child { border-top: 0; }
+.mlist .mi:hover { background: var(--panel2); }
+.mlist .mi.on { background: color-mix(in srgb, var(--mint) 12%, transparent); }
+.mlist .tag { font-size: 10px; padding: 1px 6px; border-radius: 5px; background: var(--panel3); color: var(--fg3); }
+/* 安装 adb */
+.adb-sheet p { line-height: 1.7; margin: 0 0 10px; }
+.adb-ok { display: flex; gap: 12px; align-items: center; padding: 12px; border-radius: 10px; background: var(--panel2); }
+.adb-ok .up { font-size: 20px; }
+.adb-err { padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--orange) 10%, transparent); border: 1px solid color-mix(in srgb, var(--orange) 35%, transparent); font-size: 13px; line-height: 1.6; margin-bottom: 12px; }
+.adb-steps { margin: 6px 0 0; padding-left: 22px; display: grid; gap: 12px; font-size: 13px; line-height: 1.6; }
+.adb-steps li::marker { color: var(--fg3); font-family: var(--mono); }
+.adb-steps .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.adb-steps .dim { font-size: 12px; }

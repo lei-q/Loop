@@ -126,9 +126,9 @@ export function checkAction(a: ChatAnswer, r: ChatRequest): ChatAnswer {
 export async function chat(router: Router, req: ChatRequest) {
   // Chat falls back to the reply model when no chat model is configured.
   const cap = router.configured("chat") ? "chat" : "reply";
-  if (!router.configured(cap)) throw new Error("对话用的模型还没配置（LOOP_MODEL_CHAT 或 LOOP_MODEL_REPLY）");
+  if (!router.configured(cap)) throw new Error("对话用的模型还没配置（设置 → 用哪个模型 → 对话）");
   const { model, route } = router.model(cap);
-  const jsonMode = router.jsonMode(route.provider);
+  const jsonMode = route.json;
   const res = await withRetry(() =>
     generateText({
       model,

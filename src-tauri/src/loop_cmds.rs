@@ -239,7 +239,7 @@ pub struct Usage {
     month: loop_core::runlog::UsageSummary,
     routes: Value,
     agent_running: bool,
-    env_path: String,
+    settings_path: String,
 }
 
 #[tauri::command]
@@ -257,7 +257,7 @@ pub async fn loop_usage(state: State<'_, AppState>) -> R<Usage> {
         month: loop_core::runlog::usage_since(&engine.store, None, month).map_err(e)?,
         agent_running: engine.agent.get().is_some(),
         routes,
-        env_path: engine.paths.env.display().to_string(),
+        settings_path: engine.paths.settings.display().to_string(),
     })
 }
 
@@ -471,41 +471,6 @@ pub async fn loop_files_from_phone(app: tauri::AppHandle, state: State<'_, AppSt
 }
 
 // ---- 云机（vmaos） ----
-
-/// Whether AK/SK are set (never returns them).
-#[tauri::command]
-pub fn loop_cloud_status(state: State<'_, AppState>) -> R<Value> {
-    let ok = state.engine.vmaos().is_ok();
-    let env = crate::engine::read_env_file(&state.engine.paths.env);
-    let ak = env.iter().find(|(k, _)| k == "LOOP_VMAOS_AK").map(|(_, v)| v.clone()).unwrap_or_default();
-    let masked = if ak.len() > 6 { format!("{}…{}", &ak[..3], &ak[ak.len() - 3..]) } else { String::new() };
-    Ok(json!({ "configured": ok, "accessKey": masked, "envPath": state.engine.paths.env.display().to_string() }))
-}
-
-/// Save AK/SK into `.env` (this computer only). Checks the SK format first.
-#[tauri::command]
-pub fn loop_set_cloud_keys(state: State<'_, AppState>, access_key: String, secret_key: String) -> R<()> {
-    let (ak, sk) = (access_key.trim().to_string(), secret_key.trim().to_string());
-    if ak.is_empty() || sk.is_empty() {
-        return Err("AK 和 SK 都要填".into());
-    }
-    loop_device::vmaos::Client::new(loop_device::vmaos::Credentials { access_key: ak.clone(), secret_key: sk.clone(), base_url: loop_device::vmaos::BASE_URL.into() }).map_err(e)?;
-    let path = &state.engine.paths.env;
-    let old = std::fs::read_to_string(path).unwrap_or_default();
-    let mut lines: Vec<String> = old.lines().filter(|l| !l.starts_with("LOOP_VMAOS_AK=") && !l.starts_with("LOOP_VMAOS_SK=")).map(String::from).collect();
-    lines.push(format!("LOOP_VMAOS_AK={ak}"));
-    lines.push(format!("LOOP_VMAOS_SK={sk}"));
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|x| x.to_string())?;
-    }
-    std::fs::write(path, lines.join("\n") + "\n").map_err(|x| x.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
-}
 
 /// 添加云机: register it, open its ADB session + SSH tunnel and adb-connect. Returns the phone id.
 #[tauri::command]

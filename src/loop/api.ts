@@ -43,11 +43,42 @@ export interface ThreadView { id: string; title: string; sub: string; createdAt:
 export interface ChatAction { kind: "assign" | "open"; skillId: string | null; accountId: string | null; schedule: string | null; page: string | null; label: string; done?: boolean }
 export interface MessageView { id: string; role: "user" | "loop"; text: string; action: ChatAction | null; at: number }
 
+export interface Price { input: number; cachedInput: number; output: number }
+export type Protocol = "openai" | "anthropic";
+export type JsonMode = "object" | "schema" | "none";
+export interface RouteCfg { provider: string; model: string; protocol: Protocol; json: JsonMode; price: Price }
+export interface CapView { id: string; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
+export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string }
+export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
+export interface SettingsView {
+  path: string; usdCny: number; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
+  vmaos: { configured: boolean; accessKey: string };
+}
+export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
+export interface AdbState {
+  phase: "idle" | "checking" | "found" | "missing" | "downloading" | "extracting" | "verifying" | "error";
+  path: string | null; version: string | null; source: "loop" | "custom" | "system" | null;
+  downloaded: number | null; total: number | null; error: string | null; failedStep: "download" | "extract" | "verify" | null;
+  dismissed: boolean; installDir: string; urls: string[]; os: "darwin" | "windows" | "linux";
+}
+
 export interface PhoneFile { path: string; name: string; size: number; modified: number; kind: "image" | "video" | "doc" }
 
 export const loop = {
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
-  cloudStatus: () => invoke<{ configured: boolean; accessKey: string; envPath: string }>("loop_cloud_status"),
+  cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
+  settings: () => invoke<SettingsView>("loop_settings"),
+  saveModel: (cap: string, route: RouteCfg, provider: { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }) =>
+    invoke<SettingsView>("loop_save_model", { cap, route, provider }),
+  setUsdCny: (rate: number) => invoke<SettingsView>("loop_set_usd_cny", { rate }),
+  listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
+  adbState: () => invoke<AdbState>("loop_adb_state"),
+  adbCheck: () => invoke<AdbState>("loop_adb_check"),
+  adbInstall: () => invoke("loop_adb_install"),
+  adbCancel: () => invoke("loop_adb_cancel"),
+  adbUse: (path: string) => invoke<AdbState>("loop_adb_use", { path }),
+  adbDismiss: (dismissed: boolean) => invoke("loop_adb_dismiss", { dismissed }),
+  adbOpenDir: () => invoke("loop_adb_open_dir"),
   setCloudKeys: (accessKey: string, secretKey: string) => invoke("loop_set_cloud_keys", { accessKey, secretKey }),
   addCloudPhone: (phoneCode: string, region: string, name: string) => invoke<string>("loop_add_cloud_phone", { phoneCode, region, name }),
   cloudTicket: (phoneCode: string) => invoke<{ signalServerUrl: string; roomId: string; token: string; turnServerUris?: string[]; expiresAt?: string }>("loop_cloud_ticket", { phoneCode }),
