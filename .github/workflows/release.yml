@@ -218,15 +218,3 @@ jobs:
             echo "::warning::RELEASES_TOKEN not set: publishing to ${GITHUB_REPOSITORY} instead of lei-q/loop-releases"
             GH_TOKEN="$GITHUB_TOKEN" gh release create "$GITHUB_REF_NAME" out/* -R "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md
           fi
-      - name: Mirror to Gitee (国内更新源)
-        # The Gitee side of the release: same files in callfans/loop-releases and a latest.json
-        # pointing at them. Needs the secret LOOP_GITEE_TOKEN; never fails the release itself.
-        continue-on-error: true
-        env:
-          LOOP_GITEE_TOKEN: ${{ secrets.LOOP_GITEE_TOKEN }}
-        run: |
-          if [ -z "$LOOP_GITEE_TOKEN" ]; then
-            echo "::warning::LOOP_GITEE_TOKEN not set: skipping the Gitee mirror"
-            exit 0
-          fi
-          RELEASE_DIR=out RELEASE_NOTES=notes.md node scripts/gitee-release.mjs "$GITHUB_REF_NAME"
