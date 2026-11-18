@@ -36,21 +36,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both Mac targets in one job: GitHub starts at most one Mac runner per account, so a
-          # second concurrent Mac job gets cancelled (Apple Silicon cross-compiles x64 fine).
+          # Both Mac targets in one job, on our own Mac: GitHub's hosted macOS runners keep
+          # getting refused for this (private) repo, and our runner cross-compiles x64 fine.
           - name: macOS
-            os: macos-latest
+            runner: [self-hosted, macOS, loop-mac]
             targets: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: app,dmg
           - name: Windows x64
-            os: windows-latest
+            runner: windows-latest
             targets: x86_64-pc-windows-msvc
             bundles: nsis,msi
           - name: Windows arm64
-            os: windows-latest
+            runner: windows-latest
             targets: aarch64-pc-windows-msvc
             bundles: nsis # WiX (msi) cannot build ARM64 installers
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     defaults:
       run:
         shell: bash
@@ -211,12 +211,22 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           title="Loop ${GITHUB_REF_NAME#v}"
+          # Create the release, or overwrite it when it already exists: re-running a release for the
+          # same tag (after a failed job, or after uploading by hand) must not fail here.
+          publish() {
+            if gh release view "$GITHUB_REF_NAME" -R "$1" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" out/* -R "$1" --clobber
+              gh release edit "$GITHUB_REF_NAME" -R "$1" --title "$title" --notes-file notes.md
+            else
+              gh release create "$GITHUB_REF_NAME" out/* -R "$1" --title "$title" --notes-file notes.md
+            fi
+          }
           if [ -n "$RELEASES_TOKEN" ]; then
             # Public release repo: what users and the in-app updater download from.
-            GH_TOKEN="$RELEASES_TOKEN" gh release create "$GITHUB_REF_NAME" out/* -R lei-q/loop-releases --title "$title" --notes-file notes.md
+            GH_TOKEN="$RELEASES_TOKEN" publish lei-q/loop-releases
           else
             # No token for the public repo yet: keep the installers on this (private) repo's
             # release page so they can still be downloaded.
             echo "::warning::RELEASES_TOKEN not set: publishing to ${GITHUB_REPOSITORY} instead of lei-q/loop-releases"
-            GH_TOKEN="$GITHUB_TOKEN" gh release create "$GITHUB_REF_NAME" out/* -R "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md
+            GH_TOKEN="$GITHUB_TOKEN" publish "$GITHUB_REPOSITORY"
           fi
