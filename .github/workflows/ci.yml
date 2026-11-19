@@ -58,6 +58,9 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10.12.4
+          # Per job: on our own Mac the default (~/setup-pnpm) is shared by every job and a
+          # leftover there fails the next install with ENOTEMPTY.
+          dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@v4
         with:
           node-version: 24
