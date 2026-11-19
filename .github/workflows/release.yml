@@ -153,6 +153,19 @@ jobs:
           done
           ls -la out
 
+      # On our own Mac, keep the files outside the runner workspace (the next job's checkout
+      # wipes out/): scripts/gitee-sync.sh uploads them to Gitee from there instead of pulling
+      # them back over the slow cross-border link.
+      - name: Keep a copy for Gitee
+        if: runner.environment == 'self-hosted' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          keep="$HOME/loop-release/${GITHUB_REF_NAME}"
+          mkdir -p "$keep" && cp out/* "$keep/" && ls -la "$keep"
+          # Only the last 3 versions (BSD head has no -n -3, hence awk).
+          ls -1d "$HOME"/loop-release/v* 2>/dev/null | sort -V \
+            | awk '{ a[NR] = $0 } END { for (i = 1; i <= NR - 3; i++) print a[i] }' \
+            | while read -r old; do rm -rf "$old"; done
+
       - uses: actions/upload-artifact@v4
         with:
           name: Loop-${{ matrix.name }}
