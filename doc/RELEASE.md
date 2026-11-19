@@ -46,6 +46,54 @@ gh secret set RELEASES_TOKEN -R lei-q/Loop
 - 在 `callfans/Loop` 开通 Gitee Go 流水线，它会读取 `.workflow/release.yml`。
 - 流水线的环境变量里添加私密变量 `LOOP_GITEE_TOKEN`（Gitee 不允许变量名以 `GITEE_` 开头）：Gitee → 设置 → 私人令牌，勾选 `projects`。
 
+## 在一台 Windows 电脑上发 Windows 版
+
+GitHub 托管的 Windows 构建机不可用时（账单被拦），用一台自己的 Windows 电脑：拉源码，跑一个脚本，它会构建、签名、发布到 GitHub 和 Gitee。macOS 的文件不受影响。
+
+**一次性准备**
+
+| 要装的 | 怎么装 |
+|---|---|
+| Git、Node 24 | `winget install Git.Git`、`winget install OpenJS.NodeJS` |
+| Rust（msvc） | `winget install Rustlang.Rustup`，然后 `rustup default stable-x86_64-pc-windows-msvc` |
+| Visual Studio 生成工具 | 安装「使用 C++ 的桌面开发」；要编 arm64 的话再加单个组件「MSVC ARM64 生成工具」 |
+| GitHub CLI | `winget install GitHub.cli`，然后 `gh auth login`（账号要能写 `lei-q/loop-releases`），或设置环境变量 `GH_TOKEN` |
+| pnpm、bun | 脚本缺了会自动用 npm 装 |
+
+两样密钥要自己带过去（不要提交，不要发聊天工具）：
+
+- **更新签名私钥**：把 Mac 上的 `~/.loop-keys/updater.key`（和 `updater.key.pub`）拷到 Windows 的 `%USERPROFILE%\.loop-keys\`。脚本会核对它和 `src-tauri/updater.pub` 是一对，不是一对就停下来，免得发出已安装的 Loop 拒绝接受的更新包。
+- **Gitee 令牌**：设环境变量 `LOOP_GITEE_TOKEN`，或写进源码根目录的 `.env`（已被 git 忽略）一行 `LOOP_GITEE_TOKEN=…`。`GH_TOKEN` 也可以这样放。
+
+**每次发版**
+
+先让 Mac 把这个版本发完（打 tag，CI 跑完，`sh scripts/gitee-sync.sh <tag>`），再在 Windows 上：
+
+```bash
+git pull --tags
+scripts\release-windows.cmd -Tag v0.1.11
+```
+
+脚本依次做：检查环境 → 构建模型进程 → 构建并签名安装包 → 上传到 GitHub 发行版 → 把 Windows 的条目并进 `latest.json`（保留 Mac 的）→ 同步到 Gitee。第一次编译 Rust 要 20–40 分钟，之后增量构建快很多。产物和 `notes.md`、`latest.json` 都在 `%USERPROFILE%\loop-release\<tag>`。
+
+| 参数 | 作用 |
+|---|---|
+| `-Tag v0.1.11` | 要发的版本；不写则取 HEAD 上的 tag，再不行取最新的 tag。当前提交不是这个 tag 时，工作区干净会自动切过去，否则报错 |
+| `-Arch x64,arm64` | 默认只编 x64 |
+| `-SkipBuild` | 不构建，用上次的文件重新上传（上传失败、或 Mac 后来重写了 `latest.json` 时用） |
+| `-NoGitHub` / `-NoGitee` | 只发其中一边 |
+| `-KeyFile 路径` | 私钥不在默认位置时 |
+| `-Mirror` | 国内网络：npm 走 npmmirror，rustup 走 rsproxy（crates 已在 `.cargo/config.toml` 里走 rsproxy） |
+
+脚本可以重复跑：GitHub 上同名文件会覆盖，Gitee 上已有的文件会跳过。
+
+**常见问题**
+
+- 先发 Windows、后发 Mac：Mac 的 CI 发布时会用只含 Mac 的 `latest.json` 覆盖 GitHub 上的，Windows 用户就收不到更新了。这时再跑一次 `scripts\release-windows.cmd -Tag <tag> -SkipBuild`。
+- 构建卡在下载 NSIS / WiX：Tauri 要从 GitHub 下载它们，网络不通就卡住。换个网络，或提前手动装好。
+- MSI 失败：WiX 3 需要 Windows 功能里的「VBScript」。arm64 不出 MSI。
+- 安装包是未签名的 Windows 程序，用户首次运行会看到 SmartScreen 提示。这和更新签名无关。
+
 ## 手动补发到 Gitee
 
 流水线失败或想重新搬运时，在本机：

@@ -158,6 +158,16 @@ async function main() {
     gr = await gitee("POST", "/releases", { tag_name: tag, name: rel.name || `Loop ${tag.slice(1)}`, body: rel.body || tag, target_commitish: BRANCH, prerelease: false });
     console.log(`created Gitee release ${gr.id}`);
   }
+  // A release another machine already created (macOS first, Windows later, or the reverse) has
+  // notes without this machine's rows: bring them up to date.
+  if (RELEASE_DIR && rel.body && gr.body !== rel.body) {
+    try {
+      await gitee("PATCH", `/releases/${gr.id}`, { tag_name: tag, name: rel.name || gr.name, body: rel.body, prerelease: false, target_commitish: BRANCH });
+      console.log("updated the Gitee release notes");
+    } catch (e) {
+      console.log(`could not update the release notes (${e.message.slice(0, 120)}), continuing`);
+    }
+  }
   const have = new Set(((await gitee("GET", `/releases/${gr.id}/attach_files?per_page=100`)) || []).map((f) => f.name));
   const giteeBase = `https://gitee.com/${GITEE_REPO}/releases/download/${tag}`;
   let manifest;
