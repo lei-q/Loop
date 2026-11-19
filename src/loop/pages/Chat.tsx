@@ -151,18 +151,18 @@ function TodayBrief({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
         <div className="bb">
           <div className="brief"><h3>{data.sentence}</h3></div>
           {data.asks.map((a) => (
-            <div key={a.id} className="need">
+            <div key={a.id} className="ncard">
               <div className="tx">
-                <div className="h"><span className="pd need" />需要你{a.handle ? ` · ${a.handle}` : ""}</div>
+                <div className="h"><span className="pd or" />需要你{a.handle ? ` · ${a.handle}` : ""}</div>
                 <h4>{a.title}</h4><p>{a.body}</p>
                 <div className="acts">{a.phoneId && <button className="btn sm or" onClick={() => ctx.pip(a.phoneId!)}>接管手机</button>}<button className="btn sm gh" onClick={() => ctx.go({ page: "today" })}>去处理</button></div>
               </div>
             </div>
           ))}
           {data.drafts.length > 0 && (
-            <div className="need" style={{ borderColor: "var(--line2)", background: "var(--panel)" }}>
+            <div className="ncard" style={{ borderColor: "var(--line2)", background: "var(--panel)" }}>
               <div className="tx">
-                <div className="h"><span className="pd need" />{data.drafts.length} 条回复等你确认</div>
+                <div className="h"><span className="pd or" />{data.drafts.length} 条回复等你确认</div>
                 <p>{data.drafts.slice(0, 2).map((x) => `「${x.context?.comment?.text ?? ""}」→ ${x.text}`).join("；")}</p>
                 <div className="acts"><button className="btn sm pri" onClick={() => ctx.go({ page: "today" })}>去确认</button></div>
               </div>

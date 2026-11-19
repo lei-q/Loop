@@ -16,7 +16,7 @@ export function Today({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
     <div className="page">
       <p className="lead">{data.sentence}</p>
       <div className="today">
-        <section className="need">
+        <section className="needs">
           <h4 className="h4">需要你</h4>
           {empty && <div className="card empty-state">都处理好了</div>}
           {data.asks.map((a) => {
@@ -26,7 +26,7 @@ export function Today({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
               <div key={a.id} className={`card ask ${human ? "human" : ""}`}>
                 <div className="thumb" onClick={() => p && ctx.pip(p.id)} style={{ position: "relative" }}>{p && <Screen serial={p.serial} />}</div>
                 <div>
-                  <div className="from"><span className={`pd ${human ? "need" : ""}`} />{p ? `手机 ${p.name}` : ""}{a.handle ? ` · ${a.handle}` : ""}</div>
+                  <div className="from"><span className={`pd ${human ? "or" : ""}`} />{p ? `手机 ${p.name}` : ""}{a.handle ? ` · ${a.handle}` : ""}</div>
                   <div className="ti">{a.title}</div>
                   {a.body && <div className="one">{a.body}</div>}
                   <div className="acts">
@@ -149,7 +149,7 @@ export function AccountList({ ctx, accounts }: { ctx: Ctx; accounts: AccountView
   const calm = accounts.filter((a) => !loud.includes(a));
   const row = (a: AccountView, quiet: boolean) => (
     <div key={a.id} className={`acct ${quiet ? "calm" : ""}`} onClick={() => ctx.go({ page: "acct", id: a.id })}>
-      <span className={`pd ${a.status === "hot" || a.needsYou ? "need" : a.status === "bad" || a.status === "paused" ? "bad" : a.status === "new" ? "rest" : "ok"}`} />
+      <span className={`pd ${a.status === "hot" || a.needsYou ? "or" : a.status === "bad" || a.status === "paused" ? "bad" : a.status === "new" ? "rest" : "ok"}`} />
       <div className="ava">{a.personaName.slice(0, 1) || "号"}<span className="pf">书</span></div>
       <div style={{ minWidth: 0 }}>
         <div className="nm">{a.handle}</div>

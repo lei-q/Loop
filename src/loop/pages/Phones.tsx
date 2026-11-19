@@ -101,7 +101,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
         {ctx.phones.map((x, i) => (
           <div key={x.id} className="row2" style={{ padding: "10px 10px", borderRadius: 10, cursor: "pointer", background: x.id === sel ? "var(--panel2)" : "none" }} onClick={() => setSel(x.id)}>
             <span className="mono dim">{String.fromCharCode(65 + i)}</span><b style={{ fontSize: 13 }}>{x.name}</b><span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
-            <span style={{ flex: 1 }} /><span className={`pd ${x.needsYou ? "need" : "ok"}`} />
+            <span style={{ flex: 1 }} /><span className={`pd ${x.needsYou ? "or" : "ok"}`} />
           </div>
         ))}
         <button className="addp" onClick={ctx.addPhone}>＋ 添加一部手机<small>已有 {ctx.phones.length} 部</small></button>

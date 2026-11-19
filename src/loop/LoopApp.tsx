@@ -168,7 +168,7 @@ export default function LoopApp() {
       <div className="tb" onMouseDown={dragWindow}>
         <div className="logo"><Logo size={20} />Loop</div>
         <div className="status">
-          {today ? <><span className={`pd ${needCount ? "need" : "ok"}`} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
+          {today ? <><span className={`pd ${needCount ? "or" : "ok"}`} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
         </div>
         <button className="tbb pri" onClick={() => setSheet({ kind: "new" })}>＋ 交代一件事 <span className="kbd">⌘N</span></button>
         {upd && ["available", "downloading", "ready"].includes(upd.phase) && (

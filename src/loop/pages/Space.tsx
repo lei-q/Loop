@@ -148,7 +148,7 @@ function LiveOne({ ctx, l, reload }: { ctx: Ctx; l: LiveView; reload: () => void
   };
   return (
     <div>
-      <div className="lvh"><span className="pd need" /><b>正在爆</b> · {l.title ? `「${l.title}」` : ""} · {l.handle}{l.publishedAt ? ` · 发布 ${ago(l.publishedAt)}` : ""}<span style={{ flex: 1 }} /><span className="dim">互动速度超过平时 3 倍，自动接管评论区</span></div>
+      <div className="lvh"><span className="pd or" /><b>正在爆</b> · {l.title ? `「${l.title}」` : ""} · {l.handle}{l.publishedAt ? ` · 发布 ${ago(l.publishedAt)}` : ""}<span style={{ flex: 1 }} /><span className="dim">互动速度超过平时 3 倍，自动接管评论区</span></div>
       <div className="lvg">
         <div className="card lvm">
           <h4>它为什么判断「爆了」</h4>
