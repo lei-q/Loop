@@ -29,7 +29,22 @@ jobs:
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
     steps:
+      # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
+      # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
+      # incremental builds.
+      - name: Checkout over SSH (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          [ -d .git ] || git init -q .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
+          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
+          git checkout -q --force FETCH_HEAD
+          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
+          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
+        if: runner.environment != 'self-hosted'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The desktop shell (echo-hand) needs the bundled frontend and sidecar; it is built in release.yml.

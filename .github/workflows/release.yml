@@ -75,7 +75,22 @@ jobs:
       run:
         shell: bash
     steps:
+      # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
+      # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
+      # incremental builds.
+      - name: Checkout over SSH (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          [ -d .git ] || git init -q .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
+          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
+          git checkout -q --force FETCH_HEAD
+          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
+          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
+        if: runner.environment != 'self-hosted'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -189,7 +204,10 @@ jobs:
             | awk '{ a[NR] = $0 } END { for (i = 1; i <= NR - 3; i++) print a[i] }' \
             | while read -r old; do rm -rf "$old"; done
 
+      # A tag build on our own Mac publishes from ~/loop-release (above): no need to send ~200 MB
+      # over the slow link and back. Manual runs and hosted (Windows) builds upload as before.
       - uses: actions/upload-artifact@v4
+        if: runner.environment != 'self-hosted' || !startsWith(github.ref, 'refs/tags/v')
         with:
           name: Loop-${{ matrix.name }}
           path: out/*
@@ -208,7 +226,22 @@ jobs:
       run:
         shell: bash
     steps:
+      # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
+      # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
+      # incremental builds.
+      - name: Checkout over SSH (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          [ -d .git ] || git init -q .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
+          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
+          git checkout -q --force FETCH_HEAD
+          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
+          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
+        if: runner.environment != 'self-hosted'
         with:
           sparse-checkout: scripts
       - name: Mac files (kept by the macOS job)
