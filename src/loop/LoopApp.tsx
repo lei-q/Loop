@@ -13,7 +13,7 @@ import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
 import { Logo } from "./ui/Logo";
 import { flashStage } from "./ui/stage";
-import { FilesSheet } from "./ui/Files";
+import { FilesSheet, TransferChip } from "./ui/Files";
 import { useChat } from "./pages/chatStore";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
@@ -170,6 +170,7 @@ export default function LoopApp() {
         <div className="status">
           {today ? <><span className={`pd ${needCount ? "or" : "ok"}`} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
         </div>
+        <TransferChip ctx={ctx} />
         <button className="tbb pri" onClick={() => setSheet({ kind: "new" })}>＋ 交代一件事 <span className="kbd">⌘N</span></button>
         {upd && ["available", "downloading", "ready"].includes(upd.phase) && (
           <button className="tbb" title="新版本" onClick={() => setUpdOpen(true)}>

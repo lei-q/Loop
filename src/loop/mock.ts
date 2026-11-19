@@ -14,9 +14,9 @@ const accounts = [
   { id: "a4", handle: "@小鹿厨房日常", platform: "xhs", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "new", statusNote: "", followers: 312, followersAt: now - 5 * H, delta: 18, trend: [200, 230, 250, 270, 290, 300, 312], needsYou: 0, replyTrust: "confirm" },
 ];
 const phones = [
-  { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0 },
-  { id: "B", name: "小鹿", region: "cn", serial: new URLSearchParams(location.search).get("phone") ?? "172.25.58.4:5555", city: "杭州", exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "小鹿", accounts: ["@小鹿的厨房", "@小鹿厨房日常"], running: "回评论", next: "发布", needsYou: 2 },
-  { id: "C", name: "猫与书房", region: "gl", serial: "x:3", cloud: new URLSearchParams(location.search).get("cloud"), city: "洛杉矶", exitIp: null, timezone: "America/Los_Angeles", quietFrom: "23:00", quietTo: "07:00", persona: "猫与书房", accounts: ["@猫与书房"], running: null, next: "晨检", needsYou: 1 },
+  { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0, model: "PFTM20" },
+  { id: "B", name: "小鹿", region: "cn", serial: new URLSearchParams(location.search).get("phone") ?? "172.25.58.4:5555", city: "杭州", exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "小鹿", accounts: ["@小鹿的厨房", "@小鹿厨房日常"], running: "回评论", next: "发布", needsYou: 2, model: "23113RKC6C" },
+  { id: "C", name: "猫与书房", region: "gl", serial: "x:3", cloud: new URLSearchParams(location.search).get("cloud"), city: "洛杉矶", exitIp: null, timezone: "America/Los_Angeles", quietFrom: "23:00", quietTo: "07:00", persona: "猫与书房", accounts: ["@猫与书房"], running: null, next: "晨检", needsYou: 1, model: "vmaos 云手机" },
 ];
 const runs = [
   { id: "r1", skillId: "xhs.morning_check", accountId: "shuyu", handle: "@树语", phoneId: "A", status: "done", priority: 30, plannedAt: at(7, 20), startedAt: at(7, 22), endedAt: at(7, 23), error: null, costCny: 0, steps: 11 },
@@ -124,6 +124,28 @@ const loopModels = [
   { id: "glm-5.3", protocol: "openai", price: { input: 8, cachedInput: 2, output: 28 }, priceFrom: "list" },
   { id: "gpt-6-sol", protocol: "openai", price: { input: 14.4, cachedInput: 1.44, output: 72 }, priceFrom: "list" } ];
 
+let mockTransfers: any[] = [
+  { id: "x1", batch: "b1", phoneId: "A", phoneName: "树语", direction: "down", name: "IMG_20261118_1023.jpg", localPath: "/Users/me/Downloads/Loop/IMG_20261118_1023.jpg", remotePath: "/sdcard/DCIM/Camera/IMG_20261118_1023.jpg", size: 3_400_000, done: 3_400_000, status: "done", error: "", createdAt: now - H, startedAt: now - H, endedAt: now - H + 4000 },
+  { id: "x2", batch: "b2", phoneId: "B", phoneName: "小鹿", direction: "up", name: "周末早午餐.mp4", localPath: "/Users/me/Movies/周末早午餐.mp4", remotePath: "/sdcard/Download/Loop/周末早午餐.mp4", size: 120_000_000, done: 0, status: "failed", error: "空间不够了", createdAt: now - 2 * H, startedAt: now - 2 * H, endedAt: now - 2 * H + 30000 },
+];
+/** A transfer that runs in the mock: progress events every 600 ms. */
+function mockXfer(phoneId: string, direction: string, files: { name: string; size: number }[]) {
+  const phone = phones.find((p: any) => p.id === phoneId);
+  const batch = `b${Date.now()}`;
+  const ts = files.map((f, i) => ({ id: `${batch}-${i}`, batch, phoneId, phoneName: phone?.name ?? "", direction, name: f.name, localPath: `/Users/me/Downloads/Loop/${f.name}`, remotePath: `/sdcard/Download/Loop/${f.name}`, size: f.size, done: 0, status: i === 0 ? "running" : "queued", error: "", createdAt: Date.now(), startedAt: Date.now(), endedAt: null as number | null }));
+  mockTransfers = [...ts, ...mockTransfers];
+  const timer = setInterval(() => {
+    const t = mockTransfers.find((x) => x.batch === batch && (x.status === "running" || x.status === "queued"));
+    if (!t) return clearInterval(timer);
+    if (t.status === "queued") t.status = "running";
+    t.done = Math.min(t.size, t.done + t.size / 12);
+    if (t.done >= t.size) { t.status = "done"; t.endedAt = Date.now(); }
+    mockTransfers = [...mockTransfers];
+    (window as any).__mockEmit?.("loop://transfer", { ...t });
+  }, 600);
+  return ts;
+}
+
 let mockThreads = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
@@ -190,6 +212,27 @@ const handlers: Record<string, (a: any) => any> = {
     ? { accounts: accounts.filter((x: any) => x.phoneId === a.id).map((x: any) => x.handle), runs: 126, snapshots: 28, memories: 9, contents: 4, busy: false }
     : { accounts: [accounts.find((x: any) => x.id === a.id)?.handle ?? "?"], runs: 63, snapshots: 14, memories: 6, contents: 2, busy: false }),
   loop_remove_phone: (a: any) => { const i = phones.findIndex((x: any) => x.id === a.phoneId); if (i >= 0) phones.splice(i, 1); return null; },
+  loop_phone_info: (a: any) => ({
+    brand: "OPPO", model: "PFTM20", marketName: a.phoneId === "A" ? "OPPO A57 5G" : "Redmi K70", android: "14", sdk: 34, rom: "PFTM20_14.0.0.2400(CN01)", locale: "zh-CN",
+    timezone: "Asia/Shanghai", carrier: a.phoneId === "A" ? "" : "中国移动", battery: 86, charging: true, storageTotal: 241916936192, storageFree: 213352579072, screen: "720x1612", network: "wifi",
+    apps: [
+      { package: "com.xingin.xhs", name: "小红书", region: "cn", version: "8.63.1", skills: ["回评论", "读数据", "发布", "养号", "晨检"], verifiedRange: ">=8.0", verified: true },
+      { package: "com.tencent.mm", name: "微信", region: "cn", version: "8.0.80", skills: [], verifiedRange: "", verified: null } ] }),
+  loop_diagnose: async (a: any) => {
+    await new Promise((r) => setTimeout(r, 900));
+    const ok = (key: string, title: string, detail: string) => ({ key, title, status: "ok", detail, fix: [] });
+    return [ok("adb", "电脑上的 adb", "Android Debug Bridge version 1.0.41"), ok("state", "手机已连上", `${a.serial} · 已授权`), ok("system", "手机型号", "OPPO PFTM20 · Android 14"),
+      { key: "dup", title: "这部手机同时有多条连接", status: "warn", detail: "也连在 JVHYDIKFS8INIBCY", fix: ["同一部手机只在 Loop 里添加一次（USB 或无线选一个），多余的在「手机 → 设备」里移除"] },
+      ok("mirror", "手机画面", "投屏服务已启动 · 568×1280"),
+      { key: "input", title: "电脑点不了手机", status: "fail", detail: "手机拒绝了电脑发来的点按（系统安全限制）", fix: ["OPPO / 一加 / 真我：开发者选项拉到最底部 →「禁止权限监控」打开", "改完拔插一次 USB 线，再点「开始排查」"] }];
+  },
+  loop_reboot_phone: () => null,
+  loop_open_logs: () => "~/.loop/logs/loop.log",
+  loop_transfers: () => mockTransfers,
+  loop_transfer_clear: () => { const n = mockTransfers.filter((t) => t.status !== "running" && t.status !== "queued").length; mockTransfers = mockTransfers.filter((t) => t.status === "running" || t.status === "queued"); return n; },
+  loop_transfer_cancel: (a: any) => { mockTransfers = mockTransfers.map((t) => (t.id === a.id || t.batch === a.id) && (t.status === "running" || t.status === "queued") ? { ...t, status: "cancelled", endedAt: Date.now() } : t); mockTransfers.forEach((t) => (window as any).__mockEmit?.("loop://transfer", t)); return null; },
+  loop_transfer_send: (a: any) => mockXfer(a.phoneId, "up", a.files.map((f: string) => ({ name: f.split("/").pop(), size: 48_000_000 }))),
+  loop_transfer_pull: (a: any) => mockXfer(a.phoneId, "down", a.files.map((f: any) => ({ name: f.path.split("/").pop(), size: f.size || 2_400_000 }))),
   loop_remove_account: (a: any) => { const i = accounts.findIndex((x: any) => x.id === a.accountId); if (i >= 0) accounts.splice(i, 1); return null; },
   loop_phone_files: () => [
     { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },

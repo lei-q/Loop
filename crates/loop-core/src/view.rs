@@ -30,6 +30,8 @@ pub struct PhoneView {
     pub cloud: Option<String>,
     /// 投屏清晰度: hd (default) / sd / smooth.
     pub quality: String,
+    /// Model as adb reports it when the phone was added (e.g. PFTM20).
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,7 +146,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
            (SELECT skill_id FROM run WHERE phone_id = p.id AND status = 'running' LIMIT 1),
            (SELECT skill_id || '|' || coalesce(planned_at, 0) FROM run WHERE phone_id = p.id AND status IN ('queued','yielded') ORDER BY planned_at LIMIT 1),
            (SELECT count(*) FROM ask WHERE phone_id = p.id AND status = 'open'),
-           p.provider, p.env
+           p.provider, p.env, p.model
          FROM phone p LEFT JOIN persona pe ON pe.id = p.persona_id WHERE p.removed_at IS NULL ORDER BY p.created_at",
     )?;
     let rows = st.query_map([], |r| {
@@ -170,6 +172,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
                 _ => None,
             },
             quality: serde_json::from_str::<Value>(&r.get::<_, String>(15)?).ok().and_then(|e| e["quality"].as_str().map(String::from)).unwrap_or_else(|| "hd".into()),
+            model: r.get(16)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

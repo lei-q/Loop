@@ -620,3 +620,130 @@ pub async fn loop_remove_phone(state: State<'_, AppState>, phone_id: String, pur
     }
     Ok(())
 }
+
+// ---- 互传文件：进度、取消、记录 ----
+
+fn phone_of(state: &State<'_, AppState>, phone_id: &str) -> R<view::PhoneView> {
+    view::phones(&state.engine.store).map_err(e)?.into_iter().find(|p| p.id == phone_id).ok_or_else(|| "找不到这部手机".to_string())
+}
+
+/// Computer → phone (into 下载/Loop). Returns the queued files; progress comes as `loop://transfer`.
+#[tauri::command]
+pub fn loop_transfer_send(state: State<'_, AppState>, phone_id: String, files: Vec<String>) -> R<Vec<loop_core::transfer::Transfer>> {
+    let p = phone_of(&state, &phone_id)?;
+    crate::transfer::send(state.engine.store.clone(), &p.id, &p.name, &p.serial, &files).map_err(e)
+}
+
+#[derive(serde::Deserialize)]
+pub struct PullFile {
+    path: String,
+    size: u64,
+}
+
+/// Phone → computer (into ~/Downloads/Loop).
+#[tauri::command]
+pub fn loop_transfer_pull(app: tauri::AppHandle, state: State<'_, AppState>, phone_id: String, files: Vec<PullFile>) -> R<Vec<loop_core::transfer::Transfer>> {
+    use tauri::Manager;
+    let p = phone_of(&state, &phone_id)?;
+    let dest = app.path().download_dir().map_err(|x| x.to_string())?.join("Loop");
+    let files: Vec<(String, u64)> = files.into_iter().map(|f| (f.path, f.size)).collect();
+    crate::transfer::pull(state.engine.store.clone(), &p.id, &p.name, &p.serial, &files, &dest).map_err(e)
+}
+
+/// 互传记录, newest first (what is still going first), with live progress.
+#[tauri::command]
+pub fn loop_transfers(state: State<'_, AppState>, limit: Option<usize>) -> R<Vec<loop_core::transfer::Transfer>> {
+    crate::transfer::list(&state.engine.store, limit.unwrap_or(200)).map_err(e)
+}
+
+/// Cancel one file, or a whole batch (by its batch id).
+#[tauri::command]
+pub fn loop_transfer_cancel(state: State<'_, AppState>, id: String) -> R<()> {
+    crate::transfer::cancel(&state.engine.store, &id).map_err(e)
+}
+
+/// Clear the finished part of the 互传记录.
+#[tauri::command]
+pub fn loop_transfer_clear(state: State<'_, AppState>) -> R<usize> {
+    loop_core::transfer::clear(&state.engine.store).map_err(e)
+}
+
+// ---- 手机页：设备信息、连接排查、重启 ----
+
+/// System, language, carrier, battery, storage, network and app versions (checked against the
+/// versions the skills were verified on).
+#[tauri::command]
+pub async fn loop_phone_info(state: State<'_, AppState>, phone_id: String) -> R<loop_core::devinfo::DeviceInfo> {
+    let p = phone_of(&state, &phone_id)?;
+    let out = loop_device::adb::run_serial(&p.serial, &["shell", &loop_core::devinfo::probe_script()]).await.map_err(|x| format!("读不到手机信息：{x:#}"))?;
+    let skills: Vec<loop_core::skill::Skill> = std::fs::read_dir(&state.engine.paths.skills)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|d| d.path().is_dir())
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .filter(|f| f.path().extension().is_some_and(|x| x == "yaml"))
+        .filter_map(|f| loop_core::skill::Skill::load(&f.path()).ok())
+        .collect();
+    Ok(loop_core::devinfo::parse(&out, &skills))
+}
+
+/// 连接排查 for a phone (by adb serial: it may not be in Loop yet).
+#[tauri::command]
+pub async fn loop_diagnose(state: State<'_, AppState>, serial: String) -> R<Vec<crate::diagnose::Check>> {
+    Ok(crate::diagnose::run(&state.mgr, serial.trim()).await)
+}
+
+/// 重启手机. Its mirror reconnects by itself when the phone is back.
+#[tauri::command]
+pub async fn loop_reboot_phone(state: State<'_, AppState>, phone_id: String) -> R<()> {
+    let p = phone_of(&state, &phone_id)?;
+    if loop_core::manage::phone_footprint(&state.engine.store, &p.id).map(|f| f.busy).unwrap_or(false) {
+        return Err("手机正在执行任务，等它做完再重启".into());
+    }
+    state.mgr.stop(&p.serial);
+    loop_device::adb::run_serial(&p.serial, &["reboot"]).await.map_err(e)?;
+    Ok(())
+}
+
+/// Show the log folder (~/.loop/logs) in Finder / Explorer.
+#[tauri::command]
+pub fn loop_open_logs() -> R<String> {
+    let dir = crate::log_dir().ok_or("找不到日志目录")?;
+    std::fs::create_dir_all(&dir).map_err(|x| x.to_string())?;
+    let log = dir.join("loop.log");
+    let target = if log.exists() { log } else { dir };
+    let _ = tauri_plugin_opener::reveal_item_in_dir(&target);
+    Ok(target.to_string_lossy().into_owned())
+}
+
+/// USB → 无线: switch a USB-connected phone to adb over Wi‑Fi on port 5555 and connect to it, so
+/// the cable can come off. Returns the new address (ip:5555). Needs the phone on Wi‑Fi; lasts
+/// until the phone restarts.
+#[tauri::command]
+pub async fn loop_usb_to_wifi(serial: String) -> R<String> {
+    use loop_device::adb;
+    let out = adb::run_serial(&serial, &["shell", "ip -f inet addr show wlan0 2>/dev/null | grep -m1 -o 'inet [0-9.]*'"]).await.map_err(e)?;
+    let ip = out.trim().trim_start_matches("inet").trim().to_string();
+    if ip.split('.').count() != 4 {
+        return Err("这部手机没有连 Wi‑Fi：先让它连上和电脑同一个 Wi‑Fi".into());
+    }
+    adb::run_serial(&serial, &["tcpip", "5555"]).await.map_err(|x| format!("开启无线调试失败：{x:#}"))?;
+    let addr = format!("{ip}:5555");
+    // adbd restarts on the phone: give it a moment, then connect (a few tries).
+    let mut last = String::new();
+    for _ in 0..6 {
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        match adb::connect(&addr).await {
+            Ok(o) if !o.contains("failed") && !o.contains("cannot") => {
+                if adb::list_devices().await.map(|l| l.iter().any(|d| d.serial == addr && d.state == "device")).unwrap_or(false) {
+                    return Ok(addr);
+                }
+                last = o;
+            }
+            Ok(o) => last = o,
+            Err(x) => last = format!("{x:#}"),
+        }
+    }
+    Err(format!("连不上 {addr}：{}。确认手机和电脑在同一个 Wi‑Fi（公司网络常隔离设备，可用手机热点试试）", last.trim()))
+}

@@ -3,6 +3,8 @@ mod commands;
 mod engine;
 mod loop_cmds;
 mod settings_cmds;
+mod transfer;
+mod diagnose;
 mod tray;
 mod updates;
 
@@ -13,8 +15,12 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,tungstenite=warn"))
-        .init();
+    // Logs go to the terminal and to ~/.loop/logs/loop.log (the 连接排查 guide points there).
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,tungstenite=warn"));
+    if let Some(f) = log_file() {
+        logger.target(env_logger::Target::Pipe(Box::new(Tee(f))));
+    }
+    logger.init();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -53,6 +59,7 @@ pub fn run() {
             });
 
             let engine = tauri::async_runtime::block_on(async { engine::Engine::start(store.clone(), mgr.clone(), paths) });
+            transfer::init(app.handle().clone(), &engine.store);
             // Tell the UI when the orchestrator reports something, so pages refresh.
             {
                 use tauri::Emitter;
@@ -178,6 +185,16 @@ pub fn run() {
             loop_cmds::loop_footprint,
             loop_cmds::loop_remove_account,
             loop_cmds::loop_remove_phone,
+            loop_cmds::loop_transfer_send,
+            loop_cmds::loop_transfer_pull,
+            loop_cmds::loop_transfers,
+            loop_cmds::loop_transfer_cancel,
+            loop_cmds::loop_transfer_clear,
+            loop_cmds::loop_phone_info,
+            loop_cmds::loop_diagnose,
+            loop_cmds::loop_reboot_phone,
+            loop_cmds::loop_open_logs,
+            loop_cmds::loop_usb_to_wifi,
             updates::loop_update_check,
             updates::loop_update_confirm,
             updates::loop_update_cancel,
@@ -185,4 +202,32 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// ~/.loop/logs/loop.log, started fresh when it passes 5 MB (the previous one kept as loop.1.log).
+pub fn log_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| std::path::PathBuf::from(h).join(".loop").join("logs"))
+}
+
+fn log_file() -> Option<std::fs::File> {
+    let dir = log_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("loop.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 5 << 20).unwrap_or(false) {
+        let _ = std::fs::rename(&path, dir.join("loop.1.log"));
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
+/// Every log line to stderr and to the log file.
+struct Tee(std::fs::File);
+impl std::io::Write for Tee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(buf);
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::stderr().flush();
+        self.0.flush()
+    }
 }

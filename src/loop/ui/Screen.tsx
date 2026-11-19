@@ -7,13 +7,13 @@ import { CloudScreen } from "./CloudScreen";
  * Live phone screen. `interactive` sends touches (only while the user has taken over —
  * otherwise the screen is a picture: watching never interferes with Loop).
  */
-export function Screen(props: { serial: string; interactive?: boolean; thumb?: number; cloud?: string | null; quality?: string }) {
+export function Screen(props: { serial: string; interactive?: boolean; thumb?: number; cloud?: string | null; quality?: string; onHelp?: () => void }) {
   // Cloud phones show their big screen over WebRTC; thumbnails use the adb tunnel like any phone.
   if (props.cloud && !props.thumb) return <CloudScreen code={props.cloud} interactive={props.interactive} quality={props.quality} />;
   return <AdbScreen {...props} />;
 }
 
-function AdbScreen({ serial, interactive = false, thumb = 0 }: { serial: string; interactive?: boolean; thumb?: number }) {
+function AdbScreen({ serial, interactive = false, thumb = 0, onHelp }: { serial: string; interactive?: boolean; thumb?: number; onHelp?: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [state, setState] = useState<FeedState>("connecting");
   const [msg, setMsg] = useState<string | undefined>();
@@ -77,6 +77,9 @@ function AdbScreen({ serial, interactive = false, thumb = 0 }: { serial: string;
           {(slow || state === "off") && !thumb && msg && <small>{msg.slice(0, 60)}</small>}
           {(slow || state === "off") && (
             <span role="button" tabIndex={0} className="btn sm" onClick={(e) => { e.stopPropagation(); setSlow(false); reconnect(serial); }}>{thumb ? "↻" : "重连"}</span>
+          )}
+          {(slow || state === "off") && !thumb && onHelp && (
+            <span role="button" tabIndex={0} className="btn sm gh" onClick={(e) => { e.stopPropagation(); onHelp(); }}>连接排查</span>
           )}
         </div>
       )}

@@ -3,6 +3,7 @@ import { loop } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "./Logo";
 import { Sheet } from "./Sheet";
+import { Diagnose } from "./Diagnose";
 
 type Dev = { serial: string; online: boolean; model: string | null };
 
@@ -17,6 +18,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [mode, setMode] = useState<"own" | "cloud">("own");
   const [code, setCode] = useState("");
   const [cloudOk, setCloudOk] = useState<boolean | null>(null);
+  const [help, setHelp] = useState(false);
   useEffect(() => { loop.cloudStatus().then((s) => setCloudOk(s.configured)).catch(() => setCloudOk(false)); }, []);
   const known = ctx.phones.map((p) => p.serial);
   const scan = () => loop.listDevices().then((d) => {
@@ -36,6 +38,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       ctx.go({ page: "phones", id });
     } catch (e) {
       ctx.toast(String(e), true);
+      if (mode === "own") setHelp(true); // show the step-by-step guide right there
     } finally {
       setBusy(false);
     }
@@ -83,6 +86,18 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
           {devs.length === 0 && <span className="dim" style={{ fontSize: 12.5 }}>没找到新手机：用 USB 连上并在手机上允许「USB 调试」，或在下面填地址</span>}
         </div>
         <input className="tin" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="或填 WiFi / 云手机的 adb 地址，例如 192.168.1.23:5555" />
+        <div className="row2">
+          {serial && !addr && !serial.includes(":") && (
+            <button className="btn sm" disabled={busy} title="让这部手机改用 Wi‑Fi 连接（端口 5555），之后可以拔掉线；手机重启后要再用 USB 连一次" onClick={async () => {
+              setBusy(true);
+              try { const a = await loop.usbToWifi(serial); setAddr(a); ctx.toast(`已改用无线：${a} · 可以拔掉 USB 线了，再点「添加」`); }
+              catch (e) { ctx.toast(String(e), true); }
+              finally { setBusy(false); }
+            }}>改用无线连接</button>
+          )}
+          <button className="btn sm gh" onClick={() => setHelp(!help)}>{help ? "收起排查" : "连不上？一步步排查"}</button>
+        </div>
+        {help && <Diagnose serial={target} />}
       </div>
       )}
       <div className="step">

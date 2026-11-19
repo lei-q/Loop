@@ -2,6 +2,7 @@
 //! (see doc/TECH_DESIGN.md §3).
 pub mod agent;
 pub mod chat;
+pub mod devinfo;
 pub mod devices;
 pub mod explore;
 pub mod feedback;
@@ -22,6 +23,7 @@ pub mod skill;
 pub mod spaces;
 pub mod stats;
 pub mod summary;
+pub mod transfer;
 pub mod view;
 pub mod store;
 

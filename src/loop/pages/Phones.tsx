@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { hhmm, loop, RunView, skillTitle } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AccountDetail, AccountView, DeviceInfo, fans, hhmm, loop, PhoneView, RunView, skillTitle, STATUS } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
@@ -7,151 +7,402 @@ import { TakeoverControls } from "../ui/NavBar";
 import { QualityPicker } from "../ui/Quality";
 import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
 import { RemoveSheet, Rename } from "../ui/Manage";
+import { Diagnose } from "../ui/Diagnose";
+import { fsize } from "../ui/Files";
+import { Sheet } from "../ui/Sheet";
 
-const START_H = 6, END_H = 24;
-const KIND = (s: string) => (/publish/.test(s) ? "publish" : /reply/.test(s) ? "reply" : /warmup/.test(s) ? "warmup" : "read");
+const START_H = 6, END_H = 24, SPAN_H = END_H - START_H;
+const H = 3_600_000;
+const letter = (i: number) => String.fromCharCode(65 + i);
+const RG = (r: string) => (r === "cn" ? "国内" : "海外");
 
-/** 手机 (UI_SPEC §6): 日程 (timelines, usage) and 设备. */
+/** Run → 原型的几类 (UI_SPEC §1): 发布 / 日常 / 养号 / 需要你 (+ 排队、失败). */
+type Kind = "pub" | "rec" | "grow" | "need";
+const kindOf = (r: RunView): Kind => (r.status === "waiting" ? "need" : /publish/.test(r.skillId) ? "pub" : /warmup/.test(r.skillId) ? "grow" : "rec");
+const KIND_NAME: Record<Kind, string> = { pub: "发布", rec: "日常", grow: "养号", need: "需要你" };
+
+/** Minutes east of UTC for an IANA zone right now (the computer's when unknown). */
+function tzOffset(tz: string): number {
+  try {
+    const now = new Date();
+    const s = now.toLocaleString("en-US", { timeZone: tz, hour12: false });
+    return Math.round((Date.parse(s) - Date.parse(now.toLocaleString("en-US", { timeZone: "UTC", hour12: false }))) / 60000);
+  } catch {
+    return -new Date().getTimezoneOffset();
+  }
+}
+const hm = (s: string) => { const [h, m] = s.split(":").map(Number); return (h || 0) * 60 + (m || 0); };
+const fmtH = (ms: number) => { const h = ms / H; return h >= 10 ? `${Math.round(h)} 小时` : `${Math.round(h * 10) / 10} 小时`; };
+
+/** The phone's rest window (its own time zone) in the computer's local minutes of the day. */
+function restBlocks(p: PhoneView): [number, number][] {
+  const shift = tzOffset(p.timezone) + new Date().getTimezoneOffset();
+  const norm = (m: number) => (((m - shift) % 1440) + 1440) % 1440;
+  const a = norm(hm(p.quietFrom)), b = norm(hm(p.quietTo));
+  return a > b ? [[0, b], [a, 1440]] : [[a, b]];
+}
+
+/** Today 06:00–24:00 for one phone: work (runs), rest (quiet hours) and what's left. */
+function usage(p: PhoneView, runs: RunView[], day0: number) {
+  const lo = day0 + START_H * H, hi = day0 + END_H * H;
+  const clip = (s: number, e: number) => Math.max(0, Math.min(e, hi) - Math.max(s, lo));
+  const rest = restBlocks(p).reduce((a, [s, e]) => a + clip(day0 + s * 60000, day0 + e * 60000), 0);
+  const work = runs.filter((r) => r.phoneId === p.id && r.startedAt).reduce((a, r) => a + clip(r.startedAt!, r.endedAt ?? Date.now()), 0);
+  const avail = Math.max(H, SPAN_H * H - rest);
+  return { pct: Math.round((work / avail) * 1000) / 10, work, free: Math.max(0, avail - work) };
+}
+
+/** 手机 (prototype `#v-phones`, UI_SPEC §6): 日程 (timelines, usage) and 设备. */
 export function Phones({ ctx, id, tick }: { ctx: Ctx; id?: string; tick: number }) {
-  const [tab, setTab] = useState<"sched" | "dev">("sched");
+  const [tab, setTab] = useState<"sched" | "dev">(id ? "dev" : "sched");
   const [runs, setRuns] = useState<RunView[]>([]);
   const [sel, setSel] = useState<string | undefined>(id);
-  const day0 = new Date(); day0.setHours(0, 0, 0, 0);
-  useEffect(() => { loop.phoneRuns(null, day0.getTime()).then(setRuns); }, [tick]);
-  useEffect(() => { if (id) setSel(id); }, [id]);
-  const cur = sel ?? ctx.phones[0]?.id;
-  const span = (END_H - START_H) * 3_600_000;
-  const x = (t: number) => Math.max(0, Math.min(100, ((t - day0.getTime() - START_H * 3_600_000) / span) * 100));
-  const usage = (pid: string) => {
-    const ms = runs.filter((r) => r.phoneId === pid && r.startedAt).reduce((s, r) => s + ((r.endedAt ?? Date.now()) - r.startedAt!), 0);
-    return Math.round((ms / span) * 1000) / 10;
-  };
-  const avg = ctx.phones.length ? Math.round((ctx.phones.reduce((s, p) => s + usage(p.id), 0) / ctx.phones.length) * 10) / 10 : 0;
-  const idlest = [...ctx.phones].sort((a, b) => usage(a.id) - usage(b.id))[0];
+  const day0 = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }, [tick]);
+  useEffect(() => { loop.phoneRuns(null, day0).then(setRuns).catch(() => {}); }, [tick]);
+  useEffect(() => { if (id) { setSel(id); setTab("dev"); } }, [id]);
+  const cur = ctx.phones.find((p) => p.id === sel) ? sel : ctx.phones[0]?.id;
+  const cn = ctx.phones.filter((p) => p.region === "cn").length;
   return (
-    <div className="page">
-      <div className="row2" style={{ marginBottom: 16 }}>
+    <div className="phw">
+      <div className="phtop">
         <h1 className="h1" style={{ fontSize: 22 }}>手机</h1>
+        <span className="lbl">{ctx.phones.length} 部 · 国内 {cn} · 海外 {ctx.phones.length - cn}</span>
         <span style={{ flex: 1 }} />
         <div className="seg"><button className={tab === "sched" ? "on" : ""} onClick={() => setTab("sched")}>日程</button><button className={tab === "dev" ? "on" : ""} onClick={() => setTab("dev")}>设备</button></div>
       </div>
-      {tab === "sched" ? (
-        <>
-          <div className="kpis" style={{ marginBottom: 18 }}>
-            <div className="card kpi"><div className="v">{avg}%</div><div className="l">平均使用率（06:00–24:00）</div></div>
-            <div className="card kpi"><div className="v">{Math.round(((100 - avg) / 100) * (END_H - START_H) * 10) / 10} 小时</div><div className="l">今天每部手机平均还空着</div></div>
-            <div className="card kpi"><div className="v">{idlest?.name ?? "—"}</div><div className="l">最空的手机，还能再放 1–2 个号</div></div>
-          </div>
-          <div className="hours"><span /><div className="ticks">{[6, 9, 12, 15, 18, 21, 24].map((h) => <span key={h}>{String(h).padStart(2, "0")}:00</span>)}</div><span /></div>
-          {ctx.phones.map((p, i) => {
-            const rs = runs.filter((r) => r.phoneId === p.id);
-            const [qf, qt] = [p.quietFrom, p.quietTo].map((s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; });
-            const restBlocks: [number, number][] = qf > qt ? [[0, qt], [qf, 1440]] : [[qf, qt]];
-            return (
-              <div key={p.id} className="tl" onClick={() => setSel(p.id)} style={{ cursor: "pointer", opacity: cur && cur !== p.id ? 0.7 : 1 }}>
-                <div className="row2"><span className="mono dim">{String.fromCharCode(65 + i)}</span><b style={{ fontSize: 13 }}>{p.name}</b><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span></div>
-                <div className="track">
-                  {restBlocks.map(([a, b], k) => { const l = x(day0.getTime() + a * 60000), r = x(day0.getTime() + b * 60000); return r > l ? <div key={k} className="rest" style={{ left: `${l}%`, width: `${r - l}%` }} /> : null; })}
-                  {rs.map((r) => {
-                    const s = r.startedAt ?? r.plannedAt ?? Date.now();
-                    const e = r.endedAt ?? (r.status === "running" ? Date.now() : s + 120000);
-                    const cls = r.status === "queued" || r.status === "yielded" ? "queued" : r.status === "failed" ? "failed" : r.status === "waiting" ? "need" : KIND(r.skillId);
-                    return <div key={r.id} className={`blk ${KIND(r.skillId)} ${cls}`} title={`${skillTitle(r.skillId)} ${r.handle ?? ""} ${hhmm(s)}`} style={{ left: `${x(s)}%`, width: `${Math.max(0.4, x(e) - x(s))}%` }} onClick={(ev) => { ev.stopPropagation(); ctx.trace(r.id); }} />;
-                  })}
-                  <div className="now" style={{ left: `${x(Date.now())}%` }} />
-                </div>
-                <div className="mono" style={{ textAlign: "right", fontSize: 12 }}>{usage(p.id)}%</div>
-              </div>
-            );
-          })}
-          {ctx.phones.length === 0 && <div className="empty-state">还没有手机</div>}
-          <button className="addp" style={{ maxWidth: 420 }} onClick={ctx.addPhone}>＋ 添加一部手机<small>USB、WiFi 或云手机的 adb 地址 · 已有 {ctx.phones.length} 部</small></button>
-          {cur && (
-            <div className="card" style={{ padding: "12px 16px", marginTop: 18 }}>
-              <h4 className="h4">{ctx.phones.find((p) => p.id === cur)?.name} 今天的安排</h4>
-              <div className="log">
-                {runs.filter((r) => r.phoneId === cur).map((r) => (
-                  <div key={r.id} className="r" style={{ cursor: "pointer" }} onClick={() => ctx.trace(r.id)}>
-                    <span className="mono dim">{hhmm(r.startedAt ?? r.plannedAt)}</span><span>{skillTitle(r.skillId)}</span>
-                    <span className="dim">{r.handle} · {r.status === "done" ? "完成" : r.status === "queued" ? "排队" : r.status === "yielded" ? "让路，稍后继续" : r.status === "running" ? "进行中" : r.status === "failed" ? "失败" : r.status}</span>
-                    <span className="mono dim2">{r.steps} 步</span>
+      {tab === "sched"
+        ? <Schedule ctx={ctx} runs={runs} day0={day0} cur={cur} setSel={setSel} />
+        : <Devices ctx={ctx} sel={cur} setSel={setSel} />}
+    </div>
+  );
+}
+
+function Schedule({ ctx, runs, day0, cur, setSel }: { ctx: Ctx; runs: RunView[]; day0: number; cur?: string; setSel: (s: string) => void }) {
+  const x = (t: number) => Math.max(0, Math.min(100, ((t - day0 - START_H * H) / (SPAN_H * H)) * 100));
+  const us = ctx.phones.map((p) => ({ p, u: usage(p, runs, day0) }));
+  const work = us.reduce((a, v) => a + v.u.work, 0), avail = us.reduce((a, v) => a + v.u.work + v.u.free, 0);
+  const avg = avail ? Math.round((work / avail) * 1000) / 10 : 0;
+  const idlest = [...us].sort((a, b) => a.u.pct - b.u.pct)[0];
+  const p = ctx.phones.find((v) => v.id === cur);
+  const pi = ctx.phones.findIndex((v) => v.id === cur);
+  const span = (r: RunView) => { const s = r.startedAt ?? r.plannedAt ?? Date.now(); return [s, r.endedAt ?? (r.status === "running" ? Date.now() : s + 120000)] as const; };
+  const mine = runs.filter((r) => r.phoneId === cur).sort((a, b) => span(a)[0] - span(b)[0]);
+  const pu = p ? usage(p, runs, day0) : null;
+  return (
+    <div className="phsched">
+      <div className="sk1">
+        <div className="sm"><b>{avg}%</b><span>平均使用率</span></div>
+        <div className="sm"><b>{fmtH(Math.max(0, avail - work))}</b><span>今天还空着</span></div>
+        <div className="sm"><b>{idlest?.p.name ?? "—"}</b><span>最空 · 还能再放 1–2 个号</span></div>
+        <span className="sp" />
+        <div className="tll2">
+          <span><i style={{ background: "var(--blue)" }} />发布</span>
+          <span><i style={{ background: "var(--mint)" }} />日常</span>
+          <span><i style={{ background: "var(--amber)" }} />养号</span>
+          <span><i style={{ background: "var(--orange)" }} />需要你</span>
+          <span><i className="hz" />休息</span>
+        </div>
+      </div>
+      <div className="pnl tlp2">
+        <div className="tlh2">
+          <span>今天</span>
+          <div className="ax">{[6, 8, 10, 12, 14, 16, 18, 20, 22, 24].map((h) => <span key={h} style={{ left: `${((h - START_H) / SPAN_H) * 100}%` }}>{String(h).padStart(2, "0")}</span>)}</div>
+          <span style={{ textAlign: "right" }}>使用率</span>
+        </div>
+        {us.map(({ p: ph, u }, i) => (
+          <div key={ph.id} className={`lane2 ${ph.id === cur ? "on" : ""}`} onClick={() => setSel(ph.id)}>
+            <div className="ln2"><b>{letter(i)}</b><span>{ph.name}<small><span className={`rg ${ph.region}`}>{RG(ph.region)}</span>{ph.city ? ` ${ph.city}` : ""}</small></span></div>
+            <div className="trk2">
+              {restBlocks(ph).map(([a, b], k) => {
+                const l = x(day0 + a * 60000), r = x(day0 + b * 60000);
+                return r > l ? <div key={`r${k}`} className="blk2 rest" style={{ left: `${l}%`, width: `${r - l}%` }} title={`${ph.quietFrom}–${ph.quietTo} 休息（${ph.timezone}）`}>{r - l > 6 ? "休息" : ""}</div> : null;
+              })}
+              {runs.filter((r) => r.phoneId === ph.id).map((r) => {
+                const [s, e] = span(r);
+                const k = kindOf(r);
+                return (
+                  <div key={r.id} className={`blk2 ${k}${r.status === "queued" || r.status === "yielded" ? " queued" : ""}${r.status === "failed" ? " failed" : ""}`}
+                    title={`${hhmm(s)}–${hhmm(e)} ${skillTitle(r.skillId)}${r.handle ? ` · ${r.handle}` : ""}${r.status === "failed" ? " · 失败" : ""}`}
+                    style={{ left: `${x(s)}%`, width: `${Math.max(0.4, x(e) - x(s))}%` }} onClick={(ev) => { ev.stopPropagation(); ctx.trace(r.id); }}>
+                    {e - s >= 0.6 * H ? skillTitle(r.skillId) : ""}
                   </div>
-                ))}
-              </div>
-              <div className="src">优先级：需要你 › 发布 › 回评论 › 读数据 › 养号 · 同机发布错开 ≥ 20 分钟 · 切换账号间隔 2–5 分钟</div>
+                );
+              })}
+              <div className="nowl" style={{ left: `${x(Date.now())}%` }} />
             </div>
-          )}
-        </>
-      ) : (
-        <Devices ctx={ctx} sel={cur} setSel={setSel} />
+            <div className="ut"><b>{u.pct}%</b><small>空闲 {fmtH(u.free)}</small></div>
+          </div>
+        ))}
+        {ctx.phones.length === 0 && <div className="empty-state" style={{ margin: 16 }}>还没有手机 · <a onClick={ctx.addPhone}>添加一部</a></div>}
+      </div>
+      {p && pu && (
+        <div className="pnl pq2">
+          <h4>{letter(pi)} · {p.name} · 今天的安排<span>已用 {fmtH(pu.work)} · 空闲 {fmtH(pu.free)}</span></h4>
+          <div className="pq2-l">
+            {mine.map((r) => {
+              const [s, e] = span(r);
+              const k = kindOf(r);
+              const note = r.status === "failed" ? `失败${r.error ? `：${r.error.slice(0, 40)}` : ""}` : r.status === "queued" ? "排队" : r.status === "yielded" ? "让路，稍后继续" : r.status === "running" ? "进行中" : r.status === "waiting" ? "等你处理" : "";
+              return (
+                <div key={r.id} className={`qr2 ${r.status}`} onClick={() => ctx.trace(r.id)}>
+                  <span className="t mono">{hhmm(s)}–{hhmm(e)}</span>
+                  <i className={`sq ${k}`} />
+                  <span>{skillTitle(r.skillId)}{r.handle ? ` · ${r.handle}` : ""}{note && <small className={r.status === "failed" ? "down" : ""}>{note}</small>}</span>
+                  <span className="lbl">{KIND_NAME[k]}</span>
+                </div>
+              );
+            })}
+            {mine.length === 0 && <div className="dim" style={{ padding: "10px 0", fontSize: 12.5 }}>今天还没有安排 · 在账号的「它在做的事」里交代日常</div>}
+          </div>
+        </div>
       )}
     </div>
   );
 }
 
+type DevTab = "acct" | "apps" | "env" | "set" | "diag";
+
 function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: string) => void }) {
-  const p = ctx.phones.find((x) => x.id === sel);
+  const p = ctx.phones.find((v) => v.id === sel);
+  const i = ctx.phones.findIndex((v) => v.id === sel);
   const taken = p ? ctx.taken.includes(p.id) : false;
-  const [removing, setRemoving] = useState(false);
-  const rename = async (name: string) => {
-    try { await loop.renamePhone(p!.id, name); ctx.toast(`已改名为「${name}」`); ctx.refresh(); }
-    catch (e) { ctx.toast(String(e), true); throw e; }
-  };
+  const [tab, setTab] = useState<DevTab>("acct");
+  const [accts, setAccts] = useState<AccountView[]>([]);
+  const [info, setInfo] = useState<DeviceInfo | null>(null);
+  const [infoErr, setInfoErr] = useState<string | null>(null);
+  const [reboot, setReboot] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
   useClipKeys(ctx, p?.serial, taken);
-  useDropToPhone(ctx, p?.serial, taken, stage);
+  useDropToPhone(ctx, p?.id, taken, stage);
+  useEffect(() => { loop.accounts().then(setAccts).catch(() => {}); }, [ctx.phones]);
+  const loadInfo = () => {
+    if (!p) return;
+    setInfoErr(null);
+    loop.phoneInfo(p.id).then(setInfo).catch((e) => { setInfo(null); setInfoErr(String(e)); });
+  };
+  useEffect(() => { setInfo(null); loadInfo(); }, [p?.id]);
+  const groups = (["cn", "gl"] as const).map((r) => [r, ctx.phones.filter((v) => v.region === r)] as const).filter(([, xs]) => xs.length);
+  const status = !p ? "" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
   return (
-    <div className="dev">
-      <div className="card" style={{ padding: 8 }}>
-        {ctx.phones.map((x, i) => (
-          <div key={x.id} className="row2" style={{ padding: "10px 10px", borderRadius: 10, cursor: "pointer", background: x.id === sel ? "var(--panel2)" : "none" }} onClick={() => setSel(x.id)}>
-            <span className="mono dim">{String.fromCharCode(65 + i)}</span><b style={{ fontSize: 13 }}>{x.name}</b><span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
-            <span style={{ flex: 1 }} /><span className={`pd ${x.needsYou ? "or" : "ok"}`} />
+    <div className="pv">
+      <div className="pv-list">
+        {groups.map(([r, xs]) => (
+          <div key={r}>
+            <div className="gh2"><span className={`rg ${r}`} style={{ marginRight: 6 }}>{RG(r)}</span>{r === "cn" ? "中国大陆生态" : "Google 生态"}</div>
+            {xs.map((v) => {
+              const k = ctx.phones.indexOf(v);
+              const mine = accts.filter((a) => a.phoneId === v.id);
+              return (
+                <div key={v.id} className={`pi2 ${v.id === sel ? "on" : ""}`} onClick={() => setSel(v.id)}>
+                  <div className="mini2"><Screen serial={v.serial} thumb={3000} /></div>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="t1">{letter(k)} · {v.name}</div>
+                    <div className="t2">{[v.model, v.city].filter(Boolean).join(" · ") || v.serial}</div>
+                    <div className="ids">
+                      {mine.map((a) => <span key={a.id} className="ava" title={a.handle} style={{ width: 20, height: 20, fontSize: 10 }}>{a.personaName.slice(0, 1) || "号"}</span>)}
+                      {v.needsYou > 0 && <span className="st hot">需要你</span>}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ))}
-        <button className="addp" onClick={ctx.addPhone}>＋ 添加一部手机<small>已有 {ctx.phones.length} 部</small></button>
+        <button className="addp" onClick={ctx.addPhone}>＋ 添加一部手机<small>USB、无线或云手机 · 已有 {ctx.phones.length} 部</small></button>
       </div>
-      {p && (
+
+      {p ? (
         <>
-          <div>
-            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 300 }}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
-            <div className="row2" style={{ marginTop: 10 }}>
-              <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { await loop.takeover(p.id, !taken); ctx.refresh(); }}>{taken ? "交还给 Loop" : "接管"}</button>
-              <button className="btn" onClick={() => ctx.addAccount(p.id)}>＋ 在这部手机上添加账号</button>
+          <div className="pc">
+            <div className="pc-h"><span className={`pd ${p.needsYou || taken ? "or" : ""}`} />{status}</div>
+            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 280 }}>
+              <div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} /></div>
             </div>
-            <div className="row2" style={{ marginTop: 6 }}>
-              {taken && <ClipButtons ctx={ctx} serial={p.serial} phoneId={p.id} />}
+            <div className="acts">
+              <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>{taken ? "交还给 Loop" : "✋ 接管"}</button>
+              <button className="btn" onClick={() => ctx.files(p.id)}>⇅ 传文件</button>
+              {!p.cloud && <button className="btn gh" onClick={() => setReboot(true)}>重启</button>}
             </div>
-            <div style={{ marginTop: 6, width: 300 }}>
-              {taken && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
+            {taken && <div className="row2" style={{ justifyContent: "center", flexWrap: "wrap" }}><ClipButtons ctx={ctx} serial={p.serial} /></div>}
+            {taken && <div style={{ width: 280 }}><TakeoverControls serial={p.serial} cloud={p.cloud} /></div>}
+          </div>
+          <div className="pd2">
+            <div className="pd2-h">
+              <span className="pd2-l">{letter(i)}</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <h2>{p.name}{info?.marketName || p.model ? <span className="dim"> · {info?.marketName || p.model}</span> : null}</h2>
+                <div className="m"><span className={`rg ${p.region}`}>{RG(p.region)}</span>{info ? ` Android ${info.android}` : ""} · <span className="mono">{p.serial}</span></div>
+              </div>
+              {p.cloud && (
+                <div className="row2">
+                  <button className="btn sm" disabled title="云手机平台暂未开放这个接口">更换 IP</button>
+                  <button className="btn sm or" disabled title="云手机平台暂未开放这个接口">一键新机</button>
+                </div>
+              )}
+            </div>
+            <div className="tabs" style={{ margin: "0 0 14px" }}>
+              {([["acct", "人设与账号"], ["apps", "App 与版本"], ["env", "网络与环境"], ["set", "设置"], ["diag", "连接排查"]] as [DevTab, string][]).map(([k, l]) => (
+                <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>
+              ))}
+            </div>
+            <div className="pd2-b">
+              {tab === "acct" && <AcctTab ctx={ctx} p={p} accts={accts.filter((a) => a.phoneId === p.id)} />}
+              {tab === "apps" && <AppsTab p={p} info={info} err={infoErr} reload={loadInfo} />}
+              {tab === "env" && <EnvTab p={p} info={info} err={infoErr} reload={loadInfo} />}
+              {tab === "set" && <SetTab ctx={ctx} p={p} />}
+              {tab === "diag" && <Diagnose serial={p.serial} brand={info?.brand} />}
             </div>
           </div>
-          <div className="card" style={{ padding: "14px 16px", alignSelf: "start" }}>
-            <h4 className="h4">设备</h4>
-            <div className="log">
-              <div className="r"><span className="dim">名称</span><span /><span><Rename value={p.name} save={rename} title="点击改名" /></span><span /></div>
-              <div className="r"><span className="dim">区域</span><span /><span>{p.region === "cn" ? "国内" : "海外"}（开机时选定，不能改）</span><span /></div>
-              <div className="r"><span className="dim">连接</span><span /><span className="mono">{p.serial}</span><span /></div>
-              <div className="r"><span className="dim">时区</span><span /><span>{p.timezone}</span><span /></div>
-              <div className="r"><span className="dim">休息</span><span /><span>{p.quietFrom}–{p.quietTo}</span><span /></div>
-              <div className="r"><span className="dim">投屏</span><span /><span><QualityPicker ctx={ctx} phone={p} small /></span><span /></div>
-              <div className="r"><span className="dim">出口 IP</span><span /><span>{p.exitIp ?? "未检测"}{p.city ? ` · ${p.city}` : ""}</span><span /></div>
-              <div className="r"><span className="dim">人设</span><span /><span>{p.persona ?? "—"}</span><span /></div>
-              <div className="r"><span className="dim">账号</span><span /><span>{p.accounts.join("、") || "—"}</span><span /></div>
-            </div>
-            <div className="src">一键新机、更换 IP 只在云手机上提供</div>
-            <div className="row2" style={{ marginTop: 12 }}>
-              <span style={{ flex: 1 }} />
-              <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除这部手机</button>
-            </div>
-          </div>
-          {removing && (
-            <RemoveSheet kind="phone" id={p.id} name={p.name} toast={ctx.toast} onClose={() => setRemoving(false)}
-              onDone={() => { const next = ctx.phones.find((x) => x.id !== p.id); if (next) setSel(next.id); ctx.refresh(); }} />
+          {reboot && (
+            <Sheet icon="↻" title={`重启 ${p.name}？`} width={460} onClose={() => setReboot(false)}
+              foot={<><span className="sp" /><button className="btn gh" onClick={() => setReboot(false)}>取消</button>
+                <button className="btn pri" onClick={async () => {
+                  setReboot(false);
+                  try { await loop.rebootPhone(p.id); ctx.toast(`${p.name} 正在重启 · 大约 1 分钟后画面自动回来`); }
+                  catch (e) { ctx.toast(String(e), true); }
+                }}>重启</button></>}>
+              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>手机会关机再开机，大约需要 1 分钟。开机后画面会自动重新连上。<br />用无线调试连接的：有的手机重启后要在手机上重新打开「无线调试」。</p>
+            </Sheet>
           )}
         </>
+      ) : (
+        <div className="pc"><div className="empty-state">选一部手机，或者先添加一部</div></div>
       )}
+    </div>
+  );
+}
+
+function AcctTab({ ctx, p, accts }: { ctx: Ctx; p: PhoneView; accts: AccountView[] }) {
+  const [pick, setPick] = useState<string | undefined>();
+  const [d, setD] = useState<AccountDetail | null>(null);
+  const cur = accts.find((a) => a.id === pick) ?? accts[0];
+  const reload = () => { if (cur) loop.account(cur.id).then(setD).catch(() => setD(null)); };
+  useEffect(() => { setD(null); reload(); }, [cur?.id]);
+  const yours = (d?.memories ?? []).filter((m) => m.source === "you" || m.kind === "rule");
+  const learned = (d?.memories ?? []).filter((m) => !(m.source === "you" || m.kind === "rule"));
+  const SRC: Record<string, string> = { you: "你说", data: "数据", loop: "Loop" };
+  const mem = (list: typeof yours) => (list.length ? list.map((m) => (
+    <div key={m.id} className="mi">
+      <span className="tag">{SRC[m.source] ?? m.source}</span><span className="tx">{m.text}</span>
+      <button className="btn sm gh" title="删除这条" onClick={async () => { await loop.deleteMemory(m.id); ctx.toast("已从这个号的记忆中删除"); reload(); }}>✕</button>
+    </div>
+  )) : <div className="dim" style={{ fontSize: 12 }}>还没有</div>);
+  return (
+    <div style={{ display: "grid", gap: 14 }}>
+      <div className="lockn">👤 一机一人设{p.persona ? <> · 这部手机是「{p.persona}」的：只登录这个人设下的账号，别的号放到别的手机</> : " · 这部手机还没有人设：添加账号时会一起设置"}</div>
+      <div className="idcs">
+        {accts.map((a) => (
+          <div key={a.id} className={`idc ${a.id === cur?.id ? "on" : ""}`} onClick={() => setPick(a.id)}>
+            <span className="ava" style={{ width: 40, height: 40, fontSize: 16, position: "relative" }}>{a.personaName.slice(0, 1) || "号"}<span className="pf">书</span></span>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="t1">{a.handle}</div>
+              <div className="t2">{fans(a.followers)} 粉丝 · {a.statusNote || STATUS[a.status] || a.status}</div>
+            </div>
+            <button className="btn sm gh" onClick={(e) => { e.stopPropagation(); ctx.go({ page: "acct", id: a.id }); }}>打开</button>
+          </div>
+        ))}
+        <button className="addp" style={{ marginTop: 0 }} onClick={() => ctx.addAccount(p.id)}>＋ 在这部手机上添加账号</button>
+      </div>
+      {cur && (
+        <div className="pnl mem2">
+          <h4>{cur.handle} 记住的事<span>跟着账号走，换手机也不会丢</span></h4>
+          <div className="mg">
+            <div><div className="mg-h">你定的规矩</div>{d ? mem(yours) : <div className="dim">…</div>}</div>
+            <div><div className="mg-h">它学到的</div>{d ? mem(learned) : <div className="dim">…</div>}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InfoState({ err, reload }: { err: string | null; reload: () => void }) {
+  return err
+    ? <div className="pnl" style={{ padding: 14 }}><div className="down" style={{ fontSize: 12.5 }}>{err}</div><button className="btn sm" style={{ marginTop: 10 }} onClick={reload}>重试</button></div>
+    : <div className="dim" style={{ padding: 8 }}>正在读手机信息…</div>;
+}
+
+function AppsTab({ p, info, err, reload }: { p: PhoneView; info: DeviceInfo | null; err: string | null; reload: () => void }) {
+  if (!info) return <InfoState err={err} reload={reload} />;
+  const missing = p.region === "cn" && !info.apps.some((a) => a.package === "com.xingin.xhs");
+  return (
+    <div style={{ display: "grid", gap: 12 }}>
+      <div className="lockn">🔒 建议在应用商店里关掉这些 App 的自动更新：技能按验证过的版本做，App 改版后先在这里看还在不在范围内，再决定更新。</div>
+      <div className="pnl" style={{ padding: "6px 14px" }}>
+        {info.apps.map((a) => (
+          <div key={a.package} className="apr2">
+            <span className="ap-ic">{a.name.slice(0, 1)}</span>
+            <div style={{ minWidth: 0 }}>
+              <div>{a.name}</div>
+              <div className="dim" style={{ fontSize: 11.5 }}>{a.skills.length ? `${a.skills.length} 个技能用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
+            </div>
+            <span className="mono" style={{ fontSize: 12 }}>{a.version}</span>
+            {a.verified === true ? <span className="st ok">已验证</span> : a.verified === false ? <span className="st need" title={`技能验证过 ${a.verifiedRange}`}>超出验证范围</span> : <span className="dim" style={{ fontSize: 11 }}>—</span>}
+          </div>
+        ))}
+        {missing && (
+          <div className="apr2">
+            <span className="ap-ic">小</span>
+            <div><div>小红书</div><div className="dim" style={{ fontSize: 11.5 }}>Loop 的运营技能都要用它</div></div>
+            <span className="dim">—</span>
+            <span className="st bad">未安装</span>
+          </div>
+        )}
+        {info.apps.length === 0 && !missing && <div className="dim" style={{ padding: "10px 0" }}>没有检测到常用的 App</div>}
+      </div>
+      <div className="src">只列出 Loop 关心的 App · {p.region === "cn" ? "国内应用商店" : "Google Play"} · <a onClick={reload}>刷新</a></div>
+    </div>
+  );
+}
+
+function EnvTab({ p, info, err, reload }: { p: PhoneView; info: DeviceInfo | null; err: string | null; reload: () => void }) {
+  if (!info) return <InfoState err={err} reload={reload} />;
+  const row = (k: string, v: React.ReactNode) => <div className="r"><span className="dim">{k}</span><span>{v || <span className="dim">—</span>}</span></div>;
+  const net = info.network === "wifi" ? "Wi‑Fi" : info.network === "cellular" ? "移动数据" : info.network === "ethernet" ? "有线" : "";
+  return (
+    <div style={{ display: "grid", gap: 12 }}>
+      <div className="envg">
+        <div className="pnl kv">
+          <h4>系统 <span className={`rg ${p.region}`}>{RG(p.region)}</span></h4>
+          {row("机型", [info.marketName, `${info.brand} ${info.model}`].filter(Boolean).join(" · "))}
+          {row("系统", `Android ${info.android}${info.rom ? ` · ${info.rom}` : ""}`)}
+          {row("屏幕", info.screen)}
+          {row("电量", info.battery != null ? `${info.battery}%${info.charging ? " · 充电中" : ""}` : "")}
+          {row("存储", info.storageFree != null && info.storageTotal ? `剩 ${fsize(info.storageFree)} / 共 ${fsize(info.storageTotal)}` : "")}
+        </div>
+        <div className="pnl kv">
+          <h4>网络 · IP</h4>
+          {row("网络", net)}
+          {row("运营商", info.carrier || "没有 SIM 卡")}
+          {row("出口 IP", p.exitIp ? <span className="mono">{p.exitIp}{p.city ? ` · ${p.city}` : ""}</span> : "")}
+          {row("时区", info.timezone || p.timezone)}
+          {row("语言", info.locale)}
+        </div>
+      </div>
+      {info.timezone && info.timezone !== p.timezone && <div className="lockn warn">⚠ 手机系统时区（{info.timezone}）和 Loop 里这部手机的作息时区（{p.timezone}）不一致，休息时间以 Loop 的为准。</div>}
+      <div className="lockn">🔒 区域在添加时选定，之后不可更改。要换区域，请新添加一部手机，再把账号迁过去。</div>
+      <div className="src"><a onClick={reload}>刷新</a></div>
+    </div>
+  );
+}
+
+function SetTab({ ctx, p }: { ctx: Ctx; p: PhoneView }) {
+  const [removing, setRemoving] = useState(false);
+  const rename = async (name: string) => {
+    try { await loop.renamePhone(p.id, name); ctx.toast(`已改名为「${name}」`); ctx.refresh(); }
+    catch (e) { ctx.toast(String(e), true); throw e; }
+  };
+  return (
+    <div style={{ display: "grid", gap: 12 }}>
+      <div className="pnl kv">
+        <div className="r"><span className="dim">名称</span><span><Rename value={p.name} save={rename} title="点击改名" /></span></div>
+        <div className="r"><span className="dim">投屏清晰度</span><span><QualityPicker ctx={ctx} phone={p} small /></span></div>
+        <div className="r"><span className="dim">休息时间</span><span>{p.quietFrom}–{p.quietTo}（{p.timezone}，按手机当地时间）</span></div>
+        <div className="r"><span className="dim">连接方式</span><span><span className="mono">{p.serial}</span>{p.cloud ? " · 云手机" : p.serial.includes(":") ? " · 无线" : " · USB"}</span></div>
+      </div>
+      <div className="row2"><span style={{ flex: 1 }} /><button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除这部手机</button></div>
+      {removing && <RemoveSheet kind="phone" id={p.id} name={p.name} toast={ctx.toast} onClose={() => setRemoving(false)} onDone={ctx.refresh} />}
     </div>
   );
 }

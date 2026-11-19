@@ -89,7 +89,7 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
   useEffect(() => (stage.current ? registerStage(a.phoneId, stage.current) : undefined), [a.phoneId]);
   const taken = ctx.taken.includes(a.phoneId);
   useClipKeys(ctx, phoneSerial, taken);
-  useDropToPhone(ctx, phoneSerial, taken, stage);
+  useDropToPhone(ctx, a.phoneId, taken, stage);
   const toggle = async () => {
     try {
       await loop.takeover(a.phoneId, !taken);

@@ -12,7 +12,7 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
   const taken = ctx.taken.includes(phoneId);
   const [busy, setBusy] = useState(false);
   useClipKeys(ctx, p?.serial, taken);
-  useDropToPhone(ctx, p?.serial, taken);
+  useDropToPhone(ctx, p?.id, taken);
   if (!p) return null;
   const toggle = async () => {
     setBusy(true);

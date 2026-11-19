@@ -56,21 +56,21 @@ export function useClipKeys(ctx: Ctx, serial: string | undefined, active: boolea
  * While taking over: files dropped onto the window go to that phone (images also land in its
  * gallery). `stage` gets a highlight while files hover.
  */
-export function useDropToPhone(ctx: Ctx, serial: string | undefined, active: boolean, stage?: React.RefObject<HTMLElement | null>) {
+export function useDropToPhone(ctx: Ctx, phoneId: string | undefined, active: boolean, stage?: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
-    if (!serial || !active) return;
+    if (!phoneId || !active) return;
     let un: Promise<() => void>;
     try {
       un = getCurrentWebview().onDragDropEvent((ev) => {
       const t = ev.payload.type;
       stage?.current?.classList.toggle("drop", t === "over" || t === "enter");
-      if (t === "drop" && ev.payload.paths.length) sendToPhone(ctx, serial, ev.payload.paths);
+      if (t === "drop" && ev.payload.paths.length) sendToPhone(ctx, phoneId, ev.payload.paths);
     });
     } catch {
       return; // not inside the app window (dev preview): no file drop
     }
     return () => { un.then((f) => f()).catch(() => {}); stage?.current?.classList.remove("drop"); };
-  }, [serial, active]);
+  }, [phoneId, active]);
 }
 
 /** The two buttons, for a phone being taken over. */

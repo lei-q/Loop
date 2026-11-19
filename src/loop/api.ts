@@ -9,6 +9,8 @@ export interface AccountView {
 export interface PhoneView {
   id: string; name: string; region: "cn" | "gl"; serial: string; city: string | null; exitIp: string | null; timezone: string;
   quietFrom: string; quietTo: string; persona: string | null; accounts: string[]; running: string | null; next: string | null; needsYou: number;
+  /** model as adb reported it when added (e.g. PFTM20) */
+  model?: string | null;
   /** vmaos cloud phone code; its big screen comes over WebRTC */
   cloud?: string | null;
   /** 投屏清晰度 hd / sd / smooth */
@@ -47,6 +49,21 @@ export interface MessageView { id: string; role: "user" | "loop"; text: string; 
 export interface AiSkill { id: string; name: string; description: string; icon: string; tools: string[] }
 /** A phone or account「@」ed in the chat box. */
 export interface Mention { kind: "phone" | "account"; id: string; label: string }
+/** One file going between the computer and a phone (互传记录). */
+export interface Transfer {
+  id: string; batch: string; phoneId: string; phoneName: string; direction: "up" | "down"; name: string;
+  localPath: string; remotePath: string; size: number; done: number;
+  status: "queued" | "running" | "done" | "failed" | "cancelled"; error: string;
+  createdAt: number; startedAt: number | null; endedAt: number | null;
+}
+/** What the 手机 page shows about a device (adb probe). */
+export interface AppInfo { package: string; name: string; region: string; version: string; skills: string[]; verifiedRange: string; verified: boolean | null }
+export interface DeviceInfo {
+  brand: string; model: string; marketName: string; android: string; sdk: number; rom: string; locale: string; timezone: string; carrier: string;
+  battery: number | null; charging: boolean; storageTotal: number | null; storageFree: number | null; screen: string; network: "" | "wifi" | "cellular" | "ethernet"; apps: AppInfo[];
+}
+/** One step of 连接排查. */
+export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
 /** What removing a phone / account would touch. */
 export interface Footprint { accounts: string[]; runs: number; snapshots: number; memories: number; contents: number; busy: boolean }
 
@@ -113,6 +130,16 @@ export const loop = {
   footprint: (kind: "phone" | "account", id: string) => invoke<Footprint>("loop_footprint", { kind, id }),
   removePhone: (phoneId: string, purge: boolean) => invoke("loop_remove_phone", { phoneId, purge }),
   removeAccount: (accountId: string, purge: boolean) => invoke("loop_remove_account", { accountId, purge }),
+  transferSend: (phoneId: string, files: string[]) => invoke<Transfer[]>("loop_transfer_send", { phoneId, files }),
+  transferPull: (phoneId: string, files: { path: string; size: number }[]) => invoke<Transfer[]>("loop_transfer_pull", { phoneId, files }),
+  transfers: (limit?: number) => invoke<Transfer[]>("loop_transfers", { limit }),
+  transferCancel: (id: string) => invoke("loop_transfer_cancel", { id }),
+  transferClear: () => invoke<number>("loop_transfer_clear"),
+  phoneInfo: (phoneId: string) => invoke<DeviceInfo>("loop_phone_info", { phoneId }),
+  diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
+  rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),
+  openLogs: () => invoke<string>("loop_open_logs"),
+  usbToWifi: (serial: string) => invoke<string>("loop_usb_to_wifi", { serial }),
   updateState: () => invoke<UpdateState>("loop_update_state"),
   updateCheck: () => invoke<UpdateState>("loop_update_check"),
   updateConfirm: () => invoke("loop_update_confirm"),
