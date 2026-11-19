@@ -17,7 +17,7 @@ trap 'rm -rf "$D"' EXIT
 assets=$(gh release view "$TAG" -R $REPO --json assets --jq '.assets[] | "\(.name) \(.size)"')
 [ -n "$assets" ] || { echo "no assets on $REPO $TAG" >&2; exit 1; }
 
-size() { stat -f %z "$1" 2>/dev/null || stat -c %s "$1"; }
+size() { stat -f %z "$1" 2>/dev/null || stat -c %s "$1" 2>/dev/null || echo 0; }   # 0 when missing (set -e)
 # Where a file may already be, in order:
 #   ~/loop-release/<tag>  the release workflow's macOS job keeps its output there (outside the
 #                         runner workspace, which the next job's checkout wipes)
@@ -26,11 +26,14 @@ size() { stat -f %z "$1" 2>/dev/null || stat -c %s "$1"; }
 #                         than release downloads (~11 KB/s, hours for the Windows installers)
 KEEP=${KEEP:-$HOME/loop-release/$TAG}
 RUNNER_OUT=${RUNNER_OUT:-$HOME/loop-runner/_work/Loop/Loop/out}
-ART="$D/.artifacts"
-local_copy() {   # name size -> path of a local copy with that size, if any
+# Downloaded artifacts are kept next to the runner's copy, not in $D: a download that breaks
+# (the cross-border link resets) can be resumed by running the script again.
+ART="$KEEP/.artifacts"
+local_copy() {   # name size -> path of a local copy with that size, if any (always exits 0: set -e)
   for f in "$KEEP/$1" "$RUNNER_OUT/$1" "$ART"/*/"$1"; do
-    [ -f "$f" ] && [ "$(size "$f")" = "$2" ] && { echo "$f"; return; }
+    if [ -f "$f" ] && [ "$(size "$f")" = "$2" ]; then echo "$f"; return 0; fi
   done
+  return 0
 }
 # Release-run artifact (see release.yml's matrix names) for each asset with no local copy.
 missing_artifacts() {
@@ -53,7 +56,7 @@ if [ -n "$want" ]; then
     echo "$want" | {
       while read -r a; do
         echo "fetching artifact \"$a\" of run $run"
-        ( for t in 1 2 3; do gh run download "$run" -R lei-q/Loop -D "$ART/$a" -n "$a" && exit 0; sleep $((t * 10)); done
+        ( for t in 1 2 3; do rm -rf "$ART/$a"; gh run download "$run" -R lei-q/Loop -D "$ART/$a" -n "$a" && exit 0; sleep $((t * 10)); done
           echo "artifact \"$a\" failed, its files fall back to release downloads" ) &
       done
       wait
@@ -76,7 +79,6 @@ echo "$assets" | while read -r n s; do
   l=$(size "$D/$n")
   [ "$l" = "$s" ] || { echo "size mismatch: $n local=$l github=$s" >&2; exit 1; }
 done
-rm -rf "$ART"   # gitee-release.mjs uploads every file in $D
 echo "all $(echo "$assets" | wc -l | tr -d ' ') files match GitHub"
 
 N=$(mktemp "${TMPDIR:-/tmp}/loop-notes.XXXX")
