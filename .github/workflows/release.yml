@@ -12,8 +12,13 @@
 #     the installers are still built, but no update packages / latest.json.
 #   RELEASES_TOKEN → a token that can write to the public repo lei-q/loop-releases, where a tag
 #     publishes the installers, update packages and latest.json (the source repo stays private).
-#   Gitee (callfans/Loop, mirrored from here) copies that release to callfans/loop-releases with
-#   its own pipeline: .workflow/release.yml.
+#   Gitee: scripts/gitee-sync.sh <tag> on the self-hosted Mac copies the release to
+#   callfans/loop-releases (Gitee's own pipeline never gets its token).
+#
+# Which platforms: repository variable LOOP_RELEASE_PLATFORMS, a comma list of matrix names
+# ("macOS", "Windows x64", "Windows arm64"); unset = all. Planning and publishing run on our own
+# Mac, so a mac-only release needs nothing from GitHub's hosted runners (unavailable while the
+# account's Actions billing is blocked).
 name: Release
 
 on:
@@ -30,26 +35,41 @@ env:
   BUN_VERSION: 1.4.4 # >= 1.4 is needed to compile the model process for Windows ARM64
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: [self-hosted, macOS, loop-mac]
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      windows: ${{ steps.m.outputs.windows }}
+    steps:
+      - id: m
+        env:
+          ONLY: ${{ vars.LOOP_RELEASE_PLATFORMS }}
+        run: |
+          node -e '
+          // Both Mac targets in one job, on our own Mac (GitHub hosted macOS runners kept being
+          // refused for this private repo; Apple silicon cross-compiles x64 fine).
+          const all = [
+            { name: "macOS", runner: ["self-hosted", "macOS", "loop-mac"], targets: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" },
+            { name: "Windows x64", runner: "windows-latest", targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
+            { name: "Windows arm64", runner: "windows-latest", targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
+          ];
+          const only = (process.env.ONLY || "").split(",").map((s) => s.trim()).filter(Boolean);
+          const m = only.length ? all.filter((x) => only.includes(x.name)) : all;
+          if (!m.length) { console.error("LOOP_RELEASE_PLATFORMS matches no platform: " + process.env.ONLY); process.exit(1); }
+          const out = require("fs").createWriteStream(process.env.GITHUB_OUTPUT, { flags: "a" });
+          out.write("matrix=" + JSON.stringify(m) + "\n");
+          out.write("windows=" + (m.some((x) => x.name.startsWith("Windows")) ? "true" : "false") + "\n");
+          console.log("platforms: " + m.map((x) => x.name).join(", "));
+          '
+
   build:
     name: ${{ matrix.name }}
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Both Mac targets in one job, on our own Mac: GitHub's hosted macOS runners keep
-          # getting refused for this (private) repo, and our runner cross-compiles x64 fine.
-          - name: macOS
-            runner: [self-hosted, macOS, loop-mac]
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            bundles: app,dmg
-          - name: Windows x64
-            runner: windows-latest
-            targets: x86_64-pc-windows-msvc
-            bundles: nsis,msi
-          - name: Windows arm64
-            runner: windows-latest
-            targets: aarch64-pc-windows-msvc
-            bundles: nsis # WiX (msi) cannot build ARM64 installers
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -174,18 +194,32 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [plan, build]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    # On our own Mac: the mac files are already here (kept by the macOS job), and it works while
+    # GitHub's hosted runners are unavailable.
+    runs-on: [self-hosted, macOS, loop-mac]
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: scripts
-      - uses: actions/download-artifact@v4
+      - name: Mac files (kept by the macOS job)
+        run: |
+          rm -rf out && mkdir -p out
+          keep="$HOME/loop-release/${GITHUB_REF_NAME}"
+          if [ -d "$keep" ]; then find "$keep" -maxdepth 1 -type f -exec cp {} out/ \; ; fi
+          ls -la out
+      - name: Windows files
+        if: needs.plan.outputs.windows == 'true'
+        uses: actions/download-artifact@v4
         with:
           path: out
+          pattern: Loop-Windows*
           merge-multiple: true
       - name: Release notes
         run: |
@@ -193,18 +227,17 @@ jobs:
             # The tag message (git tag -a v0.2.0 -m "…") becomes the notes shown in the update dialog.
             git fetch --depth=1 origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" >/dev/null 2>&1 || true
             git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" | sed '/-----BEGIN PGP/,$d' | tee changes.md
-            cat <<'EOF'
-
-          | 系统 | 文件 |
-          |---|---|
-          | macOS（Apple 芯片 M1–M4） | `Loop_*_macos_arm64.dmg` |
-          | macOS（Intel） | `Loop_*_macos_x64.dmg` |
-          | Windows 10/11（x64） | `Loop_*_windows_x64-setup.exe`（或 `.msi`） |
-          | Windows 11（ARM） | `Loop_*_windows_arm64-setup.exe` |
-
-          已安装 Loop 的电脑会自动收到这次更新，不用重新下载。
-          未签名的版本：mac 首次打开请右键 →「打开」；Windows 若提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
-          EOF
+            echo
+            echo "| 系统 | 文件 |"
+            echo "|---|---|"
+            # Only the platforms this release has.
+            ls out/*_macos_arm64.dmg >/dev/null 2>&1 && echo '| macOS（Apple 芯片 M1–M4） | `Loop_*_macos_arm64.dmg` |'
+            ls out/*_macos_x64.dmg >/dev/null 2>&1 && echo '| macOS（Intel） | `Loop_*_macos_x64.dmg` |'
+            ls out/*_windows_x64-setup.exe >/dev/null 2>&1 && echo '| Windows 10/11（x64） | `Loop_*_windows_x64-setup.exe`（或 `.msi`） |'
+            ls out/*_windows_arm64-setup.exe >/dev/null 2>&1 && echo '| Windows 11（ARM） | `Loop_*_windows_arm64-setup.exe` |'
+            echo
+            echo "已安装 Loop 的电脑会自动收到这次更新，不用重新下载。"
+            echo "未签名的版本：mac 首次打开请右键 →「打开」；Windows 若提示「已保护你的电脑」，点「更多信息 → 仍要运行」。"
           } > notes.md
           cat notes.md
       - name: latest.json (update manifest)
