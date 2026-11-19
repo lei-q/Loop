@@ -24,9 +24,9 @@ export function Today({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
             const human = HUMAN.includes(a.kind);
             return (
               <div key={a.id} className={`card ask ${human ? "human" : ""}`}>
-                <div className="thumb" onClick={() => p && ctx.pip(p.id)} style={{ position: "relative" }}>{p && <Screen serial={p.serial} />}</div>
+                <div className={`thumb ${p ? "need" : ""}`} onClick={() => p && ctx.pip(p.id)}>{p && <Screen serial={p.serial} thumb={3000} />}</div>
                 <div>
-                  <div className="from"><span className={`pd ${human ? "or" : ""}`} />{p ? `手机 ${p.name}` : ""}{a.handle ? ` · ${a.handle}` : ""}</div>
+                  <div className="from"><span className="pd or" />{p ? `手机 ${p.name}` : ""}{a.handle ? ` · ${a.handle}` : ""}</div>
                   <div className="ti">{a.title}</div>
                   {a.body && <div className="one">{a.body}</div>}
                   <div className="acts">
