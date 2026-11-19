@@ -380,28 +380,89 @@ pub fn loop_action_done(state: State<'_, AppState>, message_id: String) -> R<()>
     loop_core::chat::action_done(&state.engine.store, &message_id).map_err(e)
 }
 
-/// Send a message: stores it, asks the model with the app's state, stores and returns the answer.
-/// `thread_id` empty = start a new thread (titled by the model).
+/// The chat model's skills (`skills/ai/*.md`) for the「/」picker.
 #[tauri::command]
-pub async fn loop_chat(state: State<'_, AppState>, thread_id: String, text: String) -> R<Value> {
+pub fn loop_chat_skills(state: State<'_, AppState>) -> R<Vec<loop_core::chat::AiSkill>> {
+    Ok(loop_core::chat::ai_skills(&state.engine.paths.skills, false))
+}
+
+/// Who「@」points at: `{ kind: "account" | "phone", id }`.
+#[derive(serde::Deserialize)]
+pub struct Mention {
+    kind: String,
+    id: String,
+}
+
+/// Send a message: stores it, asks the model with the app's state, stores and returns the answer.
+/// `thread_id` empty = start a new thread (titled by the model). `mentions` are the phones and
+/// accounts the user「@」ed, `skills` the chat skills picked with「/」, `files` local files
+/// handed to the model with this message.
+#[tauri::command]
+pub async fn loop_chat(
+    state: State<'_, AppState>,
+    thread_id: String,
+    text: String,
+    mentions: Option<Vec<Mention>>,
+    skills: Option<Vec<String>>,
+    files: Option<Vec<String>>,
+) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let text = text.trim().to_string();
-    if text.is_empty() {
+    let files = files.unwrap_or_default();
+    if text.is_empty() && files.is_empty() {
         return Err("说点什么".into());
     }
+    // Read attachments first: a file that can't go to the model fails before anything is stored.
+    let attachments: Vec<Value> = files.iter().map(|f| loop_core::chat::attachment(std::path::Path::new(f))).collect::<Result<_, _>>().map_err(e)?;
+    let picked: Vec<loop_core::chat::AiSkill> = {
+        let want = skills.unwrap_or_default();
+        loop_core::chat::ai_skills(&engine.paths.skills, true).into_iter().filter(|k| want.contains(&k.id)).collect()
+    };
+    let phones = view::phones(s).map_err(e)?;
+    let accounts_v = view::accounts(s).map_err(e)?;
+    let mentioned: Vec<Value> = mentions
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| match m.kind.as_str() {
+            "phone" => phones.iter().find(|p| p.id == m.id).map(|p| {
+                let accs: Vec<Value> = accounts_v.iter().filter(|a| a.phone_id == p.id).map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
+                json!({ "kind": "phone", "id": p.id, "label": p.name, "accounts": accs })
+            }),
+            _ => accounts_v.iter().find(|a| a.id == m.id).map(|a| json!({ "kind": "account", "id": a.id, "label": a.handle })),
+        })
+        .collect();
     let fresh = thread_id.is_empty();
-    let tid = if fresh { loop_core::chat::new_thread(s, &text.chars().take(12).collect::<String>(), &[]).map_err(e)? } else { thread_id };
-    loop_core::chat::add_message(s, &tid, "user", &text, &Value::Null).map_err(e)?;
-    let history: Vec<Value> = loop_core::chat::messages(s, &tid).map_err(e)?.into_iter().map(|m| json!({ "role": m.role, "text": m.text })).collect();
+    let title_src = if text.is_empty() { attachments.first().and_then(|a| a["name"].as_str()).unwrap_or("附件").to_string() } else { text.clone() };
+    let tid = if fresh { loop_core::chat::new_thread(s, &title_src.chars().take(12).collect::<String>(), &[]).map_err(e)? } else { thread_id };
+    let meta = json!({ "meta": {
+        "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
+        "files": attachments.iter().map(|a| a["name"].clone()).collect::<Vec<_>>(),
+        "mentions": mentioned.iter().map(|m| m["label"].clone()).collect::<Vec<_>>(),
+    }});
+    let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
+    loop_core::chat::add_message(s, &tid, "user", &text, if has_meta { &meta } else { &Value::Null }).map_err(e)?;
+    // History as text; earlier attachments are named so later turns know they existed.
+    let history: Vec<Value> = loop_core::chat::messages(s, &tid)
+        .map_err(e)?
+        .into_iter()
+        .map(|m| {
+            let files: Vec<&str> = m.meta["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            let text = if files.is_empty() { m.text } else { format!("{}\n（附件：{}）", m.text, files.join("、")) };
+            json!({ "role": m.role, "text": text })
+        })
+        .collect();
     let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "ops")
         .map_err(e)?
         .into_iter()
         .filter(|k| !k.id.ends_with(".publish"))
         .map(|k| json!({ "id": k.id, "title": k.title }))
         .collect();
-    let accounts: Vec<Value> = view::accounts(s).map_err(e)?.into_iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
-    let req = json!({ "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts });
+    let accounts: Vec<Value> = accounts_v.iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
+    let req = json!({
+        "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts,
+        "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
+    });
     use loop_core::agent::Agent as _;
     let (reply, action) = match engine.agent.call("chat", req).await {
         Ok(r) => {
@@ -507,6 +568,54 @@ pub fn loop_set_quality(state: State<'_, AppState>, phone_id: String, quality: S
     if let Some(p) = view::phones(s).map_err(e)?.into_iter().find(|p| p.id == phone_id) {
         if p.cloud.is_none() {
             state.mgr.set_device_options(&p.serial, loop_device::scrcpy::MirrorOptions::quality(&quality));
+        }
+    }
+    Ok(())
+}
+
+// ---- 手机 / 账号：改名与移除 ----
+
+#[tauri::command]
+pub fn loop_rename_phone(state: State<'_, AppState>, phone_id: String, name: String) -> R<()> {
+    loop_core::manage::rename_phone(&state.engine.store, &phone_id, &name).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_rename_account(state: State<'_, AppState>, account_id: String, handle: String) -> R<()> {
+    loop_core::manage::rename_account(&state.engine.store, &account_id, &handle).map_err(e)
+}
+
+/// What removing a phone (`kind` = "phone") or an account would touch, for the dialog.
+#[tauri::command]
+pub fn loop_footprint(state: State<'_, AppState>, kind: String, id: String) -> R<loop_core::manage::Footprint> {
+    let s = &state.engine.store;
+    match kind.as_str() {
+        "phone" => loop_core::manage::phone_footprint(s, &id),
+        _ => loop_core::manage::account_footprint(s, &id),
+    }
+    .map_err(e)
+}
+
+/// Remove an account; `purge` also deletes its history, numbers, memory and content.
+#[tauri::command]
+pub fn loop_remove_account(state: State<'_, AppState>, account_id: String, purge: bool) -> R<()> {
+    loop_core::manage::remove_account(&state.engine.store, &account_id, purge).map_err(e)
+}
+
+/// Remove a phone (and its accounts); `purge` also deletes their data. Its mirror stops, a
+/// network phone is adb-disconnected, a cloud phone's tunnel and ADB session are closed.
+#[tauri::command]
+pub async fn loop_remove_phone(state: State<'_, AppState>, phone_id: String, purge: bool) -> R<()> {
+    let engine = state.engine.clone();
+    let p = view::phones(&engine.store).map_err(e)?.into_iter().find(|p| p.id == phone_id);
+    loop_core::manage::remove_phone(&engine.store, &phone_id, purge).map_err(e)?;
+    if let Some(p) = p {
+        state.mgr.stop(&p.serial);
+        if let Some(code) = p.cloud {
+            let client = engine.vmaos().ok();
+            engine.tunnels.close(client.as_ref(), &code).await;
+        } else if p.serial.contains(':') {
+            let _ = loop_device::adb::disconnect(&p.serial).await;
         }
     }
     Ok(())

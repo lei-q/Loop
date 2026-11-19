@@ -230,3 +230,73 @@ test("chat: adds the skill button the model forgot, and never claims it is done"
   const plain = ensureAction({ text: "粉丝 9 个。", action: null, title: null }, { ...req, messages: [{ role: "user", text: "现在多少粉丝" }] });
   expect(plain.action).toBeNull();
 });
+
+import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, explainMediaError, type ChatRequest } from "./chat";
+import { pageText, parseBing, realUrl } from "./web";
+
+describe("chat skills, mentions, attachments", () => {
+  const base: ChatRequest = {
+    messages: [{ role: "user", text: "每 2 小时回一次评论" }],
+    context: "今天一句话：都好",
+    skills: [{ id: "xhs.reply_comments", title: "回评论" }],
+    accounts: [{ id: "a1", handle: "@树语" }, { id: "a2", handle: "@小鹿" }],
+  };
+
+  test("picked skills extend the system prompt; none leaves it alone", () => {
+    expect(buildChatSystem(base)).toBe(CHAT_SYSTEM);
+    const s = buildChatSystem({ ...base, aiSkills: [{ id: "write-doc", name: "写文档", instructions: "用 Markdown。", tools: [] }] });
+    expect(s.startsWith(CHAT_SYSTEM)).toBe(true);
+    expect(s).toContain("## 写文档\n用 Markdown。");
+  });
+
+  test("a mentioned phone means its accounts, and the assign goes to them", () => {
+    const r: ChatRequest = { ...base, mentions: [{ kind: "phone", id: "B", label: "生活机", accounts: [{ id: "a2", handle: "@小鹿" }] }] };
+    expect(buildChatPrompt(r)).toContain("手机「生活机」（上面的账号：@小鹿=a2）");
+    const a = ensureAction({ text: "好", action: null, title: null }, r);
+    expect(a.action?.accountId).toBe("a2");
+    expect(a.action?.skillId).toBe("xhs.reply_comments");
+  });
+
+  test("text files go into the prompt, images and PDFs ride along as parts", () => {
+    const r: ChatRequest = {
+      ...base,
+      attachments: [
+        { name: "说明.md", kind: "text", mediaType: "text/plain", text: "# 规则" },
+        { name: "a.png", kind: "image", mediaType: "image/png", data: "iVBO" },
+        { name: "b.pdf", kind: "pdf", mediaType: "application/pdf", data: "JVBE" },
+      ],
+    };
+    const [m] = buildChatMessages(r);
+    const parts = m.content as any[];
+    expect(parts[0].text).toContain("附件《说明.md》的内容");
+    expect(parts[0].text).toContain("# 规则");
+    expect(parts.slice(1).map((p) => p.type)).toEqual(["image", "file"]);
+    expect(parts[2]).toMatchObject({ mediaType: "application/pdf", filename: "b.pdf" });
+  });
+
+  test("a provider refusing a video gets a message saying what to do", () => {
+    const r: ChatRequest = { ...base, attachments: [{ name: "v.mp4", kind: "video", mediaType: "video/mp4", data: "AAAA" }] };
+    expect(explainMediaError(new Error("'file part media type video/mp4' functionality not supported."), r).message).toContain("不收视频");
+    expect(explainMediaError(new Error("401 unauthorized"), r).message).toBe("401 unauthorized");
+  });
+});
+
+describe("web tools", () => {
+  test("bing results: titles, real urls behind tracking links, snippets", () => {
+    const enc = Buffer.from("https://example.com/a?b=1").toString("base64url");
+    const html = `<ol><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=x&amp;u=a1${enc}&amp;ntb=1">小红书 <strong>算法</strong></a></h2><div class="b_caption"><p>推荐&nbsp;机制 &amp; 流量</p></div></li>
+      <li class="b_algo"><h2><a href="https://www.xiaohongshu.com/">小红书</a></h2><p>生活方式平台</p></li>
+      <li class="b_algo"><h2><a href="javascript:void(0)">坏的</a></h2></li></ol>`;
+    expect(realUrl(`https://www.bing.com/ck/a?u=a1${enc}`)).toBe("https://example.com/a?b=1");
+    expect(parseBing(html)).toEqual([
+      { title: "小红书 算法", url: "https://example.com/a?b=1", snippet: "推荐 机制 & 流量" },
+      { title: "小红书", url: "https://www.xiaohongshu.com/", snippet: "生活方式平台" },
+    ]);
+  });
+
+  test("page text drops scripts, styles and markup", () => {
+    const p = pageText("<html><head><title>标题 &amp; 副题</title><style>.a{}</style></head><body><nav>菜单</nav><h1>正文</h1><script>alert(1)</script><p>第一段</p><p>第二段</p></body></html>");
+    expect(p.title).toBe("标题 & 副题");
+    expect(p.text).toBe("正文\n第一段\n第二段");
+  });
+});

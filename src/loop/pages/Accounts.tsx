@@ -6,6 +6,7 @@ import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
 import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { RemoveSheet, Rename } from "../ui/Manage";
 
 const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "它在做的事"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
@@ -16,6 +17,7 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
   const [list, setList] = useState<AccountView[]>([]);
   const [d, setD] = useState<AccountDetail | null>(null);
   const [t, setT] = useState(tab ?? "ov");
+  const [removing, setRemoving] = useState(false);
   const cur = id ?? list[0]?.id;
   useEffect(() => { loop.accounts().then(setList); }, [tick]);
   useEffect(() => { if (cur) loop.account(cur).then(setD).catch((e) => ctx.toast(String(e), true)); }, [cur, tick]);
@@ -25,6 +27,10 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
   const a = d?.account;
   const phone = ctx.phones.find((p) => p.id === a?.phoneId);
   const reload = () => cur && loop.account(cur).then(setD);
+  const rename = async (handle: string) => {
+    try { await loop.renameAccount(cur!, handle); ctx.toast(`已改名为「${handle}」`); loop.accounts().then(setList); reload(); ctx.refresh(); }
+    catch (e) { ctx.toast(String(e), true); throw e; }
+  };
   const pending = d ? (d.contents.filter((c) => c.status === "draft").length) : 0;
   return (
     <div className="acctpage">
@@ -49,11 +55,16 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
           <>
             <div className="row2">
               <div className="ava" style={{ width: 40, height: 40, fontSize: 16 }}>{a.personaName.slice(0, 1) || "号"}<span className="pf">书</span></div>
-              <div><h2 className="h2">{a.handle}</h2><div className="dim" style={{ fontSize: 12 }}>◆ 社媒运营 · 小红书 · 手机 {phone?.name ?? a.phoneId}</div></div>
+              <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="dim" style={{ fontSize: 12 }}>◆ 社媒运营 · 小红书 · 手机 {phone?.name ?? a.phoneId}</div></div>
               <span style={{ flex: 1 }} />
               {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote || STATUS[a.status]}</span>}
               <button className="btn sm" onClick={() => ctx.go({ page: "chat", id: a.id })}>在对话里聊它</button>
+              <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
             </div>
+            {removing && (
+              <RemoveSheet kind="account" id={a.id} name={a.handle} toast={ctx.toast} onClose={() => setRemoving(false)}
+                onDone={() => { loop.accounts().then((l) => { setList(l); ctx.go({ page: "acct", id: l.find((x) => x.id !== a.id)?.id }); }); ctx.refresh(); }} />
+            )}
             <div className="tabs">
               {TABS.map(([k, l]) => <button key={k} className={t === k ? "on" : ""} onClick={() => setT(k)}>{l}{k === "content" && pending > 0 && <span className="badge">{pending}</span>}</button>)}
             </div>

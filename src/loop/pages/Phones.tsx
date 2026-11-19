@@ -6,6 +6,7 @@ import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
 import { QualityPicker } from "../ui/Quality";
 import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { RemoveSheet, Rename } from "../ui/Manage";
 
 const START_H = 6, END_H = 24;
 const KIND = (s: string) => (/publish/.test(s) ? "publish" : /reply/.test(s) ? "reply" : /warmup/.test(s) ? "warmup" : "read");
@@ -91,6 +92,11 @@ export function Phones({ ctx, id, tick }: { ctx: Ctx; id?: string; tick: number 
 function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: string) => void }) {
   const p = ctx.phones.find((x) => x.id === sel);
   const taken = p ? ctx.taken.includes(p.id) : false;
+  const [removing, setRemoving] = useState(false);
+  const rename = async (name: string) => {
+    try { await loop.renamePhone(p!.id, name); ctx.toast(`已改名为「${name}」`); ctx.refresh(); }
+    catch (e) { ctx.toast(String(e), true); throw e; }
+  };
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
   useClipKeys(ctx, p?.serial, taken);
@@ -124,6 +130,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
           <div className="card" style={{ padding: "14px 16px", alignSelf: "start" }}>
             <h4 className="h4">设备</h4>
             <div className="log">
+              <div className="r"><span className="dim">名称</span><span /><span><Rename value={p.name} save={rename} title="点击改名" /></span><span /></div>
               <div className="r"><span className="dim">区域</span><span /><span>{p.region === "cn" ? "国内" : "海外"}（开机时选定，不能改）</span><span /></div>
               <div className="r"><span className="dim">连接</span><span /><span className="mono">{p.serial}</span><span /></div>
               <div className="r"><span className="dim">时区</span><span /><span>{p.timezone}</span><span /></div>
@@ -134,7 +141,15 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
               <div className="r"><span className="dim">账号</span><span /><span>{p.accounts.join("、") || "—"}</span><span /></div>
             </div>
             <div className="src">一键新机、更换 IP 只在云手机上提供</div>
+            <div className="row2" style={{ marginTop: 12 }}>
+              <span style={{ flex: 1 }} />
+              <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除这部手机</button>
+            </div>
           </div>
+          {removing && (
+            <RemoveSheet kind="phone" id={p.id} name={p.name} toast={ctx.toast} onClose={() => setRemoving(false)}
+              onDone={() => { const next = ctx.phones.find((x) => x.id !== p.id); if (next) setSel(next.id); ctx.refresh(); }} />
+          )}
         </>
       )}
     </div>

@@ -130,7 +130,7 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
         let (schedule, trust) = defaults(&sk.id);
         let c = store.conn();
         let accounts: Vec<String> = {
-            let mut st = c.prepare("SELECT a.handle FROM job j JOIN account a ON a.id = j.account_id WHERE j.skill_id=?1 AND j.enabled=1 ORDER BY a.handle")?;
+            let mut st = c.prepare("SELECT a.handle FROM job j JOIN account a ON a.id = j.account_id WHERE j.skill_id=?1 AND j.enabled=1 AND a.removed_at IS NULL ORDER BY a.handle")?;
             st.query_map(params![sk.id], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         let (runs, ok): (i64, i64) = c.query_row(
@@ -190,6 +190,9 @@ pub fn add_cloud_phone(store: &Store, code: &str, region: &str, name: &str) -> R
     anyhow::ensure!(!code.is_empty() && code.len() <= 64, "需要云机编号");
     let id = format!("vmaos:{code}");
     let tz = if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" };
+    if crate::manage::revive_phone(store, &id, name, region)? {
+        return Ok(id);
+    }
     let n = store.conn().execute(
         "INSERT OR IGNORE INTO phone(id, name, region, endpoint, timezone, provider, env) VALUES (?1, ?2, ?3, ?4, ?5, 'vmaos', ?6)",
         params![id, if name.trim().is_empty() { code } else { name.trim() }, region, format!("cloud:vmaos:{code}"), tz, serde_json::json!({ "phoneCode": code }).to_string()],
@@ -205,6 +208,9 @@ pub fn add_phone(store: &Store, serial: &str, region: &str, name: &str, model: O
     anyhow::ensure!(!serial.is_empty(), "需要选一部手机");
     let name = if name.trim().is_empty() { model.unwrap_or(serial) } else { name.trim() };
     let tz = if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" };
+    if crate::manage::revive_phone(store, serial, name, region)? {
+        return Ok(());
+    }
     let n = store.conn().execute(
         "INSERT OR IGNORE INTO phone(id, name, region, endpoint, timezone, model) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![serial, name, region, format!("adb:{serial}"), tz, model],
@@ -292,7 +298,7 @@ pub struct LiveComment {
 pub fn live(store: &Store) -> Result<Vec<LiveView>> {
     let c = store.conn();
     let hot: Vec<(String, String, String, String)> = {
-        let mut st = c.prepare("SELECT id, handle, phone_id, status_note FROM account WHERE status='hot' ORDER BY handle")?;
+        let mut st = c.prepare("SELECT id, handle, phone_id, status_note FROM account WHERE status='hot' AND removed_at IS NULL ORDER BY handle")?;
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
     };
     drop(c);
@@ -373,7 +379,7 @@ pub struct PostRow {
 pub fn posts(store: &Store) -> Result<Vec<PostRow>> {
     let accounts: Vec<(String, String)> = {
         let c = store.conn();
-        let mut st = c.prepare("SELECT id, handle FROM account ORDER BY handle")?;
+        let mut st = c.prepare("SELECT id, handle FROM account WHERE removed_at IS NULL ORDER BY handle")?;
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
     };
     let mut out = vec![];
@@ -435,7 +441,7 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
     let mut out: Vec<CalItem> = {
         let mut st = c.prepare(
             "SELECT c.account_id, coalesce(c.published_at, c.planned_at), c.title, c.status, a.phone_id FROM content c JOIN account a ON a.id = c.account_id
-             WHERE coalesce(c.published_at, c.planned_at) BETWEEN ?1 AND ?2",
+             WHERE coalesce(c.published_at, c.planned_at) BETWEEN ?1 AND ?2 AND a.removed_at IS NULL",
         )?;
         st.query_map(params![from, to], |r| {
             Ok(CalItem { account_id: r.get(0)?, at: r.get(1)?, kind: "publish".into(), title: r.get(2)?, status: r.get(3)?, phone_id: r.get(4)? })
@@ -466,7 +472,7 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
     let jobs: Vec<CalItem> = {
         let mut st = c.prepare(
             "SELECT j.account_id, j.next_at, j.skill_id, a.phone_id FROM job j JOIN account a ON a.id = j.account_id
-             WHERE j.enabled=1 AND j.next_at BETWEEN ?1 AND ?2 AND j.skill_id NOT LIKE '%publish'",
+             WHERE j.enabled=1 AND a.removed_at IS NULL AND j.next_at BETWEEN ?1 AND ?2 AND j.skill_id NOT LIKE '%publish'",
         )?;
         st.query_map(params![from.max(crate::runlog::now_ms()), to], |r| {
             let skill: String = r.get(2)?;

@@ -41,7 +41,14 @@ export interface PostRow { accountId: string; handle: string; title: string; lik
 export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
 export interface ChatAction { kind: "assign" | "open"; skillId: string | null; accountId: string | null; schedule: string | null; page: string | null; label: string; done?: boolean }
-export interface MessageView { id: string; role: "user" | "loop"; text: string; action: ChatAction | null; at: number }
+export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
+export interface MessageView { id: string; role: "user" | "loop"; text: string; action: ChatAction | null; meta: MessageMeta | null; at: number }
+/** A skill for the chat model, picked with「/」(skills/ai/*.md). */
+export interface AiSkill { id: string; name: string; description: string; icon: string; tools: string[] }
+/** A phone or account「@」ed in the chat box. */
+export interface Mention { kind: "phone" | "account"; id: string; label: string }
+/** What removing a phone / account would touch. */
+export interface Footprint { accounts: string[]; runs: number; snapshots: number; memories: number; contents: number; busy: boolean }
 
 export interface Price { input: number; cachedInput: number; output: number }
 export type Protocol = "openai" | "anthropic";
@@ -96,7 +103,16 @@ export const loop = {
   newThread: (title: string, refs: string[]) => invoke<string>("loop_new_thread", { title, refs }),
   deleteThread: (threadId: string) => invoke("loop_delete_thread", { threadId }),
   actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),
-  chat: (threadId: string, text: string) => invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null }>("loop_chat", { threadId, text }),
+  chat: (threadId: string, text: string, opts: { mentions?: Mention[]; skills?: string[]; files?: string[] } = {}) =>
+    invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null }>("loop_chat", {
+      threadId, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
+    }),
+  chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
+  renamePhone: (phoneId: string, name: string) => invoke("loop_rename_phone", { phoneId, name }),
+  renameAccount: (accountId: string, handle: string) => invoke("loop_rename_account", { accountId, handle }),
+  footprint: (kind: "phone" | "account", id: string) => invoke<Footprint>("loop_footprint", { kind, id }),
+  removePhone: (phoneId: string, purge: boolean) => invoke("loop_remove_phone", { phoneId, purge }),
+  removeAccount: (accountId: string, purge: boolean) => invoke("loop_remove_account", { accountId, purge }),
   updateState: () => invoke<UpdateState>("loop_update_state"),
   updateCheck: () => invoke<UpdateState>("loop_update_check"),
   updateConfirm: () => invoke("loop_update_confirm"),

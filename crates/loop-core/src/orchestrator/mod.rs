@@ -221,7 +221,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             let mut stmt = c.prepare(
                 "SELECT j.id, j.account_id, j.skill_id, j.schedule, j.priority, j.next_at, a.phone_id, p.timezone
                  FROM job j JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
-                 WHERE j.enabled = 1 AND a.status != 'paused'",
+                 WHERE j.enabled = 1 AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL",
             )?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
                 .collect::<Result<_, _>>()?
@@ -264,7 +264,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     fn phones(&self) -> Result<Vec<PhoneRow>> {
         let c = self.store.conn();
-        let mut stmt = c.prepare("SELECT id, endpoint, timezone, quiet_from, quiet_to FROM phone")?;
+        let mut stmt = c.prepare("SELECT id, endpoint, timezone, quiet_from, quiet_to FROM phone WHERE removed_at IS NULL")?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -287,7 +287,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual
                  FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
                  WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
-                   AND (a.status IS NULL OR a.status != 'paused')
+                   AND (a.status IS NULL OR a.status != 'paused') AND a.removed_at IS NULL
                  ORDER BY r.manual DESC, r.priority, r.planned_at LIMIT 1",
                 params![phone_id, now],
                 |r| {
@@ -507,7 +507,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             let mut stmt = c.prepare(
                 "SELECT j.id, a.phone_id, p.endpoint, j.skill_id FROM job j JOIN account a ON a.id = j.account_id
                  JOIN phone p ON p.id = a.phone_id
-                 WHERE j.enabled = 1 AND a.status != 'paused' AND j.skill_id LIKE '%reply_comments'",
+                 WHERE j.enabled = 1 AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL AND j.skill_id LIKE '%reply_comments'",
             )?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
         };

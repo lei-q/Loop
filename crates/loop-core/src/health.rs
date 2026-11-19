@@ -84,7 +84,7 @@ pub fn report(store: &Store, days: f64) -> Result<Report> {
     let steps: i64 = skills.iter().map(|s| s.steps).sum();
     let vision: i64 = skills.iter().map(|s| s.vision_steps).sum();
     let cost: f64 = c.query_row("SELECT coalesce(sum(cost_cny), 0) FROM ledger WHERE at >= ?1", params![since], |r| r.get(0))?;
-    let accounts: i64 = c.query_row("SELECT count(*) FROM account", [], |r| r.get(0))?;
+    let accounts: i64 = c.query_row("SELECT count(*) FROM account WHERE removed_at IS NULL", [], |r| r.get(0))?;
     let asks: i64 = c.query_row("SELECT count(*) FROM ask WHERE created_at >= ?1", params![since], |r| r.get(0))?;
     let success = (done + failed > 0).then(|| done as f64 / (done + failed) as f64);
     let vshare = (steps > 0).then(|| vision as f64 / steps as f64);

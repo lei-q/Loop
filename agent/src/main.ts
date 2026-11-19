@@ -57,11 +57,15 @@ if (import.meta.main) {
   const decoder = new TextDecoder();
   let buf = "";
   for await (const chunk of Bun.stdin.stream()) {
+    // Only the new part can hold the newline: a request with attachments can be tens of MB, and
+    // rescanning the whole buffer on every chunk would be quadratic.
+    let from = buf.length;
     buf += decoder.decode(chunk, { stream: true });
     let nl: number;
-    while ((nl = buf.indexOf("\n")) >= 0) {
+    while ((nl = buf.indexOf("\n", from)) >= 0) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
+      from = 0;
       if (!line) continue;
       // Requests run concurrently; responses carry their id.
       handleLine(line, h).then((out) => out && process.stdout.write(out + "\n"));

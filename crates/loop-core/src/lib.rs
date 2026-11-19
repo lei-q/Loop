@@ -7,6 +7,7 @@ pub mod explore;
 pub mod feedback;
 pub mod gateway;
 pub mod health;
+pub mod manage;
 pub mod memory;
 pub mod orchestrator;
 pub mod phone;

@@ -35,10 +35,10 @@ pub fn facts(store: &Store, hours: i64) -> Result<DayFacts> {
         st.query_map([], |r| r.get(0))?.collect()
     };
     let mut f = DayFacts {
-        accounts: c.query_row("SELECT count(*) FROM account", [], |r| r.get(0))?,
-        normal: c.query_row("SELECT count(*) FROM account WHERE status IN ('ok','new')", [], |r| r.get(0))?,
-        hot: names("SELECT handle FROM account WHERE status='hot' ORDER BY handle")?,
-        bad: names("SELECT handle FROM account WHERE status IN ('bad','paused') ORDER BY handle")?,
+        accounts: c.query_row("SELECT count(*) FROM account WHERE removed_at IS NULL", [], |r| r.get(0))?,
+        normal: c.query_row("SELECT count(*) FROM account WHERE status IN ('ok','new') AND removed_at IS NULL", [], |r| r.get(0))?,
+        hot: names("SELECT handle FROM account WHERE status='hot' AND removed_at IS NULL ORDER BY handle")?,
+        bad: names("SELECT handle FROM account WHERE status IN ('bad','paused') AND removed_at IS NULL ORDER BY handle")?,
         asks_open: c.query_row("SELECT count(*) FROM ask WHERE status='open'", [], |r| r.get(0))?,
         drafts_pending: c.query_row("SELECT count(*) FROM draft WHERE status='pending'", [], |r| r.get(0))?,
         replies_sent: one("SELECT count(*) FROM commit_log WHERE kind='reply' AND status='done' AND at >= ?1")?,
@@ -53,7 +53,7 @@ pub fn facts(store: &Store, hours: i64) -> Result<DayFacts> {
         "SELECT
            (SELECT followers FROM snapshot s WHERE s.account_id=a.id AND followers IS NOT NULL ORDER BY at DESC LIMIT 1),
            (SELECT followers FROM snapshot s WHERE s.account_id=a.id AND followers IS NOT NULL AND at < ?1 ORDER BY at DESC LIMIT 1)
-         FROM account a",
+         FROM account a WHERE a.removed_at IS NULL",
     )?;
     for row in st.query_map(params![since], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)))? {
         if let (Some(now), Some(before)) = row? {

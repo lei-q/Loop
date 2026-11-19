@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, ChatAction, fans, hhmm, loop, MessageView, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { open } from "@tauri-apps/plugin-dialog";
+import { ago, AiSkill, ChatAction, fans, hhmm, loop, Mention, MessageMeta, MessageView, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
-import { ask, clearError, pendingIn, reload, select, setChatVisible, setDraft, TODAY, useChat } from "./chatStore";
+import { Markdown } from "../ui/Markdown";
+import { Sheet } from "../ui/Sheet";
+import { ask, AskOpts, clearError, pendingIn, reload, select, setChatVisible, setDraft, TODAY, useChat } from "./chatStore";
 
 /**
  * 对话 (prototype `#v-chat`): threads on the left (「今日」pinned, then your topics), the
@@ -20,6 +23,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
   const waiting = pendingIn(sel);
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const [delThread, setDelThread] = useState<ThreadView | null>(null);
 
   const loadThreads = () => loop.threads().then(setThreads).catch(() => {});
   useEffect(() => { loadThreads(); }, [tick]);
@@ -35,7 +39,17 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
     setTimeout(() => input.current?.focus(), 50);
   }, [mention]);
 
-  const send = (t = text) => { if (t.trim()) ask(t, loadThreads); };
+  const send = (t = text, opts: AskOpts = {}) => (t.trim() || opts.files?.length ? ask(t, loadThreads, opts) : Promise.resolve(null));
+  const removeThread = async (t: ThreadView) => {
+    try {
+      await loop.deleteThread(t.id);
+      if (sel === t.id) select(TODAY);
+      loadThreads();
+      ctx.toast(`已删除话题「${t.title}」`);
+    } catch (e) {
+      ctx.toast(String(e), true);
+    }
+  };
 
   const act = async (m: MessageView) => {
     const a = m.action;
@@ -78,6 +92,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
               <span className="tic">#</span>
               <div className="bx"><div className="tt">{t.title}</div><div className="ts">{pendingIn(t.id).length ? "Loop 在想…" : t.sub || ago(t.lastAt)}</div></div>
               {st.unread.includes(t.id) && <span className="ur" />}
+              <button className="th-x" title="删除话题" onClick={(e) => { e.stopPropagation(); setDelThread(t); }}>✕</button>
             </div>
           ))}
           {threads.length === 0 && <div className="dim" style={{ fontSize: 12, padding: "6px 10px", lineHeight: 1.6 }}>说一件想要的结果，就会开一个话题</div>}
@@ -88,7 +103,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
         <div className="cc-h">
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <h2>{sel === TODAY ? "今日" : cur?.title ?? "新话题"}</h2>
-            {cur && <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={async () => { await loop.deleteThread(cur.id); select(TODAY); loadThreads(); }}>删除话题</button>}
+            {cur && <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => setDelThread(cur)}>删除话题</button>}
           </div>
           <div className="m">和 Loop · {sel === TODAY ? "每天早上的简报，说一句话就能交代事情" : cur ? `开始于 ${ago(cur.createdAt)}` : "说清楚想要的结果"}</div>
         </div>
@@ -98,32 +113,181 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
             <div key={m.id} className={`msg ${m.role === "user" ? "u" : "a"}`}>
               <span className="who">{m.role === "user" ? "你" : <Logo size={16} />}</span>
               <div className="bb">
-                {m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}>{l}</p>)}
+                {m.role === "user" && <MetaChips meta={m.meta} />}
+                {m.role === "user" ? m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}>{l}</p>) : <Markdown text={m.text} />}
                 {m.action && <ActionBtn a={m.action} onClick={() => act(m)} />}
               </div>
             </div>
           ))}
           {waiting.map((p) => (
             <div key={p.at}>
-              <div className="msg u"><span className="who">你</span><div className="bb"><p style={{ margin: 0 }}>{p.text}</p></div></div>
+              <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}>{p.text}</p>}</div></div>
               <div className="msg a" style={{ marginTop: 20 }}><span className="who"><Logo size={16} /></span><div className="bb"><span className="typing"><i /><i /><i /></span></div></div>
             </div>
           ))}
         </div>
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}</div>
-        <div className="comp">
-          <textarea ref={input} value={text} onChange={(e) => setDraft(e.target.value)} placeholder="说你想要的结果，比如「每天下午帮 @树语 刷 15 分钟同类笔记」…"
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
-          <div className="bt">
-            <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>
-            <button className="btn sm gh" onClick={() => ctx.newTask()}>交代一件事</button>
-            <span className="sp" />
-            <span className="kbd">Enter</span>
-          </div>
-        </div>
+        <Composer ctx={ctx} data={data} input={input} text={text} send={send} />
       </div>
 
       <ContextPanel ctx={ctx} data={data} />
+      {delThread && (
+        <Sheet icon="⊖" title={`删除话题「${delThread.title}」`} width={460} onClose={() => setDelThread(null)}
+          foot={<><span className="sp" /><button className="btn gh" onClick={() => setDelThread(null)}>取消</button>
+            <button className="btn rd" onClick={() => { const t = delThread; setDelThread(null); removeThread(t); }}>删除</button></>}>
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>这个话题里的对话会一起删除，不能恢复。已经交给 Loop 的事不受影响。</p>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+/** What came with a message of yours: picked skills and attached files. */
+function MetaChips({ meta }: { meta: MessageMeta | null }) {
+  const ks = meta?.skills?.filter(Boolean) ?? [];
+  const fs = meta?.files?.filter(Boolean) ?? [];
+  if (!ks.length && !fs.length) return null;
+  return (
+    <div className="mchips">
+      {ks.map((k) => <span key={`k${k}`} className="mchip sk">/ {k}</span>)}
+      {fs.map((f) => <span key={`f${f}`} className="mchip">📎 {f}</span>)}
+    </div>
+  );
+}
+
+const ATTACH_EXT = ["png", "jpg", "jpeg", "webp", "gif", "pdf", "mp4", "mov", "m4v", "webm", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "xml", "html", "log"];
+
+type Pop = { kind: "@" | "/"; query: string; start: number; hi: number };
+type Cand = { key: string; label: string; sub: string; icon: string; pick: () => void };
+
+/**
+ * The chat box. 「@」 picks a phone or an account the message is about (they go to Loop with it),
+ * 「/」 picks a skill for the model (写文档, 网页搜索 …, from skills/ai), 📎 attaches local images,
+ * videos and files. Enter sends, Shift+Enter is a new line.
+ */
+function Composer({ ctx, data, input, text, send }: {
+  ctx: Ctx; data: TodayView | null; input: React.RefObject<HTMLTextAreaElement | null>; text: string;
+  send: (t: string, opts: AskOpts) => Promise<string | null>;
+}) {
+  const [mentions, setMentions] = useState<Mention[]>([]);
+  const [skills, setSkills] = useState<AiSkill[]>([]);
+  const [files, setFiles] = useState<string[]>([]);
+  const [all, setAll] = useState<AiSkill[]>([]);
+  const [pop, setPop] = useState<Pop | null>(null);
+  const alive = useRef(true);
+  useEffect(() => { loop.chatSkills().then(setAll).catch(() => setAll([])); return () => { alive.current = false; }; }, []);
+
+  const mentionText = (m: Mention) => `@${m.label.replace(/^@/, "")}`;
+  const cands: Cand[] = !pop ? [] : pop.kind === "@"
+    ? [
+        ...(data?.accounts ?? []).map((a) => ({ kind: "account" as const, id: a.id, label: a.handle, sub: `账号 · ${a.personaName || "未分组"}`, icon: a.personaName.slice(0, 1) || "号" })),
+        ...ctx.phones.map((p) => ({ kind: "phone" as const, id: p.id, label: p.name, sub: `手机 · ${p.accounts.length ? p.accounts.join("、") : "还没有账号"}`, icon: "▯" })),
+      ]
+        .filter((c) => !pop.query || c.label.toLowerCase().includes(pop.query.toLowerCase()) || c.sub.includes(pop.query))
+        .slice(0, 8)
+        .map((c) => ({ key: `${c.kind}:${c.id}`, label: c.label, sub: c.sub, icon: c.icon, pick: () => insertMention({ kind: c.kind, id: c.id, label: c.label }) }))
+    : all
+        .filter((k) => !skills.some((x) => x.id === k.id))
+        .filter((k) => !pop.query || k.name.includes(pop.query) || k.id.includes(pop.query.toLowerCase()) || k.description.includes(pop.query))
+        .map((k) => ({ key: k.id, label: k.name, sub: k.description, icon: k.icon || "◇", pick: () => pickSkill(k) }));
+
+  // Which popup (if any) the text before the caret asks for.
+  const detect = (value: string, caret: number) => {
+    const before = value.slice(0, caret);
+    const m = before.match(/(^|\s)([@/])([^\s@/]{0,20})$/);
+    setPop(m ? { kind: m[2] as "@" | "/", query: m[3], start: caret - m[3].length - 1, hi: 0 } : null);
+  };
+  const replaceToken = (insert: string) => {
+    if (!pop) return;
+    const el = input.current;
+    const caret = el?.selectionStart ?? text.length;
+    const next = text.slice(0, pop.start) + insert + text.slice(caret);
+    setDraft(next);
+    setPop(null);
+    requestAnimationFrame(() => { const at = pop.start + insert.length; el?.focus(); el?.setSelectionRange(at, at); });
+  };
+  const insertMention = (m: Mention) => {
+    replaceToken(`${mentionText(m)} `);
+    setMentions((xs) => (xs.some((x) => x.kind === m.kind && x.id === m.id) ? xs : [...xs, m]));
+  };
+  const pickSkill = (k: AiSkill) => {
+    replaceToken("");
+    setSkills((xs) => [...xs, k]);
+  };
+  const typeAtCaret = (ch: string) => {
+    const el = input.current;
+    const at = el?.selectionStart ?? text.length;
+    const pre = text.slice(0, at);
+    const ins = (pre && !/\s$/.test(pre) ? " " : "") + ch;
+    const next = pre + ins + text.slice(at);
+    setDraft(next);
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(at + ins.length, at + ins.length); detect(next, at + ins.length); });
+  };
+  const attach = async () => {
+    const r = await open({ multiple: true, filters: [{ name: "图片、视频、PDF 和文本", extensions: ATTACH_EXT }] });
+    if (!r) return;
+    const picked = Array.isArray(r) ? r : [r];
+    setFiles((xs) => [...xs, ...picked.filter((f) => !xs.includes(f))].slice(0, 10));
+  };
+  const submit = () => {
+    if (!text.trim() && !files.length) return;
+    // Only the mentions still in the text count.
+    const kept = mentions.filter((m) => text.includes(mentionText(m)));
+    const sent = { mentions: kept, skills, files };
+    setMentions([]); setSkills([]); setFiles([]); setPop(null);
+    send(text, { mentions: kept, skills: skills.map((k) => ({ id: k.id, name: k.name })), files }).then((r) => {
+      // Failed: the text comes back (chatStore), bring back what went with it.
+      if (r === null && alive.current) { setMentions(sent.mentions); setSkills(sent.skills); setFiles(sent.files); }
+    });
+  };
+  const key = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (pop && cands.length) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setPop({ ...pop, hi: (pop.hi + 1) % cands.length }); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setPop({ ...pop, hi: (pop.hi - 1 + cands.length) % cands.length }); return; }
+      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); cands[pop.hi]?.pick(); return; }
+    }
+    if (pop && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setPop(null); return; }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    if (e.key === "Backspace" && !text && skills.length) setSkills(skills.slice(0, -1));
+  };
+  const name = (f: string) => f.split(/[\\/]/).pop() ?? f;
+
+  return (
+    <div className="comp">
+      {pop && (
+        <div className="cpop">
+          <div className="cpop-h">{pop.kind === "@" ? "点名一部手机或一个账号" : "给这条消息选个技能"}</div>
+          {cands.map((c, i) => (
+            <div key={c.key} className={`cpop-it ${i === pop.hi ? "hi" : ""}`} onMouseEnter={() => setPop({ ...pop, hi: i })} onMouseDown={(e) => { e.preventDefault(); c.pick(); }}>
+              <span className="cpop-ic">{c.icon}</span>
+              <div className="cpop-t"><b>{c.label}</b><span>{c.sub}</span></div>
+            </div>
+          ))}
+          {cands.length === 0 && <div className="cpop-e">{pop.kind === "@" ? "没有匹配的手机或账号" : all.length ? "没有匹配的技能" : "还没有技能（skills/ai 下的 .md 文件）"}</div>}
+        </div>
+      )}
+      {(skills.length > 0 || files.length > 0) && (
+        <div className="cchips">
+          {skills.map((k) => <span key={k.id} className="cchip sk" title={k.description}>{k.icon} {k.name}<button onClick={() => setSkills(skills.filter((x) => x.id !== k.id))}>✕</button></span>)}
+          {files.map((f) => <span key={f} className="cchip" title={f}>📎 {name(f)}<button onClick={() => setFiles(files.filter((x) => x !== f))}>✕</button></span>)}
+        </div>
+      )}
+      <textarea ref={input} value={text} placeholder="说你想要的结果，比如「每天下午帮 @树语 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能"
+        onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
+        onClick={(e) => detect(text, e.currentTarget.selectionStart)}
+        onBlur={() => setTimeout(() => setPop(null), 120)}
+        onKeyDown={key} />
+      <div className="bt">
+        <button className="btn sm gh" title="点名手机或账号" onClick={() => typeAtCaret("@")}>@ 点名</button>
+        <button className="btn sm gh" title="给模型选技能" onClick={() => typeAtCaret("/")}>/ 技能</button>
+        <button className="btn sm gh" title="附上图片、视频或文件" onClick={attach}>📎 附件</button>
+        <span className="cdiv" />
+        <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>
+        <button className="btn sm gh" onClick={() => ctx.newTask()}>交代一件事</button>
+        <span className="sp" />
+        <span className="kbd">Enter</span>
+      </div>
     </div>
   );
 }

@@ -140,12 +140,12 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
     let c = store.conn();
     let mut st = c.prepare(
         "SELECT p.id, p.name, p.region, p.endpoint, p.city, p.exit_ip, p.timezone, p.quiet_from, p.quiet_to, pe.name,
-           (SELECT group_concat(handle, '、') FROM account a WHERE a.phone_id = p.id),
+           (SELECT group_concat(handle, '、') FROM account a WHERE a.phone_id = p.id AND a.removed_at IS NULL),
            (SELECT skill_id FROM run WHERE phone_id = p.id AND status = 'running' LIMIT 1),
            (SELECT skill_id || '|' || coalesce(planned_at, 0) FROM run WHERE phone_id = p.id AND status IN ('queued','yielded') ORDER BY planned_at LIMIT 1),
            (SELECT count(*) FROM ask WHERE phone_id = p.id AND status = 'open'),
            p.provider, p.env
-         FROM phone p LEFT JOIN persona pe ON pe.id = p.persona_id ORDER BY p.created_at",
+         FROM phone p LEFT JOIN persona pe ON pe.id = p.persona_id WHERE p.removed_at IS NULL ORDER BY p.created_at",
     )?;
     let rows = st.query_map([], |r| {
         let ep: String = r.get(3)?;
@@ -179,7 +179,7 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
     let now = now_ms();
     let ids: Vec<String> = {
         let c = store.conn();
-        let mut st = c.prepare("SELECT id FROM account ORDER BY created_at")?;
+        let mut st = c.prepare("SELECT id FROM account WHERE removed_at IS NULL ORDER BY created_at")?;
         st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
     };
     let mut out = vec![];
@@ -416,7 +416,7 @@ mod tests {
 /// Cloud phones: (phone id, provider phone code). Endpoint `cloud:vmaos:<code>`.
 pub fn cloud_phones(store: &Store) -> Result<Vec<(String, String)>> {
     let c = store.conn();
-    let mut st = c.prepare("SELECT id, env FROM phone WHERE provider = 'vmaos'")?;
+    let mut st = c.prepare("SELECT id, env FROM phone WHERE provider = 'vmaos' AND removed_at IS NULL")?;
     let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     let mut out = vec![];
     for r in rows {

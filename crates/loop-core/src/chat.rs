@@ -31,6 +31,8 @@ pub struct MessageView {
     pub text: String,
     /// Optional action Loop proposed: { kind, skillId, accountId, schedule, page, label, done }.
     pub action: Value,
+    /// On the user's messages: what came with it, { skills: [name], files: [name], mentions: [label] }.
+    pub meta: Value,
     pub at: i64,
 }
 
@@ -60,13 +62,11 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
     let c = store.conn();
     let mut st = c.prepare("SELECT id, role, text, refs, at FROM message WHERE thread_id=?1 ORDER BY at, rowid")?;
     let rows = st.query_map(params![thread_id], |r| {
-        Ok(MessageView {
-            id: r.get(0)?,
-            role: r.get(1)?,
-            text: r.get(2)?,
-            action: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(Value::Null),
-            at: r.get(4)?,
-        })
+        let role: String = r.get(1)?;
+        let refs: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(Value::Null);
+        // The same column holds Loop's proposed action, or the user's attachments ({"meta": …}).
+        let (action, meta) = if role == "user" { (Value::Null, refs.get("meta").cloned().unwrap_or(Value::Null)) } else { (refs, Value::Null) };
+        Ok(MessageView { id: r.get(0)?, role, text: r.get(2)?, action, meta, at: r.get(4)? })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -97,6 +97,93 @@ pub fn add_message(store: &Store, thread_id: &str, role: &str, text: &str, actio
         params![id, thread_id, role, text, action.to_string(), now_ms()],
     )?;
     Ok(id)
+}
+
+/// A skill for the chat model (not an operations skill): `skills/ai/<id>.md`, Markdown with a
+/// small front matter (`name`, `description`, `icon`, `tools: web_search, fetch_page`). Its body
+/// is added to the model's instructions for the turn it is picked in.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSkill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub tools: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+}
+
+pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
+    let rest = src.trim_start().strip_prefix("---")?;
+    let (head, body) = rest.split_once("\n---")?;
+    let mut k = AiSkill { id: id.into(), name: id.into(), description: String::new(), icon: "◇".into(), tools: vec![], instructions: body.trim_start_matches('-').trim().to_string() };
+    for line in head.lines() {
+        let Some((key, v)) = line.split_once(':') else { continue };
+        let v = v.trim().trim_matches('"').to_string();
+        match key.trim() {
+            "name" => k.name = v,
+            "description" => k.description = v,
+            "icon" => k.icon = v,
+            "tools" => k.tools = v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+            _ => {}
+        }
+    }
+    Some(k)
+}
+
+/// The chat skills in `<skills>/ai`, by name. `with_body` false for the picker.
+pub fn ai_skills(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
+    let mut v: Vec<AiSkill> = std::fs::read_dir(skills_dir.join("ai"))
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+                .filter_map(|e| {
+                    let id = e.path().file_stem()?.to_string_lossy().into_owned();
+                    let mut k = parse_ai_skill(&id, &std::fs::read_to_string(e.path()).ok()?)?;
+                    if !with_body {
+                        k.instructions.clear();
+                    }
+                    Some(k)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Fixed order for the bundled ones, then the rest by name.
+    let rank = |id: &str| ["write-doc", "web-search", "xhs-copy", "review"].iter().position(|x| *x == id).unwrap_or(99);
+    v.sort_by(|a, b| rank(&a.id).cmp(&rank(&b.id)).then(a.name.cmp(&b.name)));
+    v
+}
+
+/// A local file for the chat model: images and PDFs as base64, videos as base64 (only some
+/// models take them), text-like files as text. Size limits keep one message reasonable.
+pub fn attachment(path: &std::path::Path) -> Result<Value> {
+    use base64::Engine as _;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let meta = std::fs::metadata(path).map_err(|e| anyhow::anyhow!("读不到「{name}」：{e}"))?;
+    let size = meta.len();
+    let (kind, media, limit_mb): (&str, &str, u64) = match ext.as_str() {
+        "png" => ("image", "image/png", 8),
+        "jpg" | "jpeg" => ("image", "image/jpeg", 8),
+        "webp" => ("image", "image/webp", 8),
+        "gif" => ("image", "image/gif", 8),
+        "pdf" => ("pdf", "application/pdf", 20),
+        "mp4" | "m4v" => ("video", "video/mp4", 30),
+        "mov" => ("video", "video/quicktime", 30),
+        "webm" => ("video", "video/webm", 30),
+        "txt" | "md" | "markdown" | "csv" | "tsv" | "json" | "yaml" | "yml" | "xml" | "html" | "htm" | "log" | "js" | "ts" | "tsx" | "py" | "rs" | "go" | "java" | "sql" | "sh" | "css" => {
+            ("text", "text/plain", 1)
+        }
+        _ => anyhow::bail!("「{name}」这种文件还不能发给模型（支持图片、PDF、视频和文本类文件）"),
+    };
+    anyhow::ensure!(size <= limit_mb * 1024 * 1024, "「{name}」太大了（{:.1} MB），这类文件最多 {limit_mb} MB", size as f64 / 1048576.0);
+    let bytes = std::fs::read(path)?;
+    if kind == "text" {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        return Ok(json!({ "name": name, "kind": kind, "mediaType": media, "text": text }));
+    }
+    Ok(json!({ "name": name, "kind": kind, "mediaType": media, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))
 }
 
 /// Mark a proposed action as done (the button turns into「已交给 Loop」).
@@ -200,5 +287,42 @@ mod tests {
         assert!(context(&s).unwrap().contains("今天一句话"));
         delete(&s, &t).unwrap();
         assert!(threads(&s).unwrap().is_empty());
+    }
+
+    #[test]
+    fn user_meta_is_not_an_action() {
+        let s = Store::memory().unwrap();
+        let t = new_thread(&s, "x", &[]).unwrap();
+        add_message(&s, &t, "user", "看看这张图", &json!({"meta": {"files": ["a.png"], "skills": ["写文档"]}})).unwrap();
+        let m = &messages(&s, &t).unwrap()[0];
+        assert!(m.action.is_null());
+        assert_eq!(m.meta["files"][0], "a.png");
+    }
+
+    #[test]
+    fn bundled_ai_skills_parse() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let ks = ai_skills(&dir, true);
+        let ids: Vec<_> = ks.iter().map(|k| k.id.as_str()).collect();
+        assert_eq!(&ids[..4], ["write-doc", "web-search", "xhs-copy", "review"]);
+        let web = &ks[1];
+        assert_eq!(web.name, "网页搜索");
+        assert_eq!(web.tools, ["web_search", "fetch_page"]);
+        assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
+        assert!(ai_skills(&dir, false).iter().all(|k| k.instructions.is_empty()));
+    }
+
+    #[test]
+    fn attachments_by_kind() {
+        let dir = std::env::temp_dir().join(format!("loop-att-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), "# 标题").unwrap();
+        std::fs::write(dir.join("b.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        std::fs::write(dir.join("c.exe"), b"x").unwrap();
+        assert_eq!(attachment(&dir.join("a.md")).unwrap()["text"], "# 标题");
+        let img = attachment(&dir.join("b.png")).unwrap();
+        assert_eq!((img["kind"].as_str(), img["mediaType"].as_str()), (Some("image"), Some("image/png")));
+        assert!(attachment(&dir.join("c.exe")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

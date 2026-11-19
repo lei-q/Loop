@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CapView, JsonMode, loop, ModelInfo, Price, Protocol, SettingsView } from "../api";
 import { Sheet } from "./Sheet";
+import { Dropdown, DropItem } from "./Dropdown";
 
 const CUSTOM = "__custom";
 const ZERO: Price = { input: 0, cachedInput: 0, output: 0 };
@@ -46,6 +47,11 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
   const [saving, setSaving] = useState(false);
 
   const isCustom = pid === CUSTOM || (!builtin && pid !== CUSTOM);
+  const providerItems: DropItem[] = [
+    ...st.catalog.map((b) => ({ value: b.id, label: b.name, tag: st.providers[b.id]?.keySet ? "已填密钥" : undefined, note: b.note || undefined, group: "官方接口" })),
+    ...customs.map(([id, p]) => ({ value: id, label: p.name || id, tag: p.keySet ? "已填密钥" : undefined, note: p.baseUrl || undefined, group: "你加的" })),
+    { value: CUSTOM, label: "＋ 自定义", note: "任意 OpenAI / Anthropic 兼容接口", group: "其他" },
+  ];
   const keyHint = pid !== CUSTOM && st.providers[pid]?.keySet ? st.providers[pid].keyHint : "";
 
   const changeProvider = (id: string) => {
@@ -102,7 +108,7 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
   const save = async () => {
     const id = pid === CUSTOM ? slug(newName, st.providers) : pid;
     const name = pid === CUSTOM ? newName.trim() || id : saved?.name || builtin?.name || id;
-    if (pid === CUSTOM && !newName.trim()) { toast("给自定义的 Provider 起个名字", true); return; }
+    if (pid === CUSTOM && !newName.trim()) { toast("给自定义的服务商起个名字", true); return; }
     setSaving(true);
     try {
       const v = await loop.saveModel(cap.id, { provider: id, model: model.trim(), protocol, json, price }, { id, name, baseUrl: baseUrl.trim(), apiKey: key.trim() || null, builtin: builtin?.id ?? "" });
@@ -125,53 +131,46 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
   return (
     <Sheet icon="◇" title={`${cap.label} 用哪个模型`} sub={cap.hint} width={760} onClose={onClose}
       foot={<>
-        <span className="dim" style={{ fontSize: 12, marginRight: "auto" }}>Key 只存在这台电脑的 {st.path}</span>
+        <span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
         <button className="btn pri" disabled={saving || !model.trim() || (isCustom && !baseUrl.trim())} onClick={save}>{saving ? "保存中…" : "保存"}</button>
       </>}>
       <div className="form msheet">
-        <label>Provider
-          <select value={pid} onChange={(e) => changeProvider(e.target.value)}>
-            <optgroup label="官方接口">
-              {st.catalog.map((b) => <option key={b.id} value={b.id}>{b.name}{st.providers[b.id]?.keySet ? " · 已填 Key" : ""}</option>)}
-            </optgroup>
-            {customs.length > 0 && (
-              <optgroup label="你加的">
-                {customs.map(([id, p]) => <option key={id} value={id}>{p.name || id}{p.keySet ? " · 已填 Key" : ""}</option>)}
-              </optgroup>
-            )}
-            <option value={CUSTOM}>＋ 自定义（任意 OpenAI / Anthropic 兼容接口）</option>
-          </select>
+        <div className="mfield">
+          <span className="mlbl">服务商</span>
+          <Dropdown value={pid} onChange={changeProvider} items={providerItems} />
           {builtin?.note && <span className="hint">{builtin.note}</span>}
-        </label>
+        </div>
         {pid === CUSTOM && (
-          <label>名字<input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="比如：我的中转" /></label>
+          <label>名称<input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="比如：我的中转" /></label>
         )}
-        <label>Base URL
-          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
-          {builtin && baseUrl !== builtin.baseUrl && <span className="hint">官方地址：<span className="mono">{builtin.baseUrl}</span> <a onClick={() => setBaseUrl(builtin.baseUrl)}>恢复</a></span>}
-        </label>
+        {/* Official providers use their known address; only custom ones need one. */}
+        {isCustom && (
+          <label>接口地址
+            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
+          </label>
+        )}
         <div className="mrow">
-          <label>Protocol
+          <label>接口协议
             <div className="seg">
               {(["openai", "anthropic"] as Protocol[]).map((p) => <button key={p} className={protocol === p ? "on" : ""} onClick={() => setProtocol(p)}>{p}</button>)}
             </div>
           </label>
-          <label>Json
+          <label>JSON 输出
             <div className="seg">
               {(["object", "schema", "none"] as JsonMode[]).map((j) => <button key={j} className={json === j ? "on" : ""} onClick={() => setJson(j)}>{j}</button>)}
             </div>
           </label>
         </div>
         <span className="hint" style={{ marginTop: -6 }}>{JSON_HINT[json]}</span>
-        <label>API Key
+        <label>API 密钥
           <div className="row2">
             <input type="password" style={{ flex: 1 }} value={key} onChange={(e) => setKey(e.target.value)} placeholder={keyHint ? `已填 ${keyHint}，不改就留空` : "sk-…"} autoComplete="off" />
-            {builtin?.keyUrl && <button className="btn sm gh" onClick={() => openUrl(builtin.keyUrl)}>去拿 Key</button>}
+            {builtin?.keyUrl && <button className="btn sm gh" onClick={() => openUrl(builtin.keyUrl)}>去获取密钥</button>}
           </div>
-          <span className="hint">同一个 Provider 的 Key 各项能力共用，填一次就行</span>
+          <span className="hint">同一个服务商的密钥各项能力共用，填一次就行</span>
         </label>
-        <label>Model
+        <label>模型
           <div className="row2">
             <input style={{ flex: 1 }} value={model} onChange={(e) => { setModel(e.target.value); setPriceNote(null); }}
               onBlur={() => { const m = list?.find((x) => x.id === model.trim()); if (m && m.id !== r?.model) choose(m); }}
@@ -196,7 +195,7 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
           </div>
         )}
         <div>
-          <div className="lbl">Price <span className="dim">（元 / 百万 tokens，用来记账和算预算）</span></div>
+          <div className="lbl">价格 <span className="dim">（元 / 百万 tokens，用来记账和算预算）</span></div>
           <div className="mrow3">{num("input")}{num("cachedInput")}{num("output")}</div>
           {priceNote && <span className="hint">{priceNote}</span>}
         </div>

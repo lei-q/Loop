@@ -85,7 +85,7 @@ impl Store {
             "SELECT j.id, j.account_id, a.phone_id, j.skill_id, j.schedule, j.priority, j.trust, a.status,
                     (SELECT datetime(j.next_at/1000, 'unixepoch', '+8 hours')),
                     (SELECT group_concat(s, ' ') FROM (SELECT status AS s FROM run WHERE job_id=j.id ORDER BY coalesce(started_at, planned_at) DESC LIMIT 5))
-             FROM job j JOIN account a ON a.id = j.account_id ORDER BY a.phone_id, j.priority",
+             FROM job j JOIN account a ON a.id = j.account_id WHERE a.removed_at IS NULL ORDER BY a.phone_id, j.priority",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(format!(
@@ -155,6 +155,10 @@ impl Store {
         anyhow::ensure!(region == "cn" || region == "gl", "区域只能是国内或海外");
         let handle = handle.trim();
         anyhow::ensure!(!handle.is_empty(), "需要填账号名");
+        crate::manage::revive_phone(self, serial, "", region)?;
+        if let Some(id) = crate::manage::revive_account(self, serial, handle)? {
+            return Ok(id);
+        }
         let c = self.conn();
         c.execute(
             "INSERT OR IGNORE INTO phone(id, name, region, endpoint, timezone) VALUES (?1, ?1, ?2, ?3, ?4)",

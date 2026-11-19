@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { loop, MessageView } from "../api";
+import { loop, Mention, MessageMeta, MessageView } from "../api";
 
 /**
  * 对话 state that outlives the page: which thread is open, the draft being typed, and
@@ -9,7 +9,9 @@ import { loop, MessageView } from "../api";
  */
 export const TODAY = "__today";
 
-type Pending = { threadId: string; text: string; at: number };
+type Pending = { threadId: string; text: string; at: number; meta?: MessageMeta };
+/** What goes with a message besides its text. */
+export type AskOpts = { mentions?: Mention[]; skills?: { id: string; name: string }[]; files?: string[] };
 type State = {
   sel: string;
   draft: string;
@@ -71,14 +73,15 @@ export async function reload(id: string) {
  * Ask Loop. Runs to completion even if the page is closed meanwhile; the answer is stored in
  * the thread. Returns the thread id.
  */
-export async function ask(text: string, onThreads?: () => void): Promise<string | null> {
+export async function ask(text: string, onThreads?: () => void, opts: AskOpts = {}): Promise<string | null> {
   const q = text.trim();
-  if (!q) return null;
+  if (!q && !opts.files?.length) return null;
   const from = state.sel === TODAY ? "" : state.sel;
   const key = `p${Date.now()}`;
-  set({ pending: { ...state.pending, [key]: { threadId: from, text: q, at: Date.now() } }, draft: "" });
+  const meta: MessageMeta = { skills: opts.skills?.map((k) => k.name), files: opts.files?.map((f) => f.split(/[\\/]/).pop() ?? f), mentions: opts.mentions?.map((m) => m.label) };
+  set({ pending: { ...state.pending, [key]: { threadId: from, text: q, at: Date.now(), meta } }, draft: "" });
   try {
-    const r = await loop.chat(from, q);
+    const r = await loop.chat(from, q, { mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files });
     const m = await loop.messages(r.threadId);
     const { [key]: _, ...rest } = state.pending;
     const following = state.sel === from || (from === "" && state.sel === TODAY);

@@ -124,6 +124,11 @@ const loopModels = [
   { id: "glm-5.3", protocol: "openai", price: { input: 8, cachedInput: 2, output: 28 }, priceFrom: "list" },
   { id: "gpt-6-sol", protocol: "openai", price: { input: 14.4, cachedInput: 1.44, output: 72 }, priceFrom: "list" } ];
 
+let mockThreads = [
+  { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
+  { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
+];
+
 const handlers: Record<string, (a: any) => any> = {
   loop_settings: () => settingsView,
   loop_cloud_status: () => ({ configured: true, accessKey: "ak1…f3e", path: settingsView.path }),
@@ -166,11 +171,26 @@ const handlers: Record<string, (a: any) => any> = {
     { accountId: "shuyu", at: at(11), kind: "reply_comments", title: "回评论", status: "done", phoneId: "A" },
     { accountId: "a2", at: at(10), kind: "publish", title: "周末早午餐", status: "published", phoneId: "B" },
     { accountId: "a2", at: at(19, 30) + 86400000, kind: "read_stats", title: "读数据", status: "planned", phoneId: "B" } ],
-  loop_threads: () => [{ id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] }],
-  loop_messages: () => [
-    { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, at: now - H },
-    { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, at: now - H + 5000 } ],
-  loop_chat: (a: any) => ({ threadId: a.threadId || "t1", messageId: "m3", text: "收到", action: null }),
+  loop_threads: () => mockThreads,
+  loop_messages: (a: any) => (a.threadId === "t2" ? [
+    { id: "m5", role: "user", text: "按这个整理一份下周的发布计划", action: null, meta: { skills: ["写文档"], files: ["上周数据.csv"] }, at: now - 2 * H },
+    { id: "m6", role: "loop", text: "# 下周发布计划\n\n这份计划按 @树语 上周的数据排，目标是把收藏率拉回 1.5 以上。\n\n## 安排\n\n| 日期 | 账号 | 主题 |\n|---|---|---|\n| 周二 | @树语 | 海边看云 |\n| 周四 | @小鹿的厨房 | **15 分钟早餐** |\n\n## 下一步\n\n1. 周一前准备 9 张图\n2. 用 `回评论` 保持每 2 小时一次\n\n来源：[小红书创作中心](https://creator.xiaohongshu.com)", action: null, meta: null, at: now - 2 * H + 9000 } ] : [
+    { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, meta: { mentions: ["@树语"] }, at: now - H },
+    { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, meta: null, at: now - H + 5000 } ]),
+  loop_chat: (a: any) => { (window as any).__lastChat = a; return { threadId: a.threadId || "t1", messageId: "m3", text: "收到", action: null }; },
+  loop_delete_thread: (a: any) => { mockThreads = mockThreads.filter((t) => t.id !== a.threadId); return null; },
+  loop_chat_skills: () => [
+    { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [] },
+    { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"] },
+    { id: "xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [] },
+    { id: "review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [] } ],
+  loop_rename_phone: (a: any) => { const p = phones.find((x: any) => x.id === a.phoneId); if (!a.name.trim()) throw "手机名称不能为空"; if (p) p.name = a.name; return null; },
+  loop_rename_account: (a: any) => { const x = accounts.find((y: any) => y.id === a.accountId); if (x) x.handle = a.handle; return null; },
+  loop_footprint: (a: any) => (a.kind === "phone"
+    ? { accounts: accounts.filter((x: any) => x.phoneId === a.id).map((x: any) => x.handle), runs: 126, snapshots: 28, memories: 9, contents: 4, busy: false }
+    : { accounts: [accounts.find((x: any) => x.id === a.id)?.handle ?? "?"], runs: 63, snapshots: 14, memories: 6, contents: 2, busy: false }),
+  loop_remove_phone: (a: any) => { const i = phones.findIndex((x: any) => x.id === a.phoneId); if (i >= 0) phones.splice(i, 1); return null; },
+  loop_remove_account: (a: any) => { const i = accounts.findIndex((x: any) => x.id === a.accountId); if (i >= 0) accounts.splice(i, 1); return null; },
   loop_phone_files: () => [
     { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },
     { path: "/sdcard/Download/报价单.pdf", name: "报价单.pdf", size: 180_000, modified: Math.round(now / 1000) - 86400, kind: "doc" } ],
@@ -198,6 +218,8 @@ export function installMock() {
     invoke: async (cmd: string, args: any) => {
       if (cmd === "plugin:event|listen") { listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]); return args.handler; }
       if (cmd.startsWith("plugin:event")) return n;
+      // The file picker returns two sample files.
+      if (cmd === "plugin:dialog|open") return args?.options?.multiple ? ["/Users/me/Desktop/封面.png", "/Users/me/Documents/上周数据.csv"] : "/Users/me/Desktop/封面.png";
       const h = handlers[cmd];
       if (!h) { console.log("mock: no-op", cmd, args); return null; }
       return h(args ?? {});
