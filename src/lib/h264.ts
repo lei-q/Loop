@@ -17,6 +17,11 @@ export function splitNals(d: Uint8Array): Uint8Array[] {
 
 const nalType = (n: Uint8Array) => n[0] & 0x1f;
 
+/** Whether an Annex-B packet carries an SPS (and so its parameter sets) in-band. */
+export function hasParamSets(annexb: Uint8Array): boolean {
+  return splitNals(annexb).some((n) => n.length > 0 && nalType(n) === 7);
+}
+
 export function parseConfig(annexb: Uint8Array): { codec: string; description: Uint8Array } | null {
   const nals = splitNals(annexb);
   const sps = nals.filter((n) => nalType(n) === 7);
