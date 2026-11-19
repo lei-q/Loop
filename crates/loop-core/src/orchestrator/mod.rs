@@ -150,6 +150,12 @@ impl<A: Agent + 'static> Orchestrator<A> {
         std::mem::take(&mut *self.events.lock().unwrap())
     }
 
+    /// Something outside the orchestrator changed a phone (e.g. a cloud phone's new adb port):
+    /// the UI refreshes on any event.
+    pub fn notify(&self, kind: &str, phone_id: &str, detail: impl Into<String>) {
+        self.emit(kind, None, phone_id, detail);
+    }
+
     fn emit(&self, kind: &str, run_id: Option<&str>, phone_id: &str, detail: impl Into<String>) {
         let e = Event { kind: kind.into(), run_id: run_id.map(String::from), phone_id: phone_id.into(), detail: detail.into() };
         log::info!("[{}] {} {} {}", e.phone_id, e.kind, e.run_id.as_deref().unwrap_or("-"), e.detail);

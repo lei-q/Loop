@@ -11,6 +11,12 @@
 //!    SSH_ASKPASS, never on the command line) and the gateway's pinned Ed25519 host key.
 //! 4. `adb connect 127.0.0.1:<local>`.
 //!
+//! A session has a limited life (channel B, renewed only by activity near its end, and an
+//! absolute hard limit). Once it is over the gateway still accepts the SSH login but refuses the
+//! forward ("administratively prohibited"), and 34001 keeps answering with the dead session's id.
+//! So `Tunnels::ensure` checks the session, stops one that is over (34003) and creates a new one;
+//! the new tunnel keeps the old local port when it can, so the adb serial usually stays the same.
+//!
 //! AK/SK stay on this computer (like model keys); the UI only ever sees tickets.
 
 use crate::adb;
@@ -38,6 +44,12 @@ impl std::fmt::Debug for Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Credentials").field("access_key", &self.access_key).field("secret_key", &"<hidden>").finish()
     }
+}
+
+/// The platform says the session no longer exists or has expired (404 / 410).
+fn gone(e: &anyhow::Error) -> bool {
+    let m = format!("{e}");
+    m.contains(" 404 ") || m.contains(" 410 ")
 }
 
 fn now_ms() -> i64 {
@@ -136,7 +148,8 @@ impl Client {
         let status = res.status();
         let text = res.text().await.unwrap_or_default();
         let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "message": text.chars().take(200).collect::<String>() }));
-        let ok = status.is_success() && v["code"].as_i64().map(|c| c / 1_000_000 == 200).unwrap_or(false);
+        // Nine-digit codes: 200xxxxxx success, 202xxxxxx accepted (async tasks such as 34001).
+        let ok = status.is_success() && v["code"].as_i64().map(|c| (200..300).contains(&(c / 1_000_000))).unwrap_or(false);
         if !ok {
             let msg = v["message"].as_str().unwrap_or("").to_string();
             let hint = match status.as_u16() {
@@ -204,9 +217,33 @@ impl Client {
         )
     }
 
+    /// The phone's sessions, newest first (no passwords in this list). Sessions are listed by
+    /// how they were created (`SYNC` / `ASYNC`); both are read.
+    pub async fn adb_sessions(&self, phone_code: &str) -> Result<Vec<AdbSession>> {
+        let mut all = vec![];
+        for mode in ["SYNC", "ASYNC"] {
+            all.extend(self.adb_sessions_by(phone_code, mode).await?);
+        }
+        all.sort_by(|a, b| b.id.len().cmp(&a.id.len()).then(b.id.cmp(&a.id)));
+        Ok(all)
+    }
+
+    async fn adb_sessions_by(&self, phone_code: &str, mode: &str) -> Result<Vec<AdbSession>> {
+        let d = self
+            .post("/open-api/adb-sessions/query", &json!({ "scroller": { "cursor": null, "size": 20 }, "phoneCode": phone_code, "creationMode": mode }))
+            .await?;
+        Ok(serde_json::from_value(d["items"].clone()).unwrap_or_default())
+    }
+
     pub async fn adb_session(&self, id: &str) -> Result<AdbSession> {
         let d = self.post("/open-api/adb-sessions/info", &json!({ "id": id })).await?;
         Ok(serde_json::from_value(d).context("ADB 会话信息格式不对")?)
+    }
+
+    /// 34002: new password for the phone's session. The gateway then drops whoever holds the
+    /// session's channel with the old one (another Loop, a tunnel left from a crash).
+    pub async fn resign_adb_password(&self, phone_code: &str) -> Result<()> {
+        self.post("/open-api/phone/adb/credentials", &json!({ "phoneCodes": [phone_code] })).await.map(|_| ())
     }
 
     /// 34003: stop the phone's ADB session (idempotent).
@@ -239,19 +276,56 @@ pub struct AdbSession {
     pub status: i64,
     /// 0 准备中 1 可连接 2 停止处理中 3 已关闭
     pub control_state: i64,
+    #[serde(default)]
+    pub connect_expires_at: Option<String>,
     pub channel_expires_at: Option<String>,
     pub hard_expires_at: Option<String>,
+    #[serde(default)]
+    pub first_connected_at: Option<String>,
+    #[serde(default)]
+    pub terminated_at: Option<String>,
+    #[serde(default)]
     pub ssh_username: String,
+    #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
     pub gateway: Option<Gateway>,
+    #[serde(default)]
     pub macos: Option<OsCommands>,
+    #[serde(default)]
     pub linux: Option<OsCommands>,
+    #[serde(default)]
     pub windows: Option<OsCommands>,
 }
+
+/// Rebuild a session this long before it ends, rather than let the phone drop mid-task.
+pub const RENEW_BEFORE_MS: i64 = 120_000;
 
 impl AdbSession {
     pub fn ready(&self) -> bool {
         self.control_state == 1 && self.password.is_some() && self.gateway.is_some()
+    }
+
+    /// When the session stops working (ms since epoch): the earlier of the channel and the hard
+    /// limit, and the first-connect deadline while it has never been connected.
+    pub fn ends_at(&self) -> Option<i64> {
+        let mut t: Vec<i64> = [&self.channel_expires_at, &self.hard_expires_at].iter().filter_map(|x| x.as_deref().and_then(parse_time)).collect();
+        if self.first_connected_at.is_none() {
+            if let Some(c) = self.connect_expires_at.as_deref().and_then(parse_time) {
+                t.push(c);
+            }
+        }
+        t.into_iter().min()
+    }
+
+    /// Over for good: stopping or closed, terminated, interrupted / canceled, or past its time.
+    pub fn over(&self, now: i64) -> bool {
+        self.control_state >= 2 || self.terminated_at.is_some() || self.status >= 2 || self.ends_at().map(|e| e <= now).unwrap_or(false)
+    }
+
+    /// Over, or ending within `RENEW_BEFORE_MS`.
+    pub fn ending(&self, now: i64) -> bool {
+        self.over(now) || self.ends_at().map(|e| e - now < RENEW_BEFORE_MS).unwrap_or(false)
     }
 
     /// The remote end of the tunnel (`-L local:<this>`), from the platform's own command;
@@ -277,17 +351,70 @@ pub fn parse_forward_target(cmd: &str) -> Option<String> {
     None
 }
 
+/// RFC 3339 time (`2026-11-20T08:00:00Z`, `…+08:00`, fractions allowed) → ms since epoch.
+pub fn parse_time(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (date, rest) = s.split_once(['T', ' '])?;
+    let mut d = date.split('-');
+    let (y, mo, da): (i64, i64, i64) = (d.next()?.parse().ok()?, d.next()?.parse().ok()?, d.next()?.parse().ok()?);
+    // Split the clock from the zone: Z, +hh:mm or -hh:mm (none = UTC).
+    let (clock, off_min) = if let Some(c) = rest.strip_suffix(['Z', 'z']) {
+        (c, 0)
+    } else if let Some(i) = rest.rfind(['+', '-']) {
+        let (c, z) = rest.split_at(i);
+        let sign = if z.starts_with('-') { -1 } else { 1 };
+        let z = z[1..].replace(':', "");
+        let (h, m) = (z.get(0..2)?.parse::<i64>().ok()?, z.get(2..4).unwrap_or("0").parse::<i64>().ok()?);
+        (c, sign * (h * 60 + m))
+    } else {
+        (rest, 0)
+    };
+    let mut c = clock.split(':');
+    let (h, mi): (i64, i64) = (c.next()?.parse().ok()?, c.next()?.parse().ok()?);
+    let sec: f64 = c.next().unwrap_or("0").parse().ok()?;
+    // Days from civil (Howard Hinnant).
+    let yy = if mo <= 2 { y - 1 } else { y };
+    let era = if yy >= 0 { yy } else { yy - 399 } / 400;
+    let yoe = yy - era * 400;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + da - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 86_400 + h * 3600 + mi * 60 - off_min * 60) as f64 * 1000.0 + sec * 1000.0) as i64)
+}
+
 /// A running SSH tunnel for one cloud phone.
 struct Tunnel {
     child: tokio::process::Child,
     local_port: u16,
-    session_id: String,
+    session: AdbSession,
+    /// When the session was last read from the platform.
+    checked: std::time::Instant,
+    /// The gateway refused the forward ("administratively prohibited"): someone else holds
+    /// this session's channel.
+    refused: Arc<std::sync::atomic::AtomicBool>,
+    /// Tunnels in a row that were refused like that.
+    refusals: u32,
+}
+
+/// What the UI shows about a cloud phone's connection.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelInfo {
+    pub serial: String,
+    pub session_id: String,
+    pub gateway: String,
+    /// Ms since epoch when the session ends unless renewed (Loop opens a new one before that).
+    pub ends_at: Option<i64>,
+    pub hard_expires_at: Option<i64>,
+    /// Sessions opened for this phone since Loop started (the first one included).
+    pub sessions: u32,
 }
 
 /// Keeps one SSH tunnel per cloud phone alive and adb-connected.
 #[derive(Default)]
 pub struct Tunnels {
     map: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Tunnel>>>>>,
+    info: Mutex<HashMap<String, TunnelInfo>>,
 }
 
 fn free_port() -> Result<u16> {
@@ -295,51 +422,118 @@ fn free_port() -> Result<u16> {
     Ok(l.local_addr()?.port())
 }
 
+/// `want` when nothing listens there, else any free port.
+fn port_or_free(want: Option<u16>) -> Result<u16> {
+    if let Some(p) = want.filter(|p| *p > 1024) {
+        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            return Ok(p);
+        }
+    }
+    free_port()
+}
+
+/// How often a healthy tunnel's session is re-read from the platform.
+const CHECK_EVERY: Duration = Duration::from_secs(120);
+
 fn ssh_dir() -> PathBuf {
     std::env::temp_dir().join("loop-cloud-ssh")
 }
 
 impl Tunnels {
     /// Make sure `phone_code` is reachable over adb; returns the adb serial `127.0.0.1:<port>`.
-    pub async fn ensure(&self, client: &Client, phone_code: &str) -> Result<String> {
+    /// `prefer_port`: the port it had before (e.g. saved on the phone row), kept when free so
+    /// the serial doesn't change across restarts and session renewals.
+    pub async fn ensure(&self, client: &Client, phone_code: &str, prefer_port: Option<u16>) -> Result<String> {
         let slot = self.map.lock().unwrap().entry(phone_code.to_string()).or_default().clone();
         let mut g = slot.lock().await;
+        let mut prefer = prefer_port;
+        let mut old: Option<AdbSession> = None;
+        let mut refusals = 0;
         if let Some(t) = g.as_mut() {
-            if t.child.try_wait().ok().flatten().is_none() {
-                let serial = format!("127.0.0.1:{}", t.local_port);
-                if adb::list_devices().await.map(|l| l.iter().any(|d| d.serial == serial && d.state == "device")).unwrap_or(false) {
-                    return Ok(serial);
+            let serial = format!("127.0.0.1:{}", t.local_port);
+            let alive = t.child.try_wait().ok().flatten().is_none();
+            let online = alive && adb::list_devices().await.map(|l| l.iter().any(|d| d.serial == serial && d.state == "device")).unwrap_or(false);
+            // Re-read the session now and then, and right away when the phone is not online.
+            if !online || t.checked.elapsed() >= CHECK_EVERY {
+                match client.adb_session(&t.session.id).await {
+                    Ok(s) => {
+                        t.session = s;
+                        t.checked = std::time::Instant::now();
+                    }
+                    Err(e) if gone(&e) => t.session.control_state = 3,
+                    Err(e) => log::debug!("cloud phone {phone_code}: session check: {e:#}"),
                 }
-                let _ = adb::connect(&serial).await;
+            }
+            if alive && !t.session.ending(now_ms()) {
+                if !online {
+                    let _ = adb::connect(&serial).await;
+                }
                 return Ok(serial);
             }
-            *g = None; // tunnel died: build a new one
+            log::info!(
+                "cloud phone {phone_code}: session {} {}, opening a new tunnel",
+                t.session.id,
+                if t.session.ending(now_ms()) { "is over or about to end" } else { "lost its SSH tunnel" }
+            );
+            let mut t = g.take().unwrap();
+            let _ = adb::disconnect(&serial).await;
+            let _ = t.child.kill().await;
+            prefer = Some(t.local_port);
+            refusals = if t.refused.load(std::sync::atomic::Ordering::SeqCst) { t.refusals + 1 } else { 0 };
+            old = Some(t.session);
         }
-        let id = client.create_adb_session(phone_code, 172_800_000).await?;
-        // Wait for the platform to prepare the session (usually a few seconds).
-        let mut s = client.adb_session(&id).await?;
-        for _ in 0..40 {
-            if s.ready() || s.control_state >= 2 {
-                break;
+        let mut s = self.open_session(client, phone_code, old).await?;
+        if refusals >= 2 {
+            // Twice refused with a valid session: take the channel over with a new password.
+            log::info!("cloud phone {phone_code}: session {} is held by another connection, re-signing its password", s.id);
+            match client.resign_adb_password(phone_code).await {
+                Ok(()) => {
+                    let before = s.password.clone();
+                    for _ in 0..20 {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        if let Ok(x) = client.adb_session(&s.id).await {
+                            if x.ready() && x.password != before {
+                                s = x;
+                                break;
+                            }
+                        }
+                    }
+                    refusals = 0;
+                }
+                Err(e) => log::info!("cloud phone {phone_code}: re-sign: {e:#}"),
             }
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            s = client.adb_session(&id).await?;
-        }
-        if !s.ready() {
-            bail!("云机 {phone_code} 的 ADB 会话没有就绪（状态 {} / {}）", s.control_state, s.status);
         }
         let gw = s.gateway.clone().unwrap();
-        let local_port = free_port()?;
-        let child = spawn_ssh(&gw, &s.ssh_username, s.password.as_deref().unwrap(), local_port, &s.remote_target(), phone_code)?;
+        let local_port = port_or_free(prefer)?;
+        kill_stray(phone_code);
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child = spawn_ssh(&gw, &s.ssh_username, s.password.as_deref().unwrap(), local_port, &s.remote_target(), phone_code, refused.clone())?;
         let serial = format!("127.0.0.1:{local_port}");
-        *g = Some(Tunnel { child, local_port, session_id: id });
+        {
+            let mut info = self.info.lock().unwrap();
+            let n = info.get(phone_code).map(|i| i.sessions + u32::from(i.session_id != s.id)).unwrap_or(1);
+            info.insert(
+                phone_code.to_string(),
+                TunnelInfo {
+                    serial: serial.clone(),
+                    session_id: s.id.clone(),
+                    gateway: format!("{}:{}", gw.host, gw.port),
+                    ends_at: s.ends_at(),
+                    hard_expires_at: s.hard_expires_at.as_deref().and_then(parse_time),
+                    sessions: n,
+                },
+            );
+        }
+        *g = Some(Tunnel { child, local_port, session: s, checked: std::time::Instant::now(), refused, refusals });
         // Wait for the tunnel to listen, then adb connect.
         let mut last = anyhow!("隧道没有建立");
         for _ in 0..30 {
             tokio::time::sleep(Duration::from_millis(700)).await;
             if let Some(t) = g.as_mut() {
                 if let Ok(Some(st)) = t.child.try_wait() {
-                    *g = None;
+                    if t.refused.load(std::sync::atomic::Ordering::SeqCst) {
+                        bail!("云机 {phone_code} 的 ADB 通道被另一个连接占着（另一台电脑或另一个 Loop）；下次会重签密码接管");
+                    }
                     bail!("SSH 隧道退出了（{st}）：检查网络能否连到 {}:{}", gw.host, gw.port);
                 }
             }
@@ -351,6 +545,66 @@ impl Tunnels {
         Err(last.context(format!("adb 连不上云机 {phone_code}")))
     }
 
+    /// A session ready to tunnel through: `reuse` if it still has time left, else a new one.
+    /// The platform allows one unfinished session per phone and answers 34001 with that one's
+    /// id, even when it is past its time; such a session is stopped (34003) and created again.
+    async fn open_session(&self, client: &Client, phone_code: &str, reuse: Option<AdbSession>) -> Result<AdbSession> {
+        if let Some(r) = reuse {
+            if let Ok(s) = client.adb_session(&r.id).await {
+                if s.ready() && !s.ending(now_ms()) {
+                    return Ok(s); // only the SSH side died
+                }
+            }
+        }
+        let mut last = anyhow!("没有拿到可用的 ADB 会话");
+        for attempt in 0..5 {
+            let id = match client.create_adb_session(phone_code, 172_800_000).await {
+                Ok(id) => id,
+                Err(e) => {
+                    // A stop (or another task) for this phone is still running: wait and retry.
+                    log::info!("cloud phone {phone_code}: create session: {e:#}");
+                    last = e;
+                    tokio::time::sleep(Duration::from_secs(4 + 3 * attempt)).await;
+                    continue;
+                }
+            };
+            // Wait for the platform to prepare it (usually a few seconds).
+            let mut s = client.adb_session(&id).await?;
+            for _ in 0..40 {
+                if s.ready() || s.over(now_ms()) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                s = client.adb_session(&id).await?;
+            }
+            if s.ready() && !s.ending(now_ms()) {
+                return Ok(s);
+            }
+            if !s.ending(now_ms()) {
+                bail!("云机 {phone_code} 的 ADB 会话没有就绪（状态 {} / {}）", s.control_state, s.status);
+            }
+            // Over (or about to be): end it on the platform, wait for that, then create again.
+            log::info!("cloud phone {phone_code}: session {id} is over (control {}, status {}), stopping it", s.control_state, s.status);
+            if let Err(e) = client.stop_adb_session(phone_code).await {
+                log::info!("cloud phone {phone_code}: stop session {id}: {e:#}");
+            }
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                match client.adb_session(&id).await {
+                    Ok(x) if x.control_state == 2 => continue,
+                    _ => break,
+                }
+            }
+            last = anyhow!("云机 {phone_code} 的 ADB 会话已过期，新会话还没建好");
+        }
+        Err(last)
+    }
+
+    /// Connection details for the UI (none before the first tunnel).
+    pub fn info(&self, phone_code: &str) -> Option<TunnelInfo> {
+        self.info.lock().unwrap().get(phone_code).cloned()
+    }
+
     pub fn serial_of(&self, phone_code: &str) -> Option<String> {
         let slot = self.map.lock().unwrap().get(phone_code).cloned()?;
         let g = slot.try_lock().ok()?;
@@ -359,12 +613,14 @@ impl Tunnels {
 
     /// Close the tunnel (and the adb connection); `stop_session` also ends it on the platform.
     pub async fn close(&self, client: Option<&Client>, phone_code: &str) {
+        self.info.lock().unwrap().remove(phone_code);
         let slot = self.map.lock().unwrap().remove(phone_code);
         if let Some(slot) = slot {
             if let Some(mut t) = slot.lock().await.take() {
                 let _ = adb::disconnect(&format!("127.0.0.1:{}", t.local_port)).await;
                 let _ = t.child.kill().await;
-                log::info!("closed tunnel for {phone_code} (session {})", t.session_id);
+                let _ = std::fs::remove_file(pid_file(phone_code));
+                log::info!("closed tunnel for {phone_code} (session {})", t.session.id);
             }
         }
         if let Some(c) = client {
@@ -373,13 +629,62 @@ impl Tunnels {
     }
 }
 
+fn safe_tag(tag: &str) -> String {
+    tag.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect()
+}
+
+fn pid_file(tag: &str) -> PathBuf {
+    ssh_dir().join(format!("{}.pid", safe_tag(tag)))
+}
+
+/// A tunnel this computer started for the phone earlier and never closed (Loop was killed or
+/// crashed): it still holds the session's channel, so a new tunnel would be refused. Ends it if
+/// that process is still our ssh for this phone.
+fn kill_stray(tag: &str) {
+    let f = pid_file(tag);
+    let Some(pid) = std::fs::read_to_string(&f).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return };
+    let _ = std::fs::remove_file(&f);
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let cmd = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output();
+        let line = cmd.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        if line.contains("ssh") && line.contains(&format!("known_hosts_{}", safe_tag(tag))) {
+            log::info!("ending a leftover tunnel for {tag} (pid {pid})");
+            let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(0x0800_0000)
+            .output();
+        let line = out.map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase()).unwrap_or_default();
+        if line.contains("\"ssh.exe\"") {
+            log::info!("ending a leftover tunnel for {tag} (pid {pid})");
+            let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).creation_flags(0x0800_0000).status();
+        }
+    }
+}
+
 /// `ssh -N -L 127.0.0.1:<local>:<target> user@host -p port` with the password through
 /// SSH_ASKPASS and the gateway's host key pinned in a private known_hosts file.
-fn spawn_ssh(gw: &Gateway, user: &str, password: &str, local_port: u16, target: &str, tag: &str) -> Result<tokio::process::Child> {
+fn spawn_ssh(
+    gw: &Gateway,
+    user: &str,
+    password: &str,
+    local_port: u16,
+    target: &str,
+    tag: &str,
+    refused: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<tokio::process::Child> {
     let dir = ssh_dir();
     std::fs::create_dir_all(&dir)?;
-    let safe: String = tag.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-    let known = dir.join(format!("known_hosts_{safe}"));
+    let known = dir.join(format!("known_hosts_{}", safe_tag(tag)));
     let host_entry = if gw.port == 22 { gw.host.clone() } else { format!("[{}]:{}", gw.host, gw.port) };
     let key = gw.host_key.trim();
     let key = if key.starts_with("ssh-") { key.to_string() } else { format!("ssh-ed25519 {key}") };
@@ -436,12 +741,18 @@ fn spawn_ssh(gw: &Gateway, user: &str, password: &str, local_port: u16, target: 
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let mut child = cmd.spawn().context("启动 ssh 失败：需要系统自带的 OpenSSH")?;
+    if let Some(pid) = child.id() {
+        let _ = std::fs::write(pid_file(tag), pid.to_string());
+    }
     if let Some(err) = child.stderr.take() {
         let tag = tag.to_string();
         tokio::spawn(async move {
             use tokio::io::AsyncBufReadExt;
             let mut lines = tokio::io::BufReader::new(err).lines();
             while let Ok(Some(l)) = lines.next_line().await {
+                if l.contains("administratively prohibited") {
+                    refused.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 log::warn!("[ssh {tag}] {l}");
             }
         });
@@ -468,6 +779,38 @@ mod tests {
         let sig = sign(&[7u8; 32], &c);
         assert_eq!(sig.len(), 64);
         assert!(sig.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn times_and_session_life() {
+        assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_time("2026-11-20T08:00:00+08:00"), parse_time("2026-11-20T00:00:00Z"));
+        assert_eq!(parse_time("2026-11-20T00:00:01.500Z").unwrap() - parse_time("2026-11-20T00:00:00Z").unwrap(), 1500);
+        assert_eq!(parse_time("2024-02-29T12:00:00-01:30").unwrap(), parse_time("2024-02-29T13:30:00Z").unwrap());
+        assert_eq!(parse_time("nope"), None);
+
+        let s: AdbSession = serde_json::from_value(json!({
+            "id": "1", "status": 1, "controlState": 1, "sshUsername": "adb_1", "password": "x",
+            "gateway": { "host": "g", "port": 22, "hostKey": "k" },
+            "connectExpiresAt": "2026-11-20T00:10:00Z", "firstConnectedAt": "2026-11-20T00:01:00Z",
+            "channelExpiresAt": "2026-11-20T01:00:00Z", "hardExpiresAt": "2026-11-21T00:00:00Z"
+        }))
+        .unwrap();
+        let at = |t: &str| parse_time(t).unwrap();
+        assert!(s.ready());
+        assert_eq!(s.ends_at(), Some(at("2026-11-20T01:00:00Z")), "channel ends first; connect deadline no longer counts");
+        assert!(!s.ending(at("2026-11-20T00:30:00Z")));
+        assert!(s.ending(at("2026-11-20T00:59:00Z")), "renewed shortly before the end");
+        assert!(s.over(at("2026-11-20T01:00:00Z")));
+        let mut closed = s.clone();
+        closed.control_state = 3;
+        assert!(closed.over(at("2026-11-20T00:30:00Z")));
+        let mut cut = s.clone();
+        cut.status = 2;
+        assert!(cut.over(at("2026-11-20T00:30:00Z")), "interrupted");
+        // The list form has no password / gateway.
+        let l: AdbSession = serde_json::from_value(json!({ "id": "2", "status": 0, "controlState": 0, "channelExpiresAt": null, "hardExpiresAt": null })).unwrap();
+        assert!(!l.ready() && !l.over(0));
     }
 
     #[test]

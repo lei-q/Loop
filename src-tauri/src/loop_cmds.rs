@@ -73,7 +73,11 @@ pub fn loop_account(state: State<'_, AppState>, id: String) -> R<AccountDetail> 
     let snapshot = loop_core::stats::latest(s, &id).map_err(e)?;
     let vs = snapshot.as_ref().map(|sn| loop_core::stats::vs_usual(&sn.posts)).unwrap_or_default();
     let persona = match &account {
-        Some(a) => s.persona_json(&a.persona_id).map_err(e)?,
+        Some(a) => {
+            let mut p = s.persona_json(&a.persona_id).map_err(e)?;
+            p["goal"] = json!(loop_core::assistant::goal_of(s, &a.id));
+            p
+        }
         None => Value::Null,
     };
     Ok(AccountDetail {
@@ -166,8 +170,13 @@ pub fn loop_flag_step(state: State<'_, AppState>, run_id: String, seq: u32, reas
 }
 
 #[tauri::command]
-pub fn loop_set_persona(state: State<'_, AppState>, account_id: String, name: String, voice: String, rules: Vec<String>) -> R<()> {
-    state.engine.store.set_persona(&account_id, &name, &voice, &rules).map_err(e)
+pub fn loop_set_persona(state: State<'_, AppState>, account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String>) -> R<()> {
+    let s = &state.engine.store;
+    s.set_persona(&account_id, &name, &voice, &rules, bio.as_deref()).map_err(e)?;
+    if let Some(g) = goal {
+        loop_core::assistant::set_goal(s, &account_id, &g).map_err(e)?;
+    }
+    Ok(())
 }
 
 /// 添加手机 + 第一个号 (首次使用). The phone id is the adb serial.
@@ -175,7 +184,7 @@ pub fn loop_set_persona(state: State<'_, AppState>, account_id: String, name: St
 pub fn loop_add_account(state: State<'_, AppState>, serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>) -> R<String> {
     let s = &state.engine.store;
     let id = s.add_phone_account(&serial, &region, &handle).map_err(e)?;
-    s.set_persona(&id, &persona, &voice, &rules).map_err(e)?;
+    s.set_persona(&id, &persona, &voice, &rules, None).map_err(e)?;
     // Default jobs (MVP): morning check, reads twice a day, replies every 2 hours (先给我看).
     use loop_core::orchestrator::{PRIO_READ, PRIO_REPLY, ensure_job};
     use loop_core::policy::Trust;
@@ -448,7 +457,12 @@ pub async fn loop_chat(
         .into_iter()
         .map(|m| {
             let files: Vec<&str> = m.meta["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-            let text = if files.is_empty() { m.text } else { format!("{}\n（附件：{}）", m.text, files.join("、")) };
+            let mut text = if files.is_empty() { m.text } else { format!("{}\n（附件：{}）", m.text, files.join("、")) };
+            // What Loop changed back then (and whether the user undid it).
+            let done: Vec<String> = m.changes.as_array().map(|a| a.iter().map(|c| format!("{}{}", c["label"].as_str().unwrap_or(""), if c["undone"] == true { "（用户撤销了）" } else { "" })).collect()).unwrap_or_default();
+            if !done.is_empty() {
+                text = format!("{text}\n（当时的改动：{}）", done.join("；"));
+            }
             json!({ "role": m.role, "text": text })
         })
         .collect();
@@ -464,19 +478,28 @@ pub async fn loop_chat(
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
     });
     use loop_core::agent::Agent as _;
-    let (reply, action) = match engine.agent.call("chat", req).await {
+    let (reply, action, changes, steps) = match engine.agent.call("chat", req).await {
         Ok(r) => {
             if fresh {
                 if let Some(t) = r["title"].as_str().filter(|t| !t.trim().is_empty()) {
                     loop_core::chat::rename(s, &tid, t.trim()).map_err(e)?;
                 }
             }
-            (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone())
+            // What the model changed with its tools (already in the store) and looked up.
+            let changes: Vec<loop_core::assistant::Change> = serde_json::from_value(r["changes"].clone()).unwrap_or_default();
+            let steps: Vec<String> = serde_json::from_value(r["steps"].clone()).unwrap_or_default();
+            (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone(), changes, steps)
         }
-        Err(err) => (format!("我现在答不上来：{err:#}\n可以在「设置」里检查模型配置，或者稍后再问。"), Value::Null),
+        Err(err) => (format!("我现在答不上来：{err:#}\n可以在「设置」里检查模型配置，或者稍后再问。"), Value::Null, vec![], vec![]),
     };
-    let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &action).map_err(e)?;
-    Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action }))
+    let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps)).map_err(e)?;
+    Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action, "changes": changes, "steps": steps }))
+}
+
+/// Undo something Loop changed in a chat answer (人设, 记忆).
+#[tauri::command]
+pub fn loop_chat_undo(state: State<'_, AppState>, message_id: String, index: usize) -> R<String> {
+    loop_core::chat::undo_change(&state.engine.store, &message_id, index).map(|c| c.label).map_err(e)
 }
 
 // ---- 电脑 ↔ 手机 拷贝粘贴 ----
@@ -539,7 +562,7 @@ pub async fn loop_add_cloud_phone(state: State<'_, AppState>, phone_code: String
     let engine = state.engine.clone();
     let client = engine.vmaos().map_err(e)?;
     // Check the code and credentials before saving anything.
-    let serial = engine.tunnels.ensure(&client, phone_code.trim()).await.map_err(e)?;
+    let serial = engine.tunnels.ensure(&client, phone_code.trim(), None).await.map_err(e)?;
     let id = loop_core::spaces::add_cloud_phone(&engine.store, &phone_code, &region, &name).map_err(e)?;
     view::set_phone_serial(&engine.store, &id, &serial).map_err(e)?;
     Ok(id)
@@ -637,7 +660,19 @@ pub fn loop_transfer_send(state: State<'_, AppState>, phone_id: String, files: V
 #[derive(serde::Deserialize)]
 pub struct PullFile {
     path: String,
+    #[serde(default)]
     size: u64,
+    /// A folder: copied whole.
+    #[serde(default)]
+    dir: bool,
+}
+
+/// What is in a folder on the phone (the 手机 → 电脑 browser).
+#[tauri::command]
+pub async fn loop_phone_ls(state: State<'_, AppState>, phone_id: String, path: String) -> R<Vec<loop_device::device::PhoneEntry>> {
+    let p = phone_of(&state, &phone_id)?;
+    let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
+    d.list_dir(&path).await.map_err(e)
 }
 
 /// Phone → computer (into ~/Downloads/Loop).
@@ -646,14 +681,15 @@ pub fn loop_transfer_pull(app: tauri::AppHandle, state: State<'_, AppState>, pho
     use tauri::Manager;
     let p = phone_of(&state, &phone_id)?;
     let dest = app.path().download_dir().map_err(|x| x.to_string())?.join("Loop");
-    let files: Vec<(String, u64)> = files.into_iter().map(|f| (f.path, f.size)).collect();
+    let files: Vec<(String, u64, bool)> = files.into_iter().map(|f| (f.path, f.size, f.dir)).collect();
     crate::transfer::pull(state.engine.store.clone(), &p.id, &p.name, &p.serial, &files, &dest).map_err(e)
 }
 
-/// 互传记录, newest first (what is still going first), with live progress.
+/// 互传记录, newest first (what is still going first), with live progress; one phone's when
+/// `phone_id` is given.
 #[tauri::command]
-pub fn loop_transfers(state: State<'_, AppState>, limit: Option<usize>) -> R<Vec<loop_core::transfer::Transfer>> {
-    crate::transfer::list(&state.engine.store, limit.unwrap_or(200)).map_err(e)
+pub fn loop_transfers(state: State<'_, AppState>, phone_id: Option<String>, limit: Option<usize>) -> R<Vec<loop_core::transfer::Transfer>> {
+    crate::transfer::list(&state.engine.store, phone_id.as_deref(), limit.unwrap_or(200)).map_err(e)
 }
 
 /// Cancel one file, or a whole batch (by its batch id).
@@ -662,10 +698,10 @@ pub fn loop_transfer_cancel(state: State<'_, AppState>, id: String) -> R<()> {
     crate::transfer::cancel(&state.engine.store, &id).map_err(e)
 }
 
-/// Clear the finished part of the 互传记录.
+/// Clear the finished part of one phone's 互传记录 (all phones' when no `phone_id`).
 #[tauri::command]
-pub fn loop_transfer_clear(state: State<'_, AppState>) -> R<usize> {
-    loop_core::transfer::clear(&state.engine.store).map_err(e)
+pub fn loop_transfer_clear(state: State<'_, AppState>, phone_id: Option<String>) -> R<usize> {
+    loop_core::transfer::clear(&state.engine.store, phone_id.as_deref()).map_err(e)
 }
 
 // ---- 手机页：设备信息、连接排查、重启 ----
@@ -686,6 +722,51 @@ pub async fn loop_phone_info(state: State<'_, AppState>, phone_id: String) -> R<
         .filter_map(|f| loop_core::skill::Skill::load(&f.path()).ok())
         .collect();
     Ok(loop_core::devinfo::parse(&out, &skills))
+}
+
+/// Apps the user installed on the phone, with a friendly name when Loop knows the package.
+#[tauri::command]
+pub async fn loop_phone_apps(state: State<'_, AppState>, phone_id: String) -> R<Vec<Value>> {
+    let p = phone_of(&state, &phone_id)?;
+    let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
+    let apps = d.user_apps().await.map_err(|x| format!("读不到手机上的 App：{x:#}"))?;
+    Ok(apps.into_iter().map(|a| json!({ "package": a.package, "name": loop_core::devinfo::app_name(&a.package), "version": a.version })).collect())
+}
+
+/// Install an APK from this computer on the phone. Returns adb's answer.
+#[tauri::command]
+pub async fn loop_install_apk(state: State<'_, AppState>, phone_id: String, path: String) -> R<String> {
+    let p = phone_of(&state, &phone_id)?;
+    let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
+    d.install_apk(std::path::Path::new(&path)).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_uninstall_app(state: State<'_, AppState>, phone_id: String, package: String) -> R<()> {
+    let p = phone_of(&state, &phone_id)?;
+    let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
+    d.uninstall(&package).await.map_err(e)
+}
+
+/// The phone's HTTP proxy: host + port sets it, no host turns it off. Returns what it is now.
+#[tauri::command]
+pub async fn loop_set_phone_proxy(state: State<'_, AppState>, phone_id: String, host: Option<String>, port: Option<u16>) -> R<String> {
+    let p = phone_of(&state, &phone_id)?;
+    let d = loop_device::device::Device::new(p.serial.clone(), state.mgr.clone());
+    let want = match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) => Some(loop_core::devinfo::check_proxy(h, port.unwrap_or(0)).map_err(e)?),
+        None => None,
+    };
+    d.set_proxy(want.as_deref()).await.map_err(e)?;
+    let now = loop_device::adb::run_serial(&p.serial, &["shell", "settings get global http_proxy"]).await.unwrap_or_default();
+    Ok(loop_core::devinfo::proxy_value(&now))
+}
+
+/// 电源键 (`long`: hold it, for the power menu). By adb serial, like the other takeover keys.
+#[tauri::command]
+pub async fn loop_phone_power(state: State<'_, AppState>, serial: String, long: Option<bool>) -> R<()> {
+    let d = loop_device::device::Device::new(serial, state.mgr.clone());
+    d.power(long.unwrap_or(false)).await.map_err(e)
 }
 
 /// 连接排查 for a phone (by adb serial: it may not be in Loop yet).

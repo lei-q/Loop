@@ -20,6 +20,9 @@ pub struct Persona {
     pub name: String,
     pub voice: String,
     pub rules: Vec<String>,
+    /// 人物背景 (may be empty).
+    #[serde(default)]
+    pub bio: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -63,9 +66,9 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
     let c = store.conn();
     let (handle, goal, persona_id): (String, String, String) =
         c.query_row("SELECT handle, goal, persona_id FROM account WHERE id=?1", params![account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let (name, voice, rules): (String, String, String) =
-        c.query_row("SELECT name, voice, rules FROM persona WHERE id=?1", params![persona_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let persona = Persona { name, voice, rules: serde_json::from_str(&rules).unwrap_or_default() };
+    let (name, voice, rules, bio): (String, String, String, String) =
+        c.query_row("SELECT name, voice, rules, bio FROM persona WHERE id=?1", params![persona_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    let persona = Persona { name, voice, rules: serde_json::from_str(&rules).unwrap_or_default(), bio };
 
     let mut stmt = c.prepare(
         "SELECT text FROM memory WHERE kind='rule' AND (account_id=?1 OR (account_id IS NULL AND persona_id=?2)) ORDER BY created_at",

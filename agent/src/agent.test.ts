@@ -300,3 +300,71 @@ describe("web tools", () => {
     expect(p.text).toBe("正文\n第一段\n第二段");
   });
 });
+
+import { MockLanguageModelV4 } from "ai/test";
+import { chat } from "./chat";
+import { callHost, setHostWriter, takeHostReply } from "./host";
+
+describe("chat tools (Loop answers them)", () => {
+  test("a call back into Loop goes out on stdout and its answer comes back by id", async () => {
+    const out: any[] = [];
+    setHostWriter((l) => out.push(JSON.parse(l)));
+    const p = callHost("tool", { name: "accounts", args: {} });
+    expect(out[0]).toMatchObject({ jsonrpc: "2.0", method: "tool", params: { name: "accounts" } });
+    expect(typeof out[0].id).toBe("string");
+    expect(takeHostReply({ jsonrpc: "2.0", id: "nope", result: 1 })).toBe(false);
+    expect(takeHostReply({ jsonrpc: "2.0", id: out[0].id, result: { accounts: [] } })).toBe(true);
+    expect(await p).toEqual({ accounts: [] });
+    const q = callHost("tool", { name: "x" });
+    takeHostReply({ jsonrpc: "2.0", id: out[1].id, error: { message: "没有这个工具：x" } });
+    await expect(q).rejects.toThrow("没有这个工具");
+  });
+
+  const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 20, text: 20, reasoning: 0 } };
+  const call = (id: string, toolName: string, input: unknown) => ({
+    content: [{ type: "tool-call" as const, toolCallId: id, toolName, input: JSON.stringify(input) }],
+    finishReason: { unified: "tool-calls" as const, raw: undefined },
+    usage,
+    warnings: [],
+  });
+  const say = (text: string) => ({ content: [{ type: "text" as const, text }], finishReason: { unified: "stop" as const, raw: undefined }, usage, warnings: [] });
+  const router = (m: MockLanguageModelV4) =>
+    ({ configured: () => true, model: () => ({ model: m, route: { model: "mock", price: { input: 1, cachedInput: 0.1, output: 2 }, json: "none" } }) }) as any;
+
+  test("looks up an account, writes its background, reports steps and the undoable change", async () => {
+    const asked: any[] = [];
+    const host = async (name: string, args: any) => {
+      asked.push([name, args]);
+      if (name === "account") return { handle: "@树语", persona: { name: "树语", voice: "温柔", rules: ["不露脸"], bio: "" }, memories: [] };
+      if (name === "update_persona") return { ok: true, change: { kind: "persona", accountId: "a1", handle: "@树语", label: "更新了 @树语 的人物背景", before: {}, after: {} } };
+      throw new Error("unexpected");
+    };
+    const m = new MockLanguageModelV4({
+      doGenerate: [
+        call("c1", "get_account", { account: "树语" }),
+        call("c2", "update_persona", { account: "树语", append_bio: "28 岁，杭州，前幼师。" }),
+        say('{"text":"已把人物背景写进 @树语 的人设：28 岁、杭州、前幼师。","action":null,"title":"树语人设"}'),
+      ],
+    });
+    const r = await chat(router(m), { messages: [{ role: "user", text: "给树语写一份人物背景补充到人设里" }], context: "", skills: [], accounts: [{ id: "a1", handle: "@树语" }] }, host);
+    expect(asked.map((x) => x[0])).toEqual(["account", "update_persona"]);
+    expect(asked[1][1]).toMatchObject({ account: "树语", append_bio: "28 岁，杭州，前幼师。" });
+    expect(r.text).toContain("人物背景");
+    expect(r.steps).toEqual(["查看 树语 的人设、记忆和数据", "修改 树语 的人设"]);
+    expect(r.changes.map((c) => c.label)).toEqual(["更新了 @树语 的人物背景"]);
+    expect(r.title).toBe("树语人设");
+    // The model saw the tools and Loop's instructions about them.
+    const opts = m.doGenerateCalls[0] as any;
+    expect(opts.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["get_account", "update_persona", "add_memory", "list_phones"]));
+  });
+
+  test("a tool error goes back to the model as text, and an empty last step still answers", async () => {
+    const host = async () => { throw new Error("没有叫「小王」的账号（现有：@树语）"); };
+    const m = new MockLanguageModelV4({ doGenerate: [call("c1", "get_account", { account: "小王" }), say("")] });
+    const r = await chat(router(m), { messages: [{ role: "user", text: "小王的人设" }], context: "", skills: [], accounts: [] }, host);
+    const second = (m.doGenerateCalls[1] as any).prompt;
+    expect(JSON.stringify(second)).toContain("没有叫「小王」的账号");
+    expect(r.text.length).toBeGreaterThan(0);
+    expect(r.changes).toEqual([]);
+  });
+});

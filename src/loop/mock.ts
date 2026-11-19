@@ -124,15 +124,19 @@ const loopModels = [
   { id: "glm-5.3", protocol: "openai", price: { input: 8, cachedInput: 2, output: 28 }, priceFrom: "list" },
   { id: "gpt-6-sol", protocol: "openai", price: { input: 14.4, cachedInput: 1.44, output: 72 }, priceFrom: "list" } ];
 
+const mockTaken = new Set<string>();
+let mockChanges: any[] = [{ kind: "persona", accountId: "shuyu", handle: "@树语", label: "更新了 @树语 的人物背景", undone: false,
+  before: { name: "树语", voice: "佛系", rules: ["遵纪守法"], bio: "", goal: "" },
+  after: { name: "树语", voice: "佛系", rules: ["遵纪守法"], bio: "28 岁，住在杭州，做过三年幼师。周末常带孩子去海边、山里，随手拍，不修图。\n说话温和，不争辩，不追热点。", goal: "" } }];
 let mockTransfers: any[] = [
-  { id: "x1", batch: "b1", phoneId: "A", phoneName: "树语", direction: "down", name: "IMG_20261118_1023.jpg", localPath: "/Users/me/Downloads/Loop/IMG_20261118_1023.jpg", remotePath: "/sdcard/DCIM/Camera/IMG_20261118_1023.jpg", size: 3_400_000, done: 3_400_000, status: "done", error: "", createdAt: now - H, startedAt: now - H, endedAt: now - H + 4000 },
-  { id: "x2", batch: "b2", phoneId: "B", phoneName: "小鹿", direction: "up", name: "周末早午餐.mp4", localPath: "/Users/me/Movies/周末早午餐.mp4", remotePath: "/sdcard/Download/Loop/周末早午餐.mp4", size: 120_000_000, done: 0, status: "failed", error: "空间不够了", createdAt: now - 2 * H, startedAt: now - 2 * H, endedAt: now - 2 * H + 30000 },
+  { id: "x1", batch: "b1", phoneId: "A", phoneName: "树语", direction: "down", name: "IMG_20261118_1023.jpg", localPath: "/Users/me/Downloads/Loop/IMG_20261118_1023.jpg", remotePath: "/sdcard/DCIM/Camera/IMG_20261118_1023.jpg", size: 3_400_000, done: 3_400_000, status: "done", error: "", createdAt: now - H, startedAt: now - H, endedAt: now - H + 4000, folder: false, files: 0 },
+  { id: "x2", batch: "b2", phoneId: "B", phoneName: "小鹿", direction: "up", name: "周末早午餐.mp4", localPath: "/Users/me/Movies/周末早午餐.mp4", remotePath: "/sdcard/Download/Loop/周末早午餐.mp4", size: 120_000_000, done: 0, status: "failed", error: "空间不够了", createdAt: now - 2 * H, startedAt: now - 2 * H, endedAt: now - 2 * H + 30000, folder: false, files: 0 },
 ];
 /** A transfer that runs in the mock: progress events every 600 ms. */
-function mockXfer(phoneId: string, direction: string, files: { name: string; size: number }[]) {
+function mockXfer(phoneId: string, direction: string, files: { name: string; size: number; folder?: boolean; files?: number }[]) {
   const phone = phones.find((p: any) => p.id === phoneId);
   const batch = `b${Date.now()}`;
-  const ts = files.map((f, i) => ({ id: `${batch}-${i}`, batch, phoneId, phoneName: phone?.name ?? "", direction, name: f.name, localPath: `/Users/me/Downloads/Loop/${f.name}`, remotePath: `/sdcard/Download/Loop/${f.name}`, size: f.size, done: 0, status: i === 0 ? "running" : "queued", error: "", createdAt: Date.now(), startedAt: Date.now(), endedAt: null as number | null }));
+  const ts = files.map((f, i) => ({ id: `${batch}-${i}`, batch, phoneId, phoneName: phone?.name ?? "", direction, name: f.name, localPath: `/Users/me/Downloads/Loop/${f.name}`, remotePath: `/sdcard/Download/Loop/${f.name}`, size: f.size, done: 0, status: i === 0 ? "running" : "queued", error: "", createdAt: Date.now(), startedAt: Date.now(), endedAt: null as number | null, folder: !!f.folder, files: f.files ?? 0 }));
   mockTransfers = [...ts, ...mockTransfers];
   const timer = setInterval(() => {
     const t = mockTransfers.find((x) => x.batch === batch && (x.status === "running" || x.status === "queued"));
@@ -185,7 +189,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_adb_cancel: () => { clearInterval(adbTimer); adbTimer = null; adbSt = { ...adbSt, phase: "missing", downloaded: null, total: null, failedStep: "download" }; emitAdb(); return null; },
   loop_adb_dismiss: (a: any) => { adbSt = { ...adbSt, dismissed: a.dismissed }; return null; },
   loop_today: () => today, loop_phones: () => phones, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
-  loop_phone_runs: () => runs, loop_trace: () => trace, loop_takeover_state: () => [], loop_usage: () => usage,
+  loop_phone_runs: () => runs, loop_trace: () => trace, loop_takeover_state: () => [...mockTaken], loop_takeover: (a: any) => { a.take ? mockTaken.add(a.phoneId) : mockTaken.delete(a.phoneId); return null; }, loop_usage: () => usage,
   loop_spaces: () => ({ installed: ["ops"], catalog: [
     { id: "ops", name: "社媒运营", short: "运营", color: "#FF5A1F", desc: "小红书", features: ["账号一览与数据", "可用技能"], apps: ["小红书"], skillPrefixes: ["xhs."], available: true },
     { id: "trade", name: "外贸客服", short: "外贸", color: "#8FB3FF", desc: "WhatsApp", features: ["询价看板"], apps: [], skillPrefixes: [], available: false } ] }),
@@ -211,8 +215,13 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "m5", role: "user", text: "按这个整理一份下周的发布计划", action: null, meta: { skills: ["写文档"], files: ["上周数据.csv"] }, at: now - 2 * H },
     { id: "m6", role: "loop", text: "# 下周发布计划\n\n这份计划按 @树语 上周的数据排，目标是把收藏率拉回 1.5 以上。\n\n## 安排\n\n| 日期 | 账号 | 主题 |\n|---|---|---|\n| 周二 | @树语 | 海边看云 |\n| 周四 | @小鹿的厨房 | **15 分钟早餐** |\n\n## 下一步\n\n1. 周一前准备 9 张图\n2. 用 `回评论` 保持每 2 小时一次\n\n来源：[小红书创作中心](https://creator.xiaohongshu.com)", action: null, meta: null, at: now - 2 * H + 9000 } ] : [
     { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, meta: { mentions: ["@树语"] }, at: now - H },
-    { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, meta: null, at: now - H + 5000 } ]),
+    { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, meta: null, at: now - H + 5000, steps: ["查看 @树语 的人设、记忆和数据"] },
+    { id: "m7", role: "user", text: "给 @树语 写一份人物背景补充到人设里", action: null, meta: { mentions: ["@树语"] }, at: now - H + 60000 },
+    { id: "m8", role: "loop", text: "已写进 @树语 的人设（原来人物背景是空的，名字、性格、底线没动）。\n\n**要点**：28 岁，杭州，前幼师；周末带娃去海边、山里，随手拍不修图；回评论温和、不争辩。", action: null, meta: null, at: now - H + 80000,
+      steps: ["查看 @树语 的人设、记忆和数据", "修改 @树语 的人设"],
+      changes: mockChanges } ]),
   loop_chat: (a: any) => { (window as any).__lastChat = a; return { threadId: a.threadId || "t1", messageId: "m3", text: "收到", action: null }; },
+  loop_chat_undo: (a: any) => { mockChanges = mockChanges.map((c, i) => (i === a.index ? { ...c, undone: true } : c)); return mockChanges[a.index].label; },
   loop_delete_thread: (a: any) => { mockThreads = mockThreads.filter((t) => t.id !== a.threadId); return null; },
   loop_chat_skills: () => [
     { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [] },
@@ -228,6 +237,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_phone_info: (a: any) => ({
     brand: "OPPO", model: "PFTM20", marketName: a.phoneId === "A" ? "OPPO A57 5G" : "Redmi K70", android: "14", sdk: 34, rom: "PFTM20_14.0.0.2400(CN01)", locale: "zh-CN",
     timezone: "Asia/Shanghai", carrier: a.phoneId === "A" ? "" : "中国移动", battery: 86, charging: true, storageTotal: 241916936192, storageFree: 213352579072, screen: "720x1612", network: "wifi",
+    proxy: a.phoneId === "B" ? "192.168.9.2:7890" : "", localIp: "192.168.9.30", wifiName: "callfans-FG",
     apps: [
       { package: "com.xingin.xhs", name: "小红书", region: "cn", version: "8.63.1", skills: ["回评论", "读数据", "发布", "养号", "晨检"], verifiedRange: ">=8.0", verified: true },
       { package: "com.tencent.mm", name: "微信", region: "cn", version: "8.0.80", skills: [], verifiedRange: "", verified: null } ] }),
@@ -240,6 +250,13 @@ const handlers: Record<string, (a: any) => any> = {
       { key: "input", title: "电脑点不了手机", status: "fail", detail: "手机拒绝了电脑发来的点按（系统安全限制）", fix: ["OPPO / 一加 / 真我：开发者选项拉到最底部 →「禁止权限监控」打开", "改完拔插一次 USB 线，再点「开始排查」"] }];
   },
   loop_reboot_phone: () => null,
+  loop_phone_apps: async () => { await new Promise((r) => setTimeout(r, 500)); return [
+    { package: "com.xingin.xhs", name: "小红书", version: "8.63.1" }, { package: "com.tencent.mm", name: "微信", version: "8.0.80" },
+    { package: "com.github.metacubex.clash.meta", name: "Clash Meta", version: "2.11.2" }, { package: "com.example.tool", name: "", version: "1.0" } ]; },
+  loop_install_apk: async (a: any) => { await new Promise((r) => setTimeout(r, 1500)); if (a.path.includes("bad")) throw "手机上已有签名不同的同名 App：先卸载它再装"; return "Success"; },
+  loop_uninstall_app: () => null,
+  loop_set_phone_proxy: (a: any) => (a.host ? `${a.host}:${a.port}` : ""),
+  loop_phone_power: () => null,
   loop_assigned: (a: any) => {
     const keep = (x: any) => (!a.accountId || x.accountId === a.accountId) && (!a.phoneId || x.phoneId === a.phoneId);
     return { jobs: mockJobs.filter(keep), upcoming: mockRuns.filter(keep), paused: mockPaused.filter((p) => !a.accountId || p.id === a.accountId) };
@@ -254,10 +271,20 @@ const handlers: Record<string, (a: any) => any> = {
   loop_resume_account: (a: any) => { mockPaused = mockPaused.filter((p) => p.id !== a.accountId); mockRuns = mockRuns.map((r) => (r.accountId === a.accountId && r.blocked?.startsWith("账号已暂停") ? { ...r, blocked: null } : r)); return null; },
   loop_open_logs: () => "~/.loop/logs/loop.log",
   loop_transfers: () => mockTransfers,
-  loop_transfer_clear: () => { const n = mockTransfers.filter((t) => t.status !== "running" && t.status !== "queued").length; mockTransfers = mockTransfers.filter((t) => t.status === "running" || t.status === "queued"); return n; },
+  loop_transfer_clear: (a: any) => { const gone = (t: any) => t.status !== "running" && t.status !== "queued" && (!a.phoneId || t.phoneId === a.phoneId); const n = mockTransfers.filter(gone).length; mockTransfers = mockTransfers.filter((t) => !gone(t)); return n; },
   loop_transfer_cancel: (a: any) => { mockTransfers = mockTransfers.map((t) => (t.id === a.id || t.batch === a.id) && (t.status === "running" || t.status === "queued") ? { ...t, status: "cancelled", endedAt: Date.now() } : t); mockTransfers.forEach((t) => (window as any).__mockEmit?.("loop://transfer", t)); return null; },
   loop_transfer_send: (a: any) => mockXfer(a.phoneId, "up", a.files.map((f: string) => ({ name: f.split("/").pop(), size: 48_000_000 }))),
-  loop_transfer_pull: (a: any) => mockXfer(a.phoneId, "down", a.files.map((f: any) => ({ name: f.path.split("/").pop(), size: f.size || 2_400_000 }))),
+  loop_transfer_pull: (a: any) => mockXfer(a.phoneId, "down", a.files.map((f: any) => ({ name: f.path.split("/").pop(), size: f.size || 2_400_000, folder: !!f.dir, files: f.dir ? 37 : 0 }))),
+  loop_phone_ls: (a: any) => {
+    const t = Math.round(now / 1000);
+    const d = (name: string, ago = 86400) => ({ path: `${a.path}/${name}`, name, dir: true, size: 0, modified: t - ago, kind: "folder" });
+    const f = (name: string, size: number, kind: string, ago = 3600) => ({ path: `${a.path}/${name}`, name, dir: false, size, modified: t - ago, kind });
+    if (a.path === "/sdcard") return [d("Android"), d("DCIM", 3600), d("Download", 7200), d("Movies"), d("Pictures", 600), d(".thumbnails"), f("备忘.txt", 1200, "doc")];
+    if (a.path === "/sdcard/DCIM") return [d("Camera", 3600), d("Screenshots", 600)];
+    if (a.path.endsWith("Camera")) return Array.from({ length: 14 }, (_, i) => f(`IMG_202611${String(17 - (i % 9)).padStart(2, "0")}_${1000 + i}.jpg`, 2_100_000 + i * 90_000, "image", 3600 * (i + 1)));
+    if (a.path.endsWith("Download")) return [d("Loop", 600), f("报价单.pdf", 180_000, "doc", 86400), f("店铺视频.mp4", 48_000_000, "video", 7200)];
+    return [];
+  },
   loop_remove_account: (a: any) => { const i = accounts.findIndex((x: any) => x.id === a.accountId); if (i >= 0) accounts.splice(i, 1); return null; },
   loop_phone_files: () => [
     { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },

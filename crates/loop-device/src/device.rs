@@ -618,6 +618,11 @@ pub struct PhoneFile {
 /// Folders searched for "recent files", newest first.
 const RECENT_DIRS: &[&str] = &["DCIM/Camera", "DCIM/Screenshots", "Pictures/Screenshots", "Pictures", "Download", "Documents", "Movies"];
 
+/// image | video | doc, from a file name or path.
+pub fn kind_of(name: &str) -> &'static str {
+    file_kind(name)
+}
+
 fn file_kind(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -699,9 +704,218 @@ impl Device {
     }
 }
 
+/// An app installed by the user (not part of the system).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledApp {
+    pub package: String,
+    pub version: String,
+}
+
+impl Device {
+    /// Apps the user installed (`pm list packages -3`), with their versions.
+    pub async fn user_apps(&self) -> Result<Vec<InstalledApp>> {
+        let out = self
+            .shell("for p in $(pm list packages -3 2>/dev/null | cut -d: -f2); do echo \"$p|$(dumpsys package $p 2>/dev/null | grep -m1 versionName= | sed 's/.*versionName=//')\"; done")
+            .await?;
+        let mut v: Vec<InstalledApp> = out
+            .lines()
+            .filter_map(|l| {
+                let (p, ver) = l.trim().split_once('|')?;
+                check_package(p).ok()?;
+                Some(InstalledApp { package: p.to_string(), version: ver.trim().to_string() })
+            })
+            .collect();
+        v.sort_by(|a, b| a.package.cmp(&b.package));
+        Ok(v)
+    }
+
+    /// Install an APK from this computer (replacing an older version).
+    pub async fn install_apk(&self, apk: &std::path::Path) -> Result<String> {
+        let ext = apk.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ext != "apk" {
+            bail!("只能装 .apk 文件（.apks / .xapk 先解压出里面的 apk）");
+        }
+        let out = adb::run_serial(&self.serial, &["install", "-r", &apk.to_string_lossy()]).await;
+        match out {
+            Ok(o) if o.contains("Success") => Ok(o),
+            Ok(o) => bail!("{}", install_error(&o)),
+            Err(e) => bail!("{}", install_error(&format!("{e:#}"))),
+        }
+    }
+
+    /// Uninstall an app the user installed.
+    pub async fn uninstall(&self, package: &str) -> Result<()> {
+        check_package(package)?;
+        let out = adb::run_serial(&self.serial, &["uninstall", package]).await.unwrap_or_else(|e| format!("{e:#}"));
+        if !out.contains("Success") {
+            let code = out.split("Failure [").nth(1).and_then(|r| r.split([']', ':']).next()).unwrap_or("").trim().to_string();
+            bail!(
+                "卸载失败：{}",
+                match code.as_str() {
+                    "DELETE_FAILED_INTERNAL_ERROR" | "DELETE_FAILED_ABORTED" => "手机上找不到它，或者它是系统 App".to_string(),
+                    "DELETE_FAILED_DEVICE_POLICY_MANAGER" => "它是设备管理器：先在手机「设置 → 安全 → 设备管理应用」里取消".to_string(),
+                    "DELETE_FAILED_USER_RESTRICTED" => "手机不允许卸载（家长控制或企业管理）".to_string(),
+                    "" => out.lines().last().unwrap_or("").trim().to_string(),
+                    c => c.to_string(),
+                }
+            );
+        }
+        Ok(())
+    }
+
+    /// The phone's global HTTP proxy: `Some("host:port")` sets it, `None` turns it off.
+    pub async fn set_proxy(&self, proxy: Option<&str>) -> Result<()> {
+        self.set_proxy_raw(proxy).await.map_err(|e| {
+            let m = format!("{e:#}");
+            if m.contains("WRITE_SECURE_SETTINGS") || m.contains("SecurityException") {
+                anyhow!("手机不让电脑改系统设置。小米 / 红米：开发者选项里打开「USB 调试（安全设置）」；OPPO / 一加 / 真我：打开「禁止权限监控」；vivo：打开「USB 安全操作」。改完重新插一次 USB 线再试")
+            } else {
+                e
+            }
+        })
+    }
+
+    async fn set_proxy_raw(&self, proxy: Option<&str>) -> Result<()> {
+        match proxy {
+            Some(p) => {
+                if !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':') {
+                    bail!("bad proxy {p:?}");
+                }
+                self.shell(&format!("settings put global http_proxy {p}")).await?;
+            }
+            // `:0` is how Android spells "no proxy"; the delete clears what some ROMs keep.
+            None => {
+                self.shell("settings put global http_proxy :0; settings delete global global_http_proxy_host; settings delete global global_http_proxy_port; true").await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 电源键 (a long press opens the power menu).
+    pub async fn power(&self, long: bool) -> Result<()> {
+        self.shell(if long { "input keyevent --longpress 26" } else { "input keyevent 26" }).await.map(|_| ())
+    }
+}
+
+/// adb install's failure codes in words.
+pub fn install_error(o: &str) -> String {
+    let code = o.split(|c: char| !(c.is_ascii_uppercase() || c == '_')).find(|w| w.starts_with("INSTALL_")).unwrap_or("");
+    match code {
+        "INSTALL_FAILED_INSUFFICIENT_STORAGE" => "手机空间不够".into(),
+        "INSTALL_FAILED_UPDATE_INCOMPATIBLE" => "手机上已有签名不同的同名 App：先卸载它再装".into(),
+        "INSTALL_FAILED_VERSION_DOWNGRADE" => "手机上的版本更新：要装旧版先卸载".into(),
+        "INSTALL_FAILED_NO_MATCHING_ABIS" => "这个安装包不支持这部手机的处理器".into(),
+        "INSTALL_FAILED_OLDER_SDK" => "这个 App 要求更新的 Android 版本".into(),
+        "INSTALL_FAILED_USER_RESTRICTED" | "INSTALL_FAILED_ABORTED" => "手机拒绝了安装：在手机上允许「通过 USB 安装应用」（小米、OPPO、vivo 在开发者选项里），或者在弹窗里点允许".into(),
+        "INSTALL_PARSE_FAILED_NOT_APK" | "INSTALL_PARSE_FAILED_NO_CERTIFICATES" => "这不是一个完整的安装包".into(),
+        "" => o.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("安装失败").trim().to_string(),
+        c => format!("安装失败（{c}）"),
+    }
+}
+
+/// One entry of a phone folder (the 手机 → 电脑 browser).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneEntry {
+    pub path: String,
+    pub name: String,
+    pub dir: bool,
+    /// Bytes (files only; folders are sized when copied).
+    pub size: u64,
+    /// Seconds since the epoch.
+    pub modified: i64,
+    /// image | video | doc | folder
+    pub kind: String,
+}
+
+/// A phone path quoted for `sh` ('…' with embedded quotes escaped).
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Paths Loop may read from: shared storage only, no climbing out of it.
+pub fn check_phone_path(p: &str) -> Result<()> {
+    if !(p == "/sdcard" || p.starts_with("/sdcard/")) || p.split('/').any(|x| x == "..") || p.contains('\n') {
+        bail!("只能浏览 /sdcard 下的文件");
+    }
+    Ok(())
+}
+
+/// `find` output lines `type|size|mtime|path` → entries, folders first, then by name.
+pub fn parse_entries(out: &str) -> Vec<PhoneEntry> {
+    let mut v: Vec<PhoneEntry> = out
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(4, '|');
+            let ty = p.next()?.trim();
+            let size: u64 = p.next()?.trim().parse().ok()?;
+            let modified: i64 = p.next()?.trim().parse().ok()?;
+            let path = p.next()?.replace("//", "/");
+            let name = path.trim_end_matches('/').rsplit('/').next()?.to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let dir = ty.contains("directory");
+            if !dir && !ty.contains("regular") {
+                return None; // links, sockets…
+            }
+            Some(PhoneEntry { kind: if dir { "folder".into() } else { file_kind(&name).into() }, size: if dir { 0 } else { size }, path, name, dir, modified })
+        })
+        .collect();
+    v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    v
+}
+
+impl Device {
+    /// What is in a folder on the phone (hidden entries included; the UI hides them).
+    pub async fn list_dir(&self, dir: &str) -> Result<Vec<PhoneEntry>> {
+        let dir = dir.trim_end_matches('/');
+        let dir = if dir.is_empty() { "/sdcard" } else { dir };
+        check_phone_path(dir)?;
+        // The trailing slash makes find enter /sdcard, which is a symlink.
+        let q = sh_quote(&format!("{dir}/"));
+        let out = self.shell(&format!("[ -d {q} ] || echo NOTDIR; find {q} -mindepth 1 -maxdepth 1 -exec stat -c '%F|%s|%Y|%n' {{}} + 2>/dev/null")).await?;
+        if out.lines().next().map(|l| l.trim() == "NOTDIR").unwrap_or(false) {
+            bail!("手机上没有这个文件夹了");
+        }
+        Ok(parse_entries(&out))
+    }
+
+    /// Total bytes and number of files under `path` (a file: its own size, 1).
+    pub async fn tree_size(&self, path: &str) -> Result<(u64, u32)> {
+        check_phone_path(path)?;
+        let q = sh_quote(path);
+        let out = self.shell(&format!("if [ -d {q} ]; then find {q}/ -type f -exec stat -c %s {{}} + 2>/dev/null; else stat -c %s {q} 2>/dev/null; fi")).await?;
+        let sizes: Vec<u64> = out.lines().filter_map(|l| l.trim().parse().ok()).collect();
+        Ok((sizes.iter().sum(), sizes.len() as u32))
+    }
+}
+
 #[cfg(test)]
 mod file_tests {
     use super::*;
+
+    #[test]
+    fn install_errors_in_words() {
+        assert_eq!(install_error("Performing Streamed Install\nadb: failed to install x.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]"), install_error("Failure [INSTALL_FAILED_ABORTED: User rejected permissions]"));
+        assert!(install_error("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package x signatures do not match]").contains("先卸载"));
+        assert_eq!(install_error("Failure [INSTALL_FAILED_FOO]"), "安装失败（INSTALL_FAILED_FOO）");
+    }
+
+    #[test]
+    fn folder_listing() {
+        let out = "directory|3452|1700000000|/sdcard//DCIM\nregular file|120|1700000100|/sdcard//b 报价'单.pdf\nregular file|9|1700000200|/sdcard//.hidden\nsymbolic link|7|1|/sdcard//lnk\ndirectory|0|1|/sdcard//Android\n";
+        let e = parse_entries(out);
+        let names: Vec<_> = e.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["Android", "DCIM", ".hidden", "b 报价'单.pdf"]);
+        assert!(e[1].dir && e[1].size == 0 && e[1].kind == "folder");
+        assert_eq!(e[3].path, "/sdcard/b 报价'单.pdf");
+        assert_eq!(e[3].kind, "doc");
+        assert_eq!(sh_quote("a'b"), "'a'\\''b'");
+        assert!(check_phone_path("/sdcard").is_ok() && check_phone_path("/sdcard/DCIM/x y").is_ok());
+        assert!(check_phone_path("/sdcard/../data").is_err() && check_phone_path("/data").is_err() && check_phone_path("/sdcardx").is_err());
+    }
     #[test]
     fn kinds_and_names() {
         assert_eq!(file_kind("a.JPG"), "image");

@@ -28,7 +28,7 @@ async fn main() -> anyhow::Result<()> {
     }
     if what == "adb" || what == "all" {
         let t = Tunnels::default();
-        match t.ensure(&c, &code).await {
+        match t.ensure(&c, &code, None).await {
             Ok(serial) => {
                 println!("adb OK: {serial}");
                 let out = loop_device::adb::run_serial(&serial, &["shell", "getprop ro.product.model; getprop ro.build.version.release; wm size"]).await;

@@ -152,13 +152,20 @@ mod tests {
 
 pub mod sidecar {
     //! JSON-RPC 2.0 over stdio to the `loop-agent` process (one JSON object per line).
+    //!
+    //! Both ways: Loop calls the model process (`chat`, `reply`, …), and while it works on a
+    //! call the model process may call back into Loop (`tool` — the 对话 model reading an
+    //! account's persona, saving a memory). Those requests are answered by the [`Host`].
     use super::*;
     use std::collections::HashMap;
 
     type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<serde_json::Value>>>>>;
 
+    /// Answers the model process's own requests: (method, params) → result.
+    pub type Host = Arc<dyn Fn(String, serde_json::Value) -> BoxFut<'static, Result<serde_json::Value>> + Send + Sync>;
+
     pub struct Sidecar {
-        stdin: Mutex<ChildStdin>,
+        stdin: Arc<Mutex<ChildStdin>>,
         pending: Pending,
         next: AtomicU64,
         /// Set when the process's stdout closes (it exited or crashed).
@@ -169,6 +176,11 @@ pub mod sidecar {
     impl Sidecar {
         /// `program` + `args`, e.g. `bun agent/src/main.ts` in development or the compiled binary.
         pub async fn spawn(program: PathBuf, args: Vec<String>, envs: Vec<(String, String)>) -> Result<Arc<Sidecar>> {
+            Self::spawn_with_host(program, args, envs, None).await
+        }
+
+        /// Like [`Sidecar::spawn`], answering the process's requests with `host`.
+        pub async fn spawn_with_host(program: PathBuf, args: Vec<String>, envs: Vec<(String, String)>, host: Option<Host>) -> Result<Arc<Sidecar>> {
             #[allow(unused_mut)]
             let mut cmd = Command::new(&program);
             #[cfg(windows)]
@@ -184,8 +196,9 @@ pub mod sidecar {
                 .kill_on_drop(true)
                 .spawn()
                 .with_context(|| format!("spawn agent {}", program.display()))?;
-            let stdin = child.stdin.take().context("agent stdin")?;
+            let stdin = Arc::new(Mutex::new(child.stdin.take().context("agent stdin")?));
             let stdout = child.stdout.take().context("agent stdout")?;
+            let writer = stdin.clone();
             let pending: Pending = Arc::default();
             let p = pending.clone();
             let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -197,6 +210,26 @@ pub mod sidecar {
                         log::warn!("agent: non-json line: {line}");
                         continue;
                     };
+                    // A request from the model process (it has a method): answer it.
+                    if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
+                        let id = msg.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                        let params = msg.get("params").cloned().unwrap_or(serde_json::Value::Null);
+                        let (host, w, method) = (host.clone(), writer.clone(), method.to_string());
+                        tokio::spawn(async move {
+                            let res = match host {
+                                Some(h) => h(method.clone(), params).await,
+                                None => Err(anyhow!("Loop 没有提供 {method}")),
+                            };
+                            let out = match res {
+                                Ok(r) => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+                                Err(e) => serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": format!("{e:#}") } }),
+                            };
+                            let mut w = w.lock().await;
+                            let _ = w.write_all(format!("{out}\n").as_bytes()).await;
+                            let _ = w.flush().await;
+                        });
+                        continue;
+                    }
                     let Some(id) = msg.get("id").and_then(|v| v.as_u64()) else { continue };
                     let res = match msg.get("error") {
                         Some(e) => Err(anyhow!("agent error: {}", e.get("message").and_then(|m| m.as_str()).unwrap_or("?"))),
@@ -213,7 +246,7 @@ pub mod sidecar {
                     let _ = tx.send(Err(anyhow!("agent process exited")));
                 }
             });
-            Ok(Arc::new(Sidecar { stdin: Mutex::new(stdin), pending, next: AtomicU64::new(1), dead, _child: child }))
+            Ok(Arc::new(Sidecar { stdin, pending, next: AtomicU64::new(1), dead, _child: child }))
         }
 
         pub fn is_dead(&self) -> bool {

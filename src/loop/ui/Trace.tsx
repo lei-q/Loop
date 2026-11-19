@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { loop, TraceStep } from "../api";
 import type { Ctx } from "../LoopApp";
+import { Dropdown } from "./Dropdown";
 
 const METHOD: Record<string, string> = { auto: "自动", vision: "看屏幕", ai: "Loop 写", human: "你" };
 const REASONS: [string, string][] = [["wrong_place", "点错了位置"], ["misread", "理解错了内容"], ["not_like_me", "回复不像这个人"], ["should_not", "不该做这一步"]];
@@ -54,9 +55,7 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
           </div>
           {flagging === s.seq && (
             <div className="row2" style={{ padding: "4px 0 12px 108px", flexWrap: "wrap" }}>
-              <select value={reason} onChange={(e) => setReason(e.target.value)}>
-                {REASONS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-              </select>
+              <Dropdown size="sm" value={reason} onChange={setReason} items={REASONS.map(([k, l]) => ({ value: k, label: l }))} />
               <input placeholder="说一句（可选）" value={note} onChange={(e) => setNote(e.target.value)} style={{ flex: 1 }} />
               <button className="btn sm pri" onClick={() => submit(s.seq)}>记下</button>
             </div>

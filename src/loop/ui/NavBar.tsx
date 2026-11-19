@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { control, KEY } from "../../lib/api";
 import { cloudSdk } from "./CloudScreen";
+import { loop } from "../api";
 
 /**
  * While a phone is taken over:
- * - a toolbar with 返回 / 主页 / 多任务 (and volume),
+ * - a toolbar with 返回 / 主页 / 多任务 (and volume, 电源),
  * - typing goes to the phone: letters and IME results (中文 included) are sent as text,
  *   Backspace / Enter / arrows / Tab / Esc as keys. ⌘C / ⌘V stay the clipboard shortcuts.
  *
@@ -50,6 +51,7 @@ const I = {
   recents: <><rect x="4" y="4" width="12" height="12" rx="2" /><path d="M7 8h6M7 12h4" /></>,
   volUp: <><path d="M3.5 8h3l4-3.5v11L6.5 12h-3z" /><path d="M14 7.5a3.5 3.5 0 0 1 0 5M16.2 5.5a6.5 6.5 0 0 1 0 9" /></>,
   volDown: <><path d="M3.5 8h3l4-3.5v11L6.5 12h-3z" /><path d="M14 8.5a2 2 0 0 1 0 3" /></>,
+  power: <><path d="M10 3.5V10" /><path d="M6.2 5.8a5.5 5.5 0 1 0 7.6 0" /></>,
   kb: <><rect x="2.5" y="5.5" width="15" height="9" rx="1.6" /><path d="M5.5 8.5h1M8.5 8.5h1M11.5 8.5h1M14.5 8.5h0M6.5 11.5h7" /></>,
 };
 
@@ -70,6 +72,9 @@ export function NavBar({ target, typing, setTyping }: { target: NavTarget; typin
       <span className="sep" />
       {b("音量 −", I.volDown, () => vol(target, false))}
       {b("音量 +", I.volUp, () => vol(target, true))}
+      <button className="navb" title="电源键：亮屏 / 锁屏（右键 = 长按，打开关机菜单）" onMouseDown={(e) => e.preventDefault()}
+        onClick={() => loop.phonePower(target.serial).catch(() => {})}
+        onContextMenu={(e) => { e.preventDefault(); loop.phonePower(target.serial, true).catch(() => {}); }}><Ico d={I.power} /></button>
       {!target.cloud && <>
         <span className="sep" />
         {b(typing ? "键盘输入中：打字直接进手机（点这里停止）" : "用电脑键盘打字到手机", I.kb, () => setTyping(!typing), typing)}

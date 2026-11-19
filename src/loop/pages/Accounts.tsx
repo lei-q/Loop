@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AccountDetail, AccountView, ago, fans, hhmm, loop, signed, skillTitle, STATUS } from "../api";
 import type { Ctx } from "../LoopApp";
+import { Dropdown } from "../ui/Dropdown";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
@@ -238,6 +239,13 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
   const [name, setName] = useState(d.persona?.name ?? "");
   const [voice, setVoice] = useState(d.persona?.voice ?? "");
   const [rules, setRules] = useState<string>((d.persona?.rules ?? []).join("；"));
+  const [bio, setBio] = useState<string>(d.persona?.bio ?? "");
+  const [goal, setGoal] = useState<string>(d.persona?.goal ?? "");
+  // Loop may have changed it in 对话: show what is saved now.
+  useEffect(() => {
+    setName(d.persona?.name ?? ""); setVoice(d.persona?.voice ?? ""); setRules((d.persona?.rules ?? []).join("；"));
+    setBio(d.persona?.bio ?? ""); setGoal(d.persona?.goal ?? "");
+  }, [JSON.stringify(d.persona)]);
   const [add, setAdd] = useState("");
   const [kind, setKind] = useState("rule");
   return (
@@ -248,7 +256,9 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
           <label>名字<input value={name} onChange={(e) => setName(e.target.value)} /></label>
           <label>一句话性格<input value={voice} onChange={(e) => setVoice(e.target.value)} placeholder="比如：记录孩子和生活的日常，语气温柔随和" /></label>
           <label>底线（用；分开）<input value={rules} onChange={(e) => setRules(e.target.value)} placeholder="比如：不露脸；10 万粉前不接商单" /></label>
-          <div><button className="btn pri" onClick={async () => { await loop.setPersona(a.id, name, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean)); ctx.toast("人设已保存"); reload(); }}>保存</button></div>
+          <label>目标<input value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="比如：半年做到 1 万粉，接母婴好物推广" /></label>
+          <label>人物背景<textarea className="bio" value={bio} onChange={(e) => setBio(e.target.value)} placeholder="她是谁、住在哪、做什么、有什么故事。回评论、写文案时都会参考。也可以在「对话」里说「给 @账号 写一份人物背景」" /></label>
+          <div><button className="btn pri" onClick={async () => { await loop.setPersona(a.id, name, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean), bio, goal); ctx.toast("人设已保存"); reload(); }}>保存</button></div>
         </div>
       </div>
       <div className="card mem" style={{ padding: "14px 16px" }}>
@@ -262,7 +272,7 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
         ))}
         {d.memories.length === 0 && <div className="dim">还没有。确认或改回复、在操作轨迹里标「这一步不对」都会让它记住。</div>}
         <div className="row2" style={{ marginTop: 10 }}>
-          <select value={kind} onChange={(e) => setKind(e.target.value)}><option value="rule">规矩</option><option value="audience">观众</option><option value="lesson">教训</option></select>
+          <Dropdown size="sm" value={kind} onChange={setKind} items={[{ value: "rule", label: "规矩" }, { value: "audience", label: "观众" }, { value: "lesson", label: "教训" }]} />
           <input style={{ flex: 1 }} value={add} onChange={(e) => setAdd(e.target.value)} placeholder="告诉它一件事" />
           <button className="btn sm" disabled={!add.trim()} onClick={async () => { await loop.addMemory(a.id, kind, add.trim()); setAdd(""); reload(); }}>记下</button>
         </div>

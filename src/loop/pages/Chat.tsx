@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ago, AiSkill, ChatAction, fans, hhmm, loop, Mention, MessageMeta, MessageView, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { ago, AiSkill, ChatAction, ChatChange, fans, hhmm, loop, Mention, MessageMeta, MessageView, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
@@ -71,6 +71,8 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
   };
 
   const cur = threads.find((t) => t.id === sel);
+  // Accounts and phones, highlighted where Loop names them.
+  const atNames = [...(data?.accounts ?? []).map((a) => a.handle), ...ctx.phones.map((p) => p.name)];
   const need = (data?.asks.length ?? 0) + (data?.drafts.length ?? 0);
   const QR = sel === TODAY
     ? ["今天各个号怎么样？", "哪条笔记表现最好？", "帮我每 2 小时回一次评论"]
@@ -114,14 +116,16 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
               <span className="who">{m.role === "user" ? "你" : <Logo size={16} />}</span>
               <div className="bb">
                 {m.role === "user" && <MetaChips meta={m.meta} />}
-                {m.role === "user" ? m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}>{l}</p>) : <Markdown text={m.text} />}
+                {m.role === "loop" && m.steps && m.steps.length > 0 && <Steps steps={m.steps} />}
+                {m.role === "user" ? m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}><Mentioned text={l} names={m.meta?.mentions ?? []} /></p>) : <Markdown text={m.text} names={atNames} />}
+                {m.role === "loop" && m.changes && m.changes.length > 0 && <Changes ctx={ctx} m={m} onUndone={() => reload(sel)} />}
                 {m.action && <ActionBtn a={m.action} onClick={() => act(m)} />}
               </div>
             </div>
           ))}
           {waiting.map((p) => (
             <div key={p.at}>
-              <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}>{p.text}</p>}</div></div>
+              <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}><Mentioned text={p.text} names={p.meta?.mentions ?? []} /></p>}</div></div>
               <div className="msg a" style={{ marginTop: 20 }}><span className="who"><Logo size={16} /></span><div className="bb"><span className="typing"><i /><i /><i /></span></div></div>
             </div>
           ))}
@@ -138,6 +142,74 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>这个话题里的对话会一起删除，不能恢复。已经交给 Loop 的事不受影响。</p>
         </Sheet>
       )}
+    </div>
+  );
+}
+
+/** 「@」ed names in a message, highlighted. */
+function Mentioned({ text, names }: { text: string; names: string[] }) {
+  const ns = [...new Set(names.filter(Boolean).map((n) => `@${n.replace(/^@/, "")}`))].sort((a, b) => b.length - a.length);
+  if (!ns.length) return <>{text}</>;
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${ns.map(esc).join("|")})`, "g"));
+  return <>{parts.map((p, i) => (ns.includes(p) ? <span key={i} className="at">{p}</span> : p))}</>;
+}
+
+/** What Loop looked up on the way to the answer (its tool calls), folded to one line. */
+function Steps({ steps }: { steps: string[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`steps ${open ? "open" : ""}`} onClick={() => setOpen(!open)} title={open ? "收起" : "展开"}>
+      <span className="steps-ic">⌕</span>
+      {open ? <div className="steps-l">{steps.map((x, i) => <div key={i}>{x}</div>)}</div> : <span className="steps-1">{steps.length > 1 ? `${steps[0]} 等 ${steps.length} 步` : steps[0]}</span>}
+      <span className="steps-car">{open ? "⌃" : "⌄"}</span>
+    </div>
+  );
+}
+
+const FIELDS: [string, string][] = [["name", "名字"], ["voice", "一句话性格"], ["rules", "底线"], ["goal", "目标"], ["bio", "人物背景"]];
+const show = (v: any) => (Array.isArray(v) ? v.join("；") : String(v ?? "")).trim();
+
+/** What Loop changed by itself (人设, 记忆): already saved, each with 撤销. */
+function Changes({ ctx, m, onUndone }: { ctx: Ctx; m: MessageView; onUndone: () => void }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const undo = async (i: number) => {
+    try {
+      const l = await loop.chatUndo(m.id, i);
+      ctx.toast(`已撤销：${l}`);
+      ctx.refresh();
+      onUndone();
+    } catch (e) {
+      ctx.toast(String(e), true);
+    }
+  };
+  return (
+    <div className="chg">
+      {(m.changes ?? []).map((c: ChatChange, i) => {
+        const diff = c.kind === "persona" ? FIELDS.filter(([k]) => show(c.before?.[k]) !== show(c.after?.[k])) : [];
+        return (
+          <div key={i} className={`chg-it ${c.undone ? "undone" : ""}`}>
+            <div className="chg-h">
+              <span className="chg-ic">{c.undone ? "↺" : "✓"}</span>
+              <span className="chg-l">{c.label}{c.undone && <span className="dim">（已撤销）</span>}</span>
+              {diff.length > 0 && <button className="btn sm gh" onClick={() => setOpen(open === i ? null : i)}>{open === i ? "收起" : "看看改了什么"}</button>}
+              <button className="btn sm gh" onClick={() => ctx.go({ page: "acct", id: c.accountId })}>去看人设</button>
+              {!c.undone && <button className="btn sm gh" onClick={() => undo(i)}>撤销</button>}
+            </div>
+            {open === i && (
+              <div className="chg-d">
+                {diff.map(([k, l]) => (
+                  <div key={k} className="chg-f">
+                    <b>{l}</b>
+                    {show(c.before?.[k]) && <div className="chg-old">{show(c.before?.[k])}</div>}
+                    <div className="chg-new">{show(c.after?.[k]) || <span className="dim">（清空）</span>}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -175,6 +247,7 @@ function Composer({ ctx, data, input, text, send }: {
   const [all, setAll] = useState<AiSkill[]>([]);
   const [pop, setPop] = useState<Pop | null>(null);
   const alive = useRef(true);
+  const hl = useRef<HTMLDivElement>(null);
   useEffect(() => { loop.chatSkills().then(setAll).catch(() => setAll([])); return () => { alive.current = false; }; }, []);
 
   const mentionText = (m: Mention) => `@${m.label.replace(/^@/, "")}`;
@@ -229,10 +302,23 @@ function Composer({ ctx, data, input, text, send }: {
     const picked = Array.isArray(r) ? r : [r];
     setFiles((xs) => [...xs, ...picked.filter((f) => !xs.includes(f))].slice(0, 10));
   };
+  // Every phone and account by its「@」text: typed by hand counts as much as picked.
+  const known: Mention[] = [
+    ...(data?.accounts ?? []).map((a) => ({ kind: "account" as const, id: a.id, label: a.handle })),
+    ...ctx.phones.map((p) => ({ kind: "phone" as const, id: p.id, label: p.name })),
+  ];
+  const inText = (t: string) => {
+    const out: Mention[] = [];
+    for (const m of [...mentions, ...known]) {
+      if (t.includes(mentionText(m)) && !out.some((x) => x.kind === m.kind && x.id === m.id) && !out.some((x) => mentionText(x) === mentionText(m))) out.push(m);
+    }
+    return out;
+  };
+  const marked = inText(text).map(mentionText);
   const submit = () => {
     if (!text.trim() && !files.length) return;
-    // Only the mentions still in the text count.
-    const kept = mentions.filter((m) => text.includes(mentionText(m)));
+    // Only the mentions still in the text count (picked or typed).
+    const kept = inText(text);
     const sent = { mentions: kept, skills, files };
     setMentions([]); setSkills([]); setFiles([]); setPop(null);
     send(text, { mentions: kept, skills: skills.map((k) => ({ id: k.id, name: k.name })), files }).then((r) => {
@@ -273,11 +359,16 @@ function Composer({ ctx, data, input, text, send }: {
           {files.map((f) => <span key={f} className="cchip" title={f}>📎 {name(f)}<button onClick={() => setFiles(files.filter((x) => x !== f))}>✕</button></span>)}
         </div>
       )}
-      <textarea ref={input} value={text} placeholder="说你想要的结果，比如「每天下午帮 @树语 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能"
-        onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
-        onClick={(e) => detect(text, e.currentTarget.selectionStart)}
-        onBlur={() => setTimeout(() => setPop(null), 120)}
-        onKeyDown={key} />
+      <div className="cin">
+        {/* Same text behind the box, with the「@」names marked: they show through. */}
+        <div className="cin-hl" ref={hl} aria-hidden><Mentioned text={text} names={marked} />{"\n"}</div>
+        <textarea ref={input} value={text} placeholder="说你想要的结果，比如「每天下午帮 @树语 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能"
+          onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
+          onClick={(e) => detect(text, e.currentTarget.selectionStart)}
+          onScroll={(e) => { if (hl.current) hl.current.scrollTop = e.currentTarget.scrollTop; }}
+          onBlur={() => setTimeout(() => setPop(null), 120)}
+          onKeyDown={key} />
+      </div>
       <div className="bt">
         <button className="btn sm gh" title="点名手机或账号" onClick={() => typeAtCaret("@")}>@ 点名</button>
         <button className="btn sm gh" title="给模型选技能" onClick={() => typeAtCaret("/")}>/ 技能</button>

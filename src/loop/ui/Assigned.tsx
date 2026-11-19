@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Assigned, hhmm, JobTask, loop, RunTask, schedText, SkillCard, skillTitle, TRUST } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Sheet } from "./Sheet";
+import { Dropdown } from "./Dropdown";
 
 const day = (t: number) => {
   const d = new Date(t), now = new Date();
@@ -194,13 +195,9 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
         <div className="asg-plan">
           <span className="dim">排一次</span>
           {!accountId && (
-            <select value={planAcct} onChange={(e) => setPlanAcct(e.target.value)}>
-              {accts.map((x) => <option key={x.id} value={x.id}>{x.handle}</option>)}
-            </select>
+            <Dropdown size="sm" value={planAcct} onChange={setPlanAcct} placeholder="哪个号" items={accts.map((x) => ({ value: x.id, label: x.handle }))} />
           )}
-          <select value={planSkill} onChange={(e) => setPlanSkill(e.target.value)}>
-            {plannable.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
-          </select>
+          <Dropdown size="sm" value={planSkill} onChange={setPlanSkill} placeholder="做什么" items={plannable.map((s) => ({ value: s.id, label: s.title }))} />
           <WhenPicker label="什么时候" now onPick={(t) => planAcct && planSkill
             ? act(() => loop.planRun(planAcct, planSkill, t), t <= Date.now() + 60000 ? `${skillTitle(planSkill)} 马上开始` : `已排在 ${day(t)}`)
             : ctx.toast(planAcct ? "先选一件事" : "这部手机上还没有账号", true)} />

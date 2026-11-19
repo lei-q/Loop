@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { loop } from "../api";
 import type { Ctx } from "../LoopApp";
+import { Dropdown } from "../ui/Dropdown";
 
 /** 首次使用 (MVP flow 1): 选区域 → 登录账号 → 告诉 Loop 想要什么. */
 export function FirstRun({ ctx }: { ctx: Ctx }) {
@@ -26,7 +27,7 @@ export function FirstRun({ ctx }: { ctx: Ctx }) {
       <div className="steps3">
         <div className="card"><div className="n">1</div><b>选手机和区域</b>
           <div className="form" style={{ marginTop: 10 }}>
-            <select value={serial} onChange={(e) => setSerial(e.target.value)}>{devices.map((d) => <option key={d.serial} value={d.serial}>{d.model ?? d.serial}</option>)}</select>
+            <Dropdown value={serial} onChange={setSerial} placeholder="先连上一部手机" items={devices.map((d) => ({ value: d.serial, label: d.model ?? d.serial, note: d.model ? d.serial : undefined }))} />
             <div className="seg"><button className={region === "cn" ? "on" : ""} onClick={() => setRegion("cn")}>国内</button><button className={region === "gl" ? "on" : ""} onClick={() => setRegion("gl")}>海外</button></div>
             <span className="dim" style={{ fontSize: 11 }}>区域选定后不能改</span>
           </div>

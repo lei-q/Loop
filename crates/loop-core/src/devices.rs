@@ -128,9 +128,12 @@ impl Store {
     }
 
     pub fn persona_json(&self, persona_id: &str) -> Result<serde_json::Value> {
-        let (name, voice, rules): (String, String, String) =
-            self.conn().query_row("SELECT name, voice, rules FROM persona WHERE id=?1", params![persona_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(serde_json::json!({ "id": persona_id, "name": name, "voice": voice, "rules": serde_json::from_str::<serde_json::Value>(&rules).unwrap_or_default() }))
+        let (name, voice, rules, bio): (String, String, String, String) = self.conn().query_row(
+            "SELECT name, voice, rules, bio FROM persona WHERE id=?1",
+            params![persona_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        Ok(serde_json::json!({ "id": persona_id, "name": name, "voice": voice, "rules": serde_json::from_str::<serde_json::Value>(&rules).unwrap_or_default(), "bio": bio }))
     }
 
     pub fn draft_kind(&self, draft_id: &str) -> Result<String> {
@@ -183,14 +186,21 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Give a dev account its own persona (name, voice, bottom lines).
-    pub fn set_persona(&self, account_id: &str, name: &str, voice: &str, rules: &[String]) -> Result<()> {
+    /// Give an account its own persona (name, voice, bottom lines; 人物背景 when `bio` is
+    /// given, else the one it had).
+    pub fn set_persona(&self, account_id: &str, name: &str, voice: &str, rules: &[String], bio: Option<&str>) -> Result<()> {
         let pid = format!("p_{account_id}");
         let c = self.conn();
+        let bio = match bio {
+            Some(b) => b.trim().to_string(),
+            None => c
+                .query_row("SELECT p.bio FROM account a JOIN persona p ON p.id = a.persona_id WHERE a.id=?1", params![account_id], |r| r.get(0))
+                .unwrap_or_default(),
+        };
         c.execute(
-            "INSERT INTO persona(id, name, voice, rules) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name=?2, voice=?3, rules=?4",
-            params![pid, name, voice, serde_json::to_string(rules)?],
+            "INSERT INTO persona(id, name, voice, rules, bio) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET name=?2, voice=?3, rules=?4, bio=?5",
+            params![pid, name, voice, serde_json::to_string(rules)?, bio],
         )?;
         let n = c.execute("UPDATE account SET persona_id=?2 WHERE id=?1", params![account_id, pid])?;
         anyhow::ensure!(n == 1, "no account {account_id}");

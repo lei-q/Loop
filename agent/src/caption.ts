@@ -8,7 +8,7 @@ import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
 
 export interface CaptionRequest {
-  persona: { name: string; voice: string; rules: string[] };
+  persona: { name: string; voice: string; rules: string[]; bio?: string };
   account: { handle: string; goal?: string };
   rules: string[];
   memories: string[];
@@ -41,6 +41,7 @@ export function buildCaptionPrompt(r: CaptionRequest): string {
   const lines: string[] = [];
   lines.push(`创作者：${r.persona.name}（${r.account.handle}）`);
   if (r.persona.voice) lines.push(`性格语气：${r.persona.voice}`);
+  if (r.persona.bio?.trim()) lines.push(`人物背景（说话要符合这个人，但不要主动透露细节）：${r.persona.bio.trim().slice(0, 1500)}`);
   if (r.account.goal) lines.push(`账号目标：${r.account.goal}`);
   const rules = [...r.persona.rules, ...r.rules];
   if (rules.length) lines.push(`底线和规矩：\n${rules.map((x) => `- ${x}`).join("\n")}`);

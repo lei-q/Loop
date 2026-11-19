@@ -103,6 +103,7 @@ pub struct Engine {
     pub agent: Arc<AgentSlot>,
     pub stop: Arc<AtomicBool>,
     pub paths: Paths,
+    pub mirrors: Arc<SessionManager>,
 }
 
 /// Where the repo (skills/, agent/) is: `LOOP_HOME`, or found by walking up from the
@@ -127,6 +128,7 @@ impl Engine {
     pub fn start(store: Arc<Store>, mirrors: Arc<SessionManager>, paths: Paths) -> Arc<Engine> {
         log::info!("skills {} · settings {} · agent {}", paths.skills.display(), paths.settings.display(), paths.agent.0.display());
         let m = mirrors.clone();
+        let mirrors_kept = mirrors.clone();
         let phones: PhoneFactory = Arc::new(move |endpoint: &str| {
             let serial = endpoint.split_once(':').map(|(_, s)| s).unwrap_or(endpoint);
             Box::new(Device::new(serial, m.clone())) as Box<dyn Phone>
@@ -135,7 +137,7 @@ impl Engine {
         let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: None, ..Default::default() };
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -190,20 +192,42 @@ impl Engine {
         })
     }
 
-    /// Bring every cloud phone's tunnel up (or back up) and point its phone row at the
-    /// current adb serial `127.0.0.1:<port>`.
+    /// Bring every cloud phone's tunnel up (or back up: a session that ran out of time is
+    /// replaced by a new one) and point its phone row at the current adb serial
+    /// `127.0.0.1:<port>`. When the port had to change, the old adb connection and mirror are
+    /// dropped and the UI is told, so nothing keeps using the dead serial.
     pub async fn ensure_cloud_phones(&self) {
-        let rows: Vec<(String, String)> = loop_core::view::cloud_phones(&self.store).unwrap_or_default();
+        let rows = loop_core::view::cloud_phones(&self.store).unwrap_or_default();
         if rows.is_empty() {
             return;
         }
         let Ok(client) = self.vmaos() else { return };
-        for (phone_id, code) in rows {
-            match self.tunnels.ensure(&client, &code).await {
+        for p in rows {
+            let prefer = p.serial.as_deref().and_then(|s| s.strip_prefix("127.0.0.1:")).and_then(|x| x.parse().ok());
+            match self.tunnels.ensure(&client, &p.code, prefer).await {
                 Ok(serial) => {
-                    let _ = loop_core::view::set_phone_serial(&self.store, &phone_id, &serial);
+                    if p.serial.as_deref() == Some(serial.as_str()) {
+                        if !p.online {
+                            let _ = loop_core::view::set_phone_serial(&self.store, &p.id, &serial);
+                            self.orch.notify("phone_connected", &p.id, serial);
+                        }
+                        continue;
+                    }
+                    let _ = loop_core::view::set_phone_serial(&self.store, &p.id, &serial);
+                    if let Some(old) = p.serial.as_deref().filter(|s| s.contains(':')) {
+                        log::info!("cloud phone {}: adb {old} → {serial}", p.code);
+                        self.mirrors.stop(old);
+                        let _ = loop_device::adb::disconnect(old).await;
+                    }
+                    self.orch.notify("phone_connected", &p.id, serial);
                 }
-                Err(e) => log::warn!("cloud phone {code}: {e:#}"),
+                Err(e) => {
+                    log::warn!("cloud phone {}: {e:#}", p.code);
+                    if p.online {
+                        let _ = loop_core::view::set_phone_offline(&self.store, &p.id);
+                        self.orch.notify("phone_offline", &p.id, format!("{e:#}"));
+                    }
+                }
             }
         }
     }
@@ -214,7 +238,9 @@ impl Engine {
             Ok(d) => d.into_iter().filter(|x| x.state == "device").map(|x| x.serial).collect(),
             Err(_) => return,
         };
-        let want: Vec<String> = loop_core::view::phones(&self.store).map(|ps| ps.into_iter().map(|p| p.serial).collect()).unwrap_or_default();
+        // Cloud phones are left to ensure_cloud_phones: their port belongs to a tunnel.
+        let want: Vec<String> =
+            loop_core::view::phones(&self.store).map(|ps| ps.into_iter().filter(|p| p.cloud.is_none()).map(|p| p.serial).collect()).unwrap_or_default();
         for serial in want.into_iter().filter(|s| s.contains(':') && !online.contains(s)) {
             match loop_device::adb::connect(&serial).await {
                 Ok(_) => {
@@ -235,7 +261,18 @@ impl Engine {
             return;
         }
         let envs = vec![("LOOP_SETTINGS".to_string(), self.paths.settings.to_string_lossy().into_owned())];
-        match Sidecar::spawn(prog, args, envs).await {
+        // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
+        let (store, skills) = (self.store.clone(), self.paths.skills.clone());
+        let host: loop_core::agent::sidecar::Host = Arc::new(move |method: String, params: serde_json::Value| {
+            let (store, skills) = (store.clone(), skills.clone());
+            Box::pin(async move {
+                anyhow::ensure!(method == "tool", "unknown request {method}");
+                let name = params["name"].as_str().unwrap_or("").to_string();
+                let args = params.get("args").cloned().unwrap_or(serde_json::Value::Null);
+                tokio::task::spawn_blocking(move || loop_core::assistant::tool(&store, &skills, &name, &args)).await?
+            })
+        });
+        match Sidecar::spawn_with_host(prog, args, envs, Some(host)).await {
             Ok(s) => {
                 log::info!("model process started");
                 self.agent.set(Some(s));

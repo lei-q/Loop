@@ -18,6 +18,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0006_removed", include_str!("migrations/0006_removed.sql")),
     ("0007_transfer", include_str!("migrations/0007_transfer.sql")),
     ("0008_held_runs", include_str!("migrations/0008_held_runs.sql")),
+    ("0009_transfer_folders", include_str!("migrations/0009_transfer_folders.sql")),
+    ("0010_persona_bio", include_str!("migrations/0010_persona_bio.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

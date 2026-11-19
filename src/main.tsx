@@ -1,11 +1,11 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { isTauri } from "@tauri-apps/api/core";
-import DevApp from "./DevApp";
 import LoopApp from "./loop/LoopApp";
 
-// The old multi-device wall stays as a developer page (设置 → 开发者).
-const App = localStorage.getItem("loop-dev") === "1" ? DevApp : LoopApp;
+// The old multi-device wall stays as a developer page (设置 → 开发者). Loaded only when used:
+// its stylesheet has generic class names (.msg, .card…) that would restyle Loop's pages.
+const dev = localStorage.getItem("loop-dev") === "1";
 
 function NotInTauri() {
   return (
@@ -26,6 +26,7 @@ async function start() {
   // Dev only: `/?mock` renders the UI with sample data in a plain browser.
   const mock = !isTauri() && import.meta.env.DEV && location.search.includes("mock");
   if (mock) (await import("./loop/mock")).installMock();
+  const App = dev ? (await import("./DevApp")).default : LoopApp;
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>{isTauri() || mock ? <App /> : <NotInTauri />}</React.StrictMode>,
   );

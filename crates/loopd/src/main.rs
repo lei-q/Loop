@@ -181,7 +181,7 @@ async fn main() -> Result<()> {
             let store = open_db(flag("--db"))?;
             let (acc, name, voice) = (arg(1).context("account")?, arg(2).context("name")?, arg(3).unwrap_or(""));
             let rules: Vec<String> = arg(4).filter(|a| !a.starts_with("--")).map(|r| r.split([';', '；']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
-            store.set_persona(acc, name, voice, &rules)?;
+            store.set_persona(acc, name, voice, &rules, None)?;
             println!("persona for {acc}: {name} / {voice} / {rules:?}");
         }
         Some("serve") => serve(flag("--db"), flag("--agent"), flag("--gap"), flag("--quiet")).await?,

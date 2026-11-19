@@ -33,7 +33,30 @@ pub struct MessageView {
     pub action: Value,
     /// On the user's messages: what came with it, { skills: [name], files: [name], mentions: [label] }.
     pub meta: Value,
+    /// On Loop's: what it changed by itself ([`crate::assistant::Change`]), each undoable.
+    pub changes: Value,
+    /// On Loop's: what it looked up / did on the way, one short label each (查看 @树语 的人设…).
+    pub steps: Value,
     pub at: i64,
+}
+
+/// Loop's message column: `{action, changes, steps}`, or (older rows) the action itself.
+fn split_loop_refs(refs: Value) -> (Value, Value, Value) {
+    let new_form = refs.is_object() && refs.get("kind").is_none() && (refs.get("changes").is_some() || refs.get("steps").is_some() || refs.get("action").is_some());
+    if new_form {
+        let g = |k: &str| refs.get(k).cloned().unwrap_or(Value::Null);
+        (g("action"), g("changes"), g("steps"))
+    } else {
+        (refs, Value::Null, Value::Null)
+    }
+}
+
+/// What Loop's answer carries besides its text.
+pub fn loop_refs(action: &Value, changes: &[crate::assistant::Change], steps: &[String]) -> Value {
+    if changes.is_empty() && steps.is_empty() {
+        return action.clone();
+    }
+    json!({ "action": action, "changes": changes, "steps": steps })
 }
 
 pub fn threads(store: &Store) -> Result<Vec<ThreadView>> {
@@ -65,8 +88,13 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
         let role: String = r.get(1)?;
         let refs: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(Value::Null);
         // The same column holds Loop's proposed action, or the user's attachments ({"meta": …}).
-        let (action, meta) = if role == "user" { (Value::Null, refs.get("meta").cloned().unwrap_or(Value::Null)) } else { (refs, Value::Null) };
-        Ok(MessageView { id: r.get(0)?, role, text: r.get(2)?, action, meta, at: r.get(4)? })
+        let (action, meta, changes, steps) = if role == "user" {
+            (Value::Null, refs.get("meta").cloned().unwrap_or(Value::Null), Value::Null, Value::Null)
+        } else {
+            let (a, c, st) = split_loop_refs(refs);
+            (a, Value::Null, c, st)
+        };
+        Ok(MessageView { id: r.get(0)?, role, text: r.get(2)?, action, meta, changes, steps, at: r.get(4)? })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -190,11 +218,28 @@ pub fn attachment(path: &std::path::Path) -> Result<Value> {
 pub fn action_done(store: &Store, message_id: &str) -> Result<()> {
     let cur: Option<String> = store.conn().query_row("SELECT refs FROM message WHERE id=?1", params![message_id], |r| r.get(0)).optional()?;
     let mut v: Value = cur.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-    if v.is_object() {
-        v["done"] = json!(true);
+    let (action, ..) = split_loop_refs(v.clone());
+    if action.is_object() {
+        if v.get("action").is_some() && v.get("kind").is_none() {
+            v["action"]["done"] = json!(true);
+        } else {
+            v["done"] = json!(true);
+        }
         store.conn().execute("UPDATE message SET refs=?2 WHERE id=?1", params![message_id, v.to_string()])?;
     }
     Ok(())
+}
+
+/// Undo change `index` of Loop's message (put back the persona / memory it replaced).
+pub fn undo_change(store: &Store, message_id: &str, index: usize) -> Result<crate::assistant::Change> {
+    let cur: String = store.conn().query_row("SELECT refs FROM message WHERE id=?1 AND role='loop'", params![message_id], |r| r.get(0))?;
+    let mut v: Value = serde_json::from_str(&cur)?;
+    let c: crate::assistant::Change = serde_json::from_value(v["changes"].get(index).cloned().ok_or_else(|| anyhow::anyhow!("没有这个改动"))?)?;
+    anyhow::ensure!(!c.undone, "已经撤销过了");
+    crate::assistant::undo(store, &c)?;
+    v["changes"][index]["undone"] = json!(true);
+    store.conn().execute("UPDATE message SET refs=?2 WHERE id=?1", params![message_id, v.to_string()])?;
+    Ok(c)
 }
 
 /// The app's state as plain text for the chat model (what Loop may talk about).
@@ -287,6 +332,35 @@ mod tests {
         assert!(context(&s).unwrap().contains("今天一句话"));
         delete(&s, &t).unwrap();
         assert!(threads(&s).unwrap().is_empty());
+    }
+
+    #[test]
+    fn changes_are_kept_and_undone() {
+        let s = Store::memory().unwrap();
+        s.conn()
+            .execute_batch(
+                "INSERT INTO persona(id, name, voice) VALUES ('p', '树语', '温柔');
+                 INSERT INTO phone(id, name, region, endpoint) VALUES ('B', 'B', 'cn', 'adb:x');
+                 INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES ('a1', 'B', 'p', 'xhs', '@树语');",
+            )
+            .unwrap();
+        let r = crate::assistant::tool(&s, std::path::Path::new("/x"), "update_persona", &json!({ "account": "树语", "bio": "杭州的幼师" })).unwrap();
+        let c: crate::assistant::Change = serde_json::from_value(r["change"].clone()).unwrap();
+        let t = new_thread(&s, "x", &[]).unwrap();
+        let action = json!({"kind":"assign","label":"交给 Loop","skillId":"xhs.warmup","accountId":"a1"});
+        let m = add_message(&s, &t, "loop", "改好了", &loop_refs(&action, &[c], &["查看 @树语 的人设".into()])).unwrap();
+        let v = &messages(&s, &t).unwrap()[0];
+        assert_eq!(v.action["kind"], "assign");
+        assert_eq!(v.changes[0]["label"], "更新了 @树语 的人物背景");
+        assert_eq!(v.steps[0], "查看 @树语 的人设");
+        action_done(&s, &m).unwrap();
+        assert_eq!(messages(&s, &t).unwrap()[0].action["done"], true);
+        undo_change(&s, &m, 0).unwrap();
+        assert_eq!(s.persona_json("p_a1").unwrap()["bio"], "");
+        assert_eq!(messages(&s, &t).unwrap()[0].changes[0]["undone"], true);
+        assert!(undo_change(&s, &m, 0).is_err(), "only once");
+        // Without changes or steps the column stays the plain action (older rows look the same).
+        assert_eq!(loop_refs(&action, &[], &[]), action);
     }
 
     #[test]

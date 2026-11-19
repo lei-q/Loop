@@ -13,14 +13,22 @@ export interface DropItem {
 /**
  * A select in Loop's own style (the native one looks foreign in the app): a field-like button
  * and a panel of options, grouped, with the chosen one marked. Arrow keys, Enter and Esc work.
+ * Every select in Loop is one of these. `size="sm"` for rows of small buttons; the panel opens
+ * upwards when there is no room below.
  */
-export function Dropdown({ value, items, onChange, placeholder = "选择…" }: { value: string; items: DropItem[]; onChange: (v: string) => void; placeholder?: string }) {
+export function Dropdown({ value, items, onChange, placeholder = "选择…", size, className = "", style, disabled }: {
+  value: string; items: DropItem[]; onChange: (v: string) => void; placeholder?: string;
+  size?: "sm"; className?: string; style?: React.CSSProperties; disabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [up, setUp] = useState(false);
   const [hi, setHi] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   const cur = items.find((x) => x.value === value);
   useEffect(() => {
     if (!open) return;
+    const r = box.current?.getBoundingClientRect();
+    if (r) { const below = window.innerHeight - r.bottom; setUp(below < Math.min(320, items.length * 34 + 20) && r.top > below); }
     setHi(Math.max(0, items.findIndex((x) => x.value === value)));
     const off = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener("mousedown", off);
@@ -37,8 +45,8 @@ export function Dropdown({ value, items, onChange, placeholder = "选择…" }: 
   };
   let lastGroup: string | undefined;
   return (
-    <div className={`dd ${open ? "open" : ""}`} ref={box}>
-      <button type="button" className="dd-btn" onClick={() => setOpen(!open)} onKeyDown={key}>
+    <div className={`dd ${size ?? ""} ${open ? "open" : ""} ${up ? "up" : ""} ${className}`} ref={box} style={style}>
+      <button type="button" className="dd-btn" disabled={disabled} onClick={() => setOpen(!open)} onKeyDown={key}>
         <span className="dd-cur">{cur ? <>{cur.label}{cur.tag && <span className="dd-tag">{cur.tag}</span>}</> : <span className="dim">{placeholder}</span>}</span>
         <span className="dd-car" aria-hidden>⌄</span>
       </button>

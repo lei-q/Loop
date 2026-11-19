@@ -6,7 +6,18 @@ import { openUrl } from "@tauri-apps/plugin-opener";
  * headings, lists, tables, quotes, fenced code, **bold**, `code` and links. Text is never
  * injected as HTML.
  */
-export function Markdown({ text }: { text: string }) {
+/** Names to highlight (「@树语」…) while one Markdown renders; set at the top of a render. */
+let NAMES: string[] = [];
+
+/** Plain text with the known「@」names marked. */
+function marked(t: string, key: number): React.ReactNode[] {
+  if (!NAMES.length || !t.includes("@")) return [t];
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return t.split(new RegExp(`(${NAMES.map(esc).join("|")})`, "g")).map((p, i) => (NAMES.includes(p) ? <span key={`${key}-${i}`} className="at">{p}</span> : p));
+}
+
+export function Markdown({ text, names = [] }: { text: string; names?: string[] }) {
+  NAMES = [...new Set(names.filter(Boolean).map((n) => `@${n.replace(/^@/, "")}`))].sort((a, b) => b.length - a.length);
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const out: React.ReactNode[] = [];
   let i = 0;
@@ -71,7 +82,7 @@ function inline(s: string): React.ReactNode[] {
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(s))) {
-    if (m.index > last) out.push(s.slice(last, m.index));
+    if (m.index > last) out.push(...marked(s.slice(last, m.index), out.length));
     const k = out.length;
     if (m[1]) out.push(<b key={k}>{m[1]}</b>);
     else if (m[2]) out.push(<code key={k} className="md-ic">{m[2]}</code>);
@@ -81,6 +92,6 @@ function inline(s: string): React.ReactNode[] {
     }
     last = m.index + m[0].length;
   }
-  if (last < s.length) out.push(s.slice(last));
+  if (last < s.length) out.push(...marked(s.slice(last), out.length));
   return out;
 }

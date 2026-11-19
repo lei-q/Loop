@@ -4,6 +4,7 @@
  */
 import { caption, type CaptionRequest } from "./caption";
 import { chat, type ChatRequest } from "./chat";
+import { takeHostReply } from "./host";
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
 import { reply, type ReplyRequest } from "./reply";
@@ -39,6 +40,8 @@ export async function handleLine(line: string, h: Record<string, Handler>): Prom
   } catch {
     return JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
   }
+  // Loop answering one of our own calls (host.ts).
+  if (takeHostReply(msg)) return null;
   const { id, method, params } = msg ?? {};
   if (id === undefined) return null; // notification
   const fn = h[method];

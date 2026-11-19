@@ -32,6 +32,9 @@ dumpsys battery 2>/dev/null | grep -E 'level:|powered:' | sed 's/^ */bat:/'
 echo "df=$(df -k /data 2>/dev/null | tail -1)"
 echo "screen=$(wm size 2>/dev/null | tail -1)"
 echo "net=$(dumpsys connectivity 2>/dev/null | grep -m1 -oE 'ni\{{[A-Z_]+ CONNECTED')"
+echo "proxy=$(settings get global http_proxy 2>/dev/null)"
+echo "ip=$(ip -4 -o addr show wlan0 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)"
+echo "wifi=$(dumpsys wifi 2>/dev/null | grep -m1 -oE 'SSID: "[^"]*"' | cut -d'"' -f2)"
 for p in {}; do v=$(dumpsys package $p 2>/dev/null | grep -m1 versionName= | sed 's/.*versionName=//'); [ -n "$v" ] && echo "app=$p|$v"; done
 true"#,
         pkgs.join(" ")
@@ -73,7 +76,50 @@ pub struct DeviceInfo {
     pub screen: String,
     /// wifi | cellular | ethernet | ""
     pub network: String,
+    /// The phone's global HTTP proxy (`host:port`), "" when none.
+    pub proxy: String,
+    /// Its address on the Wi‑Fi, and the network's name when the phone tells.
+    pub local_ip: String,
+    pub wifi_name: String,
     pub apps: Vec<AppInfo>,
+}
+
+/// `settings get global http_proxy` → the proxy, or "" when it is off (null, empty, ":0").
+pub fn proxy_value(v: &str) -> String {
+    let v = v.trim();
+    if v.is_empty() || v == "null" || v.starts_with(':') || v.ends_with(":0") {
+        String::new()
+    } else {
+        v.to_string()
+    }
+}
+
+/// A proxy the phone can take: host (name or IPv4) and port 1–65535.
+pub fn check_proxy(host: &str, port: u16) -> anyhow::Result<String> {
+    let host = host.trim();
+    anyhow::ensure!(
+        !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'),
+        "代理地址只能是域名或 IP（不带 http:// 和端口）"
+    );
+    anyhow::ensure!(port > 0, "端口要在 1–65535 之间");
+    Ok(format!("{host}:{port}"))
+}
+
+/// Names for packages people install (the app list shows these instead of package ids).
+pub const APP_NAMES: &[(&str, &str)] = &[
+    ("com.taobao.taobao", "淘宝"), ("com.eg.android.AlipayGphone", "支付宝"), ("com.tencent.mobileqq", "QQ"), ("com.smile.gifmaker", "快手"),
+    ("com.sina.weibo", "微博"), ("tv.danmaku.bili", "哔哩哔哩"), ("com.xunmeng.pinduoduo", "拼多多"), ("com.sankuai.meituan", "美团"),
+    ("com.jingdong.app.mall", "京东"), ("com.autonavi.minimap", "高德地图"), ("com.baidu.searchbox", "百度"), ("com.ss.android.article.news", "今日头条"),
+    ("com.ss.android.ugc.aweme.lite", "抖音极速版"), ("com.lemon.lv", "剪映"), ("com.xt.retouch", "醒图"), ("com.mt.mtxx.mtxx", "美图秀秀"),
+    ("com.dianping.v1", "大众点评"), ("com.zhihu.android", "知乎"), ("com.android.chrome", "Chrome"), ("com.android.vending", "Google Play"),
+    ("com.google.android.youtube", "YouTube"), ("com.facebook.katana", "Facebook"), ("com.twitter.android", "X"), ("org.telegram.messenger", "Telegram"),
+    ("com.github.kr328.clash", "Clash"), ("com.github.metacubex.clash.meta", "Clash Meta"), ("com.v2ray.ang", "v2rayNG"), ("com.tencent.wework", "企业微信"),
+    ("com.alibaba.android.rimet", "钉钉"), ("com.ss.android.lark", "飞书"), ("com.kuaishou.nebula", "快手极速版"), ("com.xingin.xhs.lite", "小红书极速版"),
+];
+
+/// A friendly name for a package (known apps), else "".
+pub fn app_name(pkg: &str) -> String {
+    KNOWN_APPS.iter().map(|a| (a.0, a.1)).chain(APP_NAMES.iter().copied()).find(|(p, _)| *p == pkg).map(|(_, n)| n.to_string()).unwrap_or_default()
 }
 
 pub fn parse(out: &str, skills: &[Skill]) -> DeviceInfo {
@@ -121,6 +167,9 @@ pub fn parse(out: &str, skills: &[Skill]) -> DeviceInfo {
                 }
                 .into()
             }
+            "proxy" => d.proxy = proxy_value(v),
+            "ip" => d.local_ip = v.into(),
+            "wifi" => d.wifi_name = v.into(),
             "app" => {
                 if let Some((pkg, ver)) = v.split_once('|') {
                     d.apps.push(app_info(pkg, ver, skills));
@@ -235,5 +284,25 @@ app=com.tencent.mm|8.0.80
         assert!(!version_ok(">=8.0", "7.99"));
         assert!(version_ok("<=8.6", "8.6.0"));
         assert!(!version_ok(">=8.0", "beta"));
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    #[test]
+    fn proxies() {
+        assert_eq!(proxy_value("null"), "");
+        assert_eq!(proxy_value(":0"), "");
+        assert_eq!(proxy_value("10.0.0.2:7890"), "10.0.0.2:7890");
+        assert_eq!(check_proxy(" 10.0.0.2 ", 7890).unwrap(), "10.0.0.2:7890");
+        assert!(check_proxy("http://x", 80).is_err());
+        assert!(check_proxy("a;reboot", 80).is_err());
+        assert!(check_proxy("p.example.com", 0).is_err());
+        assert_eq!(app_name("com.xingin.xhs"), "小红书");
+        assert_eq!(app_name("tv.danmaku.bili"), "哔哩哔哩");
+        assert_eq!(app_name("x.y"), "");
+        let d = parse("proxy=192.168.1.5:8888\nip=192.168.1.20\nwifi=Home 5G\n", &[]);
+        assert_eq!((d.proxy.as_str(), d.local_ip.as_str(), d.wifi_name.as_str()), ("192.168.1.5:8888", "192.168.1.20", "Home 5G"));
     }
 }

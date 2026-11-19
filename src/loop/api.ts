@@ -44,7 +44,13 @@ export interface CalItem { accountId: string; at: number; kind: string; title: s
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
 export interface ChatAction { kind: "assign" | "open"; skillId: string | null; accountId: string | null; schedule: string | null; page: string | null; label: string; done?: boolean }
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
-export interface MessageView { id: string; role: "user" | "loop"; text: string; action: ChatAction | null; meta: MessageMeta | null; at: number }
+/** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
+export interface ChatChange { kind: "persona" | "memory_add" | "memory_delete"; accountId: string; handle: string; label: string; before: any; after: any; memoryId?: string; undone?: boolean }
+export interface MessageView {
+  id: string; role: "user" | "loop"; text: string; action: ChatAction | null; meta: MessageMeta | null; at: number;
+  /** Loop's: what it changed, and what it looked up on the way. */
+  changes?: ChatChange[] | null; steps?: string[] | null;
+}
 /** A skill for the chat model, picked with「/」(skills/ai/*.md). */
 export interface AiSkill { id: string; name: string; description: string; icon: string; tools: string[] }
 /** A phone or account「@」ed in the chat box. */
@@ -55,13 +61,21 @@ export interface Transfer {
   localPath: string; remotePath: string; size: number; done: number;
   status: "queued" | "running" | "done" | "failed" | "cancelled"; error: string;
   createdAt: number; startedAt: number | null; endedAt: number | null;
+  /** A whole folder; `files` is how many files it holds. */
+  folder: boolean; files: number;
 }
+/** One entry of a phone folder (手机 → 电脑 browser). */
+export interface PhoneEntry { path: string; name: string; dir: boolean; size: number; modified: number; kind: "image" | "video" | "doc" | "folder" }
 /** What the 手机 page shows about a device (adb probe). */
 export interface AppInfo { package: string; name: string; region: string; version: string; skills: string[]; verifiedRange: string; verified: boolean | null }
 export interface DeviceInfo {
   brand: string; model: string; marketName: string; android: string; sdk: number; rom: string; locale: string; timezone: string; carrier: string;
   battery: number | null; charging: boolean; storageTotal: number | null; storageFree: number | null; screen: string; network: "" | "wifi" | "cellular" | "ethernet"; apps: AppInfo[];
+  /** Global HTTP proxy "host:port" ("" = none), Wi‑Fi address and network name. */
+  proxy: string; localIp: string; wifiName: string;
 }
+/** An app the user installed on a phone. */
+export interface PhoneApp { package: string; name: string; version: string }
 /** One step of 连接排查. */
 export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
 /** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
@@ -124,6 +138,8 @@ export const loop = {
   newThread: (title: string, refs: string[]) => invoke<string>("loop_new_thread", { title, refs }),
   deleteThread: (threadId: string) => invoke("loop_delete_thread", { threadId }),
   actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),
+  /** Undo change `index` of a Loop answer; returns its label. */
+  chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
   chat: (threadId: string, text: string, opts: { mentions?: Mention[]; skills?: string[]; files?: string[] } = {}) =>
     invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null }>("loop_chat", {
       threadId, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
@@ -135,13 +151,21 @@ export const loop = {
   removePhone: (phoneId: string, purge: boolean) => invoke("loop_remove_phone", { phoneId, purge }),
   removeAccount: (accountId: string, purge: boolean) => invoke("loop_remove_account", { accountId, purge }),
   transferSend: (phoneId: string, files: string[]) => invoke<Transfer[]>("loop_transfer_send", { phoneId, files }),
-  transferPull: (phoneId: string, files: { path: string; size: number }[]) => invoke<Transfer[]>("loop_transfer_pull", { phoneId, files }),
-  transfers: (limit?: number) => invoke<Transfer[]>("loop_transfers", { limit }),
+  transferPull: (phoneId: string, files: { path: string; size: number; dir?: boolean }[]) => invoke<Transfer[]>("loop_transfer_pull", { phoneId, files }),
+  transfers: (limit?: number, phoneId?: string) => invoke<Transfer[]>("loop_transfers", { limit, phoneId }),
   transferCancel: (id: string) => invoke("loop_transfer_cancel", { id }),
-  transferClear: () => invoke<number>("loop_transfer_clear"),
+  /** Clears one phone's finished records. */
+  transferClear: (phoneId: string) => invoke<number>("loop_transfer_clear", { phoneId }),
+  phoneLs: (phoneId: string, path: string) => invoke<PhoneEntry[]>("loop_phone_ls", { phoneId, path }),
   phoneInfo: (phoneId: string) => invoke<DeviceInfo>("loop_phone_info", { phoneId }),
   diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
   rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),
+  phoneApps: (phoneId: string) => invoke<PhoneApp[]>("loop_phone_apps", { phoneId }),
+  installApk: (phoneId: string, path: string) => invoke<string>("loop_install_apk", { phoneId, path }),
+  uninstallApp: (phoneId: string, pkg: string) => invoke("loop_uninstall_app", { phoneId, package: pkg }),
+  /** host empty = turn the proxy off. Returns the proxy now set ("" = none). */
+  setPhoneProxy: (phoneId: string, host: string, port: number | null) => invoke<string>("loop_set_phone_proxy", { phoneId, host: host || null, port }),
+  phonePower: (serial: string, long = false) => invoke("loop_phone_power", { serial, long }),
   openLogs: () => invoke<string>("loop_open_logs"),
   usbToWifi: (serial: string) => invoke<string>("loop_usb_to_wifi", { serial }),
   assigned: (accountId: string | null, phoneId: string | null) => invoke<Assigned>("loop_assigned", { accountId, phoneId }),
@@ -180,7 +204,7 @@ export const loop = {
   deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
   addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
   flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
-  setPersona: (accountId: string, name: string, voice: string, rules: string[]) => invoke("loop_set_persona", { accountId, name, voice, rules }),
+  setPersona: (accountId: string, name: string, voice: string, rules: string[], bio?: string, goal?: string) => invoke("loop_set_persona", { accountId, name, voice, rules, bio, goal }),
   addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[]) =>
     invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules }),
   newPost: (accountId: string, brief: string, files: string[]) => invoke<any>("loop_new_post", { accountId, brief, files }),

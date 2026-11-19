@@ -416,20 +416,35 @@ mod tests {
     }
 }
 
-/// Cloud phones: (phone id, provider phone code). Endpoint `cloud:vmaos:<code>`.
-pub fn cloud_phones(store: &Store) -> Result<Vec<(String, String)>> {
+/// A cloud phone: its row id, provider phone code, and current adb serial (`127.0.0.1:<port>`
+/// once a tunnel was up; none while it is still `cloud:vmaos:<code>`).
+pub struct CloudPhone {
+    pub id: String,
+    pub code: String,
+    pub serial: Option<String>,
+    pub online: bool,
+}
+
+pub fn cloud_phones(store: &Store) -> Result<Vec<CloudPhone>> {
     let c = store.conn();
-    let mut st = c.prepare("SELECT id, env FROM phone WHERE provider = 'vmaos' AND removed_at IS NULL")?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut st = c.prepare("SELECT id, env, endpoint, status FROM phone WHERE provider = 'vmaos' AND removed_at IS NULL")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?)))?;
     let mut out = vec![];
     for r in rows {
-        let (id, env) = r?;
+        let (id, env, endpoint, status) = r?;
+        let online = status.as_deref() == Some("online");
         let env: Value = serde_json::from_str(&env).unwrap_or(Value::Null);
         if let Some(code) = env["phoneCode"].as_str() {
-            out.push((id, code.to_string()));
+            out.push(CloudPhone { id, code: code.to_string(), serial: endpoint.strip_prefix("adb:").map(String::from), online });
         }
     }
     Ok(out)
+}
+
+/// A cloud phone whose tunnel is down.
+pub fn set_phone_offline(store: &Store, phone_id: &str) -> Result<()> {
+    store.conn().execute("UPDATE phone SET status='offline' WHERE id=?1", params![phone_id])?;
+    Ok(())
 }
 
 /// Point a cloud phone at its current adb serial (the local tunnel port changes per tunnel).

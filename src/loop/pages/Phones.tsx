@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AccountDetail, AccountView, DeviceInfo, fans, hhmm, loop, PhoneView, RunView, skillTitle, STATUS } from "../api";
+import { open } from "@tauri-apps/plugin-dialog";
+import { AccountDetail, AccountView, DeviceInfo, fans, hhmm, loop, PhoneApp, PhoneView, RunView, skillTitle, STATUS } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
@@ -223,6 +224,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
             <div className="acts">
               <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>{taken ? "交还给 Loop" : "✋ 接管"}</button>
               <button className="btn" onClick={() => ctx.files(p.id)}>⇅ 传文件</button>
+              <button className="btn gh" title="电源键：亮屏 / 锁屏（接管后在下方按钮里也有）" onClick={() => loop.phonePower(p.serial).catch((e) => ctx.toast(String(e), true))}>⏻ 电源</button>
               {!p.cloud && <button className="btn gh" onClick={() => setReboot(true)}>重启</button>}
             </div>
             {taken && <div className="row2" style={{ justifyContent: "center", flexWrap: "wrap" }}><ClipButtons ctx={ctx} serial={p.serial} /></div>}
@@ -250,8 +252,8 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
             <div className="pd2-b">
               {tab === "acct" && <AcctTab ctx={ctx} p={p} accts={accts.filter((a) => a.phoneId === p.id)} />}
               {tab === "tasks" && <AssignedPanel ctx={ctx} phoneId={p.id} />}
-              {tab === "apps" && <AppsTab p={p} info={info} err={infoErr} reload={loadInfo} />}
-              {tab === "env" && <EnvTab p={p} info={info} err={infoErr} reload={loadInfo} />}
+              {tab === "apps" && <AppsTab ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
+              {tab === "env" && <EnvTab ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
               {tab === "set" && <SetTab ctx={ctx} p={p} />}
               {tab === "diag" && <Diagnose serial={p.serial} brand={info?.brand} />}
             </div>
@@ -325,66 +327,160 @@ function InfoState({ err, reload }: { err: string | null; reload: () => void }) 
     : <div className="dim" style={{ padding: 8 }}>正在读手机信息…</div>;
 }
 
-function AppsTab({ p, info, err, reload }: { p: PhoneView; info: DeviceInfo | null; err: string | null; reload: () => void }) {
-  if (!info) return <InfoState err={err} reload={reload} />;
-  const missing = p.region === "cn" && !info.apps.some((a) => a.package === "com.xingin.xhs");
+function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: DeviceInfo | null; err: string | null; reload: () => void }) {
+  const [apps, setApps] = useState<PhoneApp[] | null>(null);
+  const [appsErr, setAppsErr] = useState<string | null>(null);
+  const [installing, setInstalling] = useState<string[]>([]);
+  const [removing, setRemoving] = useState<PhoneApp | null>(null);
+  const [q, setQ] = useState("");
+  const loadApps = () => { setAppsErr(null); loop.phoneApps(p.id).then(setApps).catch((e) => { setApps([]); setAppsErr(String(e)); }); };
+  useEffect(() => { setApps(null); loadApps(); }, [p.id]);
+  const install = async () => {
+    const r = await open({ multiple: true, filters: [{ name: "安卓安装包", extensions: ["apk"] }] });
+    const files = r ? (Array.isArray(r) ? r : [r]) : [];
+    for (const f of files) {
+      const nm = f.split(/[\\/]/).pop() ?? f;
+      setInstalling((xs) => [...xs, nm]);
+      try { await loop.installApk(p.id, f); ctx.toast(`已装到 ${p.name}：${nm}`); }
+      catch (e) { ctx.toast(`${nm}：${String(e)}`, true); }
+      finally { setInstalling((xs) => xs.filter((x) => x !== nm)); }
+    }
+    if (files.length) { loadApps(); reload(); }
+  };
+  const uninstall = async (a: PhoneApp) => {
+    setRemoving(null);
+    try { await loop.uninstallApp(p.id, a.package); ctx.toast(`已从 ${p.name} 卸载 ${a.name || a.package}`); loadApps(); reload(); }
+    catch (e) { ctx.toast(String(e), true); }
+  };
+  const used = (pkg: string) => info?.apps.find((x) => x.package === pkg && x.skills.length);
+  const shown = (apps ?? []).filter((a) => !q || a.package.includes(q.toLowerCase()) || a.name.includes(q));
+  const missing = info && p.region === "cn" && !info.apps.some((a) => a.package === "com.xingin.xhs");
   return (
     <div style={{ display: "grid", gap: 12 }}>
       <div className="lockn">🔒 建议在应用商店里关掉这些 App 的自动更新：技能按验证过的版本做，App 改版后先在这里看还在不在范围内，再决定更新。</div>
-      <div className="pnl" style={{ padding: "6px 14px" }}>
-        {info.apps.map((a) => (
-          <div key={a.package} className="apr2">
-            <span className="ap-ic">{a.name.slice(0, 1)}</span>
-            <div style={{ minWidth: 0 }}>
-              <div>{a.name}</div>
-              <div className="dim" style={{ fontSize: 11.5 }}>{a.skills.length ? `${a.skills.length} 个技能用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
+      {!info ? <InfoState err={err} reload={reload} /> : (
+        <div className="pnl" style={{ padding: "6px 14px" }}>
+          <div className="apl-h">Loop 用到的 App</div>
+          {info.apps.map((a) => (
+            <div key={a.package} className="apr2">
+              <span className="ap-ic">{a.name.slice(0, 1)}</span>
+              <div style={{ minWidth: 0 }}>
+                <div>{a.name}</div>
+                <div className="dim" style={{ fontSize: 11.5 }}>{a.skills.length ? `${a.skills.length} 个技能用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
+              </div>
+              <span className="mono" style={{ fontSize: 12 }}>{a.version}</span>
+              {a.verified === true ? <span className="st ok">已验证</span> : a.verified === false ? <span className="st need" title={`技能验证过 ${a.verifiedRange}`}>超出验证范围</span> : <span className="dim" style={{ fontSize: 11 }}>—</span>}
             </div>
-            <span className="mono" style={{ fontSize: 12 }}>{a.version}</span>
-            {a.verified === true ? <span className="st ok">已验证</span> : a.verified === false ? <span className="st need" title={`技能验证过 ${a.verifiedRange}`}>超出验证范围</span> : <span className="dim" style={{ fontSize: 11 }}>—</span>}
-          </div>
-        ))}
-        {missing && (
-          <div className="apr2">
-            <span className="ap-ic">小</span>
-            <div><div>小红书</div><div className="dim" style={{ fontSize: 11.5 }}>Loop 的运营技能都要用它</div></div>
-            <span className="dim">—</span>
-            <span className="st bad">未安装</span>
-          </div>
-        )}
-        {info.apps.length === 0 && !missing && <div className="dim" style={{ padding: "10px 0" }}>没有检测到常用的 App</div>}
+          ))}
+          {missing && (
+            <div className="apr2">
+              <span className="ap-ic">小</span>
+              <div><div>小红书</div><div className="dim" style={{ fontSize: 11.5 }}>Loop 的运营技能都要用它 · 从应用商店装，或点下面「安装 APK」</div></div>
+              <span className="dim">—</span>
+              <span className="st bad">未安装</span>
+            </div>
+          )}
+          {info.apps.length === 0 && !missing && <div className="dim" style={{ padding: "10px 0" }}>没有检测到常用的 App</div>}
+        </div>
+      )}
+      <div className="pnl" style={{ padding: "6px 14px 10px" }}>
+        <div className="apl-h">
+          这部手机上装的 App{apps ? <span className="dim"> · {apps.length} 个</span> : null}
+          <span style={{ flex: 1 }} />
+          {(apps?.length ?? 0) > 8 && <input className="apl-q" placeholder="找 App" value={q} onChange={(e) => setQ(e.target.value)} />}
+          <button className="btn sm" disabled={installing.length > 0} onClick={install}>{installing.length ? `正在安装 ${installing[0]}…` : "＋ 安装 APK"}</button>
+        </div>
+        {apps === null && <div className="dim" style={{ padding: "8px 0", fontSize: 12.5 }}>正在读取…</div>}
+        {appsErr && <div className="down" style={{ padding: "8px 0", fontSize: 12.5 }}>{appsErr}</div>}
+        {apps && !appsErr && apps.length === 0 && <div className="dim" style={{ padding: "8px 0", fontSize: 12.5 }}>没有自己装的 App</div>}
+        <div className="apl">
+          {shown.map((a) => (
+            <div key={a.package} className="apr3">
+              <span className="ap-ic">{(a.name || a.package.split(".").pop() || "?").slice(0, 1).toUpperCase()}</span>
+              <div style={{ minWidth: 0 }}>
+                <div className="apr3-n">{a.name || a.package.split(".").pop()}</div>
+                <div className="dim mono apr3-p">{a.package}</div>
+              </div>
+              <span className="mono dim" style={{ fontSize: 11.5 }}>{a.version || "—"}</span>
+              <button className="btn sm gh danger" onClick={() => setRemoving(a)}>卸载</button>
+            </div>
+          ))}
+        </div>
       </div>
-      <div className="src">只列出 Loop 关心的 App · {p.region === "cn" ? "国内应用商店" : "Google Play"} · <a onClick={reload}>刷新</a></div>
+      <div className="src">安装包从这台电脑装到手机（.apk）· 系统自带的 App 不在列表里 · <a onClick={() => { reload(); loadApps(); }}>刷新</a></div>
+      {removing && (
+        <Sheet icon="⊖" title={`卸载 ${removing.name || removing.package}？`} width={480} onClose={() => setRemoving(null)}
+          foot={<><span className="sp" /><button className="btn gh" onClick={() => setRemoving(null)}>取消</button><button className="btn rd" onClick={() => uninstall(removing)}>卸载</button></>}>
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>
+            从 {p.name} 上卸载 <span className="mono">{removing.package}</span>，它在手机上的数据会一起删除。
+            {used(removing.package) && <><br /><b className="down">Loop 的「{used(removing.package)!.skills.join("、")}」要用它：卸载后这些事做不了，账号登录也要重新来。</b></>}
+          </p>
+        </Sheet>
+      )}
     </div>
   );
 }
 
-function EnvTab({ p, info, err, reload }: { p: PhoneView; info: DeviceInfo | null; err: string | null; reload: () => void }) {
+function EnvTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: DeviceInfo | null; err: string | null; reload: () => void }) {
   if (!info) return <InfoState err={err} reload={reload} />;
-  const row = (k: string, v: React.ReactNode) => <div className="r"><span className="dim">{k}</span><span>{v || <span className="dim">—</span>}</span></div>;
+  const row = (k: string, v: React.ReactNode) => <div className="r"><span className="k">{k}</span><span className="v">{v || <span className="dim">—</span>}</span></div>;
   const net = info.network === "wifi" ? "Wi‑Fi" : info.network === "cellular" ? "移动数据" : info.network === "ethernet" ? "有线" : "";
   return (
     <div style={{ display: "grid", gap: 12 }}>
       <div className="envg">
-        <div className="pnl kv">
+        <div className="pnl kvp">
           <h4>系统 <span className={`rg ${p.region}`}>{RG(p.region)}</span></h4>
           {row("机型", [info.marketName, `${info.brand} ${info.model}`].filter(Boolean).join(" · "))}
-          {row("系统", `Android ${info.android}${info.rom ? ` · ${info.rom}` : ""}`)}
+          {row("系统", `Android ${info.android}`)}
+          {row("版本号", info.rom && <span className="mono">{info.rom}</span>)}
           {row("屏幕", info.screen)}
           {row("电量", info.battery != null ? `${info.battery}%${info.charging ? " · 充电中" : ""}` : "")}
           {row("存储", info.storageFree != null && info.storageTotal ? `剩 ${fsize(info.storageFree)} / 共 ${fsize(info.storageTotal)}` : "")}
         </div>
-        <div className="pnl kv">
+        <div className="pnl kvp">
           <h4>网络 · IP</h4>
-          {row("网络", net)}
+          {row("网络", [net, info.wifiName].filter(Boolean).join(" · "))}
+          {row("本机地址", info.localIp && <span className="mono">{info.localIp}</span>)}
+          {row("代理", info.proxy ? <span className="mono">{info.proxy}</span> : "没有")}
           {row("运营商", info.carrier || "没有 SIM 卡")}
           {row("出口 IP", p.exitIp ? <span className="mono">{p.exitIp}{p.city ? ` · ${p.city}` : ""}</span> : "")}
           {row("时区", info.timezone || p.timezone)}
           {row("语言", info.locale)}
         </div>
       </div>
+      <ProxyPanel ctx={ctx} p={p} cur={info.proxy} onSaved={reload} />
       {info.timezone && info.timezone !== p.timezone && <div className="lockn warn">⚠ 手机系统时区（{info.timezone}）和 Loop 里这部手机的作息时区（{p.timezone}）不一致，休息时间以 Loop 的为准。</div>}
       <div className="lockn">🔒 区域在添加时选定，之后不可更改。要换区域，请新添加一部手机，再把账号迁过去。</div>
       <div className="src"><a onClick={reload}>刷新</a></div>
+    </div>
+  );
+}
+
+/** 网络代理: the phone's global HTTP proxy (apps that follow the system proxy use it). */
+function ProxyPanel({ ctx, p, cur, onSaved }: { ctx: Ctx; p: PhoneView; cur: string; onSaved: () => void }) {
+  const [host, setHost] = useState(cur.split(":")[0] ?? "");
+  const [port, setPort] = useState(cur.split(":")[1] ?? "");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setHost(cur.split(":")[0] ?? ""); setPort(cur.split(":")[1] ?? ""); }, [cur, p.id]);
+  const save = async (on: boolean) => {
+    setBusy(true);
+    try {
+      const now = await loop.setPhoneProxy(p.id, on ? host.trim() : "", on ? Number(port) || null : null);
+      ctx.toast(now ? `${p.name} 的代理已设为 ${now}` : `${p.name} 已关闭代理`);
+      onSaved();
+    } catch (e) { ctx.toast(String(e), true); } finally { setBusy(false); }
+  };
+  return (
+    <div className="pnl kvp">
+      <h4>网络代理<span className={`st ${cur ? "ok" : ""}`} style={{ fontWeight: 400 }}>{cur ? `使用中 · ${cur}` : "未设置"}</span></h4>
+      <div className="pxf">
+        <input placeholder="代理地址，如 192.168.1.10" value={host} onChange={(e) => setHost(e.target.value)} />
+        <span className="dim">:</span>
+        <input className="pxp" placeholder="端口" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))} />
+        <button className="btn sm pri" disabled={busy || !host.trim() || !port} onClick={() => save(true)}>{cur ? "更改" : "设置"}</button>
+        {cur && <button className="btn sm gh" disabled={busy} onClick={() => save(false)}>关闭代理</button>}
+      </div>
+      <div className="dim pxn">整机的 HTTP 代理：遵循系统代理的 App（包括小红书和浏览器）都会走它。只支持不需要账号密码的 HTTP 代理；要用 SOCKS 或带认证的，请在手机上装代理 App。设好后看上面的「出口 IP」是否变了（下次读数据时更新）。</div>
     </div>
   );
 }
@@ -397,7 +493,7 @@ function SetTab({ ctx, p }: { ctx: Ctx; p: PhoneView }) {
   };
   return (
     <div style={{ display: "grid", gap: 12 }}>
-      <div className="pnl kv">
+      <div className="pnl kvp">
         <div className="r"><span className="dim">名称</span><span><Rename value={p.name} save={rename} title="点击改名" /></span></div>
         <div className="r"><span className="dim">投屏清晰度</span><span><QualityPicker ctx={ctx} phone={p} small /></span></div>
         <div className="r"><span className="dim">休息时间</span><span>{p.quietFrom}–{p.quietTo}（{p.timezone}，按手机当地时间）</span></div>
