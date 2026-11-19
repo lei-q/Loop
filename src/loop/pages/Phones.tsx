@@ -10,6 +10,7 @@ import { RemoveSheet, Rename } from "../ui/Manage";
 import { Diagnose } from "../ui/Diagnose";
 import { fsize } from "../ui/Files";
 import { Sheet } from "../ui/Sheet";
+import { AssignedPanel } from "../ui/Assigned";
 
 const START_H = 6, END_H = 24, SPAN_H = END_H - START_H;
 const H = 3_600_000;
@@ -160,7 +161,7 @@ function Schedule({ ctx, runs, day0, cur, setSel }: { ctx: Ctx; runs: RunView[];
   );
 }
 
-type DevTab = "acct" | "apps" | "env" | "set" | "diag";
+type DevTab = "acct" | "tasks" | "apps" | "env" | "set" | "diag";
 
 function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: string) => void }) {
   const p = ctx.phones.find((v) => v.id === sel);
@@ -242,12 +243,13 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
               )}
             </div>
             <div className="tabs" style={{ margin: "0 0 14px" }}>
-              {([["acct", "人设与账号"], ["apps", "App 与版本"], ["env", "网络与环境"], ["set", "设置"], ["diag", "连接排查"]] as [DevTab, string][]).map(([k, l]) => (
+              {([["acct", "人设与账号"], ["tasks", "交代的事"], ["apps", "App 与版本"], ["env", "网络与环境"], ["set", "设置"], ["diag", "连接排查"]] as [DevTab, string][]).map(([k, l]) => (
                 <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>
               ))}
             </div>
             <div className="pd2-b">
               {tab === "acct" && <AcctTab ctx={ctx} p={p} accts={accts.filter((a) => a.phoneId === p.id)} />}
+              {tab === "tasks" && <AssignedPanel ctx={ctx} phoneId={p.id} />}
               {tab === "apps" && <AppsTab p={p} info={info} err={infoErr} reload={loadInfo} />}
               {tab === "env" && <EnvTab p={p} info={info} err={infoErr} reload={loadInfo} />}
               {tab === "set" && <SetTab ctx={ctx} p={p} />}

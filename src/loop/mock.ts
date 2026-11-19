@@ -146,6 +146,19 @@ function mockXfer(phoneId: string, direction: string, files: { name: string; siz
   return ts;
 }
 
+let mockPaused = [{ id: "a3", handle: "@猫与书房", note: "连续 3 次失败：找不到「消息」按钮" }];
+let mockJobs: any[] = [
+  { id: "j1", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.reply_comments", schedule: "every 2h jitter 15m", trust: "confirm", enabled: true, nextAt: at(15), lastAt: at(11), runs30d: 41, ok30d: 40, params: {} },
+  { id: "j2", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.read_stats", schedule: "at 07:30,19:30 jitter 10m", trust: "auto", enabled: true, nextAt: at(19, 30), lastAt: at(7, 31), runs30d: 58, ok30d: 57, params: {} },
+  { id: "j3", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.warmup", schedule: "at 14:00 jitter 40m", trust: "confirm", enabled: false, nextAt: null, lastAt: null, runs30d: 0, ok30d: 0, params: {} },
+  { id: "j4", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", skillId: "xhs.reply_comments", schedule: "every 1h", trust: "sample", enabled: true, nextAt: at(14), lastAt: at(13), runs30d: 120, ok30d: 117, params: {} },
+];
+let mockRuns: any[] = [
+  { id: "u1", jobId: "j1", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.warmup", status: "running", held: false, manual: false, plannedAt: Date.now() - 600000, startedAt: Date.now() - 300000, blocked: null },
+  { id: "u2", jobId: "j2", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.read_stats", status: "queued", held: false, manual: true, plannedAt: Date.now() - 3 * H, startedAt: null, blocked: null },
+  { id: "u3", jobId: null, accountId: "a3", handle: "@猫与书房", phoneId: "C", skillId: "xhs.morning_check", status: "queued", held: false, manual: false, plannedAt: Date.now() - 30 * H, startedAt: null, blocked: "账号已暂停：连续 3 次失败：找不到「消息」按钮" },
+];
+
 let mockThreads = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
@@ -227,6 +240,18 @@ const handlers: Record<string, (a: any) => any> = {
       { key: "input", title: "电脑点不了手机", status: "fail", detail: "手机拒绝了电脑发来的点按（系统安全限制）", fix: ["OPPO / 一加 / 真我：开发者选项拉到最底部 →「禁止权限监控」打开", "改完拔插一次 USB 线，再点「开始排查」"] }];
   },
   loop_reboot_phone: () => null,
+  loop_assigned: (a: any) => {
+    const keep = (x: any) => (!a.accountId || x.accountId === a.accountId) && (!a.phoneId || x.phoneId === a.phoneId);
+    return { jobs: mockJobs.filter(keep), upcoming: mockRuns.filter(keep), paused: mockPaused.filter((p) => !a.accountId || p.id === a.accountId) };
+  },
+  loop_hold_run: (a: any) => { mockRuns = mockRuns.map((r) => (r.id === a.runId ? { ...r, held: a.held, blocked: a.held ? "你暂停了" : null } : r)); return null; },
+  loop_cancel_run: (a: any) => { const r = mockRuns.find((x) => x.id === a.runId); if (r?.status === "running") throw "正在做，取消不了：等它做完，或者接管这部手机"; mockRuns = mockRuns.filter((x) => x.id !== a.runId); return null; },
+  loop_delay_run: (a: any) => { mockRuns = mockRuns.map((r) => (r.id === a.runId ? { ...r, plannedAt: a.at, held: false, blocked: null } : r)); return null; },
+  loop_plan_run: (a: any) => { const acc = accounts.find((x: any) => x.id === a.accountId); mockRuns = [...mockRuns, { id: `rp${Date.now()}`, jobId: null, accountId: a.accountId, handle: acc?.handle ?? "", phoneId: acc?.phoneId ?? "A", skillId: a.skillId, status: "queued", held: false, manual: a.at <= Date.now() + 60000, plannedAt: a.at, startedAt: null, blocked: null }]; return "rp"; },
+  loop_set_job_enabled: (a: any) => { mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, enabled: a.enabled } : j)); return null; },
+  loop_set_job_schedule: (a: any) => { if (!/^(manual|every \d+[mh]|at [\d:,]+)( jitter \d+m)?$/.test(a.schedule)) throw "节奏写得不对"; mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, schedule: a.schedule } : j)); return null; },
+  loop_delete_job: (a: any) => { mockJobs = mockJobs.filter((j) => j.id !== a.jobId); return null; },
+  loop_resume_account: (a: any) => { mockPaused = mockPaused.filter((p) => p.id !== a.accountId); mockRuns = mockRuns.map((r) => (r.accountId === a.accountId && r.blocked?.startsWith("账号已暂停") ? { ...r, blocked: null } : r)); return null; },
   loop_open_logs: () => "~/.loop/logs/loop.log",
   loop_transfers: () => mockTransfers,
   loop_transfer_clear: () => { const n = mockTransfers.filter((t) => t.status !== "running" && t.status !== "queued").length; mockTransfers = mockTransfers.filter((t) => t.status === "running" || t.status === "queued"); return n; },

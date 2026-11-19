@@ -35,7 +35,7 @@ export interface AccountDetail {
 export interface SpaceDef { id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
 export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number }
 
-export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null }
+export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null; waiting?: string | null }
 
 export interface LiveComment { draftId: string; user: string; text: string; reply: string; status: string; at: number }
 export interface LiveView { accountId: string; handle: string; phoneId: string; note: string; title: string | null; publishedAt: number | null; series: [number, number][]; median: number | null; comments: LiveComment[] }
@@ -64,6 +64,10 @@ export interface DeviceInfo {
 }
 /** One step of 连接排查. */
 export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
+/** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
+export interface JobTask { id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
+export interface RunTask { id: string; jobId: string | null; accountId: string | null; handle: string | null; phoneId: string; skillId: string; status: "queued" | "yielded" | "waiting" | "running"; held: boolean; manual: boolean; plannedAt: number | null; startedAt: number | null; blocked: string | null }
+export interface Assigned { jobs: JobTask[]; upcoming: RunTask[]; paused: { id: string; handle: string; note: string }[] }
 /** What removing a phone / account would touch. */
 export interface Footprint { accounts: string[]; runs: number; snapshots: number; memories: number; contents: number; busy: boolean }
 
@@ -140,6 +144,16 @@ export const loop = {
   rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),
   openLogs: () => invoke<string>("loop_open_logs"),
   usbToWifi: (serial: string) => invoke<string>("loop_usb_to_wifi", { serial }),
+  assigned: (accountId: string | null, phoneId: string | null) => invoke<Assigned>("loop_assigned", { accountId, phoneId }),
+  holdRun: (runId: string, held: boolean) => invoke("loop_hold_run", { runId, held }),
+  cancelRun: (runId: string) => invoke("loop_cancel_run", { runId }),
+  delayRun: (runId: string, at: number) => invoke("loop_delay_run", { runId, at }),
+  planRun: (accountId: string, skillId: string, at: number) => invoke<string>("loop_plan_run", { accountId, skillId, at }),
+  setJobEnabled: (jobId: string, enabled: boolean) => invoke("loop_set_job_enabled", { jobId, enabled }),
+  setJobSchedule: (jobId: string, schedule: string) => invoke("loop_set_job_schedule", { jobId, schedule }),
+  deleteJob: (jobId: string) => invoke("loop_delete_job", { jobId }),
+  resumeAccount: (accountId: string) => invoke("loop_resume_account", { accountId }),
+  updateNow: () => invoke("loop_update_now"),
   updateState: () => invoke<UpdateState>("loop_update_state"),
   updateCheck: () => invoke<UpdateState>("loop_update_check"),
   updateConfirm: () => invoke("loop_update_confirm"),

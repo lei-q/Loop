@@ -201,6 +201,28 @@ impl<A: Agent + 'static> Orchestrator<A> {
         Ok(id)
     }
 
+    /// 排一次: one run of `skill_id` for an account at `at` (now or later), outside its schedule.
+    /// Uses the account's job for that skill when there is one (its trust and params apply).
+    /// A run due now counts as started by hand (it runs even in the phone's night rest).
+    pub fn plan(&self, account_id: &str, skill_id: &str, at: i64) -> Result<String> {
+        let (phone_id, removed): (String, Option<i64>) =
+            self.store.conn().query_row("SELECT phone_id, removed_at FROM account WHERE id=?1", params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        anyhow::ensure!(removed.is_none(), "这个账号已经移除了");
+        self.skill(skill_id).with_context(|| format!("没有这个技能：{skill_id}"))?;
+        let job: Option<(String, i64)> = self
+            .store
+            .conn()
+            .query_row("SELECT id, priority FROM job WHERE account_id=?1 AND skill_id=?2", params![account_id, skill_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let priority = job.as_ref().map(|j| j.1).unwrap_or_else(|| default_priority(skill_id));
+        let now = now_ms();
+        let id = self.enqueue(job.as_ref().map(|j| j.0.as_str()), account_id, &phone_id, skill_id, priority, at.max(now))?;
+        if at <= now + 60_000 {
+            self.store.conn().execute("UPDATE run SET manual=1 WHERE id=?1", params![id])?;
+        }
+        Ok(id)
+    }
+
     fn enqueue(&self, job_id: Option<&str>, account_id: &str, phone_id: &str, skill_id: &str, priority: i64, at: i64) -> Result<String> {
         let version = self.skill(skill_id).map(|s| s.version).unwrap_or(0);
         let id = new_id("run");
@@ -287,7 +309,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual
                  FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
                  WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
-                   AND (a.status IS NULL OR a.status != 'paused') AND a.removed_at IS NULL
+                   AND (a.status IS NULL OR a.status != 'paused') AND a.removed_at IS NULL AND r.held = 0
                  ORDER BY r.manual DESC, r.priority, r.planned_at LIMIT 1",
                 params![phone_id, now],
                 |r| {

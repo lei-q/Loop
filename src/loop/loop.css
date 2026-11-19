@@ -742,3 +742,41 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .man-b p { margin: 0 0 8px; }
 .man-b li.hl { color: var(--fg); font-weight: 500; }
 .man-b li.hl::marker { color: var(--orange); }
+
+/* 交代的事 (account / phone): what is waiting, 排一次, the 日常 */
+.asg { display: grid; gap: 14px; }
+.asg-paused { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); background: color-mix(in srgb, var(--amber) 7%, var(--panel)); font-size: 12.5px; }
+.asg-paused b { font-weight: 500; font-size: 13.5px; }
+.asg-paused .dim { margin-top: 2px; }
+.asg-s { border-radius: 14px; border: 1px solid var(--line); background: var(--panel); padding: 12px 16px; }
+.asg-h { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px; }
+.asg-h b { font-size: 13.5px; font-weight: 500; }
+.asg-h .dim { font-size: 11.5px; }
+.asg-e { font-size: 12.5px; padding: 8px 0; }
+.tk { display: grid; grid-template-columns: 112px 1fr auto auto; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.tk:first-of-type { border-top: 0; }
+.tk-t { font-size: 11.5px; color: var(--fg3); }
+.tk b { font-weight: 500; }
+.tk-why { font-size: 11.5px; color: var(--amber); margin-top: 2px; }
+.tk.held .tk-t, .tk.held b { color: var(--fg3); }
+.tk-a { display: flex; gap: 2px; align-items: center; justify-content: flex-end; }
+.asg-plan { display: flex; gap: 8px; align-items: center; padding-top: 10px; margin-top: 6px; border-top: 1px dashed var(--line2); font-size: 12.5px; }
+.asg-plan select { padding: 4px 8px; font-size: 12.5px; }
+.jb { padding: 10px 0; border-top: 1px solid var(--line); }
+.jb:first-of-type { border-top: 0; }
+.jb.off .jb-h b { color: var(--fg3); }
+.jb-h { display: flex; gap: 8px; align-items: center; font-size: 13px; flex-wrap: wrap; }
+.jb-h b { font-weight: 500; }
+.jb-s { border: 0; background: var(--panel2); color: var(--fg2); font: inherit; font-size: 11.5px; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
+.jb-s:hover { color: var(--fg); background: var(--panel3); }
+.jb-a { display: flex; gap: 6px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.ladder.sm { display: inline-flex; gap: 4px; margin: 0 0 0 auto; }
+.ladder.sm button { height: 24px; font-size: 11px; padding: 0 9px; }
+.whenp { position: relative; display: inline-block; }
+.whenp-pop { position: absolute; z-index: 40; right: 0; top: calc(100% + 4px); min-width: 220px; padding: 6px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line2); box-shadow: 0 18px 50px rgba(0,0,0,.4); display: grid; gap: 1px; animation: fadein .12s; }
+.asg-plan .whenp-pop { right: auto; left: 0; top: auto; bottom: calc(100% + 4px); }
+.whenp-it { text-align: left; border: 0; background: none; color: var(--fg); font: inherit; font-size: 12.5px; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+.whenp-it:hover { background: var(--panel2); }
+.whenp-c { display: flex; gap: 6px; padding: 6px 4px 2px; border-top: 1px solid var(--line); margin-top: 4px; }
+.whenp-c input { flex: 1; padding: 4px 6px; font-size: 12px; color-scheme: dark; }
+.light .whenp-c input { color-scheme: light; }

@@ -64,7 +64,7 @@ export function UpdateDialog({ s, onClose }: { s: UpdateState; onClose: () => vo
         <span className="nt">
           {p === "available" && "下载在后台进行；等手机上没有任务时自动安装并重启，不用你操作"}
           {p === "downloading" && "下载完成后，等手机都空闲时自动安装"}
-          {p === "ready" && "已下载好 · 等手机都空闲时自动安装"}
+          {p === "ready" && (s.waiting ? `已下载好 · 在等：${s.waiting}` : "已下载好 · 等手机都空闲时自动安装")}
           {p === "installing" && "正在安装，Loop 马上重启"}
         </span>
         <span className="sp" />
@@ -73,7 +73,8 @@ export function UpdateDialog({ s, onClose }: { s: UpdateState; onClose: () => vo
           <button className="btn pri" onClick={go}>更新</button>
         </> : p === "ready" ? <>
           <button className="btn gh" onClick={() => loop.updateCancel()}>不装了</button>
-          <button className="btn" onClick={onClose}>好的</button>
+          <button className="btn" title="不等了：正在做的事停下，重启后从断点继续；接管中的手机交还给 Loop" onClick={() => loop.updateNow().catch((e) => setErr(String(e)))}>现在安装</button>
+          <button className="btn pri" onClick={onClose}>好的</button>
         </> : <button className="btn" onClick={onClose}>{p === "downloading" ? "后台下载" : "好的"}</button>}
       </>}
     >

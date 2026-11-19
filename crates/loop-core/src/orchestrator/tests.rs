@@ -234,3 +234,35 @@ fn comment_notices() {
     assert!(is_comment_notice("", "@了你"));
     assert!(!is_comment_notice("小红书", "你关注的人发布了新笔记"));
 }
+
+#[tokio::test]
+async fn held_runs_wait_until_resumed() {
+    let e = env(("00:00", "00:00"));
+    let held = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 0).unwrap();
+    let other = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_WARMUP, 1).unwrap();
+    crate::tasks::hold_run(&e.store, &held, true).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &other), "done", "the lower-priority run goes first");
+    assert_eq!(status(&e.store, &held), "queued", "the held one stays");
+    crate::tasks::hold_run(&e.store, &held, false).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &held), "done");
+}
+
+#[tokio::test]
+async fn plan_once_later_and_now() {
+    let e = env(("00:00", "00:00"));
+    let later = e.orch.plan("a1", "t.quick", now_ms() + 3_600_000).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &later), "queued", "not due yet");
+    let now = e.orch.plan("a1", "t.quick", now_ms()).unwrap();
+    let manual: i64 = e.store.conn().query_row("SELECT manual FROM run WHERE id=?1", [&now], |r| r.get(0)).unwrap();
+    assert_eq!(manual, 1);
+    e.orch.tick(now_ms()).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &now), "done");
+    assert!(e.orch.plan("a1", "t.nope", now_ms()).is_err());
+}

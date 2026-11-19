@@ -747,3 +747,55 @@ pub async fn loop_usb_to_wifi(serial: String) -> R<String> {
     }
     Err(format!("连不上 {addr}：{}。确认手机和电脑在同一个 Wi‑Fi（公司网络常隔离设备，可用手机热点试试）", last.trim()))
 }
+
+// ---- 交代给它的事：日常与接下来要做的 ----
+
+/// 日常 and waiting runs of one account, or of every account on a phone.
+#[tauri::command]
+pub fn loop_assigned(state: State<'_, AppState>, account_id: Option<String>, phone_id: Option<String>) -> R<loop_core::tasks::Assigned> {
+    loop_core::tasks::assigned(&state.engine.store, account_id.as_deref(), phone_id.as_deref()).map_err(e)
+}
+
+/// 暂停 / 继续 one waiting run.
+#[tauri::command]
+pub fn loop_hold_run(state: State<'_, AppState>, run_id: String, held: bool) -> R<()> {
+    loop_core::tasks::hold_run(&state.engine.store, &run_id, held).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_cancel_run(state: State<'_, AppState>, run_id: String) -> R<()> {
+    loop_core::tasks::cancel_run(&state.engine.store, &run_id).map_err(e)
+}
+
+/// 延后 to `at` (unix ms).
+#[tauri::command]
+pub fn loop_delay_run(state: State<'_, AppState>, run_id: String, at: i64) -> R<()> {
+    loop_core::tasks::delay_run(&state.engine.store, &run_id, at).map_err(e)
+}
+
+/// 排一次: run a skill for an account at `at` (unix ms; now or later).
+#[tauri::command]
+pub fn loop_plan_run(state: State<'_, AppState>, account_id: String, skill_id: String, at: i64) -> R<String> {
+    state.engine.orch.plan(&account_id, &skill_id, at).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_set_job_enabled(state: State<'_, AppState>, job_id: String, enabled: bool) -> R<()> {
+    loop_core::tasks::set_job_enabled(&state.engine.store, &job_id, enabled).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_set_job_schedule(state: State<'_, AppState>, job_id: String, schedule: String) -> R<()> {
+    loop_core::tasks::set_job_schedule(&state.engine.store, &job_id, &schedule).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_delete_job(state: State<'_, AppState>, job_id: String) -> R<()> {
+    loop_core::tasks::delete_job(&state.engine.store, &job_id).map_err(e)
+}
+
+/// Resume an account Loop paused after repeated failures.
+#[tauri::command]
+pub fn loop_resume_account(state: State<'_, AppState>, account_id: String) -> R<()> {
+    loop_core::tasks::resume_account(&state.engine.store, &account_id).map_err(e)
+}

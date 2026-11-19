@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { AccountDetail, AccountView, ago, fans, hhmm, loop, signed, skillTitle, STATUS, TRUST } from "../api";
+import { AccountDetail, AccountView, ago, fans, hhmm, loop, signed, skillTitle, STATUS } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
 import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
 import { RemoveSheet, Rename } from "../ui/Manage";
+import { AssignedPanel } from "../ui/Assigned";
 
-const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "它在做的事"], ["mem", "人设与记忆"]];
+const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "交代的事"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
 const SRC: Record<string, string> = { you: "你说", data: "数据", loop: "Loop" };
 
@@ -58,6 +59,7 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
               <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="dim" style={{ fontSize: 12 }}>◆ 社媒运营 · 小红书 · 手机 {phone?.name ?? a.phoneId}</div></div>
               <span style={{ flex: 1 }} />
               {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote || STATUS[a.status]}</span>}
+              {a.status === "paused" && <button className="btn sm pri" onClick={async () => { try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); loop.accounts().then(setList); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
               <button className="btn sm" onClick={() => ctx.go({ page: "chat", id: a.id })}>在对话里聊它</button>
               <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
             </div>
@@ -70,7 +72,7 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
             </div>
             {t === "ov" && <Overview ctx={ctx} d={d} phoneSerial={phone?.serial} />}
             {t === "content" && <ContentTab ctx={ctx} d={d} reload={reload} />}
-            {t === "jobs" && <JobsTab ctx={ctx} d={d} reload={reload} />}
+            {t === "jobs" && <AssignedPanel ctx={ctx} accountId={a.id} tick={tick} />}
             {t === "mem" && <MemoryTab ctx={ctx} d={d} reload={reload} />}
           </>
         )}
@@ -229,40 +231,6 @@ function ConfirmPost({ ctx, contentId, title, body, at, orig, reload }: { ctx: C
     } catch (e) { ctx.toast(String(e), true); } finally { setBusy(false); }
   };
   return <button className="btn pri" disabled={busy} onClick={go}>{busy ? "推素材到手机…" : "确认，排进日程"}</button>;
-}
-
-function JobsTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () => void }) {
-  return (
-    <div style={{ display: "grid", gap: 10 }}>
-      {d.jobs.map((j) => {
-        const rate = j.runs30d ? Math.round((j.ok30d / j.runs30d) * 100) : null;
-        const trustable = /reply_comments|publish|warmup/.test(j.skillId);
-        return (
-          <div key={j.id} className="card job">
-            <div className="row2"><b className="h3">{skillTitle(j.skillId)}</b><span className="dim mono" style={{ fontSize: 11 }}>{j.schedule}</span><span style={{ flex: 1 }} />
-              <span className="dim" style={{ fontSize: 12 }}>30 天 {j.runs30d} 次{rate != null ? ` · 成功率 ${rate}%` : ""}{j.nextAt ? ` · 下次 ${hhmm(j.nextAt)}` : ""}</span>
-              <button className="btn sm" onClick={async () => {
-                try { await loop.runJob(j.id); ctx.toast(`${skillTitle(j.skillId)} 马上开始 · 手机正忙时排在下一个`); ctx.refresh(); }
-                catch (e) { ctx.toast(String(e), true); }
-              }}>现在跑一次</button>
-            </div>
-            {trustable && (
-              <>
-                <div className="dim" style={{ fontSize: 12, marginTop: 6 }}>交给它到什么程度</div>
-                <div className="ladder">
-                  {(["confirm", "sample", "auto"] as const).map((t) => (
-                    <button key={t} className={`${j.trust === t ? "on " + t : ""}`} onClick={async () => { await loop.setTrust(j.id, t); reload(); }}>{TRUST[t]}</button>
-                  ))}
-                  <button className="lock" title="验证码、付款、人脸、登录永远由你来">🔒 只能由你</button>
-                </div>
-              </>
-            )}
-          </div>
-        );
-      })}
-      {d.jobs.length === 0 && <div className="dim">还没有日常</div>}
-    </div>
-  );
 }
 
 function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () => void }) {

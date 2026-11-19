@@ -23,6 +23,7 @@ pub mod skill;
 pub mod spaces;
 pub mod stats;
 pub mod summary;
+pub mod tasks;
 pub mod transfer;
 pub mod view;
 pub mod store;

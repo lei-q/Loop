@@ -40,6 +40,8 @@ pub struct UpdateState {
     pub total: Option<u64>,
     pub error: Option<String>,
     pub checked_at: Option<i64>,
+    /// Downloaded and confirmed, but waiting: what for (a phone busy, a phone taken over).
+    pub waiting: Option<String>,
 }
 
 #[derive(Default)]
@@ -235,10 +237,19 @@ pub async fn confirm(app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// Loop is idle: no skill running on any phone and nobody has taken over a phone.
-fn idle(engine: &Engine) -> bool {
+/// What keeps Loop from being idle (None = idle): a skill running on a phone, or a phone the
+/// user has taken over. Waiting (queued) work doesn't count: it resumes after the restart.
+fn busy(engine: &Engine) -> Option<String> {
     let phones = loop_core::view::phones(&engine.store).unwrap_or_default();
-    phones.iter().all(|p| p.running.is_none() && !engine.orch.takeover(&p.id).is_held())
+    let mut why = vec![];
+    for p in &phones {
+        if engine.orch.takeover(&p.id).is_held() {
+            why.push(format!("你正在接管「{}」，交还后安装", p.name));
+        } else if let Some(r) = &p.running {
+            why.push(format!("「{}」正在{}，做完就安装", p.name, r));
+        }
+    }
+    (!why.is_empty()).then(|| why.join("；"))
 }
 
 fn install(app: &AppHandle) {
@@ -318,9 +329,14 @@ pub fn start(app: AppHandle, engine: Arc<Engine>) {
                 next = std::time::Instant::now() + CHECK_EVERY;
             }
             if up.confirmed.load(std::sync::atomic::Ordering::SeqCst) && up.bytes.lock().unwrap().is_some() {
-                // Wait for a quiet moment: the check below runs every 30 s.
-                if idle(&engine) {
-                    install(&a);
+                // Wait for a quiet moment (checked every 30 s), saying what it waits for.
+                match busy(&engine) {
+                    None => install(&a),
+                    Some(why) => {
+                        if up.state().waiting.as_deref() != Some(why.as_str()) {
+                            up.set(&a, |s| s.waiting = Some(why));
+                        }
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -352,6 +368,19 @@ pub fn loop_update_cancel(app: AppHandle) {
             s.total = None;
         });
     }
+}
+
+/// 现在安装: don't wait for a quiet moment. Work in progress stops and resumes from its last
+/// safe point after the restart; a phone being taken over is handed back.
+#[tauri::command]
+pub fn loop_update_now(app: AppHandle) -> Result<(), String> {
+    let up = app.state::<Arc<Updates>>().inner().clone();
+    if up.bytes.lock().unwrap().is_none() {
+        return Err("新版本还没下载完".into());
+    }
+    up.confirmed.store(true, std::sync::atomic::Ordering::SeqCst);
+    install(&app);
+    Ok(())
 }
 
 #[tauri::command]
