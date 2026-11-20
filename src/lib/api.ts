@@ -101,9 +101,12 @@ class ControlChannel {
   private ws: WebSocket | null = null;
   private queue: string[] = [];
   private connecting = false;
+  /** Listeners that see every message the user sends (示范 records them). */
+  readonly taps = new Set<(targets: string[], msg: ControlMsg) => void>();
 
   send(targets: string[], msg: ControlMsg) {
     if (targets.length === 0) return;
+    this.taps.forEach((f) => f(targets, msg));
     const data = JSON.stringify({ ...msg, targets });
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
     else {

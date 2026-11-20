@@ -6,7 +6,7 @@ import { Dropdown } from "../ui/Dropdown";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
-import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { PhoneTools, useClipKeys, useDropToPhone } from "../ui/Clip";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
 
@@ -109,7 +109,7 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
           {d.runs.length > 0 && <button className="btn sm" onClick={() => ctx.trace(d.runs[d.runs.length - 1].id)}>看每一步</button>}
         </div>
         {taken && phoneSerial && <div style={{ marginTop: 8, width: 252 }}><TakeoverControls serial={phoneSerial} cloud={ctx.phones.find((x) => x.id === a.phoneId)?.cloud} /></div>}
-        {taken && phoneSerial && <div className="row2" style={{ marginTop: 6 }}><ClipButtons ctx={ctx} serial={phoneSerial} phoneId={a.phoneId} /></div>}
+        {taken && phoneSerial && <div style={{ marginTop: 6, width: 252 }}><PhoneTools ctx={ctx} serial={phoneSerial} name={ctx.phones.find((x) => x.id === a.phoneId)?.name ?? a.handle} phoneId={a.phoneId} taken /></div>}
       </div>
       <div style={{ display: "grid", gap: 16, alignContent: "start" }}>
         <div className="kpis">

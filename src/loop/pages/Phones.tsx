@@ -6,13 +6,14 @@ import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
 import { QualityPicker } from "../ui/Quality";
-import { ClipButtons, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { PhoneTools, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { I, Ico } from "../ui/icons";
+import { startTeach, useTeach } from "../ui/Teach";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { Diagnose } from "../ui/Diagnose";
 import { fsize } from "../ui/Files";
 import { Sheet } from "../ui/Sheet";
 import { AssignedPanel } from "../ui/Assigned";
-import { SoundButton } from "../ui/Sound";
 
 const START_H = 6, END_H = 24, SPAN_H = END_H - START_H;
 const H = 3_600_000;
@@ -174,6 +175,8 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [infoErr, setInfoErr] = useState<string | null>(null);
   const [reboot, setReboot] = useState(false);
+  const teach = useTeach();
+  const teaching = !!p && teach.phoneId === p.id;
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
   useClipKeys(ctx, p?.serial, taken);
@@ -186,7 +189,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
   };
   useEffect(() => { setInfo(null); loadInfo(); }, [p?.id]);
   const groups = (["cn", "gl"] as const).map((r) => [r, ctx.phones.filter((v) => v.region === r)] as const).filter(([, xs]) => xs.length);
-  const status = !p ? "" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
+  const status = !p ? "" : teaching ? "示范中 · Loop 在看着学" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
   return (
     <div className="pv">
       <div className="pv-list">
@@ -218,19 +221,22 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
       {p ? (
         <>
           <div className="pc">
-            <div className="pc-h"><span className={`pd ${p.needsYou || taken ? "or" : ""}`} />{status}</div>
-            <div ref={stage} className={`phone ${taken ? "taken" : ""}`} style={{ width: 280 }}>
+            <div className="pc-h"><span className={`pd ${teaching ? "rd" : p.needsYou || taken ? "or" : ""}`} />{status}</div>
+            <div ref={stage} className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`} style={{ width: 280 }}>
               <div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} /></div>
             </div>
-            <div className="acts">
-              <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>{taken ? "交还给 Loop" : "✋ 接管"}</button>
-              <button className="btn" onClick={() => ctx.files(p.id)}>⇅ 传文件</button>
- <SoundButton ctx={ctx} serial={p.serial} name={p.name} />
-              <button className="btn gh" title="电源键：亮屏 / 锁屏（接管后在下方按钮里也有）" onClick={() => loop.phonePower(p.serial).catch((e) => ctx.toast(String(e), true))}>⏻ 电源</button>
-              {!p.cloud && <button className="btn gh" onClick={() => setReboot(true)}>重启</button>}
+            <div className="pc-ctl">
+              {teaching ? <div className="teach-on"><span className="rec" />示范中 · 在画面上做一遍，右边的面板记着每一步</div> : (
+                <div className="row2" style={{ gap: 8 }}>
+                  <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>
+                    {taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}
+                  </button>
+                  {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成技能" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
+                </div>
+              )}
+              {(taken || teaching) && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
+              <PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken={taken} power onReboot={p.cloud ? undefined : () => setReboot(true)} />
             </div>
-            {taken && <div className="row2" style={{ justifyContent: "center", flexWrap: "wrap" }}><ClipButtons ctx={ctx} serial={p.serial} /></div>}
-            {taken && <div style={{ width: 280 }}><TakeoverControls serial={p.serial} cloud={p.cloud} /></div>}
           </div>
           <div className="pd2">
             <div className="pd2-h">

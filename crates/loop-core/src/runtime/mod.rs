@@ -674,7 +674,16 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     other => return Err(StepError::Other(anyhow!("unknown llm cap {other}"))),
                 };
                 let t_ai = Instant::now();
-                let res = self.agent.call(&l.cap, params).await.map_err(StepError::Other)?;
+                let res = match self.agent.call(&l.cap, params).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        // Still an AI step in the trace: the call, how long it waited, why it failed.
+                        let reason = format!("{e:#}");
+                        self.log.ai_failed(t_ai.elapsed().as_millis() as u64);
+                        self.record(path, "", Method::Ai, json!({ "cap": l.cap }), StepResult::Fail, &clip(&format!("模型没有回答：{reason}"), 120), el(t0));
+                        return Ok(Flow::Stop(Outcome::Failed { step: path.into(), reason }));
+                    }
+                };
                 let ai_ms = t_ai.elapsed().as_millis() as u64;
                 let cost = res.get("costCny").and_then(|c| c.as_f64()).unwrap_or(0.0);
                 match res.get("model").and_then(|m| m.as_str()) {

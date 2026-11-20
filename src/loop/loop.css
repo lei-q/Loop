@@ -186,7 +186,18 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .phone.taken { box-shadow: 0 0 0 3px var(--orange), 0 0 30px color-mix(in srgb, var(--orange) 40%, transparent); }
 .phone canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
 .pip { position: fixed; right: 100px; top: 70px; width: 312px; border-radius: 22px; background: var(--panel2); box-shadow: 0 30px 90px rgba(0,0,0,.55); z-index: 40; padding: 12px; }
-.pip .hd { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; cursor: move; }
+.pip .hd { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: move; min-width: 0; }
+.pip-l { font: 600 12px var(--mono); width: 24px; height: 24px; border-radius: 7px; background: var(--panel3); color: var(--fg2); display: grid; place-items: center; flex: none; }
+.pip-id { flex: 1; min-width: 0; display: grid; gap: 1px; margin-right: 2px; }
+.pip-id b { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pip-id .sub { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg3); min-width: 0; }
+.pip-id .sub > span:last-child:not(.rg) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pip-id .rg { flex: none; }
+/* square line-icon button (画中画 header: 声音 / 关闭) */
+.ibtn { width: 28px; height: 28px; flex: none; border-radius: 8px; display: grid; place-items: center; color: var(--fg3); background: none; border: 0; cursor: pointer; }
+.ibtn:hover { background: var(--panel3); color: var(--fg); }
+.ibtn.on { color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); }
+.ibtn.wait { opacity: .5; cursor: progress; }
 .pip .ft { margin-top: 10px; display: grid; gap: 8px; }
 .pip .say { font-size: 12px; color: var(--fg2); }
 
@@ -517,10 +528,20 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .tb-prog i { display: block; height: 100%; background: var(--mint); transition: width .25s linear; }
 /* takeover toolbar: 返回 / 主页 / 多任务 / 音量 / 键盘 */
 .navbar { display: flex; align-items: center; justify-content: center; gap: 2px; padding: 4px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); }
-.navb { width: 36px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--fg2); background: none; border: 0; cursor: pointer; }
+.navb { flex: 0 1 36px; min-width: 26px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--fg2); background: none; border: 0; cursor: pointer; }
 .navb:hover { background: var(--panel3); color: var(--fg); }
 .navb.on { color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); }
 .navbar .sep { width: 1px; height: 18px; background: var(--line2); margin: 0 4px; }
+.btn.wide { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
+/* tools under a phone: 传文件 · 声音 · 粘贴 · 复制 · 电源 · 重启 — line icon over a short label */
+.tools { display: flex; padding: 4px; gap: 2px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); }
+.tool { flex: 1 1 0; min-width: 0; height: 44px; display: grid; place-items: center; align-content: center; gap: 3px; padding: 0 2px; border: 0; border-radius: 8px; background: none; color: var(--fg2); cursor: pointer; font: inherit; }
+.tool span { font-size: 10.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.tool:hover { background: var(--panel3); color: var(--fg); }
+.tool:hover span { color: var(--fg2); }
+.tool.on { color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); }
+.tool.on span { color: var(--mint); }
+.tool:disabled { opacity: .5; cursor: progress; }
 .seg.seg-sm { padding: 2px; border-radius: 8px; }
 .seg.seg-sm button { padding: 2px 8px; font-size: 11px; border-radius: 6px; }
 .rail .it .rdot { position: absolute; top: 9px; right: 13px; width: 8px; height: 8px; border-radius: 50%; background: var(--orange); animation: pulse 1.2s infinite; }
@@ -598,6 +619,11 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .dd.sm .dd-it { padding: 6px 28px 6px 9px; }
 .dd.sm .dd-l { font-size: 12.5px; }
 .dd.sm .dd-ck { top: 6px; }
+/* 投屏清晰度 folded into one capsule */
+.dd.pill { min-width: 0; flex: none; }
+.dd.pill .dd-btn { height: 26px; padding: 0 8px 0 10px; border-radius: 999px; font-size: 11.5px; color: var(--fg2); gap: 3px; }
+.dd.pill .dd-car { font-size: 11px; }
+.dd.pill .dd-pop { left: auto; right: 0; }
 /* Any native select left (debug pages): at least without the system look. */
 select { appearance: none; -webkit-appearance: none; padding-right: 26px; cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, var(--fg3) 50%), linear-gradient(135deg, var(--fg3) 50%, transparent 50%);
@@ -736,6 +762,7 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .pc { border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 20px 0; gap: 12px; overflow: auto; }
 .pc-h { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg2); }
 .pc .acts { display: flex; gap: 8px; }
+.pc-ctl { width: 280px; display: grid; gap: 8px; flex: none; }
 .pd2 { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 20px 28px; overflow: auto; }
 .pd2-h { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .pd2-h h2 { font-size: 20px; font-weight: 500; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -928,3 +955,27 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .rc-ok { font-size: 15px; color: var(--mint); padding: 30px 0; }
 
 .kvp.wide .r { grid-template-columns: 110px minmax(0, 1fr); }
+
+/* 示范给它看: red outline on the phone, a floating panel with the recorded steps */
+.phone.teach { box-shadow: 0 0 0 3px var(--red), 0 0 30px color-mix(in srgb, var(--red) 40%, transparent); }
+.rec { width: 9px; height: 9px; border-radius: 50%; background: var(--red); flex: none; animation: pulseR 1.2s infinite; display: inline-block; }
+.btn.teach-b { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+.btn.teach-b:hover { background: color-mix(in srgb, var(--red) 10%, transparent); color: var(--red); }
+.teach-on { display: flex; align-items: center; justify-content: center; gap: 8px; height: 32px; border-radius: 9px; font-size: 12.5px; color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.teach-p { position: fixed; right: 424px; top: 70px; width: 300px; max-height: calc(100vh - 100px); display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 18px; background: var(--panel2); border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line)); box-shadow: 0 30px 90px rgba(0,0,0,.5); z-index: 41; }
+.teach-h { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.teach-h b { font-weight: 500; }
+.teach-h .sp, .teach-f .sp { flex: 1; }
+.teach-rd { font-size: 11px; padding: 1px 8px; border-radius: 5px; color: var(--amber); background: color-mix(in srgb, var(--amber) 13%, transparent); white-space: nowrap; }
+.teach-rd.ok { color: var(--mint); background: color-mix(in srgb, var(--mint) 13%, transparent); }
+.teach-tip { margin: 0; font-size: 12px; line-height: 1.6; color: var(--fg3); }
+.teach-steps { list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 60px; display: grid; gap: 2px; align-content: start; }
+.teach-steps li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; background: var(--panel); min-width: 0; }
+.teach-steps li.note { color: var(--fg3); background: none; }
+.teach-steps li.empty { color: var(--fg4); background: none; justify-content: center; padding: 14px 0; }
+.teach-steps .n { font: 500 10.5px var(--mono); color: var(--fg3); width: 16px; text-align: right; flex: none; }
+.teach-steps .l { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.teach-warn { font-size: 11.5px; line-height: 1.6; color: var(--amber); padding: 8px 10px; border-radius: 9px; background: color-mix(in srgb, var(--amber) 9%, transparent); }
+.teach-f { display: flex; align-items: center; gap: 6px; }
+.teach-yaml { width: 100%; min-height: 280px; resize: vertical; font: 12px/1.6 var(--mono); color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; white-space: pre; }
+.teach-how { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 12.5px; color: var(--fg2); line-height: 1.6; }

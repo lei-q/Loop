@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { control, KEY } from "../../lib/api";
 import { cloudSdk } from "./CloudScreen";
 import { loop } from "../api";
+import { I, Ico } from "./icons";
 
 /**
  * While a phone is taken over:
@@ -44,20 +45,6 @@ export function navBack(t: NavTarget) { const s = sdkOf(t); s ? s.goBack() : con
 export function navHome(t: NavTarget) { const s = sdkOf(t); s ? s.goHome() : sendKey(t.serial, KEY.HOME); }
 export function navRecents(t: NavTarget) { const s = sdkOf(t); s ? s.goTask() : sendKey(t.serial, KEY.APP_SWITCH); }
 function vol(t: NavTarget, up: boolean) { const s = sdkOf(t); if (s) (up ? s.volumeUp() : s.volumeDown()); else sendKey(t.serial, up ? KEY.VOLUME_UP : KEY.VOLUME_DOWN); }
-
-const I = {
-  back: <path d="M9 5 4 10l5 5M4 10h9a4 4 0 0 1 0 8h-2" />,
-  home: <path d="M3.5 9.5 10 4l6.5 5.5V16a1 1 0 0 1-1 1h-3.5v-4.5h-4V17H4.5a1 1 0 0 1-1-1z" />,
-  recents: <><rect x="4" y="4" width="12" height="12" rx="2" /><path d="M7 8h6M7 12h4" /></>,
-  volUp: <><path d="M3.5 8h3l4-3.5v11L6.5 12h-3z" /><path d="M14 7.5a3.5 3.5 0 0 1 0 5M16.2 5.5a6.5 6.5 0 0 1 0 9" /></>,
-  volDown: <><path d="M3.5 8h3l4-3.5v11L6.5 12h-3z" /><path d="M14 8.5a2 2 0 0 1 0 3" /></>,
-  power: <><path d="M10 3.5V10" /><path d="M6.2 5.8a5.5 5.5 0 1 0 7.6 0" /></>,
-  kb: <><rect x="2.5" y="5.5" width="15" height="9" rx="1.6" /><path d="M5.5 8.5h1M8.5 8.5h1M11.5 8.5h1M14.5 8.5h0M6.5 11.5h7" /></>,
-};
-
-function Ico({ d }: { d: React.ReactNode }) {
-  return <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{d}</svg>;
-}
 
 /** 返回 / 主页 / 多任务 / 音量 / 键盘 — shown under a phone the user has taken over. */
 export function NavBar({ target, typing, setTyping }: { target: NavTarget; typing: boolean; setTyping: (b: boolean) => void }) {
