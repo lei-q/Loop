@@ -20,20 +20,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runs on our own Mac (loop-mac): GitHub's hosted macOS runners keep getting
-        # refused for this private repo. Windows stays hosted.
+        # Hosted runners by default. The repository variable LOOP_RUNNERS (comma list, see
+        # release.yml) moves macOS ("mac") and/or Windows ("win") to our own machines: use that when
+        # hosted runners are refused for this private repo ("recent account payments have failed or
+        # your spending limit needs to be increased").
         include:
           - name: macOS
-            runner: [self-hosted, macOS, loop-mac]
+            runner: macos-latest
           - name: Windows
             runner: windows-latest
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (matrix.name == 'macOS' && contains(vars.LOOP_RUNNERS, 'mac')) && fromJSON('["self-hosted","macOS","loop-mac"]') || (matrix.name == 'Windows' && contains(vars.LOOP_RUNNERS, 'win')) && fromJSON('["self-hosted","Windows","loop-win"]') || matrix.runner }}
     steps:
       # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
       # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
       # incremental builds.
       - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
         shell: bash
         run: |
           [ -d .git ] || git init -q .
@@ -44,7 +46,9 @@ jobs:
           git clean -q -ffdx -e target -e node_modules -e agent/node_modules
           git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' || runner.os != 'macOS'
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }} # self-hosted: keep target/ and node_modules
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The desktop shell (echo-hand) needs the bundled frontend and sidecar; it is built in release.yml.

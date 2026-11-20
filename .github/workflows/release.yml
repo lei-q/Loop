@@ -16,9 +16,19 @@
 #   callfans/loop-releases (Gitee's own pipeline never gets its token).
 #
 # Which platforms: repository variable LOOP_RELEASE_PLATFORMS, a comma list of matrix names
-# ("macOS", "Windows x64", "Windows arm64"); unset = all. Planning and publishing run on our own
-# Mac, so a mac-only release needs nothing from GitHub's hosted runners (unavailable while the
-# account's Actions billing is blocked).
+# ("macOS", "Windows x64", "Windows arm64"); unset = all.
+#
+# Where it runs: repository variable LOOP_RUNNERS, a comma list of our own machines to use.
+#   unset  → every job on GitHub's hosted runners (macos-latest, windows-latest, ubuntu-latest).
+#            The "macOS" job builds both Mac targets (Apple silicon runner, x64 cross-compiled);
+#            Windows arm64 is cross-compiled on x64.
+#   "mac"  → the macOS job, planning and publishing on our own Mac (labels self-hosted, macOS,
+#            loop-mac).
+#   "win"  → both Windows jobs on our own Windows PC (labels self-hosted, Windows, loop-win; set
+#            up with scripts/windows-runner-setup.ps1).
+#   "mac,win" → both. Use these when hosted runners are refused (private repo, Actions quota used
+#            up / billing blocked: "The job was not started because recent account payments have
+#            failed or your spending limit needs to be increased").
 name: Release
 
 on:
@@ -37,29 +47,34 @@ env:
 jobs:
   plan:
     name: Plan
-    runs-on: [self-hosted, macOS, loop-mac]
+    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
-      windows: ${{ steps.m.outputs.windows }}
+      artifacts: ${{ steps.m.outputs.artifacts }}
     steps:
       - id: m
         env:
           ONLY: ${{ vars.LOOP_RELEASE_PLATFORMS }}
+          RUNNERS: ${{ vars.LOOP_RUNNERS }}
         run: |
           node -e '
-          // Both Mac targets in one job, on our own Mac (GitHub hosted macOS runners kept being
-          // refused for this private repo; Apple silicon cross-compiles x64 fine).
+          // Both Mac targets in one job (Apple silicon cross-compiles x64 fine): on the hosted
+          // macos-latest, or on our own Mac when LOOP_RUNNERS has "mac"; likewise Windows with "win".
+          const mine = (process.env.RUNNERS || "").split(",").map((s) => s.trim());
+          const macSelf = mine.includes("mac"), winSelf = mine.includes("win");
+          const win = winSelf ? ["self-hosted", "Windows", "loop-win"] : "windows-latest";
           const all = [
-            { name: "macOS", runner: ["self-hosted", "macOS", "loop-mac"], targets: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" },
-            { name: "Windows x64", runner: "windows-latest", targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
-            { name: "Windows arm64", runner: "windows-latest", targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
+            { name: "macOS", runner: macSelf ? ["self-hosted", "macOS", "loop-mac"] : "macos-latest", targets: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" },
+            { name: "Windows x64", runner: win, targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
+            { name: "Windows arm64", runner: win, targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
           ];
           const only = (process.env.ONLY || "").split(",").map((s) => s.trim()).filter(Boolean);
           const m = only.length ? all.filter((x) => only.includes(x.name)) : all;
           if (!m.length) { console.error("LOOP_RELEASE_PLATFORMS matches no platform: " + process.env.ONLY); process.exit(1); }
           const out = require("fs").createWriteStream(process.env.GITHUB_OUTPUT, { flags: "a" });
           out.write("matrix=" + JSON.stringify(m) + "\n");
-          out.write("windows=" + (m.some((x) => x.name.startsWith("Windows")) ? "true" : "false") + "\n");
+          // Every job but the self-hosted Mac hands its files over as an artifact (that Mac keeps them locally).
+          out.write("artifacts=" + (m.some((x) => x.name !== "macOS" || !macSelf) ? "true" : "false") + "\n");
           console.log("platforms: " + m.map((x) => x.name).join(", "));
           '
 
@@ -79,7 +94,7 @@ jobs:
       # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
       # incremental builds.
       - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
         shell: bash
         run: |
           [ -d .git ] || git init -q .
@@ -90,7 +105,9 @@ jobs:
           git clean -q -ffdx -e target -e node_modules -e agent/node_modules
           git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' || runner.os != 'macOS'
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }} # self-hosted: keep target/ and node_modules
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -195,7 +212,7 @@ jobs:
       # wipes out/): scripts/gitee-sync.sh uploads them to Gitee from there instead of pulling
       # them back over the slow cross-border link.
       - name: Keep a copy for Gitee
-        if: runner.environment == 'self-hosted' && startsWith(github.ref, 'refs/tags/v')
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
         run: |
           keep="$HOME/loop-release/${GITHUB_REF_NAME}"
           mkdir -p "$keep" && cp out/* "$keep/" && ls -la "$keep"
@@ -207,7 +224,7 @@ jobs:
       # A tag build on our own Mac publishes from ~/loop-release (above): no need to send ~200 MB
       # over the slow link and back. Manual runs and hosted (Windows) builds upload as before.
       - uses: actions/upload-artifact@v4
-        if: runner.environment != 'self-hosted' || !startsWith(github.ref, 'refs/tags/v')
+        if: runner.environment != 'self-hosted' || runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v')
         with:
           name: Loop-${{ matrix.name }}
           path: out/*
@@ -217,9 +234,9 @@ jobs:
     name: Publish release
     needs: [plan, build]
     if: startsWith(github.ref, 'refs/tags/v')
-    # On our own Mac: the mac files are already here (kept by the macOS job), and it works while
-    # GitHub's hosted runners are unavailable.
-    runs-on: [self-hosted, macOS, loop-mac]
+    # Hosted: every file arrives as an artifact. LOOP_RUNNERS=self: on our own Mac, where the mac
+    # files are already (kept by the macOS job) and which works while hosted runners are refused.
+    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
     permissions:
       contents: write
     defaults:
@@ -230,7 +247,7 @@ jobs:
       # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
       # incremental builds.
       - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
         shell: bash
         run: |
           [ -d .git ] || git init -q .
@@ -241,21 +258,22 @@ jobs:
           git clean -q -ffdx -e target -e node_modules -e agent/node_modules
           git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' || runner.os != 'macOS'
         with:
+          clean: ${{ runner.environment != 'self-hosted' }}
           sparse-checkout: scripts
-      - name: Mac files (kept by the macOS job)
+      - name: Mac files (kept by the macOS job; none when it ran hosted)
         run: |
           rm -rf out && mkdir -p out
           keep="$HOME/loop-release/${GITHUB_REF_NAME}"
           if [ -d "$keep" ]; then find "$keep" -maxdepth 1 -type f -exec cp {} out/ \; ; fi
           ls -la out
-      - name: Windows files
-        if: needs.plan.outputs.windows == 'true'
+      - name: Files from hosted runners
+        if: needs.plan.outputs.artifacts == 'true'
         uses: actions/download-artifact@v4
         with:
           path: out
-          pattern: Loop-Windows*
+          pattern: Loop-*
           merge-multiple: true
       - name: Release notes
         run: |
