@@ -60,12 +60,15 @@ const detail = (id: string) => ({
   vsUsual: [{ title: "", engagement: 17, ratio: 6.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 4, ratio: 1.6 }],
   contents: [{ id: "c1", accountId: id, kind: "image", title: "周末野餐的三明治", body: "早上起来做了三种三明治……\n#周末 #野餐", media: ["/a.jpg", "/b.jpg"], status: "draft", plannedAt: null, brief: "周末野餐" }],
 });
+const ns = { usedAi: false, aiModel: null, aiMs: 0, aiCalls: 0, costCny: 0, confidence: null };
 const trace = [
-  { seq: 1, stepPath: "steps[0]", intent: "", method: "auto", action: "{}", result: "ok", reason: "", screenshot: null, ms: 517 },
-  { seq: 2, stepPath: "steps[1]", intent: "小红书首页或登录页", method: "auto", action: "{}", result: "ok", reason: 'matched {"desc":"首页"}', screenshot: null, ms: 3429 },
-  { seq: 3, stepPath: "steps[4]", intent: "底部导航最右边的「我」", method: "vision", action: "{}", result: "ok", reason: "看屏幕（界面结构）：编号 60 是「我」（置信度 1.00）", screenshot: null, ms: 3300 },
-  { seq: 4, stepPath: "steps[7].do#0[3]", intent: "", method: "ai", action: "{}", result: "ok", reason: "reply：是呀，附近的小风景也挺治愈～", screenshot: null, ms: 8979 },
-  { seq: 5, stepPath: "steps[7].do#0[6]", intent: "回复框右边的「发送」", method: "auto", action: "{}", result: "skip", reason: "等你确认", screenshot: null, ms: 0 },
+  { ...ns, seq: 1, stepPath: "steps[0]", intent: "", method: "auto", action: '{"type":"launch","package":"com.xingin.xhs"}', result: "ok", reason: "", screenshot: null, ms: 517, summary: "按脚本打开 App（com.xingin.xhs）" },
+  { ...ns, seq: 2, stepPath: "steps[1]", intent: "小红书首页或登录页", method: "auto", action: "{}", result: "ok", reason: 'matched {"desc":"首页"}', screenshot: null, ms: 3429, summary: '按脚本处理「小红书首页或登录页」：matched {"desc":"首页"}' },
+  { ...ns, seq: 3, stepPath: "steps[4]", intent: "底部导航最右边的「我」", method: "vision", action: '{"image":false,"x":980,"y":2300}', result: "ok", reason: "看屏幕（界面结构）：编号 60 是「我」（置信度 1.00）", screenshot: null, ms: 3300,
+    usedAi: true, aiModel: "uhub-optic-plus", aiMs: 2980, aiCalls: 1, costCny: 0.0042, confidence: 1, summary: "按选择器没找到「底部导航最右边的「我」」，交给模型（uhub-optic-plus）读界面结构找到了（980, 2300）：看屏幕（界面结构）：编号 60 是「我」（置信度 1.00）" },
+  { ...ns, seq: 4, stepPath: "steps[7].do#0[3]", intent: "", method: "ai", action: '{"cap":"reply"}', result: "ok", reason: "reply：是呀，附近的小风景也挺治愈～", screenshot: null, ms: 8979,
+    usedAi: true, aiModel: "uhub-muse-lite", aiMs: 8700, aiCalls: 1, costCny: 0.0011, summary: "模型（uhub-muse-lite）写回复：reply：是呀，附近的小风景也挺治愈～" },
+  { ...ns, seq: 5, stepPath: "steps[7].do#0[6]", intent: "回复框右边的「发送」", method: "auto", action: "{}", result: "skip", reason: "等你确认", screenshot: null, ms: 0, summary: "跳过：等你确认" },
 ];
 const usage = { today: { calls: 6, tokensIn: 4200, tokensOut: 800, costCny: 0.0123 }, month: { calls: 40, tokensIn: 30000, tokensOut: 6000, costCny: 0.21 }, agentRunning: true, envPath: "/…/echo-hand/.env",
   routes: { locate: { provider: "myco", model: "uhub-optic-plus", price: { input: 1.5, output: 7.5 }, configured: true }, reply: { provider: "myco", model: "uhub-muse-lite", price: { input: 0, output: 0 }, configured: true }, caption: { provider: "anthropic", model: "claude-sonnet-5-5", price: { input: 22, output: 108 }, configured: false }, explore: { provider: "anthropic", model: "claude-opus-5-5", price: { input: 36, output: 180 }, configured: false } } };
@@ -257,6 +260,38 @@ const handlers: Record<string, (a: any) => any> = {
   loop_uninstall_app: () => null,
   loop_set_phone_proxy: (a: any) => (a.host ? `${a.host}:${a.port}` : ""),
   loop_phone_power: () => null,
+  loop_billing: () => {
+    const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+    const daily = Array.from({ length: 30 }, (_, i) => ({ start: day0.getTime() - (29 - i) * 86400000, costCny: i < 6 ? 0 : +(0.4 + Math.sin(i / 3) * 0.25 + (i === 29 ? 0.9 : 0)).toFixed(3), calls: 40 + i * 3 }));
+    const row = (key: string, label: string, calls: number, cost: number, ms: number) => ({ key, label, calls, tokensIn: calls * 1800, tokensOut: calls * 220, costCny: cost, ms });
+    return { monthStart: day0.getTime() - 19 * 86400000, monthDays: 30, month: row("", "", 1863, 12.84, 3_100_000), today: row("", "", 132, 1.62, 240_000), lastMonth: row("", "", 2410, 15.3, 0), projectedCny: 20.27,
+      byCap: [row("locate", "看懂屏幕 · 找按钮、App 改版后自动适应", 920, 5.31, 1_800_000), row("reply", "写回复 · 回评论", 760, 3.02, 900_000), row("chat", "对话", 41, 2.9, 300_000), row("caption", "写文案 · 发布", 12, 1.61, 100_000)],
+      byAccount: [row("shuyu", "@树语", 980, 6.1, 0), row("a2", "@小鹿的厨房", 702, 3.8, 0), row("", "对话和其他（不属于某个号）", 41, 2.9, 0)],
+      byModel: [row("uhub-optic-plus", "uhub-optic-plus", 920, 5.31, 0), row("uhub-muse-lite", "uhub-muse-lite", 760, 3.02, 0), row("claude-sonnet-5-5", "claude-sonnet-5-5", 53, 4.51, 0)],
+      daily, budget: { monthlyCny: 30, accountDailyCny: 2, alertRatio: 1.5 }, anomaly: 1.9, cappedAccounts: [],
+      cloudPhones: [{ id: "vmaos:P6B5", name: "铭铭", region: "cn", code: "P6B55QXQ6Q05", endsAt: Date.now() + 5 * 3600000, sessions: 2 }] };
+  },
+  loop_set_budget: () => null,
+  loop_me: () => ({ ...(window as any).__acct ?? { loggedIn: false, username: "", displayName: "", email: null, phone: null, appId: "", key: "none", keyError: null, outOfCredits: false, clientId: "loop-desktop" } }),
+  loop_account_documents: () => ({ termsVersion: "2026-10-01", privacyVersion: "2026-10-01" }),
+  loop_register_start: () => ({ challengeId: "c1", channel: "phone", maskedIdentifier: "138****8000", resendAfterSeconds: 60 }),
+  loop_login: (a: any) => { if (a.password !== "Loop!2026abc") throw "用户名或密码无效。"; (window as any).__acct = { loggedIn: true, username: "13800138000", displayName: "阿雷", email: null, phone: "138****8000", appId: "loop", key: "ok", keyError: null, outOfCredits: true, clientId: "loop-desktop" }; (window as any).__mockEmit?.("loop://account", (window as any).__acct); return { done: true }; },
+  loop_logout: () => { (window as any).__acct = null; (window as any).__mockEmit?.("loop://account", { loggedIn: false, username: "", displayName: "", key: "none", outOfCredits: false }); return null; },
+  loop_credits: () => ({ totalMicro: 3_420_000, giftMicro: 3_000_000, purchaseMicro: 420_000, expiringSoonMicro: 0 }),
+  loop_credit_ledger: () => [
+    { entryId: "e1", amountMicro: -12000, direction: "debit", kind: "consume", reason: "claude-sonnet-5-5 · 1 次", occurredAt: new Date(Date.now() - 600000).toISOString(), appId: "loop" },
+    { entryId: "e2", amountMicro: 3_000_000, direction: "credit", kind: "grant", reason: "注册赠送", occurredAt: new Date(Date.now() - 86400000).toISOString(), appId: "loop" } ],
+  loop_checkin: () => ({ status: "granted", amountMicro: 500_000 }),
+  loop_recharge_options: () => ({ skus: [{ code: "CREDIT_30", credits: 30, amountYuan: 30 }, { code: "CREDIT_100", credits: 100, amountYuan: 100 }, { code: "CREDIT_500", credits: 500, amountYuan: 500 }, { code: "CREDIT_1000", credits: 1000, amountYuan: 1000 }],
+    channels: { mode: "live", channels: [{ channel: "huifu", enabled: true, mode: "live" }, { channel: "mock", enabled: true, mode: "mock" }] } }),
+  loop_recharge: (a: any) => ({ order: { id: "o1", outTradeNo: "R2026112001", credits: a.credits, amountYuan: a.credits, channel: a.channel, status: "pending", expiresAt: "", paidAt: null, createdAt: new Date().toISOString() }, pay: { codeUrl: "https://qr.alipay.com/x" },
+    qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><rect width="21" height="21" fill="#fff"/><path d="M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2z" fill="#000"/></svg>' }),
+  loop_recharge_order: () => ({ id: "o1", outTradeNo: "R2026112001", credits: 100, amountYuan: 100, channel: "huifu", status: "pending", expiresAt: "", paidAt: null, createdAt: new Date().toISOString() }),
+  loop_recharge_close: () => null,
+  loop_recharge_orders: () => [],
+
+  loop_audio: (a: any) => { (window as any).__audio = a.serial; return null; },
+  loop_audio_state: () => ({ serial: (window as any).__audio ?? null, error: null }),
   loop_assigned: (a: any) => {
     const keep = (x: any) => (!a.accountId || x.accountId === a.accountId) && (!a.phoneId || x.phoneId === a.phoneId);
     return { jobs: mockJobs.filter(keep), upcoming: mockRuns.filter(keep), paused: mockPaused.filter((p) => !a.accountId || p.id === a.accountId) };

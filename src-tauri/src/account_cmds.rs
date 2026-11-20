@@ -1,0 +1,235 @@
+//! Commands for the Loop 账号 (see account.rs). Results go to the UI as JSON; every change of
+//! the login state is also announced as `loop://account`.
+
+use crate::account::{Account, Login};
+use crate::commands::AppState;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+type R<T> = Result<T, String>;
+
+fn e(err: anyhow::Error) -> String {
+    format!("{err}")
+}
+
+fn state_json(st: &AppState) -> Value {
+    let mut s = serde_json::to_value(st.account.state()).unwrap_or(Value::Null);
+    if st.engine.agent.credits_out_at() > 0 && s["loggedIn"] == true {
+        s["outOfCredits"] = json!(true);
+    }
+    s
+}
+
+fn announce(app: &AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        let _ = app.emit("loop://account", state_json(&st));
+    }
+}
+
+#[tauri::command]
+pub fn loop_me(state: State<'_, AppState>) -> R<Value> {
+    Ok(state_json(&state))
+}
+
+#[tauri::command]
+pub async fn loop_account_documents(state: State<'_, AppState>) -> R<Value> {
+    state.account.documents().await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_register_start(state: State<'_, AppState>, identifier: String) -> R<Value> {
+    state.account.register_start(&identifier).await.map_err(e)
+}
+
+/// Finish 注册 and log in. `{ done: true }`, or `{ window: true }` when the login page needs the
+/// window (it opens by itself).
+#[tauri::command]
+pub async fn loop_register_complete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    challenge_id: String,
+    identifier: String,
+    code: String,
+    password: String,
+    display_name: Option<String>,
+    marketing: Option<bool>,
+) -> R<Value> {
+    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false)).await.map_err(e)?;
+    finish_login(&app, &state.account, r, &identifier)
+}
+
+#[tauri::command]
+pub async fn loop_login(app: AppHandle, state: State<'_, AppState>, username: String, password: String) -> R<Value> {
+    let r = state.account.login(&username, &password).await.map_err(e)?;
+    finish_login(&app, &state.account, r, &username)
+}
+
+fn finish_login(app: &AppHandle, account: &Arc<Account>, r: Login, hint: &str) -> R<Value> {
+    match r {
+        Login::Done => {
+            state_after(app);
+            Ok(json!({ "done": true }))
+        }
+        Login::Window => {
+            open_window(app, account, Some(hint)).map_err(e)?;
+            Ok(json!({ "window": true }))
+        }
+    }
+}
+
+fn state_after(app: &AppHandle) {
+    announce(app);
+    // The key may still be coming (account being set up): retry in the background.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..10 {
+            let Some(st) = app.try_state::<AppState>() else { return };
+            if !st.account.key_pending() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            st.account.ensure_key().await;
+            announce(&app);
+        }
+    });
+}
+
+/// 登录 in an in-app window showing the account center's own page (when the form can't do it:
+/// a required action, a captcha). Never the external browser.
+#[tauri::command]
+pub fn loop_login_window(app: AppHandle, state: State<'_, AppState>, hint: Option<String>) -> R<()> {
+    open_window(&app, &state.account, hint.as_deref()).map_err(e)
+}
+
+fn open_window(app: &AppHandle, account: &Arc<Account>, hint: Option<&str>) -> anyhow::Result<()> {
+    if let Some(w) = app.get_webview_window("login") {
+        let _ = w.close();
+    }
+    let p = account.begin(hint);
+    let redirect = account.config().redirect;
+    let (state, verifier) = (p.state.clone(), p.verifier.clone());
+    let (acc, app2) = (account.clone(), app.clone());
+    let url: tauri::Url = p.url.parse()?;
+    let mut b = tauri::WebviewWindowBuilder::new(app, "login", tauri::WebviewUrl::External(url))
+        .title("登录 Loop 账号")
+        .inner_size(460.0, 680.0)
+        .resizable(false)
+        .center()
+        .on_navigation(move |u| {
+            let s = u.as_str();
+            if !s.starts_with(&redirect) {
+                return true;
+            }
+            // The redirect carries the code: finish here, don't load it.
+            let (acc, app, s, state, verifier) = (acc.clone(), app2.clone(), s.to_string(), state.clone(), verifier.clone());
+            tauri::async_runtime::spawn(async move {
+                let res = match crate::account::code_from_redirect(&s, &state) {
+                    Ok(code) => acc.finish(&code, &verifier).await,
+                    Err(err) => Err(err),
+                };
+                if let Some(w) = app.get_webview_window("login") {
+                    let _ = w.close();
+                }
+                match res {
+                    Ok(()) => state_after(&app),
+                    Err(err) => {
+                        let _ = app.emit("loop://account-error", format!("{err}"));
+                    }
+                }
+            });
+            false
+        });
+    if let Some(main) = app.get_webview_window("main") {
+        b = b.parent(&main)?;
+    }
+    b.build()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn loop_logout(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    state.account.logout().await;
+    state.engine.agent.clear_credits_out();
+    announce(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn loop_forgot_start(state: State<'_, AppState>, identifier: String) -> R<Value> {
+    state.account.forgot_start(&identifier).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_forgot_reset(state: State<'_, AppState>, challenge_id: String, identifier: String, code: String, new_password: String) -> R<()> {
+    state.account.forgot_reset(&challenge_id, &identifier, &code, &new_password).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_credits(state: State<'_, AppState>) -> R<Value> {
+    let b = state.account.balance().await.map_err(e)?;
+    if b["totalMicro"].as_i64().unwrap_or(0) > 2_000_000 {
+        state.engine.agent.clear_credits_out();
+    }
+    Ok(b)
+}
+
+#[tauri::command]
+pub async fn loop_credit_ledger(state: State<'_, AppState>, limit: Option<u32>) -> R<Value> {
+    state.account.ledger(limit.unwrap_or(50).min(200)).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_checkin(state: State<'_, AppState>) -> R<Value> {
+    state.account.checkin().await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_recharge_options(state: State<'_, AppState>) -> R<Value> {
+    state.account.recharge_options().await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_recharge(state: State<'_, AppState>, credits: i64, channel: String) -> R<Value> {
+    state.account.recharge(credits, &channel).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_recharge_order(app: AppHandle, state: State<'_, AppState>, id: String) -> R<Value> {
+    let o = state.account.order(&id).await.map_err(e)?;
+    if o["status"] == "paid" {
+        state.engine.agent.clear_credits_out();
+        announce(&app);
+    }
+    Ok(o)
+}
+
+#[tauri::command]
+pub async fn loop_recharge_close(state: State<'_, AppState>, id: String) -> R<()> {
+    state.account.close_order(&id).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_recharge_orders(state: State<'_, AppState>) -> R<Value> {
+    state.account.orders().await.map_err(e)
+}
+
+/// Get the model key again (e.g. after it was revoked).
+#[tauri::command]
+pub async fn loop_account_key(app: AppHandle, state: State<'_, AppState>) -> R<Value> {
+    state.account.ensure_key().await;
+    announce(&app);
+    Ok(state_json(&state))
+}
+
+/// At start: a saved login is refreshed, and the key checked, in the background.
+pub fn start(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(st) = app.try_state::<AppState>() else { return };
+        if st.account.logged_in() {
+            st.account.after_login().await;
+            state_after(&app);
+        }
+    });
+}

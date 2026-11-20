@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>登录 · CallfansOneCloud</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/resources/k31tp/login/fast-sso/css/login.css?v=20261112">
+<SCRIPT> if (typeof history.replaceState === 'function') {  history.replaceState({}, "some title", "https://sso.callfansai.com/realms/consumer/login-actions/authenticate?execution=a6593325-9245-4afc-aded-91a33e673ca8&client_id=fast-sso-consumer&tab_id=frdHol68nvE&client_data=eyJydSI6Imh0dHBzOi8vYWNjb3VudC5jYWxsZmFuc2FpLmNvbS8iLCJydCI6ImNvZGUiLCJzdCI6IngifQ"); }</SCRIPT></head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <div class="page">
+    <header class="topline">
+      <a class="brand" href="/realms/consumer/login-actions/authenticate?client_id=fast-sso-consumer&amp;tab_id=frdHol68nvE&amp;client_data=eyJydSI6Imh0dHBzOi8vYWNjb3VudC5jYWxsZmFuc2FpLmNvbS8iLCJydCI6ImNvZGUiLCJzdCI6IngifQ" aria-label="CallfansOneCloud">
+        <span class="brand__mark" aria-hidden="true">S</span>
+        <span class="brand__name">CallfansOneCloud</span>
+      </a>
+      <span class="topline__meta"><i aria-hidden="true"></i> employees / region-cn</span>
+    </header>
+
+    <main class="shell" id="main">
+      <section class="intro" aria-labelledby="intro-title">
+        <p class="eyebrow">Identity platform / 01</p>
+        <h1 id="intro-title">一个身份，<br>连接所有工作。</h1>
+        <p class="lede">员工、客户与项目组共用同一个认证内核。登录一次，按角色进入应用，不需要再记一套密码。</p>
+        <div class="intro__facts">
+          <div><strong>3</strong><span>Keycloak 节点</span></div>
+          <div><strong>4</strong><span>授权层级</span></div>
+          <div><strong>180d</strong><span>审计留存</span></div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="login-title">
+        <div class="card__head">
+          <p class="eyebrow">Sign in / 02</p>
+          <h2 id="login-title">登录控制台</h2>
+          <p class="card__sub">使用企业目录账号。首次登录会要求配置多因素认证。</p>
+        </div>
+
+          <div class="note note--error" role="alert" id="form-note">
+            无效的用户名或密码。
+          </div>
+
+        <form id="kc-form-login" class="form" action="https://sso.callfansai.com/realms/consumer/login-actions/authenticate?session_code=LAErKBSzIRgQvNWQJUaMpMG0ff_gPNiz14I_DAtWpho&amp;execution=a6593325-9245-4afc-aded-91a33e673ca8&amp;client_id=fast-sso-consumer&amp;tab_id=frdHol68nvE&amp;client_data=eyJydSI6Imh0dHBzOi8vYWNjb3VudC5jYWxsZmFuc2FpLmNvbS8iLCJydCI6ImNvZGUiLCJzdCI6IngifQ" method="post" novalidate>
+          <div class="field">
+            <label for="username">账号</label>
+            <div class="field__control">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><circle cx="8" cy="5.5" r="2.6"/><path d="M3.2 13.3c.4-2.5 2.1-3.8 4.8-3.8s4.4 1.3 4.8 3.8" stroke-linecap="round"/></svg>
+              <input id="username" name="username" type="text" value="loop-probe-nonexistent-x9" placeholder="name@corp.internal" autocomplete="username" autocapitalize="none" spellcheck="false" tabindex="1" autofocus aria-invalid="true">
+            </div>
+              <p class="field__error" role="alert">无效的用户名或密码。</p>
+          </div>
+
+          <div class="field">
+            <div class="field__labelrow">
+              <label for="password">密码</label>
+                <a href="/realms/consumer/login-actions/reset-credentials?client_id=fast-sso-consumer&amp;tab_id=frdHol68nvE&amp;client_data=eyJydSI6Imh0dHBzOi8vYWNjb3VudC5jYWxsZmFuc2FpLmNvbS8iLCJydCI6ImNvZGUiLCJzdCI6IngifQ">忘记密码？</a>
+            </div>
+            <div class="field__control">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.4"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" stroke-linecap="round"/></svg>
+              <input id="password" name="password" type="password" placeholder="输入密码" autocomplete="current-password" tabindex="2" aria-invalid="false">
+              <button class="reveal" type="button" id="pw-toggle" aria-label="显示密码" aria-pressed="false" tabindex="0">显示</button>
+            </div>
+          </div>
+
+          <div class="row">
+              <label class="check">
+                <input type="checkbox" id="rememberMe" name="rememberMe" >
+                <span>保持登录</span>
+              </label>
+            <span class="row__hint">受 MFA 保护</span>
+          </div>
+
+          <input type="hidden" id="id" name="id" value="">
+          <button class="submit" type="submit" name="login" id="kc-login" tabindex="3">
+            <span>登录</span>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 8h9M9 4.5 12.5 8 9 11.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </form>
+
+        <div class="card__foot">
+          <span>仅限已授权人员</span>
+          <span class="mono">TLS 1.3 · OIDC + PKCE</span>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>CallfansOneCloud · 身份与授权平台</span>
+      <span>遇到问题请联系 IT 服务台</span>
+    </footer>
+  </div>
+  <script src="/resources/k31tp/login/fast-sso/js/login.js?v=20261112" defer></script>
+</body>
+</html>

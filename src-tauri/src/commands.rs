@@ -15,6 +15,10 @@ pub struct AppState {
     pub engine: Arc<crate::engine::Engine>,
     pub ws_port: u16,
     pub ws_token: String,
+    /// The phone whose sound plays on this computer (one at a time).
+    pub audio: Arc<loop_device::audio::AudioPlayer>,
+    /// The Loop 账号 (fast-sso): login, credits, the Loop 官方 key.
+    pub account: Arc<crate::account::Account>,
 }
 
 type CmdResult<T> = Result<T, String>;

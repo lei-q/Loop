@@ -49,7 +49,9 @@ export async function handleLine(line: string, h: Record<string, Handler>): Prom
   try {
     return JSON.stringify({ jsonrpc: "2.0", id, result: await fn(params ?? {}) });
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    let message = e instanceof Error ? e.message : String(e);
+    // Loop 官方 (the gateway) refuses when the account's credits are used up.
+    if (/Budget has been exceeded|budget_exceeded|ExceededBudget/i.test(message)) message = "Loop 官方积分不足：在「账单与用量」里充值后再试";
     console.error(`[loop-agent] ${method} failed: ${message}`);
     return JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message } });
   }

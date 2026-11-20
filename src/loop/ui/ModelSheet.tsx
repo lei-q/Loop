@@ -163,13 +163,20 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
           </label>
         </div>
         <span className="hint" style={{ marginTop: -6 }}>{JSON_HINT[json]}</span>
-        <label>API 密钥
-          <div className="row2">
-            <input type="password" style={{ flex: 1 }} value={key} onChange={(e) => setKey(e.target.value)} placeholder={keyHint ? `已填 ${keyHint}，不改就留空` : "sk-…"} autoComplete="off" />
-            {builtin?.keyUrl && <button className="btn sm gh" onClick={() => openUrl(builtin.keyUrl)}>去获取密钥</button>}
-          </div>
-          <span className="hint">同一个服务商的密钥各项能力共用，填一次就行</span>
-        </label>
+        {pid !== CUSTOM && st.providers[pid]?.managedBy ? (
+          <label>API 密钥
+            <div className="managed-key">✓ 由 Loop 账号 {st.providers[pid].managedBy} 自动提供 · 用量从账号积分里扣<span className="mono dim">{keyHint}</span></div>
+            <span className="hint">登录状态下不能手动改：余额、积分不足提醒和账单都按这个账号算。要用别的密钥，先在「账单」里退出登录。</span>
+          </label>
+        ) : (
+          <label>API 密钥
+            <div className="row2">
+              <input type="password" style={{ flex: 1 }} value={key} onChange={(e) => setKey(e.target.value)} placeholder={keyHint ? `已填 ${keyHint}，不改就留空` : "sk-…"} autoComplete="off" />
+              {builtin?.keyUrl && <button className="btn sm gh" onClick={() => openUrl(builtin.keyUrl)}>去获取密钥</button>}
+            </div>
+            <span className="hint">{pid === "loop" ? "登录 Loop 账号（左下角「账单」）就不用填：密钥自动接上，按积分扣费" : "同一个服务商的密钥各项能力共用，填一次就行"}</span>
+          </label>
+        )}
         <label>模型
           <div className="row2">
             <input style={{ flex: 1 }} value={model} onChange={(e) => { setModel(e.target.value); setPriceNote(null); }}

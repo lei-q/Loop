@@ -81,6 +81,8 @@ pub struct RunLog<'s> {
     pub skill_id: String,
     runs_dir: Option<PathBuf>,
     seq: u32,
+    /// Model calls made during the step being executed: (model, ms). Written onto that step.
+    ai: Vec<(String, u64)>,
 }
 
 pub struct NewRun<'a> {
@@ -107,6 +109,7 @@ impl<'s> RunLog<'s> {
             skill_id: run.skill_id.to_string(),
             runs_dir: runs_dir.map(Path::to_path_buf),
             seq: 0,
+            ai: vec![],
         })
     }
 
@@ -122,7 +125,7 @@ impl<'s> RunLog<'s> {
             "UPDATE run SET status='running', started_at=coalesce(started_at, ?2), ended_at=NULL, error=NULL WHERE id=?1",
             params![run_id, now_ms()],
         )?;
-        Ok(RunLog { store, run_id: run_id.into(), account_id, skill_id, runs_dir: runs_dir.map(Path::to_path_buf), seq })
+        Ok(RunLog { store, run_id: run_id.into(), account_id, skill_id, runs_dir: runs_dir.map(Path::to_path_buf), seq, ai: vec![] })
     }
 
     pub fn save_screenshot(&self, png: &[u8]) -> Option<String> {
@@ -135,12 +138,22 @@ impl<'s> RunLog<'s> {
 
     pub fn step(&mut self, r: &StepRecord) -> Result<()> {
         self.seq += 1;
+        // The model calls made while this step ran (none for a plain tap / wait).
+        let ai = std::mem::take(&mut self.ai);
+        let mut models: Vec<&str> = vec![];
+        for (m, _) in &ai {
+            if !m.is_empty() && !models.contains(&m.as_str()) {
+                models.push(m);
+            }
+        }
+        let ai_ms: u64 = ai.iter().map(|(_, ms)| ms).sum();
         self.store.conn().execute(
-            "INSERT INTO run_step(run_id, seq, at, step_path, intent, method, action, result, reason, confidence, screenshot, ms, cost_cny)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO run_step(run_id, seq, at, step_path, intent, method, action, result, reason, confidence, screenshot, ms, cost_cny, ai_model, ai_ms, ai_calls)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 self.run_id, self.seq, now_ms(), r.step_path, r.intent, r.method.as_str(), r.action.to_string(),
-                r.result.as_str(), r.reason, r.confidence, r.screenshot, r.ms as i64, r.cost_cny
+                r.result.as_str(), r.reason, r.confidence, r.screenshot, r.ms as i64, r.cost_cny,
+                (!models.is_empty()).then(|| models.join("、")), ai_ms as i64, ai.len() as i64
             ],
         )?;
         if r.cost_cny > 0.0 {
@@ -150,17 +163,15 @@ impl<'s> RunLog<'s> {
     }
 
     /// One row per model call (table `ledger`), the source for budgets and the usage page.
-    pub fn ledger(&self, cap: &str, model: &str, usage: Option<&crate::agent::Usage>, cost_cny: f64) -> Result<()> {
-        let u = usage.cloned().unwrap_or_default();
-        self.store.conn().execute(
-            "INSERT INTO ledger(account_id, run_id, cap, model, tokens_in, tokens_out, tokens_cached, cost_cny)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                self.account_id, self.run_id, cap, model,
-                u.input_tokens.unwrap_or(0), u.output_tokens.unwrap_or(0), u.cached_tokens.unwrap_or(0), cost_cny
-            ],
-        )?;
-        Ok(())
+    /// `ms`: how long the call took. It belongs to the step being executed (the next `step`).
+    pub fn ledger(&mut self, cap: &str, model: &str, usage: Option<&crate::agent::Usage>, cost_cny: f64, ms: u64) -> Result<()> {
+        self.ai.push((model.to_string(), ms));
+        record_call(self.store, self.account_id.as_deref(), Some(&self.run_id), Some(self.seq + 1), cap, model, usage, cost_cny, ms)
+    }
+
+    /// A model call that failed (no answer, nothing billed): still shown on its step.
+    pub fn ai_failed(&mut self, ms: u64) {
+        self.ai.push((String::new(), ms));
     }
 
     /// Count one model call made by the vision fallback.
@@ -289,27 +300,144 @@ pub struct TraceStep {
     pub reason: String,
     pub screenshot: Option<String>,
     pub ms: i64,
+    /// A model took part (looked at the screen, wrote a reply…).
+    pub used_ai: bool,
+    /// The model(s), how long they took, how many calls, what it cost.
+    pub ai_model: Option<String>,
+    pub ai_ms: i64,
+    pub ai_calls: i64,
+    pub cost_cny: f64,
+    pub confidence: Option<f64>,
+    /// One sentence: what the step did and how.
+    pub summary: String,
 }
 
 pub fn trace(store: &Store, run_id: &str) -> Result<Vec<TraceStep>> {
     let c = store.conn();
     let mut stmt = c.prepare(
-        "SELECT seq, step_path, intent, method, action, result, reason, screenshot, ms FROM run_step WHERE run_id=?1 ORDER BY seq",
+        "SELECT seq, step_path, intent, method, action, result, reason, screenshot, ms, ai_model, ai_ms, ai_calls, cost_cny, confidence
+         FROM run_step WHERE run_id=?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![run_id], |r| {
+        let (method, action, result, reason, intent): (String, String, String, String, String) = (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(2)?);
+        let ai_model: Option<String> = r.get(9)?;
+        let ai_calls: i64 = r.get(11)?;
         Ok(TraceStep {
             seq: r.get(0)?,
             step_path: r.get(1)?,
-            intent: r.get(2)?,
-            method: r.get(3)?,
-            action: r.get(4)?,
-            result: r.get(5)?,
-            reason: r.get(6)?,
+            summary: summarize(&method, &action, &result, &reason, &intent, ai_model.as_deref()),
+            used_ai: ai_calls > 0 || method == "vision" || method == "ai",
+            intent,
+            method,
+            action,
+            result,
+            reason,
             screenshot: r.get(7)?,
             ms: r.get(8)?,
+            ai_model,
+            ai_ms: r.get(10)?,
+            ai_calls,
+            cost_cny: r.get(12)?,
+            confidence: r.get(13)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// One model call into `ledger`, from anywhere (a run step, 对话, a dev tool).
+#[allow(clippy::too_many_arguments)]
+pub fn record_call(
+    store: &Store,
+    account_id: Option<&str>,
+    run_id: Option<&str>,
+    step_seq: Option<u32>,
+    cap: &str,
+    model: &str,
+    usage: Option<&crate::agent::Usage>,
+    cost_cny: f64,
+    ms: u64,
+) -> Result<()> {
+    let u = usage.cloned().unwrap_or_default();
+    store.conn().execute(
+        "INSERT INTO ledger(account_id, run_id, step_seq, cap, model, tokens_in, tokens_out, tokens_cached, cost_cny, ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            account_id, run_id, step_seq, cap, model,
+            u.input_tokens.unwrap_or(0), u.output_tokens.unwrap_or(0), u.cached_tokens.unwrap_or(0), cost_cny, ms as i64
+        ],
+    )?;
+    Ok(())
+}
+
+/// What happened in a step, in one sentence for the 操作轨迹.
+pub fn summarize(method: &str, action: &str, result: &str, reason: &str, intent: &str, ai_model: Option<&str>) -> String {
+    let a: serde_json::Value = serde_json::from_str(action).unwrap_or(serde_json::Value::Null);
+    let what = if intent.is_empty() { String::new() } else if intent.contains('「') { intent.to_string() } else { format!("「{intent}」") };
+    let pos = |a: &serde_json::Value| match (a["x"].as_i64(), a["y"].as_i64()) {
+        (Some(x), Some(y)) => format!("（{x}, {y}）"),
+        _ => String::new(),
+    };
+    let did = match a["type"].as_str() {
+        Some("tap") => format!("点了{what}{}", pos(&a)),
+        Some("longPress") => format!("长按{what}{}", pos(&a)),
+        Some("swipe") => "滑动屏幕".to_string(),
+        Some("text") => match a["chars"].as_i64() {
+            Some(n) => format!("在{what}输入了 {n} 个字"),
+            None => format!("输入「{}」", a["text"].as_str().unwrap_or("").chars().take(20).collect::<String>()),
+        },
+        Some("key") => format!("按键 {}", a["code"]),
+        Some("back") => "按返回".to_string(),
+        Some("home") => "回到桌面".to_string(),
+        Some("launch") => format!("打开 App（{}）", a["package"].as_str().unwrap_or("")),
+        Some("stop") => format!("关掉 App（{}）", a["package"].as_str().unwrap_or("")),
+        Some("keyboard") => "切换输入法".to_string(),
+        Some("sleep") => format!("等 {:.1} 秒", a["ms"].as_f64().unwrap_or(0.0) / 1000.0),
+        Some("ask") => "停下来请你处理".to_string(),
+        _ => String::new(),
+    };
+    let model = ai_model.filter(|m| !m.is_empty()).map(|m| format!("（{m}）")).unwrap_or_default();
+    let s = match method {
+        "vision" => {
+            let how = if a["image"] == true { "看截图" } else { "读界面结构" };
+            match result {
+                "ok" => format!("按选择器没找到{what}，交给模型{model}{how}找到了{}", pos(&a)),
+                _ => format!("按选择器没找到{what}，模型{model}{how}也没找到"),
+            }
+        }
+        "ai" => {
+            let cap = match a["cap"].as_str() {
+                Some("reply") => "写回复",
+                Some("caption") => "写文案",
+                Some("extract") => "读出内容",
+                Some(c) => c,
+                None => "处理",
+            };
+            format!("模型{model}{cap}")
+        }
+        "human" => "你接管了手机，Loop 暂停".to_string(),
+        _ if !did.is_empty() => format!("按脚本{did}"),
+        _ => match result {
+            "skip" => "跳过".to_string(),
+            "blocked" => "停下等待".to_string(),
+            "fail" => "没做成".to_string(),
+            _ => if what.is_empty() { "按脚本执行".to_string() } else { format!("按脚本处理{what}") },
+        },
+    };
+    let mut reason = reason.trim();
+    if method == "vision" {
+        // "看屏幕（截图）：编号 60 是「我」（置信度 1.00）" → just what the model said.
+        if let Some(i) = reason.find("）：").filter(|_| reason.starts_with("看屏幕（")) {
+            reason = &reason[i + "）：".len()..];
+        }
+        if let Some(i) = reason.rfind("（置信度") {
+            reason = reason[..i].trim_end();
+        }
+    }
+    if reason.is_empty() || matches!(reason, "then" | "else" | "emit" | "finish" | "submitted") {
+        s
+    } else {
+        format!("{s}：{}", reason.chars().take(120).collect::<String>())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -329,4 +457,41 @@ pub fn usage_since(store: &Store, account_id: Option<&str>, since_ms: i64) -> Re
         params![since_ms, account_id],
         |r| Ok(UsageSummary { calls: r.get(0)?, tokens_in: r.get(1)?, tokens_out: r.get(2)?, cost_cny: r.get(3)? }),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(method: Method, action: serde_json::Value, reason: &str) -> StepRecord {
+        StepRecord { step_path: "steps[0]".into(), intent: "发送按钮".into(), method, action, result: StepResult::Ok, reason: reason.into(), confidence: None, screenshot: None, ms: 900, cost_cny: 0.0 }
+    }
+
+    #[test]
+    fn model_calls_land_on_their_step() {
+        let s = Store::memory().unwrap();
+        s.conn().execute_batch("INSERT INTO phone(id, name, region, endpoint) VALUES ('B', 'B', 'cn', 'adb:x');").unwrap();
+        let mut log = RunLog::start(&s, NewRun { phone_id: "B", account_id: None, job_id: None, skill_id: "xhs.reply_comments", skill_version: 1, priority: 0 }, None).unwrap();
+        log.step(&rec(Method::Auto, serde_json::json!({ "type": "tap", "x": 10, "y": 20 }), "")).unwrap();
+        log.ai_failed(300);
+        log.ledger("locate", "qwen-vl", None, 0.01, 1200).unwrap();
+        log.step(&rec(Method::Vision, serde_json::json!({ "image": true, "x": 5, "y": 6 }), "看屏幕（截图）：右下角的发送（置信度 0.93）")).unwrap();
+        let t = trace(&s, &log.run_id).unwrap();
+        assert!(!t[0].used_ai && t[0].ai_calls == 0);
+        assert_eq!(t[0].summary, "按脚本点了「发送按钮」（10, 20）");
+        assert!(t[1].used_ai);
+        assert_eq!((t[1].ai_model.as_deref(), t[1].ai_ms, t[1].ai_calls), (Some("qwen-vl"), 1500, 2));
+        assert_eq!(t[1].summary, "按选择器没找到「发送按钮」，交给模型（qwen-vl）看截图找到了（5, 6）：右下角的发送");
+        let step: i64 = s.conn().query_row("SELECT step_seq FROM ledger", [], |r| r.get(0)).unwrap();
+        assert_eq!(step, 2, "the call belongs to the step it ran in");
+    }
+
+    #[test]
+    fn summaries_read_like_sentences() {
+        assert_eq!(summarize("ai", r#"{"cap":"reply"}"#, "ok", "reply：谢谢喜欢", "", Some("deepseek")), "模型（deepseek）写回复：reply：谢谢喜欢");
+        assert_eq!(summarize("auto", r#"{"type":"text","chars":12}"#, "ok", "", "评论框", None), "按脚本在「评论框」输入了 12 个字");
+        assert_eq!(summarize("auto", "null", "skip", "已处理过", "", None), "跳过：已处理过");
+        assert_eq!(summarize("auto", "null", "ok", "then", "", None), "按脚本执行");
+        assert_eq!(summarize("auto", r#"{"type":"tap","x":1,"y":2}"#, "ok", "", "底部的「我」", None), "按脚本点了底部的「我」（1, 2）");
+    }
 }

@@ -334,15 +334,20 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let res = match self.agent.locate(&req).await {
                 Ok(r) => r,
                 Err(e) => {
-                    self.record(path, intent, Method::Vision, json!({ "image": with_image }), StepResult::Fail, &format!("看屏幕失败：{e:#}"), start.elapsed().as_millis() as u64);
+                    let ms = start.elapsed().as_millis() as u64;
+                    self.log.ai_failed(ms);
+                    self.record(path, intent, Method::Vision, json!({ "image": with_image }), StepResult::Fail, &format!("看屏幕失败：{e:#}"), ms);
                     continue;
                 }
             };
             let ms = start.elapsed().as_millis() as u64;
-            if let Some(model) = &res.model {
-                if let Err(e) = self.log.ledger("locate", model, res.usage.as_ref(), res.cost_cny) {
-                    log::warn!("ledger write failed: {e:#}");
+            match &res.model {
+                Some(model) => {
+                    if let Err(e) = self.log.ledger("locate", model, res.usage.as_ref(), res.cost_cny, ms) {
+                        log::warn!("ledger write failed: {e:#}");
+                    }
                 }
+                None => self.log.ai_failed(ms),
             }
             let node = res.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
             let target = res.node.and_then(|i| crate::selector::tap_target(&tree, i));
@@ -663,15 +668,21 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             "memories": ctx.memories,
                             "examples": ctx.examples.iter().map(|e| json!({ "comment": e.comment, "draft": e.draft, "final": e.final_text, "dropReason": e.drop_reason })).collect::<Vec<_>>(),
                             "comment": input,
+                            "accountId": acc,
                         })
                     }
                     other => return Err(StepError::Other(anyhow!("unknown llm cap {other}"))),
                 };
+                let t_ai = Instant::now();
                 let res = self.agent.call(&l.cap, params).await.map_err(StepError::Other)?;
+                let ai_ms = t_ai.elapsed().as_millis() as u64;
                 let cost = res.get("costCny").and_then(|c| c.as_f64()).unwrap_or(0.0);
-                if let Some(model) = res.get("model").and_then(|m| m.as_str()) {
-                    let usage: Option<crate::agent::Usage> = res.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok());
-                    let _ = self.log.ledger(&l.cap, model, usage.as_ref(), cost);
+                match res.get("model").and_then(|m| m.as_str()) {
+                    Some(model) => {
+                        let usage: Option<crate::agent::Usage> = res.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok());
+                        let _ = self.log.ledger(&l.cap, model, usage.as_ref(), cost, ai_ms);
+                    }
+                    None => self.log.ai_failed(ai_ms),
                 }
                 let summary = format!(
                     "{}：{}",

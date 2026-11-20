@@ -4,6 +4,7 @@ import type { Ctx } from "../LoopApp";
 import { Screen } from "./Screen";
 import { TakeoverControls } from "./NavBar";
 import { QualityPicker } from "./Quality";
+import { SoundButton } from "./Sound";
 import { ClipButtons, useClipKeys, useDropToPhone } from "./Clip";
 
 /** 画中画 (UI_SPEC §5.12): look, take over (Loop pauses), hand back (Loop resumes). */
@@ -35,6 +36,7 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
         <span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>
         <span className="dim" style={{ fontSize: 11 }}>{p.city ?? ""}</span>
         <span style={{ flex: 1 }} />
+        <SoundButton ctx={ctx} serial={p.serial} name={p.name} small />
         <QualityPicker ctx={ctx} phone={p} small />
         <button className="btn sm gh" onClick={onClose}>✕</button>
       </div>

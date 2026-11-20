@@ -44,9 +44,17 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
           <div className={`s ${s.result === "fail" || s.result === "blocked" ? "fail" : ""}`}>
             <span className="mono dim">{s.seq}</span>
             <span className="k" style={{ color: s.method === "auto" ? "var(--mint)" : s.method === "vision" ? "var(--blue)" : "var(--violet)" }}>{METHOD[s.method] ?? s.method}</span>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div>{s.intent || <span className="dim">{s.stepPath}</span>}</div>
-              {s.reason && <div className="dim" style={{ fontSize: 12 }}>{s.reason}</div>}
+              <div className="tr-sum">{s.summary || s.reason}</div>
+              <div className="tr-ai">
+                {s.usedAi
+                  ? <span className="tr-tag ai" title={s.aiCalls ? `调用模型 ${s.aiCalls} 次` : "模型没有回答"}>
+                      AI{s.aiModel ? ` · ${s.aiModel}` : " · 没有回答"}{s.aiMs ? ` · ${(s.aiMs / 1000).toFixed(1)}s` : ""}{s.aiCalls > 1 ? ` · ${s.aiCalls} 次` : ""}{s.costCny > 0 ? ` · ¥${s.costCny < 0.01 ? s.costCny.toFixed(4) : s.costCny.toFixed(2)}` : ""}
+                    </span>
+                  : <span className="tr-tag">不用 AI · 按脚本</span>}
+                {s.confidence != null && <span className="tr-tag">置信度 {s.confidence.toFixed(2)}</span>}
+              </div>
             </div>
             <div className="row2">
               <span className="mono dim2">{s.ms ? `${(s.ms / 1000).toFixed(1)}s` : ""}</span>
@@ -63,6 +71,12 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
         </div>
       ))}
       {steps.length === 0 && <div className="empty-state">这次没有记录到步骤</div>}
+      {steps.length > 0 && (() => {
+        const ai = steps.filter((s) => s.usedAi);
+        const aiMs = ai.reduce((a, s) => a + s.aiMs, 0);
+        const cost = steps.reduce((a, s) => a + s.costCny, 0);
+        return <div className="tr-foot dim">共 {steps.length} 步 · 用了 AI 的 {ai.length} 步{aiMs ? ` · 模型耗时 ${(aiMs / 1000).toFixed(1)}s` : ""}{cost > 0 ? ` · 花费 ¥${cost.toFixed(3)}` : ""}</div>;
+      })()}
     </div>
   );
 }

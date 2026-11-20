@@ -24,7 +24,11 @@ export interface RunView {
 }
 export interface JobView { id: string; skillId: string; schedule: string; priority: number; trust: string; enabled: boolean; nextAt: number | null; runs30d: number; ok30d: number; lastAt: number | null; params: any }
 export interface MemoryView { id: string; kind: string; source: string; text: string; createdAt: number }
-export interface TraceStep { seq: number; stepPath: string; intent: string; method: string; action: string; result: string; reason: string; screenshot: string | null; ms: number }
+export interface TraceStep {
+  seq: number; stepPath: string; intent: string; method: string; action: string; result: string; reason: string; screenshot: string | null; ms: number;
+  /** A model took part; which, how long, how many calls, what it cost; one-sentence summary. */
+  usedAi: boolean; aiModel: string | null; aiMs: number; aiCalls: number; costCny: number; confidence: number | null; summary: string;
+}
 export interface Content { id: string; accountId: string; kind: string; title: string; body: string; media: string[]; status: string; plannedAt: number | null; brief: string }
 export interface TodayView { sentence: string; asks: AskView[]; drafts: DraftView[]; accounts: AccountView[]; recent: RunView[]; updatedAt: number }
 export interface AccountDetail {
@@ -90,7 +94,7 @@ export type Protocol = "openai" | "anthropic";
 export type JsonMode = "object" | "schema" | "none";
 export interface RouteCfg { provider: string; model: string; protocol: Protocol; json: JsonMode; price: Price }
 export interface CapView { id: string; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
-export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string }
+export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string; /** Loop 官方: the account whose key this is (not editable). */ managedBy?: string | null }
 export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
 export interface SettingsView {
   path: string; usdCny: number; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
@@ -211,9 +215,52 @@ export const loop = {
   confirmPost: (draftId: string, title?: string, body?: string, at?: number) => invoke<any>("loop_confirm_post", { draftId, title, body, at }),
   cancelPost: (contentId: string) => invoke("loop_cancel_post", { contentId }),
   usage: () => invoke<any>("loop_usage"),
+  // 账单与用量
+  billing: () => invoke<BillingView>("loop_billing"),
+  setBudget: (budget: Budget) => invoke("loop_set_budget", { budget }),
+  // Loop 账号 (fast-sso)
+  me: () => invoke<AccountState>("loop_me"),
+  accountDocuments: () => invoke<{ termsVersion: string; privacyVersion: string }>("loop_account_documents"),
+  registerStart: (identifier: string) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier }),
+  registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean) =>
+    invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing }),
+  login: (username: string, password: string) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password }),
+  loginWindow: (hint?: string) => invoke("loop_login_window", { hint }),
+  logout: () => invoke("loop_logout"),
+  forgotStart: (identifier: string) => invoke<{ challengeId: string; resendAfterSeconds: number }>("loop_forgot_start", { identifier }),
+  forgotReset: (challengeId: string, identifier: string, code: string, newPassword: string) => invoke("loop_forgot_reset", { challengeId, identifier, code, newPassword }),
+  credits: () => invoke<Credits>("loop_credits"),
+  creditLedger: (limit = 50) => invoke<CreditEntry[]>("loop_credit_ledger", { limit }),
+  checkin: () => invoke<any>("loop_checkin"),
+  rechargeOptions: () => invoke<{ skus: any; channels: any }>("loop_recharge_options"),
+  recharge: (credits: number, channel: string) => invoke<{ order: Order; pay: any; qrSvg: string | null }>("loop_recharge", { credits, channel }),
+  rechargeOrder: (id: string) => invoke<Order>("loop_recharge_order", { id }),
+  rechargeClose: (id: string) => invoke("loop_recharge_close", { id }),
+  rechargeOrders: () => invoke<Order[]>("loop_recharge_orders"),
+  accountKey: () => invoke<AccountState>("loop_account_key"),
   restartAgent: () => invoke<boolean>("loop_restart_agent"),
   listDevices: () => invoke<{ serial: string; online: boolean; model: string | null }[]>("list_devices"),
 };
+
+// ---- 账单与用量 / Loop 账号 ----
+export interface Budget { monthlyCny: number; accountDailyCny: number; alertRatio: number }
+export interface UsageRow { key: string; label: string; calls: number; tokensIn: number; tokensOut: number; costCny: number; ms: number }
+export interface BillingView {
+  monthStart: number; monthDays: number; month: UsageRow; today: UsageRow; lastMonth: UsageRow; projectedCny: number;
+  byCap: UsageRow[]; byAccount: UsageRow[]; byModel: UsageRow[]; daily: { start: number; costCny: number; calls: number }[];
+  budget: Budget; anomaly: number | null; cappedAccounts: string[];
+  cloudPhones: { id: string; name: string; region: string; code: string; endsAt: number | null; sessions: number | null }[];
+}
+export interface AccountState {
+  loggedIn: boolean; username: string; displayName: string; email: string | null; phone: string | null; appId: string;
+  /** The Loop 官方 model key from the account: ok | pending | error | none. */
+  key: "ok" | "pending" | "error" | "none"; keyError: string | null; outOfCredits: boolean; clientId: string;
+}
+/** Credits in micro (1 积分 = 1_000_000). */
+export interface Credits { totalMicro: number; giftMicro: number; purchaseMicro: number; expiringSoonMicro: number; updatedAt?: string }
+export interface CreditEntry { entryId: string; amountMicro: number; direction: "credit" | "debit" | "writeoff"; kind: string; reason: string; occurredAt: string; appId: string }
+export interface Order { id: string; outTradeNo: string; credits: number; amountYuan: number; channel: string; status: "pending" | "paid" | "closed"; expiresAt: string; paidAt: string | null; createdAt: string }
+export const credits = (micro: number | null | undefined) => (micro == null ? "—" : (micro / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: micro % 1_000_000 === 0 ? 0 : 2 }));
 
 /** Re-run `fn` whenever the engine reports a change (and every `ms` as a fallback). */
 export function onChanged(fn: () => void, ms = 15000): () => void {

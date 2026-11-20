@@ -1,3 +1,5 @@
+mod account;
+mod account_cmds;
 mod adb_setup;
 mod commands;
 mod engine;
@@ -32,6 +34,7 @@ pub fn run() {
             let jar = app
                 .path()
                 .resolve("resources/scrcpy-server", tauri::path::BaseDirectory::Resource)?;
+            let audio = loop_device::audio::AudioPlayer::new(jar.clone());
             let mgr = SessionManager::new(jar);
             // One stream per phone, shared by the dock, picture-in-picture and every page.
             // Default 高清; each phone can be set to 标清 / 流畅 (手机 · 设备).
@@ -83,7 +86,10 @@ pub fn run() {
             }
             tray::install(app.handle(), engine.clone())?;
             updates::start(app.handle().clone(), engine.clone());
-            app.manage(AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token });
+            let home = engine.paths.settings.parent().map(std::path::PathBuf::from).unwrap_or_default();
+            let account = std::sync::Arc::new(account::Account::new(home, engine.paths.settings.clone()));
+            app.manage(AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token, audio, account });
+            account_cmds::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -97,6 +103,7 @@ pub fn run() {
                 let st = window.state::<AppState>();
                 st.engine.stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 st.mgr.stop_all();
+                st.audio.stop();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -197,6 +204,28 @@ pub fn run() {
             loop_cmds::loop_uninstall_app,
             loop_cmds::loop_set_phone_proxy,
             loop_cmds::loop_phone_power,
+            loop_cmds::loop_audio,
+            loop_cmds::loop_audio_state,
+            loop_cmds::loop_billing,
+            loop_cmds::loop_set_budget,
+            account_cmds::loop_me,
+            account_cmds::loop_account_documents,
+            account_cmds::loop_register_start,
+            account_cmds::loop_register_complete,
+            account_cmds::loop_login,
+            account_cmds::loop_login_window,
+            account_cmds::loop_logout,
+            account_cmds::loop_forgot_start,
+            account_cmds::loop_forgot_reset,
+            account_cmds::loop_credits,
+            account_cmds::loop_credit_ledger,
+            account_cmds::loop_checkin,
+            account_cmds::loop_recharge_options,
+            account_cmds::loop_recharge,
+            account_cmds::loop_recharge_order,
+            account_cmds::loop_recharge_close,
+            account_cmds::loop_recharge_orders,
+            account_cmds::loop_account_key,
             loop_cmds::loop_phone_info,
             loop_cmds::loop_diagnose,
             loop_cmds::loop_reboot_phone,

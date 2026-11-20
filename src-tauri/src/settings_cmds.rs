@@ -24,7 +24,11 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         .providers
         .iter()
         .map(|(id, p)| {
-            (id.clone(), json!({ "name": p.name, "baseUrl": p.base_url, "builtin": p.builtin, "auth": p.auth, "keySet": !p.api_key.is_empty(), "keyHint": settings::mask(&p.api_key) }))
+            (id.clone(), json!({
+                "name": p.name, "baseUrl": p.base_url, "builtin": p.builtin, "auth": p.auth, "keySet": !p.api_key.is_empty(), "keyHint": settings::mask(&p.api_key),
+                // Loop 官方 with the logged-in account's key: not editable while logged in.
+                "managedBy": p.extra.get("managedBy"),
+            }))
         })
         .collect();
     let catalog: Vec<Value> = BUILTINS
@@ -95,7 +99,16 @@ pub fn loop_save_model(state: State<'_, AppState>, cap: String, route: Route, pr
     let path = state.engine.paths.settings.clone();
     let mut s = state.engine.settings();
     let old = s.providers.remove(&provider.id).unwrap_or_default();
-    let key = provider.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).unwrap_or(old.api_key.clone());
+    let typed = provider.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    if let (Some(by), Some(k)) = (old.extra.get("managedBy").and_then(|v| v.as_str()), &typed) {
+        if *k != old.api_key {
+            // The balance, the 积分不足 prompt and the bills all follow this account's pool:
+            // another key would spend somewhere else, unseen.
+            return Err(format!("已登录 Loop 账号（{by}），Loop 官方的密钥由账号自动提供、按账号积分扣费，不能手动改。要用别的密钥，先在「账单与用量」里退出登录"));
+        }
+    }
+    let base = if old.extra.get("managedBy").is_some() && provider.id == "loop" { old.base_url.clone() } else { base };
+    let key = typed.unwrap_or(old.api_key.clone());
     s.providers.insert(
         provider.id.clone(),
         Provider {

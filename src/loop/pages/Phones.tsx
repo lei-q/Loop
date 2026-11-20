@@ -12,6 +12,7 @@ import { Diagnose } from "../ui/Diagnose";
 import { fsize } from "../ui/Files";
 import { Sheet } from "../ui/Sheet";
 import { AssignedPanel } from "../ui/Assigned";
+import { SoundButton } from "../ui/Sound";
 
 const START_H = 6, END_H = 24, SPAN_H = END_H - START_H;
 const H = 3_600_000;
@@ -224,6 +225,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
             <div className="acts">
               <button className={`btn ${taken ? "pri" : "or"}`} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>{taken ? "交还给 Loop" : "✋ 接管"}</button>
               <button className="btn" onClick={() => ctx.files(p.id)}>⇅ 传文件</button>
+ <SoundButton ctx={ctx} serial={p.serial} name={p.name} />
               <button className="btn gh" title="电源键：亮屏 / 锁屏（接管后在下方按钮里也有）" onClick={() => loop.phonePower(p.serial).catch((e) => ctx.toast(String(e), true))}>⏻ 电源</button>
               {!p.cloud && <button className="btn gh" onClick={() => setReboot(true)}>重启</button>}
             </div>

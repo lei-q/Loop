@@ -141,9 +141,9 @@ pub async fn explore<P: Phone>(phone: P, agent: &Sidecar, mut log: RunLog<'_>, o
         let t0 = Instant::now();
         let reply: StepReply = serde_json::from_value(agent.call("explore_step", req).await?).context("bad explore_step reply")?;
         total += reply.cost_cny;
-        log.ledger("explore", &reply.model, reply.usage.as_ref(), reply.cost_cny)?;
-        let a = reply.action;
         let model_ms = t0.elapsed().as_millis() as u64;
+        log.ledger("explore", &reply.model, reply.usage.as_ref(), reply.cost_cny, model_ms)?;
+        let a = reply.action;
 
         let picked = a.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
         let selector = picked.and_then(|n| Selector::suggest_in(&tree, n));

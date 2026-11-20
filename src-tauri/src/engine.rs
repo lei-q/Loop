@@ -12,29 +12,72 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-/// Model process that can be (re)started after the user edits settings.
-#[derive(Default)]
-pub struct AgentSlot(Mutex<Option<Arc<Sidecar>>>);
+/// Model process that can be (re)started after the user edits settings. Every model call
+/// goes through here, so the budgets (账单与用量) are checked here.
+pub struct AgentSlot {
+    inner: Mutex<Option<Arc<Sidecar>>>,
+    store: Arc<Store>,
+    /// When a model call was last refused for lack of Loop 官方 credits (ms; 0 = not since).
+    credits_out: std::sync::atomic::AtomicI64,
+}
+
+/// China time for budget days and months.
+pub const BUDGET_TZ_MIN: i64 = 480;
+
+/// Requests that make a model call (and so spend).
+const SPENDING: &[&str] = &["reply", "caption", "chat", "explore_step", "extract", "classify_sensitive", "summary"];
 
 impl AgentSlot {
+    pub fn new(store: Arc<Store>) -> AgentSlot {
+        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default() }
+    }
+    pub fn credits_out_at(&self) -> i64 {
+        self.credits_out.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn clear_credits_out(&self) {
+        self.credits_out.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn note<T>(&self, r: &anyhow::Result<T>) {
+        if let Err(e) = r {
+            if crate::account::is_out_of_credits(&format!("{e:#}")) {
+                self.credits_out.store(loop_core::runlog::now_ms(), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
     pub fn set(&self, s: Option<Arc<Sidecar>>) {
-        *self.0.lock().unwrap() = s;
+        *self.inner.lock().unwrap() = s;
     }
     pub fn get(&self) -> Option<Arc<Sidecar>> {
-        self.0.lock().unwrap().clone()
+        self.inner.lock().unwrap().clone()
     }
 }
 
 impl Agent for AgentSlot {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
+        if let Err(e) = loop_core::billing::check(&self.store, req.account_id.as_deref(), BUDGET_TZ_MIN) {
+            return Box::pin(async move { Err(e) });
+        }
         match self.get() {
-            Some(s) => Box::pin(async move { Agent::locate(&s, req).await }),
+            Some(s) => Box::pin(async move {
+                let r = Agent::locate(&s, req).await;
+                self.note(&r);
+                r
+            }),
             None => NoAgent.locate(req),
         }
     }
     fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, anyhow::Result<serde_json::Value>> {
+        if SPENDING.contains(&method) {
+            if let Err(e) = loop_core::billing::check(&self.store, params["accountId"].as_str(), BUDGET_TZ_MIN) {
+                return Box::pin(async move { Err(e) });
+            }
+        }
         match self.get() {
-            Some(s) => Box::pin(async move { Agent::call(&s, method, params).await }),
+            Some(s) => Box::pin(async move {
+                let r = Agent::call(&s, method, params).await;
+                self.note(&r);
+                r
+            }),
             None => Box::pin(async move { anyhow::bail!("模型还没配置：在「设置」里填写模型 Key") }),
         }
     }
@@ -133,7 +176,7 @@ impl Engine {
             let serial = endpoint.split_once(':').map(|(_, s)| s).unwrap_or(endpoint);
             Box::new(Device::new(serial, m.clone())) as Box<dyn Phone>
         });
-        let agent = Arc::new(AgentSlot::default());
+        let agent = Arc::new(AgentSlot::new(store.clone()));
         let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: None, ..Default::default() };
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));

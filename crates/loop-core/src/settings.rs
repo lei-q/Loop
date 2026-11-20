@@ -156,7 +156,7 @@ const DEFAULT_ROUTES: [(&str, &str, &str); 5] = [
     ("explore", "claude-opus-5-5", "anthropic"),
 ];
 
-fn provider_from_builtin(b: &Builtin) -> Provider {
+pub fn provider_from_builtin(b: &Builtin) -> Provider {
     Provider { name: b.name.into(), base_url: b.base_url.into(), builtin: b.id.into(), ..Default::default() }
 }
 

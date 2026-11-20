@@ -214,10 +214,15 @@ pub async fn loop_new_post(state: State<'_, AppState>, account_id: String, brief
     let req = json!({
         "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
         "rules": ctx.rules, "memories": ctx.memories, "examples": [],
-        "brief": brief, "images": images, "kind": c.kind,
+        "brief": brief, "images": images, "kind": c.kind, "accountId": account_id,
     });
     use loop_core::agent::Agent as _;
+    let t0 = std::time::Instant::now();
     let res = engine.agent.call("caption", req).await.map_err(e)?;
+    if let Some(model) = res["model"].as_str() {
+        let usage: Option<loop_core::agent::Usage> = serde_json::from_value(res["usage"].clone()).ok();
+        let _ = loop_core::runlog::record_call(s, Some(&account_id), None, None, "caption", model, usage.as_ref(), res["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64);
+    }
     let draft = loop_core::publish::propose_caption(s, &content_id, res["title"].as_str().unwrap_or_default(), res["body"].as_str().unwrap_or_default()).map_err(e)?;
     Ok(json!({ "contentId": content_id, "draftId": draft, "title": res["title"], "body": res["body"], "flags": res["flags"], "costCny": res["costCny"] }))
 }
@@ -478,8 +483,14 @@ pub async fn loop_chat(
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
     });
     use loop_core::agent::Agent as _;
+    let t0 = std::time::Instant::now();
     let (reply, action, changes, steps) = match engine.agent.call("chat", req).await {
         Ok(r) => {
+            // 对话 spends too: it goes on the 账单与用量 page like any other model call.
+            if let Some(model) = r["model"].as_str() {
+                let usage: Option<loop_core::agent::Usage> = serde_json::from_value(r["usage"].clone()).ok();
+                let _ = loop_core::runlog::record_call(s, None, None, None, "chat", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64);
+            }
             if fresh {
                 if let Some(t) = r["title"].as_str().filter(|t| !t.trim().is_empty()) {
                     loop_core::chat::rename(s, &tid, t.trim()).map_err(e)?;
@@ -767,6 +778,49 @@ pub async fn loop_set_phone_proxy(state: State<'_, AppState>, phone_id: String, 
 pub async fn loop_phone_power(state: State<'_, AppState>, serial: String, long: Option<bool>) -> R<()> {
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
     d.power(long.unwrap_or(false)).await.map_err(e)
+}
+
+/// 账单与用量: model spend from the local ledger (this month, by use / account / model, the
+/// last 30 days), budgets, and the cloud phones.
+#[tauri::command]
+pub fn loop_billing(state: State<'_, AppState>) -> R<Value> {
+    let s = &state.engine.store;
+    let v = loop_core::billing::view(s, crate::engine::BUDGET_TZ_MIN).map_err(e)?;
+    let cloud: Vec<Value> = view::phones(s)
+        .map_err(e)?
+        .into_iter()
+        .filter_map(|p| {
+            let code = p.cloud.clone()?;
+            let t = state.engine.tunnels.info(&code);
+            Some(json!({ "id": p.id, "name": p.name, "region": p.region, "code": code, "endsAt": t.as_ref().and_then(|t| t.ends_at), "sessions": t.map(|t| t.sessions) }))
+        })
+        .collect();
+    let mut out = serde_json::to_value(v).map_err(|x| x.to_string())?;
+    out["cloudPhones"] = json!(cloud);
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn loop_set_budget(state: State<'_, AppState>, budget: loop_core::billing::Budget) -> R<()> {
+    loop_core::billing::set_budget(&state.engine.store, &budget).map_err(e)
+}
+
+/// Play a phone's sound on this computer (`serial`), or stop (`None`). One phone at a time.
+#[tauri::command]
+pub async fn loop_audio(state: State<'_, AppState>, serial: Option<String>) -> R<()> {
+    match serial {
+        Some(s) => state.audio.start(&s).await.map_err(e),
+        None => {
+            state.audio.stop();
+            Ok(())
+        }
+    }
+}
+
+/// Which phone is playing here, and why the last one stopped by itself (once).
+#[tauri::command]
+pub fn loop_audio_state(state: State<'_, AppState>) -> R<Value> {
+    Ok(json!({ "serial": state.audio.current(), "error": state.audio.take_error() }))
 }
 
 /// 连接排查 for a phone (by adb serial: it may not be in Loop yet).

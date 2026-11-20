@@ -2,6 +2,7 @@
 //! (see doc/TECH_DESIGN.md §3).
 pub mod agent;
 pub mod assistant;
+pub mod billing;
 pub mod chat;
 pub mod devinfo;
 pub mod devices;

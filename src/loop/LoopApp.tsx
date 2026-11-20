@@ -9,6 +9,8 @@ import { Accounts } from "./pages/Accounts";
 import { Phones } from "./pages/Phones";
 import { Chat } from "./pages/Chat";
 import { Settings } from "./pages/Settings";
+import { Billing } from "./pages/Billing";
+import { useAccount } from "./ui/Account";
 import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
 import { Logo } from "./ui/Logo";
@@ -21,7 +23,7 @@ import { Space, SpaceStore } from "./pages/Space";
 import { UpdateDialog, useUpdate } from "./ui/Update";
 import { AdbSheet, useAdb } from "./ui/Adb";
 
-export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string };
+export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "billing" | "first" | "dev" | "space"; id?: string; tab?: string };
 
 type SheetState = { kind: "adb" } | { kind: "files"; phoneId: string } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
 
@@ -55,6 +57,9 @@ const RailIcon = ({ k }: { k: string }) => (
 );
 const SettingsIcon = () => (
   <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.3"><circle cx="10" cy="10" r="2.6" /><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7" /></svg>
+);
+const BillIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.3"><rect x="2.5" y="4.5" width="15" height="11" rx="2" /><path d="M2.5 8h15M6 12.5h3" /></svg>
 );
 const SPACE_ICON: Record<string, string> = { ops: '<path d="M4 15V9M8 15V5M12 15v-4M16 15V7"/>' };
 
@@ -161,6 +166,7 @@ export default function LoopApp() {
   const curSpace = nav.page === "space" ? spaces.catalog.find((c) => c.id === nav.id) : undefined;
   const needCount = (today?.asks.length ?? 0) + (today?.drafts.length ?? 0);
   const hideDock = nav.page === "phones" || nav.page === "first";
+  const acct = useAccount();
   const items: [Nav["page"], string][] = [["today", "今天"], ["acct", "账号"], ["chat", "对话"], ["phones", "手机"]];
 
   return (
@@ -171,6 +177,7 @@ export default function LoopApp() {
           {today ? <><span className={`pd ${needCount ? "or" : "ok"}`} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
         </div>
         <TransferChip ctx={ctx} />
+        {acct?.outOfCredits && <button className="tbb warn" title="用 Loop 官方的模型调用被拒绝了" onClick={() => setNav({ page: "billing" })}>积分不足 · 去充值</button>}
         <button className="tbb pri" onClick={() => setSheet({ kind: "new" })}>＋ 交代一件事 <span className="kbd">⌘N</span></button>
         {upd && ["available", "downloading", "ready"].includes(upd.phase) && (
           <button className="tbb" title="新版本" onClick={() => setUpdOpen(true)}>
@@ -203,6 +210,9 @@ export default function LoopApp() {
           ))}
           <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}>＋</button>
           <div className="grow" />
+          <button className={`it ${nav.page === "billing" ? "on" : ""}`} onClick={() => setNav({ page: "billing" })}><BillIcon />账单
+            {acct?.outOfCredits && <span className="rdot" title="Loop 官方积分不足" />}
+          </button>
           <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => setNav({ page: "settings" })}><SettingsIcon />设置
             {adbBad && <span className="rdot" title="没有 adb，连不上手机" />}
           </button>
@@ -213,6 +223,7 @@ export default function LoopApp() {
           {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} mention={nav.id} />}
           {nav.page === "phones" && <Phones ctx={ctx} id={nav.id} tick={tick} />}
           {nav.page === "settings" && <Settings ctx={ctx} />}
+          {nav.page === "billing" && <Billing ctx={ctx} />}
           {nav.page === "first" && <FirstRun ctx={ctx} />}
           {nav.page === "space" && curSpace && <Space ctx={ctx} space={curSpace} tab={nav.tab} tick={tick} newTask={ctx.newTask} />}
         </main>

@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 pub const SERVER_VERSION: &str = "3.3.1";
-const DEVICE_SERVER_PATH: &str = "/data/local/tmp/echo-hand-scrcpy-server.jar";
+pub const DEVICE_SERVER_PATH: &str = "/data/local/tmp/echo-hand-scrcpy-server.jar";
 
 /// Header flags of the packet frames we forward to viewers: `[flags u8][pts u64 BE][data]`.
 pub const FLAG_CONFIG: u8 = 1;
@@ -461,7 +461,7 @@ impl SessionManager {
 }
 
 /// Whether `adb shell` runs as root on this phone (and `su shell` is available to drop it).
-async fn adbd_is_root(serial: &str) -> bool {
+pub(crate) async fn adbd_is_root(serial: &str) -> bool {
     match adb::run_serial(serial, &["shell", "id -u; su shell id -u 2>/dev/null"]).await {
         Ok(out) => {
             let mut l = out.lines().map(str::trim);

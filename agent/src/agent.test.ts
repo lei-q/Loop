@@ -368,3 +368,12 @@ describe("chat tools (Loop answers them)", () => {
     expect(r.changes).toEqual([]);
   });
 });
+
+import { handleLine } from "./main";
+
+test("the gateway refusing for lack of credits says 积分不足", async () => {
+  const out = await handleLine(JSON.stringify({ jsonrpc: "2.0", id: 7, method: "x", params: {} }), {
+    x: async () => { throw new Error("litellm.BudgetExceededError: Budget has been exceeded! Current cost: 1.2, Max budget: 1.0"); },
+  });
+  expect(JSON.parse(out!).error.message).toContain("Loop 官方积分不足");
+});
