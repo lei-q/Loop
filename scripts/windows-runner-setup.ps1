@@ -99,6 +99,18 @@ if (Test-Path (Join-Path $Dir '.runner')) {
   if ($LASTEXITCODE -ne 0) { throw "config.cmd failed ($LASTEXITCODE)" }
 }
 
+# System32\bash.exe (WSL launcher) must not shadow Git's bash for `shell: bash` steps. The runner takes
+# its PATH from .path (written by config.cmd): put Git's bin first, then restart the service.
+$gitBin = Join-Path (Split-Path (Split-Path (Get-Command git).Source -Parent) -Parent) 'bin'
+$pathFile = Join-Path $Dir '.path'
+if ((Test-Path $pathFile) -and (Test-Path $gitBin)) {
+  $cur = (Get-Content $pathFile -Raw).Trim()
+  if (-not $cur.StartsWith($gitBin, [StringComparison]::OrdinalIgnoreCase)) {
+    Set-Content -Path $pathFile -Value "$gitBin;$cur" -NoNewline -Encoding ASCII
+    Get-Service 'actions.runner.*' | Restart-Service
+  }
+}
+
 Step 'Service'
 Get-Service 'actions.runner.*' | Format-Table Name, Status -AutoSize
 Write-Host "`nDone. On the Mac check that it shows as online:"

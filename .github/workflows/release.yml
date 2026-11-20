@@ -109,6 +109,15 @@ jobs:
         with:
           clean: ${{ runner.environment != 'self-hosted' }} # self-hosted: keep target/ and node_modules
 
+      # Self-hosted Windows: System32\bash.exe (the WSL launcher, no distro installed) comes before
+      # Git's bash on PATH, so every `shell: bash` step dies with "execvpe(/bin/bash) failed".
+      - name: Git bash first on PATH (self-hosted Windows)
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: powershell
+        run: |
+          $git = Split-Path (Split-Path (Get-Command git).Source) -Parent
+          "$git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
