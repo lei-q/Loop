@@ -20,20 +20,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runs on our own Mac (loop-mac): GitHub's hosted macOS runners keep getting
-        # refused for this private repo. Windows stays hosted.
+        # Hosted runners by default. The repository variable LOOP_RUNNERS (comma list, see
+        # release.yml) moves macOS ("mac") and/or Windows ("win") to our own machines: use that when
+        # hosted runners are refused for this private repo ("recent account payments have failed or
+        # your spending limit needs to be increased").
         include:
           - name: macOS
-            runner: [self-hosted, macOS, loop-mac]
+            runner: macos-latest
           - name: Windows
             runner: windows-latest
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (matrix.name == 'macOS' && contains(vars.LOOP_RUNNERS, 'mac')) && fromJSON('["self-hosted","macOS","loop-mac"]') || (matrix.name == 'Windows' && contains(vars.LOOP_RUNNERS, 'win')) && fromJSON('["self-hosted","Windows","loop-win"]') || matrix.runner }}
     steps:
       # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
       # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
       # incremental builds.
       - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
         shell: bash
         run: |
           [ -d .git ] || git init -q .
@@ -44,7 +46,17 @@ jobs:
           git clean -q -ffdx -e target -e node_modules -e agent/node_modules
           git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' || runner.os != 'macOS'
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }} # self-hosted: keep target/ and node_modules
+      # Self-hosted Windows: System32\bash.exe (the WSL launcher, no distro installed) comes before
+      # Git's bash on PATH, so every `shell: bash` step dies with "execvpe(/bin/bash) failed".
+      - name: Git bash first on PATH (self-hosted Windows)
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: powershell
+        run: |
+          $git = Split-Path (Split-Path (Get-Command git).Source) -Parent
+          "$git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The desktop shell (echo-hand) needs the bundled frontend and sidecar; it is built in release.yml.
@@ -52,12 +64,28 @@ jobs:
 
   agent:
     name: Model process
-    runs-on: ubuntu-latest
+    # Our own Mac when LOOP_RUNNERS has "mac" (hosted ubuntu is refused while billing is blocked).
+    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: agent
     steps:
+      # Own Mac: fetch over SSH (see the rust job). Outside the job's default working directory,
+      # which does not exist before the checkout.
+      - name: Checkout over SSH (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        working-directory: .
+        run: |
+          [ -d .git ] || git init -q .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
+          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
+          git checkout -q --force FETCH_HEAD
+          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
+          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
+        if: runner.environment != 'self-hosted'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -67,9 +95,24 @@ jobs:
 
   frontend:
     name: Frontend
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
     steps:
+      # Own Mac: fetch over SSH (see the rust job). Outside the job's default working directory,
+      # which does not exist before the checkout.
+      - name: Checkout over SSH (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        working-directory: .
+        run: |
+          [ -d .git ] || git init -q .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
+          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
+          git checkout -q --force FETCH_HEAD
+          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
+          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
+        if: runner.environment != 'self-hosted'
       - uses: pnpm/action-setup@v4
         with:
           version: 10.12.4
