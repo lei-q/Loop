@@ -3,15 +3,19 @@ import { loop, skillTitle } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "./Screen";
 import { TakeoverControls } from "./NavBar";
-import { QualityPicker } from "./Quality";
+import { QualityPill } from "./Quality";
 import { SoundButton } from "./Sound";
-import { ClipButtons, useClipKeys, useDropToPhone } from "./Clip";
+import { PhoneTools, useClipKeys, useDropToPhone } from "./Clip";
+import { I, Ico } from "./icons";
+import { startTeach, useTeach } from "./Teach";
 
 /** 画中画 (UI_SPEC §5.12): look, take over (Loop pauses), hand back (Loop resumes). */
 export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onClose: () => void }) {
   const p = ctx.phones.find((x) => x.id === phoneId);
   const taken = ctx.taken.includes(phoneId);
   const [busy, setBusy] = useState(false);
+  const teach = useTeach();
+  const teaching = teach.phoneId === phoneId;
   useClipKeys(ctx, p?.serial, taken);
   useDropToPhone(ctx, p?.id, taken);
   if (!p) return null;
@@ -31,26 +35,29 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
   return (
     <div className="pip">
       <div className="hd">
-        <span className="mono dim">{String.fromCharCode(65 + i)}</span>
-        <b>{p.name}</b>
-        <span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>
-        <span className="dim" style={{ fontSize: 11 }}>{p.city ?? ""}</span>
-        <span style={{ flex: 1 }} />
-        <SoundButton ctx={ctx} serial={p.serial} name={p.name} small />
-        <QualityPicker ctx={ctx} phone={p} small />
-        <button className="btn sm gh" onClick={onClose}>✕</button>
+        <span className="pip-l">{String.fromCharCode(65 + i)}</span>
+        <div className="pip-id">
+          <b title={p.name}>{p.name}</b>
+          <span className="sub"><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>{p.city && <span title={p.city}>{p.city}</span>}</span>
+        </div>
+        <SoundButton ctx={ctx} serial={p.serial} name={p.name} variant="icon" />
+        <QualityPill ctx={ctx} phone={p} />
+        <button type="button" className="ibtn" title="关闭" onClick={onClose}><Ico d={I.close} size={16} /></button>
       </div>
-      <div className={`phone ${taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
+      <div className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
       <div className="ft">
         <div className="say">
-          {taken ? "你在接管：直接在画面上点和滑，右键返回；⌘V 粘贴到手机，⌘C 复制回电脑。完成后交还。" : p.running ? `正在${p.running}` : p.next ? `接下来：${p.next}` : "空闲"}
+          {teaching ? "示范中：像平时一样在画面上做一遍，Loop 在旁边记下每一步。" : taken ? "你在接管：直接在画面上点和滑，右键返回；⌘V 粘贴到手机，⌘C 复制回电脑。完成后交还。" : p.running ? `正在${p.running}` : p.next ? `接下来：${p.next}` : "空闲"}
         </div>
-        <div className="row2">
-          <button className={`btn ${taken ? "pri" : "or"}`} disabled={busy} onClick={toggle}>{taken ? "交还给 Loop" : "接管"}</button>
-          <button className="btn gh" onClick={() => { ctx.go({ page: "phones", id: p.id }); onClose(); }}>看日程</button>
-        </div>
+        {!teaching && (
+          <div className="row2" style={{ gap: 8 }}>
+            <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} disabled={busy} onClick={toggle}>{taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}</button>
+            {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成技能" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
+            <button className="btn gh" onClick={() => { ctx.go({ page: "phones", id: p.id }); onClose(); }}>日程</button>
+          </div>
+        )}
         {taken && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
-        {taken && <div className="row2"><ClipButtons ctx={ctx} serial={p.serial} phoneId={p.id} /></div>}
+        {taken && <PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken sound={false} />}
       </div>
     </div>
   );

@@ -4,6 +4,8 @@ import { loop } from "../api";
 import type { Ctx } from "../LoopApp";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { sendToPhone } from "./Files";
+import { I, ToolBtn } from "./icons";
+import { SoundButton } from "./Sound";
 
 /** Computer → phone: paste the computer's clipboard into the focused field on the phone. */
 export async function pasteToPhone(ctx: Ctx, serial: string) {
@@ -74,12 +76,24 @@ export function useDropToPhone(ctx: Ctx, phoneId: string | undefined, active: bo
 }
 
 /** The two buttons, for a phone being taken over. */
-export function ClipButtons({ ctx, serial, phoneId }: { ctx: Ctx; serial: string; phoneId?: string }) {
+/**
+ * The tools under a phone, as one strip of line icons: 传文件 · 声音 · (taken) 粘贴 / 复制 ·
+ * (not taken) 电源 · 重启. While taken, 电源 lives in the navigation bar instead.
+ */
+export function PhoneTools({ ctx, serial, name, phoneId, taken, sound = true, power, onReboot }: {
+  ctx: Ctx; serial: string; name: string; phoneId?: string; taken: boolean;
+  sound?: boolean; power?: boolean; onReboot?: () => void;
+}) {
   return (
-    <>
-      {phoneId && <button className="btn sm gh" title="图片、视频、文档：拖到手机画面上，或在这里选" onClick={() => ctx.files(phoneId)}>传文件</button>}
-      <button className="btn sm gh" title="⌘V：把电脑剪贴板粘贴到手机正在输入的地方" onClick={() => pasteToPhone(ctx, serial)}>粘贴到手机 ⌘V</button>
-      <button className="btn sm gh" title="⌘C：把手机上选中（或刚复制）的文字复制到电脑" onClick={() => copyFromPhone(ctx, serial)}>复制到电脑 ⌘C</button>
-    </>
+    <div className="tools">
+      {phoneId && <ToolBtn icon={I.files} label="传文件" title="图片、视频、文档：拖到手机画面上，或在这里选" onClick={() => ctx.files(phoneId)} />}
+      {sound && <SoundButton ctx={ctx} serial={serial} name={name} />}
+      {taken && <>
+        <ToolBtn icon={I.paste} label="粘贴" title="⌘V：把电脑剪贴板粘贴到手机正在输入的地方" onClick={() => pasteToPhone(ctx, serial)} />
+        <ToolBtn icon={I.copy} label="复制" title="⌘C：把手机上选中（或刚复制）的文字复制到电脑" onClick={() => copyFromPhone(ctx, serial)} />
+      </>}
+      {power && !taken && <ToolBtn icon={I.power} label="电源" title="电源键：亮屏 / 锁屏（接管后在导航栏里也有）" onClick={() => loop.phonePower(serial).catch((e) => ctx.toast(String(e), true))} />}
+      {onReboot && <ToolBtn icon={I.reboot} label="重启" title="重启这部手机，大约 1 分钟" onClick={onReboot} />}
+    </div>
   );
 }

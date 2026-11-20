@@ -5,6 +5,7 @@ mod commands;
 mod engine;
 mod loop_cmds;
 mod settings_cmds;
+mod teach_cmds;
 mod transfer;
 mod diagnose;
 mod tray;
@@ -45,6 +46,8 @@ pub fn run() {
 
             // Settings first: they may say where adb is.
             let data_dir = app.path().app_data_dir()?;
+            // 示范的技能 are the user's: kept with their data, never in the app bundle.
+            loop_core::teach::set_user_dir(data_dir.join("skills"));
             let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
 
             let remotes = store.remote_addrs().unwrap_or_default();
@@ -206,6 +209,13 @@ pub fn run() {
             loop_cmds::loop_phone_power,
             loop_cmds::loop_audio,
             loop_cmds::loop_audio_state,
+            teach_cmds::loop_teach_start,
+            teach_cmds::loop_teach_event,
+            teach_cmds::loop_teach_undo,
+            teach_cmds::loop_teach_state,
+            teach_cmds::loop_teach_finish,
+            teach_cmds::loop_teach_save,
+            teach_cmds::loop_teach_cancel,
             loop_cmds::loop_billing,
             loop_cmds::loop_set_budget,
             account_cmds::loop_me,

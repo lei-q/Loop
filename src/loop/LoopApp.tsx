@@ -3,6 +3,7 @@ import "./loop.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { loop, onChanged, PhoneView, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/Pip";
+import { TeachPanel } from "./ui/Teach";
 import { Trace } from "./ui/Trace";
 import { Today } from "./pages/Today";
 import { Accounts } from "./pages/Accounts";
@@ -245,6 +246,7 @@ export default function LoopApp() {
         )}
       </div>
       {pip && <Pip ctx={ctx} phoneId={pip} onClose={() => setPip(null)} />}
+      <TeachPanel ctx={ctx} />
       {trace && (
         <>
           <div className="veil" onClick={() => setTrace(null)} />

@@ -116,6 +116,10 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
     let prefixes = CATALOG.iter().find(|s| s.id == space).map(|s| s.skill_prefixes).unwrap_or(&[]);
     let mut files: Vec<_> = walk(dir);
     files.sort();
+    // The user's own (示范的) skills show in every space: they are about whatever app was shown.
+    let mine: Vec<_> = crate::teach::user_dir().map(walk).unwrap_or_default();
+    let mine_set: std::collections::HashSet<_> = mine.iter().cloned().collect();
+    files.extend(mine);
     let since = crate::runlog::now_ms() - 30 * 86_400_000;
     let mut out = vec![];
     for f in files {
@@ -124,7 +128,7 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             log::warn!("skip skill {}", f.display());
             continue;
         };
-        if !prefixes.iter().any(|p| sk.id.starts_with(p)) {
+        if !mine_set.contains(&f) && !prefixes.iter().any(|p| sk.id.starts_with(p)) {
             continue;
         }
         let (schedule, trust) = defaults(&sk.id);

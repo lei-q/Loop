@@ -171,6 +171,7 @@ let mockThreads = [
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
 ];
 
+let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
 const handlers: Record<string, (a: any) => any> = {
   loop_settings: () => settingsView,
   loop_cloud_status: () => ({ configured: true, accessKey: "ak1…f3e", path: settingsView.path }),
@@ -290,6 +291,25 @@ const handlers: Record<string, (a: any) => any> = {
   loop_recharge_close: () => null,
   loop_recharge_orders: () => [],
 
+  // 示范: labels the gesture like the real recorder would (no phone to read here).
+  loop_teach_start: (a: any) => { mockTaken.add(a.phoneId); teach = { phoneId: a.phoneId, serial: phones.find((p) => p.id === a.phoneId)?.serial ?? null, startPackage: "com.xingin.xhs", steps: [], ready: true }; return teach; },
+  loop_teach_event: (a: any) => {
+    if (!teach.phoneId) throw "没有在示范";
+    const e = a.event, last = teach.steps[teach.steps.length - 1];
+    const NAMES = ["首页", "发现", "消息", "我", "搜索", "关注", "发布"];
+    if (e.t === "text" && last?.kind === "input") { last.text += e.text; last.label = `输入「${last.text}」`; }
+    else if (e.t === "key" && e.key === "backspace") { if (last?.kind === "input") { last.text = last.text.slice(0, -1); last.label = `输入「${last.text}」`; } }
+    else if (e.t === "text") teach.steps.push({ kind: "input", label: `输入「${e.text}」`, intent: "正在输入的输入框", text: e.text, sure: true });
+    else if (e.t === "key") teach.steps.push({ kind: e.key === "back" || e.key === "home" ? e.key : "note", label: { back: "返回", home: "回到桌面" }[e.key as string] ?? `按了「${e.key}」（脚本暂不支持，运行时会跳过）`, intent: "", sure: e.key === "back" || e.key === "home" });
+    else if (e.t === "swipe") teach.steps.push({ kind: "swipe", label: e.y2 < e.y1 ? "往上滑（看更多）" : "往下滑", intent: "", sure: true });
+    else { const n = NAMES[Math.floor(e.x * 7) % 7]; const sure = e.y > 0.1; teach.steps.push({ kind: e.long ? "long" : "tap", label: sure ? `${e.long ? "长按" : "点"}「${n}」` : "点屏幕右上方的位置", intent: `「${n}」`, sure }); }
+    return teach;
+  },
+  loop_teach_undo: () => { teach.steps.pop(); return teach; },
+  loop_teach_state: () => teach,
+  loop_teach_finish: (a: any) => `# ${a.title || "我示范的技能"}：你示范的，${teach.steps.length} 步。\nid: mine.tdemo\ntitle: ${a.title || "我示范的技能"}\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - launch: { fresh: true }\n${teach.steps.map((s: any) => s.kind === "input" ? `  - input: { text: ${JSON.stringify(s.text)} }` : s.kind === "swipe" ? "  - swipe: { dir: up, ratio: 0.5 }" : s.kind === "back" ? "  - back" : `  - tap: { sel: { text: ${s.intent.slice(1, -1)} }, intent: ${s.intent}, timeout: 10s }${s.sure ? "" : "  # 不确定：运行时可能要靠视觉兜底"}`).join("\n")}\n  - finish: {}\n`,
+  loop_teach_save: () => { teach = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false }; return "mine.tdemo"; },
+  loop_teach_cancel: () => { teach = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false }; return null; },
   loop_audio: (a: any) => { (window as any).__audio = a.serial; return null; },
   loop_audio_state: () => ({ serial: (window as any).__audio ?? null, error: null }),
   loop_assigned: (a: any) => {

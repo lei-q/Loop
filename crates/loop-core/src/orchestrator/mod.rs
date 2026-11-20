@@ -168,13 +168,19 @@ impl<A: Agent + 'static> Orchestrator<A> {
         }
         // `xhs.read_stats` -> skills/xhs/read_stats.yaml
         let (app, name) = id.split_once('.').unwrap_or(("", id));
-        let path = self.cfg.skills_dir.join(app).join(format!("{name}.yaml"));
+        // 示范的技能 (`mine.*`) live in the user's own folder, the rest come with the app.
+        let path = crate::teach::user_skill_path(id).unwrap_or_else(|| self.cfg.skills_dir.join(app).join(format!("{name}.yaml")));
         let skill = Arc::new(Skill::load(&path).with_context(|| format!("load skill {id}"))?);
         if skill.id != id {
             anyhow::bail!("skill file {} declares id {} (expected {id})", path.display(), skill.id);
         }
         self.skills.lock().unwrap().insert(id.to_string(), skill.clone());
         Ok(skill)
+    }
+
+    /// Drop a cached skill so the next run reads its file again (a re-taught / edited skill).
+    pub fn forget_skill(&self, id: &str) {
+        self.skills.lock().unwrap().remove(id);
     }
 
     /// Re-queue runs that were running when the previous process died.

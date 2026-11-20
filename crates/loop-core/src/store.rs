@@ -21,6 +21,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0009_transfer_folders", include_str!("migrations/0009_transfer_folders.sql")),
     ("0010_persona_bio", include_str!("migrations/0010_persona_bio.sql")),
     ("0011_step_ai", include_str!("migrations/0011_step_ai.sql")),
+    ("0012_step_ai_backfill", include_str!("migrations/0012_step_ai_backfill.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

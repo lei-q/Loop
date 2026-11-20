@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Ctx } from "../LoopApp";
+import { I, Ico, ToolBtn } from "./icons";
 
 /**
  * 手机声音在电脑上播放: one phone at a time. A small store shared by every「声音」button
@@ -48,15 +49,23 @@ export function useSound(): { playing: string | null; busy: string | null } {
   return { playing: p || null, busy: b || null };
 }
 
-/** 🔊 for one phone: on → its sound plays here (any other phone's stops); off → back to the phone. */
-export function SoundButton({ ctx, serial, name, small }: { ctx: Ctx; serial: string; name: string; small?: boolean }) {
+/**
+ * 声音 for one phone, as a line icon: on → its sound plays here (any other phone's stops);
+ * off → back to the phone. `tool` is a cell of the 设备页 `.tools` strip, `icon` the compact
+ * square used in the 画中画 header.
+ */
+export function SoundButton({ ctx, serial, name, variant = "tool" }: { ctx: Ctx; serial: string; name: string; variant?: "tool" | "icon" }) {
   const { playing: on, busy: b } = useSound();
   const mine = on === serial;
-  return (
-    <button className={`btn ${small ? "sm" : ""} ${mine ? "pri" : "gh"}`} disabled={b === serial}
-      title={mine ? "点一下停止，声音回到手机上" : "把手机的声音放到电脑上（Android 11 及以上）"}
-      onClick={() => setSound(ctx, mine ? null : serial, name)}>
-      {b === serial ? "…" : mine ? "🔊 正在听" : "🔈 声音"}
-    </button>
-  );
+  const wait = b === serial;
+  const title = wait ? "正在切换声音…" : mine ? "正在电脑上播放 · 点一下停止，声音回到手机上" : "把手机的声音放到电脑上（Android 11 及以上）";
+  const click = () => setSound(ctx, mine ? null : serial, name);
+  if (variant === "icon") {
+    return (
+      <button type="button" className={`ibtn ${mine ? "on" : ""} ${wait ? "wait" : ""}`} title={title} disabled={wait} onClick={click}>
+        <Ico d={mine ? I.soundOn : I.sound} size={16} />
+      </button>
+    );
+  }
+  return <ToolBtn icon={mine ? I.soundOn : I.sound} label={wait ? "切换中" : mine ? "正在听" : "声音"} title={title} on={mine} disabled={wait} onClick={click} />;
 }

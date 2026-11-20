@@ -26,6 +26,7 @@ pub mod spaces;
 pub mod stats;
 pub mod summary;
 pub mod tasks;
+pub mod teach;
 pub mod transfer;
 pub mod view;
 pub mod store;

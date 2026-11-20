@@ -4,6 +4,7 @@ import { AccountView, loop, schedText, SkillCard, TRUST } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "./Logo";
 import { Sheet } from "./Sheet";
+import { startTeach, useTeach } from "./Teach";
 
 export type NewKind = "rep" | "pub" | "watch" | "teach";
 
@@ -11,7 +12,7 @@ const KINDS: [NewKind, string, string, string, string, boolean][] = [
   ["rep", "↻", "重复的事", "每天 / 每隔一阵做一遍", "var(--mint)", true],
   ["pub", "↑", "发布内容", "给 Loop 素材，按人设发", "var(--blue)", true],
   ["watch", "⚡", "盯着某件事", "当……发生时，就……（之后开放）", "var(--violet)", false],
-  ["teach", "●", "示范给它看", "它不会的，做一遍教它（之后开放）", "var(--red)", false],
+  ["teach", "●", "示范给它看", "它不会的，做一遍教它", "var(--red)", true],
 ];
 
 const FREQ: [string, string][] = [
@@ -40,6 +41,9 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const [topics, setTopics] = useState("");
   const [files, setFiles] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const teach = useTeach();
+  const teachable = ctx.phones.filter((p) => !p.cloud);
+  const [teachPhone, setTeachPhone] = useState<string | undefined>(teachable.length === 1 ? teachable[0].id : undefined);
 
   useEffect(() => {
     loop.skills("ops").then(setSkills).catch(() => {});
@@ -72,6 +76,14 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   };
 
   const go = async () => {
+    if (kind === "teach") {
+      if (!teachPhone) return;
+      setBusy(true);
+      await startTeach(ctx, teachPhone);
+      setBusy(false);
+      onClose();
+      return;
+    }
     setBusy(true);
     try {
       if (kind === "pub") {
@@ -96,8 +108,10 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
     }
   };
 
-  const ready = kind === "pub" ? accts.length === 1 && files.length > 0 : !!cur && accts.length > 0;
-  const note = kind === "pub"
+  const ready = kind === "teach" ? !!teachPhone && !teach.phoneId : kind === "pub" ? accts.length === 1 && files.length > 0 : !!cur && accts.length > 0;
+  const note = kind === "teach"
+    ? "示范时这部手机由你操作，Loop 在它上面的事会暂停"
+    : kind === "pub"
     ? "素材会推到这部手机的相册「Loop」文件夹，只给这个号用"
     : "同一个号已经在做这件事时，Loop 会更新节奏，不会重复执行";
 
@@ -110,7 +124,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
       foot={<>
         <span className="nt">{note}</span><span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
-        <button className="btn pri" disabled={!ready || busy} onClick={go}>{busy ? (kind === "pub" ? "Loop 在写…" : "…") : "交给 Loop"}</button>
+        <button className="btn pri" disabled={!ready || busy} onClick={go}>{busy ? (kind === "pub" ? "Loop 在写…" : "…") : kind === "teach" ? "开始示范" : "交给 Loop"}</button>
       </>}
     >
       <div className="kind">
@@ -158,7 +172,32 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
         </div>
       )}
 
-      <div className="step">
+      {kind === "teach" && (
+        <>
+          <div className="step">
+            <div className="lab">在哪部手机上做<small>USB / 无线连接的手机；云手机这一版还不能示范</small></div>
+            <div className="pick">
+              {teachable.map((p) => (
+                <button key={p.id} className={`pk ${teachPhone === p.id ? "on" : ""}`} onClick={() => setTeachPhone(p.id)}>
+                  <span className="ck">{teachPhone === p.id ? "✓" : ""}</span>{p.name}<span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>
+                </button>
+              ))}
+              {teachable.length === 0 && <span className="dim">没有能示范的手机，先添加一部 USB 或无线连接的手机</span>}
+            </div>
+          </div>
+          <div className="step">
+            <div className="lab">怎么示范</div>
+            <ol className="teach-how">
+              <li>先把手机停在要开始的地方：桌面，或 App 的首页。</li>
+              <li>点「开始示范」，在手机画面上像平时一样做一遍。每一步做完，等面板显示「看清了」再做下一步。</li>
+              <li>做完点「完成示范」，起个名字，Loop 把它存成技能，再交给一个号按时做。</li>
+            </ol>
+          </div>
+          {teach.phoneId && <div className="teach-warn">已经有一个示范在进行，先在示范面板里完成或放弃它。</div>}
+        </>
+      )}
+
+      {kind !== "teach" && <div className="step">
         <div className="lab">交给哪{kind === "pub" ? "个" : "些"}号<small>账号在哪部手机上，就在那部手机上做</small></div>
         <div className="pick">
           {accounts.map((a) => {
@@ -173,7 +212,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
           })}
           {accounts.length === 0 && <span className="dim">还没有账号，先在「账号」里添加</span>}
         </div>
-      </div>
+      </div>}
 
       {kind === "rep" && cur && (
         <>
@@ -205,7 +244,9 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
       <div className="dirn">
         <span className="ava"><Logo size={14} /></span>
         <span>
-          {kind === "pub"
+          {kind === "teach"
+            ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>你做，我看着记。每一步我会认出你点的是哪个按钮（按文字或描述），以后界面变了、认不出来，我再用视觉模型按你示范时的样子去找。</>
+            : kind === "pub"
             ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>我先按这个号的人设写标题和正文，你在「账号 · 内容」里改好、确认后才发；同一部手机上的发布会自动错开 20 分钟。</>
             : cur
               ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>用「{cur.title}」技能，{freq === "manual" ? "现在就做一次" : `现在先做一次，之后${schedText(freq || cur.schedule)}做一遍`}。{cur.commits.length > 0 ? `${TRUST[trust ?? cur.trust]}；` : ""}验证码、登录这类事永远停下来叫你。</>

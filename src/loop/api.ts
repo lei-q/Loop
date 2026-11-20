@@ -110,7 +110,23 @@ export interface AdbState {
 
 export interface PhoneFile { path: string; name: string; size: number; modified: number; kind: "image" | "video" | "doc" }
 
+/** 示范给它看: one recorded step (loop-core teach.rs `TaughtStep`). */
+export interface TaughtStep { kind: string; label: string; intent: string; text?: string; sure: boolean; package?: string }
+export interface TeachState { phoneId: string | null; serial: string | null; startPackage: string | null; steps: TaughtStep[]; ready: boolean }
+export type TeachEvent =
+  | { t: "tap"; x: number; y: number; long?: boolean }
+  | { t: "swipe"; x1: number; y1: number; x2: number; y2: number }
+  | { t: "text"; text: string }
+  | { t: "key"; key: "back" | "home" | "recents" | "enter" | "backspace" };
+
 export const loop = {
+  teachStart: (phoneId: string) => invoke<TeachState>("loop_teach_start", { phoneId }),
+  teachEvent: (event: TeachEvent) => invoke<TeachState>("loop_teach_event", { event }),
+  teachUndo: () => invoke<TeachState>("loop_teach_undo"),
+  teachState: () => invoke<TeachState>("loop_teach_state"),
+  teachFinish: (title: string) => invoke<string>("loop_teach_finish", { title }),
+  teachSave: (yaml: string) => invoke<string>("loop_teach_save", { yaml }),
+  teachCancel: () => invoke("loop_teach_cancel"),
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
   settings: () => invoke<SettingsView>("loop_settings"),
