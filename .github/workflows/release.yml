@@ -136,8 +136,20 @@ jobs:
           node-version: 24
           cache: pnpm
       - uses: oven-sh/setup-bun@v2
+        if: runner.environment != 'self-hosted' || runner.os != 'Windows'
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # Self-hosted Windows: setup-bun downloads from github.com/oven-sh/bun/releases, which hangs
+      # from there (three tries, ~1.5 h, "Error: aborted"). Install bun from the npm registry
+      # instead, through a mirror that is reachable from China.
+      - name: Bun from npm (self-hosted Windows)
+        if: runner.environment == 'self-hosted' && runner.os == 'Windows'
+        timeout-minutes: 15
+        run: |
+          if [ "$(bun --version 2>/dev/null)" != "$BUN_VERSION" ]; then
+            npm install -g "bun@$BUN_VERSION" --registry=https://registry.npmmirror.com
+          fi
+          bun --version
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
