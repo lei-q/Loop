@@ -6,9 +6,10 @@ const MARK: Record<string, string> = { ok: "✓", warn: "!", fail: "✕", skip: 
 /**
  * 连接排查: one click runs every check between Loop and the phone (adb, 授权, 画面, 触控 …)
  * and shows what to do about the first one that fails; below it, the same steps by hand.
- * `serial` may be a phone not in Loop yet (添加手机).
+ * `serial` may be a phone not in Loop yet (添加手机); empty = no phone picked yet: only adb itself
+ * and what phones adb sees (首次使用 / 添加手机 with an empty list).
  */
-export function Diagnose({ serial, brand, auto = false }: { serial: string; brand?: string; auto?: boolean }) {
+export function Diagnose({ serial, brand, auto = false, manual = true }: { serial: string; brand?: string; auto?: boolean; manual?: boolean }) {
   const [checks, setChecks] = useState<DiagCheck[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -17,16 +18,16 @@ export function Diagnose({ serial, brand, auto = false }: { serial: string; bran
     setErr(null);
     try { setChecks(await loop.diagnose(serial)); } catch (e) { setErr(String(e)); } finally { setBusy(false); }
   };
-  useEffect(() => { setChecks(null); if (auto && serial) run(); }, [serial, auto]);
+  useEffect(() => { setChecks(null); if (auto) run(); }, [serial, auto]);
   const bad = checks?.find((c) => c.status === "fail");
   return (
     <div className="dgn">
       <div className="dgn-h">
         <div>
           <b>连接排查</b>
-          <div className="dim">{busy ? "正在逐项检查…（约 5–15 秒）" : checks ? (bad ? `卡在「${bad.title}」，按下面的步骤处理` : checks.some((c) => c.status === "warn") ? "能用，有一点需要注意" : "全部正常") : "画面出不来、点不动、连不上时，先点这里"}</div>
+          <div className="dim">{busy ? "正在逐项检查…（约 5–15 秒）" : checks ? (bad ? `卡在「${bad.title}」，按下面的步骤处理` : checks.some((c) => c.status === "warn") ? "能用，有一点需要注意" : "全部正常") : serial ? "画面出不来、点不动、连不上时，先点这里" : "还没有手机可选：先查电脑上的 adb，和 adb 看到了哪些手机"}</div>
         </div>
-        <button className="btn sm pri" disabled={busy || !serial} onClick={run}>{busy ? "检查中…" : checks ? "再查一次" : "开始排查"}</button>
+        <button className="btn sm pri" disabled={busy} onClick={run}>{busy ? "检查中…" : checks ? "再查一次" : "开始排查"}</button>
       </div>
       {err && <div className="dgn-err">{err}</div>}
       {checks && (
@@ -42,16 +43,16 @@ export function Diagnose({ serial, brand, auto = false }: { serial: string; bran
           ))}
         </div>
       )}
-      <Manual brand={brand} />
+      {manual && <Manual brand={brand} />}
     </div>
   );
 }
 
 /** 调试手册 (also doc/DEVICE_DEBUG.md): the steps by hand, for when the checks can't run. */
-function Manual({ brand }: { brand?: string }) {
+export function Manual({ brand, only }: { brand?: string; only?: string[] }) {
   const b = (brand ?? "").toLowerCase();
   const [open, setOpen] = useState<string | null>(null);
-  const sec = (id: string, title: string, body: React.ReactNode) => (
+  const sec = (id: string, title: string, body: React.ReactNode) => only && !only.includes(id) ? null : (
     <div className={`man-s ${open === id ? "on" : ""}`}>
       <button className="man-h" onClick={() => setOpen(open === id ? null : id)}><span>{title}</span><span className="dim">{open === id ? "收起" : "展开"}</span></button>
       {open === id && <div className="man-b">{body}</div>}
