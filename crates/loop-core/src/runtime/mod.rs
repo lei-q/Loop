@@ -214,6 +214,13 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             StepError::Gate(GateError::Device(e)) | StepError::Other(e) => {
                 let reason = format!("{e:#}");
+                // What the phone showed when it went wrong (the gateway may be the problem, so
+                // ask the phone directly).
+                let obs = self.gw.phone_ref().observe(ObserveMode::Both).await;
+                if obs.screenshot.is_some() {
+                    self.obs = Some(obs);
+                    self.shot_next = true;
+                }
                 self.record(path, "", Method::Auto, json!(null), StepResult::Fail, &reason, 0);
                 Flow::Stop(Outcome::Failed { step: path.into(), reason })
             }

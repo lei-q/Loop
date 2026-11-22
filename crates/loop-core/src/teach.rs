@@ -191,12 +191,21 @@ impl Recording {
         let launcher = |p: &Option<String>| p.as_deref().is_some_and(is_launcher);
         // The app this skill is about: where it started, or the first app reached from the home
         // screen.
-        let app = self
-            .start_package
-            .clone()
-            .filter(|p| !is_launcher(p))
-            .or_else(|| self.steps.iter().filter_map(|s| s.package.clone()).chain(self.last_package.clone()).find(|p| !is_launcher(p)))
-            .unwrap_or_else(|| self.start_package.clone().unwrap_or_default());
+        // Not the home screen, and not a system dialog met on the way (a permission prompt is
+        // nobody's app). Started on the home screen: the app most of the steps happened in.
+        let real = |p: &String| !is_launcher(p) && !crate::popups::is_system_package(p);
+        let app = self.start_package.clone().filter(real).or_else(|| {
+            let mut counts: Vec<(String, usize)> = vec![];
+            for p in self.steps.iter().filter_map(|s| s.package.clone()).chain(self.last_package.clone()).filter(real) {
+                match counts.iter_mut().find(|(q, _)| *q == p) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((p, 1)),
+                }
+            }
+            // Most steps wins; on a tie, the one reached first.
+            counts.iter().enumerate().max_by_key(|(i, (_, n))| (*n, std::cmp::Reverse(*i))).map(|(_, (p, _))| p.clone())
+        });
+        let app = app.unwrap_or_else(|| self.start_package.clone().unwrap_or_default());
         let mut out = vec![];
         let mut lines = |s: String| out.push(s);
         lines(format!("# {}：你示范的，{} 步。", title.trim(), self.steps.len()));
@@ -510,6 +519,18 @@ mod tests {
         assert_eq!(taps.len(), 3, "{y}");
         assert!(taps[0].optional && taps[1].optional, "permission and guide taps are optional: {y}");
         assert!(!taps[2].optional, "the real step stays required");
+    }
+
+    #[test]
+    fn app_is_where_most_steps_happened_not_a_permission_dialog() {
+        let at = |pkg: &str| UiTree::parse(&format!(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="{pkg}" bounds="[0,0][1000,2000]"><node class="android.widget.Button" package="{pkg}" text="按钮" bounds="[300,900][700,1100]" clickable="true"/></node></hierarchy>"#)).unwrap();
+        let (home, perm, search, dy) = (at("com.miui.home"), at("com.android.permissioncontroller"), at("com.android.quicksearchbox"), at("com.ss.android.ugc.aweme"));
+        let mut r = Recording::new(Some(&home));
+        for t in [&home, &perm, &search, &dy, &dy, &dy] {
+            r.push(&TeachEvent::Tap { x: 0.5, y: 0.5, long: false }, Some(t), true);
+        }
+        let s = Skill::parse(&r.compile("t5", "抖音")).unwrap();
+        assert_eq!(s.app, "com.ss.android.ugc.aweme");
     }
 
     #[test]
