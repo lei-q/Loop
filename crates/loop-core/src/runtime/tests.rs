@@ -758,3 +758,46 @@ async fn triage_never_taps_a_submit_or_never_tap_button() {
     let steps = trace(&store, &run).unwrap();
     assert!(steps.iter().any(|s| s.reason.contains("不点「发送」")), "{steps:?}");
 }
+
+async fn run_in<A: Agent>(store: &Store, skill: &Skill, screens: &[String], agent: &A) -> (Outcome, String) {
+    let gw = Gateway::new(FakePhone::new(screens), Takeover::default(), skill.commit_buttons(), extra_human_only(skill));
+    let log = RunLog::start(
+        store,
+        NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 3 },
+        None,
+    )
+    .unwrap();
+    let run_id = log.run_id.clone();
+    let out = Runtime::new(&gw, agent, log, skill, RunOptions { phone_id: "B".into(), ..Default::default() }).run().await;
+    (out, run_id)
+}
+
+#[tokio::test]
+async fn what_vision_learned_is_used_next_time_until_rejected() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let store = store_with_account();
+    let screens = [desktop(), home_renamed(), profile()];
+    let (out, first) = run_in(&store, &skill, &screens, &FindText("我的")).await;
+    assert!(matches!(out, Outcome::Done { .. }));
+    let steps = trace(&store, &first).unwrap();
+    let patch = steps.iter().find_map(|s| s.patch.clone()).expect("the vision step shows what it learned");
+    assert_eq!((patch.status.as_str(), patch.selector.as_str()), ("pending", &*Selector::text("我的").describe()));
+
+    // Next run: no model at all, the learned selector finds it.
+    let (out, second) = run_in(&store, &skill, &screens, &NoAgent).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) });
+    let vision: i64 = store.conn().query_row("SELECT vision_calls FROM run WHERE id=?1", [&second], |r| r.get(0)).unwrap();
+    assert_eq!(vision, 0);
+    assert!(trace(&store, &second).unwrap().iter().any(|s| s.reason.contains("学到的")));
+
+    // Rejected: not used any more.
+    crate::runlog::set_patch_status(&store, &patch.id, "rejected").unwrap();
+    let (out, _) = run_in(&store, &skill, &screens, &NoAgent).await;
+    assert!(matches!(out, Outcome::Failed { .. }));
+}
+
+#[test]
+fn step_paths_drop_foreach_numbers() {
+    assert_eq!(crate::runlog::normalize_path("steps[5].do#12[1].prepare[0]"), "steps[5].do[1].prepare[0]");
+    assert_eq!(crate::runlog::normalize_path("steps[3]"), "steps[3]");
+}

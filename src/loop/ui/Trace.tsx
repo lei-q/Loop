@@ -14,6 +14,16 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
   const [reason, setReason] = useState("not_like_me");
   const [note, setNote] = useState("");
   const [shot, setShot] = useState<{ seq: number; src: string } | null>(null);
+  const setPatch = async (s: TraceStep, status: "merged" | "rejected") => {
+    if (!s.patch) return;
+    try {
+      await loop.patchSet(s.patch.id, status);
+      setSteps((all) => all.map((x) => (x.seq === s.seq && x.patch ? { ...x, patch: { ...x.patch, status } } : x)));
+      ctx.toast(status === "merged" ? "记下了 · 以后都这样找" : "记下了 · 不再这样找");
+    } catch (e) {
+      ctx.toast(String(e), true);
+    }
+  };
   const showShot = async (s: TraceStep) => {
     if (shot?.seq === s.seq) return setShot(null);
     try {
@@ -64,6 +74,17 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
                   : <span className="tr-tag">不用 AI · 按脚本</span>}
                 {s.confidence != null && <span className="tr-tag">置信度 {s.confidence.toFixed(2)}</span>}
               </div>
+              {s.patch && (
+                <div className="tr-patch">
+                  <span className="dim">学到新找法：</span>
+                  <span className="mono">{s.patch.selector}</span>
+                  {s.patch.status === "pending" && <span className="dim">（下次先试这个）</span>}
+                  {s.patch.status === "merged" && <span className="tr-tag">以后都这样找</span>}
+                  {s.patch.status === "rejected" && <span className="tr-tag">不用了</span>}
+                  {s.patch.status !== "merged" && <button className="btn sm gh" onClick={() => setPatch(s, "merged")}>以后都这样找</button>}
+                  {s.patch.status !== "rejected" && <button className="btn sm gh" onClick={() => setPatch(s, "rejected")}>别这样找</button>}
+                </div>
+              )}
             </div>
             <div className="row2">
               <span className="mono dim2">{s.ms ? `${(s.ms / 1000).toFixed(1)}s` : ""}</span>

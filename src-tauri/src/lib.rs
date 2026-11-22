@@ -136,6 +136,8 @@ pub fn run() {
             loop_cmds::loop_phone_runs,
             loop_cmds::loop_trace,
             loop_cmds::loop_step_shot,
+            loop_cmds::loop_patch_set,
+            loop_cmds::loop_test_vision,
             loop_cmds::loop_send_draft,
             loop_cmds::loop_drop_draft,
             loop_cmds::loop_close_ask,

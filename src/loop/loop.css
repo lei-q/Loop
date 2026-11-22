@@ -1003,3 +1003,6 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .teach-f { display: flex; align-items: center; gap: 6px; }
 .teach-yaml { width: 100%; min-height: 280px; resize: vertical; font: 12px/1.6 var(--mono); color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; white-space: pre; }
 .teach-how { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 12.5px; color: var(--fg2); line-height: 1.6; }
+
+.trace .tr-patch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; font-size: 12px; }
+.vision-test { margin-top: 8px; font-size: 12px; }

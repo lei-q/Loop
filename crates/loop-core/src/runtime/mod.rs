@@ -100,6 +100,10 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     /// Self-healing rounds spent (popups closed, back / relaunch), against `budget.recover_rounds`.
     recover_used: u32,
     triage_used: u32,
+    /// Selectors the vision fallback found in earlier runs (normalized step path -> old, new).
+    learned: std::collections::HashMap<String, Vec<(Selector, Selector)>>,
+    /// How the last `locate` found its element, when not by the step's own selector.
+    last_how: Option<String>,
     /// Running the skill's `recover` steps: don't heal recursively.
     recovering: bool,
     /// Attach a screenshot to the next recorded step even when `opts.screenshots` is off
@@ -114,7 +118,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if let Some(content) = opts.resume.as_ref().and_then(|r| r.get("send")).and_then(|s| s.get("content")) {
             vars.insert("post".into(), content.clone());
         }
-        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, triage_used: 0, recovering: false, shot_next: false }
+        let learned = crate::runlog::learned_selectors(log.store(), &skill.id, skill.version).unwrap_or_else(|e| {
+            log::warn!("learned selectors: {e:#}");
+            Default::default()
+        });
+        Self { learned, last_how: None, gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, triage_used: 0, recovering: false, shot_next: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -295,6 +303,20 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    /// Learned replacements for `sels` at this step: (index of the selector replaced, new one).
+    fn learned_for(&self, path: &str, sels: &[&Selector]) -> Vec<(usize, Selector)> {
+        let Some(list) = self.learned.get(&crate::runlog::normalize_path(path)) else { return vec![] };
+        let mut out = vec![];
+        for (old, new) in list {
+            if let Some(i) = sels.iter().position(|s| *s == old) {
+                if !sels.contains(&new) && !out.iter().any(|(_, n)| n == new) {
+                    out.push((i, new.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// Close a popup covering the screen, if there is one: the skill's `popups` rules and system
@@ -647,7 +669,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     /// Find `sel` (waiting up to `timeout`), falling back to vision. Returns the tap point.
     async fn locate(&mut self, sel: &Selector, intent: &str, timeout: Duration, path: &str) -> Result<Option<(i32, i32, Method)>, StepError> {
-        if let Some((_, n)) = self.wait_for(&[sel], timeout).await? {
+        self.last_how = None;
+        let extra = self.learned_for(path, &[sel]);
+        let mut all: Vec<&Selector> = vec![sel];
+        all.extend(extra.iter().map(|(_, s)| s));
+        if let Some((i, n)) = self.wait_for(&all, timeout).await? {
+            if i > 0 {
+                self.last_how = Some(format!("{}（上次看屏幕学到的）", all[i].describe()));
+            }
             let (x, y) = n.bounds.center();
             return Ok(Some((x, y, Method::Auto)));
         }
@@ -699,7 +728,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     Some((x, y, method)) => {
                         let action = if t.long { Action::LongPress { x, y, ms: None } } else { Action::Tap { x, y } };
                         let ms = self.act(&action).await?;
-                        self.record(path, &t.intent, method, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, &sel.describe(), el(t0).max(ms));
+                        let how = self.last_how.take().unwrap_or_else(|| sel.describe());
+                        self.record(path, &t.intent, method, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, &how, el(t0).max(ms));
                     }
                     None if t.optional => {
                         self.record(path, &t.intent, Method::Auto, json!(null), StepResult::Skip, "optional element not present", el(t0));
@@ -718,7 +748,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 } else {
                     let sels: Vec<Selector> = w.sel.iter().chain(w.any.iter().flatten()).map(|s| self.render_sel(s)).collect();
                     let refs: Vec<&Selector> = sels.iter().collect();
-                    let mut found = self.wait_for(&refs, timeout).await?.map(|(i, _)| (Some(i), Method::Auto));
+                    // Learned alternatives count as the selector they replace.
+                    let extra = self.learned_for(path, &refs);
+                    let mut all = refs.clone();
+                    all.extend(extra.iter().map(|(_, s)| s));
+                    let mut learned_hit = None;
+                    let mut found = self.wait_for(&all, timeout).await?.map(|(i, _)| {
+                        if i >= refs.len() {
+                            learned_hit = Some(extra[i - refs.len()].1.describe());
+                            (Some(extra[i - refs.len()].0), Method::Auto)
+                        } else {
+                            (Some(i), Method::Auto)
+                        }
+                    });
                     if found.is_none() {
                         found = self.recover(path, &w.intent, &refs, !w.optional).await?.map(|(i, _)| (Some(i), Method::Auto));
                     }
@@ -732,9 +774,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     match found {
                         Some((i, method)) => {
                             self.vars.insert("_matched".into(), i.map(|i| json!(i)).unwrap_or(Value::Null));
-                            let how = match i {
-                                Some(i) => format!("matched {}", sels[i].describe()),
-                                None => "看屏幕确认已到".into(),
+                            let how = match (i, learned_hit) {
+                                (_, Some(l)) => format!("matched {l}（上次看屏幕学到的）"),
+                                (Some(i), None) => format!("matched {}", sels[i].describe()),
+                                (None, None) => "看屏幕确认已到".into(),
                             };
                             self.record(path, &w.intent, method, json!(null), StepResult::Ok, &how, el(t0));
                         }

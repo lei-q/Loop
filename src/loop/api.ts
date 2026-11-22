@@ -26,6 +26,7 @@ export interface JobView { id: string; skillId: string; schedule: string; priori
 export interface MemoryView { id: string; kind: string; source: string; text: string; createdAt: number }
 export interface TraceStep {
   seq: number; stepPath: string; intent: string; method: string; action: string; result: string; reason: string; screenshot: string | null; ms: number;
+  patch?: { id: string; status: "pending" | "merged" | "rejected"; selector: string } | null;
   /** A model took part; which, how long, how many calls, what it cost; one-sentence summary. */
   usedAi: boolean; aiModel: string | null; aiMs: number; aiCalls: number; costCny: number; confidence: number | null; summary: string;
 }
@@ -217,6 +218,8 @@ export const loop = {
   phoneRuns: (phoneId: string | null, since: number) => invoke<RunView[]>("loop_phone_runs", { phoneId, since }),
   trace: (runId: string) => invoke<TraceStep[]>("loop_trace", { runId }),
   stepShot: (path: string) => invoke<string>("loop_step_shot", { path }),
+  patchSet: (id: string, status: "merged" | "rejected") => invoke<void>("loop_patch_set", { id, status }),
+  testVision: () => invoke<{ answered: boolean; ok: boolean; model: string | null; ms: number; reason: string; costCny: number }>("loop_test_vision"),
   sendDraft: (id: string, text?: string) => invoke("loop_send_draft", { id, text }),
   dropDraft: (id: string, reason?: string) => invoke("loop_drop_draft", { id, reason }),
   closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),

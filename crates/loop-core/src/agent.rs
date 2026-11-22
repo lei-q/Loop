@@ -143,6 +143,46 @@ pub fn model_image_any(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(model_image(&png)?.0)
 }
 
+/// A made-up screen for 设置 → 看屏幕 → 测试: a bottom tab bar where the model must pick
+/// 「我」. Returns the request (UI tree + a small screenshot) and the node it should answer.
+pub fn vision_probe() -> Result<(LocateRequest, usize)> {
+    let (w, h) = (540u32, 960u32);
+    let tabs = ["首页", "发现", "+", "消息", "我"];
+    let mut xml = format!(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][{w},{h}]"><node class="android.widget.TextView" package="com.example" text="周末去哪儿" bounds="[20,120][520,180]"/>"#);
+    let tab_w = w / tabs.len() as u32;
+    for (i, t) in tabs.iter().enumerate() {
+        let l = i as u32 * tab_w;
+        xml.push_str(&format!(r#"<node class="android.widget.TextView" package="com.example" text="{t}" clickable="true" bounds="[{l},{}][{},{h}]"/>"#, h - 80, l + tab_w));
+    }
+    xml.push_str("</node></hierarchy>");
+    let tree = loop_device::uitree::UiTree::parse(&xml)?;
+    let want = tree.nodes.iter().find(|n| n.text == "我").map(|n| n.idx).context("probe tree")?;
+    // Screenshot: white page, grey tab bar, one darker block per tab.
+    let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([250, 250, 250]));
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        if y >= h - 80 {
+            let i = x / tab_w;
+            let inner = x % tab_w > 20 && x % tab_w < tab_w - 20 && y > h - 60 && y < h - 20;
+            *px = if inner { image::Rgb([90 + 30 * i as u8, 90, 90]) } else { image::Rgb([225, 225, 225]) };
+        }
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    let (jpg, _) = model_image(&png)?;
+    use base64::Engine as _;
+    let req = LocateRequest {
+        intent: "底部导航最右边的「我」".into(),
+        tree: tree.to_lines(),
+        screenshot_b64: Some(base64::engine::general_purpose::STANDARD.encode(jpg)),
+        screenshot_mime: Some("image/jpeg".into()),
+        screen_w: w,
+        screen_h: h,
+        account_id: None,
+        run_id: "settings-test".into(),
+    };
+    Ok((req, want))
+}
+
 pub trait Agent: Send + Sync {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>>;
     /// Any other capability (`reply`, `caption`, ...): JSON in, JSON out.
@@ -188,6 +228,13 @@ impl Agent for NoAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vision_probe_is_answerable() {
+        let (req, want) = vision_probe().unwrap();
+        assert!(req.tree.contains(&format!("[{want}]")) && req.tree.contains("\"我\""), "{}", req.tree);
+        assert!(req.screenshot_b64.as_deref().is_some_and(|b| b.len() > 100));
+    }
 
     #[test]
     fn downscales_png_to_jpeg_and_reports_scale() {
