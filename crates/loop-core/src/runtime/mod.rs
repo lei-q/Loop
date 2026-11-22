@@ -99,6 +99,7 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     fresh: bool,
     /// Self-healing rounds spent (popups closed, back / relaunch), against `budget.recover_rounds`.
     recover_used: u32,
+    triage_used: u32,
     /// Running the skill's `recover` steps: don't heal recursively.
     recovering: bool,
     /// Attach a screenshot to the next recorded step even when `opts.screenshots` is off
@@ -113,7 +114,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if let Some(content) = opts.resume.as_ref().and_then(|r| r.get("send")).and_then(|s| s.get("content")) {
             vars.insert("post".into(), content.clone());
         }
-        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, recovering: false, shot_next: false }
+        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, triage_used: 0, recovering: false, shot_next: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -340,7 +341,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     /// close a popup; with `deep`, also get back into the app when the phone is somewhere else
     /// (back once, then relaunch and run the skill's `recover` steps). `deep: false` is for
     /// optional steps, where the element may simply not exist.
-    async fn recover(&mut self, path: &str, sels: &[&Selector], deep: bool) -> Result<Option<(usize, Node)>, StepError> {
+    async fn recover(&mut self, path: &str, intent: &str, sels: &[&Selector], deep: bool) -> Result<Option<(usize, Node)>, StepError> {
         if self.recovering || sels.is_empty() {
             return Ok(None);
         }
@@ -396,6 +397,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     acted = true;
                 }
             }
+            if !acted && deep {
+                acted = self.triage(path, intent, sels).await?;
+            }
             if !acted {
                 break;
             }
@@ -404,6 +408,114 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
         }
         Ok(None)
+    }
+
+    /// Last resort while healing: ask the model what is in the way and do the one action it
+    /// suggests (tap / back / wait). Never taps a commit button or anything on the never-tap
+    /// list. Returns true when it did something.
+    async fn triage(&mut self, path: &str, intent: &str, sels: &[&Selector]) -> Result<bool, StepError> {
+        if self.triage_used >= self.skill.budget.triage_calls || self.recover_used >= self.skill.budget.recover_rounds {
+            return Ok(false);
+        }
+        let obs = self.gw.observe(ObserveMode::Both).await?;
+        let tree = obs.tree.clone().unwrap_or_default();
+        if obs.tree.is_none() && obs.screenshot.is_none() {
+            return Ok(false);
+        }
+        let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((tree.root_bounds().right.max(0) as u32, tree.root_bounds().bottom.max(0) as u32));
+        let image = obs.screenshot.as_deref().and_then(|png| crate::agent::model_image(png).ok());
+        let scale = image.as_ref().map(|(_, s)| *s).unwrap_or(1.0);
+        let foreground = obs.foreground_package().map(String::from);
+        self.obs = Some(obs);
+        self.fresh = true;
+        let goal = intent.to_string();
+        let req = crate::agent::TriageRequest {
+            goal,
+            expect: sels.iter().map(|s| s.describe()).collect::<Vec<_>>().join(" | "),
+            app: self.skill.app.clone(),
+            foreground,
+            tree: tree.to_lines(),
+            screenshot_b64: image.as_ref().map(|(jpg, _)| base64::engine::general_purpose::STANDARD.encode(jpg)),
+            screenshot_mime: image.as_ref().map(|_| "image/jpeg".to_string()),
+            screen_w: (w as f64 / scale).round() as u32,
+            screen_h: (h as f64 / scale).round() as u32,
+            account_id: self.log.account_id.clone(),
+            run_id: self.log.run_id.clone(),
+        };
+        self.triage_used += 1;
+        let rpath = format!("{path}.recover");
+        let start = Instant::now();
+        let res = match self.agent.triage(&req).await {
+            Ok(r) => r,
+            Err(e) => {
+                let ms = start.elapsed().as_millis() as u64;
+                self.log.ai_failed(ms);
+                self.shot_next = true;
+                self.record(&rpath, &req.goal, Method::Vision, json!({ "type": "triage" }), StepResult::Fail, &clip(&format!("看屏幕不可用：{e:#}"), 160), ms);
+                return Ok(false);
+            }
+        };
+        let ms = start.elapsed().as_millis() as u64;
+        match &res.model {
+            Some(model) => {
+                if let Err(e) = self.log.ledger("triage", model, res.usage.as_ref(), res.cost_cny, ms) {
+                    log::warn!("ledger write failed: {e:#}");
+                }
+            }
+            None => self.log.ai_failed(ms),
+        }
+        let point = match (res.node.and_then(|i| crate::selector::tap_target(&tree, i)), res.x, res.y) {
+            (Some(n), _, _) => Some(n.bounds.center()),
+            (None, Some(x), Some(y)) => {
+                let (dx, dy) = ((x as f64 * scale).round() as i32, (y as f64 * scale).round() as i32);
+                (dx >= 0 && dy >= 0 && (dx as u32) < w && (dy as u32) < h).then_some((dx, dy))
+            }
+            _ => None,
+        };
+        let sure = res.confidence >= MIN_CONFIDENCE;
+        let mut why = format!("判断卡住原因：{}（{}，置信度 {:.2}）", res.reason, res.state, res.confidence);
+        let action = match (res.action.as_str(), point) {
+            _ if !sure => None,
+            ("tap", Some((x, y))) => match self.forbidden_at(&tree, x, y) {
+                Some(label) => {
+                    why.push_str(&format!("；不点「{label}」"));
+                    None
+                }
+                None => Some(Action::Tap { x, y }),
+            },
+            ("back", _) => Some(Action::Back),
+            ("wait", _) => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                why.push_str("；等了 2 秒");
+                self.shot_next = true;
+                self.record_full(&rpath, &req.goal, Method::Vision, json!({ "type": "triage", "state": res.state, "action": "wait" }), StepResult::Ok, &why, ms, Some(res.confidence), res.cost_cny);
+                self.recover_used += 1;
+                return Ok(true);
+            }
+            _ => None,
+        };
+        self.shot_next = true;
+        let Some(action) = action else {
+            self.record_full(&rpath, &req.goal, Method::Vision, json!({ "type": "triage", "state": res.state, "action": res.action }), StepResult::Skip, &why, ms, Some(res.confidence), res.cost_cny);
+            return Ok(false);
+        };
+        self.record_full(&rpath, &req.goal, Method::Vision, json!({ "type": "triage", "state": res.state, "do": action }), StepResult::Ok, &why, ms, Some(res.confidence), res.cost_cny);
+        self.recover_used += 1;
+        self.act(&action).await?;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        Ok(true)
+    }
+
+    /// Label of a commit / never-tap button under (x, y), if any.
+    fn forbidden_at(&self, tree: &UiTree, x: i32, y: i32) -> Option<String> {
+        let inside = |n: &Node| n.bounds.left <= x && x < n.bounds.right && n.bounds.top <= y && y < n.bounds.bottom;
+        let guards = self.skill.commit_buttons().into_iter().chain(crate::explore::never_tap_buttons());
+        for (_, sel) in guards {
+            if let Some(n) = sel.find_all(tree).into_iter().find(|n| inside(n)) {
+                return Some(if n.text.trim().is_empty() { n.desc.clone() } else { n.text.clone() });
+            }
+        }
+        None
     }
 
     /// Ask the model where `intent` is on the current screen: first from the UI tree text only
@@ -539,7 +651,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let (x, y) = n.bounds.center();
             return Ok(Some((x, y, Method::Auto)));
         }
-        if let Some((_, n)) = self.recover(path, &[sel], true).await? {
+        if let Some((_, n)) = self.recover(path, intent, &[sel], true).await? {
             let (x, y) = n.bounds.center();
             return Ok(Some((x, y, Method::Auto)));
         }
@@ -574,7 +686,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     let hit = match self.wait_for(&[&sel], timeout).await? {
                         Some(h) => Some(h),
                         // Absence may be normal here: only close a popup that may hide it.
-                        None => self.recover(path, &[&sel], false).await?,
+                        None => self.recover(path, &t.intent, &[&sel], false).await?,
                     };
                     hit.map(|(_, n)| {
                         let (x, y) = n.bounds.center();
@@ -608,7 +720,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     let refs: Vec<&Selector> = sels.iter().collect();
                     let mut found = self.wait_for(&refs, timeout).await?.map(|(i, _)| (Some(i), Method::Auto));
                     if found.is_none() {
-                        found = self.recover(path, &refs, !w.optional).await?.map(|(i, _)| (Some(i), Method::Auto));
+                        found = self.recover(path, &w.intent, &refs, !w.optional).await?.map(|(i, _)| (Some(i), Method::Auto));
                     }
                     if found.is_none() && !w.optional {
                         // Maybe the page is there but looks different (app update): ask the model.
@@ -683,7 +795,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         _ => None,
                     };
                     if let Some(probe) = probe {
-                        if self.recover(path, &[&probe], !r.optional).await?.is_some() {
+                        if self.recover(path, &r.intent, &[&probe], !r.optional).await?.is_some() {
                             let tree = self.look_retry().await?;
                             value = self.read_value(r, &tree);
                         }
@@ -1120,7 +1232,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let gone = self.render_sel(gone);
                 self.wait_gone(&gone, timeout).await?
             } else {
-                self.wait_for(&refs, timeout).await?.is_some() || self.recover(path, &refs, false).await?.is_some()
+                self.wait_for(&refs, timeout).await?.is_some() || self.recover(path, &c.intent, &refs, false).await?.is_some()
             };
             if !ok {
                 let _ = self.log.commit_status(&commit_id, "failed");

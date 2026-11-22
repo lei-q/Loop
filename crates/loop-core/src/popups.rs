@@ -72,6 +72,12 @@ pub fn is_system_package(pkg: &str) -> bool {
     SYSTEM_PACKAGES.contains(&pkg)
 }
 
+/// A button that closes a popup or allows a permission (「跳过」「我知道了」「允许」…).
+pub fn is_popup_button(label: &str) -> bool {
+    let l = label.trim();
+    DISMISS.contains(&l) || SYSTEM_ALLOW.contains(&l) || (l.starts_with("跳过") && l.chars().count() <= 8)
+}
+
 fn label(n: &Node) -> (&str, &str) {
     (n.text.trim(), n.desc.trim())
 }

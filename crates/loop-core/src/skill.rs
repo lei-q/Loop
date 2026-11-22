@@ -71,6 +71,9 @@ pub struct Budget {
     /// Rounds of self-healing (close a popup, go back to the app) allowed in one run.
     #[serde(default = "default_recover")]
     pub recover_rounds: u32,
+    /// Times one run may ask the model why a step is stuck (see `agent::TriageRequest`).
+    #[serde(default = "default_triage")]
+    pub triage_calls: u32,
 }
 
 fn default_steps() -> u32 {
@@ -82,10 +85,13 @@ fn default_vision() -> u32 {
 fn default_recover() -> u32 {
     8
 }
+fn default_triage() -> u32 {
+    3
+}
 
 impl Default for Budget {
     fn default() -> Self {
-        Budget { steps: default_steps(), vision_calls: default_vision(), max_minutes: None, recover_rounds: default_recover() }
+        Budget { steps: default_steps(), vision_calls: default_vision(), max_minutes: None, recover_rounds: default_recover(), triage_calls: default_triage() }
     }
 }
 

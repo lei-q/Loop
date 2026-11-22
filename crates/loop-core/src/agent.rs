@@ -55,6 +55,51 @@ pub struct LocateResult {
     pub usage: Option<Usage>,
 }
 
+/// A step is stuck: ask the model why, and for one action that gets past it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriageRequest {
+    /// What the step is trying to do (its intent).
+    pub goal: String,
+    /// What the step waits for, in selector words.
+    pub expect: String,
+    pub app: String,
+    pub foreground: Option<String>,
+    pub tree: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_mime: Option<String>,
+    pub screen_w: u32,
+    pub screen_h: u32,
+    pub account_id: Option<String>,
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TriageResult {
+    /// popup / wrong_page / on_target / loading / human_only / unknown
+    #[serde(default)]
+    pub state: String,
+    /// tap / back / wait / none
+    #[serde(default)]
+    pub action: String,
+    pub node: Option<usize>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    #[serde(default)]
+    pub confidence: f64,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub cost_cny: f64,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub usage: Option<Usage>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
@@ -103,6 +148,13 @@ pub trait Agent: Send + Sync {
     /// Any other capability (`reply`, `caption`, ...): JSON in, JSON out.
     fn call<'a>(&'a self, method: &'a str, _params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
         Box::pin(async move { Err(anyhow!("model capability `{method}` is not available (agent wrapper does not forward it)")) })
+    }
+    /// Why is this step stuck, and what to do (see [`TriageRequest`]). Goes through `call`.
+    fn triage<'a>(&'a self, req: &'a TriageRequest) -> BoxFut<'a, Result<TriageResult>> {
+        Box::pin(async move {
+            let v = self.call("triage", serde_json::to_value(req)?).await?;
+            serde_json::from_value(v).context("bad triage result")
+        })
     }
 }
 

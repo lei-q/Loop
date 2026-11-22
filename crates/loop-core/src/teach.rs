@@ -229,6 +229,16 @@ impl Recording {
             match s.kind.as_str() {
                 "tap" | "long" => {
                     let long = if s.kind == "long" { ", long: true" } else { "" };
+                    // A system dialog or a popup's close button: it showed up while showing,
+                    // it may not next time. Tap it when it is there, else move on.
+                    let label = s.sel.as_ref().and_then(|x| x.text.clone().or_else(|| x.desc.clone())).unwrap_or_default();
+                    let system = s.package.as_deref().is_some_and(crate::popups::is_system_package) && s.package.as_deref() != Some(app.as_str());
+                    if s.kind == "tap" && (system || crate::popups::is_popup_button(&label)) {
+                        if let Some(sel) = &s.sel {
+                            lines(format!("  - tap: {{ sel: {}, intent: {}, optional: true, timeout: 3s }}  # 示范时出现的弹窗：有就点，没有就跳过", flow(&json!(sel)), scalar(&s.intent)));
+                            continue;
+                        }
+                    }
                     match &s.sel {
                         Some(sel) => lines(format!("  - tap: {{ sel: {}, intent: {}, timeout: 10s{long} }}{unsure}", flow(&json!(sel)), scalar(&s.intent))),
                         // No selector: a selector that matches nothing sends it straight to
@@ -483,6 +493,23 @@ mod tests {
         r.seen(&app);
         let s = Skill::parse(&r.compile("t3", "打开")).unwrap();
         assert_eq!((s.app.as_str(), s.steps.len()), ("com.xingin.xhs", 2));
+    }
+
+    #[test]
+    fn popups_met_while_showing_become_optional_taps() {
+        let app = tree();
+        let perm = UiTree::parse(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.google.android.permissioncontroller" bounds="[0,0][1000,2000]"><node class="android.widget.TextView" package="com.google.android.permissioncontroller" text="允许“全局搜索”向你发送通知?" bounds="[100,800][900,900]"/><node class="android.widget.Button" package="com.google.android.permissioncontroller" text="允许" bounds="[100,1000][900,1100]" clickable="true"/></node></hierarchy>"#).unwrap();
+        let guide = UiTree::parse(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.xingin.xhs" bounds="[0,0][1000,2000]"><node class="android.widget.Button" package="com.xingin.xhs" text="我知道了" bounds="[300,1500][700,1600]" clickable="true"/></node></hierarchy>"#).unwrap();
+        let mut r = Recording::new(Some(&app));
+        r.push(&TeachEvent::Tap { x: 0.5, y: 0.525, long: false }, Some(&perm), true);
+        r.push(&TeachEvent::Tap { x: 0.5, y: 0.775, long: false }, Some(&guide), true);
+        r.push(&TeachEvent::Tap { x: 0.1, y: 0.95, long: false }, Some(&app), true);
+        let y = r.compile("t4", "看首页");
+        let s = Skill::parse(&y).unwrap_or_else(|e| panic!("{e:#}\n{y}"));
+        let taps: Vec<&crate::skill::TapStep> = s.steps.iter().filter_map(|st| if let crate::skill::Step::Tap(t) = st { Some(t) } else { None }).collect();
+        assert_eq!(taps.len(), 3, "{y}");
+        assert!(taps[0].optional && taps[1].optional, "permission and guide taps are optional: {y}");
+        assert!(!taps[2].optional, "the real step stays required");
     }
 
     #[test]

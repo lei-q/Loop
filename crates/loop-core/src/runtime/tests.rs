@@ -714,3 +714,47 @@ async fn missing_model_is_reported_not_passed_off_as_not_found() {
     let steps = trace(&store, &run).unwrap();
     assert!(steps.iter().any(|s| s.method == "vision" && s.reason.starts_with("看屏幕不可用")), "{steps:?}");
 }
+
+/// Agent that can't find anything, but answers `triage` by tapping the node with this text.
+struct Triager(&'static str, std::sync::Mutex<u32>);
+impl Agent for Triager {
+    fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
+        Box::pin(async { Ok(LocateResult { node: None, x: None, y: None, found: false, confidence: 0.0, reason: "没有".into(), cost_cny: 0.0, model: Some("stub-vl".into()), usage: None }) })
+    }
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
+        *self.1.lock().unwrap() += 1;
+        let tree = params["tree"].as_str().unwrap_or_default().to_string();
+        let want = self.0;
+        Box::pin(async move {
+            assert_eq!(method, "triage");
+            let node = tree.lines().find(|l| l.contains(&format!("\"{want}\""))).and_then(|l| l.trim_start_matches('[').split(']').next()?.parse::<usize>().ok());
+            Ok(json!({ "state": "popup", "action": "tap", "node": node, "x": null, "y": null, "confidence": 0.9, "reason": "活动弹窗", "costCny": 0.002, "model": "stub-vl" }))
+        })
+    }
+}
+
+#[tokio::test]
+async fn triage_closes_a_popup_the_rules_dont_know() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let promo = screen(&[("新人福利已到账", "", [100, 700, 980, 800], false), ("收下了", "", [300, 1100, 780, 1200], true)]);
+    let agent = Triager("收下了", Default::default());
+    let (out, actions, store, run) = run_skill(&skill, &[desktop(), promo, home(), profile()], &agent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Tap { x: 540, y: 1150 }), "{actions:?}");
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.method == "vision" && s.reason.contains("判断卡住原因")), "{steps:?}");
+    let ledger: i64 = store.conn().query_row("SELECT count(*) FROM ledger WHERE cap='triage' AND run_id=?1", [&run], |r| r.get(0)).unwrap();
+    assert_eq!(ledger, 1, "triage is billed");
+}
+
+#[tokio::test]
+async fn triage_never_taps_a_submit_or_never_tap_button() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let send = screen(&[("说点什么", "", [100, 700, 980, 800], false), ("发送", "", [800, 1100, 1000, 1200], true)]);
+    let agent = Triager("发送", Default::default());
+    let (out, actions, store, run) = run_skill(&skill, &[desktop(), send], &agent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Failed { .. }));
+    assert_eq!(actions.len(), 1, "only the launch: {actions:?}");
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.reason.contains("不点「发送」")), "{steps:?}");
+}
