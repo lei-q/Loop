@@ -80,6 +80,8 @@ export interface DeviceInfo {
 }
 /** An app the user installed on a phone. */
 export interface PhoneApp { package: string; name: string; version: string }
+/** A phone as adb sees it right now (`list_devices`). `state`: device | unauthorized | offline | absent (known but not connected) … */
+export interface LiveDevice { serial: string; online: boolean; model: string | null; state: string; transport?: string }
 /** One step of 连接排查. */
 export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
 /** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
@@ -256,7 +258,7 @@ export const loop = {
   rechargeOrders: () => invoke<Order[]>("loop_recharge_orders"),
   accountKey: () => invoke<AccountState>("loop_account_key"),
   restartAgent: () => invoke<boolean>("loop_restart_agent"),
-  listDevices: () => invoke<{ serial: string; online: boolean; model: string | null }[]>("list_devices"),
+  listDevices: () => invoke<LiveDevice[]>("list_devices"),
 };
 
 // ---- 账单与用量 / Loop 账号 ----

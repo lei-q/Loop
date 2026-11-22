@@ -94,8 +94,21 @@ const settingsView: any = {
 };
 const adbMode = new URLSearchParams(location.search).get("adb");
 let adbSt: any = { phase: adbMode ? "missing" : "found", path: adbMode ? null : "/opt/homebrew/bin/adb", version: adbMode ? null : "1.0.41 (35.0.2-12147458)", source: adbMode ? null : "system",
-  downloaded: null, total: null, error: null, failedStep: null, dismissed: false, installDir: "/Users/you/.loop/platform-tools", os: "darwin",
+  downloaded: null, total: null, error: null, failedStep: null, dismissed: adbMode === "dismissed", installDir: "/Users/you/.loop/platform-tools", os: "darwin",
   urls: ["https://dl.google.com/android/repository/platform-tools-latest-darwin.zip", "https://mirrors.cloud.tencent.com/AndroidSDK/platform-tools-latest-darwin.zip"] };
+// First run: `/?mock&first` (no phones, no accounts). `&devices=none|unauth|offline` sets what adb
+// sees (default one USB phone); `&keys=0` = no cloud AK / SK yet. `__mockDevices([...])` changes it live.
+const q0 = new URLSearchParams(location.search);
+if (q0.has("first")) { accounts.splice(0); phones.splice(0); }
+let cloudKeys = q0.get("keys") !== "0";
+const DEV_SETS: Record<string, any[]> = {
+  none: [],
+  unauth: [{ serial: "R5CT40ABCDE", online: false, model: null, state: "unauthorized", transport: "usb" }],
+  offline: [{ serial: "JVHYDIKFS8INIBCY", online: false, model: null, state: "offline", transport: "usb" }],
+  usb: [{ serial: "JVHYDIKFS8INIBCY", online: true, model: "PFTM20", state: "device", transport: "usb" }],
+};
+let mockDevs: any[] = q0.get("devices") ? DEV_SETS[q0.get("devices")!] ?? [] : q0.has("first") ? DEV_SETS.usb : [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC", state: "device", transport: "tcp" }];
+(window as any).__mockDevices = (k: string | any[]) => { mockDevs = typeof k === "string" ? DEV_SETS[k] ?? [] : k; };
 const emitAdb = () => { (window as any).__mockEmit?.("loop://adb", { ...adbSt }); };
 let adbTimer: any = null;
 function mockInstall() {
@@ -174,7 +187,7 @@ let mockThreads = [
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
 const handlers: Record<string, (a: any) => any> = {
   loop_settings: () => settingsView,
-  loop_cloud_status: () => ({ configured: true, accessKey: "ak1…f3e", path: settingsView.path }),
+  loop_cloud_status: () => ({ configured: cloudKeys, accessKey: cloudKeys ? "ak1…f3e" : "", path: settingsView.path }),
   loop_list_models: (a: any) => {
     if (a.providerId === "loop") return loopModels;
     if (!a.apiKey && !settingsView.providers[a.providerId]?.keySet) throw "先填 API Key，才能查模型列表";
@@ -248,6 +261,17 @@ const handlers: Record<string, (a: any) => any> = {
   loop_diagnose: async (a: any) => {
     await new Promise((r) => setTimeout(r, 900));
     const ok = (key: string, title: string, detail: string) => ({ key, title, status: "ok", detail, fix: [] });
+    const md = mockDevs.find((d) => d.serial === a.serial);
+    if (md?.state === "unauthorized") return [ok("adb", "电脑上的 adb", "Android Debug Bridge version 1.0.41"), { key: "state", title: "手机还没授权这台电脑", status: "fail", detail: "手机上应该弹出了「允许 USB 调试吗？」", fix: ["解锁手机，在弹窗里勾选「一律允许使用这台计算机进行调试」，点「允许」", "没看到弹窗：开发者选项 →「撤销 USB 调试授权」，拔掉 USB 线再插上"] }];
+    if (!a.serial) {
+      if (adbSt.phase !== "found") return [{ key: "adb", title: "电脑上的 adb", status: "fail", detail: "没有找到 adb", fix: ["打开「设置 → adb」，点「检查」或「自动安装」", "装好后回到这里再点一次「开始排查」"] }];
+      const un = mockDevs.filter((d) => d.state === "unauthorized").length, off = mockDevs.filter((d) => d.state === "offline").length, on = mockDevs.filter((d) => d.online).length;
+      const detail = mockDevs.length ? [on && `${on} 部已连上`, un && `${un} 部等你在手机上点「允许」`, off && `${off} 部离线`].filter(Boolean).join(" · ") : "adb 没有看到任何手机";
+      return [ok("adb", "电脑上的 adb", "Android Debug Bridge version 1.0.41"),
+        un ? { key: "devices", title: "手机还没授权这台电脑", status: "fail", detail, fix: ["解锁手机，在「允许 USB 调试吗？」弹窗里勾选「一律允许使用这台计算机进行调试」，点「允许」", "没看到弹窗：开发者选项 →「撤销 USB 调试授权」，拔掉 USB 线再插上"] }
+        : on ? ok("devices", "adb 看到的手机", detail)
+        : { key: "devices", title: "还没看到手机", status: "fail", detail, fix: ["手机「设置 → 关于手机」连续点「版本号」7 次，打开开发者选项，再打开「USB 调试」", "用能传数据的线（不是只能充电的线）直接插电脑，别用扩展坞；USB 连接方式选「传输文件」", "插上后看手机有没有弹出「允许 USB 调试吗？」，点「允许」"] }];
+    }
     return [ok("adb", "电脑上的 adb", "Android Debug Bridge version 1.0.41"), ok("state", "手机已连上", `${a.serial} · 已授权`), ok("system", "手机型号", "OPPO PFTM20 · Android 14"),
       { key: "dup", title: "这部手机同时有多条连接", status: "warn", detail: "也连在 JVHYDIKFS8INIBCY", fix: ["同一部手机只在 Loop 里添加一次（USB 或无线选一个），多余的在「手机 → 设备」里移除"] },
       ok("mirror", "手机画面", "投屏服务已启动 · 568×1280"),
@@ -351,7 +375,39 @@ const handlers: Record<string, (a: any) => any> = {
     if (q.get("tickets")) { (window as any).__ticketCalls = ((window as any).__ticketCalls ?? 0) + 1; return (await fetch(q.get("tickets")!)).json(); }
     return JSON.parse(atob(q.get("ticket") ?? "e30="));
   },
-  list_devices: () => [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC" }], server_config: () => {
+  list_devices: () => {
+    if (adbSt.phase !== "found") throw "没有找到 adb";
+    return mockDevs;
+  },
+  loop_usb_to_wifi: async () => { await new Promise((r) => setTimeout(r, 600)); return "192.168.1.23:5555"; },
+  loop_set_cloud_keys: (a: any) => { if (!a.accessKey || !a.secretKey) throw "AK / SK 都要填"; cloudKeys = true; return null; },
+  loop_add_phone: async (a: any) => {
+    await new Promise((r) => setTimeout(r, 500));
+    const d = mockDevs.find((x) => x.serial === a.serial);
+    if (!d && !a.serial.includes(":")) throw `adb 里没有 ${a.serial}`;
+    const id = `P${phones.length + 1}`;
+    phones.push({ id, name: a.name || d?.model || a.serial, region: a.region, serial: a.serial, city: null, exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: null, accounts: [], running: null, next: null, needsYou: 0, model: d?.model ?? null } as any);
+    (window as any).__mockEmit?.("loop://changed", null);
+    return id;
+  },
+  loop_add_cloud_phone: async (a: any) => {
+    if (!cloudKeys) throw "还没填云机的 AK / SK";
+    await new Promise((r) => setTimeout(r, 800));
+    const id = `P${phones.length + 1}`;
+    phones.push({ id, name: a.name || a.phoneCode, region: a.region, serial: "127.0.0.1:40123", cloud: a.phoneCode, city: null, exitIp: null, timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: null, accounts: [], running: null, next: null, needsYou: 0, model: "vmaos 云手机" } as any);
+    (window as any).__mockEmit?.("loop://changed", null);
+    return id;
+  },
+  loop_add_account: (a: any) => {
+    const ph = phones.find((x) => x.serial === a.serial);
+    if (!ph) throw `没有这部手机：${a.serial}`;
+    const id = `acc${accounts.length + 1}`;
+    accounts.push({ id, handle: a.handle, platform: "xhs", phoneId: ph.id, personaId: "p", personaName: a.persona, status: "new", statusNote: "", followers: null as any, followersAt: null as any, delta: null as any, trend: [], needsYou: 0, replyTrust: "confirm" });
+    ph.accounts.push(a.handle);
+    (window as any).__mockEmit?.("loop://changed", null);
+    return id;
+  },
+  server_config: () => {
     // `/?mock&ws=<port>:<token>` connects the mock UI to a running debug app's video server.
     const ws = new URLSearchParams(location.search).get("ws")?.split(":");
     return ws ? { port: Number(ws[0]), token: ws[1] } : { port: 1, token: "x" };
