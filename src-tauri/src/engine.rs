@@ -99,6 +99,8 @@ pub struct Health {
 pub struct Paths {
     pub skills: PathBuf,
     pub settings: PathBuf,
+    /// Step screenshots of runs (failures, self-healing, vision): `<runs>/<run_id>/<seq>.png`.
+    pub runs: PathBuf,
     /// `bun agent/src/main.ts` in development, or the compiled `loop-agent` binary.
     pub agent: (PathBuf, Vec<String>),
 }
@@ -107,6 +109,7 @@ impl Paths {
     pub fn resolve(resource_dir: Option<PathBuf>, data_dir: PathBuf) -> Paths {
         let repo = repo_dir();
         let dev = repo.join("agent/src/main.ts").is_file() && repo.join("skills").is_dir();
+        let runs = data_dir.join("runs");
         let settings = loop_core::settings::path();
         // First run with settings.json: bring over what the old .env files had (the app's
         // data directory, and the repo's in development). They are not read after that.
@@ -128,12 +131,24 @@ impl Paths {
         }
         if dev {
             let args = vec![repo.join("agent/src/main.ts").to_string_lossy().into_owned()];
-            return Paths { skills: repo.join("skills"), settings, agent: (which_bun(), args) };
+            return Paths { skills: repo.join("skills"), settings, runs, agent: (which_bun(), args) };
         }
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
         let bin = exe_dir.join(if cfg!(windows) { "loop-agent.exe" } else { "loop-agent" });
         let skills = resource_dir.map(|r| r.join("skills")).filter(|p| p.is_dir()).unwrap_or_else(|| repo.join("skills"));
-        Paths { skills, settings, agent: (bin, vec![]) }
+        Paths { skills, settings, runs, agent: (bin, vec![]) }
+    }
+}
+
+/// Delete run screenshot folders older than `days`, so they don't pile up.
+fn prune_runs(dir: &std::path::Path, days: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let max_age = std::time::Duration::from_secs(days * 86_400);
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > max_age);
+        if old && e.path().is_dir() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -177,7 +192,8 @@ impl Engine {
             Box::new(Device::new(serial, m.clone())) as Box<dyn Phone>
         });
         let agent = Arc::new(AgentSlot::new(store.clone()));
-        let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: None, ..Default::default() };
+        prune_runs(&paths.runs, 14);
+        let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: Some(paths.runs.clone()), ..Default::default() };
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept });

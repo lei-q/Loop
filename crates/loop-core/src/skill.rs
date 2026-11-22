@@ -16,6 +16,7 @@
 //! the selector stops matching (e.g. after an app update).
 
 use crate::policy::AskKind;
+use crate::popups::PopupRule;
 use crate::selector::{Near, Selector};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -41,6 +42,14 @@ pub struct Skill {
     /// Extra "only you" screens for this app, on top of the built-in constant rules.
     #[serde(default)]
     pub human_only: Vec<HumanOnlyRule>,
+    /// Popups this app shows (teen mode, notification prompts, campaigns) and how to close them,
+    /// on top of the built-in table in `popups.rs`.
+    #[serde(default)]
+    pub popups: Vec<PopupRule>,
+    /// Steps that bring the app back to a known page (e.g. tap the bottom tab 「我」). Run after
+    /// the runtime had to relaunch the app because it ended up somewhere else.
+    #[serde(default)]
+    pub recover: Vec<Step>,
     pub steps: Vec<Step>,
 }
 
@@ -59,6 +68,9 @@ pub struct Budget {
     /// and the run finishes normally (it is not a failure).
     #[serde(default)]
     pub max_minutes: Option<f64>,
+    /// Rounds of self-healing (close a popup, go back to the app) allowed in one run.
+    #[serde(default = "default_recover")]
+    pub recover_rounds: u32,
 }
 
 fn default_steps() -> u32 {
@@ -67,10 +79,13 @@ fn default_steps() -> u32 {
 fn default_vision() -> u32 {
     5
 }
+fn default_recover() -> u32 {
+    8
+}
 
 impl Default for Budget {
     fn default() -> Self {
-        Budget { steps: default_steps(), vision_calls: default_vision(), max_minutes: None }
+        Budget { steps: default_steps(), vision_calls: default_vision(), max_minutes: None, recover_rounds: default_recover() }
     }
 }
 
@@ -449,6 +464,12 @@ impl Skill {
                 bail!("human_only[{i}] has no text_any");
             }
         }
+        for (i, r) in self.popups.iter().enumerate() {
+            if r.tap.is_empty() {
+                bail!("popups[{i}] has no tap");
+            }
+        }
+        validate_steps(&self.recover, "recover", self)?;
         validate_steps(&self.steps, "steps", self)
     }
 

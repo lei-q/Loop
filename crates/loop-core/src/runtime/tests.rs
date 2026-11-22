@@ -603,3 +603,114 @@ fn chance_and_pick_validate() {
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - pick: { into: t, from: [] }\n").is_err());
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 0.5, then: [ back ] }\n  - pick: { into: t, from: [a, b] }\n").is_ok());
 }
+
+// ---- self-healing: popups, off-route, vision on waits ---------------------------------------
+
+/// A dump whose window belongs to `pkg` (e.g. the system permission dialog).
+fn window(pkg: &str, nodes: &[(&str, [i32; 4], bool)]) -> String {
+    let mut s = format!(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="{pkg}" content-desc="" bounds="[0,0][1080,1920]">"#);
+    for (text, b, click) in nodes {
+        s.push_str(&format!(
+            r#"<node text="{text}" class="android.widget.Button" package="{pkg}" content-desc="" clickable="{click}" bounds="[{},{}][{},{}]" />"#,
+            b[0], b[1], b[2], b[3]
+        ));
+    }
+    s.push_str("</node></hierarchy>");
+    s
+}
+
+fn permission_dialog() -> String {
+    window(
+        "com.google.android.permissioncontroller",
+        &[("允许“小红书”发送通知吗？", [100, 800, 980, 900], false), ("允许", [100, 1000, 980, 1100], true), ("不允许", [100, 1120, 980, 1220], true)],
+    )
+}
+
+#[tokio::test]
+async fn permission_dialog_is_allowed_and_the_run_goes_on() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let screens = [desktop(), permission_dialog(), home(), profile()];
+    let (out, actions, store, run) = run_skill(&skill, &screens, &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Tap { x: 540, y: 1050 }), "tapped 允许: {actions:?}");
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.step_path.ends_with(".recover") && s.reason.contains("允许")), "{steps:?}");
+}
+
+#[tokio::test]
+async fn ad_over_a_page_is_skipped_when_a_step_is_stuck() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let ad = screen(&[("跳过 3", "", [900, 80, 1040, 140], true)]);
+    let (out, actions, _, _) = run_skill(&skill, &[desktop(), ad, home(), profile()], &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Tap { x: 970, y: 110 }));
+}
+
+#[tokio::test]
+async fn wrong_app_goes_back_then_relaunches_and_runs_recover_steps() {
+    let yaml = r#"
+id: t.recover
+app: com.xingin.xhs
+version: 1
+recover:
+  - tap: { sel: { desc: 我 }, timeout: 500ms }
+steps:
+  - launch: {}
+  - wait: { sel: { text: 粉丝 }, timeout: 500ms }
+  - read: { into: followers, near: { label: 粉丝 }, as: count }
+  - finish: { result: { followers: "{followers}" } }
+"#;
+    let skill = Skill::parse(yaml).unwrap();
+    let other = window("com.other.app", &[("别的 App", [0, 400, 1080, 500], false)]);
+    // launch -> another app; back -> still there; relaunch -> home; recover tap 我 -> profile.
+    let screens = [desktop(), other.clone(), other, home(), profile()];
+    let (out, actions, _, _) = run_skill(&skill, &screens, &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Back));
+    assert!(matches!(actions[2], Action::Launch { .. }));
+    assert!(matches!(actions[3], Action::Tap { x: 980, y: 1850 }));
+}
+
+#[tokio::test]
+async fn recover_budget_is_respected() {
+    let yaml = r#"
+id: t.budget
+app: com.xingin.xhs
+version: 1
+budget: { recover_rounds: 1 }
+steps:
+  - launch: {}
+  - wait: { sel: { text: 粉丝 }, timeout: 300ms }
+"#;
+    let skill = Skill::parse(yaml).unwrap();
+    let other = window("com.other.app", &[("别的 App", [0, 400, 1080, 500], false)]);
+    let (out, actions, _, _) = run_skill(&skill, &[desktop(), other.clone(), other.clone(), other], &NoAgent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Failed { .. }));
+    assert_eq!(actions.len(), 2, "launch + one back: {actions:?}");
+}
+
+#[tokio::test]
+async fn wait_falls_back_to_vision_when_the_page_looks_different() {
+    let yaml = r#"
+id: t.wait
+app: com.xingin.xhs
+version: 1
+steps:
+  - launch: {}
+  - wait: { sel: { desc: 首页 }, timeout: 300ms, intent: 小红书首页底部的「首页」 }
+  - finish: { result: { ok: true } }
+"#;
+    let skill = Skill::parse(yaml).unwrap();
+    let (out, _, store, run) = run_skill(&skill, &[desktop(), home_renamed()], &FindText("首页"), RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "ok": true }) });
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.method == "vision" && s.result == "ok"));
+}
+
+#[tokio::test]
+async fn missing_model_is_reported_not_passed_off_as_not_found() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let (_, _, store, run) = run_skill(&skill, &[desktop(), home_renamed()], &NoAgent, RunOptions::default()).await;
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.method == "vision" && s.reason.starts_with("看屏幕不可用")), "{steps:?}");
+}

@@ -214,6 +214,7 @@ export const loop = {
   account: (id: string) => invoke<AccountDetail>("loop_account", { id }),
   phoneRuns: (phoneId: string | null, since: number) => invoke<RunView[]>("loop_phone_runs", { phoneId, since }),
   trace: (runId: string) => invoke<TraceStep[]>("loop_trace", { runId }),
+  stepShot: (path: string) => invoke<string>("loop_step_shot", { path }),
   sendDraft: (id: string, text?: string) => invoke("loop_send_draft", { id, text }),
   dropDraft: (id: string, reason?: string) => invoke("loop_drop_draft", { id, reason }),
   closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),

@@ -97,6 +97,13 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     /// True while `obs` still reflects the screen (no action since it was taken). Read / if
     /// steps reuse it instead of paying ~2 s for another UI dump.
     fresh: bool,
+    /// Self-healing rounds spent (popups closed, back / relaunch), against `budget.recover_rounds`.
+    recover_used: u32,
+    /// Running the skill's `recover` steps: don't heal recursively.
+    recovering: bool,
+    /// Attach a screenshot to the next recorded step even when `opts.screenshots` is off
+    /// (failures, self-healing, vision).
+    shot_next: bool,
 }
 
 impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
@@ -106,7 +113,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if let Some(content) = opts.resume.as_ref().and_then(|r| r.get("send")).and_then(|s| s.get("content")) {
             vars.insert("post".into(), content.clone());
         }
-        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false }
+        Self { gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, recovering: false, shot_next: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -176,6 +183,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             StepError::Gate(GateError::HumanOnly(hit)) => {
                 let reason = format!("屏幕出现「{}」", hit.word);
+                // The gateway is frozen now; take the evidence straight from the phone.
+                self.obs = Some(self.gw.phone_ref().observe(ObserveMode::Both).await);
+                self.shot_next = true;
                 self.record(path, "", Method::Auto, json!(null), StepResult::Blocked, &reason, 0);
                 let title = match hit.kind {
                     AskKind::Verify => "需要你完成验证",
@@ -207,7 +217,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     #[allow(clippy::too_many_arguments)]
     fn record_full(&mut self, path: &str, intent: &str, method: Method, action: Value, result: StepResult, reason: &str, ms: u64, confidence: Option<f64>, cost: f64) {
-        let screenshot = if self.opts.screenshots {
+        let want_shot = std::mem::take(&mut self.shot_next);
+        let screenshot = if self.opts.screenshots || want_shot {
             self.obs.as_ref().and_then(|o| o.screenshot.as_deref()).and_then(|png| self.log.save_screenshot(png))
         } else {
             None
@@ -285,15 +296,135 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         }
     }
 
+    /// Close a popup covering the screen, if there is one: the skill's `popups` rules and system
+    /// dialogs always; ads / update prompts / guides only when `generic` (a step is stuck).
+    /// Returns true when it tapped something.
+    async fn dismiss_popup(&mut self, path: &str, generic: bool) -> Result<bool, StepError> {
+        if self.recover_used >= self.skill.budget.recover_rounds {
+            return Ok(false);
+        }
+        let tree = match self.look_retry().await {
+            Ok(t) => t,
+            Err(StepError::Other(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let fg = self.obs.as_ref().and_then(|o| o.foreground_package().map(String::from));
+        let commits: Vec<Selector> = self.skill.commit_buttons().into_iter().map(|(_, s)| s).collect();
+        let Some(hit) = crate::popups::find(&tree, fg.as_deref(), &self.skill.popups, &commits, generic) else {
+            return Ok(false);
+        };
+        self.recover_used += 1;
+        let t0 = Instant::now();
+        // Evidence for the trace: what covered the screen.
+        if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some()) {
+            if let Ok(o) = self.gw.observe(ObserveMode::Both).await {
+                self.obs = Some(o);
+            }
+        }
+        let ms = self.act(&Action::Tap { x: hit.x, y: hit.y }).await?;
+        self.shot_next = true;
+        self.record(
+            &format!("{path}.recover"),
+            "",
+            Method::Auto,
+            json!({ "type": "recover", "how": "popup", "button": hit.button, "x": hit.x, "y": hit.y }),
+            StepResult::Ok,
+            &format!("自愈：{}，点了「{}」", hit.why, hit.button),
+            (t0.elapsed().as_millis() as u64).max(ms),
+        );
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        Ok(true)
+    }
+
+    /// The expected element is not on screen. Try to heal and look again (3 s each round):
+    /// close a popup; with `deep`, also get back into the app when the phone is somewhere else
+    /// (back once, then relaunch and run the skill's `recover` steps). `deep: false` is for
+    /// optional steps, where the element may simply not exist.
+    async fn recover(&mut self, path: &str, sels: &[&Selector], deep: bool) -> Result<Option<(usize, Node)>, StepError> {
+        if self.recovering || sels.is_empty() {
+            return Ok(None);
+        }
+        let (mut backed, mut relaunched) = (false, false);
+        for _ in 0..3 {
+            if self.recover_used >= self.skill.budget.recover_rounds {
+                break;
+            }
+            // Optional steps: the element may just not be there, so never press a page's own
+            // 「关闭」/「跳过」; only the skill's rules and system dialogs.
+            let mut acted = self.dismiss_popup(path, deep).await?;
+            if !acted && deep {
+                let pkg = self
+                    .obs
+                    .as_ref()
+                    .and_then(|o| o.foreground_package().map(String::from).or_else(|| o.tree.as_ref().and_then(|t| t.package().map(String::from))));
+                let off = pkg.as_deref().is_some_and(|p| p != self.skill.app && !crate::popups::is_system_package(p));
+                if off && !(backed && relaunched) {
+                    self.recover_used += 1;
+                    let t0 = Instant::now();
+                    let app = self.skill.app.clone();
+                    let (action, how) = if !backed {
+                        backed = true;
+                        (Action::Back, "back")
+                    } else {
+                        relaunched = true;
+                        (Action::Launch { package: app.clone() }, "relaunch")
+                    };
+                    if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some()) {
+                        if let Ok(o) = self.gw.observe(ObserveMode::Both).await {
+                            self.obs = Some(o);
+                        }
+                    }
+                    self.act(&action).await?;
+                    self.shot_next = true;
+                    let what = if how == "back" { "按了返回" } else { "重新打开了 App" };
+                    let reason = format!("自愈：手机停在 {}，不是 {app}，{what}", pkg.unwrap_or_default());
+                    self.record(&format!("{path}.recover"), "", Method::Auto, json!({ "type": "recover", "how": how }), StepResult::Ok, &reason, t0.elapsed().as_millis() as u64);
+                    if how == "relaunch" {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        let skill = self.skill;
+                        if !skill.recover.is_empty() {
+                            self.recovering = true;
+                            let r = self.run_steps(&skill.recover, "recover").await;
+                            self.recovering = false;
+                            if let Err(e) = r {
+                                log::debug!("recover steps: {e:#}");
+                            }
+                        }
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                    }
+                    acted = true;
+                }
+            }
+            if !acted {
+                break;
+            }
+            if let Some(hit) = self.wait_for(sels, Duration::from_secs(3)).await? {
+                return Ok(Some(hit));
+            }
+        }
+        Ok(None)
+    }
+
     /// Ask the model where `intent` is on the current screen: first from the UI tree text only
     /// (cheap, ~800 tokens), then with a downscaled screenshot if that fails. Each model call
     /// counts against the skill's vision budget. Records a selector patch on success.
     async fn vision_locate(&mut self, intent: &str, path: &str, failed_sel: Option<&Selector>) -> Result<Option<(i32, i32)>, StepError> {
-        if intent.is_empty() || self.vision_used >= self.skill.budget.vision_calls {
+        if intent.is_empty() {
+            return Ok(None);
+        }
+        if self.vision_used >= self.skill.budget.vision_calls {
+            let reason = format!("看屏幕不可用：这次运行的看屏幕次数（{}）已用完", self.skill.budget.vision_calls);
+            self.record(path, intent, Method::Vision, json!(null), StepResult::Skip, &reason, 0);
             return Ok(None);
         }
         let obs = self.gw.observe(ObserveMode::Both).await?;
-        let Some(tree) = obs.tree.clone() else { return Ok(None) };
+        // No UI tree (video / animated pages often fail to dump): the screenshot alone still works.
+        let tree = obs.tree.clone().unwrap_or_default();
+        let has_tree = obs.tree.is_some();
+        if !has_tree && obs.screenshot.is_none() {
+            return Ok(None);
+        }
         let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((tree.root_bounds().right.max(0) as u32, tree.root_bounds().bottom.max(0) as u32));
         let png = obs.screenshot.clone();
         self.obs = Some(obs);
@@ -301,6 +432,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         for with_image in [false, true] {
             if self.vision_used >= self.skill.budget.vision_calls {
                 break;
+            }
+            if !with_image && !has_tree {
+                continue;
             }
             // Send a small JPEG; the model answers in its pixel space, which we scale back.
             let image = if with_image {
@@ -347,7 +481,16 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         log::warn!("ledger write failed: {e:#}");
                     }
                 }
-                None => self.log.ai_failed(ms),
+                None => {
+                    self.log.ai_failed(ms);
+                    if !res.found {
+                        // No model answered (none configured, no key, budget used up): say so
+                        // instead of passing it off as "not found", and don't spend another try.
+                        self.shot_next = true;
+                        self.record(path, intent, Method::Vision, json!({ "image": with_image }), StepResult::Fail, &format!("看屏幕不可用：{}", res.reason), ms);
+                        break;
+                    }
+                }
             }
             let node = res.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
             let target = res.node.and_then(|i| crate::selector::tap_target(&tree, i));
@@ -361,6 +504,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             };
             let ok = res.found && res.confidence >= MIN_CONFIDENCE && point.is_some();
             let how = if with_image { "截图" } else { "界面结构" };
+            self.shot_next = true;
             let reason = format!("看屏幕（{how}）：{}（置信度 {:.2}）", res.reason, res.confidence);
             self.record_full(
                 path,
@@ -395,6 +539,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let (x, y) = n.bounds.center();
             return Ok(Some((x, y, Method::Auto)));
         }
+        if let Some((_, n)) = self.recover(path, &[sel], true).await? {
+            let (x, y) = n.bounds.center();
+            return Ok(Some((x, y, Method::Auto)));
+        }
         Ok(self.vision_locate(intent, path, Some(sel)).await?.map(|(x, y)| (x, y, Method::Vision)))
     }
 
@@ -423,7 +571,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let sel = self.render_sel(&t.sel);
                 let timeout = t.timeout.unwrap_or(DEFAULT_TIMEOUT);
                 let found = if t.optional {
-                    self.wait_for(&[&sel], timeout).await?.map(|(_, n)| {
+                    let hit = match self.wait_for(&[&sel], timeout).await? {
+                        Some(h) => Some(h),
+                        // Absence may be normal here: only close a popup that may hide it.
+                        None => self.recover(path, &[&sel], false).await?,
+                    };
+                    hit.map(|(_, n)| {
                         let (x, y) = n.bounds.center();
                         (x, y, Method::Auto)
                     })
@@ -439,7 +592,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     None if t.optional => {
                         self.record(path, &t.intent, Method::Auto, json!(null), StepResult::Skip, "optional element not present", el(t0));
                     }
-                    None => return Ok(self.fail(path, &t.intent, &format!("找不到 {}", sel.describe()), el(t0))),
+                    None => return Ok(self.fail(path, &t.intent, &format!("找不到 {}", sel.describe()), el(t0)).await),
                 }
             }
             Step::Wait(w) => {
@@ -447,16 +600,31 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 if let Some(gone) = &w.gone {
                     let gone = self.render_sel(gone);
                     if !self.wait_gone(&gone, timeout).await? {
-                        return Ok(self.fail(path, &w.intent, &format!("{} 一直没消失", gone.describe()), el(t0)));
+                        return Ok(self.fail(path, &w.intent, &format!("{} 一直没消失", gone.describe()), el(t0)).await);
                     }
                     self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Ok, "gone", el(t0));
                 } else {
                     let sels: Vec<Selector> = w.sel.iter().chain(w.any.iter().flatten()).map(|s| self.render_sel(s)).collect();
                     let refs: Vec<&Selector> = sels.iter().collect();
-                    match self.wait_for(&refs, timeout).await? {
-                        Some((i, _)) => {
-                            self.vars.insert("_matched".into(), json!(i));
-                            self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Ok, &format!("matched {}", sels[i].describe()), el(t0));
+                    let mut found = self.wait_for(&refs, timeout).await?.map(|(i, _)| (Some(i), Method::Auto));
+                    if found.is_none() {
+                        found = self.recover(path, &refs, !w.optional).await?.map(|(i, _)| (Some(i), Method::Auto));
+                    }
+                    if found.is_none() && !w.optional {
+                        // Maybe the page is there but looks different (app update): ask the model.
+                        let failed = (refs.len() == 1).then(|| refs[0]);
+                        if self.vision_locate(&w.intent, path, failed).await?.is_some() {
+                            found = Some((failed.map(|_| 0), Method::Vision));
+                        }
+                    }
+                    match found {
+                        Some((i, method)) => {
+                            self.vars.insert("_matched".into(), i.map(|i| json!(i)).unwrap_or(Value::Null));
+                            let how = match i {
+                                Some(i) => format!("matched {}", sels[i].describe()),
+                                None => "看屏幕确认已到".into(),
+                            };
+                            self.record(path, &w.intent, method, json!(null), StepResult::Ok, &how, el(t0));
                         }
                         None if w.optional => {
                             self.vars.insert("_matched".into(), Value::Null);
@@ -464,7 +632,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         }
                         None => {
                             let list: Vec<String> = sels.iter().map(|s| s.describe()).collect();
-                            return Ok(self.fail(path, &w.intent, &format!("等待超时：{}", list.join(" | ")), el(t0)));
+                            return Ok(self.fail(path, &w.intent, &format!("等待超时：{}", list.join(" | ")), el(t0)).await);
                         }
                     }
                 }
@@ -474,7 +642,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 if let Some(sel) = &s.sel {
                     let sel = self.render_sel(sel);
                     let Some((x, y, _)) = self.locate(&sel, &s.intent, DEFAULT_TIMEOUT, path).await? else {
-                        return Ok(self.fail(path, &s.intent, &format!("找不到输入框 {}", sel.describe()), el(t0)));
+                        return Ok(self.fail(path, &s.intent, &format!("找不到输入框 {}", sel.describe()), el(t0)).await);
                     };
                     self.act(&Action::Tap { x, y }).await?;
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -484,7 +652,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     let probe: String = text.chars().take(8).collect();
                     let want = Selector { text_contains: Some(probe.clone()), ..Default::default() };
                     if self.wait_for(&[&want], Duration::from_secs(3)).await?.is_none() {
-                        return Ok(self.fail(path, &s.intent, &format!("输入后屏幕上看不到「{probe}」"), el(t0)));
+                        return Ok(self.fail(path, &s.intent, &format!("输入后屏幕上看不到「{probe}」"), el(t0)).await);
                     }
                 }
                 self.record(path, &s.intent, Method::Auto, json!({ "type": "text", "chars": text.chars().count() }), StepResult::Ok, "", el(t0));
@@ -503,26 +671,24 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             Step::Read(r) => {
                 let tree = self.look_retry().await?;
-                let node = match (&r.sel, &r.near, r.above_item) {
-                    (Some(sel), _, _) => self.render_sel(sel).find(&tree).cloned(),
-                    (None, Some(near), _) => Near { label: self.render(&near.label), dir: near.dir }.find(&tree).cloned(),
-                    (None, None, Some(n)) => match self.item.as_ref().and_then(|it| tree.nodes.iter().find(|x| x.bounds == it.bounds)) {
-                        Some(it) => crate::selector::labels_above(&tree, it, r.max_dy.unwrap_or(300)).into_iter().nth(n.saturating_sub(1) as usize).cloned(),
-                        None => None,
-                    },
-                    _ => None,
-                };
-                let mut text = node.map(|n| if n.text.trim().is_empty() { n.desc } else { n.text });
-                if let (Some(t), Some(re)) = (&text, &r.regex) {
-                    text = regex::Regex::new(re)
-                        .ok()
-                        .and_then(|re| re.captures(t).map(|c| c.get(1).or_else(|| c.get(0)).map(|m| m.as_str().to_string()).unwrap_or_default()));
+                let mut value = self.read_value(r, &tree);
+                if value.is_none() {
+                    // Something may cover the page (popup, ad): heal, then read again.
+                    let probe = match (&r.sel, &r.near) {
+                        (Some(sel), _) => Some(self.render_sel(sel)),
+                        (None, Some(near)) => {
+                            let label = regex::escape(&self.render(&near.label));
+                            Some(Selector { label_regex: Some(format!("^\\s*{label}\\s*$")), ..Default::default() })
+                        }
+                        _ => None,
+                    };
+                    if let Some(probe) = probe {
+                        if self.recover(path, &[&probe], !r.optional).await?.is_some() {
+                            let tree = self.look_retry().await?;
+                            value = self.read_value(r, &tree);
+                        }
+                    }
                 }
-                let value = match (text, r.read_as) {
-                    (Some(t), ReadAs::Text) => Some(json!(t.trim())),
-                    (Some(t), ReadAs::Count) => parse_count(&t).map(|v| json!(v)),
-                    (None, _) => None,
-                };
                 match value {
                     Some(v) => {
                         let reason = format!("{} = {v}", r.into);
@@ -533,7 +699,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         self.vars.insert(r.into.clone(), Value::Null);
                         self.record(path, &r.intent, Method::Auto, json!(null), StepResult::Skip, &format!("{} 读不到", r.into), el(t0));
                     }
-                    None => return Ok(self.fail(path, &r.intent, &format!("读不到 {}", r.into), el(t0))),
+                    None => return Ok(self.fail(path, &r.intent, &format!("读不到 {}", r.into), el(t0)).await),
                 }
             }
             Step::If(s) => {
@@ -550,6 +716,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         _ => false,
                     }
                 } else {
+                    // A permission dialog over the page would send the check down the wrong branch.
+                    self.dismiss_popup(path, false).await?;
                     let tree = self.look_retry().await?;
                     match (&s.exists, &s.any) {
                         (Some(sel), _) => self.render_sel(sel).find(&tree).is_some(),
@@ -567,7 +735,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Step::Foreach(f) => return self.foreach(f, path).await,
             Step::TapItem(t) => {
                 let Some(item) = self.item.clone() else {
-                    return Ok(self.fail(path, "", "tap_item 只能用在 foreach 里", el(t0)));
+                    return Ok(self.fail(path, "", "tap_item 只能用在 foreach 里", el(t0)).await);
                 };
                 let (x, y) = item.bounds.center();
                 let action = if t.long { Action::LongPress { x, y, ms: None } } else { Action::Tap { x, y } };
@@ -597,14 +765,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         self.vars.insert(ps.into.clone(), Value::Null);
                         self.record(path, "", Method::Auto, json!(null), StepResult::Skip, &format!("{} 解析不到：{}", ps.into, clip(&from, 40)), el(t0));
                     }
-                    None => return Ok(self.fail(path, "", &format!("{} 解析不到：{}", ps.into, clip(&from, 60)), el(t0))),
+                    None => return Ok(self.fail(path, "", &format!("{} 解析不到：{}", ps.into, clip(&from, 60)), el(t0)).await),
                 }
             }
             Step::Emit(v) => {
                 let v = self.render_value(v);
                 match self.emits.last_mut() {
                     Some(list) => list.push(v),
-                    None => return Ok(self.fail(path, "", "emit 只能用在带 into 的 foreach 里", el(t0))),
+                    None => return Ok(self.fail(path, "", "emit 只能用在带 into 的 foreach 里", el(t0)).await),
                 }
                 self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "emit", el(t0));
             }
@@ -708,10 +876,34 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             Step::Fail(f) => {
                 let reason = self.render(&f.reason);
-                return Ok(self.fail(path, "", &reason, el(t0)));
+                return Ok(self.fail(path, "", &reason, el(t0)).await);
             }
         }
         Ok(Flow::Next)
+    }
+
+    /// The value a `read` step would take from `tree`, if it is there.
+    fn read_value(&self, r: &ReadStep, tree: &UiTree) -> Option<Value> {
+        let node = match (&r.sel, &r.near, r.above_item) {
+            (Some(sel), _, _) => self.render_sel(sel).find(tree).cloned(),
+            (None, Some(near), _) => Near { label: self.render(&near.label), dir: near.dir }.find(tree).cloned(),
+            (None, None, Some(n)) => match self.item.as_ref().and_then(|it| tree.nodes.iter().find(|x| x.bounds == it.bounds)) {
+                Some(it) => crate::selector::labels_above(tree, it, r.max_dy.unwrap_or(300)).into_iter().nth(n.saturating_sub(1) as usize).cloned(),
+                None => None,
+            },
+            _ => None,
+        };
+        let mut text = node.map(|n| if n.text.trim().is_empty() { n.desc } else { n.text });
+        if let (Some(t), Some(re)) = (&text, &r.regex) {
+            text = regex::Regex::new(re)
+                .ok()
+                .and_then(|re| re.captures(t).map(|c| c.get(1).or_else(|| c.get(0)).map(|m| m.as_str().to_string()).unwrap_or_default()));
+        }
+        match (text, r.read_as) {
+            (Some(t), ReadAs::Text) => Some(json!(t.trim())),
+            (Some(t), ReadAs::Count) => parse_count(&t).map(|v| json!(v)),
+            (None, _) => None,
+        }
     }
 
     fn item_json(&self, n: &Node) -> Value {
@@ -797,6 +989,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Skip, &format!("到时间了（已处理 {done} 个）"), 0);
                     break 'outer;
                 }
+                self.dismiss_popup(path, false).await?;
                 let tree = self.look_retry().await?;
                 let mut next = None;
                 for n in items_sel.find_all(&tree) {
@@ -909,7 +1102,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let button = self.skill.commits[&c.kind].button.clone();
         let Some((x, y, method)) = self.locate(&button, &c.intent, DEFAULT_TIMEOUT, path).await? else {
             let _ = self.log.commit_status(&commit_id, "failed");
-            return Ok(self.fail(path, &c.intent, &format!("找不到提交按钮 {}", button.describe()), el()));
+            return Ok(self.fail(path, &c.intent, &format!("找不到提交按钮 {}", button.describe()), el()).await);
         };
         // Re-observe right before tapping so the gateway judges the tap against fresh state,
         // then grant exactly one submit of this kind.
@@ -927,11 +1120,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let gone = self.render_sel(gone);
                 self.wait_gone(&gone, timeout).await?
             } else {
-                self.wait_for(&refs, timeout).await?.is_some()
+                self.wait_for(&refs, timeout).await?.is_some() || self.recover(path, &refs, false).await?.is_some()
             };
             if !ok {
                 let _ = self.log.commit_status(&commit_id, "failed");
-                return Ok(self.fail(path, &c.intent, "提交后没看到成功标志", el()));
+                return Ok(self.fail(path, &c.intent, "提交后没看到成功标志", el()).await);
             }
         }
         let _ = self.log.commit_status(&commit_id, "done");
@@ -981,7 +1174,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         Ok((b.right.max(720), b.bottom.max(1280)))
     }
 
-    fn fail(&mut self, path: &str, intent: &str, reason: &str, ms: u64) -> Flow {
+    async fn fail(&mut self, path: &str, intent: &str, reason: &str, ms: u64) -> Flow {
+        // Keep what the screen looked like: that is what the user needs to see why it stopped.
+        if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some()) {
+            if let Ok(o) = self.gw.observe(ObserveMode::Both).await {
+                self.obs = Some(o);
+            }
+        }
+        self.shot_next = true;
         self.record(path, intent, Method::Auto, json!(null), StepResult::Fail, reason, ms);
         Flow::Stop(Outcome::Failed { step: path.into(), reason: reason.into() })
     }

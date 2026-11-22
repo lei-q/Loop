@@ -102,6 +102,19 @@ pub fn loop_trace(state: State<'_, AppState>, run_id: String) -> R<Vec<loop_core
     loop_core::runlog::trace(&state.engine.store, &run_id).map_err(e)
 }
 
+/// A step's screenshot as a data URL. Only files under the runs folder can be read.
+#[tauri::command]
+pub fn loop_step_shot(state: State<'_, AppState>, path: String) -> R<String> {
+    let root = std::fs::canonicalize(&state.engine.paths.runs).map_err(|x| x.to_string())?;
+    let file = std::fs::canonicalize(&path).map_err(|x| x.to_string())?;
+    if !file.starts_with(&root) || file.extension().and_then(|x| x.to_str()) != Some("png") {
+        return Err("不是运行截图".into());
+    }
+    let bytes = std::fs::read(&file).map_err(|x| x.to_string())?;
+    use base64::Engine as _;
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 // ---- actions ----
 
 #[tauri::command]

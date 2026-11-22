@@ -13,10 +13,19 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
   const [flagging, setFlagging] = useState<number | null>(null);
   const [reason, setReason] = useState("not_like_me");
   const [note, setNote] = useState("");
+  const [shot, setShot] = useState<{ seq: number; src: string } | null>(null);
+  const showShot = async (s: TraceStep) => {
+    if (shot?.seq === s.seq) return setShot(null);
+    try {
+      setShot({ seq: s.seq, src: await loop.stepShot(s.screenshot!) });
+    } catch (e) {
+      ctx.toast(String(e), true);
+    }
+  };
   useEffect(() => {
     loop.trace(runId).then(setSteps).catch((e) => ctx.toast(String(e), true));
   }, [runId]);
-  const shown = onlyOdd ? steps.filter((s) => s.result !== "ok" || s.method !== "auto") : steps;
+  const shown = onlyOdd ? steps.filter((s) => s.result !== "ok" || s.method !== "auto" || s.stepPath.endsWith(".recover")) : steps;
   const submit = async (seq: number) => {
     try {
       const r: any = await loop.flagStep(runId, seq, reason, note);
@@ -43,7 +52,7 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
         <div key={s.seq}>
           <div className={`s ${s.result === "fail" || s.result === "blocked" ? "fail" : ""}`}>
             <span className="mono dim">{s.seq}</span>
-            <span className="k" style={{ color: s.method === "auto" ? "var(--mint)" : s.method === "vision" ? "var(--blue)" : "var(--violet)" }}>{METHOD[s.method] ?? s.method}</span>
+            <span className="k" style={{ color: s.stepPath.endsWith(".recover") ? "var(--amber)" : s.method === "auto" ? "var(--mint)" : s.method === "vision" ? "var(--blue)" : "var(--violet)" }}>{s.stepPath.endsWith(".recover") ? "自愈" : METHOD[s.method] ?? s.method}</span>
             <div style={{ minWidth: 0 }}>
               <div>{s.intent || <span className="dim">{s.stepPath}</span>}</div>
               <div className="tr-sum">{s.summary || s.reason}</div>
@@ -58,9 +67,15 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
             </div>
             <div className="row2">
               <span className="mono dim2">{s.ms ? `${(s.ms / 1000).toFixed(1)}s` : ""}</span>
+              {s.screenshot && <button className="btn sm gh" onClick={() => showShot(s)}>{shot?.seq === s.seq ? "收起截图" : "看截图"}</button>}
               <button className="btn sm gh" onClick={() => setFlagging(flagging === s.seq ? null : s.seq)}>这一步不对？</button>
             </div>
           </div>
+          {shot?.seq === s.seq && (
+            <div style={{ padding: "4px 0 12px 108px" }}>
+              <img src={shot.src} alt="这一步的屏幕" style={{ maxWidth: 260, maxHeight: 520, borderRadius: 8, border: "1px solid var(--line)" }} />
+            </div>
+          )}
           {flagging === s.seq && (
             <div className="row2" style={{ padding: "4px 0 12px 108px", flexWrap: "wrap" }}>
               <Dropdown size="sm" value={reason} onChange={setReason} items={REASONS.map(([k, l]) => ({ value: k, label: l }))} />
