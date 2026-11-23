@@ -47,6 +47,8 @@ export interface ProviderCfg {
   apiKey?: string;
   /** "bearer": Anthropic protocol with Authorization: Bearer (relays); default x-api-key. */
   auth?: string;
+  /** Loop 官方 with a Loop 账号: the app id sent as `X-OneCloud-App`, so the account center shows usage by source (it does not change billing). */
+  appId?: string;
 }
 export interface RouteCfg {
   provider: string;
@@ -123,6 +125,11 @@ export function fromEnv(env: Env): ModelSettings {
   // Default routes still need their built-in providers' addresses.
   for (const [id, baseUrl] of Object.entries(DEFAULT_BASE)) providers[id] ??= { name: id, baseUrl };
   return { providers, models };
+}
+
+/** Headers every model call to this provider carries. */
+export function sourceHeaders(p?: ProviderCfg): Record<string, string> | undefined {
+  return p?.appId ? { "X-OneCloud-App": p.appId } : undefined;
 }
 
 export function settingsPath(env: Env = process.env): string {
@@ -258,6 +265,7 @@ export class Router {
       const a = createAnthropic({
         apiKey: bearer ? undefined : p?.apiKey,
         authToken: bearer ? p?.apiKey : undefined,
+        headers: sourceHeaders(p),
         // The SDK expects the base to include /v1.
         baseURL: baseURL ? `${baseURL.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1` : undefined,
       });
@@ -270,6 +278,7 @@ export class Router {
       apiKey: p?.apiKey,
       supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
+      headers: sourceHeaders(p),
       // Bun's types add fetch.preconnect, which the SDK never calls.
       fetch: withoutAutoToolChoice as typeof fetch,
     });

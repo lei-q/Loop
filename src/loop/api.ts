@@ -237,9 +237,9 @@ export const loop = {
   // Loop 账号 (fast-sso)
   me: () => invoke<AccountState>("loop_me"),
   accountDocuments: () => invoke<{ termsVersion: string; privacyVersion: string }>("loop_account_documents"),
-  registerStart: (identifier: string) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier }),
-  registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean) =>
-    invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing }),
+  registerStart: (identifier: string, accepted: boolean) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier, accepted }),
+  registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean, accepted: boolean) =>
+    invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing, accepted }),
   login: (username: string, password: string) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password }),
   loginWindow: (hint?: string) => invoke("loop_login_window", { hint }),
   logout: () => invoke("loop_logout"),

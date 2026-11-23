@@ -7,7 +7,7 @@ import { handleLine, handlers } from "./main";
 import { withRetry } from "./retry";
 import { buildReplyPrompt, guard, parseReply } from "./reply";
 import { buildCaptionPrompt, guard as captionGuard } from "./caption";
-import { Router, cost, stripAutoToolChoice } from "./router";
+import { Router, cost, sourceHeaders, stripAutoToolChoice } from "./router";
 
 const req: LocateRequest = {
   intent: "底部导航「我」",
@@ -67,6 +67,29 @@ describe("tool_choice", () => {
       expect(res.text).toBe("好的");
       expect(body.tools?.length).toBe(1);
       expect("tool_choice" in body).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("calls carry the app id as X-OneCloud-App when the provider has one", async () => {
+    expect(sourceHeaders({ apiKey: "k" })).toBeUndefined();
+    expect(sourceHeaders({ appId: "loop-desktop" })).toEqual({ "X-OneCloud-App": "loop-desktop" });
+    let seen: string | null = "unset";
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        seen = req.headers.get("x-onecloud-app");
+        return Response.json({ id: "c", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+      },
+    });
+    try {
+      const r = new Router({
+        providers: { loop: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k", appId: "loop-desktop" } },
+        models: { chat: { provider: "loop", model: "m", protocol: "openai" } },
+      });
+      await generateText({ model: r.model("chat").model, prompt: "hi" });
+      expect(seen).toBe("loop-desktop");
     } finally {
       server.stop(true);
     }

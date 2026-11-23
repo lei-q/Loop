@@ -87,7 +87,7 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
     if (r.window) setWaitWindow(true);
   };
   const send = (forgot: boolean) => run(async () => {
-    const r = forgot ? await loop.forgotStart(id) : await loop.registerStart(id);
+    const r = forgot ? await loop.forgotStart(id) : await loop.registerStart(id, agree);
     setChallenge(r.challengeId);
     setMasked("maskedIdentifier" in r ? (r as any).maskedIdentifier : id);
     setLeft(r.resendAfterSeconds || 60);
@@ -116,9 +116,10 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
         <label>手机号或邮箱
           <div className="acct-row">
             <input autoFocus value={id} onChange={(e) => { setId(e.target.value); setChallenge(null); }} placeholder="13800138000 或 name@example.com" />
-            <button className="btn sm" disabled={busy || !id.trim() || left > 0} onClick={() => send(forgot)}>{left > 0 ? `${left} 秒后可重发` : challenge ? "重新发送" : "发送验证码"}</button>
+            <button className="btn sm" disabled={busy || !id.trim() || left > 0 || (!forgot && !agree)} title={!forgot && !agree ? "先勾选下面的《用户协议》和《隐私政策》" : undefined} onClick={() => send(forgot)}>{left > 0 ? `${left} 秒后可重发` : challenge ? "重新发送" : "发送验证码"}</button>
           </div>
         </label>
+        {!forgot && !agree && !challenge && <div className="dim acct-hint">发送验证码前，请先勾选下方的《用户协议》和《隐私政策》</div>}
         {challenge && <div className="dim acct-hint">验证码已发到 {masked}，5 分钟内有效</div>}
         <label>验证码<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 位数字" inputMode="numeric" disabled={!challenge} /></label>
         <label>{forgot ? "新密码" : "密码"}<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={PW_RULE} autoComplete="new-password" disabled={!challenge} /></label>
@@ -141,7 +142,7 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
           ctx.toast("密码已重设，用新密码登录");
           go("login");
         } else {
-          loggedIn(await loop.registerComplete(challenge!, id, code, pw, name, marketing));
+          loggedIn(await loop.registerComplete(challenge!, id, code, pw, name, marketing, agree));
         }
       })}>{busy ? "请稍候…" : forgot ? "重设密码" : "注册并登录"}</button></>;
   }

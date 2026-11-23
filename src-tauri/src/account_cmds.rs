@@ -38,8 +38,8 @@ pub async fn loop_account_documents(state: State<'_, AppState>) -> R<Value> {
 }
 
 #[tauri::command]
-pub async fn loop_register_start(state: State<'_, AppState>, identifier: String) -> R<Value> {
-    state.account.register_start(&identifier).await.map_err(e)
+pub async fn loop_register_start(state: State<'_, AppState>, identifier: String, accepted: bool) -> R<Value> {
+    state.account.register_start(&identifier, accepted).await.map_err(e)
 }
 
 /// Finish 注册 and log in. `{ done: true }`, or `{ window: true }` when the login page needs the
@@ -54,8 +54,9 @@ pub async fn loop_register_complete(
     password: String,
     display_name: Option<String>,
     marketing: Option<bool>,
+    accepted: bool,
 ) -> R<Value> {
-    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false)).await.map_err(e)?;
+    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false), accepted).await.map_err(e)?;
     finish_login(&app, &state.account, r, &identifier)
 }
 
