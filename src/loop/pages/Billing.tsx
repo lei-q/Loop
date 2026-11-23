@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BillingView, Budget, CreditEntry, Credits, credits, loop, onChanged, Order } from "../api";
 import type { Ctx } from "../LoopApp";
-import { AccountSheet, RechargeSheet, refreshAccount, useAccount } from "../ui/Account";
+import { AccountSheet, channelName, RechargeSheet, refreshAccount, useAccount } from "../ui/Account";
 
 const yuan = (n: number) => (n === 0 ? "¥0" : n < 0.01 ? `¥${n.toFixed(4)}` : n < 100 ? `¥${n.toFixed(2)}` : `¥${n.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`);
 const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n));
@@ -103,8 +103,9 @@ export function Billing({ ctx }: { ctx: Ctx }) {
 function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "register" | "recharge") => void }) {
   const a = useAccount();
   const [c, setC] = useState<Credits | null>(null);
+  const [checkin, setCheckin] = useState(false); // 签到 is a campaign: shown only while the account center has it on
   const [cErr, setCErr] = useState<string | null>(null);
-  const loadCredits = () => { setCErr(null); loop.credits().then(setC).catch((e) => setCErr(String(e))); };
+  const loadCredits = () => { setCErr(null); loop.credits().then(setC).catch((e) => setCErr(String(e))); loop.checkinEnabled().then(setCheckin).catch(() => setCheckin(false)); };
   useEffect(() => { if (a?.loggedIn) loadCredits(); else setC(null); }, [a?.loggedIn, a?.outOfCredits]);
   if (!a) return null;
   if (!a.loggedIn) {
@@ -138,7 +139,7 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
       </div>
       <div className="acct-acts">
         <button className="btn pri" onClick={() => openSheet("recharge")}>充值</button>
-        <button className="btn gh" onClick={() => loop.checkin().then((r) => { ctx.toast(r?.amountMicro > 0 ? `签到成功 · +${credits(r.amountMicro)} 积分` : "今天已经签到过了"); loadCredits(); }).catch((e) => ctx.toast(String(e), true))}>签到</button>
+        {checkin && <button className="btn gh" onClick={() => loop.checkin().then((r) => { ctx.toast(r?.amountMicro > 0 ? `签到成功 · +${credits(r.amountMicro)} 积分` : "今天已经签到过了"); loadCredits(); }).catch((e) => ctx.toast(String(e), true))}>签到</button>}
         <button className="btn gh" onClick={() => loop.logout().then(() => ctx.toast("已退出登录 · Loop 官方的密钥已从本机移除")).catch((e) => ctx.toast(String(e), true))}>退出</button>
       </div>
     </div>
@@ -242,7 +243,7 @@ function CreditHistory({ ctx }: { ctx: Ctx }) {
           <thead><tr><th>下单时间</th><th>积分</th><th>金额</th><th>方式</th><th>状态</th></tr></thead>
           <tbody>
             {(orders ?? []).map((o) => (
-              <tr key={o.id}><td className="dim">{when(o.createdAt)}</td><td>{o.credits}</td><td>¥{Number(o.amountYuan).toFixed(2)}</td><td>{o.channel}</td>
+              <tr key={o.id}><td className="dim">{when(o.createdAt)}</td><td>{o.credits}</td><td>¥{Number(o.amountYuan).toFixed(2)}</td><td>{channelName(o.channel)}</td>
                 <td className={o.status === "paid" ? "up" : "dim"}>{o.status === "paid" ? "已到账" : o.status === "pending" ? "待支付" : "已关闭"}</td></tr>
             ))}
             {orders?.length === 0 && <tr><td colSpan={5} className="dim">还没有充值过</td></tr>}

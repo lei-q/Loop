@@ -230,6 +230,7 @@ pub fn run() {
             account_cmds::loop_credits,
             account_cmds::loop_credit_ledger,
             account_cmds::loop_checkin,
+            account_cmds::loop_checkin_enabled,
             account_cmds::loop_recharge_options,
             account_cmds::loop_recharge,
             account_cmds::loop_recharge_order,

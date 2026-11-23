@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { AccountState, credits, loop, Order } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Sheet } from "./Sheet";
@@ -43,6 +44,17 @@ export function explainPasswordError(msg: string, pw: string): string {
   return `${msg}\n这个密码已经满足上面的规则，是账号中心又拒绝了它。常见原因：含有手机号、邮箱、账号名或 callfans 之类的词，和旧密码一样，或者太常见。换一个再试；还不行，把这条提示发给管理员排查。`;
 }
 
+const TERMS_URL = "https://callfansai.com/#/terms";
+const PRIVACY_URL = "https://callfansai.com/#/privacy";
+const openDoc = (url: string) => { openUrl(url).catch(() => { window.open(url, "_blank"); }); };
+
+/** 「我已阅读并同意《服务条款》和《隐私政策》」 with both documents one click away. */
+function AgreeText({ version }: { version?: string }) {
+  return (
+    <>我已阅读并同意<a onClick={(e) => { e.preventDefault(); openDoc(TERMS_URL); }}>《服务条款》</a>和<a onClick={(e) => { e.preventDefault(); openDoc(PRIVACY_URL); }}>《隐私政策》</a>{version ? <span className="dim">（{version} 版）</span> : null}</>
+  );
+}
+
 /** Seconds left on a resend cooldown. */
 function useCountdown(): [number, (s: number) => void] {
   const [left, setLeft] = useState(0);
@@ -64,6 +76,9 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
   const [challenge, setChallenge] = useState<string | null>(null);
   const [masked, setMasked] = useState("");
   const [agree, setAgree] = useState(false);
+  // The login page asks for the same tick every time; remember the user's own earlier one.
+  const [loginAgree, setLoginAgree] = useState(() => localStorage.getItem("loop-login-consent") === "1");
+  const tickLogin = (v: boolean) => { setLoginAgree(v); localStorage.setItem("loop-login-consent", v ? "1" : "0"); };
   const [marketing, setMarketing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -92,7 +107,6 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
     setMasked("maskedIdentifier" in r ? (r as any).maskedIdentifier : id);
     setLeft(r.resendAfterSeconds || 60);
   });
-  const isPhone = /^\+?\d{6,}$/.test(id.trim());
   let body: React.ReactNode;
   let foot: React.ReactNode;
   if (waitWindow) {
@@ -103,12 +117,13 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
       <div className="form">
         <label>手机号或邮箱<input autoFocus value={id} onChange={(e) => setId(e.target.value)} placeholder="13800138000 或 name@example.com" autoComplete="username" /></label>
         <label>密码<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password"
-          onKeyDown={(e) => { if (e.key === "Enter" && id && pw) run(async () => loggedIn(await loop.login(id, pw))); }} /></label>
+          onKeyDown={(e) => { if (e.key === "Enter" && id && pw && loginAgree) run(async () => loggedIn(await loop.login(id, pw, loginAgree))); }} /></label>
+        <div className="acct-agree"><label><input type="checkbox" checked={loginAgree} onChange={(e) => tickLogin(e.target.checked)} /><AgreeText /></label></div>
         <div className="acct-links"><a onClick={() => go("forgot")}>忘记密码</a><span className="sp" />还没有账号？<a onClick={() => go("register")}>注册一个</a></div>
       </div>
     );
     foot = <><span className="nt">账号由 Loop 账号中心提供，和 Callfans 旗下其他产品通用</span><span className="sp" /><button className="btn gh" onClick={onClose}>取消</button>
-      <button className="btn pri" disabled={busy || !id.trim() || !pw} onClick={() => run(async () => loggedIn(await loop.login(id, pw)))}>{busy ? "登录中…" : "登录"}</button></>;
+      <button className="btn pri" disabled={busy || !id.trim() || !pw || !loginAgree} title={!loginAgree ? "先勾选同意《服务条款》和《隐私政策》" : undefined} onClick={() => run(async () => loggedIn(await loop.login(id, pw, loginAgree)))}>{busy ? "登录中…" : "登录"}</button></>;
   } else {
     const forgot = tab === "forgot";
     body = (
@@ -116,10 +131,10 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
         <label>手机号或邮箱
           <div className="acct-row">
             <input autoFocus value={id} onChange={(e) => { setId(e.target.value); setChallenge(null); }} placeholder="13800138000 或 name@example.com" />
-            <button className="btn sm" disabled={busy || !id.trim() || left > 0 || (!forgot && !agree)} title={!forgot && !agree ? "先勾选下面的《用户协议》和《隐私政策》" : undefined} onClick={() => send(forgot)}>{left > 0 ? `${left} 秒后可重发` : challenge ? "重新发送" : "发送验证码"}</button>
+            <button className="btn sm" disabled={busy || !id.trim() || left > 0 || (!forgot && !agree)} title={!forgot && !agree ? "先勾选下面的《服务条款》和《隐私政策》" : undefined} onClick={() => send(forgot)}>{left > 0 ? `${left} 秒后可重发` : challenge ? "重新发送" : "发送验证码"}</button>
           </div>
         </label>
-        {!forgot && !agree && !challenge && <div className="dim acct-hint">发送验证码前，请先勾选下方的《用户协议》和《隐私政策》</div>}
+        {!forgot && !agree && !challenge && <div className="dim acct-hint">发送验证码前，请先勾选下方的《服务条款》和《隐私政策》</div>}
         {challenge && <div className="dim acct-hint">验证码已发到 {masked}，5 分钟内有效</div>}
         <label>验证码<input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 位数字" inputMode="numeric" disabled={!challenge} /></label>
         <label>{forgot ? "新密码" : "密码"}<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={PW_RULE} autoComplete="new-password" disabled={!challenge} /></label>
@@ -127,11 +142,11 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
         {!forgot && <label>昵称（可选）<input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} disabled={!challenge} /></label>}
         {!forgot && (
           <div className="acct-agree">
-            <label><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />我已阅读并同意《用户协议》和《隐私政策》{docs ? <span className="dim">（{docs.termsVersion} 版）</span> : null}</label>
+            <label><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /><AgreeText version={docs?.termsVersion} /></label>
             <label><input type="checkbox" checked={marketing} onChange={(e) => setMarketing(e.target.checked)} />接收活动和优惠消息</label>
           </div>
         )}
-        <div className="acct-links"><a onClick={() => go("login")}>← 已有账号，去登录</a>{!forgot && isPhone && <span className="dim">　新账号会送一些积分</span>}</div>
+        <div className="acct-links"><a onClick={() => go("login")}>← 已有账号，去登录</a></div>
       </div>
     );
     const ready = challenge && code.length === 6 && pwOk(pw) && (forgot || agree);
@@ -155,7 +170,9 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
   );
 }
 
-const CHANNEL: Record<string, string> = { wechat: "微信支付", alipay: "支付宝", huifu: "扫码支付（微信 / 支付宝）", mock: "测试支付" };
+/** 充值 only takes 支付宝 now (微信 is refused with 400); the 汇付 aggregate channel is shown to users as 支付宝. */
+const CHANNEL: Record<string, string> = { alipay: "支付宝支付", huifu: "支付宝支付", mock: "测试支付" };
+export const channelName = (c: string) => CHANNEL[c] ?? c;
 
 /** 充值: pick an amount and a channel, pay by scanning the QR shown here; waits for 已到账. */
 export function RechargeSheet({ ctx, onClose, onPaid }: { ctx: Ctx; onClose: () => void; onPaid?: () => void }) {
@@ -169,8 +186,8 @@ export function RechargeSheet({ ctx, onClose, onPaid }: { ctx: Ctx; onClose: () 
   useEffect(() => {
     loop.rechargeOptions().then((o) => {
       const skus = (Array.isArray(o.skus) ? o.skus : []) as any[];
-      const channels = ((o.channels?.channels ?? []) as any[]).filter((c) => c.enabled && c.channel !== "mock").map((c) => c.channel as string);
-      const all = channels.length ? channels : ((o.channels?.channels ?? []) as any[]).filter((c) => c.enabled).map((c) => c.channel as string);
+      const channels = ((o.channels?.channels ?? []) as any[]).filter((c) => c.enabled && c.channel !== "mock" && c.channel !== "wechat").map((c) => c.channel as string);
+      const all = channels.length ? channels : ((o.channels?.channels ?? []) as any[]).filter((c) => c.enabled && c.channel !== "wechat").map((c) => c.channel as string);
       setOpts({ skus, channels: all });
       setSku(skus[1]?.credits ?? skus[0]?.credits ?? null);
       setCh(all[0] ?? "");
@@ -215,7 +232,7 @@ export function RechargeSheet({ ctx, onClose, onPaid }: { ctx: Ctx; onClose: () 
             {opts.skus.length === 0 && <div className="dim">暂时没有可充值的档位</div>}
           </div>
           <label>支付方式
-            <div className="seg">{opts.channels.map((c) => <button key={c} className={ch === c ? "on" : ""} onClick={() => setCh(c)}>{CHANNEL[c] ?? c}</button>)}</div>
+            <div className="seg">{opts.channels.map((c) => <button key={c} className={ch === c ? "on" : ""} onClick={() => setCh(c)}>{channelName(c)}</button>)}</div>
           </label>
           {opts.channels.length === 0 && <div className="down acct-hint">支付渠道暂时都没开放，稍后再试</div>}
         </div>
@@ -227,7 +244,7 @@ export function RechargeSheet({ ctx, onClose, onPaid }: { ctx: Ctx; onClose: () 
             : <>
               <div className="rc-qr" dangerouslySetInnerHTML={{ __html: pay.qrSvg ?? "" }} />
               <div className="rc-amt">¥{Number(pay.order.amountYuan).toFixed(2)} · {pay.order.credits} 积分</div>
-              <div className="dim">用{CHANNEL[pay.order.channel] ?? pay.order.channel}扫一扫付款 · 订单 {pay.order.outTradeNo}</div>
+              <div className="dim">用{channelName(pay.order.channel)}扫一扫付款 · 订单 {pay.order.outTradeNo}</div>
             </>}
         </div>
       )}

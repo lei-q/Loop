@@ -282,6 +282,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_credit_ledger: () => [
     { entryId: "e1", amountMicro: -12000, direction: "debit", kind: "consume", reason: "claude-sonnet-5-5 · 1 次", occurredAt: new Date(Date.now() - 600000).toISOString(), appId: "loop" },
     { entryId: "e2", amountMicro: 3_000_000, direction: "credit", kind: "grant", reason: "注册赠送", occurredAt: new Date(Date.now() - 86400000).toISOString(), appId: "loop" } ],
+  loop_checkin_enabled: () => (window as any).__checkinOff ? false : true,
   loop_checkin: () => ({ status: "granted", amountMicro: 500_000 }),
   loop_recharge_options: () => ({ skus: [{ code: "CREDIT_30", credits: 30, amountYuan: 30 }, { code: "CREDIT_100", credits: 100, amountYuan: 100 }, { code: "CREDIT_500", credits: 500, amountYuan: 500 }, { code: "CREDIT_1000", credits: 1000, amountYuan: 1000 }],
     channels: { mode: "live", channels: [{ channel: "huifu", enabled: true, mode: "live" }, { channel: "mock", enabled: true, mode: "mock" }] } }),

@@ -240,7 +240,7 @@ export const loop = {
   registerStart: (identifier: string, accepted: boolean) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier, accepted }),
   registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean, accepted: boolean) =>
     invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing, accepted }),
-  login: (username: string, password: string) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password }),
+  login: (username: string, password: string, accepted: boolean) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password, accepted }),
   loginWindow: (hint?: string) => invoke("loop_login_window", { hint }),
   logout: () => invoke("loop_logout"),
   forgotStart: (identifier: string) => invoke<{ challengeId: string; resendAfterSeconds: number }>("loop_forgot_start", { identifier }),
@@ -248,6 +248,7 @@ export const loop = {
   credits: () => invoke<Credits>("loop_credits"),
   creditLedger: (limit = 50) => invoke<CreditEntry[]>("loop_credit_ledger", { limit }),
   checkin: () => invoke<any>("loop_checkin"),
+  checkinEnabled: () => invoke<boolean>("loop_checkin_enabled"),
   rechargeOptions: () => invoke<{ skus: any; channels: any }>("loop_recharge_options"),
   recharge: (credits: number, channel: string) => invoke<{ order: Order; pay: any; qrSvg: string | null }>("loop_recharge", { credits, channel }),
   rechargeOrder: (id: string) => invoke<Order>("loop_recharge_order", { id }),

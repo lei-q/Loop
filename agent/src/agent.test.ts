@@ -75,6 +75,7 @@ describe("tool_choice", () => {
   test("calls carry the app id as X-OneCloud-App when the provider has one", async () => {
     expect(sourceHeaders({ apiKey: "k" })).toBeUndefined();
     expect(sourceHeaders({ appId: "loop-desktop" })).toEqual({ "X-OneCloud-App": "loop-desktop" });
+    expect(sourceHeaders({ appId: "Bad App" })).toBeUndefined();
     let seen: string | null = "unset";
     const server = Bun.serve({
       port: 0,

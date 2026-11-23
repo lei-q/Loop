@@ -129,7 +129,7 @@ export function fromEnv(env: Env): ModelSettings {
 
 /** Headers every model call to this provider carries. */
 export function sourceHeaders(p?: ProviderCfg): Record<string, string> | undefined {
-  return p?.appId ? { "X-OneCloud-App": p.appId } : undefined;
+  return p?.appId && /^[a-z0-9-]{1,64}$/.test(p.appId) ? { "X-OneCloud-App": p.appId } : undefined;
 }
 
 export function settingsPath(env: Env = process.env): string {
