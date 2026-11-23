@@ -154,6 +154,30 @@ function fileSource(path: string, env: Env): () => ModelSettings {
   };
 }
 
+/**
+ * The AI SDK sends `tool_choice: "auto"` whenever a request has tools. That is what an
+ * OpenAI-style API does when the field is missing, but some gateways (LiteLLM in front of
+ * newer / reasoning models) reject the field outright — "UnsupportedParamsError: openai does
+ * not support parameters: ['tool_choice']" — so chat failed on those models. Leave out the
+ * default; a real choice ("required", a named tool) is still sent.
+ */
+export function stripAutoToolChoice(body: unknown): unknown {
+  if (typeof body !== "string" || !body.includes("tool_choice")) return body;
+  try {
+    const j = JSON.parse(body);
+    if (j && typeof j === "object" && j.tool_choice === "auto") {
+      delete j.tool_choice;
+      return JSON.stringify(j);
+    }
+  } catch {
+    /* not JSON: send as is */
+  }
+  return body;
+}
+
+const withoutAutoToolChoice = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+  fetch(input, init && init.body ? { ...init, body: stripAutoToolChoice(init.body) as BodyInit } : init);
+
 const isSettings = (x: any): x is ModelSettings => x && typeof x === "object" && ("providers" in x || "models" in x);
 
 export class Router {
@@ -246,6 +270,8 @@ export class Router {
       apiKey: p?.apiKey,
       supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
+      // Bun's types add fetch.preconnect, which the SDK never calls.
+      fetch: withoutAutoToolChoice as typeof fetch,
     });
     return { model: o(route.model), route };
   }

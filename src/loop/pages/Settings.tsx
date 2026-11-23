@@ -17,7 +17,6 @@ export function Settings({ ctx }: { ctx: Ctx }) {
   const [st, setSt] = useState<SettingsView | null>(null);
   useEffect(() => { loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true)); }, []);
   const [edit, setEdit] = useState<CapView | null>(null);
-  const [rate, setRate] = useState("");
   const [upd, setUpd] = useUpdate();
   const [cloud, setCloud] = useState<{ configured: boolean; accessKey: string } | null>(null);
   const [ak, setAk] = useState("");
@@ -27,11 +26,6 @@ export function Settings({ ctx }: { ctx: Ctx }) {
   return (
     <div className="page" style={{ maxWidth: 900 }}>
       <h1 className="h1" style={{ fontSize: 22, marginBottom: 18 }}>设置</h1>
-      <div className="kpis" style={{ marginBottom: 18 }}>
-        <div className="card kpi"><div className="v">¥{(u?.today?.costCny ?? 0).toFixed(3)}</div><div className="l">今天模型花费 · {u?.today?.calls ?? 0} 次</div></div>
-        <div className="card kpi"><div className="v">¥{(u?.month?.costCny ?? 0).toFixed(2)}</div><div className="l">近 30 天</div></div>
-        <div className="card kpi"><div className="v">{u?.agentRunning ? "运行中" : "未启动"}</div><div className="l">模型进程</div></div>
-      </div>
       <div className="card" style={{ padding: "14px 16px" }}>
         <h4 className="h4">用哪个模型</h4>
         <div className="caps">
@@ -53,20 +47,17 @@ export function Settings({ ctx }: { ctx: Ctx }) {
           {!st && <div className="dim">读取中…</div>}
         </div>
         <div className="row2" style={{ marginTop: 10, fontSize: 12 }}>
-          <span className="dim">美元标价按 1 USD =</span>
-          <input style={{ width: 70, padding: "3px 8px" }} value={rate || String(st?.usdCny ?? "")} onChange={(e) => setRate(e.target.value)}
-            onBlur={async () => { if (!rate || Number(rate) === st?.usdCny) { setRate(""); return; } try { setSt(await loop.setUsdCny(Number(rate))); setRate(""); } catch (e) { ctx.toast(String(e), true); } }} />
-          <span className="dim">元换算（选模型时自动填价格用）</span>
           <span style={{ flex: 1 }} />
           <span className="dim">模型进程 {u?.agentRunning ? "运行中" : "未启动"}</span>
           <button className="btn sm gh" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重启" : "模型进程没起来", !ok); load(); }}>重启</button>
         </div>
-        <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效</div>
+        <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>
       {edit && st && <ModelSheet cap={edit} st={st} onSaved={(v) => { setSt(v); load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
       <AdbCard onOpen={() => ctx.adb()} />
       <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
-        <h4 className="h4">云机（vmaos）</h4>
+        <h4 className="h4">云机（vmaos）<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>选填 · 只有用云手机才需要</span></h4>
+        <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>用自己的手机（USB / 无线）可以跳过这一项。云机是放在云端的远程手机：这里填一次账号的 AK / SK，之后在「手机 → 添加一部手机 → 云机」里只填云机编号，Loop 就用这组密钥替你连上它。</div>
         <div className="row2" style={{ marginBottom: 10 }}>
           <span className={cloud?.configured ? "up" : "dim"}>{cloud?.configured ? `已配置 · AK ${cloud.accessKey}` : "还没配置"}</span>
         </div>

@@ -362,7 +362,7 @@ function Composer({ ctx, data, input, text, send }: {
       <div className="cin">
         {/* Same text behind the box, with the「@」names marked: they show through. */}
         <div className="cin-hl" ref={hl} aria-hidden><Mentioned text={text} names={marked} />{"\n"}</div>
-        <textarea ref={input} value={text} placeholder="说你想要的结果，比如「每天下午帮 @树语 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能"
+        <textarea ref={input} value={text} placeholder={`说你想要的结果，比如「每天下午帮 ${data?.accounts[0]?.handle ?? "@账号名"} 刷 15 分钟同类笔记」· @ 点名手机或账号 · / 选技能`}
           onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
           onClick={(e) => detect(text, e.currentTarget.selectionStart)}
           onScroll={(e) => { if (hl.current) hl.current.scrollTop = e.currentTarget.scrollTop; }}
@@ -377,7 +377,7 @@ function Composer({ ctx, data, input, text, send }: {
         <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>
         <button className="btn sm gh" onClick={() => ctx.newTask()}>交代一件事</button>
         <span className="sp" />
-        <span className="kbd">Enter</span>
+        <button className="btn sm pri" title="发送（Enter）· Shift+Enter 换行" disabled={!text.trim() && !files.length} onClick={submit}>发送<span className="kbd">Enter</span></button>
       </div>
     </div>
   );

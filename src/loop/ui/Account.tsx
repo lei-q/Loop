@@ -33,6 +33,16 @@ export function useAccount(): AccountState | null {
 const PW_RULE = "10 位以上，同时有大写字母、小写字母、数字和符号";
 const pwOk = (p: string) => p.length >= 10 && /[a-z]/.test(p) && /[A-Z]/.test(p) && /\d/.test(p) && /[^A-Za-z0-9]/.test(p);
 
+/**
+ * The account center rejects some passwords this page's rule lets through (its policy is the
+ * final say). When that happens to one that looks fine here, say so — the bare「不符合安全策略」
+ * next to a password that has everything the rule asks for reads as a bug in the form.
+ */
+export function explainPasswordError(msg: string, pw: string): string {
+  if (!/密码|password/i.test(msg) || !pwOk(pw)) return msg;
+  return `${msg}\n这个密码已经满足上面的规则，是账号中心又拒绝了它。常见原因：含有手机号、邮箱、账号名或 callfans 之类的词，和旧密码一样，或者太常见。换一个再试；还不行，把这条提示发给管理员排查。`;
+}
+
 /** Seconds left on a resend cooldown. */
 function useCountdown(): [number, (s: number) => void] {
   const [left, setLeft] = useState(0);
@@ -71,7 +81,7 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
   const go = (t: typeof tab) => { setTab(t); setErr(null); setChallenge(null); setCode(""); setPw(""); };
   const run = async (f: () => Promise<void>) => {
     setBusy(true); setErr(null);
-    try { await f(); } catch (e) { setErr(String(e)); } finally { setBusy(false); }
+    try { await f(); } catch (e) { setErr(explainPasswordError(String(e), pw)); } finally { setBusy(false); }
   };
   const loggedIn = (r: { done?: boolean; window?: boolean }) => {
     if (r.window) setWaitWindow(true);
@@ -139,7 +149,7 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
     <Sheet icon="◎" title={tab === "login" ? "登录 Loop 账号" : tab === "register" ? "注册 Loop 账号" : "找回密码"} sub="登录后用积分付 AI 费用，不用再自己填模型 Key" width={460} onClose={onClose}
       foot={foot}>
       {body}
-      {err && <div className="down acct-err">{err}</div>}
+      {err && <div className="down acct-err" style={{ whiteSpace: "pre-line" }}>{err}</div>}
     </Sheet>
   );
 }

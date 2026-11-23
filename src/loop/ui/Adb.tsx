@@ -160,7 +160,7 @@ export function AdbCard({ onOpen }: { onOpen: () => void }) {
   const SRC: Record<string, string> = { loop: "Loop 安装的", custom: "你指定的", system: "系统里的" };
   return (
     <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
-      <h4 className="h4">adb</h4>
+      <h4 className="h4">环境检查 · adb<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>Loop 启动时自动检查、自动安装</span></h4>
       <div className="row2">
         {s?.phase === "found" ? (
           <span><span className="up">已就绪</span> · {SRC[s.source ?? "system"]} adb {s.version}<div className="dim mono" style={{ fontSize: 11 }}>{s.path}</div></span>
@@ -177,7 +177,7 @@ export function AdbCard({ onOpen }: { onOpen: () => void }) {
         {s?.phase === "found" && <button className="btn gh" onClick={onOpen}>更换</button>}
       </div>
       {busy(s) && s && <div style={{ marginTop: 10 }}><Progress s={s} /></div>}
-      <div className="src">Loop 用 adb 连接手机。没有的话会自动下载 Android 官方的稳定版到 {s?.installDir ?? "~/.loop/platform-tools"}。</div>
+      <div className="src">adb 是电脑连手机的工具，装好 Loop 就会自动检查，没有会自动下载 Android 官方的稳定版到 {s?.installDir ?? "~/.loop/platform-tools"}，一般不用管。只有手机连不上、或想换成自己的 adb 时才来这里「重新检查 / 更换」。</div>
     </div>
   );
 }

@@ -255,7 +255,7 @@ export const loop = {
   rechargeOrders: () => invoke<Order[]>("loop_recharge_orders"),
   accountKey: () => invoke<AccountState>("loop_account_key"),
   restartAgent: () => invoke<boolean>("loop_restart_agent"),
-  listDevices: () => invoke<{ serial: string; online: boolean; model: string | null }[]>("list_devices"),
+  listDevices: () => invoke<{ serial: string; online: boolean; model: string | null; state: string }[]>("list_devices"),
 };
 
 // ---- 账单与用量 / Loop 账号 ----

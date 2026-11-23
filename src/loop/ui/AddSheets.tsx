@@ -5,11 +5,19 @@ import { Logo } from "./Logo";
 import { Sheet } from "./Sheet";
 import { Diagnose } from "./Diagnose";
 
-type Dev = { serial: string; online: boolean; model: string | null };
+type Dev = { serial: string; online: boolean; model: string | null; state?: string };
+
+/** adb sees the phone but it is not usable yet: say what to do on the phone itself. */
+const BLOCKED: Record<string, string> = {
+  unauthorized: "还没允许这台电脑调试。看手机屏幕：弹出「允许 USB 调试吗？」时勾选「一律允许」再点「允许」。没有弹窗：拔掉重插；还不行就在手机「开发者选项」里点「撤销 USB 调试授权」，再重新插上。",
+  offline: "显示离线。拔掉 USB 线重新插上；还不行，在手机「开发者选项」里把「USB 调试」关掉再打开。",
+};
 
 /** 添加手机 (prototype `#addSheet`, for own phones / cloud-phone adb addresses). */
 export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [devs, setDevs] = useState<Dev[]>([]);
+  const [blocked, setBlocked] = useState<Dev[]>([]);
+  const [scanned, setScanned] = useState(false);
   const [serial, setSerial] = useState("");
   const [addr, setAddr] = useState("");
   const [region, setRegion] = useState("cn");
@@ -24,8 +32,9 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const scan = () => loop.listDevices().then((d) => {
     const fresh = d.filter((x) => x.online && !known.includes(x.serial));
     setDevs(fresh);
+    setBlocked(d.filter((x) => !x.online && x.state && BLOCKED[x.state] && !known.includes(x.serial)));
     if (!serial && fresh[0]) setSerial(fresh[0].serial);
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => setScanned(true));
   useEffect(() => { scan(); }, []);
   const target = addr.trim() || serial;
   const go = async () => {
@@ -83,8 +92,24 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
               <span className="ck">{serial === d.serial && !addr ? "✓" : ""}</span>{d.model ?? "手机"}<span className="mono dim" style={{ fontSize: 11 }}>{d.serial}</span>
             </button>
           ))}
-          {devs.length === 0 && <span className="dim" style={{ fontSize: 12.5 }}>没找到新手机：用 USB 连上并在手机上允许「USB 调试」，或在下面填地址</span>}
         </div>
+        {blocked.map((d) => (
+          <div key={d.serial} className="dirn" style={{ background: "color-mix(in srgb, var(--orange) 10%, var(--panel2))" }}>
+            <span><b>{d.model ?? "有一部手机"}</b> <span className="mono dim" style={{ fontSize: 11 }}>{d.serial}</span> {BLOCKED[d.state ?? ""]}</span>
+            <button className="btn sm" onClick={scan}>我弄好了，重新查找</button>
+          </div>
+        ))}
+        {scanned && devs.length === 0 && blocked.length === 0 && (
+          <div className="dirn" style={{ background: "color-mix(in srgb, var(--orange) 10%, var(--panel2))", display: "block", lineHeight: 1.75 }}>
+            <b>没找到手机。</b>手机插上线不会自己提示，要先在手机上打开「USB 调试」：
+            <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              <li>设置 → 关于手机 → 连续点 7 次「版本号」（出现「已进入开发者模式」）</li>
+              <li>回到设置，进入「开发者选项」，打开「USB 调试」</li>
+              <li>用能传数据的线连电脑，手机弹出「允许 USB 调试吗？」时勾选「一律允许」，点「允许」</li>
+            </ol>
+            <span className="dim">做完点右上「重新查找」。不同品牌的位置略有不同，点下面「连不上？一步步排查」看各品牌的说明。</span>
+          </div>
+        )}
         <input className="tin" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="或填 WiFi / 云手机的 adb 地址，例如 192.168.1.23:5555" />
         <div className="row2">
           {serial && !addr && !serial.includes(":") && (
@@ -156,7 +181,11 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
         </div>
       </div>
       <div className="step">
-        <div className="lab">2 · 在这部手机上登录小红书<small>密码不经过 Loop；登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
+        <div className="lab">2 · 在这部手机上登录账号<small>目前 Loop 只会运营小红书；密码不经过 Loop，登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
+        <div className="plats">
+          <span className="pl on">小红书<small>可用</small></span>
+          {["抖音", "快手", "B站", "其他平台"].map((n) => <span key={n} className="pl" title="Loop 还没有这个平台的技能，接入后会出现在这里">{n}<small>接入中</small></span>)}
+        </div>
         <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
       </div>
       <div className="step">
