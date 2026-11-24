@@ -28,8 +28,8 @@ export function useLiveDevices(ms = 3000): { devs: LiveDevice[] | null; err: str
 /** Why a phone adb sees can't be added yet (null: it can). */
 export function stateHint(d: LiveDevice): string | null {
   if (d.online) return null;
-  if (d.state === "unauthorized") return "在手机上点「允许 USB 调试」";
-  if (d.state === "offline") return "离线：拔插一次 USB 线，或点「连不上？一步步排查」";
+  if (d.state === "unauthorized") return "还没允许这台电脑调试：手机弹出「允许 USB 调试吗？」时勾选「一律允许」再点「允许」；没弹窗就拔掉重插，还不行在「开发者选项」里点「撤销 USB 调试授权」再插上";
+  if (d.state === "offline") return "离线：拔掉 USB 线重新插上；还不行，在「开发者选项」里把「USB 调试」关掉再打开";
   return `状态：${d.state}`;
 }
 
@@ -158,6 +158,17 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
         <span className="dim" style={{ fontSize: 12.5 }}>
           {added ? `已添加「${added}」。还有别的手机就再插上，会出现在这里` : live === null && !liveErr ? "正在查找…" : liveErr ? "现在查不了手机（adb 还没就绪），装好后会自动再找" : kind === "usb" ? "还没看到新手机：插上 USB 线，在手机上允许「USB 调试」，这里每 3 秒自动刷新" : "没找到新手机：用 USB 连上并在手机上允许「USB 调试」，或在下面填地址"}
         </span>
+      )}
+      {devs.length === 0 && !added && live !== null && !liveErr && (
+        <div className="dirn" style={{ background: "color-mix(in srgb, var(--orange) 10%, var(--panel2))", display: "block", lineHeight: 1.75, width: "100%" }}>
+          <b>手机插上线不会自己提示</b>，要先在手机上打开「USB 调试」：
+          <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            <li>设置 → 关于手机 → 连续点 7 次「版本号」（出现「已进入开发者模式」）</li>
+            <li>回到设置，进入「开发者选项」，打开「USB 调试」</li>
+            <li>用能传数据的线连电脑，手机弹出「允许 USB 调试吗？」时勾选「一律允许」，点「允许」</li>
+          </ol>
+          <span className="dim">不同品牌的位置略有不同，点「连不上？一步步排查」看各品牌的说明。</span>
+        </div>
       )}
     </div>
   );
@@ -318,7 +329,11 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
         </div>
       </div>
       <div className="step">
-        <div className="lab">2 · 在这部手机上登录小红书<small>密码不经过 Loop；登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
+        <div className="lab">2 · 在这部手机上登录账号<small>目前 Loop 只会运营小红书；密码不经过 Loop，登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
+        <div className="plats">
+          <span className="pl on">小红书<small>可用</small></span>
+          {["抖音", "快手", "B站", "其他平台"].map((n) => <span key={n} className="pl" title="Loop 还没有这个平台的技能，接入后会出现在这里">{n}<small>接入中</small></span>)}
+        </div>
         <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
       </div>
       <div className="step">

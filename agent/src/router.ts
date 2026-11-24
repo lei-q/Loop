@@ -47,6 +47,8 @@ export interface ProviderCfg {
   apiKey?: string;
   /** "bearer": Anthropic protocol with Authorization: Bearer (relays); default x-api-key. */
   auth?: string;
+  /** Loop 官方 with a Loop 账号: the app id sent as `X-OneCloud-App`, so the account center shows usage by source (it does not change billing). */
+  appId?: string;
 }
 export interface RouteCfg {
   provider: string;
@@ -126,6 +128,11 @@ export function fromEnv(env: Env): ModelSettings {
   return { providers, models };
 }
 
+/** Headers every model call to this provider carries. */
+export function sourceHeaders(p?: ProviderCfg): Record<string, string> | undefined {
+  return p?.appId && /^[a-z0-9-]{1,64}$/.test(p.appId) ? { "X-OneCloud-App": p.appId } : undefined;
+}
+
 export function settingsPath(env: Env = process.env): string {
   return env.LOOP_SETTINGS || join(homedir(), ".loop", "settings.json");
 }
@@ -154,6 +161,30 @@ function fileSource(path: string, env: Env): () => ModelSettings {
     return cached;
   };
 }
+
+/**
+ * The AI SDK sends `tool_choice: "auto"` whenever a request has tools. That is what an
+ * OpenAI-style API does when the field is missing, but some gateways (LiteLLM in front of
+ * newer / reasoning models) reject the field outright — "UnsupportedParamsError: openai does
+ * not support parameters: ['tool_choice']" — so chat failed on those models. Leave out the
+ * default; a real choice ("required", a named tool) is still sent.
+ */
+export function stripAutoToolChoice(body: unknown): unknown {
+  if (typeof body !== "string" || !body.includes("tool_choice")) return body;
+  try {
+    const j = JSON.parse(body);
+    if (j && typeof j === "object" && j.tool_choice === "auto") {
+      delete j.tool_choice;
+      return JSON.stringify(j);
+    }
+  } catch {
+    /* not JSON: send as is */
+  }
+  return body;
+}
+
+const withoutAutoToolChoice = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+  fetch(input, init && init.body ? { ...init, body: stripAutoToolChoice(init.body) as BodyInit } : init);
 
 const isSettings = (x: any): x is ModelSettings => x && typeof x === "object" && ("providers" in x || "models" in x);
 
@@ -237,6 +268,7 @@ export class Router {
       const a = createAnthropic({
         apiKey: bearer ? undefined : p?.apiKey,
         authToken: bearer ? p?.apiKey : undefined,
+        headers: sourceHeaders(p),
         // The SDK expects the base to include /v1.
         baseURL: baseURL ? `${baseURL.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1` : undefined,
       });
@@ -249,6 +281,9 @@ export class Router {
       apiKey: p?.apiKey,
       supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
+      headers: sourceHeaders(p),
+      // Bun's types add fetch.preconnect, which the SDK never calls.
+      fetch: withoutAutoToolChoice as typeof fetch,
     });
     return { model: o(route.model), route };
   }

@@ -38,8 +38,8 @@ pub async fn loop_account_documents(state: State<'_, AppState>) -> R<Value> {
 }
 
 #[tauri::command]
-pub async fn loop_register_start(state: State<'_, AppState>, identifier: String) -> R<Value> {
-    state.account.register_start(&identifier).await.map_err(e)
+pub async fn loop_register_start(state: State<'_, AppState>, identifier: String, accepted: bool) -> R<Value> {
+    state.account.register_start(&identifier, accepted).await.map_err(e)
 }
 
 /// Finish 注册 and log in. `{ done: true }`, or `{ window: true }` when the login page needs the
@@ -54,14 +54,15 @@ pub async fn loop_register_complete(
     password: String,
     display_name: Option<String>,
     marketing: Option<bool>,
+    accepted: bool,
 ) -> R<Value> {
-    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false)).await.map_err(e)?;
+    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false), accepted).await.map_err(e)?;
     finish_login(&app, &state.account, r, &identifier)
 }
 
 #[tauri::command]
-pub async fn loop_login(app: AppHandle, state: State<'_, AppState>, username: String, password: String) -> R<Value> {
-    let r = state.account.login(&username, &password).await.map_err(e)?;
+pub async fn loop_login(app: AppHandle, state: State<'_, AppState>, username: String, password: String, accepted: bool) -> R<Value> {
+    let r = state.account.login(&username, &password, accepted).await.map_err(e)?;
     finish_login(&app, &state.account, r, &username)
 }
 
@@ -177,6 +178,11 @@ pub async fn loop_credits(state: State<'_, AppState>) -> R<Value> {
 #[tauri::command]
 pub async fn loop_credit_ledger(state: State<'_, AppState>, limit: Option<u32>) -> R<Value> {
     state.account.ledger(limit.unwrap_or(50).min(200)).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_checkin_enabled(state: State<'_, AppState>) -> R<bool> {
+    state.account.checkin_enabled().await.map_err(e)
 }
 
 #[tauri::command]
