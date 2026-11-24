@@ -66,6 +66,20 @@ pub fn run() {
             });
 
             let engine = tauri::async_runtime::block_on(async { engine::Engine::start(store.clone(), mgr.clone(), paths) });
+            // Loop 官方 routes follow what the platform charges (its discounts change over time).
+            {
+                let path = engine.paths.settings.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        match settings_cmds::refresh_loop_prices(&path).await {
+                            Ok(c) if !c.is_empty() => log::info!("Loop 官方 prices updated for {}", c.join(", ")),
+                            Ok(_) => {}
+                            Err(e) => log::warn!("Loop 官方 prices: {e:#}"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                    }
+                });
+            }
             transfer::init(app.handle().clone(), &engine.store);
             // Tell the UI when the orchestrator reports something, so pages refresh.
             {

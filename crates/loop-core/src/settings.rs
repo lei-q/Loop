@@ -117,7 +117,7 @@ pub struct Builtin {
 }
 
 pub const BUILTINS: &[Builtin] = &[
-    Builtin { id: "loop", name: "Loop 官方", base_url: "https://api.callfansai.com/v1", protocol: "openai", json: "object", models_url: "https://api.callfansai.com/models", key_url: "https://api.callfansai.com", note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好" },
+    Builtin { id: "loop", name: "Loop 官方", base_url: "https://api.callfansai.com/v1", protocol: "openai", json: "object", models_url: LOOP_CATALOG, key_url: "https://api.callfansai.com", note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好" },
     Builtin { id: "anthropic", name: "Claude", base_url: "https://api.anthropic.com/v1", protocol: "anthropic", json: "object", models_url: "", key_url: "https://console.anthropic.com/settings/keys", note: "Anthropic 官方" },
     Builtin { id: "openai", name: "OpenAI", base_url: "https://api.openai.com/v1", protocol: "openai", json: "schema", models_url: "", key_url: "https://platform.openai.com/api-keys", note: "支持 json_schema" },
     Builtin { id: "gemini", name: "Gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", protocol: "openai", json: "object", models_url: "", key_url: "https://aistudio.google.com/apikey", note: "Google 的 OpenAI 兼容接口" },
@@ -128,20 +128,28 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin { id: "moonshot", name: "Kimi", base_url: "https://api.moonshot.cn/v1", protocol: "openai", json: "object", models_url: "", key_url: "https://platform.moonshot.cn/console/api-keys", note: "月之暗面" },
 ];
 
+/// The platform's model catalog for Loop 官方: list prices (USD / 1M tokens), the credits per
+/// USD it charges at, and each model's platform discount (`discount_ratio`, set in the staff
+/// console's 模型折扣与价目). The gateway's own `/models` has the same list prices but no
+/// discount, so prices from it would read 10–80 % above what is actually charged.
+pub const LOOP_CATALOG: &str = "https://account.callfansai.com/api/v1/public/models";
+
 pub fn builtin(id: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.id == id)
 }
 
 /// Reference prices (CNY / 1M tokens: input, cached input, output) for models whose provider
 /// doesn't publish prices through its API. Only a starting point — the user can edit them.
+/// The Loop 官方 ones are what the platform charges (list × 7.2 × platform discount, catalog of
+/// 2026-11-24); saved Loop 官方 routes are kept in line with the live catalog at start.
 pub const REF_PRICES: &[(&str, f64, f64, f64)] = &[
     ("qwen-vl-max", 3.0, 0.6, 9.0),
     ("qwen-vl-plus", 1.5, 0.3, 4.5),
     ("deepseek-chat", 2.0, 0.5, 8.0),
-    ("claude-haiku-5-5", 0.72, 0.072, 3.6),
-    ("claude-sonnet-5-5", 14.4, 1.44, 72.0),
-    ("claude-opus-5-5", 28.8, 2.88, 144.0),
-    ("deepseek-v4.1-flash-1017", 2.0, 0.04, 8.0),
+    ("claude-haiku-5-5", 0.648, 0.0648, 3.24),
+    ("claude-sonnet-5-5", 12.96, 0.648, 64.8),
+    ("claude-opus-5-5", 25.92, 1.296, 129.6),
+    ("deepseek-v4.1-flash-1017", 1.296, 0.0259, 5.184),
 ];
 
 pub fn ref_price(model: &str) -> Option<Price> {

@@ -88,8 +88,9 @@ const DEFAULT_PRICES: Record<string, Price> = {
   "qwen-vl-max": { input: 3, cachedInput: 0.6, output: 9 },
   "qwen-vl-plus": { input: 1.5, cachedInput: 0.3, output: 4.5 },
   "deepseek-chat": { input: 2, cachedInput: 0.5, output: 8 },
-  "claude-sonnet-5-5": { input: 14.4, cachedInput: 1.44, output: 72 },
-  "claude-opus-5-5": { input: 28.8, cachedInput: 2.88, output: 144 },
+  // Loop 官方: what the platform charges (list × 7.2 × platform discount 0.9).
+  "claude-sonnet-5-5": { input: 12.96, cachedInput: 0.648, output: 64.8 },
+  "claude-opus-5-5": { input: 25.92, cachedInput: 1.296, output: 129.6 },
 };
 
 const ZERO: Price = { input: 0, cachedInput: 0, output: 0 };

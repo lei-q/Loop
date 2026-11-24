@@ -141,8 +141,13 @@ fn num(v: &Value) -> Option<f64> {
 
 /// Prices in a model list entry, in CNY / 1M tokens. Understands Loop 官方
 /// (`pricing.input_per_million`, USD) and OpenRouter-style (`pricing.prompt`, USD per token).
+/// `usd_cny` is what the list says one USD costs (Loop 官方: credits per USD, 1 积分 = ¥1).
+/// Loop 官方 entries carry the platform's discount (`discount_ratio`): what is charged is
+/// list × rate × discount, so that is the price.
 fn listed_price(m: &Value, usd_cny: f64) -> Option<Price> {
     let p = m.get("pricing")?;
+    let discount = m.get("discount_ratio").or_else(|| m.get("discountRatio")).and_then(num).filter(|d| *d > 0.0 && *d <= 1.0).unwrap_or(1.0);
+    let usd_cny = usd_cny * discount;
     if let Some(i) = p.get("input_per_million").and_then(num) {
         let o = p.get("output_per_million").and_then(num).unwrap_or(0.0);
         let c = p.get("cache_read_per_million").and_then(num).unwrap_or(i);
@@ -161,7 +166,9 @@ fn round(x: f64) -> f64 {
 }
 
 /// Parse a `/models` answer (OpenAI, Anthropic, Gemini-compatible, Loop 官方) into chat models.
+/// `usd_cny` is the fallback rate; a list that says its own (`creditsPerUsd`) wins.
 pub fn parse_models(body: &Value, usd_cny: f64) -> Vec<ModelInfo> {
+    let usd_cny = body.get("creditsPerUsd").or_else(|| body.get("credits_per_usd")).and_then(num).filter(|r| *r > 0.0).unwrap_or(usd_cny);
     let list = body.get("data").or_else(|| body.get("models")).and_then(|d| d.as_array()).cloned().unwrap_or_default();
     let mut out: Vec<ModelInfo> = list
         .iter()
@@ -234,6 +241,38 @@ pub async fn loop_list_models(state: State<'_, AppState>, provider_id: String, b
     Ok(list)
 }
 
+/// Keep the saved Loop 官方 routes at what the platform charges now: read the catalog and put
+/// its price (list × rate × the platform discount from the staff console) on every route that
+/// uses Loop 官方. Discounts change on the platform side, so this runs at start and then every
+/// few hours. Returns the capabilities whose price changed.
+pub async fn refresh_loop_prices(path: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    let s = settings::load(path)?;
+    if !s.models.values().any(|r| r.provider == "loop") {
+        return Ok(vec![]);
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build()?;
+    let body: Value = client.get(settings::LOOP_CATALOG).header("User-Agent", "Loop").send().await?.error_for_status()?.json().await?;
+    let list = parse_models(&body, s.usd_cny);
+    anyhow::ensure!(!list.is_empty(), "Loop 官方的模型目录是空的");
+    // Load again right before writing: the user may have saved something meanwhile.
+    let mut s = settings::load(path)?;
+    let mut changed = vec![];
+    for (cap, r) in s.models.iter_mut().filter(|(_, r)| r.provider == "loop") {
+        if let Some(p) = list.iter().find(|m| m.id == r.model).and_then(|m| m.price) {
+            if p != r.price {
+                log::info!("Loop 官方 price for {cap} ({}): {:?} → {:?}", r.model, r.price, p);
+                r.price = p;
+                changed.push(cap.clone());
+            }
+        }
+    }
+    if !changed.is_empty() {
+        settings::save(path, &s)?;
+    }
+    Ok(changed)
+}
+
 // ---- 云机（vmaos） ----
 
 /// Whether AK/SK are set (never returns them).
@@ -272,6 +311,18 @@ mod tests {
         ]});
         let l = parse_models(&body, 7.2);
         assert_eq!(l.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["claude-haiku-5-5", "glm-5.3"]);
+        // The platform catalog: its own rate, and each model's discount.
+        let cat = json!({ "creditsPerUsd": 7.2, "currency": "USD", "models": [
+            { "id": "deepseek-v4.1-flash-1017", "mode": "chat", "discount_ratio": 0.6, "pricing": { "input_per_million": 0.3, "output_per_million": 1.2, "cache_read_per_million": 0.006 } },
+            { "id": "claude-opus-5-5", "mode": "chat", "discount_ratio": 0.9, "pricing": { "input_per_million": 4, "output_per_million": 20, "cache_read_per_million": 0.2 } }
+        ]});
+        let c = parse_models(&cat, 1.0);
+        assert_eq!(c[0].id, "claude-opus-5-5");
+        assert_eq!(c[0].price, Some(Price { input: 25.92, cached_input: 1.296, output: 129.6 }));
+        assert_eq!(c[1].price, Some(Price { input: 1.296, cached_input: 0.0259, output: 5.184 }));
+        // Matches the reference table Loop ships with (rounded to 4 decimals).
+        let r = settings::ref_price("claude-opus-5-5").unwrap();
+        assert_eq!(c[0].price, Some(r));
         assert_eq!(l[0].protocol.as_deref(), Some("anthropic"));
         assert_eq!(l[0].price, Some(Price { input: 0.72, cached_input: 0.072, output: 3.6 }));
         assert_eq!(l[1].price.unwrap().cached_input, l[1].price.unwrap().input);
@@ -286,4 +337,21 @@ mod tests {
         let or = parse_models(&json!({ "data": [{ "id": "x", "pricing": { "prompt": "0.000001", "completion": "0.000002" } }] }), 7.0);
         assert_eq!(or[0].price, Some(Price { input: 7.0, cached_input: 7.0, output: 14.0 }));
     }
+}
+
+/// Against the live catalog, on a copy of a settings file:
+/// `LOOP_SETTINGS_COPY=/tmp/s.json cargo test -p echo-hand refresh_live -- --ignored --nocapture`.
+#[cfg(test)]
+#[tokio::test]
+#[ignore]
+async fn refresh_live() {
+    let path = std::path::PathBuf::from(std::env::var("LOOP_SETTINGS_COPY").expect("LOOP_SETTINGS_COPY"));
+    let before = settings::load(&path).unwrap();
+    let changed = refresh_loop_prices(&path).await.unwrap();
+    let after = settings::load(&path).unwrap();
+    for (cap, r) in &after.models {
+        println!("{cap:<8} {:<10} {:<28} {:?} -> {:?}", r.provider, r.model, before.models[cap].price, r.price);
+    }
+    println!("changed: {changed:?}");
+    assert!(refresh_loop_prices(&path).await.unwrap().is_empty(), "a second run changes nothing");
 }
