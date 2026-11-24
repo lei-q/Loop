@@ -321,6 +321,34 @@ export function normalizeSchedule(s: string | null | undefined): string | null {
   return null;
 }
 
+/**
+ * Promises Loop can't keep. Cheap models still say「到时候我提醒你」「我帮你改成直接发」「我会
+ * 一直盯着」 though no tool or button does that: such a sentence is taken out, and the answer says
+ * once what Loop can't do yet and where the user can do it.
+ */
+const PROMISES: { re: RegExp; note: string }[] = [
+  { re: /(我|Loop)\s*(会|再|就|到时|到时候)?\s*(提醒|通知)(你|您)/, note: "提醒这类事我现在还做不到" },
+  { re: /(我|Loop)\s*(会|就)?\s*(一直|持续|随时)?\s*(帮你)?(盯着|监控|关注着|留意着)/, note: "持续盯着某件事我现在还做不到" },
+  { re: /((我|Loop)\s*(帮你|给你)?\s*(改成|改为|切换成|调成)\s*(直接发|自动|抽查)|(改成|换成)直接发.{0,12}(跟我说|告诉我))/, note: "信任方式要你自己在「账号 → 交代的事」里改" },
+  { re: /下次\s*(我|Loop)\s*(帮你|会|再)?\s*(对比|比较|看看|留意)/, note: "下次再做的事我记不住要去做，到时候跟我说一声就行" },
+];
+
+export function guardPromises(text: string, action?: { kind: string } | null): string {
+  const notes: string[] = [];
+  // A task card on the phone does tell the user how it went, in this topic.
+  const rules = action?.kind === "do" ? PROMISES.slice(1) : PROMISES;
+  // Sentences end at 。！？ or a line break; keep the ending with the sentence.
+  const parts = text.split(/(?<=[。！？!?\n])/);
+  const kept = parts.filter((p) => {
+    const hit = rules.find((x) => x.re.test(p));
+    if (hit && !notes.includes(hit.note)) notes.push(hit.note);
+    return !hit;
+  });
+  if (!notes.length) return text;
+  const body = kept.join("").trim();
+  return `${body}${body ? "\n" : ""}（${notes.join("；")}。）`;
+}
+
 /** Keep only actions that point at real skills / accounts. */
 export function checkAction(a: ChatAnswer, r: ChatRequest): ChatAnswer {
   const x = a.action;
@@ -404,6 +432,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const u = res.totalUsage ?? res.usage;
   const usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedTokens: u.inputTokenDetails?.cacheReadTokens };
   let answer = ensureAction(checkAction(parseChat(res.text || ""), req), req);
+  answer = { ...answer, text: guardPromises(answer.text, answer.action) };
   if (!answer.text.trim()) {
     // Ran out of steps (or said nothing after its tools): still say what happened.
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
@@ -576,6 +605,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const parsed = Answer.safeParse({ text: res.text, action: normalizeAction(proposed), title });
   let answer: ChatAnswer = parsed.success ? parsed.data : { text: res.text, action: null, title };
   answer = ensureAction(checkAction(answer, req), req);
+  answer = { ...answer, text: guardPromises(answer.text, answer.action) };
   if (!answer.text.trim()) {
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
   }

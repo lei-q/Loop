@@ -942,3 +942,20 @@ describe("web tools per answer", () => {
     expect(t.web_search.description).toContain("最多搜 0 次");
   });
 });
+
+import { guardPromises } from "./chat";
+
+describe("promises Loop can't keep", () => {
+  test("the sentence goes, the answer says once what can't be done yet", () => {
+    const t = "存储剩 12G / 128G，还够用。长期低于 10G 我再提醒你（这个得你自己在手机上清）。网络正常。";
+    expect(guardPromises(t)).toBe("存储剩 12G / 128G，还够用。网络正常。\n（提醒这类事我现在还做不到。）");
+    expect(guardPromises("每 2 小时跑一次。想改成直接发或者换个频率，跟我说一声就行。")).toContain("「账号 → 交代的事」");
+    expect(guardPromises("下次我帮你对比下这两条的封面。")).toContain("到时候跟我说一声");
+    expect(guardPromises("我会一直盯着这个号的数据。")).toBe("（持续盯着某件事我现在还做不到。）");
+  });
+
+  test("ordinary answers are left alone", () => {
+    for (const t of ["点下面的按钮，我先做一次，之后按这个节奏来。", "提醒一下：今天有 2 条草稿等你确认。", "好，记下了：别用 emoji。"]) expect(guardPromises(t)).toBe(t);
+    expect(guardPromises("点下面的开始，做完我通知你。", { kind: "do" })).toBe("点下面的开始，做完我通知你。");
+  });
+});
