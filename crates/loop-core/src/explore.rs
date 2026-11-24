@@ -88,8 +88,7 @@ pub async fn explore<P: Phone>(phone: P, agent: &Sidecar, mut log: RunLog<'_>, o
     history.push(json!({ "action": { "kind": "launch", "fresh": true }, "result": "ok" }));
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
 
-    let mut last_lines = String::new();
-    let mut stalled = 0u32;
+    let mut stall = Stall::default();
     for step in 1..=opts.max_steps {
         let obs = match gw.observe(ObserveMode::Both).await {
             Ok(o) => o,
@@ -103,23 +102,8 @@ pub async fn explore<P: Phone>(phone: P, agent: &Sidecar, mut log: RunLog<'_>, o
             continue;
         };
         let lines = tree.to_lines();
-        // Tell the model when its last action changed nothing (e.g. scrolling a list that ended).
-        if !last_lines.is_empty() && lines == last_lines {
-            stalled += 1;
-            if let Some(last) = history.last_mut() {
-                last["result"] = json!(format!("{}，但屏幕没有变化（列表可能已到底，换个做法）", last["result"].as_str().unwrap_or("ok")));
-            }
-        } else {
-            stalled = 0;
-        }
-        last_lines = lines.clone();
-        // Models tend to repeat a dead end. After 3 no-change actions in a row, go back one
-        // level ourselves and say so, then let the model look again.
-        if stalled >= 3 {
-            stalled = 0;
-            last_lines.clear();
+        if stall.see(&lines, &mut history) {
             gw.act(&Action::Back).await.map_err(|e| anyhow!("{e}"))?;
-            history.push(json!({ "action": { "kind": "back" }, "result": "系统自动返回上一级：前 3 步屏幕都没变化，这条路走不通，请在上一级找别的入口" }));
             tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
             continue;
         }
@@ -169,15 +153,7 @@ pub async fn explore<P: Phone>(phone: P, agent: &Sidecar, mut log: RunLog<'_>, o
                     continue;
                 }
             },
-            "swipe" => {
-                let (cx, cy, dy, dx) = (w as i32 / 2, h as i32 / 2, h as i32 / 4, w as i32 / 4);
-                match a.dir.as_deref() {
-                    Some("down") => Action::Swipe { x1: cx, y1: cy - dy, x2: cx, y2: cy + dy, ms: Some(350) },
-                    Some("left") => Action::Swipe { x1: cx + dx, y1: cy, x2: cx - dx, y2: cy, ms: Some(300) },
-                    Some("right") => Action::Swipe { x1: cx - dx, y1: cy, x2: cx + dx, y2: cy, ms: Some(300) },
-                    _ => Action::Swipe { x1: cx, y1: cy + dy, x2: cx, y2: cy - dy, ms: Some(350) },
-                }
-            }
+            "swipe" => swipe_for(a.dir.as_deref(), w, h),
             "input" => {
                 let node = picked;
                 let is_search = node.is_some_and(|n| {
@@ -217,6 +193,50 @@ pub async fn explore<P: Phone>(phone: P, agent: &Sidecar, mut log: RunLog<'_>, o
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     }
     finish(&log, "out_of_steps", opts.max_steps, total, "步数用完，没有达成目标".into(), None)
+}
+
+/// A swipe in the finger direction `dir` (default up: scroll the list on) across the middle of
+/// a `w`×`h` screen.
+pub(crate) fn swipe_for(dir: Option<&str>, w: u32, h: u32) -> Action {
+    let (cx, cy, dy, dx) = (w as i32 / 2, h as i32 / 2, h as i32 / 4, w as i32 / 4);
+    match dir {
+        Some("down") => Action::Swipe { x1: cx, y1: cy - dy, x2: cx, y2: cy + dy, ms: Some(350) },
+        Some("left") => Action::Swipe { x1: cx + dx, y1: cy, x2: cx - dx, y2: cy, ms: Some(300) },
+        Some("right") => Action::Swipe { x1: cx - dx, y1: cy, x2: cx + dx, y2: cy, ms: Some(300) },
+        _ => Action::Swipe { x1: cx, y1: cy + dy, x2: cx, y2: cy - dy, ms: Some(350) },
+    }
+}
+
+/// Notices when the model's actions stop changing the screen.
+#[derive(Default)]
+pub(crate) struct Stall {
+    last: String,
+    n: u32,
+}
+
+impl Stall {
+    /// A new screen was read. Tells the model (in the last history entry) when its action
+    /// changed nothing, e.g. scrolling a list that ended. Models tend to repeat a dead end: after
+    /// 3 no-change actions in a row this returns true and notes in the history that the caller
+    /// goes back one level, which it then does before looking again.
+    pub(crate) fn see(&mut self, lines: &str, history: &mut Vec<serde_json::Value>) -> bool {
+        if !self.last.is_empty() && lines == self.last {
+            self.n += 1;
+            if let Some(last) = history.last_mut() {
+                last["result"] = json!(format!("{}，但屏幕没有变化（列表可能已到底，换个做法）", last["result"].as_str().unwrap_or("ok")));
+            }
+        } else {
+            self.n = 0;
+        }
+        self.last = lines.to_string();
+        if self.n >= 3 {
+            self.n = 0;
+            self.last.clear();
+            history.push(json!({ "action": { "kind": "back" }, "result": "系统自动返回上一级：前 3 步屏幕都没变化，这条路走不通，请在上一级找别的入口" }));
+            return true;
+        }
+        false
+    }
 }
 
 fn a_json(a: &ModelAction) -> serde_json::Value {

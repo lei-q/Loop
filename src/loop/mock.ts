@@ -83,7 +83,7 @@ const catalog = [
   { id: "qwen", name: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai", json: "object", modelsUrl: "", keyUrl: "", note: "" },
 ];
 const settingsView: any = {
-  path: "/Users/you/.loop/settings.json", usdCny: 7.2, catalog,
+  path: "/Users/you/.loop/settings.json", catalog,
   providers: { loop: { name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", builtin: "loop", auth: "", keySet: false, keyHint: "" },
     myco: { name: "myco", baseUrl: "https://relay.example.com/v1", builtin: "", auth: "", keySet: true, keyHint: "sk-…x9f" } },
   caps: [
@@ -184,6 +184,22 @@ let mockRuns: any[] = [
 let mockThreads = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
+  { id: "t3", title: "搜周末去哪儿", sub: "搜哪个城市的？", createdAt: now - 20 * 60000, lastAt: now - 60000, refs: [] as string[] },
+];
+// 交代一件事 (thread t3): a card started, Loop asking on the way; a second card not started yet.
+let mockErrands: any[] = [{
+  id: "err1", threadId: "t3", messageId: "m31", phoneId: "A", goal: "在小红书搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数整理给我", app: "com.xingin.xhs", allow: [],
+  status: "asking", steps: ["打开小红书", "点「搜索」", "输入「周末去哪儿」", "点「搜索」"], question: { kind: "ask", text: "搜出来有「上海」和「杭州」两个方向，要哪个？", options: ["上海", "杭州", "都要"] },
+  result: null, error: null, runId: "r1", costCny: 0.08, skillId: null, skillTitle: null, createdAt: now - 10 * 60000, endedAt: null,
+}];
+const mockT3 = () => [
+  { id: "m30", role: "user", text: "帮我在小红书搜一下周末去哪儿，把前 5 篇的标题和点赞数整理给我", action: null, meta: null, at: now - 12 * 60000 },
+  { id: "m31", role: "loop", text: "好。我在「树语」这部手机上打开小红书，搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数列给你。\n点下面的开始，Loop 就去手机上做，有问题会在这里问你。", at: now - 11 * 60000, meta: null,
+    action: { kind: "do", goal: mockErrands[0].goal, phoneId: "A", app: "com.xingin.xhs", allow: [], label: "让 Loop 去做", errandId: "err1" } },
+  { id: "m32", role: "loop", text: mockErrands[0].question?.text ?? "搜出来有「上海」和「杭州」两个方向，要哪个？", at: now - 60000, meta: null, action: { kind: "errand", errandId: "err1", stage: "ask", phoneId: "A", options: ["上海", "杭州", "都要"] } },
+  { id: "m33", role: "user", text: "再帮 @树语 发一条笔记，标题「海边看云」，图用相册里最新那张，发出去", action: null, meta: { mentions: ["@树语"] }, at: now - 30000 },
+  { id: "m34", role: "loop", text: "好，用「树语」这部手机发：标题「海边看云」，配相册里最新的一张图。点下面的开始，Loop 就去手机上做。", at: now - 20000, meta: null,
+    action: { kind: "do", goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去", phoneId: "A", app: "com.xingin.xhs", allow: ["发布"], label: "让 Loop 去做" } },
 ];
 
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
@@ -201,7 +217,6 @@ const handlers: Record<string, (a: any) => any> = {
     settingsView.caps = settingsView.caps.map((c: any) => (c.id === a.cap ? { ...c, route: a.route, configured: settingsView.providers[a.provider.id].keySet } : c));
     return settingsView;
   },
-  loop_set_usd_cny: (a: any) => { settingsView.usdCny = a.rate; return settingsView; },
   loop_adb_state: () => adbSt,
   loop_adb_check: () => adbSt,
   loop_adb_install: () => { mockInstall(); return null; },
@@ -233,7 +248,13 @@ const handlers: Record<string, (a: any) => any> = {
     { accountId: "a2", at: at(10), kind: "publish", title: "周末早午餐", status: "published", phoneId: "B" },
     { accountId: "a2", at: at(19, 30) + 86400000, kind: "read_stats", title: "读数据", status: "planned", phoneId: "B" } ],
   loop_threads: () => mockThreads,
-  loop_messages: (a: any) => (a.threadId === "t2" ? [
+  loop_errands: (a: any) => mockErrands.filter((e) => e.threadId === a.threadId),
+  loop_errand_start: (a: any) => { const id = `err${mockErrands.length + 1}`; mockErrands.push({ ...mockErrands[0], id, messageId: a.messageId, status: "running", steps: ["打开小红书"], question: null, allow: ["发布"], costCny: 0.01, goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去" }); return id; },
+  loop_errand_answer: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
+  loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
+  loop_errand_continue: () => null,
+  loop_errand_save_skill: () => ({ id: "mine.t1", title: "搜周末去哪儿" }),
+  loop_messages: (a: any) => (a.threadId === "t3" ? mockT3().map((m) => (m.id === "m34" && mockErrands[1] ? { ...m, action: { ...m.action, errandId: mockErrands[1].id } } : m)) : a.threadId === "t2" ? [
     { id: "m5", role: "user", text: "按这个整理一份下周的发布计划", action: null, meta: { skills: ["写文档"], files: ["上周数据.csv"] }, at: now - 2 * H },
     { id: "m6", role: "loop", text: "# 下周发布计划\n\n这份计划按 @树语 上周的数据排，目标是把收藏率拉回 1.5 以上。\n\n## 安排\n\n| 日期 | 账号 | 主题 |\n|---|---|---|\n| 周二 | @树语 | 海边看云 |\n| 周四 | @小鹿的厨房 | **15 分钟早餐** |\n\n## 下一步\n\n1. 周一前准备 9 张图\n2. 用 `回评论` 保持每 2 小时一次\n\n来源：[小红书创作中心](https://creator.xiaohongshu.com)", action: null, meta: null, at: now - 2 * H + 9000 } ] : [
     { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, meta: { mentions: ["@树语"] }, at: now - H },

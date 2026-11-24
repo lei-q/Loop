@@ -89,6 +89,8 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     /// Text labels just above the current element (closest first), as `item.above1..`,
     /// and the clickable one farthest up (`item.author`).
     item_above: Vec<String>,
+    /// First text inside the current `foreach` element (a card's title): `{item.inner}`.
+    item_inner: Option<String>,
     item_author: Option<String>,
     emits: Vec<Vec<Value>>,
     /// The skill switched to ADBKeyboard; switch back when the run ends.
@@ -122,7 +124,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             log::warn!("learned selectors: {e:#}");
             Default::default()
         });
-        Self { learned, last_how: None, gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, triage_used: 0, recovering: false, shot_next: false }
+        Self { learned, last_how: None, gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_inner: None, item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, triage_used: 0, recovering: false, shot_next: false }
     }
 
     pub fn run_id(&self) -> &str {
@@ -1063,7 +1065,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         }
         match (text, r.read_as) {
             (Some(t), ReadAs::Text) => Some(json!(t.trim())),
-            (Some(t), ReadAs::Count) => parse_count(&t).map(|v| json!(v)),
+            (Some(t), ReadAs::Count) => parse_count(&t).or_else(|| crate::selector::count_in(&t)).map(|v| json!(v)),
             (None, _) => None,
         }
     }
@@ -1080,6 +1082,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if let Some(a) = &self.item_author {
             v["author"] = json!(a);
         }
+        v["inner"] = json!(self.item_inner.clone().unwrap_or_default());
         v["above"] = json!(self.item_above);
         v
     }
@@ -1157,19 +1160,22 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 for n in items_sel.find_all(&tree) {
                     let above: Vec<String> = crate::selector::labels_above(&tree, n, 300).iter().map(|x| x.text.trim().to_string()).collect();
                     let author = crate::selector::author_above(&tree, n, 300).map(|x| x.text.trim().to_string());
+                    let inner = crate::selector::inner_text(&tree, n);
                     let prev = self.item.replace(n.clone());
                     let prev_above = std::mem::replace(&mut self.item_above, above.clone());
                     let prev_author = std::mem::replace(&mut self.item_author, author.clone());
+                    let prev_inner = std::mem::replace(&mut self.item_inner, inner.clone());
                     let key = self.render(&f.key);
                     self.item = prev;
                     self.item_above = prev_above;
                     self.item_author = prev_author;
+                    self.item_inner = prev_inner;
                     if !seen.contains(&key) {
-                        next = Some((key, n.clone(), above, author));
+                        next = Some((key, n.clone(), above, author, inner));
                         break;
                     }
                 }
-                let Some((key, node, above, author)) = next else {
+                let Some((key, node, above, author, inner)) = next else {
                     let Some(scroll) = &f.scroll else { break };
                     if swipes >= scroll.max_swipes {
                         break;
@@ -1184,6 +1190,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 self.item = Some(node.clone());
                 self.item_above = above;
                 self.item_author = author;
+                self.item_inner = inner;
                 self.record(&format!("{path}#{done}"), &f.intent, Method::Auto, json!(null), StepResult::Ok, &clip(&item_label(&node), 60), 0);
                 let body_path = format!("{path}.do#{done}");
                 match self.run_steps(&f.body, &body_path).await.map_err(StepError::Other)? {
@@ -1216,6 +1223,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let collected = if f.into.is_some() { self.emits.pop() } else { None };
         match result? {
             Some(o) => Ok(Flow::Stop(o)),
+            None if done < f.min => Ok(self.fail(path, &f.intent, &format!("只找到 {done} 个，至少要 {} 个：列表里的元素没认出来", f.min), t0.elapsed().as_millis() as u64).await),
             None => {
                 if let (Some(name), Some(list)) = (&f.into, collected) {
                     self.vars.insert(name.clone(), Value::Array(list));
@@ -1444,6 +1452,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             scrollable: s.scrollable,
             max_w: s.max_w,
             max_h: s.max_h,
+            min_w: s.min_w,
+            min_h: s.min_h,
             min_y: s.min_y,
             index: s.index,
             within: s.within.as_ref().map(|w| Box::new(self.render_sel(w))),

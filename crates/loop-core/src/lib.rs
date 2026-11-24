@@ -6,6 +6,7 @@ pub mod billing;
 pub mod chat;
 pub mod devinfo;
 pub mod devices;
+pub mod errand;
 pub mod explore;
 pub mod feedback;
 pub mod gateway;

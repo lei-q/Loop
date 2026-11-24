@@ -216,7 +216,7 @@ export function RechargeSheet({ ctx, onClose, onPaid }: { ctx: Ctx; onClose: () 
   };
   const st = pay?.order.status;
   return (
-    <Sheet icon="¥" title="充值积分" sub="积分只用于 Loop 的 AI 用量 · 1 积分 = ¥1" width={520} onClose={cancel}
+    <Sheet icon="¥" title="充值积分" sub="积分在 Callfans 旗下产品和你自己的脚本里通用 · 1 积分 = ¥1 · 支付宝支付" width={520} onClose={cancel}
       foot={pay
         ? <><span className="nt">{st === "pending" ? "支付完成后这里会自动刷新" : ""}</span><span className="sp" /><button className="btn gh" onClick={cancel}>{st === "paid" ? "完成" : st === "pending" ? "取消订单" : "关闭"}</button></>
         : <><span className="sp" /><button className="btn gh" onClick={onClose}>取消</button><button className="btn pri" disabled={busy || sku == null || !ch} onClick={create}>{busy ? "下单中…" : "去支付"}</button></>}>

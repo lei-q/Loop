@@ -22,6 +22,9 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+/** Loop's app id on the Callfans platform (source of its gateway calls). */
+export const LOOP_APP_ID = "loop";
+
 export type Cap = "locate" | "triage" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
 export type Protocol = "openai" | "anthropic";
 export type JsonMode = "schema" | "object" | "none";
@@ -259,18 +262,36 @@ export class Router {
     return { ...this.route(cap), configured: this.configured(cap), baseURL: this.baseURL(cap) ?? null };
   }
 
+  /**
+   * Extra headers for this capability's provider. Calls to Loop 官方 (the Callfans gateway) say
+   * they come from Loop, so the account center can show usage by app (`X-OneCloud-App`; it
+   * doesn't change what is charged): the app id the Loop 账号 stamped on the provider, else
+   * `loop` (a key typed in by hand).
+   */
+  headers(cap: Cap): Record<string, string> | undefined {
+    const stamped = sourceHeaders(this.cfg(cap).p);
+    if (stamped) return stamped;
+    const r = this.route(cap);
+    let host = "";
+    try {
+      host = new URL(this.baseURL(cap) ?? "").hostname;
+    } catch {}
+    return r.provider === "loop" || host === "callfansai.com" || host.endsWith(".callfansai.com") ? { "X-OneCloud-App": LOOP_APP_ID } : undefined;
+  }
+
   model(cap: Cap): { model: LanguageModel; route: Route } {
     const route = this.route(cap);
     const { p } = this.cfg(cap);
     const baseURL = this.baseURL(cap);
+    const headers = this.headers(cap);
     if (route.protocol === "anthropic") {
       const bearer = p?.auth === "bearer";
       const a = createAnthropic({
         apiKey: bearer ? undefined : p?.apiKey,
         authToken: bearer ? p?.apiKey : undefined,
-        headers: sourceHeaders(p),
         // The SDK expects the base to include /v1.
         baseURL: baseURL ? `${baseURL.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1` : undefined,
+        headers,
       });
       return { model: a(route.model), route };
     }
@@ -279,9 +300,9 @@ export class Router {
       name: route.provider,
       baseURL: baseURL.replace(/\/+$/, ""),
       apiKey: p?.apiKey,
+      headers,
       supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
-      headers: sourceHeaders(p),
       // Bun's types add fetch.preconnect, which the SDK never calls.
       fetch: withoutAutoToolChoice as typeof fetch,
     });

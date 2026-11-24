@@ -117,6 +117,8 @@ pub struct Orchestrator<A: Agent + 'static> {
     cfg: Config,
     busy: Mutex<HashMap<String, Busy>>,
     takeovers: Mutex<HashMap<String, Takeover>>,
+    /// Phones something else is using (交代的一件事): no runs start on them.
+    reserved: Mutex<std::collections::HashSet<String>>,
     /// Earliest time each phone may start its next run (switch gap).
     gap_until: Mutex<HashMap<String, (i64, Option<String>)>>,
     events: Mutex<Vec<Event>>,
@@ -134,6 +136,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             cfg,
             busy: Mutex::default(),
             takeovers: Mutex::default(),
+            reserved: Mutex::default(),
             gap_until: Mutex::default(),
             events: Mutex::default(),
             skills: Mutex::default(),
@@ -143,6 +146,53 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     pub fn takeover(&self, phone_id: &str) -> Takeover {
         self.takeovers.lock().unwrap().entry(phone_id.to_string()).or_default().clone()
+    }
+
+    /// Keep runs off a phone while something else uses it (an errand). False if it is already
+    /// reserved. Call [`Self::make_room`] next, then [`Self::unreserve`] when done.
+    pub fn reserve(&self, phone_id: &str) -> bool {
+        self.reserved.lock().unwrap().insert(phone_id.to_string())
+    }
+
+    pub fn unreserve(&self, phone_id: &str) {
+        if self.reserved.lock().unwrap().remove(phone_id) {
+            self.emit("released", None, phone_id, "phone free for runs again");
+        }
+    }
+
+    pub fn is_reserved(&self, phone_id: &str) -> bool {
+        self.reserved.lock().unwrap().contains(phone_id)
+    }
+
+    /// Ask the run going on a phone (if any) to stop at its next safe point, and wait until the
+    /// phone is free. False when it is still busy after `timeout`.
+    pub async fn make_room(&self, phone_id: &str, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match self.busy.lock().unwrap().get(phone_id) {
+                None => return true,
+                Some(b) => {
+                    if !b.yield_flag.swap(true, Ordering::SeqCst) {
+                        self.emit("preempt", Some(&b.run_id), phone_id, "for a task from 对话");
+                    }
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// A handle to a phone by id (how runs reach it).
+    pub fn phone_handle(&self, phone_id: &str) -> Result<Box<dyn Phone>> {
+        let p = self.phones()?.into_iter().find(|p| p.id == phone_id).with_context(|| format!("没有这部手机（{phone_id}）"))?;
+        Ok((self.phones)(&p.endpoint))
+    }
+
+    /// The model process, for work outside skills (errands).
+    pub fn agent(&self) -> &Arc<A> {
+        &self.agent
     }
 
     /// Events since last call (for logs / UI).
@@ -186,7 +236,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Re-queue runs that were running when the previous process died.
     pub fn recover(&self) -> Result<usize> {
         let n = self.store.conn().execute(
-            "UPDATE run SET status='queued', planned_at=?1, error='recovered after restart' WHERE status='running'",
+            "UPDATE run SET status='queued', planned_at=?1, error='recovered after restart' WHERE status='running' AND skill_id NOT IN ('errand','explore')",
             params![now_ms()],
         )?;
         if n > 0 {
@@ -355,7 +405,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
     pub fn tick(self: &Arc<Self>, now: i64) -> Result<()> {
         self.schedule_due(now)?;
         for phone in self.phones()? {
-            if self.takeover(&phone.id).is_held() {
+            if self.takeover(&phone.id).is_held() || self.is_reserved(&phone.id) {
                 continue;
             }
             let Some(next) = self.next_queued(&phone.id, now)? else { continue };

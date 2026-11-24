@@ -1,0 +1,1058 @@
+//! 交代一件事: a one-off task the user gave Loop in 对话 and started from the task card.
+//!
+//! Like exploration ([`crate::explore`]) the model drives the phone one step at a time (observe →
+//! `errand_step` → act through the gateway), but an errand may change things: it types into any
+//! field and opens any app. Buttons that change something for good ([`COMMIT_WORDS`]) are
+//! gateway commit buttons: the ones the user asked for in the task (`allow`) are granted when
+//! tapped, any other one turns into a question in the thread first.
+//!
+//! The errand talks to the user in its chat thread:
+//! - `ask`: the model needs something only the user can decide; it waits for the answer (the
+//!   user's next message in the thread, or a button).
+//! - `need_you`: an only-you screen (login, verification, payment; [`crate::policy`]) or the
+//!   model saw one; a「需要你」is opened too. It goes on when the user hands the phone back after
+//!   taking it over, or says 好了.
+//! - `paused`: the user took the phone over mid-way; it goes on when it is handed back.
+//! - `done`: the result, and the offer to keep the way it was done as a skill ([`draft_skill`]).
+//!
+//! While it waits, it keeps the phone (other runs wait) for at most [`Opts::wait_user`]; after
+//! that it lets the phone go and is picked up again when the user answers ([`resume_answer`]).
+
+use crate::Store;
+use crate::agent::{Agent, Usage, model_image};
+use crate::explore::{Stall, swipe_for};
+use crate::gateway::{GateError, Gateway};
+use crate::phone::Phone;
+use crate::policy::AskKind;
+use crate::runlog::{Method, NewRun, RunLog, StepRecord, StepResult, new_id, now_ms, record_call};
+use crate::runtime::png_size;
+use crate::selector::{Selector, tap_target};
+use crate::skill::Skill;
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use loop_device::device::{Action, ObserveMode};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+/// Buttons that change something for good. Same list as the model side (`agent/src/errand.ts`).
+pub const COMMIT_WORDS: &[&str] = &[
+    "发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买", "立即购买",
+    "确认支付", "退出登录", "注销", "举报", "拉黑", "投诉", "分享", "转发", "提交", "确定删除",
+];
+
+/// One commit kind per word (the kind is the word), matched on the label or the description
+/// (icon buttons often carry it only there, e.g. desc="点赞 52790").
+pub fn commit_buttons() -> Vec<(String, Selector)> {
+    COMMIT_WORDS
+        .iter()
+        .flat_map(|w| {
+            [
+                (w.to_string(), Selector { text_any: Some(vec![w.to_string()]), ..Default::default() }),
+                (w.to_string(), Selector { desc_regex: Some(format!("^{}( |$)", regex::escape(w))), ..Default::default() }),
+            ]
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Errand {
+    pub id: String,
+    pub thread_id: String,
+    pub message_id: String,
+    pub phone_id: String,
+    pub goal: String,
+    pub app: Option<String>,
+    pub allow: Vec<String>,
+    /// `running` / `asking` / `need_you` / `paused` / `done` / `failed` / `stopped`.
+    pub status: String,
+    /// One short label per step taken: 打开 小红书, 点「搜索」, 输入「周末去哪儿」…
+    pub steps: Vec<String>,
+    /// What it waits for: `{kind: ask|commit|need_you, text, options, word?, askId?}`.
+    pub question: Option<Value>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub run_id: Option<String>,
+    pub cost_cny: f64,
+    pub skill_id: Option<String>,
+    pub skill_title: Option<String>,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+    /// What the model did and saw, as sent to it each step.
+    #[serde(skip)]
+    pub history: Vec<Value>,
+    #[serde(skip)]
+    pub answer: Option<String>,
+}
+
+impl Errand {
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.status.as_str(), "asking" | "need_you" | "paused")
+    }
+    pub fn is_over(&self) -> bool {
+        matches!(self.status.as_str(), "done" | "failed" | "stopped")
+    }
+}
+
+const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at";
+
+fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
+    let j = |i: usize| -> rusqlite::Result<Value> { Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)) };
+    Ok(Errand {
+        id: r.get(0)?,
+        thread_id: r.get(1)?,
+        message_id: r.get(2)?,
+        phone_id: r.get(3)?,
+        goal: r.get(4)?,
+        app: r.get(5)?,
+        allow: serde_json::from_value(j(6)?).unwrap_or_default(),
+        status: r.get(7)?,
+        history: serde_json::from_value(j(8)?).unwrap_or_default(),
+        steps: serde_json::from_value(j(9)?).unwrap_or_default(),
+        question: Some(j(10)?).filter(|v| !v.is_null()),
+        answer: r.get(11)?,
+        result: r.get(12)?,
+        error: r.get(13)?,
+        run_id: r.get(14)?,
+        cost_cny: r.get(15)?,
+        skill_id: r.get(16)?,
+        skill_title: r.get(17)?,
+        created_at: r.get(18)?,
+        ended_at: r.get(19)?,
+    })
+}
+
+/// A new errand from a task card. `allow` is kept to [`COMMIT_WORDS`].
+pub fn create(store: &Store, thread_id: &str, message_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String]) -> Result<String> {
+    if goal.trim().is_empty() {
+        bail!("要做的事是空的");
+    }
+    let allow: Vec<&String> = allow.iter().filter(|w| COMMIT_WORDS.contains(&w.as_str())).collect();
+    let id = new_id("err");
+    store.conn().execute(
+        "INSERT INTO errand(id, thread_id, message_id, phone_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, thread_id, message_id, phone_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), serde_json::to_string(&allow)?, now_ms()],
+    )?;
+    Ok(id)
+}
+
+pub fn get(store: &Store, id: &str) -> Result<Errand> {
+    store
+        .conn()
+        .query_row(&format!("SELECT {COLS} FROM errand WHERE id=?1"), params![id], from_row)
+        .optional()?
+        .ok_or_else(|| anyhow!("没有这件事（{id}）"))
+}
+
+/// The errands of a thread, oldest first.
+pub fn in_thread(store: &Store, thread_id: &str) -> Result<Vec<Errand>> {
+    let c = store.conn();
+    let mut st = c.prepare(&format!("SELECT {COLS} FROM errand WHERE thread_id=?1 ORDER BY created_at, rowid"))?;
+    let rows = st.query_map(params![thread_id], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The errand of a thread waiting for the user's words, if any: it asked a question, or waits for
+/// the user to deal with a screen (then「好了」says it is done). The user's next message in the
+/// thread goes to it.
+pub fn asking_in(store: &Store, thread_id: &str) -> Result<Option<Errand>> {
+    Ok(in_thread(store, thread_id)?.into_iter().rev().find(|e| e.status == "asking" || e.status == "need_you"))
+}
+
+fn save(store: &Store, e: &Errand) -> Result<()> {
+    store.conn().execute(
+        "UPDATE errand SET allow=?2, status=?3, history=?4, steps=?5, question=?6, answer=?7, result=?8, error=?9, run_id=?10, cost_cny=?11, skill_id=?12, skill_title=?13, ended_at=?14 WHERE id=?1",
+        params![
+            e.id,
+            serde_json::to_string(&e.allow)?,
+            e.status,
+            serde_json::to_string(&e.history)?,
+            serde_json::to_string(&e.steps)?,
+            e.question.as_ref().map(|q| q.to_string()),
+            e.answer,
+            e.result,
+            e.error,
+            e.run_id,
+            e.cost_cny,
+            e.skill_id,
+            e.skill_title,
+            e.ended_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// After a restart: errands that were going are stopped (the card offers 接着做), and their run
+/// rows closed so the orchestrator does not try to run them as skills.
+pub fn recover(store: &Store) -> Result<usize> {
+    let n = store.conn().execute(
+        "UPDATE errand SET status='stopped', error='Loop 重启了，停在这里', ended_at=?1 WHERE status IN ('running','paused')",
+        params![now_ms()],
+    )?;
+    store.conn().execute(
+        "UPDATE run SET status='failed', error='Loop 重启了', ended_at=?1 WHERE skill_id IN ('errand','explore') AND status='running'",
+        params![now_ms()],
+    )?;
+    Ok(n)
+}
+
+// ---- 和正在做的事说话 ----
+
+#[derive(Default)]
+pub struct Ctl {
+    answer: Mutex<Option<String>>,
+    stop: AtomicBool,
+    notify: Notify,
+}
+
+fn active() -> &'static Mutex<HashMap<String, Arc<Ctl>>> {
+    static A: OnceLock<Mutex<HashMap<String, Arc<Ctl>>>> = OnceLock::new();
+    A.get_or_init(Mutex::default)
+}
+
+/// Is this errand being worked on right now (in this process)?
+pub fn is_active(id: &str) -> bool {
+    active().lock().unwrap().contains_key(id)
+}
+
+/// Hand the user's answer to the errand that is waiting for it. False when it is not running
+/// (it let the phone go after waiting too long): then use [`resume_answer`] and start it again.
+pub fn answer(id: &str, text: &str) -> bool {
+    let Some(c) = active().lock().unwrap().get(id).cloned() else { return false };
+    *c.answer.lock().unwrap() = Some(text.to_string());
+    c.notify.notify_waiters();
+    true
+}
+
+/// Store the answer for an errand that is not running, so it picks it up when started again.
+pub fn resume_answer(store: &Store, id: &str, text: &str) -> Result<()> {
+    store.conn().execute("UPDATE errand SET answer=?2 WHERE id=?1", params![id, text])?;
+    Ok(())
+}
+
+/// Stop a running errand (it stops before its next step, or while waiting). Returns false when
+/// it is not running; then it is marked stopped here.
+pub fn stop(store: &Store, id: &str) -> Result<bool> {
+    if let Some(c) = active().lock().unwrap().get(id).cloned() {
+        c.stop.store(true, Ordering::SeqCst);
+        c.notify.notify_waiters();
+        return Ok(true);
+    }
+    let mut e = get(store, id)?;
+    if !e.is_over() {
+        e.status = "stopped".into();
+        e.question = None;
+        e.ended_at = Some(now_ms());
+        save(store, &e)?;
+        close_asks(store, &e)?;
+    }
+    Ok(false)
+}
+
+/// It could not start (phone busy, unreachable …): mark it failed and say why in the thread.
+pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
+    let mut e = get(store, id)?;
+    e.status = "failed".into();
+    e.error = Some(reason.to_string());
+    e.question = None;
+    e.ended_at = Some(now_ms());
+    save(store, &e)?;
+    say(store, &e, &format!("没开始做：{reason}"), "failed", json!({}))?;
+    Ok(())
+}
+
+/// Registered while [`run`] works on an errand.
+struct Active(String);
+impl Active {
+    fn new(id: &str) -> Result<(Active, Arc<Ctl>)> {
+        let mut a = active().lock().unwrap();
+        if a.contains_key(id) {
+            bail!("这件事已经在做了");
+        }
+        let c = Arc::new(Ctl::default());
+        a.insert(id.to_string(), c.clone());
+        Ok((Active(id.to_string()), c))
+    }
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        active().lock().unwrap().remove(&self.0);
+    }
+}
+
+// ---- 干活 ----
+
+pub struct Opts {
+    pub max_steps: u32,
+    /// How long to keep the phone while waiting for the user.
+    pub wait_user: Duration,
+    /// Pause after each action, for the screen to settle.
+    pub settle: Duration,
+    /// After launching an app.
+    pub launch_wait: Duration,
+    /// Apps installed on the phone (package names), for the model to pick from.
+    pub apps: Vec<String>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts { max_steps: 60, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![] }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelAction {
+    pub kind: String,
+    #[serde(default)]
+    pub node: Option<usize>,
+    #[serde(default)]
+    pub dir: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub package: Option<String>,
+    #[serde(default)]
+    pub options: Option<Vec<String>>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub observation: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StepReply {
+    action: ModelAction,
+    #[serde(default)]
+    cost_cny: f64,
+    #[serde(default)]
+    model: String,
+    usage: Option<Usage>,
+}
+
+enum Wait {
+    Answered(String),
+    Released,
+    Stopped,
+    TimedOut,
+}
+
+/// Wait for the user: an answer, a stop, or (with `watch`) the phone being handed back after it
+/// was taken over.
+async fn wait_user(ctl: &Ctl, takeover: &crate::gateway::Takeover, timeout: Duration, watch: bool) -> Wait {
+    let deadline = Instant::now() + timeout;
+    let mut held = false;
+    loop {
+        if ctl.stop.load(Ordering::SeqCst) {
+            return Wait::Stopped;
+        }
+        if let Some(a) = ctl.answer.lock().unwrap().take() {
+            return Wait::Answered(a);
+        }
+        if watch {
+            if takeover.is_held() {
+                held = true;
+            } else if held {
+                return Wait::Released;
+            }
+        }
+        if Instant::now() >= deadline {
+            return Wait::TimedOut;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(300), ctl.notify.notified()).await;
+    }
+}
+
+/// How the run ended this time.
+enum Pause {
+    /// Over: done, failed or stopped.
+    Over,
+    /// Waits for the user without holding the phone.
+    LetGo,
+}
+
+/// Say something in the errand's thread. `stage`: what the message is about, for its buttons.
+fn say(store: &Store, e: &Errand, text: &str, stage: &str, extra: Value) -> Result<String> {
+    let mut action = json!({ "kind": "errand", "errandId": e.id, "stage": stage, "phoneId": e.phone_id });
+    if let (Value::Object(a), Value::Object(x)) = (&mut action, extra) {
+        a.extend(x);
+    }
+    crate::chat::add_message(store, &e.thread_id, "loop", text, &action)
+}
+
+fn close_asks(store: &Store, e: &Errand) -> Result<()> {
+    if let Some(ask) = e.question.as_ref().and_then(|q| q["askId"].as_str()) {
+        store.conn().execute("UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1 AND status='open'", params![ask, now_ms()])?;
+    }
+    Ok(())
+}
+
+/// Does the user's answer say yes?
+fn approves(text: &str) -> bool {
+    let t = text.trim();
+    !(t.contains('不') || t.contains("别") || t.contains("算了") || t.contains("取消")) && !t.is_empty()
+}
+
+/// Put the user's answer to the question the errand asked into its history.
+fn take_answer(e: &mut Errand, text: &str) {
+    let q = e.question.take().unwrap_or(Value::Null);
+    let note = match q["kind"].as_str() {
+        Some("commit") => {
+            let word = q["word"].as_str().unwrap_or_default().to_string();
+            if approves(text) {
+                if !e.allow.contains(&word) {
+                    e.allow.push(word.clone());
+                }
+                format!("用户同意点「{word}」（这次都可以点），再点一次")
+            } else {
+                format!("用户不同意点「{word}」：别点它，换个做法，或者把能做的做完后 done")
+            }
+        }
+        Some("need_you") => format!("用户处理好了（{}），继续", text.trim()),
+        _ => format!("用户回答：{}", text.trim()),
+    };
+    e.history.push(json!({ "action": { "kind": q["kind"].as_str().unwrap_or("ask"), "text": q["text"] }, "result": note }));
+    e.status = "running".into();
+}
+
+/// Work on an errand until it is over or waits for the user longer than [`Opts::wait_user`].
+/// The caller owns the phone for the duration (see `Orchestrator::reserve`); `gw` must use the
+/// phone's real takeover flag and [`commit_buttons`]. `changed` is called after every change, to
+/// refresh the chat.
+pub async fn run<P: Phone, A: Agent + ?Sized>(
+    store: &Store,
+    agent: &A,
+    gw: &Gateway<P>,
+    id: &str,
+    opts: &Opts,
+    changed: &(dyn Fn(&Errand) + Send + Sync),
+) -> Result<Errand> {
+    let (_active, ctl) = Active::new(id)?;
+    let mut e = get(store, id)?;
+    if e.status == "done" {
+        bail!("这件事已经做完了");
+    }
+    let mut log = match &e.run_id {
+        Some(r) => RunLog::resume(store, r, None)?,
+        None => {
+            let l = RunLog::start(store, NewRun { phone_id: &e.phone_id, account_id: None, job_id: None, skill_id: "errand", skill_version: 0, priority: 0 }, None)?;
+            e.run_id = Some(l.run_id.clone());
+            l
+        }
+    };
+    // Picked up again: an answer that came while it was not running, or 接着做.
+    if let Some(a) = e.answer.take() {
+        if e.question.is_some() {
+            close_asks(store, &e)?;
+            take_answer(&mut e, &a);
+        }
+    }
+    if e.status == "need_you" || e.status == "paused" {
+        gw.resolve_human_only();
+        close_asks(store, &e)?;
+        e.question = None;
+        e.history.push(json!({ "action": { "kind": "resume" }, "result": "用户让你接着做；屏幕可能变了，先看清楚" }));
+    }
+    e.status = "running".into();
+    e.error = None;
+    e.ended_at = None;
+    save(store, &e)?;
+    changed(&e);
+
+    let r = work(store, agent, gw, &ctl, &mut e, &mut log, opts, changed).await;
+    let r = match r {
+        Ok(p) => p,
+        Err(err) => {
+            e.status = "failed".into();
+            e.error = Some(format!("{err:#}"));
+            say(store, &e, &format!("没办成：{err:#}"), "failed", json!({}))?;
+            Pause::Over
+        }
+    };
+    match r {
+        Pause::Over => {
+            e.ended_at = Some(now_ms());
+            let st = if e.status == "done" { "done" } else { "failed" };
+            log.end(st, e.error.as_deref())?;
+        }
+        // Waits without the phone: the run row stays open until it goes on.
+        Pause::LetGo => {
+            store.conn().execute("UPDATE run SET status='waiting' WHERE id=?1", params![log.run_id])?;
+        }
+    }
+    save(store, &e)?;
+    changed(&e);
+    Ok(e)
+}
+
+/// A short label for a step, as the user would say it. A card without a label of its own is
+/// called by the first text inside it (a note's title).
+fn label(a: &ModelAction, tree: &loop_device::uitree::UiTree, node: Option<&loop_device::uitree::Node>, target: Option<&loop_device::uitree::Node>) -> String {
+    let named = |n: &loop_device::uitree::Node| {
+        let own = if n.text.trim().is_empty() { n.desc.trim() } else { n.text.trim() };
+        if own.is_empty() { crate::selector::inner_text(tree, n) } else { Some(own.to_string()) }
+    };
+    let name = node
+        .and_then(named)
+        .or_else(|| target.and_then(named))
+        .filter(|s| !s.is_empty())
+        .map(|s| clip(&s, 12));
+    match a.kind.as_str() {
+        "tap" => name.map(|n| format!("点「{n}」")).unwrap_or_else(|| "点屏幕".into()),
+        "long_press" => name.map(|n| format!("长按「{n}」")).unwrap_or_else(|| "长按屏幕".into()),
+        "input" => format!("输入「{}」", clip(a.text.as_deref().unwrap_or_default(), 12)),
+        "swipe" => match a.dir.as_deref() {
+            Some("down") => "往下滑".into(),
+            Some("left") => "往左滑".into(),
+            Some("right") => "往右滑".into(),
+            _ => "往上滑".into(),
+        },
+        "launch" => format!("打开{}", a.package.as_deref().map(app_name).unwrap_or("App")),
+        "back" => "返回".into(),
+        "home" => "回到桌面".into(),
+        "wait" => "等页面加载".into(),
+        k => k.to_string(),
+    }
+}
+
+/// What the user calls an app, for the step labels (the package when unknown).
+fn app_name(package: &str) -> &str {
+    match package {
+        "com.xingin.xhs" => "小红书",
+        "com.tencent.mm" => "微信",
+        "com.ss.android.ugc.aweme" => "抖音",
+        "com.zhiliaoapp.musically" => "TikTok",
+        "com.taobao.taobao" => "淘宝",
+        "com.android.settings" => "设置",
+        p => p,
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+fn kind_of(text: &str) -> AskKind {
+    if text.contains("验证") {
+        AskKind::Verify
+    } else if text.contains("付") || text.contains("支付") {
+        AskKind::Pay
+    } else if text.contains("人脸") || text.contains("刷脸") {
+        AskKind::Face
+    } else {
+        AskKind::Login
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn work<P: Phone, A: Agent + ?Sized>(
+    store: &Store,
+    agent: &A,
+    gw: &Gateway<P>,
+    ctl: &Ctl,
+    e: &mut Errand,
+    log: &mut RunLog<'_>,
+    opts: &Opts,
+    changed: &(dyn Fn(&Errand) + Send + Sync),
+) -> Result<Pause> {
+    let act = |a: Action| async move { gw.act(&a).await };
+    if e.history.is_empty() {
+        // Start clean: in the app the task names, else on the home screen.
+        match &e.app {
+            Some(app) => {
+                let _ = act(Action::Stop { package: app.clone() }).await;
+                act(Action::Launch { package: app.clone() }).await.map_err(|x| anyhow!("{x}"))?;
+                e.history.push(json!({ "action": { "kind": "launch", "package": app }, "result": "ok" }));
+                e.steps.push(format!("打开{}", app_name(app)));
+                tokio::time::sleep(opts.launch_wait).await;
+            }
+            None => {
+                act(Action::Home).await.map_err(|x| anyhow!("{x}"))?;
+                e.history.push(json!({ "action": { "kind": "home" }, "result": "ok" }));
+                e.steps.push("回到桌面".into());
+                tokio::time::sleep(opts.settle).await;
+            }
+        }
+        save(store, e)?;
+        changed(e);
+    }
+
+    let mut stall = Stall::default();
+    while (e.steps.len() as u32) < opts.max_steps {
+        if ctl.stop.load(Ordering::SeqCst) {
+            return stopped(store, e);
+        }
+        let obs = match gw.observe(ObserveMode::Both).await {
+            Ok(o) => o,
+            Err(GateError::HumanOnly(h)) => {
+                match need_you(store, gw, ctl, e, log, opts, h.kind, &format!("手机上出现了「{}」，要你本人处理：接管手机处理好，再交还给 Loop。", h.word), changed).await? {
+                    Some(p) => return Ok(p),
+                    None => continue,
+                }
+            }
+            Err(GateError::TakenOver) => {
+                match paused(store, gw, ctl, e, opts, changed).await? {
+                    Some(p) => return Ok(p),
+                    None => continue,
+                }
+            }
+            Err(x) => bail!("看不到手机屏幕：{x}"),
+        };
+        let Some(tree) = obs.tree.clone() else {
+            e.history.push(json!({ "action": { "kind": "observe" }, "result": "界面结构读取失败" }));
+            tokio::time::sleep(opts.settle).await;
+            continue;
+        };
+        let lines = tree.to_lines();
+        if stall.see(&lines, &mut e.history) {
+            let _ = act(Action::Back).await;
+            tokio::time::sleep(opts.settle).await;
+            continue;
+        }
+        let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((1080, 1920));
+        let thin = tree.interesting().count() < 6;
+        let image = if thin { obs.screenshot.as_deref().and_then(|p| model_image(p).ok()) } else { None };
+        let scale = image.as_ref().map(|(_, s)| *s).unwrap_or(1.0);
+        let req = json!({
+            "goal": e.goal,
+            "app": e.app,
+            "allow": e.allow,
+            "apps": opts.apps,
+            "history": e.history,
+            "tree": lines,
+            "screenshotB64": image.as_ref().map(|(j, _)| base64::engine::general_purpose::STANDARD.encode(j)),
+            "screenshotMime": image.as_ref().map(|_| "image/jpeg"),
+            "screenW": (w as f64 / scale).round() as u32,
+            "screenH": (h as f64 / scale).round() as u32,
+            "stepsLeft": opts.max_steps.saturating_sub(e.steps.len() as u32),
+        });
+        let t0 = Instant::now();
+        // A model answer that can't be read, or a hiccup on the way: try the step again before
+        // giving up on the whole task.
+        let mut tries = 0;
+        let reply: StepReply = loop {
+            tries += 1;
+            match agent.call("errand_step", req.clone()).await.and_then(|v| serde_json::from_value(v).context("bad errand_step reply")) {
+                Ok(r) => break r,
+                Err(err) if tries < 3 && !ctl.stop.load(Ordering::SeqCst) => {
+                    log::warn!("errand step, try {tries}: {err:#}");
+                    tokio::time::sleep(opts.settle).await;
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        let model_ms = t0.elapsed().as_millis() as u64;
+        e.cost_cny += reply.cost_cny;
+        if !reply.model.is_empty() {
+            log.ledger("errand", &reply.model, reply.usage.as_ref(), reply.cost_cny, model_ms)?;
+        }
+        let a = reply.action;
+        let picked = a.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
+        let selector = picked.and_then(|n| Selector::suggest_in(&tree, n));
+        let target = a.node.and_then(|i| tap_target(&tree, i));
+        let package = tree.package().map(String::from);
+        // What was tapped, as the skill writer will need it: many list cards have no label or
+        // usable id of their own (the title is inside), so a selector can't be suggested.
+        let tapped = target.or(picked).map(|n| {
+            let mut t = json!({ "class": n.short_class(), "clickable": n.clickable, "w": n.bounds.width(), "h": n.bounds.height(), "y": n.bounds.top, "inner": crate::selector::inner_text(&tree, n).map(|s| clip(&s, 30)) });
+            // No selector of its own: one by kind and size, checked on this very screen.
+            if selector.is_none() {
+                if let Some((like, n)) = crate::selector::suggest_like(&tree, n) {
+                    t["listSelector"] = json!(like);
+                    t["listMatches"] = json!(n);
+                }
+            }
+            t
+        });
+        let step_no = e.steps.len() + 1;
+        let (cost, reason, intent) = (reply.cost_cny, a.reason.clone(), a.observation.clone());
+        let rec = |log: &mut RunLog<'_>, action: Value, res: StepResult| {
+            let r = StepRecord {
+                step_path: format!("errand[{step_no}]"),
+                intent: intent.clone(),
+                method: Method::Ai,
+                action,
+                result: res,
+                reason: reason.clone(),
+                confidence: None,
+                screenshot: None,
+                ms: model_ms,
+                cost_cny: cost,
+            };
+            if let Err(x) = log.step(&r) {
+                log::warn!("errand log: {x:#}");
+            }
+        };
+        let action = match a.kind.as_str() {
+            "done" => {
+                rec(log, json!({ "kind": "done" }), StepResult::Ok);
+                let result = a.result.clone().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| a.reason.clone());
+                e.status = "done".into();
+                e.result = Some(result.clone());
+                e.question = None;
+                say(store, e, &format!("{result}\n\n要把这次的做法存成技能吗？以后一句话就能再做，也能定时做。"), "done", json!({}))?;
+                return Ok(Pause::Over);
+            }
+            "give_up" => {
+                rec(log, json!({ "kind": "give_up" }), StepResult::Fail);
+                e.status = "failed".into();
+                e.error = Some(a.reason.clone());
+                say(store, e, &format!("没办成：{}", a.reason), "failed", json!({}))?;
+                return Ok(Pause::Over);
+            }
+            "ask" => {
+                rec(log, json!({ "kind": "ask", "text": a.text }), StepResult::Ok);
+                let q = a.text.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| a.reason.clone());
+                let options = a.options.clone().unwrap_or_default();
+                match ask(store, ctl, gw, e, opts, json!({ "kind": "ask", "text": q, "options": options }), changed).await? {
+                    Some(p) => return Ok(p),
+                    None => continue,
+                }
+            }
+            "need_user" => {
+                rec(log, json!({ "kind": "need_user", "text": a.text }), StepResult::Ok);
+                let what = a.text.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| a.reason.clone());
+                match need_you(store, gw, ctl, e, log, opts, kind_of(&what), &format!("{what}\n接管手机处理好，再交还给 Loop；或者处理好了说一声。"), changed).await? {
+                    Some(p) => return Ok(p),
+                    None => continue,
+                }
+            }
+            "tap" | "long_press" => match target {
+                Some(n) => {
+                    let (x, y) = n.bounds.center();
+                    if a.kind == "tap" { Action::Tap { x, y } } else { Action::LongPress { x, y, ms: None } }
+                }
+                None => {
+                    e.history.push(json!({ "action": a_json(&a), "result": "编号不存在或不可见，请从当前界面结构里选" }));
+                    continue;
+                }
+            },
+            "swipe" => swipe_for(a.dir.as_deref(), w, h),
+            "input" => {
+                if let Some(n) = picked {
+                    let (x, y) = n.bounds.center();
+                    if let Err(x) = gw.act(&Action::Tap { x, y }).await {
+                        e.history.push(json!({ "action": a_json(&a), "result": format!("点不了输入框：{x}") }));
+                        continue;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Action::Text { text: a.text.clone().unwrap_or_default() }
+            }
+            "back" => Action::Back,
+            "home" => Action::Home,
+            "launch" => match a.package.clone().or_else(|| e.app.clone()) {
+                Some(p) => Action::Launch { package: p },
+                None => {
+                    e.history.push(json!({ "action": a_json(&a), "result": "没有包名：回桌面找 App 图标" }));
+                    continue;
+                }
+            },
+            "wait" => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                e.history.push(json!({ "action": a_json(&a), "result": "ok", "screenSummary": a.observation }));
+                continue;
+            }
+            other => {
+                e.history.push(json!({ "action": a_json(&a), "result": format!("不认识的动作 {other}") }));
+                continue;
+            }
+        };
+        // Submits the user allowed are granted when the gateway stops on them.
+        let mut r = gw.act(&action).await;
+        if let Err(GateError::CommitDenied { kind, .. }) = &r {
+            if e.allow.contains(kind) {
+                gw.grant(kind);
+                r = gw.act(&action).await;
+            }
+        }
+        let step_label = label(&a, &tree, picked, target);
+        let result = match r {
+            Ok(_) => "ok".to_string(),
+            Err(GateError::CommitDenied { kind, .. }) => {
+                rec(log, serde_json::to_value(&action).unwrap_or_default(), StepResult::Blocked);
+                e.history.push(json!({ "action": a_json(&a), "selector": selector, "result": format!("系统拦下了：点「{kind}」要先问用户"), "screenSummary": a.observation }));
+                let q = json!({ "kind": "commit", "word": kind, "text": format!("要点「{kind}」吗？（{}）", a.reason), "options": ["点", "不点"] });
+                match ask(store, ctl, gw, e, opts, q, changed).await? {
+                    Some(p) => return Ok(p),
+                    None => continue,
+                }
+            }
+            Err(GateError::HumanOnly(h)) => {
+                match need_you(store, gw, ctl, e, log, opts, h.kind, &format!("手机上出现了「{}」，要你本人处理：接管手机处理好，再交还给 Loop。", h.word), changed).await? {
+                    Some(p) => return Ok(p),
+                    None => continue,
+                }
+            }
+            Err(GateError::TakenOver) => {
+                match paused(store, gw, ctl, e, opts, changed).await? {
+                    Some(p) => return Ok(p),
+                    None => continue,
+                }
+            }
+            Err(x) => format!("失败：{x}"),
+        };
+        rec(log, serde_json::to_value(&action).unwrap_or_default(), if result == "ok" { StepResult::Ok } else { StepResult::Blocked });
+        let mut item = json!({ "action": a_json(&a), "selector": selector, "result": result, "screenSummary": a.observation, "package": package });
+        if matches!(a.kind.as_str(), "tap" | "long_press" | "input") {
+            item["tapped"] = json!(tapped);
+        }
+        e.history.push(item);
+        e.steps.push(step_label);
+        save(store, e)?;
+        changed(e);
+        tokio::time::sleep(if a.kind == "launch" { opts.launch_wait } else { opts.settle }).await;
+    }
+    e.status = "failed".into();
+    e.error = Some("步数用完了，还没办完".into());
+    say(store, e, &format!("做了 {} 步还没办完，先停下了。可以换个说法再交代一次。", e.steps.len()), "failed", json!({}))?;
+    Ok(Pause::Over)
+}
+
+fn a_json(a: &ModelAction) -> Value {
+    json!({ "kind": a.kind, "node": a.node, "dir": a.dir, "text": a.text, "package": a.package })
+}
+
+fn stopped(store: &Store, e: &mut Errand) -> Result<Pause> {
+    close_asks(store, e)?;
+    e.status = "stopped".into();
+    e.question = None;
+    say(store, e, &format!("好，停下了（做了 {} 步）。", e.steps.len()), "stopped", json!({}))?;
+    Ok(Pause::Over)
+}
+
+/// Ask the user in the thread and wait. `None`: answered, go on. `Some`: stopped or let go.
+async fn ask<P: Phone>(
+    store: &Store,
+    ctl: &Ctl,
+    gw: &Gateway<P>,
+    e: &mut Errand,
+    opts: &Opts,
+    q: Value,
+    changed: &(dyn Fn(&Errand) + Send + Sync),
+) -> Result<Option<Pause>> {
+    e.status = "asking".into();
+    e.question = Some(q.clone());
+    say(store, e, q["text"].as_str().unwrap_or("？"), "ask", json!({ "options": q["options"] }))?;
+    save(store, e)?;
+    changed(e);
+    match wait_user(ctl, gw.takeover(), opts.wait_user, false).await {
+        Wait::Answered(a) => {
+            take_answer(e, &a);
+            save(store, e)?;
+            changed(e);
+            Ok(None)
+        }
+        Wait::Stopped => stopped(store, e).map(Some),
+        Wait::TimedOut | Wait::Released => Ok(Some(Pause::LetGo)),
+    }
+}
+
+/// Something only the user may do on the phone. Opens a「需要你」and waits for the phone to be
+/// handed back, or the user saying it is done.
+#[allow(clippy::too_many_arguments)]
+async fn need_you<P: Phone>(
+    store: &Store,
+    gw: &Gateway<P>,
+    ctl: &Ctl,
+    e: &mut Errand,
+    log: &RunLog<'_>,
+    opts: &Opts,
+    kind: AskKind,
+    text: &str,
+    changed: &(dyn Fn(&Errand) + Send + Sync),
+) -> Result<Option<Pause>> {
+    let ask_id = log.ask(&e.phone_id, kind, &format!("交代的事要你处理：{}", clip(&e.goal, 20)), text)?;
+    e.status = "need_you".into();
+    e.question = Some(json!({ "kind": "need_you", "text": text, "askKind": kind.as_str(), "askId": ask_id }));
+    say(store, e, text, "need_you", json!({ "askKind": kind.as_str() }))?;
+    save(store, e)?;
+    changed(e);
+    match wait_user(ctl, gw.takeover(), opts.wait_user, true).await {
+        Wait::Answered(a) => {
+            close_asks(store, e)?;
+            take_answer(e, &a);
+        }
+        Wait::Released => {
+            close_asks(store, e)?;
+            take_answer(e, "交还了手机");
+        }
+        Wait::Stopped => return stopped(store, e).map(Some),
+        Wait::TimedOut => return Ok(Some(Pause::LetGo)),
+    }
+    gw.resolve_human_only();
+    save(store, e)?;
+    changed(e);
+    Ok(None)
+}
+
+/// The user took the phone over mid-way: wait for it to come back.
+async fn paused<P: Phone>(
+    store: &Store,
+    gw: &Gateway<P>,
+    ctl: &Ctl,
+    e: &mut Errand,
+    opts: &Opts,
+    changed: &(dyn Fn(&Errand) + Send + Sync),
+) -> Result<Option<Pause>> {
+    e.status = "paused".into();
+    save(store, e)?;
+    changed(e);
+    let deadline = Instant::now() + opts.wait_user;
+    while gw.takeover().is_held() {
+        if ctl.stop.load(Ordering::SeqCst) {
+            return stopped(store, e).map(Some);
+        }
+        if Instant::now() >= deadline {
+            return Ok(Some(Pause::LetGo));
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(300), ctl.notify.notified()).await;
+    }
+    // Whatever the user did may have dealt with a login screen too.
+    gw.resolve_human_only();
+    e.status = "running".into();
+    e.history.push(json!({ "action": { "kind": "takeover" }, "result": "用户接管过手机，现在交还了；屏幕可能变了，先看清楚" }));
+    save(store, e)?;
+    changed(e);
+    Ok(None)
+}
+
+// ---- 存成技能 ----
+
+/// The app most steps happened in (or the one the task named).
+fn main_app(e: &Errand) -> Option<String> {
+    let mut n: HashMap<String, usize> = HashMap::new();
+    for h in &e.history {
+        if let Some(p) = h["package"].as_str().filter(|p| !crate::teach::is_launcher(p)) {
+            *n.entry(p.to_string()).or_default() += 1;
+        }
+    }
+    n.into_iter().max_by_key(|(_, c)| *c).map(|(p, _)| p).or_else(|| e.app.clone())
+}
+
+/// Give a drafted skill its real id and title, and a first comment line saying what it does
+/// (the skill list shows it).
+fn finish_yaml(yaml: &str, id: &str, title: &str, goal: &str) -> String {
+    let mut out = vec![format!("# {}（在对话里交代、Loop 自己做成后存下的）", clip(goal.lines().next().unwrap_or_default(), 60))];
+    let mut has_id = false;
+    for line in yaml.lines() {
+        if line.starts_with('#') && out.len() == 1 && !has_id {
+            continue;
+        } else if line.starts_with("id:") {
+            out.push(format!("id: {id}"));
+            out.push(format!("title: {}", crate::teach::scalar(title)));
+            has_id = true;
+        } else if line.starts_with("title:") {
+            continue;
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !has_id {
+        out.insert(1, format!("title: {}", crate::teach::scalar(title)));
+        out.insert(1, format!("id: {id}"));
+    }
+    out.join("\n") + "\n"
+}
+
+/// How many drafts (the first and its fixes) a skill gets before giving up.
+const DRAFTS: usize = 3;
+
+/// Write the way a finished errand was done as a skill (`mine.<name>`) and save it with the
+/// user's own skills. The model drafts it from the steps that worked; the draft is then tried
+/// once on the phone (`gw`, which the caller holds) and only saved when it runs through. A draft
+/// that does not parse or fails its trial goes back to the model with what went wrong (and the
+/// screen it failed on), up to [`DRAFTS`] times. Skills that press submit buttons are not tried
+/// (that would send / publish again): they are saved after the parse check.
+pub async fn draft_skill<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gateway<P>, id: &str) -> Result<Skill> {
+    let mut e = get(store, id)?;
+    if e.status != "done" {
+        bail!("这件事还没做完，存不了技能");
+    }
+    if let Some(s) = &e.skill_id {
+        bail!("已经存成技能了（{s}）");
+    }
+    let app = main_app(&e).ok_or_else(|| anyhow!("不知道这件事是在哪个 App 里做的"))?;
+    let skill_id = format!("mine.{}", crate::teach::new_name());
+    let mut previous: Option<(String, String)> = None;
+    for attempt in 0..DRAFTS {
+        let mut req = json!({ "goal": e.goal, "app": app, "history": e.history, "result": e.result.clone().unwrap_or_default() });
+        if let Some((y, err)) = &previous {
+            req["previous"] = json!(y);
+            req["error"] = json!(err);
+        }
+        let t0 = Instant::now();
+        let r = agent.call("errand_skill", req).await?;
+        if let Some(model) = r["model"].as_str() {
+            let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
+            record_call(store, None, e.run_id.as_deref(), None, "errand_skill", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64)?;
+        }
+        let title = r["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| clip(&e.goal, 10));
+        let yaml = finish_yaml(r["yaml"].as_str().unwrap_or_default(), &skill_id, &title, &e.goal);
+        let skill = match Skill::parse(&yaml) {
+            Ok(s) => s,
+            Err(err) => {
+                log::warn!("errand skill draft {attempt} does not parse: {err:#}");
+                previous = Some((yaml, format!("脚本格式不对：{err:#}")));
+                continue;
+            }
+        };
+        if skill.commits.is_empty() {
+            if let Err(why) = trial(store, agent, gw, &e, &skill).await? {
+                log::warn!("errand skill draft {attempt} failed its trial: {why}");
+                previous = Some((yaml, why));
+                continue;
+            }
+        }
+        let skill = crate::teach::save(&yaml)?;
+        e.skill_id = Some(skill.id.clone());
+        e.skill_title = Some(skill.title.clone());
+        save(store, &e)?;
+        return Ok(skill);
+    }
+    bail!("写了 {DRAFTS} 稿都没能在手机上跑通，先不存。最后一次：{}", previous.map(|(_, e)| clip(&e, 200)).unwrap_or_default())
+}
+
+/// Run a drafted skill once. `Err(why)` (inside Ok) says what to fix, with the screen it was on.
+async fn trial<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gateway<P>, e: &Errand, skill: &Skill) -> Result<std::result::Result<(), String>> {
+    use crate::runtime::{Outcome, RunOptions, Runtime};
+    let log = RunLog::start(store, NewRun { phone_id: &e.phone_id, account_id: None, job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 }, None)?;
+    let opts = RunOptions { phone_id: e.phone_id.clone(), ..Default::default() };
+    let out = Runtime::new(gw, agent, log, skill, opts).run().await;
+    let screen = || async {
+        match gw.observe(ObserveMode::Tree).await {
+            Ok(o) => o.tree.map(|t| clip(&t.to_lines(), 6000)).unwrap_or_default(),
+            Err(x) => format!("（看不到屏幕：{x}）"),
+        }
+    };
+    Ok(match out {
+        Outcome::Done { result } if !empty_result(&result) => Ok(()),
+        Outcome::Done { result } => Err(format!("试跑跑完了，但什么都没读到（结果 {result}）。跑完时的屏幕：\n{}", screen().await)),
+        Outcome::Failed { step, reason } => Err(format!("试跑在 {step} 失败：{reason}。失败时的屏幕：\n{}", screen().await)),
+        Outcome::Waiting { reason, .. } => Err(format!("试跑遇到要用户处理的页面：{reason}")),
+        Outcome::Interrupted | Outcome::Yielded { .. } => Err("试跑被打断了".into()),
+    })
+}
+
+/// A result whose lists are all empty: the skill ran but found nothing.
+fn empty_result(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => {
+            let lists: Vec<&Value> = m.values().filter(|x| x.is_array()).collect();
+            !lists.is_empty() && lists.iter().all(|x| x.as_array().is_some_and(|a| a.is_empty()))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

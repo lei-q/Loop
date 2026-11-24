@@ -37,7 +37,6 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         .collect();
     json!({
         "path": path.display().to_string(),
-        "usdCny": s.usd_cny,
         "caps": caps,
         "providers": providers,
         "catalog": catalog,
@@ -120,19 +119,6 @@ pub fn loop_save_model(state: State<'_, AppState>, cap: String, route: Route, pr
         },
     );
     s.models.insert(cap, Route { model: route.model.trim().into(), ..route });
-    settings::save(&path, &s).map_err(e)?;
-    Ok(view(&s, &path))
-}
-
-/// USD → CNY rate for prices listed in dollars.
-#[tauri::command]
-pub fn loop_set_usd_cny(state: State<'_, AppState>, rate: f64) -> R<Value> {
-    if !(rate.is_finite() && rate > 0.0 && rate < 100.0) {
-        return Err("汇率不对".into());
-    }
-    let path = state.engine.paths.settings.clone();
-    let mut s = state.engine.settings();
-    s.usd_cny = rate;
     settings::save(&path, &s).map_err(e)?;
     Ok(view(&s, &path))
 }

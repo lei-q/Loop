@@ -47,7 +47,21 @@ export interface LiveView { accountId: string; handle: string; phoneId: string; 
 export interface PostRow { accountId: string; handle: string; title: string; likes: number | null; comments: number | null; saves: number | null; saveRatio: number | null; vsUsual: number | null; delta: number | null; readAt: number; brief: string | null; publishedAt: number | null }
 export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
-export interface ChatAction { kind: "assign" | "open"; skillId: string | null; accountId: string | null; schedule: string | null; page: string | null; label: string; done?: boolean }
+export interface ChatAction {
+  kind: "assign" | "open" | "do" | "errand"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  /** do: a task card (交代一件事); errandId once started */
+  goal?: string | null; phoneId?: string | null; app?: string | null; allow?: string[] | null; errandId?: string;
+  /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
+  stage?: "ask" | "need_you" | "done" | "failed" | "stopped"; options?: string[] | null; askKind?: string;
+}
+/** 交代一件事 being done on a phone (loop-core errand.rs). */
+export interface Errand {
+  id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null; allow: string[];
+  status: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped";
+  steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string } | null;
+  result: string | null; error: string | null; runId: string | null; costCny: number;
+  skillId: string | null; skillTitle: string | null; createdAt: number; endedAt: number | null;
+}
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
 export interface ChatChange { kind: "persona" | "memory_add" | "memory_delete"; accountId: string; handle: string; label: string; before: any; after: any; memoryId?: string; undone?: boolean }
@@ -100,7 +114,7 @@ export interface CapView { id: string; label: string; hint: string; vision: bool
 export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string; /** Loop 官方: the account whose key this is (not editable). */ managedBy?: string | null }
 export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
 export interface SettingsView {
-  path: string; usdCny: number; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
+  path: string; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
   vmaos: { configured: boolean; accessKey: string };
 }
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
@@ -135,7 +149,6 @@ export const loop = {
   settings: () => invoke<SettingsView>("loop_settings"),
   saveModel: (cap: string, route: RouteCfg, provider: { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }) =>
     invoke<SettingsView>("loop_save_model", { cap, route, provider }),
-  setUsdCny: (rate: number) => invoke<SettingsView>("loop_set_usd_cny", { rate }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
   adbState: () => invoke<AdbState>("loop_adb_state"),
   adbCheck: () => invoke<AdbState>("loop_adb_check"),
@@ -168,6 +181,12 @@ export const loop = {
       threadId, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
     }),
   chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
+  errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
+  errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
+  errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
+  errandContinue: (id: string) => invoke("loop_errand_continue", { id }),
+  errandStop: (id: string) => invoke("loop_errand_stop", { id }),
+  errandSaveSkill: (id: string, messageId?: string) => invoke<{ id: string; title: string }>("loop_errand_save_skill", { id, messageId }),
   renamePhone: (phoneId: string, name: string) => invoke("loop_rename_phone", { phoneId, name }),
   renameAccount: (accountId: string, handle: string) => invoke("loop_rename_account", { accountId, handle }),
   footprint: (kind: "phone" | "account", id: string) => invoke<Footprint>("loop_footprint", { kind, id }),
@@ -284,6 +303,12 @@ export interface Credits { totalMicro: number; giftMicro: number; purchaseMicro:
 export interface CreditEntry { entryId: string; amountMicro: number; direction: "credit" | "debit" | "writeoff"; kind: string; reason: string; occurredAt: string; appId: string }
 export interface Order { id: string; outTradeNo: string; credits: number; amountYuan: number; channel: string; status: "pending" | "paid" | "closed"; expiresAt: string; paidAt: string | null; createdAt: string }
 export const credits = (micro: number | null | undefined) => (micro == null ? "—" : (micro / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: micro % 1_000_000 === 0 ? 0 : 2 }));
+
+/** Every change of a 交代的事 (each step, question, end). */
+export function onErrand(fn: (e: Errand) => void): () => void {
+  const un = listen<Errand>("loop://errand", (ev) => fn(ev.payload));
+  return () => { un.then((u) => u()); };
+}
 
 /** Re-run `fn` whenever the engine reports a change (and every `ms` as a fallback). */
 export function onChanged(fn: () => void, ms = 15000): () => void {

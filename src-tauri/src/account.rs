@@ -581,7 +581,7 @@ impl Account {
             }
             Err(e) => log::warn!("account /consumer/me: {e:#}"),
         }
-        self.ensure_key().await;
+        self.ensure_key(false).await;
     }
 
     // ---- model key ----
@@ -589,10 +589,14 @@ impl Account {
     /// Make sure the Loop 官方 provider has this account's key. A personal account has exactly
     /// one key (ADR 0004): `/app/llm-keys` returns the same one every time — no 409, and no
     /// per-device keys to recover — so a lost copy is simply fetched again.
-    pub async fn ensure_key(&self) {
+    ///
+    /// `force`: fetch it again even when there is one (the gateway refused it: rotated in the
+    /// account center, revoked). Loop only ever uses this main key, never the user's member keys
+    /// (named keys made in the account center for scripts or other people).
+    pub async fn ensure_key(&self, force: bool) {
         let user = self.saved.lock().unwrap().username.clone();
         let app = source_app(&self.app_id.lock().unwrap());
-        let have = loop_core::settings::load(&self.settings).ok().and_then(|s| s.providers.get("loop").cloned());
+        let have = if force { None } else { loop_core::settings::load(&self.settings).ok().and_then(|s| s.providers.get("loop").cloned()) };
         if let Some(p) = &have {
             if p.extra.get("managedBy").and_then(|v| v.as_str()) == Some(user.as_str()) && !p.api_key.is_empty() {
                 self.stamp_app(&app);
@@ -697,11 +701,6 @@ impl Account {
 
     // ---- 积分 ----
 
-    fn app_q(&self) -> String {
-        let a = self.app_id.lock().unwrap().clone();
-        if a.is_empty() { String::new() } else { format!("appId={}", urlencode(&a)) }
-    }
-
     pub async fn balance(&self) -> Result<Value> {
         let b = self.call(reqwest::Method::GET, "/app/entitlements/balance", None, None).await?;
         if b["totalMicro"].as_i64().unwrap_or(0) > 2_000_000 {
@@ -710,9 +709,9 @@ impl Account {
         Ok(b)
     }
 
+    /// The whole account's 积分流水 (one pool for every app; not filtered by app).
     pub async fn ledger(&self, limit: u32) -> Result<Value> {
-        let q = self.app_q();
-        self.call(reqwest::Method::GET, &format!("/consumer/entitlements/ledger?limit={limit}{}{q}", if q.is_empty() { "" } else { "&" }), None, None).await
+        self.call(reqwest::Method::GET, &format!("/consumer/entitlements/ledger?limit={limit}"), None, None).await
     }
 
     /// 签到 is a campaign operations switch on (default off): `checkin.enabled` of the entitlements.
@@ -756,20 +755,22 @@ impl Account {
         self.call(reqwest::Method::POST, &format!("/consumer/recharge/orders/{id}/close"), Some(json!({})), None).await.map(|_| ())
     }
 
+    /// The account's recharge orders (all apps: one pool).
     pub async fn orders(&self) -> Result<Value> {
-        let q = self.app_q();
-        self.call(reqwest::Method::GET, &format!("/consumer/recharge/orders?limit=20{}{q}", if q.is_empty() { "" } else { "&" }), None, None).await
+        self.call(reqwest::Method::GET, "/consumer/recharge/orders?limit=20", None, None).await
     }
-}
-
-fn urlencode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// A payment link as a QR code (SVG, dark on light, sized by the UI).
 pub fn qr_svg(data: &str) -> Result<String> {
     let code = qrcode::QrCode::new(data.as_bytes()).context("二维码生成失败")?;
     Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(200, 200).quiet_zone(true).build())
+}
+
+/// Is this model error the gateway refusing the key itself (401: rotated, revoked, wrong)?
+pub fn is_key_refused(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("401") || e.contains("authentication error") || e.contains("invalid api key") || e.contains("invalid proxy server token") || e.contains("unauthorized")
 }
 
 /// Is this model error the gateway refusing for lack of credits (LiteLLM budget exceeded)?
@@ -780,6 +781,13 @@ pub fn is_out_of_credits(err: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_key_is_told_apart_from_running_out_of_credits() {
+        assert!(is_key_refused("Authentication Error, Invalid proxy server token passed. Received API Key = sk-...abcd"));
+        assert!(is_key_refused("Unauthorized (401)"));
+        assert!(!is_key_refused("Budget has been exceeded! Current cost: 3.2"));
+    }
 
     #[test]
     fn pkce_is_s256() {

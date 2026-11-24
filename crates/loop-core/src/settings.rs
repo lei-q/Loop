@@ -17,7 +17,7 @@ pub const CAPS: [(&str, &str, &str, bool); 5] = [
     ("reply", "写回复", "回评论、判断哪些评论要你来回", false),
     ("caption", "写文案", "发布笔记的标题和正文", false),
     ("chat", "对话", "在「对话」里回答你、帮你交代事情", false),
-    ("explore", "探索新技能", "在手机上试走，写出新技能的草稿", true),
+    ("explore", "在手机上干活", "替你在手机上办对话里交代的事，做完写成技能；也用来探索新技能", true),
 ];
 
 /// CNY per million tokens.
@@ -87,7 +87,8 @@ pub struct Settings {
     pub models: BTreeMap<String, Route>,
     pub vmaos: Vmaos,
     pub adb: Adb,
-    /// USD → CNY for prices listed in dollars (Loop 官方, OpenAI…).
+    /// USD → CNY for prices listed in dollars (Loop 官方, OpenAI…), used only to estimate spend
+    /// in yuan. Internal: no page shows or edits it.
     pub usd_cny: f64,
     #[serde(flatten)]
     pub extra: Map<String, Value>,

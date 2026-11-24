@@ -133,9 +133,9 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
         {(a.outOfCredits || low) && <div className="down acct-key">{a.outOfCredits ? "积分不足，用 Loop 官方的模型调用被拒绝了。" : "积分快用完了。"}充值后自动恢复。</div>}
       </div>
       <div className="acct-bal">
-        <span>积分余额</span>
+        <span>积分余额（账户通用）</span>
         <b>{c ? credits(c.totalMicro) : cErr ? "—" : "…"}</b>
-        <small>{c ? `充值 ${credits(c.purchaseMicro)} · 赠送 ${credits(c.giftMicro)}${c.expiringSoonMicro ? ` · ${credits(c.expiringSoonMicro)} 即将过期` : ""}` : cErr ?? ""}</small>
+        <small>{c ? (c.expiringSoonMicro ? `${credits(c.expiringSoonMicro)} 即将过期` : "Callfans 旗下产品共用") : cErr ?? ""}</small>
       </div>
       <div className="acct-acts">
         <button className="btn pri" onClick={() => openSheet("recharge")}>充值</button>
@@ -251,7 +251,7 @@ function CreditHistory({ ctx }: { ctx: Ctx }) {
           </tbody>
         </table>
       )}
-      <div className="src">积分由 Loop 账号中心记账和扣减，这里只读。</div>
+      <div className="src">积分由 Callfans 账号中心记账和扣减，这里只读；流水和订单是整个账户的（各产品共用一个积分池）。</div>
     </>
   );
 }

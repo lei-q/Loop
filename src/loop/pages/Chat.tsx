@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ago, AiSkill, ChatAction, ChatChange, fans, hhmm, loop, Mention, MessageMeta, MessageView, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { ago, AiSkill, ChatAction, ChatChange, Errand, fans, hhmm, loop, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
@@ -27,6 +27,17 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
 
   const loadThreads = () => loop.threads().then(setThreads).catch(() => {});
   useEffect(() => { loadThreads(); }, [tick]);
+  // 交代的事 in this thread: their progress shows on the task cards, live.
+  const [errands, setErrands] = useState<Errand[]>([]);
+  useEffect(() => {
+    if (!sel || sel === TODAY) { setErrands([]); return; }
+    loop.errands(sel).then(setErrands).catch(() => setErrands([]));
+    return onErrand((x) => {
+      if (x.threadId !== sel) return;
+      setErrands((xs) => (xs.some((y) => y.id === x.id) ? xs.map((y) => (y.id === x.id ? x : y)) : [...xs, x]));
+      reload(sel);
+    });
+  }, [sel, tick]);
   useEffect(() => { setChatVisible(true); if (sel && sel !== TODAY) reload(sel); return () => setChatVisible(false); }, []);
   useEffect(() => { box.current?.scrollTo({ top: sel === TODAY ? 0 : 1e6 }); }, [msgs.length, waiting.length, sel]);
   useEffect(() => { if (st.error) { ctx.toast(st.error, true); clearError(); } }, [st.error]);
@@ -119,7 +130,12 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
                 {m.role === "loop" && m.steps && m.steps.length > 0 && <Steps steps={m.steps} />}
                 {m.role === "user" ? m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}><Mentioned text={l} names={m.meta?.mentions ?? []} /></p>) : <Markdown text={m.text} names={atNames} />}
                 {m.role === "loop" && m.changes && m.changes.length > 0 && <Changes ctx={ctx} m={m} onUndone={() => reload(sel)} />}
-                {m.action && <ActionBtn a={m.action} onClick={() => act(m)} />}
+                {m.action?.kind === "do" ? (
+                  <TaskCard ctx={ctx} m={m} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }}
+                    onEdit={() => { setDraft("改一下："); setTimeout(() => input.current?.focus(), 30); }} />
+                ) : m.action?.kind === "errand" ? (
+                  <ErrandReply ctx={ctx} m={m} msgs={msgs} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }} />
+                ) : m.action && <ActionBtn a={m.action} onClick={() => act(m)} />}
               </div>
             </div>
           ))}
@@ -384,7 +400,7 @@ function Composer({ ctx, data, input, text, send }: {
 }
 
 function ActionBtn({ a, onClick }: { a: ChatAction; onClick: () => void }) {
-  if (a.done) return <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已交给 Loop</span>;
+  if (a.done) return a.kind === "assign" ? <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已交给 Loop</span> : null;
   const label = a.label || (a.kind === "assign" ? `交给 Loop · ${skillTitle(a.skillId ?? "")}` : "去看看");
   return (
     <div style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center" }}>
@@ -392,6 +408,110 @@ function ActionBtn({ a, onClick }: { a: ChatAction; onClick: () => void }) {
       {a.kind === "assign" && a.schedule && <span className="dim" style={{ fontSize: 12 }}>{schedText(a.schedule)}</span>}
     </div>
   );
+}
+
+const ERRAND_STATUS: Record<Errand["status"], string> = {
+  running: "正在手机上做", asking: "等你回答", need_you: "等你处理", paused: "你接管了手机，交还后接着做",
+  done: "做完了", failed: "没办成", stopped: "停下了",
+};
+
+/**
+ * 交代一件事: the task Loop will do on a phone. 开始 starts it; then the card shows what it is
+ * doing, step by step, with 停止 / 接着做 and the trace.
+ */
+function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageView; errand?: Errand; onChange: () => void; onEdit: () => void }) {
+  const a = m.action!;
+  const [busy, setBusy] = useState(false);
+  const [all, setAll] = useState(false);
+  const phone = ctx.phones.find((p) => p.id === a.phoneId);
+  const run = (f: () => Promise<unknown>) => async () => {
+    setBusy(true);
+    try { await f(); onChange(); } catch (e) { ctx.toast(String(e), true); } finally { setBusy(false); }
+  };
+  const live = errand && !["done", "failed", "stopped"].includes(errand.status);
+  const steps = errand?.steps ?? [];
+  const shown = all ? steps : steps.slice(-5);
+  return (
+    <div className="ncard task" data-testid="task-card">
+      <div className="tx">
+        <div className="h"><span className={`pd ${live ? "or" : ""}`} />交代给 Loop · {phone?.name ?? "手机"}{errand && <span className="task-st">{ERRAND_STATUS[errand.status]}</span>}</div>
+        <h4>{a.goal}</h4>
+        {(a.allow?.length ?? 0) > 0 && <p className="task-allow">会直接点：{a.allow!.join("、")}（你交代里说了的）；别的收不回的按钮先问你</p>}
+        {!errand && !a.errandId && <p className="dim" style={{ fontSize: 12 }}>点开始后 Loop 会占用这部手机，正在跑的事先让一让；缺什么会在这里问你。</p>}
+        {!errand && !a.errandId && (
+          <div className="acts">
+            <button className="btn sm pri" disabled={busy} onClick={run(() => loop.errandStart(m.id))}>开始</button>
+            <button className="btn sm gh" onClick={onEdit}>改一下</button>
+          </div>
+        )}
+        {errand && (
+          <>
+            {steps.length > 0 && (
+              <div className="task-steps">
+                {steps.length > 5 && !all && <button className="lnk" onClick={() => setAll(true)}>前面还有 {steps.length - 5} 步</button>}
+                {shown.map((x, i) => <span key={i} className="task-step">{x}</span>)}
+                {live && errand.status === "running" && <span className="typing"><i /><i /><i /></span>}
+              </div>
+            )}
+            {errand.error && errand.status !== "done" && <p className="task-err">{errand.error}</p>}
+            <div className="acts">
+              {live && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
+              {(errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
+              {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}
+              {errand.runId && <button className="btn sm gh" onClick={() => ctx.trace(errand.runId!)}>每一步</button>}
+              <span className="sp" />
+              <span className="dim mono" style={{ fontSize: 11, alignSelf: "center" }}>{steps.length} 步 · ¥{errand.costCny.toFixed(2)}</span>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Loop's messages while doing a task: a question (answers to pick, or just type in the box), a
+ * screen only you may handle (接管 / 好了，继续), the result (存成技能?).
+ */
+function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageView; msgs: MessageView[]; errand?: Errand; onChange: () => void }) {
+  const a = m.action!;
+  const [busy, setBusy] = useState(false);
+  if (!errand) return null;
+  // Only the latest message of the task takes answers.
+  const latest = [...msgs].reverse().find((x) => x.action?.kind === "errand" && x.action.errandId === errand.id)?.id === m.id;
+  const run = (f: () => Promise<unknown>) => async () => {
+    setBusy(true);
+    try { await f(); onChange(); } catch (e) { ctx.toast(String(e), true); } finally { setBusy(false); }
+  };
+  if (a.stage === "ask" && latest && errand.status === "asking") {
+    return (
+      <div className="acts errand-acts">
+        {(a.options ?? []).map((o) => <button key={o} className="btn sm" disabled={busy} onClick={run(() => loop.errandAnswer(errand.id, o))}>{o}</button>)}
+        <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>{a.options?.length ? "或者" : ""}直接在下面回复</span>
+      </div>
+    );
+  }
+  if (a.stage === "need_you" && latest && errand.status === "need_you") {
+    const login = a.askKind === "login";
+    return (
+      <div className="acts errand-acts">
+        <button className="btn sm or" onClick={async () => { try { await loop.takeover(errand.phoneId, true); ctx.pip(errand.phoneId); } catch (e) { ctx.toast(String(e), true); } }}>{login ? "去登录" : "我来处理"}</button>
+        <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>好了，继续</button>
+        <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>处理完交还手机，Loop 会接着做</span>
+      </div>
+    );
+  }
+  if (a.stage === "done") {
+    if (errand.skillId) return <span className="st ok" style={{ display: "inline-block", marginTop: 6 }}>✓ 已存成技能「{errand.skillTitle}」</span>;
+    if (a.done) return null;
+    return (
+      <div className="acts errand-acts">
+        <button className="btn sm pri" disabled={busy} onClick={run(async () => { const k = await loop.errandSaveSkill(errand.id, m.id); ctx.toast(`存好了：「${k.title}」`); ctx.refresh(); })}>{busy ? "正在写技能、在手机上试跑…" : "存成技能"}</button>
+        <button className="btn sm gh" disabled={busy} onClick={run(() => loop.actionDone(m.id))}>不用</button>
+      </div>
+    );
+  }
+  return null;
 }
 
 /** The pinned「今日」thread: the morning brief built from today's facts. */

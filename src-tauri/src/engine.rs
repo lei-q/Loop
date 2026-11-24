@@ -19,6 +19,8 @@ pub struct AgentSlot {
     store: Arc<Store>,
     /// When a model call was last refused for lack of Loop 官方 credits (ms; 0 = not since).
     credits_out: std::sync::atomic::AtomicI64,
+    /// When the gateway last refused the model key (401): the account fetches its key again.
+    key_refused: std::sync::atomic::AtomicI64,
     /// A call found the model process dead: wake the watchdog to restart it now.
     wake: tokio::sync::Notify,
 }
@@ -27,11 +29,11 @@ pub struct AgentSlot {
 pub const BUDGET_TZ_MIN: i64 = 480;
 
 /// Requests that make a model call (and so spend).
-const SPENDING: &[&str] = &["triage", "reply", "caption", "chat", "explore_step", "extract", "classify_sensitive", "summary"];
+const SPENDING: &[&str] = &["triage", "reply", "caption", "chat", "explore_step", "errand_step", "errand_skill", "extract", "classify_sensitive", "summary"];
 
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
-        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default(), wake: tokio::sync::Notify::new() }
+        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default(), key_refused: Default::default(), wake: tokio::sync::Notify::new() }
     }
     pub fn credits_out_at(&self) -> i64 {
         self.credits_out.load(std::sync::atomic::Ordering::Relaxed)
@@ -39,10 +41,20 @@ impl AgentSlot {
     pub fn clear_credits_out(&self) {
         self.credits_out.store(0, std::sync::atomic::Ordering::Relaxed);
     }
+    pub fn key_refused_at(&self) -> i64 {
+        self.key_refused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn clear_key_refused(&self) {
+        self.key_refused.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     fn note<T>(&self, r: &anyhow::Result<T>) {
         if let Err(e) = r {
-            if crate::account::is_out_of_credits(&format!("{e:#}")) {
+            let m = format!("{e:#}");
+            if crate::account::is_out_of_credits(&m) {
                 self.credits_out.store(loop_core::runlog::now_ms(), std::sync::atomic::Ordering::Relaxed);
+            }
+            if crate::account::is_key_refused(&m) {
+                self.key_refused.store(loop_core::runlog::now_ms(), std::sync::atomic::Ordering::Relaxed);
             }
         }
     }
@@ -220,6 +232,10 @@ impl Engine {
         let agent = Arc::new(AgentSlot::new(store.clone()));
         prune_runs(&paths.runs, 14);
         let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: Some(paths.runs.clone()), ..Default::default() };
+        // 交代的事 that were going when Loop quit are stopped (their card offers 接着做).
+        if let Err(e) = loop_core::errand::recover(&store) {
+            log::warn!("errand recover: {e:#}");
+        }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept });
