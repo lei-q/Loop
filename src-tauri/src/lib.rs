@@ -186,6 +186,8 @@ pub fn run() {
             loop_cmds::loop_run_job,
             loop_cmds::loop_delete_memory,
             loop_cmds::loop_add_memory,
+            loop_cmds::loop_open_skills_dir,
+            settings_cmds::loop_set_harness,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,
             memory_cmds::loop_memory_update,

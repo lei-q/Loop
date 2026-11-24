@@ -39,7 +39,7 @@ pub struct Change {
 }
 
 /// The tools, for the model's instructions and for checking names.
-pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall"];
+pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall", "skill"];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
 pub fn schedule_text(s: &str) -> String {
@@ -295,7 +295,7 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
         "cannotDoYet": [
             "在电脑上执行命令或脚本",
             "用浏览器打开需要登录的网页",
-            "接入用户自己的工具（MCP）或自己添加的对话技能",
+            "接入用户自己的工具（MCP）",
             "操作没连上的手机",
         ],
         "never": ["输入验证码、登录、付款、人脸验证：永远由用户本人完成"],
@@ -460,6 +460,14 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             Ok(json!({ "ok": true, "change": c }))
         }
         "remember_about_user" => remember_about_user(store, args),
+        "skill" => {
+            let id = s(args, "id").ok_or_else(|| anyhow!("id 不能为空"))?;
+            let all = crate::chat::ai_skills(skills_dir, true);
+            let k = all.iter().find(|k| k.id == id || k.name == id).ok_or_else(|| {
+                anyhow!("没有这个技能：{id}（有：{}）", all.iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、"))
+            })?;
+            Ok(json!({ "id": k.id, "name": k.name, "instructions": k.instructions, "tools": k.tools }))
+        }
         "recall" => {
             let q = s(args, "query").ok_or_else(|| anyhow!("query 不能为空"))?;
             let topics = crate::chat::recall(store, q, s(args, "_thread"), 6)?;

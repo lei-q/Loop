@@ -41,7 +41,23 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         "providers": providers,
         "catalog": catalog,
         "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
+        // Which loop runs the 对话 (the model process reads it on its next call): pi unless ai-sdk.
+        "harness": if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" },
     })
+}
+
+/// The 对话 engine: "pi" (pi-agent-core: streaming, tools for buttons, skills it loads itself)
+/// or "ai-sdk" (the earlier one). The model process picks it up on its next call.
+#[tauri::command]
+pub fn loop_set_harness(state: State<'_, AppState>, harness: String) -> R<Value> {
+    if !["pi", "ai-sdk"].contains(&harness.as_str()) {
+        return Err(format!("不认识的对话引擎：{harness}"));
+    }
+    let path = state.engine.paths.settings.clone();
+    let mut s = state.engine.settings();
+    s.extra.insert("harness".into(), Value::String(harness));
+    settings::save(&path, &s).map_err(e)?;
+    Ok(view(&s, &path))
 }
 
 #[tauri::command]

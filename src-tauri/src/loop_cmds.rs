@@ -536,6 +536,12 @@ pub async fn loop_chat(
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The page shows the answer as it is written (loop://chat-delta).
         "streamKey": stream_key,
+        // Every chat skill by name and when to use it: the model loads one with use_skill.
+        "skillCatalog": loop_core::chat::ai_skills(&engine.paths.skills, false)
+            .into_iter()
+            .filter(|k| !picked.iter().any(|p| p.id == k.id))
+            .map(|k| json!({ "id": k.id, "name": k.name, "description": k.description }))
+            .collect::<Vec<_>>(),
         // What gets remembered in this turn points back at its topic.
         "threadId": tid,
         // A long topic: what it was about before the messages the model sees.
@@ -573,6 +579,15 @@ pub async fn loop_chat(
         });
     }
     Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action, "changes": changes, "steps": steps }))
+}
+
+/// Open the user's chat skills folder (made with a README and an example the first time).
+#[tauri::command]
+pub fn loop_open_skills_dir(app: tauri::AppHandle) -> R<String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = loop_core::chat::ensure_user_ai_dir().map_err(e)?;
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|x| format!("打不开文件夹：{x}"))?;
+    Ok(dir.display().to_string())
 }
 
 /// Undo something Loop changed in a chat answer (人设, 记忆).

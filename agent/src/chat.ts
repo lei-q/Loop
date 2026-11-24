@@ -14,7 +14,7 @@ import { type Router, cost } from "./router";
 import { COMMIT_WORDS } from "./errand";
 import { webTools } from "./web";
 import { runAgent, type HarnessTool } from "./harness";
-import { notifyHost } from "./host";
+import { callHost, notifyHost } from "./host";
 import { type PiRoute, piRoute } from "./pi-models";
 
 /** A chat skill picked with「/」: extra instructions, maybe tools (see skills/ai/*.md). */
@@ -63,6 +63,8 @@ export interface ChatRequest {
   threadId?: string;
   /** A long topic: what it was about before the messages sent along. */
   threadSummary?: string | null;
+  /** Every chat skill not picked for this message: the model may load one (use_skill, pi only). */
+  skillCatalog?: { id: string; name: string; description: string }[];
 }
 
 const Action = z
@@ -463,8 +465,15 @@ export function setRetryBaseMs(ms: number) {
   retryBaseMs = ms;
 }
 
+/** The skills the model may load by itself, for the system prompt. */
+export function skillCatalogText(cat: { id: string; name: string; description: string }[]): string {
+  if (!cat.length) return "";
+  return `\n\n# 对话技能\n下面这些技能用户没有选，但你觉得这件事正好用得上时，先调用 use_skill 读它的说明，再照着做（一次最多用一个；用不上就别用）：\n${cat.map((k) => `- ${k.id}「${k.name}」：${k.description || "（没有描述）"}`).join("\n")}`;
+}
+
 export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "reply", host?: LoopHost, stream?: Stream, given?: PiRoute) {
-  const long = (req.aiSkills ?? []).length > 0;
+  const catalog = req.skillCatalog ?? [];
+  const long = (req.aiSkills ?? []).length > 0 || catalog.length > 0;
   const route = given ?? piRoute(router, cap, long ? 4000 : 2000);
   const turn: Turn = { steps: [], changes: [] };
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
@@ -482,6 +491,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
         return t.execute(args, { toolCallId: "", messages: [] });
       },
     }));
+  const late: HarnessTool[] = [];
   const tools: HarnessTool[] = [
     ...asTools(loopTools(turn, host, handle, turnContext(req))),
     ...asTools(webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]), webStep),
@@ -495,6 +505,29 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
         return { ok: true, note: "按钮会显示在你的回复下面。现在写给用户的回复，说清楚点按钮之后会发生什么。" };
       },
     },
+    ...(catalog.length
+      ? [
+          {
+            name: "use_skill",
+            description: "读一个对话技能的说明（id 从「对话技能」里选）。读到后照着它做；它要用的工具会在下一步可用。",
+            schema: z.object({ id: z.string() }),
+            execute: async ({ id }: { id: string }) => {
+              const ask = host ?? ((n: string, a: unknown) => callHost("tool", { name: n, args: a }));
+              let k: any;
+              try {
+                k = await ask("skill", { id });
+              } catch (e) {
+                return { error: (e as Error).message };
+              }
+              const label = `用技能「${k.name ?? id}」`;
+              if (!turn.steps.includes(label)) turn.steps.push(label);
+              const wanted = (k.tools ?? []).filter((t: string) => !tools.some((x) => x.name === t));
+              if (wanted.length) late.push(...asTools(webTools(wanted), webStep));
+              return { name: k.name, instructions: k.instructions, tools: k.tools ?? [] };
+            },
+          } as HarnessTool,
+        ]
+      : []),
     {
       name: "set_title",
       description: "给新话题起名（4–10 个字），只在话题的第一条消息时用。",
@@ -513,10 +546,11 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const prompt = [...contextLines(req), ...earlierSummary, "", "用户这条消息：", last?.text ?? ""].join("\n");
   const run = () =>
     runAgent({
-      system: buildChatSystem(req, CHAT_SYSTEM_PI),
+      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog),
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text })),
       prompt: { role: "user", text: prompt, images },
       tools,
+      lateTools: late,
       route,
       maxTurns: CHAT_STEPS,
       temperature: 0.5,

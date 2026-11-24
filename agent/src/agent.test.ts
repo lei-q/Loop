@@ -880,3 +880,65 @@ describe("topic summaries and recall", () => {
     expect(calls[0]).toEqual(["recall", { query: "养号", _thread: "thrX" }]);
   });
 });
+
+/** Tools a pi transcript has declared so far (system messages add / remove them). */
+const declared = (ctx: any): string[] => {
+  const names = new Set<string>();
+  for (const m of ctx.messages ?? []) {
+    if (m.role !== "system") continue;
+    for (const t of m.toolsAdded ?? []) names.add(t.name);
+    for (const t of m.toolsRemoved ?? []) names.delete(typeof t === "string" ? t : t.name);
+  }
+  return [...names];
+};
+
+describe("skills the model loads by itself", () => {
+  test("use_skill reads the instructions and its web tools are there from the next request", async () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+    const toolsSeen: string[][] = [];
+    let system = "";
+    core.setResponses([
+      (ctx: any) => {
+        toolsSeen.push(declared(ctx));
+        system = JSON.stringify(ctx.messages[0]);
+        return fauxAssistantMessage([fauxToolCall("use_skill", { id: "web-search" })], { stopReason: "toolUse" });
+      },
+      (ctx: any) => {
+        toolsSeen.push(declared(ctx));
+        return fauxAssistantMessage("查好了。");
+      },
+    ]);
+    const host = async (name: string, args: any) => {
+      expect([name, args]).toEqual(["skill", { id: "web-search" }]);
+      return { name: "网页搜索", instructions: "用 web_search 搜", tools: ["web_search", "fetch_page"] };
+    };
+    const r = await chatPi({} as any, { messages: [{ role: "user", text: "查一下小红书最新的规则" }], context: "", skills: [], accounts: [], skillCatalog: [{ id: "web-search", name: "网页搜索", description: "上网查最新的信息" }] }, "chat", host, undefined, route);
+    expect(system).toContain("web-search「网页搜索」：上网查最新的信息");
+    expect(toolsSeen[0]).toContain("use_skill");
+    expect(toolsSeen[0]).not.toContain("web_search");
+    expect(toolsSeen[1]).toEqual(expect.arrayContaining(["web_search", "fetch_page"]));
+    expect(r.steps).toContain("用技能「网页搜索」");
+    expect(r.text).toBe("查好了。");
+  });
+
+  test("no catalog, no use_skill", async () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+    let names: string[] = [];
+    core.setResponses([(ctx: any) => { names = declared(ctx); return fauxAssistantMessage("好"); }]);
+    await chatPi({} as any, { messages: [{ role: "user", text: "在吗" }], context: "", skills: [], accounts: [] }, "chat", async () => ({}), undefined, route);
+    expect(names).not.toContain("use_skill");
+  });
+});
+
+import { webTools } from "./web";
+
+describe("web tools per answer", () => {
+  test("searches and pages stop at the limit and say so", async () => {
+    const t: any = webTools(["web_search", "fetch_page"], { web_search: 0, fetch_page: 0 });
+    expect(await t.web_search.execute({ query: "x" }, {} as any)).toContain("不能再搜了");
+    expect(await t.fetch_page.execute({ url: "https://example.com" }, {} as any)).toContain("不能再打开了");
+    expect(t.web_search.description).toContain("最多搜 0 次");
+  });
+});

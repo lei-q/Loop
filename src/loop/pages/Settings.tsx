@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ago, CapView, loop, SettingsView } from "../api";
+import { AiSkill, ago, CapView, loop, SettingsView } from "../api";
 import { UpdateProgress, useUpdate } from "../ui/Update";
 import { AdbCard } from "../ui/Adb";
 import { ModelSheet } from "../ui/ModelSheet";
@@ -74,6 +74,14 @@ export function Settings({ ctx }: { ctx: Ctx }) {
         </div>
         {vision && <div className={`vision-test ${vision.ok ? "up" : "down"}`}>{vision.text}</div>}
         <div className="row2" style={{ marginTop: 10, fontSize: 12 }}>
+          <span className="dim">对话引擎</span>
+          <span className="seg seg-sm">
+            {([["pi", "pi（推荐）"], ["ai-sdk", "旧版"]] as const).map(([k, l]) => (
+              <button key={k} className={(st?.harness ?? "pi") === k ? "on" : ""} onClick={async () => {
+                try { setSt(await loop.setHarness(k)); ctx.toast(k === "pi" ? "对话改用 pi：边写边显示，技能会自己拿来用" : "对话改回旧版引擎"); } catch (e) { ctx.toast(String(e), true); }
+              }}>{l}</button>
+            ))}
+          </span>
           <span style={{ flex: 1 }} />
           <span className="dim">模型进程 {u?.agentRunning ? "运行中" : "未启动"}</span>
           <button className="btn sm gh" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重启" : "模型进程没起来", !ok); load(); }}>重启</button>
@@ -81,6 +89,7 @@ export function Settings({ ctx }: { ctx: Ctx }) {
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>
       {edit && st && <ModelSheet cap={edit} st={st} onSaved={(v) => { setSt(v); load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
+      <SkillsCard toast={ctx.toast} />
       <AdbCard onOpen={() => ctx.adb()} />
       <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
         <h4 className="h4">云机（vmaos）<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>选填 · 只有用云手机才需要</span></h4>
@@ -123,3 +132,32 @@ export function Settings({ ctx }: { ctx: Ctx }) {
     </div>
   );
 }
+
+/** 对话技能: the bundled ones and the user's own (~/.loop/skills), and the folder to add them. */
+function SkillsCard({ toast }: { toast: (t: string, bad?: boolean) => void }) {
+  const [list, setList] = useState<AiSkill[]>([]);
+  const load = () => loop.chatSkills().then(setList).catch(() => setList([]));
+  useEffect(() => { load(); }, []);
+  const mine = list.filter((k) => k.source === "user");
+  return (
+    <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
+      <h4 className="h4">对话技能</h4>
+      <div className="caps">
+        {list.map((k) => (
+          <div key={k.id} className="cap" title={k.path}>
+            <div><div className="t">{k.icon} {k.name}</div><div className="d">{k.description || "（没有描述：Loop 不知道什么时候该用它）"}</div></div>
+            <div className="m"><div className="d">{k.source === "user" ? "你加的" : "内置"}{k.tools.length ? ` · 会用 ${k.tools.join("、")}` : ""}</div></div>
+          </div>
+        ))}
+      </div>
+      <div className="row2" style={{ marginTop: 10, fontSize: 12 }}>
+        <button className="btn sm" onClick={async () => { try { await loop.openSkillsDir(); } catch (e) { toast(String(e), true); } }}>打开技能文件夹</button>
+        <button className="btn sm gh" onClick={() => { load(); toast("刷新好了"); }}>刷新</button>
+        <span style={{ flex: 1 }} />
+        <span className="dim">{mine.length ? `你加了 ${mine.length} 个` : "还没加过自己的"}</span>
+      </div>
+      <div className="src">在对话里输入「/」手动选；不选时，Loop 看到合适的事会按描述自己拿来用。技能放在 ~/.loop/skills，一个 .md 文件或一个带 SKILL.md 的文件夹（和 Claude 的 Agent Skills 格式一样），存好就生效。</div>
+    </div>
+  );
+}
+

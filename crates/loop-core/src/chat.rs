@@ -130,6 +130,9 @@ pub fn add_message(store: &Store, thread_id: &str, role: &str, text: &str, actio
 /// A skill for the chat model (not an operations skill): `skills/ai/<id>.md`, Markdown with a
 /// small front matter (`name`, `description`, `icon`, `tools: web_search, fetch_page`). Its body
 /// is added to the model's instructions for the turn it is picked in.
+/// A chat skill: instructions the 对话 follows when it is picked with「/」or the model loads it
+/// (`use_skill`), maybe with tools. Bundled ones are `skills/ai/*.md`; the user's own live in
+/// `~/.loop/skills/` as `*.md` or `<folder>/SKILL.md` (the Agent Skills layout).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSkill {
@@ -140,48 +143,146 @@ pub struct AiSkill {
     pub tools: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instructions: String,
+    /// builtin | user
+    pub source: String,
+    /// The file it came from.
+    pub path: String,
+}
+
+/// Tools a skill may ask for, by the names it may use (Loop's, or Claude's in SKILL.md files).
+fn tool_name(t: &str) -> Option<&'static str> {
+    match t.trim().trim_matches(|c| c == '"' || c == '\'') {
+        "web_search" | "WebSearch" | "web-search" => Some("web_search"),
+        "fetch_page" | "WebFetch" | "fetch" | "fetch-page" => Some("fetch_page"),
+        _ => None,
+    }
+}
+
+fn tools_of(v: &serde_norway::Value) -> Vec<String> {
+    let items: Vec<String> = match v {
+        serde_norway::Value::String(s) => s.split([',', ' ']).map(String::from).collect(),
+        serde_norway::Value::Sequence(xs) => xs.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        _ => vec![],
+    };
+    let mut out: Vec<String> = items.iter().filter_map(|t| tool_name(t)).map(String::from).collect();
+    out.dedup();
+    out
 }
 
 pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
-    let rest = src.trim_start().strip_prefix("---")?;
+    let rest = src.trim_start().trim_start_matches('\u{feff}').strip_prefix("---")?;
     let (head, body) = rest.split_once("\n---")?;
-    let mut k = AiSkill { id: id.into(), name: id.into(), description: String::new(), icon: "◇".into(), tools: vec![], instructions: body.trim_start_matches('-').trim().to_string() };
-    for line in head.lines() {
-        let Some((key, v)) = line.split_once(':') else { continue };
-        let v = v.trim().trim_matches('"').to_string();
-        match key.trim() {
-            "name" => k.name = v,
-            "description" => k.description = v,
-            "icon" => k.icon = v,
-            "tools" => k.tools = v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
-            _ => {}
+    let mut k = AiSkill {
+        id: id.into(),
+        name: id.rsplit(':').next().unwrap_or(id).into(),
+        description: String::new(),
+        icon: "◇".into(),
+        tools: vec![],
+        instructions: body.trim_start_matches('-').trim().to_string(),
+        source: "builtin".into(),
+        path: String::new(),
+    };
+    // YAML first (multi-line descriptions, lists); a line at a time when it isn't valid YAML.
+    match serde_norway::from_str::<serde_norway::Value>(head) {
+        Ok(serde_norway::Value::Mapping(m)) => {
+            let get = |key: &str| m.get(serde_norway::Value::String(key.into()));
+            let text = |v: Option<&serde_norway::Value>| v.and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            if let Some(n) = text(get("name")) {
+                k.name = n;
+            }
+            if let Some(d) = text(get("description")) {
+                k.description = d.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            if let Some(i) = text(get("icon")) {
+                k.icon = i;
+            }
+            if let Some(t) = get("tools").or(get("allowed-tools")) {
+                k.tools = tools_of(t);
+            }
+        }
+        _ => {
+            for line in head.lines() {
+                let Some((key, v)) = line.split_once(':') else { continue };
+                let v = v.trim().trim_matches('"').to_string();
+                match key.trim() {
+                    "name" => k.name = v,
+                    "description" => k.description = v,
+                    "icon" => k.icon = v,
+                    "tools" | "allowed-tools" => k.tools = tools_of(&serde_norway::Value::String(v)),
+                    _ => {}
+                }
+            }
         }
     }
     Some(k)
 }
 
-/// The chat skills in `<skills>/ai`, by name. `with_body` false for the picker.
-pub fn ai_skills(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
-    let mut v: Vec<AiSkill> = std::fs::read_dir(skills_dir.join("ai"))
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
-                .filter_map(|e| {
-                    let id = e.path().file_stem()?.to_string_lossy().into_owned();
-                    let mut k = parse_ai_skill(&id, &std::fs::read_to_string(e.path()).ok()?)?;
-                    if !with_body {
-                        k.instructions.clear();
-                    }
-                    Some(k)
-                })
-                .collect()
+/// Where the user's own chat skills are: `~/.loop/skills` (next to settings.json).
+pub fn user_ai_dir() -> Option<std::path::PathBuf> {
+    crate::settings::path().parent().map(|p| p.join("skills"))
+}
+
+/// Skills in one folder: `*.md`, and `<sub>/SKILL.md`. `prefix` goes before each id.
+fn skills_in(dir: &std::path::Path, prefix: &str, source: &str) -> Vec<AiSkill> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    rd.flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let (id, file) = if p.is_dir() {
+                (p.file_name()?.to_string_lossy().into_owned(), p.join("SKILL.md"))
+            } else if p.extension().is_some_and(|x| x == "md") && p.file_stem().is_some_and(|s| s != "README") {
+                (p.file_stem()?.to_string_lossy().into_owned(), p.clone())
+            } else {
+                return None;
+            };
+            let mut k = parse_ai_skill(&format!("{prefix}{id}"), &std::fs::read_to_string(&file).ok()?)?;
+            k.source = source.into();
+            k.path = file.to_string_lossy().into_owned();
+            Some(k)
         })
-        .unwrap_or_default();
+        .collect()
+}
+
+/// The chat skills: bundled (`<skills>/ai`) then the user's (`user`), by name. `with_body`
+/// false for the picker and the catalog.
+pub fn ai_skills_from(skills_dir: &std::path::Path, user: Option<&std::path::Path>, with_body: bool) -> Vec<AiSkill> {
+    let mut v = skills_in(&skills_dir.join("ai"), "", "builtin");
     // Fixed order for the bundled ones, then the rest by name.
     let rank = |id: &str| ["write-doc", "web-search", "xhs-copy", "review"].iter().position(|x| *x == id).unwrap_or(99);
     v.sort_by(|a, b| rank(&a.id).cmp(&rank(&b.id)).then(a.name.cmp(&b.name)));
+    let mut mine = user.map(|u| skills_in(u, "user:", "user")).unwrap_or_default();
+    mine.sort_by(|a, b| a.name.cmp(&b.name));
+    v.extend(mine);
+    if !with_body {
+        for k in &mut v {
+            k.instructions.clear();
+        }
+    }
     v
 }
+
+/// The chat skills, bundled and the user's.
+pub fn ai_skills(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
+    ai_skills_from(skills_dir, user_ai_dir().as_deref(), with_body)
+}
+
+/// Make the user's skills folder, with a README and one example, the first time it is opened.
+pub fn ensure_user_ai_dir() -> Result<std::path::PathBuf> {
+    let dir = user_ai_dir().ok_or_else(|| anyhow::anyhow!("找不到 ~/.loop"))?;
+    std::fs::create_dir_all(&dir)?;
+    let readme = dir.join("README.md");
+    if !readme.exists() {
+        std::fs::write(&readme, USER_SKILLS_README)?;
+        let ex = dir.join("weekly-plan");
+        std::fs::create_dir_all(&ex)?;
+        std::fs::write(ex.join("SKILL.md"), EXAMPLE_SKILL)?;
+    }
+    Ok(dir)
+}
+
+const USER_SKILLS_README: &str = "# 你自己的对话技能\n\n这里的每个技能，Loop 在「对话」里都能用：输入「/」手动选；或者不选，Loop 看到合适的事会按描述自己拿来用。\n\n两种写法都行：\n\n- 一个 `名字.md` 文件\n- 一个文件夹 `名字/SKILL.md`（和 Claude 的 Agent Skills 格式一样，别处写的技能可以直接放进来）\n\n文件开头是这样一段：\n\n```\n---\nname: 周计划\ndescription: 用户要排下周发什么、什么时候发时用：按账号的数据和人设排一份周计划\nicon: ◷\ntools: web_search, fetch_page   # 可选：要上网查资料时写\n---\n下面写 Loop 用这个技能时要怎么做……\n```\n\n`description` 写清「什么时候用」，Loop 靠它判断要不要用。存好文件就生效，不用重启。\n";
+
+const EXAMPLE_SKILL: &str = "---\nname: 周计划\ndescription: 用户要排下周发什么、什么时候发时用：按各账号最近的数据和人设，排一份下周的发布计划\nicon: ◷\n---\n这一轮用户要一份下周的发布计划。\n\n- 先用工具查用户点名的账号（没点名就查所有账号）：人设、目标、最近笔记的数据。\n- 按数据挑方向：表现好的选题多排，差的少排；每个号每周 3–5 篇。\n- 用表格给出：日期（写具体日期）、账号、选题、一句话要点、建议发布时间。\n- 最后两三句说为什么这么排。数据不够的地方直说，不要编。\n";
 
 /// A local file for the chat model: images and PDFs as base64, videos as base64 (only some
 /// models take them), text-like files as text. Size limits keep one message reasonable.
@@ -414,7 +515,29 @@ mod tests {
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
-        assert!(ai_skills(&dir, false).iter().all(|k| k.instructions.is_empty()));
+        assert!(ai_skills_from(&dir, None, false).iter().all(|k| k.instructions.is_empty()));
+        assert!(ks.iter().all(|k| k.source == "builtin"));
+    }
+
+    #[test]
+    fn the_users_skills_in_both_layouts_and_claude_style_frontmatter() {
+        let user = std::env::temp_dir().join(format!("loop-skills-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(user.join("pdf-notes")).unwrap();
+        std::fs::write(user.join("README.md"), "not a skill").unwrap();
+        std::fs::write(user.join("plan.md"), "---\nname: 周计划\ndescription: >\n  排下周\n  发什么时用\ntools: [web_search]\n---\n照着排").unwrap();
+        std::fs::write(user.join("pdf-notes/SKILL.md"), "---\nname: pdf-notes\ndescription: Summarize PDFs the user attaches\nallowed-tools: Read WebFetch\nlicense: MIT\n---\n# Steps\nRead it.").unwrap();
+        std::fs::write(user.join("broken.md"), "no frontmatter").unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let ks = ai_skills_from(&dir, Some(&user), true);
+        let mine: Vec<&AiSkill> = ks.iter().filter(|k| k.source == "user").collect();
+        assert_eq!(mine.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["user:pdf-notes", "user:plan"]);
+        let plan = mine.iter().find(|k| k.id == "user:plan").unwrap();
+        assert_eq!((plan.name.as_str(), plan.description.as_str()), ("周计划", "排下周 发什么时用"));
+        assert_eq!(plan.tools, ["web_search"]);
+        let pdf = mine.iter().find(|k| k.id == "user:pdf-notes").unwrap();
+        assert_eq!(pdf.tools, ["fetch_page"], "Claude's WebFetch; Read means nothing here");
+        assert!(pdf.instructions.starts_with("# Steps") && pdf.path.ends_with("SKILL.md"));
+        std::fs::remove_dir_all(&user).ok();
     }
 
     #[test]

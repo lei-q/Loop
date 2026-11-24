@@ -287,6 +287,8 @@ function Composer({ ctx, data, input, text, send }: {
     const before = value.slice(0, caret);
     const m = before.match(/(^|\s)([@/])([^\s@/]{0,20})$/);
     setPop(m ? { kind: m[2] as "@" | "/", query: m[3], start: caret - m[3].length - 1, hi: 0 } : null);
+    // Skills may have been added to ~/.loop/skills since: fetch them again when「/」opens.
+    if (m && m[2] === "/" && m[3] === "") loop.chatSkills().then((v) => alive.current && setAll(v)).catch(() => {});
   };
   const replaceToken = (insert: string) => {
     if (!pop) return;
@@ -368,7 +370,7 @@ function Composer({ ctx, data, input, text, send }: {
               <div className="cpop-t"><b>{c.label}</b><span>{c.sub}</span></div>
             </div>
           ))}
-          {cands.length === 0 && <div className="cpop-e">{pop.kind === "@" ? "没有匹配的手机或账号" : all.length ? "没有匹配的技能" : "还没有技能（skills/ai 下的 .md 文件）"}</div>}
+          {cands.length === 0 && <div className="cpop-e">{pop.kind === "@" ? "没有匹配的手机或账号" : all.length ? "没有匹配的技能" : "还没有技能：设置 → 对话技能 → 打开技能文件夹"}</div>}
         </div>
       )}
       {(skills.length > 0 || files.length > 0) && (

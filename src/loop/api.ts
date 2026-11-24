@@ -83,7 +83,7 @@ export interface MessageView {
   changes?: ChatChange[] | null; steps?: string[] | null;
 }
 /** A skill for the chat model, picked with「/」(skills/ai/*.md). */
-export interface AiSkill { id: string; name: string; description: string; icon: string; tools: string[] }
+export interface AiSkill { id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user"; path: string }
 /** A phone or account「@」ed in the chat box. */
 export interface Mention { kind: "phone" | "account"; id: string; label: string }
 /** One file going between the computer and a phone (互传记录). */
@@ -128,6 +128,8 @@ export interface BuiltinProvider { id: string; name: string; baseUrl: string; pr
 export interface SettingsView {
   path: string; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
   vmaos: { configured: boolean; accessKey: string };
+  /** Which loop runs the 对话. */
+  harness?: "pi" | "ai-sdk";
 }
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
 export interface AdbState {
@@ -159,6 +161,7 @@ export const loop = {
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
   settings: () => invoke<SettingsView>("loop_settings"),
+  setHarness: (harness: "pi" | "ai-sdk") => invoke<SettingsView>("loop_set_harness", { harness }),
   saveModel: (cap: string, route: RouteCfg, provider: { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }) =>
     invoke<SettingsView>("loop_save_model", { cap, route, provider }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
@@ -194,6 +197,7 @@ export const loop = {
       streamKey: opts.streamKey ?? null,
     }),
   chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
+  openSkillsDir: () => invoke<string>("loop_open_skills_dir"),
   errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
