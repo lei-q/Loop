@@ -462,6 +462,7 @@ pub async fn loop_chat(
     mentions: Option<Vec<Mention>>,
     skills: Option<Vec<String>>,
     files: Option<Vec<String>>,
+    stream_key: Option<String>,
 ) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
@@ -533,6 +534,8 @@ pub async fn loop_chat(
     let req = json!({
         "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
+        // The page shows the answer as it is written (loop://chat-delta).
+        "streamKey": stream_key,
     });
     use loop_core::agent::Agent as _;
     let t0 = std::time::Instant::now();
@@ -774,17 +777,8 @@ pub fn loop_transfer_clear(state: State<'_, AppState>, phone_id: Option<String>)
 #[tauri::command]
 pub async fn loop_phone_info(state: State<'_, AppState>, phone_id: String) -> R<loop_core::devinfo::DeviceInfo> {
     let p = phone_of(&state, &phone_id)?;
-    let out = loop_device::adb::run_serial(&p.serial, &["shell", &loop_core::devinfo::probe_script()]).await.map_err(|x| format!("读不到手机信息：{x:#}"))?;
-    let skills: Vec<loop_core::skill::Skill> = std::fs::read_dir(&state.engine.paths.skills)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|d| d.path().is_dir())
-        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
-        .filter(|f| f.path().extension().is_some_and(|x| x == "yaml"))
-        .filter_map(|f| loop_core::skill::Skill::load(&f.path()).ok())
-        .collect();
-    Ok(loop_core::devinfo::parse(&out, &skills))
+    // Also kept for the 对话 model (phone_state).
+    state.engine.check_phone(&p.id, &p.serial).await.map_err(|x| format!("读不到手机信息：{x:#}"))
 }
 
 /// Apps the user installed on the phone, with a friendly name when Loop knows the package.

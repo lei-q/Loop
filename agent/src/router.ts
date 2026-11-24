@@ -63,6 +63,8 @@ export interface RouteCfg {
 export interface ModelSettings {
   providers: Record<string, ProviderCfg>;
   models: Partial<Record<string, RouteCfg>>;
+  /** Which loop runs the 对话: "pi" (pi-agent-core, harness.ts; the default) or "ai-sdk" (the old one). */
+  harness?: string;
 }
 
 const DEFAULT_ROUTES: Record<Cap, string> = {
@@ -155,7 +157,7 @@ function fileSource(path: string, env: Env): () => ModelSettings {
     if (m !== mtime || !cached) {
       try {
         const j = JSON.parse(readFileSync(path, "utf8"));
-        cached = { providers: j.providers ?? {}, models: j.models ?? {} };
+        cached = { providers: j.providers ?? {}, models: j.models ?? {}, harness: typeof j.harness === "string" ? j.harness : undefined };
         mtime = m;
       } catch (e) {
         console.error(`[loop-agent] cannot read ${path}: ${e instanceof Error ? e.message : e}`);
@@ -200,7 +202,7 @@ export class Router {
     if (src === undefined) this.src = fileSource(settingsPath(), process.env);
     else if (typeof src === "function") this.src = src;
     else if (isSettings(src)) {
-      const s = { providers: src.providers ?? {}, models: src.models ?? {} };
+      const s = { providers: src.providers ?? {}, models: src.models ?? {}, harness: src.harness };
       this.src = () => s;
     } else {
       const s = fromEnv(src as Env);
@@ -231,6 +233,12 @@ export class Router {
     const protocol: Protocol = r.protocol === "anthropic" || (!r.protocol && r.provider === "anthropic") ? "anthropic" : "openai";
     const json: JsonMode = r.json === "schema" || r.json === "none" ? r.json : "object";
     return { provider: r.provider, model: r.model, price, protocol, json };
+  }
+
+  /** The 对话 loop: `LOOP_HARNESS` wins, then settings.json `harness`; pi unless one says "ai-sdk". */
+  harness(env: Env = process.env): "pi" | "ai-sdk" {
+    const h = env.LOOP_HARNESS || this.src().harness;
+    return h === "ai-sdk" ? "ai-sdk" : "pi";
   }
 
   price(model: string): Price {
@@ -278,6 +286,12 @@ export class Router {
       host = new URL(this.baseURL(cap) ?? "").hostname;
     } catch {}
     return r.provider === "loop" || host === "callfansai.com" || host.endsWith(".callfansai.com") ? { "X-OneCloud-App": LOOP_APP_ID } : undefined;
+  }
+
+  /** Everything a model client needs for this capability (pi-models.ts builds its own from it). */
+  connection(cap: Cap): { route: Route; apiKey?: string; auth?: string; baseURL?: string; headers?: Record<string, string> } {
+    const { p } = this.cfg(cap);
+    return { route: this.route(cap), apiKey: p?.apiKey, auth: p?.auth, baseURL: this.baseURL(cap), headers: this.headers(cap) };
   }
 
   model(cap: Cap): { model: LanguageModel; route: Route } {

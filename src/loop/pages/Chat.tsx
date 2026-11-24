@@ -39,7 +39,8 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
     });
   }, [sel, tick]);
   useEffect(() => { setChatVisible(true); if (sel && sel !== TODAY) reload(sel); return () => setChatVisible(false); }, []);
-  useEffect(() => { box.current?.scrollTo({ top: sel === TODAY ? 0 : 1e6 }); }, [msgs.length, waiting.length, sel]);
+  const streamed = waiting.reduce((n, p) => n + (p.stream?.length ?? 0), 0);
+  useEffect(() => { box.current?.scrollTo({ top: sel === TODAY ? 0 : 1e6 }); }, [msgs.length, waiting.length, sel, streamed]);
   useEffect(() => { if (st.error) { ctx.toast(st.error, true); clearError(); } }, [st.error]);
   // 「在对话里聊它」: start a fresh thread with the account quoted.
   useEffect(() => {
@@ -142,7 +143,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           {waiting.map((p) => (
             <div key={p.at}>
               <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}><Mentioned text={p.text} names={p.meta?.mentions ?? []} /></p>}</div></div>
-              <div className="msg a" style={{ marginTop: 20 }}><span className="who"><Logo size={16} /></span><div className="bb"><span className="typing"><i /><i /><i /></span></div></div>
+              <div className="msg a" style={{ marginTop: 20 }}><span className="who"><Logo size={16} /></span><div className="bb">{p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : <span className="typing"><i /><i /><i /></span>}</div></div>
             </div>
           ))}
         </div>

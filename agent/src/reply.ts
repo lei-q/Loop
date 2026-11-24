@@ -10,6 +10,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
+import { withDefaults } from "./lenient";
 
 export interface ReplyExample {
   comment: string;
@@ -98,7 +99,7 @@ export function parseReply(text: string): ReplyAnswer {
   const e = text.lastIndexOf("}");
   if (s < 0 || e <= s) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
   const raw = JSON.parse(text.slice(s, e + 1));
-  return Answer.parse({ sensitive: null, text: null, reason: "", ...raw });
+  return Answer.parse(withDefaults({ sensitive: null, text: null, reason: "" }, raw));
 }
 
 export async function reply(router: Router, req: ReplyRequest) {

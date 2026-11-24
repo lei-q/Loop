@@ -309,8 +309,18 @@ pub mod sidecar {
                         log::warn!("agent: non-json line: {line}");
                         continue;
                     };
-                    // A request from the model process (it has a method): answer it.
+                    // A request from the model process (it has a method): answer it. Without an id
+                    // it is a notification (e.g. streamed 对话 text): hand it over, answer nothing.
                     if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
+                        if msg.get("id").is_none() {
+                            if let Some(h) = host.clone() {
+                                let (method, params) = (method.to_string(), msg.get("params").cloned().unwrap_or(serde_json::Value::Null));
+                                tokio::spawn(async move {
+                                    let _ = h(method, params).await;
+                                });
+                            }
+                            continue;
+                        }
                         let id = msg.get("id").cloned().unwrap_or(serde_json::Value::Null);
                         let params = msg.get("params").cloned().unwrap_or(serde_json::Value::Null);
                         let (host, w, method) = (host.clone(), writer.clone(), method.to_string());
@@ -397,5 +407,35 @@ pub mod sidecar {
         fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
             Agent::call(&**self, method, params)
         }
+    }
+}
+
+#[cfg(test)]
+mod sidecar_tests {
+    use super::sidecar::{Host, Sidecar};
+    use std::sync::{Arc, Mutex};
+
+    // A model process that sends a notification (no id) before answering: the host gets it, and
+    // Loop must not answer it (the process would read that answer as the next line).
+    #[tokio::test]
+    async fn notifications_reach_the_host_and_get_no_answer() {
+        let script = r#"read line
+id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+echo '{"jsonrpc":"2.0","method":"chat_delta","params":{"key":"k","delta":"你好"}}'
+if read -t 1 extra; then r=true; else r=false; fi
+echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"answered\":$r}}"
+"#;
+        let got: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let g = got.clone();
+        let host: Host = Arc::new(move |m, p| {
+            g.lock().unwrap().push((m, p));
+            Box::pin(async { Ok(serde_json::Value::Null) })
+        });
+        let s = Sidecar::spawn_with_host("bash".into(), vec!["-c".into(), script.into()], vec![], Some(host)).await.unwrap();
+        let r = s.call("chat", serde_json::json!({})).await.unwrap();
+        assert_eq!(r["answered"], false, "a notification gets no answer");
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].0.as_str(), got[0].1["delta"].as_str()), ("chat_delta", Some("你好")));
     }
 }

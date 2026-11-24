@@ -3,10 +3,11 @@
  * Input is the compact UI tree text and optionally a screenshot. The model answers with a
  * node index from the tree (preferred) or pixel coordinates.
  */
-import { generateText, Output } from "ai";
+import { generateText, NoObjectGeneratedError, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
+import { withDefaults } from "./lenient";
 
 export interface LocateRequest {
   intent: string;
@@ -83,7 +84,7 @@ export function parseAnswer(text: string): z.infer<typeof Answer> {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
-  return Answer.parse(JSON.parse(text.slice(start, end + 1)));
+  return Answer.parse(withDefaults({ reason: "" }, JSON.parse(text.slice(start, end + 1))));
 }
 
 export function treeIndices(tree: string): Set<number> {
@@ -131,7 +132,9 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
   ];
   if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = route.json;
-  const res = await withRetry(() => generateText({
+  let res: any;
+  try {
+    res = await withRetry(() => generateText({
     model,
     system: SYSTEM,
     messages: [{ role: "user", content }],
@@ -140,10 +143,15 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
     temperature: 0,
     maxRetries: 0,
   }));
+  } catch (e) {
+    // The SDK checks the answer against the schema and throws on e.g. `"reason": null`: read it leniently instead.
+    if (!(NoObjectGeneratedError.isInstance(e) && e.text)) throw e;
+    res = { text: e.text, output: parseAnswer(e.text), usage: e.usage ?? {} };
+  }
   const usage = {
-    inputTokens: res.usage.inputTokens,
-    outputTokens: res.usage.outputTokens,
-    cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens,
+    inputTokens: res.usage?.inputTokens,
+    outputTokens: res.usage?.outputTokens,
+    cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens,
   };
   const answer = jsonMode === "none" ? parseAnswer(res.text) : (res.output as z.infer<typeof Answer>);
   return { ...sanitize(answer, req, treeIndices(req.tree)), costCny: cost(route.price, usage), model: route.model, usage };

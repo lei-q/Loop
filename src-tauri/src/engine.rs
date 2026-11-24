@@ -200,6 +200,8 @@ pub struct Engine {
     pub stop: Arc<AtomicBool>,
     pub paths: Paths,
     pub mirrors: Arc<SessionManager>,
+    /// 对话 text as the model writes it (`{key, delta, reset}`), for the page waiting on it.
+    pub chat_stream: tokio::sync::broadcast::Sender<serde_json::Value>,
 }
 
 /// Where the repo (skills/, agent/) is: `LOOP_HOME`, or found by walking up from the
@@ -238,7 +240,8 @@ impl Engine {
         }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept });
+        let (chat_stream, _) = tokio::sync::broadcast::channel(256);
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, chat_stream });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -278,7 +281,67 @@ impl Engine {
                 e.ensure_cloud_phones().await;
             }
         });
+        // What each phone looks like (battery, storage, apps…) for the 对话 model: every 15 min.
+        let e = engine.clone();
+        tauri::async_runtime::spawn(async move {
+            // Let remote phones reconnect first.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            while !e.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                e.check_phones().await;
+                tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+            }
+        });
         engine
+    }
+
+    /// Skills on disk, for checking a phone's app versions against what they were verified on.
+    pub fn skill_files(&self) -> Vec<loop_core::skill::Skill> {
+        std::fs::read_dir(&self.paths.skills)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|d| d.path().is_dir())
+            .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+            .filter(|f| f.path().extension().is_some_and(|x| x == "yaml"))
+            .filter_map(|f| loop_core::skill::Skill::load(&f.path()).ok())
+            .collect()
+    }
+
+    /// Check one phone now (system, battery, storage, network; the app list once a day) and keep
+    /// it in `phone_state`, where the 对话 model reads it. Read-only adb, never the screen, so it
+    /// runs alongside skills and takeovers.
+    pub async fn check_phone(&self, phone_id: &str, serial: &str) -> anyhow::Result<loop_core::devinfo::DeviceInfo> {
+        use loop_core::devinfo;
+        let out = loop_device::adb::run_serial(serial, &["shell", &devinfo::probe_script()]).await?;
+        let info = devinfo::parse(&out, &self.skill_files());
+        anyhow::ensure!(!info.model.is_empty() || info.battery.is_some(), "the phone answered nothing");
+        let apps = if devinfo::apps_stale(&self.store, phone_id).unwrap_or(true) {
+            match Device::new(serial, self.mirrors.clone()).user_apps().await {
+                Ok(v) => Some(v.into_iter().map(|a| devinfo::InstalledApp { name: devinfo::app_name(&a.package), package: a.package, version: a.version }).collect::<Vec<_>>()),
+                Err(e) => {
+                    log::debug!("user apps on {phone_id}: {e:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Err(e) = devinfo::save(&self.store, phone_id, &info, apps.as_deref()) {
+            log::warn!("phone state {phone_id}: {e:#}");
+        }
+        Ok(info)
+    }
+
+    /// Check every phone that answers (the rest keep their last check: "last seen").
+    pub async fn check_phones(&self) {
+        for p in loop_core::view::phones(&self.store).unwrap_or_default() {
+            if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if let Err(e) = self.check_phone(&p.id, &p.serial).await {
+                log::debug!("phone check {}: {e:#}", p.id);
+            }
+        }
     }
 
     /// Current settings (re-read each time: the file is small and may have been edited).
@@ -374,13 +437,27 @@ impl Engine {
         }
         let envs = vec![("LOOP_SETTINGS".to_string(), self.paths.settings.to_string_lossy().into_owned())];
         // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
-        let (store, skills) = (self.store.clone(), self.paths.skills.clone());
+        let (store, skills, settings, chat_stream) = (self.store.clone(), self.paths.skills.clone(), self.paths.settings.clone(), self.chat_stream.clone());
         let host: loop_core::agent::sidecar::Host = Arc::new(move |method: String, params: serde_json::Value| {
-            let (store, skills) = (store.clone(), skills.clone());
+            let (store, skills, settings, chat_stream) = (store.clone(), skills.clone(), settings.clone(), chat_stream.clone());
             Box::pin(async move {
+                if method == "chat_delta" {
+                    // Nobody listening is fine: the answer still arrives whole.
+                    let _ = chat_stream.send(params);
+                    return Ok(serde_json::Value::Null);
+                }
                 anyhow::ensure!(method == "tool", "unknown request {method}");
                 let name = params["name"].as_str().unwrap_or("").to_string();
                 let args = params.get("args").cloned().unwrap_or(serde_json::Value::Null);
+                if name == "about_loop" {
+                    // Needs the settings (models, never keys) and the app's version.
+                    return tokio::task::spawn_blocking(move || {
+                        let mut st = loop_core::settings::load(&settings).unwrap_or_default();
+                        st.fill_defaults();
+                        loop_core::assistant::about(&store, &st, env!("CARGO_PKG_VERSION"))
+                    })
+                    .await?;
+                }
                 tokio::task::spawn_blocking(move || loop_core::assistant::tool(&store, &skills, &name, &args)).await?
             })
         });

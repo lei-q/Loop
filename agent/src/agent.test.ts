@@ -580,3 +580,213 @@ describe("triage", () => {
     expect(Object.keys(handlers(new Router({ providers: {}, models: {} })))).toContain("triage");
   });
 });
+
+import { loopTools } from "./loop-tools";
+
+describe("knowing itself and the phone", () => {
+  test("about_loop asks Loop and is labelled for the user", async () => {
+    const calls: string[] = [];
+    const turn = { steps: [] as string[], changes: [] };
+    const tools: any = loopTools(turn, async (name) => {
+      calls.push(name);
+      return { name: "Loop", version: "0.1.0" };
+    });
+    const r = await tools.about_loop.execute({}, {} as any);
+    expect(r.version).toBe("0.1.0");
+    expect(calls).toEqual(["about_loop"]);
+    expect(turn.steps).toEqual(["看看自己的情况"]);
+  });
+
+  test("the system prompt sends questions about itself and the phone to tools", () => {
+    expect(CHAT_SYSTEM).toContain("先 about_loop");
+    expect(CHAT_SYSTEM).toContain("先 get_phone");
+    expect(CHAT_SYSTEM).not.toContain("运营总监");
+  });
+});
+
+import { createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { chatPi, CHAT_SYSTEM_PI, setRetryBaseMs, streamToLoop } from "./chat";
+import { jsonSchema } from "./harness";
+import { piRoute } from "./pi-models";
+import { Router as LoopRouter } from "./router";
+
+describe("对话 on pi-agent-core", () => {
+  setRetryBaseMs(0);
+  const faux = () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "faux", price: { input: 1, cachedInput: 0.1, output: 2 } } };
+    return { core, route };
+  };
+  const req = (text: string, extra: Partial<ChatRequest> = {}): ChatRequest => ({
+    messages: [{ role: "user", text: "你好" }, { role: "loop", text: "你好，我是 Loop。" }, { role: "user", text }],
+    context: "今天一句话：都好",
+    skills: [{ id: "xhs.warmup", title: "养号" }],
+    accounts: [{ id: "a1", handle: "@树语" }],
+    phones: [{ id: "B", name: "生活机" }],
+    ...extra,
+  });
+
+  test("tools, a button and a title come back as tool calls; the text stays plain", async () => {
+    const { core, route } = faux();
+    const asked: string[] = [];
+    const host = async (name: string) => {
+      asked.push(name);
+      return { battery: 34 };
+    };
+    let seen: any;
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("get_phone", { phone: "生活机" }), fauxToolCall("set_title", { title: "手机电量" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("propose_action", { kind: "assign", skillId: "xhs.warmup", accountId: "a1", label: "交给 Loop · 养号" })], { stopReason: "toolUse" }),
+      (ctx) => {
+        seen = ctx;
+        return fauxAssistantMessage("生活机还有 34% 的电。要养号的话点下面的按钮。");
+      },
+    ]);
+    const deltas: string[] = [];
+    const r = await chatPi({} as any, req("手机电量多少，顺便帮树语养号"), "chat", host, (d, reset) => deltas.push(reset ? "|" : d), route);
+    expect(asked).toEqual(["phone"]);
+    expect(r.text).toBe("生活机还有 34% 的电。要养号的话点下面的按钮。");
+    expect(r.title).toBe("手机电量");
+    expect(r.action).toMatchObject({ kind: "assign", skillId: "xhs.warmup", accountId: "a1" });
+    expect(r.steps).toEqual(["查看手机 生活机"]);
+    expect(r.harness).toBe("pi");
+    expect(deltas.join("")).toContain("34%");
+    // Earlier messages are real turns, the facts ride with the new one.
+    const turns = seen.messages.filter((m: any) => m.role !== "system");
+    expect(turns.slice(0, 3).map((m: any) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(JSON.stringify(turns[0].content)).not.toContain("此刻的情况");
+    expect(JSON.stringify(turns[2].content)).toContain("此刻的情况");
+    expect(r.costCny).toBeGreaterThan(0);
+  });
+
+  test("a provider error before any tool is tried again; after a tool it is not", async () => {
+    const { core, route } = faux();
+    core.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" }), fauxAssistantMessage("好了。")]);
+    expect((await chatPi({} as any, req("在吗"), "chat", async () => ({}), undefined, route)).text).toBe("好了。");
+    const b = faux();
+    b.core.setResponses([
+      fauxAssistantMessage([fauxToolCall("add_memory", { account: "树语", kind: "rule", text: "不提小区名" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" }),
+      fauxAssistantMessage("不该到这里"),
+    ]);
+    const host = async () => ({ ok: true, change: { kind: "memory_add", accountId: "a1", handle: "@树语", label: "记下了", before: null, after: null } });
+    await expect(chatPi({} as any, req("记住不提小区名"), "chat", host, undefined, b.route)).rejects.toThrow("503");
+    expect(b.core.getPendingResponseCount()).toBe(1);
+  });
+
+  test("a title or button next to the answer ends the run: no extra request", async () => {
+    const { core, route } = faux();
+    core.setResponses([
+      fauxAssistantMessage([fauxText("可以，点下面的按钮。"), fauxToolCall("set_title", { title: "养号" }), fauxToolCall("propose_action", { kind: "assign", skillId: "xhs.warmup", accountId: "a1", label: "交给 Loop · 养号" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("不该再问一次"),
+    ]);
+    const r = await chatPi({} as any, req("帮树语养号"), "chat", async () => ({}), undefined, route);
+    expect(r.text).toBe("可以，点下面的按钮。");
+    expect(r.title).toBe("养号");
+    expect(r.action?.kind).toBe("assign");
+    expect(core.getPendingResponseCount()).toBe(1);
+    // A title alone, before the answer is written: the model is asked again.
+    const b = faux();
+    b.core.setResponses([fauxAssistantMessage([fauxToolCall("set_title", { title: "问候" })], { stopReason: "toolUse" }), fauxAssistantMessage("你好！")]);
+    expect((await chatPi({} as any, req("你好"), "chat", async () => ({}), undefined, b.route)).text).toBe("你好！");
+  });
+
+  test("the pi system prompt asks for tools, not JSON", () => {
+    expect(CHAT_SYSTEM_PI).toContain("propose_action");
+    expect(CHAT_SYSTEM_PI).not.toContain("最后只输出一个 JSON 对象");
+    expect(CHAT_SYSTEM_PI.startsWith(CHAT_SYSTEM.slice(0, 200))).toBe(true);
+  });
+
+  test("streamed text is batched and a new message resets it", async () => {
+    const sent: any[] = [];
+    const s = streamToLoop("k1", (_m, p) => sent.push(p), 5)!;
+    s("", true);
+    s("我先", false);
+    s("查一下", false);
+    await new Promise((r) => setTimeout(r, 20));
+    s("", true);
+    s("电量 34%", false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toEqual([{ key: "k1", delta: "我先查一下", reset: true }, { key: "k1", delta: "电量 34%", reset: true }]);
+    expect(streamToLoop(undefined)).toBeUndefined();
+  });
+
+  test("settings become pi models: protocol, base address, bearer relays, Loop 官方 header", () => {
+    const r = new LoopRouter({
+      providers: {
+        relay: { baseUrl: "https://relay.example.com/v1", apiKey: "rk", auth: "bearer" },
+        loop: { baseUrl: "https://api.callfansai.com/v1", apiKey: "lk" },
+      },
+      models: { chat: { provider: "relay", model: "claude-sonnet-5-5", protocol: "anthropic" }, reply: { provider: "loop", model: "deepseek-chat" } },
+      harness: "pi",
+    });
+    const a = piRoute(r, "chat");
+    expect(a.model.api).toBe("anthropic-messages");
+    expect(a.model.baseUrl).toBe("https://relay.example.com");
+    expect(a.apiKey).toBeUndefined();
+    expect(a.headers?.Authorization).toBe("Bearer rk");
+    const o = piRoute(r, "reply");
+    expect(o.model.api).toBe("openai-completions");
+    expect(o.model.headers?.["X-OneCloud-App"]).toBe("loop");
+    expect((o.model as any).compat.maxTokensField).toBe("max_tokens");
+    expect(r.harness({})).toBe("pi");
+    expect(r.harness({ LOOP_HARNESS: "ai-sdk" })).toBe("ai-sdk");
+    expect(new LoopRouter({ providers: {}, models: {} }).harness({})).toBe("pi");
+    expect(new LoopRouter({ providers: {}, models: {}, harness: "ai-sdk" }).harness({})).toBe("ai-sdk");
+  });
+
+  test("tool schemas go to pi as plain JSON Schema", () => {
+    const s = jsonSchema(z.object({ account: z.string(), kind: z.enum(["rule", "lesson"]), note: z.string().optional() }));
+    expect(s.$schema).toBeUndefined();
+    expect(s).toMatchObject({ type: "object", required: ["account", "kind"] });
+  });
+});
+
+describe("schedules the model writes", () => {
+  test("people's words become Loop's form; unknown ones fall back to the skill default", async () => {
+    const { normalizeSchedule } = await import("./chat");
+    expect(normalizeSchedule("every 2h")).toBe("every 2h");
+    expect(normalizeSchedule("at 09:00 jitter 20m")).toBe("at 09:00 jitter 20m");
+    expect(normalizeSchedule("每 2 小时")).toBe("every 2h");
+    expect(normalizeSchedule("每30分钟")).toBe("every 30m");
+    expect(normalizeSchedule("每天下午")).toBe("at 14:00 jitter 40m");
+    expect(normalizeSchedule("看情况")).toBeNull();
+    expect(normalizeSchedule(null)).toBeNull();
+  });
+});
+
+
+import { locate as locateCall } from "./locate";
+
+import { withDefaults } from "./lenient";
+
+describe("model JSON with nulls where a string belongs", () => {
+  test("交代一件事 that is done with reason: null still finishes", () => {
+    const a = parseErrandAction('{"kind":"done","node":null,"result":"已安装并打开抖音","reason":null,"observation":null}');
+    expect(a.kind).toBe("done");
+    expect(a.result).toBe("已安装并打开抖音");
+    expect(a.reason).toBe("");
+    expect(a.observation).toBe("");
+  });
+
+  test("the other step parsers take the same nulls", () => {
+    expect(parseAction('{"kind":"back","reason":null,"observation":null}').reason).toBe("");
+    expect(parseAnswer('{"found":true,"node":3,"x":null,"y":null,"confidence":0.9,"reason":null}').node).toBe(3);
+    expect(parseTriage('{"state":"popup","action":"back","node":null,"x":null,"y":null,"confidence":0.8,"reason":null}').action).toBe("back");
+    expect(parseReply('{"action":"reply","sensitive":null,"text":"谢谢喜欢","reason":null}').text).toBe("谢谢喜欢");
+  });
+
+  test("defaults fill nulls and gaps, keep real values and extra fields", () => {
+    expect(withDefaults({ reason: "", node: null }, { reason: null, kind: "tap", extra: null })).toEqual({ reason: "", node: null, kind: "tap", extra: null });
+    expect(withDefaults({ reason: "" }, { reason: "看到了" }).reason).toBe("看到了");
+  });
+
+  test("locate in JSON mode: the SDK refusing reason: null is read leniently, not lost", async () => {
+    const out = { content: [{ type: "text" as const, text: '{"found":true,"node":2,"x":null,"y":null,"confidence":0.9,"reason":null}' }], finishReason: { unified: "stop" as const, raw: undefined }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } }, warnings: [] };
+    const m = new MockLanguageModelV4({ doGenerate: out });
+    const router = { route: () => ({ provider: "x" }), configured: () => true, model: () => ({ model: m, route: { model: "mock", price: { input: 0, cachedInput: 0, output: 0 }, json: "schema" } }) } as any;
+    const r = await locateCall(router, { intent: "搜索框", tree: "[2] EditText \"搜索\" (100,200)", screenW: 1080, screenH: 2400 } as any);
+    expect(r.found).toBe(true);
+    expect(r.node).toBe(2);
+  });
+});

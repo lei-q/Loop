@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { loop, Mention, MessageMeta, MessageView } from "../api";
+import { loop, Mention, MessageMeta, MessageView, onChatDelta } from "../api";
 
 /**
  * 对话 state that outlives the page: which thread is open, the draft being typed, and
@@ -9,7 +9,8 @@ import { loop, Mention, MessageMeta, MessageView } from "../api";
  */
 export const TODAY = "__today";
 
-type Pending = { threadId: string; text: string; at: number; meta?: MessageMeta };
+/** `stream`: the answer so far, while Loop writes it (when the model streams). */
+type Pending = { threadId: string; text: string; at: number; meta?: MessageMeta; stream?: string };
 /** What goes with a message besides its text. */
 export type AskOpts = { mentions?: Mention[]; skills?: { id: string; name: string }[]; files?: string[] };
 type State = {
@@ -38,6 +39,13 @@ function set(p: Partial<State>) {
   sessionStorage.setItem("loop-chat-draft", state.draft);
   subs.forEach((f) => f());
 }
+
+// Streamed answers land in their question's pending entry (keyed like `ask` keys them).
+onChatDelta(({ key, delta, reset }) => {
+  const p = state.pending[key];
+  if (!p) return;
+  set({ pending: { ...state.pending, [key]: { ...p, stream: (reset ? "" : p.stream ?? "") + delta } } });
+});
 
 export function useChat(): State {
   return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => state);
@@ -81,7 +89,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
   const meta: MessageMeta = { skills: opts.skills?.map((k) => k.name), files: opts.files?.map((f) => f.split(/[\\/]/).pop() ?? f), mentions: opts.mentions?.map((m) => m.label) };
   set({ pending: { ...state.pending, [key]: { threadId: from, text: q, at: Date.now(), meta } }, draft: "" });
   try {
-    const r = await loop.chat(from, q, { mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files });
+    const r = await loop.chat(from, q, { mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, streamKey: key });
     const m = await loop.messages(r.threadId);
     const { [key]: _, ...rest } = state.pending;
     const following = state.sel === from || (from === "" && state.sel === TODAY);

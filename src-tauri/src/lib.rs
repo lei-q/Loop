@@ -96,6 +96,23 @@ pub fn run() {
                     }
                 });
             }
+            // 对话 text as the model writes it, for the page waiting on that question.
+            {
+                use tauri::Emitter;
+                let handle = app.handle().clone();
+                let mut rx = engine.chat_stream.subscribe();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(v) => {
+                                let _ = handle.emit("loop://chat-delta", &v);
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                });
+            }
             // 投屏清晰度 per phone (default 高清).
             for p in loop_core::view::phones(&store).unwrap_or_default() {
                 if p.cloud.is_none() {

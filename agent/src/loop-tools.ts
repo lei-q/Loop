@@ -57,18 +57,18 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: () => run("accounts", {}, "查看所有账号"),
     }),
     list_phones: tool({
-      description: "列出所有手机：国内/海外、USB/无线/云机、上面的账号、正在做什么、休息时间、城市和出口 IP。",
+      description: "列出所有手机：国内/海外、USB/无线/云机、上面的账号、正在做什么、休息时间，以及最近一次测到的状态 state（型号、安卓版本、电量、是否充电、存储剩余/总共、网络、多久前测的；连不上时是最后在线时间）。",
       inputSchema: z.object({}),
       execute: () => run("phones", {}, "查看所有手机"),
     }),
     get_account: tool({
       description:
-        "查看一个账号的全部资料：人设（名字、一句话性格 voice、底线 rules、人物背景 bio、哪些号共用这个人设）、目标、记忆（规矩/观众/规律/教训，带 id）、在做的事和节奏、接下来要做的、最近运行、最近笔记的数据。回答关于某个账号的问题前先调用它。",
+        "查看一个账号的全部资料：平台、人设（名字、一句话性格 voice、底线 rules、人物背景 bio、哪些号共用这个人设）、目标、记忆（规矩/观众/规律/教训，带 id）、登录情况（loginCheckedAt 最近一次晨检确认登录正常的时间，loginProblem 等用户处理的登录问题）、Loop 替它发过几篇、最近一次由 Loop 发布的时间和标题、加进 Loop 的时间（不是账号注册时间）、在做的事和节奏、接下来要做的、最近运行、最近笔记的数据。回答关于某个账号的问题前先调用它。",
       inputSchema: z.object({ account: who }),
       execute: ({ account }) => run("account", { account }, `查看 ${name(account)} 的人设、记忆和数据`),
     }),
     get_phone: tool({
-      description: "查看一部手机：上面的账号、正在做和接下来要做的事、最近运行、暂停的账号、网络。可以用手机名或它上面的账号来指。",
+      description: "查看一部手机：型号和系统、电量（含过去一天的变化）、存储、网络、装了哪些 App、是否连得上（最后在线时间）、上面的账号、正在做和接下来要做的事、最近运行、暂停的账号。可以用手机名或它上面的账号来指。用户问手机的任何情况都先调用它。",
       inputSchema: z.object({ phone: z.string().describe("手机名、id，或它上面的账号") }),
       execute: ({ phone }) => run("phone", { phone }, `查看手机 ${name(phone)}`),
     }),
@@ -81,6 +81,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       description: "Loop 能交代给账号去做的事（技能 id 和名字），给 assign 动作挑 skillId 用。",
       inputSchema: z.object({}),
       execute: () => run("skills", {}, "查看能交代的事"),
+    }),
+    about_loop: tool({
+      description: "关于你自己（Loop）：你是什么、版本、每项能力现在用的哪个模型、连了几部手机几个账号、现在能做和还做不到的事。用户问「你是谁」「你能做什么」「你用的什么模型」「你能不能……」时先调用它，照实回答，不要猜。",
+      inputSchema: z.object({}),
+      execute: () => run("about_loop", {}, "看看自己的情况"),
     }),
     update_persona: tool({
       description:

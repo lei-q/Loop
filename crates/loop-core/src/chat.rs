@@ -305,13 +305,19 @@ pub fn context(store: &Store) -> Result<String> {
         }
     }
     for p in &phones {
+        let state = match crate::devinfo::latest(store, &p.id)? {
+            Some(st) if now_ms() - st.at <= crate::assistant::STATE_FRESH_MS => format!("；{}（{}测的）", crate::devinfo::summary_line(&st.info), crate::assistant::ago_text(st.at)),
+            Some(st) => format!("；现在连不上，最后在线 {}", crate::assistant::ago_text(st.at)),
+            None => String::new(),
+        };
         out.push(format!(
-            "手机 {}：{}{}，休息 {}–{}",
+            "手机 {}：{}{}，休息 {}–{}{}",
             p.name,
             if p.region == "cn" { "国内" } else { "海外" },
             p.running.as_deref().map(|r| format!("，正在{r}")).unwrap_or_default(),
             p.quiet_from,
-            p.quiet_to
+            p.quiet_to,
+            state
         ));
     }
     let asks = crate::view::asks(store)?;
