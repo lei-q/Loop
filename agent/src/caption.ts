@@ -6,7 +6,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { withDefaults } from "./lenient";
+import { jsonCall, withDefaults } from "./lenient";
 
 export interface CaptionRequest {
   persona: { name: string; voice: string; rules: string[]; bio?: string };
@@ -78,7 +78,7 @@ export async function caption(router: Router, req: CaptionRequest) {
     { type: "text", text: buildCaptionPrompt(req) },
   ];
   for (const img of (req.images ?? []).slice(0, 4)) content.push({ type: "image", image: img, mediaType: "image/jpeg" });
-  const res = await withRetry(() =>
+  const res = await jsonCall(() => withRetry(() =>
     generateText({
       model,
       system: CAPTION_SYSTEM,
@@ -88,8 +88,8 @@ export async function caption(router: Router, req: CaptionRequest) {
       maxRetries: 0,
       maxOutputTokens: 1200,
     }),
-  );
-  const raw = jsonMode === "none" ? res.text : JSON.stringify(res.output);
+  ));
+  const raw = res.text;
   const s = raw.indexOf("{");
   const e = raw.lastIndexOf("}");
   if (s < 0 || e <= s) throw new Error(`model did not return JSON: ${raw.slice(0, 120)}`);

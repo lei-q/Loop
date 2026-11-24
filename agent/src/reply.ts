@@ -10,7 +10,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { withDefaults } from "./lenient";
+import { jsonCall, withDefaults } from "./lenient";
 
 export interface ReplyExample {
   comment: string;
@@ -106,7 +106,7 @@ export async function reply(router: Router, req: ReplyRequest) {
   if (!router.configured("reply")) throw new Error("回复用的模型还没配置（设置 → 用哪个模型 → 写回复）");
   const { model, route } = router.model("reply");
   const jsonMode = route.json;
-  const res = await withRetry(() =>
+  const res = await jsonCall(() => withRetry(() =>
     generateText({
       model,
       system: REPLY_SYSTEM,
@@ -116,12 +116,12 @@ export async function reply(router: Router, req: ReplyRequest) {
       maxRetries: 0,
       maxOutputTokens: 400,
     }),
-  );
+  ));
   const usage = {
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,
     cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens,
   };
-  const answer = guard(jsonMode === "none" ? parseReply(res.text) : parseReply(JSON.stringify(res.output)));
+  const answer = guard(parseReply(res.text));
   return { ...answer, costCny: cost(route.price, usage), model: route.model, usage };
 }

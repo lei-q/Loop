@@ -8,7 +8,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { withDefaults } from "./lenient";
+import { jsonCall, withDefaults } from "./lenient";
 
 export interface ExploreStepRequest {
   goal: string;
@@ -123,7 +123,7 @@ export async function exploreStep(router: Router, req: ExploreStepRequest) {
   const jsonMode = route.json;
   // Parse the text ourselves instead of failing hard on schema drift: models often omit
   // nullable fields. Missing fields are filled before validation.
-  const res = await withRetry(() => generateText({
+  const res = await jsonCall(() => withRetry(() => generateText({
     model,
     system: EXPLORE_SYSTEM,
     messages: [{ role: "user", content }],
@@ -132,12 +132,12 @@ export async function exploreStep(router: Router, req: ExploreStepRequest) {
     temperature: 0,
     maxRetries: 0,
     maxOutputTokens: 2500,
-  }));
+  })));
   const usage = {
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,
     cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens,
   };
-  const action = jsonMode === "none" ? parseAction(res.text) : parseAction(JSON.stringify(res.output));
+  const action = parseAction(res.text);
   return { action, costCny: cost(route.price, usage), model: route.model, usage };
 }

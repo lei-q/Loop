@@ -8,9 +8,9 @@
  *
  * `errand_skill`: afterwards, if the user wants, the path that worked becomes a skill YAML.
  */
-import { generateText, NoObjectGeneratedError, Output } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
-import { withDefaults } from "./lenient";
+import { jsonCall, withDefaults } from "./lenient";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
 
@@ -109,21 +109,6 @@ export function parseErrandAction(text: string): ErrandAction {
   return Action.parse(filled);
 }
 
-/**
- * One model call that should answer JSON. In JSON mode the SDK parses the answer itself and
- * throws when that fails (a stray character, Markdown around it); then the raw text is parsed
- * here instead of losing the step.
- */
-async function jsonCall(run: () => Promise<any>): Promise<{ text: string; usage: any }> {
-  try {
-    const res = await run();
-    return { text: res.output !== undefined ? JSON.stringify(res.output) : res.text, usage: res.usage };
-  } catch (e) {
-    if (NoObjectGeneratedError.isInstance(e) && e.text) return { text: e.text, usage: e.usage ?? {} };
-    throw e;
-  }
-}
-
 export async function errandStep(router: Router, req: ErrandStepRequest) {
   if (!router.configured("explore")) throw new Error("在手机上干活用的模型还没配置（设置 → 用哪个模型 → 在手机上干活）");
   const { model, route } = router.model("explore");
@@ -174,6 +159,8 @@ version: 1
 budget: { steps: 60, vision_calls: 6 }
 commits:            # 只有用到发送 / 发布 / 关注 / 点赞 / 评论这类收不回的按钮时才写；每种一个
   publish: { button: { text: 发布 } }
+popups:             # 不一定每次都出现的弹窗（权限、提示、广告、新版本）：出现就点掉，没出现也不影响
+  - { name: "定位权限", when: ["位置信息", "ALLOW"], tap: ["DON’T ALLOW", "不允许", "拒绝"] }
 steps 可用：
 - launch: { fresh: true }
 - wait: { any: [{ text: 首页 }, { desc: 首页 }], timeout: 15s, intent: 一句话 }
@@ -190,7 +177,10 @@ steps 可用：
 - commit: { kind: publish, intent: 一句话描述那个按钮, assert: { any: [{ text_contains: 成功 }], timeout: 15s } }   # 点收不回的按钮必须用 commit，不要用 tap
 - finish: { result: { 字段: "{变量}" } }
 选择器字段：text / text_contains / text_regex / desc / desc_contains / desc_regex / class / clickable / min_w / max_w / min_h / max_h / min_y / index。
-很多 App 的 resource-id 被混淆（含 obfuscated），不要用它，优先用文字和描述。每个 tap 都要写 intent（界面变了时靠它在屏幕上找）。
+很多 App 的 resource-id 被混淆（含 obfuscated），不要用它，优先用文字和描述。
+这次路上遇到的弹窗（权限请求、「不再提醒」之类的提示、广告、青少年模式）下次不一定出现：写进 popups，不要写成 steps 里的 wait / tap，否则下次没弹窗时技能会卡住失败。
+重复的动作（刷视频时一次次上滑、等待）不要逐次照抄：写 3 次有代表性的 swipe + sleep 就够了，脚本要短。
+写 { } 行内写法时，里面的文字值一律加双引号（例如 { text: "关闭", intent: "点「关闭，按钮」" }），否则逗号、冒号会让 YAML 解析失败。每个 tap 都要写 intent（界面变了时靠它在屏幕上找）。
 走过的步骤里，点过的元素带着 tapped（class、是否可点、宽 w、高 h、上边 y、里面的文字 inner）。没有现成选择器的，还带着 listSelector：
 在当时的屏幕上验证过、能选中它和同类元素（listMatches 个）的选择器。列表（foreach 的 items）优先原样用 listSelector，别凭空猜文字或描述。
 读数据：详情页上的数字，按走过的步骤里屏幕上实际出现的文字或描述来定位（如 near: { label: 赞 } 或 desc_contains）。as: count 会从「点赞 225」这类文字里取出数字；
@@ -231,7 +221,7 @@ export async function errandSkill(router: Router, req: ErrandSkillRequest) {
         ...(jsonMode === "none" ? {} : { output: Output.json() }),
         temperature: 0,
         maxRetries: 0,
-        maxOutputTokens: 4000,
+        maxOutputTokens: 8000,
       }),
     ),
   );

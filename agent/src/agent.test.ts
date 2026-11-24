@@ -790,3 +790,26 @@ describe("model JSON with nulls where a string belongs", () => {
     expect(r.node).toBe(2);
   });
 });
+
+import { NoObjectGeneratedError, NoOutputGeneratedError } from "ai";
+import { jsonCall, jsonText } from "./lenient";
+
+describe("JSON answers the SDK could not parse", () => {
+  const withOutput = (get: () => unknown, extra: any = {}) => Object.defineProperty({ ...extra }, "output", { get });
+  test("an output the SDK lost falls back to the raw text, and nothing at all says why", () => {
+    expect(jsonText(withOutput(() => ({ a: 1 })))).toBe('{"a":1}');
+    expect(jsonText(withOutput(() => { throw new NoOutputGeneratedError(); }, { text: '{"title":"t","yaml":"y"}' }))).toBe('{"title":"t","yaml":"y"}');
+    expect(() => jsonText(withOutput(() => { throw new NoOutputGeneratedError(); }, { text: "", finishReason: "length" }))).toThrow("输出太长被截断");
+  });
+
+  test("jsonCall takes the raw text from either SDK failure", async () => {
+    const a = await jsonCall(async () => withOutput(() => { throw new NoOutputGeneratedError(); }, { text: '{"x":1}', usage: { inputTokens: 3 } }));
+    expect(a.text).toBe('{"x":1}');
+    expect(a.usage.inputTokens).toBe(3);
+    const b = await jsonCall(async () => {
+      throw new NoObjectGeneratedError({ message: "no object", text: '{"y":2}', response: {} as any, usage: {} as any, finishReason: "stop" } as any);
+    });
+    expect(b.text).toBe('{"y":2}');
+    await expect(jsonCall(async () => { throw new Error("boom"); })).rejects.toThrow("boom");
+  });
+});
