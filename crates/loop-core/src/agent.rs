@@ -417,6 +417,8 @@ mod sidecar_tests {
 
     // A model process that sends a notification (no id) before answering: the host gets it, and
     // Loop must not answer it (the process would read that answer as the next line).
+    // The stand-in process is a bash script: not on Windows runners.
+    #[cfg(unix)]
     #[tokio::test]
     async fn notifications_reach_the_host_and_get_no_answer() {
         let script = r#"read line
