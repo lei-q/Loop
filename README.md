@@ -41,6 +41,8 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   - `runtime/` 脚本执行器：找不到元素时看屏幕兜底，并把找到的新位置记成待审补丁；`runlog.rs` 步骤日志
   - `agent.rs` 与模型进程的 JSON-RPC 连接
 - `agent/`：模型进程（TypeScript / Bun）。按用途选模型（`router.ts`），`locate` 看屏幕找元素。只和模型打交道，不碰手机
+  - 记忆分层：关于你、Loop 自己的经验、账号、手机、App（`loop_core::memory`）。每次改动都留版本；推断出来的要你确认；每晚整理一次（`loop_core::dream`，评测在 `agent/eval/dream.ts`）。
+  - 你自己的对话技能放在 `~/.loop/skills/`（`*.md` 或 `<文件夹>/SKILL.md`），对话会按描述自己用。
   - 对话可以跑在 pi-agent-core 上（`harness.ts` / `pi-models.ts`）：多轮消息、按钮走工具调用、流式输出。现在默认走 pi。要退回旧实现，在 `~/.loop/settings.json` 顶层写 `"harness": "ai-sdk"`，或者设 `LOOP_HARNESS=ai-sdk`。带 PDF 或视频附件的消息自动走旧实现。路线图见 `doc/AGENT_ROADMAP.md`
 - `skills/xhs/`：内置技能脚本
 - `crates/loopd/`：无界面入口。W0 是设备调试命令行：
