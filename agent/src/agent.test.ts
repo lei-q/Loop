@@ -835,3 +835,20 @@ describe("remembering the user", () => {
     }
   });
 });
+
+import { buildDreamPrompt, parseDream } from "./dream";
+
+describe("tidying memory", () => {
+  test("a broken or unknown op is dropped, not the whole tidy-up", () => {
+    const r = parseDream('{"ops":[{"op":"merge","ids":["a","b"],"text":"x","reason":null},{"op":"fly"},{"op":"retire","id":"c","reason":"过时"},"junk"],"note":"整理了"}');
+    expect(r.ops.map((o) => o.op)).toEqual(["merge", "retire"]);
+    expect(r.ops[0].reason).toBe("");
+    expect(r.note).toBe("整理了");
+  });
+
+  test("the prompt carries ids, source, age, use and expiry", () => {
+    const p = buildDreamPrompt({ today: "2026-11-25", memories: [{ id: "m1", scope: "user", kind: "fact", source: "you", status: "active", text: "在日本", changed: "2026-11-20", hits: 2, validUntil: "2026-11-29" }], conversations: [] });
+    expect(p).toContain("- m1 scope=user kind=fact source=you changed=2026-11-20 hits=2 validUntil=2026-11-29 ：在日本");
+    expect(p).toContain("今天：2026-11-25");
+  });
+});

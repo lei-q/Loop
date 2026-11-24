@@ -1,0 +1,117 @@
+use super::*;
+use crate::agent::{LocateRequest, LocateResult};
+use crate::phone::BoxFut;
+
+fn mem(s: &Store, scope: Scope, kind: &str, source: &str, text: &str) -> String {
+    let m = NewMemory { scope, kind, source, text, ..Default::default() };
+    memory::add_new(s, &m, if source == "you" { "chat" } else { "loop" }, "").unwrap().id
+}
+
+fn age(s: &Store, id: &str, days: i64) {
+    s.conn().execute("UPDATE memory SET updated_at = updated_at - ?2, created_at = created_at - ?2 WHERE id=?1", params![id, days * DAY]).unwrap();
+}
+
+#[test]
+fn rules_expire_drop_and_archive_but_leave_what_the_user_said() {
+    let s = Store::memory().unwrap();
+    let trip = mem(&s, Scope::User, "fact", "you", "11 月 30 日到 12 月 4 日在日本");
+    s.conn().execute("UPDATE memory SET valid_until=?2 WHERE id=?1", params![trip, now_ms() - 1]).unwrap();
+    let guess = memory::add_new(&s, &NewMemory { scope: Scope::User, kind: "preference", source: "loop", status: "pending", text: "喜欢早上看数据", ..Default::default() }, "chat", "").unwrap().id;
+    memory::ask_to_confirm(&s, &guess).unwrap();
+    age(&s, &guess, PENDING_DAYS + 1);
+    let old = mem(&s, Scope::Loop, "lesson", "loop", "小红书发布页的按钮叫发笔记");
+    age(&s, &old, UNUSED_DAYS + 1);
+    let said = mem(&s, Scope::User, "preference", "you", "不要 emoji");
+    age(&s, &said, UNUSED_DAYS + 1);
+    assert_eq!(rules(&s, now_ms(), "b1").unwrap(), (1, 1, 1));
+    assert_eq!(memory::get(&s, &trip).unwrap().unwrap().status, "archived");
+    assert_eq!(memory::get(&s, &guess).unwrap().unwrap().status, "rejected");
+    assert_eq!(memory::get(&s, &old).unwrap().unwrap().status, "archived");
+    assert_eq!(memory::get(&s, &said).unwrap().unwrap().status, "active", "old but the user's: stays");
+    assert!(crate::view::asks(&s).unwrap().is_empty(), "the unanswered question is closed too");
+}
+
+#[test]
+fn what_the_user_said_is_asked_about_never_changed_and_the_rest_is_applied() {
+    let s = Store::memory().unwrap();
+    let a = mem(&s, Scope::Loop, "lesson", "loop", "抖音第一次打开会弹定位权限");
+    let b = mem(&s, Scope::Loop, "lesson", "loop", "打开抖音时先关掉定位弹窗");
+    let short = mem(&s, Scope::User, "preference", "you", "回答简短");
+    let ops = vec![
+        Op { op: "merge".into(), ids: vec![a.clone(), b.clone()], text: Some("抖音第一次打开会弹定位权限，点「不允许」".into()), reason: "说的是一回事".into(), ..Default::default() },
+        Op { op: "update".into(), id: Some(short.clone()), text: Some("回答写详细一点".into()), reason: "最近几次都让写详细".into(), ..Default::default() },
+        Op { op: "retire".into(), id: Some("mem_nope".into()), reason: "x".into(), ..Default::default() },
+        Op { op: "add".into(), scope: Some("user".into()), kind: Some("preference".into()), text: Some("常在晚上十点后看数据".into()), reason: "三个话题都在深夜".into(), ..Default::default() },
+        Op { op: "add".into(), scope: Some("loop".into()), text: Some("铭铭这部云机重启后要等 30 秒才连得上".into()), reason: "日志".into(), ..Default::default() },
+        Op { op: "dance".into(), ..Default::default() },
+    ];
+    let st = apply(&s, &ops, "b1").unwrap();
+    assert_eq!((st.merged, st.asked, st.added, st.skipped), (1, 1, 2, 2), "{st:?}");
+    assert_eq!(memory::get(&s, &a).unwrap().unwrap().text, "抖音第一次打开会弹定位权限，点「不允许」");
+    assert_eq!(memory::get(&s, &b).unwrap().unwrap().status, "archived");
+    assert_eq!(memory::get(&s, &short).unwrap().unwrap().text, "回答简短", "not changed without the user");
+    let asks = crate::view::asks(&s).unwrap();
+    assert!(asks.iter().any(|x| x.title.contains("回答简短") && x.title.contains("回答写详细一点")), "{:?}", asks.iter().map(|x| &x.title).collect::<Vec<_>>());
+    assert!(asks.iter().any(|x| x.title.contains("晚上十点")), "a new guess about the user is asked too");
+    assert_eq!(memory::list(&s, Scope::Loop, &["active"]).unwrap().len(), 2, "merged one + Loop's own new lesson");
+    // The user says yes to the change.
+    accept_proposal(&s, &short).unwrap();
+    assert_eq!(memory::get(&s, &short).unwrap().unwrap().text, "回答写详细一点");
+    let by: Vec<String> = memory::history(&s, &short).unwrap().into_iter().map(|h| h.1).collect();
+    assert_eq!(by, ["chat", "you"], "the change is the user's");
+}
+
+#[test]
+fn one_tidy_up_can_be_undone() {
+    let s = Store::memory().unwrap();
+    let a = mem(&s, Scope::Loop, "lesson", "loop", "甲");
+    let b = mem(&s, Scope::Loop, "lesson", "loop", "乙");
+    let before_a = memory::get(&s, &a).unwrap().unwrap();
+    apply(
+        &s,
+        &[
+            Op { op: "merge".into(), ids: vec![a.clone(), b.clone()], text: Some("甲和乙".into()), ..Default::default() },
+            Op { op: "add".into(), scope: Some("loop".into()), text: Some("丙".into()), ..Default::default() },
+        ],
+        "b1",
+    )
+    .unwrap();
+    assert_eq!(undo_batch(&s, "b1").unwrap(), 3);
+    assert_eq!(memory::get(&s, &a).unwrap().unwrap(), before_a);
+    assert_eq!(memory::get(&s, &b).unwrap().unwrap().status, "active");
+    assert!(memory::search(&s, "丙", None, 5).unwrap().is_empty(), "what it added is gone");
+}
+
+/// The model for a tidy-up: answers `dream` with fixed operations.
+struct Dreamer(Value);
+impl Agent for Dreamer {
+    fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
+        Box::pin(async { Err(anyhow!("no")) })
+    }
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, Result<Value>> {
+        let out = self.0.clone();
+        Box::pin(async move {
+            anyhow::ensure!(method == "dream", "unexpected {method}");
+            anyhow::ensure!(params["today"].is_string() && params["memories"].is_array(), "input shape");
+            Ok(out)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_tidy_up_runs_once_a_day_and_says_what_it_did() {
+    let s = Store::memory().unwrap();
+    let a = mem(&s, Scope::Loop, "lesson", "loop", "甲");
+    let b = mem(&s, Scope::Loop, "lesson", "loop", "乙");
+    let agent = Dreamer(json!({ "ops": [{ "op": "merge", "ids": [a, b], "text": "甲乙", "reason": "重复" }], "note": "合并了一对重复的", "model": "m", "costCny": 0.01 }));
+    let now = now_ms();
+    assert!(due(&s, now, 480).unwrap(), "never ran");
+    let (id, st) = run(&s, &agent).await.unwrap();
+    assert_eq!((st.merged, st.note.as_str()), (1, "合并了一对重复的"));
+    let l = latest(&s).unwrap().unwrap();
+    assert_eq!(l["id"], id);
+    assert_eq!(l["stats"]["merged"], 1);
+    assert!(l["changes"].as_array().unwrap().iter().any(|c| c["op"] == "update" && c["after"] == "甲乙"));
+    assert!(!due(&s, now_ms(), 480).unwrap(), "just ran");
+    assert!(due(&s, now_ms() + 37 * 3_600_000, 480).unwrap(), "a day and a half later, whatever the hour");
+}
