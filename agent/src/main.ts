@@ -5,6 +5,7 @@
 import { caption, type CaptionRequest } from "./caption";
 import { chat, type ChatRequest } from "./chat";
 import { dream, type DreamRequest } from "./dream";
+import { summarize, type SummaryRequest } from "./summary";
 import { takeHostReply } from "./host";
 import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest } from "./errand";
 import { exploreStep, type ExploreStepRequest } from "./explore";
@@ -37,6 +38,7 @@ export function handlers(router: Router): Record<string, Handler> {
     caption: (p: CaptionRequest) => caption(router, p),
     chat: (p: ChatRequest) => chat(router, p),
     dream: (p: DreamRequest) => dream(router, p),
+    summary: (p: SummaryRequest) => summarize(router, p),
   };
 }
 

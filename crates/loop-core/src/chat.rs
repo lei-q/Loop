@@ -431,3 +431,155 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+// ---- 话题摘要：长话题回顾、跨话题回忆 ----
+
+/// A topic is summarized once it has this many messages, and again after this many more.
+pub const SUMMARY_EVERY: i64 = 8;
+
+/// (summary, messages covered) of a topic.
+pub fn summary_of(store: &Store, thread_id: &str) -> Result<(Option<String>, i64)> {
+    Ok(store.conn().query_row("SELECT summary, summary_upto FROM thread WHERE id=?1", params![thread_id], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
+/// Whether the topic has grown enough since its last summary.
+pub fn needs_summary(store: &Store, thread_id: &str) -> Result<bool> {
+    let n: i64 = store.conn().query_row("SELECT count(*) FROM message WHERE thread_id=?1", params![thread_id], |r| r.get(0))?;
+    let (_, upto) = summary_of(store, thread_id)?;
+    Ok(n >= SUMMARY_EVERY && n - upto >= SUMMARY_EVERY)
+}
+
+/// Write a new summary of a topic: the previous one plus the messages after it, through the
+/// model. What it saw about the user becomes guesses waiting for a yes (at most three wait).
+pub async fn summarize<A: crate::agent::Agent>(store: &Store, agent: &A, thread_id: &str) -> Result<String> {
+    let (previous, upto) = summary_of(store, thread_id)?;
+    let title: String = store.conn().query_row("SELECT title FROM thread WHERE id=?1", params![thread_id], |r| r.get(0))?;
+    let all = messages(store, thread_id)?;
+    let total = all.len() as i64;
+    let new: Vec<Value> = all.iter().skip(upto as usize).map(|m| json!({ "role": m.role, "text": m.text })).collect();
+    let req = json!({ "title": title, "today": crate::memory::date_text(now_ms(), crate::assistant::CN_TZ), "previous": previous, "messages": new });
+    let t0 = std::time::Instant::now();
+    let r = agent.call("summary", req).await?;
+    if let Some(model) = r["model"].as_str() {
+        let usage: Option<crate::agent::Usage> = serde_json::from_value(r["usage"].clone()).ok();
+        crate::runlog::record_call(store, None, None, None, "summary", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64)?;
+    }
+    let summary = r["summary"].as_str().unwrap_or_default().trim().to_string();
+    anyhow::ensure!(!summary.is_empty(), "摘要是空的");
+    store.conn().execute("UPDATE thread SET summary=?2, summary_at=?3, summary_upto=?4 WHERE id=?1", params![thread_id, summary, now_ms(), total])?;
+    for n in r["aboutUser"].as_array().cloned().unwrap_or_default() {
+        let (Some(kind), Some(text)) = (n["kind"].as_str(), n["text"].as_str()) else { continue };
+        if !["preference", "fact"].contains(&kind) || crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len() >= crate::assistant::PENDING_MAX {
+            continue;
+        }
+        let m = crate::memory::NewMemory {
+            scope: crate::memory::Scope::User,
+            kind,
+            source: "loop",
+            status: "pending",
+            text,
+            meta: json!({ "via": "summary", "evidence": { "thread": thread_id } }),
+            ..Default::default()
+        };
+        let a = crate::memory::add_new(store, &m, "loop", "话题摘要里看出来的")?;
+        if a.existing.is_none() {
+            crate::memory::ask_to_confirm(store, &a.id)?;
+        }
+    }
+    Ok(summary)
+}
+
+/// Other topics about `query`: by title, summary, or what was said (newest first). Each with a
+/// snippet: the summary when there is one, else the matching message.
+pub fn recall(store: &Store, query: &str, except: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.replace(['%', '_'], "")).filter(|w| !w.is_empty()).collect();
+    anyhow::ensure!(!words.is_empty(), "query 不能为空");
+    let c = store.conn();
+    let mut st = c.prepare(
+        "SELECT t.id, t.title, t.summary, max(m.at),
+                (SELECT text FROM message x WHERE x.thread_id = t.id AND x.text LIKE '%' || ?1 || '%' ORDER BY x.at DESC LIMIT 1)
+         FROM thread t JOIN message m ON m.thread_id = t.id
+         WHERE (?2 IS NULL OR t.id != ?2)
+           AND (t.title LIKE '%' || ?1 || '%' OR coalesce(t.summary,'') LIKE '%' || ?1 || '%'
+                OR EXISTS (SELECT 1 FROM message y WHERE y.thread_id = t.id AND y.text LIKE '%' || ?1 || '%'))
+         GROUP BY t.id ORDER BY max(m.at) DESC LIMIT ?3",
+    )?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for w in &words {
+        let rows: Vec<(String, String, Option<String>, i64, Option<String>)> =
+            st.query_map(params![w, except, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_, _>>()?;
+        for (id, title, summary, at, said) in rows {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let snippet: String = summary.filter(|s| !s.trim().is_empty()).or(said).unwrap_or_default().chars().take(300).collect();
+            out.push(json!({ "threadId": id, "title": title, "when": crate::assistant::ago_text(at), "about": snippet }));
+        }
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+    use crate::agent::{Agent, LocateRequest, LocateResult};
+    use crate::phone::BoxFut;
+
+    struct Summarizer;
+    impl Agent for Summarizer {
+        fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
+            Box::pin(async { Err(anyhow::anyhow!("no")) })
+        }
+        fn call<'a>(&'a self, method: &'a str, p: Value) -> BoxFut<'a, Result<Value>> {
+            Box::pin(async move {
+                anyhow::ensure!(method == "summary");
+                let n = p["messages"].as_array().map(|v| v.len()).unwrap_or(0);
+                Ok(json!({ "summary": format!("聊了 @树语 每 2 小时回评论（{n} 条新消息；上一版：{}）", p["previous"].as_str().unwrap_or("无")),
+                    "aboutUser": [{ "kind": "preference", "text": "习惯深夜看数据" }, { "kind": "weird", "text": "x" }], "model": "m", "costCny": 0.001 }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_topic_is_summarized_every_eight_messages_and_its_guesses_wait_for_a_yes() {
+        let s = Store::memory().unwrap();
+        let t = new_thread(&s, "回评论节奏", &[]).unwrap();
+        for i in 0..7 {
+            add_message(&s, &t, if i % 2 == 0 { "user" } else { "loop" }, &format!("第 {i} 条"), &Value::Null).unwrap();
+        }
+        assert!(!needs_summary(&s, &t).unwrap(), "seven: not yet");
+        add_message(&s, &t, "loop", "第 7 条", &Value::Null).unwrap();
+        assert!(needs_summary(&s, &t).unwrap());
+        let sum = summarize(&s, &Summarizer, &t).await.unwrap();
+        assert!(sum.contains("8 条新消息") && sum.contains("上一版：无"), "{sum}");
+        assert!(!needs_summary(&s, &t).unwrap(), "up to date");
+        let pending = crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap();
+        assert_eq!(pending.len(), 1, "the odd kind is skipped");
+        assert!(crate::view::asks(&s).unwrap().iter().any(|a| a.title.contains("深夜看数据")));
+        for i in 8..16 {
+            add_message(&s, &t, "user", &format!("第 {i} 条"), &Value::Null).unwrap();
+        }
+        let again = summarize(&s, &Summarizer, &t).await.unwrap();
+        assert!(again.contains("8 条新消息") && again.contains("上一版：聊了"), "only the new ones, on top of the last: {again}");
+        assert_eq!(crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap().len(), 1, "the same guess is not asked twice");
+    }
+
+    #[test]
+    fn recall_finds_other_topics_by_title_summary_or_words() {
+        let s = Store::memory().unwrap();
+        let a = new_thread(&s, "树语养号", &[]).unwrap();
+        add_message(&s, &a, "user", "下午刷 15 分钟同类笔记", &Value::Null).unwrap();
+        let b = new_thread(&s, "电量", &[]).unwrap();
+        add_message(&s, &b, "user", "生活机电量多少", &Value::Null).unwrap();
+        s.conn().execute("UPDATE thread SET summary='问了生活机的电量和存储' WHERE id=?1", params![b]).unwrap();
+        let now = new_thread(&s, "现在", &[]).unwrap();
+        add_message(&s, &now, "user", "上次养号那个怎么样了", &Value::Null).unwrap();
+        let r = recall(&s, "养号", Some(&now), 5).unwrap();
+        assert_eq!(r.len(), 1, "not the topic we are in: {r:?}");
+        assert_eq!(r[0]["title"], "树语养号");
+        assert_eq!(recall(&s, "存储", None, 5).unwrap()[0]["about"], "问了生活机的电量和存储");
+        assert_eq!(recall(&s, "同类 存储", None, 5).unwrap().len(), 2, "any of the words");
+    }
+}

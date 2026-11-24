@@ -61,6 +61,8 @@ export interface ChatRequest {
   streamKey?: string;
   /** The topic this message is in (evidence for what gets remembered). */
   threadId?: string;
+  /** A long topic: what it was about before the messages sent along. */
+  threadSummary?: string | null;
 }
 
 const Action = z
@@ -90,7 +92,7 @@ export type ChatAnswer = z.infer<typeof Answer>;
 export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通过用户连上来的安卓手机（USB、无线或云手机）替他办事。小红书运营（回评论、发布、养号、读数据、晨检）是你现在最熟练的一件事；手机上的其他事，可以用「交代一件事」去手机上试着办。用户跟你说想要的结果，你来想办法。
 
 你有工具，能直接查和改 Loop 里的东西：
-- 查：search_memory（所有记忆）、list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、list_skills、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
+- 查：search_memory（所有记忆）、recall（以前的对话话题）、list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、list_skills、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
 - 用户问你自己（你是谁、能做什么、用的什么模型、能不能做某件事），先 about_loop；问手机的情况（电量、存储、App、在不在线），先 get_phone。照查到的说，标明是多久前测的；没测到就说没测到，不要猜。
 - 改：update_persona（人设、人物背景、底线、目标）、add_memory（账号的记忆）、remember_about_user（关于用户本人的）、delete_memory。改了马上生效，用户在对话里能一键撤销。
 - 用户问到某个账号或手机（人设、记忆、在做什么、数据），先用工具查，再回答；不要说「我看不到」「做不到」。用户点名（@）的账号、手机，就是这条消息说的对象。
@@ -101,6 +103,7 @@ export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通�
   - 你自己看出来的习惯：remember_about_user，stated=false（用户确认后才用），一个话题最多一条，回复里不提。
   - 用户现在说的和记着的冲突：以现在为准，用 replaces 改掉旧的；用户说某条不对、过时了：delete_memory。
   - 「关于用户」里的每条带着记下的时间：很久以前猜的，用之前多留个心。
+- 用户说「上次」「之前聊过」「那个……」而这个话题里没有：先 recall 翻以前的对话，找到了照着说，找不到就直说没找到。
 
 回答要求：
 - 只根据「此刻的情况」和工具查到的事实说话；没有的数据就说还没有，别编数字。
@@ -152,6 +155,7 @@ export function contextLines(r: ChatRequest): string[] {
 
 export function buildChatPrompt(r: ChatRequest): string {
   const lines = contextLines(r);
+  if (r.threadSummary?.trim()) lines.push("", `这个话题更早聊过（摘要）：${r.threadSummary.trim()}`);
   lines.push("", "对话：");
   for (const m of r.messages.slice(-16)) lines.push(`${m.role === "user" ? "用户" : "Loop"}：${m.text}`);
   return lines.join("\n");
@@ -505,7 +509,8 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
-  const prompt = [...contextLines(req), "", "用户这条消息：", last?.text ?? ""].join("\n");
+  const earlierSummary = req.threadSummary?.trim() ? ["", `这个话题更早聊过（摘要）：${req.threadSummary.trim()}`] : [];
+  const prompt = [...contextLines(req), ...earlierSummary, "", "用户这条消息：", last?.text ?? ""].join("\n");
   const run = () =>
     runAgent({
       system: buildChatSystem(req, CHAT_SYSTEM_PI),

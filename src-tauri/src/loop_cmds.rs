@@ -538,6 +538,8 @@ pub async fn loop_chat(
         "streamKey": stream_key,
         // What gets remembered in this turn points back at its topic.
         "threadId": tid,
+        // A long topic: what it was about before the messages the model sees.
+        "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, &tid).ok().and_then(|x| x.0) } else { None },
     });
     use loop_core::agent::Agent as _;
     let t0 = std::time::Instant::now();
@@ -561,6 +563,15 @@ pub async fn loop_chat(
         Err(err) => (format!("我现在答不上来：{err:#}\n可以在「设置」里检查模型配置，或者稍后再问。"), Value::Null, vec![], vec![]),
     };
     let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps)).map_err(e)?;
+    // Every 8 messages the topic's summary is brought up to date, in the background.
+    if loop_core::chat::needs_summary(s, &tid).unwrap_or(false) {
+        let (engine, tid) = (engine.clone(), tid.clone());
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = loop_core::chat::summarize(&engine.store, engine.agent.as_ref(), &tid).await {
+                log::warn!("topic summary {tid}: {err:#}");
+            }
+        });
+    }
     Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action, "changes": changes, "steps": steps }))
 }
 

@@ -115,6 +115,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       inputSchema: z.object({ account: who, kind: z.enum(["rule", "audience", "pattern", "lesson"]), text: z.string().describe("一句话，具体") }),
       execute: (args) => run("add_memory", { ...args, ...evidence }, `给 ${name(args.account)} 记下一条记忆`),
     }),
+    recall: tool({
+      description: "在以前的对话话题和所有记忆里找：用户说「上次」「之前聊过」「那个……」时先用它。返回相关话题（标题、多久前、聊了什么）和相关记忆。",
+      inputSchema: z.object({ query: z.string().describe("1–3 个关键词，空格隔开") }),
+      execute: ({ query }) => run("recall", { query, _thread: ctx.threadId ?? null }, `翻以前的对话找「${query.slice(0, 20)}」`),
+    }),
     remember_about_user: tool({
       description:
         "记下关于用户本人的一条：preference 偏好和习惯（语气、长短、什么时候别打扰、什么事要先问）、fact 关于他的事实（怎么称呼、做什么的、近期目标）。" +

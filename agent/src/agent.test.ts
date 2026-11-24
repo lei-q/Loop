@@ -852,3 +852,31 @@ describe("tidying memory", () => {
     expect(p).toContain("今天：2026-11-25");
   });
 });
+
+import { buildSummaryPrompt, parseSummary } from "./summary";
+
+describe("topic summaries and recall", () => {
+  test("a summary answer is read leniently; odd notes are dropped", () => {
+    const r = parseSummary('{"summary":"聊了养号","aboutUser":[{"kind":"preference","text":"深夜看数据"},{"kind":"mood","text":"x"},{"kind":"fact"}]}');
+    expect(r.summary).toBe("聊了养号");
+    expect(r.aboutUser).toEqual([{ kind: "preference", text: "深夜看数据" }]);
+    expect(parseSummary('{"summary":null}').summary).toBe("");
+    expect(buildSummaryPrompt({ title: "t", today: "2026-11-25", messages: [{ role: "user", text: "明天发" }] })).toContain("今天：2026-11-25");
+  });
+
+  test("a long topic's earlier summary rides with the new message on pi", async () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+    let seen: any;
+    core.setResponses([(ctx) => { seen = ctx; return fauxAssistantMessage("好"); }]);
+    await chatPi({} as any, { messages: [{ role: "user", text: "接着说" }], context: "", skills: [], accounts: [], threadSummary: "前面定了每 2 小时回评论" }, "chat", async () => ({}), undefined, route);
+    expect(JSON.stringify(seen.messages.at(-1).content)).toContain("这个话题更早聊过（摘要）：前面定了每 2 小时回评论");
+  });
+
+  test("recall says which topic we are in, so it is left out", async () => {
+    const calls: any[] = [];
+    const tools: any = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { topics: [] }; }, (w) => w, { threadId: "thrX" });
+    await tools.recall.execute({ query: "养号" }, {} as any);
+    expect(calls[0]).toEqual(["recall", { query: "养号", _thread: "thrX" }]);
+  });
+});

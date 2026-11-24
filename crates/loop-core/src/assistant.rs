@@ -39,7 +39,7 @@ pub struct Change {
 }
 
 /// The tools, for the model's instructions and for checking names.
-pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user"];
+pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall"];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
 pub fn schedule_text(s: &str) -> String {
@@ -460,6 +460,13 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             Ok(json!({ "ok": true, "change": c }))
         }
         "remember_about_user" => remember_about_user(store, args),
+        "recall" => {
+            let q = s(args, "query").ok_or_else(|| anyhow!("query 不能为空"))?;
+            let topics = crate::chat::recall(store, q, s(args, "_thread"), 6)?;
+            let found = crate::memory::search(store, q, None, 10).unwrap_or_default();
+            crate::memory::touch(store, &found.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
+            Ok(json!({ "topics": topics, "memories": found.iter().map(memory_json).collect::<Vec<_>>() }))
+        }
         _ => bail!("没有这个工具：{name}"),
     }
 }
