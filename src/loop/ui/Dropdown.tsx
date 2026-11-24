@@ -16,9 +16,11 @@ export interface DropItem {
  * Every select in Loop is one of these. `size="sm"` for rows of small buttons; the panel opens
  * upwards when there is no room below.
  */
-export function Dropdown({ value, items, onChange, placeholder = "选择…", size, className = "", style, disabled }: {
+export function Dropdown({ value, items, onChange, placeholder = "选择…", size, className = "", style, disabled, empty }: {
   value: string; items: DropItem[]; onChange: (v: string) => void; placeholder?: string;
   size?: "sm"; className?: string; style?: React.CSSProperties; disabled?: boolean;
+  /** What the open panel says when there is nothing to pick (and why / what to do). */
+  empty?: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
@@ -52,6 +54,7 @@ export function Dropdown({ value, items, onChange, placeholder = "选择…", si
       </button>
       {open && (
         <div className="dd-pop" role="listbox">
+          {items.length === 0 && <div className="dd-empty">{empty ?? "没有可选的"}</div>}
           {items.map((x, i) => {
             const head = x.group && x.group !== lastGroup ? <div key={`g-${x.group}`} className="dd-grp">{x.group}</div> : null;
             lastGroup = x.group;

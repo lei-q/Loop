@@ -127,6 +127,7 @@ pub struct BillingView {
 pub fn cap_label(cap: &str) -> &'static str {
     match cap {
         "locate" => "看懂屏幕 · 找按钮、App 改版后自动适应",
+        "triage" => "看懂屏幕 · 弹窗、走错页时自己恢复",
         "extract" => "读出内容",
         "reply" => "写回复 · 回评论",
         "caption" => "写文案 · 发布",

@@ -102,6 +102,25 @@ pub fn loop_trace(state: State<'_, AppState>, run_id: String) -> R<Vec<loop_core
     loop_core::runlog::trace(&state.engine.store, &run_id).map_err(e)
 }
 
+/// Keep (`merged`) or drop (`rejected`) a selector the vision fallback learned.
+#[tauri::command]
+pub fn loop_patch_set(state: State<'_, AppState>, id: String, status: String) -> R<()> {
+    loop_core::runlog::set_patch_status(&state.engine.store, &id, &status).map_err(e)
+}
+
+/// A step's screenshot as a data URL. Only files under the runs folder can be read.
+#[tauri::command]
+pub fn loop_step_shot(state: State<'_, AppState>, path: String) -> R<String> {
+    let root = std::fs::canonicalize(&state.engine.paths.runs).map_err(|x| x.to_string())?;
+    let file = std::fs::canonicalize(&path).map_err(|x| x.to_string())?;
+    if !file.starts_with(&root) || file.extension().and_then(|x| x.to_str()) != Some("png") {
+        return Err("不是运行截图".into());
+    }
+    let bytes = std::fs::read(&file).map_err(|x| x.to_string())?;
+    use base64::Engine as _;
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 // ---- actions ----
 
 #[tauri::command]
@@ -273,6 +292,29 @@ pub async fn loop_usage(state: State<'_, AppState>) -> R<Usage> {
         routes,
         settings_path: engine.paths.settings.display().to_string(),
     })
+}
+
+/// 设置 → 看屏幕 → 测试: one locate call on a made-up screen. Says whether the model
+/// answered, picked the right element, how long it took and what it cost.
+#[tauri::command]
+pub async fn loop_test_vision(state: State<'_, AppState>) -> R<Value> {
+    use loop_core::agent::Agent as _;
+    let engine = state.engine.clone();
+    let (req, want) = loop_core::agent::vision_probe().map_err(e)?;
+    let t0 = std::time::Instant::now();
+    let r = engine.agent.locate(&req).await.map_err(e)?;
+    let ms = t0.elapsed().as_millis() as u64;
+    if let Some(model) = &r.model {
+        let _ = loop_core::runlog::record_call(&engine.store, None, None, None, "locate", model, r.usage.as_ref(), r.cost_cny, ms);
+    }
+    Ok(json!({
+        "answered": r.model.is_some(),
+        "ok": r.found && r.node == Some(want),
+        "model": r.model,
+        "ms": ms,
+        "reason": r.reason,
+        "costCny": r.cost_cny,
+    }))
 }
 
 #[tauri::command]

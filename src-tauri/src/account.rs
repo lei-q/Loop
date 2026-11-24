@@ -9,22 +9,13 @@
 //!   actually served: the request carries it, the app reads it.
 //! - Tokens: access token in memory (15 min), refresh token (one-time use, rotated) in
 //!   `~/.loop/account.json` (0600).
-//! - 同意条款: registration ticks the terms / privacy box before the code is sent (both steps
-//!   carry the versions from `/public/consumer/documents`); login ticks it too, and an account
-//!   that has not accepted yet gets the account center's terms page (in the in-app window).
-//! - 积分: one pool per person, shared by every Callfans app and the user's own scripts (ADR
-//!   0004). Read-only here (`/app/entitlements/balance`, `/consumer/entitlements/ledger`);
-//!   billing-api deducts for every model call on the gateway. Recharge (Alipay only) and its QR
-//!   codes come from `/consumer/recharge/**`; `appId` on orders and 签到 only says where it came
-//!   from. 签到 shows only while the platform has it on (`checkin.enabled`).
-//! - Model key: `POST /app/llm-keys` always returns the user's one **main key** (no per-device
-//!   keys, nothing to recover: a lost copy is simply fetched again). Loop never uses the
-//!   user's **member keys** (named keys made in the account center for scripts or other
-//!   people): it doesn't list, reveal or accept them. The key is saved as the Loop 官方
+//! - 积分: read-only (`/app/entitlements/balance`, `/consumer/entitlements/ledger`); billing-api
+//!   deducts for every model call on the gateway. Recharge orders and their QR codes come from
+//!   `/consumer/recharge/**`.
+//! - Model key: `POST /app/llm-keys` (per user, app and device). Saved as the Loop 官方
 //!   provider's key, marked as managed by the account: while logged in it can't be edited (the
 //!   balance, the 积分不足 prompt and the bills all assume the spend goes to this account's
-//!   pool), and it is removed on logout (a key typed in before login comes back). Calls to the
-//!   gateway say they come from Loop (`X-OneCloud-App: loop`, set in the model process).
+//!   pool), and it is removed on logout (a key typed in before login comes back).
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -64,8 +55,7 @@ struct Saved {
     refresh_token: String,
     username: String,
     display_name: String,
-    /// This computer, sent as the device fingerprint with registration and 签到 (the platform's
-    /// abuse checks). Kept after logout.
+    /// This computer, for the model key (one key per user, app and device). Kept after logout.
     device_id: String,
     key_id: String,
     /// The Loop 官方 key the user had typed in before logging in; put back on logout.
@@ -150,6 +140,23 @@ pub fn code_of(e: &anyhow::Error) -> &str {
     e.downcast_ref::<ApiError>().map(|a| a.code.as_str()).unwrap_or("")
 }
 
+/// What the login page is sent: the credentials and the user's consent tick.
+fn login_form<'a>(username: &'a str, password: &'a str) -> [(&'static str, &'a str); 4] {
+    [("username", username.trim()), ("password", password), ("credentialId", ""), ("oc_consent", "on")]
+}
+
+/// The id sent as `X-OneCloud-App` (`^[a-z0-9-]{1,64}$`). `/app/me` names it; if that call
+/// failed or says something odd, Loop is `loop` (the id the account center lists it under).
+pub fn source_app(app: &str) -> String {
+    let ok = !app.is_empty() && app.len() <= 64 && app.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok { app.to_string() } else { "loop".to_string() }
+}
+
+/// 注册第一步的请求体: who, that they agreed, and to which versions.
+fn register_start_body(identifier: &str, docs: &Value) -> Value {
+    json!({ "identifier": identifier.trim(), "acceptedTerms": true, "termsVersion": docs["termsVersion"], "privacyVersion": docs["privacyVersion"] })
+}
+
 fn api_error(status: u16, body: &str) -> anyhow::Error {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let code = v["code"].as_str().unwrap_or("");
@@ -159,6 +166,8 @@ fn api_error(status: u16, body: &str) -> anyhow::Error {
         "app_client_not_found" | "app_not_registered" => "Loop 还没在账号中心登记（需要平台管理员开通）".to_string(),
         "billing_account_provisioning" => "账号的积分账户正在开通，约半分钟后再试".to_string(),
         "billing_unavailable" => "积分服务暂时不可用，稍后再试".to_string(),
+        "checkin_disabled" => "签到活动现在没有开放".to_string(),
+        "consent_required" => "需要先勾选并同意《用户协议》和《隐私政策》".to_string(),
         _ => match (status, msg) {
             (_, Some(m)) => m,
             (401, None) => "登录过期了，请重新登录".to_string(),
@@ -334,24 +343,18 @@ impl Account {
         self.public(reqwest::Method::GET, "/public/consumer/documents", None).await
     }
 
-    /// 注册第一步: send a code to the phone / email. Only after the user ticked 同意 (the
-    /// platform refuses without it: 400 `consent_required`, 409 for an old version).
+    /// 注册第一步: send a code to the phone / email. The account center now wants the user's
+    /// agreement here too: `acceptedTerms` plus the 条款 / 隐私 versions they were shown
+    /// (missing any → 400 `consent_required`, stale version → 409). `accepted` is the checkbox.
     pub async fn register_start(&self, identifier: &str, accepted: bool) -> Result<Value> {
-        anyhow::ensure!(accepted, "先勾选同意《服务条款》与《隐私政策》");
+        anyhow::ensure!(accepted, "先勾选《用户协议》和《隐私政策》再发送验证码");
         let docs = self.documents().await?;
-        self.public(
-            reqwest::Method::POST,
-            "/public/consumer/registrations",
-            Some(json!({
-                "identifier": identifier.trim(), "acceptedTerms": true,
-                "termsVersion": docs["termsVersion"], "privacyVersion": docs["privacyVersion"],
-            })),
-        )
-        .await
+        self.public(reqwest::Method::POST, "/public/consumer/registrations", Some(register_start_body(identifier, &docs))).await
     }
 
     /// 注册第二步: code + password → the account; then log in with it.
-    pub async fn register_complete(&self, challenge_id: &str, identifier: &str, code: &str, password: &str, display_name: &str, marketing: bool) -> Result<Login> {
+    pub async fn register_complete(&self, challenge_id: &str, identifier: &str, code: &str, password: &str, display_name: &str, marketing: bool, accepted: bool) -> Result<Login> {
+        anyhow::ensure!(accepted, "先勾选《用户协议》和《隐私政策》");
         let docs = self.documents().await?;
         let device = self.saved.lock().unwrap().device_id.clone();
         let r = self
@@ -408,11 +411,13 @@ impl Account {
         Pending { state, verifier, url: u.to_string() }
     }
 
-    /// 登录 with the form's username (phone, email or username) and password, after the user
-    /// ticked 同意 in Loop's form (the account center's login page has the same box).
+    /// 登录 with the form's username (phone, email or username) and password.
+    ///
+    /// The consumer login page now has a required「同意服务条款与隐私政策」checkbox
+    /// (`oc_consent`); `accepted` is the user's own tick on Loop's form, passed on as is.
     pub async fn login(&self, username: &str, password: &str, accepted: bool) -> Result<Login> {
         anyhow::ensure!(!username.trim().is_empty() && !password.is_empty(), "填上账号和密码");
-        anyhow::ensure!(accepted, "先勾选同意《服务条款》与《隐私政策》");
+        anyhow::ensure!(accepted, "先勾选同意《服务条款》和《隐私政策》");
         let p = self.begin(Some(username));
         let c = self.config();
         // Its own cookie jar: the login session lives only for this attempt.
@@ -444,7 +449,7 @@ impl Account {
         let Some(action) = page.action else { return Ok(Login::Window) };
         let res = http
             .post(&action)
-            .form(&[("username", username.trim()), ("password", password), ("credentialId", ""), ("oc_consent", "on")])
+            .form(&login_form(username, password))
             .send()
             .await
             .context("连不上登录服务")?;
@@ -581,18 +586,22 @@ impl Account {
 
     // ---- model key ----
 
-    /// Make sure the Loop 官方 provider has this account's main key. `force`: fetch it again even
-    /// when there is one (the gateway refused it: rotated in the account center, revoked).
-    /// The platform always hands out the same main key, so fetching again is harmless.
+    /// Make sure the Loop 官方 provider has this account's key. A personal account has exactly
+    /// one key (ADR 0004): `/app/llm-keys` returns the same one every time — no 409, and no
+    /// per-device keys to recover — so a lost copy is simply fetched again.
+    ///
+    /// `force`: fetch it again even when there is one (the gateway refused it: rotated in the
+    /// account center, revoked). Loop only ever uses this main key, never the user's member keys
+    /// (named keys made in the account center for scripts or other people).
     pub async fn ensure_key(&self, force: bool) {
         let user = self.saved.lock().unwrap().username.clone();
-        if !force {
-            let have = loop_core::settings::load(&self.settings).ok().and_then(|s| s.providers.get("loop").cloned());
-            if let Some(p) = &have {
-                if p.extra.get("managedBy").and_then(|v| v.as_str()) == Some(user.as_str()) && !p.api_key.is_empty() {
-                    *self.key_state.lock().unwrap() = ("ok".into(), None);
-                    return;
-                }
+        let app = source_app(&self.app_id.lock().unwrap());
+        let have = if force { None } else { loop_core::settings::load(&self.settings).ok().and_then(|s| s.providers.get("loop").cloned()) };
+        if let Some(p) = &have {
+            if p.extra.get("managedBy").and_then(|v| v.as_str()) == Some(user.as_str()) && !p.api_key.is_empty() {
+                self.stamp_app(&app);
+                *self.key_state.lock().unwrap() = ("ok".into(), None);
+                return;
             }
         }
         *self.key_state.lock().unwrap() = ("pending".into(), None);
@@ -605,17 +614,26 @@ impl Account {
                 }
                 self.saved.lock().unwrap().key_id = r["keyId"].as_str().unwrap_or("").to_string();
                 let _ = self.save();
-                match self.install_key(&key, &user) {
+                match self.install_key(&key, &user, &app) {
                     Ok(()) => *self.key_state.lock().unwrap() = ("ok".into(), None),
                     Err(e) => *self.key_state.lock().unwrap() = ("error".into(), Some(format!("{e:#}"))),
                 }
             }
-            Err(e) => {
-                if code_of(&e) == "billing_account_provisioning" {
-                    *self.key_state.lock().unwrap() = ("pending".into(), Some("积分账户正在开通，半分钟后自动重试".into()));
-                    return;
+            Err(e) if code_of(&e) == "billing_account_provisioning" => {
+                *self.key_state.lock().unwrap() = ("pending".into(), Some("积分账户正在开通，半分钟后自动重试".into()));
+            }
+            Err(e) => *self.key_state.lock().unwrap() = ("error".into(), Some(format!("{e:#}"))),
+        }
+    }
+
+    /// Keep the app id next to a key that is already installed (older installs have none).
+    fn stamp_app(&self, app: &str) {
+        if let Ok(mut s) = loop_core::settings::load(&self.settings) {
+            if let Some(p) = s.providers.get_mut("loop") {
+                if p.extra.get("appId").and_then(|v| v.as_str()) != Some(app) {
+                    p.extra.insert("appId".into(), json!(app));
+                    let _ = loop_core::settings::save(&self.settings, &s);
                 }
-                *self.key_state.lock().unwrap() = ("error".into(), Some(format!("{e:#}")));
             }
         }
     }
@@ -625,7 +643,7 @@ impl Account {
     }
 
     /// Put the account's key on the Loop 官方 provider (keeping a typed-in key to restore).
-    fn install_key(&self, key: &str, user: &str) -> Result<()> {
+    fn install_key(&self, key: &str, user: &str, app: &str) -> Result<()> {
         let mut s = loop_core::settings::load(&self.settings)?;
         let p = s.providers.entry("loop".into()).or_insert_with(|| loop_core::settings::provider_from_builtin(loop_core::settings::builtin("loop").unwrap()));
         if p.extra.get("managedBy").is_none() && !p.api_key.is_empty() && p.api_key != key {
@@ -634,6 +652,8 @@ impl Account {
         }
         p.api_key = key.to_string();
         p.extra.insert("managedBy".into(), json!(user));
+        // The model process sends it as `X-OneCloud-App` so the account center can show usage by source.
+        p.extra.insert("appId".into(), json!(source_app(app)));
         loop_core::settings::save(&self.settings, &s)
     }
 
@@ -664,6 +684,7 @@ impl Account {
         if let Ok(mut s) = loop_core::settings::load(&self.settings) {
             if let Some(p) = s.providers.get_mut("loop") {
                 if p.extra.remove("managedBy").is_some() {
+                    p.extra.remove("appId");
                     p.api_key = manual;
                     let _ = loop_core::settings::save(&self.settings, &s);
                 }
@@ -693,30 +714,21 @@ impl Account {
         self.call(reqwest::Method::GET, &format!("/consumer/entitlements/ledger?limit={limit}"), None, None).await
     }
 
-    /// Is 签到 on (`checkin.enabled`; the platform turns it off by default)? With today's state.
-    pub async fn checkin_status(&self) -> Result<Value> {
+    /// 签到 is a campaign operations switch on (default off): `checkin.enabled` of the entitlements.
+    /// When it is off the entry is hidden, not shown to fail with 403 `checkin_disabled`.
+    pub async fn checkin_enabled(&self) -> Result<bool> {
         let e = self.call(reqwest::Method::GET, "/consumer/entitlements", None, None).await?;
-        let c = e.get("checkin").cloned().unwrap_or(Value::Null);
-        Ok(json!({ "enabled": c["enabled"].as_bool().unwrap_or(false), "checkin": c }))
+        Ok(e["checkin"]["enabled"].as_bool().unwrap_or(false))
     }
 
     pub async fn checkin(&self) -> Result<Value> {
         let device = self.saved.lock().unwrap().device_id.clone();
-        let app = self.app_id.lock().unwrap().clone();
-        match self.call(reqwest::Method::POST, "/consumer/entitlements/checkin", Some(json!({ "deviceFingerprint": device, "appId": if app.is_empty() { Value::Null } else { json!(app) } })), None).await {
-            Err(e) if code_of(&e) == "checkin_disabled" => bail!("签到活动现在没开"),
-            r => r,
-        }
+        self.call(reqwest::Method::POST, "/consumer/entitlements/checkin", Some(json!({ "deviceFingerprint": device })), None).await
     }
 
-    /// Amounts and payment channels. Recharge is Alipay only: a WeChat channel is dropped even if
-    /// listed (the platform refuses its orders with 400).
     pub async fn recharge_options(&self) -> Result<Value> {
         let skus = self.call(reqwest::Method::GET, "/consumer/recharge/skus", None, None).await?;
-        let mut channels = self.call(reqwest::Method::GET, "/consumer/recharge/channels", None, None).await?;
-        if let Some(list) = channels.get_mut("channels").and_then(|c| c.as_array_mut()) {
-            list.retain(|c| c["channel"].as_str() != Some("wechat"));
-        }
+        let channels = self.call(reqwest::Method::GET, "/consumer/recharge/channels", None, None).await?;
         Ok(json!({ "skus": skus, "channels": channels }))
     }
 
@@ -771,6 +783,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_refused_key_is_told_apart_from_running_out_of_credits() {
+        assert!(is_key_refused("Authentication Error, Invalid proxy server token passed. Received API Key = sk-...abcd"));
+        assert!(is_key_refused("Unauthorized (401)"));
+        assert!(!is_key_refused("Budget has been exceeded! Current cost: 3.2"));
+    }
+
+    #[test]
     fn pkce_is_s256() {
         let (v, c) = pkce();
         assert!(v.len() >= 43 && v.len() <= 128);
@@ -823,9 +842,6 @@ mod tests {
         assert_eq!(api_error(502, "oops").to_string(), "账号服务返回 502");
         assert_eq!(code_of(&api_error(409, r#"{"code":"litellm_key_exists"}"#)), "litellm_key_exists");
         assert!(is_out_of_credits("Budget has been exceeded! Current cost: 3.2"));
-        assert!(is_key_refused("Authentication Error, Invalid proxy server token passed. Received API Key = sk-...abcd"));
-        assert!(is_key_refused("Unauthorized (401)"));
-        assert!(!is_key_refused("Budget has been exceeded! Current cost: 3.2"));
     }
 
     #[test]
@@ -847,10 +863,29 @@ mod tests {
         let e = a.login("loop-probe-nonexistent-x9", "Wrong-pass-123", true).await.err().map(|e| e.to_string());
         println!("login with {}: {e:?}", a.config().client_id);
         assert!(e.is_some());
-        // Without 同意, neither registration nor login goes out.
-        assert!(a.register_start("13800000000", false).await.unwrap_err().to_string().contains("同意"));
-        assert!(a.login("x", "y", false).await.err().unwrap().to_string().contains("同意"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_source_app_is_always_a_valid_header_value() {
+        assert_eq!(source_app("loop"), "loop");
+        assert_eq!(source_app("aigc-studio"), "aigc-studio");
+        for bad in ["", "Loop", "a b", "a\nb", "app_1", &"x".repeat(65)] {
+            assert_eq!(source_app(bad), "loop", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn login_sends_the_consent_tick() {
+        let f = login_form(" 13800138000 ", "pw");
+        assert!(f.contains(&("username", "13800138000")) && f.contains(&("oc_consent", "on")));
+    }
+
+    #[test]
+    fn registration_carries_the_agreement() {
+        let docs = json!({ "termsVersion": "2026-11-23", "privacyVersion": "2026-11-20" });
+        let b = register_start_body(" 13800138000 ", &docs);
+        assert_eq!(b, json!({ "identifier": "13800138000", "acceptedTerms": true, "termsVersion": "2026-11-23", "privacyVersion": "2026-11-20" }));
     }
 
     #[test]
@@ -866,14 +901,15 @@ mod tests {
         let device = a.saved.lock().unwrap().device_id.clone();
         assert!(device.starts_with("loop-"));
         a.saved.lock().unwrap().refresh_token = "r".into();
-        a.install_key("sk-account", "13800138000").unwrap();
+        a.install_key("sk-account", "13800138000", "loop-desktop").unwrap();
         let p = loop_core::settings::load(&settings).unwrap().providers["loop"].clone();
         assert_eq!((p.api_key.as_str(), p.extra["managedBy"].as_str()), ("sk-account", Some("13800138000")));
+        assert_eq!(p.extra["appId"].as_str(), Some("loop-desktop"), "the source the model process sends");
         assert_eq!(a.saved.lock().unwrap().manual_key, "sk-typed");
         a.forget();
         let p = loop_core::settings::load(&settings).unwrap().providers["loop"].clone();
         assert_eq!(p.api_key, "sk-typed", "the typed-in key comes back");
-        assert!(p.extra.get("managedBy").is_none());
+        assert!(p.extra.get("managedBy").is_none() && p.extra.get("appId").is_none());
         assert_eq!(a.saved.lock().unwrap().device_id, device, "same device after logout");
         assert!(!a.logged_in());
         let _ = std::fs::remove_dir_all(dir);

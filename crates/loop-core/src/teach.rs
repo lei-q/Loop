@@ -191,12 +191,21 @@ impl Recording {
         let launcher = |p: &Option<String>| p.as_deref().is_some_and(is_launcher);
         // The app this skill is about: where it started, or the first app reached from the home
         // screen.
-        let app = self
-            .start_package
-            .clone()
-            .filter(|p| !is_launcher(p))
-            .or_else(|| self.steps.iter().filter_map(|s| s.package.clone()).chain(self.last_package.clone()).find(|p| !is_launcher(p)))
-            .unwrap_or_else(|| self.start_package.clone().unwrap_or_default());
+        // Not the home screen, and not a system dialog met on the way (a permission prompt is
+        // nobody's app). Started on the home screen: the app most of the steps happened in.
+        let real = |p: &String| !is_launcher(p) && !crate::popups::is_system_package(p);
+        let app = self.start_package.clone().filter(real).or_else(|| {
+            let mut counts: Vec<(String, usize)> = vec![];
+            for p in self.steps.iter().filter_map(|s| s.package.clone()).chain(self.last_package.clone()).filter(real) {
+                match counts.iter_mut().find(|(q, _)| *q == p) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((p, 1)),
+                }
+            }
+            // Most steps wins; on a tie, the one reached first.
+            counts.iter().enumerate().max_by_key(|(i, (_, n))| (*n, std::cmp::Reverse(*i))).map(|(_, (p, _))| p.clone())
+        });
+        let app = app.unwrap_or_else(|| self.start_package.clone().unwrap_or_default());
         let mut out = vec![];
         let mut lines = |s: String| out.push(s);
         lines(format!("# {}：你示范的，{} 步。", title.trim(), self.steps.len()));
@@ -229,6 +238,16 @@ impl Recording {
             match s.kind.as_str() {
                 "tap" | "long" => {
                     let long = if s.kind == "long" { ", long: true" } else { "" };
+                    // A system dialog or a popup's close button: it showed up while showing,
+                    // it may not next time. Tap it when it is there, else move on.
+                    let label = s.sel.as_ref().and_then(|x| x.text.clone().or_else(|| x.desc.clone())).unwrap_or_default();
+                    let system = s.package.as_deref().is_some_and(crate::popups::is_system_package) && s.package.as_deref() != Some(app.as_str());
+                    if s.kind == "tap" && (system || crate::popups::is_popup_button(&label)) {
+                        if let Some(sel) = &s.sel {
+                            lines(format!("  - tap: {{ sel: {}, intent: {}, optional: true, timeout: 3s }}  # 示范时出现的弹窗：有就点，没有就跳过", flow(&json!(sel)), scalar(&s.intent)));
+                            continue;
+                        }
+                    }
                     match &s.sel {
                         Some(sel) => lines(format!("  - tap: {{ sel: {}, intent: {}, timeout: 10s{long} }}{unsure}", flow(&json!(sel)), scalar(&s.intent))),
                         // No selector: a selector that matches nothing sends it straight to
@@ -483,6 +502,35 @@ mod tests {
         r.seen(&app);
         let s = Skill::parse(&r.compile("t3", "打开")).unwrap();
         assert_eq!((s.app.as_str(), s.steps.len()), ("com.xingin.xhs", 2));
+    }
+
+    #[test]
+    fn popups_met_while_showing_become_optional_taps() {
+        let app = tree();
+        let perm = UiTree::parse(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.google.android.permissioncontroller" bounds="[0,0][1000,2000]"><node class="android.widget.TextView" package="com.google.android.permissioncontroller" text="允许“全局搜索”向你发送通知?" bounds="[100,800][900,900]"/><node class="android.widget.Button" package="com.google.android.permissioncontroller" text="允许" bounds="[100,1000][900,1100]" clickable="true"/></node></hierarchy>"#).unwrap();
+        let guide = UiTree::parse(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.xingin.xhs" bounds="[0,0][1000,2000]"><node class="android.widget.Button" package="com.xingin.xhs" text="我知道了" bounds="[300,1500][700,1600]" clickable="true"/></node></hierarchy>"#).unwrap();
+        let mut r = Recording::new(Some(&app));
+        r.push(&TeachEvent::Tap { x: 0.5, y: 0.525, long: false }, Some(&perm), true);
+        r.push(&TeachEvent::Tap { x: 0.5, y: 0.775, long: false }, Some(&guide), true);
+        r.push(&TeachEvent::Tap { x: 0.1, y: 0.95, long: false }, Some(&app), true);
+        let y = r.compile("t4", "看首页");
+        let s = Skill::parse(&y).unwrap_or_else(|e| panic!("{e:#}\n{y}"));
+        let taps: Vec<&crate::skill::TapStep> = s.steps.iter().filter_map(|st| if let crate::skill::Step::Tap(t) = st { Some(t) } else { None }).collect();
+        assert_eq!(taps.len(), 3, "{y}");
+        assert!(taps[0].optional && taps[1].optional, "permission and guide taps are optional: {y}");
+        assert!(!taps[2].optional, "the real step stays required");
+    }
+
+    #[test]
+    fn app_is_where_most_steps_happened_not_a_permission_dialog() {
+        let at = |pkg: &str| UiTree::parse(&format!(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="{pkg}" bounds="[0,0][1000,2000]"><node class="android.widget.Button" package="{pkg}" text="按钮" bounds="[300,900][700,1100]" clickable="true"/></node></hierarchy>"#)).unwrap();
+        let (home, perm, search, dy) = (at("com.miui.home"), at("com.android.permissioncontroller"), at("com.android.quicksearchbox"), at("com.ss.android.ugc.aweme"));
+        let mut r = Recording::new(Some(&home));
+        for t in [&home, &perm, &search, &dy, &dy, &dy] {
+            r.push(&TeachEvent::Tap { x: 0.5, y: 0.5, long: false }, Some(t), true);
+        }
+        let s = Skill::parse(&r.compile("t5", "抖音")).unwrap();
+        assert_eq!(s.app, "com.ss.android.ugc.aweme");
     }
 
     #[test]

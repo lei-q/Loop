@@ -38,7 +38,42 @@ pub fn brand_tips(brand: &str) -> Vec<&'static str> {
     }
 }
 
-/// Run the checks for `serial`. Stops at the first hard failure (later steps need it).
+/// With no phone picked: one line on what adb sees (how many ready / waiting for 允许 / offline).
+fn devices_summary(list: &[adb::AdbDevice]) -> Check {
+    let count = |s: &str| list.iter().filter(|d| d.state == s).count();
+    let (ready, unauth, offline) = (count("device"), count("unauthorized"), count("offline"));
+    let mut parts = vec![];
+    if ready > 0 { parts.push(format!("{ready} 部已连上")); }
+    if unauth > 0 { parts.push(format!("{unauth} 部等你在手机上点「允许」")); }
+    if offline > 0 { parts.push(format!("{offline} 部离线")); }
+    let other = list.len() - ready - unauth - offline;
+    if other > 0 { parts.push(format!("{other} 部状态未知")); }
+    let detail = if list.is_empty() { "adb 没有看到任何手机".to_string() } else { parts.join(" · ") };
+    if unauth > 0 {
+        return check("devices", "手机还没授权这台电脑", "fail", detail, &[
+            "解锁手机，在「允许 USB 调试吗？」弹窗里勾选「一律允许使用这台计算机进行调试」，点「允许」",
+            "没看到弹窗：开发者选项 →「撤销 USB 调试授权」，拔掉 USB 线再插上",
+        ]);
+    }
+    if offline > 0 && ready == 0 {
+        return check("devices", "连接处于离线状态", "fail", detail, &[
+            "拔掉 USB 线等 3 秒再插上（换一根能传数据的线、换一个 USB 口）",
+            "无线连接的：确认手机和电脑在同一个 Wi‑Fi，手机没有锁屏休眠太久",
+        ]);
+    }
+    if ready > 0 {
+        return check("devices", "adb 看到的手机", "ok", detail, &[]);
+    }
+    check("devices", "还没看到手机", "fail", detail, &[
+        "手机「设置 → 关于手机」连续点「版本号」7 次，打开开发者选项，再打开「USB 调试」",
+        "用能传数据的线（不是只能充电的线）直接插电脑，别用扩展坞；USB 连接方式选「传输文件」",
+        "插上后看手机有没有弹出「允许 USB 调试吗？」，点「允许」",
+        "用 Wi‑Fi 或云手机的：到「同一个 Wi‑Fi」或「云手机」里填地址 / 编号",
+    ])
+}
+
+/// Run the checks for `serial` (empty: adb itself and what phones it sees). Stops at the first
+/// hard failure (later steps need it).
 pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
     let mut out = vec![];
 
@@ -49,6 +84,13 @@ pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
             out.push(check("adb", "电脑上的 adb", "fail", format!("{e:#}"), &["打开「设置 → adb」，点「检查」或「自动安装」", "装好后回到这里再点一次「开始排查」"]));
             return out;
         }
+    }
+
+    // No phone picked yet (首次使用 / an empty list): what adb sees, and what to do about it.
+    if serial.is_empty() {
+        let list = adb::list_devices().await.unwrap_or_default();
+        out.push(devices_summary(&list));
+        return out;
     }
 
     // 2. the phone as adb sees it
@@ -190,6 +232,18 @@ mod tests {
         assert!(addr.ends_with(":5555"));
         let l = adb::list_devices().await.unwrap();
         assert!(l.iter().any(|d| d.serial == addr && d.state == "device"));
+    }
+
+    #[test]
+    fn summary_without_a_phone() {
+        let d = |serial: &str, state: &str| adb::AdbDevice { serial: serial.into(), state: state.into(), model: None, product: None, transport: "usb".into() };
+        assert_eq!(devices_summary(&[]).status, "fail");
+        assert_eq!(devices_summary(&[]).title, "还没看到手机");
+        let c = devices_summary(&[d("a", "device"), d("b", "unauthorized")]);
+        assert_eq!((c.status.as_str(), c.title.as_str()), ("fail", "手机还没授权这台电脑"));
+        assert!(c.detail.contains("1 部已连上") && c.detail.contains("1 部等你"));
+        assert_eq!(devices_summary(&[d("a", "offline")]).title, "连接处于离线状态");
+        assert_eq!(devices_summary(&[d("a", "device"), d("b", "offline")]).status, "ok");
     }
 
     #[test]

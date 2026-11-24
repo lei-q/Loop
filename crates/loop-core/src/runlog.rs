@@ -281,7 +281,7 @@ impl<'s> RunLog<'s> {
         )?;
         c.execute(
             "INSERT INTO skill_patch(id, skill_id, base_version, step_path, patch, evidence_run) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, self.skill_id, skill_version, step_path, patch.to_string(), self.run_id],
+            params![id, self.skill_id, skill_version, normalize_path(step_path), patch.to_string(), self.run_id],
         )?;
         Ok(id)
     }
@@ -310,6 +310,66 @@ pub struct TraceStep {
     pub confidence: Option<f64>,
     /// One sentence: what the step did and how.
     pub summary: String,
+    /// The selector the vision fallback learned at this step, if any.
+    pub patch: Option<PatchView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchView {
+    pub id: String,
+    /// pending (used, not reviewed) / merged (kept) / rejected (not used)
+    pub status: String,
+    /// The new selector, in words.
+    pub selector: String,
+}
+
+/// A step path without `foreach` iteration numbers (`steps[5].do#2[1]` -> `steps[5].do[1]`),
+/// so what was learned on one element applies to all of them.
+pub fn normalize_path(p: &str) -> String {
+    let mut out = String::with_capacity(p.len());
+    let mut chars = p.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '#' && chars.peek().is_some_and(|d| d.is_ascii_digit()) {
+            while chars.peek().is_some_and(|d| d.is_ascii_digit()) {
+                chars.next();
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Selectors the vision fallback found for this skill version and the user didn't reject:
+/// step path -> (old selector, new selector), newest first. The runtime tries the new one
+/// together with the old, so the next run doesn't pay to look at the screen again.
+pub fn learned_selectors(store: &Store, skill_id: &str, version: u32) -> Result<std::collections::HashMap<String, Vec<(crate::selector::Selector, crate::selector::Selector)>>> {
+    let c = store.conn();
+    let mut stmt = c.prepare(
+        "SELECT step_path, patch FROM skill_patch WHERE skill_id=?1 AND base_version=?2 AND status IN ('pending','merged') ORDER BY status='merged' DESC, created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![skill_id, version], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out: std::collections::HashMap<String, Vec<_>> = Default::default();
+    for row in rows {
+        let (path, patch) = row?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&patch) else { continue };
+        let (Some(old), Some(new)) = (v.get("old"), v.get("new")) else { continue };
+        let (Ok(old), Ok(new)) = (serde_json::from_value(old.clone()), serde_json::from_value(new.clone())) else { continue };
+        let list = out.entry(normalize_path(&path)).or_default();
+        if !list.iter().any(|(o, n)| o == &old && n == &new) {
+            list.push((old, new));
+        }
+    }
+    Ok(out)
+}
+
+/// Keep (`merged`) or drop (`rejected`) a learned selector.
+pub fn set_patch_status(store: &Store, id: &str, status: &str) -> Result<()> {
+    anyhow::ensure!(matches!(status, "merged" | "rejected" | "pending"), "unknown patch status {status}");
+    let n = store.conn().execute("UPDATE skill_patch SET status=?2 WHERE id=?1", params![id, status])?;
+    anyhow::ensure!(n == 1, "no patch {id}");
+    Ok(())
 }
 
 pub fn trace(store: &Store, run_id: &str) -> Result<Vec<TraceStep>> {
@@ -339,9 +399,22 @@ pub fn trace(store: &Store, run_id: &str) -> Result<Vec<TraceStep>> {
             ai_calls,
             cost_cny: r.get(12)?,
             confidence: r.get(13)?,
+            patch: None,
         })
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut steps: Vec<TraceStep> = rows.collect::<Result<_, _>>()?;
+    // Each learned selector goes on the successful vision step that found it.
+    let mut stmt = c.prepare("SELECT id, step_path, status, patch FROM skill_patch WHERE evidence_run=?1 ORDER BY created_at")?;
+    let patches = stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?;
+    for p in patches {
+        let (id, path, status, patch) = p?;
+        let Some(new) = serde_json::from_str::<serde_json::Value>(&patch).ok().and_then(|v| v.get("new").cloned()) else { continue };
+        let Ok(sel) = serde_json::from_value::<crate::selector::Selector>(new) else { continue };
+        if let Some(st) = steps.iter_mut().find(|s| s.patch.is_none() && s.method == "vision" && s.result == "ok" && normalize_path(&s.step_path) == path) {
+            st.patch = Some(PatchView { id, status, selector: sel.describe() });
+        }
+    }
+    Ok(steps)
 }
 
 /// One model call into `ledger`, from anywhere (a run step, 对话, a dev tool).

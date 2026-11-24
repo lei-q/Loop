@@ -73,6 +73,10 @@ export function Space({ ctx, space, tab, tick, newTask }: { ctx: Ctx; space: Spa
           </div>
         )}
         {t === "tpl" && (
+          <>
+          <div className="dirn" style={{ margin: "0 0 12px" }}>
+            <span>这些是 Loop 自带的技能，脚本随 Loop 版本更新，不能直接改。想要自己的？到「手机」点画面下的「示范」，在手机上照着做一遍，Loop 会记成你自己的技能。对话里用「/」选的是另一类——给模型的写作、搜索技能，放在 skills/ai 里，一个 .md 文件一个。</span>
+          </div>
           <div className="tpl">
             {skills.map((s) => {
               const k = s.id.split(".").pop() ?? "";
@@ -94,6 +98,7 @@ export function Space({ ctx, space, tab, tick, newTask }: { ctx: Ctx; space: Spa
             })}
             {skills.length === 0 && <div className="dim">这个空间还没有技能</div>}
           </div>
+          </>
         )}
       </div>
     </div>

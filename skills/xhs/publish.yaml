@@ -5,12 +5,19 @@ id: xhs.publish
 title: 发布
 app: com.xingin.xhs
 app_versions: ">=8.0"
-version: 1
+version: 2
 budget: { steps: 120, vision_calls: 6 }
 commits:
   publish: { button: { text: 发笔记 } }
 human_only:
   - { text_any: ["账号异常", "账号已被封禁", "违反社区规范", "实名认证"], kind: verify }
+# 小红书自己的弹窗（系统权限弹窗、广告「跳过」、更新「以后再说」由执行器内置规则处理）。
+# 隐私协议按产品决定自动同意（只在技能里声明，内置规则不会点「同意」）。
+popups:
+  - { name: 隐私协议, when: [隐私政策, 用户协议, 个人信息保护], tap: [同意, 同意并继续] }
+  - { name: 青少年模式, when: [青少年模式], tap: [我知道了, 知道了, 关闭] }
+  - { name: 开启通知, when: [开启通知, 打开通知, 实时通知, 消息通知], tap: [暂不开启, 不再提醒, 以后再说, 暂不] }
+  - { name: 新版本, when: [发现新版本, 新版本], tap: [以后再说, 暂不更新, 下次再说] }
 steps:
   - launch: { fresh: true }
   - wait:
@@ -42,8 +49,8 @@ steps:
   - wait: { sel: { text: 下一步 }, timeout: 15s, intent: 图片编辑页的「下一步」 }
   - tap: { sel: { text: 下一步 }, intent: 图片编辑页右下角的「下一步」, timeout: 5s }
   - wait: { any: [{ text: 添加标题 }, { text: 取消 }], timeout: 15s, intent: 发布页 }
-  # 首次会问相册位置权限：不同意
-  - tap: { sel: { text: 取消 }, optional: true, timeout: 1s }
+  # 首次会问相册位置权限：不同意（弹窗可能晚一点出来，多等一会儿）
+  - tap: { sel: { text: 取消 }, optional: true, timeout: 3s }
   - wait: { sel: { text: 添加标题 }, timeout: 8s, intent: 标题输入框 }
   - keyboard: adb
   - tap: { sel: { text: 添加标题 }, intent: 「添加标题」输入框, timeout: 5s }

@@ -54,8 +54,9 @@ pub async fn loop_register_complete(
     password: String,
     display_name: Option<String>,
     marketing: Option<bool>,
+    accepted: bool,
 ) -> R<Value> {
-    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false)).await.map_err(e)?;
+    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false), accepted).await.map_err(e)?;
     finish_login(&app, &state.account, r, &identifier)
 }
 
@@ -180,14 +181,13 @@ pub async fn loop_credit_ledger(state: State<'_, AppState>, limit: Option<u32>) 
 }
 
 #[tauri::command]
-pub async fn loop_checkin(state: State<'_, AppState>) -> R<Value> {
-    state.account.checkin().await.map_err(e)
+pub async fn loop_checkin_enabled(state: State<'_, AppState>) -> R<bool> {
+    state.account.checkin_enabled().await.map_err(e)
 }
 
-/// Is 签到 on right now (the platform can turn it off; then the button is hidden)?
 #[tauri::command]
-pub async fn loop_checkin_status(state: State<'_, AppState>) -> R<Value> {
-    state.account.checkin_status().await.map_err(e)
+pub async fn loop_checkin(state: State<'_, AppState>) -> R<Value> {
+    state.account.checkin().await.map_err(e)
 }
 
 #[tauri::command]

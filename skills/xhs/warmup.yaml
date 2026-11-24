@@ -6,13 +6,20 @@ id: xhs.warmup
 title: 养号
 app: com.xingin.xhs
 app_versions: ">=8.0"
-version: 1
+version: 2
 budget: { steps: 400, vision_calls: 4, max_minutes: 15 }
 commits:
   like: { button: { desc_regex: "^点赞" } }
   follow: { button: { text: 关注 } }
 human_only:
   - { text_any: ["账号异常", "账号已被封禁", "违反社区规范", "操作太频繁", "操作频繁"], kind: verify }
+# 小红书自己的弹窗（系统权限弹窗、广告「跳过」、更新「以后再说」由执行器内置规则处理）。
+# 隐私协议按产品决定自动同意（只在技能里声明，内置规则不会点「同意」）。
+popups:
+  - { name: 隐私协议, when: [隐私政策, 用户协议, 个人信息保护], tap: [同意, 同意并继续] }
+  - { name: 青少年模式, when: [青少年模式], tap: [我知道了, 知道了, 关闭] }
+  - { name: 开启通知, when: [开启通知, 打开通知, 实时通知, 消息通知], tap: [暂不开启, 不再提醒, 以后再说, 暂不] }
+  - { name: 新版本, when: [发现新版本, 新版本], tap: [以后再说, 暂不更新, 下次再说] }
 steps:
   - launch: { fresh: true }
   - wait:

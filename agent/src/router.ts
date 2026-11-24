@@ -25,7 +25,7 @@ import { join } from "node:path";
 /** Loop's app id on the Callfans platform (source of its gateway calls). */
 export const LOOP_APP_ID = "loop";
 
-export type Cap = "locate" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
+export type Cap = "locate" | "triage" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
 export type Protocol = "openai" | "anthropic";
 export type JsonMode = "schema" | "object" | "none";
 
@@ -50,6 +50,8 @@ export interface ProviderCfg {
   apiKey?: string;
   /** "bearer": Anthropic protocol with Authorization: Bearer (relays); default x-api-key. */
   auth?: string;
+  /** Loop 官方 with a Loop 账号: the app id sent as `X-OneCloud-App`, so the account center shows usage by source (it does not change billing). */
+  appId?: string;
 }
 export interface RouteCfg {
   provider: string;
@@ -65,6 +67,7 @@ export interface ModelSettings {
 
 const DEFAULT_ROUTES: Record<Cap, string> = {
   locate: "qwen:qwen-vl-max",
+  triage: "qwen:qwen-vl-max",
   extract: "qwen:qwen-vl-max",
   reply: "deepseek:deepseek-chat",
   classify_sensitive: "deepseek:deepseek-chat",
@@ -128,6 +131,11 @@ export function fromEnv(env: Env): ModelSettings {
   return { providers, models };
 }
 
+/** Headers every model call to this provider carries. */
+export function sourceHeaders(p?: ProviderCfg): Record<string, string> | undefined {
+  return p?.appId && /^[a-z0-9-]{1,64}$/.test(p.appId) ? { "X-OneCloud-App": p.appId } : undefined;
+}
+
 export function settingsPath(env: Env = process.env): string {
   return env.LOOP_SETTINGS || join(homedir(), ".loop", "settings.json");
 }
@@ -157,6 +165,30 @@ function fileSource(path: string, env: Env): () => ModelSettings {
   };
 }
 
+/**
+ * The AI SDK sends `tool_choice: "auto"` whenever a request has tools. That is what an
+ * OpenAI-style API does when the field is missing, but some gateways (LiteLLM in front of
+ * newer / reasoning models) reject the field outright — "UnsupportedParamsError: openai does
+ * not support parameters: ['tool_choice']" — so chat failed on those models. Leave out the
+ * default; a real choice ("required", a named tool) is still sent.
+ */
+export function stripAutoToolChoice(body: unknown): unknown {
+  if (typeof body !== "string" || !body.includes("tool_choice")) return body;
+  try {
+    const j = JSON.parse(body);
+    if (j && typeof j === "object" && j.tool_choice === "auto") {
+      delete j.tool_choice;
+      return JSON.stringify(j);
+    }
+  } catch {
+    /* not JSON: send as is */
+  }
+  return body;
+}
+
+const withoutAutoToolChoice = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+  fetch(input, init && init.body ? { ...init, body: stripAutoToolChoice(init.body) as BodyInit } : init);
+
 const isSettings = (x: any): x is ModelSettings => x && typeof x === "object" && ("providers" in x || "models" in x);
 
 export class Router {
@@ -178,6 +210,8 @@ export class Router {
   private cfg(cap: Cap): { r: RouteCfg; p: ProviderCfg | undefined } {
     const s = this.src();
     let r = s.models[cap];
+    // 判断卡住原因 sees the same screens as 看屏幕: use its model unless set on its own.
+    if (!r && cap === "triage") r = s.models.locate;
     if (!r) {
       const spec = DEFAULT_ROUTES[cap];
       const i = spec.indexOf(":");
@@ -231,9 +265,12 @@ export class Router {
   /**
    * Extra headers for this capability's provider. Calls to Loop 官方 (the Callfans gateway) say
    * they come from Loop, so the account center can show usage by app (`X-OneCloud-App`; it
-   * doesn't change what is charged).
+   * doesn't change what is charged): the app id the Loop 账号 stamped on the provider, else
+   * `loop` (a key typed in by hand).
    */
   headers(cap: Cap): Record<string, string> | undefined {
+    const stamped = sourceHeaders(this.cfg(cap).p);
+    if (stamped) return stamped;
     const r = this.route(cap);
     let host = "";
     try {
@@ -266,6 +303,8 @@ export class Router {
       headers,
       supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
+      // Bun's types add fetch.preconnect, which the SDK never calls.
+      fetch: withoutAutoToolChoice as typeof fetch,
     });
     return { model: o(route.model), route };
   }

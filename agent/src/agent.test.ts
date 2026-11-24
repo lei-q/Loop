@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { generateText, tool } from "ai";
+import { z } from "zod";
 import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
 import { buildExplorePrompt, candidates, parseAction } from "./explore";
 import { buildErrandPrompt, buildErrandSkillPrompt, parseErrandAction, parseErrandSkill } from "./errand";
@@ -6,7 +8,7 @@ import { handleLine, handlers } from "./main";
 import { withRetry } from "./retry";
 import { buildReplyPrompt, guard, parseReply } from "./reply";
 import { buildCaptionPrompt, guard as captionGuard } from "./caption";
-import { Router, cost } from "./router";
+import { Router, cost, sourceHeaders, stripAutoToolChoice } from "./router";
 
 const req: LocateRequest = {
   intent: "底部导航「我」",
@@ -29,6 +31,77 @@ describe("router", () => {
   test("cost counts cached tokens at the cached price", () => {
     const p = { input: 2, cachedInput: 0.5, output: 8 };
     expect(cost(p, { inputTokens: 1_000_000, cachedTokens: 600_000, outputTokens: 100_000 })).toBeCloseTo(0.8 + 0.3 + 0.8);
+  });
+});
+
+describe("tool_choice", () => {
+  // Gateways like LiteLLM reject the field on some models; "auto" is the default anyway.
+  test("the default auto is left out, other choices and other fields stay", () => {
+    const sent = JSON.parse(stripAutoToolChoice(JSON.stringify({ model: "m", tools: [{ type: "function" }], tool_choice: "auto", temperature: 0.5 })) as string);
+    expect(sent).toEqual({ model: "m", tools: [{ type: "function" }], temperature: 0.5 });
+    const named = JSON.stringify({ tool_choice: { type: "function", function: { name: "x" } } });
+    expect(stripAutoToolChoice(named)).toBe(named);
+    const required = JSON.stringify({ tool_choice: "required" });
+    expect(stripAutoToolChoice(required)).toBe(required);
+  });
+
+  test("a real chat request with tools reaches an OpenAI-style gateway without tool_choice", async () => {
+    let body: any = null;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        body = await req.json();
+        return Response.json({
+          id: "c1", object: "chat.completion", created: 1, model: "gpt-6.1-sol-c-pro",
+          choices: [{ index: 0, message: { role: "assistant", content: "好的" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      },
+    });
+    try {
+      const r = new Router({
+        providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } },
+        models: { chat: { provider: "gw", model: "gpt-6.1-sol-c-pro", protocol: "openai" } },
+      });
+      const { model } = r.model("chat");
+      const res = await generateText({ model, prompt: "hi", tools: { ping: tool({ description: "ping", inputSchema: z.object({}), execute: async () => "pong" }) } } as any);
+      expect(res.text).toBe("好的");
+      expect(body.tools?.length).toBe(1);
+      expect("tool_choice" in body).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("calls carry the app id as X-OneCloud-App when the provider has one", async () => {
+    expect(sourceHeaders({ apiKey: "k" })).toBeUndefined();
+    expect(sourceHeaders({ appId: "loop-desktop" })).toEqual({ "X-OneCloud-App": "loop-desktop" });
+    expect(sourceHeaders({ appId: "Bad App" })).toBeUndefined();
+    let seen: string | null = "unset";
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        seen = req.headers.get("x-onecloud-app");
+        return Response.json({ id: "c", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+      },
+    });
+    try {
+      const r = new Router({
+        providers: { loop: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k", appId: "loop-desktop" } },
+        models: { chat: { provider: "loop", model: "m", protocol: "openai" } },
+      });
+      await generateText({ model: r.model("chat").model, prompt: "hi" });
+      expect(seen).toBe("loop-desktop");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("bodies that are not JSON strings pass through", () => {
+    expect(stripAutoToolChoice("tool_choice but not json")).toBe("tool_choice but not json");
+    const form = new FormData();
+    expect(stripAutoToolChoice(form)).toBe(form);
+    expect(stripAutoToolChoice(undefined)).toBeUndefined();
   });
 });
 
@@ -467,5 +540,43 @@ describe("chat: a loosely written action still becomes a button", () => {
 
   test("a broken JSON answer keeps its text", () => {
     expect(parseChat('{"text": "半截').text).toBe('{"text": "半截');
+  });
+});
+
+import { buildPrompt as buildTriagePrompt, parseAnswer as parseTriage, sanitize as sanitizeTriage, triage, type TriageRequest } from "./triage";
+
+describe("triage", () => {
+  const req: TriageRequest = { goal: "点底部导航「我」", expect: 'desc "我"', app: "com.xingin.xhs", foreground: "com.xingin.xhs", tree: '[3] Button "以后再说" (300,1150) click\n[4] Button "立即更新" (780,1150) click', screenW: 1080, screenH: 1920, runId: "r1" };
+  const idx = new Set([3, 4]);
+  const base = { state: "popup" as const, action: "tap" as const, node: 3, x: null, y: null, confidence: 0.9, reason: "更新弹窗" };
+
+  test("prompt carries goal, expectation and packages", () => {
+    const p = buildTriagePrompt(req);
+    expect(p).toContain("点底部导航「我」");
+    expect(p).toContain('desc "我"');
+    expect(p).toContain("com.xingin.xhs");
+  });
+
+  test("sanitize keeps a tap on a known node and drops what can't be acted on", () => {
+    expect(sanitizeTriage(base, req, idx)).toMatchObject({ action: "tap", node: 3, confidence: 0.9 });
+    expect(sanitizeTriage({ ...base, node: 99 }, req, idx)).toMatchObject({ action: "none", node: null, confidence: 0 });
+    expect(sanitizeTriage({ ...base, node: null, x: 5000, y: 1 }, req, idx)).toMatchObject({ action: "none" });
+    expect(sanitizeTriage({ ...base, state: "human_only" }, req, idx)).toMatchObject({ action: "none", node: null });
+    expect(sanitizeTriage({ ...base, state: "wrong_page", action: "back" }, req, idx)).toMatchObject({ action: "back", node: null });
+  });
+
+  test("parses fenced JSON", () => {
+    expect(parseTriage('```json\n{"state":"loading","action":"wait","node":null,"x":null,"y":null,"confidence":0.7,"reason":"加载中"}\n```').action).toBe("wait");
+  });
+
+  test("uses the locate model unless triage has its own, and says so without a key", async () => {
+    const r = new Router({ providers: { q: { baseUrl: "https://x/v1" } }, models: { locate: { provider: "q", model: "qwen-vl-max" } } });
+    expect(r.route("triage").model).toBe("qwen-vl-max");
+    const out = await triage(r, req);
+    expect(out).toMatchObject({ action: "none", reason: "看屏幕的模型还没配置 API Key" });
+  });
+
+  test("is exposed over rpc", () => {
+    expect(Object.keys(handlers(new Router({ providers: {}, models: {} })))).toContain("triage");
   });
 });

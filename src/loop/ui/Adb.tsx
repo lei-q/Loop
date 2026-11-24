@@ -20,7 +20,7 @@ const mb = (n: number | null | undefined) => (n == null ? "—" : `${(n / 104857
 const STEP: Record<string, string> = { download: "下载", extract: "解压", verify: "检查能否运行" };
 export const busy = (s: AdbState | null) => !!s && ["downloading", "extracting", "verifying"].includes(s.phase);
 
-function Progress({ s }: { s: AdbState }) {
+export function Progress({ s }: { s: AdbState }) {
   const pct = s.total && s.downloaded != null ? Math.round((s.downloaded / s.total) * 100) : null;
   const label = s.phase === "downloading" ? (pct != null ? `${pct}%` : "下载中…") : s.phase === "extracting" ? "解压中…" : "检查能否运行…";
   return (
@@ -160,7 +160,7 @@ export function AdbCard({ onOpen }: { onOpen: () => void }) {
   const SRC: Record<string, string> = { loop: "Loop 安装的", custom: "你指定的", system: "系统里的" };
   return (
     <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
-      <h4 className="h4">adb</h4>
+      <h4 className="h4">环境检查 · adb<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>Loop 启动时自动检查、自动安装</span></h4>
       <div className="row2">
         {s?.phase === "found" ? (
           <span><span className="up">已就绪</span> · {SRC[s.source ?? "system"]} adb {s.version}<div className="dim mono" style={{ fontSize: 11 }}>{s.path}</div></span>
@@ -177,7 +177,35 @@ export function AdbCard({ onOpen }: { onOpen: () => void }) {
         {s?.phase === "found" && <button className="btn gh" onClick={onOpen}>更换</button>}
       </div>
       {busy(s) && s && <div style={{ marginTop: 10 }}><Progress s={s} /></div>}
-      <div className="src">Loop 用 adb 连接手机。没有的话会自动下载 Android 官方的稳定版到 {s?.installDir ?? "~/.loop/platform-tools"}。</div>
+      <div className="src">adb 是电脑连手机的工具，装好 Loop 就会自动检查，没有会自动下载 Android 官方的稳定版到 {s?.installDir ?? "~/.loop/platform-tools"}，一般不用管。只有手机连不上、或想换成自己的 adb 时才来这里「重新检查 / 更换」。</div>
+    </div>
+  );
+}
+
+/**
+ * 首次使用: adb's state in one line where the phone is being connected, only while it isn't
+ * ready (missing / installing / failed). `onOpen` opens 安装 adb for doing it by hand.
+ */
+export function AdbInline({ onOpen }: { onOpen: () => void }) {
+  const [s] = useAdb();
+  const [checking, setChecking] = useState(false);
+  if (!s || s.phase === "found") return null;
+  const recheck = async () => { setChecking(true); try { await loop.adbCheck(); } catch { /* the event says */ } finally { setChecking(false); } };
+  return (
+    <div className={`adb-inl ${s.phase === "error" || s.phase === "missing" || s.phase === "idle" ? "bad" : ""}`}>
+      <div className="row2">
+        <span className="adb-inl-t">
+          {s.phase === "checking" ? "正在检查这台电脑上的 adb…"
+            : busy(s) ? "正在安装 adb（Loop 用它连手机），装好后手机会自动出现在下面"
+            : s.phase === "error" ? `adb 自动安装没成功（卡在「${STEP[s.failedStep ?? ""] ?? "安装"}」）：${s.error ?? ""}`
+            : "这台电脑上还没有 adb：Loop 要用它连手机（USB 和 Wi‑Fi 都要；云手机也要）"}
+        </span>
+        <span style={{ flex: 1 }} />
+        {!busy(s) && s.phase !== "checking" && <button className="btn sm pri" onClick={() => { loop.adbDismiss(false).catch(() => {}); loop.adbInstall().catch(() => {}); }}>{s.phase === "error" ? "再试一次" : "自动安装"}</button>}
+        {!busy(s) && <button className="btn sm" disabled={checking || s.phase === "checking"} onClick={recheck}>{checking ? "检查中…" : "重新检查"}</button>}
+        <button className="btn sm gh" onClick={onOpen}>自己装…</button>
+      </div>
+      {busy(s) && <div style={{ marginTop: 10 }}><Progress s={s} /></div>}
     </div>
   );
 }

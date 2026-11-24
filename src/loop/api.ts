@@ -26,6 +26,7 @@ export interface JobView { id: string; skillId: string; schedule: string; priori
 export interface MemoryView { id: string; kind: string; source: string; text: string; createdAt: number }
 export interface TraceStep {
   seq: number; stepPath: string; intent: string; method: string; action: string; result: string; reason: string; screenshot: string | null; ms: number;
+  patch?: { id: string; status: "pending" | "merged" | "rejected"; selector: string } | null;
   /** A model took part; which, how long, how many calls, what it cost; one-sentence summary. */
   usedAi: boolean; aiModel: string | null; aiMs: number; aiCalls: number; costCny: number; confidence: number | null; summary: string;
 }
@@ -94,6 +95,8 @@ export interface DeviceInfo {
 }
 /** An app the user installed on a phone. */
 export interface PhoneApp { package: string; name: string; version: string }
+/** A phone as adb sees it right now (`list_devices`). `state`: device | unauthorized | offline | absent (known but not connected) … */
+export interface LiveDevice { serial: string; online: boolean; model: string | null; state: string; transport?: string }
 /** One step of 连接排查. */
 export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
 /** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
@@ -233,6 +236,9 @@ export const loop = {
   account: (id: string) => invoke<AccountDetail>("loop_account", { id }),
   phoneRuns: (phoneId: string | null, since: number) => invoke<RunView[]>("loop_phone_runs", { phoneId, since }),
   trace: (runId: string) => invoke<TraceStep[]>("loop_trace", { runId }),
+  stepShot: (path: string) => invoke<string>("loop_step_shot", { path }),
+  patchSet: (id: string, status: "merged" | "rejected") => invoke<void>("loop_patch_set", { id, status }),
+  testVision: () => invoke<{ answered: boolean; ok: boolean; model: string | null; ms: number; reason: string; costCny: number }>("loop_test_vision"),
   sendDraft: (id: string, text?: string) => invoke("loop_send_draft", { id, text }),
   dropDraft: (id: string, reason?: string) => invoke("loop_drop_draft", { id, reason }),
   closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),
@@ -256,10 +262,9 @@ export const loop = {
   // Loop 账号 (fast-sso)
   me: () => invoke<AccountState>("loop_me"),
   accountDocuments: () => invoke<{ termsVersion: string; privacyVersion: string }>("loop_account_documents"),
-  /** 注册第一步; `accepted`: the user ticked 同意《服务条款》《隐私政策》 (required). */
   registerStart: (identifier: string, accepted: boolean) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier, accepted }),
-  registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean) =>
-    invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing }),
+  registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean, accepted: boolean) =>
+    invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing, accepted }),
   login: (username: string, password: string, accepted: boolean) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password, accepted }),
   loginWindow: (hint?: string) => invoke("loop_login_window", { hint }),
   logout: () => invoke("loop_logout"),
@@ -268,8 +273,7 @@ export const loop = {
   credits: () => invoke<Credits>("loop_credits"),
   creditLedger: (limit = 50) => invoke<CreditEntry[]>("loop_credit_ledger", { limit }),
   checkin: () => invoke<any>("loop_checkin"),
-  /** 签到 is shown only while the platform has it on. */
-  checkinStatus: () => invoke<{ enabled: boolean; checkin: any }>("loop_checkin_status"),
+  checkinEnabled: () => invoke<boolean>("loop_checkin_enabled"),
   rechargeOptions: () => invoke<{ skus: any; channels: any }>("loop_recharge_options"),
   recharge: (credits: number, channel: string) => invoke<{ order: Order; pay: any; qrSvg: string | null }>("loop_recharge", { credits, channel }),
   rechargeOrder: (id: string) => invoke<Order>("loop_recharge_order", { id }),
@@ -277,7 +281,7 @@ export const loop = {
   rechargeOrders: () => invoke<Order[]>("loop_recharge_orders"),
   accountKey: () => invoke<AccountState>("loop_account_key"),
   restartAgent: () => invoke<boolean>("loop_restart_agent"),
-  listDevices: () => invoke<{ serial: string; online: boolean; model: string | null }[]>("list_devices"),
+  listDevices: () => invoke<LiveDevice[]>("list_devices"),
 };
 
 // ---- 账单与用量 / Loop 账号 ----
@@ -298,11 +302,6 @@ export interface AccountState {
 export interface Credits { totalMicro: number; giftMicro: number; purchaseMicro: number; expiringSoonMicro: number; updatedAt?: string }
 export interface CreditEntry { entryId: string; amountMicro: number; direction: "credit" | "debit" | "writeoff"; kind: string; reason: string; occurredAt: string; appId: string }
 export interface Order { id: string; outTradeNo: string; credits: number; amountYuan: number; channel: string; status: "pending" | "paid" | "closed"; expiresAt: string; paidAt: string | null; createdAt: string }
-/** The platform's terms and privacy policy (the boxes in 注册 / 登录 link here). */
-export const TERMS_URL = "https://callfansai.com/#/terms";
-export const PRIVACY_URL = "https://callfansai.com/#/privacy";
-/** How a payment channel is named to the user: recharge is Alipay only (the aggregator is Alipay too). */
-export const PAY_CHANNEL: Record<string, string> = { alipay: "支付宝支付", huifu: "支付宝支付", mock: "测试支付" };
 export const credits = (micro: number | null | undefined) => (micro == null ? "—" : (micro / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: micro % 1_000_000 === 0 ? 0 : 2 }));
 
 /** Every change of a 交代的事 (each step, question, end). */
