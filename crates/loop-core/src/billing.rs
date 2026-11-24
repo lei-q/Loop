@@ -134,6 +134,8 @@ pub fn cap_label(cap: &str) -> &'static str {
         "summary" => "每日总结",
         "chat" => "对话",
         "explore" => "探索新技能",
+        "errand" => "在手机上办交代的事",
+        "errand_skill" => "把做法存成技能",
         _ => "其他",
     }
 }

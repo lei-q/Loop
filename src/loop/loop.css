@@ -979,3 +979,15 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .teach-f { display: flex; align-items: center; gap: 6px; }
 .teach-yaml { width: 100%; min-height: 280px; resize: vertical; font: 12px/1.6 var(--mono); color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; white-space: pre; }
 .teach-how { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 12.5px; color: var(--fg2); line-height: 1.6; }
+
+/* 交代一件事: the task card in 对话 and its progress */
+.ncard.task { border-color: var(--line2); background: linear-gradient(180deg, color-mix(in srgb, var(--mint) 6%, var(--panel)), var(--panel) 75%); }
+.ncard.task .h { color: var(--fg2); }
+.ncard.task .task-st { margin-left: auto; color: var(--fg3); font-weight: 400; }
+.ncard.task .task-allow { color: var(--orange); font-size: 12px; }
+.ncard.task .task-err { color: var(--red); font-size: 12px; }
+.task-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; margin-top: 10px; font-size: 12.5px; color: var(--fg2); }
+.task-step + .task-step::before { content: "›"; margin: 0 6px; color: var(--fg4); }
+.task-steps .lnk { background: none; border: 0; padding: 0 8px 0 0; color: var(--fg3); font-size: 12px; cursor: pointer; }
+.task-steps .typing { padding: 0 0 0 8px; }
+.errand-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

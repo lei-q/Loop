@@ -5,6 +5,7 @@
 import { caption, type CaptionRequest } from "./caption";
 import { chat, type ChatRequest } from "./chat";
 import { takeHostReply } from "./host";
+import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest } from "./errand";
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
 import { reply, type ReplyRequest } from "./reply";
@@ -27,6 +28,8 @@ export function handlers(router: Router): Record<string, Handler> {
       ),
     locate: (p: LocateRequest) => locate(router, p),
     explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
+    errand_step: (p: ErrandStepRequest) => errandStep(router, p),
+    errand_skill: (p: ErrandSkillRequest) => errandSkill(router, p),
     reply: (p: ReplyRequest) => reply(router, p),
     caption: (p: CaptionRequest) => caption(router, p),
     chat: (p: ChatRequest) => chat(router, p),

@@ -266,3 +266,36 @@ async fn plan_once_later_and_now() {
     assert_eq!(status(&e.store, &now), "done");
     assert!(e.orch.plan("a1", "t.nope", now_ms()).is_err());
 }
+
+#[tokio::test]
+async fn reserved_phone_starts_no_runs_and_make_room_waits_for_the_running_one() {
+    let e = env(("00:00", "00:00"));
+    let slow = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    e.orch.tick(now_ms()).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await; // inside the loop
+    assert!(e.orch.reserve("B"));
+    assert!(!e.orch.reserve("B"), "one errand per phone");
+    assert!(e.orch.make_room("B", Duration::from_secs(3)).await);
+    assert_eq!(status(&e.store, &slow), "yielded");
+    // Reserved: ticking starts nothing.
+    for _ in 0..5 {
+        e.orch.tick(now_ms()).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(e.orch.is_idle());
+    assert_eq!(status(&e.store, &slow), "yielded");
+    e.orch.unreserve("B");
+    let store = e.store.clone();
+    tick_until(&e.orch, move || status(&store, &slow) == "done").await;
+}
+
+#[test]
+fn recover_leaves_errand_runs_alone() {
+    let e = env(("00:00", "00:00"));
+    e.store
+        .conn()
+        .execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status) VALUES ('r1', 'B', 'errand', 0, 0, 'running')", [])
+        .unwrap();
+    e.orch.recover().unwrap();
+    assert_eq!(status(&e.store, "r1"), "running");
+}

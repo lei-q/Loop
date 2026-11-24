@@ -25,7 +25,7 @@ pub struct AgentSlot {
 pub const BUDGET_TZ_MIN: i64 = 480;
 
 /// Requests that make a model call (and so spend).
-const SPENDING: &[&str] = &["reply", "caption", "chat", "explore_step", "extract", "classify_sensitive", "summary"];
+const SPENDING: &[&str] = &["reply", "caption", "chat", "explore_step", "errand_step", "errand_skill", "extract", "classify_sensitive", "summary"];
 
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
@@ -178,6 +178,10 @@ impl Engine {
         });
         let agent = Arc::new(AgentSlot::new(store.clone()));
         let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: None, ..Default::default() };
+        // 交代的事 that were going when Loop quit are stopped (their card offers 接着做).
+        if let Err(e) = loop_core::errand::recover(&store) {
+            log::warn!("errand recover: {e:#}");
+        }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept });

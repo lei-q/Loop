@@ -14,6 +14,10 @@
 //! loopd check    <skill.yaml>...                            # validate skill files
 //! loopd explore  <serial> <package> "<goal>" --agent CMD [--steps N] [--out draft.yaml] [--db PATH]
 //!                # read-only exploration; the model drafts a skill YAML from what worked
+//! loopd errand   <serial> "<goal>" --agent CMD [--app PKG] [--allow 发布,关注] [--steps N] [--save DIR] [--from ERRAND_ID] [--db PATH]
+//!                # 交代一件事: the model does it on the phone; its questions are answered on stdin
+//!                # (one line each, 好了 after dealing with a login screen); --save keeps the way it
+//!                # was done as a skill in DIR/mine/
 //! loopd usage    [--db PATH]                                # model spend today / all time
 //! loopd job add  <serial> <account> <skill_id> "<schedule>" [--priority N] [--trust confirm|sample|auto] [--db PATH]
 //! loopd job list [--db PATH]                                 # jobs, next run, recent runs
@@ -108,6 +112,18 @@ async fn main() -> Result<()> {
             let goal = arg(3).context("missing \"<goal>\"")?.to_string();
             let steps = flag("--steps").and_then(|s| s.parse().ok()).unwrap_or(25);
             explore(device(1)?, package, goal, steps, flag("--agent"), flag("--out"), flag("--db")).await?;
+        }
+        Some("errand") => {
+            let goal = arg(2).context("missing \"<goal>\"")?.to_string();
+            let allow: Vec<String> = flag("--allow").map(|a| a.split([',', '，']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()).unwrap_or_default();
+            let steps = flag("--steps").and_then(|s| s.parse().ok()).unwrap_or(40);
+            let r = errand(device(1)?, goal, flag("--app"), allow, steps, flag("--agent"), flag("--save"), flag("--db"), flag("--from")).await;
+            // Exit here: the stdin reader would otherwise keep the runtime from shutting down.
+            if let Err(e) = r {
+                eprintln!("Error: {e:#}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
         }
         Some("usage") => {
             let store = loop_core::Store::open(std::path::Path::new(&flag("--db").unwrap_or_else(|| "loop-dev.db".into())))?;
@@ -433,6 +449,86 @@ async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_c
         let path = out.unwrap_or_else(|| "explore-draft.yaml".into());
         std::fs::write(&path, y)?;
         println!("draft written to {path}");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<String>, steps: u32, agent_cmd: Option<String>, save: Option<String>, db: Option<String>, from: Option<String>) -> Result<()> {
+    use loop_core::agent::sidecar::Sidecar;
+    use loop_core::errand::{self, Errand, Opts};
+    use loop_core::gateway::{Gateway, Takeover};
+    use std::io::Write;
+    use tokio::io::AsyncBufReadExt;
+
+    let cmd = agent_cmd.context("errand needs --agent \"bun agent/src/main.ts\"")?;
+    let mut parts = cmd.split_whitespace().map(String::from);
+    let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
+    let route = agent.call("routes", serde_json::json!({})).await?;
+    println!("model: {}", route.get("explore").map(|r| format!("{}:{}", r["provider"], r["model"])).unwrap_or_default());
+    if let Some(dir) = &save {
+        loop_core::teach::set_user_dir(std::path::PathBuf::from(dir));
+    }
+    let store = loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))?;
+    store.ensure_dev_phone(&dev.serial)?;
+    let id = match &from {
+        // Draft the skill of an errand done before (the goal argument is ignored).
+        Some(id) => id.clone(),
+        None => {
+            let thread = loop_core::chat::new_thread(&store, "loopd errand", &[])?;
+            let msg = loop_core::chat::add_message(&store, &thread, "loop", "(loopd)", &serde_json::Value::Null)?;
+            errand::create(&store, &thread, &msg, &dev.serial, &goal, app.as_deref(), &allow)?
+        }
+    };
+    println!("errand {id}: {}", errand::get(&store, &id)?.goal);
+    let apps = dev.user_apps().await.map(|v| v.into_iter().map(|a| a.package).collect()).unwrap_or_default();
+    // Answers come in on stdin, one line each.
+    let eid = id.clone();
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            if !l.trim().is_empty() && !errand::answer(&eid, l.trim()) {
+                println!("(not waiting for an answer)");
+            }
+        }
+    });
+    let shown = std::sync::Mutex::new((0usize, String::new()));
+    let print = |e: &Errand| {
+        let mut s = shown.lock().unwrap();
+        for st in e.steps.iter().skip(s.0) {
+            println!("  {:>2}. {st}", s.0 + 1);
+            s.0 += 1;
+        }
+        let q = e.question.as_ref().map(|q| format!("{} {}", q["text"].as_str().unwrap_or(""), q["options"])).unwrap_or_default();
+        if e.status != s.1 {
+            println!("  [{}] {}", e.status, if e.is_waiting() { q.as_str() } else { "" });
+            if e.is_waiting() {
+                print!("  > answer on stdin: ");
+                let _ = std::io::stdout().flush();
+            }
+            s.1 = e.status.clone();
+        }
+    };
+    let gw = Gateway::new(dev, Takeover::default(), errand::commit_buttons(), vec![]);
+    let started = Instant::now();
+    let e = if from.is_some() { errand::get(&store, &id)? } else { errand::run(&store, agent.as_ref(), &gw, &id, &Opts { max_steps: steps, apps, ..Default::default() }, &print).await? };
+    println!("\n{} in {} steps, {:.0}s, ¥{:.4}", e.status, e.steps.len(), started.elapsed().as_secs_f32(), e.cost_cny);
+    if let Some(r) = &e.result {
+        println!("result:\n{r}");
+    }
+    if let Some(err) = &e.error {
+        println!("error: {err}");
+    }
+    if let Some(run) = &e.run_id {
+        println!("trace: loopd trace {run}");
+    }
+    if save.is_some() && e.status == "done" {
+        let t0 = Instant::now();
+        println!("drafting the skill and trying it once on the phone…");
+        let skill = errand::draft_skill(&store, agent.as_ref(), &gw, &id).await?;
+        let path = loop_core::teach::user_skill_path(&skill.id).context("skill path")?;
+        println!("skill {} 「{}」 saved to {} ({:.0}s)", skill.id, skill.title, path.display(), t0.elapsed().as_secs_f32());
+        println!("{}", std::fs::read_to_string(&path)?);
     }
     Ok(())
 }

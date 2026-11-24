@@ -216,18 +216,37 @@ pub fn attachment(path: &std::path::Path) -> Result<Value> {
 
 /// Mark a proposed action as done (the button turns into「已交给 Loop」).
 pub fn action_done(store: &Store, message_id: &str) -> Result<()> {
+    action_set(store, message_id, "done", json!(true))
+}
+
+/// Set one field of the action on Loop's message (e.g. the errand a task card started).
+pub fn action_set(store: &Store, message_id: &str, key: &str, value: Value) -> Result<()> {
     let cur: Option<String> = store.conn().query_row("SELECT refs FROM message WHERE id=?1", params![message_id], |r| r.get(0)).optional()?;
     let mut v: Value = cur.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
     let (action, ..) = split_loop_refs(v.clone());
     if action.is_object() {
         if v.get("action").is_some() && v.get("kind").is_none() {
-            v["action"]["done"] = json!(true);
+            v["action"][key] = value;
         } else {
-            v["done"] = json!(true);
+            v[key] = value;
         }
         store.conn().execute("UPDATE message SET refs=?2 WHERE id=?1", params![message_id, v.to_string()])?;
     }
     Ok(())
+}
+
+/// The thread of a message and the action Loop proposed in it (Null when none).
+pub fn message_action(store: &Store, message_id: &str) -> Result<(String, Value)> {
+    let (thread, role, refs): (String, String, String) = store
+        .conn()
+        .query_row("SELECT thread_id, role, refs FROM message WHERE id=?1", params![message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?
+        .ok_or_else(|| anyhow::anyhow!("没有这条消息"))?;
+    if role != "loop" {
+        return Ok((thread, Value::Null));
+    }
+    let (action, ..) = split_loop_refs(serde_json::from_str(&refs).unwrap_or(Value::Null));
+    Ok((thread, action))
 }
 
 /// Undo change `index` of Loop's message (put back the persona / memory it replaced).

@@ -284,6 +284,10 @@ pub struct ForeachStep {
     pub items: Selector,
     #[serde(default = "default_max_items")]
     pub max: u32,
+    /// Fewer elements handled than this fails the step (a selector that matches nothing must not
+    /// pass as "done"). Default 0: none is fine (e.g. no new comments).
+    #[serde(default)]
+    pub min: u32,
     /// Template for the number of items to handle (overrides `max` when it renders to a number).
     #[serde(default)]
     pub count: Option<String>,

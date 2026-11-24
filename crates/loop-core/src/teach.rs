@@ -289,7 +289,7 @@ pub fn resolve_tap(tree: &UiTree, x: f64, y: f64) -> Option<(Selector, String, b
 }
 
 /// First short text / description on the node or inside it.
-fn visible_label(tree: &UiTree, node: &Node) -> Option<String> {
+pub(crate) fn visible_label(tree: &UiTree, node: &Node) -> Option<String> {
     tree.nodes
         .iter()
         .filter(|n| is_within(tree, n.idx, node.idx))
@@ -314,7 +314,7 @@ pub fn input_target(tree: &UiTree) -> Option<Selector> {
     Some(Selector { class: Some(class), index: (i > 0).then_some(i), ..Default::default() })
 }
 
-fn is_within(tree: &UiTree, mut idx: usize, ancestor: usize) -> bool {
+pub(crate) fn is_within(tree: &UiTree, mut idx: usize, ancestor: usize) -> bool {
     if idx == ancestor {
         return true;
     }
@@ -343,7 +343,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// A YAML scalar: bare when that reads back as the same string, else JSON-quoted (valid YAML).
-fn scalar(s: &str) -> String {
+pub(crate) fn scalar(s: &str) -> String {
     let plain = !s.is_empty()
         && s.trim() == s
         && !s.chars().any(|c| ":#,[]{}&*!|>'\"%@`\\\n\t".contains(c))

@@ -113,7 +113,7 @@ export function parseAction(text: string): ExploreAction {
 }
 
 export async function exploreStep(router: Router, req: ExploreStepRequest) {
-  if (!router.configured("explore")) throw new Error("探索用的模型还没配置（设置 → 用哪个模型 → 探索新技能）");
+  if (!router.configured("explore")) throw new Error("探索用的模型还没配置（设置 → 用哪个模型 → 在手机上干活）");
   const { model, route } = router.model("explore");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
     { type: "text", text: buildExplorePrompt(req) },

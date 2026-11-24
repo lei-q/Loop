@@ -44,6 +44,11 @@ pub struct Selector {
     pub max_w: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_h: Option<i32>,
+    /// Only nodes at least this wide / tall (px), e.g. a feed's cards and not the small rows above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_w: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_h: Option<i32>,
     /// Only nodes at least this far down the screen (px).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_y: Option<i32>,
@@ -148,6 +153,9 @@ impl Selector {
         if self.max_w.is_some_and(|w| n.bounds.width() > w) || self.max_h.is_some_and(|h| n.bounds.height() > h) {
             return false;
         }
+        if self.min_w.is_some_and(|w| n.bounds.width() < w) || self.min_h.is_some_and(|h| n.bounds.height() < h) {
+            return false;
+        }
         if self.min_y.is_some_and(|y| n.bounds.top < y) {
             return false;
         }
@@ -223,6 +231,27 @@ fn is_descendant(tree: &UiTree, mut idx: usize, ancestor: usize) -> bool {
 /// The node a tap should target when the model (or a human) points at `idx`: the node itself
 /// if clickable, else its nearest clickable ancestor (labels usually sit inside a clickable
 /// row, and tapping the label's centre can miss the row's touch target).
+/// For an element with no usable label or id (a feed card whose title is inside it): a selector
+/// by kind and size that matches it and the cards like it, and how many it matches on this
+/// screen. None if such a selector does not pick it out.
+pub fn suggest_like(tree: &UiTree, node: &Node) -> Option<(Selector, usize)> {
+    let (w, h) = (node.bounds.width(), node.bounds.height());
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let sel = Selector {
+        class: Some(node.short_class().to_string()),
+        clickable: node.clickable.then_some(true),
+        min_w: Some(w * 4 / 5),
+        max_w: Some(w * 6 / 5),
+        min_h: Some(h * 3 / 5),
+        max_h: Some(h * 8 / 5),
+        ..Default::default()
+    };
+    let all = sel.find_all(tree);
+    all.iter().any(|n| n.idx == node.idx).then_some((sel, all.len()))
+}
+
 pub fn tap_target(tree: &UiTree, idx: usize) -> Option<&Node> {
     let mut cur = tree.nodes.get(idx)?;
     let start = cur;
@@ -360,9 +389,35 @@ pub fn parse_count(s: &str) -> Option<i64> {
     Some((v * mul).round() as i64)
 }
 
+/// The first text or description inside a node (a card's title), however long.
+pub fn inner_text(tree: &UiTree, node: &Node) -> Option<String> {
+    tree.nodes
+        .iter()
+        .filter(|n| !n.bounds.is_empty() && crate::teach::is_within(tree, n.idx, node.idx))
+        .flat_map(|n| [n.text.trim(), n.desc.trim()])
+        .find(|t| !t.is_empty())
+        .map(String::from)
+}
+
+/// The count inside a label like「点赞 225」or「1.2万 收藏」(the first number in it), for reading a
+/// value that shares its node with its name.
+pub fn count_in(s: &str) -> Option<i64> {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\d[\d,]*(\.\d+)?\s*[万亿千kKwW]?\+?").unwrap());
+    re.find(s).and_then(|m| parse_count(m.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_inside_labels() {
+        assert_eq!(count_in("点赞 225"), Some(225));
+        assert_eq!(count_in("1.2万 收藏"), Some(12000));
+        assert_eq!(count_in("评论 10万+"), Some(100000));
+        assert_eq!(count_in("点赞"), None);
+    }
 
     fn node(idx: usize, parent: Option<usize>, text: &str, b: (i32, i32, i32, i32), clickable: bool) -> String {
         let _ = (idx, parent);

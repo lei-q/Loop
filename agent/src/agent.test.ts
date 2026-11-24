@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
 import { buildExplorePrompt, candidates, parseAction } from "./explore";
+import { buildErrandPrompt, buildErrandSkillPrompt, parseErrandAction, parseErrandSkill } from "./errand";
 import { handleLine, handlers } from "./main";
 import { withRetry } from "./retry";
 import { buildReplyPrompt, guard, parseReply } from "./reply";
@@ -196,7 +197,7 @@ test("caption prompt and guard", () => {
   expect(g.flags).toContain("出现了联系方式、链接或其他平台");
 });
 
-import { buildChatPrompt, checkAction, parseChat } from "./chat";
+import { buildChatPrompt, checkAction, parseChat, normalizeAction } from "./chat";
 
 test("chat: parses answer and keeps only real actions", () => {
   const req = {
@@ -374,4 +375,93 @@ test("the gateway refusing for lack of credits says 积分不足", async () => {
     x: async () => { throw new Error("litellm.BudgetExceededError: Budget has been exceeded! Current cost: 1.2, Max budget: 1.0"); },
   });
   expect(JSON.parse(out!).error.message).toContain("Loop 官方积分不足");
+});
+
+describe("errand (交代一件事)", () => {
+  test("prompt carries goal, allowed submits and history; actions parse", () => {
+    const p = buildErrandPrompt({
+      goal: "在小红书搜「周末去哪儿」，整理前 3 篇的标题", app: "com.xingin.xhs", allow: ["发布"], apps: ["com.xingin.xhs"],
+      tree: req.tree, screenW: 1080, screenH: 1920, stepsLeft: 50,
+      history: [{ action: { kind: "launch" }, result: "ok", screenSummary: "首页" }],
+    });
+    expect(p).toContain("周末去哪儿");
+    expect(p).toContain("用户允许直接点：发布");
+    expect(p).toContain('1. {"kind":"launch"} → ok（首页）');
+    expect(buildErrandPrompt({ goal: "x", allow: [], tree: "", screenW: 1, screenH: 1, stepsLeft: 1, history: [] })).toContain("无（这类按钮要先问）");
+    const a = parseErrandAction('{"kind":"ask","text":"发哪张图？","options":["第一张","第二张"],"reason":"r","observation":"o"}');
+    expect(a).toMatchObject({ kind: "ask", text: "发哪张图？", options: ["第一张", "第二张"], node: null });
+    expect(parseErrandAction('{"kind":"done","result":"- 标题 A","reason":"","observation":""}').result).toBe("- 标题 A");
+    expect(() => parseErrandAction('{"kind":"fly","reason":"","observation":""}')).toThrow();
+  });
+
+  test("skill drafts: fences stripped, a failed draft is sent back with its error", () => {
+    const d = parseErrandSkill(JSON.stringify({ title: "搜周末", yaml: "```yaml\nid: mine.x\napp: a\nversion: 1\nsteps: []\n```" }));
+    expect(d).toEqual({ title: "搜周末", yaml: "id: mine.x\napp: a\nversion: 1\nsteps: []\n" });
+    const p = buildErrandSkillPrompt({ goal: "g", app: "a", history: [{ action: { kind: "tap" }, selector: { text: "搜索" }, result: "ok" }], result: "r", error: "steps[0]: bad", previous: "id: x" });
+    expect(p).toContain('选择器={"text":"搜索"}');
+    expect(p).toContain("steps[0]: bad");
+  });
+});
+
+describe("chat: do a one-off task on a phone", () => {
+  const base: ChatRequest = {
+    messages: [{ role: "user", text: "帮我在小红书搜周末去哪儿，整理前 5 篇" }],
+    context: "",
+    skills: [{ id: "xhs.reply_comments", title: "回评论" }],
+    accounts: [{ id: "a1", handle: "@树语" }],
+    phones: [{ id: "P1", name: "生活机" }],
+  };
+  const doAct = (x: any) => ({ text: "好", title: null, action: { kind: "do", skillId: null, accountId: null, schedule: null, page: null, label: "", ...x } }) as any;
+
+  test("phones go into the prompt", () => {
+    expect(buildChatPrompt(base)).toContain("手机：生活机=P1");
+  });
+
+  test("the only phone is filled in, unknown submit words dropped, empty goal refused", () => {
+    const a = checkAction(doAct({ goal: " 搜周末去哪儿 ", phoneId: null, allow: ["发布", "随便点"] }), base);
+    expect(a.action).toMatchObject({ kind: "do", phoneId: "P1", goal: "搜周末去哪儿", allow: ["发布"], label: "让 Loop 去做" });
+    expect(checkAction(doAct({ goal: "", phoneId: "P1" }), base).action).toBeNull();
+    const two = { ...base, phones: [{ id: "P1", name: "a" }, { id: "P2", name: "b" }] };
+    expect(checkAction(doAct({ goal: "g", phoneId: "nope" }), two).action).toBeNull();
+    expect(checkAction(doAct({ goal: "g", phoneId: "P2" }), two).action?.phoneId).toBe("P2");
+  });
+
+  test("no card, no pointing at 开始", () => {
+    const a = ensureAction({ text: "好的。点下面的开始，Loop 就去做。", action: null, title: null }, { ...base, accounts: [] });
+    expect(a.text).toBe("好的。");
+  });
+});
+
+describe("chat: a loosely written action still becomes a button", () => {
+  const req: ChatRequest = {
+    messages: [{ role: "loop", text: "@树语 四个任务都关着" }, { role: "user", text: "不用了，开始养号吧" }],
+    context: "",
+    skills: [{ id: "xhs.warmup", title: "养号" }, { id: "xhs.reply_comments", title: "回评论" }],
+    accounts: [{ id: "acc1", handle: "@树语" }, { id: "acc2", handle: "关关" }],
+    phones: [{ id: "P1", name: "Lay iPhone" }],
+  };
+
+  test("type instead of kind, fields left out (seen from the real model)", () => {
+    const raw = '{"text": "好，养号的按钮在下面。", "action": {"type": "assign", "skillId": "xhs.warmup", "accountId": "acc1", "label": "给 @树语 养号"}, "title": null}';
+    const a = ensureAction(checkAction(parseChat(raw), req), req);
+    expect(a.action).toMatchObject({ kind: "assign", skillId: "xhs.warmup", accountId: "acc1", schedule: null });
+  });
+
+  test("handles and skill titles are resolved; a do action without kind is a do", () => {
+    const a = checkAction(parseChat('{"text":"好","action":{"kind":"assign","skillId":"养号","accountId":"@树语"}}'), req);
+    expect(a.action).toMatchObject({ skillId: "xhs.warmup", accountId: "acc1" });
+    expect(normalizeAction({ goal: "搜一下", phoneId: "P1" })).toMatchObject({ kind: "do", allow: [] });
+    expect(normalizeAction({ kind: "fly" })).toBeNull();
+  });
+
+  test("no action from the model: the account from the last messages, and no pointing at a missing button", () => {
+    const a = ensureAction(parseChat('{"text":"好，养号的按钮在下面。点它才会真的跑起来。","action":null}'), req);
+    expect(a.action).toMatchObject({ kind: "assign", skillId: "xhs.warmup", accountId: "acc1" });
+    const none = ensureAction(parseChat('{"text":"养号的按钮就在这条消息下面。好的。","action":null}'), { ...req, skills: [] });
+    expect(none.text).toBe("好的。");
+  });
+
+  test("a broken JSON answer keeps its text", () => {
+    expect(parseChat('{"text": "半截').text).toBe('{"text": "半截');
+  });
 });

@@ -3,6 +3,7 @@ mod account_cmds;
 mod adb_setup;
 mod commands;
 mod engine;
+mod errand_cmds;
 mod loop_cmds;
 mod settings_cmds;
 mod teach_cmds;
@@ -129,6 +130,12 @@ pub fn run() {
             commands::act,
             commands::device_info,
             commands::run_skill,
+            errand_cmds::loop_errand_start,
+            errand_cmds::loop_errands,
+            errand_cmds::loop_errand_answer,
+            errand_cmds::loop_errand_continue,
+            errand_cmds::loop_errand_stop,
+            errand_cmds::loop_errand_save_skill,
             loop_cmds::loop_today,
             loop_cmds::loop_phones,
             loop_cmds::loop_accounts,

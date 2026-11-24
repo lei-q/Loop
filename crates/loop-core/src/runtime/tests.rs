@@ -337,6 +337,18 @@ async fn foreach_stops_when_nothing_new_after_scrolling() {
 }
 
 #[tokio::test]
+async fn foreach_with_min_fails_when_it_finds_too_few() {
+    let yaml = NOTES.replace("      into: posts\n", "      into: posts\n      min: 1\n");
+    let skill = Skill::parse(&yaml).unwrap();
+    let empty = notes_page(&[]);
+    let (out, _, _, _) = run_skill(&skill, &[empty.clone(), empty], &NoAgent, RunOptions::default()).await;
+    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("只找到 0 个")), "{out:?}");
+    // Without min, finding none is fine.
+    let (out, _, _, _) = run_skill(&Skill::parse(NOTES).unwrap(), &[notes_page(&[]), notes_page(&[])], &NoAgent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Done { .. }));
+}
+
+#[tokio::test]
 async fn foreach_yields_at_safe_point_and_resumes() {
     let yaml = NOTES.replace("      into: posts\n", "      into: posts\n      checkpoint: true\n");
     let skill = Skill::parse(&yaml).unwrap();
@@ -602,4 +614,19 @@ fn chance_and_pick_validate() {
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 1.5, then: [] }\n").is_err());
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - pick: { into: t, from: [] }\n").is_err());
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 0.5, then: [ back ] }\n  - pick: { into: t, from: [a, b] }\n").is_ok());
+}
+
+#[tokio::test]
+async fn foreach_keyed_by_inner_text_does_not_repeat_cards_after_scrolling() {
+    // Cards with no text of their own (the title is inside), shifted up after a scroll.
+    let page = |dy: i32| {
+        let card = |y: i32, t: &str| format!(r#"<node text="" class="android.widget.FrameLayout" package="p" content-desc="" clickable="true" bounds="[0,{y}][700,{}]"><node text="{t}" class="android.widget.TextView" package="p" content-desc="" bounds="[10,{}][690,{}]" /></node>"#, y + 800, y + 700, y + 780);
+        format!(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="p" content-desc="" bounds="[0,0][1440,2560]">{}{}</node></hierarchy>"#, card(300 - dy, "海边看云"), card(1200 - dy, "红枫公园"))
+    };
+    let skill = Skill::parse(
+        "id: t.cards\napp: p\nversion: 1\nsteps:\n  - foreach:\n      items: { class: FrameLayout, clickable: true, min_h: 500 }\n      key: \"{item.inner}\"\n      max: 5\n      into: cards\n      scroll: { max_swipes: 1 }\n      do:\n        - emit: { title: \"{item.inner}\" }\n  - finish: { result: { cards: \"{cards}\" } }\n",
+    )
+    .unwrap();
+    let (out, _, _, _) = run_skill(&skill, &[page(0), page(150)], &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "cards": [{ "title": "海边看云" }, { "title": "红枫公园" }] }) });
 }

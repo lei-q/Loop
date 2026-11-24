@@ -413,6 +413,7 @@ pub struct Mention {
 /// handed to the model with this message.
 #[tauri::command]
 pub async fn loop_chat(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     thread_id: String,
     text: String,
@@ -426,6 +427,14 @@ pub async fn loop_chat(
     let files = files.unwrap_or_default();
     if text.is_empty() && files.is_empty() {
         return Err("说点什么".into());
+    }
+    // Loop asked something while doing a task in this thread: this message is the answer.
+    if !thread_id.is_empty() && !text.is_empty() && files.is_empty() {
+        if let Some(x) = loop_core::errand::asking_in(s, &thread_id).map_err(e)? {
+            let mid = loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
+            crate::errand_cmds::deliver(app, engine.clone(), &x, &text)?;
+            return Ok(json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }));
+        }
     }
     // Read attachments first: a file that can't go to the model fails before anything is stored.
     let attachments: Vec<Value> = files.iter().map(|f| loop_core::chat::attachment(std::path::Path::new(f))).collect::<Result<_, _>>().map_err(e)?;
@@ -478,8 +487,9 @@ pub async fn loop_chat(
         .map(|k| json!({ "id": k.id, "title": k.title }))
         .collect();
     let accounts: Vec<Value> = accounts_v.iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
+    let phone_list: Vec<Value> = phones.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect();
     let req = json!({
-        "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts,
+        "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
     });
     use loop_core::agent::Agent as _;
