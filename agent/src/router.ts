@@ -22,6 +22,9 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+/** Loop's app id on the Callfans platform (source of its gateway calls). */
+export const LOOP_APP_ID = "loop";
+
 export type Cap = "locate" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
 export type Protocol = "openai" | "anthropic";
 export type JsonMode = "schema" | "object" | "none";
@@ -225,10 +228,25 @@ export class Router {
     return { ...this.route(cap), configured: this.configured(cap), baseURL: this.baseURL(cap) ?? null };
   }
 
+  /**
+   * Extra headers for this capability's provider. Calls to Loop 官方 (the Callfans gateway) say
+   * they come from Loop, so the account center can show usage by app (`X-OneCloud-App`; it
+   * doesn't change what is charged).
+   */
+  headers(cap: Cap): Record<string, string> | undefined {
+    const r = this.route(cap);
+    let host = "";
+    try {
+      host = new URL(this.baseURL(cap) ?? "").hostname;
+    } catch {}
+    return r.provider === "loop" || host === "callfansai.com" || host.endsWith(".callfansai.com") ? { "X-OneCloud-App": LOOP_APP_ID } : undefined;
+  }
+
   model(cap: Cap): { model: LanguageModel; route: Route } {
     const route = this.route(cap);
     const { p } = this.cfg(cap);
     const baseURL = this.baseURL(cap);
+    const headers = this.headers(cap);
     if (route.protocol === "anthropic") {
       const bearer = p?.auth === "bearer";
       const a = createAnthropic({
@@ -236,6 +254,7 @@ export class Router {
         authToken: bearer ? p?.apiKey : undefined,
         // The SDK expects the base to include /v1.
         baseURL: baseURL ? `${baseURL.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1` : undefined,
+        headers,
       });
       return { model: a(route.model), route };
     }
@@ -244,6 +263,7 @@ export class Router {
       name: route.provider,
       baseURL: baseURL.replace(/\/+$/, ""),
       apiKey: p?.apiKey,
+      headers,
       supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
     });

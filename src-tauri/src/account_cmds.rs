@@ -38,8 +38,8 @@ pub async fn loop_account_documents(state: State<'_, AppState>) -> R<Value> {
 }
 
 #[tauri::command]
-pub async fn loop_register_start(state: State<'_, AppState>, identifier: String) -> R<Value> {
-    state.account.register_start(&identifier).await.map_err(e)
+pub async fn loop_register_start(state: State<'_, AppState>, identifier: String, accepted: bool) -> R<Value> {
+    state.account.register_start(&identifier, accepted).await.map_err(e)
 }
 
 /// Finish 注册 and log in. `{ done: true }`, or `{ window: true }` when the login page needs the
@@ -60,8 +60,8 @@ pub async fn loop_register_complete(
 }
 
 #[tauri::command]
-pub async fn loop_login(app: AppHandle, state: State<'_, AppState>, username: String, password: String) -> R<Value> {
-    let r = state.account.login(&username, &password).await.map_err(e)?;
+pub async fn loop_login(app: AppHandle, state: State<'_, AppState>, username: String, password: String, accepted: bool) -> R<Value> {
+    let r = state.account.login(&username, &password, accepted).await.map_err(e)?;
     finish_login(&app, &state.account, r, &username)
 }
 
@@ -89,7 +89,7 @@ fn state_after(app: &AppHandle) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            st.account.ensure_key().await;
+            st.account.ensure_key(false).await;
             announce(&app);
         }
     });
@@ -184,6 +184,12 @@ pub async fn loop_checkin(state: State<'_, AppState>) -> R<Value> {
     state.account.checkin().await.map_err(e)
 }
 
+/// Is 签到 on right now (the platform can turn it off; then the button is hidden)?
+#[tauri::command]
+pub async fn loop_checkin_status(state: State<'_, AppState>) -> R<Value> {
+    state.account.checkin_status().await.map_err(e)
+}
+
 #[tauri::command]
 pub async fn loop_recharge_options(state: State<'_, AppState>) -> R<Value> {
     state.account.recharge_options().await.map_err(e)
@@ -217,13 +223,27 @@ pub async fn loop_recharge_orders(state: State<'_, AppState>) -> R<Value> {
 /// Get the model key again (e.g. after it was revoked).
 #[tauri::command]
 pub async fn loop_account_key(app: AppHandle, state: State<'_, AppState>) -> R<Value> {
-    state.account.ensure_key().await;
+    state.account.ensure_key(true).await;
     announce(&app);
     Ok(state_json(&state))
 }
 
-/// At start: a saved login is refreshed, and the key checked, in the background.
+/// At start: a saved login is refreshed, and the key checked, in the background. Afterwards,
+/// when the gateway refuses the key (the user rotated it in the account center, or it was
+/// revoked), the main key is fetched again; at most once a minute.
 pub fn start(app: &AppHandle) {
+    let watch = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let Some(st) = watch.try_state::<AppState>() else { continue };
+            if st.engine.agent.key_refused_at() > 0 && st.account.logged_in() {
+                st.engine.agent.clear_key_refused();
+                st.account.ensure_key(true).await;
+                announce(&watch);
+            }
+        }
+    });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(st) = app.try_state::<AppState>() else { return };

@@ -111,7 +111,7 @@ export interface CapView { id: string; label: string; hint: string; vision: bool
 export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string; /** Loop 官方: the account whose key this is (not editable). */ managedBy?: string | null }
 export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
 export interface SettingsView {
-  path: string; usdCny: number; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
+  path: string; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
   vmaos: { configured: boolean; accessKey: string };
 }
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
@@ -146,7 +146,6 @@ export const loop = {
   settings: () => invoke<SettingsView>("loop_settings"),
   saveModel: (cap: string, route: RouteCfg, provider: { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }) =>
     invoke<SettingsView>("loop_save_model", { cap, route, provider }),
-  setUsdCny: (rate: number) => invoke<SettingsView>("loop_set_usd_cny", { rate }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
   adbState: () => invoke<AdbState>("loop_adb_state"),
   adbCheck: () => invoke<AdbState>("loop_adb_check"),
@@ -257,10 +256,11 @@ export const loop = {
   // Loop 账号 (fast-sso)
   me: () => invoke<AccountState>("loop_me"),
   accountDocuments: () => invoke<{ termsVersion: string; privacyVersion: string }>("loop_account_documents"),
-  registerStart: (identifier: string) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier }),
+  /** 注册第一步; `accepted`: the user ticked 同意《服务条款》《隐私政策》 (required). */
+  registerStart: (identifier: string, accepted: boolean) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier, accepted }),
   registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean) =>
     invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing }),
-  login: (username: string, password: string) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password }),
+  login: (username: string, password: string, accepted: boolean) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password, accepted }),
   loginWindow: (hint?: string) => invoke("loop_login_window", { hint }),
   logout: () => invoke("loop_logout"),
   forgotStart: (identifier: string) => invoke<{ challengeId: string; resendAfterSeconds: number }>("loop_forgot_start", { identifier }),
@@ -268,6 +268,8 @@ export const loop = {
   credits: () => invoke<Credits>("loop_credits"),
   creditLedger: (limit = 50) => invoke<CreditEntry[]>("loop_credit_ledger", { limit }),
   checkin: () => invoke<any>("loop_checkin"),
+  /** 签到 is shown only while the platform has it on. */
+  checkinStatus: () => invoke<{ enabled: boolean; checkin: any }>("loop_checkin_status"),
   rechargeOptions: () => invoke<{ skus: any; channels: any }>("loop_recharge_options"),
   recharge: (credits: number, channel: string) => invoke<{ order: Order; pay: any; qrSvg: string | null }>("loop_recharge", { credits, channel }),
   rechargeOrder: (id: string) => invoke<Order>("loop_recharge_order", { id }),
@@ -296,6 +298,11 @@ export interface AccountState {
 export interface Credits { totalMicro: number; giftMicro: number; purchaseMicro: number; expiringSoonMicro: number; updatedAt?: string }
 export interface CreditEntry { entryId: string; amountMicro: number; direction: "credit" | "debit" | "writeoff"; kind: string; reason: string; occurredAt: string; appId: string }
 export interface Order { id: string; outTradeNo: string; credits: number; amountYuan: number; channel: string; status: "pending" | "paid" | "closed"; expiresAt: string; paidAt: string | null; createdAt: string }
+/** The platform's terms and privacy policy (the boxes in 注册 / 登录 link here). */
+export const TERMS_URL = "https://callfansai.com/#/terms";
+export const PRIVACY_URL = "https://callfansai.com/#/privacy";
+/** How a payment channel is named to the user: recharge is Alipay only (the aggregator is Alipay too). */
+export const PAY_CHANNEL: Record<string, string> = { alipay: "支付宝支付", huifu: "支付宝支付", mock: "测试支付" };
 export const credits = (micro: number | null | undefined) => (micro == null ? "—" : (micro / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: micro % 1_000_000 === 0 ? 0 : 2 }));
 
 /** Every change of a 交代的事 (each step, question, end). */

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BillingView, Budget, CreditEntry, Credits, credits, loop, onChanged, Order } from "../api";
+import { BillingView, Budget, CreditEntry, Credits, credits, loop, onChanged, Order, PAY_CHANNEL } from "../api";
 import type { Ctx } from "../LoopApp";
 import { AccountSheet, RechargeSheet, refreshAccount, useAccount } from "../ui/Account";
 
@@ -104,8 +104,12 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
   const a = useAccount();
   const [c, setC] = useState<Credits | null>(null);
   const [cErr, setCErr] = useState<string | null>(null);
+  // 签到 only while the platform has it on (off by default).
+  const [checkin, setCheckin] = useState(false);
   const loadCredits = () => { setCErr(null); loop.credits().then(setC).catch((e) => setCErr(String(e))); };
-  useEffect(() => { if (a?.loggedIn) loadCredits(); else setC(null); }, [a?.loggedIn, a?.outOfCredits]);
+  useEffect(() => {
+    if (a?.loggedIn) { loadCredits(); loop.checkinStatus().then((s) => setCheckin(!!s.enabled)).catch(() => setCheckin(false)); } else { setC(null); setCheckin(false); }
+  }, [a?.loggedIn, a?.outOfCredits]);
   if (!a) return null;
   if (!a.loggedIn) {
     return (
@@ -113,7 +117,7 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
         <div className="acct-av">◎</div>
         <div style={{ flex: 1 }}>
           <b>登录 Loop 账号，用积分付 AI 费用</b>
-          <div className="dim">登录后 Loop 官方的模型自动可用，不用自己找 Key；用多少扣多少积分，随时充值。不登录也可以在「设置」里填自己的 Key。</div>
+          <div className="dim">登录后 Loop 官方的模型自动可用，不用自己找 Key；用多少扣多少积分，随时充值。积分在 Callfans 旗下产品通用。不登录也可以在「设置」里填自己的 Key。</div>
         </div>
         <button className="btn gh" onClick={() => openSheet("register")}>注册</button>
         <button className="btn pri" onClick={() => openSheet("login")}>登录</button>
@@ -132,13 +136,13 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
         {(a.outOfCredits || low) && <div className="down acct-key">{a.outOfCredits ? "积分不足，用 Loop 官方的模型调用被拒绝了。" : "积分快用完了。"}充值后自动恢复。</div>}
       </div>
       <div className="acct-bal">
-        <span>积分余额</span>
+        <span>积分余额（账户通用）</span>
         <b>{c ? credits(c.totalMicro) : cErr ? "—" : "…"}</b>
-        <small>{c ? `充值 ${credits(c.purchaseMicro)} · 赠送 ${credits(c.giftMicro)}${c.expiringSoonMicro ? ` · ${credits(c.expiringSoonMicro)} 即将过期` : ""}` : cErr ?? ""}</small>
+        <small>{c ? (c.expiringSoonMicro ? `${credits(c.expiringSoonMicro)} 即将过期` : "Callfans 旗下产品共用") : cErr ?? ""}</small>
       </div>
       <div className="acct-acts">
         <button className="btn pri" onClick={() => openSheet("recharge")}>充值</button>
-        <button className="btn gh" onClick={() => loop.checkin().then((r) => { ctx.toast(r?.amountMicro > 0 ? `签到成功 · +${credits(r.amountMicro)} 积分` : "今天已经签到过了"); loadCredits(); }).catch((e) => ctx.toast(String(e), true))}>签到</button>
+        {checkin && <button className="btn gh" onClick={() => loop.checkin().then((r) => { ctx.toast(r?.amountMicro > 0 ? `签到成功 · +${credits(r.amountMicro)} 积分` : "今天已经签到过了"); loadCredits(); }).catch((e) => { ctx.toast(String(e), true); loop.checkinStatus().then((s) => setCheckin(!!s.enabled)).catch(() => {}); })}>签到</button>}
         <button className="btn gh" onClick={() => loop.logout().then(() => ctx.toast("已退出登录 · Loop 官方的密钥已从本机移除")).catch((e) => ctx.toast(String(e), true))}>退出</button>
       </div>
     </div>
@@ -242,7 +246,7 @@ function CreditHistory({ ctx }: { ctx: Ctx }) {
           <thead><tr><th>下单时间</th><th>积分</th><th>金额</th><th>方式</th><th>状态</th></tr></thead>
           <tbody>
             {(orders ?? []).map((o) => (
-              <tr key={o.id}><td className="dim">{when(o.createdAt)}</td><td>{o.credits}</td><td>¥{Number(o.amountYuan).toFixed(2)}</td><td>{o.channel}</td>
+              <tr key={o.id}><td className="dim">{when(o.createdAt)}</td><td>{o.credits}</td><td>¥{Number(o.amountYuan).toFixed(2)}</td><td>{PAY_CHANNEL[o.channel] ?? o.channel}</td>
                 <td className={o.status === "paid" ? "up" : "dim"}>{o.status === "paid" ? "已到账" : o.status === "pending" ? "待支付" : "已关闭"}</td></tr>
             ))}
             {orders?.length === 0 && <tr><td colSpan={5} className="dim">还没有充值过</td></tr>}
@@ -250,7 +254,7 @@ function CreditHistory({ ctx }: { ctx: Ctx }) {
           </tbody>
         </table>
       )}
-      <div className="src">积分由 Loop 账号中心记账和扣减，这里只读。</div>
+      <div className="src">积分由 Callfans 账号中心记账和扣减，这里只读；流水和订单是整个账户的（各产品共用一个积分池）。</div>
     </>
   );
 }

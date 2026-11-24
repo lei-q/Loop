@@ -111,6 +111,10 @@ test("settings file: per-route protocol/json/price, hot reload, keys hidden", ()
   expect(f.configured("caption")).toBe(false); // default anthropic route, no key
   expect(JSON.stringify(f.describe("locate"))).not.toContain("sk-secret");
   expect(f.model("locate").route.model).toBe("claude-haiku-5-5");
+  // Calls to Loop 官方 say they come from Loop; other providers get no extra header.
+  expect(f.headers("locate")).toEqual({ "X-OneCloud-App": "loop" });
+  expect(f.headers("reply")).toEqual({ "X-OneCloud-App": "loop" });
+  expect(new Router({ LOOP_MODEL_REPLY: "qwen:qwen-plus", LOOP_KEY_QWEN: "k" }).headers("reply")).toBeUndefined();
   // the default loader re-reads the file when it changes
   process.env.LOOP_SETTINGS = file;
   try {

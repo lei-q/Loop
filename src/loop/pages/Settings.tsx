@@ -17,7 +17,6 @@ export function Settings({ ctx }: { ctx: Ctx }) {
   const [st, setSt] = useState<SettingsView | null>(null);
   useEffect(() => { loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true)); }, []);
   const [edit, setEdit] = useState<CapView | null>(null);
-  const [rate, setRate] = useState("");
   const [upd, setUpd] = useUpdate();
   const [cloud, setCloud] = useState<{ configured: boolean; accessKey: string } | null>(null);
   const [ak, setAk] = useState("");
@@ -53,10 +52,6 @@ export function Settings({ ctx }: { ctx: Ctx }) {
           {!st && <div className="dim">读取中…</div>}
         </div>
         <div className="row2" style={{ marginTop: 10, fontSize: 12 }}>
-          <span className="dim">美元标价按 1 USD =</span>
-          <input style={{ width: 70, padding: "3px 8px" }} value={rate || String(st?.usdCny ?? "")} onChange={(e) => setRate(e.target.value)}
-            onBlur={async () => { if (!rate || Number(rate) === st?.usdCny) { setRate(""); return; } try { setSt(await loop.setUsdCny(Number(rate))); setRate(""); } catch (e) { ctx.toast(String(e), true); } }} />
-          <span className="dim">元换算（选模型时自动填价格用）</span>
           <span style={{ flex: 1 }} />
           <span className="dim">模型进程 {u?.agentRunning ? "运行中" : "未启动"}</span>
           <button className="btn sm gh" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重启" : "模型进程没起来", !ok); load(); }}>重启</button>

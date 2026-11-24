@@ -991,3 +991,9 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .task-steps .lnk { background: none; border: 0; padding: 0 8px 0 0; color: var(--fg3); font-size: 12px; cursor: pointer; }
 .task-steps .typing { padding: 0 0 0 8px; }
 .errand-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+/* 同意《服务条款》《隐私政策》: required before 注册 / 登录; outlined until ticked */
+.acct-consent { display: flex !important; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.6; color: var(--fg2) !important; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
+.acct-consent.todo { border-color: color-mix(in srgb, var(--red) 55%, transparent); }
+.acct-consent input { margin-top: 3px; }
+.acct-consent a { color: var(--fg); text-decoration: underline; cursor: pointer; }
+.acct-consent span { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }

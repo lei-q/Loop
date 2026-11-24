@@ -19,6 +19,8 @@ pub struct AgentSlot {
     store: Arc<Store>,
     /// When a model call was last refused for lack of Loop 官方 credits (ms; 0 = not since).
     credits_out: std::sync::atomic::AtomicI64,
+    /// When the gateway last refused the model key (401): the account fetches its key again.
+    key_refused: std::sync::atomic::AtomicI64,
 }
 
 /// China time for budget days and months.
@@ -29,7 +31,7 @@ const SPENDING: &[&str] = &["reply", "caption", "chat", "explore_step", "errand_
 
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
-        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default() }
+        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default(), key_refused: Default::default() }
     }
     pub fn credits_out_at(&self) -> i64 {
         self.credits_out.load(std::sync::atomic::Ordering::Relaxed)
@@ -37,10 +39,20 @@ impl AgentSlot {
     pub fn clear_credits_out(&self) {
         self.credits_out.store(0, std::sync::atomic::Ordering::Relaxed);
     }
+    pub fn key_refused_at(&self) -> i64 {
+        self.key_refused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn clear_key_refused(&self) {
+        self.key_refused.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     fn note<T>(&self, r: &anyhow::Result<T>) {
         if let Err(e) = r {
-            if crate::account::is_out_of_credits(&format!("{e:#}")) {
+            let m = format!("{e:#}");
+            if crate::account::is_out_of_credits(&m) {
                 self.credits_out.store(loop_core::runlog::now_ms(), std::sync::atomic::Ordering::Relaxed);
+            }
+            if crate::account::is_key_refused(&m) {
+                self.key_refused.store(loop_core::runlog::now_ms(), std::sync::atomic::Ordering::Relaxed);
             }
         }
     }

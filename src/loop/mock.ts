@@ -81,7 +81,7 @@ const catalog = [
   { id: "qwen", name: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai", json: "object", modelsUrl: "", keyUrl: "", note: "" },
 ];
 const settingsView: any = {
-  path: "/Users/you/.loop/settings.json", usdCny: 7.2, catalog,
+  path: "/Users/you/.loop/settings.json", catalog,
   providers: { loop: { name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", builtin: "loop", auth: "", keySet: false, keyHint: "" },
     myco: { name: "myco", baseUrl: "https://relay.example.com/v1", builtin: "", auth: "", keySet: true, keyHint: "sk-…x9f" } },
   caps: [
@@ -202,7 +202,6 @@ const handlers: Record<string, (a: any) => any> = {
     settingsView.caps = settingsView.caps.map((c: any) => (c.id === a.cap ? { ...c, route: a.route, configured: settingsView.providers[a.provider.id].keySet } : c));
     return settingsView;
   },
-  loop_set_usd_cny: (a: any) => { settingsView.usdCny = a.rate; return settingsView; },
   loop_adb_state: () => adbSt,
   loop_adb_check: () => adbSt,
   loop_adb_install: () => { mockInstall(); return null; },
@@ -305,6 +304,7 @@ const handlers: Record<string, (a: any) => any> = {
     { entryId: "e1", amountMicro: -12000, direction: "debit", kind: "consume", reason: "claude-sonnet-5-5 · 1 次", occurredAt: new Date(Date.now() - 600000).toISOString(), appId: "loop" },
     { entryId: "e2", amountMicro: 3_000_000, direction: "credit", kind: "grant", reason: "注册赠送", occurredAt: new Date(Date.now() - 86400000).toISOString(), appId: "loop" } ],
   loop_checkin: () => ({ status: "granted", amountMicro: 500_000 }),
+  loop_checkin_status: () => ({ enabled: false, checkin: { enabled: false } }),
   loop_recharge_options: () => ({ skus: [{ code: "CREDIT_30", credits: 30, amountYuan: 30 }, { code: "CREDIT_100", credits: 100, amountYuan: 100 }, { code: "CREDIT_500", credits: 500, amountYuan: 500 }, { code: "CREDIT_1000", credits: 1000, amountYuan: 1000 }],
     channels: { mode: "live", channels: [{ channel: "huifu", enabled: true, mode: "live" }, { channel: "mock", enabled: true, mode: "mock" }] } }),
   loop_recharge: (a: any) => ({ order: { id: "o1", outTradeNo: "R2026112001", credits: a.credits, amountYuan: a.credits, channel: a.channel, status: "pending", expiresAt: "", paidAt: null, createdAt: new Date().toISOString() }, pay: { codeUrl: "https://qr.alipay.com/x" },

@@ -87,7 +87,8 @@ pub struct Settings {
     pub models: BTreeMap<String, Route>,
     pub vmaos: Vmaos,
     pub adb: Adb,
-    /// USD → CNY for prices listed in dollars (Loop 官方, OpenAI…).
+    /// USD → CNY for prices listed in dollars (Loop 官方, OpenAI…), used only to estimate spend
+    /// in yuan. Internal: no page shows or edits it.
     pub usd_cny: f64,
     #[serde(flatten)]
     pub extra: Map<String, Value>,

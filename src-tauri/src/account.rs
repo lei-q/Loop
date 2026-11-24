@@ -9,13 +9,22 @@
 //!   actually served: the request carries it, the app reads it.
 //! - Tokens: access token in memory (15 min), refresh token (one-time use, rotated) in
 //!   `~/.loop/account.json` (0600).
-//! - 积分: read-only (`/app/entitlements/balance`, `/consumer/entitlements/ledger`); billing-api
-//!   deducts for every model call on the gateway. Recharge orders and their QR codes come from
-//!   `/consumer/recharge/**`.
-//! - Model key: `POST /app/llm-keys` (per user, app and device). Saved as the Loop 官方
+//! - 同意条款: registration ticks the terms / privacy box before the code is sent (both steps
+//!   carry the versions from `/public/consumer/documents`); login ticks it too, and an account
+//!   that has not accepted yet gets the account center's terms page (in the in-app window).
+//! - 积分: one pool per person, shared by every Callfans app and the user's own scripts (ADR
+//!   0004). Read-only here (`/app/entitlements/balance`, `/consumer/entitlements/ledger`);
+//!   billing-api deducts for every model call on the gateway. Recharge (Alipay only) and its QR
+//!   codes come from `/consumer/recharge/**`; `appId` on orders and 签到 only says where it came
+//!   from. 签到 shows only while the platform has it on (`checkin.enabled`).
+//! - Model key: `POST /app/llm-keys` always returns the user's one **main key** (no per-device
+//!   keys, nothing to recover: a lost copy is simply fetched again). Loop never uses the
+//!   user's **member keys** (named keys made in the account center for scripts or other
+//!   people): it doesn't list, reveal or accept them. The key is saved as the Loop 官方
 //!   provider's key, marked as managed by the account: while logged in it can't be edited (the
 //!   balance, the 积分不足 prompt and the bills all assume the spend goes to this account's
-//!   pool), and it is removed on logout (a key typed in before login comes back).
+//!   pool), and it is removed on logout (a key typed in before login comes back). Calls to the
+//!   gateway say they come from Loop (`X-OneCloud-App: loop`, set in the model process).
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -55,7 +64,8 @@ struct Saved {
     refresh_token: String,
     username: String,
     display_name: String,
-    /// This computer, for the model key (one key per user, app and device). Kept after logout.
+    /// This computer, sent as the device fingerprint with registration and 签到 (the platform's
+    /// abuse checks). Kept after logout.
     device_id: String,
     key_id: String,
     /// The Loop 官方 key the user had typed in before logging in; put back on logout.
@@ -324,9 +334,20 @@ impl Account {
         self.public(reqwest::Method::GET, "/public/consumer/documents", None).await
     }
 
-    /// 注册第一步: send a code to the phone / email.
-    pub async fn register_start(&self, identifier: &str) -> Result<Value> {
-        self.public(reqwest::Method::POST, "/public/consumer/registrations", Some(json!({ "identifier": identifier.trim() }))).await
+    /// 注册第一步: send a code to the phone / email. Only after the user ticked 同意 (the
+    /// platform refuses without it: 400 `consent_required`, 409 for an old version).
+    pub async fn register_start(&self, identifier: &str, accepted: bool) -> Result<Value> {
+        anyhow::ensure!(accepted, "先勾选同意《服务条款》与《隐私政策》");
+        let docs = self.documents().await?;
+        self.public(
+            reqwest::Method::POST,
+            "/public/consumer/registrations",
+            Some(json!({
+                "identifier": identifier.trim(), "acceptedTerms": true,
+                "termsVersion": docs["termsVersion"], "privacyVersion": docs["privacyVersion"],
+            })),
+        )
+        .await
     }
 
     /// 注册第二步: code + password → the account; then log in with it.
@@ -340,13 +361,13 @@ impl Account {
                 Some(json!({
                     "challengeId": challenge_id, "identifier": identifier.trim(), "code": code.trim(), "password": password,
                     "displayName": if display_name.trim().is_empty() { Value::Null } else { json!(display_name.trim()) },
-                    "consents": { "termsVersion": docs["termsVersion"], "privacyVersion": docs["privacyVersion"], "marketing": marketing },
+                    "consents": { "accepted": true, "termsVersion": docs["termsVersion"], "privacyVersion": docs["privacyVersion"], "marketing": marketing },
                     "deviceFingerprint": device,
                 })),
             )
             .await?;
         let username = r["username"].as_str().unwrap_or(identifier).to_string();
-        self.login(&username, password).await
+        self.login(&username, password, true).await
     }
 
     pub async fn forgot_start(&self, identifier: &str) -> Result<Value> {
@@ -387,9 +408,11 @@ impl Account {
         Pending { state, verifier, url: u.to_string() }
     }
 
-    /// 登录 with the form's username (phone, email or username) and password.
-    pub async fn login(&self, username: &str, password: &str) -> Result<Login> {
+    /// 登录 with the form's username (phone, email or username) and password, after the user
+    /// ticked 同意 in Loop's form (the account center's login page has the same box).
+    pub async fn login(&self, username: &str, password: &str, accepted: bool) -> Result<Login> {
         anyhow::ensure!(!username.trim().is_empty() && !password.is_empty(), "填上账号和密码");
+        anyhow::ensure!(accepted, "先勾选同意《服务条款》与《隐私政策》");
         let p = self.begin(Some(username));
         let c = self.config();
         // Its own cookie jar: the login session lives only for this attempt.
@@ -421,7 +444,7 @@ impl Account {
         let Some(action) = page.action else { return Ok(Login::Window) };
         let res = http
             .post(&action)
-            .form(&[("username", username.trim()), ("password", password), ("credentialId", "")])
+            .form(&[("username", username.trim()), ("password", password), ("credentialId", ""), ("oc_consent", "on")])
             .send()
             .await
             .context("连不上登录服务")?;
@@ -553,57 +576,48 @@ impl Account {
             }
             Err(e) => log::warn!("account /consumer/me: {e:#}"),
         }
-        self.ensure_key().await;
+        self.ensure_key(false).await;
     }
 
     // ---- model key ----
 
-    /// Make sure the Loop 官方 provider has this account's key.
-    pub async fn ensure_key(&self) {
+    /// Make sure the Loop 官方 provider has this account's main key. `force`: fetch it again even
+    /// when there is one (the gateway refused it: rotated in the account center, revoked).
+    /// The platform always hands out the same main key, so fetching again is harmless.
+    pub async fn ensure_key(&self, force: bool) {
         let user = self.saved.lock().unwrap().username.clone();
-        let have = loop_core::settings::load(&self.settings).ok().and_then(|s| s.providers.get("loop").cloned());
-        if let Some(p) = &have {
-            if p.extra.get("managedBy").and_then(|v| v.as_str()) == Some(user.as_str()) && !p.api_key.is_empty() {
-                *self.key_state.lock().unwrap() = ("ok".into(), None);
-                return;
+        if !force {
+            let have = loop_core::settings::load(&self.settings).ok().and_then(|s| s.providers.get("loop").cloned());
+            if let Some(p) = &have {
+                if p.extra.get("managedBy").and_then(|v| v.as_str()) == Some(user.as_str()) && !p.api_key.is_empty() {
+                    *self.key_state.lock().unwrap() = ("ok".into(), None);
+                    return;
+                }
             }
         }
         *self.key_state.lock().unwrap() = ("pending".into(), None);
-        let device = self.saved.lock().unwrap().device_id.clone();
-        let mut recover = false;
-        for _ in 0..3 {
-            match self.call(reqwest::Method::POST, "/app/llm-keys", Some(json!({ "deviceId": device, "recover": recover })), None).await {
-                Ok(r) => {
-                    let key = r["key"].as_str().unwrap_or("").to_string();
-                    if key.is_empty() {
-                        break;
-                    }
-                    self.saved.lock().unwrap().key_id = r["keyId"].as_str().unwrap_or("").to_string();
-                    let _ = self.save();
-                    match self.install_key(&key, &user) {
-                        Ok(()) => *self.key_state.lock().unwrap() = ("ok".into(), None),
-                        Err(e) => *self.key_state.lock().unwrap() = ("error".into(), Some(format!("{e:#}"))),
-                    }
+        match self.call(reqwest::Method::POST, "/app/llm-keys", Some(json!({})), None).await {
+            Ok(r) => {
+                let key = r["key"].as_str().unwrap_or("").to_string();
+                if key.is_empty() {
+                    *self.key_state.lock().unwrap() = ("error".into(), Some("没有拿到模型密钥".into()));
                     return;
                 }
-                Err(e) => {
-                    let m = code_of(&e);
-                    if m == "litellm_key_exists" && !recover {
-                        // This device had one and the copy here is gone: ask for a new one
-                        // (the platform revokes only this device's old key).
-                        recover = true;
-                        continue;
-                    }
-                    if m == "billing_account_provisioning" {
-                        *self.key_state.lock().unwrap() = ("pending".into(), Some("积分账户正在开通，半分钟后自动重试".into()));
-                        return;
-                    }
-                    *self.key_state.lock().unwrap() = ("error".into(), Some(format!("{e:#}")));
-                    return;
+                self.saved.lock().unwrap().key_id = r["keyId"].as_str().unwrap_or("").to_string();
+                let _ = self.save();
+                match self.install_key(&key, &user) {
+                    Ok(()) => *self.key_state.lock().unwrap() = ("ok".into(), None),
+                    Err(e) => *self.key_state.lock().unwrap() = ("error".into(), Some(format!("{e:#}"))),
                 }
             }
+            Err(e) => {
+                if code_of(&e) == "billing_account_provisioning" {
+                    *self.key_state.lock().unwrap() = ("pending".into(), Some("积分账户正在开通，半分钟后自动重试".into()));
+                    return;
+                }
+                *self.key_state.lock().unwrap() = ("error".into(), Some(format!("{e:#}")));
+            }
         }
-        *self.key_state.lock().unwrap() = ("error".into(), Some("没有拿到模型密钥".into()));
     }
 
     pub fn key_pending(&self) -> bool {
@@ -666,11 +680,6 @@ impl Account {
 
     // ---- 积分 ----
 
-    fn app_q(&self) -> String {
-        let a = self.app_id.lock().unwrap().clone();
-        if a.is_empty() { String::new() } else { format!("appId={}", urlencode(&a)) }
-    }
-
     pub async fn balance(&self) -> Result<Value> {
         let b = self.call(reqwest::Method::GET, "/app/entitlements/balance", None, None).await?;
         if b["totalMicro"].as_i64().unwrap_or(0) > 2_000_000 {
@@ -679,20 +688,35 @@ impl Account {
         Ok(b)
     }
 
+    /// The whole account's 积分流水 (one pool for every app; not filtered by app).
     pub async fn ledger(&self, limit: u32) -> Result<Value> {
-        let q = self.app_q();
-        self.call(reqwest::Method::GET, &format!("/consumer/entitlements/ledger?limit={limit}{}{q}", if q.is_empty() { "" } else { "&" }), None, None).await
+        self.call(reqwest::Method::GET, &format!("/consumer/entitlements/ledger?limit={limit}"), None, None).await
+    }
+
+    /// Is 签到 on (`checkin.enabled`; the platform turns it off by default)? With today's state.
+    pub async fn checkin_status(&self) -> Result<Value> {
+        let e = self.call(reqwest::Method::GET, "/consumer/entitlements", None, None).await?;
+        let c = e.get("checkin").cloned().unwrap_or(Value::Null);
+        Ok(json!({ "enabled": c["enabled"].as_bool().unwrap_or(false), "checkin": c }))
     }
 
     pub async fn checkin(&self) -> Result<Value> {
         let device = self.saved.lock().unwrap().device_id.clone();
         let app = self.app_id.lock().unwrap().clone();
-        self.call(reqwest::Method::POST, "/consumer/entitlements/checkin", Some(json!({ "deviceFingerprint": device, "appId": if app.is_empty() { Value::Null } else { json!(app) } })), None).await
+        match self.call(reqwest::Method::POST, "/consumer/entitlements/checkin", Some(json!({ "deviceFingerprint": device, "appId": if app.is_empty() { Value::Null } else { json!(app) } })), None).await {
+            Err(e) if code_of(&e) == "checkin_disabled" => bail!("签到活动现在没开"),
+            r => r,
+        }
     }
 
+    /// Amounts and payment channels. Recharge is Alipay only: a WeChat channel is dropped even if
+    /// listed (the platform refuses its orders with 400).
     pub async fn recharge_options(&self) -> Result<Value> {
         let skus = self.call(reqwest::Method::GET, "/consumer/recharge/skus", None, None).await?;
-        let channels = self.call(reqwest::Method::GET, "/consumer/recharge/channels", None, None).await?;
+        let mut channels = self.call(reqwest::Method::GET, "/consumer/recharge/channels", None, None).await?;
+        if let Some(list) = channels.get_mut("channels").and_then(|c| c.as_array_mut()) {
+            list.retain(|c| c["channel"].as_str() != Some("wechat"));
+        }
         Ok(json!({ "skus": skus, "channels": channels }))
     }
 
@@ -719,20 +743,22 @@ impl Account {
         self.call(reqwest::Method::POST, &format!("/consumer/recharge/orders/{id}/close"), Some(json!({})), None).await.map(|_| ())
     }
 
+    /// The account's recharge orders (all apps: one pool).
     pub async fn orders(&self) -> Result<Value> {
-        let q = self.app_q();
-        self.call(reqwest::Method::GET, &format!("/consumer/recharge/orders?limit=20{}{q}", if q.is_empty() { "" } else { "&" }), None, None).await
+        self.call(reqwest::Method::GET, "/consumer/recharge/orders?limit=20", None, None).await
     }
-}
-
-fn urlencode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// A payment link as a QR code (SVG, dark on light, sized by the UI).
 pub fn qr_svg(data: &str) -> Result<String> {
     let code = qrcode::QrCode::new(data.as_bytes()).context("二维码生成失败")?;
     Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(200, 200).quiet_zone(true).build())
+}
+
+/// Is this model error the gateway refusing the key itself (401: rotated, revoked, wrong)?
+pub fn is_key_refused(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("401") || e.contains("authentication error") || e.contains("invalid api key") || e.contains("invalid proxy server token") || e.contains("unauthorized")
 }
 
 /// Is this model error the gateway refusing for lack of credits (LiteLLM budget exceeded)?
@@ -797,6 +823,9 @@ mod tests {
         assert_eq!(api_error(502, "oops").to_string(), "账号服务返回 502");
         assert_eq!(code_of(&api_error(409, r#"{"code":"litellm_key_exists"}"#)), "litellm_key_exists");
         assert!(is_out_of_credits("Budget has been exceeded! Current cost: 3.2"));
+        assert!(is_key_refused("Authentication Error, Invalid proxy server token passed. Received API Key = sk-...abcd"));
+        assert!(is_key_refused("Unauthorized (401)"));
+        assert!(!is_key_refused("Budget has been exceeded! Current cost: 3.2"));
     }
 
     #[test]
@@ -815,9 +844,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let a = Account::new(dir.clone(), dir.join("settings.json"));
         println!("documents: {}", a.documents().await.unwrap());
-        let e = a.login("loop-probe-nonexistent-x9", "Wrong-pass-123").await.err().map(|e| e.to_string());
+        let e = a.login("loop-probe-nonexistent-x9", "Wrong-pass-123", true).await.err().map(|e| e.to_string());
         println!("login with {}: {e:?}", a.config().client_id);
         assert!(e.is_some());
+        // Without 同意, neither registration nor login goes out.
+        assert!(a.register_start("13800000000", false).await.unwrap_err().to_string().contains("同意"));
+        assert!(a.login("x", "y", false).await.err().unwrap().to_string().contains("同意"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
