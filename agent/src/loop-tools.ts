@@ -35,7 +35,15 @@ const who = z.string().describe("账号：handle（带不带 @ 都行）、id，
  * Tools for one chat turn; `turn` fills up as the model uses them. `name` turns what the model
  * passed (often an id) into what the user knows (the handle) for the step labels.
  */
-export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) => string = (w) => w) {
+/** Where this turn happens: written into memories as their evidence (not chosen by the model). */
+export interface TurnContext {
+  threadId?: string;
+  /** The user's message this turn answers. */
+  quote?: string;
+}
+
+export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) => string = (w) => w, ctx: TurnContext = {}) {
+  const evidence = { _thread: ctx.threadId ?? null, _quote: ctx.quote ?? null };
   const step = (label: string) => {
     if (!turn.steps.includes(label)) turn.steps.push(label);
   };
@@ -73,7 +81,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: ({ phone }) => run("phone", { phone }, `查看手机 ${name(phone)}`),
     }),
     search_memory: tool({
-      description: "在记忆里按关键词找（可只找一个账号的）。",
+      description: "在所有记忆里按关键词找：关于用户的、Loop 自己的经验、各账号的（可只找一个账号的）。返回每条的 id、范围、来源、多久前记的。",
       inputSchema: z.object({ query: z.string(), account: who.optional() }),
       execute: ({ query, account }) => run("search_memory", { query, account }, `在记忆里找「${query}」`),
     }),
@@ -105,11 +113,28 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     add_memory: tool({
       description: "给一个账号记下一条记忆（回评论、写文案时会用到）。kind：rule 规矩（要做/不要做的）、audience 观众（粉丝是谁、喜欢什么）、pattern 规律、lesson 教训。",
       inputSchema: z.object({ account: who, kind: z.enum(["rule", "audience", "pattern", "lesson"]), text: z.string().describe("一句话，具体") }),
-      execute: (args) => run("add_memory", args, `给 ${name(args.account)} 记下一条记忆`),
+      execute: (args) => run("add_memory", { ...args, ...evidence }, `给 ${name(args.account)} 记下一条记忆`),
+    }),
+    remember_about_user: tool({
+      description:
+        "记下关于用户本人的一条：preference 偏好和习惯（语气、长短、什么时候别打扰、什么事要先问）、fact 关于他的事实（怎么称呼、做什么的、近期目标）。" +
+        "stated=true：用户在这条消息里亲口说的（「记住…」「我喜欢…」「以后都…」），马上生效、可撤销。" +
+        "stated=false：你自己看出来的，会放进待确认，用户点「对」才用；每个话题最多提一条，回复里不用说。" +
+        "有时效的事（出差、活动、这阵子）写清绝对日期并填 valid_until（YYYY-MM-DD）。" +
+        "用户改了说法时，replaces 填旧那条的 id（在「关于用户」里能看到）。" +
+        "不要记能实时查到的东西（电量、App、粉丝和笔记数据），也不要记健康、财务、证件、密码这类敏感信息。",
+      inputSchema: z.object({
+        kind: z.enum(["preference", "fact"]),
+        text: z.string().describe("只写这条本身，一句话，具体，用绝对日期；替换了什么不用写进来"),
+        stated: z.boolean().describe("用户这条消息里亲口说的为 true；你推断的为 false"),
+        replaces: z.string().optional().describe("被替换的旧记忆 id"),
+        valid_until: z.string().optional().describe("到哪天为止还成立，YYYY-MM-DD"),
+      }),
+      execute: (args) => run("remember_about_user", { ...args, ...evidence }, args.stated ? "记下关于你的一条" : "记下一条待你确认的"),
     }),
     delete_memory: tool({
-      description: "删掉一条记忆（memory_id 从 get_account 的 memories 里拿）。",
-      inputSchema: z.object({ memory_id: z.string() }),
+      description: "删掉一条记忆（账号的、关于用户的、Loop 自己的都行；memory_id 从 get_account、search_memory 或「关于用户」里拿）。用户说某条不对、过时了时用。",
+      inputSchema: z.object({ memory_id: z.string(), reason: z.string().optional().describe("为什么删，一句话") }),
       execute: (args) => run("delete_memory", args, "删掉一条记忆"),
     }),
   };

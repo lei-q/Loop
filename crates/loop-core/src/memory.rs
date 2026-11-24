@@ -47,18 +47,15 @@ pub struct ReplyContext {
     pub examples: Vec<Example>,
 }
 
+/// An account memory the user's own actions produced (confirming or dropping a draft, flagging a
+/// step, the account page). Recorded as a version by `you`.
 pub fn add(store: &Store, account_id: &str, kind: &str, source: &str, text: &str, meta: serde_json::Value) -> Result<String> {
-    let id = new_id("mem");
-    store.conn().execute(
-        "INSERT INTO memory(id, account_id, kind, source, text, meta) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, account_id, kind, source, text, meta.to_string()],
-    )?;
-    Ok(id)
+    let m = NewMemory { scope: Scope::Account, account_id: Some(account_id), kind, source, text, meta, ..Default::default() };
+    Ok(add_new(store, &m, "you", "")?.id)
 }
 
 pub fn delete(store: &Store, memory_id: &str) -> Result<()> {
-    store.conn().execute("DELETE FROM memory WHERE id=?1", params![memory_id])?;
-    Ok(())
+    delete_logged(store, memory_id, "you", "")
 }
 
 /// Build the reply context. `comment` drives the full-text search for related lessons.
@@ -71,7 +68,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
     let persona = Persona { name, voice, rules: serde_json::from_str(&rules).unwrap_or_default(), bio };
 
     let mut stmt = c.prepare(
-        "SELECT text FROM memory WHERE kind='rule' AND (account_id=?1 OR (account_id IS NULL AND persona_id=?2)) ORDER BY created_at",
+        "SELECT text FROM memory WHERE kind='rule' AND status='active' AND (account_id=?1 OR (account_id IS NULL AND persona_id=?2)) ORDER BY created_at",
     )?;
     let rules: Vec<String> = stmt.query_map(params![account_id, persona_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
 
@@ -81,7 +78,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
     if q.chars().count() >= 3 {
         let mut stmt = c.prepare(
             "SELECT m.text FROM memory_fts f JOIN memory m ON m.rowid = f.rowid
-             WHERE memory_fts MATCH ?2 AND m.account_id=?1 AND m.kind IN ('lesson','pattern','audience') LIMIT 5",
+             WHERE memory_fts MATCH ?2 AND m.account_id=?1 AND m.status='active' AND m.kind IN ('lesson','pattern','audience') LIMIT 5",
         )?;
         // Any 3-char window of the comment may match; OR them together.
         let grams: Vec<String> = q.chars().collect::<Vec<_>>().windows(3).map(|w| format!("\"{}\"", w.iter().collect::<String>())).collect();
@@ -91,7 +88,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
         }
     }
     let mut stmt = c.prepare(
-        "SELECT text FROM memory WHERE account_id=?1 AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 5",
+        "SELECT text FROM memory WHERE account_id=?1 AND status='active' AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 5",
     )?;
     for t in stmt.query_map(params![account_id], |r| r.get::<_, String>(0))?.flatten() {
         if !memories.contains(&t) {
@@ -100,7 +97,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
     }
     memories.truncate(8);
 
-    let mut stmt = c.prepare("SELECT meta FROM memory WHERE account_id=?1 AND kind='example' ORDER BY created_at DESC LIMIT 8")?;
+    let mut stmt = c.prepare("SELECT meta FROM memory WHERE account_id=?1 AND kind='example' AND status='active' ORDER BY created_at DESC LIMIT 8")?;
     let examples: Vec<Example> = stmt
         .query_map(params![account_id], |r| r.get::<_, String>(0))?
         .flatten()
@@ -295,6 +292,403 @@ pub fn set_trust(store: &Store, job_id: &str, trust: &str) -> Result<()> {
     Ok(())
 }
 
+
+// ---- 分层记忆：关于用户、Loop 自己、账号、手机、App；每次改动都留版本 ----
+
+/// Whom a memory is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    #[default]
+    Account,
+    Persona,
+    /// The person using Loop: preferences, facts.
+    User,
+    /// What Loop learned about doing things.
+    Loop,
+    Phone,
+    App,
+}
+
+impl Scope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Scope::Account => "account",
+            Scope::Persona => "persona",
+            Scope::User => "user",
+            Scope::Loop => "loop",
+            Scope::Phone => "phone",
+            Scope::App => "app",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Scope> {
+        Some(match s {
+            "account" => Scope::Account,
+            "persona" => Scope::Persona,
+            "user" => Scope::User,
+            "loop" => Scope::Loop,
+            "phone" => Scope::Phone,
+            "app" => Scope::App,
+            _ => return None,
+        })
+    }
+}
+
+/// A memory to write. `status` is `active`, or `pending` for what Loop guessed.
+#[derive(Debug, Clone)]
+pub struct NewMemory<'a> {
+    pub scope: Scope,
+    pub subject: Option<&'a str>,
+    pub account_id: Option<&'a str>,
+    pub kind: &'a str,
+    pub source: &'a str,
+    pub status: &'a str,
+    pub text: &'a str,
+    pub meta: serde_json::Value,
+    pub valid_until: Option<i64>,
+}
+
+impl Default for NewMemory<'_> {
+    fn default() -> Self {
+        NewMemory { scope: Scope::Account, subject: None, account_id: None, kind: "rule", source: "you", status: "active", text: "", meta: json!({}), valid_until: None }
+    }
+}
+
+/// One memory as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mem {
+    pub id: String,
+    pub scope: String,
+    pub subject: Option<String>,
+    pub account_id: Option<String>,
+    pub persona_id: Option<String>,
+    pub kind: String,
+    pub source: String,
+    pub status: String,
+    pub text: String,
+    pub meta: serde_json::Value,
+    pub valid_until: Option<i64>,
+    pub hits: i64,
+    pub used_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+const MEM_COLS: &str = "id, scope, subject, account_id, persona_id, kind, source, status, text, meta, valid_until, hits, used_at, created_at, updated_at";
+
+fn mem_row(r: &rusqlite::Row) -> rusqlite::Result<Mem> {
+    Ok(Mem {
+        id: r.get(0)?,
+        scope: r.get(1)?,
+        subject: r.get(2)?,
+        account_id: r.get(3)?,
+        persona_id: r.get(4)?,
+        kind: r.get(5)?,
+        source: r.get(6)?,
+        status: r.get(7)?,
+        text: r.get(8)?,
+        meta: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or(json!({})),
+        valid_until: r.get(10)?,
+        hits: r.get(11)?,
+        used_at: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+    })
+}
+
+pub fn get(store: &Store, id: &str) -> Result<Option<Mem>> {
+    Ok(store.conn().query_row(&format!("SELECT {MEM_COLS} FROM memory WHERE id=?1"), params![id], mem_row).optional()?)
+}
+
+/// Memories of a scope (any account for `Account`), newest change first. `statuses` empty = all.
+pub fn list(store: &Store, scope: Scope, statuses: &[&str]) -> Result<Vec<Mem>> {
+    let c = store.conn();
+    let mut st = c.prepare(&format!("SELECT {MEM_COLS} FROM memory WHERE scope=?1 AND kind != 'example' ORDER BY updated_at DESC"))?;
+    let rows: Vec<Mem> = st.query_map(params![scope.as_str()], mem_row)?.collect::<Result<_, _>>()?;
+    Ok(rows.into_iter().filter(|m| statuses.is_empty() || statuses.contains(&m.status.as_str())).collect())
+}
+
+/// Text compared for duplicates: no spaces or punctuation, lower case.
+fn norm(t: &str) -> String {
+    t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// What `add_new` did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Added {
+    pub id: String,
+    /// Already there (same or containing text): nothing written. Its status says how it stands
+    /// (`rejected`: the user said no before — don't suggest it again).
+    pub existing: Option<String>,
+}
+
+/// Write a memory, unless the same thing is already remembered for the same scope / account /
+/// subject (texts equal or one containing the other, ignoring spaces and punctuation; archived
+/// ones don't count). Recorded as a version by `by` (you / chat / dream / rule / loop).
+pub fn add_new(store: &Store, m: &NewMemory, by: &str, reason: &str) -> Result<Added> {
+    let text = m.text.trim();
+    anyhow::ensure!(!text.is_empty(), "记忆不能是空的");
+    if m.kind != "example" {
+        let n = norm(text);
+        let c = store.conn();
+        let mut st = c.prepare(
+            "SELECT id, status, text FROM memory WHERE scope=?1 AND kind != 'example' AND status != 'archived'
+               AND coalesce(account_id,'')=coalesce(?2,'') AND coalesce(subject,'')=coalesce(?3,'')",
+        )?;
+        let rows: Vec<(String, String, String)> = st.query_map(params![m.scope.as_str(), m.account_id, m.subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        if !n.is_empty() {
+            if let Some((id, status, _)) = rows.into_iter().find(|(_, _, t)| {
+                let o = norm(t);
+                !o.is_empty() && (o == n || o.contains(&n) || n.contains(&o))
+            }) {
+                return Ok(Added { id, existing: Some(status) });
+            }
+        }
+    }
+    let id = new_id("mem");
+    let now = now_ms();
+    store.conn().execute(
+        "INSERT INTO memory(id, scope, subject, account_id, kind, source, status, text, meta, valid_until, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+        params![id, m.scope.as_str(), m.subject, m.account_id, m.kind, m.source, m.status, text, m.meta.to_string(), m.valid_until, now],
+    )?;
+    let after = get(store, &id)?;
+    version(store, &id, by, "add", None, after.as_ref(), reason, None)?;
+    Ok(Added { id, existing: None })
+}
+
+/// Record a change (`before` / `after`: the row; None = not there).
+#[allow(clippy::too_many_arguments)]
+pub fn version(store: &Store, id: &str, by: &str, op: &str, before: Option<&Mem>, after: Option<&Mem>, reason: &str, batch: Option<&str>) -> Result<()> {
+    let j = |m: Option<&Mem>| m.map(|m| serde_json::to_string(m).unwrap_or_default());
+    store.conn().execute(
+        "INSERT INTO memory_version(memory_id, at, by, op, before, after, reason, batch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, now_ms(), by, op, j(before), j(after), reason, batch],
+    )?;
+    Ok(())
+}
+
+/// Change the text (and optionally the expiry) of a memory. Returns the row before.
+pub fn update_text(store: &Store, id: &str, text: &str, valid_until: Option<Option<i64>>, by: &str, reason: &str, batch: Option<&str>) -> Result<Mem> {
+    let before = get(store, id)?.ok_or_else(|| anyhow::anyhow!("没有这条记忆：{id}"))?;
+    let text = text.trim();
+    anyhow::ensure!(!text.is_empty(), "记忆不能是空的");
+    let until = valid_until.unwrap_or(before.valid_until);
+    store.conn().execute("UPDATE memory SET text=?2, valid_until=?3, updated_at=?4 WHERE id=?1", params![id, text, until, now_ms()])?;
+    version(store, id, by, "update", Some(&before), get(store, id)?.as_ref(), reason, batch)?;
+    Ok(before)
+}
+
+/// active / pending / rejected / archived. Returns the row before.
+pub fn set_status(store: &Store, id: &str, status: &str, by: &str, reason: &str, batch: Option<&str>) -> Result<Mem> {
+    anyhow::ensure!(["active", "pending", "rejected", "archived"].contains(&status), "不认识的状态：{status}");
+    let before = get(store, id)?.ok_or_else(|| anyhow::anyhow!("没有这条记忆：{id}"))?;
+    store.conn().execute("UPDATE memory SET status=?2, updated_at=?3 WHERE id=?1", params![id, status, now_ms()])?;
+    version(store, id, by, "status", Some(&before), get(store, id)?.as_ref(), reason, batch)?;
+    Ok(before)
+}
+
+/// Delete for good (kept in its versions, so it can be put back with [`restore`]).
+pub fn delete_logged(store: &Store, id: &str, by: &str, reason: &str) -> Result<()> {
+    let before = get(store, id)?;
+    store.conn().execute("DELETE FROM memory WHERE id=?1", params![id])?;
+    if before.is_some() {
+        version(store, id, by, "delete", before.as_ref(), None, reason, None)?;
+    }
+    Ok(())
+}
+
+/// Put a row back as it was (same id, meta, times): undoing a delete or a change.
+pub fn restore(store: &Store, m: &Mem, by: &str, reason: &str) -> Result<()> {
+    let before = get(store, &m.id)?;
+    store.conn().execute(
+        "INSERT OR REPLACE INTO memory(id, scope, subject, account_id, persona_id, kind, source, status, text, meta, valid_until, hits, used_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![m.id, m.scope, m.subject, m.account_id, m.persona_id, m.kind, m.source, m.status, m.text, m.meta.to_string(), m.valid_until, m.hits, m.used_at, m.created_at, m.updated_at],
+    )?;
+    version(store, &m.id, by, "restore", before.as_ref(), Some(m), reason, None)?;
+    Ok(())
+}
+
+/// Memories that were looked up and handed to the model: counted, so the tidy-up knows what is used.
+pub fn touch(store: &Store, ids: &[String]) -> Result<()> {
+    let now = now_ms();
+    for id in ids {
+        store.conn().execute("UPDATE memory SET hits = hits + 1, used_at = ?2 WHERE id=?1", params![id, now])?;
+    }
+    Ok(())
+}
+
+/// Changes to a memory, oldest first: (at, by, op, reason).
+pub fn history(store: &Store, id: &str) -> Result<Vec<(i64, String, String, String)>> {
+    let c = store.conn();
+    let mut st = c.prepare("SELECT at, by, op, reason FROM memory_version WHERE memory_id=?1 ORDER BY id")?;
+    let v = st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+/// Search every scope (not rejected / archived, no examples). Three characters or more use the
+/// full-text index; shorter words a plain match. Newest first.
+pub fn search(store: &Store, query: &str, account_id: Option<&str>, limit: usize) -> Result<Vec<Mem>> {
+    let q: String = query.chars().filter(|ch| !"\"'*()".contains(*ch)).collect::<String>().trim().to_string();
+    anyhow::ensure!(!q.is_empty(), "query 不能为空");
+    let c = store.conn();
+    let cols = MEM_COLS.split(", ").map(|x| format!("m.{x}")).collect::<Vec<_>>().join(", ");
+    let filter = "m.status IN ('active','pending') AND m.kind != 'example' AND (?2 IS NULL OR m.account_id = ?2)";
+    let rows: Vec<Mem> = if q.chars().count() >= 3 {
+        let expr = q.split_whitespace().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR ");
+        let mut st = c.prepare(&format!("SELECT {cols} FROM memory_fts f JOIN memory m ON m.rowid = f.rowid WHERE memory_fts MATCH ?1 AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
+        st.query_map(params![expr, account_id, limit as i64], mem_row)?.collect::<Result<_, _>>()?
+    } else {
+        let mut st = c.prepare(&format!("SELECT {cols} FROM memory m WHERE m.text LIKE '%' || ?1 || '%' AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
+        st.query_map(params![q, account_id, limit as i64], mem_row)?.collect::<Result<_, _>>()?
+    };
+    Ok(rows)
+}
+
+// ---- 日期：记忆里的时效用绝对日期（中国时间） ----
+
+/// Days since 1970-01-01 → (year, month, day).
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 } as i64;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// `2026-11-25` for a moment, in a time zone (minutes east of UTC; China = 480).
+pub fn date_text(ms: i64, offset_min: i64) -> String {
+    let (y, m, d) = civil((ms + offset_min * 60_000).div_euclid(DAY_MS));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The weekday of a moment: 一 … 日.
+pub fn weekday(ms: i64, offset_min: i64) -> &'static str {
+    // 1970-01-01 was a Thursday.
+    ["四", "五", "六", "日", "一", "二", "三"][(ms + offset_min * 60_000).div_euclid(DAY_MS).rem_euclid(7) as usize]
+}
+
+/// `2026-12-02` → the end of that day (the moment a fact valid "until" it stops being true).
+pub fn date_end(s: &str, offset_min: i64) -> Option<i64> {
+    let mut it = s.trim().split('-');
+    let (y, m, d): (i64, u32, u32) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || it.next().is_some() {
+        return None;
+    }
+    Some((days_from_civil(y, m, d) + 1) * DAY_MS - offset_min * 60_000 - 1)
+}
+
+
+// ---- 待确认：Loop 猜的，用户说「对」才用 ----
+
+/// Ask the user about a guessed memory (an ask on 今天, kind `suggest`, payload `{memoryId}`).
+pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
+    let m = get(store, memory_id)?.ok_or_else(|| anyhow::anyhow!("没有这条记忆：{memory_id}"))?;
+    let id = new_id("ask");
+    let replaces = m.meta.get("replaces").and_then(|v| v.as_str()).and_then(|r| get(store, r).ok().flatten());
+    let body = match &replaces {
+        Some(old) => format!("会替换掉原来的「{}」。点「对，记住」之后 Loop 回答你时会用上；不对就点「不对」，以后不会再提。", old.text),
+        None => "Loop 从你们的对话里看出来的。点「对，记住」之后它回答你时会用上；不对就点「不对」，以后不会再提。".to_string(),
+    };
+    store.conn().execute(
+        "INSERT INTO ask(id, kind, title, body, payload) VALUES (?1, 'suggest', ?2, ?3, ?4)",
+        params![id, format!("Loop 觉得：{}。记下来吗？", m.text.trim_end_matches(['。', '.'])), body, json!({ "memoryId": memory_id }).to_string()],
+    )?;
+    Ok(id)
+}
+
+fn close_asks_about(store: &Store, memory_id: &str, status: &str) -> Result<()> {
+    store.conn().execute(
+        "UPDATE ask SET status=?2, resolved_at=?3 WHERE status='open' AND kind='suggest' AND json_extract(payload, '$.memoryId')=?1",
+        params![memory_id, status, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// The user said yes to a guess: it is used from now on (and what it replaces is archived).
+pub fn confirm_pending(store: &Store, memory_id: &str) -> Result<Mem> {
+    let m = get(store, memory_id)?.ok_or_else(|| anyhow::anyhow!("没有这条记忆：{memory_id}"))?;
+    set_status(store, memory_id, "active", "you", "你确认了", None)?;
+    if let Some(old) = m.meta.get("replaces").and_then(|v| v.as_str()) {
+        if get(store, old)?.is_some() {
+            set_status(store, old, "archived", "you", "被新的一条替换", None)?;
+        }
+    }
+    close_asks_about(store, memory_id, "done")?;
+    Ok(get(store, memory_id)?.unwrap_or(m))
+}
+
+/// The user said no: never used, never suggested again (kept as rejected for that).
+pub fn reject_pending(store: &Store, memory_id: &str) -> Result<()> {
+    set_status(store, memory_id, "rejected", "you", "你说不对", None)?;
+    close_asks_about(store, memory_id, "dismissed")
+}
+
+/// 「关于用户」 and 「Loop 自己的经验」 for the 对话: one line each, with kind, source and age, so the
+/// model can weigh an old guess against what the user says now.
+pub fn context_lines(store: &Store, now: i64) -> Result<Vec<String>> {
+    let tag = |m: &Mem| {
+        let kind = match m.kind.as_str() {
+            "preference" => "偏好",
+            "fact" => "关于你",
+            "lesson" => "经验",
+            "rule" => "规矩",
+            _ => "记忆",
+        };
+        let from = match m.source.as_str() {
+            "you" => "你说的",
+            "data" => "数据",
+            _ => "Loop 学的",
+        };
+        let until = m.valid_until.map(|t| format!("·到 {} 为止", date_text(t, 480))).unwrap_or_default();
+        format!("[{kind}·{from}·{}{until}] {}（id {}）", age(now, m.updated_at), m.text, m.id)
+    };
+    let fresh = |m: &&Mem| m.valid_until.is_none_or(|t| t > now);
+    let user = list(store, Scope::User, &["active"])?;
+    let lessons = list(store, Scope::Loop, &["active"])?;
+    let mut out = vec![];
+    let u: Vec<String> = user.iter().filter(fresh).take(20).map(tag).collect();
+    if !u.is_empty() {
+        out.push("关于用户（Loop 记得的；是记下时的情况，和用户现在说的冲突时以现在为准）：".to_string());
+        out.extend(u.into_iter().map(|l| format!("  · {l}")));
+    }
+    let l: Vec<String> = lessons.iter().filter(fresh).take(8).map(tag).collect();
+    if !l.is_empty() {
+        out.push("Loop 自己的经验：".to_string());
+        out.extend(l.into_iter().map(|x| format!("  · {x}")));
+    }
+    Ok(out)
+}
+
+/// 「今天」「3 天前」「2 个月前」.
+fn age(now: i64, t: i64) -> String {
+    let d = (now - t) / DAY_MS;
+    match d {
+        i64::MIN..=0 => "今天".into(),
+        1..=29 => format!("{d} 天前"),
+        30..=364 => format!("{} 个月前", d / 30),
+        _ => format!("{} 年前", d / 365),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +788,98 @@ mod tests {
         let ctx = reply_context(&s, "a1", "孩子年龄多大了呀").unwrap();
         assert_eq!(ctx.memories[0], "有人问孩子年龄时只说「上幼儿园啦」");
         assert!(ctx.memories.len() == 2);
+    }
+}
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::*;
+
+    fn user(text: &str, status: &str, source: &str) -> NewMemory<'static> {
+        NewMemory { scope: Scope::User, kind: "preference", source: if source == "you" { "you" } else { "loop" }, status: if status == "pending" { "pending" } else { "active" }, text: Box::leak(text.to_string().into_boxed_str()), ..Default::default() }
+    }
+
+    #[test]
+    fn same_thing_is_not_written_twice_and_a_no_is_remembered() {
+        let s = Store::memory().unwrap();
+        let a = add_new(&s, &user("回答简短一点", "active", "you"), "chat", "").unwrap();
+        assert!(a.existing.is_none());
+        let b = add_new(&s, &user("回答简短一点。", "active", "you"), "chat", "").unwrap();
+        assert_eq!((b.id.as_str(), b.existing.as_deref()), (a.id.as_str(), Some("active")), "punctuation does not make it new");
+        let g = add_new(&s, &user("喜欢早上发笔记", "pending", "loop"), "chat", "").unwrap();
+        reject_pending(&s, &g.id).unwrap();
+        let again = add_new(&s, &user("喜欢早上发笔记", "pending", "loop"), "chat", "").unwrap();
+        assert_eq!(again.existing.as_deref(), Some("rejected"), "a guess the user said no to stays no");
+    }
+
+    #[test]
+    fn a_confirmed_guess_takes_the_place_of_the_old_one_and_every_step_is_kept() {
+        let s = Store::memory().unwrap();
+        let old = add_new(&s, &user("回答简短一点", "active", "you"), "chat", "").unwrap().id;
+        let mut guess = user("现在喜欢详细的回答", "pending", "loop");
+        guess.meta = json!({ "replaces": old });
+        let g = add_new(&s, &guess, "chat", "").unwrap().id;
+        let ask = ask_to_confirm(&s, &g).unwrap();
+        let (title, body): (String, String) = s.conn().query_row("SELECT title, body FROM ask WHERE id=?1", params![ask], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert!(title.contains("现在喜欢详细的回答") && body.contains("回答简短一点"), "{title} / {body}");
+        confirm_pending(&s, &g).unwrap();
+        assert_eq!(get(&s, &g).unwrap().unwrap().status, "active");
+        assert_eq!(get(&s, &old).unwrap().unwrap().status, "archived");
+        let st: String = s.conn().query_row("SELECT status FROM ask WHERE id=?1", params![ask], |r| r.get(0)).unwrap();
+        assert_eq!(st, "done");
+        let ops: Vec<String> = history(&s, &g).unwrap().into_iter().map(|h| format!("{}:{}", h.1, h.2)).collect();
+        assert_eq!(ops, ["chat:add", "you:status"]);
+    }
+
+    #[test]
+    fn a_deleted_memory_comes_back_as_it_was() {
+        let s = Store::memory().unwrap();
+        let mut m = user("周末不要发东西", "active", "you");
+        m.meta = json!({ "evidence": { "quote": "周末别发" } });
+        let id = add_new(&s, &m, "chat", "").unwrap().id;
+        let row = get(&s, &id).unwrap().unwrap();
+        delete_logged(&s, &id, "chat", "").unwrap();
+        assert!(get(&s, &id).unwrap().is_none());
+        restore(&s, &row, "you", "撤销").unwrap();
+        assert_eq!(get(&s, &id).unwrap().unwrap(), row, "same id, meta and times");
+    }
+
+    #[test]
+    fn context_shows_kind_source_age_and_leaves_out_what_expired() {
+        let s = Store::memory().unwrap();
+        let now = now_ms();
+        add_new(&s, &user("称呼我老板", "active", "you"), "chat", "").unwrap();
+        let mut trip = user("下周去日本出差，别安排直播", "active", "you");
+        trip.valid_until = Some(now - 1);
+        add_new(&s, &trip, "chat", "").unwrap();
+        add_new(&s, &user("猜的还没确认", "pending", "loop"), "chat", "").unwrap();
+        let lines = context_lines(&s, now).unwrap().join("\n");
+        assert!(lines.contains("[偏好·你说的·今天] 称呼我老板"), "{lines}");
+        assert!(!lines.contains("日本"), "expired");
+        assert!(!lines.contains("猜的"), "pending is not used");
+    }
+
+    #[test]
+    fn search_finds_short_and_long_words_in_every_scope() {
+        let s = Store::memory().unwrap();
+        add_new(&s, &user("不喜欢 emoji", "active", "you"), "chat", "").unwrap();
+        add_new(&s, &NewMemory { scope: Scope::Loop, kind: "lesson", source: "loop", text: "抖音首次打开会弹定位权限", ..Default::default() }, "loop", "").unwrap();
+        assert_eq!(search(&s, "emoji", None, 10).unwrap().len(), 1);
+        assert_eq!(search(&s, "定位", None, 10).unwrap().len(), 1, "two characters: plain match");
+        assert_eq!(search(&s, "定位权限", None, 10).unwrap()[0].scope, "loop");
+    }
+
+    #[test]
+    fn dates() {
+        // 2026-11-25 12:00 in China.
+        let t = 1_795_579_200_000;
+        assert_eq!(date_text(t, 480), "2026-11-25");
+        assert_eq!(weekday(t, 480), "三");
+        let end = date_end("2026-11-25", 480).unwrap();
+        assert!(end > t && end - t < 12 * 3_600_000);
+        assert_eq!(date_text(end, 480), "2026-11-25");
+        assert_eq!(date_text(end + 1, 480), "2026-11-26");
+        assert!(date_end("2026-13-01", 480).is_none());
+        assert!(date_end("下周", 480).is_none());
     }
 }

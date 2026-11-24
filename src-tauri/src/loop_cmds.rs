@@ -536,6 +536,8 @@ pub async fn loop_chat(
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The page shows the answer as it is written (loop://chat-delta).
         "streamKey": stream_key,
+        // What gets remembered in this turn points back at its topic.
+        "threadId": tid,
     });
     use loop_core::agent::Agent as _;
     let t0 = std::time::Instant::now();

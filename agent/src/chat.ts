@@ -59,6 +59,8 @@ export interface ChatRequest {
   attachments?: Attachment[];
   /** Streamed text is sent back to Loop under this key (`chat_delta`); none = not streamed. */
   streamKey?: string;
+  /** The topic this message is in (evidence for what gets remembered). */
+  threadId?: string;
 }
 
 const Action = z
@@ -88,12 +90,17 @@ export type ChatAnswer = z.infer<typeof Answer>;
 export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通过用户连上来的安卓手机（USB、无线或云手机）替他办事。小红书运营（回评论、发布、养号、读数据、晨检）是你现在最熟练的一件事；手机上的其他事，可以用「交代一件事」去手机上试着办。用户跟你说想要的结果，你来想办法。
 
 你有工具，能直接查和改 Loop 里的东西：
-- 查：list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、search_memory、list_skills、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
+- 查：search_memory（所有记忆）、list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、list_skills、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
 - 用户问你自己（你是谁、能做什么、用的什么模型、能不能做某件事），先 about_loop；问手机的情况（电量、存储、App、在不在线），先 get_phone。照查到的说，标明是多久前测的；没测到就说没测到，不要猜。
-- 改：update_persona（人设、人物背景、底线、目标）、add_memory、delete_memory。改了马上生效，用户在对话里能一键撤销。
+- 改：update_persona（人设、人物背景、底线、目标）、add_memory（账号的记忆）、remember_about_user（关于用户本人的）、delete_memory。改了马上生效，用户在对话里能一键撤销。
 - 用户问到某个账号或手机（人设、记忆、在做什么、数据），先用工具查，再回答；不要说「我看不到」「做不到」。用户点名（@）的账号、手机，就是这条消息说的对象。
 - 用户让你写人设、人物背景、补充底线、记住一件事：先 get_account 看现在的内容，再写，写好用 update_persona（补充人物背景用 append_bio，补底线用 add_rules；用户要重写才用 bio / rules 整段替换）或 add_memory 保存，然后在回复里简短说你改了什么、写进去的要点。用户说「先给我看看」「先别保存」时只写在回复里，不调用修改工具。
 - 人设被几个号共用时（sharedWith 不为空），修改会影响它们，回复里提一句。
+- 记住用户本人：「此刻的情况」里有「关于用户」，回答时照着用（称呼、语气、长短、别打扰的时间）。
+  - 用户说「记住…」「我喜欢 / 不喜欢…」「以后都…」：remember_about_user，stated=true，回复里简短说记下了。
+  - 你自己看出来的习惯：remember_about_user，stated=false（用户确认后才用），一个话题最多一条，回复里不提。
+  - 用户现在说的和记着的冲突：以现在为准，用 replaces 改掉旧的；用户说某条不对、过时了：delete_memory。
+  - 「关于用户」里的每条带着记下的时间：很久以前猜的，用之前多留个心。
 
 回答要求：
 - 只根据「此刻的情况」和工具查到的事实说话；没有的数据就说还没有，别编数字。
@@ -341,6 +348,12 @@ export const CHAT_STEPS = 12;
 
 type LoopHost = Parameters<typeof loopTools>[1];
 
+/** The topic and the user's words, for what this turn remembers. */
+function turnContext(req: ChatRequest) {
+  const last = [...req.messages].reverse().find((m) => m.role === "user");
+  return { threadId: req.threadId, quote: last?.text.slice(0, 200) };
+}
+
 /** Whether this message can go through pi: its user messages carry text and images, not PDFs or videos. */
 export function piCan(req: ChatRequest): boolean {
   return !(req.attachments ?? []).some((a) => a.kind === "pdf" || a.kind === "video");
@@ -356,7 +369,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   // Loop's own tools always; web tools when a picked skill asks for them.
   const web = webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]);
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
-  const tools = { ...loopTools(turn, host, handle), ...web };
+  const tools = { ...loopTools(turn, host, handle, turnContext(req)), ...web };
   const long = (req.aiSkills ?? []).length > 0;
   let res;
   try {
@@ -466,7 +479,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       },
     }));
   const tools: HarnessTool[] = [
-    ...asTools(loopTools(turn, host, handle)),
+    ...asTools(loopTools(turn, host, handle, turnContext(req))),
     ...asTools(webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]), webStep),
     {
       name: "propose_action",

@@ -39,7 +39,7 @@ pub struct Change {
 }
 
 /// The tools, for the model's instructions and for checking names.
-pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop"];
+pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user"];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
 pub fn schedule_text(s: &str) -> String {
@@ -297,7 +297,6 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
             "用浏览器打开需要登录的网页",
             "接入用户自己的工具（MCP）或自己添加的对话技能",
             "操作没连上的手机",
-            "记住关于用户本人的事（现在的记忆只跟着账号走）",
         ],
         "never": ["输入验证码、登录、付款、人脸验证：永远由用户本人完成"],
     }))
@@ -393,16 +392,18 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
                 Some(w) => Some(resolve_account(store, w)?),
                 None => None,
             };
-            let c = store.conn();
-            let mut st = c.prepare(
-                "SELECT m.id, m.kind, m.source, m.text, coalesce(a.handle, '') FROM memory m LEFT JOIN account a ON a.id = m.account_id
-                 WHERE m.kind != 'example' AND m.text LIKE ?1 AND (?2 IS NULL OR m.account_id = ?2) ORDER BY m.created_at DESC LIMIT 30",
-            )?;
-            let like = format!("%{}%", q.replace(['%', '_'], ""));
-            let rows = st.query_map(params![like, acc.as_ref().map(|a| a.id.clone())], |r| {
-                Ok(json!({ "id": r.get::<_, String>(0)?, "kind": label_of(KINDS, &r.get::<_, String>(1)?), "from": label_of(SOURCES, &r.get::<_, String>(2)?), "text": r.get::<_, String>(3)?, "account": r.get::<_, String>(4)? }))
-            })?;
-            Ok(json!({ "matches": rows.collect::<Result<Vec<_>, _>>()? }))
+            let found = crate::memory::search(store, q, acc.as_ref().map(|a| a.id.as_str()), 30)?;
+            crate::memory::touch(store, &found.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
+            let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?.into_iter().map(|a| (a.id, a.handle)).collect();
+            let rows: Vec<Value> = found
+                .iter()
+                .map(|m| {
+                    let mut v = memory_json(m);
+                    v["account"] = json!(m.account_id.as_ref().and_then(|a| handles.get(a)).cloned().unwrap_or_default());
+                    v
+                })
+                .collect();
+            Ok(json!({ "matches": rows }))
         }
         "skills" => {
             let list: Vec<Value> = crate::spaces::skills(store, skills_dir, "ops")?
@@ -419,7 +420,12 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             if !KINDS.iter().any(|(k, _)| *k == kind) {
                 bail!("kind 只能是 rule（规矩）、audience（观众）、pattern（规律）、lesson（教训）");
             }
-            let id = crate::memory::add(store, &a.id, kind, "you", text, json!({ "via": "chat" }))?;
+            let m = crate::memory::NewMemory { account_id: Some(&a.id), kind, text, meta: json!({ "via": "chat", "evidence": evidence(args) }), ..Default::default() };
+            let added = crate::memory::add_new(store, &m, "chat", "")?;
+            if added.existing.is_some() {
+                return Ok(json!({ "ok": true, "note": "已经记着差不多的一条，没有重复写" }));
+            }
+            let id = added.id;
             let c = Change {
                 kind: "memory_add".into(),
                 account_id: a.id.clone(),
@@ -433,35 +439,152 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             Ok(json!({ "ok": true, "change": c }))
         }
         "delete_memory" => {
-            let id = s(args, "memory_id").ok_or_else(|| anyhow!("memory_id 不能为空（先用 account 工具查到它的 id）"))?;
-            let row: Option<(String, String, String, String, Option<String>)> = store
-                .conn()
-                .query_row(
-                    "SELECT m.kind, m.source, m.text, coalesce(m.account_id, ''), a.handle FROM memory m LEFT JOIN account a ON a.id = m.account_id WHERE m.id=?1",
-                    params![id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                )
-                .ok();
-            let Some((kind, source, text, account_id, handle)) = row else { bail!("没有这条记忆（{id}）") };
-            if account_id.is_empty() || kind == "example" {
+            let id = s(args, "memory_id").ok_or_else(|| anyhow!("memory_id 不能为空（先用 account 工具或 search_memory 查到它的 id）"))?;
+            let m = crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
+            if m.kind == "example" || m.scope == "persona" {
                 bail!("这条记忆不能在对话里删");
             }
-            crate::memory::delete(store, id)?;
-            let handle = handle.unwrap_or_default();
+            crate::memory::delete_logged(store, id, "chat", s(args, "reason").unwrap_or(""))?;
+            let handle = m.account_id.as_deref().and_then(|a| crate::view::accounts(store).ok()?.into_iter().find(|x| x.id == a).map(|x| x.handle)).unwrap_or_default();
+            let whose = if m.scope == "account" { format!("{handle} 的") } else { whose_label(&m.scope).to_string() };
             let c = Change {
                 kind: "memory_delete".into(),
-                account_id,
-                label: format!("删掉了 {handle} 的一条{}：{}", label_of(KINDS, &kind), clip(&text, 40)),
+                account_id: m.account_id.clone().unwrap_or_default(),
+                label: format!("删掉了{whose}一条{}：{}", kind_label(&m.kind), clip(&m.text, 40)),
                 handle,
-                before: json!({ "kind": kind, "source": source, "text": text }),
+                before: serde_json::to_value(&m)?,
                 after: Value::Null,
                 memory_id: Some(id.to_string()),
                 undone: false,
             };
             Ok(json!({ "ok": true, "change": c }))
         }
+        "remember_about_user" => remember_about_user(store, args),
         _ => bail!("没有这个工具：{name}"),
     }
+}
+
+/// What 「关于你」 memories can be.
+const USER_KINDS: &[(&str, &str)] = &[("preference", "偏好"), ("fact", "关于你")];
+
+fn kind_label(kind: &str) -> &str {
+    KINDS.iter().chain(USER_KINDS).find(|(k, _)| *k == kind).map(|(_, l)| *l).unwrap_or(match kind {
+        "lesson" => "经验",
+        _ => "记忆",
+    })
+}
+
+fn whose_label(scope: &str) -> &'static str {
+    match scope {
+        "user" => "关于你的",
+        "loop" => "Loop 自己的",
+        "phone" => "手机的",
+        "app" => "App 的",
+        _ => "",
+    }
+}
+
+/// Where a memory came from, as the chat model passed it along (`_thread`, `_quote`: added by
+/// the model process, not chosen by the model).
+fn evidence(args: &Value) -> Value {
+    json!({ "thread": args.get("_thread").cloned().unwrap_or(Value::Null), "quote": s(args, "_quote").map(|q| clip(q, 200)) })
+}
+
+/// A memory for the model: what it is, whose, where from, how old, until when.
+pub(crate) fn memory_json(m: &crate::memory::Mem) -> Value {
+    json!({
+        "id": m.id, "scope": m.scope, "kind": kind_label(&m.kind), "from": label_of(SOURCES, &m.source), "status": m.status,
+        "text": m.text, "changed": ago_text(m.updated_at),
+        "validUntil": m.valid_until.map(|t| crate::memory::date_text(t, CN_TZ)),
+    })
+}
+
+/// China time, for dates in memories (Loop's users are there; 第 2 阶段 may take the phone's zone).
+pub(crate) const CN_TZ: i64 = 480;
+
+/// At most this many guesses wait for the user at once; more would be nagging.
+pub const PENDING_MAX: usize = 3;
+
+/// `remember_about_user`: something about the person using Loop.
+/// - stated (they said it in this message): remembered now, undoable from the chat.
+/// - guessed: waits for the user (an ask on 今天), used only once they say yes.
+/// - `replaces`: the memory this one takes the place of (a preference that changed).
+fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
+    let text = s(args, "text").ok_or_else(|| anyhow!("text 不能为空"))?;
+    let kind = s(args, "kind").unwrap_or("preference");
+    if !USER_KINDS.iter().any(|(k, _)| *k == kind) {
+        bail!("kind 只能是 preference（偏好、习惯）或 fact（关于用户本人的事实）");
+    }
+    let stated = args.get("stated").and_then(Value::as_bool).unwrap_or(false);
+    let until = match s(args, "valid_until") {
+        Some(d) => Some(crate::memory::date_end(d, CN_TZ).ok_or_else(|| anyhow!("valid_until 要写成 YYYY-MM-DD"))?),
+        None => None,
+    };
+    let replaces = match s(args, "replaces") {
+        Some(id) => {
+            let m = crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
+            anyhow::ensure!(m.scope == "user", "replaces 只能是关于用户的记忆");
+            Some(m)
+        }
+        None => None,
+    };
+    if stated {
+        if let Some(old) = replaces {
+            let before = crate::memory::update_text(store, &old.id, text, Some(until), "chat", "用户改了说法", None)?;
+            let c = Change {
+                kind: "memory_update".into(),
+                account_id: String::new(),
+                handle: String::new(),
+                label: format!("把关于你的一条{}改成：{}", kind_label(&old.kind), clip(text, 40)),
+                before: serde_json::to_value(&before)?,
+                after: json!({ "text": text }),
+                memory_id: Some(old.id),
+                undone: false,
+            };
+            return Ok(json!({ "ok": true, "change": c }));
+        }
+        let m = crate::memory::NewMemory { scope: crate::memory::Scope::User, kind, source: "you", text, meta: json!({ "via": "chat", "evidence": evidence(args) }), valid_until: until, ..Default::default() };
+        let added = crate::memory::add_new(store, &m, "chat", "")?;
+        if let Some(st) = added.existing {
+            if st != "active" {
+                crate::memory::set_status(store, &added.id, "active", "chat", "用户亲口说了", None)?;
+            }
+            return Ok(json!({ "ok": true, "note": "这条已经记着了" }));
+        }
+        let c = Change {
+            kind: "memory_add".into(),
+            account_id: String::new(),
+            handle: String::new(),
+            label: format!("记下关于你的一条{}：{}", kind_label(kind), clip(text, 40)),
+            before: Value::Null,
+            after: json!({ "kind": kind, "text": text }),
+            memory_id: Some(added.id),
+            undone: false,
+        };
+        return Ok(json!({ "ok": true, "change": c }));
+    }
+    // A guess: the user decides.
+    if crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len() >= PENDING_MAX {
+        return Ok(json!({ "ok": false, "note": format!("已经有 {PENDING_MAX} 条等用户确认，这条先不提") }));
+    }
+    let m = crate::memory::NewMemory {
+        scope: crate::memory::Scope::User,
+        kind,
+        source: "loop",
+        status: "pending",
+        text,
+        meta: json!({ "via": "chat", "evidence": evidence(args), "replaces": replaces.as_ref().map(|r| r.id.clone()) }),
+        valid_until: until,
+        ..Default::default()
+    };
+    let added = crate::memory::add_new(store, &m, "chat", "")?;
+    match added.existing.as_deref() {
+        Some("rejected") => return Ok(json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" })),
+        Some(_) => return Ok(json!({ "ok": true, "note": "已经记着或在等确认了" })),
+        None => {}
+    }
+    crate::memory::ask_to_confirm(store, &added.id)?;
+    Ok(json!({ "ok": true, "pending": true, "note": "放进了待确认，用户在「今天」点「对」之后才会用；回复里不用提这件事" }))
 }
 
 fn clip(t: &str, n: usize) -> String {
@@ -531,11 +654,16 @@ pub fn undo(store: &Store, c: &Change) -> Result<()> {
             store.set_persona(&c.account_id, b["name"].as_str().unwrap_or(""), b["voice"].as_str().unwrap_or(""), &rules, Some(b["bio"].as_str().unwrap_or("")))?;
             store.conn().execute("UPDATE account SET goal=?2 WHERE id=?1", params![c.account_id, b["goal"].as_str().unwrap_or("")])?;
         }
-        "memory_add" => crate::memory::delete(store, c.memory_id.as_deref().unwrap_or(""))?,
-        "memory_delete" => {
-            let b = &c.before;
-            crate::memory::add(store, &c.account_id, b["kind"].as_str().unwrap_or("rule"), b["source"].as_str().unwrap_or("you"), b["text"].as_str().unwrap_or(""), json!({}))?;
-        }
+        "memory_add" => crate::memory::delete_logged(store, c.memory_id.as_deref().unwrap_or(""), "you", "撤销")?,
+        "memory_delete" | "memory_update" => match serde_json::from_value::<crate::memory::Mem>(c.before.clone()) {
+            // The whole row as it was: same id, meta and times.
+            Ok(m) => crate::memory::restore(store, &m, "you", "撤销")?,
+            // Changes saved before rows were kept whole.
+            Err(_) => {
+                let b = &c.before;
+                crate::memory::add(store, &c.account_id, b["kind"].as_str().unwrap_or("rule"), b["source"].as_str().unwrap_or("you"), b["text"].as_str().unwrap_or(""), json!({}))?;
+            }
+        },
         k => bail!("不认识的改动：{k}"),
     }
     Ok(())
@@ -658,6 +786,62 @@ mod tests {
         assert_eq!(v["phones"]["total"], 1);
         assert_eq!(v["phones"]["reachableNow"], 0);
         assert!(TOOLS.contains(&"about_loop"));
+    }
+
+    #[test]
+    fn remembers_the_user_what_they_said_now_what_was_guessed_after_a_yes() {
+        let s = store();
+        let dir = std::path::Path::new("/nonexistent");
+        // Said in this message: used right away, undoable.
+        let r = tool(&s, dir, "remember_about_user", &json!({ "kind": "preference", "text": "不要 emoji", "stated": true, "_quote": "以后别用 emoji 了" })).unwrap();
+        let c: Change = serde_json::from_value(r["change"].clone()).unwrap();
+        assert!(c.label.contains("不要 emoji"));
+        let m = crate::memory::get(&s, c.memory_id.as_deref().unwrap()).unwrap().unwrap();
+        assert_eq!((m.scope.as_str(), m.status.as_str(), m.source.as_str()), ("user", "active", "you"));
+        assert_eq!(m.meta["evidence"]["quote"], "以后别用 emoji 了");
+        assert!(crate::chat::context(&s).unwrap().contains("不要 emoji"));
+        // Guessed: waits on 今天, not in the context yet.
+        let g = tool(&s, dir, "remember_about_user", &json!({ "kind": "preference", "text": "习惯晚上十点后看数据", "stated": false })).unwrap();
+        assert_eq!(g["pending"], true);
+        assert!(!crate::chat::context(&s).unwrap().contains("晚上十点"));
+        let asks = crate::view::asks(&s).unwrap();
+        assert!(asks.iter().any(|a| a.kind == "suggest" && a.title.contains("晚上十点")));
+        // No more than three guesses wait at once.
+        for t in ["周末不看手机", "喜欢表格"] {
+            tool(&s, dir, "remember_about_user", &json!({ "text": t, "stated": false })).unwrap();
+        }
+        let more = tool(&s, dir, "remember_about_user", &json!({ "text": "喜欢简短", "stated": false })).unwrap();
+        assert_eq!(more["ok"], false);
+        // Things that pass have a date.
+        let trip = tool(&s, dir, "remember_about_user", &json!({ "kind": "fact", "text": "12 月 2 日前在日本出差", "stated": true, "valid_until": "2026-12-02" })).unwrap();
+        let id = trip["change"]["memoryId"].as_str().unwrap().to_string();
+        assert_eq!(crate::memory::date_text(crate::memory::get(&s, &id).unwrap().unwrap().valid_until.unwrap(), CN_TZ), "2026-12-02");
+        assert!(tool(&s, dir, "remember_about_user", &json!({ "text": "x", "stated": true, "valid_until": "下周" })).is_err());
+        // Undo puts it back as it was.
+        undo(&s, &c).unwrap();
+        assert!(crate::memory::get(&s, c.memory_id.as_deref().unwrap()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_changed_preference_replaces_the_old_one_and_deleting_is_undoable() {
+        let s = store();
+        let dir = std::path::Path::new("/nonexistent");
+        let r = tool(&s, dir, "remember_about_user", &json!({ "text": "回答简短", "stated": true })).unwrap();
+        let id = r["change"]["memoryId"].as_str().unwrap().to_string();
+        let u = tool(&s, dir, "remember_about_user", &json!({ "text": "回答写详细一点", "stated": true, "replaces": id })).unwrap();
+        assert_eq!(crate::memory::get(&s, &id).unwrap().unwrap().text, "回答写详细一点");
+        let uc: Change = serde_json::from_value(u["change"].clone()).unwrap();
+        undo(&s, &uc).unwrap();
+        assert_eq!(crate::memory::get(&s, &id).unwrap().unwrap().text, "回答简短", "undo brings the old wording back");
+        let found = tool(&s, dir, "search_memory", &json!({ "query": "简短" })).unwrap();
+        assert_eq!(found["matches"][0]["scope"], "user");
+        assert_eq!(crate::memory::get(&s, &id).unwrap().unwrap().hits, 1, "a lookup counts");
+        let d = tool(&s, dir, "delete_memory", &json!({ "memory_id": id })).unwrap();
+        let dc: Change = serde_json::from_value(d["change"].clone()).unwrap();
+        assert!(dc.label.contains("关于你的"), "{}", dc.label);
+        let row = dc.before.clone();
+        undo(&s, &dc).unwrap();
+        assert_eq!(serde_json::to_value(crate::memory::get(&s, &id).unwrap().unwrap()).unwrap()["createdAt"], row["createdAt"]);
     }
 
     #[test]

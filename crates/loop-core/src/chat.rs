@@ -264,7 +264,12 @@ pub fn undo_change(store: &Store, message_id: &str, index: usize) -> Result<crat
 /// The app's state as plain text for the chat model (what Loop may talk about).
 pub fn context(store: &Store) -> Result<String> {
     let facts = crate::summary::facts(store, 24)?;
-    let mut out = vec![format!("今天一句话：{}", crate::summary::one_line(&facts))];
+    let now = now_ms();
+    let mut out = vec![
+        format!("今天是 {}（周{}）", crate::memory::date_text(now, crate::assistant::CN_TZ), crate::memory::weekday(now, crate::assistant::CN_TZ)),
+        format!("今天一句话：{}", crate::summary::one_line(&facts)),
+    ];
+    out.extend(crate::memory::context_lines(store, now)?);
     let accounts = crate::view::accounts(store)?;
     let phones = crate::view::phones(store)?;
     for a in &accounts {
@@ -320,7 +325,8 @@ pub fn context(store: &Store) -> Result<String> {
             state
         ));
     }
-    let asks = crate::view::asks(store)?;
+    // A memory waiting for a yes is not a fact yet: left out (the model would read its title as one).
+    let asks: Vec<_> = crate::view::asks(store)?.into_iter().filter(|a| a.payload.get("memoryId").is_none()).collect();
     let drafts = crate::view::drafts(store)?;
     if !asks.is_empty() || !drafts.is_empty() {
         out.push(format!("等用户处理：{} 件需要你，{} 条回复草稿等确认", asks.len(), drafts.len()));

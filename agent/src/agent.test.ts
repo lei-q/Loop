@@ -813,3 +813,25 @@ describe("JSON answers the SDK could not parse", () => {
     await expect(jsonCall(async () => { throw new Error("boom"); })).rejects.toThrow("boom");
   });
 });
+
+describe("remembering the user", () => {
+  test("remember_about_user carries the topic and the user's words, and says which kind it is", async () => {
+    const calls: any[] = [];
+    const turn = { steps: [] as string[], changes: [] as any[] };
+    const tools: any = loopTools(turn, async (name, args) => {
+      calls.push([name, args]);
+      return { ok: true };
+    }, (w) => w, { threadId: "thr1", quote: "以后别用 emoji" });
+    await tools.remember_about_user.execute({ kind: "preference", text: "不要 emoji", stated: true }, {} as any);
+    await tools.remember_about_user.execute({ kind: "preference", text: "晚上看数据", stated: false }, {} as any);
+    expect(calls[0]).toEqual(["remember_about_user", { kind: "preference", text: "不要 emoji", stated: true, _thread: "thr1", _quote: "以后别用 emoji" }]);
+    expect(turn.steps).toEqual(["记下关于你的一条", "记下一条待你确认的"]);
+  });
+
+  test("the system prompt says how to use and correct what is remembered", () => {
+    for (const p of [CHAT_SYSTEM, CHAT_SYSTEM_PI]) {
+      expect(p).toContain("remember_about_user");
+      expect(p).toContain("以现在为准");
+    }
+  });
+});
