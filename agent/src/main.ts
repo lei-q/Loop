@@ -1,6 +1,6 @@
 /**
  * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
- * Methods: ping, locate. stdout carries protocol only; logs go to stderr.
+ * Methods: ping, routes, locate, triage, explore_step, reply, caption, chat. stdout carries protocol only; logs go to stderr.
  */
 import { caption, type CaptionRequest } from "./caption";
 import { chat, type ChatRequest } from "./chat";
@@ -8,6 +8,7 @@ import { takeHostReply } from "./host";
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
 import { reply, type ReplyRequest } from "./reply";
+import { triage, type TriageRequest } from "./triage";
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
@@ -20,12 +21,13 @@ export function handlers(router: Router): Record<string, Handler> {
     ping: async () => ({ ok: true, version: "0.1.0" }),
     routes: async () =>
       Object.fromEntries(
-        (["locate", "extract", "reply", "caption", "classify_sensitive", "summary", "chat", "explore"] as const).map((c) => [
+        (["locate", "triage", "extract", "reply", "caption", "classify_sensitive", "summary", "chat", "explore"] as const).map((c) => [
           c,
           router.describe(c),
         ]),
       ),
     locate: (p: LocateRequest) => locate(router, p),
+    triage: (p: TriageRequest) => triage(router, p),
     explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
     reply: (p: ReplyRequest) => reply(router, p),
     caption: (p: CaptionRequest) => caption(router, p),

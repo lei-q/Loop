@@ -22,7 +22,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export type Cap = "locate" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
+export type Cap = "locate" | "triage" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
 export type Protocol = "openai" | "anthropic";
 export type JsonMode = "schema" | "object" | "none";
 
@@ -62,6 +62,7 @@ export interface ModelSettings {
 
 const DEFAULT_ROUTES: Record<Cap, string> = {
   locate: "qwen:qwen-vl-max",
+  triage: "qwen:qwen-vl-max",
   extract: "qwen:qwen-vl-max",
   reply: "deepseek:deepseek-chat",
   classify_sensitive: "deepseek:deepseek-chat",
@@ -175,6 +176,8 @@ export class Router {
   private cfg(cap: Cap): { r: RouteCfg; p: ProviderCfg | undefined } {
     const s = this.src();
     let r = s.models[cap];
+    // 判断卡住原因 sees the same screens as 看屏幕: use its model unless set on its own.
+    if (!r && cap === "triage") r = s.models.locate;
     if (!r) {
       const spec = DEFAULT_ROUTES[cap];
       const i = spec.indexOf(":");

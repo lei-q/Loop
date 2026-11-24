@@ -236,7 +236,16 @@ pub fn save(p: &Path, s: &Settings) -> Result<()> {
 /// defaults and write it. `.env` is not read again after that.
 pub fn load_or_migrate(p: &Path, env_files: &[PathBuf]) -> Result<Settings> {
     if p.is_file() {
-        return load(p);
+        let text = std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
+        let raw: Settings = serde_json::from_str(&text).with_context(|| format!("{} is not valid settings JSON", p.display()))?;
+        let mut s = raw.clone();
+        s.fill_defaults();
+        // The model process reads this file and has no defaults of its own that match ours:
+        // write the routes we filled in, so 设置 and the model process use the same models.
+        if serde_json::to_value(&raw)? != serde_json::to_value(&s)? {
+            save(p, &s)?;
+        }
+        return Ok(s);
     }
     let mut env: Vec<(String, String)> = vec![];
     for f in env_files {
@@ -415,6 +424,21 @@ mod tests {
         // An existing file is not replaced by the .env import.
         let again = load_or_migrate(&p, &[]).unwrap();
         assert_eq!(again.providers["anthropic"].api_key, "tok");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn missing_routes_are_written_back_for_the_model_process() {
+        let dir = std::env::temp_dir().join(format!("loop-settings-fill-{}-{}", std::process::id(), rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.json");
+        std::fs::write(&p, r#"{"models":{"reply":{"provider":"deepseek","model":"deepseek-chat"}}}"#).unwrap();
+        let s = load_or_migrate(&p, &[]).unwrap();
+        assert_eq!(s.models["locate"].provider, "loop");
+        // The file itself now has the locate route, so the model process doesn't fall back to its own.
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(raw["models"]["locate"]["provider"], "loop");
+        assert_eq!(raw["models"]["reply"]["provider"], "deepseek");
         std::fs::remove_dir_all(dir).ok();
     }
 

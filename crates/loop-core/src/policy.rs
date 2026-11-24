@@ -54,9 +54,28 @@ pub struct HumanOnlyHit {
 
 /// Does the screen show something only the user may handle? Built-in rules first, then the
 /// skill's extra rules. Password fields count as login.
+///
+/// A word inside feed content (a note title or comment such as「验证码收不到怎么办？教你三招」
+/// in a scrolling list with many items) is not a verification screen. That is the only
+/// exception, and it is narrow on purpose: the text must be clearly longer than the word, sit
+/// in a list that looks like a feed, and no input box may be on screen. Anything else still
+/// freezes the phone.
 pub fn detect_human_only(tree: &UiTree, extra: &[(AskKind, Vec<String>)]) -> Option<HumanOnlyHit> {
     let visible = || tree.nodes.iter().filter(|n| !n.bounds.is_empty());
-    let has = |w: &str| visible().any(|n| n.text.contains(w) || n.desc.contains(w));
+    let input_on_screen = visible().any(|n| n.password || n.class.ends_with("EditText"));
+    let mut feeds: std::collections::HashMap<usize, bool> = Default::default();
+    let mut is_feed = |idx: usize| *feeds.entry(idx).or_insert_with(|| looks_like_feed(tree, idx));
+    let mut has = |w: &str| {
+        visible().any(|n| {
+            let hit_text = [&n.text, &n.desc].into_iter().find(|t| t.contains(w));
+            let Some(t) = hit_text else { return false };
+            let long = t.trim().chars().count() > w.chars().count() + 6;
+            if input_on_screen || !long {
+                return true;
+            }
+            !scrollable_ancestors(tree, n.idx).into_iter().any(&mut is_feed)
+        })
+    };
     for (kind, words) in HUMAN_ONLY {
         if let Some(w) = words.iter().find(|w| has(w)) {
             return Some(HumanOnlyHit { kind: *kind, word: (*w).into() });
@@ -71,6 +90,31 @@ pub fn detect_human_only(tree: &UiTree, extra: &[(AskKind, Vec<String>)]) -> Opt
         return Some(HumanOnlyHit { kind: AskKind::Login, word: "<password field>".into() });
     }
     None
+}
+
+fn scrollable_ancestors(tree: &UiTree, idx: usize) -> Vec<usize> {
+    let mut out = vec![];
+    let mut cur = tree.nodes.get(idx).and_then(|n| n.parent);
+    while let Some(p) = cur {
+        let Some(node) = tree.nodes.get(p) else { break };
+        if node.scrollable {
+            out.push(p);
+        }
+        cur = node.parent;
+    }
+    out
+}
+
+/// A scrolling list with many labelled items (a feed / comment list), not a dialog's scroll box.
+fn looks_like_feed(tree: &UiTree, list: usize) -> bool {
+    let under = |mut i: usize| loop {
+        match tree.nodes.get(i).and_then(|n| n.parent) {
+            Some(p) if p == list => return true,
+            Some(p) => i = p,
+            None => return false,
+        }
+    };
+    tree.nodes.iter().filter(|n| !n.bounds.is_empty() && n.has_label() && under(n.idx)).take(6).count() >= 6
 }
 
 /// 交给它到什么程度.
@@ -133,6 +177,38 @@ mod tests {
             r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="{text}" class="android.widget.TextView" package="p" content-desc="" password="{password}" bounds="[0,0][100,100]" /></hierarchy>"#
         ))
         .unwrap()
+    }
+
+    /// A scrolling list holding `items` text nodes, optionally with an input box on screen.
+    fn feed(items: &[&str], input: bool) -> UiTree {
+        let mut s = String::from(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node class="android.widget.FrameLayout" package="p" bounds="[0,0][1080,1920]"><node class="androidx.recyclerview.widget.RecyclerView" scrollable="true" package="p" bounds="[0,200][1080,1700]">"#);
+        for (i, t) in items.iter().enumerate() {
+            let top = 200 + i as i32 * 100;
+            s.push_str(&format!(r#"<node text="{t}" class="android.widget.TextView" package="p" bounds="[0,{top}][1080,{}]" />"#, top + 90));
+        }
+        s.push_str("</node>");
+        if input {
+            s.push_str(r#"<node text="" class="android.widget.EditText" package="p" bounds="[0,1750][1080,1850]" />"#);
+        }
+        s.push_str("</node></hierarchy>");
+        UiTree::parse(&s).unwrap()
+    }
+
+    #[test]
+    fn feed_content_mentioning_a_word_does_not_freeze() {
+        let posts = ["验证码收不到怎么办？教你三招搞定", "周末去哪儿", "夏天穿搭", "咖啡店推荐", "猫咪日常", "读书笔记"];
+        assert_eq!(detect_human_only(&feed(&posts, false), &[]), None);
+        // An input box on screen: could be a code prompt after all.
+        assert_eq!(detect_human_only(&feed(&posts, true), &[]).unwrap().kind, AskKind::Verify);
+        // Short text in the list: treat as a real prompt.
+        let short = ["请输入验证码", "周末去哪儿", "夏天穿搭", "咖啡店推荐", "猫咪日常", "读书笔记"];
+        assert_eq!(detect_human_only(&feed(&short, false), &[]).unwrap().kind, AskKind::Verify);
+        // A dialog's scroll box with few items is not a feed.
+        assert_eq!(detect_human_only(&feed(&["为了账号安全，请完成下方的安全验证后继续"], false), &[]).unwrap().kind, AskKind::Verify);
+        // Skill words follow the same rule.
+        let extra = vec![(AskKind::Verify, vec!["操作频繁".to_string()])];
+        let titles = ["操作频繁被限流了？分享我的恢复经验", "周末去哪儿", "夏天穿搭", "咖啡店推荐", "猫咪日常", "读书笔记"];
+        assert_eq!(detect_human_only(&feed(&titles, false), &extra), None);
     }
 
     #[test]

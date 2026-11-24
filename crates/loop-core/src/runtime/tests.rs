@@ -603,3 +603,201 @@ fn chance_and_pick_validate() {
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - pick: { into: t, from: [] }\n").is_err());
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 0.5, then: [ back ] }\n  - pick: { into: t, from: [a, b] }\n").is_ok());
 }
+
+// ---- self-healing: popups, off-route, vision on waits ---------------------------------------
+
+/// A dump whose window belongs to `pkg` (e.g. the system permission dialog).
+fn window(pkg: &str, nodes: &[(&str, [i32; 4], bool)]) -> String {
+    let mut s = format!(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="{pkg}" content-desc="" bounds="[0,0][1080,1920]">"#);
+    for (text, b, click) in nodes {
+        s.push_str(&format!(
+            r#"<node text="{text}" class="android.widget.Button" package="{pkg}" content-desc="" clickable="{click}" bounds="[{},{}][{},{}]" />"#,
+            b[0], b[1], b[2], b[3]
+        ));
+    }
+    s.push_str("</node></hierarchy>");
+    s
+}
+
+fn permission_dialog() -> String {
+    window(
+        "com.google.android.permissioncontroller",
+        &[("允许“小红书”发送通知吗？", [100, 800, 980, 900], false), ("允许", [100, 1000, 980, 1100], true), ("不允许", [100, 1120, 980, 1220], true)],
+    )
+}
+
+#[tokio::test]
+async fn permission_dialog_is_allowed_and_the_run_goes_on() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let screens = [desktop(), permission_dialog(), home(), profile()];
+    let (out, actions, store, run) = run_skill(&skill, &screens, &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Tap { x: 540, y: 1050 }), "tapped 允许: {actions:?}");
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.step_path.ends_with(".recover") && s.reason.contains("允许")), "{steps:?}");
+}
+
+#[tokio::test]
+async fn ad_over_a_page_is_skipped_when_a_step_is_stuck() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let ad = screen(&[("跳过 3", "", [900, 80, 1040, 140], true)]);
+    let (out, actions, _, _) = run_skill(&skill, &[desktop(), ad, home(), profile()], &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Tap { x: 970, y: 110 }));
+}
+
+#[tokio::test]
+async fn wrong_app_goes_back_then_relaunches_and_runs_recover_steps() {
+    let yaml = r#"
+id: t.recover
+app: com.xingin.xhs
+version: 1
+recover:
+  - tap: { sel: { desc: 我 }, timeout: 500ms }
+steps:
+  - launch: {}
+  - wait: { sel: { text: 粉丝 }, timeout: 500ms }
+  - read: { into: followers, near: { label: 粉丝 }, as: count }
+  - finish: { result: { followers: "{followers}" } }
+"#;
+    let skill = Skill::parse(yaml).unwrap();
+    let other = window("com.other.app", &[("别的 App", [0, 400, 1080, 500], false)]);
+    // launch -> another app; back -> still there; relaunch -> home; recover tap 我 -> profile.
+    let screens = [desktop(), other.clone(), other, home(), profile()];
+    let (out, actions, _, _) = run_skill(&skill, &screens, &NoAgent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Back));
+    assert!(matches!(actions[2], Action::Launch { .. }));
+    assert!(matches!(actions[3], Action::Tap { x: 980, y: 1850 }));
+}
+
+#[tokio::test]
+async fn recover_budget_is_respected() {
+    let yaml = r#"
+id: t.budget
+app: com.xingin.xhs
+version: 1
+budget: { recover_rounds: 1 }
+steps:
+  - launch: {}
+  - wait: { sel: { text: 粉丝 }, timeout: 300ms }
+"#;
+    let skill = Skill::parse(yaml).unwrap();
+    let other = window("com.other.app", &[("别的 App", [0, 400, 1080, 500], false)]);
+    let (out, actions, _, _) = run_skill(&skill, &[desktop(), other.clone(), other.clone(), other], &NoAgent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Failed { .. }));
+    assert_eq!(actions.len(), 2, "launch + one back: {actions:?}");
+}
+
+#[tokio::test]
+async fn wait_falls_back_to_vision_when_the_page_looks_different() {
+    let yaml = r#"
+id: t.wait
+app: com.xingin.xhs
+version: 1
+steps:
+  - launch: {}
+  - wait: { sel: { desc: 首页 }, timeout: 300ms, intent: 小红书首页底部的「首页」 }
+  - finish: { result: { ok: true } }
+"#;
+    let skill = Skill::parse(yaml).unwrap();
+    let (out, _, store, run) = run_skill(&skill, &[desktop(), home_renamed()], &FindText("首页"), RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "ok": true }) });
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.method == "vision" && s.result == "ok"));
+}
+
+#[tokio::test]
+async fn missing_model_is_reported_not_passed_off_as_not_found() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let (_, _, store, run) = run_skill(&skill, &[desktop(), home_renamed()], &NoAgent, RunOptions::default()).await;
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.method == "vision" && s.reason.starts_with("看屏幕不可用")), "{steps:?}");
+}
+
+/// Agent that can't find anything, but answers `triage` by tapping the node with this text.
+struct Triager(&'static str, std::sync::Mutex<u32>);
+impl Agent for Triager {
+    fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
+        Box::pin(async { Ok(LocateResult { node: None, x: None, y: None, found: false, confidence: 0.0, reason: "没有".into(), cost_cny: 0.0, model: Some("stub-vl".into()), usage: None }) })
+    }
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
+        *self.1.lock().unwrap() += 1;
+        let tree = params["tree"].as_str().unwrap_or_default().to_string();
+        let want = self.0;
+        Box::pin(async move {
+            assert_eq!(method, "triage");
+            let node = tree.lines().find(|l| l.contains(&format!("\"{want}\""))).and_then(|l| l.trim_start_matches('[').split(']').next()?.parse::<usize>().ok());
+            Ok(json!({ "state": "popup", "action": "tap", "node": node, "x": null, "y": null, "confidence": 0.9, "reason": "活动弹窗", "costCny": 0.002, "model": "stub-vl" }))
+        })
+    }
+}
+
+#[tokio::test]
+async fn triage_closes_a_popup_the_rules_dont_know() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let promo = screen(&[("新人福利已到账", "", [100, 700, 980, 800], false), ("收下了", "", [300, 1100, 780, 1200], true)]);
+    let agent = Triager("收下了", Default::default());
+    let (out, actions, store, run) = run_skill(&skill, &[desktop(), promo, home(), profile()], &agent, RunOptions::default()).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert!(matches!(actions[1], Action::Tap { x: 540, y: 1150 }), "{actions:?}");
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.method == "vision" && s.reason.contains("判断卡住原因")), "{steps:?}");
+    let ledger: i64 = store.conn().query_row("SELECT count(*) FROM ledger WHERE cap='triage' AND run_id=?1", [&run], |r| r.get(0)).unwrap();
+    assert_eq!(ledger, 1, "triage is billed");
+}
+
+#[tokio::test]
+async fn triage_never_taps_a_submit_or_never_tap_button() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let send = screen(&[("说点什么", "", [100, 700, 980, 800], false), ("发送", "", [800, 1100, 1000, 1200], true)]);
+    let agent = Triager("发送", Default::default());
+    let (out, actions, store, run) = run_skill(&skill, &[desktop(), send], &agent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Failed { .. }));
+    assert_eq!(actions.len(), 1, "only the launch: {actions:?}");
+    let steps = trace(&store, &run).unwrap();
+    assert!(steps.iter().any(|s| s.reason.contains("不点「发送」")), "{steps:?}");
+}
+
+async fn run_in<A: Agent>(store: &Store, skill: &Skill, screens: &[String], agent: &A) -> (Outcome, String) {
+    let gw = Gateway::new(FakePhone::new(screens), Takeover::default(), skill.commit_buttons(), extra_human_only(skill));
+    let log = RunLog::start(
+        store,
+        NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 3 },
+        None,
+    )
+    .unwrap();
+    let run_id = log.run_id.clone();
+    let out = Runtime::new(&gw, agent, log, skill, RunOptions { phone_id: "B".into(), ..Default::default() }).run().await;
+    (out, run_id)
+}
+
+#[tokio::test]
+async fn what_vision_learned_is_used_next_time_until_rejected() {
+    let skill = Skill::parse(MORNING).unwrap();
+    let store = store_with_account();
+    let screens = [desktop(), home_renamed(), profile()];
+    let (out, first) = run_in(&store, &skill, &screens, &FindText("我的")).await;
+    assert!(matches!(out, Outcome::Done { .. }));
+    let steps = trace(&store, &first).unwrap();
+    let patch = steps.iter().find_map(|s| s.patch.clone()).expect("the vision step shows what it learned");
+    assert_eq!((patch.status.as_str(), patch.selector.as_str()), ("pending", &*Selector::text("我的").describe()));
+
+    // Next run: no model at all, the learned selector finds it.
+    let (out, second) = run_in(&store, &skill, &screens, &NoAgent).await;
+    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) });
+    let vision: i64 = store.conn().query_row("SELECT vision_calls FROM run WHERE id=?1", [&second], |r| r.get(0)).unwrap();
+    assert_eq!(vision, 0);
+    assert!(trace(&store, &second).unwrap().iter().any(|s| s.reason.contains("学到的")));
+
+    // Rejected: not used any more.
+    crate::runlog::set_patch_status(&store, &patch.id, "rejected").unwrap();
+    let (out, _) = run_in(&store, &skill, &screens, &NoAgent).await;
+    assert!(matches!(out, Outcome::Failed { .. }));
+}
+
+#[test]
+fn step_paths_drop_foreach_numbers() {
+    assert_eq!(crate::runlog::normalize_path("steps[5].do#12[1].prepare[0]"), "steps[5].do[1].prepare[0]");
+    assert_eq!(crate::runlog::normalize_path("steps[3]"), "steps[3]");
+}
