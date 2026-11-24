@@ -16,6 +16,18 @@ export interface PhoneView {
   /** 投屏清晰度 hd / sd / smooth */
   quality?: string;
 }
+/** A memory (any scope): 关于你、Loop 的经验、账号的…; status pending = Loop's guess waiting for a yes. */
+export interface Mem {
+  id: string; scope: "account" | "persona" | "user" | "loop" | "phone" | "app"; subject: string | null; accountId: string | null;
+  kind: string; source: "you" | "data" | "loop"; status: "active" | "pending" | "rejected" | "archived"; text: string; meta: any;
+  validUntil: number | null; hits: number; usedAt: number | null; createdAt: number; updatedAt: number;
+}
+/** The latest memory tidy-up (Loop's「做梦」). */
+export interface DreamView {
+  id: string; at: number; status: "running" | "done" | "failed"; costCny: number;
+  stats: { expired: number; dropped: number; archived: number; merged: number; updated: number; retired: number; added: number; asked: number; skipped: number; note: string };
+  changes: { memoryId: string; by: string; op: string; before: string | null; after: string | null; reason: string }[];
+}
 export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
 export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
 export interface RunView {
@@ -248,6 +260,15 @@ export const loop = {
   setTrust: (jobId: string, trust: string) => invoke("loop_set_trust", { jobId, trust }),
   runJob: (jobId: string) => invoke<string>("loop_run_job", { jobId }),
   deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
+  memories: (scopes: string[], statuses: string[] = []) => invoke<Mem[]>("loop_memories", { scopes, statuses }),
+  memoryAdd: (scope: string, kind: string, text: string, validUntil?: string) => invoke<string>("loop_memory_add", { scope, kind, text, validUntil: validUntil ?? null }),
+  memoryUpdate: (id: string, text: string) => invoke("loop_memory_update", { id, text }),
+  memoryConfirm: (id: string) => invoke("loop_memory_confirm", { id }),
+  memoryReject: (id: string) => invoke("loop_memory_reject", { id }),
+  memoryHistory: (id: string) => invoke<{ at: number; by: string; op: string; reason: string }[]>("loop_memory_history", { id }),
+  dreamLatest: () => invoke<DreamView | null>("loop_dream_latest"),
+  dreamUndo: (id: string) => invoke<number>("loop_dream_undo", { id }),
+  dreamNow: () => invoke<{ id: string; stats: DreamView["stats"] }>("loop_dream_now"),
   addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
   flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
   setPersona: (accountId: string, name: string, voice: string, rules: string[], bio?: string, goal?: string) => invoke("loop_set_persona", { accountId, name, voice, rules, bio, goal }),
