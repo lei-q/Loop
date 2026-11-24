@@ -89,9 +89,9 @@ const settingsView: any = {
   caps: [
     { id: "locate", label: "看屏幕", hint: "脚本找不到按钮时，看截图找位置；要能看图的模型", vision: true, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
     { id: "reply", label: "写回复", hint: "回评论、判断哪些评论要你来回", vision: false, configured: true, route: { provider: "myco", model: "uhub-muse-lite", protocol: "openai", json: "none", price: { input: 0.5, cachedInput: 0.5, output: 2 } } },
-    { id: "caption", label: "写文案", hint: "发布笔记的标题和正文", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 14.4, cachedInput: 1.44, output: 72 } } },
-    { id: "chat", label: "对话", hint: "在「对话」里回答你、帮你交代事情", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 14.4, cachedInput: 1.44, output: 72 } } },
-    { id: "explore", label: "探索新技能", hint: "在手机上试走，写出新技能的草稿", vision: true, configured: false, route: { provider: "loop", model: "claude-opus-5-5", protocol: "anthropic", json: "object", price: { input: 28.8, cachedInput: 2.88, output: 144 } } } ],
+    { id: "caption", label: "写文案", hint: "发布笔记的标题和正文", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 12.96, cachedInput: 0.648, output: 64.8 } } },
+    { id: "chat", label: "对话", hint: "在「对话」里回答你、帮你交代事情", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 12.96, cachedInput: 0.648, output: 64.8 } } },
+    { id: "explore", label: "探索新技能", hint: "在手机上试走，写出新技能的草稿", vision: true, configured: false, route: { provider: "loop", model: "claude-opus-5-5", protocol: "anthropic", json: "object", price: { input: 25.92, cachedInput: 1.296, output: 129.6 } } } ],
   vmaos: { configured: true, accessKey: "ak1…f3e" },
 };
 const adbMode = new URLSearchParams(location.search).get("adb");
@@ -134,13 +134,13 @@ function mockInstall() {
   }, 300);
 }
 const loopModels = [
-  { id: "claude-haiku-5-5", protocol: "anthropic", price: { input: 0.72, cachedInput: 0.072, output: 3.6 }, priceFrom: "list" },
-  { id: "claude-opus-5-5", protocol: "anthropic", price: { input: 28.8, cachedInput: 2.88, output: 144 }, priceFrom: "list" },
-  { id: "claude-sonnet-5-5", protocol: "anthropic", price: { input: 14.4, cachedInput: 1.44, output: 72 }, priceFrom: "list" },
+  { id: "claude-haiku-5-5", protocol: "anthropic", price: { input: 0.648, cachedInput: 0.0648, output: 3.24 }, priceFrom: "list" },
+  { id: "claude-opus-5-5", protocol: "anthropic", price: { input: 25.92, cachedInput: 1.296, output: 129.6 }, priceFrom: "list" },
+  { id: "claude-sonnet-5-5", protocol: "anthropic", price: { input: 12.96, cachedInput: 0.648, output: 64.8 }, priceFrom: "list" },
   { id: "deepseek-v4.1-flash-1017", protocol: "openai", price: { input: 2, cachedInput: 0.04, output: 8 }, priceFrom: "list" },
   { id: "gemini-3.8-flash-c-gcp", protocol: "openai", price: { input: 5.4, cachedInput: 0.54, output: 27 }, priceFrom: "list" },
   { id: "glm-5.3", protocol: "openai", price: { input: 8, cachedInput: 2, output: 28 }, priceFrom: "list" },
-  { id: "gpt-6-sol", protocol: "openai", price: { input: 14.4, cachedInput: 1.44, output: 72 }, priceFrom: "list" } ];
+  { id: "gpt-6-sol", protocol: "openai", price: { input: 12.96, cachedInput: 1.296, output: 64.8 }, priceFrom: "list" } ];
 
 const mockTaken = new Set<string>();
 let mockChanges: any[] = [{ kind: "persona", accountId: "shuyu", handle: "@树语", label: "更新了 @树语 的人物背景", undone: false,

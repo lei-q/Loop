@@ -94,7 +94,7 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
     if (m.protocol) setProtocol(m.protocol);
     if (m.price) {
       setPrice(m.price);
-      setPriceNote(m.priceFrom === "list" ? `价格来自 ${builtin?.name ?? "接口"} 的模型列表，已换算成元` : "参考价，按你的账单改");
+      setPriceNote(m.priceFrom === "list" ? (pid === "loop" ? "价格来自 Loop 官方的模型目录，已按平台折扣算好（元 / 百万 tokens），和实际扣的积分一致" : `价格来自 ${builtin?.name ?? "接口"} 的模型列表，已换算成元`) : "参考价，按你的账单改");
     } else {
       setPriceNote("这个模型没有现成价格，请按官网价格填（元 / 百万 tokens）");
     }
