@@ -448,3 +448,41 @@ test("the gateway refusing for lack of credits says 积分不足", async () => {
   });
   expect(JSON.parse(out!).error.message).toContain("Loop 官方积分不足");
 });
+
+import { buildPrompt as buildTriagePrompt, parseAnswer as parseTriage, sanitize as sanitizeTriage, triage, type TriageRequest } from "./triage";
+
+describe("triage", () => {
+  const req: TriageRequest = { goal: "点底部导航「我」", expect: 'desc "我"', app: "com.xingin.xhs", foreground: "com.xingin.xhs", tree: '[3] Button "以后再说" (300,1150) click\n[4] Button "立即更新" (780,1150) click', screenW: 1080, screenH: 1920, runId: "r1" };
+  const idx = new Set([3, 4]);
+  const base = { state: "popup" as const, action: "tap" as const, node: 3, x: null, y: null, confidence: 0.9, reason: "更新弹窗" };
+
+  test("prompt carries goal, expectation and packages", () => {
+    const p = buildTriagePrompt(req);
+    expect(p).toContain("点底部导航「我」");
+    expect(p).toContain('desc "我"');
+    expect(p).toContain("com.xingin.xhs");
+  });
+
+  test("sanitize keeps a tap on a known node and drops what can't be acted on", () => {
+    expect(sanitizeTriage(base, req, idx)).toMatchObject({ action: "tap", node: 3, confidence: 0.9 });
+    expect(sanitizeTriage({ ...base, node: 99 }, req, idx)).toMatchObject({ action: "none", node: null, confidence: 0 });
+    expect(sanitizeTriage({ ...base, node: null, x: 5000, y: 1 }, req, idx)).toMatchObject({ action: "none" });
+    expect(sanitizeTriage({ ...base, state: "human_only" }, req, idx)).toMatchObject({ action: "none", node: null });
+    expect(sanitizeTriage({ ...base, state: "wrong_page", action: "back" }, req, idx)).toMatchObject({ action: "back", node: null });
+  });
+
+  test("parses fenced JSON", () => {
+    expect(parseTriage('```json\n{"state":"loading","action":"wait","node":null,"x":null,"y":null,"confidence":0.7,"reason":"加载中"}\n```').action).toBe("wait");
+  });
+
+  test("uses the locate model unless triage has its own, and says so without a key", async () => {
+    const r = new Router({ providers: { q: { baseUrl: "https://x/v1" } }, models: { locate: { provider: "q", model: "qwen-vl-max" } } });
+    expect(r.route("triage").model).toBe("qwen-vl-max");
+    const out = await triage(r, req);
+    expect(out).toMatchObject({ action: "none", reason: "看屏幕的模型还没配置 API Key" });
+  });
+
+  test("is exposed over rpc", () => {
+    expect(Object.keys(handlers(new Router({ providers: {}, models: {} })))).toContain("triage");
+  });
+});

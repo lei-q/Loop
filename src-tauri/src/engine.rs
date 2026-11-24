@@ -19,17 +19,19 @@ pub struct AgentSlot {
     store: Arc<Store>,
     /// When a model call was last refused for lack of Loop 官方 credits (ms; 0 = not since).
     credits_out: std::sync::atomic::AtomicI64,
+    /// A call found the model process dead: wake the watchdog to restart it now.
+    wake: tokio::sync::Notify,
 }
 
 /// China time for budget days and months.
 pub const BUDGET_TZ_MIN: i64 = 480;
 
 /// Requests that make a model call (and so spend).
-const SPENDING: &[&str] = &["reply", "caption", "chat", "explore_step", "extract", "classify_sensitive", "summary"];
+const SPENDING: &[&str] = &["triage", "reply", "caption", "chat", "explore_step", "extract", "classify_sensitive", "summary"];
 
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
-        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default() }
+        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default(), wake: tokio::sync::Notify::new() }
     }
     pub fn credits_out_at(&self) -> i64 {
         self.credits_out.load(std::sync::atomic::Ordering::Relaxed)
@@ -50,6 +52,26 @@ impl AgentSlot {
     pub fn get(&self) -> Option<Arc<Sidecar>> {
         self.inner.lock().unwrap().clone()
     }
+    /// The running model process. When it has just died, ask the watchdog to restart it and
+    /// wait up to 10 s, so a skill step doesn't fail with "agent process is not running" only
+    /// because it came during the restart. `None` when it never started (no binary / no bun).
+    async fn ready(&self) -> Option<Arc<Sidecar>> {
+        let s = self.get()?;
+        if !s.is_dead() {
+            return Some(s);
+        }
+        self.wake.notify_one();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            match self.get() {
+                Some(s) if !s.is_dead() => return Some(s),
+                None => return None,
+                _ => {}
+            }
+        }
+        self.get()
+    }
 }
 
 impl Agent for AgentSlot {
@@ -57,14 +79,16 @@ impl Agent for AgentSlot {
         if let Err(e) = loop_core::billing::check(&self.store, req.account_id.as_deref(), BUDGET_TZ_MIN) {
             return Box::pin(async move { Err(e) });
         }
-        match self.get() {
-            Some(s) => Box::pin(async move {
-                let r = Agent::locate(&s, req).await;
-                self.note(&r);
-                r
-            }),
-            None => NoAgent.locate(req),
-        }
+        Box::pin(async move {
+            match self.ready().await {
+                Some(s) => {
+                    let r = Agent::locate(&s, req).await;
+                    self.note(&r);
+                    r
+                }
+                None => NoAgent.locate(req).await,
+            }
+        })
     }
     fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, anyhow::Result<serde_json::Value>> {
         if SPENDING.contains(&method) {
@@ -72,14 +96,16 @@ impl Agent for AgentSlot {
                 return Box::pin(async move { Err(e) });
             }
         }
-        match self.get() {
-            Some(s) => Box::pin(async move {
-                let r = Agent::call(&s, method, params).await;
-                self.note(&r);
-                r
-            }),
-            None => Box::pin(async move { anyhow::bail!("模型还没配置：在「设置」里填写模型 Key") }),
-        }
+        Box::pin(async move {
+            match self.ready().await {
+                Some(s) => {
+                    let r = Agent::call(&s, method, params).await;
+                    self.note(&r);
+                    r
+                }
+                None => anyhow::bail!("模型还没配置：在「设置」里填写模型 Key"),
+            }
+        })
     }
 }
 
@@ -99,6 +125,8 @@ pub struct Health {
 pub struct Paths {
     pub skills: PathBuf,
     pub settings: PathBuf,
+    /// Step screenshots of runs (failures, self-healing, vision): `<runs>/<run_id>/<seq>.png`.
+    pub runs: PathBuf,
     /// `bun agent/src/main.ts` in development, or the compiled `loop-agent` binary.
     pub agent: (PathBuf, Vec<String>),
 }
@@ -107,6 +135,7 @@ impl Paths {
     pub fn resolve(resource_dir: Option<PathBuf>, data_dir: PathBuf) -> Paths {
         let repo = repo_dir();
         let dev = repo.join("agent/src/main.ts").is_file() && repo.join("skills").is_dir();
+        let runs = data_dir.join("runs");
         let settings = loop_core::settings::path();
         // First run with settings.json: bring over what the old .env files had (the app's
         // data directory, and the repo's in development). They are not read after that.
@@ -128,12 +157,24 @@ impl Paths {
         }
         if dev {
             let args = vec![repo.join("agent/src/main.ts").to_string_lossy().into_owned()];
-            return Paths { skills: repo.join("skills"), settings, agent: (which_bun(), args) };
+            return Paths { skills: repo.join("skills"), settings, runs, agent: (which_bun(), args) };
         }
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
         let bin = exe_dir.join(if cfg!(windows) { "loop-agent.exe" } else { "loop-agent" });
         let skills = resource_dir.map(|r| r.join("skills")).filter(|p| p.is_dir()).unwrap_or_else(|| repo.join("skills"));
-        Paths { skills, settings, agent: (bin, vec![]) }
+        Paths { skills, settings, runs, agent: (bin, vec![]) }
+    }
+}
+
+/// Delete run screenshot folders older than `days`, so they don't pile up.
+fn prune_runs(dir: &std::path::Path, days: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let max_age = std::time::Duration::from_secs(days * 86_400);
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > max_age);
+        if old && e.path().is_dir() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -177,7 +218,8 @@ impl Engine {
             Box::new(Device::new(serial, m.clone())) as Box<dyn Phone>
         });
         let agent = Arc::new(AgentSlot::new(store.clone()));
-        let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: None, ..Default::default() };
+        prune_runs(&paths.runs, 14);
+        let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: Some(paths.runs.clone()), ..Default::default() };
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept });
@@ -190,16 +232,27 @@ impl Engine {
         let e = engine.clone();
         tauri::async_runtime::spawn(async move {
             e.restart_agent().await;
+            let mut last_restart = std::time::Instant::now();
             let mut backoff = 5u64;
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
+                // A model call that found the process dead wakes us early.
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(backoff)) => {}
+                    _ = e.agent.wake.notified() => {}
+                }
                 if e.stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
                 let dead = e.agent.get().map(|a| a.is_dead()).unwrap_or(true);
                 if dead {
                     log::warn!("model process is down, restarting");
+                    // A process that crashes on start must not be restarted in a tight loop.
+                    let gap = std::time::Duration::from_secs(3);
+                    if last_restart.elapsed() < gap {
+                        tokio::time::sleep(gap - last_restart.elapsed()).await;
+                    }
                     e.restart_agent().await;
+                    last_restart = std::time::Instant::now();
                     e.health.lock().unwrap().agent_restarts += 1;
                     backoff = (backoff * 2).min(120);
                 } else {

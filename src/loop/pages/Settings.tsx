@@ -17,6 +17,26 @@ export function Settings({ ctx }: { ctx: Ctx }) {
   const [st, setSt] = useState<SettingsView | null>(null);
   useEffect(() => { loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true)); }, []);
   const [edit, setEdit] = useState<CapView | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [vision, setVision] = useState<{ ok: boolean; text: string } | null>(null);
+  const testVision = async () => {
+    setTesting(true);
+    setVision(null);
+    try {
+      const r = await loop.testVision();
+      const took = `${(r.ms / 1000).toFixed(1)}s${r.costCny > 0 ? ` · ¥${r.costCny.toFixed(4)}` : ""}`;
+      setVision(
+        !r.answered ? { ok: false, text: `模型没有回答：${r.reason}` }
+        : r.ok ? { ok: true, text: `看屏幕正常 · ${r.model} · ${took}` }
+        : { ok: false, text: `模型回答了，但没找对（${r.reason}）· ${r.model} · ${took}。换一个能看图的模型试试` },
+      );
+      load();
+    } catch (e) {
+      setVision({ ok: false, text: `测试失败：${String(e)}` });
+    } finally {
+      setTesting(false);
+    }
+  };
   const [upd, setUpd] = useUpdate();
   const [cloud, setCloud] = useState<{ configured: boolean; accessKey: string } | null>(null);
   const [ak, setAk] = useState("");
@@ -40,12 +60,19 @@ export function Settings({ ctx }: { ctx: Ctx }) {
                   <div className="d mono">{r ? `${r.protocol} · json ${r.json} · ¥${r.price.input} / ¥${r.price.output} 每百万` : ""}</div>
                 </div>
                 <span className={c.configured ? "up" : "down"}>{c.configured ? "已配置" : p?.keySet === false || !p ? "缺 Key" : "未配置"}</span>
-                <button className="btn sm" onClick={(e) => { e.stopPropagation(); setEdit(c); }}>编辑</button>
+                <div className="row2" style={{ gap: 6, justifyContent: "flex-end" }}>
+                  {c.id === "locate" && (
+                    <button className="btn sm gh" disabled={testing} title="用一张示例屏幕让模型找「我」，看它能不能用"
+                      onClick={(e) => { e.stopPropagation(); testVision(); }}>{testing ? "测试中…" : "测试"}</button>
+                  )}
+                  <button className="btn sm" onClick={(e) => { e.stopPropagation(); setEdit(c); }}>编辑</button>
+                </div>
               </div>
             );
           })}
           {!st && <div className="dim">读取中…</div>}
         </div>
+        {vision && <div className={`vision-test ${vision.ok ? "up" : "down"}`}>{vision.text}</div>}
         <div className="row2" style={{ marginTop: 10, fontSize: 12 }}>
           <span style={{ flex: 1 }} />
           <span className="dim">模型进程 {u?.agentRunning ? "运行中" : "未启动"}</span>

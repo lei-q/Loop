@@ -1,40 +1,109 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { loop } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Dropdown } from "../ui/Dropdown";
+import { AdbInline } from "../ui/Adb";
+import { AddPhoneForm } from "../ui/AddSheets";
+import { Manual } from "../ui/Diagnose";
 
-/** 首次使用 (MVP flow 1): 选区域 → 登录账号 → 告诉 Loop 想要什么. */
+type Way = "usb" | "wifi" | "cloud";
+const WAYS: [Way, string, string][] = [
+  ["usb", "USB 线", "手机用数据线插在这台电脑上"],
+  ["wifi", "同一个 Wi‑Fi", "手机和电脑连同一个 Wi‑Fi，或填云手机平台给的 adb 地址"],
+  ["cloud", "云手机（vmaos）", "用 vmaos 平台上的云手机，不需要实体手机"],
+];
+
+/**
+ * 首次使用 (MVP flow 1): 连上一部手机（USB / Wi‑Fi / 云手机，都在这一页）→ 在手机上登录小红书
+ * → 告诉 Loop 你是谁. Phones come from `ctx.phones`; a phone added here is picked right away.
+ */
 export function FirstRun({ ctx }: { ctx: Ctx }) {
-  const [devices, setDevices] = useState<{ serial: string; online: boolean; model: string | null }[]>([]);
-  const [serial, setSerial] = useState("");
-  const [region, setRegion] = useState("cn");
+  const [way, setWay] = useState<Way>("usb");
+  const [phone, setPhone] = useState(ctx.phones[0]?.id ?? "");
   const [handle, setHandle] = useState("");
   const [persona, setPersona] = useState("");
   const [voice, setVoice] = useState("");
   const [rules, setRules] = useState("");
-  useEffect(() => { loop.listDevices().then((d) => { setDevices(d.filter((x) => x.online)); if (!serial && d[0]) setSerial(d.find((x) => x.online)?.serial ?? ""); }); }, []);
+  const [busy, setBusy] = useState(false);
+  const p = ctx.phones.find((x) => x.id === phone);
+  // Phones that show up later (added in another window, or the list was still loading) get picked too.
+  const picked = useRef(!!phone);
+  useEffect(() => {
+    if (!picked.current && ctx.phones[0]) { setPhone(ctx.phones[0].id); picked.current = true; }
+  }, [ctx.phones]);
+  useEffect(() => { if (p?.persona && !persona) setPersona(p.persona); }, [p?.id]);
+  const use = (id: string) => { setPhone(id); picked.current = true; };
+
+  const why = busy ? null
+    : !phone ? (ctx.phones.length ? "先在第 1 步选一部手机" : "先在第 1 步连上一部手机")
+    : !p ? "手机列表刷新中…"
+    : !handle.trim() ? "在第 2 步填上小红书账号名"
+    : null;
   const go = async () => {
+    if (!p) return;
+    setBusy(true);
     try {
-      const id = await loop.addAccount(serial, region, handle, persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean));
+      // Same as 添加账号: the phone's own serial and region (a cloud phone's tunnel serial stays its own).
+      const id = await loop.addAccount(p.serial, p.region, handle, persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean));
       ctx.toast("好了 · Loop 开始干活，回复会先给你看");
       ctx.refresh();
       ctx.go({ page: "acct", id });
-    } catch (e) { ctx.toast(String(e), true); }
+    } catch (e) {
+      ctx.toast(String(e), true);
+    } finally {
+      setBusy(false);
+    }
   };
+
   return (
     <div className="first">
       <p className="lead">一部在线的手机，以你的身份替你回评论、发内容、养号、读数据。你每天看一次，处理几件需要你的事。</p>
-      <div className="steps3">
-        <div className="card"><div className="n">1</div><b>选手机和区域</b>
-          <div className="form" style={{ marginTop: 10 }}>
-            <Dropdown value={serial} onChange={setSerial} placeholder="先连上一部手机" items={devices.map((d) => ({ value: d.serial, label: d.model ?? d.serial, note: d.model ? d.serial : undefined }))} />
-            <div className="seg"><button className={region === "cn" ? "on" : ""} onClick={() => setRegion("cn")}>国内</button><button className={region === "gl" ? "on" : ""} onClick={() => setRegion("gl")}>海外</button></div>
-            <span className="dim" style={{ fontSize: 11 }}>区域选定后不能改</span>
-          </div>
+
+      <div className="card fr-s1">
+        <div className="fr-h">
+          <div className="n">1</div><b>连上一部手机</b>
+          <span className="dim" style={{ fontSize: 12 }}>三种方式选一种；连上后就在下面选它</span>
+          <span style={{ flex: 1 }} />
+          {ctx.phones.length > 0 && <span className="up" style={{ fontSize: 12 }}>已有 {ctx.phones.length} 部手机</span>}
         </div>
+        <AdbInline onOpen={ctx.adb} />
+        <div className="tabs fr-tabs">
+          {WAYS.map(([k, t]) => <button key={k} className={way === k ? "on" : ""} onClick={() => setWay(k)}>{t}</button>)}
+        </div>
+        <div className="fr-way dim">{WAYS.find((w) => w[0] === way)![2]}</div>
+        {way === "usb" && (
+          <div className="fr-usb">
+            <ol className="fr-short">
+              <li>手机「设置 → 关于手机」连续点「版本号」7 次，打开开发者选项</li>
+              <li>「开发者选项」里打开「USB 调试」</li>
+              <li>用能传数据的线插电脑，手机弹出「允许 USB 调试吗？」时点「允许」</li>
+            </ol>
+            <Manual only={["usb", "brand"]} />
+          </div>
+        )}
+        {way === "wifi" && <Manual only={["wifi"]} />}
+        {/* Only the open way's form is mounted: its device list polls adb every 3 s. */}
+        <AddPhoneForm key={way} ctx={ctx} kind={way} compact onAdded={use} onPick={use} />
+        <div className="fr-pick">
+          <span className="lab">用哪部手机</span>
+          <Dropdown
+            value={phone}
+            onChange={use}
+            placeholder={ctx.phones.length ? "选一部手机" : "还没有手机：用上面任一种方式连上"}
+            empty="还没有手机。用上面的 USB 线、同一个 Wi‑Fi 或云手机连上一部，它会自动出现在这里"
+            items={ctx.phones.map((x) => ({
+              value: x.id, label: x.name, tag: x.region === "cn" ? "国内" : "海外",
+              note: x.cloud ? `云手机 ${x.cloud}` : x.model ? `${x.model} · ${x.serial}` : x.serial,
+            }))}
+          />
+        </div>
+      </div>
+
+      <div className="fr-23">
         <div className="card"><div className="n">2</div><b>在手机上登录小红书</b>
           <div className="form" style={{ marginTop: 10 }}>
-            <span className="dim" style={{ fontSize: 12 }}>在手机上登录好后，填上账号名</span>
+            <span className="dim" style={{ fontSize: 12 }}>在手机上登录好后，填上账号名{p ? "" : "（先完成第 1 步）"}</span>
+            {p && <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => ctx.pip(p.id)}>打开手机画面</button>}
             <input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@你的账号" />
           </div>
         </div>
@@ -46,9 +115,11 @@ export function FirstRun({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
       </div>
-      <button className="btn pri" disabled={!serial || !handle.trim()} onClick={go}>开始</button>
-      <button className="btn gh" style={{ marginLeft: 8 }} onClick={ctx.addPhone}>手机不在列表里？用地址添加</button>
-      <span className="dim" style={{ marginLeft: 12, fontSize: 12 }}>默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）</span>
+
+      <div className="fr-go">
+        <button className="btn pri" disabled={!!why || busy} onClick={go}>{busy ? "开始中…" : "开始"}</button>
+        {why ? <span className="why">还不能开始：{why}</span> : <span className="dim" style={{ fontSize: 12 }}>默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）</span>}
+      </div>
     </div>
   );
 }

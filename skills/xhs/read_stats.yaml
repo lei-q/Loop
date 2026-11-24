@@ -5,10 +5,20 @@ id: xhs.read_stats
 title: 读数据
 app: com.xingin.xhs
 app_versions: ">=8.0"
-version: 2
+version: 3
 budget: { steps: 260, vision_calls: 4 }
 human_only:
   - { text_any: ["账号异常", "账号已被封禁", "违反社区规范"], kind: verify }
+# 小红书自己的弹窗（系统权限弹窗、广告「跳过」、更新「以后再说」由执行器内置规则处理）。
+# 隐私协议按产品决定自动同意（只在技能里声明，内置规则不会点「同意」）。
+popups:
+  - { name: 隐私协议, when: [隐私政策, 用户协议, 个人信息保护], tap: [同意, 同意并继续] }
+  - { name: 青少年模式, when: [青少年模式], tap: [我知道了, 知道了, 关闭] }
+  - { name: 开启通知, when: [开启通知, 打开通知, 实时通知, 消息通知], tap: [暂不开启, 不再提醒, 以后再说, 暂不] }
+  - { name: 新版本, when: [发现新版本, 新版本], tap: [以后再说, 暂不更新, 下次再说] }
+# 被弹到别处、重开 App 后回到起点页的步骤。
+recover:
+  - tap: { sel: { desc: 我 }, intent: 底部导航最右边的「我」, timeout: 5s }
 steps:
   - launch: { fresh: true }
   - wait:
