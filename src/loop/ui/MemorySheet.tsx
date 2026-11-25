@@ -103,7 +103,7 @@ export function MemorySheet({ onClose, toast, start = "user" }: { onClose: () =>
   const [text, setText] = useState("");
   const [kind, setKind] = useState("preference");
   const load = () => {
-    const q: Record<Tab, [string[], string[]]> = { user: [["user"], ["active"]], pending: [["user"], ["pending"]], loop: [["loop"], ["active"]], dream: [[], []], device: [["phone", "app"], ["active"]] };
+    const q: Record<Tab, [string[], string[]]> = { user: [["user"], ["active"]], pending: [["user", "loop"], ["pending"]], loop: [["loop"], ["active"]], dream: [[], []], device: [["phone", "app"], ["active"]] };
     const [sc, st] = q[tab];
     if (!sc.length) return setList([]);
     loop.memories(sc, st).then(setList).catch((e) => toast(String(e), true));
@@ -111,7 +111,7 @@ export function MemorySheet({ onClose, toast, start = "user" }: { onClose: () =>
   useEffect(load, [tab]);
   const empty: Record<Tab, string> = {
     user: "还没有。在对话里说「记住…」「我喜欢…」，或者在下面写一条。",
-    pending: "没有等你确认的。Loop 从对话里看出你的习惯时，会先放在这里问你。",
+    pending: "没有等你确认的。Loop 从对话里看出你的习惯、或者整理时总结出做事的经验，都会先放在这里问你。",
     loop: "还没有。Loop 在手机上办事、整理记忆时学到的做法会记在这里。",
     dream: "",
     device: "下一阶段：每部手机、每个 App 的经验（怎么进到某个页面、常见的弹窗）会记在这里。",

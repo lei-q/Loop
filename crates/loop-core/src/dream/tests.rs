@@ -53,7 +53,12 @@ fn what_the_user_said_is_asked_about_never_changed_and_the_rest_is_applied() {
     let asks = crate::view::asks(&s).unwrap();
     assert!(asks.iter().any(|x| x.title.contains("回答简短") && x.title.contains("回答写详细一点")), "{:?}", asks.iter().map(|x| &x.title).collect::<Vec<_>>());
     assert!(asks.iter().any(|x| x.title.contains("晚上十点")), "a new guess about the user is asked too");
-    assert_eq!(memory::list(&s, Scope::Loop, &["active"]).unwrap().len(), 2, "merged one + Loop's own new lesson");
+    assert_eq!(memory::list(&s, Scope::Loop, &["active"]).unwrap().len(), 1, "the merged one");
+    let lesson = memory::list(&s, Scope::Loop, &["pending"]).unwrap();
+    assert_eq!(lesson.len(), 1, "Loop's own new lesson waits for a yes too");
+    assert!(asks.iter().any(|x| x.title.starts_with("Loop 学到一条做法：铭铭这部云机") && x.body.contains("日志")), "{:?}", asks.iter().map(|x| (&x.title, &x.body)).collect::<Vec<_>>());
+    memory::confirm_pending(&s, &lesson[0].id).unwrap();
+    assert_eq!(memory::list(&s, Scope::Loop, &["active"]).unwrap().len(), 2, "after the yes");
     // The user says yes to the change.
     accept_proposal(&s, &short).unwrap();
     assert_eq!(memory::get(&s, &short).unwrap().unwrap().text, "回答写详细一点");

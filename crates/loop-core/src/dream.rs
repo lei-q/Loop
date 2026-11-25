@@ -6,7 +6,8 @@
 //! 2. The model reads the memories (with id, source, age, how often used) and what was talked
 //!    about since the last tidy-up, and proposes operations: merge, update, retire, add, fix_date.
 //! 3. Loop checks each one. What the user said (`source = you`) is never changed here: the
-//!    change becomes a question on 今天 instead. The rest is applied, each change a version in
+//!    change becomes a question on 今天 instead. Anything new (about the user, or a lesson of
+//!    Loop's own) waits for the user's yes too. The rest is applied, each change a version in
 //!    this tidy-up's batch, so one tidy-up (or one change) can be undone.
 //!
 //! The idea follows Anthropic's Managed Agents "dreams": incremental writes pile up duplicates,
@@ -254,15 +255,22 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                         memory::ask_to_confirm(store, &a.id)?;
                         st.added += 1;
                     }
-                    // What Loop learned about doing things: its own, used right away.
+                    // What Loop learned about doing things: also waits for the user's yes, until
+                    // the tidy-up has shown it generalizes well (a first real one over-generalized
+                    // one 刷抖音 errand into「养号就是装抖音再刷」).
                     Scope::Loop => {
-                        let m = NewMemory { scope, kind: "lesson", source: "loop", text: &text, meta, valid_until: until, ..Default::default() };
+                        if memory::list(store, Scope::Loop, &["pending"])?.len() >= crate::assistant::PENDING_MAX {
+                            st.skipped += 1;
+                            continue;
+                        }
+                        let m = NewMemory { scope, kind: "lesson", source: "loop", status: "pending", text: &text, meta, valid_until: until, ..Default::default() };
                         let a = memory::add_new(store, &m, "dream", reason)?;
                         if a.existing.is_some() {
                             st.skipped += 1;
                             continue;
                         }
                         store.conn().execute("UPDATE memory_version SET batch=?2 WHERE memory_id=?1 AND batch IS NULL", params![a.id, batch])?;
+                        memory::ask_to_confirm(store, &a.id)?;
                         st.added += 1;
                     }
                     _ => st.skipped += 1,

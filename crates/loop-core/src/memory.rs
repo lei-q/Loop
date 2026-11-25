@@ -604,13 +604,18 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
     let m = get(store, memory_id)?.ok_or_else(|| anyhow::anyhow!("没有这条记忆：{memory_id}"))?;
     let id = new_id("ask");
     let replaces = m.meta.get("replaces").and_then(|v| v.as_str()).and_then(|r| get(store, r).ok().flatten());
-    let body = match &replaces {
-        Some(old) => format!("会替换掉原来的「{}」。点「对，记住」之后 Loop 回答你时会用上；不对就点「不对」，以后不会再提。", old.text),
-        None => "Loop 从你们的对话里看出来的。点「对，记住」之后它回答你时会用上；不对就点「不对」，以后不会再提。".to_string(),
+    let text = m.text.trim_end_matches(['。', '.']);
+    let lesson = m.scope == "loop";
+    let title = if lesson { format!("Loop 学到一条做法：{text}。记下这条经验吗？") } else { format!("Loop 觉得：{text}。记下来吗？") };
+    let why = m.meta.get("why").and_then(|v| v.as_str()).filter(|w| !w.is_empty()).map(|w| format!("（{w}）")).unwrap_or_default();
+    let body = match (&replaces, lesson) {
+        (Some(old), _) => format!("会替换掉原来的「{}」。点「对，记住」之后 Loop 回答你时会用上；不对就点「不对」，以后不会再提。", old.text),
+        (None, true) => format!("Loop 整理记忆时总结出来的{why}。点「对，记住」之后它在手机上办事时会参考；说得不对或太笼统就点「不对」，以后不会再提。"),
+        (None, false) => "Loop 从你们的对话里看出来的。点「对，记住」之后它回答你时会用上；不对就点「不对」，以后不会再提。".to_string(),
     };
     store.conn().execute(
         "INSERT INTO ask(id, kind, title, body, payload) VALUES (?1, 'suggest', ?2, ?3, ?4)",
-        params![id, format!("Loop 觉得：{}。记下来吗？", m.text.trim_end_matches(['。', '.'])), body, json!({ "memoryId": memory_id }).to_string()],
+        params![id, title, body, json!({ "memoryId": memory_id }).to_string()],
     )?;
     Ok(id)
 }

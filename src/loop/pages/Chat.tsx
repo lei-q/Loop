@@ -583,7 +583,7 @@ function Remembers({ ctx, tick }: { ctx: Ctx; tick: unknown }) {
   const [open, setOpen] = useState<null | "user" | "pending">(null);
   const load = () => {
     loop.memories(["user"], ["active"]).then((l) => setMine(l.slice(0, 4))).catch(() => {});
-    loop.memories(["user"], ["pending"]).then((l) => setPending(l.length)).catch(() => {});
+    loop.memories(["user", "loop"], ["pending"]).then((l) => setPending(l.length)).catch(() => {});
   };
   useEffect(load, [tick]);
   return (
