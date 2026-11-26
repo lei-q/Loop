@@ -9,7 +9,7 @@
 //! loopd act      <serial> '<action json>'                   # e.g. '{"type":"tap","x":540,"y":1200}'
 //! loopd probe    <serial> <minutes> [interval_s] [--package com.xingin.xhs]
 //!                # risk probe: periodic dumps while an app stays foreground; logs failures
-//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"] [--account ID]
+//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"] [--account ID] [--param name=value]...
 //!                # run a skill script through the gateway, print outcome and trace
 //! loopd check    <skill.yaml>...                            # validate skill files
 //! loopd explore  <serial> <package> "<goal>" --agent CMD [--steps N] [--out draft.yaml] [--db PATH]
@@ -109,7 +109,16 @@ async fn main() -> Result<()> {
         }
         Some("run") => {
             let skill_path = PathBuf::from(arg(2).context("missing <skill.yaml>")?);
-            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent"), flag("--account")).await?;
+            // --param name=value (any number): the skill's params, checked like a run from 对话.
+            let mut given = serde_json::Map::new();
+            for (i, a) in args.iter().enumerate() {
+                if a == "--param" {
+                    let kv = args.get(i + 1).context("--param needs name=value")?;
+                    let (k, v) = kv.split_once('=').context("--param needs name=value")?;
+                    given.insert(k.trim().to_string(), serde_json::Value::String(v.to_string()));
+                }
+            }
+            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent"), flag("--account"), serde_json::Value::Object(given)).await?;
         }
         Some("explore") => {
             let package = arg(2).context("missing <package>")?.to_string();
@@ -363,7 +372,7 @@ fn risk_hint(t: &UiTree) -> String {
 }
 
 /// Run one skill against a real phone, using a scratch (or given) database for the run log.
-async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>, account: Option<String>) -> Result<()> {
+async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>, account: Option<String>, params: serde_json::Value) -> Result<()> {
     use loop_core::agent::{Agent, NoAgent, sidecar::Sidecar};
     use loop_core::gateway::{Gateway, Takeover};
     use loop_core::runlog::{NewRun, RunLog, trace};
@@ -371,6 +380,10 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
     use loop_core::{Store, skill::Skill};
 
     let skill = Skill::load(path)?;
+    let vars = skill.bind(&params)?;
+    if !vars.is_empty() {
+        println!("params: {}", serde_json::to_string(&vars)?);
+    }
     let db = PathBuf::from(db.unwrap_or_else(|| "loop-dev.db".into()));
     let store = Store::open(&db)?;
     // A phone row is needed for the run log; register the serial on first use.
@@ -402,7 +415,7 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
         shots.as_deref().map(std::path::Path::new),
     )?;
     let run_id = log.run_id.clone();
-    let opts = RunOptions { phone_id: serial, screenshots: shots.is_some(), ..Default::default() };
+    let opts = RunOptions { phone_id: serial, screenshots: shots.is_some(), vars, ..Default::default() };
     let started = Instant::now();
     let outcome = Runtime::new(&gw, &agent, log, &skill, opts).run().await;
     println!("run {run_id} in {:.1}s", started.elapsed().as_secs_f32());

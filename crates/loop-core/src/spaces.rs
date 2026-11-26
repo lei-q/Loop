@@ -90,6 +90,8 @@ pub struct SkillCard {
     pub accounts: Vec<String>,
     pub runs30d: i64,
     pub ok30d: i64,
+    /// What it takes each time it runs (「搜什么」), for 对话's run_skill.
+    pub params: Vec<crate::skill::Param>,
 }
 
 /// Default schedule / trust for a skill when it is handed to an account.
@@ -153,6 +155,7 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             accounts,
             runs30d: runs,
             ok30d: ok,
+            params: sk.params.clone(),
             id: sk.id,
         });
     }

@@ -24,6 +24,8 @@ export interface Change {
 export interface Turn {
   steps: string[];
   changes: Change[];
+  /** Something was started this turn that tells this topic how it went (a run_skill run). */
+  reports?: boolean;
 }
 
 type Host = (name: string, args: unknown) => Promise<any>;
@@ -89,6 +91,22 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       description: "Loop 能交代给账号去做的事（技能 id 和名字），给 assign 动作挑 skillId 用。",
       inputSchema: z.object({}),
       execute: () => run("skills", {}, "查看能交代的事"),
+    }),
+    run_skill: tool({
+      description:
+        "现在就在手机上跑一次一个技能，带上它的参数（「可用技能」里写着每个技能要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
+        "账号的技能填 account；用户存下来的技能（手机上跑，不用账号）填 phone（只有一部手机可不填）。必填参数用户没说的先问，别拿例子顶上。",
+      inputSchema: z.object({
+        skill: z.string().describe("技能 id（「可用技能」里 = 后面的）"),
+        params: z.record(z.string(), z.string()).optional().describe("参数名 → 值，例如 { keyword: \"猫咪\" }"),
+        account: who.optional(),
+        phone: z.string().optional().describe("手机名或 id"),
+      }),
+      execute: async (args) => {
+        const r = await run("run_skill", { ...args, _thread: ctx.threadId ?? null }, `跑一次 ${args.skill}`);
+        if (r && !r.error) turn.reports = true;
+        return r;
+      },
     }),
     about_loop: tool({
       description: "关于你自己（Loop）：你是什么、版本、每项能力现在用的哪个模型、连了几部手机几个账号、现在能做和还做不到的事。用户问「你是谁」「你能做什么」「你用的什么模型」「你能不能……」时先调用它，照实回答，不要猜。",

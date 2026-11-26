@@ -49,8 +49,9 @@ export interface ChatRequest {
   messages: { role: "user" | "loop"; text: string }[];
   /** Facts from the app: accounts, today's summary, asks, recent runs, skills. */
   context: string;
-  /** Skills Loop can be handed: id + title. */
-  skills: { id: string; title: string }[];
+  /** Skills Loop can be handed: id + title, what each run takes, and whether it is one the user
+   * saved from 交代一件事 (`mine`: runs on a phone, no account needed). */
+  skills: { id: string; title: string; params?: SkillParam[]; mine?: boolean }[];
   accounts: { id: string; handle: string }[];
   /** Phones Loop can do a one-off task on (a「do」action). */
   phones?: { id: string; name: string }[];
@@ -106,6 +107,11 @@ export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通�
   - 用户现在说的和记着的冲突：以现在为准，用 replaces 改掉旧的；用户说某条不对、过时了：delete_memory。
   - 「关于用户」里的每条带着记下的时间：很久以前猜的，用之前多留个心。
 - 用户说「上次」「之前聊过」「那个……」而这个话题里没有：先 recall 翻以前的对话，找到了照着说，找不到就直说没找到。
+- 跑一次技能：用户要做的事正好有现成技能（「可用技能」里，尤其是用户自己存下来的），用 run_skill 带上参数直接跑一次，比「交代一件事」从头摸索快得多。
+  - 参数从用户这句话里取（「搜一下猫咪」→ keyword=猫咪）；必填的参数用户没说、也推不出来，先问，不要用例子里的值顶上。
+  - 账号的技能要指定 account；用户存下来的（手机上跑，不用账号）要指定 phone，只有一部手机时可以不填。
+  - run_skill 只是排上，跑完会在这个话题里说结果：回复里说「已经开始了，跑完告诉你」，不要编结果，也不要说「已经做好了」。
+  - 想定时反复做，还是用 assign 动作（按钮）；没有合适的技能，用 do 动作交代一件事。
 
 回答要求：
 - 只根据「此刻的情况」和工具查到的事实说话；没有的数据就说还没有，别编数字。
@@ -133,10 +139,28 @@ export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通�
 - 打开页面：{"kind": "open", "page": "today", "label": "去处理"}
 字段名必须是 kind（不是 type）。回复里说「点下面的按钮」时，action 一定不能是 null。`;
 
+export interface SkillParam {
+  name: string;
+  title?: string;
+  example?: string | null;
+  default?: string | null;
+  required?: boolean;
+}
+
+/** A skill as the model sees it: 「抖音搜视频=mine.x（参数 keyword 搜什么 例：猫咪；手机上跑，不用账号）」. */
+export function skillLine(k: ChatRequest["skills"][number]): string {
+  const ps = (k.params ?? []).map((p) => {
+    const bits = [p.name, p.title, p.required === false || p.default ? "可不填" : "", p.example ? `例：${p.example}` : "", p.default ? `默认 ${p.default}` : ""].filter(Boolean);
+    return bits.join(" ");
+  });
+  const notes = [ps.length ? `参数 ${ps.join("；")}` : "", k.mine ? "手机上跑，不用账号" : ""].filter(Boolean);
+  return `${k.title}=${k.id}${notes.length ? `（${notes.join("；")}）` : ""}`;
+}
+
 /** The facts for this message: the app's situation, what can be picked, mentions, attachments. */
 export function contextLines(r: ChatRequest): string[] {
   const lines = ["此刻的情况：", r.context.trim() || "（还没有数据）", ""];
-  lines.push("可用技能：" + (r.skills.map((s) => `${s.title}=${s.id}`).join("，") || "无"));
+  lines.push("可用技能：" + (r.skills.map(skillLine).join("，") || "无"));
   lines.push("账号：" + (r.accounts.map((a) => `${a.handle}=${a.id}`).join("，") || "无"));
   lines.push("手机：" + ((r.phones ?? []).map((p) => `${p.name}=${p.id}`).join("，") || "无"));
   if (r.mentions?.length) {
@@ -333,10 +357,10 @@ const PROMISES: { re: RegExp; note: string }[] = [
   { re: /下次\s*(我|Loop)\s*(帮你|会|再)?\s*(对比|比较|看看|留意)/, note: "下次再做的事我记不住要去做，到时候跟我说一声就行" },
 ];
 
-export function guardPromises(text: string, action?: { kind: string } | null): string {
+export function guardPromises(text: string, action?: { kind: string } | null, reports = false): string {
   const notes: string[] = [];
-  // A task card on the phone does tell the user how it went, in this topic.
-  const rules = action?.kind === "do" ? PROMISES.slice(1) : PROMISES;
+  // A task card on the phone, or a skill run started this turn, does tell the user how it went.
+  const rules = action?.kind === "do" || reports ? PROMISES.slice(1) : PROMISES;
   // Sentences end at 。！？ or a line break; keep the ending with the sentence.
   const parts = text.split(/(?<=[。！？!?\n])/);
   const kept = parts.filter((p) => {
@@ -432,7 +456,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const u = res.totalUsage ?? res.usage;
   const usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedTokens: u.inputTokenDetails?.cacheReadTokens };
   let answer = ensureAction(checkAction(parseChat(res.text || ""), req), req);
-  answer = { ...answer, text: guardPromises(answer.text, answer.action) };
+  answer = { ...answer, text: guardPromises(answer.text, answer.action, !!turn.reports) };
   if (!answer.text.trim()) {
     // Ran out of steps (or said nothing after its tools): still say what happened.
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
@@ -605,7 +629,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const parsed = Answer.safeParse({ text: res.text, action: normalizeAction(proposed), title });
   let answer: ChatAnswer = parsed.success ? parsed.data : { text: res.text, action: null, title };
   answer = ensureAction(checkAction(answer, req), req);
-  answer = { ...answer, text: guardPromises(answer.text, answer.action) };
+  answer = { ...answer, text: guardPromises(answer.text, answer.action, !!turn.reports) };
   if (!answer.text.trim()) {
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
   }

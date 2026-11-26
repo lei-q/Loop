@@ -438,6 +438,8 @@ title: 4–10 个字的名字
 app: <包名>
 version: 1
 budget: { steps: 60, vision_calls: 6 }
+params:             # 下次会换的值（搜什么、发给谁、发什么、看几个）：写成参数，步骤里用 {name}
+  - { name: keyword, title: "搜什么", example: "这次的值" }
 commits:            # 只有用到发送 / 发布 / 关注 / 点赞 / 评论这类收不回的按钮时才写；每种一个
   publish: { button: { text: 发布 } }
 popups:             # 不一定每次都出现的弹窗（权限、提示、广告、新版本）：出现就点掉，没出现也不影响
@@ -466,6 +468,11 @@ steps 可用：
 在当时的屏幕上验证过、能选中它和同类元素（listMatches 个）的选择器。列表（foreach 的 items）优先原样用 listSelector，别凭空猜文字或描述。
 读数据：详情页上的数字，按走过的步骤里屏幕上实际出现的文字或描述来定位（如 near: { label: 赞 } 或 desc_contains）。as: count 会从「点赞 225」这类文字里取出数字；
 可能读不到的（比如 0 赞时只显示「赞」）加 optional: true，别让整个技能因为它失败。
+参数：这件事里下次很可能换掉的值（搜索词、联系人、要输入的文字、要读几个），写进 params，步骤里用 {name}（input 的 text、选择器的 text 都可以），这次的值写在 example 里。
+- name 用英文小写和下划线（keyword、contact、message、count），title 用用户的话（「搜什么」「发给谁」）。
+- 不会变的（App 里的按钮、固定的页面名）不要做成参数；没有会变的值就不写 params。
+- 用了参数，步骤里就不要再直接写这次的值；能不填的参数写 required: false 或给 default。
+- title 也按参数写成通用的名字（「抖音搜视频」，不是「抖音搜猫咪」）。
 只输出一个 JSON 对象：{"title": "...", "yaml": "..."}`;
 
 export function buildErrandSkillPrompt(r: ErrandSkillRequest): string {

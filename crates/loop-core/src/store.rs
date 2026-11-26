@@ -25,6 +25,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0013_errand", include_str!("migrations/0013_errand.sql")),
     ("0014_phone_state", include_str!("migrations/0014_phone_state.sql")),
     ("0015_memory_scope", include_str!("migrations/0015_memory_scope.sql")),
+    ("0016_run_params", include_str!("migrations/0016_run_params.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

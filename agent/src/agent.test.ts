@@ -1115,3 +1115,38 @@ describe("App 经验库", () => {
     expect(p).toContain("[mem_1] com.android.settings：搜索更快");
   });
 });
+
+import { skillLine } from "./chat";
+
+describe("跑一次技能 (run_skill)", () => {
+  test("a skill line tells the model its params and whether it needs an account", () => {
+    expect(skillLine({ id: "xhs.warmup", title: "养号" })).toBe("养号=xhs.warmup");
+    const l = skillLine({ id: "mine.s", title: "抖音搜视频", mine: true, params: [{ name: "keyword", title: "搜什么", example: "猫咪", required: true }, { name: "count", title: "看几个", default: "3", required: false }] });
+    expect(l).toBe("抖音搜视频=mine.s（参数 keyword 搜什么 例：猫咪；count 看几个 可不填 默认 3；手机上跑，不用账号）");
+  });
+
+  test("the tool passes the topic along and marks the turn as one that reports back", async () => {
+    const turn: any = { steps: [], changes: [] };
+    const calls: any[] = [];
+    const tools: any = loopTools(turn, async (n, a) => { calls.push([n, a]); return { ok: true, runId: "run_1" }; }, (w) => w, { threadId: "thr9" });
+    const r = await tools.run_skill.execute({ skill: "mine.s", params: { keyword: "猫咪" } });
+    expect(r.runId).toBe("run_1");
+    expect(calls[0]).toEqual(["run_skill", { skill: "mine.s", params: { keyword: "猫咪" }, _thread: "thr9" }]);
+    expect(turn.steps).toEqual(["跑一次 mine.s"]);
+    expect(turn.reports).toBe(true);
+  });
+
+  test("a refused run (missing param) goes back to the model as an error and reports nothing", async () => {
+    const turn: any = { steps: [], changes: [] };
+    const tools: any = loopTools(turn, async () => { throw new Error("「抖音搜视频」还缺参数：搜什么（keyword）"); });
+    const r = await tools.run_skill.execute({ skill: "mine.s" });
+    expect(r.error).toContain("还缺参数");
+    expect(turn.reports).toBeUndefined();
+  });
+
+  test("「跑完通知你」survives the promise filter only when a run was really started", () => {
+    const t = "已经开始搜了。跑完我会通知你结果。";
+    expect(guardPromises(t, null, true)).toBe(t);
+    expect(guardPromises(t, null, false)).toContain("提醒这类事我现在还做不到");
+  });
+});

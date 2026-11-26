@@ -99,6 +99,8 @@ struct QueuedRun {
     trust: Trust,
     params: Value,
     manual: bool,
+    /// The 对话 topic that asked for this run: told how it went.
+    thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -216,10 +218,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         if let Some(s) = self.skills.lock().unwrap().get(id) {
             return Ok(s.clone());
         }
-        // `xhs.read_stats` -> skills/xhs/read_stats.yaml
-        let (app, name) = id.split_once('.').unwrap_or(("", id));
-        // 示范的技能 (`mine.*`) live in the user's own folder, the rest come with the app.
-        let path = crate::teach::user_skill_path(id).unwrap_or_else(|| self.cfg.skills_dir.join(app).join(format!("{name}.yaml")));
+        let path = skill_path(&self.cfg.skills_dir, id);
         let skill = Arc::new(Skill::load(&path).with_context(|| format!("load skill {id}"))?);
         if skill.id != id {
             anyhow::bail!("skill file {} declares id {} (expected {id})", path.display(), skill.id);
@@ -368,7 +367,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .store
             .conn()
             .query_row(
-                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual
+                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual, r.params, r.thread_id
                  FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
                  WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
                    AND (a.status IS NULL OR a.status != 'paused') AND a.removed_at IS NULL AND r.held = 0
@@ -384,12 +383,15 @@ impl<A: Agent + 'static> Orchestrator<A> {
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, i64>(7)? == 1,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
                     ))
                 },
             )
             .optional()?;
-        Ok(row.map(|(id, account_id, skill_id, priority, cp, trust, params, manual)| QueuedRun {
+        Ok(row.map(|(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id)| QueuedRun {
             manual,
+            thread_id,
             id,
             phone_id: phone_id.into(),
             account_id,
@@ -397,7 +399,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             priority,
             checkpoint: cp.and_then(|c| serde_json::from_str(&c).ok()),
             trust: serde_json::from_value(json!(trust)).unwrap_or_default(),
-            params: serde_json::from_str(&params).unwrap_or(json!({})),
+            params: merge_params(serde_json::from_str(&params).unwrap_or(json!({})), own.and_then(|o| serde_json::from_str(&o).ok())),
         }))
     }
 
@@ -475,10 +477,24 @@ impl<A: Agent + 'static> Orchestrator<A> {
         let device = (self.phones)(&phone.endpoint);
         let gw = Gateway::new(device, self.takeover(&phone.id), skill.commit_buttons(), extra_human_only(&skill));
         let log = RunLog::resume(&self.store, &run.id, self.cfg.runs_dir.as_deref())?;
+        // The skill's declared params: the run's / job's values over the defaults. Anything
+        // else in the job's params (older jobs keep settings there) is passed through as is.
         let mut vars = std::collections::BTreeMap::new();
         if let Value::Object(m) = &run.params {
             for (k, v) in m {
                 vars.insert(k.clone(), v.clone());
+            }
+        }
+        if !skill.params.is_empty() {
+            let declared: serde_json::Map<String, Value> = vars.iter().filter(|(k, _)| skill.params.iter().any(|p| &p.name == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+            match skill.bind(&Value::Object(declared)) {
+                Ok(bound) => vars.extend(bound),
+                Err(e) => {
+                    let reason = format!("{e:#}");
+                    self.store.conn().execute("UPDATE run SET status='failed', error=?2, ended_at=?3 WHERE id=?1", params![run.id, reason, now_ms()])?;
+                    self.tell_thread(run, &skill, &Outcome::Failed { step: "params".into(), reason });
+                    return Ok(());
+                }
             }
         }
         self.emit("start", Some(&run.id), &phone.id, &run.skill_id);
@@ -492,7 +508,19 @@ impl<A: Agent + 'static> Orchestrator<A> {
             ..Default::default()
         };
         let outcome = Runtime::new(&gw, self.agent.as_ref(), log, &skill, opts).run().await;
+        self.tell_thread(run, &skill, &outcome);
         self.after(run, &outcome)
+    }
+
+    /// A run started from 对话: say in its topic how it went (once it is over or waits for the user).
+    fn tell_thread(&self, run: &QueuedRun, skill: &Skill, outcome: &Outcome) {
+        let Some(thread) = &run.thread_id else { return };
+        let Some(text) = outcome_text(skill, outcome) else { return };
+        let action = json!({ "kind": "skill_run", "runId": run.id, "skillId": run.skill_id, "phoneId": run.phone_id });
+        if let Err(e) = crate::chat::add_message(&self.store, thread, "loop", &text, &action) {
+            log::warn!("run {}: could not tell its topic: {e:#}", run.id);
+        }
+        self.emit("told", Some(&run.id), &run.phone_id, thread.clone());
     }
 
     fn after(&self, run: &QueuedRun, outcome: &Outcome) -> Result<()> {
@@ -570,12 +598,13 @@ impl<A: Agent + 'static> Orchestrator<A> {
             self.emit("paused", Some(&run.id), &run.phone_id, format!("account {acc} paused after {streak} failures"));
             return Ok(());
         }
-        if attempt < MAX_ATTEMPTS {
+        // Started from 对话: the user was just told it failed and can say what to do; no quiet retry.
+        if attempt < MAX_ATTEMPTS && run.thread_id.is_none() {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(
-                "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, attempt, manual)
-                 SELECT ?1, job_id, account_id, phone_id, skill_id, skill_version, priority, 'queued', ?2, attempt + 1, manual FROM run WHERE id=?3",
+                "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, attempt, manual, params)
+                 SELECT ?1, job_id, account_id, phone_id, skill_id, skill_version, priority, 'queued', ?2, attempt + 1, manual, params FROM run WHERE id=?3",
                 params![id, now_ms() + delay, run.id],
             )?;
             self.emit("retry", Some(&id), &run.phone_id, format!("attempt {} in {}s", attempt + 1, delay / 1000));
@@ -656,6 +685,75 @@ impl<A: Agent + 'static> Orchestrator<A> {
 }
 
 /// Make sure a job for (account, skill) exists; returns its id.
+/// A job's params with a run's own on top.
+fn merge_params(job: Value, own: Option<Value>) -> Value {
+    match (job, own) {
+        (Value::Object(mut j), Some(Value::Object(o))) => {
+            j.extend(o);
+            Value::Object(j)
+        }
+        (j, None) => j,
+        (_, Some(o)) => o,
+    }
+}
+
+/// What a finished run started from 对话 tells its topic. `None`: nothing to say yet (it gave
+/// the phone to something more urgent, or was taken over, and will go on).
+pub fn outcome_text(skill: &Skill, outcome: &Outcome) -> Option<String> {
+    let title = if skill.title.is_empty() { skill.id.as_str() } else { skill.title.as_str() };
+    match outcome {
+        Outcome::Done { result } => {
+            let body = result_lines(result);
+            Some(if body.is_empty() { format!("「{title}」跑完了。") } else { format!("「{title}」跑完了：\n{body}") })
+        }
+        Outcome::Failed { reason, .. } => Some(format!("「{title}」没跑成：{reason}")),
+        Outcome::Waiting { reason, .. } => Some(format!("「{title}」停下来等你：{reason}（在「今天 → 需要你」里处理）")),
+        Outcome::Yielded { .. } | Outcome::Interrupted => None,
+    }
+}
+
+/// A skill's result for the user: one line per field, lists shortened.
+fn result_lines(v: &Value) -> String {
+    fn one(v: &Value) -> String {
+        match v {
+            Value::String(s) => s.clone(),
+            Value::Array(a) => {
+                let items: Vec<String> = a.iter().take(10).map(one).collect();
+                let more = if a.len() > 10 { format!(" 等 {} 项", a.len()) } else { String::new() };
+                format!("{}{more}", items.join("；"))
+            }
+            Value::Object(m) => m.iter().map(|(k, v)| format!("{k}: {}", one(v))).collect::<Vec<_>>().join("，"),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        }
+    }
+    match v {
+        Value::Object(m) => m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| format!("- {k}：{}", one(v))).collect::<Vec<_>>().join("\n"),
+        Value::Null => String::new(),
+        other => one(other),
+    }
+}
+
+/// Where a skill's file is: 示范的 / 存下来的 (`mine.*`) in the user's folder, the rest in `dir`
+/// (`xhs.read_stats` → `<dir>/xhs/read_stats.yaml`).
+pub fn skill_path(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
+    let (app, name) = id.split_once('.').unwrap_or(("", id));
+    crate::teach::user_skill_path(id).unwrap_or_else(|| dir.join(app).join(format!("{name}.yaml")))
+}
+
+/// 跑一次 from 对话: a run of `skill` on a phone now, with values for its params, telling
+/// `thread_id` how it went. Missing or unknown params are refused here, before anything runs.
+pub fn queue_once(store: &Store, skill: &Skill, phone_id: &str, account_id: Option<&str>, params: &Value, thread_id: Option<&str>) -> Result<String> {
+    let bound = skill.bind(params)?;
+    let id = new_id("run");
+    store.conn().execute(
+        "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, manual, params, thread_id)
+         VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, 1, ?8, ?9)",
+        params![id, account_id, phone_id, skill.id, skill.version, default_priority(&skill.id), now_ms(), serde_json::to_string(&bound)?, thread_id],
+    )?;
+    Ok(id)
+}
+
 pub fn ensure_job(store: &Store, account_id: &str, skill_id: &str, schedule: &str, priority: i64, trust: Trust) -> Result<String> {
     Schedule::parse(schedule)?;
     let c = store.conn();

@@ -1227,6 +1227,11 @@ pub async fn draft_skill<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gate
                 continue;
             }
         };
+        if let Err(why) = check_params(&skill, &yaml) {
+            log::warn!("errand skill draft {attempt}: params: {why}");
+            previous = Some((yaml, why));
+            continue;
+        }
         if skill.commits.is_empty() {
             if let Err(why) = trial(store, agent, gw, &e, &skill).await? {
                 log::warn!("errand skill draft {attempt} failed its trial: {why}");
@@ -1247,7 +1252,9 @@ pub async fn draft_skill<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gate
 async fn trial<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gateway<P>, e: &Errand, skill: &Skill) -> Result<std::result::Result<(), String>> {
     use crate::runtime::{Outcome, RunOptions, Runtime};
     let log = RunLog::start(store, NewRun { phone_id: &e.phone_id, account_id: None, job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 }, None)?;
-    let opts = RunOptions { phone_id: e.phone_id.clone(), ..Default::default() };
+    // A skill with params is tried with this errand's values (its examples).
+    let vars = skill.bind(&skill.examples()).map_err(|x| anyhow!("{x:#}"))?;
+    let opts = RunOptions { phone_id: e.phone_id.clone(), vars, ..Default::default() };
     let out = Runtime::new(gw, agent, log, skill, opts).run().await;
     let screen = || async {
         match gw.observe(ObserveMode::Tree).await {
@@ -1262,6 +1269,31 @@ async fn trial<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gateway<P>, e:
         Outcome::Waiting { reason, .. } => Err(format!("试跑遇到要用户处理的页面：{reason}")),
         Outcome::Interrupted | Outcome::Yielded { .. } => Err("试跑被打断了".into()),
     })
+}
+
+/// A drafted skill's params make sense: each is used in the steps as `{name}`, can be tried
+/// (has an example or a default), and this run's value isn't still written into the steps.
+/// `Err` says what to fix, for the next draft.
+fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(), String> {
+    // The steps part only: the params block itself holds the examples.
+    let steps = yaml.find("\nsteps:").map(|i| &yaml[i..]).unwrap_or(yaml);
+    let mut why = vec![];
+    for p in &skill.params {
+        let used = format!("{{{}}}", p.name);
+        if !steps.contains(&used) {
+            why.push(format!("参数 {} 在步骤里没用到：要用的地方写 {used}，用不到就删掉这个参数", p.name));
+        }
+        if p.example.is_none() && p.default.is_none() {
+            why.push(format!("参数 {} 没写 example：写上这次的值，试跑要用", p.name));
+        }
+        if let Some(x) = p.example.as_deref().filter(|x| x.chars().count() >= 2) {
+            let bare = steps.replace(&used, "");
+            if bare.contains(x) {
+                why.push(format!("步骤里还直接写着这次的值「{x}」：换成 {used}"));
+            }
+        }
+    }
+    if why.is_empty() { Ok(()) } else { Err(why.join("；")) }
 }
 
 /// A result whose lists are all empty: the skill ran but found nothing.
