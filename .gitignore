@@ -45,3 +45,6 @@ soak/
 soak.db*
 dist-local/
 public/t.txt
+
+# Phone eval runs (reports are copied into doc when they matter)
+eval/phone/runs/

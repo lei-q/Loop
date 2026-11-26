@@ -403,6 +403,19 @@ impl Device {
     }
 }
 
+/// Packages in `cmd package query-activities --brief` output (`com.android.settings/.Settings`).
+pub fn parse_launcher_activities(out: &str) -> Vec<String> {
+    let mut v: Vec<String> = vec![];
+    for l in out.lines() {
+        if let Some((p, _)) = l.trim().split_once('/') {
+            if check_package(p).is_ok() && !v.iter().any(|x| x == p) {
+                v.push(p.to_string());
+            }
+        }
+    }
+    v
+}
+
 /// One posted notification.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -557,6 +570,12 @@ mod tests {
     fn parses_wm_size_prefers_override() {
         assert_eq!(parse_wm_size("Physical size: 1080x2400"), Some((1080, 2400)));
         assert_eq!(parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"), Some((720, 1600)));
+    }
+
+    #[test]
+    fn parses_launcher_activities() {
+        let out = "3 activities found:\n  Priority: 0\ncom.android.settings/.Settings\ncom.android.deskclock/.DeskClock\ncom.android.settings/.Other\nnot a line\n";
+        assert_eq!(parse_launcher_activities(out), vec!["com.android.settings", "com.android.deskclock"]);
     }
 
     #[test]
@@ -727,6 +746,19 @@ impl Device {
             })
             .collect();
         v.sort_by(|a, b| a.package.cmp(&b.package));
+        Ok(v)
+    }
+
+    /// Packages that open from the home screen: the user's own apps first, then system apps
+    /// with an icon (Settings, Clock, Contacts…), so a model can launch them by package.
+    pub async fn openable_apps(&self) -> Result<Vec<String>> {
+        let mut v: Vec<String> = self.user_apps().await.map(|a| a.into_iter().map(|x| x.package).collect()).unwrap_or_default();
+        let out = self.shell("cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null").await.unwrap_or_default();
+        for p in parse_launcher_activities(&out) {
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
         Ok(v)
     }
 

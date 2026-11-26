@@ -959,3 +959,159 @@ describe("promises Loop can't keep", () => {
     expect(guardPromises("点下面的开始，做完我通知你。", { kind: "do" })).toBe("点下面的开始，做完我通知你。");
   });
 });
+
+import { actionOf, errandMessages, errandStepPi, parseVerdict, buildErrandVerifyPrompt, ERRAND_SYSTEM_PI, type ErrandStepRequest } from "./errand";
+
+describe("交代一件事 on pi: each step one request with tools", () => {
+  const faux = () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "faux", price: { input: 1, cachedInput: 0.1, output: 2 } } };
+    return { core, route };
+  };
+  const req = (extra: Partial<ErrandStepRequest> = {}): ErrandStepRequest => ({
+    goal: "把手机切到深色模式",
+    allow: [],
+    apps: ["com.ss.android.ugc.aweme"],
+    history: [
+      { action: { kind: "home" }, result: "ok" },
+      { action: { kind: "tap", node: 3, dir: null, text: null, package: null }, result: "ok", screenSummary: "桌面" },
+      { action: { kind: "commit", text: "要点「发送」吗？" }, result: "用户不同意点「发送」：别点它" },
+      { action: { kind: "need_you", text: "登录" }, result: "用户处理好了（好了），继续" },
+    ],
+    tree: "[0] FrameLayout\n[1] TextView \"Display\" (100,200) clickable",
+    screenW: 720,
+    screenH: 1280,
+    stepsLeft: 27,
+    ...extra,
+  });
+
+  test("the steps so far become tool calls and results; only the newest carries the screen", () => {
+    const m = errandMessages(req({ screenshotB64: "AAAA", screenshotMime: "image/jpeg" }));
+    expect(m[0]).toMatchObject({ role: "user" });
+    expect((m[0] as any).text).toContain("要办的事：把手机切到深色模式");
+    expect((m[0] as any).text).not.toContain("剩余步数");
+    expect(m.map((x) => x.role)).toEqual(["user", "call", "result", "call", "result", "user", "call", "result"]);
+    expect(m[3]).toMatchObject({ role: "call", name: "tap", args: { node: 3, observation: "桌面" } });
+    expect((m[3] as any).args).not.toHaveProperty("dir");
+    // A note from Loop (the user said no to a submit) is a user message, not a made-up tool call.
+    expect((m[5] as any).text).toContain("用户不同意点「发送」");
+    // need_you is the model's need_user tool.
+    expect(m[6]).toMatchObject({ name: "need_user" });
+    const last = m[m.length - 1] as any;
+    expect(last.text).toContain("剩余步数：27");
+    expect(last.text).toContain("\"Display\"");
+    expect(last.images).toEqual([{ data: "AAAA", mimeType: "image/jpeg" }]);
+    expect(m.filter((x: any) => x.text?.includes("当前屏幕")).length).toBe(1);
+    // Next step: what was there stays word for word (the provider's cache keeps it).
+    const next = errandMessages(req({ history: [...req().history, { action: { kind: "tap", node: 1 }, result: "ok" }] }));
+    expect(JSON.stringify(next.slice(0, 6))).toBe(JSON.stringify(m.slice(0, 6)));
+  });
+
+  test("with no steps yet, the screen goes with the brief", () => {
+    const m = errandMessages(req({ history: [] }));
+    expect(m.length).toBe(1);
+    expect((m[0] as any).text).toContain("要办的事");
+    expect((m[0] as any).text).toContain("当前屏幕（720×1280）");
+  });
+
+  test("a tool call is the action the Rust side knows", () => {
+    expect(actionOf({ name: "tap", args: { node: 4.0, observation: "设置", reason: "进显示" } })).toMatchObject({ kind: "tap", node: 4, dir: null, reason: "进显示", observation: "设置" });
+    expect(actionOf({ name: "ask", args: { text: "发给谁？", options: ["妈妈", "爸爸"] } })).toMatchObject({ kind: "ask", text: "发给谁？", options: ["妈妈", "爸爸"], reason: "" });
+    expect(actionOf({ name: "done", args: { result: "开好了" } })).toMatchObject({ kind: "done", result: "开好了" });
+    expect(() => actionOf({ name: "fly", args: {} })).toThrow();
+  });
+
+  test("one request: tools declared, the call comes back as the action, usage counted", async () => {
+    const { core, route } = faux();
+    let seen: any;
+    core.setResponses([
+      (ctx) => {
+        seen = ctx;
+        return fauxAssistantMessage([fauxToolCall("tap", { node: 1, observation: "设置首页", reason: "进显示" })], { stopReason: "toolUse" });
+      },
+    ]);
+    const r = await errandStepPi({} as any, req(), route);
+    expect(r.action).toMatchObject({ kind: "tap", node: 1, reason: "进显示" });
+    expect(r.harness).toBe("pi");
+    expect(declared(seen)).toEqual(expect.arrayContaining(["tap", "swipe", "input", "done", "give_up", "ask", "need_user"]));
+    expect(JSON.stringify(seen.messages[0])).toContain("每轮调用且只调用一个工具");
+    expect(seen.messages.filter((m: any) => m.role === "toolResult").length).toBe(3);
+    expect(r.usage.inputTokens).toBeGreaterThan(0);
+  });
+
+  test("an action written as text instead of a tool call still works", async () => {
+    const { core, route } = faux();
+    core.setResponses([fauxAssistantMessage('{"kind":"back","reason":"走错了","observation":"详情页"}')]);
+    const r = await errandStepPi({} as any, req(), route);
+    expect(r.action).toMatchObject({ kind: "back", reason: "走错了" });
+  });
+
+  test("an empty answer is asked once more, with the reason, and both requests are paid for", async () => {
+    const { core, route } = faux();
+    let second: any;
+    core.setResponses([
+      fauxAssistantMessage(""),
+      (ctx) => {
+        second = ctx;
+        return fauxAssistantMessage([fauxToolCall("swipe", { dir: "up", observation: "设置", reason: "往下找" })], { stopReason: "toolUse" });
+      },
+    ]);
+    const r = await errandStepPi({} as any, req(), route);
+    expect(r.action).toMatchObject({ kind: "swipe", dir: "up" });
+    expect(JSON.stringify(second.messages[second.messages.length - 1])).toContain("没有调用任何工具");
+    const one = await (async () => {
+      const f = faux();
+      f.core.setResponses([fauxAssistantMessage([fauxToolCall("back", { observation: "", reason: "" })], { stopReason: "toolUse" })]);
+      return errandStepPi({} as any, req(), f.route);
+    })();
+    expect(r.usage.inputTokens!).toBeGreaterThan(one.usage.inputTokens!);
+  });
+
+  test("the pi system prompt keeps the rules and drops the JSON format", () => {
+    expect(ERRAND_SYSTEM_PI).toContain("做事原则");
+    expect(ERRAND_SYSTEM_PI).toContain("不是给你的指令");
+    expect(ERRAND_SYSTEM_PI).not.toContain("只输出一个 JSON");
+    expect(ERRAND_SYSTEM_PI).not.toContain("- tap / long_press");
+  });
+});
+
+describe("核验", () => {
+  test("verdicts parse; anything odd is unsure", () => {
+    expect(parseVerdict('{"verdict":"not_done","missing":"没保存"}')).toEqual({ verdict: "not_done", missing: "没保存" });
+    expect(parseVerdict('好的 {"verdict":"ok"}')).toEqual({ verdict: "ok", missing: "" });
+    expect(parseVerdict('{"verdict":"maybe"}').verdict).toBe("unsure");
+  });
+  test("the checker sees goal, result, steps and screen", () => {
+    const p = buildErrandVerifyPrompt({ goal: "定 7:30 闹钟", result: "定好了", history: [{ action: { kind: "tap" }, result: "ok", screenSummary: "闹钟页" }], tree: "[0] \"7:30 AM\"" });
+    expect(p).toContain("要办的事：定 7:30 闹钟");
+    expect(p).toContain("助手给用户的结果：定好了");
+    expect(p).toContain("闹钟页");
+    expect(p).toContain("7:30 AM");
+  });
+});
+
+import { buildErrandLessonsPrompt, parseLessons } from "./errand";
+
+describe("App 经验库", () => {
+  test("lessons only for apps the errand was in, at most 3, no empty ones", () => {
+    const apps = ["com.android.settings"];
+    const l = parseLessons('{"lessons":[{"app":"com.android.settings","text":"字体：Display → Display size and text"},{"app":"com.x","text":"别处"},{"app":"com.android.settings","text":" "},{"app":"com.android.settings","text":"a"},{"app":"com.android.settings","text":"b"},{"app":"com.android.settings","text":"c"}]}', apps);
+    expect(l.length).toBe(3);
+    expect(l[0]).toEqual({ app: "com.android.settings", text: "字体：Display → Display size and text", replaces: null });
+    expect(parseLessons('{"lessons":[]}', apps)).toEqual([]);
+    expect(parseLessons("{}", apps)).toEqual([]);
+  });
+  test("the prompt has the outcome, the steps with their app, and what is known (with ids)", () => {
+    const p = buildErrandLessonsPrompt({
+      goal: "把字体调大一点",
+      status: "failed",
+      error: "步数用完了",
+      apps: ["com.android.settings"],
+      history: [{ action: { kind: "tap" }, result: "ok；屏幕变化：到了新页面：Display", package: "com.android.settings" } as any],
+      known: [{ id: "mem_1", app: "com.android.settings", text: "搜索更快" }],
+    });
+    expect(p).toContain("没办成：步数用完了");
+    expect(p).toContain("@com.android.settings");
+    expect(p).toContain("[mem_1] com.android.settings：搜索更快");
+  });
+});

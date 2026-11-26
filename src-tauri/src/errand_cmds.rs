@@ -104,13 +104,14 @@ fn refresh(app: &AppHandle, s: &loop_core::Store, id: &str) {
     }
 }
 
-/// Packages of the apps the user installed, so the model can open them by name.
+/// Packages of the apps that open from the home screen (the user's own first), so the model can
+/// open them by name.
 async fn installed_apps(engine: &Engine, phone: &str) -> Vec<String> {
     let Some(serial) = loop_core::view::phones(&engine.store).ok().and_then(|v| v.into_iter().find(|p| p.id == phone)).map(|p| p.serial) else {
         return vec![];
     };
-    match loop_device::device::Device::new(serial, engine.mirrors.clone()).user_apps().await {
-        Ok(v) => v.into_iter().map(|a| a.package).collect(),
+    match loop_device::device::Device::new(serial, engine.mirrors.clone()).openable_apps().await {
+        Ok(v) => v,
         Err(err) => {
             log::debug!("user apps: {err:#}");
             vec![]

@@ -11,6 +11,10 @@ use std::collections::VecDeque;
 struct Script {
     steps: Mutex<VecDeque<Value>>,
     drafts: Mutex<VecDeque<Value>>,
+    /// Answers to `errand_verify`; none left: the checker is not there (an error).
+    verdicts: Mutex<VecDeque<Value>>,
+    /// Answers to `errand_lessons`.
+    lessons: Mutex<VecDeque<Value>>,
     calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -37,6 +41,8 @@ impl Agent for Script {
                 Some(d) if d == json!("fail") => return Box::pin(async { Err(anyhow!("模型这次没有返回内容（输出太长被截断）")) }),
                 d => d,
             },
+            "errand_lessons" => self.lessons.lock().unwrap().pop_front().map(|l| json!({ "lessons": l, "costCny": 0.002, "model": "m" })),
+            "errand_verify" => self.verdicts.lock().unwrap().pop_front().map(|v| json!({ "verdict": v, "missing": "开关还是关着的", "costCny": 0.001, "model": "m" })),
             _ => None,
         };
         Box::pin(async move { out.ok_or_else(|| anyhow!("script ran out")) })
@@ -50,7 +56,7 @@ fn step(kind: &str, extra: Value) -> Value {
 }
 
 fn opts() -> Opts {
-    Opts { max_steps: 20, wait_user: Duration::from_secs(3), settle: Duration::from_millis(1), launch_wait: Duration::from_millis(1), apps: vec![] }
+    Opts { max_steps: 20, wait_user: Duration::from_secs(3), settle: Duration::from_millis(1), launch_wait: Duration::from_millis(1), apps: vec![], verify: false, learn: false }
 }
 
 struct Env {
@@ -370,4 +376,178 @@ fn feed_cards_get_a_list_selector_that_skips_small_rows() {
     assert_eq!(n, 2, "both cards, not the rows: {sel:?}");
     assert!(sel.find_all(&tree).iter().all(|m| m.bounds.height() >= 900));
     assert_eq!(crate::selector::inner_text(&tree, first_card).as_deref(), Some("上海！小众秋日公园"));
+}
+
+#[tokio::test]
+async fn a_done_the_checker_does_not_believe_goes_on() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let agent = Script::new(&[step("done", json!({ "result": "开好了" })), step("tap", json!({ "node": 1 })), step("done", json!({ "result": "这次真开好了" }))]);
+    agent.verdicts.lock().unwrap().extend([json!("not_done"), json!("ok")]);
+    let e = run(&env.store, &agent, &g, &id, &Opts { verify: true, ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert_eq!(e.result.as_deref(), Some("这次真开好了"));
+    // The model was told why, and went on.
+    let sent_back = e.history.iter().find(|h| h["result"].as_str().unwrap_or("").starts_with("核验没通过")).expect("sent back");
+    assert!(sent_back["result"].as_str().unwrap().contains("开关还是关着的"));
+    assert!(e.steps.iter().any(|s| s == "核验：开关还是关着的"), "{:?}", e.steps);
+    let calls = agent.calls.lock().unwrap();
+    let verify: Vec<_> = calls.iter().filter(|c| c.0 == "errand_verify").collect();
+    assert_eq!(verify.len(), 2);
+    assert_eq!(verify[0].1["result"], "开好了");
+    assert!(verify[0].1["tree"].as_str().unwrap().contains("搜索"), "the checker sees the screen");
+    assert!((e.cost_cny - 0.032).abs() < 1e-9, "steps and checks are both paid for: {}", e.cost_cny);
+}
+
+#[tokio::test]
+async fn the_checker_only_gets_so_many_tries_and_its_failure_does_not_block() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let agent = Script::new(&[step("done", json!({ "result": "一" })), step("done", json!({ "result": "二" })), step("done", json!({ "result": "三" }))]);
+    agent.verdicts.lock().unwrap().extend([json!("not_done"), json!("not_done"), json!("not_done")]);
+    let e = run(&env.store, &agent, &g, &id, &Opts { verify: true, ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert_eq!(e.result.as_deref(), Some("三"), "after {VERIFY_TRIES} send-backs the answer is taken");
+    assert_eq!(agent.calls.lock().unwrap().iter().filter(|c| c.0 == "errand_verify").count(), VERIFY_TRIES as usize);
+
+    // No checker at all (the call fails): the done stands.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &Opts { verify: true, ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+}
+
+#[tokio::test]
+async fn each_step_says_what_it_changed_on_the_screen() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home(), home(), screen(&[("搜索", "", [800, 100, 1000, 200], true), ("首页", "", [0, 1800, 200, 1900], true), ("最近搜过", "", [0, 300, 1000, 400], false)])]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let tap = e.history.iter().find(|h| h["action"]["kind"] == "tap").unwrap();
+    assert_eq!(tap["result"], "ok；屏幕变化：新出现：最近搜过", "{tap}");
+    // The model saw it on the next step.
+    let calls = agent.calls.lock().unwrap();
+    let seen = calls.iter().filter(|c| c.0 == "errand_step").nth(1).unwrap();
+    assert!(seen.1["history"].to_string().contains("新出现：最近搜过"));
+}
+
+fn form(text: &str, focused: bool) -> String {
+    format!(
+        r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="com.android.contacts" content-desc="" bounds="[0,0][1080,1920]"><node text="{text}" class="android.widget.EditText" package="com.android.contacts" content-desc="" clickable="true" focused="{focused}" bounds="[0,300][1080,420]" /><node text="Email" class="android.widget.TextView" package="com.android.contacts" content-desc="" bounds="[0,500][1080,600]" /></node></hierarchy>"#
+    )
+}
+
+#[tokio::test]
+async fn typing_replaces_what_the_box_held_and_swipes_miss_the_keyboard() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[form("王五by", true)]);
+    let agent = Script::new(&[step("input", json!({ "node": 1, "text": "王五" })), step("swipe", json!({ "dir": "up" })), step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    let keys: Vec<i32> = acts.iter().filter_map(|a| if let Action::Key { code } = a { Some(*code) } else { None }).collect();
+    assert_eq!(keys, vec![KEY_MOVE_END, KEY_DEL, KEY_DEL, KEY_DEL, KEY_DEL], "end, then one delete per character of「王五by」");
+    let at = acts.iter().position(|a| matches!(a, Action::Text { .. })).unwrap();
+    assert!(acts[..at].iter().any(|a| matches!(a, Action::Key { .. })), "deletes come before the typing");
+    let Some(Action::Swipe { y1, y2, .. }) = acts.iter().find(|a| matches!(a, Action::Swipe { .. })) else { panic!("no swipe: {acts:?}") };
+    let h = 1920;
+    assert!(*y1 <= h * 55 / 100 && *y2 <= h * 55 / 100, "the swipe stays above the keyboard: {y1} → {y2}");
+}
+
+#[tokio::test]
+async fn an_empty_box_gets_no_deletes_and_a_normal_swipe() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[form("", false)]);
+    let agent = Script::new(&[step("input", json!({ "node": 1, "text": "王五" })), step("swipe", json!({ "dir": "up" })), step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    assert!(!acts.iter().any(|a| matches!(a, Action::Key { .. })), "{acts:?}");
+    let Some(Action::Swipe { y1, .. }) = acts.iter().find(|a| matches!(a, Action::Swipe { .. })) else { panic!() };
+    assert!(*y1 > 1920 / 2, "no keyboard: the usual swipe from low on the screen");
+}
+
+#[tokio::test]
+async fn learns_from_one_errand_and_uses_it_in_the_next() {
+    let env = env();
+    let learn = Opts { learn: true, ..opts() };
+    // First errand: two taps, done; the model learns one note about the app.
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("swipe", json!({ "dir": "up" })), step("done", json!({ "result": "好了" }))]);
+    agent.lessons.lock().unwrap().push_back(json!([{ "app": "com.xingin.xhs", "text": "搜索在右上角", "replaces": null }, { "app": "com.elsewhere", "text": "没去过的 App", "replaces": null }]));
+    let e = run(&env.store, &agent, &g, &id, &learn, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    let asked = agent.calls.lock().unwrap().iter().find(|c| c.0 == "errand_lessons").cloned().expect("asked to learn");
+    assert_eq!(asked.1["apps"], json!(["com.xingin.xhs"]));
+    assert_eq!(asked.1["status"], "done");
+    let notes = crate::appnotes::for_app(&env.store, "com.xingin.xhs").unwrap();
+    assert_eq!(notes.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), vec!["搜索在右上角"]);
+    assert!(crate::appnotes::for_app(&env.store, "com.elsewhere").unwrap().is_empty(), "only apps it was in");
+    assert!((e.cost_cny - 0.032).abs() < 1e-9, "learning is paid for too: {}", e.cost_cny);
+
+    // Second errand in the same app: the model is told, once, and the outcome counts for the note.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &learn, &|_| {}).await.unwrap();
+    let shown: Vec<_> = e.history.iter().filter(|h| h["action"]["kind"] == "app_notes").collect();
+    assert_eq!(shown.len(), 1, "once per app");
+    assert!(shown[0]["result"].as_str().unwrap().contains("1. 搜索在右上角"));
+    let calls = agent.calls.lock().unwrap();
+    assert!(calls.iter().find(|c| c.0 == "errand_step").unwrap().1["history"].to_string().contains("搜索在右上角"), "the model saw it on its first step");
+    let m = crate::memory::get(&env.store, &notes[0].id).unwrap().unwrap();
+    assert_eq!(m.meta["ok"], 1);
+    assert_eq!(m.hits, 1);
+    // Too short to learn from (one tap): not asked.
+    assert!(!calls.iter().any(|c| c.0 == "errand_lessons"));
+}
+
+#[tokio::test]
+async fn done_with_nothing_to_say_is_not_taken() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let agent = Script::new(&[step("done", json!({ "result": null })), step("done", json!({ "result": "一共装了 3 个：抖音、微信、知乎" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert_eq!(e.result.as_deref(), Some("一共装了 3 个：抖音、微信、知乎"));
+    assert!(e.history.iter().any(|h| h["result"].as_str().unwrap_or("").starts_with("done 要给用户一个结果")));
+}
+
+#[tokio::test]
+async fn a_drag_holds_the_thumb_and_stays_off_the_screen_edges() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    // A slider thumb at the middle of the screen; the screen is 1080×1920 (FakePhone's).
+    let (g, _) = gw(&[screen(&[("亮度", "", [0, 300, 1080, 400], false), ("", "50%", [540, 800, 560, 840], true)])]);
+    let agent = Script::new(&[step("drag", json!({ "node": 2, "dx": -30.0, "dy": 0.0 })), step("done", json!({ "result": "调好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.steps[1], "拖动「50%」");
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    let Some(Action::Swipe { x1, y1, x2, y2, ms }) = acts.iter().find(|a| matches!(a, Action::Swipe { .. })) else { panic!("no drag: {acts:?}") };
+    assert_eq!((*x1, *y1), (550, 820), "starts on the thumb");
+    assert_eq!(*x2, (550.0 - 0.3 * 1080.0) as i32, "moves 30% of the width to the left");
+    assert_eq!(*y2, 820);
+    assert_eq!(*ms, Some(1200), "slow enough to be a hold, not a fling");
+    // Far left of the screen would be read as back: kept inside the edge margin.
+    let agent = Script::new(&[step("drag", json!({ "node": 2, "dx": -100.0, "dy": 0.0 })), step("done", json!({ "result": "调好了" }))]);
+    let id = new_errand(&env, &[]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    let last = acts.iter().rev().find(|a| matches!(a, Action::Swipe { .. })).unwrap();
+    let Action::Swipe { x2, .. } = last else { unreachable!() };
+    assert!(*x2 >= 1080 * 6 / 100, "x2 = {x2}");
+}
+
+#[tokio::test]
+async fn a_drag_without_an_element_says_so() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let agent = Script::new(&[step("drag", json!({ "node": 99, "dx": -30.0, "dy": 0.0 })), step("done", json!({ "result": "没得拖" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert!(e.history.iter().any(|h| h["result"].as_str().is_some_and(|r| r.starts_with("要拖哪个元素？"))), "{:?}", e.history);
 }

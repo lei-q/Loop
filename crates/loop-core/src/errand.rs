@@ -298,11 +298,35 @@ pub struct Opts {
     pub launch_wait: Duration,
     /// Apps installed on the phone (package names), for the model to pick from.
     pub apps: Vec<String>,
+    /// Before taking「办完了」for an answer, a second look checks it ([`VERIFY_TRIES`] at most).
+    pub verify: bool,
+    /// Use the App 经验库 and add to it afterwards ([`crate::appnotes`]).
+    pub learn: bool,
 }
+
+const KEY_MOVE_END: i32 = 123;
+const KEY_DEL: i32 = 67;
+/// Characters deleted at most before typing into a box that already holds text.
+const CLEAR_MAX: usize = 40;
+
+/// A swipe that stays in the top 55% of the screen, clear of an open keyboard.
+fn swipe_above_keyboard(dir: Option<&str>, w: u32, h: u32) -> Action {
+    let (cx, top, bottom, dx) = (w as i32 / 2, h as i32 * 18 / 100, h as i32 * 52 / 100, w as i32 / 4);
+    let mid = (top + bottom) / 2;
+    match dir {
+        Some("down") => Action::Swipe { x1: cx, y1: top, x2: cx, y2: bottom, ms: Some(350) },
+        Some("left") => Action::Swipe { x1: cx + dx, y1: mid, x2: cx - dx, y2: mid, ms: Some(300) },
+        Some("right") => Action::Swipe { x1: cx - dx, y1: mid, x2: cx + dx, y2: mid, ms: Some(300) },
+        _ => Action::Swipe { x1: cx, y1: bottom, x2: cx, y2: top, ms: Some(350) },
+    }
+}
+
+/// How many times a「办完了」can be sent back as not done before it is taken as it is.
+pub const VERIFY_TRIES: u32 = 2;
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { max_steps: 60, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![] }
+        Opts { max_steps: 60, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true }
     }
 }
 
@@ -320,12 +344,32 @@ pub struct ModelAction {
     pub package: Option<String>,
     #[serde(default)]
     pub options: Option<Vec<String>>,
+    /// drag: how far to move from the element, in percent of the screen (negative = left / up).
+    #[serde(default)]
+    pub dx: Option<f64>,
+    #[serde(default)]
+    pub dy: Option<f64>,
     #[serde(default)]
     pub result: Option<String>,
     #[serde(default)]
     pub reason: String,
     #[serde(default)]
     pub observation: String,
+}
+
+/// The second look at a「办完了」.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Verdict {
+    /// ok / not_done / unsure
+    verdict: String,
+    #[serde(default)]
+    missing: String,
+    #[serde(default)]
+    cost_cny: f64,
+    #[serde(default)]
+    model: String,
+    usage: Option<Usage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -480,6 +524,9 @@ pub async fn run<P: Phone, A: Agent + ?Sized>(
     };
     match r {
         Pause::Over => {
+            if opts.learn && (e.status == "done" || e.status == "failed") {
+                learn_from(store, agent, &mut e, &mut log).await;
+            }
             e.ended_at = Some(now_ms());
             let st = if e.status == "done" { "done" } else { "failed" };
             log.end(st, e.error.as_deref())?;
@@ -520,6 +567,7 @@ fn label(a: &ModelAction, tree: &loop_device::uitree::UiTree, node: Option<&loop
         "back" => "返回".into(),
         "home" => "回到桌面".into(),
         "wait" => "等页面加载".into(),
+        "drag" => name.map(|n| format!("拖动「{n}」")).unwrap_or_else(|| "拖动".into()),
         k => k.to_string(),
     }
 }
@@ -587,6 +635,9 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     }
 
     let mut stall = Stall::default();
+    let mut verifies = 0u32;
+    // The screen the model last acted on.
+    let mut prev: Option<loop_device::uitree::UiTree> = None;
     while (e.steps.len() as u32) < opts.max_steps {
         if ctl.stop.load(Ordering::SeqCst) {
             return stopped(store, e);
@@ -613,10 +664,39 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             continue;
         };
         let lines = tree.to_lines();
+        // What the last action did, said plainly in its result (a switch now off, the text in a box).
+        if let (Some(before), Some(last)) = (prev.as_ref(), e.history.last_mut()) {
+            let acted = matches!(last["action"]["kind"].as_str(), Some("tap" | "long_press" | "swipe" | "input" | "back" | "launch" | "home"));
+            if acted && last["result"].as_str().is_some_and(|r| r.starts_with("ok")) && last.get("effect").is_none() {
+                let fx = crate::effect::effect(before, &tree).or_else(|| {
+                    // Something moved that the tree has no words for (a slider, a progress bar).
+                    (before.to_lines() != lines).then(|| "有细微变化，但看不出具体是什么（可能是滑块、进度这类看不到数值的东西）".to_string())
+                });
+                if let Some(fx) = fx {
+                    last["result"] = json!(format!("{}；屏幕变化：{fx}", last["result"].as_str().unwrap_or("ok")));
+                    last["effect"] = json!(true);
+                }
+            }
+        }
+        prev = Some(tree.clone());
         if stall.see(&lines, &mut e.history) {
             let _ = act(Action::Back).await;
             tokio::time::sleep(opts.settle).await;
             continue;
+        }
+        // First time in an app: what Loop learned about it before.
+        if opts.learn {
+            if let Some(pkg) = tree.package().filter(|p| !crate::teach::is_launcher(p)).map(String::from) {
+                let shown = e.history.iter().any(|h| h["action"]["kind"] == "app_notes" && h["action"]["package"] == pkg.as_str());
+                if !shown {
+                    let notes = crate::appnotes::for_app(store, &pkg).unwrap_or_default();
+                    if !notes.is_empty() {
+                        let ids: Vec<String> = notes.iter().map(|m| m.id.clone()).collect();
+                        let _ = crate::memory::touch(store, &ids);
+                        e.history.push(json!({ "action": { "kind": "app_notes", "package": pkg }, "result": crate::appnotes::note_text(&pkg, &notes), "notes": ids }));
+                    }
+                }
+            }
         }
         let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((1080, 1920));
         let thin = tree.interesting().count() < 6;
@@ -694,8 +774,41 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         };
         let action = match a.kind.as_str() {
             "done" => {
+                // Done with nothing to tell the user: that is not an answer.
+                if a.result.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    rec(log, json!({ "kind": "done" }), StepResult::Blocked);
+                    e.history.push(json!({ "action": { "kind": "done" }, "result": "done 要给用户一个结果（result）：办成了什么，或者读到了什么。什么都没有写就别说办完了" }));
+                    save(store, e)?;
+                    changed(e);
+                    continue;
+                }
+                let result = a.result.clone().unwrap_or_default();
+                // A second look, by a checker that did not do the work: not done yet → go on.
+                if opts.verify && verifies < VERIFY_TRIES {
+                    verifies += 1;
+                    let vreq = json!({ "goal": e.goal, "result": result, "history": e.history, "tree": lines, "screenshotB64": req["screenshotB64"], "screenshotMime": req["screenshotMime"] });
+                    let t1 = Instant::now();
+                    match agent.call("errand_verify", vreq).await.and_then(|v| serde_json::from_value::<Verdict>(v).context("bad errand_verify reply")) {
+                        Ok(v) => {
+                            e.cost_cny += v.cost_cny;
+                            if !v.model.is_empty() {
+                                log.ledger("errand", &v.model, v.usage.as_ref(), v.cost_cny, t1.elapsed().as_millis() as u64)?;
+                            }
+                            if v.verdict == "not_done" {
+                                rec(log, json!({ "kind": "done", "verdict": v.verdict, "missing": v.missing }), StepResult::Blocked);
+                                let missing = if v.missing.trim().is_empty() { "看不出已经办成".to_string() } else { v.missing.trim().to_string() };
+                                e.history.push(json!({ "action": { "kind": "done", "result": clip(&result, 200) }, "result": format!("核验没通过：{missing}。接着把事情办完；确实办不到就 give_up") }));
+                                // The user sees it in the steps too: Loop checked its own work.
+                                e.steps.push(format!("核验：{}", clip(&missing, 16)));
+                                save(store, e)?;
+                                changed(e);
+                                continue;
+                            }
+                        }
+                        Err(x) => log::warn!("errand verify: {x:#}"),
+                    }
+                }
                 rec(log, json!({ "kind": "done" }), StepResult::Ok);
-                let result = a.result.clone().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| a.reason.clone());
                 e.status = "done".into();
                 e.result = Some(result.clone());
                 e.question = None;
@@ -736,6 +849,23 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                     continue;
                 }
             },
+            // With the keyboard up (a text box has focus), a swipe through the middle of the
+            // screen lands on it and swipe-types a word: keep it to the top part of the screen.
+            // Hold an element and move it (a slider thumb): slow, and never into the screen
+            // edges, where Android reads a swipe as back / home.
+            "drag" => match picked.or(target) {
+                Some(n) => {
+                    let (cx, cy) = n.bounds.center();
+                    let (ex, ey) = ((cx as f64 + a.dx.unwrap_or(0.0) / 100.0 * w as f64) as i32, (cy as f64 + a.dy.unwrap_or(0.0) / 100.0 * h as f64) as i32);
+                    let edge = |v: i32, max: u32| v.clamp((max as f64 * 0.06) as i32, (max as f64 * 0.94) as i32);
+                    Action::Swipe { x1: cx, y1: cy, x2: edge(ex, w), y2: edge(ey, h), ms: Some(1200) }
+                }
+                None => {
+                    e.history.push(json!({ "action": a_json(&a), "result": "要拖哪个元素？给 node 编号" }));
+                    continue;
+                }
+            },
+            "swipe" if tree.nodes.iter().any(|n| n.focused && n.class.ends_with("EditText")) => swipe_above_keyboard(a.dir.as_deref(), w, h),
             "swipe" => swipe_for(a.dir.as_deref(), w, h),
             "input" => {
                 if let Some(n) = picked {
@@ -745,6 +875,15 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                         continue;
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
+                    // Typing replaces what the box held (else a retry ends up as「王五王五」).
+                    // When the box only shows its hint, the deletes do nothing.
+                    let had = n.text.chars().count().min(CLEAR_MAX);
+                    if had > 0 && !n.password {
+                        let _ = gw.act(&Action::Key { code: KEY_MOVE_END }).await;
+                        for _ in 0..had {
+                            let _ = gw.act(&Action::Key { code: KEY_DEL }).await;
+                        }
+                    }
                 }
                 Action::Text { text: a.text.clone().unwrap_or_default() }
             }
@@ -818,8 +957,80 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     Ok(Pause::Over)
 }
 
+/// The goal, short, for reasons and labels.
+pub(crate) fn clip_goal(goal: &str) -> String {
+    clip(goal, 20)
+}
+
+/// Apps the errand worked in (not the home screen), in order of first use.
+fn apps_used(e: &Errand) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for h in &e.history {
+        if let Some(p) = h["package"].as_str().or_else(|| (h["action"]["kind"] == "launch").then(|| h["action"]["package"].as_str()).flatten()) {
+            if !crate::teach::is_launcher(p) && !out.iter().any(|o| o == p) {
+                out.push(p.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LessonsReply {
+    #[serde(default)]
+    lessons: Vec<crate::appnotes::Lesson>,
+    #[serde(default)]
+    cost_cny: f64,
+    #[serde(default)]
+    model: String,
+    usage: Option<Usage>,
+}
+
+/// After an errand: count its outcome for the notes it was shown, and keep what it taught.
+/// Best effort: a failure here never changes how the errand ended.
+async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand, log: &mut RunLog<'_>) {
+    let shown: Vec<String> = e
+        .history
+        .iter()
+        .filter(|h| h["action"]["kind"] == "app_notes")
+        .flat_map(|h| h["notes"].as_array().cloned().unwrap_or_default())
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    if let Err(x) = crate::appnotes::record_outcome(store, &shown, e.status == "done") {
+        log::warn!("app notes outcome: {x:#}");
+    }
+    let apps = apps_used(e);
+    let model_steps = e.history.iter().filter(|h| h.get("tapped").is_some() || matches!(h["action"]["kind"].as_str(), Some("swipe" | "back"))).count();
+    if apps.is_empty() || model_steps < 2 {
+        return;
+    }
+    let known: Vec<Value> = apps
+        .iter()
+        .flat_map(|a| crate::appnotes::for_app(store, a).unwrap_or_default())
+        .map(|m| json!({ "id": m.id, "app": m.subject, "text": m.text }))
+        .collect();
+    let history: Vec<&Value> = e.history.iter().filter(|h| h["action"]["kind"] != "app_notes").collect();
+    let req = json!({ "goal": e.goal, "status": e.status, "result": e.result, "error": e.error, "apps": apps, "history": history, "known": known });
+    let t0 = Instant::now();
+    match agent.call("errand_lessons", req).await.and_then(|v| serde_json::from_value::<LessonsReply>(v).context("bad errand_lessons reply")) {
+        Ok(r) => {
+            e.cost_cny += r.cost_cny;
+            if !r.model.is_empty() {
+                let _ = log.ledger("errand", &r.model, r.usage.as_ref(), r.cost_cny, t0.elapsed().as_millis() as u64);
+            }
+            match crate::appnotes::learn(store, &e.id, &e.goal, &apps, &r.lessons) {
+                Ok(ids) if !ids.is_empty() => log::info!("errand {}: learned {} app notes", e.id, ids.len()),
+                Ok(_) => {}
+                Err(x) => log::warn!("app notes: {x:#}"),
+            }
+        }
+        Err(x) => log::warn!("errand lessons: {x:#}"),
+    }
+}
+
 fn a_json(a: &ModelAction) -> Value {
-    json!({ "kind": a.kind, "node": a.node, "dir": a.dir, "text": a.text, "package": a.package })
+    json!({ "kind": a.kind, "node": a.node, "dir": a.dir, "text": a.text, "package": a.package, "dx": a.dx, "dy": a.dy })
 }
 
 fn stopped(store: &Store, e: &mut Errand) -> Result<Pause> {
