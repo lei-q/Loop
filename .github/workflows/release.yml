@@ -228,6 +228,10 @@ jobs:
       - name: Collect installers
         run: |
           v=${{ steps.version.outputs.version }}
+          # Start empty: on a self-hosted runner the workspace keeps the previous build's out/,
+          # and the publishing step below now uploads this folder as it stands — leftovers from
+          # earlier versions would land on the release (v0.1.16–v0.1.18 did, first time round).
+          rm -rf out
           mkdir -p out
           # Update package (+ .sig) per platform: the .app.tar.gz on mac, the NSIS installer on
           # Windows. Names: Loop_<platform>.<ext>, platform as in latest.json.
