@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Assigned, hhmm, JobTask, loop, RunTask, schedText, SkillCard, skillTitle, TRUST } from "../api";
+import { Assigned, hhmm, JobTask, loop, RunTask, schedText, SkillCard, SkillParam, skillTitle, TRUST } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Sheet } from "./Sheet";
 import { Dropdown } from "./Dropdown";
@@ -97,6 +97,90 @@ function ScheduleSheet({ job, onSave, onClose }: { job: JobTask; onSave: (s: str
   );
 }
 
+const KIND_HINT: Record<SkillParam["type"], string> = { text: "", list: "几个用顿号隔开", bool: "填 是 或 否", number: "填数字" };
+
+/** 现在跑一次 a saved skill: say what it takes this time (only asked when it takes something). */
+function RunNowSheet({ skill, onRun, onClose }: { skill: SkillCard; onRun: (params: Record<string, string>) => Promise<void>; onClose: () => void }) {
+  const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(skill.params.map((p) => [p.name, p.example ?? p.default ?? ""])));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const missing = skill.params.filter((p) => p.required && !p.default && !(vals[p.name] ?? "").trim());
+  const go = async () => {
+    setBusy(true); setErr(null);
+    try { await onRun(Object.fromEntries(Object.entries(vals).filter(([, v]) => v.trim()))); onClose(); } catch (e) { setErr(String(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Sheet icon="▶" title={`跑一次「${skill.title}」`} sub="这次要用的值（上次的值已经填好了）" width={520} onClose={onClose}
+      foot={<><span className="sp" /><button className="btn gh" onClick={onClose}>取消</button><button className="btn pri" disabled={busy || missing.length > 0} onClick={go}>开始</button></>}>
+      <div className="form">
+        {skill.params.map((p) => (
+          <label key={p.name}>{p.title || p.name}{!p.required || p.default ? <small className="dim"> 可不填{p.default ? `，不填就是 ${p.default}` : ""}</small> : null}
+            <input value={vals[p.name] ?? ""} onChange={(e) => setVals({ ...vals, [p.name]: e.target.value })} placeholder={KIND_HINT[p.type]} />
+          </label>
+        ))}
+        {err && <div className="down" style={{ fontSize: 12.5 }}>{err}</div>}
+      </div>
+    </Sheet>
+  );
+}
+
+/**
+ * 我存的技能: what you saved from a finished 交代一件事 or demonstrated. Run one right now (on this
+ * phone, or the account's), give it to an account on a rhythm, or delete it. Shown on both the
+ * account's and the phone's 交代的事.
+ */
+function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: Ctx; skills: SkillCard[]; /** skills this account already has as a 日常 */ given: string[]; accountId?: string; phoneId?: string; onChange: () => void }) {
+  const [running, setRunning] = useState<SkillCard | null>(null);
+  const [deleting, setDeleting] = useState<SkillCard | null>(null);
+  const mine = skills.filter((k) => k.id.startsWith("mine."));
+  // Where it runs: this phone, or the account's.
+  const [where, setWhere] = useState<string>(phoneId ?? "");
+  useEffect(() => { if (phoneId) setWhere(phoneId); else if (accountId) loop.accounts().then((l) => setWhere(l.find((x) => x.id === accountId)?.phoneId ?? "")).catch(() => {}); }, [accountId, phoneId]);
+  const start = async (k: SkillCard, params: Record<string, string>) => {
+    await loop.runSkillNow(k.id, where, accountId ?? null, params);
+    ctx.toast(`「${k.title}」开始了 · 手机正忙时排在下一个`);
+    onChange(); ctx.refresh();
+  };
+  if (mine.length === 0) return null;
+  return (
+    <div className="asg-s">
+      <div className="asg-h"><b>我存的技能</b><span className="dim">从做完的事里存下来的、你示范的</span></div>
+      {mine.map((k) => {
+        const rate = k.runs30d ? Math.round((k.ok30d / k.runs30d) * 100) : null;
+        return (
+          <div key={k.id} className="jb">
+            <div className="jb-h">
+              <b>{k.title}</b>
+              {k.params.length > 0 && <span className="dim" style={{ fontSize: 12 }}> · 要填：{k.params.map((p) => p.title || p.name).join("、")}</span>}
+              <span style={{ flex: 1 }} />
+              <span className="dim" style={{ fontSize: 11.5 }}>30 天 {k.runs30d} 次{rate != null ? ` · 成功 ${rate}%` : ""}{k.accounts.length ? ` · 已交给 ${k.accounts.join("、")}` : ""}</span>
+            </div>
+            <div className="jb-a">
+              <button className="btn sm" disabled={!where} onClick={() => (k.params.length ? setRunning(k) : start(k, {}).catch((e) => ctx.toast(String(e), true)))}>{where ? "现在跑一次" : "先选一部手机"}</button>
+              {accountId && !given.includes(k.id) && <button className="btn sm gh" onClick={async () => { try { await loop.assign(accountId, k.id, "manual", null, {}, false); ctx.toast(`已交给这个号：「${k.title}」，节奏在「交代的日常」里改`); onChange(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>交给这个号定时做</button>}
+              <button className="btn sm gh danger" onClick={() => setDeleting(k)}>删除</button>
+            </div>
+          </div>
+        );
+      })}
+      {running && <RunNowSheet skill={running} onClose={() => setRunning(null)} onRun={(p) => start(running, p)} />}
+      {deleting && (
+        <Sheet icon="⊖" title={`删除技能「${deleting.title}」？`} width={460} onClose={() => setDeleting(null)}
+          foot={<><span className="sp" /><button className="btn gh" onClick={() => setDeleting(null)}>取消</button>
+            <button className="btn rd" onClick={async () => {
+              const k = deleting; setDeleting(null);
+              try { const d = await loop.deleteSkill(k.id); ctx.toast(`已删除「${k.title}」${d.jobs ? ` · 一并删了 ${d.jobs} 个日常` : ""}`); onChange(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); }
+            }}>删除</button></>}>
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>
+            以后不能再用它了{deleting.accounts.length ? `，已经交给 ${deleting.accounts.join("、")} 的日常也会一起删掉` : ""}，排着没跑的会取消。做过的记录还在。
+            想再用，在对话里重新交代一次、再存成技能就行。
+          </p>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
 /**
  * 交代给它的事 for one account (`accountId`) or for every account on a phone (`phoneId`):
  * what is going and waiting (暂停 / 继续 / 延后 / 现在做 / 取消), 排一次, and the 日常 it was
@@ -113,7 +197,8 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
   const [accts, setAccts] = useState<{ id: string; handle: string }[]>([]);
   const load = () => loop.assigned(accountId ?? null, phoneId ?? null).then(setA).catch((e) => ctx.toast(String(e), true));
   useEffect(() => { load(); }, [accountId, phoneId, tick]);
-  useEffect(() => { loop.skills("ops").then((s) => { setSkills(s); setPlanSkill((p) => p || s.find((x) => !/publish/.test(x.id))?.id || ""); }).catch(() => {}); }, []);
+  const reloadSkills = () => loop.skills("ops").then((s) => { setSkills(s); setPlanSkill((p) => (s.some((x) => x.id === p) ? p : s.find((x) => !/publish/.test(x.id))?.id || "")); }).catch(() => {});
+  useEffect(() => { reloadSkills(); }, [tick]);
   useEffect(() => {
     if (accountId) { setPlanAcct(accountId); return; }
     loop.accounts().then((l) => { const mine = l.filter((x) => x.phoneId === phoneId); setAccts(mine); setPlanAcct((p) => p || mine[0]?.id || ""); }).catch(() => {});
@@ -203,6 +288,8 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
             : ctx.toast(planAcct ? "先选一件事" : "这部手机上还没有账号", true)} />
         </div>
       </div>
+
+      <MySkills ctx={ctx} skills={skills} given={a.jobs.map((j) => j.skillId)} accountId={accountId} phoneId={phoneId} onChange={() => { load(); reloadSkills(); }} />
 
       <div className="asg-s">
         <div className="asg-h"><b>交代的日常</b><span className="dim">按节奏自动做</span><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={() => ctx.newTask()}>＋ 交代一件事</button></div>

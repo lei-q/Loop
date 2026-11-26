@@ -168,6 +168,10 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
+                // `.removed` and friends: out of use.
+                if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                    continue;
+                }
                 v.extend(walk(&p));
             } else if p.extension().is_some_and(|x| x == "yaml" || x == "yml") {
                 v.push(p);
@@ -175,6 +179,51 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         }
     }
     v
+}
+
+/// What deleting a skill took with it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Deleted {
+    /// 日常 (an account's job for it) that were removed.
+    pub jobs: usize,
+    /// Runs waiting for their turn that were cancelled.
+    pub runs: usize,
+}
+
+/// Delete a skill the user saved or demonstrated (`mine.*`; the bundled ones can't be). Its 日常
+/// and waiting runs go with it; runs already done keep their history, and the name. The file is
+/// kept aside (see [`crate::teach::remove`]). The task card of the errand it was saved from goes
+/// back to offering 存成技能.
+pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
+    anyhow::ensure!(id.starts_with("mine."), "只有自己存的、示范的技能能删，自带的不行");
+    let c = store.conn();
+    let running: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE skill_id=?1 AND status='running')", params![id], |r| r.get(0))?;
+    anyhow::ensure!(!running, "它正在手机上跑，等这次跑完再删");
+    let now = crate::runlog::now_ms();
+    let runs = c.execute(
+        "UPDATE run SET status='cancelled', ended_at=?2, error='技能已删除' WHERE skill_id=?1 AND status IN ('queued','yielded','waiting')",
+        params![id, now],
+    )?;
+    let jobs = c.execute("DELETE FROM job WHERE skill_id=?1", params![id])?;
+    // The file first: if it is not there, nothing else changes.
+    drop(c);
+    crate::teach::remove(id)?;
+    let c = store.conn();
+    let errands: Vec<(String, String)> = {
+        let mut st = c.prepare("SELECT id, thread_id FROM errand WHERE skill_id=?1")?;
+        st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+    };
+    c.execute("UPDATE errand SET skill_id=NULL, skill_title=NULL WHERE skill_id=?1", params![id])?;
+    drop(c);
+    for (errand, thread) in errands {
+        for m in crate::chat::messages(store, &thread)? {
+            if m.action["kind"] == "errand" && m.action["errandId"] == errand.as_str() && m.action["stage"] == "done" {
+                crate::chat::action_set(store, &m.id, "done", serde_json::json!(false))?;
+            }
+        }
+    }
+    Ok(Deleted { jobs, runs })
 }
 
 /// 交代一件事: hand a skill to an account. Creates (or updates) the account's job for it.
@@ -497,4 +546,86 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
     out.extend(jobs);
     out.sort_by_key(|i| i.at);
     Ok(out)
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn user_dir() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| crate::teach::set_user_dir(std::env::temp_dir().join(format!("loop-spaces-{}-{}", std::process::id(), rand::random::<u32>()))));
+    }
+
+    fn save(id: &str, title: &str) {
+        // The first comment line is what the skill is for (the lists show it).
+        crate::teach::save(&format!("# {title}：测试用的\nid: {id}\ntitle: {title}\napp: com.x\nversion: 1\nsteps:\n  - finish: {{}}\n")).unwrap();
+    }
+
+    fn store() -> Store {
+        let s = Store::memory().unwrap();
+        s.conn()
+            .execute_batch(
+                "INSERT INTO persona(id, name) VALUES ('p', 'p');
+                 INSERT INTO phone(id, name, region, endpoint) VALUES ('B', 'B', 'cn', 'fake');
+                 INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES ('a1', 'B', 'p', 'xhs', '@a1');",
+            )
+            .unwrap();
+        s
+    }
+
+    #[test]
+    fn a_saved_skill_is_called_by_its_name_and_deleting_it_cleans_up_after_it() {
+        user_dir();
+        let s = store();
+        save("mine.tdelone", "抖音搜视频");
+        assert_eq!(crate::view::skill_title("mine.tdelone"), "抖音搜视频", "not the id");
+        assert_eq!(crate::view::skill_title("mine.tnever"), "我存的技能");
+        assert_eq!(crate::view::skill_title("xhs.warmup"), "养号");
+
+        // A 日常 for an account, a run waiting, a finished run, and the card it was saved from.
+        assign(&s, "a1", "mine.tdelone", "", None, json!({})).unwrap();
+        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let msg = crate::chat::add_message(&s, &thread, "loop", "办完了", &json!({ "kind": "errand", "errandId": "e1", "stage": "done", "done": true })).unwrap();
+        s.conn()
+            .execute_batch(&format!(
+                "INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at) VALUES ('r1', 'a1', 'B', 'mine.tdelone', 1, 5, 'queued', 1);
+                 INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, ended_at) VALUES ('r2', 'a1', 'B', 'mine.tdelone', 1, 5, 'done', 1);
+                 INSERT INTO errand(id, thread_id, message_id, phone_id, goal, status, skill_id, skill_title, created_at) VALUES ('e1', '{thread}', '{msg}', 'B', 'g', 'done', 'mine.tdelone', '抖音搜视频', 1);"
+            ))
+            .unwrap();
+
+        let dir = std::env::temp_dir();
+        let listed = |s: &Store| skills(s, &dir, "ops").unwrap().into_iter().any(|k| k.id == "mine.tdelone");
+        assert!(listed(&s));
+        let d = delete_skill(&s, "mine.tdelone").unwrap();
+        assert_eq!(d, Deleted { jobs: 1, runs: 1 });
+        assert!(!listed(&s), "gone from every list");
+        let st = |id: &str| -> String { s.conn().query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!((st("r1"), st("r2")), ("cancelled".into(), "done".into()), "waiting cancelled, history kept");
+        let jobs: i64 = s.conn().query_row("SELECT count(*) FROM job WHERE skill_id='mine.tdelone'", [], |r| r.get(0)).unwrap();
+        assert_eq!(jobs, 0);
+        // The runs it left still call it by name.
+        assert_eq!(crate::view::skill_title("mine.tdelone"), "抖音搜视频");
+        assert!(crate::teach::all_titles().iter().any(|(id, t, removed)| id == "mine.tdelone" && t == "抖音搜视频" && *removed));
+        // The card offers 存成技能 again.
+        let sk: Option<String> = s.conn().query_row("SELECT skill_id FROM errand WHERE id='e1'", [], |r| r.get(0)).unwrap();
+        assert!(sk.is_none());
+        let m = crate::chat::messages(&s, &thread).unwrap().into_iter().next().unwrap();
+        assert_eq!(m.action["done"], json!(false));
+        // Gone is gone.
+        assert!(delete_skill(&s, "mine.tdelone").is_err());
+    }
+
+    #[test]
+    fn the_bundled_skills_cannot_be_deleted_and_a_running_one_is_left_alone() {
+        user_dir();
+        let s = store();
+        assert!(delete_skill(&s, "xhs.warmup").unwrap_err().to_string().contains("自带的不行"));
+        save("mine.tdeltwo", "读数据 B");
+        s.conn().execute_batch("INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status) VALUES ('r1', 'a1', 'B', 'mine.tdeltwo', 1, 5, 'running');").unwrap();
+        assert!(delete_skill(&s, "mine.tdeltwo").unwrap_err().to_string().contains("正在手机上跑"));
+        assert!(crate::teach::user_skill_path("mine.tdeltwo").unwrap().is_file(), "nothing was touched");
+    }
 }

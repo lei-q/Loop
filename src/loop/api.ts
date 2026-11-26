@@ -50,7 +50,9 @@ export interface AccountDetail {
 }
 
 export interface SpaceDef { id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
-export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number }
+/** What a skill takes each time it runs (「搜什么」); `type` says how its value is read. */
+export interface SkillParam { name: string; title: string; example: string | null; default: string | null; required: boolean; type: "text" | "list" | "bool" | "number" }
+export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number; params: SkillParam[] }
 
 export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null; waiting?: string | null }
 
@@ -75,6 +77,8 @@ export interface Errand {
   steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string } | null;
   result: string | null; error: string | null; runId: string | null; costCny: number;
   skillId: string | null; skillTitle: string | null; createdAt: number; endedAt: number | null;
+  /** The skill is being written right now (the card keeps saying so after you come back). */
+  saving: boolean;
 }
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
@@ -237,6 +241,10 @@ export const loop = {
   setJobEnabled: (jobId: string, enabled: boolean) => invoke("loop_set_job_enabled", { jobId, enabled }),
   setJobSchedule: (jobId: string, schedule: string) => invoke("loop_set_job_schedule", { jobId, schedule }),
   deleteJob: (jobId: string) => invoke("loop_delete_job", { jobId }),
+  /** 存成技能 的名字（含已删除的，运行记录里还要用）。 */
+  skillTitles: () => invoke<{ id: string; title: string; removed: boolean }[]>("loop_skill_titles"),
+  deleteSkill: (skillId: string) => invoke<{ jobs: number; runs: number }>("loop_delete_skill", { skillId }),
+  runSkillNow: (skillId: string, phoneId: string, accountId: string | null, params: Record<string, string>) => invoke<string>("loop_run_skill_now", { skillId, phoneId, accountId, params }),
   resumeAccount: (accountId: string) => invoke("loop_resume_account", { accountId }),
   updateNow: () => invoke("loop_update_now"),
   updateState: () => invoke<UpdateState>("loop_update_state"),
@@ -365,8 +373,18 @@ export const hhmm = (t: number | null | undefined) => {
 };
 export const fans = (n: number | null | undefined) => (n == null ? "—" : n >= 10000 ? `${(n / 10000).toFixed(2).replace(/\.?0+$/, "")} 万` : n.toLocaleString("en-US"));
 export const signed = (n: number | null | undefined) => (n == null || n === 0 ? "—" : n > 0 ? `+${n.toLocaleString("en-US")}` : `−${Math.abs(n).toLocaleString("en-US")}`);
+/** The names of the skills the user saved / demonstrated (deleted ones too: their runs keep the name). */
+const savedNames = new Map<string, string>();
+export function setSkillNames(list: { id: string; title: string }[]): boolean {
+  const before = JSON.stringify([...savedNames]);
+  savedNames.clear();
+  for (const k of list) savedNames.set(k.id, k.title);
+  return JSON.stringify([...savedNames]) !== before;
+}
 export const skillTitle = (id: string) =>
-  ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
+  id.startsWith("mine.")
+    ? savedNames.get(id) ?? "我存的技能"
+    : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
 /** Human words for a job schedule (`every 2h jitter 15m`, `at 07:30,19:30`, `manual`). */
 export const schedText = (s: string) => {
   const m = s.replace(/ jitter .*/, "");

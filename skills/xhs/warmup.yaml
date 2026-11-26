@@ -1,13 +1,18 @@
 # 养号：像真人一样刷同类内容。默认只浏览（打开笔记、看几秒、翻图或下滑看评论、返回）。
 # 点赞 / 关注默认关闭：job 参数 { like: true, follow: true } 才会做，而且都走 commit（网关放行，
 # 「先给我看」时只生成确认项，不会点）。养号期新号建议只浏览。
-# 节奏：每篇停留 6–20 秒，随机；单次最多 15 分钟；关键词从 job 参数 topics 里随机挑一个。
+# 节奏：每篇停留 6–20 秒，随机；单次最多 15 分钟；关键词从参数 topics 里随机挑一个。
 id: xhs.warmup
 title: 养号
 app: com.xingin.xhs
 app_versions: ">=8.0"
 version: 2
 budget: { steps: 400, vision_calls: 4, max_minutes: 15 }
+# 每次可以改的：在对话里说「帮树语养号，搜美食和旅行」就会带上；定时做的话在账号的日常里配。
+params:
+  - { name: topics, title: 搜什么话题（可以写几个，顿号隔开）, type: list, required: false, example: "美食、旅行" }
+  - { name: like, title: 要不要点赞（先给我看时只生成确认项，不会直接点）, type: bool, required: false, default: "否" }
+  - { name: follow, title: 要不要关注（同样要你确认）, type: bool, required: false, default: "否" }
 commits:
   like: { button: { desc_regex: "^点赞" } }
   follow: { button: { text: 关注 } }

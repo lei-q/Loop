@@ -82,6 +82,9 @@ pub struct Errand {
     pub cost_cny: f64,
     pub skill_id: Option<String>,
     pub skill_title: Option<String>,
+    /// The skill is being written right now ([`begin_saving`]): the card keeps saying so wherever
+    /// the user went in the meantime.
+    pub saving: bool,
     pub created_at: i64,
     pub ended_at: Option<i64>,
     /// What the model did and saw, as sent to it each step.
@@ -104,8 +107,10 @@ const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, statu
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
     let j = |i: usize| -> rusqlite::Result<Value> { Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)) };
+    let id: String = r.get(0)?;
     Ok(Errand {
-        id: r.get(0)?,
+        saving: is_saving(&id),
+        id,
         thread_id: r.get(1)?,
         message_id: r.get(2)?,
         phone_id: r.get(3)?,
@@ -126,6 +131,34 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
         created_at: r.get(18)?,
         ended_at: r.get(19)?,
     })
+}
+
+// ---- 存成技能 in progress ----
+
+fn saving_now() -> &'static Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+pub fn is_saving(id: &str) -> bool {
+    saving_now().lock().unwrap().contains(id)
+}
+
+/// Held while an errand's skill is being written; one at a time per errand.
+#[derive(Debug)]
+pub struct Saving(String);
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        saving_now().lock().unwrap().remove(&self.0);
+    }
+}
+
+pub fn begin_saving(id: &str) -> Result<Saving> {
+    if !saving_now().lock().unwrap().insert(id.to_string()) {
+        bail!("正在存了，等它写完");
+    }
+    Ok(Saving(id.to_string()))
 }
 
 /// A new errand from a task card. `allow` is kept to [`COMMIT_WORDS`].
@@ -1179,12 +1212,11 @@ fn finish_yaml(yaml: &str, id: &str, title: &str, goal: &str) -> String {
 const DRAFTS: usize = 3;
 
 /// Write the way a finished errand was done as a skill (`mine.<name>`) and save it with the
-/// user's own skills. The model drafts it from the steps that worked; the draft is then tried
-/// once on the phone (`gw`, which the caller holds) and only saved when it runs through. A draft
-/// that does not parse or fails its trial goes back to the model with what went wrong (and the
-/// screen it failed on), up to [`DRAFTS`] times. Skills that press submit buttons are not tried
-/// (that would send / publish again): they are saved after the parse check.
-pub async fn draft_skill<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gateway<P>, id: &str) -> Result<Skill> {
+/// user's own skills. The model drafts it from the steps that worked; a draft that does not
+/// parse, or whose params don't hold together ([`check_params`]), goes back to the model with what
+/// is wrong, up to [`DRAFTS`] times. It is not tried on the phone first: that took minutes, held
+/// the phone, and a skill that is off shows it the first time it runs (and says where).
+pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) -> Result<Skill> {
     let mut e = get(store, id)?;
     if e.status != "done" {
         bail!("这件事还没做完，存不了技能");
@@ -1232,43 +1264,13 @@ pub async fn draft_skill<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gate
             previous = Some((yaml, why));
             continue;
         }
-        if skill.commits.is_empty() {
-            if let Err(why) = trial(store, agent, gw, &e, &skill).await? {
-                log::warn!("errand skill draft {attempt} failed its trial: {why}");
-                previous = Some((yaml, why));
-                continue;
-            }
-        }
         let skill = crate::teach::save(&yaml)?;
         e.skill_id = Some(skill.id.clone());
         e.skill_title = Some(skill.title.clone());
         save(store, &e)?;
         return Ok(skill);
     }
-    bail!("写了 {DRAFTS} 稿都没能在手机上跑通，先不存。最后一次：{}", previous.map(|(_, e)| clip(&e, 200)).unwrap_or_default())
-}
-
-/// Run a drafted skill once. `Err(why)` (inside Ok) says what to fix, with the screen it was on.
-async fn trial<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gateway<P>, e: &Errand, skill: &Skill) -> Result<std::result::Result<(), String>> {
-    use crate::runtime::{Outcome, RunOptions, Runtime};
-    let log = RunLog::start(store, NewRun { phone_id: &e.phone_id, account_id: None, job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 }, None)?;
-    // A skill with params is tried with this errand's values (its examples).
-    let vars = skill.bind(&skill.examples()).map_err(|x| anyhow!("{x:#}"))?;
-    let opts = RunOptions { phone_id: e.phone_id.clone(), vars, ..Default::default() };
-    let out = Runtime::new(gw, agent, log, skill, opts).run().await;
-    let screen = || async {
-        match gw.observe(ObserveMode::Tree).await {
-            Ok(o) => o.tree.map(|t| clip(&t.to_lines(), 6000)).unwrap_or_default(),
-            Err(x) => format!("（看不到屏幕：{x}）"),
-        }
-    };
-    Ok(match out {
-        Outcome::Done { result } if !empty_result(&result) => Ok(()),
-        Outcome::Done { result } => Err(format!("试跑跑完了，但什么都没读到（结果 {result}）。跑完时的屏幕：\n{}", screen().await)),
-        Outcome::Failed { step, reason } => Err(format!("试跑在 {step} 失败：{reason}。失败时的屏幕：\n{}", screen().await)),
-        Outcome::Waiting { reason, .. } => Err(format!("试跑遇到要用户处理的页面：{reason}")),
-        Outcome::Interrupted | Outcome::Yielded { .. } => Err("试跑被打断了".into()),
-    })
+    bail!("写了 {DRAFTS} 稿都不合格，先不存。最后一次：{}", previous.map(|(_, e)| clip(&e, 200)).unwrap_or_default())
 }
 
 /// A drafted skill's params make sense: each is used in the steps as `{name}`, can be tried
@@ -1294,17 +1296,6 @@ fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(), String> {
         }
     }
     if why.is_empty() { Ok(()) } else { Err(why.join("；")) }
-}
-
-/// A result whose lists are all empty: the skill ran but found nothing.
-fn empty_result(v: &Value) -> bool {
-    match v {
-        Value::Object(m) => {
-            let lists: Vec<&Value> = m.values().filter(|x| x.is_array()).collect();
-            !lists.is_empty() && lists.iter().all(|x| x.as_array().is_some_and(|a| a.is_empty()))
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]

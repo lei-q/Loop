@@ -512,10 +512,14 @@ function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageV
   if (a.stage === "done") {
     if (errand.skillId) return <span className="st ok" style={{ display: "inline-block", marginTop: 6 }}>✓ 已存成技能「{errand.skillTitle}」</span>;
     if (a.done) return null;
+    // `errand.saving` comes from Loop itself, so the card says so also when you left this page
+    // while it was writing and came back.
+    const saving = busy || errand.saving;
     return (
       <div className="acts errand-acts">
-        <button className="btn sm pri" disabled={busy} onClick={run(async () => { const k = await loop.errandSaveSkill(errand.id, m.id); ctx.toast(`存好了：「${k.title}」`); ctx.refresh(); })}>{busy ? "正在写技能、在手机上试跑…" : "存成技能"}</button>
-        <button className="btn sm gh" disabled={busy} onClick={run(() => loop.actionDone(m.id))}>不用</button>
+        <button className="btn sm pri" disabled={saving} onClick={run(async () => { const k = await loop.errandSaveSkill(errand.id, m.id); ctx.toast(`存好了：「${k.title}」`); ctx.refresh(); })}>{saving ? "正在写技能…" : "存成技能"}</button>
+        <button className="btn sm gh" disabled={saving} onClick={run(() => loop.actionDone(m.id))}>不用</button>
+        {saving && <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>可以先去别的页面，写好了会在这里说</span>}
       </div>
     );
   }

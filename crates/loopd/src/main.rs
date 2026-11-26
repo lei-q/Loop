@@ -549,8 +549,8 @@ async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<Strin
     }
     if save.is_some() && e.status == "done" {
         let t0 = Instant::now();
-        println!("drafting the skill and trying it once on the phone…");
-        let skill = errand::draft_skill(&store, agent.as_ref(), &gw, &id).await?;
+        println!("writing the skill…");
+        let skill = errand::draft_skill(&store, agent.as_ref(), &id).await?;
         let path = loop_core::teach::user_skill_path(&skill.id).context("skill path")?;
         println!("skill {} 「{}」 saved to {} ({:.0}s)", skill.id, skill.title, path.display(), t0.elapsed().as_secs_f32());
         println!("{}", std::fs::read_to_string(&path)?);

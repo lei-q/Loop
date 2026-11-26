@@ -127,7 +127,13 @@ pub struct MemoryView {
     pub created_at: i64,
 }
 
-pub fn skill_title(skill_id: &str) -> &'static str {
+/// What a skill is called for the user: the built-in ones by what they do, the ones saved from
+/// 交代一件事 / 示范 by the name they were given (also after they were deleted: the runs they
+/// left keep their name).
+pub fn skill_title(skill_id: &str) -> String {
+    if skill_id.starts_with("mine.") {
+        return crate::teach::title_of(skill_id).unwrap_or_else(|| "我存的技能".into());
+    }
     match skill_id.rsplit('.').next().unwrap_or("") {
         "reply_comments" => "回评论",
         "publish" => "发布",
@@ -136,6 +142,7 @@ pub fn skill_title(skill_id: &str) -> &'static str {
         "morning_check" => "晨检",
         _ => "其他",
     }
+    .into()
 }
 
 pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {

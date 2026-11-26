@@ -178,31 +178,39 @@ pub fn loop_errand_stop(app: AppHandle, state: State<'_, AppState>, id: String) 
     Ok(())
 }
 
-/// 存成技能: write the way it was done as the user's own skill (tried once on the phone first),
-/// then offer to hand it to an account on that phone.
+/// 存成技能: write the way it was done as the user's own skill, then offer to hand it to an
+/// account on that phone. No trial run on the phone: it takes the model a few seconds, the page
+/// can be left meanwhile (the card says 正在存 from the errand's `saving`), and a failure is told
+/// in the thread, not only to whoever is still looking.
 #[tauri::command]
-pub async fn loop_errand_save_skill(state: State<'_, AppState>, id: String, message_id: Option<String>) -> R<Value> {
+pub async fn loop_errand_save_skill(app: AppHandle, state: State<'_, AppState>, id: String, message_id: Option<String>) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
-    let phone = errand::get(s, &id).map_err(e)?.phone_id;
-    if engine.orch.takeover(&phone).is_held() {
-        return Err("你正在接管这部手机：先交还给 Loop，它要在手机上试跑一遍".into());
-    }
-    let gw = take_phone(&engine, &phone).await?;
-    let r = errand::draft_skill(s, engine.agent.as_ref(), &gw, &id).await;
-    engine.orch.unreserve(&phone);
-    let skill = r.map_err(e)?;
+    let thread = errand::get(s, &id).map_err(e)?.thread_id;
+    let saving = errand::begin_saving(&id).map_err(e)?;
+    refresh(&app, s, &id);
+    let r = errand::draft_skill(s, engine.agent.as_ref(), &id).await;
+    drop(saving);
+    let skill = match r {
+        Ok(k) => k,
+        Err(err) => {
+            let _ = loop_core::chat::add_message(s, &thread, "loop", &format!("没能存成技能：{err:#}\n可以再点一次「存成技能」。"), &Value::Null);
+            refresh(&app, s, &id);
+            return Err(e(err));
+        }
+    };
     engine.orch.forget_skill(&skill.id);
     if let Some(m) = &message_id {
         let _ = loop_core::chat::action_set(s, m, "done", json!(true));
     }
     let x = errand::get(s, &id).map_err(e)?;
     let account = loop_core::view::accounts(s).map_err(e)?.into_iter().find(|a| a.phone_id == x.phone_id);
-    let text = format!("存好了：「{}」，在手机上试跑过一遍，能跑通。以后在对话里说一句就能再做；要定时做，交给一个账号就行。", skill.title);
+    let text = format!("存好了：「{}」。没有在手机上试跑；第一次用的时候哪一步对不上，Loop 会看屏幕去找，实在不行会告诉你卡在哪一步。以后在对话里说一句就能再做；要定时做，交给一个账号就行。在「手机 / 账号 → 交代的事」里能看到、也能删掉它。", skill.title);
     let action = match &account {
         Some(a) => json!({ "kind": "assign", "skillId": skill.id, "accountId": a.id, "schedule": null, "page": null, "label": format!("交给 Loop · {}", skill.title) }),
         None => Value::Null,
     };
     loop_core::chat::add_message(s, &x.thread_id, "loop", &text, &action).map_err(e)?;
+    refresh(&app, s, &id);
     Ok(json!({ "id": skill.id, "title": skill.title }))
 }

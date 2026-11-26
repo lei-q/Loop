@@ -402,6 +402,52 @@ pub fn user_skill_path(id: &str) -> Option<PathBuf> {
     Some(user_dir()?.join(app).join(format!("{name}.yaml")))
 }
 
+/// Where a deleted skill's file is kept (`<user dir>/mine/.removed/x.yaml`): out of every list,
+/// but the runs it left still know its name.
+fn removed_path(id: &str) -> Option<PathBuf> {
+    let live = user_skill_path(id)?;
+    Some(live.parent()?.join(".removed").join(live.file_name()?))
+}
+
+/// The name of a user skill, live or deleted.
+pub fn title_of(id: &str) -> Option<String> {
+    [user_skill_path(id)?, removed_path(id)?]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .find_map(|t| Skill::parse(&t).ok().map(|k| k.title).filter(|t| !t.trim().is_empty()))
+}
+
+/// Every user skill with its name, deleted ones too (`removed`): the page uses this to call runs
+/// by name.
+pub fn all_titles() -> Vec<(String, String, bool)> {
+    let Some(dir) = user_dir().map(|d| d.join("mine")) else { return vec![] };
+    let mut out = vec![];
+    for (d, removed) in [(dir.clone(), false), (dir.join(".removed"), true)] {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for f in rd.flatten() {
+            let p = f.path();
+            if p.extension().is_none_or(|x| x != "yaml") {
+                continue;
+            }
+            let Some(name) = p.file_stem().and_then(|n| n.to_str()) else { continue };
+            let id = format!("mine.{name}");
+            if let Some(t) = std::fs::read_to_string(&p).ok().and_then(|t| Skill::parse(&t).ok()).map(|k| k.title) {
+                out.push((id, if t.trim().is_empty() { "我存的技能".into() } else { t }, removed));
+            }
+        }
+    }
+    out
+}
+
+/// Take a user skill out of use (the file moves to `.removed`). `Err` when it isn't one.
+pub fn remove(id: &str) -> Result<()> {
+    let from = user_skill_path(id).filter(|p| p.is_file()).ok_or_else(|| anyhow::anyhow!("没有这个技能：{id}（只能删自己存的、示范的）"))?;
+    let to = removed_path(id).ok_or_else(|| anyhow::anyhow!("没有这个技能：{id}"))?;
+    std::fs::create_dir_all(to.parent().unwrap())?;
+    std::fs::rename(&from, &to).with_context(|| format!("move {} to {}", from.display(), to.display()))?;
+    Ok(())
+}
+
 /// Check and save a taught skill (the YAML may have been edited by hand). Returns its id.
 pub fn save(yaml: &str) -> Result<Skill> {
     let skill = Skill::parse(yaml)?;
