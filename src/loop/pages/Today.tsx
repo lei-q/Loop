@@ -31,12 +31,18 @@ export function Today({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
                   {a.body && <div className="one">{a.body}</div>}
                   <div className="acts">
                     {human && p && <button className="btn or" onClick={async () => { await loop.takeover(p.id, true); ctx.pip(p.id); ctx.refresh(); }}>{a.kind === "pay" ? "我来付款" : a.kind === "login" ? "去登录" : "去输入"}</button>}
+                    {!human && a.kind === "suggest" && a.payload?.memoryId && (
+                      <>
+                        <button className="btn pri" onClick={async () => { try { await loop.memoryConfirm(a.payload.memoryId); ctx.toast(a.payload.proposal ? "改好了" : "记住了"); } catch (e) { ctx.toast(String(e), true); } ctx.refresh(); }}>{a.payload.proposal ? (a.payload.proposal.op === "retire" ? "对，不用了" : "好，改") : "对，记住"}</button>
+                        <button className="btn gh" onClick={async () => { try { await loop.memoryReject(a.payload.memoryId); } catch (e) { ctx.toast(String(e), true); } ctx.refresh(); }}>{a.payload.proposal ? "保持原样" : "不对"}</button>
+                      </>
+                    )}
                     {!human && a.kind === "suggest" && a.payload?.job_id && (
                       <button className="btn pri" onClick={async () => { await loop.setTrust(a.payload.job_id, a.payload.to); await loop.closeAsk(a.id, true); ctx.toast("已改成抽查 20%"); ctx.refresh(); }}>好，改成抽查</button>
                     )}
                     {!human && a.kind !== "suggest" && <button className="btn pri" onClick={async () => { await loop.closeAsk(a.id, true); ctx.refresh(); }}>知道了</button>}
-                    {!human && <button className="btn gh" onClick={() => ctx.go({ page: "chat" })}>聊聊再定</button>}
-                    <button className="btn gh" onClick={async () => { await loop.closeAsk(a.id, false); ctx.refresh(); }}>不要了</button>
+                    {!human && !a.payload?.memoryId && <button className="btn gh" onClick={() => ctx.go({ page: "chat" })}>聊聊再定</button>}
+                    {!a.payload?.memoryId && <button className="btn gh" onClick={async () => { await loop.closeAsk(a.id, false); ctx.refresh(); }}>不要了</button>}
                   </div>
                 </div>
               </div>

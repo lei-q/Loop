@@ -130,6 +130,9 @@ pub fn add_message(store: &Store, thread_id: &str, role: &str, text: &str, actio
 /// A skill for the chat model (not an operations skill): `skills/ai/<id>.md`, Markdown with a
 /// small front matter (`name`, `description`, `icon`, `tools: web_search, fetch_page`). Its body
 /// is added to the model's instructions for the turn it is picked in.
+/// A chat skill: instructions the 对话 follows when it is picked with「/」or the model loads it
+/// (`use_skill`), maybe with tools. Bundled ones are `skills/ai/*.md`; the user's own live in
+/// `~/.loop/skills/` as `*.md` or `<folder>/SKILL.md` (the Agent Skills layout).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSkill {
@@ -140,48 +143,146 @@ pub struct AiSkill {
     pub tools: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instructions: String,
+    /// builtin | user
+    pub source: String,
+    /// The file it came from.
+    pub path: String,
+}
+
+/// Tools a skill may ask for, by the names it may use (Loop's, or Claude's in SKILL.md files).
+fn tool_name(t: &str) -> Option<&'static str> {
+    match t.trim().trim_matches(|c| c == '"' || c == '\'') {
+        "web_search" | "WebSearch" | "web-search" => Some("web_search"),
+        "fetch_page" | "WebFetch" | "fetch" | "fetch-page" => Some("fetch_page"),
+        _ => None,
+    }
+}
+
+fn tools_of(v: &serde_norway::Value) -> Vec<String> {
+    let items: Vec<String> = match v {
+        serde_norway::Value::String(s) => s.split([',', ' ']).map(String::from).collect(),
+        serde_norway::Value::Sequence(xs) => xs.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        _ => vec![],
+    };
+    let mut out: Vec<String> = items.iter().filter_map(|t| tool_name(t)).map(String::from).collect();
+    out.dedup();
+    out
 }
 
 pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
-    let rest = src.trim_start().strip_prefix("---")?;
+    let rest = src.trim_start().trim_start_matches('\u{feff}').strip_prefix("---")?;
     let (head, body) = rest.split_once("\n---")?;
-    let mut k = AiSkill { id: id.into(), name: id.into(), description: String::new(), icon: "◇".into(), tools: vec![], instructions: body.trim_start_matches('-').trim().to_string() };
-    for line in head.lines() {
-        let Some((key, v)) = line.split_once(':') else { continue };
-        let v = v.trim().trim_matches('"').to_string();
-        match key.trim() {
-            "name" => k.name = v,
-            "description" => k.description = v,
-            "icon" => k.icon = v,
-            "tools" => k.tools = v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
-            _ => {}
+    let mut k = AiSkill {
+        id: id.into(),
+        name: id.rsplit(':').next().unwrap_or(id).into(),
+        description: String::new(),
+        icon: "◇".into(),
+        tools: vec![],
+        instructions: body.trim_start_matches('-').trim().to_string(),
+        source: "builtin".into(),
+        path: String::new(),
+    };
+    // YAML first (multi-line descriptions, lists); a line at a time when it isn't valid YAML.
+    match serde_norway::from_str::<serde_norway::Value>(head) {
+        Ok(serde_norway::Value::Mapping(m)) => {
+            let get = |key: &str| m.get(serde_norway::Value::String(key.into()));
+            let text = |v: Option<&serde_norway::Value>| v.and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            if let Some(n) = text(get("name")) {
+                k.name = n;
+            }
+            if let Some(d) = text(get("description")) {
+                k.description = d.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            if let Some(i) = text(get("icon")) {
+                k.icon = i;
+            }
+            if let Some(t) = get("tools").or(get("allowed-tools")) {
+                k.tools = tools_of(t);
+            }
+        }
+        _ => {
+            for line in head.lines() {
+                let Some((key, v)) = line.split_once(':') else { continue };
+                let v = v.trim().trim_matches('"').to_string();
+                match key.trim() {
+                    "name" => k.name = v,
+                    "description" => k.description = v,
+                    "icon" => k.icon = v,
+                    "tools" | "allowed-tools" => k.tools = tools_of(&serde_norway::Value::String(v)),
+                    _ => {}
+                }
+            }
         }
     }
     Some(k)
 }
 
-/// The chat skills in `<skills>/ai`, by name. `with_body` false for the picker.
-pub fn ai_skills(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
-    let mut v: Vec<AiSkill> = std::fs::read_dir(skills_dir.join("ai"))
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
-                .filter_map(|e| {
-                    let id = e.path().file_stem()?.to_string_lossy().into_owned();
-                    let mut k = parse_ai_skill(&id, &std::fs::read_to_string(e.path()).ok()?)?;
-                    if !with_body {
-                        k.instructions.clear();
-                    }
-                    Some(k)
-                })
-                .collect()
+/// Where the user's own chat skills are: `~/.loop/skills` (next to settings.json).
+pub fn user_ai_dir() -> Option<std::path::PathBuf> {
+    crate::settings::path().parent().map(|p| p.join("skills"))
+}
+
+/// Skills in one folder: `*.md`, and `<sub>/SKILL.md`. `prefix` goes before each id.
+fn skills_in(dir: &std::path::Path, prefix: &str, source: &str) -> Vec<AiSkill> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    rd.flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let (id, file) = if p.is_dir() {
+                (p.file_name()?.to_string_lossy().into_owned(), p.join("SKILL.md"))
+            } else if p.extension().is_some_and(|x| x == "md") && p.file_stem().is_some_and(|s| s != "README") {
+                (p.file_stem()?.to_string_lossy().into_owned(), p.clone())
+            } else {
+                return None;
+            };
+            let mut k = parse_ai_skill(&format!("{prefix}{id}"), &std::fs::read_to_string(&file).ok()?)?;
+            k.source = source.into();
+            k.path = file.to_string_lossy().into_owned();
+            Some(k)
         })
-        .unwrap_or_default();
+        .collect()
+}
+
+/// The chat skills: bundled (`<skills>/ai`) then the user's (`user`), by name. `with_body`
+/// false for the picker and the catalog.
+pub fn ai_skills_from(skills_dir: &std::path::Path, user: Option<&std::path::Path>, with_body: bool) -> Vec<AiSkill> {
+    let mut v = skills_in(&skills_dir.join("ai"), "", "builtin");
     // Fixed order for the bundled ones, then the rest by name.
     let rank = |id: &str| ["write-doc", "web-search", "xhs-copy", "review"].iter().position(|x| *x == id).unwrap_or(99);
     v.sort_by(|a, b| rank(&a.id).cmp(&rank(&b.id)).then(a.name.cmp(&b.name)));
+    let mut mine = user.map(|u| skills_in(u, "user:", "user")).unwrap_or_default();
+    mine.sort_by(|a, b| a.name.cmp(&b.name));
+    v.extend(mine);
+    if !with_body {
+        for k in &mut v {
+            k.instructions.clear();
+        }
+    }
     v
 }
+
+/// The chat skills, bundled and the user's.
+pub fn ai_skills(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
+    ai_skills_from(skills_dir, user_ai_dir().as_deref(), with_body)
+}
+
+/// Make the user's skills folder, with a README and one example, the first time it is opened.
+pub fn ensure_user_ai_dir() -> Result<std::path::PathBuf> {
+    let dir = user_ai_dir().ok_or_else(|| anyhow::anyhow!("找不到 ~/.loop"))?;
+    std::fs::create_dir_all(&dir)?;
+    let readme = dir.join("README.md");
+    if !readme.exists() {
+        std::fs::write(&readme, USER_SKILLS_README)?;
+        let ex = dir.join("weekly-plan");
+        std::fs::create_dir_all(&ex)?;
+        std::fs::write(ex.join("SKILL.md"), EXAMPLE_SKILL)?;
+    }
+    Ok(dir)
+}
+
+const USER_SKILLS_README: &str = "# 你自己的对话技能\n\n这里的每个技能，Loop 在「对话」里都能用：输入「/」手动选；或者不选，Loop 看到合适的事会按描述自己拿来用。\n\n两种写法都行：\n\n- 一个 `名字.md` 文件\n- 一个文件夹 `名字/SKILL.md`（和 Claude 的 Agent Skills 格式一样，别处写的技能可以直接放进来）\n\n文件开头是这样一段：\n\n```\n---\nname: 周计划\ndescription: 用户要排下周发什么、什么时候发时用：按账号的数据和人设排一份周计划\nicon: ◷\ntools: web_search, fetch_page   # 可选：要上网查资料时写\n---\n下面写 Loop 用这个技能时要怎么做……\n```\n\n`description` 写清「什么时候用」，Loop 靠它判断要不要用。存好文件就生效，不用重启。\n";
+
+const EXAMPLE_SKILL: &str = "---\nname: 周计划\ndescription: 用户要排下周发什么、什么时候发时用：按各账号最近的数据和人设，排一份下周的发布计划\nicon: ◷\n---\n这一轮用户要一份下周的发布计划。\n\n- 先用工具查用户点名的账号（没点名就查所有账号）：人设、目标、最近笔记的数据。\n- 按数据挑方向：表现好的选题多排，差的少排；每个号每周 3–5 篇。\n- 用表格给出：日期（写具体日期）、账号、选题、一句话要点、建议发布时间。\n- 最后两三句说为什么这么排。数据不够的地方直说，不要编。\n";
 
 /// A local file for the chat model: images and PDFs as base64, videos as base64 (only some
 /// models take them), text-like files as text. Size limits keep one message reasonable.
@@ -264,7 +365,12 @@ pub fn undo_change(store: &Store, message_id: &str, index: usize) -> Result<crat
 /// The app's state as plain text for the chat model (what Loop may talk about).
 pub fn context(store: &Store) -> Result<String> {
     let facts = crate::summary::facts(store, 24)?;
-    let mut out = vec![format!("今天一句话：{}", crate::summary::one_line(&facts))];
+    let now = now_ms();
+    let mut out = vec![
+        format!("今天是 {}（周{}）", crate::memory::date_text(now, crate::assistant::CN_TZ), crate::memory::weekday(now, crate::assistant::CN_TZ)),
+        format!("今天一句话：{}", crate::summary::one_line(&facts)),
+    ];
+    out.extend(crate::memory::context_lines(store, now)?);
     let accounts = crate::view::accounts(store)?;
     let phones = crate::view::phones(store)?;
     for a in &accounts {
@@ -320,7 +426,8 @@ pub fn context(store: &Store) -> Result<String> {
             state
         ));
     }
-    let asks = crate::view::asks(store)?;
+    // A memory waiting for a yes is not a fact yet: left out (the model would read its title as one).
+    let asks: Vec<_> = crate::view::asks(store)?.into_iter().filter(|a| a.payload.get("memoryId").is_none()).collect();
     let drafts = crate::view::drafts(store)?;
     if !asks.is_empty() || !drafts.is_empty() {
         out.push(format!("等用户处理：{} 件需要你，{} 条回复草稿等确认", asks.len(), drafts.len()));
@@ -408,7 +515,29 @@ mod tests {
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
-        assert!(ai_skills(&dir, false).iter().all(|k| k.instructions.is_empty()));
+        assert!(ai_skills_from(&dir, None, false).iter().all(|k| k.instructions.is_empty()));
+        assert!(ks.iter().all(|k| k.source == "builtin"));
+    }
+
+    #[test]
+    fn the_users_skills_in_both_layouts_and_claude_style_frontmatter() {
+        let user = std::env::temp_dir().join(format!("loop-skills-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(user.join("pdf-notes")).unwrap();
+        std::fs::write(user.join("README.md"), "not a skill").unwrap();
+        std::fs::write(user.join("plan.md"), "---\nname: 周计划\ndescription: >\n  排下周\n  发什么时用\ntools: [web_search]\n---\n照着排").unwrap();
+        std::fs::write(user.join("pdf-notes/SKILL.md"), "---\nname: pdf-notes\ndescription: Summarize PDFs the user attaches\nallowed-tools: Read WebFetch\nlicense: MIT\n---\n# Steps\nRead it.").unwrap();
+        std::fs::write(user.join("broken.md"), "no frontmatter").unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let ks = ai_skills_from(&dir, Some(&user), true);
+        let mine: Vec<&AiSkill> = ks.iter().filter(|k| k.source == "user").collect();
+        assert_eq!(mine.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["user:pdf-notes", "user:plan"]);
+        let plan = mine.iter().find(|k| k.id == "user:plan").unwrap();
+        assert_eq!((plan.name.as_str(), plan.description.as_str()), ("周计划", "排下周 发什么时用"));
+        assert_eq!(plan.tools, ["web_search"]);
+        let pdf = mine.iter().find(|k| k.id == "user:pdf-notes").unwrap();
+        assert_eq!(pdf.tools, ["fetch_page"], "Claude's WebFetch; Read means nothing here");
+        assert!(pdf.instructions.starts_with("# Steps") && pdf.path.ends_with("SKILL.md"));
+        std::fs::remove_dir_all(&user).ok();
     }
 
     #[test]
@@ -423,5 +552,157 @@ mod tests {
         assert_eq!((img["kind"].as_str(), img["mediaType"].as_str()), (Some("image"), Some("image/png")));
         assert!(attachment(&dir.join("c.exe")).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// ---- 话题摘要：长话题回顾、跨话题回忆 ----
+
+/// A topic is summarized once it has this many messages, and again after this many more.
+pub const SUMMARY_EVERY: i64 = 8;
+
+/// (summary, messages covered) of a topic.
+pub fn summary_of(store: &Store, thread_id: &str) -> Result<(Option<String>, i64)> {
+    Ok(store.conn().query_row("SELECT summary, summary_upto FROM thread WHERE id=?1", params![thread_id], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
+/// Whether the topic has grown enough since its last summary.
+pub fn needs_summary(store: &Store, thread_id: &str) -> Result<bool> {
+    let n: i64 = store.conn().query_row("SELECT count(*) FROM message WHERE thread_id=?1", params![thread_id], |r| r.get(0))?;
+    let (_, upto) = summary_of(store, thread_id)?;
+    Ok(n >= SUMMARY_EVERY && n - upto >= SUMMARY_EVERY)
+}
+
+/// Write a new summary of a topic: the previous one plus the messages after it, through the
+/// model. What it saw about the user becomes guesses waiting for a yes (at most three wait).
+pub async fn summarize<A: crate::agent::Agent>(store: &Store, agent: &A, thread_id: &str) -> Result<String> {
+    let (previous, upto) = summary_of(store, thread_id)?;
+    let title: String = store.conn().query_row("SELECT title FROM thread WHERE id=?1", params![thread_id], |r| r.get(0))?;
+    let all = messages(store, thread_id)?;
+    let total = all.len() as i64;
+    let new: Vec<Value> = all.iter().skip(upto as usize).map(|m| json!({ "role": m.role, "text": m.text })).collect();
+    let req = json!({ "title": title, "today": crate::memory::date_text(now_ms(), crate::assistant::CN_TZ), "previous": previous, "messages": new });
+    let t0 = std::time::Instant::now();
+    let r = agent.call("summary", req).await?;
+    if let Some(model) = r["model"].as_str() {
+        let usage: Option<crate::agent::Usage> = serde_json::from_value(r["usage"].clone()).ok();
+        crate::runlog::record_call(store, None, None, None, "summary", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64)?;
+    }
+    let summary = r["summary"].as_str().unwrap_or_default().trim().to_string();
+    anyhow::ensure!(!summary.is_empty(), "摘要是空的");
+    store.conn().execute("UPDATE thread SET summary=?2, summary_at=?3, summary_upto=?4 WHERE id=?1", params![thread_id, summary, now_ms(), total])?;
+    for n in r["aboutUser"].as_array().cloned().unwrap_or_default() {
+        let (Some(kind), Some(text)) = (n["kind"].as_str(), n["text"].as_str()) else { continue };
+        if !["preference", "fact"].contains(&kind) || crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len() >= crate::assistant::PENDING_MAX {
+            continue;
+        }
+        let m = crate::memory::NewMemory {
+            scope: crate::memory::Scope::User,
+            kind,
+            source: "loop",
+            status: "pending",
+            text,
+            meta: json!({ "via": "summary", "evidence": { "thread": thread_id } }),
+            ..Default::default()
+        };
+        let a = crate::memory::add_new(store, &m, "loop", "话题摘要里看出来的")?;
+        if a.existing.is_none() {
+            crate::memory::ask_to_confirm(store, &a.id)?;
+        }
+    }
+    Ok(summary)
+}
+
+/// Other topics about `query`: by title, summary, or what was said (newest first). Each with a
+/// snippet: the summary when there is one, else the matching message.
+pub fn recall(store: &Store, query: &str, except: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.replace(['%', '_'], "")).filter(|w| !w.is_empty()).collect();
+    anyhow::ensure!(!words.is_empty(), "query 不能为空");
+    let c = store.conn();
+    let mut st = c.prepare(
+        "SELECT t.id, t.title, t.summary, max(m.at),
+                (SELECT text FROM message x WHERE x.thread_id = t.id AND x.text LIKE '%' || ?1 || '%' ORDER BY x.at DESC LIMIT 1)
+         FROM thread t JOIN message m ON m.thread_id = t.id
+         WHERE (?2 IS NULL OR t.id != ?2)
+           AND (t.title LIKE '%' || ?1 || '%' OR coalesce(t.summary,'') LIKE '%' || ?1 || '%'
+                OR EXISTS (SELECT 1 FROM message y WHERE y.thread_id = t.id AND y.text LIKE '%' || ?1 || '%'))
+         GROUP BY t.id ORDER BY max(m.at) DESC LIMIT ?3",
+    )?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for w in &words {
+        let rows: Vec<(String, String, Option<String>, i64, Option<String>)> =
+            st.query_map(params![w, except, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_, _>>()?;
+        for (id, title, summary, at, said) in rows {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let snippet: String = summary.filter(|s| !s.trim().is_empty()).or(said).unwrap_or_default().chars().take(300).collect();
+            out.push(json!({ "threadId": id, "title": title, "when": crate::assistant::ago_text(at), "about": snippet }));
+        }
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+    use crate::agent::{Agent, LocateRequest, LocateResult};
+    use crate::phone::BoxFut;
+
+    struct Summarizer;
+    impl Agent for Summarizer {
+        fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
+            Box::pin(async { Err(anyhow::anyhow!("no")) })
+        }
+        fn call<'a>(&'a self, method: &'a str, p: Value) -> BoxFut<'a, Result<Value>> {
+            Box::pin(async move {
+                anyhow::ensure!(method == "summary");
+                let n = p["messages"].as_array().map(|v| v.len()).unwrap_or(0);
+                Ok(json!({ "summary": format!("聊了 @树语 每 2 小时回评论（{n} 条新消息；上一版：{}）", p["previous"].as_str().unwrap_or("无")),
+                    "aboutUser": [{ "kind": "preference", "text": "习惯深夜看数据" }, { "kind": "weird", "text": "x" }], "model": "m", "costCny": 0.001 }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_topic_is_summarized_every_eight_messages_and_its_guesses_wait_for_a_yes() {
+        let s = Store::memory().unwrap();
+        let t = new_thread(&s, "回评论节奏", &[]).unwrap();
+        for i in 0..7 {
+            add_message(&s, &t, if i % 2 == 0 { "user" } else { "loop" }, &format!("第 {i} 条"), &Value::Null).unwrap();
+        }
+        assert!(!needs_summary(&s, &t).unwrap(), "seven: not yet");
+        add_message(&s, &t, "loop", "第 7 条", &Value::Null).unwrap();
+        assert!(needs_summary(&s, &t).unwrap());
+        let sum = summarize(&s, &Summarizer, &t).await.unwrap();
+        assert!(sum.contains("8 条新消息") && sum.contains("上一版：无"), "{sum}");
+        assert!(!needs_summary(&s, &t).unwrap(), "up to date");
+        let pending = crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap();
+        assert_eq!(pending.len(), 1, "the odd kind is skipped");
+        assert!(crate::view::asks(&s).unwrap().iter().any(|a| a.title.contains("深夜看数据")));
+        for i in 8..16 {
+            add_message(&s, &t, "user", &format!("第 {i} 条"), &Value::Null).unwrap();
+        }
+        let again = summarize(&s, &Summarizer, &t).await.unwrap();
+        assert!(again.contains("8 条新消息") && again.contains("上一版：聊了"), "only the new ones, on top of the last: {again}");
+        assert_eq!(crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap().len(), 1, "the same guess is not asked twice");
+    }
+
+    #[test]
+    fn recall_finds_other_topics_by_title_summary_or_words() {
+        let s = Store::memory().unwrap();
+        let a = new_thread(&s, "树语养号", &[]).unwrap();
+        add_message(&s, &a, "user", "下午刷 15 分钟同类笔记", &Value::Null).unwrap();
+        let b = new_thread(&s, "电量", &[]).unwrap();
+        add_message(&s, &b, "user", "生活机电量多少", &Value::Null).unwrap();
+        s.conn().execute("UPDATE thread SET summary='问了生活机的电量和存储' WHERE id=?1", params![b]).unwrap();
+        let now = new_thread(&s, "现在", &[]).unwrap();
+        add_message(&s, &now, "user", "上次养号那个怎么样了", &Value::Null).unwrap();
+        let r = recall(&s, "养号", Some(&now), 5).unwrap();
+        assert_eq!(r.len(), 1, "not the topic we are in: {r:?}");
+        assert_eq!(r[0]["title"], "树语养号");
+        assert_eq!(recall(&s, "存储", None, 5).unwrap()[0]["about"], "问了生活机的电量和存储");
+        assert_eq!(recall(&s, "同类 存储", None, 5).unwrap().len(), 2, "any of the words");
     }
 }

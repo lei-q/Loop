@@ -112,13 +112,19 @@ export async function fetchPage(url: string, max = 6000): Promise<{ url: string;
   return { url: res.url, ...pageText(raw, max) };
 }
 
-/** The tools a chat skill can ask for (`tools:` in its front matter). */
-export function webTools(names: string[]) {
+/** Per answer at most: searches and pages. A model told "最多搜 3 次" may still search 16 times. */
+export const WEB_LIMITS = { web_search: 4, fetch_page: 3 };
+
+/** The tools a chat skill can ask for (`tools:` in its front matter). One set per answer. */
+export function webTools(names: string[], limits = WEB_LIMITS) {
+  const used = { web_search: 0, fetch_page: 0 };
+  const over = (k: keyof typeof used) => ++used[k] > limits[k];
   const all = {
     web_search: tool({
-      description: "在网上搜索，返回标题、网址和摘要。用 2–3 个具体的关键词，词之间用空格隔开（如「小红书 限流 原因」）；短查询更准。",
+      description: `在网上搜索，返回标题、网址和摘要。用 2–3 个具体的关键词，词之间用空格隔开（如「小红书 限流 原因」）；短查询更准。一次回答最多搜 ${limits.web_search} 次。`,
       inputSchema: z.object({ query: z.string().describe("搜索关键词") }),
       execute: async ({ query }) => {
+        if (over("web_search")) return `这次回答已经搜了 ${limits.web_search} 次，不能再搜了：用已经找到的写回答，没找到的直说。`;
         try {
           const r = await webSearch(query);
           return r.length ? r : "没有搜到结果，换个说法再试";
@@ -128,9 +134,10 @@ export function webTools(names: string[]) {
       },
     }),
     fetch_page: tool({
-      description: "打开一个网址，返回网页标题和正文（最多约 6000 字）。",
+      description: `打开一个网址，返回网页标题和正文（最多约 6000 字）。一次回答最多打开 ${limits.fetch_page} 个。`,
       inputSchema: z.object({ url: z.string().describe("完整网址，http 或 https 开头") }),
       execute: async ({ url }) => {
+        if (over("fetch_page")) return `这次回答已经打开了 ${limits.fetch_page} 个网页，不能再打开了：用已经读到的写回答。`;
         try {
           return await fetchPage(url);
         } catch (e) {

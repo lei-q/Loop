@@ -355,7 +355,7 @@ pub fn runs(store: &Store, phone_id: Option<&str>, account_id: Option<&str>, sin
 pub fn memories(store: &Store, account_id: &str) -> Result<Vec<MemoryView>> {
     let c = store.conn();
     let mut st = c.prepare(
-        "SELECT id, kind, source, text, created_at FROM memory WHERE account_id = ?1 AND kind != 'example' ORDER BY created_at DESC",
+        "SELECT id, kind, source, text, created_at FROM memory WHERE account_id = ?1 AND kind != 'example' AND status = 'active' ORDER BY created_at DESC",
     )?;
     let rows = st.query_map(params![account_id], |r| {
         Ok(MemoryView { id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, text: r.get(3)?, created_at: r.get(4)? })

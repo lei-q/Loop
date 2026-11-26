@@ -41,6 +41,11 @@ export interface RunOptions {
   maxTurns: number;
   temperature?: number;
   maxTokens?: number;
+  /**
+   * Tools that become available during the run (a skill the model loaded asks for web tools):
+   * push into this array, and they are there from the next model request on.
+   */
+  lateTools?: HarnessTool[];
   /** Streamed answer text: `reset` when a new assistant message starts (the old text was a step). */
   onText?: (delta: string, reset: boolean) => void;
   signal?: AbortSignal;
@@ -138,6 +143,13 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
     identity: { attribution: null, userAgent: { custom: "loop-agent" } },
     toolExecution: "sequential",
     finishTurn: () => (++turns >= o.maxTurns ? { action: "end" } : undefined),
+    // Tools added during the run: into the context of the next request.
+    prepareNextTurnWithContext: ({ context }) => {
+      const late = (o.lateTools ?? []).splice(0);
+      const have = new Set((context.tools ?? []).map((t) => t.name));
+      const add = late.filter((t) => !have.has(t.name)).map((t) => toAgentTool(t, answered));
+      return add.length ? { context: { ...context, tools: [...(context.tools ?? []), ...add] } } : undefined;
+    },
   });
   agent.subscribe((ev) => {
     if (ev.type === "message_start" && ev.message.role === "assistant") o.onText?.("", true);

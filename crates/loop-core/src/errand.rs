@@ -991,7 +991,17 @@ pub async fn draft_skill<P: Phone, A: Agent>(store: &Store, agent: &A, gw: &Gate
             req["error"] = json!(err);
         }
         let t0 = Instant::now();
-        let r = agent.call("errand_skill", req).await?;
+        // A draft the model fails to write (cut off, nothing parseable) is one failed draft,
+        // not the end: the next one gets another try.
+        let r = match agent.call("errand_skill", req).await {
+            Ok(r) => r,
+            Err(err) => {
+                log::warn!("errand skill draft {attempt}: {err:#}");
+                let kept = previous.as_ref().map(|(y, _)| y.clone()).unwrap_or_default();
+                previous = Some((kept, format!("上一次没写出来：{err:#}")));
+                continue;
+            }
+        };
         if let Some(model) = r["model"].as_str() {
             let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
             record_call(store, None, e.run_id.as_deref(), None, "errand_skill", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64)?;

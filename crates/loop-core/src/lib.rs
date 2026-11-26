@@ -5,6 +5,7 @@ pub mod assistant;
 pub mod billing;
 pub mod chat;
 pub mod devinfo;
+pub mod dream;
 pub mod devices;
 pub mod errand;
 pub mod explore;

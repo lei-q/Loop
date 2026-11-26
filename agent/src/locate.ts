@@ -7,7 +7,7 @@ import { generateText, NoObjectGeneratedError, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { withDefaults } from "./lenient";
+import { jsonText, withDefaults } from "./lenient";
 
 export interface LocateRequest {
   intent: string;
@@ -153,6 +153,6 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
     outputTokens: res.usage?.outputTokens,
     cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens,
   };
-  const answer = jsonMode === "none" ? parseAnswer(res.text) : (res.output as z.infer<typeof Answer>);
+  const answer = parseAnswer(jsonMode === "none" ? res.text : jsonText(res));
   return { ...sanitize(answer, req, treeIndices(req.tree)), costCny: cost(route.price, usage), model: route.model, usage };
 }

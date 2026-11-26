@@ -8,7 +8,7 @@ import { z } from "zod";
 import { treeIndices } from "./locate";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { withDefaults } from "./lenient";
+import { jsonText, withDefaults } from "./lenient";
 
 export interface TriageRequest {
   /** What the stuck step is trying to do (its intent). */
@@ -142,6 +142,6 @@ export async function triage(router: Router, req: TriageRequest): Promise<Triage
     res = { text: e.text, output: parseAnswer(e.text), usage: e.usage ?? {} };
   }
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
-  const answer = jsonMode === "none" ? parseAnswer(res.text) : (res.output as Answer);
+  const answer = parseAnswer(jsonMode === "none" ? res.text : jsonText(res));
   return { ...sanitize(answer, req, treeIndices(req.tree)), costCny: cost(route.price, usage), model: route.model, usage };
 }

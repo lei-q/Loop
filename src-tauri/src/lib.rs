@@ -5,6 +5,7 @@ mod commands;
 mod engine;
 mod errand_cmds;
 mod loop_cmds;
+mod memory_cmds;
 mod settings_cmds;
 mod teach_cmds;
 mod transfer;
@@ -185,6 +186,17 @@ pub fn run() {
             loop_cmds::loop_run_job,
             loop_cmds::loop_delete_memory,
             loop_cmds::loop_add_memory,
+            loop_cmds::loop_open_skills_dir,
+            settings_cmds::loop_set_harness,
+            memory_cmds::loop_memories,
+            memory_cmds::loop_memory_add,
+            memory_cmds::loop_memory_update,
+            memory_cmds::loop_memory_confirm,
+            memory_cmds::loop_memory_reject,
+            memory_cmds::loop_memory_history,
+            memory_cmds::loop_dream_latest,
+            memory_cmds::loop_dream_undo,
+            memory_cmds::loop_dream_now,
             loop_cmds::loop_flag_step,
             loop_cmds::loop_set_persona,
             loop_cmds::loop_add_account,

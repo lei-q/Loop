@@ -14,7 +14,7 @@ import { type Router, cost } from "./router";
 import { COMMIT_WORDS } from "./errand";
 import { webTools } from "./web";
 import { runAgent, type HarnessTool } from "./harness";
-import { notifyHost } from "./host";
+import { callHost, notifyHost } from "./host";
 import { type PiRoute, piRoute } from "./pi-models";
 
 /** A chat skill picked with「/」: extra instructions, maybe tools (see skills/ai/*.md). */
@@ -59,6 +59,12 @@ export interface ChatRequest {
   attachments?: Attachment[];
   /** Streamed text is sent back to Loop under this key (`chat_delta`); none = not streamed. */
   streamKey?: string;
+  /** The topic this message is in (evidence for what gets remembered). */
+  threadId?: string;
+  /** A long topic: what it was about before the messages sent along. */
+  threadSummary?: string | null;
+  /** Every chat skill not picked for this message: the model may load one (use_skill, pi only). */
+  skillCatalog?: { id: string; name: string; description: string }[];
 }
 
 const Action = z
@@ -88,12 +94,18 @@ export type ChatAnswer = z.infer<typeof Answer>;
 export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通过用户连上来的安卓手机（USB、无线或云手机）替他办事。小红书运营（回评论、发布、养号、读数据、晨检）是你现在最熟练的一件事；手机上的其他事，可以用「交代一件事」去手机上试着办。用户跟你说想要的结果，你来想办法。
 
 你有工具，能直接查和改 Loop 里的东西：
-- 查：list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、search_memory、list_skills、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
+- 查：search_memory（所有记忆）、recall（以前的对话话题）、list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、list_skills、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
 - 用户问你自己（你是谁、能做什么、用的什么模型、能不能做某件事），先 about_loop；问手机的情况（电量、存储、App、在不在线），先 get_phone。照查到的说，标明是多久前测的；没测到就说没测到，不要猜。
-- 改：update_persona（人设、人物背景、底线、目标）、add_memory、delete_memory。改了马上生效，用户在对话里能一键撤销。
+- 改：update_persona（人设、人物背景、底线、目标）、add_memory（账号的记忆）、remember_about_user（关于用户本人的）、delete_memory。改了马上生效，用户在对话里能一键撤销。
 - 用户问到某个账号或手机（人设、记忆、在做什么、数据），先用工具查，再回答；不要说「我看不到」「做不到」。用户点名（@）的账号、手机，就是这条消息说的对象。
 - 用户让你写人设、人物背景、补充底线、记住一件事：先 get_account 看现在的内容，再写，写好用 update_persona（补充人物背景用 append_bio，补底线用 add_rules；用户要重写才用 bio / rules 整段替换）或 add_memory 保存，然后在回复里简短说你改了什么、写进去的要点。用户说「先给我看看」「先别保存」时只写在回复里，不调用修改工具。
 - 人设被几个号共用时（sharedWith 不为空），修改会影响它们，回复里提一句。
+- 记住用户本人：「此刻的情况」里有「关于用户」，回答时照着用（称呼、语气、长短、别打扰的时间）。
+  - 用户说「记住…」「我喜欢 / 不喜欢…」「以后都…」：remember_about_user，stated=true，回复里简短说记下了。
+  - 你自己看出来的习惯：remember_about_user，stated=false（用户确认后才用），一个话题最多一条，回复里不提。
+  - 用户现在说的和记着的冲突：以现在为准，用 replaces 改掉旧的；用户说某条不对、过时了：delete_memory。
+  - 「关于用户」里的每条带着记下的时间：很久以前猜的，用之前多留个心。
+- 用户说「上次」「之前聊过」「那个……」而这个话题里没有：先 recall 翻以前的对话，找到了照着说，找不到就直说没找到。
 
 回答要求：
 - 只根据「此刻的情况」和工具查到的事实说话；没有的数据就说还没有，别编数字。
@@ -145,6 +157,7 @@ export function contextLines(r: ChatRequest): string[] {
 
 export function buildChatPrompt(r: ChatRequest): string {
   const lines = contextLines(r);
+  if (r.threadSummary?.trim()) lines.push("", `这个话题更早聊过（摘要）：${r.threadSummary.trim()}`);
   lines.push("", "对话：");
   for (const m of r.messages.slice(-16)) lines.push(`${m.role === "user" ? "用户" : "Loop"}：${m.text}`);
   return lines.join("\n");
@@ -308,6 +321,34 @@ export function normalizeSchedule(s: string | null | undefined): string | null {
   return null;
 }
 
+/**
+ * Promises Loop can't keep. Cheap models still say「到时候我提醒你」「我帮你改成直接发」「我会
+ * 一直盯着」 though no tool or button does that: such a sentence is taken out, and the answer says
+ * once what Loop can't do yet and where the user can do it.
+ */
+const PROMISES: { re: RegExp; note: string }[] = [
+  { re: /(我|Loop)\s*(会|再|就|到时|到时候)?\s*(提醒|通知)(你|您)/, note: "提醒这类事我现在还做不到" },
+  { re: /(我|Loop)\s*(会|就)?\s*(一直|持续|随时)?\s*(帮你)?(盯着|监控|关注着|留意着)/, note: "持续盯着某件事我现在还做不到" },
+  { re: /((我|Loop)\s*(帮你|给你)?\s*(改成|改为|切换成|调成)\s*(直接发|自动|抽查)|(改成|换成)直接发.{0,12}(跟我说|告诉我))/, note: "信任方式要你自己在「账号 → 交代的事」里改" },
+  { re: /下次\s*(我|Loop)\s*(帮你|会|再)?\s*(对比|比较|看看|留意)/, note: "下次再做的事我记不住要去做，到时候跟我说一声就行" },
+];
+
+export function guardPromises(text: string, action?: { kind: string } | null): string {
+  const notes: string[] = [];
+  // A task card on the phone does tell the user how it went, in this topic.
+  const rules = action?.kind === "do" ? PROMISES.slice(1) : PROMISES;
+  // Sentences end at 。！？ or a line break; keep the ending with the sentence.
+  const parts = text.split(/(?<=[。！？!?\n])/);
+  const kept = parts.filter((p) => {
+    const hit = rules.find((x) => x.re.test(p));
+    if (hit && !notes.includes(hit.note)) notes.push(hit.note);
+    return !hit;
+  });
+  if (!notes.length) return text;
+  const body = kept.join("").trim();
+  return `${body}${body ? "\n" : ""}（${notes.join("；")}。）`;
+}
+
 /** Keep only actions that point at real skills / accounts. */
 export function checkAction(a: ChatAnswer, r: ChatRequest): ChatAnswer {
   const x = a.action;
@@ -341,6 +382,12 @@ export const CHAT_STEPS = 12;
 
 type LoopHost = Parameters<typeof loopTools>[1];
 
+/** The topic and the user's words, for what this turn remembers. */
+function turnContext(req: ChatRequest) {
+  const last = [...req.messages].reverse().find((m) => m.role === "user");
+  return { threadId: req.threadId, quote: last?.text.slice(0, 200) };
+}
+
 /** Whether this message can go through pi: its user messages carry text and images, not PDFs or videos. */
 export function piCan(req: ChatRequest): boolean {
   return !(req.attachments ?? []).some((a) => a.kind === "pdf" || a.kind === "video");
@@ -356,7 +403,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   // Loop's own tools always; web tools when a picked skill asks for them.
   const web = webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]);
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
-  const tools = { ...loopTools(turn, host, handle), ...web };
+  const tools = { ...loopTools(turn, host, handle, turnContext(req)), ...web };
   const long = (req.aiSkills ?? []).length > 0;
   let res;
   try {
@@ -385,6 +432,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const u = res.totalUsage ?? res.usage;
   const usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedTokens: u.inputTokenDetails?.cacheReadTokens };
   let answer = ensureAction(checkAction(parseChat(res.text || ""), req), req);
+  answer = { ...answer, text: guardPromises(answer.text, answer.action) };
   if (!answer.text.trim()) {
     // Ran out of steps (or said nothing after its tools): still say what happened.
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
@@ -446,8 +494,15 @@ export function setRetryBaseMs(ms: number) {
   retryBaseMs = ms;
 }
 
+/** The skills the model may load by itself, for the system prompt. */
+export function skillCatalogText(cat: { id: string; name: string; description: string }[]): string {
+  if (!cat.length) return "";
+  return `\n\n# 对话技能\n下面这些技能用户没有选，但你觉得这件事正好用得上时，先调用 use_skill 读它的说明，再照着做（一次最多用一个；用不上就别用）：\n${cat.map((k) => `- ${k.id}「${k.name}」：${k.description || "（没有描述）"}`).join("\n")}`;
+}
+
 export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "reply", host?: LoopHost, stream?: Stream, given?: PiRoute) {
-  const long = (req.aiSkills ?? []).length > 0;
+  const catalog = req.skillCatalog ?? [];
+  const long = (req.aiSkills ?? []).length > 0 || catalog.length > 0;
   const route = given ?? piRoute(router, cap, long ? 4000 : 2000);
   const turn: Turn = { steps: [], changes: [] };
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
@@ -465,8 +520,9 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
         return t.execute(args, { toolCallId: "", messages: [] });
       },
     }));
+  const late: HarnessTool[] = [];
   const tools: HarnessTool[] = [
-    ...asTools(loopTools(turn, host, handle)),
+    ...asTools(loopTools(turn, host, handle, turnContext(req))),
     ...asTools(webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]), webStep),
     {
       name: "propose_action",
@@ -478,6 +534,29 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
         return { ok: true, note: "按钮会显示在你的回复下面。现在写给用户的回复，说清楚点按钮之后会发生什么。" };
       },
     },
+    ...(catalog.length
+      ? [
+          {
+            name: "use_skill",
+            description: "读一个对话技能的说明（id 从「对话技能」里选）。读到后照着它做；它要用的工具会在下一步可用。",
+            schema: z.object({ id: z.string() }),
+            execute: async ({ id }: { id: string }) => {
+              const ask = host ?? ((n: string, a: unknown) => callHost("tool", { name: n, args: a }));
+              let k: any;
+              try {
+                k = await ask("skill", { id });
+              } catch (e) {
+                return { error: (e as Error).message };
+              }
+              const label = `用技能「${k.name ?? id}」`;
+              if (!turn.steps.includes(label)) turn.steps.push(label);
+              const wanted = (k.tools ?? []).filter((t: string) => !tools.some((x) => x.name === t));
+              if (wanted.length) late.push(...asTools(webTools(wanted), webStep));
+              return { name: k.name, instructions: k.instructions, tools: k.tools ?? [] };
+            },
+          } as HarnessTool,
+        ]
+      : []),
     {
       name: "set_title",
       description: "给新话题起名（4–10 个字），只在话题的第一条消息时用。",
@@ -492,13 +571,15 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
-  const prompt = [...contextLines(req), "", "用户这条消息：", last?.text ?? ""].join("\n");
+  const earlierSummary = req.threadSummary?.trim() ? ["", `这个话题更早聊过（摘要）：${req.threadSummary.trim()}`] : [];
+  const prompt = [...contextLines(req), ...earlierSummary, "", "用户这条消息：", last?.text ?? ""].join("\n");
   const run = () =>
     runAgent({
-      system: buildChatSystem(req, CHAT_SYSTEM_PI),
+      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog),
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text })),
       prompt: { role: "user", text: prompt, images },
       tools,
+      lateTools: late,
       route,
       maxTurns: CHAT_STEPS,
       temperature: 0.5,
@@ -524,6 +605,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const parsed = Answer.safeParse({ text: res.text, action: normalizeAction(proposed), title });
   let answer: ChatAnswer = parsed.success ? parsed.data : { text: res.text, action: null, title };
   answer = ensureAction(checkAction(answer, req), req);
+  answer = { ...answer, text: guardPromises(answer.text, answer.action) };
   if (!answer.text.trim()) {
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
   }

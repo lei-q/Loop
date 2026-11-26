@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ago, AiSkill, ChatAction, ChatChange, Errand, fans, hhmm, loop, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { ago, AiSkill, ChatAction, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
 import { Sheet } from "../ui/Sheet";
+import { MEM_KIND, MemorySheet } from "../ui/MemorySheet";
 import { ask, AskOpts, clearError, pendingIn, reload, select, setChatVisible, setDraft, TODAY, useChat } from "./chatStore";
 
 /**
@@ -151,7 +152,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
         <Composer ctx={ctx} data={data} input={input} text={text} send={send} />
       </div>
 
-      <ContextPanel ctx={ctx} data={data} />
+      <ContextPanel ctx={ctx} data={data} tick={`${sel}-${msgs.length}`} />
       {delThread && (
         <Sheet icon="⊖" title={`删除话题「${delThread.title}」`} width={460} onClose={() => setDelThread(null)}
           foot={<><span className="sp" /><button className="btn gh" onClick={() => setDelThread(null)}>取消</button>
@@ -286,6 +287,8 @@ function Composer({ ctx, data, input, text, send }: {
     const before = value.slice(0, caret);
     const m = before.match(/(^|\s)([@/])([^\s@/]{0,20})$/);
     setPop(m ? { kind: m[2] as "@" | "/", query: m[3], start: caret - m[3].length - 1, hi: 0 } : null);
+    // Skills may have been added to ~/.loop/skills since: fetch them again when「/」opens.
+    if (m && m[2] === "/" && m[3] === "") loop.chatSkills().then((v) => alive.current && setAll(v)).catch(() => {});
   };
   const replaceToken = (insert: string) => {
     if (!pop) return;
@@ -367,7 +370,7 @@ function Composer({ ctx, data, input, text, send }: {
               <div className="cpop-t"><b>{c.label}</b><span>{c.sub}</span></div>
             </div>
           ))}
-          {cands.length === 0 && <div className="cpop-e">{pop.kind === "@" ? "没有匹配的手机或账号" : all.length ? "没有匹配的技能" : "还没有技能（skills/ai 下的 .md 文件）"}</div>}
+          {cands.length === 0 && <div className="cpop-e">{pop.kind === "@" ? "没有匹配的手机或账号" : all.length ? "没有匹配的技能" : "还没有技能：设置 → 对话技能 → 打开技能文件夹"}</div>}
         </div>
       )}
       {(skills.length > 0 || files.length > 0) && (
@@ -573,7 +576,30 @@ function TodayBrief({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
   );
 }
 
-function ContextPanel({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
+/** 「Loop 记得你的」: the newest few, how many guesses wait, and the whole list in a sheet. */
+function Remembers({ ctx, tick }: { ctx: Ctx; tick: unknown }) {
+  const [mine, setMine] = useState<Mem[]>([]);
+  const [pending, setPending] = useState(0);
+  const [open, setOpen] = useState<null | "user" | "pending">(null);
+  const load = () => {
+    loop.memories(["user"], ["active"]).then((l) => setMine(l.slice(0, 4))).catch(() => {});
+    loop.memories(["user", "loop"], ["pending"]).then((l) => setPending(l.length)).catch(() => {});
+  };
+  useEffect(load, [tick]);
+  return (
+    <div className="sec">
+      <h5>Loop 记得你的<span style={{ cursor: "pointer" }} onClick={() => setOpen("user")}>全部</span></h5>
+      {mine.map((m) => (
+        <div key={m.id} className="nx" title={m.text}><span className="tag">{MEM_KIND[m.kind] ?? m.kind}</span><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.text}</span></div>
+      ))}
+      {mine.length === 0 && <div className="dim" style={{ fontSize: 12 }}>还没有。跟它说「记住…」就行</div>}
+      {pending > 0 && <div className="nx" style={{ cursor: "pointer" }} onClick={() => setOpen("pending")}><span className="pd or" /><span>{pending} 条等你确认</span></div>}
+      {open && <MemorySheet start={open} toast={ctx.toast} onClose={() => { setOpen(null); load(); }} />}
+    </div>
+  );
+}
+
+function ContextPanel({ ctx, data, tick }: { ctx: Ctx; data: TodayView | null; tick?: unknown }) {
   const [runs, setRuns] = useState<{ at: number; t: string; who: string }[]>([]);
   useEffect(() => {
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
@@ -583,6 +609,7 @@ function ContextPanel({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
   }, [data?.updatedAt]);
   return (
     <div className="cr">
+      <Remembers ctx={ctx} tick={`${tick}-${data?.updatedAt}`} />
       <div className="sec">
         <h5>各个号此刻</h5>
         {(data?.accounts ?? []).map((a) => {

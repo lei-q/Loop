@@ -790,3 +790,172 @@ describe("model JSON with nulls where a string belongs", () => {
     expect(r.node).toBe(2);
   });
 });
+
+import { NoObjectGeneratedError, NoOutputGeneratedError } from "ai";
+import { jsonCall, jsonText } from "./lenient";
+
+describe("JSON answers the SDK could not parse", () => {
+  const withOutput = (get: () => unknown, extra: any = {}) => Object.defineProperty({ ...extra }, "output", { get });
+  test("an output the SDK lost falls back to the raw text, and nothing at all says why", () => {
+    expect(jsonText(withOutput(() => ({ a: 1 })))).toBe('{"a":1}');
+    expect(jsonText(withOutput(() => { throw new NoOutputGeneratedError(); }, { text: '{"title":"t","yaml":"y"}' }))).toBe('{"title":"t","yaml":"y"}');
+    expect(() => jsonText(withOutput(() => { throw new NoOutputGeneratedError(); }, { text: "", finishReason: "length" }))).toThrow("输出太长被截断");
+  });
+
+  test("jsonCall takes the raw text from either SDK failure", async () => {
+    const a = await jsonCall(async () => withOutput(() => { throw new NoOutputGeneratedError(); }, { text: '{"x":1}', usage: { inputTokens: 3 } }));
+    expect(a.text).toBe('{"x":1}');
+    expect(a.usage.inputTokens).toBe(3);
+    const b = await jsonCall(async () => {
+      throw new NoObjectGeneratedError({ message: "no object", text: '{"y":2}', response: {} as any, usage: {} as any, finishReason: "stop" } as any);
+    });
+    expect(b.text).toBe('{"y":2}');
+    await expect(jsonCall(async () => { throw new Error("boom"); })).rejects.toThrow("boom");
+  });
+});
+
+describe("remembering the user", () => {
+  test("remember_about_user carries the topic and the user's words, and says which kind it is", async () => {
+    const calls: any[] = [];
+    const turn = { steps: [] as string[], changes: [] as any[] };
+    const tools: any = loopTools(turn, async (name, args) => {
+      calls.push([name, args]);
+      return { ok: true };
+    }, (w) => w, { threadId: "thr1", quote: "以后别用 emoji" });
+    await tools.remember_about_user.execute({ kind: "preference", text: "不要 emoji", stated: true }, {} as any);
+    await tools.remember_about_user.execute({ kind: "preference", text: "晚上看数据", stated: false }, {} as any);
+    expect(calls[0]).toEqual(["remember_about_user", { kind: "preference", text: "不要 emoji", stated: true, _thread: "thr1", _quote: "以后别用 emoji" }]);
+    expect(turn.steps).toEqual(["记下关于你的一条", "记下一条待你确认的"]);
+  });
+
+  test("the system prompt says how to use and correct what is remembered", () => {
+    for (const p of [CHAT_SYSTEM, CHAT_SYSTEM_PI]) {
+      expect(p).toContain("remember_about_user");
+      expect(p).toContain("以现在为准");
+    }
+  });
+});
+
+import { buildDreamPrompt, parseDream } from "./dream";
+
+describe("tidying memory", () => {
+  test("a broken or unknown op is dropped, not the whole tidy-up", () => {
+    const r = parseDream('{"ops":[{"op":"merge","ids":["a","b"],"text":"x","reason":null},{"op":"fly"},{"op":"retire","id":"c","reason":"过时"},"junk"],"note":"整理了"}');
+    expect(r.ops.map((o) => o.op)).toEqual(["merge", "retire"]);
+    expect(r.ops[0].reason).toBe("");
+    expect(r.note).toBe("整理了");
+  });
+
+  test("the prompt carries ids, source, age, use and expiry", () => {
+    const p = buildDreamPrompt({ today: "2026-11-25", memories: [{ id: "m1", scope: "user", kind: "fact", source: "you", status: "active", text: "在日本", changed: "2026-11-20", hits: 2, validUntil: "2026-11-29" }], conversations: [] });
+    expect(p).toContain("- m1 scope=user kind=fact source=you changed=2026-11-20 hits=2 validUntil=2026-11-29 ：在日本");
+    expect(p).toContain("今天：2026-11-25");
+  });
+});
+
+import { buildSummaryPrompt, parseSummary } from "./summary";
+
+describe("topic summaries and recall", () => {
+  test("a summary answer is read leniently; odd notes are dropped", () => {
+    const r = parseSummary('{"summary":"聊了养号","aboutUser":[{"kind":"preference","text":"深夜看数据"},{"kind":"mood","text":"x"},{"kind":"fact"}]}');
+    expect(r.summary).toBe("聊了养号");
+    expect(r.aboutUser).toEqual([{ kind: "preference", text: "深夜看数据" }]);
+    expect(parseSummary('{"summary":null}').summary).toBe("");
+    expect(buildSummaryPrompt({ title: "t", today: "2026-11-25", messages: [{ role: "user", text: "明天发" }] })).toContain("今天：2026-11-25");
+  });
+
+  test("a long topic's earlier summary rides with the new message on pi", async () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+    let seen: any;
+    core.setResponses([(ctx) => { seen = ctx; return fauxAssistantMessage("好"); }]);
+    await chatPi({} as any, { messages: [{ role: "user", text: "接着说" }], context: "", skills: [], accounts: [], threadSummary: "前面定了每 2 小时回评论" }, "chat", async () => ({}), undefined, route);
+    expect(JSON.stringify(seen.messages.at(-1).content)).toContain("这个话题更早聊过（摘要）：前面定了每 2 小时回评论");
+  });
+
+  test("recall says which topic we are in, so it is left out", async () => {
+    const calls: any[] = [];
+    const tools: any = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { topics: [] }; }, (w) => w, { threadId: "thrX" });
+    await tools.recall.execute({ query: "养号" }, {} as any);
+    expect(calls[0]).toEqual(["recall", { query: "养号", _thread: "thrX" }]);
+  });
+});
+
+/** Tools a pi transcript has declared so far (system messages add / remove them). */
+const declared = (ctx: any): string[] => {
+  const names = new Set<string>();
+  for (const m of ctx.messages ?? []) {
+    if (m.role !== "system") continue;
+    for (const t of m.toolsAdded ?? []) names.add(t.name);
+    for (const t of m.toolsRemoved ?? []) names.delete(typeof t === "string" ? t : t.name);
+  }
+  return [...names];
+};
+
+describe("skills the model loads by itself", () => {
+  test("use_skill reads the instructions and its web tools are there from the next request", async () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+    const toolsSeen: string[][] = [];
+    let system = "";
+    core.setResponses([
+      (ctx: any) => {
+        toolsSeen.push(declared(ctx));
+        system = JSON.stringify(ctx.messages[0]);
+        return fauxAssistantMessage([fauxToolCall("use_skill", { id: "web-search" })], { stopReason: "toolUse" });
+      },
+      (ctx: any) => {
+        toolsSeen.push(declared(ctx));
+        return fauxAssistantMessage("查好了。");
+      },
+    ]);
+    const host = async (name: string, args: any) => {
+      expect([name, args]).toEqual(["skill", { id: "web-search" }]);
+      return { name: "网页搜索", instructions: "用 web_search 搜", tools: ["web_search", "fetch_page"] };
+    };
+    const r = await chatPi({} as any, { messages: [{ role: "user", text: "查一下小红书最新的规则" }], context: "", skills: [], accounts: [], skillCatalog: [{ id: "web-search", name: "网页搜索", description: "上网查最新的信息" }] }, "chat", host, undefined, route);
+    expect(system).toContain("web-search「网页搜索」：上网查最新的信息");
+    expect(toolsSeen[0]).toContain("use_skill");
+    expect(toolsSeen[0]).not.toContain("web_search");
+    expect(toolsSeen[1]).toEqual(expect.arrayContaining(["web_search", "fetch_page"]));
+    expect(r.steps).toContain("用技能「网页搜索」");
+    expect(r.text).toBe("查好了。");
+  });
+
+  test("no catalog, no use_skill", async () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+    let names: string[] = [];
+    core.setResponses([(ctx: any) => { names = declared(ctx); return fauxAssistantMessage("好"); }]);
+    await chatPi({} as any, { messages: [{ role: "user", text: "在吗" }], context: "", skills: [], accounts: [] }, "chat", async () => ({}), undefined, route);
+    expect(names).not.toContain("use_skill");
+  });
+});
+
+import { webTools } from "./web";
+
+describe("web tools per answer", () => {
+  test("searches and pages stop at the limit and say so", async () => {
+    const t: any = webTools(["web_search", "fetch_page"], { web_search: 0, fetch_page: 0 });
+    expect(await t.web_search.execute({ query: "x" }, {} as any)).toContain("不能再搜了");
+    expect(await t.fetch_page.execute({ url: "https://example.com" }, {} as any)).toContain("不能再打开了");
+    expect(t.web_search.description).toContain("最多搜 0 次");
+  });
+});
+
+import { guardPromises } from "./chat";
+
+describe("promises Loop can't keep", () => {
+  test("the sentence goes, the answer says once what can't be done yet", () => {
+    const t = "存储剩 12G / 128G，还够用。长期低于 10G 我再提醒你（这个得你自己在手机上清）。网络正常。";
+    expect(guardPromises(t)).toBe("存储剩 12G / 128G，还够用。网络正常。\n（提醒这类事我现在还做不到。）");
+    expect(guardPromises("每 2 小时跑一次。想改成直接发或者换个频率，跟我说一声就行。")).toContain("「账号 → 交代的事」");
+    expect(guardPromises("下次我帮你对比下这两条的封面。")).toContain("到时候跟我说一声");
+    expect(guardPromises("我会一直盯着这个号的数据。")).toBe("（持续盯着某件事我现在还做不到。）");
+  });
+
+  test("ordinary answers are left alone", () => {
+    for (const t of ["点下面的按钮，我先做一次，之后按这个节奏来。", "提醒一下：今天有 2 条草稿等你确认。", "好，记下了：别用 emoji。"]) expect(guardPromises(t)).toBe(t);
+    expect(guardPromises("点下面的开始，做完我通知你。", { kind: "do" })).toBe("点下面的开始，做完我通知你。");
+  });
+});

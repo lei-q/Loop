@@ -1,0 +1,104 @@
+//! 「Loop 记得的」: memories about the user and Loop's own, the guesses waiting for a yes, the
+//! nightly tidy-up and its undo. Account memories stay on the account page (loop_cmds).
+
+use crate::commands::AppState;
+use loop_core::memory::{self, Mem, NewMemory, Scope};
+use serde_json::{Value, json};
+use tauri::State;
+
+type R<T> = Result<T, String>;
+fn e(err: anyhow::Error) -> String {
+    format!("{err:#}")
+}
+
+fn scope_of(s: &str) -> R<Scope> {
+    Scope::parse(s).ok_or_else(|| format!("不认识的范围：{s}"))
+}
+
+/// Memories of some scopes (user / loop / phone / app) with some statuses; empty = all.
+#[tauri::command]
+pub fn loop_memories(state: State<'_, AppState>, scopes: Vec<String>, statuses: Vec<String>) -> R<Vec<Mem>> {
+    let st: Vec<&str> = statuses.iter().map(String::as_str).collect();
+    let mut out = vec![];
+    for s in &scopes {
+        out.extend(memory::list(&state.engine.store, scope_of(s)?, &st).map_err(e)?);
+    }
+    out.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+    Ok(out)
+}
+
+/// The user writes one down themself (active, theirs). `valid_until`: YYYY-MM-DD.
+#[tauri::command]
+pub fn loop_memory_add(state: State<'_, AppState>, scope: String, kind: String, text: String, valid_until: Option<String>) -> R<String> {
+    let until = match valid_until.filter(|d| !d.trim().is_empty()) {
+        Some(d) => Some(memory::date_end(&d, 480).ok_or("日期要写成 YYYY-MM-DD")?),
+        None => None,
+    };
+    let m = NewMemory { scope: scope_of(&scope)?, kind: &kind, source: "you", text: &text, meta: json!({ "via": "app" }), valid_until: until, ..Default::default() };
+    let a = memory::add_new(&state.engine.store, &m, "you", "").map_err(e)?;
+    if a.existing.as_deref().is_some_and(|s| s != "active") {
+        memory::set_status(&state.engine.store, &a.id, "active", "you", "你又写了一遍", None).map_err(e)?;
+    }
+    Ok(a.id)
+}
+
+#[tauri::command]
+pub fn loop_memory_update(state: State<'_, AppState>, id: String, text: String) -> R<()> {
+    memory::update_text(&state.engine.store, &id, &text, None, "you", "你改的", None).map(|_| ()).map_err(e)
+}
+
+/// Yes: a guess becomes used; a proposed change to what the user said is made.
+#[tauri::command]
+pub fn loop_memory_confirm(state: State<'_, AppState>, id: String) -> R<()> {
+    let s = &state.engine.store;
+    let m = memory::get(s, &id).map_err(e)?.ok_or("这条记忆已经不在了")?;
+    if m.status == "pending" {
+        memory::confirm_pending(s, &id).map(|_| ()).map_err(e)
+    } else {
+        loop_core::dream::accept_proposal(s, &id).map_err(e)
+    }
+}
+
+/// No: a guess is never used nor suggested again; a proposed change is dropped (the memory stays).
+#[tauri::command]
+pub fn loop_memory_reject(state: State<'_, AppState>, id: String) -> R<()> {
+    let s = &state.engine.store;
+    let m = memory::get(s, &id).map_err(e)?.ok_or("这条记忆已经不在了")?;
+    if m.status == "pending" {
+        return memory::reject_pending(s, &id).map_err(e);
+    }
+    if let Some((ask, _)) = loop_core::dream::proposal(s, &id).map_err(e)? {
+        loop_core::view::close_ask(s, &ask, false).map_err(e)?;
+    }
+    Ok(())
+}
+
+/// How a memory came to be what it is: (at, by, op, reason), oldest first.
+#[tauri::command]
+pub fn loop_memory_history(state: State<'_, AppState>, id: String) -> R<Vec<Value>> {
+    Ok(memory::history(&state.engine.store, &id)
+        .map_err(e)?
+        .into_iter()
+        .map(|(at, by, op, reason)| json!({ "at": at, "by": by, "op": op, "reason": reason }))
+        .collect())
+}
+
+/// The latest tidy-up: when, what it did, each change.
+#[tauri::command]
+pub fn loop_dream_latest(state: State<'_, AppState>) -> R<Option<Value>> {
+    loop_core::dream::latest(&state.engine.store).map_err(e)
+}
+
+/// Put back everything one tidy-up changed.
+#[tauri::command]
+pub fn loop_dream_undo(state: State<'_, AppState>, id: String) -> R<usize> {
+    loop_core::dream::undo_batch(&state.engine.store, &id).map_err(e)
+}
+
+/// Tidy up now (instead of waiting for the night).
+#[tauri::command]
+pub async fn loop_dream_now(state: State<'_, AppState>) -> R<Value> {
+    let engine = state.engine.clone();
+    let (id, st) = loop_core::dream::run(&engine.store, engine.agent.as_ref()).await.map_err(e)?;
+    Ok(json!({ "id": id, "stats": st }))
+}

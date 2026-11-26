@@ -29,7 +29,7 @@ pub struct AgentSlot {
 pub const BUDGET_TZ_MIN: i64 = 480;
 
 /// Requests that make a model call (and so spend).
-const SPENDING: &[&str] = &["triage", "reply", "caption", "chat", "explore_step", "errand_step", "errand_skill", "extract", "classify_sensitive", "summary"];
+const SPENDING: &[&str] = &["triage", "reply", "caption", "chat", "explore_step", "errand_step", "errand_skill", "extract", "classify_sensitive", "summary", "dream"];
 
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
@@ -279,6 +279,20 @@ impl Engine {
                 }
                 e.reconnect_phones().await;
                 e.ensure_cloud_phones().await;
+            }
+        });
+        // 整理记忆 (Loop's「做梦」): once a day at night, or after a day and a half without one.
+        let e = engine.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+            while !e.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if loop_core::dream::due(&e.store, loop_core::runlog::now_ms(), BUDGET_TZ_MIN).unwrap_or(false) {
+                    match loop_core::dream::run(&e.store, e.agent.as_ref()).await {
+                        Ok((id, st)) => log::info!("memory tidied ({id}): {st:?}"),
+                        Err(err) => log::warn!("memory tidy-up: {err:#}"),
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
             }
         });
         // What each phone looks like (battery, storage, apps…) for the 对话 model: every 15 min.

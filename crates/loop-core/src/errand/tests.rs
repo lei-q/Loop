@@ -32,7 +32,11 @@ impl Agent for Script {
                 Some(a) if a == json!("fail") => return Box::pin(async { Err(anyhow!("No object generated")) }),
                 a => a.map(|a| json!({ "action": a, "costCny": 0.01, "model": "m" })),
             },
-            "errand_skill" => self.drafts.lock().unwrap().pop_front(),
+            "errand_skill" => match self.drafts.lock().unwrap().pop_front() {
+                // The model wrote nothing usable (e.g. cut off for length).
+                Some(d) if d == json!("fail") => return Box::pin(async { Err(anyhow!("模型这次没有返回内容（输出太长被截断）")) }),
+                d => d,
+            },
             _ => None,
         };
         Box::pin(async move { out.ok_or_else(|| anyhow!("script ran out")) })
@@ -276,6 +280,26 @@ async fn a_finished_task_becomes_a_skill_after_a_trial_run() {
     assert!(text.starts_with("# 在小红书搜周末去哪儿"), "first line says what it does: {text}");
     assert_eq!(get(&env.store, &id).unwrap().skill_id.as_deref(), Some(skill.id.as_str()));
     assert!(draft_skill(&env.store, &agent, &g, &id).await.is_err(), "only once");
+}
+
+#[tokio::test]
+async fn a_draft_the_model_fails_to_write_does_not_end_the_saving() {
+    user_dir();
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home()]);
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    agent.drafts.lock().unwrap().extend([
+        json!("fail"),
+        json!({ "title": "搜周末", "yaml": "id: mine.x\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { text: \"搜索\" }, intent: \"右上角的搜索\", timeout: 1s }\n  - finish: {}\n" }),
+    ]);
+    let skill = draft_skill(&env.store, &agent, &g, &id).await.unwrap();
+    assert_eq!(skill.title, "搜周末");
+    let calls = agent.calls.lock().unwrap().clone();
+    let drafts: Vec<&Value> = calls.iter().filter(|(m, _)| m == "errand_skill").map(|(_, p)| p).collect();
+    assert_eq!(drafts.len(), 2);
+    assert!(drafts[1]["error"].as_str().unwrap().contains("没有返回内容"), "the next draft is told what went wrong");
 }
 
 #[tokio::test]
