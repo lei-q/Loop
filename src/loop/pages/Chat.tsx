@@ -40,6 +40,8 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
     });
   }, [sel, tick]);
   useEffect(() => { setChatVisible(true); if (sel && sel !== TODAY) reload(sel); return () => setChatVisible(false); }, []);
+  // A skill run started from this topic tells it how it went (the engine reports a change).
+  useEffect(() => { if (sel && sel !== TODAY && tick) reload(sel); }, [tick]);
   const streamed = waiting.reduce((n, p) => n + (p.stream?.length ?? 0), 0);
   useEffect(() => { box.current?.scrollTo({ top: sel === TODAY ? 0 : 1e6 }); }, [msgs.length, waiting.length, sel, streamed]);
   useEffect(() => { if (st.error) { ctx.toast(st.error, true); clearError(); } }, [st.error]);
@@ -137,6 +139,8 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
                     onEdit={() => { setDraft("改一下："); setTimeout(() => input.current?.focus(), 30); }} />
                 ) : m.action?.kind === "errand" ? (
                   <ErrandReply ctx={ctx} m={m} msgs={msgs} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }} />
+                ) : m.action?.kind === "skill_run" ? (
+                  <span className="dim" style={{ fontSize: 11.5, display: "inline-block", marginTop: 4 }}>跑一次 · {skillTitle(m.action.skillId ?? "")}</span>
                 ) : m.action && <ActionBtn a={m.action} onClick={() => act(m)} />}
               </div>
             </div>

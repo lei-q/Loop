@@ -527,7 +527,7 @@ pub async fn loop_chat(
         .map_err(e)?
         .into_iter()
         .filter(|k| !k.id.ends_with(".publish"))
-        .map(|k| json!({ "id": k.id, "title": k.title }))
+        .map(|k| json!({ "id": k.id, "title": k.title, "params": k.params, "mine": k.id.starts_with("mine.") }))
         .collect();
     let accounts: Vec<Value> = accounts_v.iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
     let phone_list: Vec<Value> = phones.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect();

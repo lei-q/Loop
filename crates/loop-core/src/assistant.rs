@@ -39,7 +39,7 @@ pub struct Change {
 }
 
 /// The tools, for the model's instructions and for checking names.
-pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall", "skill"];
+pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall", "skill", "run_skill"];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
 pub fn schedule_text(s: &str) -> String {
@@ -408,10 +408,11 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
         "skills" => {
             let list: Vec<Value> = crate::spaces::skills(store, skills_dir, "ops")?
                 .into_iter()
-                .map(|k| json!({ "id": k.id, "title": k.title }))
+                .map(|k| json!({ "id": k.id, "title": k.title, "params": k.params }))
                 .collect();
             Ok(json!({ "skills": list }))
         }
+        "run_skill" => run_skill(store, skills_dir, args),
         "update_persona" => update_persona(store, args).map(|c| json!({ "ok": true, "change": c })),
         "add_memory" => {
             let a = resolve_account(store, s(args, "account").unwrap_or(""))?;
@@ -524,6 +525,44 @@ pub const PENDING_MAX: usize = 3;
 /// - stated (they said it in this message): remembered now, undoable from the chat.
 /// - guessed: waits for the user (an ask on 今天), used only once they say yes.
 /// - `replaces`: the memory this one takes the place of (a preference that changed).
+/// 跑一次 a skill now, from 对话, with values for its params; the result is told in the topic
+/// (`_thread`) when the run ends. Runs that need an account (the platform skills) say so.
+fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Result<Value> {
+    let id = s(args, "skill").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| anyhow!("skill 不能为空：用 list_skills 里的 id"))?;
+    let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, id)).map_err(|_| anyhow!("没有这个技能：{id}（用 list_skills 看有哪些）"))?;
+    let title = if skill.title.is_empty() { skill.id.clone() } else { skill.title.clone() };
+    let account = match s(args, "account").map(str::trim).filter(|x| !x.is_empty()) {
+        Some(w) => Some(resolve_account(store, w)?),
+        None => None,
+    };
+    // The platform's skills work on an account; the ones saved from 交代一件事 on the phone itself.
+    if account.is_none() && !skill.id.starts_with("mine.") {
+        bail!("「{title}」是给账号做的：说一下用哪个号（account）");
+    }
+    let phones = crate::view::phones(store)?;
+    let phone = match (s(args, "phone").map(str::trim).filter(|x| !x.is_empty()), &account) {
+        (Some(p), _) => resolve_phone(store, p)?,
+        (None, Some(a)) => phones.iter().find(|p| p.id == a.phone_id).cloned().ok_or_else(|| anyhow!("{} 所在的手机找不到了", a.handle))?,
+        (None, None) if phones.len() == 1 => phones[0].clone(),
+        (None, None) => bail!("在哪部手机上跑？（现有：{}）", phones.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、")),
+    };
+    if let Some(a) = &account {
+        anyhow::ensure!(a.phone_id == phone.id, "{} 在另一部手机上，不在「{}」上", a.handle, phone.name);
+    }
+    let params = args.get("params").cloned().filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    let bound = skill.bind(&params)?;
+    let run = crate::orchestrator::queue_once(store, &skill, &phone.id, account.as_ref().map(|a| a.id.as_str()), &params, s(args, "_thread"))?;
+    Ok(json!({
+        "ok": true,
+        "runId": run,
+        "skill": title,
+        "phone": phone.name,
+        "account": account.as_ref().map(|a| a.handle.clone()),
+        "params": bound,
+        "note": "已经排上了，手机空着就马上开始；跑完会在这个话题里说结果。告诉用户已经开始了，不要说结果，也不用等。",
+    }))
+}
+
 fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     let text = s(args, "text").ok_or_else(|| anyhow!("text 不能为空"))?;
     let kind = s(args, "kind").unwrap_or("preference");
@@ -700,6 +739,43 @@ mod tests {
             )
             .unwrap();
         s
+    }
+
+    fn skills_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("loop-assist-{}-{}", std::process::id(), rand::random::<u32>()));
+        std::fs::create_dir_all(dir.join("t")).unwrap();
+        std::fs::write(dir.join("t/echo.yaml"), "id: t.echo\ntitle: 回声\napp: com.x\nversion: 1\nparams:\n  - { name: word, title: 说什么 }\nsteps:\n  - finish: { result: { said: \"{word}\" } }\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn run_skill_queues_a_run_with_its_params_for_the_topic() {
+        let s = store();
+        let dir = skills_dir();
+        let r = tool(&s, &dir, "run_skill", &json!({ "skill": "t.echo", "account": "树语", "params": { "word": "你好" }, "_thread": "thr1" })).unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["phone"], "生活机", "the account's phone");
+        assert_eq!(r["params"]["word"], "你好");
+        let (phone, acc, params, thread, manual): (String, String, String, String, i64) = s
+            .conn()
+            .query_row("SELECT phone_id, account_id, params, thread_id, manual FROM run WHERE id=?1", [r["runId"].as_str().unwrap()], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?)))
+            .unwrap();
+        assert_eq!((phone.as_str(), acc.as_str(), thread.as_str(), manual), ("B", "a1", "thr1", 1));
+        assert_eq!(serde_json::from_str::<Value>(&params).unwrap(), json!({ "word": "你好" }));
+    }
+
+    #[test]
+    fn run_skill_says_what_is_missing() {
+        let s = store();
+        let dir = skills_dir();
+        let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.echo", "account": "树语" })).unwrap_err().to_string();
+        assert!(e.contains("还缺参数：说什么（word）"), "{e}");
+        let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.echo", "params": { "word": "x" } })).unwrap_err().to_string();
+        assert!(e.contains("是给账号做的"), "platform skills need an account: {e}");
+        let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.nope", "account": "树语" })).unwrap_err().to_string();
+        assert!(e.contains("没有这个技能"), "{e}");
+        let n: i64 = s.conn().query_row("SELECT count(*) FROM run", [], |x| x.get(0)).unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]

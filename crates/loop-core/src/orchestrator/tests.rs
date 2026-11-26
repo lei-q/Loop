@@ -27,6 +27,11 @@ steps:
     )
     .unwrap();
     std::fs::write(dir.join("t/quick.yaml"), "id: t.quick\napp: com.x\nversion: 1\nsteps:\n  - finish: { result: { quick: true } }\n").unwrap();
+    std::fs::write(
+        dir.join("t/echo.yaml"),
+        "id: t.echo\ntitle: 回声\napp: com.x\nversion: 1\nparams:\n  - { name: word, title: 说什么 }\n  - { name: times, default: \"2\" }\nsteps:\n  - finish: { result: { said: \"{word}\", times: \"{times}\" } }\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("t/broken.yaml"), "id: t.broken\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: boom }\n").unwrap();
     dir
 }
@@ -298,4 +303,53 @@ fn recover_leaves_errand_runs_alone() {
         .unwrap();
     e.orch.recover().unwrap();
     assert_eq!(status(&e.store, "r1"), "running");
+}
+
+#[tokio::test]
+async fn a_run_from_chat_takes_its_params_and_tells_its_topic() {
+    let e = env(("00:00", "00:00"));
+    let thread = crate::chat::new_thread(&e.store, "t", &[]).unwrap();
+    let skill = e.orch.skill("t.echo").unwrap();
+    // No account: a skill run on the phone itself (e.g. one saved from 交代一件事).
+    let id = queue_once(&e.store, &skill, "B", None, &json!({ "word": "你好" }), Some(&thread)).unwrap();
+    tick_until(&e.orch, || status(&e.store, &id) == "done").await;
+    wait_idle(&e.orch).await;
+    let msgs = crate::chat::messages(&e.store, &thread).unwrap();
+    let told = msgs.last().expect("told");
+    assert_eq!(told.role, "loop");
+    assert!(told.text.starts_with("「回声」跑完了："), "{}", told.text);
+    assert!(told.text.contains("said：你好") && told.text.contains("times：2"), "the param and the default went in: {}", told.text);
+    assert_eq!(told.action["kind"], "skill_run");
+    assert_eq!(told.action["runId"], id.as_str());
+    assert!(e.orch.drain_events().iter().any(|ev| ev.kind == "told"));
+}
+
+#[tokio::test]
+async fn a_run_missing_a_param_is_refused_before_it_runs() {
+    let e = env(("00:00", "00:00"));
+    let skill = e.orch.skill("t.echo").unwrap();
+    let err = queue_once(&e.store, &skill, "B", None, &json!({}), None).unwrap_err().to_string();
+    assert!(err.contains("还缺参数：说什么（word）"), "{err}");
+    let n: i64 = e.store.conn().query_row("SELECT count(*) FROM run", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0, "nothing queued");
+}
+
+#[tokio::test]
+async fn a_failed_run_from_chat_is_told_and_not_retried_quietly() {
+    let e = env(("00:00", "00:00"));
+    let thread = crate::chat::new_thread(&e.store, "t", &[]).unwrap();
+    let skill = e.orch.skill("t.broken").unwrap();
+    let id = queue_once(&e.store, &skill, "B", Some("a1"), &json!({}), Some(&thread)).unwrap();
+    tick_until(&e.orch, || status(&e.store, &id) == "failed").await;
+    wait_idle(&e.orch).await;
+    let msgs = crate::chat::messages(&e.store, &thread).unwrap();
+    assert!(msgs.last().unwrap().text.contains("没跑成：boom"), "{}", msgs.last().unwrap().text);
+    let n: i64 = e.store.conn().query_row("SELECT count(*) FROM run WHERE skill_id='t.broken'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1, "no retry queued behind the user's back");
+}
+
+#[test]
+fn a_job_params_with_the_runs_own_on_top() {
+    assert_eq!(merge_params(json!({ "a": 1, "b": 2 }), Some(json!({ "b": 3 }))), json!({ "a": 1, "b": 3 }));
+    assert_eq!(merge_params(json!({ "a": 1 }), None), json!({ "a": 1 }));
 }

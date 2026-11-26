@@ -60,11 +60,13 @@ export interface PostRow { accountId: string; handle: string; title: string; lik
 export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
 export interface ChatAction {
-  kind: "assign" | "open" | "do" | "errand"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  kind: "assign" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
   /** do: a task card (交代一件事); errandId once started */
   goal?: string | null; phoneId?: string | null; app?: string | null; allow?: string[] | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
   stage?: "ask" | "need_you" | "done" | "failed" | "stopped"; options?: string[] | null; askKind?: string;
+  /** skill_run: a run started from 对话 with run_skill, telling how it went */
+  runId?: string;
 }
 /** 交代一件事 being done on a phone (loop-core errand.rs). */
 export interface Errand {

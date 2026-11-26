@@ -551,3 +551,46 @@ async fn a_drag_without_an_element_says_so() {
     let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
     assert!(e.history.iter().any(|h| h["result"].as_str().is_some_and(|r| r.starts_with("要拖哪个元素？"))), "{:?}", e.history);
 }
+
+#[tokio::test]
+async fn a_saved_skill_takes_params_and_is_tried_with_this_errands_values() {
+    user_dir();
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home(), home(), home(), home()]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let head = "id: mine.x\napp: com.xingin.xhs\nversion: 1\nparams:\n  - { name: keyword, title: 搜什么, example: 周末去哪儿 }\nsteps:\n  - tap: { sel: { text: 搜索 }, intent: 搜索, timeout: 1s }\n";
+    agent.drafts.lock().unwrap().extend([
+        // Declares the param but still types this run's value: sent back.
+        json!({ "title": "小红书搜索", "yaml": format!("{head}  - input: {{ text: \"周末去哪儿\" }}\n  - finish: {{}}\n") }),
+        // Uses it.
+        json!({ "title": "小红书搜索", "yaml": format!("{head}  - input: {{ text: \"{{keyword}}\", verify: false }}\n  - finish: {{ result: {{ searched: \"{{keyword}}\" }} }}\n") }),
+    ]);
+    let skill = match draft_skill(&env.store, &agent, &g, &id).await {
+        Ok(k) => k,
+        Err(x) => panic!("{x:#}; drafts were told: {:?}", agent.calls.lock().unwrap().iter().filter(|c| c.0 == "errand_skill").map(|c| c.1["error"].clone()).collect::<Vec<_>>()),
+    };
+    assert_eq!(skill.params.len(), 1);
+    assert_eq!(skill.params[0].example.as_deref(), Some("周末去哪儿"));
+    let calls = agent.calls.lock().unwrap().clone();
+    let drafts: Vec<&Value> = calls.iter().filter(|(m, _)| m == "errand_skill").map(|(_, p)| p).collect();
+    assert_eq!(drafts.len(), 2);
+    assert!(drafts[1]["error"].as_str().unwrap().contains("步骤里还直接写着这次的值「周末去哪儿」"), "{}", drafts[1]["error"]);
+    // The trial typed the example in.
+    let typed: Vec<String> = g.phone_ref().actions.lock().unwrap().iter().filter_map(|a| if let Action::Text { text } = a { Some(text.clone()) } else { None }).collect();
+    assert!(typed.iter().any(|t| t == "周末去哪儿"), "{typed:?}");
+}
+
+#[test]
+fn param_checks_say_what_to_fix() {
+    let k = |yaml: &str| Skill::parse(yaml).unwrap();
+    let unused = "id: mine.x\napp: a\nversion: 1\nparams:\n  - { name: who, example: 张三 }\nsteps:\n  - finish: {}\n";
+    assert!(check_params(&k(unused), unused).unwrap_err().contains("参数 who 在步骤里没用到"));
+    let no_example = "id: mine.x\napp: a\nversion: 1\nparams:\n  - { name: who }\nsteps:\n  - input: { text: \"{who}\" }\n";
+    assert!(check_params(&k(no_example), no_example).unwrap_err().contains("没写 example"));
+    let good = "id: mine.x\napp: a\nversion: 1\nparams:\n  - { name: who, example: 张三 }\nsteps:\n  - input: { text: \"{who}\" }\n";
+    assert!(check_params(&k(good), good).is_ok());
+    let none = "id: mine.x\napp: a\nversion: 1\nsteps:\n  - finish: {}\n";
+    assert!(check_params(&k(none), none).is_ok(), "no params, nothing to check");
+}

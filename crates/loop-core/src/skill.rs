@@ -50,7 +50,31 @@ pub struct Skill {
     /// the runtime had to relaunch the app because it ended up somewhere else.
     #[serde(default)]
     pub recover: Vec<Step>,
+    /// What changes from one run to the next (「给 {who} 发 {text}」): filled in when the skill is
+    /// started (from 对话, a job, or the defaults here) and used as `{name}` in the steps.
+    #[serde(default)]
+    pub params: Vec<Param>,
     pub steps: Vec<Step>,
+}
+
+/// One input of a skill.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Param {
+    /// Used in the steps as `{name}`: letters, digits and `_`.
+    pub name: String,
+    /// What it is, in the user's words (「搜什么」「发给谁」).
+    #[serde(default)]
+    pub title: String,
+    /// A value it had once (the run the skill was learned from): shown to the model and used for
+    /// the trial run, never filled in by itself.
+    #[serde(default)]
+    pub example: Option<String>,
+    /// Used when the run gives no value. A param with a default is never missing.
+    #[serde(default)]
+    pub default: Option<String>,
+    #[serde(default = "yes")]
+    pub required: bool,
 }
 
 fn any_version() -> String {
@@ -479,8 +503,69 @@ impl Skill {
                 bail!("popups[{i}] has no tap");
             }
         }
+        let mut names = std::collections::HashSet::new();
+        for (i, p) in self.params.iter().enumerate() {
+            if p.name.is_empty() || !p.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || p.name.starts_with(|c: char| c.is_ascii_digit()) {
+                bail!("params[{i}]: name「{}」只能用字母、数字和 _，且不能以数字开头", p.name);
+            }
+            if !names.insert(p.name.as_str()) {
+                bail!("params[{i}]: 参数 {} 写了两次", p.name);
+            }
+        }
         validate_steps(&self.recover, "recover", self)?;
         validate_steps(&self.steps, "steps", self)
+    }
+
+    /// The values for one run: `given` (from 对话 or a job) over the defaults. Missing required
+    /// ones and names the skill doesn't have are errors that say which, in the user's words.
+    pub fn bind(&self, given: &serde_json::Value) -> Result<BTreeMap<String, serde_json::Value>> {
+        let mut out = BTreeMap::new();
+        if let Some(m) = given.as_object() {
+            for (k, v) in m {
+                if !self.params.iter().any(|p| &p.name == k) {
+                    let known: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
+                    bail!("「{}」没有参数 {k}（它的参数：{}）", self.display_title(), if known.is_empty() { "无".into() } else { known.join("、") });
+                }
+                let v = match v {
+                    serde_json::Value::String(s) => serde_json::Value::String(s.trim().to_string()),
+                    serde_json::Value::Null => continue,
+                    other => serde_json::Value::String(other.to_string()),
+                };
+                if v.as_str().is_some_and(|s| !s.is_empty()) {
+                    out.insert(k.clone(), v);
+                }
+            }
+        }
+        let mut missing = vec![];
+        for p in &self.params {
+            if out.contains_key(&p.name) {
+                continue;
+            }
+            match (&p.default, p.required) {
+                (Some(d), _) => {
+                    out.insert(p.name.clone(), serde_json::Value::String(d.clone()));
+                }
+                (None, true) => missing.push(if p.title.is_empty() { p.name.clone() } else { format!("{}（{}）", p.title, p.name) }),
+                (None, false) => {
+                    out.insert(p.name.clone(), serde_json::Value::String(String::new()));
+                }
+            }
+        }
+        if !missing.is_empty() {
+            bail!("「{}」还缺参数：{}", self.display_title(), missing.join("、"));
+        }
+        Ok(out)
+    }
+
+    /// The values a trial run uses: each param's example (or default).
+    pub fn examples(&self) -> serde_json::Value {
+        let m: serde_json::Map<String, serde_json::Value> =
+            self.params.iter().filter_map(|p| p.example.clone().or_else(|| p.default.clone()).map(|v| (p.name.clone(), serde_json::Value::String(v)))).collect();
+        serde_json::Value::Object(m)
+    }
+
+    fn display_title(&self) -> &str {
+        if self.title.is_empty() { &self.id } else { &self.title }
     }
 
     /// Selectors of every commit button: the gateway blocks taps on these without a token.
@@ -728,5 +813,50 @@ steps:
         assert_eq!(parse_duration("2h").unwrap(), Duration::from_secs(7200));
         assert!(parse_duration("2d").is_err());
         assert!(parse_duration("abc").is_err());
+    }
+
+    const PARAM_SKILL: &str = r#"
+id: mine.search
+title: 抖音搜视频
+app: com.ss.android.ugc.aweme
+version: 1
+params:
+  - { name: keyword, title: 搜什么, example: 猫咪 }
+  - { name: count, title: 看几个, default: "3", required: false }
+  - { name: note, title: 备注, required: false }
+steps:
+  - input: { text: "{keyword}" }
+  - finish: { result: { keyword: "{keyword}" } }
+"#;
+
+    #[test]
+    fn params_bind_with_defaults_and_say_what_is_missing() {
+        let k = Skill::parse(PARAM_SKILL).unwrap();
+        assert_eq!(k.params.len(), 3);
+        assert!(k.params[0].required && !k.params[1].required);
+        let v = k.bind(&serde_json::json!({ "keyword": " 狗狗 " })).unwrap();
+        assert_eq!(v["keyword"], "狗狗", "trimmed");
+        assert_eq!(v["count"], "3", "default filled in");
+        assert_eq!(v["note"], "", "optional without a default is empty");
+        let e = k.bind(&serde_json::json!({})).unwrap_err().to_string();
+        assert!(e.contains("还缺参数：搜什么（keyword）"), "{e}");
+        let e = k.bind(&serde_json::json!({ "keyword": "猫", "who": "x" })).unwrap_err().to_string();
+        assert!(e.contains("没有参数 who") && e.contains("keyword、count、note"), "{e}");
+        // A number is fine (the model may send one), and an empty string counts as missing.
+        assert_eq!(k.bind(&serde_json::json!({ "keyword": "猫", "count": 5 })).unwrap()["count"], "5");
+        assert!(k.bind(&serde_json::json!({ "keyword": "  " })).is_err());
+        assert_eq!(k.examples(), serde_json::json!({ "keyword": "猫咪", "count": "3" }));
+    }
+
+    #[test]
+    fn param_names_are_checked() {
+        let bad = PARAM_SKILL.replace("name: keyword", "name: key word");
+        assert!(Skill::parse(&bad).is_err());
+        let twice = PARAM_SKILL.replace("name: note", "name: keyword");
+        assert!(Skill::parse(&twice).unwrap_err().to_string().contains("写了两次") || format!("{:#}", Skill::parse(&twice).unwrap_err()).contains("写了两次"));
+        // A skill without params binds to nothing, and refuses any.
+        let plain = Skill::parse(YAML).unwrap();
+        assert!(plain.bind(&serde_json::json!({})).unwrap().is_empty());
+        assert!(plain.bind(&serde_json::json!({ "x": "1" })).is_err());
     }
 }
