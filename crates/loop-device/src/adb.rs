@@ -116,6 +116,55 @@ pub async fn run_bytes(args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// An adb error that means the phone went away (a cloud phone's tunnel reconnecting, a cable, a
+/// Wi-Fi hiccup), not that the command was wrong.
+pub fn is_lost(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    // `adb: device '127.0.0.1:62002' not found` (a shell's "inaccessible or not found" is not this).
+    if e.contains("device '") && e.contains("' not found") {
+        return true;
+    }
+    ["device offline", "no devices/emulators found", "error: closed", "connection refused", "failed to connect", "protocol fault", "connection reset", "broken pipe"]
+        .iter()
+        .any(|x| e.contains(x))
+}
+
+static WAIT_BACK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(90_000);
+
+/// How long work on a phone waits for it to come back before giving up (0: not at all).
+pub fn set_wait_back(d: std::time::Duration) {
+    WAIT_BACK_MS.store(d.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn wait_back_limit() -> std::time::Duration {
+    std::time::Duration::from_millis(WAIT_BACK_MS.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// Wait for a phone that went away to answer again, reconnecting a network one (`host:port`)
+/// meanwhile. True when it is back within [`wait_back_limit`].
+pub async fn wait_back(serial: &str) -> bool {
+    let limit = wait_back_limit();
+    if limit.is_zero() {
+        return false;
+    }
+    log::info!("phone {serial} went away, waiting up to {}s for it", limit.as_secs());
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if serial.contains(':') {
+            let _ = connect(serial).await;
+        }
+        if run_serial(serial, &["get-state"]).await.is_ok_and(|s| s.trim() == "device") {
+            log::info!("phone {serial} is back");
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            log::warn!("phone {serial} did not come back in {}s", limit.as_secs());
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}
+
 pub async fn run_serial(serial: &str, args: &[&str]) -> Result<String> {
     let mut full = vec!["-s", serial];
     full.extend_from_slice(args);
@@ -207,6 +256,23 @@ pub async fn enable_wifi(serial: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tells_a_phone_that_went_away_from_a_wrong_command() {
+        for lost in [
+            "adb -s 127.0.0.1:62002 shell input tap 1 2 failed: adb: device '127.0.0.1:62002' not found",
+            "adb: device offline",
+            "error: no devices/emulators found",
+            "error: closed",
+            "failed to connect to '127.0.0.1:53648': Connection refused",
+        ] {
+            assert!(super::is_lost(lost), "{lost}");
+        }
+        // The command's fault, not the phone's.
+        for wrong in ["/system/bin/sh: inptu: inaccessible or not found", "Error: Unknown command: cancel", "Security exception: permission denied", "Package com.zhihu.android not found"] {
+            assert!(!super::is_lost(wrong), "{wrong}");
+        }
+    }
+
     use super::*;
 
     #[test]

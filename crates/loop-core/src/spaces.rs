@@ -193,10 +193,12 @@ pub struct Deleted {
 
 /// Delete a skill the user saved or demonstrated (`mine.*`; the bundled ones can't be). Its 日常
 /// and waiting runs go with it; runs already done keep their history, and the name. The file is
-/// kept aside (see [`crate::teach::remove`]). The task card of the errand it was saved from goes
-/// back to offering 存成技能.
+/// kept aside (see [`crate::teach::remove`]). The task card it was saved from keeps saying it was
+/// saved, now with 已删除 (see [`crate::errand::Errand::skill_removed`]).
 pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
     anyhow::ensure!(id.starts_with("mine."), "只有自己存的、示范的技能能删，自带的不行");
+    // A skill that is not there (deleted already, a wrong id): nothing changes.
+    anyhow::ensure!(crate::teach::user_skill_path(id).is_some_and(|p| p.is_file()), "没有这个技能：{id}");
     let c = store.conn();
     let running: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE skill_id=?1 AND status='running')", params![id], |r| r.get(0))?;
     anyhow::ensure!(!running, "它正在手机上跑，等这次跑完再删");
@@ -206,23 +208,8 @@ pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
         params![id, now],
     )?;
     let jobs = c.execute("DELETE FROM job WHERE skill_id=?1", params![id])?;
-    // The file first: if it is not there, nothing else changes.
     drop(c);
     crate::teach::remove(id)?;
-    let c = store.conn();
-    let errands: Vec<(String, String)> = {
-        let mut st = c.prepare("SELECT id, thread_id FROM errand WHERE skill_id=?1")?;
-        st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
-    };
-    c.execute("UPDATE errand SET skill_id=NULL, skill_title=NULL WHERE skill_id=?1", params![id])?;
-    drop(c);
-    for (errand, thread) in errands {
-        for m in crate::chat::messages(store, &thread)? {
-            if m.action["kind"] == "errand" && m.action["errandId"] == errand.as_str() && m.action["stage"] == "done" {
-                crate::chat::action_set(store, &m.id, "done", serde_json::json!(false))?;
-            }
-        }
-    }
     Ok(Deleted { jobs, runs })
 }
 
@@ -609,11 +596,11 @@ mod delete_tests {
         // The runs it left still call it by name.
         assert_eq!(crate::view::skill_title("mine.tdelone"), "抖音搜视频");
         assert!(crate::teach::all_titles().iter().any(|(id, t, removed)| id == "mine.tdelone" && t == "抖音搜视频" && *removed));
-        // The card offers 存成技能 again.
-        let sk: Option<String> = s.conn().query_row("SELECT skill_id FROM errand WHERE id='e1'", [], |r| r.get(0)).unwrap();
-        assert!(sk.is_none());
+        // The card it came from still says it was saved, now as deleted (and may be saved again).
+        let e = crate::errand::get(&s, "e1").unwrap();
+        assert_eq!((e.skill_id.as_deref(), e.skill_title.as_deref(), e.skill_removed), (Some("mine.tdelone"), Some("抖音搜视频"), true));
         let m = crate::chat::messages(&s, &thread).unwrap().into_iter().next().unwrap();
-        assert_eq!(m.action["done"], json!(false));
+        assert_eq!(m.action["done"], json!(true), "the card is not reset");
         // Gone is gone.
         assert!(delete_skill(&s, "mine.tdelone").is_err());
     }

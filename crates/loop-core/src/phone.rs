@@ -18,15 +18,40 @@ pub trait Phone: Send + Sync {
     }
 }
 
+/// Did this look at the phone fail because the phone went away (every part that was asked for)?
+pub fn observation_lost(o: &Observation, mode: ObserveMode) -> bool {
+    let lost = |e: &Option<String>| e.as_deref().is_some_and(loop_device::adb::is_lost);
+    match mode {
+        ObserveMode::Tree => o.tree.is_none() && lost(&o.tree_error),
+        ObserveMode::Screen => o.screenshot.is_none() && lost(&o.screenshot_error),
+        ObserveMode::Both => o.tree.is_none() && o.screenshot.is_none() && (lost(&o.tree_error) || lost(&o.screenshot_error)),
+    }
+}
+
+/// Real phones ride out a drop: a cloud phone's tunnel reconnecting, a cable or Wi-Fi hiccup.
+/// When a look or an action fails because the phone went away, wait for it to answer again
+/// (up to [`loop_device::adb::wait_back_limit`], reconnecting meanwhile) and do it once more.
+/// An action that failed that way did not happen, so doing it again is safe.
 impl Phone for Device {
     fn serial(&self) -> &str {
         &self.serial
     }
     fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
-        Box::pin(Device::observe(self, mode))
+        Box::pin(async move {
+            let o = Device::observe(self, mode).await;
+            if observation_lost(&o, mode) && loop_device::adb::wait_back(&self.serial).await {
+                return Device::observe(self, mode).await;
+            }
+            o
+        })
     }
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
-        Box::pin(Device::act(self, action))
+        Box::pin(async move {
+            match Device::act(self, action).await {
+                Err(e) if loop_device::adb::is_lost(&format!("{e:#}")) && loop_device::adb::wait_back(&self.serial).await => Device::act(self, action).await,
+                r => r,
+            }
+        })
     }
     fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
         Box::pin(Device::notifications(self, Some(package)))
@@ -45,5 +70,27 @@ impl Phone for Box<dyn Phone> {
     }
     fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
         (**self).notifications(package)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obs(tree_err: Option<&str>, shot_err: Option<&str>) -> Observation {
+        Observation { serial: "s".into(), at: 0, screenshot: None, screenshot_error: shot_err.map(String::from), tree: None, tree_error: tree_err.map(String::from), foreground: None, timings: Default::default() }
+    }
+
+    #[test]
+    fn a_look_that_failed_because_the_phone_went_away_is_told_apart() {
+        let gone = "adb: device '127.0.0.1:62002' not found";
+        assert!(observation_lost(&obs(Some(gone), None), ObserveMode::Tree));
+        assert!(observation_lost(&obs(Some(gone), Some(gone)), ObserveMode::Both));
+        // The screen came, the tree did not (a dump hiccup): not a lost phone.
+        let mut half = obs(Some(gone), None);
+        half.screenshot = Some(vec![1]);
+        assert!(!observation_lost(&half, ObserveMode::Both));
+        // Failed for another reason.
+        assert!(!observation_lost(&obs(Some("ERROR: could not get idle state"), None), ObserveMode::Tree));
     }
 }

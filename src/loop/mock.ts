@@ -192,11 +192,17 @@ let mockErrands: any[] = [{
   status: "asking", steps: ["打开小红书", "点「搜索」", "输入「周末去哪儿」", "点「搜索」"], question: { kind: "ask", text: "搜出来有「上海」和「杭州」两个方向，要哪个？", options: ["上海", "杭州", "都要"] },
   result: null, error: null, runId: "r1", costCny: 0.08, skillId: null, skillTitle: null, createdAt: now - 10 * 60000, endedAt: null,
 }];
+// A finished errand in t3, to try 存成技能 (`?mock&slow` makes the save take a few seconds).
+let mockDoneMsg = false;
+mockErrands.push({ ...mockErrands[0], id: "errDone", messageId: "m31", status: "done", question: null, result: "前 5 篇……", endedAt: now - 50000, saving: false, skillRemoved: new URLSearchParams(location.search).has("removed") });
+if (new URLSearchParams(location.search).has("removed")) { mockErrands[1].skillId = "mine.t0"; mockErrands[1].skillTitle = "搜周末去哪儿"; }
 const mockT3 = () => [
   { id: "m30", role: "user", text: "帮我在小红书搜一下周末去哪儿，把前 5 篇的标题和点赞数整理给我", action: null, meta: null, at: now - 12 * 60000 },
   { id: "m31", role: "loop", text: "好。我在「树语」这部手机上打开小红书，搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数列给你。\n点下面的开始，Loop 就去手机上做，有问题会在这里问你。", at: now - 11 * 60000, meta: null,
     action: { kind: "do", goal: mockErrands[0].goal, phoneId: "A", app: "com.xingin.xhs", allow: [], label: "让 Loop 去做", errandId: "err1" } },
   { id: "m32", role: "loop", text: mockErrands[0].question?.text ?? "搜出来有「上海」和「杭州」两个方向，要哪个？", at: now - 60000, meta: null, action: { kind: "errand", errandId: "err1", stage: "ask", phoneId: "A", options: ["上海", "杭州", "都要"] } },
+  { id: "m32d", role: "loop", text: "搜好了：前 5 篇是……\n\n要把这次的做法存成技能吗？以后一句话就能再做，也能定时做。", at: now - 45000, meta: null,
+    action: { kind: "errand", errandId: "errDone", stage: "done", phoneId: "A", done: mockDoneMsg } },
   { id: "m33", role: "user", text: "再帮 @树语 发一条笔记，标题「海边看云」，图用相册里最新那张，发出去", action: null, meta: { mentions: ["@树语"] }, at: now - 30000 },
   { id: "m34", role: "loop", text: "好，用「树语」这部手机发：标题「海边看云」，配相册里最新的一张图。点下面的开始，Loop 就去手机上做。", at: now - 20000, meta: null,
     action: { kind: "do", goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去", phoneId: "A", app: "com.xingin.xhs", allow: ["发布"], label: "让 Loop 去做" } },
@@ -255,7 +261,14 @@ const handlers: Record<string, (a: any) => any> = {
   loop_errand_answer: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
   loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
   loop_errand_continue: () => null,
-  loop_errand_save_skill: () => ({ id: "mine.t1", title: "搜周末去哪儿" }),
+  loop_errand_save_skill: async (a: any) => {
+    const e = mockErrands.find((x) => x.id === a.id);
+    if (e) e.saving = true;
+    await new Promise((r) => setTimeout(r, new URLSearchParams(location.search).has("slow") ? 4000 : 400));
+    if (e) { e.saving = false; e.skillId = "mine.t1"; e.skillTitle = "搜周末去哪儿"; e.skillRemoved = false; }
+    if (a.messageId === "m32d") mockDoneMsg = true;
+    return { id: "mine.t1", title: "搜周末去哪儿" };
+  },
   loop_skill_titles: () => [{ id: "mine.t1", title: "搜周末去哪儿", removed: false }],
   loop_delete_skill: () => ({ jobs: 0, runs: 0 }),
   loop_run_skill_now: () => "run_mock",

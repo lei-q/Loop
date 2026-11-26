@@ -9,7 +9,7 @@
 //! loopd act      <serial> '<action json>'                   # e.g. '{"type":"tap","x":540,"y":1200}'
 //! loopd probe    <serial> <minutes> [interval_s] [--package com.xingin.xhs]
 //!                # risk probe: periodic dumps while an app stays foreground; logs failures
-//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"] [--account ID] [--param name=value]...
+//! loopd run      <serial> <skill.yaml> [--db PATH] [--shots DIR] [--agent "bun agent/src/main.ts"] [--account ID] [--param name=value]... [--repair]
 //!                # run a skill script through the gateway, print outcome and trace
 //! loopd check    <skill.yaml>...                            # validate skill files
 //! loopd explore  <serial> <package> "<goal>" --agent CMD [--steps N] [--out draft.yaml] [--db PATH]
@@ -118,7 +118,8 @@ async fn main() -> Result<()> {
                     given.insert(k.trim().to_string(), serde_json::Value::String(v.to_string()));
                 }
             }
-            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent"), flag("--account"), serde_json::Value::Object(given)).await?;
+            let repair = args.iter().any(|a| a == "--repair");
+            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent"), flag("--account"), serde_json::Value::Object(given), repair).await?;
         }
         Some("explore") => {
             let package = arg(2).context("missing <package>")?.to_string();
@@ -372,14 +373,19 @@ fn risk_hint(t: &UiTree) -> String {
 }
 
 /// Run one skill against a real phone, using a scratch (or given) database for the run log.
-async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>, account: Option<String>, params: serde_json::Value) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>, account: Option<String>, params: serde_json::Value, repair: bool) -> Result<()> {
     use loop_core::agent::{Agent, NoAgent, sidecar::Sidecar};
     use loop_core::gateway::{Gateway, Takeover};
     use loop_core::runlog::{NewRun, RunLog, trace};
     use loop_core::runtime::{RunOptions, Runtime, extra_human_only};
     use loop_core::{Store, skill::Skill};
 
-    let skill = Skill::load(path)?;
+    // A user skill (<dir>/mine/x.yaml): its folder is the user's skill folder (for --repair).
+    if let Some(dir) = path.parent().filter(|p| p.ends_with("mine")).and_then(|p| p.parent()) {
+        loop_core::teach::set_user_dir(dir.to_path_buf());
+    }
+    let mut skill = Skill::load(path)?;
     let vars = skill.bind(&params)?;
     if !vars.is_empty() {
         println!("params: {}", serde_json::to_string(&vars)?);
@@ -409,20 +415,44 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
 
     let serial = dev.serial.clone();
     let gw = Gateway::new(dev, Takeover::default(), skill.commit_buttons(), extra_human_only(&skill));
-    let log = RunLog::start(
-        &store,
-        NewRun { phone_id: &serial, account_id: account.as_deref(), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 },
-        shots.as_deref().map(std::path::Path::new),
-    )?;
-    let run_id = log.run_id.clone();
-    let opts = RunOptions { phone_id: serial, screenshots: shots.is_some(), vars, ..Default::default() };
-    let started = Instant::now();
-    let outcome = Runtime::new(&gw, &agent, log, &skill, opts).run().await;
-    println!("run {run_id} in {:.1}s", started.elapsed().as_secs_f32());
-    for s in trace(&store, &run_id)? {
-        println!("{:>3} {:<6} {:<7} {:>5}ms  {:<16} {}  {}", s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason);
-    }
-    println!("outcome: {}", serde_json::to_string_pretty(&outcome)?);
+    // --repair: a failed run of a user skill that never ran through is rewritten from the screen
+    // it failed on and run again, as the app does (loop_core::repair).
+    let outcome = loop {
+        let log = RunLog::start(
+            &store,
+            NewRun { phone_id: &serial, account_id: account.as_deref(), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 },
+            shots.as_deref().map(std::path::Path::new),
+        )?;
+        let run_id = log.run_id.clone();
+        let opts = RunOptions { phone_id: serial.clone(), screenshots: shots.is_some(), vars: vars.clone(), ..Default::default() };
+        let started = Instant::now();
+        let outcome = Runtime::new(&gw, &agent, log, &skill, opts).run().await;
+        println!("run {run_id} (v{}) in {:.1}s", skill.version, started.elapsed().as_secs_f32());
+        for s in trace(&store, &run_id)? {
+            println!("{:>3} {:<6} {:<7} {:>5}ms  {:<16} {}  {}", s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason);
+        }
+        println!("outcome: {}", serde_json::to_string_pretty(&outcome)?);
+        let loop_core::runtime::Outcome::Failed { step, reason } = &outcome else { break outcome };
+        if !repair || !loop_core::repair::wanted(&store, &skill) {
+            break outcome;
+        }
+        let screen = match gw.observe(ObserveMode::Tree).await {
+            Ok(o) => o.tree.map(|t| t.to_lines().chars().take(6000).collect::<String>()).unwrap_or_default(),
+            Err(x) => format!("（看不到屏幕：{x}）"),
+        };
+        let t0 = Instant::now();
+        println!("\nrewriting {} from the screen it failed on…", skill.id);
+        match loop_core::repair::repair(&store, agent, &skill, &run_id, step, reason, &screen).await {
+            Ok(fixed) => {
+                println!("version {} saved ({:.0}s):\n{}", fixed.version, t0.elapsed().as_secs_f32(), std::fs::read_to_string(path)?);
+                skill = fixed;
+            }
+            Err(x) => {
+                println!("could not rewrite it: {x:#}");
+                break outcome;
+            }
+        }
+    };
     // Read-stats style results: show「比平时」for each post.
     if let loop_core::runtime::Outcome::Done { result } = &outcome {
         if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
