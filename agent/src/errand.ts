@@ -455,7 +455,7 @@ steps 可用：
 - foreach: { items: <选择器>, max: 5, min: 1, key: "{item.inner}", into: 列表名, scroll: { max_swipes: 3 }, do: [ tap_item: {}, ...步骤, back ] }
   （key 用来去重，滑动后同一个元素不会再处理一次：卡片自己没文字时用 {item.inner}（卡片里的第一段文字，如标题），有文字用 {item.text}；不要用坐标）
   （min：至少要处理几个，不够就算失败；要「前 N 个」时写 min: 1，免得一个没认出来也报完成）
-- emit: { 字段: "{变量}" }
+- emit: { 字段: "{变量}" }（只能放在带 into 的 foreach 里，往它的列表里加一行；没有循环时不要用，结果直接写进 finish 的 result）
 - back
 - commit: { kind: publish, intent: 一句话描述那个按钮, assert: { any: [{ text_contains: 成功 }], timeout: 15s } }   # 点收不回的按钮必须用 commit，不要用 tap
 - finish: { result: { 字段: "{变量}" } }
@@ -470,6 +470,7 @@ steps 可用：
 可能读不到的（比如 0 赞时只显示「赞」）加 optional: true，别让整个技能因为它失败。
 参数：这件事里下次很可能换掉的值（搜索词、联系人、要输入的文字、要读几个），写进 params，步骤里用 {name}（input 的 text、选择器的 text 都可以），这次的值写在 example 里。
 - name 用英文小写和下划线（keyword、contact、message、count），title 用用户的话（「搜什么」「发给谁」）。
+- 值的类型默认是文字；几个值用 type: list，是否用 type: bool，数量用 type: number。
 - 不会变的（App 里的按钮、固定的页面名）不要做成参数；没有会变的值就不写 params。
 - 用了参数，步骤里就不要再直接写这次的值；能不填的参数写 required: false 或给 default。
 - title 也按参数写成通用的名字（「抖音搜视频」，不是「抖音搜猫咪」）。

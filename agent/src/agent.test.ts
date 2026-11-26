@@ -1123,6 +1123,9 @@ describe("跑一次技能 (run_skill)", () => {
     expect(skillLine({ id: "xhs.warmup", title: "养号" })).toBe("养号=xhs.warmup");
     const l = skillLine({ id: "mine.s", title: "抖音搜视频", mine: true, params: [{ name: "keyword", title: "搜什么", example: "猫咪", required: true }, { name: "count", title: "看几个", default: "3", required: false }] });
     expect(l).toBe("抖音搜视频=mine.s（参数 keyword 搜什么 例：猫咪；count 看几个 可不填 默认 3；手机上跑，不用账号）");
+    // A kind says how to write the value.
+    expect(skillLine({ id: "xhs.warmup", title: "养号", params: [{ name: "topics", title: "搜什么话题", type: "list", required: false }, { name: "like", title: "要不要点赞", type: "bool", required: false, default: "否" }] }))
+      .toBe("养号=xhs.warmup（参数 topics 搜什么话题 可写几个，顿号隔开 可不填；like 要不要点赞 填 是 或 否 可不填 默认 否）");
   });
 
   test("the tool passes the topic along and marks the turn as one that reports back", async () => {

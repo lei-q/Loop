@@ -1003,6 +1003,31 @@ pub fn loop_delete_job(state: State<'_, AppState>, job_id: String) -> R<()> {
     loop_core::tasks::delete_job(&state.engine.store, &job_id).map_err(e)
 }
 
+/// The names of the skills the user saved or demonstrated (deleted ones too, for the runs they
+/// left), so the page can say 「抖音搜视频」 instead of `mine.ttp3hlo`.
+#[tauri::command]
+pub fn loop_skill_titles() -> Vec<Value> {
+    loop_core::teach::all_titles().into_iter().map(|(id, title, removed)| json!({ "id": id, "title": title, "removed": removed })).collect()
+}
+
+/// Delete a skill the user saved or demonstrated, with its 日常 and waiting runs.
+#[tauri::command]
+pub fn loop_delete_skill(state: State<'_, AppState>, skill_id: String) -> R<loop_core::spaces::Deleted> {
+    let d = loop_core::spaces::delete_skill(&state.engine.store, &skill_id).map_err(e)?;
+    state.engine.orch.forget_skill(&skill_id);
+    Ok(d)
+}
+
+/// 跑一次 a saved skill now, on a phone (and for an account when it is one the account does), with
+/// values for its params. Nothing comes back to a chat: the run shows under 交代的事.
+#[tauri::command]
+pub fn loop_run_skill_now(state: State<'_, AppState>, skill_id: String, phone_id: String, account_id: Option<String>, params: Option<Value>) -> R<String> {
+    let engine = &state.engine;
+    let skill = loop_core::skill::Skill::load(&loop_core::orchestrator::skill_path(&engine.paths.skills, &skill_id)).map_err(|x| format!("没有这个技能：{skill_id}（{x:#}）"))?;
+    let run = loop_core::orchestrator::queue_once(&engine.store, &skill, &phone_id, account_id.as_deref(), &params.unwrap_or_else(|| json!({})), None).map_err(e)?;
+    Ok(run)
+}
+
 /// Resume an account Loop paused after repeated failures.
 #[tauri::command]
 pub fn loop_resume_account(state: State<'_, AppState>, account_id: String) -> R<()> {

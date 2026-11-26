@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import "./loop.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { loop, onChanged, PhoneView, SpaceDef, TodayView } from "./api";
+import { loop, onChanged, PhoneView, setSkillNames, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/Pip";
 import { TeachPanel } from "./ui/Teach";
 import { Trace } from "./ui/Trace";
@@ -108,7 +108,10 @@ export default function LoopApp() {
   const [spaces, setSpaces] = useState<{ catalog: SpaceDef[]; installed: string[] }>({ catalog: [], installed: [] });
   useEffect(() => { loop.spaces().then(setSpaces).catch(() => {}); }, []);
 
+  // The skills the user saved are called by their names everywhere (not `mine.t…`).
+  const [, setNames] = useState(0);
   const refresh = useCallback(() => {
+    loop.skillTitles().then((l) => { if (setSkillNames(l)) setNames((n) => n + 1); }).catch(() => {});
     loop.phones().then(setPhones).catch(() => {});
     loop.takeoverState().then(setTaken).catch(() => {});
     loop.today().then(setToday).catch(() => {});

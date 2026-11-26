@@ -145,12 +145,16 @@ export interface SkillParam {
   example?: string | null;
   default?: string | null;
   required?: boolean;
+  /** text (the default) / list (a few things) / bool (是 或 否) / number */
+  type?: "text" | "list" | "bool" | "number";
 }
+
+const KIND_WORDS = { text: "", list: "可写几个，顿号隔开", bool: "填 是 或 否", number: "填数字" } as const;
 
 /** A skill as the model sees it: 「抖音搜视频=mine.x（参数 keyword 搜什么 例：猫咪；手机上跑，不用账号）」. */
 export function skillLine(k: ChatRequest["skills"][number]): string {
   const ps = (k.params ?? []).map((p) => {
-    const bits = [p.name, p.title, p.required === false || p.default ? "可不填" : "", p.example ? `例：${p.example}` : "", p.default ? `默认 ${p.default}` : ""].filter(Boolean);
+    const bits = [p.name, p.title, KIND_WORDS[p.type ?? "text"], p.required === false || p.default ? "可不填" : "", p.example ? `例：${p.example}` : "", p.default ? `默认 ${p.default}` : ""].filter(Boolean);
     return bits.join(" ");
   });
   const notes = [ps.length ? `参数 ${ps.join("；")}` : "", k.mine ? "手机上跑，不用账号" : ""].filter(Boolean);

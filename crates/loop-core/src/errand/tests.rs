@@ -259,33 +259,47 @@ fn user_dir() {
 }
 
 #[tokio::test]
-async fn a_finished_task_becomes_a_skill_after_a_trial_run() {
+async fn a_finished_task_becomes_a_skill_without_a_trial_on_the_phone() {
     user_dir();
     let env = env();
     let id = new_errand(&env, &[]);
     let (g, _) = gw(&[home(), home(), home(), home()]);
     let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
     run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
-    // 1: not a skill. 2: parses but taps something that isn't there. 3: works.
+    let phone_acts = g.phone_ref().actions.lock().unwrap().len();
+    // 1: not a skill. 2: parses. The phone is not needed (and not touched) to save it.
     agent.drafts.lock().unwrap().extend([
         json!({ "title": "搜周末", "yaml": "id: mine.x\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - fly: {}\n" }),
-        json!({ "title": "搜周末", "yaml": "id: mine.x\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { text: 没有这个 }, timeout: 1s }\n  - finish: {}\n" }),
         json!({ "title": "搜周末", "yaml": "id: mine.x\ntitle: 别的\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { text: 搜索 }, intent: 右上角的搜索, timeout: 1s }\n  - finish: {}\n", "model": "m", "costCny": 0.02 }),
     ]);
-    let skill = draft_skill(&env.store, &agent, &g, &id).await.unwrap();
+    let skill = draft_skill(&env.store, &agent, &id).await.unwrap();
     assert!(skill.id.starts_with("mine.t"));
     assert_eq!(skill.title, "搜周末");
+    assert_eq!(g.phone_ref().actions.lock().unwrap().len(), phone_acts, "no trial run: the phone was not touched");
     let calls = agent.calls.lock().unwrap().clone();
     let drafts: Vec<&Value> = calls.iter().filter(|(m, _)| m == "errand_skill").map(|(_, p)| p).collect();
-    assert_eq!(drafts.len(), 3);
+    assert_eq!(drafts.len(), 2);
     assert!(drafts[1]["error"].as_str().unwrap().contains("脚本格式不对"));
-    let trial_error = drafts[2]["error"].as_str().unwrap();
-    assert!(trial_error.contains("试跑在") && trial_error.contains("失败时的屏幕") && trial_error.contains("搜索"), "{trial_error}");
     let saved = crate::teach::user_skill_path(&skill.id).unwrap();
     let text = std::fs::read_to_string(&saved).expect("saved with the user's skills");
     assert!(text.starts_with("# 在小红书搜周末去哪儿"), "first line says what it does: {text}");
-    assert_eq!(get(&env.store, &id).unwrap().skill_id.as_deref(), Some(skill.id.as_str()));
-    assert!(draft_skill(&env.store, &agent, &g, &id).await.is_err(), "only once");
+    let e = get(&env.store, &id).unwrap();
+    assert_eq!((e.skill_id.as_deref(), e.skill_title.as_deref()), (Some(skill.id.as_str()), Some("搜周末")));
+    assert!(draft_skill(&env.store, &agent, &id).await.is_err(), "only once");
+}
+
+#[test]
+fn only_one_save_runs_at_a_time_and_the_card_can_tell() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    assert!(!get(&env.store, &id).unwrap().saving);
+    let guard = begin_saving(&id).unwrap();
+    assert!(get(&env.store, &id).unwrap().saving, "the card still says so after the user came back");
+    assert!(in_thread(&env.store, &env.thread).unwrap()[0].saving);
+    assert!(begin_saving(&id).unwrap_err().to_string().contains("正在存了"));
+    drop(guard);
+    assert!(!get(&env.store, &id).unwrap().saving);
+    assert!(begin_saving(&id).is_ok(), "free again, also after a failure");
 }
 
 #[tokio::test]
@@ -300,7 +314,7 @@ async fn a_draft_the_model_fails_to_write_does_not_end_the_saving() {
         json!("fail"),
         json!({ "title": "搜周末", "yaml": "id: mine.x\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { text: \"搜索\" }, intent: \"右上角的搜索\", timeout: 1s }\n  - finish: {}\n" }),
     ]);
-    let skill = draft_skill(&env.store, &agent, &g, &id).await.unwrap();
+    let skill = draft_skill(&env.store, &agent, &id).await.unwrap();
     assert_eq!(skill.title, "搜周末");
     let calls = agent.calls.lock().unwrap().clone();
     let drafts: Vec<&Value> = calls.iter().filter(|(m, _)| m == "errand_skill").map(|(_, p)| p).collect();
@@ -309,17 +323,17 @@ async fn a_draft_the_model_fails_to_write_does_not_end_the_saving() {
 }
 
 #[tokio::test]
-async fn a_skill_that_never_runs_through_is_not_saved() {
+async fn a_skill_that_never_gets_a_good_draft_is_not_saved() {
     user_dir();
     let env = env();
     let id = new_errand(&env, &[]);
     let (g, _) = gw(&[home()]);
     let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
     run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
-    let bad = json!({ "title": "t", "yaml": "id: mine.x\napp: a\nversion: 1\nsteps:\n  - foreach: { items: { text: 没有 }, min: 1, do: [] }\n  - finish: {}\n" });
+    let bad = json!({ "title": "t", "yaml": "id: mine.x\napp: a\nversion: 1\nsteps:\n  - fly: {}\n" });
     agent.drafts.lock().unwrap().extend([bad.clone(), bad.clone(), bad]);
-    let err = draft_skill(&env.store, &agent, &g, &id).await.unwrap_err().to_string();
-    assert!(err.contains("没能在手机上跑通"), "{err}");
+    let err = draft_skill(&env.store, &agent, &id).await.unwrap_err().to_string();
+    assert!(err.contains("都不合格"), "{err}");
     assert!(get(&env.store, &id).unwrap().skill_id.is_none());
 }
 
@@ -553,7 +567,7 @@ async fn a_drag_without_an_element_says_so() {
 }
 
 #[tokio::test]
-async fn a_saved_skill_takes_params_and_is_tried_with_this_errands_values() {
+async fn a_saved_skill_takes_params_and_a_draft_with_a_stale_value_is_sent_back() {
     user_dir();
     let env = env();
     let id = new_errand(&env, &[]);
@@ -565,21 +579,15 @@ async fn a_saved_skill_takes_params_and_is_tried_with_this_errands_values() {
         // Declares the param but still types this run's value: sent back.
         json!({ "title": "小红书搜索", "yaml": format!("{head}  - input: {{ text: \"周末去哪儿\" }}\n  - finish: {{}}\n") }),
         // Uses it.
-        json!({ "title": "小红书搜索", "yaml": format!("{head}  - input: {{ text: \"{{keyword}}\", verify: false }}\n  - finish: {{ result: {{ searched: \"{{keyword}}\" }} }}\n") }),
+        json!({ "title": "小红书搜索", "yaml": format!("{head}  - input: {{ text: \"{{keyword}}\" }}\n  - finish: {{ result: {{ searched: \"{{keyword}}\" }} }}\n") }),
     ]);
-    let skill = match draft_skill(&env.store, &agent, &g, &id).await {
-        Ok(k) => k,
-        Err(x) => panic!("{x:#}; drafts were told: {:?}", agent.calls.lock().unwrap().iter().filter(|c| c.0 == "errand_skill").map(|c| c.1["error"].clone()).collect::<Vec<_>>()),
-    };
+    let skill = draft_skill(&env.store, &agent, &id).await.unwrap_or_else(|x| panic!("{x:#}"));
     assert_eq!(skill.params.len(), 1);
     assert_eq!(skill.params[0].example.as_deref(), Some("周末去哪儿"));
     let calls = agent.calls.lock().unwrap().clone();
     let drafts: Vec<&Value> = calls.iter().filter(|(m, _)| m == "errand_skill").map(|(_, p)| p).collect();
     assert_eq!(drafts.len(), 2);
     assert!(drafts[1]["error"].as_str().unwrap().contains("步骤里还直接写着这次的值「周末去哪儿」"), "{}", drafts[1]["error"]);
-    // The trial typed the example in.
-    let typed: Vec<String> = g.phone_ref().actions.lock().unwrap().iter().filter_map(|a| if let Action::Text { text } = a { Some(text.clone()) } else { None }).collect();
-    assert!(typed.iter().any(|t| t == "周末去哪儿"), "{typed:?}");
 }
 
 #[test]

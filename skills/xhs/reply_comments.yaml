@@ -7,6 +7,8 @@ title: 回评论
 app: com.xingin.xhs
 app_versions: ">=8.0"
 version: 3
+params:
+  - { name: limit, title: 最多处理几条评论, type: number, required: false, default: "20", example: "20" }
 budget: { steps: 400, vision_calls: 6 }
 commits:
   reply: { button: { text: 发送 } }
@@ -40,6 +42,7 @@ steps:
   - foreach:
       items: { text: 回复, clickable: false }
       max: 20
+      count: "{limit}"
       checkpoint: true
       scroll: { max_swipes: 3, ratio: 0.5 }
       # 同一张卡片里「回复」上方的文字（近 → 远）：评论内容、「评论了你的笔记」、时间、标签、昵称。

@@ -231,9 +231,11 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "ops", name: "社媒运营", short: "运营", color: "#FF5A1F", desc: "小红书", features: ["账号一览与数据", "可用技能"], apps: ["小红书"], skillPrefixes: ["xhs."], available: true },
     { id: "trade", name: "外贸客服", short: "外贸", color: "#8FB3FF", desc: "WhatsApp", features: ["询价看板"], apps: [], skillPrefixes: [], available: false } ] }),
   loop_skills: () => [
-    { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40 },
-    { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1 },
-    { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 14:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0 } ],
+    { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40, params: [] },
+    { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1, params: [] },
+    { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 14:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0, params: [] } ,
+    { id: "mine.t1", title: "抖音搜视频", app: "com.ss.android.ugc.aweme", version: 1, about: "打开抖音搜一下", schedule: "manual", trust: "confirm", commits: [], accounts: [], runs30d: 3, ok30d: 3,
+      params: [{ name: "keyword", title: "搜什么", example: "猫咪", default: null, required: true, type: "text" }] } ],
   loop_live: () => [{ accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", note: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", title: "周末早午餐", publishedAt: now - 2 * H,
     series: [[now - 110 * 60000, 40], [now - 90 * 60000, 160], [now - 70 * 60000, 420], [now - 50 * 60000, 760], [now - 30 * 60000, 1100]], median: 300,
     comments: [{ draftId: "d1", user: "阿花", text: "看饿了！求酱汁配方", reply: "下周就出酱汁教程～先收藏不迷路", status: "pending", at: now - 600000 }, { draftId: "d9", user: "Momo", text: "第二次翻车太真实了", reply: "失败是这个厨房的传统（认真脸）", status: "sent", at: now - 1200000 }] }],
@@ -254,6 +256,9 @@ const handlers: Record<string, (a: any) => any> = {
   loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
   loop_errand_continue: () => null,
   loop_errand_save_skill: () => ({ id: "mine.t1", title: "搜周末去哪儿" }),
+  loop_skill_titles: () => [{ id: "mine.t1", title: "搜周末去哪儿", removed: false }],
+  loop_delete_skill: () => ({ jobs: 0, runs: 0 }),
+  loop_run_skill_now: () => "run_mock",
   loop_messages: (a: any) => (a.threadId === "t3" ? mockT3().map((m) => (m.id === "m34" && mockErrands[1] ? { ...m, action: { ...m.action, errandId: mockErrands[1].id } } : m)) : a.threadId === "t2" ? [
     { id: "m5", role: "user", text: "按这个整理一份下周的发布计划", action: null, meta: { skills: ["写文档"], files: ["上周数据.csv"] }, at: now - 2 * H },
     { id: "m6", role: "loop", text: "# 下周发布计划\n\n这份计划按 @树语 上周的数据排，目标是把收藏率拉回 1.5 以上。\n\n## 安排\n\n| 日期 | 账号 | 主题 |\n|---|---|---|\n| 周二 | @树语 | 海边看云 |\n| 周四 | @小鹿的厨房 | **15 分钟早餐** |\n\n## 下一步\n\n1. 周一前准备 9 张图\n2. 用 `回评论` 保持每 2 小时一次\n\n来源：[小红书创作中心](https://creator.xiaohongshu.com)", action: null, meta: null, at: now - 2 * H + 9000 } ] : [

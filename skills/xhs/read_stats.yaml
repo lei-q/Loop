@@ -6,6 +6,8 @@ title: 读数据
 app: com.xingin.xhs
 app_versions: ">=8.0"
 version: 3
+params:
+  - { name: notes, title: 读最近几条笔记, type: number, required: false, default: "10", example: "10" }
 budget: { steps: 260, vision_calls: 4 }
 human_only:
   - { text_any: ["账号异常", "账号已被封禁", "违反社区规范"], kind: verify }
@@ -37,6 +39,7 @@ steps:
   - foreach:
       items: { desc_regex: "^(笔记|视频)," }
       max: 10
+      count: "{notes}"
       # 去重 key 不能含阅读数 / 赞数（会变，续跑时同一条会被当成新的）：只取「类型,标题,来自昵称」
       key: "{item.desc|before:赞}"
       into: posts
