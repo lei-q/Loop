@@ -12,6 +12,9 @@
 #     the installers are still built, but no update packages / latest.json.
 #   RELEASES_TOKEN → a token that can write to the public repo lei-q/loop-releases, where a tag
 #     publishes the installers, update packages and latest.json (the source repo stays private).
+#     Each build machine hands its own files straight to that release (gh release upload); the
+#     publishing job pulls them back, adds latest.json and the notes. Actions artifacts are only
+#     the fallback without a token — GitHub refuses them once the account's storage is full.
 #   Gitee: scripts/gitee-sync.sh <tag> on the self-hosted Mac copies the release to
 #   callfans/loop-releases (Gitee's own pipeline never gets its token).
 #
@@ -89,6 +92,9 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # Job level on purpose: a step's `if:` can see env from the job, never from its own `env:`.
+      RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
     steps:
       # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
       # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
@@ -259,14 +265,46 @@ jobs:
             | awk '{ a[NR] = $0 } END { for (i = 1; i <= NR - 3; i++) print a[i] }' \
             | while read -r old; do rm -rf "$old"; done
 
+      # Straight to the release page, from the machine that built the files. This is the normal
+      # path for a tag: actions/upload-artifact is refused outright — "Artifact storage quota has
+      # been hit" — once the account's Actions storage is full, and that silently kept v0.1.14 … v0.1.19
+      # off the release page even though every installer had been built. Without a token (or
+      # without gh on PATH) the artifact below still carries the files to the publishing job.
+      - name: Publish installers to the release repo
+        id: direct
+        if: startsWith(github.ref, 'refs/tags/v') && env.RELEASES_TOKEN != '' && (runner.os != 'macOS' || runner.environment != 'self-hosted')
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          # winget puts gh here on Windows; the runner service does not always inherit that PATH.
+          if ! command -v gh >/dev/null 2>&1 && [ -x "${PROGRAMFILES:-/nonexistent}/GitHub CLI/gh.exe" ]; then
+            export PATH="${PROGRAMFILES}/GitHub CLI:$PATH"
+          fi
+          if ! command -v gh >/dev/null 2>&1; then
+            echo "::warning::gh is not on PATH: handing these files over as an artifact instead"
+            exit 0
+          fi
+          repo=lei-q/loop-releases
+          if gh release view "$GITHUB_REF_NAME" -R "$repo" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/* -R "$repo" --clobber
+          else
+            # The publishing job replaces these notes with the tag message a few minutes later.
+            # Both Windows jobs get here at the same time: whoever loses the create race uploads.
+            gh release create "$GITHUB_REF_NAME" out/* -R "$repo" \
+              --title "Loop ${GITHUB_REF_NAME#v}" --notes "安装包正在上传，说明稍后补齐。" \
+              || gh release upload "$GITHUB_REF_NAME" out/* -R "$repo" --clobber
+          fi
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
       # A tag build on our own Mac publishes from ~/loop-release (above): no need to send ~200 MB
       # over the slow link and back. Manual runs and hosted (Windows) builds upload as before.
       - uses: actions/upload-artifact@v4
-        if: runner.environment != 'self-hosted' || runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v')
+        if: steps.direct.outputs.done != 'true' && (runner.environment != 'self-hosted' || runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v'))
         with:
           name: Loop-${{ matrix.name }}
           path: out/*
           if-no-files-found: error
+          retention-days: 7 # only the publishing job reads these, minutes later; keep them small
 
   release:
     name: Publish release
@@ -280,6 +318,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
     steps:
       # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
       # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
@@ -306,15 +346,46 @@ jobs:
           keep="$HOME/loop-release/${GITHUB_REF_NAME}"
           if [ -d "$keep" ]; then find "$keep" -maxdepth 1 -type f -exec cp {} out/ \; ; fi
           ls -la out
-      - name: Files from hosted runners
-        if: needs.plan.outputs.artifacts == 'true'
+      # With a publishing token the other machines put their files on the release themselves.
+      # Only the signature files come back (a few hundred bytes each): the installers stay where
+      # they were uploaded, because pulling ~200 MB of them here over the cross-border link takes
+      # hours. latest-json.mjs needs nothing but the names and the .sig files, so empty files stand
+      # in for the installers — nothing in this folder is ever uploaded.
+      - name: Manifest entries from the other machines
+        if: needs.plan.outputs.artifacts == 'true' && env.RELEASES_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          other="$RUNNER_TEMP/other"
+          mkdir -p "$other"
+          gh release download "$GITHUB_REF_NAME" -R lei-q/loop-releases -D "$other" \
+            --pattern '*.sig' --clobber || echo "::warning::nothing on the release yet"
+          for s in "$other"/*.sig; do
+            [ -f "$s" ] || continue
+            case "$(basename "${s%.sig}")" in
+              Loop_*.exe|Loop_*.msi|Loop_*.app.tar.gz) : > "${s%.sig}" ;; # placeholder for the name
+            esac
+          done
+          ls -la "$other"
+      - name: Files from hosted runners (artifact fallback)
+        if: needs.plan.outputs.artifacts == 'true' && env.RELEASES_TOKEN == ''
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           path: out
           pattern: Loop-*
           merge-multiple: true
       - name: Release notes
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
+          # The other machines put their files on the release already: their names decide the table.
+          assets=""
+          if [ -n "$RELEASES_TOKEN" ]; then
+            assets=$(gh release view "$GITHUB_REF_NAME" -R lei-q/loop-releases --json assets \
+              -q '.assets[].name' 2>/dev/null) || assets=""
+          fi
+          has() { ls out/*"$1" >/dev/null 2>&1 || printf '%s\n' "$assets" | grep -qx -- ".*$1"; }
           {
             # The tag message (git tag -a v0.2.0 -m "…") becomes the notes shown in the update dialog.
             git fetch --depth=1 origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" >/dev/null 2>&1 || true
@@ -323,10 +394,10 @@ jobs:
             echo "| 系统 | 文件 |"
             echo "|---|---|"
             # Only the platforms this release has.
-            ls out/*_macos_arm64.dmg >/dev/null 2>&1 && echo '| macOS（Apple 芯片 M1–M4） | `Loop_*_macos_arm64.dmg` |'
-            ls out/*_macos_x64.dmg >/dev/null 2>&1 && echo '| macOS（Intel） | `Loop_*_macos_x64.dmg` |'
-            ls out/*_windows_x64-setup.exe >/dev/null 2>&1 && echo '| Windows 10/11（x64） | `Loop_*_windows_x64-setup.exe`（或 `.msi`） |'
-            ls out/*_windows_arm64-setup.exe >/dev/null 2>&1 && echo '| Windows 11（ARM） | `Loop_*_windows_arm64-setup.exe` |'
+            has _macos_arm64.dmg && echo '| macOS（Apple 芯片 M1–M4） | `Loop_*_macos_arm64.dmg` |'
+            has _macos_x64.dmg && echo '| macOS（Intel） | `Loop_*_macos_x64.dmg` |'
+            has _windows_x64-setup.exe && echo '| Windows 10/11（x64） | `Loop_*_windows_x64-setup.exe`（或 `.msi`） |'
+            has _windows_arm64-setup.exe && echo '| Windows 11（ARM） | `Loop_*_windows_arm64-setup.exe` |'
             echo
             echo "已安装 Loop 的电脑会自动收到这次更新，不用重新下载。"
             echo "未签名的版本：mac 首次打开请右键 →「打开」；Windows 若提示「已保护你的电脑」，点「更多信息 → 仍要运行」。"
@@ -334,14 +405,23 @@ jobs:
           cat notes.md
       - name: latest.json (update manifest)
         run: |
+          v="${GITHUB_REF_NAME#v}"
+          base="https://github.com/lei-q/loop-releases/releases/download/${GITHUB_REF_NAME}"
+          other="$RUNNER_TEMP/other"
+          mine=no; ls out/*.sig >/dev/null 2>&1 && mine=yes
+          theirs=no; ls "$other"/*.sig >/dev/null 2>&1 && theirs=yes
           # Update packages exist only when TAURI_SIGNING_PRIVATE_KEY is set. Without them the
           # installers are still published, but installed copies of Loop won't auto-update.
-          if ! ls out/*.sig >/dev/null 2>&1; then
+          if [ "$mine" = no ] && [ "$theirs" = no ]; then
             echo "::warning::No signed update packages (TAURI_SIGNING_PRIVATE_KEY not set): publishing installers without latest.json"
             exit 0
           fi
-          v="${GITHUB_REF_NAME#v}"
-          node scripts/latest-json.mjs out "$v" "https://github.com/lei-q/loop-releases/releases/download/${GITHUB_REF_NAME}" changes.md > out/latest.json
+          # Windows entries come from a manifest built over the .sig files fetched above (none when
+          # there is no token: then those files arrived as artifacts and sit in out/ anyway).
+          if [ "$theirs" = yes ]; then
+            node scripts/latest-json.mjs "$other" "$v" "$base" > "$other/latest.json" || rm -f "$other/latest.json"
+          fi
+          node scripts/latest-json.mjs out "$v" "$base" changes.md --merge "$other/latest.json" > out/latest.json
           cat out/latest.json
       - name: Publish
         env:
@@ -353,7 +433,20 @@ jobs:
           # same tag (after a failed job, or after uploading by hand) must not fail here.
           publish() {
             if gh release view "$GITHUB_REF_NAME" -R "$1" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" out/* -R "$1" --clobber
+              # Send only what is missing or differs in size: the Windows machine already put its
+              # installers there, and pushing ~200 MB back up the cross-border link takes ages.
+              have="$RUNNER_TEMP/have.txt"
+              gh release view "$GITHUB_REF_NAME" -R "$1" --json assets \
+                -q '.assets[] | "\(.name) \(.size)"' > "$have" || : > "$have"
+              send=()
+              for f in out/*; do
+                n="$(basename "$f")"; s="$(wc -c < "$f" | tr -d ' ')"
+                grep -qx "$n $s" "$have" || send+=("$f")
+              done
+              if [ ${#send[@]} -gt 0 ]; then
+                echo "uploading ${#send[@]} file(s) that the release does not have yet"
+                gh release upload "$GITHUB_REF_NAME" "${send[@]}" -R "$1" --clobber
+              fi
               gh release edit "$GITHUB_REF_NAME" -R "$1" --title "$title" --notes-file notes.md
             else
               gh release create "$GITHUB_REF_NAME" out/* -R "$1" --title "$title" --notes-file notes.md
