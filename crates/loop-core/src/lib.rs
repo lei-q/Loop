@@ -1,11 +1,13 @@
 //! Loop core: domain data, the local SQLite store, and the skill execution base
 //! (see doc/TECH_DESIGN.md §3).
 pub mod agent;
+pub mod appnotes;
 pub mod assistant;
 pub mod billing;
 pub mod chat;
 pub mod devinfo;
 pub mod dream;
+pub mod effect;
 pub mod devices;
 pub mod errand;
 pub mod explore;

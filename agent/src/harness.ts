@@ -6,7 +6,8 @@
  * Tools are described with zod (like the rest of agent/) and handed to pi as JSON Schema.
  */
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, ImageContent, TextContent, Usage as PiUsage } from "@earendil-works/pi-ai";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, Message, TextContent, ToolCall, Usage as PiUsage } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import type { PiRoute } from "./pi-models";
 import type { Usage } from "./router";
@@ -108,6 +109,91 @@ function providerError(message: string): Error {
   const status = message.match(/\b(429|5\d\d)\b/);
   if (status) e.statusCode = Number(status[1]);
   return e;
+}
+
+// ---- One request with tools, the conversation kept by the caller ----
+
+/**
+ * A turn of a conversation the caller keeps itself (交代一件事: the Rust side drives the phone and
+ * holds the steps). `call` is the model calling a tool, `result` what came of it.
+ */
+export type StepMessage =
+  | { role: "user"; text: string; images?: { data: string; mimeType: string }[] }
+  | { role: "call"; id: string; name: string; args: Record<string, unknown> }
+  | { role: "result"; id: string; name: string; text: string; images?: { data: string; mimeType: string }[]; isError?: boolean };
+
+export interface StepOptions {
+  system: string;
+  messages: StepMessage[];
+  tools: Pick<HarnessTool, "name" | "description" | "schema">[];
+  route: PiRoute;
+  /** The model must call a tool (no answer in plain text). */
+  requireTool?: boolean;
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+}
+
+export interface StepResult {
+  calls: { id: string; name: string; args: Record<string, unknown> }[];
+  text: string;
+  usage: Usage;
+}
+
+const IDENTITY = { attribution: null, userAgent: { custom: "loop-agent" } } as const;
+
+function stepMessages(o: StepOptions): Message[] {
+  const now = Date.now();
+  const images = (i?: { data: string; mimeType: string }[]): ImageContent[] => (i ?? []).map((x) => ({ type: "image", data: x.data, mimeType: x.mimeType }));
+  return o.messages.map((m): Message => {
+    if (m.role === "user") {
+      const img = images(m.images);
+      return { role: "user", content: img.length ? [{ type: "text", text: m.text }, ...img] : m.text, timestamp: now };
+    }
+    if (m.role === "call") {
+      return {
+        role: "assistant",
+        content: [{ type: "toolCall", id: m.id, name: m.name, arguments: m.args as any }],
+        api: o.route.model.api,
+        provider: o.route.model.provider,
+        model: o.route.model.id,
+        usage: EMPTY,
+        stopReason: "toolUse",
+        timestamp: now,
+      } as AssistantMessage;
+    }
+    return { role: "toolResult", toolCallId: m.id, toolName: m.name, content: [{ type: "text", text: m.text }, ...images(m.images)], isError: !!m.isError, timestamp: now } as Message;
+  });
+}
+
+/** One model request: the tools it called (if any) and what it said. */
+export async function step(o: StepOptions): Promise<StepResult> {
+  const { route } = o;
+  const context = normalizeContext({
+    systemPrompt: o.system,
+    messages: stepMessages(o),
+    tools: o.tools.map((t) => ({ name: t.name, description: t.description, parameters: jsonSchema(t.schema) as any })),
+  });
+  // Anthropic says "any", OpenAI-style APIs "required" (pi's own type only knows auto / none).
+  const toolChoice = o.requireTool ? ((route.model.api === "anthropic-messages" ? "any" : "required") as any) : undefined;
+  const msg = await route.api
+    .streamSimple(route.model, context, {
+      apiKey: route.apiKey,
+      headers: route.headers,
+      temperature: o.temperature,
+      maxTokens: o.maxTokens,
+      signal: o.signal,
+      toolChoice,
+      identity: IDENTITY,
+    })
+    .result();
+  if (msg.stopReason === "error" || msg.stopReason === "aborted") throw providerError(msg.errorMessage || (msg.stopReason === "aborted" ? "已取消" : "模型出错了"));
+  const u = msg.usage ?? EMPTY;
+  if (process.env.LOOP_DEBUG) console.error(`[loop-agent] step: in ${u.input} cache ${u.cacheRead}/${u.cacheWrite} out ${u.output} stop ${msg.stopReason}`);
+  const calls = msg.content
+    .filter((c): c is ToolCall => c.type === "toolCall")
+    .map((c) => ({ id: c.id, name: c.name, args: (c.arguments ?? {}) as Record<string, unknown> }));
+  return { calls, text: textOf(msg), usage: { inputTokens: u.input + u.cacheRead + u.cacheWrite, cachedTokens: u.cacheRead, outputTokens: u.output } };
 }
 
 export async function runAgent(o: RunOptions): Promise<RunResult> {

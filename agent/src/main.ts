@@ -7,7 +7,7 @@ import { chat, type ChatRequest } from "./chat";
 import { dream, type DreamRequest } from "./dream";
 import { summarize, type SummaryRequest } from "./summary";
 import { takeHostReply } from "./host";
-import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest } from "./errand";
+import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest, errandVerify, type ErrandVerifyRequest, errandLessons, type ErrandLessonsRequest } from "./errand";
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
 import { reply, type ReplyRequest } from "./reply";
@@ -34,6 +34,8 @@ export function handlers(router: Router): Record<string, Handler> {
     explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
     errand_step: (p: ErrandStepRequest) => errandStep(router, p),
     errand_skill: (p: ErrandSkillRequest) => errandSkill(router, p),
+    errand_verify: (p: ErrandVerifyRequest) => errandVerify(router, p),
+    errand_lessons: (p: ErrandLessonsRequest) => errandLessons(router, p),
     reply: (p: ReplyRequest) => reply(router, p),
     caption: (p: CaptionRequest) => caption(router, p),
     chat: (p: ChatRequest) => chat(router, p),

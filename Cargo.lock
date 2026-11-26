@@ -2599,7 +2599,10 @@ dependencies = [
  "env_logger",
  "loop-core",
  "loop-device",
+ "regex",
+ "serde",
  "serde_json",
+ "serde_norway",
  "tokio",
 ]
 

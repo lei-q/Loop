@@ -26,7 +26,7 @@ function Row({ m, toast, onChange }: { m: Mem; toast: (t: string, bad?: boolean)
   const BY: Record<string, string> = { you: "你", chat: "对话里", dream: "整理时", rule: "到期", loop: "Loop" };
   return (
     <div className="m">
-      <span className="tag">{MEM_KIND[m.kind] ?? m.kind} · {MEM_SRC[m.source] ?? m.source}</span>
+      <span className="tag">{m.scope === "app" && m.subject ? `${m.subject} · ` : ""}{MEM_KIND[m.kind] ?? m.kind} · {MEM_SRC[m.source] ?? m.source}</span>
       <div>
         {edit === null ? (
           <span style={{ fontSize: 12.5 }}>{m.text}</span>
@@ -37,6 +37,7 @@ function Row({ m, toast, onChange }: { m: Mem; toast: (t: string, bad?: boolean)
         )}
         <div className="dim" style={{ fontSize: 11, marginTop: 2 }}>
           {ago(m.updatedAt)}{m.validUntil ? ` · 到 ${day(m.validUntil)} 为止` : ""}{m.hits ? ` · 用过 ${m.hits} 次` : ""}
+          {m.scope === "app" && (m.meta?.ok || m.meta?.fail) ? `（办成 ${m.meta.ok ?? 0}、没办成 ${m.meta.fail ?? 0}）` : ""}
           {m.meta?.evidence?.quote ? ` · 原话「${String(m.meta.evidence.quote).slice(0, 40)}」` : ""}
           {" · "}<a style={{ cursor: "pointer" }} onClick={async () => setHist(hist ? null : await loop.memoryHistory(m.id))}>{hist ? "收起" : "来历"}</a>
         </div>
@@ -114,7 +115,7 @@ export function MemorySheet({ onClose, toast, start = "user" }: { onClose: () =>
     pending: "没有等你确认的。Loop 从对话里看出你的习惯、或者整理时总结出做事的经验，都会先放在这里问你。",
     loop: "还没有。Loop 在手机上办事、整理记忆时学到的做法会记在这里。",
     dream: "",
-    device: "下一阶段：每部手机、每个 App 的经验（怎么进到某个页面、常见的弹窗）会记在这里。",
+    device: "还没有。Loop 每次在手机上办完事，会把用得上的 App 用法记在这里（某个功能在哪个页面、哪个按钮才算保存、会冒出什么弹窗），下次直接照着走。用了几次都没办成的会自动停用。",
   };
   return (
     <Sheet icon="◎" title="Loop 记得的" sub="关于你的偏好和事实、它自己的经验。账号的记忆在「账号 → 人设与记忆」。" width={760} onClose={onClose}>
