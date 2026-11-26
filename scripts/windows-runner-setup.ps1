@@ -60,6 +60,9 @@ $vsOverride = '--quiet --wait --norestart --nocache ' +
   '--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended ' +
   '--add Microsoft.VisualStudio.Component.VC.Tools.ARM64'
 Install-Winget 'Microsoft.VisualStudio.2022.BuildTools' @('--override', $vsOverride)
+# clang for the ARM64 build: ring (rustls) has no MSVC ARM64 assembler path and its build script
+# looks for clang, so the arm64 installer fails with "failed to find tool clang: program not found".
+Install-Winget 'LLVM.LLVM'
 
 # winget changed PATH for new processes only: pick the changes up here.
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
