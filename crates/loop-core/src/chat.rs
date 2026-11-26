@@ -508,7 +508,8 @@ mod tests {
     #[test]
     fn bundled_ai_skills_parse() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-        let ks = ai_skills(&dir, true);
+        // Only the bundled ones: the user's folder (~/.loop/skills) is not this test's business.
+        let ks = ai_skills_from(&dir, None, true);
         let ids: Vec<_> = ks.iter().map(|k| k.id.as_str()).collect();
         assert_eq!(&ids[..4], ["write-doc", "web-search", "xhs-copy", "review"]);
         let web = &ks[1];
