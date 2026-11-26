@@ -79,6 +79,8 @@ export interface Errand {
   skillId: string | null; skillTitle: string | null; createdAt: number; endedAt: number | null;
   /** The skill is being written right now (the card keeps saying so after you come back). */
   saving: boolean;
+  /** The skill it was saved as has been deleted since (the card still says it was saved). */
+  skillRemoved: boolean;
 }
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */

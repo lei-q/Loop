@@ -510,14 +510,28 @@ function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageV
     );
   }
   if (a.stage === "done") {
-    if (errand.skillId) return <span className="st ok" style={{ display: "inline-block", marginTop: 6 }}>✓ 已存成技能「{errand.skillTitle}」</span>;
-    if (a.done) return null;
     // `errand.saving` comes from Loop itself, so the card says so also when you left this page
     // while it was writing and came back.
     const saving = busy || errand.saving;
+    const save = run(async () => { const k = await loop.errandSaveSkill(errand.id, m.id); ctx.toast(`存好了：「${k.title}」`); ctx.refresh(); });
+    // Saved: the button stays, greyed out, saying so (also after the skill was deleted).
+    if (errand.skillId && !saving) {
+      return (
+        <div className="acts errand-acts">
+          <button className="btn sm" disabled>✓ 已存成技能「{errand.skillTitle}」</button>
+          {errand.skillRemoved && (
+            <>
+              <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>这个技能后来删掉了</span>
+              <button className="btn sm gh" onClick={save}>重新存</button>
+            </>
+          )}
+        </div>
+      );
+    }
+    if (a.done && !saving) return null;
     return (
       <div className="acts errand-acts">
-        <button className="btn sm pri" disabled={saving} onClick={run(async () => { const k = await loop.errandSaveSkill(errand.id, m.id); ctx.toast(`存好了：「${k.title}」`); ctx.refresh(); })}>{saving ? "正在写技能…" : "存成技能"}</button>
+        <button className="btn sm pri" disabled={saving} onClick={save}>{saving ? "正在写技能…" : "存成技能"}</button>
         <button className="btn sm gh" disabled={saving} onClick={run(() => loop.actionDone(m.id))}>不用</button>
         {saving && <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>可以先去别的页面，写好了会在这里说</span>}
       </div>

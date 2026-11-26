@@ -463,7 +463,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     "UPDATE run SET status='failed', error=?2, ended_at=?3 WHERE id=?1",
                     params![run.id, format!("{e:#}"), now_ms()],
                 );
-                let _ = me.after_failure(&run, &format!("{e:#}"));
+                let _ = me.after_failure(&run, &format!("{e:#}"), true);
             }
             let (lo, hi) = me.cfg.switch_gap_ms;
             let gap = lo + (rand::random::<f64>() * (hi - lo).max(0) as f64) as i64;
@@ -508,8 +508,58 @@ impl<A: Agent + 'static> Orchestrator<A> {
             ..Default::default()
         };
         let outcome = Runtime::new(&gw, self.agent.as_ref(), log, &skill, opts).run().await;
+        // A skill of the user's that never ran through: rewrite it from the screen it failed on,
+        // and run it again (it still holds the phone, so the screen is the one it failed on).
+        if let Outcome::Failed { step, reason } = &outcome {
+            if crate::repair::wanted(&self.store, &skill) {
+                let screen = match gw.observe(loop_device::device::ObserveMode::Tree).await {
+                    Ok(o) => o.tree.map(|t| t.to_lines().chars().take(6000).collect::<String>()).unwrap_or_else(|| "（界面结构读不到）".into()),
+                    Err(x) => format!("（看不到屏幕：{x}）"),
+                };
+                self.emit("repairing", Some(&run.id), &phone.id, &run.skill_id);
+                match crate::repair::repair(&self.store, self.agent.as_ref(), &skill, &run.id, step, reason, &screen).await {
+                    Ok(fixed) => {
+                        self.forget_skill(&skill.id);
+                        let again = self.run_again(run, fixed.version)?;
+                        self.tell_repaired(run, &skill, &fixed, step, reason, &again);
+                        self.emit("repaired", Some(&again), &phone.id, format!("{} v{}", skill.id, fixed.version));
+                        return self.after(run, &outcome, false);
+                    }
+                    Err(x) => {
+                        log::warn!("repair {}: {x:#}", skill.id);
+                        let told = Outcome::Failed { step: step.clone(), reason: format!("{reason}（Loop 试着照失败时的屏幕改这个技能，没改成：{x:#}）") };
+                        self.tell_thread(run, &skill, &told);
+                        return self.after(run, &outcome, true);
+                    }
+                }
+            }
+        }
         self.tell_thread(run, &skill, &outcome);
-        self.after(run, &outcome)
+        self.after(run, &outcome, true)
+    }
+
+    /// The same run once more, with the skill's new version: same phone, account, params, topic.
+    fn run_again(&self, run: &QueuedRun, version: u32) -> Result<String> {
+        let id = new_id("run");
+        self.store.conn().execute(
+            "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, attempt, manual, params, thread_id)
+             SELECT ?1, job_id, account_id, phone_id, skill_id, ?2, priority, 'queued', ?3, attempt + 1, 1, params, thread_id FROM run WHERE id=?4",
+            params![id, version, now_ms(), run.id],
+        )?;
+        Ok(id)
+    }
+
+    /// Tell the topic (if a topic started it) that the skill was fixed and runs again.
+    fn tell_repaired(&self, run: &QueuedRun, skill: &Skill, fixed: &Skill, step: &str, reason: &str, again: &str) {
+        let Some(thread) = &run.thread_id else { return };
+        let title = if skill.title.is_empty() { skill.id.as_str() } else { skill.title.as_str() };
+        let short: String = reason.chars().take(80).collect();
+        let text = format!("「{title}」第一次跑在 {step} 卡住了（{short}）。Loop 照着当时的屏幕把它改成了第 {} 版，正在重跑。", fixed.version);
+        let action = json!({ "kind": "skill_run", "runId": again, "skillId": run.skill_id, "phoneId": run.phone_id });
+        if let Err(e) = crate::chat::add_message(&self.store, thread, "loop", &text, &action) {
+            log::warn!("run {}: could not tell its topic: {e:#}", run.id);
+        }
+        self.emit("told", Some(again), &run.phone_id, thread.clone());
     }
 
     /// A run started from 对话: say in its topic how it went (once it is over or waits for the user).
@@ -523,7 +573,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
         self.emit("told", Some(&run.id), &run.phone_id, thread.clone());
     }
 
-    fn after(&self, run: &QueuedRun, outcome: &Outcome) -> Result<()> {
+    /// `retry`: a failed run may be tried again later (not when it was just rewritten and
+    /// queued again).
+    fn after(&self, run: &QueuedRun, outcome: &Outcome, retry: bool) -> Result<()> {
         let c = || self.store.conn();
         match outcome {
             Outcome::Done { result } => {
@@ -567,7 +619,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             }
             Outcome::Failed { step, reason } => {
                 self.emit("failed", Some(&run.id), &run.phone_id, format!("{step}: {reason}"));
-                self.after_failure(run, &format!("{step}: {reason}"))?;
+                self.after_failure(run, &format!("{step}: {reason}"), retry)?;
             }
         }
         Ok(())
@@ -575,7 +627,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     /// Retry the run (up to MAX_ATTEMPTS) and pause the account after FAILS_TO_PAUSE failures
     /// in a row.
-    fn after_failure(&self, run: &QueuedRun, reason: &str) -> Result<()> {
+    fn after_failure(&self, run: &QueuedRun, reason: &str, retry: bool) -> Result<()> {
         let attempt: i64 = self.store.conn().query_row("SELECT attempt FROM run WHERE id=?1", params![run.id], |r| r.get(0))?;
         let Some(acc) = &run.account_id else { return Ok(()) };
         // Consecutive failed runs of this account (most recent first, stop at the first success).
@@ -599,7 +651,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             return Ok(());
         }
         // Started from 对话: the user was just told it failed and can say what to do; no quiet retry.
-        if attempt < MAX_ATTEMPTS && run.thread_id.is_none() {
+        if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(

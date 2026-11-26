@@ -353,3 +353,129 @@ fn a_job_params_with_the_runs_own_on_top() {
     assert_eq!(merge_params(json!({ "a": 1, "b": 2 }), Some(json!({ "b": 3 }))), json!({ "a": 1, "b": 3 }));
     assert_eq!(merge_params(json!({ "a": 1 }), None), json!({ "a": 1 }));
 }
+
+/// Model stand-in for 改技能: answers `errand_skill` with the drafts queued, records what it saw.
+#[derive(Default)]
+struct Fixer {
+    drafts: std::sync::Mutex<std::collections::VecDeque<Value>>,
+    seen: std::sync::Mutex<Vec<Value>>,
+}
+
+impl crate::agent::Agent for Fixer {
+    fn locate<'a>(&'a self, _req: &'a crate::agent::LocateRequest) -> crate::phone::BoxFut<'a, Result<crate::agent::LocateResult>> {
+        Box::pin(async { anyhow::bail!("no locate here") })
+    }
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> crate::phone::BoxFut<'a, Result<Value>> {
+        if method == "errand_skill" {
+            self.seen.lock().unwrap().push(params);
+        }
+        let next = if method == "errand_skill" { self.drafts.lock().unwrap().pop_front() } else { None };
+        Box::pin(async move { next.ok_or_else(|| anyhow::anyhow!("not here")) })
+    }
+}
+
+fn fixer_env() -> (Arc<Store>, Arc<Orchestrator<Fixer>>, Arc<Fixer>) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| crate::teach::set_user_dir(std::env::temp_dir().join(format!("loop-orch-mine-{}-{}", std::process::id(), rand::random::<u32>()))));
+    let store = Arc::new(Store::memory().unwrap());
+    store.conn().execute_batch("INSERT INTO phone(id, name, region, endpoint) VALUES ('B', 'B', 'cn', 'fake');").unwrap();
+    let factory: PhoneFactory = Arc::new(|_ep: &str| Box::new(FakePhone::new(&[items_screen()])) as Box<dyn Phone>);
+    let cfg = Config { skills_dir: skills_dir(), tick: Duration::from_millis(20), switch_gap_ms: (0, 0), ..Default::default() };
+    let fixer = Arc::new(Fixer::default());
+    (store.clone(), Orchestrator::new(store, fixer.clone(), factory, cfg), fixer)
+}
+
+async fn tick_until_fixer(o: &Arc<Orchestrator<Fixer>>, cond: impl Fn() -> bool) {
+    // A wait that times out heals itself first (popups, back, relaunch): seconds on the fake phone.
+    for _ in 0..2500 {
+        o.tick(now_ms()).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if cond() && o.is_idle() {
+            return;
+        }
+    }
+    let rows: Vec<String> = {
+        let c = o.store.conn();
+        let mut st = c.prepare("SELECT id || ' ' || skill_id || ' v' || skill_version || ' ' || status || ' ' || coalesce(error,'') FROM run").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    panic!("condition not reached; runs: {rows:?}");
+}
+
+/// A saved skill that fails at its first step (as one waiting for something not on the screen would).
+fn broken_skill(name: &str) -> Arc<Skill> {
+    let yaml = format!("# 搜一下\nid: mine.{name}\ntitle: 搜条目\napp: com.x\nversion: 1\nparams:\n  - {{ name: word, title: 搜什么, example: 猫 }}\nsteps:\n  - fail: {{ reason: 没有这个 }}\n  - finish: {{ result: {{ said: \"{{word}}\" }} }}\n");
+    Arc::new(crate::teach::save(&yaml).unwrap())
+}
+
+#[tokio::test]
+async fn a_saved_skill_that_fails_its_first_run_is_fixed_from_the_screen_and_runs_again() {
+    let (store, orch, fixer) = fixer_env();
+    let skill = broken_skill("tfixone");
+    // The fix: what is really on the screen (item1), same params.
+    fixer.drafts.lock().unwrap().push_back(json!({ "title": "x", "model": "m", "costCny": 0.01,
+        "yaml": "id: mine.x\napp: com.x\nversion: 1\nparams:\n  - { name: word, title: 搜什么, example: 猫 }\nsteps:\n  - wait: { sel: { text: item1 }, timeout: 1s }\n  - finish: { result: { said: \"{word}\" } }\n" }));
+    let thread = crate::chat::new_thread(&store, "t", &[]).unwrap();
+    let first = queue_once(&store, &skill, "B", None, &json!({ "word": "狗" }), Some(&thread)).unwrap();
+    tick_until_fixer(&orch, || store.conn().query_row("SELECT count(*) FROM run WHERE status='done'", [], |r| r.get::<_, i64>(0)).unwrap() == 1).await;
+
+    assert_eq!(status(&store, &first), "failed");
+    let again: (String, i64, String, String) = store
+        .conn()
+        .query_row("SELECT id, skill_version, params, status FROM run WHERE id != ?1", [&first], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap();
+    assert_eq!((again.1, again.3.as_str()), (2, "done"), "the second version ran through");
+    assert_eq!(serde_json::from_str::<Value>(&again.2).unwrap(), json!({ "word": "狗" }), "with the same values");
+    // Saved in place, as version 2, same id and name.
+    let now = Skill::load(&crate::teach::user_skill_path("mine.tfixone").unwrap()).unwrap();
+    assert_eq!((now.version, now.title.as_str()), (2, "搜条目"));
+    // The model was shown what failed, why, and the screen.
+    let seen = fixer.seen.lock().unwrap().clone();
+    let err = seen[0]["error"].as_str().unwrap();
+    assert!(err.contains("steps[0]") && err.contains("item1") && err.contains("params 一个都不要改名"), "{err}");
+    assert!(seen[0]["previous"].as_str().unwrap().contains("没有这个"), "the skill as it was");
+    // The topic heard both.
+    let texts: Vec<String> = crate::chat::messages(&store, &thread).unwrap().into_iter().map(|m| m.text).collect();
+    assert!(texts.iter().any(|t| t.contains("第一次跑在 steps[0] 卡住了") && t.contains("第 2 版，正在重跑")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("「搜条目」跑完了") && t.contains("狗")), "{texts:?}");
+}
+
+#[tokio::test]
+async fn a_fix_that_renames_the_params_is_refused_and_rewrites_stop_after_the_limit() {
+    let (store, orch, fixer) = fixer_env();
+    let skill = broken_skill("tfixtwo");
+    let still_broken = |param: &str| json!({ "title": "x",
+        "yaml": format!("id: mine.x\napp: com.x\nversion: 1\nparams:\n  - {{ name: {param}, title: 搜什么, example: 猫 }}\nsteps:\n  - fail: {{ reason: 还是没有 }}\n  - finish: {{ result: {{ said: \"{{{param}}}\" }} }}\n") });
+    // Rewrite 1: first draft renames the param (refused), second keeps it but is still wrong.
+    // Rewrite 2: still wrong. Then no more rewrites.
+    fixer.drafts.lock().unwrap().extend([still_broken("keyword"), still_broken("word"), still_broken("word")]);
+    let thread = crate::chat::new_thread(&store, "t", &[]).unwrap();
+    queue_once(&store, &skill, "B", None, &json!({ "word": "狗" }), Some(&thread)).unwrap();
+    tick_until_fixer(&orch, || store.conn().query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| r.get::<_, i64>(0)).unwrap() == 3).await;
+    // Let it settle: nothing more is queued.
+    for _ in 0..10 {
+        orch.tick(now_ms()).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let versions: Vec<i64> = {
+        let c = store.conn();
+        let mut st = c.prepare("SELECT skill_version FROM run ORDER BY rowid").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(versions, vec![1, 2, 3], "two rewrites, then it stops");
+    let seen = fixer.seen.lock().unwrap().clone();
+    assert!(seen[1]["error"].as_str().unwrap().contains("params 不能改"), "{}", seen[1]["error"]);
+    let last = crate::chat::messages(&store, &thread).unwrap().pop().unwrap().text;
+    assert!(last.contains("「搜条目」没跑成"), "the last word is a plain failure: {last}");
+}
+
+#[tokio::test]
+async fn a_skill_that_ran_through_before_is_not_rewritten() {
+    let (store, orch, fixer) = fixer_env();
+    let skill = broken_skill("tfixthree");
+    store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status) VALUES ('old', 'B', 'mine.tfixthree', 1, 5, 'done')", []).unwrap();
+    let id = queue_once(&store, &skill, "B", None, &json!({ "word": "狗" }), None).unwrap();
+    tick_until_fixer(&orch, || status(&store, &id) == "failed").await;
+    assert!(fixer.seen.lock().unwrap().is_empty(), "it worked before: a failure now is not the skill's first");
+    assert!(!crate::repair::wanted(&store, &skill));
+}

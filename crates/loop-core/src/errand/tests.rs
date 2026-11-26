@@ -602,3 +602,25 @@ fn param_checks_say_what_to_fix() {
     let none = "id: mine.x\napp: a\nversion: 1\nsteps:\n  - finish: {}\n";
     assert!(check_params(&k(none), none).is_ok(), "no params, nothing to check");
 }
+
+#[tokio::test]
+async fn a_card_whose_skill_was_deleted_says_so_and_may_be_saved_again() {
+    user_dir();
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home()]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let draft = json!({ "title": "搜周末", "yaml": "id: mine.x\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { text: 搜索 }, intent: 搜索, timeout: 1s }\n  - finish: {}\n" });
+    agent.drafts.lock().unwrap().extend([draft.clone(), draft]);
+    let first = draft_skill(&env.store, &agent, &id).await.unwrap();
+    assert!(!get(&env.store, &id).unwrap().skill_removed);
+    assert!(draft_skill(&env.store, &agent, &id).await.is_err(), "saved and still there: not twice");
+    crate::spaces::delete_skill(&env.store, &first.id).unwrap();
+    let e = get(&env.store, &id).unwrap();
+    assert_eq!((e.skill_id.as_deref(), e.skill_removed), (Some(first.id.as_str()), true), "still says which one it was");
+    let again = draft_skill(&env.store, &agent, &id).await.unwrap();
+    assert_ne!(again.id, first.id);
+    let e = get(&env.store, &id).unwrap();
+    assert_eq!((e.skill_id.as_deref(), e.skill_removed), (Some(again.id.as_str()), false));
+}

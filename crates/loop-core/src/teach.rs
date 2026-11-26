@@ -457,7 +457,8 @@ pub fn save(yaml: &str) -> Result<Skill> {
     Ok(skill)
 }
 
-/// A new skill name: `t` + base-36 time, short and unique enough for one user.
+/// A new skill name: `t` + base-36 time, short; with a letter added when two are made in the same
+/// second (or the name was used by a skill deleted since), so a new skill never overwrites one.
 pub fn new_name() -> String {
     let mut n = crate::runlog::now_ms() as u64 / 1000;
     let mut s = String::new();
@@ -466,7 +467,15 @@ pub fn new_name() -> String {
         s.insert(0, std::char::from_digit(d, 36).unwrap());
         n /= 36;
     }
-    format!("t{s}")
+    let base = format!("t{s}");
+    let taken = |name: &str| {
+        let id = format!("mine.{name}");
+        user_skill_path(&id).is_some_and(|p| p.is_file()) || removed_path(&id).is_some_and(|p| p.is_file())
+    };
+    if !taken(&base) {
+        return base;
+    }
+    ('a'..='z').map(|c| format!("{base}{c}")).find(|n| !taken(n)).unwrap_or_else(|| format!("{base}{}", rand::random::<u32>() % 100_000))
 }
 
 #[cfg(test)]

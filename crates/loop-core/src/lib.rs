@@ -19,6 +19,7 @@ pub mod memory;
 pub mod orchestrator;
 pub mod phone;
 pub mod policy;
+pub mod repair;
 pub mod popups;
 pub mod publish;
 pub mod runlog;

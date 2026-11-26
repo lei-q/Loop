@@ -422,15 +422,28 @@ fn free_port() -> Result<u16> {
     Ok(l.local_addr()?.port())
 }
 
-/// `want` when nothing listens there, else any free port.
-fn port_or_free(want: Option<u16>) -> Result<u16> {
+/// `want` once nothing listens there (waiting up to `wait` for the old tunnel to let it go),
+/// else any free port. Keeping the port keeps the phone's adb serial, so what runs on the phone
+/// finds it again after a reconnect.
+async fn port_or_free(want: Option<u16>, wait: Duration) -> Result<u16> {
     if let Some(p) = want.filter(|p| *p > 1024) {
-        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return Ok(p);
+        let until = std::time::Instant::now() + wait;
+        loop {
+            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                return Ok(p);
+            }
+            if std::time::Instant::now() >= until {
+                log::info!("port {p} is still taken, the cloud phone gets a new adb serial");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
     free_port()
 }
+
+/// How long a new tunnel waits for the port the phone had before.
+const PORT_WAIT: Duration = Duration::from_secs(5);
 
 /// How often a healthy tunnel's session is re-read from the platform.
 const CHECK_EVERY: Duration = Duration::from_secs(120);
@@ -503,47 +516,83 @@ impl Tunnels {
                 Err(e) => log::info!("cloud phone {phone_code}: re-sign: {e:#}"),
             }
         }
-        let gw = s.gateway.clone().unwrap();
-        let local_port = port_or_free(prefer)?;
+        // A tunnel left from before (Loop restarted) still holds the port: end it first, so the
+        // phone keeps its adb serial.
         kill_stray(phone_code);
-        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let child = spawn_ssh(&gw, &s.ssh_username, s.password.as_deref().unwrap(), local_port, &s.remote_target(), phone_code, refused.clone())?;
+        let local_port = port_or_free(prefer, PORT_WAIT).await?;
         let serial = format!("127.0.0.1:{local_port}");
-        {
-            let mut info = self.info.lock().unwrap();
-            let n = info.get(phone_code).map(|i| i.sessions + u32::from(i.session_id != s.id)).unwrap_or(1);
-            info.insert(
-                phone_code.to_string(),
-                TunnelInfo {
-                    serial: serial.clone(),
-                    session_id: s.id.clone(),
-                    gateway: format!("{}:{}", gw.host, gw.port),
-                    ends_at: s.ends_at(),
-                    hard_expires_at: s.hard_expires_at.as_deref().and_then(parse_time),
-                    sessions: n,
-                },
-            );
-        }
-        *g = Some(Tunnel { child, local_port, session: s, checked: std::time::Instant::now(), refused, refusals });
-        // Wait for the tunnel to listen, then adb connect.
-        let mut last = anyhow!("隧道没有建立");
-        for _ in 0..30 {
-            tokio::time::sleep(Duration::from_millis(700)).await;
-            if let Some(t) = g.as_mut() {
-                if let Ok(Some(st)) = t.child.try_wait() {
-                    if t.refused.load(std::sync::atomic::Ordering::SeqCst) {
-                        bail!("云机 {phone_code} 的 ADB 通道被另一个连接占着（另一台电脑或另一个 Loop）；下次会重签密码接管");
+        // A password the gateway turns down (the session was taken up by a tunnel from before a
+        // restart): sign a new one and go again at once, on the same port, instead of reporting
+        // the phone gone until the next check.
+        for attempt in 0..2 {
+            let gw = s.gateway.clone().unwrap();
+            let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let child = spawn_ssh(&gw, &s.ssh_username, s.password.as_deref().unwrap(), local_port, &s.remote_target(), phone_code, refused.clone(), denied.clone())?;
+            {
+                let mut info = self.info.lock().unwrap();
+                let n = info.get(phone_code).map(|i| i.sessions + u32::from(i.session_id != s.id)).unwrap_or(1);
+                info.insert(
+                    phone_code.to_string(),
+                    TunnelInfo {
+                        serial: serial.clone(),
+                        session_id: s.id.clone(),
+                        gateway: format!("{}:{}", gw.host, gw.port),
+                        ends_at: s.ends_at(),
+                        hard_expires_at: s.hard_expires_at.as_deref().and_then(parse_time),
+                        sessions: n,
+                    },
+                );
+            }
+            *g = Some(Tunnel { child, local_port, session: s.clone(), checked: std::time::Instant::now(), refused, refusals });
+            // Wait for the tunnel to listen, then adb connect.
+            let mut last = anyhow!("隧道没有建立");
+            let mut exited = None;
+            for _ in 0..30 {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                if let Some(t) = g.as_mut() {
+                    if let Ok(Some(st)) = t.child.try_wait() {
+                        if t.refused.load(std::sync::atomic::Ordering::SeqCst) {
+                            bail!("云机 {phone_code} 的 ADB 通道被另一个连接占着（另一台电脑或另一个 Loop）；下次会重签密码接管");
+                        }
+                        exited = Some(st);
+                        break;
                     }
-                    bail!("SSH 隧道退出了（{st}）：检查网络能否连到 {}:{}", gw.host, gw.port);
+                }
+                match adb::connect(&serial).await {
+                    Ok(_) => return Ok(serial),
+                    Err(e) => last = e,
                 }
             }
-            match adb::connect(&serial).await {
-                Ok(_) => return Ok(serial),
-                Err(e) => last = e,
+            let Some(st) = exited else { return Err(last.context(format!("adb 连不上云机 {phone_code}"))) };
+            if attempt == 0 && denied.load(std::sync::atomic::Ordering::SeqCst) {
+                // Seen after a restart: the session a tunnel from before used no longer takes its
+                // password. Signing a new one did not come through in practice (30 s), a new
+                // session does in a few seconds: end this one and open another.
+                log::info!("cloud phone {phone_code}: the gateway turned the password of session {} down, opening a new session", s.id);
+                if let Err(e) = client.stop_adb_session(phone_code).await {
+                    log::info!("cloud phone {phone_code}: stop session {}: {e:#}", s.id);
+                }
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    match client.adb_session(&s.id).await {
+                        Ok(x) if x.control_state == 2 => continue,
+                        _ => break,
+                    }
+                }
+                match self.open_session(client, phone_code, None).await {
+                    Ok(x) => {
+                        s = x;
+                        continue;
+                    }
+                    Err(e) => log::info!("cloud phone {phone_code}: new session: {e:#}"),
+                }
             }
+            bail!("SSH 隧道退出了（{st}）：检查网络能否连到 {}:{}", gw.host, gw.port);
         }
-        Err(last.context(format!("adb 连不上云机 {phone_code}")))
+        bail!("云机 {phone_code} 的 ADB 会话换了密码也连不上")
     }
+
 
     /// A session ready to tunnel through: `reuse` if it still has time left, else a new one.
     /// The platform allows one unfinished session per phone and answers 34001 with that one's
@@ -681,6 +730,7 @@ fn spawn_ssh(
     target: &str,
     tag: &str,
     refused: Arc<std::sync::atomic::AtomicBool>,
+    denied: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<tokio::process::Child> {
     let dir = ssh_dir();
     std::fs::create_dir_all(&dir)?;
@@ -753,6 +803,9 @@ fn spawn_ssh(
                 if l.contains("administratively prohibited") {
                     refused.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
+                if l.contains("Permission denied") {
+                    denied.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 log::warn!("[ssh {tag}] {l}");
             }
         });
@@ -763,6 +816,24 @@ fn spawn_ssh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_new_tunnel_waits_for_the_port_the_phone_had() {
+        // The old tunnel still listens, then lets go.
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(held);
+        });
+        assert_eq!(port_or_free(Some(port), Duration::from_secs(3)).await.unwrap(), port, "same port, same adb serial");
+        // Never let go within the wait: any other port.
+        let stuck = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p2 = stuck.local_addr().unwrap().port();
+        let got = port_or_free(Some(p2), Duration::from_millis(300)).await.unwrap();
+        assert_ne!(got, p2);
+        drop(stuck);
+    }
 
     #[test]
     fn canonical_and_signature_are_stable() {

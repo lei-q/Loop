@@ -85,6 +85,9 @@ pub struct Errand {
     /// The skill is being written right now ([`begin_saving`]): the card keeps saying so wherever
     /// the user went in the meantime.
     pub saving: bool,
+    /// The skill it was saved as has been deleted since. The card still says it was saved (and
+    /// offers to save it again), instead of quietly looking as if it never was.
+    pub skill_removed: bool,
     pub created_at: i64,
     pub ended_at: Option<i64>,
     /// What the model did and saw, as sent to it each step.
@@ -108,8 +111,12 @@ const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, statu
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
     let j = |i: usize| -> rusqlite::Result<Value> { Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)) };
     let id: String = r.get(0)?;
+    let skill_id: Option<String> = r.get(16)?;
+    // Only when it can tell (the user's skill folder is known): a file that is no longer there.
+    let skill_removed = skill_id.as_deref().and_then(crate::teach::user_skill_path).is_some_and(|p| !p.is_file());
     Ok(Errand {
         saving: is_saving(&id),
+        skill_removed,
         id,
         thread_id: r.get(1)?,
         message_id: r.get(2)?,
@@ -1185,7 +1192,7 @@ fn main_app(e: &Errand) -> Option<String> {
 
 /// Give a drafted skill its real id and title, and a first comment line saying what it does
 /// (the skill list shows it).
-fn finish_yaml(yaml: &str, id: &str, title: &str, goal: &str) -> String {
+pub(crate) fn finish_yaml(yaml: &str, id: &str, title: &str, goal: &str) -> String {
     let mut out = vec![format!("# {}（在对话里交代、Loop 自己做成后存下的）", clip(goal.lines().next().unwrap_or_default(), 60))];
     let mut has_id = false;
     for line in yaml.lines() {
@@ -1221,7 +1228,8 @@ pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) 
     if e.status != "done" {
         bail!("这件事还没做完，存不了技能");
     }
-    if let Some(s) = &e.skill_id {
+    // Saved before: only again when that skill was deleted since.
+    if let Some(s) = e.skill_id.as_ref().filter(|_| !e.skill_removed) {
         bail!("已经存成技能了（{s}）");
     }
     let app = main_app(&e).ok_or_else(|| anyhow!("不知道这件事是在哪个 App 里做的"))?;
@@ -1276,7 +1284,7 @@ pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) 
 /// A drafted skill's params make sense: each is used in the steps as `{name}`, can be tried
 /// (has an example or a default), and this run's value isn't still written into the steps.
 /// `Err` says what to fix, for the next draft.
-fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(), String> {
+pub(crate) fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(), String> {
     // The steps part only: the params block itself holds the examples.
     let steps = yaml.find("\nsteps:").map(|i| &yaml[i..]).unwrap_or(yaml);
     let mut why = vec![];
