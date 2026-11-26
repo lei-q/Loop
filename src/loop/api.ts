@@ -176,9 +176,10 @@ export const loop = {
   actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),
   /** Undo change `index` of a Loop answer; returns its label. */
   chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
-  chat: (threadId: string, text: string, opts: { mentions?: Mention[]; skills?: string[]; files?: string[] } = {}) =>
+  chat: (threadId: string, text: string, opts: { mentions?: Mention[]; skills?: string[]; files?: string[]; streamKey?: string } = {}) =>
     invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null }>("loop_chat", {
       threadId, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
+      streamKey: opts.streamKey ?? null,
     }),
   chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
   errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
@@ -305,6 +306,15 @@ export interface Order { id: string; outTradeNo: string; credits: number; amount
 export const credits = (micro: number | null | undefined) => (micro == null ? "—" : (micro / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: micro % 1_000_000 === 0 ? 0 : 2 }));
 
 /** Every change of a 交代的事 (each step, question, end). */
+/** 对话 text as Loop writes it: `reset` = start over (what came before was a step). */
+export type ChatDelta = { key: string; delta: string; reset: boolean };
+export function onChatDelta(fn: (d: ChatDelta) => void): () => void {
+  const un = listen<ChatDelta>("loop://chat-delta", (ev) => fn(ev.payload));
+  // Outside the app (a plain browser) there are no events: answers still come whole.
+  un.catch(() => {});
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+
 export function onErrand(fn: (e: Errand) => void): () => void {
   const un = listen<Errand>("loop://errand", (ev) => fn(ev.payload));
   return () => { un.then((u) => u()); };

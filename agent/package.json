@@ -14,6 +14,8 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.105",
     "@ai-sdk/openai-compatible": "^3.0.92",
+    "@earendil-works/pi-agent-core": "1.6.0",
+    "@earendil-works/pi-ai": "1.6.0",
     "ai": "^7.0.173",
     "zod": "^4"
   },

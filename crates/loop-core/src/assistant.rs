@@ -39,7 +39,7 @@ pub struct Change {
 }
 
 /// The tools, for the model's instructions and for checking names.
-pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory"];
+pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop"];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
 pub fn schedule_text(s: &str) -> String {
@@ -107,14 +107,14 @@ pub fn resolve_phone(store: &Store, which: &str) -> Result<crate::view::PhoneVie
     bail!("没有叫「{which}」的手机（现有：{}）", all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、"))
 }
 
+/// 「刚刚」「12 分钟前」「3 小时前」「2 天前」.
+pub(crate) fn ago_text(t: i64) -> String {
+    let m = (now_ms() - t) / 60_000;
+    if m < 1 { "刚刚".into() } else if m < 60 { format!("{m} 分钟前") } else if m < 1440 { format!("{} 小时前", m / 60) } else { format!("{} 天前", m / 1440) }
+}
+
 fn ago(ms: Option<i64>) -> Value {
-    match ms {
-        Some(t) => {
-            let m = (now_ms() - t) / 60_000;
-            Value::String(if m < 1 { "刚刚".into() } else if m < 60 { format!("{m} 分钟前") } else if m < 1440 { format!("{} 小时前", m / 60) } else { format!("{} 天前", m / 1440) })
-        }
-        None => Value::Null,
-    }
+    ms.map(|t| Value::String(ago_text(t))).unwrap_or(Value::Null)
 }
 
 fn when(ms: Option<i64>) -> Value {
@@ -157,15 +157,94 @@ fn account_row(store: &Store, a: &crate::view::AccountView, phones: &[crate::vie
         .into_iter()
         .map(|j| json!({ "skill": crate::view::skill_title(&j.skill_id), "schedule": schedule_text(&j.schedule), "enabled": j.enabled }))
         .collect();
-    Ok(json!({
-        "id": a.id, "handle": a.handle, "platform": if a.platform == "xhs" { "小红书" } else { a.platform.as_str() },
+    let mut v = json!({
+        "id": a.id, "handle": a.handle, "platform": platform_name(&a.platform),
         "phone": phones.iter().find(|p| p.id == a.phone_id).map(|p| p.name.clone()),
         "persona": a.persona_name, "status": a.status, "statusNote": a.status_note,
         "followers": a.followers, "followersChange": a.delta, "jobs": jobs,
-    }))
+    });
+    for (k, x) in account_facts(store, &a.id)? {
+        v[k] = x;
+    }
+    Ok(v)
 }
 
-fn phone_row(p: &crate::view::PhoneView) -> Value {
+/// Platforms by their id in `account.platform`.
+const PLATFORMS: &[(&str, &str)] = &[("xhs", "小红书"), ("douyin", "抖音"), ("tiktok", "TikTok"), ("instagram", "Instagram"), ("weixin", "微信"), ("kuaishou", "快手"), ("bilibili", "哔哩哔哩")];
+
+pub(crate) fn platform_name(id: &str) -> &str {
+    PLATFORMS.iter().find(|p| p.0 == id).map(|p| p.1).unwrap_or(id)
+}
+
+/// What Loop knows about an account's login and posting, from what ran: when its login was last
+/// seen working (the last finished 晨检), a login waiting for the user, its posts, when it was added.
+fn account_facts(store: &Store, account_id: &str) -> Result<Vec<(&'static str, Value)>> {
+    use rusqlite::OptionalExtension;
+    let c = store.conn();
+    let checked: Option<i64> = c
+        .query_row(
+            "SELECT MAX(ended_at) FROM run WHERE account_id=?1 AND status='done' AND skill_id LIKE '%morning_check'",
+            params![account_id],
+            |r| r.get(0),
+        )?;
+    let login: Option<String> = c
+        .query_row("SELECT title FROM ask WHERE account_id=?1 AND kind='login' AND status='open' ORDER BY created_at DESC LIMIT 1", params![account_id], |r| r.get(0))
+        .optional()?;
+    let published: i64 = c.query_row("SELECT COUNT(*) FROM content WHERE account_id=?1 AND status='published'", params![account_id], |r| r.get(0))?;
+    let (last, last_title): (Option<i64>, Option<String>) = c
+        .query_row(
+            "SELECT published_at, title FROM content WHERE account_id=?1 AND status='published' ORDER BY published_at DESC LIMIT 1",
+            params![account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((None, None));
+    let added: Option<i64> = c.query_row("SELECT created_at FROM account WHERE id=?1", params![account_id], |r| r.get(0)).optional()?;
+    Ok(vec![
+        ("loginCheckedAt", ago(checked)),
+        ("loginProblem", login.map(Value::String).unwrap_or(Value::Null)),
+        ("postsPublishedByLoop", json!(published)),
+        ("lastPublishedAt", ago(last)),
+        ("lastPublishedTitle", last_title.filter(|t| !t.trim().is_empty()).map(Value::String).unwrap_or(Value::Null)),
+        // When it was added to Loop: not how old the account is.
+        ("addedToLoopAt", ago(added)),
+    ])
+}
+
+/// A check older than this means the phone did not answer the last ones (checks run every 15 min).
+pub(crate) const STATE_FRESH_MS: i64 = 40 * 60_000;
+
+/// What Loop last measured on a phone: battery, storage, network, system; or when it was last seen.
+fn phone_state(store: &Store, phone_id: &str) -> Value {
+    let Ok(Some(st)) = crate::devinfo::latest(store, phone_id) else {
+        return json!({ "note": "还没测过这部手机的电量和存储（手机连上后 15 分钟内会测一次）" });
+    };
+    let d = &st.info;
+    let size = |v: Option<u64>| v.map(crate::devinfo::size_text);
+    let mut v = json!({
+        "summary": crate::devinfo::summary_line(d),
+        "battery": d.battery, "charging": d.charging,
+        "storageFree": size(d.storage_free), "storageTotal": size(d.storage_total),
+        "network": d.network, "wifi": d.wifi_name, "brand": d.brand, "marketName": d.market_name, "model": d.model,
+        "android": d.android, "rom": d.rom, "carrier": d.carrier, "screen": d.screen,
+        "checkedAt": ago_text(st.at),
+    });
+    if now_ms() - st.at > STATE_FRESH_MS {
+        v["reachable"] = json!(false);
+        v["note"] = json!(format!("最近几次都没连上，最后在线是 {}；以上是那时测的", ago_text(st.at)));
+    } else {
+        v["reachable"] = json!(true);
+    }
+    v
+}
+
+fn phone_row(store: &Store, p: &crate::view::PhoneView) -> Value {
+    let mut v = phone_row_basic(p);
+    v["state"] = phone_state(store, &p.id);
+    v
+}
+
+fn phone_row_basic(p: &crate::view::PhoneView) -> Value {
     json!({
         "id": p.id, "name": p.name, "region": if p.region == "cn" { "国内" } else { "海外" },
         "kind": if p.cloud.is_some() { "云机" } else if p.serial.contains(':') { "无线 / 网络" } else { "USB" },
@@ -173,6 +252,55 @@ fn phone_row(p: &crate::view::PhoneView) -> Value {
         "rest": format!("{}–{}", p.quiet_from, p.quiet_to), "timezone": p.timezone, "city": p.city, "exitIp": p.exit_ip,
         "needsYou": p.needs_you,
     })
+}
+
+/// `about_loop`: what Loop is, which models it runs on (never the keys), what it has to work with
+/// and what it can and cannot do right now. The desktop app answers it (it has the settings and
+/// the version); this is the part that only needs them.
+pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str) -> Result<Value> {
+    let models: Vec<Value> = crate::settings::CAPS
+        .iter()
+        .map(|(cap, label, used_for, _)| {
+            let r = settings.models.get(*cap);
+            let provider = r.and_then(|r| settings.providers.get(&r.provider)).map(|p| p.name.clone()).unwrap_or_default();
+            json!({
+                "for": label, "usedFor": used_for,
+                "model": if settings.configured(cap) { r.map(|r| r.model.clone()) } else { None },
+                "provider": if settings.configured(cap) { Some(provider) } else { None },
+                "configured": settings.configured(cap),
+            })
+        })
+        .collect();
+    let phones = crate::view::phones(store)?;
+    let reachable = phones
+        .iter()
+        .filter(|p| crate::devinfo::latest(store, &p.id).ok().flatten().is_some_and(|st| now_ms() - st.at <= STATE_FRESH_MS))
+        .count();
+    let accounts = crate::view::accounts(store)?;
+    Ok(json!({
+        "name": "Loop",
+        "version": version,
+        "whatIAm": "住在用户电脑里的助手：通过用户连上来的安卓手机（USB、无线或云手机）替他办事。小红书运营（回评论、发布、养号、读数据、晨检）是现在最熟练的一件事。",
+        "models": models,
+        "phones": { "total": phones.len(), "reachableNow": reachable },
+        "accounts": accounts.len(),
+        "canDo": [
+            "查和改账号的人设、底线、目标和记忆",
+            "查手机：型号、系统、电量、存储、网络、装了哪些 App、正在做什么",
+            "把重复的事交给技能，按节奏在手机上做（用户点按钮后生效）",
+            "在手机上办一件一次性的事（交代一件事），途中会问用户，做完可以存成技能",
+            "用户选了「网页搜索」技能时上网查资料",
+            "看用户发来的图片、PDF、文本",
+        ],
+        "cannotDoYet": [
+            "在电脑上执行命令或脚本",
+            "用浏览器打开需要登录的网页",
+            "接入用户自己的工具（MCP）或自己添加的对话技能",
+            "操作没连上的手机",
+            "记住关于用户本人的事（现在的记忆只跟着账号走）",
+        ],
+        "never": ["输入验证码、登录、付款、人脸验证：永远由用户本人完成"],
+    }))
 }
 
 /// Run one tool. `args` is the model's JSON. Errors are for the model to read (and recover).
@@ -183,7 +311,7 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             let list: Vec<Value> = crate::view::accounts(store)?.iter().map(|a| account_row(store, a, &phones)).collect::<Result<_>>()?;
             Ok(json!({ "accounts": list }))
         }
-        "phones" => Ok(json!({ "phones": crate::view::phones(store)?.iter().map(phone_row).collect::<Vec<_>>() })),
+        "phones" => Ok(json!({ "phones": crate::view::phones(store)?.iter().map(|p| phone_row(store, p)).collect::<Vec<_>>() })),
         "account" => {
             let a = resolve_account(store, s(args, "account").unwrap_or(""))?;
             let phones = crate::view::phones(store)?;
@@ -229,7 +357,21 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
         }
         "phone" => {
             let p = resolve_phone(store, s(args, "phone").unwrap_or(""))?;
-            let mut v = phone_row(&p);
+            let mut v = phone_row(store, &p);
+            if let Some(st) = crate::devinfo::latest(store, &p.id)? {
+                if let Some(at) = st.apps_at {
+                    v["apps"] = json!(st.apps.iter().map(|a| if a.name.is_empty() { a.package.clone() } else { format!("{}（{}）", a.name, a.package) }).collect::<Vec<_>>());
+                    v["appsCheckedAt"] = json!(ago_text(at));
+                }
+                // How the battery went over the last day (a few points, oldest first).
+                let day = crate::devinfo::history(store, &p.id, now_ms() - 86_400_000)?;
+                let step = day.len().div_ceil(8).max(1);
+                v["batteryLastDay"] = json!(day
+                    .iter()
+                    .step_by(step)
+                    .filter_map(|s| s.info.battery.map(|b| format!("{} {b}%{}", ago_text(s.at), if s.info.charging { " 充电中" } else { "" })))
+                    .collect::<Vec<_>>());
+            }
             let asg = crate::tasks::assigned(store, None, Some(&p.id))?;
             v["upcoming"] = json!(asg
                 .upcoming
@@ -451,6 +593,71 @@ mod tests {
         assert_eq!(tool(&s, dir, "phones", &json!({})).unwrap()["phones"][0]["accounts"].as_array().unwrap().len(), 2);
         assert_eq!(tool(&s, dir, "search_memory", &json!({ "query": "小区" })).unwrap()["matches"][0]["account"], "@树语");
         assert!(tool(&s, dir, "nope", &json!({})).is_err());
+    }
+
+    #[test]
+    fn phones_show_what_was_measured() {
+        use crate::devinfo::{DeviceInfo, InstalledApp, save, save_at};
+        let s = store();
+        let dir = std::path::Path::new("/nonexistent");
+        let v = tool(&s, dir, "phone", &json!({ "phone": "生活机" })).unwrap();
+        assert!(v["state"]["note"].as_str().unwrap().contains("还没测过"));
+        let d = DeviceInfo { market_name: "OPPO A57 5G".into(), android: "14".into(), battery: Some(34), charging: true, storage_free: Some(12 << 30), storage_total: Some(128 << 30), ..Default::default() };
+        save_at(&s, "B", now_ms() - 3 * 3_600_000, &DeviceInfo { battery: Some(90), ..d.clone() }, None).unwrap();
+        save(&s, "B", &d, Some(&[InstalledApp { package: "com.tencent.mm".into(), name: "微信".into(), version: "8.0".into() }])).unwrap();
+        let v = tool(&s, dir, "phone", &json!({ "phone": "生活机" })).unwrap();
+        assert_eq!(v["state"]["battery"], 34);
+        assert_eq!(v["state"]["storageFree"], "12G");
+        assert_eq!(v["state"]["reachable"], true);
+        assert_eq!(v["apps"][0], "微信（com.tencent.mm）");
+        assert_eq!(v["batteryLastDay"].as_array().unwrap().len(), 2);
+        assert!(crate::chat::context(&s).unwrap().contains("电量 34% 充电中，存储剩 12G / 128G"));
+        // Not answering for an hour: last seen.
+        s.conn().execute("UPDATE phone_state SET at = at - 3600000", []).unwrap();
+        let v = tool(&s, dir, "phones", &json!({})).unwrap();
+        assert_eq!(v["phones"][0]["state"]["reachable"], false);
+        assert!(crate::chat::context(&s).unwrap().contains("现在连不上，最后在线 1 小时前"));
+    }
+
+    #[test]
+    fn accounts_show_login_and_posting() {
+        let s = store();
+        let dir = std::path::Path::new("/nonexistent");
+        let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
+        assert_eq!(v["platform"], "小红书");
+        assert!(v["loginCheckedAt"].is_null() && v["loginProblem"].is_null());
+        assert_eq!(v["postsPublishedByLoop"], 0);
+        let t = now_ms() - 2 * 3_600_000;
+        s.conn()
+            .execute_batch(&format!(
+                "INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, ended_at) VALUES ('r1', 'a1', 'B', 'xhs.morning_check', 1, 1, 'done', {t});
+                 INSERT INTO ask(id, kind, account_id, title) VALUES ('k1', 'login', 'a1', '@树语 要重新登录');
+                 INSERT INTO content(id, account_id, kind, title, status, published_at) VALUES ('c1', 'a1', 'image', '秋天', 'published', {t});"
+            ))
+            .unwrap();
+        let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
+        assert_eq!(v["loginCheckedAt"], "2 小时前");
+        assert_eq!(v["loginProblem"], "@树语 要重新登录");
+        assert_eq!((v["postsPublishedByLoop"].clone(), v["lastPublishedAt"].clone(), v["lastPublishedTitle"].clone()), (json!(1), json!("2 小时前"), json!("秋天")));
+    }
+
+    #[test]
+    fn about_loop_names_models_but_never_keys() {
+        let s = store();
+        let mut st = crate::settings::Settings::default();
+        st.providers.insert("anthropic".into(), crate::settings::Provider { name: "Claude".into(), api_key: "sk-secret-123".into(), ..Default::default() });
+        st.models.insert("chat".into(), crate::settings::Route { provider: "anthropic".into(), model: "claude-sonnet-5-5".into(), protocol: "anthropic".into(), ..Default::default() });
+        let v = about(&s, &st, "0.1.0").unwrap();
+        let text = v.to_string();
+        assert!(!text.contains("sk-secret-123"));
+        let chat = v["models"].as_array().unwrap().iter().find(|m| m["for"] == "对话").unwrap();
+        assert_eq!(chat["configured"], true);
+        assert_eq!((chat["model"].clone(), chat["provider"].clone()), (json!("claude-sonnet-5-5"), json!("Claude")));
+        let reply = v["models"].as_array().unwrap().iter().find(|m| m["for"] == "写回复").unwrap();
+        assert_eq!((reply["configured"].clone(), reply["model"].clone()), (json!(false), Value::Null));
+        assert_eq!(v["phones"]["total"], 1);
+        assert_eq!(v["phones"]["reachableNow"], 0);
+        assert!(TOOLS.contains(&"about_loop"));
     }
 
     #[test]

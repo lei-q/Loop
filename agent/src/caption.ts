@@ -6,6 +6,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
+import { withDefaults } from "./lenient";
 
 export interface CaptionRequest {
   persona: { name: string; voice: string; rules: string[]; bio?: string };
@@ -92,7 +93,7 @@ export async function caption(router: Router, req: CaptionRequest) {
   const s = raw.indexOf("{");
   const e = raw.lastIndexOf("}");
   if (s < 0 || e <= s) throw new Error(`model did not return JSON: ${raw.slice(0, 120)}`);
-  const answer = guard(Answer.parse({ reason: "", ...JSON.parse(raw.slice(s, e + 1)) }));
+  const answer = guard(Answer.parse(withDefaults({ reason: "" }, JSON.parse(raw.slice(s, e + 1)))));
   const usage = {
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,

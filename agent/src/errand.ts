@@ -10,6 +10,7 @@
  */
 import { generateText, NoObjectGeneratedError, Output } from "ai";
 import { z } from "zod";
+import { withDefaults } from "./lenient";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
 
@@ -104,7 +105,7 @@ export function parseErrandAction(text: string): ErrandAction {
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
   const raw = JSON.parse(text.slice(start, end + 1));
-  const filled = { node: null, dir: null, text: null, package: null, options: null, result: null, reason: "", observation: "", ...raw };
+  const filled = withDefaults({ node: null, dir: null, text: null, package: null, options: null, result: null, reason: "", observation: "" }, raw);
   return Action.parse(filled);
 }
 
@@ -212,7 +213,7 @@ export function parseErrandSkill(text: string): { title: string; yaml: string } 
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
-  const d = Draft.parse(JSON.parse(text.slice(start, end + 1)));
+  const d = Draft.parse(withDefaults({ title: "" }, JSON.parse(text.slice(start, end + 1))));
   const yaml = d.yaml.trim().replace(/^```(yaml)?\s*/, "").replace(/```\s*$/, "").trim() + "\n";
   return { title: d.title.trim(), yaml };
 }

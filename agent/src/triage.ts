@@ -3,11 +3,12 @@
  * say why, and what single action would get past it: close a popup, go back, wait, or nothing.
  * Same model as `locate` unless `triage` has its own route. Never decides to submit anything.
  */
-import { generateText, Output } from "ai";
+import { generateText, NoObjectGeneratedError, Output } from "ai";
 import { z } from "zod";
 import { treeIndices } from "./locate";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
+import { withDefaults } from "./lenient";
 
 export interface TriageRequest {
   /** What the stuck step is trying to do (its intent). */
@@ -112,7 +113,7 @@ export function parseAnswer(text: string): Answer {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
-  return Answer.parse(JSON.parse(text.slice(start, end + 1)));
+  return Answer.parse(withDefaults({ reason: "" }, JSON.parse(text.slice(start, end + 1))));
 }
 
 export async function triage(router: Router, req: TriageRequest): Promise<TriageResult> {
@@ -123,7 +124,9 @@ export async function triage(router: Router, req: TriageRequest): Promise<Triage
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [{ type: "text", text: buildPrompt(req) }];
   if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = route.json;
-  const res = await withRetry(() =>
+  let res: any;
+  try {
+    res = await withRetry(() =>
     generateText({
       model,
       system: SYSTEM,
@@ -133,7 +136,12 @@ export async function triage(router: Router, req: TriageRequest): Promise<Triage
       maxRetries: 0,
     }),
   );
-  const usage = { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens };
+  } catch (e) {
+    // The SDK checks the answer against the schema and throws on e.g. `"reason": null`: read it leniently instead.
+    if (!(NoObjectGeneratedError.isInstance(e) && e.text)) throw e;
+    res = { text: e.text, output: parseAnswer(e.text), usage: e.usage ?? {} };
+  }
+  const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   const answer = jsonMode === "none" ? parseAnswer(res.text) : (res.output as Answer);
   return { ...sanitize(answer, req, treeIndices(req.tree)), costCny: cost(route.price, usage), model: route.model, usage };
 }

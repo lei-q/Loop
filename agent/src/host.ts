@@ -37,3 +37,8 @@ export function takeHostReply(msg: any): boolean {
   else w.resolve(msg.result);
   return true;
 }
+
+/** Tell Loop something without waiting for an answer (no id): e.g. streamed 对话 text. */
+export function notifyHost(method: string, params: unknown) {
+  write(JSON.stringify({ jsonrpc: "2.0", method, params }));
+}

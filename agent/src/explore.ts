@@ -8,6 +8,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
+import { withDefaults } from "./lenient";
 
 export interface ExploreStepRequest {
   goal: string;
@@ -108,7 +109,7 @@ export function parseAction(text: string): ExploreAction {
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
   const raw = JSON.parse(text.slice(start, end + 1));
-  const filled = { node: null, dir: null, text: null, reason: "", observation: "", skillYaml: null, ...raw };
+  const filled = withDefaults({ node: null, dir: null, text: null, reason: "", observation: "", skillYaml: null }, raw);
   return Action.parse(filled);
 }
 

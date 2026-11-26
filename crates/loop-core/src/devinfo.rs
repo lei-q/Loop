@@ -2,8 +2,12 @@
 //! battery, storage, network, and the versions of the apps Loop's skills drive (checked against
 //! the versions each skill was verified on). One `adb shell` call runs `PROBE`; `parse` reads it.
 
+use crate::Store;
+use crate::runlog::now_ms;
 use crate::skill::Skill;
-use serde::Serialize;
+use anyhow::Result;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 /// Apps the 手机 page reports on: package, name, region (cn / gl / "").
 pub const KNOWN_APPS: &[(&str, &str, &str)] = &[
@@ -41,8 +45,8 @@ true"#,
     )
 }
 
-#[derive(Debug, Clone, Serialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppInfo {
     pub package: String,
     pub name: String,
@@ -56,8 +60,8 @@ pub struct AppInfo {
     pub verified: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeviceInfo {
     pub brand: String,
     pub model: String,
@@ -232,6 +236,138 @@ pub fn version_ok(range: &str, version: &str) -> bool {
     })
 }
 
+// ---- 手机状态（表 `phone_state`）：最近一次测到的样子，以及过去 7 天的 ----
+
+/// An app the user installed (package, friendly name when known, version).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct InstalledApp {
+    pub package: String,
+    pub name: String,
+    pub version: String,
+}
+
+/// One check of a phone.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneState {
+    pub phone_id: String,
+    pub at: i64,
+    pub info: DeviceInfo,
+    /// Empty when never read.
+    pub apps: Vec<InstalledApp>,
+    pub apps_at: Option<i64>,
+}
+
+const HOUR: i64 = 3_600_000;
+/// How long checks are kept.
+pub const KEEP_MS: i64 = 7 * 24 * HOUR;
+/// The app list is read again after this long (it changes far less than the battery).
+pub const APPS_MAX_AGE_MS: i64 = 24 * HOUR;
+
+/// Save a check made now. `apps` None keeps the last app list. Keeps one row per phone per
+/// clock hour (the newest) and 7 days of them.
+pub fn save(store: &Store, phone_id: &str, info: &DeviceInfo, apps: Option<&[InstalledApp]>) -> Result<i64> {
+    save_at(store, phone_id, now_ms(), info, apps)
+}
+
+pub fn save_at(store: &Store, phone_id: &str, at: i64, info: &DeviceInfo, apps: Option<&[InstalledApp]>) -> Result<i64> {
+    let (apps_json, apps_at) = match apps {
+        Some(a) => (Some(serde_json::to_string(a)?), Some(at)),
+        None => latest(store, phone_id)?
+            .filter(|p| p.apps_at.is_some())
+            .map(|p| (serde_json::to_string(&p.apps).ok(), p.apps_at))
+            .unwrap_or((None, None)),
+    };
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    tx.execute("DELETE FROM phone_state WHERE phone_id=?1 AND at / ?2 = ?3 / ?2", params![phone_id, HOUR, at])?;
+    tx.execute("DELETE FROM phone_state WHERE phone_id=?1 AND at < ?2", params![phone_id, at - KEEP_MS])?;
+    tx.execute(
+        "INSERT INTO phone_state(phone_id, at, battery, charging, storage_total, storage_free, info, apps, apps_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            phone_id,
+            at,
+            info.battery,
+            info.charging,
+            info.storage_total.map(|v| v as i64),
+            info.storage_free.map(|v| v as i64),
+            serde_json::to_string(info)?,
+            apps_json,
+            apps_at
+        ],
+    )?;
+    tx.commit()?;
+    Ok(at)
+}
+
+fn row(phone_id: &str, at: i64, info: String, apps: Option<String>, apps_at: Option<i64>) -> PhoneState {
+    PhoneState {
+        phone_id: phone_id.into(),
+        at,
+        info: serde_json::from_str(&info).unwrap_or_default(),
+        apps: apps.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default(),
+        apps_at,
+    }
+}
+
+/// The newest check of a phone, if Loop ever reached it.
+pub fn latest(store: &Store, phone_id: &str) -> Result<Option<PhoneState>> {
+    Ok(store
+        .conn()
+        .query_row(
+            "SELECT at, info, apps, apps_at FROM phone_state WHERE phone_id=?1 ORDER BY at DESC LIMIT 1",
+            params![phone_id],
+            |r| Ok(row(phone_id, r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?)
+}
+
+/// Checks since `since_ms`, oldest first.
+pub fn history(store: &Store, phone_id: &str, since_ms: i64) -> Result<Vec<PhoneState>> {
+    let c = store.conn();
+    let mut st = c.prepare("SELECT at, info, apps, apps_at FROM phone_state WHERE phone_id=?1 AND at >= ?2 ORDER BY at")?;
+    let v = st.query_map(params![phone_id, since_ms], |r| Ok(row(phone_id, r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+/// Whether the app list should be read again (never read, or older than a day).
+pub fn apps_stale(store: &Store, phone_id: &str) -> Result<bool> {
+    Ok(latest(store, phone_id)?.and_then(|p| p.apps_at).is_none_or(|t| now_ms() - t > APPS_MAX_AGE_MS))
+}
+
+/// Bytes as people say them: 12.3G, 512M.
+pub fn size_text(bytes: u64) -> String {
+    let g = bytes as f64 / 1_073_741_824.0;
+    if g >= 1.0 { format!("{:.1}G", g).replace(".0G", "G") } else { format!("{}M", bytes / 1_048_576) }
+}
+
+/// One short line for the chat: 「OPPO A57 5G，安卓 14，电量 34% 充电中，存储剩 12G / 128G，Wi‑Fi」.
+pub fn summary_line(info: &DeviceInfo) -> String {
+    let mut parts = vec![];
+    let name = if !info.market_name.is_empty() { info.market_name.clone() } else { format!("{} {}", info.brand, info.model).trim().to_string() };
+    if !name.is_empty() {
+        parts.push(name);
+    }
+    if !info.android.is_empty() {
+        parts.push(format!("安卓 {}", info.android));
+    }
+    if let Some(b) = info.battery {
+        parts.push(format!("电量 {b}%{}", if info.charging { " 充电中" } else { "" }));
+    }
+    if let (Some(free), Some(total)) = (info.storage_free, info.storage_total) {
+        parts.push(format!("存储剩 {} / {}", size_text(free), size_text(total)));
+    }
+    match info.network.as_str() {
+        "wifi" => parts.push(if info.wifi_name.is_empty() { "Wi‑Fi".into() } else { format!("Wi‑Fi「{}」", info.wifi_name) }),
+        "cellular" => parts.push("移动网络".into()),
+        "ethernet" => parts.push("有线网络".into()),
+        _ => {}
+    }
+    parts.join("，")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +440,56 @@ mod proxy_tests {
         assert_eq!(app_name("x.y"), "");
         let d = parse("proxy=192.168.1.5:8888\nip=192.168.1.20\nwifi=Home 5G\n", &[]);
         assert_eq!((d.proxy.as_str(), d.local_ip.as_str(), d.wifi_name.as_str()), ("192.168.1.5:8888", "192.168.1.20", "Home 5G"));
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    fn store() -> Store {
+        let s = Store::memory().unwrap();
+        s.conn().execute_batch("INSERT INTO phone(id, name, region, endpoint) VALUES ('B', '小鹿', 'cn', 'usb:R58M');").unwrap();
+        s
+    }
+
+    fn info(battery: u8) -> DeviceInfo {
+        DeviceInfo { brand: "OPPO".into(), market_name: "OPPO A57 5G".into(), android: "14".into(), battery: Some(battery), storage_free: Some(12 << 30), storage_total: Some(128 << 30), network: "wifi".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn one_row_per_hour_and_seven_days_kept() {
+        let s = store();
+        let h = 3_600_000;
+        let t0 = 1_000 * h;
+        save_at(&s, "B", t0 - 8 * 24 * h, &info(10), None).unwrap();
+        save_at(&s, "B", t0, &info(50), Some(&[InstalledApp { package: "com.tencent.mm".into(), name: "微信".into(), version: "8.0".into() }])).unwrap();
+        save_at(&s, "B", t0 + 15 * 60_000, &info(48), None).unwrap();
+        save_at(&s, "B", t0 + h, &info(40), None).unwrap();
+        let all = history(&s, "B", 0).unwrap();
+        // The 8-day-old check is gone; the two in the same hour became the newer one.
+        assert_eq!(all.iter().map(|p| p.info.battery).collect::<Vec<_>>(), [Some(48), Some(40)]);
+        let now = latest(&s, "B").unwrap().unwrap();
+        assert_eq!(now.at, t0 + h);
+        assert_eq!(now.apps.len(), 1, "app list is carried forward");
+        assert_eq!(now.apps_at, Some(t0));
+    }
+
+    #[test]
+    fn no_check_yet() {
+        let s = store();
+        assert!(latest(&s, "B").unwrap().is_none());
+        assert!(apps_stale(&s, "B").unwrap());
+        save(&s, "B", &info(80), Some(&[])).unwrap();
+        assert!(!apps_stale(&s, "B").unwrap());
+    }
+
+    #[test]
+    fn one_line() {
+        let mut d = info(34);
+        d.charging = true;
+        assert_eq!(summary_line(&d), "OPPO A57 5G，安卓 14，电量 34% 充电中，存储剩 12G / 128G，Wi‑Fi");
+        assert_eq!(size_text(512 << 20), "512M");
+        assert_eq!(size_text((12 << 30) + (300 << 20)), "12.3G");
     }
 }
