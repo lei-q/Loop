@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ago, AiSkill, ChatAction, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
@@ -146,10 +146,12 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
             </div>
           ))}
           {waiting.map((p) => (
-            <div key={p.at}>
+            // A Fragment, not a <div>: 「.msg.u」aligns itself right as a child of the column
+            // list. Inside a wrapper it stood left while Loop was still answering.
+            <Fragment key={p.at}>
               <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}><Mentioned text={p.text} names={p.meta?.mentions ?? []} /></p>}</div></div>
-              <div className="msg a" style={{ marginTop: 20 }}><span className="who"><Logo size={16} /></span><div className="bb">{p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : <span className="typing"><i /><i /><i /></span>}</div></div>
-            </div>
+              <div className="msg a"><span className="who"><Logo size={16} /></span><div className="bb">{p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : <span className="typing"><i /><i /><i /></span>}</div></div>
+            </Fragment>
           ))}
         </div>
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}</div>
@@ -270,6 +272,12 @@ function Composer({ ctx, data, input, text, send }: {
   const [pop, setPop] = useState<Pop | null>(null);
   const alive = useRef(true);
   const hl = useRef<HTMLDivElement>(null);
+  // The popup closes shortly after the box loses focus (so a click on an item still lands). A
+  // quick click on「/ 技能」blurs the box on mouse-down and opens the popup on mouse-up, and the
+  // pending close then shut it again: the popup only showed when the click was slow.
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelClose = () => { if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; } };
+  useEffect(() => () => cancelClose(), []);
   useEffect(() => { loop.chatSkills().then(setAll).catch(() => setAll([])); return () => { alive.current = false; }; }, []);
 
   const mentionText = (m: Mention) => `@${m.label.replace(/^@/, "")}`;
@@ -288,6 +296,7 @@ function Composer({ ctx, data, input, text, send }: {
 
   // Which popup (if any) the text before the caret asks for.
   const detect = (value: string, caret: number) => {
+    cancelClose();
     const before = value.slice(0, caret);
     const m = before.match(/(^|\s)([@/])([^\s@/]{0,20})$/);
     setPop(m ? { kind: m[2] as "@" | "/", query: m[3], start: caret - m[3].length - 1, hi: 0 } : null);
@@ -390,12 +399,13 @@ function Composer({ ctx, data, input, text, send }: {
           onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
           onClick={(e) => detect(text, e.currentTarget.selectionStart)}
           onScroll={(e) => { if (hl.current) hl.current.scrollTop = e.currentTarget.scrollTop; }}
-          onBlur={() => setTimeout(() => setPop(null), 120)}
+          onFocus={cancelClose}
+          onBlur={() => { cancelClose(); closeTimer.current = setTimeout(() => setPop(null), 120); }}
           onKeyDown={key} />
       </div>
       <div className="bt">
-        <button className="btn sm gh" title="点名手机或账号" onClick={() => typeAtCaret("@")}>@ 点名</button>
-        <button className="btn sm gh" title="给模型选技能" onClick={() => typeAtCaret("/")}>/ 技能</button>
+        <button className="btn sm gh" title="点名手机或账号" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("@")}>@ 点名</button>
+        <button className="btn sm gh" title="给模型选技能" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("/")}>/ 技能</button>
         <button className="btn sm gh" title="附上图片、视频或文件" onClick={attach}>📎 附件</button>
         <span className="cdiv" />
         <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>

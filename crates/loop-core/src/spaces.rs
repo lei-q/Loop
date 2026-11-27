@@ -511,24 +511,39 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
         .collect::<Result<_, _>>()?
     };
     out.extend(runs);
-    // Upcoming scheduled jobs (next run of each job inside the window, not yet queued).
+    // Upcoming scheduled jobs: every occurrence of each job's schedule inside the window, not
+    // only the next one (a week planned in a chat showed up as its first day alone).
     let jobs: Vec<CalItem> = {
         let mut st = c.prepare(
-            "SELECT j.account_id, j.next_at, j.skill_id, a.phone_id FROM job j JOIN account a ON a.id = j.account_id
-             WHERE j.enabled=1 AND a.removed_at IS NULL AND j.next_at BETWEEN ?1 AND ?2 AND j.skill_id NOT LIKE '%publish'",
+            "SELECT j.account_id, j.next_at, j.skill_id, a.phone_id, j.schedule, p.timezone FROM job j
+             JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
+             WHERE j.enabled=1 AND a.removed_at IS NULL AND j.skill_id NOT LIKE '%publish'",
         )?;
-        st.query_map(params![from.max(crate::runlog::now_ms()), to], |r| {
-            let skill: String = r.get(2)?;
-            Ok(CalItem {
-                account_id: r.get(0)?,
-                at: r.get(1)?,
-                kind: skill.rsplit('.').next().unwrap_or("").to_string(),
-                title: crate::view::skill_title(&skill).to_string(),
-                status: "planned".into(),
-                phone_id: r.get(3)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?
+        let rows: Vec<(String, Option<i64>, String, String, String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            .collect::<Result<_, _>>()?;
+        let start = from.max(crate::runlog::now_ms());
+        let mut v = Vec::new();
+        for (account_id, next_at, skill, phone_id, sched, tz) in rows {
+            let Ok(schedule) = crate::schedule::Schedule::parse(&sched) else { continue };
+            let tz = crate::schedule::tz_offset_min(&tz);
+            // First occurrence: the job's own next_at if it is inside the window, else the next one after `start`.
+            let mut at = match next_at {
+                Some(t) if t >= start => Some(t),
+                _ => schedule.next_after(start, tz, 0.0),
+            };
+            let (kind, title) = (skill.rsplit('.').next().unwrap_or("").to_string(), crate::view::skill_title(&skill).to_string());
+            let mut n = 0;
+            while let Some(t) = at {
+                if t > to || n >= 100 {
+                    break;
+                }
+                v.push(CalItem { account_id: account_id.clone(), at: t, kind: kind.clone(), title: title.clone(), status: "planned".into(), phone_id: phone_id.clone() });
+                n += 1;
+                at = schedule.next_after(t, tz, 0.0);
+            }
+        }
+        v
     };
     out.extend(jobs);
     out.sort_by_key(|i| i.at);
@@ -614,5 +629,19 @@ mod delete_tests {
         s.conn().execute_batch("INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status) VALUES ('r1', 'a1', 'B', 'mine.tdeltwo', 1, 5, 'running');").unwrap();
         assert!(delete_skill(&s, "mine.tdeltwo").unwrap_err().to_string().contains("正在手机上跑"));
         assert!(crate::teach::user_skill_path("mine.tdeltwo").unwrap().is_file(), "nothing was touched");
+    }
+
+    #[test]
+    fn the_calendar_shows_every_planned_run_of_the_week_not_only_the_next() {
+        let s = store();
+        assign(&s, "a1", "xhs.warmup", "at 10:00,12:00", None, json!({})).unwrap();
+        let from = crate::runlog::now_ms();
+        let items = calendar(&s, from).unwrap();
+        let planned: Vec<&CalItem> = items.iter().filter(|i| i.status == "planned" && i.kind == "warmup").collect();
+        // Two a day for 7 days: 13 to 14, depending on where in the day it is now.
+        assert!((13..=14).contains(&planned.len()), "got {}", planned.len());
+        let days: std::collections::BTreeSet<i64> = planned.iter().map(|i| (i.at + 8 * 3_600_000).div_euclid(86_400_000)).collect();
+        assert!(days.len() >= 7, "spread over the week, got {} days", days.len());
+        assert!(planned.windows(2).all(|w| w[0].at <= w[1].at));
     }
 }

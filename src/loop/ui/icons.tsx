@@ -23,6 +23,8 @@ export const I = {
   hand: <path d="M7 10.5V5a1.2 1.2 0 0 1 2.4 0v4.5M9.4 9V3.8a1.2 1.2 0 0 1 2.4 0V9M11.8 9V4.8a1.2 1.2 0 0 1 2.4 0v6.4c0 3.2-2 5.3-4.8 5.3-2 0-3.2-1-4.3-2.8L3.6 11a1.2 1.2 0 0 1 2-1.3L7 11.5" />,
   record: <><circle cx="10" cy="10" r="6.5" /><circle cx="10" cy="10" r="2.6" fill="currentColor" stroke="none" /></>,
   close: <path d="m5.5 5.5 9 9M14.5 5.5l-9 9" />,
+  expand: <path d="M11.5 4.5h4v4M8.5 15.5h-4v-4M15.5 4.5 11 9M4.5 15.5 9 11" />,
+  shrink: <path d="M15.5 8.5h-4v-4M4.5 11.5h4v4M11.5 8.5 16 4M8.5 11.5 4 16" />,
 };
 
 export function Ico({ d, size = 18 }: { d: React.ReactNode; size?: number }) {

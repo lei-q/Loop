@@ -22,3 +22,18 @@ export async function withRetry<T>(fn: () => Promise<T>, attempts = 4, baseMs = 
   }
   throw last;
 }
+
+/**
+ * A provider's error, said so the user can act on it. The raw text stays for the log; what the
+ * user reads should say what happened and what to do, not be a JSON dump.
+ */
+export function explainError(message: string): string {
+  // The gateway has put every line for this model on cooldown after a run of failures (LiteLLM).
+  if (/No deployments available|Try again in \d+ seconds|cooldown/i.test(message)) {
+    const wait = message.match(/Try again in (\d+) seconds/i)?.[1];
+    return `这个模型暂时没有可用的线路${wait ? `（约 ${Math.ceil(Number(wait) / 60)} 分钟后自动恢复）` : ""}：稍后再试，或在设置里给这项能力换一个模型`;
+  }
+  // A schema check that failed on the model's answer, shown as the raw issue list.
+  if (/^\s*\[\s*\{[\s\S]*"code"\s*:\s*"invalid_type"/.test(message)) return "模型这次回得不符合要求，换个说法或稍后再试一次";
+  return message;
+}

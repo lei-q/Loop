@@ -1484,6 +1484,10 @@ impl From<anyhow::Error> for StepError {
 /// `after:X` (text after the first X).
 fn apply_filter(s: String, filter: Option<&str>) -> String {
     let Some(f) = filter else { return s };
+    // `{c.user|default:有位用户}`: what to say when the value is empty (an unread nickname, a missing field).
+    if let Some(x) = f.strip_prefix("default:") {
+        return if s.trim().is_empty() { x.to_string() } else { s };
+    }
     if let Some(n) = f.strip_prefix("head:").and_then(|n| n.parse::<usize>().ok()) {
         return s.chars().take(n).collect();
     }

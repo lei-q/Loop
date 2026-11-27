@@ -42,7 +42,7 @@ const HUMAN_ONLY: &[(AskKind, &[&str])] = &[
     (AskKind::Verify, &["验证码", "滑块", "拖动滑块", "安全验证", "人机验证", "请完成验证", "向右滑动", "点击按顺序"]),
     (AskKind::Pay, &["支付密码", "确认支付", "立即支付", "收银台", "输入密码完成支付"]),
     (AskKind::Face, &["人脸识别", "人脸验证", "刷脸", "活体检测"]),
-    (AskKind::Login, &["重新登录", "登录已失效", "登录过期", "账号已在其他设备登录"]),
+    (AskKind::Login, &["重新登录", "登录已失效", "登录过期", "账号已在其他设备登录", "账号下线通知", "在线设备数量已达上限", "自动退出登录"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -192,6 +192,14 @@ mod tests {
         }
         s.push_str("</node></hierarchy>");
         UiTree::parse(&s).unwrap()
+    }
+
+    #[test]
+    fn being_signed_out_by_another_device_is_a_login_screen() {
+        // 小红书's kicked-offline dialog: a run must stop here, not carry on and report 完成.
+        let t = tree("账号下线通知 你的小红书账号于2026-11-24 01:16:17在其他设备登录，该账号的在线设备数量已达上限，本设备将自动退出登录", false);
+        assert_eq!(detect_human_only(&t, &[]).unwrap().kind, AskKind::Login);
+        assert_eq!(detect_human_only(&tree("账号下线通知", false), &[]).unwrap().kind, AskKind::Login);
     }
 
     #[test]

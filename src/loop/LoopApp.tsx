@@ -225,7 +225,7 @@ export default function LoopApp() {
           {nav.page === "today" && <Today ctx={ctx} data={today} />}
           {nav.page === "acct" && <Accounts ctx={ctx} id={nav.id} tab={nav.tab} tick={tick} />}
           {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} mention={nav.id} />}
-          {nav.page === "phones" && <Phones ctx={ctx} id={nav.id} tick={tick} />}
+          {nav.page === "phones" && <Phones ctx={ctx} id={nav.id} tab={nav.tab === "sched" ? "sched" : undefined} tick={tick} />}
           {nav.page === "settings" && <Settings ctx={ctx} />}
           {nav.page === "billing" && <Billing ctx={ctx} />}
           {nav.page === "first" && <FirstRun ctx={ctx} />}

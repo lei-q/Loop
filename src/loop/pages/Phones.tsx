@@ -57,13 +57,14 @@ function usage(p: PhoneView, runs: RunView[], day0: number) {
 }
 
 /** 手机 (prototype `#v-phones`, UI_SPEC §6): 日程 (timelines, usage) and 设备. */
-export function Phones({ ctx, id, tick }: { ctx: Ctx; id?: string; tick: number }) {
-  const [tab, setTab] = useState<"sched" | "dev">(id ? "dev" : "sched");
+export function Phones({ ctx, id, tab: want, tick }: { ctx: Ctx; id?: string; tab?: "sched" | "dev"; tick: number }) {
+  // Given a phone: its 设备 page, unless the caller asked for the 日程 (the picture-in-picture's 日程 button).
+  const [tab, setTab] = useState<"sched" | "dev">(want ?? (id ? "dev" : "sched"));
   const [runs, setRuns] = useState<RunView[]>([]);
   const [sel, setSel] = useState<string | undefined>(id);
   const day0 = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }, [tick]);
   useEffect(() => { loop.phoneRuns(null, day0).then(setRuns).catch(() => {}); }, [tick]);
-  useEffect(() => { if (id) { setSel(id); setTab("dev"); } }, [id]);
+  useEffect(() => { if (id) { setSel(id); setTab(want ?? "dev"); } }, [id, want]);
   const cur = ctx.phones.find((p) => p.id === sel) ? sel : ctx.phones[0]?.id;
   const cn = ctx.phones.filter((p) => p.region === "cn").length;
   return (

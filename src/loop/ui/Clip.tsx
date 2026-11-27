@@ -31,6 +31,12 @@ export async function copyFromPhone(ctx: Ctx, serial: string) {
   }
 }
 
+/** The paste / copy modifier as this computer calls it (⌘ on a Mac, Ctrl elsewhere). */
+export const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl ";
+
+/** What to tell someone who has just taken a phone over: how to tap, type and paste. */
+export const TAKEOVER_HINT = `你在接管：直接在画面上点和滑，右键返回；电脑键盘可以直接打字，中文请用 ${MOD}V 粘贴（或点「粘贴」），${MOD}C 把手机上选中的字复制回电脑。`;
+
 /**
  * While the user has taken over a phone: ⌘V / Ctrl V pastes the computer's clipboard into it,
  * ⌘C / Ctrl C copies the phone's selection to the computer. Ignored while typing in a field.
@@ -89,8 +95,8 @@ export function PhoneTools({ ctx, serial, name, phoneId, taken, sound = true, po
       {phoneId && <ToolBtn icon={I.files} label="传文件" title="图片、视频、文档：拖到手机画面上，或在这里选" onClick={() => ctx.files(phoneId)} />}
       {sound && <SoundButton ctx={ctx} serial={serial} name={name} />}
       {taken && <>
-        <ToolBtn icon={I.paste} label="粘贴" title="⌘V：把电脑剪贴板粘贴到手机正在输入的地方" onClick={() => pasteToPhone(ctx, serial)} />
-        <ToolBtn icon={I.copy} label="复制" title="⌘C：把手机上选中（或刚复制）的文字复制到电脑" onClick={() => copyFromPhone(ctx, serial)} />
+        <ToolBtn icon={I.paste} label="粘贴" title={`${MOD}V：把电脑剪贴板粘贴到手机正在输入的地方`} onClick={() => pasteToPhone(ctx, serial)} />
+        <ToolBtn icon={I.copy} label="复制" title={`${MOD}C：把手机上选中（或刚复制）的文字复制到电脑`} onClick={() => copyFromPhone(ctx, serial)} />
       </>}
       {power && !taken && <ToolBtn icon={I.power} label="电源" title="电源键：亮屏 / 锁屏（接管后在导航栏里也有）" onClick={() => loop.phonePower(serial).catch((e) => ctx.toast(String(e), true))} />}
       {onReboot && <ToolBtn icon={I.reboot} label="重启" title="重启这部手机，大约 1 分钟" onClick={onReboot} />}

@@ -5,7 +5,7 @@ import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type Locat
 import { buildExplorePrompt, candidates, parseAction } from "./explore";
 import { buildErrandPrompt, buildErrandSkillPrompt, parseErrandAction, parseErrandSkill } from "./errand";
 import { handleLine, handlers } from "./main";
-import { withRetry } from "./retry";
+import { explainError, withRetry } from "./retry";
 import { buildReplyPrompt, guard, parseReply } from "./reply";
 import { buildCaptionPrompt, guard as captionGuard } from "./caption";
 import { Router, cost, sourceHeaders, stripAutoToolChoice } from "./router";
@@ -1151,5 +1151,20 @@ describe("跑一次技能 (run_skill)", () => {
     const t = "已经开始搜了。跑完我会通知你结果。";
     expect(guardPromises(t, null, true)).toBe(t);
     expect(guardPromises(t, null, false)).toContain("提醒这类事我现在还做不到");
+  });
+});
+
+describe("explainError", () => {
+  test("a gateway cooldown says when and what to do", () => {
+    const m = explainError("agent error: No deployments available for selected model, Try again in 300 seconds. All deployments for");
+    expect(m).toContain("5 分钟");
+    expect(m).toContain("换一个模型");
+  });
+  test("a raw schema issue list is not shown to the user", () => {
+    const raw = '[\n  {\n    "expected": "string",\n    "code": "invalid_type",\n    "path": ["reason"]\n  }\n]';
+    expect(explainError(raw)).not.toContain("invalid_type");
+  });
+  test("anything else is left alone", () => {
+    expect(explainError("401 unauthorized")).toBe("401 unauthorized");
   });
 });

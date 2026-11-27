@@ -16,6 +16,7 @@ import { triage, type TriageRequest } from "./triage";
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
 import { Router } from "./router";
+import { explainError } from "./retry";
 
 type Handler = (params: any) => Promise<unknown>;
 
@@ -64,6 +65,7 @@ export async function handleLine(line: string, h: Record<string, Handler>): Prom
     // Loop 官方 (the gateway) refuses when the account's credits are used up.
     if (/Budget has been exceeded|budget_exceeded|ExceededBudget/i.test(message)) message = "Loop 官方积分不足：在「账单与用量」里充值后再试";
     console.error(`[loop-agent] ${method} failed: ${message}`);
+    message = explainError(message);
     return JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message } });
   }
 }

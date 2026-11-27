@@ -95,6 +95,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     run_skill: tool({
       description:
         "现在就在手机上跑一次一个技能，带上它的参数（「可用技能」里写着每个技能要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
+        "参数要按用户的意图填，默认值只是没说时的兜底、不是上限（用户要「全部」就把数量类参数调大）。" +
         "账号的技能填 account；用户存下来的技能（手机上跑，不用账号）填 phone（只有一部手机可不填）。必填参数用户没说的先问，别拿例子顶上。",
       inputSchema: z.object({
         skill: z.string().describe("技能 id（「可用技能」里 = 后面的）"),

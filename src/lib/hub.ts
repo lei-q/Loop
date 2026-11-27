@@ -56,6 +56,9 @@ class Feed {
     if (c.width !== cw || c.height !== ch) {
       c.width = cw;
       c.height = ch;
+      // The frame around the picture takes the phone's own shape (see `.phone .scr`): a fixed
+      // shape left black bars of different widths on the sides and at the top and bottom.
+      c.parentElement?.style.setProperty("--ar", `${w} / ${h}`);
     }
     c.getContext("2d", { alpha: false })?.drawImage(this.src, 0, 0, cw, ch);
     s.last = now;
