@@ -863,14 +863,26 @@ pub fn loop_save_text(path: String, text: String) -> R<String> {
     Ok(p.to_string_lossy().into_owned())
 }
 
+/// 保存为 Word: a reply's Markdown written as a .docx at the path the user picked.
+#[tauri::command]
+pub fn loop_save_docx(path: String, markdown: String) -> R<String> {
+    let p = checked_doc_path(&path).map_err(e)?;
+    if p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref() != Some("docx") {
+        return Err("Word 文档要存成 .docx".into());
+    }
+    let bytes = loop_core::docx::markdown_to_docx(&markdown).map_err(e)?;
+    std::fs::write(&p, bytes).map_err(|x| format!("保存失败：{x}"))?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
 fn checked_doc_path(path: &str) -> anyhow::Result<std::path::PathBuf> {
     let p = std::path::PathBuf::from(path.trim());
     if !p.is_absolute() {
         anyhow::bail!("保存路径不对：要选一个完整的位置");
     }
     let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !matches!(ext.as_str(), "md" | "txt" | "csv") {
-        anyhow::bail!("只能保存成 .md / .txt / .csv 文件");
+    if !matches!(ext.as_str(), "md" | "txt" | "csv" | "docx") {
+        anyhow::bail!("只能保存成 .md / .txt / .csv / .docx 文件");
     }
     if p.parent().is_none_or(|d| !d.is_dir()) {
         anyhow::bail!("保存路径不对：这个文件夹不存在");
@@ -894,6 +906,12 @@ mod save_text_tests {
         assert_eq!(loop_save_text(f.to_str().unwrap().into(), "# 标题\n正文".into()).unwrap(), f.to_string_lossy());
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "# 标题\n正文");
         let _ = std::fs::remove_file(f);
+        // Word: only to a .docx, and what is written is a zip.
+        let w = dir.join(format!("loop-save-{}.docx", std::process::id()));
+        loop_save_docx(w.to_str().unwrap().into(), "# 标题\n\n正文".into()).unwrap();
+        assert_eq!(&std::fs::read(&w).unwrap()[..2], b"PK");
+        let _ = std::fs::remove_file(w);
+        assert!(loop_save_docx(dir.join("x.md").to_str().unwrap().into(), "a".into()).is_err());
     }
 }
 

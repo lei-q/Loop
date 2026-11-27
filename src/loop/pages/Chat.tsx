@@ -184,24 +184,29 @@ export function docFileName(text: string, now = new Date()): string {
   return `${clean || `Loop 文档 ${stamp}`}.md`;
 }
 
-/** 复制 / 保存为文件 under a reply that is a document: it can leave the page (for other tools, for sharing). */
+/** 复制 / 保存为 Word / 保存为 Markdown under a reply that is a document: it can leave the page (for other tools, for sharing). */
 function DocActions({ ctx, text }: { ctx: Ctx; text: string }) {
   if (!isDocument(text)) return null;
   const copy = async () => {
     try { await writeText(text); ctx.toast("已复制，可以粘贴到别的工具里"); } catch (e) { ctx.toast(String(e), true); }
   };
-  const saveAs = async () => {
+  // The name comes from the first heading; the extension from the button.
+  const saveAs = async (word: boolean) => {
     try {
-      const path = await save({ defaultPath: docFileName(text), filters: [{ name: "Markdown 文档", extensions: ["md"] }, { name: "纯文本", extensions: ["txt"] }] });
+      const name = docFileName(text).replace(/\.md$/, "");
+      const path = await save(word
+        ? { defaultPath: `${name}.docx`, filters: [{ name: "Word 文档", extensions: ["docx"] }] }
+        : { defaultPath: `${name}.md`, filters: [{ name: "Markdown 文档", extensions: ["md"] }, { name: "纯文本", extensions: ["txt"] }] });
       if (!path) return;
-      const saved = await loop.saveText(path, text);
+      const saved = word ? await loop.saveDocx(path, text) : await loop.saveText(path, text);
       ctx.toast(`已保存：${saved}`);
     } catch (e) { ctx.toast(String(e), true); }
   };
   return (
     <div className="docact">
       <button className="btn sm gh" title="复制全文（Markdown）" onClick={copy}>复制</button>
-      <button className="btn sm gh" title="把这段内容存成 .md 文件，可以发给别人、导进别的工具" onClick={saveAs}>保存为文件</button>
+      <button className="btn sm gh" title="存成 Word 文档（.docx），标题、列表、表格都保留，可以直接发给别人" onClick={() => saveAs(true)}>保存为 Word</button>
+      <button className="btn sm gh" title="存成 Markdown 文件（.md），可以导进别的工具" onClick={() => saveAs(false)}>保存为 Markdown</button>
     </div>
   );
 }
