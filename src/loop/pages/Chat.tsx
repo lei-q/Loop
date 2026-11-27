@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ago, AiSkill, ChatAction, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
@@ -76,6 +77,14 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
         ctx.toast(`已交给 Loop · ${skillTitle(a.skillId)}马上先做一次`);
         ctx.refresh();
         reload(sel);
+      } else if (a.kind === "plan" && a.steps?.length) {
+        // One press, every step: the skills are handed to their accounts on their own rhythm (no run now, so
+        // three of them don't all start on one phone at once).
+        for (const st of a.steps) await loop.assign(st.accountId, st.skillId, st.schedule ?? "", null, null, false);
+        await loop.actionDone(m.id);
+        ctx.toast(`已排上 ${a.steps.length} 件事，会按各自的节奏去做`);
+        ctx.refresh();
+        reload(sel);
       } else if (a.kind === "open" && a.page) {
         if (a.page === "space") ctx.go({ page: "space", id: "ops" });
         else ctx.go({ page: a.page as any, id: a.accountId ?? undefined });
@@ -133,6 +142,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
                 {m.role === "user" && <MetaChips meta={m.meta} />}
                 {m.role === "loop" && m.steps && m.steps.length > 0 && <Steps steps={m.steps} />}
                 {m.role === "user" ? m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}><Mentioned text={l} names={m.meta?.mentions ?? []} /></p>) : <Markdown text={m.text} names={atNames} />}
+                {m.role === "loop" && <DocActions ctx={ctx} text={m.text} />}
                 {m.role === "loop" && m.changes && m.changes.length > 0 && <Changes ctx={ctx} m={m} onUndone={() => reload(sel)} />}
                 {m.action?.kind === "do" ? (
                   <TaskCard ctx={ctx} m={m} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }}
@@ -146,10 +156,12 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
             </div>
           ))}
           {waiting.map((p) => (
-            <div key={p.at}>
+            // A Fragment, not a <div>: 「.msg.u」aligns itself right as a child of the column
+            // list. Inside a wrapper it stood left while Loop was still answering.
+            <Fragment key={p.at}>
               <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}><Mentioned text={p.text} names={p.meta?.mentions ?? []} /></p>}</div></div>
-              <div className="msg a" style={{ marginTop: 20 }}><span className="who"><Logo size={16} /></span><div className="bb">{p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : <span className="typing"><i /><i /><i /></span>}</div></div>
-            </div>
+              <div className="msg a"><span className="who"><Logo size={16} /></span><div className="bb">{p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : <span className="typing"><i /><i /><i /></span>}</div></div>
+            </Fragment>
           ))}
         </div>
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}</div>
@@ -164,6 +176,45 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>这个话题里的对话会一起删除，不能恢复。已经交给 Loop 的事不受影响。</p>
         </Sheet>
       )}
+    </div>
+  );
+}
+
+/** A reply long enough to be a document (a write-up, a table, a list of findings), not a one-line answer. */
+const isDocument = (t: string) => t.trim().length >= 150 || /^#{1,4}\s/m.test(t) || /^\|.+\|\s*$/m.test(t);
+
+/** The file name a document gets: its first heading, else the time. Nothing a file system rejects. */
+export function docFileName(text: string, now = new Date()): string {
+  const h = text.match(/^\s{0,3}#{1,4}\s+(.+)$/m)?.[1] ?? "";
+  const clean = h.replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/[#*`_~]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  return `${clean || `Loop 文档 ${stamp}`}.md`;
+}
+
+/** 复制 / 保存为 Word / 保存为 Markdown under a reply that is a document: it can leave the page (for other tools, for sharing). */
+function DocActions({ ctx, text }: { ctx: Ctx; text: string }) {
+  if (!isDocument(text)) return null;
+  const copy = async () => {
+    try { await writeText(text); ctx.toast("已复制，可以粘贴到别的工具里"); } catch (e) { ctx.toast(String(e), true); }
+  };
+  // The name comes from the first heading; the extension from the button.
+  const saveAs = async (word: boolean) => {
+    try {
+      const name = docFileName(text).replace(/\.md$/, "");
+      const path = await save(word
+        ? { defaultPath: `${name}.docx`, filters: [{ name: "Word 文档", extensions: ["docx"] }] }
+        : { defaultPath: `${name}.md`, filters: [{ name: "Markdown 文档", extensions: ["md"] }, { name: "纯文本", extensions: ["txt"] }] });
+      if (!path) return;
+      const saved = word ? await loop.saveDocx(path, text) : await loop.saveText(path, text);
+      ctx.toast(`已保存：${saved}`);
+    } catch (e) { ctx.toast(String(e), true); }
+  };
+  return (
+    <div className="docact">
+      <button className="btn sm gh" title="复制全文（Markdown）" onClick={copy}>复制</button>
+      <button className="btn sm gh" title="存成 Word 文档（.docx），标题、列表、表格都保留，可以直接发给别人" onClick={() => saveAs(true)}>保存为 Word</button>
+      <button className="btn sm gh" title="存成 Markdown 文件（.md），可以导进别的工具" onClick={() => saveAs(false)}>保存为 Markdown</button>
     </div>
   );
 }
@@ -270,6 +321,12 @@ function Composer({ ctx, data, input, text, send }: {
   const [pop, setPop] = useState<Pop | null>(null);
   const alive = useRef(true);
   const hl = useRef<HTMLDivElement>(null);
+  // The popup closes shortly after the box loses focus (so a click on an item still lands). A
+  // quick click on「/ 技能」blurs the box on mouse-down and opens the popup on mouse-up, and the
+  // pending close then shut it again: the popup only showed when the click was slow.
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelClose = () => { if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; } };
+  useEffect(() => () => cancelClose(), []);
   useEffect(() => { loop.chatSkills().then(setAll).catch(() => setAll([])); return () => { alive.current = false; }; }, []);
 
   const mentionText = (m: Mention) => `@${m.label.replace(/^@/, "")}`;
@@ -288,6 +345,7 @@ function Composer({ ctx, data, input, text, send }: {
 
   // Which popup (if any) the text before the caret asks for.
   const detect = (value: string, caret: number) => {
+    cancelClose();
     const before = value.slice(0, caret);
     const m = before.match(/(^|\s)([@/])([^\s@/]{0,20})$/);
     setPop(m ? { kind: m[2] as "@" | "/", query: m[3], start: caret - m[3].length - 1, hi: 0 } : null);
@@ -375,6 +433,13 @@ function Composer({ ctx, data, input, text, send }: {
             </div>
           ))}
           {cands.length === 0 && <div className="cpop-e">{pop.kind === "@" ? "没有匹配的手机或账号" : all.length ? "没有匹配的技能" : "还没有技能：设置 → 对话技能 → 打开技能文件夹"}</div>}
+          {pop.kind === "/" && (
+            <div className="cpop-f" onMouseDown={(e) => e.preventDefault()}>
+              想要自己的技能？
+              <a onClick={() => { setPop(null); ctx.go({ page: "settings" }); }}>写一个对话技能</a>（一个 .md 文件）·
+              <a onClick={() => { setPop(null); ctx.go({ page: "phones" }); }}>在手机上示范一遍</a>（记成自己的手机技能）
+            </div>
+          )}
         </div>
       )}
       {(skills.length > 0 || files.length > 0) && (
@@ -390,12 +455,13 @@ function Composer({ ctx, data, input, text, send }: {
           onChange={(e) => { setDraft(e.target.value); detect(e.target.value, e.target.selectionStart); }}
           onClick={(e) => detect(text, e.currentTarget.selectionStart)}
           onScroll={(e) => { if (hl.current) hl.current.scrollTop = e.currentTarget.scrollTop; }}
-          onBlur={() => setTimeout(() => setPop(null), 120)}
+          onFocus={cancelClose}
+          onBlur={() => { cancelClose(); closeTimer.current = setTimeout(() => setPop(null), 120); }}
           onKeyDown={key} />
       </div>
       <div className="bt">
-        <button className="btn sm gh" title="点名手机或账号" onClick={() => typeAtCaret("@")}>@ 点名</button>
-        <button className="btn sm gh" title="给模型选技能" onClick={() => typeAtCaret("/")}>/ 技能</button>
+        <button className="btn sm gh" title="点名手机或账号" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("@")}>@ 点名</button>
+        <button className="btn sm gh" title="给模型选技能" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("/")}>/ 技能</button>
         <button className="btn sm gh" title="附上图片、视频或文件" onClick={attach}>📎 附件</button>
         <span className="cdiv" />
         <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>
@@ -408,12 +474,25 @@ function Composer({ ctx, data, input, text, send }: {
 }
 
 function ActionBtn({ a, onClick }: { a: ChatAction; onClick: () => void }) {
-  if (a.done) return a.kind === "assign" ? <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已交给 Loop</span> : null;
+  if (a.done) {
+    if (a.kind === "plan") return <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已排上 {a.steps?.length ?? 0} 件事</span>;
+    return a.kind === "assign" ? <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已交给 Loop</span> : null;
+  }
   const label = a.label || (a.kind === "assign" ? `交给 Loop · ${skillTitle(a.skillId ?? "")}` : "去看看");
   return (
-    <div style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center" }}>
-      <button className="btn sm pri" onClick={onClick}>{label}</button>
-      {a.kind === "assign" && a.schedule && <span className="dim" style={{ fontSize: 12 }}>{schedText(a.schedule)}</span>}
+    <div style={{ marginTop: 6 }}>
+      {/* A plan lists what pressing the button hands over, so it is not a blind yes. */}
+      {a.kind === "plan" && a.steps && (
+        <div className="planst">
+          {a.steps.map((st, i) => (
+            <span key={i} className="mchip">{skillTitle(st.skillId)}{st.schedule ? ` · ${schedText(st.schedule)}` : ""}</span>
+          ))}
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <button className="btn sm pri" onClick={onClick}>{label}</button>
+        {a.kind === "assign" && a.schedule && <span className="dim" style={{ fontSize: 12 }}>{schedText(a.schedule)}</span>}
+      </div>
     </div>
   );
 }

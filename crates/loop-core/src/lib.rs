@@ -9,6 +9,7 @@ pub mod devinfo;
 pub mod dream;
 pub mod effect;
 pub mod devices;
+pub mod docx;
 pub mod errand;
 pub mod explore;
 pub mod feedback;

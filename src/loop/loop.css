@@ -182,11 +182,12 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 
 /* phone frame & pip */
 .phone { border-radius: 26px; padding: 6px; background: #0c0c0b; box-shadow: inset 0 0 0 1.5px #2b2a26, 0 24px 50px rgba(0,0,0,.45); }
-.phone .scr { border-radius: 22px; overflow: hidden; background: #000; aspect-ratio: 9 / 18.6; position: relative; }
+.phone .scr { border-radius: 22px; overflow: hidden; background: #000; aspect-ratio: var(--ar, 9 / 18.6); position: relative; }
 .phone.taken { box-shadow: 0 0 0 3px var(--orange), 0 0 30px color-mix(in srgb, var(--orange) 40%, transparent); }
 .phone canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
 .pip { position: fixed; right: 100px; top: 70px; width: 312px; border-radius: 22px; background: var(--panel2); box-shadow: 0 30px 90px rgba(0,0,0,.55); z-index: 40; padding: 12px; }
-.pip .hd { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: move; min-width: 0; }
+.pip.big { width: 420px; }
+.pip .hd { touch-action: none; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: move; min-width: 0; }
 .pip-l { font: 600 12px var(--mono); width: 24px; height: 24px; border-radius: 7px; background: var(--panel3); color: var(--fg2); display: grid; place-items: center; flex: none; }
 .pip-id { flex: 1; min-width: 0; display: grid; gap: 1px; margin-right: 2px; }
 .pip-id b { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -357,6 +358,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .spo .btn { margin-top: auto; align-self: flex-start; }
 .scr-st { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 6px; color: var(--fg3); font-size: 11px; text-align: center; padding: 6px; background: rgba(0,0,0,.35); }
 .scr-st small { font-size: 10px; color: var(--fg4); max-width: 90%; }
+/* The picture is all black: the phone's screen is off. Lets taps through to nothing, so only the button is clickable. */
+.scr-st.scr-off { background: rgba(0,0,0,.55); pointer-events: none; }
+.scr-st.scr-off .btn { pointer-events: auto; }
 .dock .scr-st, .ask .thumb .scr-st { font-size: 9px; gap: 3px; }
 .dock .scr-st .btn, .ask .thumb .scr-st .btn { height: 18px; padding: 0 6px; font-size: 10px; }
 .phone.flash { animation: stageflash 1.1s ease-out 1; }
@@ -396,6 +400,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 /* flex-shrink 1: a long message wraps inside the row (avatar + gap included) instead of running 44px past it, to the left. */
 .msg.u .bb { background: var(--panel2); padding: 10px 15px; border-radius: 16px 4px 16px 16px; flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; }
 .msg.u .bb p:last-child, .msg.a .bb p:last-child { margin-bottom: 0 !important; }
+.planst { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.docact { display: flex; gap: 6px; margin-top: 8px; }
 .dayh { align-self: center; font-size: 11.5px; color: var(--fg3); display: flex; align-items: center; gap: 10px; width: 100%; max-width: 720px; }
 .dayh::before, .dayh::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .brief h3 { font-size: 19px; font-weight: 400; line-height: 1.5; margin: 0; }
@@ -698,6 +704,9 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .cpop-t b { font-weight: 500; font-size: 13px; }
 .cpop-t span { font-size: 11.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cpop-e { font-size: 12px; color: var(--fg3); padding: 8px; }
+.cpop-f { font-size: 11.5px; line-height: 1.7; color: var(--fg3); padding: 8px 8px 4px; margin-top: 4px; border-top: 1px solid var(--line); position: sticky; bottom: -6px; background: var(--panel); }
+.cpop-f a { color: var(--fg2); text-decoration: underline; cursor: pointer; margin: 0 2px; }
+.cpop-f a:hover { color: var(--fg); }
 .cchips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .cchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 4px 2px 9px; border-radius: 7px; background: var(--panel2); color: var(--fg2); border: 1px solid var(--line); max-width: 260px; }
 .cchip.sk { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 35%, transparent); }

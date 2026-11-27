@@ -6,7 +6,7 @@ id: xhs.reply_comments
 title: 回评论
 app: com.xingin.xhs
 app_versions: ">=8.0"
-version: 3
+version: 4
 params:
   - { name: limit, title: 最多处理几条评论, type: number, required: false, default: "20", example: "20" }
 budget: { steps: 400, vision_calls: 6 }
@@ -71,7 +71,8 @@ steps:
             var: r.action
             equals: ask
             then:
-              - ask: { kind: decide, title: "「{c.user}」的评论需要你看一下", body: "{c.text}（{r.sensitive}）", continue: true }
+              # 用户看到这张卡时可能已经隔了几个小时：标题和正文自己要说清是谁、说了什么、为什么要他定。
+              - ask: { kind: decide, title: "「{c.user|default:有位用户}」{k.kind}，要你定怎么回", body: "评论内容：{c.text|default:（没读到评论内容）}。为什么交给你：{r.sensitive|default:模型拿不准}。", continue: true }
               - next
         - if: { var: r.action, equals: skip, then: [ next ] }
         - commit:

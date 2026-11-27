@@ -17,3 +17,5 @@ regex.workspace = true
 rand.workspace = true
 base64.workspace = true
 image.workspace = true
+docx-rs = "0.4.22"
+pulldown-cmark = "0.13.6"

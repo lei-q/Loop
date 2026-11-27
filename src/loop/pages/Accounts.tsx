@@ -6,7 +6,7 @@ import { Dropdown } from "../ui/Dropdown";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
-import { PhoneTools, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { PhoneTools, TAKEOVER_HINT, useClipKeys, useDropToPhone } from "../ui/Clip";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
 
@@ -96,7 +96,7 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
   const toggle = async () => {
     try {
       await loop.takeover(a.phoneId, !taken);
-      ctx.toast(taken ? "已交还给 Loop · 它从安全点继续" : "你在接管：直接在画面上点和滑，右键返回；⌘V 粘贴到手机，⌘C 复制回电脑");
+      ctx.toast(taken ? "已交还给 Loop · 它从安全点继续" : TAKEOVER_HINT);
       ctx.refresh();
     } catch (e) { ctx.toast(String(e), true); }
   };

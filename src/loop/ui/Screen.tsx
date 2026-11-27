@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { control, ControlMsg } from "../../lib/api";
+import { loop } from "../api";
 import { FeedState, reconnect, watch } from "../../lib/hub";
 import { CloudScreen } from "./CloudScreen";
 
@@ -18,6 +19,7 @@ function AdbScreen({ serial, interactive = false, thumb = 0, onHelp }: { serial:
   const [state, setState] = useState<FeedState>("connecting");
   const [msg, setMsg] = useState<string | undefined>();
   const [slow, setSlow] = useState(false);
+  const [dark, setDark] = useState(false);
   const down = useRef(false);
   useEffect(() => {
     if (!ref.current) return;
@@ -34,6 +36,37 @@ function AdbScreen({ serial, interactive = false, thumb = 0, onHelp }: { serial:
     return () => clearTimeout(t);
   }, [state]);
 
+  // An all-black picture is a phone whose screen went off, not a broken feed: say so (a few
+  // seconds of black in a row, so a black frame between two screens doesn't flash the notice).
+  useEffect(() => {
+    setDark(false);
+    if (state !== "live" || thumb) return;
+    let n = 0;
+    const t = setInterval(() => {
+      const c = ref.current;
+      if (!c || !c.width || !c.height) return;
+      try {
+        const probe = document.createElement("canvas");
+        probe.width = probe.height = 16;
+        const g = probe.getContext("2d", { willReadFrequently: true });
+        if (!g) return;
+        g.drawImage(c, 0, 0, 16, 16);
+        const px = g.getImageData(0, 0, 16, 16).data;
+        let max = 0;
+        for (let i = 0; i < px.length; i += 4) max = Math.max(max, px[i], px[i + 1], px[i + 2]);
+        n = max < 10 ? n + 1 : 0;
+        setDark(n >= 2);
+      } catch {
+        /* a canvas that can't be read: no notice */
+      }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [state, thumb, serial]);
+
+  const wake = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    loop.phonePower(serial).catch(() => {});
+  };
   const send = (m: ControlMsg) => control.send([serial], m);
   const norm = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const c = e.currentTarget;
@@ -71,6 +104,14 @@ function AdbScreen({ serial, interactive = false, thumb = 0, onHelp }: { serial:
           send({ t: "scroll", x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, dx: 0, dy: -e.deltaY / 100 });
         }}
       />
+      {state === "live" && dark && !thumb && (
+        <div className="scr-st scr-off">
+          <span>手机屏幕熄灭了（不是故障）</span>
+          {interactive
+            ? <span role="button" tabIndex={0} className="btn sm" onClick={wake}>点亮屏幕</span>
+            : <small>想自己看或操作：点「接管」，再点亮屏幕</small>}
+        </div>
+      )}
       {state !== "live" && (
         <div className="scr-st" title={msg}>
           <span>{state === "connecting" ? (slow ? "连不上" : "连接中…") : "离线"}</span>

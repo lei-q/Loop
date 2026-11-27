@@ -259,6 +259,8 @@ pub fn run() {
             loop_cmds::loop_uninstall_app,
             loop_cmds::loop_set_phone_proxy,
             loop_cmds::loop_phone_power,
+            loop_cmds::loop_save_text,
+            loop_cmds::loop_save_docx,
             loop_cmds::loop_audio,
             loop_cmds::loop_audio_state,
             teach_cmds::loop_teach_start,

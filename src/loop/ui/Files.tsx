@@ -6,6 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ago, loop, PhoneEntry, PhoneFile, Transfer } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Sheet } from "./Sheet";
+import { MOD } from "./Clip";
 
 const ICON: Record<string, string> = { image: "🖼", video: "🎬", doc: "📄", folder: "📁" };
 export const fsize = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
@@ -253,7 +254,7 @@ export function FilesSheet({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: strin
   const g = totals(going);
   const nDirs = picked.filter((x) => x.dir).length;
   return (
-    <Sheet icon="⇅" title={`和 ${p.name} 互传文件`} sub="图片、视频、文档、整个文件夹都可以 · 文字用 ⌘C / ⌘V" width={780} onClose={onClose}
+    <Sheet icon="⇅" title={`和 ${p.name} 互传文件`} sub={`图片、视频、文档、整个文件夹都可以 · 文字用 ${MOD}C / ${MOD}V`} width={780} onClose={onClose}
       foot={<>
         <span className="nt">传到手机的在手机「下载/Loop」；传到电脑的在「下载/Loop」</span><span className="sp" />
         {tab === "pull" && sel.size > 0 && <>

@@ -62,7 +62,9 @@ export interface PostRow { accountId: string; handle: string; title: string; lik
 export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
 export interface ChatAction {
-  kind: "assign" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  /** plan: the skills handed over together, one per step */
+  steps?: { skillId: string; accountId: string; schedule?: string | null }[] | null;
   /** do: a task card (交代一件事); errandId once started */
   goal?: string | null; phoneId?: string | null; app?: string | null; allow?: string[] | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
@@ -232,6 +234,10 @@ export const loop = {
   uninstallApp: (phoneId: string, pkg: string) => invoke("loop_uninstall_app", { phoneId, package: pkg }),
   /** host empty = turn the proxy off. Returns the proxy now set ("" = none). */
   setPhoneProxy: (phoneId: string, host: string, port: number | null) => invoke<string>("loop_set_phone_proxy", { phoneId, host: host || null, port }),
+  /** 保存为 Markdown: text to a path picked in the save dialog (.md / .txt / .csv). Returns the path. */
+  saveText: (path: string, text: string) => invoke<string>("loop_save_text", { path, text }),
+  /** 保存为 Word: the Markdown as a .docx at a path picked in the save dialog. Returns the path. */
+  saveDocx: (path: string, markdown: string) => invoke<string>("loop_save_docx", { path, markdown }),
   phonePower: (serial: string, long = false) => invoke("loop_phone_power", { serial, long }),
   openLogs: () => invoke<string>("loop_open_logs"),
   usbToWifi: (serial: string) => invoke<string>("loop_usb_to_wifi", { serial }),

@@ -277,6 +277,8 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "m6", role: "loop", text: "# 下周发布计划\n\n这份计划按 @树语 上周的数据排，目标是把收藏率拉回 1.5 以上。\n\n## 安排\n\n| 日期 | 账号 | 主题 |\n|---|---|---|\n| 周二 | @树语 | 海边看云 |\n| 周四 | @小鹿的厨房 | **15 分钟早餐** |\n\n## 下一步\n\n1. 周一前准备 9 张图\n2. 用 `回评论` 保持每 2 小时一次\n\n来源：[小红书创作中心](https://creator.xiaohongshu.com)", action: null, meta: null, at: now - 2 * H + 9000 } ] : [
     { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, meta: { mentions: ["@树语"] }, at: now - H },
     { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, meta: null, at: now - H + 5000, steps: ["查看 @树语 的人设、记忆和数据"] },
+    { id: "m2p", role: "user", text: "帮我把 @树语 运营起来", action: null, meta: { mentions: ["@树语"] }, at: now - H + 30000 },
+    { id: "m2q", role: "loop", text: "判断：@树语 数据稳但互动少，先把日常节奏立起来，再补内容。\n\n1. **养号**（Loop 自动）：每天上午刷同类笔记\n2. **读数据**（Loop 自动）：每天早晚各一次\n3. **回评论**（Loop 自动，先给你看）：每 2 小时\n4. **发笔记**（要你配合）：你给图，我写文案，你确认再发\n\n两个会改变方案的问题：\n- 每天能花多少时间配合？（10 分钟 / 半小时 / 一小时）\n- 先涨粉还是先变现？", action: { kind: "plan", steps: [{ skillId: "xhs.warmup", accountId: "shuyu", schedule: "at 10:00" }, { skillId: "xhs.read_stats", accountId: "shuyu", schedule: "at 07:30,19:30" }, { skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h" }], label: "照这个排上（3 件事）" }, meta: null, at: now - H + 35000, steps: ["查看 @树语 的人设、记忆和数据"] },
     { id: "m7", role: "user", text: "给 @树语 写一份人物背景补充到人设里", action: null, meta: { mentions: ["@树语"] }, at: now - H + 60000 },
     { id: "m8", role: "loop", text: "已写进 @树语 的人设（原来人物背景是空的，名字、性格、底线没动）。\n\n**要点**：28 岁，杭州，前幼师；周末带娃去海边、山里，随手拍不修图；回评论温和、不争辩。", action: null, meta: null, at: now - H + 80000,
       steps: ["查看 @树语 的人设、记忆和数据", "修改 @树语 的人设"],
@@ -329,6 +331,8 @@ const handlers: Record<string, (a: any) => any> = {
   loop_uninstall_app: () => null,
   loop_set_phone_proxy: (a: any) => (a.host ? `${a.host}:${a.port}` : ""),
   loop_phone_power: () => null,
+  loop_save_text: (a: any) => a.path,
+  loop_save_docx: (a: any) => a.path,
   loop_billing: () => {
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
     const daily = Array.from({ length: 30 }, (_, i) => ({ start: day0.getTime() - (29 - i) * 86400000, costCny: i < 6 ? 0 : +(0.4 + Math.sin(i / 3) * 0.25 + (i === 29 ? 0.9 : 0)).toFixed(3), calls: 40 + i * 3 }));

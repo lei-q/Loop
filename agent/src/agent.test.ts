@@ -5,7 +5,7 @@ import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type Locat
 import { buildExplorePrompt, candidates, parseAction } from "./explore";
 import { buildErrandPrompt, buildErrandSkillPrompt, parseErrandAction, parseErrandSkill } from "./errand";
 import { handleLine, handlers } from "./main";
-import { withRetry } from "./retry";
+import { explainError, withRetry } from "./retry";
 import { buildReplyPrompt, guard, parseReply } from "./reply";
 import { buildCaptionPrompt, guard as captionGuard } from "./caption";
 import { Router, cost, sourceHeaders, stripAutoToolChoice } from "./router";
@@ -1151,5 +1151,67 @@ describe("跑一次技能 (run_skill)", () => {
     const t = "已经开始搜了。跑完我会通知你结果。";
     expect(guardPromises(t, null, true)).toBe(t);
     expect(guardPromises(t, null, false)).toContain("提醒这类事我现在还做不到");
+  });
+});
+
+describe("explainError", () => {
+  test("a gateway cooldown says when and what to do", () => {
+    const m = explainError("agent error: No deployments available for selected model, Try again in 300 seconds. All deployments for");
+    expect(m).toContain("5 分钟");
+    expect(m).toContain("换一个模型");
+  });
+  test("a raw schema issue list is not shown to the user", () => {
+    const raw = '[\n  {\n    "expected": "string",\n    "code": "invalid_type",\n    "path": ["reason"]\n  }\n]';
+    expect(explainError(raw)).not.toContain("invalid_type");
+  });
+  test("anything else is left alone", () => {
+    expect(explainError("401 unauthorized")).toBe("401 unauthorized");
+  });
+});
+
+describe("chat: a plan hands over several skills at once", () => {
+  const req = {
+    messages: [{ role: "user" as const, text: "帮我运营小红书" }],
+    context: "",
+    skills: [
+      { id: "xhs.warmup", title: "养号" },
+      { id: "xhs.read_stats", title: "读数据" },
+      { id: "xhs.reply_comments", title: "回评论" },
+    ],
+    accounts: [{ id: "a1", handle: "@树语" }],
+  };
+  const answer = (action: any) => ({ text: "先这样规划", title: null, action }) as any;
+
+  test("steps keep real skills and accounts; names are fixed; duplicates and unknowns dropped", () => {
+    const raw = normalizeAction({
+      type: "plan",
+      steps: [
+        { skill: "warmup", account: "@树语", schedule: "每 2 小时" },
+        { skillId: "读数据", accountId: null },
+        { skillId: "xhs.warmup", accountId: "a1" },
+        { skillId: "xhs.nope", accountId: "a1" },
+      ],
+      label: "",
+    });
+    const a = checkAction(answer(raw), req).action as any;
+    expect(a.kind).toBe("plan");
+    expect(a.steps.map((s: any) => s.skillId)).toEqual(["xhs.warmup", "xhs.read_stats"]);
+    expect(a.steps.every((s: any) => s.accountId === "a1")).toBe(true);
+    expect(a.steps[0].schedule).toBe("every 2h");
+    expect(a.label).toBe("照这个排上（2 件事）");
+  });
+
+  test("one step is just an assign, none is no button", () => {
+    const one = checkAction(answer(normalizeAction({ kind: "plan", steps: [{ skillId: "xhs.warmup", accountId: "a1" }] })), req).action as any;
+    expect(one.kind).toBe("assign");
+    expect(one.skillId).toBe("xhs.warmup");
+    expect(checkAction(answer(normalizeAction({ kind: "plan", steps: [{ skillId: "xhs.nope" }] })), req).action).toBeNull();
+    expect(checkAction(answer(normalizeAction({ kind: "plan" })), req).action).toBeNull();
+  });
+
+  test("the plan parses from the model's JSON", () => {
+    const p = parseChat('{"text":"规划如下","action":{"kind":"plan","steps":[{"skillId":"xhs.warmup","accountId":"a1","schedule":null},{"skillId":"xhs.read_stats","accountId":"a1","schedule":null}],"label":"照这个排上"},"title":"运营规划"}');
+    expect((p.action as any)?.steps).toHaveLength(2);
+    expect(checkAction(p, req).action?.kind).toBe("plan");
   });
 });
