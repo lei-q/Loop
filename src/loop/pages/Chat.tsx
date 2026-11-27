@@ -384,6 +384,13 @@ function Composer({ ctx, data, input, text, send }: {
             </div>
           ))}
           {cands.length === 0 && <div className="cpop-e">{pop.kind === "@" ? "没有匹配的手机或账号" : all.length ? "没有匹配的技能" : "还没有技能：设置 → 对话技能 → 打开技能文件夹"}</div>}
+          {pop.kind === "/" && (
+            <div className="cpop-f" onMouseDown={(e) => e.preventDefault()}>
+              想要自己的技能？
+              <a onClick={() => { setPop(null); ctx.go({ page: "settings" }); }}>写一个对话技能</a>（一个 .md 文件）·
+              <a onClick={() => { setPop(null); ctx.go({ page: "phones" }); }}>在手机上示范一遍</a>（记成自己的手机技能）
+            </div>
+          )}
         </div>
       )}
       {(skills.length > 0 || files.length > 0) && (

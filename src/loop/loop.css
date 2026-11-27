@@ -702,6 +702,9 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .cpop-t b { font-weight: 500; font-size: 13px; }
 .cpop-t span { font-size: 11.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cpop-e { font-size: 12px; color: var(--fg3); padding: 8px; }
+.cpop-f { font-size: 11.5px; line-height: 1.7; color: var(--fg3); padding: 8px 8px 4px; margin-top: 4px; border-top: 1px solid var(--line); position: sticky; bottom: -6px; background: var(--panel); }
+.cpop-f a { color: var(--fg2); text-decoration: underline; cursor: pointer; margin: 0 2px; }
+.cpop-f a:hover { color: var(--fg); }
 .cchips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .cchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 4px 2px 9px; border-radius: 7px; background: var(--panel2); color: var(--fg2); border: 1px solid var(--line); max-width: 260px; }
 .cchip.sk { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 35%, transparent); }
