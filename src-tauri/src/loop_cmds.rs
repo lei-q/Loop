@@ -566,7 +566,7 @@ pub async fn loop_chat(
             let steps: Vec<String> = serde_json::from_value(r["steps"].clone()).unwrap_or_default();
             (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone(), changes, steps)
         }
-        Err(err) => (format!("我现在答不上来：{err:#}\n可以在「设置」里检查模型配置，或者稍后再问。"), Value::Null, vec![], vec![]),
+        Err(err) => (chat_failure(&format!("{err:#}")), Value::Null, vec![], vec![]),
     };
     let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps)).map_err(e)?;
     // Every 8 messages the topic's summary is brought up to date, in the background.
@@ -854,6 +854,16 @@ pub async fn loop_phone_power(state: State<'_, AppState>, serial: String, long: 
     d.power(long.unwrap_or(false)).await.map_err(e)
 }
 
+/// What the chat says when it could not answer. Only a model problem sends you to the settings:
+/// a model process that is down has nothing to do with how the models are set up.
+fn chat_failure(err: &str) -> String {
+    if err.contains("模型进程没有在运行") || err.contains("agent process") {
+        format!("我现在答不上来：{err}\n这不是模型配置的问题，是 Loop 自己的模型进程没起来。重启 Loop 试试；还不行的话，把用户目录下 .loop/logs 里的 loop.log 发给我们。")
+    } else {
+        format!("我现在答不上来：{err}\n可以在「设置」里检查模型配置，或者稍后再问。")
+    }
+}
+
 /// 保存文档: write text the user chose a place for (the save dialog) to a file. Only plain-text
 /// document types, and only a full path: this is for 「保存为文件」 on a reply, not a general writer.
 #[tauri::command]
@@ -893,6 +903,14 @@ fn checked_doc_path(path: &str) -> anyhow::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod save_text_tests {
     use super::*;
+
+    #[test]
+    fn a_dead_model_process_is_not_sent_to_the_model_settings() {
+        let dead = chat_failure("模型进程没有在运行（它启动后就退出了：error: Cannot find module 'x'）");
+        assert!(dead.contains("不是模型配置的问题") && dead.contains("Cannot find module"), "{dead}");
+        assert!(!dead.contains("检查模型配置"));
+        assert!(chat_failure("agent error: 401 unauthorized").contains("检查模型配置"));
+    }
 
     #[test]
     fn only_documents_to_a_real_folder_are_written() {

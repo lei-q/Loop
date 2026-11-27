@@ -23,6 +23,9 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
   const text = st.draft;
   const msgs = sel === TODAY || sel === "" ? [] : st.msgs[sel] ?? [];
   const waiting = pendingIn(sel);
+  // Loop saves your message as soon as it is sent, and the thread reloads while the answer is on
+  // its way: then your message is already in `msgs`, and the waiting entry only adds Loop's「…」.
+  const saved = (p: { text: string; at: number }) => msgs.some((m) => m.role === "user" && m.text.trim() === p.text && m.at >= p.at - 5000);
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const [delThread, setDelThread] = useState<ThreadView | null>(null);
@@ -159,7 +162,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
             // A Fragment, not a <div>: 「.msg.u」aligns itself right as a child of the column
             // list. Inside a wrapper it stood left while Loop was still answering.
             <Fragment key={p.at}>
-              <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}><Mentioned text={p.text} names={p.meta?.mentions ?? []} /></p>}</div></div>
+              {!saved(p) && <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}><Mentioned text={p.text} names={p.meta?.mentions ?? []} /></p>}</div></div>}
               <div className="msg a"><span className="who"><Logo size={16} /></span><div className="bb">{p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : <span className="typing"><i /><i /><i /></span>}</div></div>
             </Fragment>
           ))}
