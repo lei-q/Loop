@@ -269,7 +269,15 @@ pub mod sidecar {
         next: AtomicU64,
         /// Set when the process's stdout closes (it exited or crashed).
         dead: Arc<std::sync::atomic::AtomicBool>,
+        /// The last lines the process wrote to stderr: why it died, when it did.
+        stderr_tail: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
         _child: Child,
+    }
+
+    /// The line of a dead process's stderr that says why: the last error line, else the last line.
+    pub fn exit_reason(tail: &[String]) -> Option<String> {
+        let line = tail.iter().rev().find(|l| l.to_lowercase().contains("error")).or_else(|| tail.iter().rev().find(|l| !l.trim().is_empty()))?;
+        Some(line.trim().chars().take(300).collect())
     }
 
     impl Sidecar {
@@ -291,12 +299,31 @@ pub mod sidecar {
                 .envs(envs)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
+                .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
                 .with_context(|| format!("spawn agent {}", program.display()))?;
             let stdin = Arc::new(Mutex::new(child.stdin.take().context("agent stdin")?));
             let stdout = child.stdout.take().context("agent stdout")?;
+            // stderr into Loop's log (it used to go to a terminal nobody sees), the last lines kept.
+            let stderr_tail: Arc<std::sync::Mutex<std::collections::VecDeque<String>>> = Arc::default();
+            if let Some(err) = child.stderr.take() {
+                let tail = stderr_tail.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(err).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        log::info!("agent: {line}");
+                        let mut t = tail.lock().unwrap();
+                        if t.len() >= 20 {
+                            t.pop_front();
+                        }
+                        t.push_back(line);
+                    }
+                });
+            }
             let writer = stdin.clone();
             let pending: Pending = Arc::default();
             let p = pending.clone();
@@ -355,7 +382,7 @@ pub mod sidecar {
                     let _ = tx.send(Err(anyhow!("agent process exited")));
                 }
             });
-            Ok(Arc::new(Sidecar { stdin, pending, next: AtomicU64::new(1), dead, _child: child }))
+            Ok(Arc::new(Sidecar { stdin, pending, next: AtomicU64::new(1), dead, stderr_tail, _child: child }))
         }
 
         pub fn is_dead(&self) -> bool {
@@ -364,7 +391,11 @@ pub mod sidecar {
 
         pub async fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
             if self.is_dead() {
-                bail!("agent process is not running");
+                let tail: Vec<String> = self.stderr_tail.lock().unwrap().iter().cloned().collect();
+                match exit_reason(&tail) {
+                    Some(why) => bail!("模型进程没有在运行（它启动后就退出了：{why}）"),
+                    None => bail!("模型进程没有在运行"),
+                }
             }
             let id = self.next.fetch_add(1, Ordering::SeqCst);
             let (tx, rx) = oneshot::channel();
@@ -439,5 +470,32 @@ echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"answered\":$r}}"
         let got = got.lock().unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].0.as_str(), got[0].1["delta"].as_str()), ("chat_delta", Some("你好")));
+    }
+
+    // A model process that dies at start (a missing package, say): the next call says why, from
+    // what it wrote to stderr, instead of a bare "not running".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_that_dies_says_why() {
+        let script = r#"echo "loading..." >&2; echo "error: Cannot find module '@x/y' from 'harness.ts'" >&2; echo "Bun v1.4" >&2; exit 1"#;
+        let s = Sidecar::spawn("bash".into(), vec!["-c".into(), script.into()], vec![]).await.unwrap();
+        for _ in 0..50 {
+            if s.is_dead() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let e = s.call("chat", serde_json::json!({})).await.unwrap_err().to_string();
+        assert!(e.contains("模型进程没有在运行") && e.contains("Cannot find module '@x/y'"), "{e}");
+    }
+
+    #[test]
+    fn the_reason_is_the_last_error_line() {
+        use super::sidecar::exit_reason;
+        let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(exit_reason(&l(&["a", "error: boom", "Bun v1"])).as_deref(), Some("error: boom"));
+        assert_eq!(exit_reason(&l(&["a", "last words", ""])).as_deref(), Some("last words"));
+        assert_eq!(exit_reason(&[]), None);
     }
 }
