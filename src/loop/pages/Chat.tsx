@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ago, AiSkill, ChatAction, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
@@ -133,6 +134,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
                 {m.role === "user" && <MetaChips meta={m.meta} />}
                 {m.role === "loop" && m.steps && m.steps.length > 0 && <Steps steps={m.steps} />}
                 {m.role === "user" ? m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}><Mentioned text={l} names={m.meta?.mentions ?? []} /></p>) : <Markdown text={m.text} names={atNames} />}
+                {m.role === "loop" && <DocActions ctx={ctx} text={m.text} />}
                 {m.role === "loop" && m.changes && m.changes.length > 0 && <Changes ctx={ctx} m={m} onUndone={() => reload(sel)} />}
                 {m.action?.kind === "do" ? (
                   <TaskCard ctx={ctx} m={m} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }}
@@ -166,6 +168,40 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>这个话题里的对话会一起删除，不能恢复。已经交给 Loop 的事不受影响。</p>
         </Sheet>
       )}
+    </div>
+  );
+}
+
+/** A reply long enough to be a document (a write-up, a table, a list of findings), not a one-line answer. */
+const isDocument = (t: string) => t.trim().length >= 150 || /^#{1,4}\s/m.test(t) || /^\|.+\|\s*$/m.test(t);
+
+/** The file name a document gets: its first heading, else the time. Nothing a file system rejects. */
+export function docFileName(text: string, now = new Date()): string {
+  const h = text.match(/^\s{0,3}#{1,4}\s+(.+)$/m)?.[1] ?? "";
+  const clean = h.replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/[#*`_~]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  return `${clean || `Loop 文档 ${stamp}`}.md`;
+}
+
+/** 复制 / 保存为文件 under a reply that is a document: it can leave the page (for other tools, for sharing). */
+function DocActions({ ctx, text }: { ctx: Ctx; text: string }) {
+  if (!isDocument(text)) return null;
+  const copy = async () => {
+    try { await writeText(text); ctx.toast("已复制，可以粘贴到别的工具里"); } catch (e) { ctx.toast(String(e), true); }
+  };
+  const saveAs = async () => {
+    try {
+      const path = await save({ defaultPath: docFileName(text), filters: [{ name: "Markdown 文档", extensions: ["md"] }, { name: "纯文本", extensions: ["txt"] }] });
+      if (!path) return;
+      const saved = await loop.saveText(path, text);
+      ctx.toast(`已保存：${saved}`);
+    } catch (e) { ctx.toast(String(e), true); }
+  };
+  return (
+    <div className="docact">
+      <button className="btn sm gh" title="复制全文（Markdown）" onClick={copy}>复制</button>
+      <button className="btn sm gh" title="把这段内容存成 .md 文件，可以发给别人、导进别的工具" onClick={saveAs}>保存为文件</button>
     </div>
   );
 }

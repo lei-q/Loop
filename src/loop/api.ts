@@ -232,6 +232,8 @@ export const loop = {
   uninstallApp: (phoneId: string, pkg: string) => invoke("loop_uninstall_app", { phoneId, package: pkg }),
   /** host empty = turn the proxy off. Returns the proxy now set ("" = none). */
   setPhoneProxy: (phoneId: string, host: string, port: number | null) => invoke<string>("loop_set_phone_proxy", { phoneId, host: host || null, port }),
+  /** 保存为文件: text to a path picked in the save dialog (.md / .txt / .csv). Returns the path. */
+  saveText: (path: string, text: string) => invoke<string>("loop_save_text", { path, text }),
   phonePower: (serial: string, long = false) => invoke("loop_phone_power", { serial, long }),
   openLogs: () => invoke<string>("loop_open_logs"),
   usbToWifi: (serial: string) => invoke<string>("loop_usb_to_wifi", { serial }),

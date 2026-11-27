@@ -854,6 +854,49 @@ pub async fn loop_phone_power(state: State<'_, AppState>, serial: String, long: 
     d.power(long.unwrap_or(false)).await.map_err(e)
 }
 
+/// 保存文档: write text the user chose a place for (the save dialog) to a file. Only plain-text
+/// document types, and only a full path: this is for 「保存为文件」 on a reply, not a general writer.
+#[tauri::command]
+pub fn loop_save_text(path: String, text: String) -> R<String> {
+    let p = checked_doc_path(&path).map_err(e)?;
+    std::fs::write(&p, text.as_bytes()).map_err(|x| format!("保存失败：{x}"))?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+fn checked_doc_path(path: &str) -> anyhow::Result<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(path.trim());
+    if !p.is_absolute() {
+        anyhow::bail!("保存路径不对：要选一个完整的位置");
+    }
+    let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "md" | "txt" | "csv") {
+        anyhow::bail!("只能保存成 .md / .txt / .csv 文件");
+    }
+    if p.parent().is_none_or(|d| !d.is_dir()) {
+        anyhow::bail!("保存路径不对：这个文件夹不存在");
+    }
+    Ok(p)
+}
+
+#[cfg(test)]
+mod save_text_tests {
+    use super::*;
+
+    #[test]
+    fn only_documents_to_a_real_folder_are_written() {
+        let dir = std::env::temp_dir();
+        assert!(checked_doc_path(dir.join("a.md").to_str().unwrap()).is_ok());
+        assert!(checked_doc_path(dir.join("a.TXT").to_str().unwrap()).is_ok());
+        assert!(checked_doc_path("a.md").is_err(), "relative");
+        assert!(checked_doc_path(dir.join("a.sh").to_str().unwrap()).is_err(), "not a document");
+        assert!(checked_doc_path(dir.join("nope-dir-x").join("a.md").to_str().unwrap()).is_err(), "no such folder");
+        let f = dir.join(format!("loop-save-{}.md", std::process::id()));
+        assert_eq!(loop_save_text(f.to_str().unwrap().into(), "# 标题\n正文".into()).unwrap(), f.to_string_lossy());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "# 标题\n正文");
+        let _ = std::fs::remove_file(f);
+    }
+}
+
 /// 账单与用量: model spend from the local ledger (this month, by use / account / model, the
 /// last 30 days), budgets, and the cloud phones.
 #[tauri::command]

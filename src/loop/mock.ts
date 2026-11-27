@@ -329,6 +329,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_uninstall_app: () => null,
   loop_set_phone_proxy: (a: any) => (a.host ? `${a.host}:${a.port}` : ""),
   loop_phone_power: () => null,
+  loop_save_text: (a: any) => a.path,
   loop_billing: () => {
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
     const daily = Array.from({ length: 30 }, (_, i) => ({ start: day0.getTime() - (29 - i) * 86400000, costCny: i < 6 ? 0 : +(0.4 + Math.sin(i / 3) * 0.25 + (i === 29 ? 0.9 : 0)).toFixed(3), calls: 40 + i * 3 }));
