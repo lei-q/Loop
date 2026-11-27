@@ -77,6 +77,14 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
         ctx.toast(`已交给 Loop · ${skillTitle(a.skillId)}马上先做一次`);
         ctx.refresh();
         reload(sel);
+      } else if (a.kind === "plan" && a.steps?.length) {
+        // One press, every step: the skills are handed to their accounts on their own rhythm (no run now, so
+        // three of them don't all start on one phone at once).
+        for (const st of a.steps) await loop.assign(st.accountId, st.skillId, st.schedule ?? "", null, null, false);
+        await loop.actionDone(m.id);
+        ctx.toast(`已排上 ${a.steps.length} 件事，会按各自的节奏去做`);
+        ctx.refresh();
+        reload(sel);
       } else if (a.kind === "open" && a.page) {
         if (a.page === "space") ctx.go({ page: "space", id: "ops" });
         else ctx.go({ page: a.page as any, id: a.accountId ?? undefined });
@@ -466,12 +474,25 @@ function Composer({ ctx, data, input, text, send }: {
 }
 
 function ActionBtn({ a, onClick }: { a: ChatAction; onClick: () => void }) {
-  if (a.done) return a.kind === "assign" ? <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已交给 Loop</span> : null;
+  if (a.done) {
+    if (a.kind === "plan") return <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已排上 {a.steps?.length ?? 0} 件事</span>;
+    return a.kind === "assign" ? <span className="st ok" style={{ display: "inline-block", marginTop: 4 }}>✓ 已交给 Loop</span> : null;
+  }
   const label = a.label || (a.kind === "assign" ? `交给 Loop · ${skillTitle(a.skillId ?? "")}` : "去看看");
   return (
-    <div style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center" }}>
-      <button className="btn sm pri" onClick={onClick}>{label}</button>
-      {a.kind === "assign" && a.schedule && <span className="dim" style={{ fontSize: 12 }}>{schedText(a.schedule)}</span>}
+    <div style={{ marginTop: 6 }}>
+      {/* A plan lists what pressing the button hands over, so it is not a blind yes. */}
+      {a.kind === "plan" && a.steps && (
+        <div className="planst">
+          {a.steps.map((st, i) => (
+            <span key={i} className="mchip">{skillTitle(st.skillId)}{st.schedule ? ` · ${schedText(st.schedule)}` : ""}</span>
+          ))}
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <button className="btn sm pri" onClick={onClick}>{label}</button>
+        {a.kind === "assign" && a.schedule && <span className="dim" style={{ fontSize: 12 }}>{schedText(a.schedule)}</span>}
+      </div>
     </div>
   );
 }

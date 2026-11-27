@@ -62,7 +62,9 @@ export interface PostRow { accountId: string; handle: string; title: string; lik
 export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
 export interface ChatAction {
-  kind: "assign" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
+  /** plan: the skills handed over together, one per step */
+  steps?: { skillId: string; accountId: string; schedule?: string | null }[] | null;
   /** do: a task card (交代一件事); errandId once started */
   goal?: string | null; phoneId?: string | null; app?: string | null; allow?: string[] | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */

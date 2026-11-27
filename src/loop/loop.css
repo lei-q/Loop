@@ -400,6 +400,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 /* flex-shrink 1: a long message wraps inside the row (avatar + gap included) instead of running 44px past it, to the left. */
 .msg.u .bb { background: var(--panel2); padding: 10px 15px; border-radius: 16px 4px 16px 16px; flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; }
 .msg.u .bb p:last-child, .msg.a .bb p:last-child { margin-bottom: 0 !important; }
+.planst { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .docact { display: flex; gap: 6px; margin-top: 8px; }
 .dayh { align-self: center; font-size: 11.5px; color: var(--fg3); display: flex; align-items: center; gap: 10px; width: 100%; max-width: 720px; }
 .dayh::before, .dayh::after { content: ""; flex: 1; height: 1px; background: var(--line); }
