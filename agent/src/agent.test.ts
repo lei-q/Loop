@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { generateText, tool } from "ai";
 import { z } from "zod";
 import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
@@ -606,7 +606,8 @@ describe("knowing itself and the phone", () => {
 
 import { createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { chatPi, CHAT_SYSTEM_PI, setRetryBaseMs, streamToLoop } from "./chat";
-import { jsonSchema } from "./harness";
+import { jsonSchema, step } from "./harness";
+import { forgetTemperatureRejections, isTemperatureRejection, rejectsTemperatureSetting, stripTemperature } from "./temperature";
 import { piRoute } from "./pi-models";
 import { Router as LoopRouter } from "./router";
 
@@ -1213,5 +1214,127 @@ describe("chat: a plan hands over several skills at once", () => {
     const p = parseChat('{"text":"规划如下","action":{"kind":"plan","steps":[{"skillId":"xhs.warmup","accountId":"a1","schedule":null},{"skillId":"xhs.read_stats","accountId":"a1","schedule":null}],"label":"照这个排上"},"title":"运营规划"}');
     expect((p.action as any)?.steps).toHaveLength(2);
     expect(checkAction(p, req).action?.kind).toBe("plan");
+  });
+});
+
+describe("a model that takes only its default temperature", () => {
+  // What a LiteLLM gateway in front of a Claude 5 model answers to any other temperature.
+  const LITELLM = "litellm.UnsupportedParamsError: claude-haiku-5-5 does not support temperature=0.5. Only temperature=1 is supported. To drop unsupported params, set litellm.drop_params = True.";
+  const refusal = { type: "error", error: { type: "invalid_request_error", message: LITELLM } };
+  beforeEach(() => forgetTemperatureRejections());
+
+  test("the refusal is recognised in the wordings gateways use, and nothing else is", () => {
+    expect(isTemperatureRejection(`agent error: 400 ${JSON.stringify(refusal)}`)).toBe(true);
+    expect(isTemperatureRejection(new Error(LITELLM))).toBe(true);
+    expect(isTemperatureRejection("Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported.")).toBe(true);
+    expect(isTemperatureRejection("400 temperature is deprecated for this model")).toBe(true);
+    expect(isTemperatureRejection("401 unauthorized")).toBe(false);
+    expect(isTemperatureRejection("tool_choice is not supported by this model")).toBe(false);
+    expect(isTemperatureRejection("The phone's temperature is 41 degrees")).toBe(false);
+    expect(isTemperatureRejection(undefined)).toBe(false);
+  });
+
+  test("stripTemperature takes out only the temperature", () => {
+    expect(JSON.parse(stripTemperature(JSON.stringify({ model: "m", temperature: 0.5, max_tokens: 9 })) as string)).toEqual({ model: "m", max_tokens: 9 });
+    const none = JSON.stringify({ model: "m" });
+    expect(stripTemperature(none)).toBe(none);
+    expect(stripTemperature("temperature but not json")).toBe("temperature but not json");
+    expect(stripTemperature(undefined)).toBeUndefined();
+  });
+
+  const fauxRoute = () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { provider: "gw", model: "claude-haiku-5-5", price: { input: 0, cachedInput: 0, output: 0 } } };
+    return { core, route };
+  };
+  const refuse = (temps: (number | undefined)[]) => (_c: any, o: any) => {
+    temps.push(o?.temperature);
+    return fauxAssistantMessage("", { stopReason: "error", errorMessage: `400 ${JSON.stringify(refusal)}` });
+  };
+  const accept = (temps: (number | undefined)[], text = "好的") => (_c: any, o: any) => {
+    temps.push(o?.temperature);
+    return fauxAssistantMessage(text);
+  };
+
+  test("pi, one request: asked again without temperature, and the next one leaves it out at once", async () => {
+    const { core, route } = fauxRoute();
+    const temps: (number | undefined)[] = [];
+    core.setResponses([refuse(temps), accept(temps), accept(temps, "第二次")]);
+    const ask = () => step({ system: "s", messages: [{ role: "user", text: "hi" }], tools: [], route, temperature: 0.5, maxTokens: 100 });
+    expect((await ask()).text).toBe("好的");
+    expect(temps).toEqual([0.5, undefined]);
+    expect(rejectsTemperatureSetting(route.route)).toBe(true);
+    expect((await ask()).text).toBe("第二次");
+    expect(temps).toEqual([0.5, undefined, undefined]);
+  });
+
+  test("pi, one request without a temperature of ours is not asked twice over this", async () => {
+    const { core, route } = fauxRoute();
+    const temps: (number | undefined)[] = [];
+    core.setResponses([refuse(temps), accept(temps)]);
+    await expect(step({ system: "s", messages: [{ role: "user", text: "hi" }], tools: [], route, maxTokens: 100 })).rejects.toThrow("temperature");
+    expect(temps).toEqual([undefined]);
+    expect(core.getPendingResponseCount()).toBe(1);
+    expect(rejectsTemperatureSetting(route.route)).toBe(false);
+  });
+
+  test("the 对话 turn starts over without temperature and answers", async () => {
+    setRetryBaseMs(0);
+    const { core, route } = fauxRoute();
+    const temps: (number | undefined)[] = [];
+    core.setResponses([refuse(temps), accept(temps, "你好，我是 Loop。")]);
+    const r = await chatPi({} as any, { messages: [{ role: "user", text: "你好" }], context: "", skills: [], accounts: [] }, "chat", async () => ({}), undefined, route);
+    expect(r.text).toBe("你好，我是 Loop。");
+    expect(temps).toEqual([0.5, undefined]);
+  });
+
+  const okOpenAI = () => Response.json({ id: "c1", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "好的" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+  const okAnthropic = () => Response.json({ id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: "好的" }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
+
+  for (const protocol of ["openai", "anthropic"] as const) {
+    test(`a gateway refusing temperature (${protocol}): the call goes through, and later ones are sent without it`, async () => {
+      const seen: any[] = [];
+      const server = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const b = await req.json();
+          seen.push(b);
+          if ("temperature" in b) return new Response(JSON.stringify(protocol === "anthropic" ? refusal : { error: { message: LITELLM, type: "invalid_request_error" } }), { status: 400, headers: { "content-type": "application/json" } });
+          return protocol === "anthropic" ? okAnthropic() : okOpenAI();
+        },
+      });
+      try {
+        const r = new Router({
+          providers: { gw: { baseUrl: protocol === "anthropic" ? `http://127.0.0.1:${server.port}` : `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } },
+          // An id the AI SDK sends a temperature for (an older Claude) that this gateway now refuses it for.
+          models: { chat: { provider: "gw", model: "claude-3-5-haiku-latest", protocol } },
+        });
+        const { model } = r.model("chat");
+        expect((await generateText({ model, prompt: "hi", temperature: 0.5 })).text).toBe("好的");
+        expect(seen.map((b) => "temperature" in b)).toEqual([true, false]);
+        expect((await generateText({ model, prompt: "again", temperature: 0 })).text).toBe("好的");
+        expect(seen.map((b) => "temperature" in b)).toEqual([true, false, false]);
+      } finally {
+        server.stop(true);
+      }
+    });
+  }
+
+  test("another 400 is not mistaken for it: no second request, the error comes through", async () => {
+    let n = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        n++;
+        return new Response(JSON.stringify({ error: { message: "invalid api key", type: "auth" } }), { status: 400, headers: { "content-type": "application/json" } });
+      },
+    });
+    try {
+      const r = new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } }, models: { chat: { provider: "gw", model: "m", protocol: "openai" } } });
+      await expect(generateText({ model: r.model("chat").model, prompt: "hi", temperature: 0.5, maxRetries: 0 })).rejects.toThrow("invalid api key");
+      expect(n).toBe(1);
+    } finally {
+      server.stop(true);
+    }
   });
 });

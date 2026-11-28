@@ -11,6 +11,7 @@ import type { AssistantMessage, ImageContent, Message, TextContent, ToolCall, Us
 import { z } from "zod";
 import type { PiRoute } from "./pi-models";
 import type { Usage } from "./router";
+import { isTemperatureRejection, learnTemperatureRejected, temperatureFor } from "./temperature";
 
 export interface HarnessMessage {
   role: "user" | "assistant";
@@ -176,17 +177,24 @@ export async function step(o: StepOptions): Promise<StepResult> {
   });
   // Anthropic says "any", OpenAI-style APIs "required" (pi's own type only knows auto / none).
   const toolChoice = o.requireTool ? ((route.model.api === "anthropic-messages" ? "any" : "required") as any) : undefined;
-  const msg = await route.api
-    .streamSimple(route.model, context, {
-      apiKey: route.apiKey,
-      headers: route.headers,
-      temperature: o.temperature,
-      maxTokens: o.maxTokens,
-      signal: o.signal,
-      toolChoice,
-      identity: IDENTITY,
-    })
-    .result();
+  const send = (temperature: number | undefined) =>
+    route.api
+      .streamSimple(route.model, context, {
+        apiKey: route.apiKey,
+        headers: route.headers,
+        temperature,
+        maxTokens: o.maxTokens,
+        signal: o.signal,
+        toolChoice,
+        identity: IDENTITY,
+      })
+      .result();
+  let msg = await send(temperatureFor(route.route, o.temperature));
+  // A model that takes only its default temperature: remember it, and ask again without ours.
+  if (msg.stopReason === "error" && o.temperature !== undefined && isTemperatureRejection(msg.errorMessage)) {
+    learnTemperatureRejected(route.route);
+    msg = await send(undefined);
+  }
   if (msg.stopReason === "error" || msg.stopReason === "aborted") throw providerError(msg.errorMessage || (msg.stopReason === "aborted" ? "已取消" : "模型出错了"));
   const u = msg.usage ?? EMPTY;
   if (process.env.LOOP_DEBUG) console.error(`[loop-agent] step: in ${u.input} cache ${u.cacheRead}/${u.cacheWrite} out ${u.output} stop ${msg.stopReason}`);
@@ -197,6 +205,18 @@ export async function step(o: StepOptions): Promise<StepResult> {
 }
 
 export async function runAgent(o: RunOptions): Promise<RunResult> {
+  try {
+    return await runAgentOnce(o);
+  } catch (e) {
+    // The first request of the turn is the one a model refuses for its temperature, so no tool
+    // has run yet and the turn can safely start over, this time without it.
+    if (o.temperature === undefined || !isTemperatureRejection(e) || (e as any).toolsRan) throw e;
+    learnTemperatureRejected(o.route.route);
+    return runAgentOnce(o);
+  }
+}
+
+async function runAgentOnce(o: RunOptions): Promise<RunResult> {
   const { route } = o;
   let turns = 0;
   const toolCalls: { name: string; args: unknown }[] = [];
@@ -221,7 +241,7 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
         ...options,
         apiKey: route.apiKey,
         headers: route.headers ? { ...options?.headers, ...route.headers } : options?.headers,
-        temperature: o.temperature,
+        temperature: temperatureFor(route.route, o.temperature),
         maxTokens: o.maxTokens,
         signal: o.signal ?? options?.signal,
       }),
@@ -255,7 +275,7 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
   await agent.prompt(userMessage(o.prompt));
   const last = said[said.length - 1];
   if (last?.stopReason === "error" || last?.stopReason === "aborted") {
-    throw providerError(last.errorMessage || (last.stopReason === "aborted" ? "已取消" : "模型出错了"));
+    throw Object.assign(providerError(last.errorMessage || (last.stopReason === "aborted" ? "已取消" : "模型出错了")), { toolsRan: toolCalls.length });
   }
   // The answer: the last assistant message that said something (the final one may be only a tool call).
   const text = [...said].reverse().map(textOf).find((t) => t.length > 0) ?? "";
