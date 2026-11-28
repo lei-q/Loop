@@ -148,7 +148,7 @@ export type StepMessage =
 export interface StepOptions {
   system: string;
   messages: StepMessage[];
-  tools: Pick<HarnessTool, "name" | "description" | "schema">[];
+  tools: Pick<HarnessTool, "name" | "description" | "schema" | "jsonSchema">[];
   route: PiRoute;
   /** The model must call a tool (no answer in plain text). */
   requireTool?: boolean;
@@ -195,7 +195,7 @@ export async function step(o: StepOptions): Promise<StepResult> {
   const context = normalizeContext({
     systemPrompt: o.system,
     messages: stepMessages(o),
-    tools: o.tools.map((t) => ({ name: t.name, description: t.description, parameters: jsonSchema(t.schema) as any })),
+    tools: o.tools.map((t) => ({ name: t.name, description: t.description, parameters: (t.jsonSchema ?? jsonSchema(t.schema)) as any })),
   });
   // Anthropic says "any", OpenAI-style APIs "required" (pi's own type only knows auto / none).
   const toolChoice = o.requireTool ? ((route.model.api === "anthropic-messages" ? "any" : "required") as any) : undefined;

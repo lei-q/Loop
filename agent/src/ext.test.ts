@@ -59,7 +59,7 @@ describe("a local MCP server", () => {
   test("its tools are named for the model, graded, and described with where they come from", async () => {
     const m = await mcpTools({ servers: { stub: stub({ tools: { echo: "exec" } }) }, always: [] });
     expect(m.problems).toEqual([]);
-    expect(m.tools.map((t) => t.name).sort()).toEqual(["mcp__stub__crash", "mcp__stub__delete_all", "mcp__stub__echo", "mcp__stub__env", "mcp__stub__fail", "mcp__stub__write_note"]);
+    expect(m.tools.map((t) => t.name).sort()).toEqual(["mcp__stub__crash", "mcp__stub__delete_all", "mcp__stub__echo", "mcp__stub__env", "mcp__stub__fail", "mcp__stub__pid", "mcp__stub__write_note"]);
     const level = (n: string) => m.metas.get(`mcp__stub__${n}`)!.level;
     expect([level("echo"), level("write_note"), level("delete_all"), level("fail")]).toEqual(["exec", "write", "exec", "read"]);
     const t = m.tools.find((x) => x.name === "mcp__stub__write_note")!;
@@ -118,7 +118,7 @@ describe("a local MCP server", () => {
     const t = await mgr.test("x", cfg);
     expect(t).toMatchObject({ ok: false });
     const ok = await mgr.test("y", stub());
-    expect(ok.ok && ok.tools.length).toBe(6);
+    expect(ok.ok && ok.tools.length).toBe(7);
     await mgr.closeAll();
   });
 });

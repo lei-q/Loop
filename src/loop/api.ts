@@ -258,6 +258,7 @@ export const loop = {
   pluginInstallCommit: (token: string, overwrite: boolean) => invoke<PluginView>("loop_plugin_install_commit", { token, overwrite }),
   pluginSetEnabled: (id: string, enabled: boolean) => invoke("loop_plugin_set_enabled", { id, enabled }),
   pluginSetChat: (id: string, on: boolean) => invoke("loop_plugin_set_chat", { id, on }),
+  pluginSetErrand: (id: string, on: boolean) => invoke("loop_plugin_set_errand", { id, on }),
   pluginApprove: (id: string) => invoke("loop_plugin_approve", { id }),
   pluginRemove: (id: string) => invoke("loop_plugin_remove", { id }),
   hooksList: () => invoke<HooksList>("loop_hooks_list"),

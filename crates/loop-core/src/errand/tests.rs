@@ -624,3 +624,46 @@ async fn a_card_whose_skill_was_deleted_says_so_and_may_be_saved_again() {
     let e = get(&env.store, &id).unwrap();
     assert_eq!((e.skill_id.as_deref(), e.skill_removed), (Some(again.id.as_str()), false));
 }
+
+#[tokio::test]
+async fn an_external_tool_step_is_an_outcome_not_a_phone_action() {
+    user_dir();
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home(), home()]);
+    // The model process ran the tool itself (it holds the connection) and sends back what it returned.
+    let mcp = step("mcp_call", json!({ "tool": "mcp__notes__search", "args": { "q": "周计划" }, "text": "用「notes」的 search", "result": "找到 2 条：周一发布、周三复盘" }));
+    let denied = step("mcp_call", json!({ "tool": "mcp__notes__write", "args": { "t": "x" }, "text": "用「notes」的 write", "result": "出错：没有执行：…是写入类操作，而手机任务是自己在跑" }));
+    let agent = Script::new(&[mcp, denied, step("done", json!({ "result": "周计划有两条" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    // Each is a step the user sees, and counts against the step limit; the phone only got what the launch needed.
+    assert_eq!(e.steps, vec!["打开小红书", "用「notes」的 search", "用「notes」的 write"]);
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    assert!(acts.iter().all(|a| matches!(a, Action::Stop { .. } | Action::Launch { .. })), "no tap / swipe / key for an external tool");
+    // What it returned is in the history the model gets next, under its own name and arguments.
+    let calls = agent.calls.lock().unwrap();
+    let h = calls[1].1["history"].to_string();
+    assert!(h.contains("mcp__notes__search") && h.contains("找到 2 条") && h.contains("周计划"));
+    assert!(calls[2].1["history"].to_string().contains("出错：没有执行"));
+    // Every step request says which task it is for and carries the MCP settings (the model process decides what runs).
+    assert_eq!(calls[0].1["errandId"], json!(id));
+    assert!(calls[0].1.get("mcp").is_some());
+    // A failed one is logged as failed, a good one as ok.
+    let rows: Vec<String> = env.store.conn().prepare("SELECT result FROM run_step WHERE run_id=?1 AND step_path LIKE 'errand[%' ORDER BY step_path").unwrap()
+        .query_map([e.run_id.clone().unwrap()], |r| r.get::<_, String>(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert!(rows.iter().any(|r| r == "fail") && rows.iter().any(|r| r == "ok"), "{rows:?}");
+}
+
+#[tokio::test]
+async fn a_task_that_used_an_external_tool_cannot_be_saved_as_a_skill() {
+    user_dir();
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home()]);
+    let agent = Script::new(&[step("mcp_call", json!({ "tool": "mcp__n__s", "args": {}, "text": "用「n」的 s", "result": "ok" })), step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let err = draft_skill(&env.store, &agent, &id).await.unwrap_err().to_string();
+    assert!(err.contains("外部工具") && err.contains("存不了技能"), "{err}");
+    assert!(agent.calls.lock().unwrap().iter().all(|(m, _)| m != "errand_skill"), "the model is not even asked to write it");
+}

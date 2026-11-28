@@ -150,11 +150,17 @@ pub async fn loop_mcp_set_enabled(state: State<'_, AppState>, name: String, enab
 
 /// `scope`: "chat" | "errand".
 #[tauri::command]
-pub fn loop_mcp_set_scope(state: State<'_, AppState>, name: String, scope: String, on: bool) -> R<()> {
-    if scope == "errand" && on {
-        return Err("手机任务里用 MCP 还没开放".into());
+pub async fn loop_mcp_set_scope(state: State<'_, AppState>, name: String, scope: String, on: bool) -> R<()> {
+    let path = settings_path(&state);
+    mcp::set_scope(&path, &name, &scope, on).map_err(e)?;
+    // Used nowhere any more: close the connection (it reopens by itself when something needs it).
+    if !on {
+        let s = state.engine.settings();
+        if mcp::list(&s).iter().any(|(n, x)| *n == name && !x.chat && !x.errand) {
+            let _ = agent_call(&state, "mcp_restart", json!({ "name": name })).await;
+        }
     }
-    mcp::set_scope(&settings_path(&state), &name, &scope, on).map_err(e)
+    Ok(())
 }
 
 /// The user said yes to running a server that was saved without it.
@@ -250,6 +256,12 @@ pub async fn loop_plugin_set_enabled(state: State<'_, AppState>, id: String, ena
 #[tauri::command]
 pub fn loop_plugin_set_chat(state: State<'_, AppState>, id: String, on: bool) -> R<()> {
     plug::set_chat(&settings_path(&state), &id, on).map_err(e)
+}
+
+/// Use the plugin's MCP servers in tasks on the phone.
+#[tauri::command]
+pub fn loop_plugin_set_errand(state: State<'_, AppState>, id: String, on: bool) -> R<()> {
+    plug::set_errand(&settings_path(&state), &id, on).map_err(e)
 }
 
 /// The user read what the plugin runs and said yes.

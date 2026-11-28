@@ -404,7 +404,7 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_mcp_remove: (a: any) => { mockMcp = mockMcp.filter((x) => x.name !== a.name); return null; },
   loop_mcp_set_enabled: (a: any) => { const x = mockMcp.find((y) => y.name === a.name); if (x) x.enabled = a.enabled; return null; },
-  loop_mcp_set_scope: (a: any) => { if (a.scope === "errand" && a.on) throw "手机任务里用 MCP 还没开放"; const x = mockMcp.find((y) => y.name === a.name); if (x) x[a.scope] = a.on; return null; },
+  loop_mcp_set_scope: (a: any) => { const x = mockMcp.find((y) => y.name === a.name); if (x) x[a.scope] = a.on; return null; },
   loop_mcp_approve: (a: any) => { const x = mockMcp.find((y) => y.name === a.name); if (x) x.approvedAt = Date.now(); return null; },
   loop_mcp_set_tool_level: (a: any) => { const x = mockMcp.find((y) => y.name === a.name); if (x) { if (a.level) x.tools[a.tool] = a.level; else delete x.tools[a.tool]; } return null; },
   loop_mcp_test: async (a: any) => {
@@ -424,7 +424,8 @@ const handlers: Record<string, (a: any) => any> = {
   loop_permission_remove: (a: any) => { mockAlways = mockAlways.filter((x) => !(x.server === a.server && x.tool === a.tool)); return null; },
   loop_audit_tail: () => mockAudit,
   loop_audit_clear: () => { mockAudit = []; return null; },
-  loop_plugins_list: () => mockPlugins,
+  // A fresh copy each time, as a real answer is (the same array would not re-render).
+  loop_plugins_list: () => mockPlugins.map((p) => ({ ...p })),
   loop_plugin_install_commit: (a: any) => {
     const p = { id: "kit-new", name: "kit-new", version: "0.1.0", description: "刚装上的示例插件", dir: "/Users/me/.loop/plugins/kit-new", skills: [{ id: "a", name: "示例技能", description: "演示" }], mcp: [], hooks: [], skippedHooks: 0, enabled: true, chat: true, errand: false, approvedAt: Date.now(), needsApproval: false };
     if (mockPlugins.some((x) => x.id === p.id) && !a.overwrite) throw "已经装了同名插件「kit-new」。要覆盖请勾选「覆盖」";
@@ -432,6 +433,7 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_plugin_set_enabled: (a: any) => { const p = mockPlugins.find((x) => x.id === a.id); if (p) p.enabled = a.enabled; return null; },
   loop_plugin_set_chat: (a: any) => { const p = mockPlugins.find((x) => x.id === a.id); if (p) p.chat = a.on; return null; },
+  loop_plugin_set_errand: (a: any) => { const p = mockPlugins.find((x) => x.id === a.id); if (p) p.errand = a.on; return null; },
   loop_plugin_approve: (a: any) => { const p = mockPlugins.find((x) => x.id === a.id); if (p) { p.approvedAt = Date.now(); p.hooks.forEach((h: any) => { h.approvedAt = p.approvedAt; }); } return null; },
   loop_plugin_remove: (a: any) => { mockPlugins = mockPlugins.filter((x) => x.id !== a.id); return null; },
   loop_hooks_list: () => ({ hooks: mockHooks, pluginHooks: mockPlugins.filter((p) => p.enabled).flatMap((p) => p.hooks), events: ["PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "Notification"], harness: new URLSearchParams(location.search).get("harness") === "old" ? "ai-sdk" : "pi" }),

@@ -306,6 +306,7 @@ pub fn plugins(s: &settings::Settings, settings_path: &Path) -> Vec<Plugin> {
             let o = st.get(&x.id);
             x.enabled = o.and_then(|o| o.get("enabled")).and_then(Value::as_bool).unwrap_or(false);
             x.chat = o.and_then(|o| o.get("chat")).and_then(Value::as_bool).unwrap_or(true);
+            x.errand = o.and_then(|o| o.get("errand")).and_then(Value::as_bool).unwrap_or(false);
             x.approved_at = o.and_then(|o| o.get("approvedAt")).and_then(Value::as_i64);
             for h in &mut x.hooks {
                 h.approved_at = x.approved_at;
@@ -347,6 +348,14 @@ pub fn set_chat(path: &Path, id: &str, on: bool) -> Result<()> {
     installed(path, id)?;
     patch_state(path, id, |o| {
         o.insert("chat".into(), json!(on));
+    })
+}
+
+/// Use the plugin's MCP servers in tasks on the phone.
+pub fn set_errand(path: &Path, id: &str, on: bool) -> Result<()> {
+    installed(path, id)?;
+    patch_state(path, id, |o| {
+        o.insert("errand".into(), json!(on));
     })
 }
 
@@ -422,6 +431,18 @@ pub fn for_chat(s: &settings::Settings, settings_path: &Path) -> (Value, Vec<Hoo
         hooks.extend(p.hooks.iter().cloned());
     }
     (mcp, hooks)
+}
+
+/// The MCP servers a task on the phone may use: the user's own switched on for phone tasks, and
+/// those of plugins that are on, allowed, and switched on for phone tasks.
+pub fn for_errand(s: &settings::Settings, settings_path: &Path) -> Value {
+    let mut mcp = ext_mcp::for_errand(s);
+    for p in plugins(s, settings_path).into_iter().filter(|p| p.enabled && p.errand && p.approved_at.is_some()) {
+        for (n, x) in &p.servers {
+            mcp["servers"][n] = json!({ "command": x.command, "args": x.args, "env": x.env, "cwd": x.cwd, "url": x.url, "headers": x.headers, "tools": {} });
+        }
+    }
+    mcp
 }
 
 /// Servers that come with plugins, for listing in 设置 → MCP: `(plugin id, name, server)`.
@@ -627,6 +648,12 @@ mod tests {
         assert!(m["servers"].get("notes-kit_db").is_some());
         assert_eq!(hs.len(), 2);
         assert!(hs.iter().all(|x| x.approved_at.is_some()));
+        // Phone tasks: off until the user switches them on for the plugin; then its servers (not its hooks) go with the task.
+        assert!(for_errand(&settings::load(&sp).unwrap(), &sp)["servers"].as_object().unwrap().is_empty());
+        set_errand(&sp, "notes-kit", true).unwrap();
+        let fe = for_errand(&settings::load(&sp).unwrap(), &sp);
+        assert!(fe["servers"].get("notes-kit_db").is_some());
+        assert!(plugins(&settings::load(&sp).unwrap(), &sp)[0].errand);
         // Not for the chat: its programs are left out.
         set_chat(&sp, "notes-kit", false).unwrap();
         let (m, hs) = for_chat(&settings::load(&sp).unwrap(), &sp);

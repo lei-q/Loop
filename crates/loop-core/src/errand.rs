@@ -391,6 +391,11 @@ pub struct ModelAction {
     pub dy: Option<f64>,
     #[serde(default)]
     pub result: Option<String>,
+    /// mcp_call: the external tool's name and what was passed (it ran in the model process; `result` is what it returned).
+    #[serde(default)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub args: Option<Value>,
     #[serde(default)]
     pub reason: String,
     #[serde(default)]
@@ -754,6 +759,9 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             "screenW": (w as f64 / scale).round() as u32,
             "screenH": (h as f64 / scale).round() as u32,
             "stepsLeft": opts.max_steps.saturating_sub(e.steps.len() as u32),
+            // External tools (MCP) switched on for tasks on the phone, read fresh each step.
+            "mcp": crate::settings::load(&crate::settings::path()).ok().map(|s| crate::ext_plugin::for_errand(&s, &crate::settings::path())).unwrap_or(Value::Null),
+            "errandId": e.id,
         });
         let t0 = Instant::now();
         // A model answer that can't be read, or a hiccup on the way: try the step again before
@@ -936,6 +944,19 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                     continue;
                 }
             },
+            // An external tool (MCP) the model used: it already ran in the model process, under the rules for
+            // a task nobody watches. What it returned is the step's outcome; the phone is not touched.
+            "mcp_call" => {
+                let out = a.result.clone().unwrap_or_default();
+                let failed = out.starts_with("出错：");
+                let what = a.text.clone().unwrap_or_else(|| "用外部工具".into());
+                rec(log, json!({ "kind": "mcp_call", "tool": a.tool, "text": what }), if failed { StepResult::Fail } else { StepResult::Ok });
+                e.history.push(json!({ "action": { "kind": "mcp_call", "tool": a.tool, "args": a.args, "text": what }, "result": out, "screenSummary": a.observation }));
+                e.steps.push(clip(&what, 24));
+                save(store, e)?;
+                changed(e);
+                continue;
+            }
             "wait" => {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 e.history.push(json!({ "action": a_json(&a), "result": "ok", "screenSummary": a.observation }));
@@ -1231,6 +1252,10 @@ pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) 
     // Saved before: only again when that skill was deleted since.
     if let Some(s) = e.skill_id.as_ref().filter(|_| !e.skill_removed) {
         bail!("已经存成技能了（{s}）");
+    }
+    // A skill replays screen steps; an external tool's call can't be replayed from one.
+    if e.history.iter().any(|h| h["action"]["kind"] == "mcp_call") {
+        bail!("这次用到了外部工具（MCP），技能里没法重放它们，存不了技能。想定期做的话，把用到外部工具的那部分去掉再交代一次");
     }
     let app = main_app(&e).ok_or_else(|| anyhow!("不知道这件事是在哪个 App 里做的"))?;
     let skill_id = format!("mine.{}", crate::teach::new_name());
