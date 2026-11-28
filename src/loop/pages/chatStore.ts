@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { loop, Mention, MessageMeta, MessageView, onChatDelta } from "../api";
+import { loop, Mention, MessageMeta, MessageView, onChatDelta, ThinkingItem, ThinkLevel } from "../api";
 
 /**
  * 对话 state that outlives the page: which thread is open, the draft being typed, and
@@ -9,10 +9,29 @@ import { loop, Mention, MessageMeta, MessageView, onChatDelta } from "../api";
  */
 export const TODAY = "__today";
 
-/** `stream`: the answer so far, while Loop writes it (when the model streams). */
-type Pending = { threadId: string; text: string; at: number; meta?: MessageMeta; stream?: string };
+/**
+ * `stream`: the answer so far, while Loop writes it (when the model streams). `timeline`: what it
+ * thinks and looks up meanwhile (思考 on); `thinking`: it was asked to think (for「思考中…」when
+ * nothing streams, e.g. with a PDF along).
+ */
+export type Pending = { threadId: string; text: string; at: number; meta?: MessageMeta; stream?: string; thinking?: boolean; timeline?: ThinkingItem[] };
+
+/** The 思考 switch: on / off and 浅 / 中 / 深, the same in every topic, remembered. */
+export type ThinkPref = { on: boolean; level: ThinkLevel };
+export function thinkPref(): ThinkPref {
+  try {
+    const v = JSON.parse(localStorage.getItem("loop.think") ?? "null");
+    if (v && typeof v.on === "boolean" && ["low", "medium", "high"].includes(v.level)) return v;
+  } catch {
+    /* unreadable: the default */
+  }
+  return { on: false, level: "medium" };
+}
+export function setThinkPref(p: ThinkPref) {
+  localStorage.setItem("loop.think", JSON.stringify(p));
+}
 /** What goes with a message besides its text. */
-export type AskOpts = { mentions?: Mention[]; skills?: { id: string; name: string }[]; files?: string[] };
+export type AskOpts = { mentions?: Mention[]; skills?: { id: string; name: string }[]; files?: string[]; thinking?: ThinkLevel | null };
 type State = {
   sel: string;
   draft: string;
@@ -41,13 +60,32 @@ function set(p: Partial<State>) {
 }
 
 // Streamed answers land in their question's pending entry (keyed like `ask` keys them).
-onChatDelta(({ key, delta, reset }) => {
+// Subscribed on first use, not at import: the page (and `/?mock`'s stand-in events) is set up by then.
+let listening = false;
+function listenForDeltas() {
+  if (listening) return;
+  listening = true;
+  onChatDelta(applyDelta);
+}
+function applyDelta({ key, delta, reset, thinking, step }: { key: string; delta: string; reset: boolean; thinking?: string; step?: string }) {
   const p = state.pending[key];
   if (!p) return;
-  set({ pending: { ...state.pending, [key]: { ...p, stream: (reset ? "" : p.stream ?? "") + delta } } });
-});
+  let timeline = p.timeline;
+  if (thinking || step) {
+    timeline = [...(timeline ?? [])];
+    // Thinking comes before the answer text and the step in what Loop sends together.
+    if (thinking) {
+      const last = timeline[timeline.length - 1];
+      if (last?.t === "think") timeline[timeline.length - 1] = { t: "think", text: last.text + thinking };
+      else timeline.push({ t: "think", text: thinking });
+    }
+    if (step) timeline.push({ t: "step", label: step });
+  }
+  set({ pending: { ...state.pending, [key]: { ...p, timeline, stream: (reset ? "" : p.stream ?? "") + delta } } });
+}
 
 export function useChat(): State {
+  listenForDeltas();
   return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => state);
 }
 
@@ -87,9 +125,11 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
   const from = state.sel === TODAY ? "" : state.sel;
   const key = `p${Date.now()}`;
   const meta: MessageMeta = { skills: opts.skills?.map((k) => k.name), files: opts.files?.map((f) => f.split(/[\\/]/).pop() ?? f), mentions: opts.mentions?.map((m) => m.label) };
-  set({ pending: { ...state.pending, [key]: { threadId: from, text: q, at: Date.now(), meta } }, draft: "" });
+  listenForDeltas();
+  const think = opts.thinking ?? null;
+  set({ pending: { ...state.pending, [key]: { threadId: from, text: q, at: Date.now(), meta, thinking: !!think } }, draft: "" });
   try {
-    const r = await loop.chat(from, q, { mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, streamKey: key });
+    const r = await loop.chat(from, q, { mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, streamKey: key, thinking: think });
     const m = await loop.messages(r.threadId);
     const { [key]: _, ...rest } = state.pending;
     const following = state.sel === from || (from === "" && state.sel === TODAY);

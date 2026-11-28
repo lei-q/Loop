@@ -463,8 +463,11 @@ pub async fn loop_chat(
     skills: Option<Vec<String>>,
     files: Option<Vec<String>>,
     stream_key: Option<String>,
+    thinking: Option<String>,
 ) -> R<Value> {
     let engine = state.engine.clone();
+    // 思考: 浅 / 中 / 深, or off.
+    let thinking = thinking.filter(|t| matches!(t.as_str(), "low" | "medium" | "high"));
     let s = &engine.store;
     let text = text.trim().to_string();
     let files = files.unwrap_or_default();
@@ -546,10 +549,11 @@ pub async fn loop_chat(
         "threadId": tid,
         // A long topic: what it was about before the messages the model sees.
         "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, &tid).ok().and_then(|x| x.0) } else { None },
+        "thinking": thinking,
     });
     use loop_core::agent::Agent as _;
     let t0 = std::time::Instant::now();
-    let (reply, action, changes, steps) = match engine.agent.call("chat", req).await {
+    let (reply, action, changes, steps, thought) = match engine.agent.call("chat", req).await {
         Ok(r) => {
             // 对话 spends too: it goes on the 账单与用量 page like any other model call.
             if let Some(model) = r["model"].as_str() {
@@ -564,11 +568,15 @@ pub async fn loop_chat(
             // What the model changed with its tools (already in the store) and looked up.
             let changes: Vec<loop_core::assistant::Change> = serde_json::from_value(r["changes"].clone()).unwrap_or_default();
             let steps: Vec<String> = serde_json::from_value(r["steps"].clone()).unwrap_or_default();
-            (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone(), changes, steps)
+            // What asking taught about this model's thinking: kept with its route in the settings.
+            if let (Some(learned), Some(cap), Some(model)) = (r["learned"]["thinking"].as_str(), r["cap"].as_str(), r["model"].as_str()) {
+                remember_thinking(&engine, cap, model, learned);
+            }
+            (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone(), changes, steps, r["thinking"].clone())
         }
-        Err(err) => (chat_failure(&format!("{err:#}")), Value::Null, vec![], vec![]),
+        Err(err) => (chat_failure(&format!("{err:#}")), Value::Null, vec![], vec![], Value::Null),
     };
-    let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps)).map_err(e)?;
+    let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps, &thought)).map_err(e)?;
     // Every 8 messages the topic's summary is brought up to date, in the background.
     if loop_core::chat::needs_summary(s, &tid).unwrap_or(false) {
         let (engine, tid) = (engine.clone(), tid.clone());
@@ -578,7 +586,25 @@ pub async fn loop_chat(
             }
         });
     }
-    Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action, "changes": changes, "steps": steps }))
+    Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action, "changes": changes, "steps": steps, "thinking": thought }))
+}
+
+fn remember_thinking(engine: &crate::engine::Engine, cap: &str, model: &str, learned: &str) {
+    let mut st = engine.settings();
+    if loop_core::settings::learn_thinking(&mut st, cap, model, learned) {
+        if let Err(err) = loop_core::settings::save(&engine.paths.settings, &st) {
+            log::warn!("remember thinking for {model}: {err:#}");
+        } else {
+            log::info!("{model}: thinking {learned}");
+        }
+    }
+}
+
+/// 思考 switch: what the 对话's model can do (yes / no / unknown, always thinks, has levels).
+#[tauri::command]
+pub async fn loop_chat_thinking(state: State<'_, AppState>) -> R<Value> {
+    use loop_core::agent::Agent as _;
+    state.engine.agent.call("thinking_caps", json!({})).await.map_err(e)
 }
 
 /// Open the user's chat skills folder (made with a README and an example the first time).

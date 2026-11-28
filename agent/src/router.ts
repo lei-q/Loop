@@ -43,6 +43,8 @@ export interface Route {
   price: Price;
   protocol: Protocol;
   json: JsonMode;
+  /** What Loop learned about this model's thinking by asking it (thinking.ts): "" = nothing yet. */
+  thinking?: string;
 }
 
 export interface ProviderCfg {
@@ -60,6 +62,7 @@ export interface RouteCfg {
   protocol?: string;
   json?: string;
   price?: Partial<Price>;
+  thinking?: string;
 }
 export interface ModelSettings {
   providers: Record<string, ProviderCfg>;
@@ -250,7 +253,9 @@ export class Router {
       : DEFAULT_PRICES[r.model] ?? ZERO;
     const protocol: Protocol = r.protocol === "anthropic" || (!r.protocol && r.provider === "anthropic") ? "anthropic" : "openai";
     const json: JsonMode = r.json === "schema" || r.json === "none" ? r.json : "object";
-    return { provider: r.provider, model: r.model, price, protocol, json };
+    // Only when something was learned: an unset route looks as it always did.
+    const learned = typeof r.thinking === "string" && r.thinking ? { thinking: r.thinking } : {};
+    return { provider: r.provider, model: r.model, price, protocol, json, ...learned };
   }
 
   /** The 对话 loop: `LOOP_HARNESS` wins, then settings.json `harness`; pi unless one says "ai-sdk". */

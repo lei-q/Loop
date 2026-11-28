@@ -604,10 +604,12 @@ describe("knowing itself and the phone", () => {
   });
 });
 
-import { createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { chatPi, CHAT_SYSTEM_PI, setRetryBaseMs, streamToLoop } from "./chat";
 import { jsonSchema, step } from "./harness";
 import { forgetTemperatureRejections, isTemperatureRejection, rejectsTemperatureSetting, stripTemperature } from "./temperature";
+import { catalogEntry, forgetThinkingMisses, isRequestRefused, learnFromTurn, normalizeModelId, thinkingCaps, thinkingModel } from "./thinking";
+import { aiSdkThinking, chat as chatAny, streamToLoop as streamOut, thinkingCollector } from "./chat";
 import { piRoute } from "./pi-models";
 import { Router as LoopRouter } from "./router";
 
@@ -1333,6 +1335,202 @@ describe("a model that takes only its default temperature", () => {
       const r = new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } }, models: { chat: { provider: "gw", model: "m", protocol: "openai" } } });
       await expect(generateText({ model: r.model("chat").model, prompt: "hi", temperature: 0.5, maxRetries: 0 })).rejects.toThrow("invalid api key");
       expect(n).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+describe("思考", () => {
+  beforeEach(() => forgetThinkingMisses());
+
+  test("what a model can do comes from the catalog, its name, or what was learned", () => {
+    expect(normalizeModelId("anthropic/Claude-Haiku-5-5-20260101")).toBe("claude-haiku-5-5");
+    expect(catalogEntry("anthropic", "anthropic/claude-haiku-5-5-20260101")?.id).toBe("claude-haiku-5-5");
+    const haiku = thinkingCaps({ model: "claude-haiku-5-5", protocol: "anthropic" });
+    expect([haiku.support, haiku.alwaysOn, haiku.levels]).toEqual(["yes", false, true]);
+    // Can't be switched off: the switch only hides it.
+    expect(thinkingCaps({ model: "claude-sonnet-5-5", protocol: "anthropic" }).alwaysOn).toBe(true);
+    // A Claude the catalog doesn't know yet: by its name.
+    expect(thinkingCaps({ model: "claude-opus-9-1", protocol: "anthropic" }).support).toBe("yes");
+    // A gateway's own name: the first use tells.
+    expect(thinkingCaps({ model: "deepseek-v4.1-flash-1017", protocol: "openai" }).support).toBe("unknown");
+    // Known not to think.
+    const old = thinkingCaps({ model: "gpt-4o", protocol: "openai" });
+    expect(old.support).toBe("no");
+    expect(old.reason).toContain("不会思考");
+    // What was learned comes first.
+    const no = thinkingCaps({ model: "claude-haiku-5-5", protocol: "anthropic", thinking: "no" });
+    expect([no.support, no.reason?.includes("试过了")]).toEqual(["no", true]);
+    const always = thinkingCaps({ model: "my-alias", protocol: "openai", thinking: "always" });
+    expect([always.support, always.alwaysOn]).toEqual(["yes", true]);
+  });
+
+  test("asking to think: per protocol, with room for it", () => {
+    const base: any = { id: "x", api: "anthropic-messages", reasoning: false, maxTokens: 3000, compat: { foo: 1 } };
+    const haiku: any = thinkingModel(base, "anthropic", "claude-haiku-5-5", "medium");
+    expect([haiku.reasoning, haiku.compat.forceAdaptiveThinking, haiku.compat.supportsTemperature, haiku.compat.foo, haiku.maxTokens]).toEqual([true, true, false, 1, 9000]);
+    expect(haiku.compat.supportsMidConvoEffort).toBeUndefined();
+    expect((thinkingModel(base, "anthropic", "claude-sonnet-4-5", "low") as any).compat.forceAdaptiveThinking).toBe(false);
+    const gw: any = thinkingModel({ ...base, api: "openai-completions" }, "openai", "deepseek-v4.1-flash-1017", "high");
+    expect([gw.reasoning, gw.compat.supportsReasoningEffort, gw.compat.thinkingFormat, gw.maxTokens]).toEqual([true, true, undefined, 15000]);
+  });
+
+  test("learning by asking: refused, thought, thought unasked, and no thinking three times", () => {
+    const t = (o: Partial<Parameters<typeof learnFromTurn>[2]>) => ({ asked: "medium" as const, thought: false, refused: false, answerChars: 500, ...o });
+    expect(learnFromTurn("k", "", t({ refused: true, asked: null }))).toBe("no");
+    expect(learnFromTurn("k", "", t({ thought: true }))).toBe("yes");
+    expect(learnFromTurn("k", "yes", t({ thought: true }))).toBeNull();
+    expect(learnFromTurn("k", "", t({ asked: null, thought: true }))).toBe("always");
+    expect(learnFromTurn("k", "always", t({ thought: true }))).toBeNull();
+    // A short reply or 浅 may rightly need no thinking: not counted.
+    for (let i = 0; i < 5; i++) expect(learnFromTurn("s", "", t({ answerChars: 20 }))).toBeNull();
+    for (let i = 0; i < 5; i++) expect(learnFromTurn("s", "", t({ asked: "low" }))).toBeNull();
+    expect(learnFromTurn("m", "", t({}))).toBeNull();
+    expect(learnFromTurn("m", "", t({}))).toBeNull();
+    expect(learnFromTurn("m", "", t({}))).toBe("no");
+    // Thinking in between starts the count over.
+    learnFromTurn("r", "", t({}));
+    learnFromTurn("r", "", t({}));
+    learnFromTurn("r", "", t({ thought: true }));
+    expect(learnFromTurn("r", "yes", t({}))).toBeNull();
+  });
+
+  test("which errors a request is asked again for", () => {
+    expect(isRequestRefused(new Error('400 {"type":"error","error":{"type":"invalid_request_error"}}'))).toBe(true);
+    expect(isRequestRefused(Object.assign(new Error("x"), { statusCode: 400 }))).toBe(true);
+    expect(isRequestRefused(new Error("401 unauthorized"))).toBe(false);
+    expect(isRequestRefused(Object.assign(new Error("slow"), { statusCode: 429 }))).toBe(false);
+    expect(isRequestRefused(Object.assign(new Error("down"), { statusCode: 503 }))).toBe(false);
+  });
+
+  test("the stream keeps thinking and lookups in order", async () => {
+    const sent: any[] = [];
+    const s = streamOut("k", (_m, p) => sent.push(p), 5)!;
+    s.thinking!("先看数据");
+    s.step!("查看 @树语");
+    s.thinking!("早餐店更好");
+    s("我的判断", false);
+    s.flush!();
+    expect(sent).toEqual([
+      { key: "k", delta: "", reset: false, thinking: "先看数据" },
+      { key: "k", delta: "", reset: false, step: "查看 @树语" },
+      { key: "k", delta: "我的判断", reset: false, thinking: "早餐店更好" },
+    ]);
+    // Switch off, a model that thinks anyway: counted, not kept or sent.
+    const quiet: any[] = [];
+    const c = thinkingCollector(false, Object.assign(() => {}, { thinking: (d: string) => quiet.push(d) }) as any);
+    c.think("想了");
+    expect([c.thought, c.result(), quiet]).toEqual([true, null, []]);
+  });
+
+  const fauxRoute = () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { provider: "gw", model: "think-model", protocol: "openai", price: { input: 0, cachedInput: 0, output: 0 } } };
+    return { core, route };
+  };
+  const req = (thinking: any): ChatRequest => ({ messages: [{ role: "user", text: "哪条值得复刻？" }], context: "", skills: [], accounts: [{ id: "a1", handle: "@树语" }], thinking });
+
+  test("对话: thinking streams, lookups in between, kept in order; the level reaches the model", async () => {
+    setRetryBaseMs(0);
+    const { core, route } = fauxRoute();
+    const levels: any[] = [];
+    core.setResponses([
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage([fauxThinking("先看数据"), fauxToolCall("get_account", { account: "树语" })], { stopReason: "toolUse" }); },
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage([fauxThinking("早餐店收藏更高"), fauxText("「杭州早餐店」最值得复刻，收藏是海边那条的两倍。".repeat(8))]); },
+    ]);
+    const sent: any[] = [];
+    const host = async () => ({ handle: "@树语" });
+    const r: any = await chatPi({} as any, req("medium"), "chat", host, streamOut("k", (_m, p) => sent.push(p), 1), route);
+    expect(levels).toEqual(["medium", "medium"]);
+    expect(r.thinking.timeline.map((x: any) => x.t)).toEqual(["think", "step", "think"]);
+    expect(r.thinking.timeline[0].text).toBe("先看数据");
+    expect(r.thinking.timeline[1].label).toContain("树语");
+    expect(r.thinking.ms).toBeGreaterThanOrEqual(0);
+    expect(r.learned).toEqual({ thinking: "yes" });
+    expect(sent.some((p) => p.step?.includes("树语"))).toBe(true);
+    expect(sent.map((p) => p.thinking ?? "").join("")).toBe("先看数据早餐店收藏更高");
+  });
+
+  test("对话: switch off, a model that thinks anyway: nothing shown, learned it always thinks", async () => {
+    setRetryBaseMs(0);
+    const { core, route } = fauxRoute();
+    const levels: any[] = [];
+    core.setResponses([(_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage([fauxThinking("想了想"), fauxText("好的")]); }]);
+    const r: any = await chatPi({} as any, req(null), "chat", async () => ({}), undefined, route);
+    expect(levels).toEqual([undefined]);
+    expect(r.thinking).toBeNull();
+    expect(r.learned).toEqual({ thinking: "always" });
+  });
+
+  test("对话: refused when asked to think → asked again without, and the model learns no", async () => {
+    setRetryBaseMs(0);
+    const { core, route } = fauxRoute();
+    const levels: any[] = [];
+    core.setResponses([
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 Upstream rejected the request; check the model parameters" }); },
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("好的，答案在这里"); },
+    ]);
+    const r: any = await chatPi({} as any, req("high"), "chat", async () => ({}), undefined, route);
+    expect(levels).toEqual(["high", undefined]);
+    expect(r.text).toBe("好的，答案在这里");
+    expect(r.thinking).toBeNull();
+    expect(r.learned).toEqual({ thinking: "no" });
+  });
+
+  test("对话: refused after a lookup (gateways that take the first request): starts over, learns no; not after a write", async () => {
+    setRetryBaseMs(0);
+    const { core, route } = fauxRoute();
+    const levels: any[] = [];
+    const refuse = (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 Upstream rejected the request" }); };
+    core.setResponses([
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage([fauxThinking("先查"), fauxToolCall("get_account", { account: "树语" })], { stopReason: "toolUse" }); },
+      refuse,
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage([fauxToolCall("get_account", { account: "树语" })], { stopReason: "toolUse" }); },
+      (_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("早餐店那条"); },
+    ]);
+    const r: any = await chatPi({} as any, req("medium"), "chat", async () => ({ handle: "@树语" }), undefined, route);
+    expect(levels).toEqual(["medium", "medium", undefined, undefined]);
+    expect([r.text, r.learned]).toEqual(["早餐店那条", { thinking: "no" }]);
+    // After a write (a memory added) the turn is not done twice: the error comes through.
+    const b = fauxRoute();
+    b.core.setResponses([
+      fauxAssistantMessage([fauxToolCall("add_memory", { account: "树语", kind: "rule", text: "不提小区名" })], { stopReason: "toolUse" }),
+      refuse,
+      fauxAssistantMessage("不该到这里"),
+    ]);
+    const host = async () => ({ ok: true, change: { kind: "memory_add", accountId: "a1", handle: "@树语", label: "记下了", before: null, after: null } });
+    await expect(chatPi({} as any, req("medium"), "chat", host, undefined, b.route)).rejects.toThrow("400");
+    expect(b.core.getPendingResponseCount()).toBe(1);
+  });
+
+  test("对话: a model learned unable is not asked", async () => {
+    setRetryBaseMs(0);
+    const { core, route } = fauxRoute();
+    route.route.thinking = "no";
+    const levels: any[] = [];
+    core.setResponses([(_c: any, o: any) => { levels.push(o?.reasoning); return fauxAssistantMessage("好"); }]);
+    await chatPi({} as any, req("medium"), "chat", async () => ({}), undefined, route);
+    expect(levels).toEqual([undefined]);
+  });
+
+  test("the old path (a PDF along): reasoning_effort goes out, reasoning_content comes back as thinking", async () => {
+    expect(aiSdkThinking({ provider: "loop", model: "claude-haiku-5-5", protocol: "anthropic" } as any, "medium")).toEqual({ anthropic: { thinking: { type: "adaptive", display: "summarized" }, effort: "medium" } });
+    expect(aiSdkThinking({ provider: "loop", model: "claude-sonnet-4-5", protocol: "anthropic" } as any, "low")).toEqual({ anthropic: { thinking: { type: "enabled", budgetTokens: 2000 } } });
+    expect(aiSdkThinking({ provider: "myco", model: "x", protocol: "openai" } as any, "high")).toEqual({ myco: { reasoningEffort: "high" } });
+    let body: any = null;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(rq) {
+        body = await rq.json();
+        return Response.json({ id: "c", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: '{"text":"早餐店那条","action":null,"title":null}', reasoning_content: "收藏更高的那条更值得" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+      },
+    });
+    try {
+      const router = new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } }, models: { chat: { provider: "gw", model: "think-model", protocol: "openai" } }, harness: "ai-sdk" } as any);
+      const r: any = await chatAny(router, req("medium"), async () => ({}));
+      expect(body.reasoning_effort).toBe("medium");
+      expect(r.thinking?.timeline).toEqual([{ t: "think", text: "收藏更高的那条更值得" }]);
     } finally {
       server.stop(true);
     }

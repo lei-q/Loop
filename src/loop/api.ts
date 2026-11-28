@@ -91,6 +91,8 @@ export interface MessageView {
   id: string; role: "user" | "loop"; text: string; action: ChatAction | null; meta: MessageMeta | null; at: number;
   /** Loop's: what it changed, and what it looked up on the way. */
   changes?: ChatChange[] | null; steps?: string[] | null;
+  /** Loop's, when 思考 was on: what it thought, in order with its lookups. */
+  thinking?: ThinkingShown | null;
 }
 /** A skill for the chat model, picked with「/」(skills/ai/*.md). */
 export interface AiSkill { id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user"; path: string }
@@ -201,12 +203,14 @@ export const loop = {
   actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),
   /** Undo change `index` of a Loop answer; returns its label. */
   chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
-  chat: (threadId: string, text: string, opts: { mentions?: Mention[]; skills?: string[]; files?: string[]; streamKey?: string } = {}) =>
+  chat: (threadId: string, text: string, opts: { mentions?: Mention[]; skills?: string[]; files?: string[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
     invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null }>("loop_chat", {
       threadId, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
-      streamKey: opts.streamKey ?? null,
+      streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
     }),
   chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
+  /** What the 对话's model can do about 思考 (for the switch). */
+  chatThinking: () => invoke<ThinkingCaps>("loop_chat_thinking"),
   openSkillsDir: () => invoke<string>("loop_open_skills_dir"),
   errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
@@ -350,7 +354,16 @@ export const credits = (micro: number | null | undefined) => (micro == null ? "�
 
 /** Every change of a 交代的事 (each step, question, end). */
 /** 对话 text as Loop writes it: `reset` = start over (what came before was a step). */
-export type ChatDelta = { key: string; delta: string; reset: boolean };
+export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string };
+
+/** 浅 / 中 / 深 */
+export type ThinkLevel = "low" | "medium" | "high";
+export const THINK_LEVEL: Record<ThinkLevel, string> = { low: "浅", medium: "中", high: "深" };
+/** What the model thought, in order, with the lookups it did in between. */
+export type ThinkingItem = { t: "think"; text: string } | { t: "step"; label: string };
+export interface ThinkingShown { timeline: ThinkingItem[]; ms: number }
+/** What the 对话's model can do (agent thinking.ts). */
+export interface ThinkingCaps { support: "yes" | "no" | "unknown"; alwaysOn: boolean; levels: boolean; model: string; protocol: string; reason?: string }
 export function onChatDelta(fn: (d: ChatDelta) => void): () => void {
   const un = listen<ChatDelta>("loop://chat-delta", (ev) => fn(ev.payload));
   // Outside the app (a plain browser) there are no events: answers still come whole.

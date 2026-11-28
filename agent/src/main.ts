@@ -17,6 +17,7 @@ import { triage, type TriageRequest } from "./triage";
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
 import { Router } from "./router";
 import { explainError } from "./retry";
+import { thinkingCaps } from "./thinking";
 
 type Handler = (params: any) => Promise<unknown>;
 
@@ -42,6 +43,12 @@ export function handlers(router: Router): Record<string, Handler> {
     chat: (p: ChatRequest) => chat(router, p),
     dream: (p: DreamRequest) => dream(router, p),
     summary: (p: SummaryRequest) => summarize(router, p),
+    // 思考 switch: what the 对话's model can do (the reply model when no chat model is set).
+    thinking_caps: async () => {
+      const cap = router.configured("chat") ? "chat" : router.configured("reply") ? "reply" : null;
+      if (!cap) return { support: "no", alwaysOn: false, levels: false, model: "", protocol: "", reason: "对话用的模型还没配置（设置 → 用哪个模型 → 对话）" };
+      return thinkingCaps(router.route(cap));
+    },
   };
 }
 

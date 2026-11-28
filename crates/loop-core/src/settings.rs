@@ -57,6 +57,10 @@ pub struct Route {
     /// "object" (default) | "schema" (json_schema, steadier where supported) | "none"
     pub json: String,
     pub price: Price,
+    /// What Loop learned about this model's 思考 by asking it: "" (nothing yet) | "yes" | "no" |
+    /// "always" (thinks unasked). Written by the 对话; gone when the model is changed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -179,7 +183,7 @@ impl Settings {
             self.providers.entry("loop".into()).or_insert_with(|| provider_from_builtin(builtin("loop").unwrap()));
             self.models.insert(
                 cap.into(),
-                Route { provider: "loop".into(), model: model.into(), protocol: protocol.into(), json: "object".into(), price: ref_price(model).unwrap_or_default() },
+                Route { provider: "loop".into(), model: model.into(), protocol: protocol.into(), json: "object".into(), price: ref_price(model).unwrap_or_default(), thinking: String::new() },
             );
         }
         if self.usd_cny <= 0.0 {
@@ -204,6 +208,21 @@ pub fn path() -> PathBuf {
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
     home.join(".loop").join("settings.json")
+}
+
+/// Remember what the 对话 learned about a model's 思考 (`cap`'s route), if that route is still the
+/// model that answered. True when something changed (and the file should be saved).
+pub fn learn_thinking(s: &mut Settings, cap: &str, model: &str, learned: &str) -> bool {
+    if !matches!(learned, "yes" | "no" | "always") {
+        return false;
+    }
+    match s.models.get_mut(cap) {
+        Some(r) if r.model == model && r.thinking != learned => {
+            r.thinking = learned.to_string();
+            true
+        }
+        _ => false,
+    }
 }
 
 pub fn load(p: &Path) -> Result<Settings> {
@@ -358,7 +377,7 @@ pub fn from_env(env: &[(String, String)]) -> Settings {
             let b = builtin(provider);
             s.providers.insert(provider.into(), Provider { name: b.map(|b| b.name.into()).unwrap_or_else(|| provider.into()), base_url: b.map(|b| b.base_url.into()).unwrap_or_default(), builtin: b.map(|b| b.id.into()).unwrap_or_default(), ..Default::default() });
         }
-        s.models.insert(cap.into(), Route { provider: provider.into(), model: model.into(), protocol: protocol.into(), json: json.into(), price });
+        s.models.insert(cap.into(), Route { provider: provider.into(), model: model.into(), protocol: protocol.into(), json: json.into(), price, thinking: String::new() });
     }
     if let (Some(ak), Some(sk)) = (get("LOOP_VMAOS_AK"), get("LOOP_VMAOS_SK")) {
         s.vmaos = Vmaos { access_key: ak, secret_key: sk, base_url: get("LOOP_VMAOS_URL").unwrap_or_default() };
@@ -456,5 +475,24 @@ mod tests {
         assert_eq!(mask("sk-abcdefghijkl"), "sk-…jkl");
         assert_eq!(mask("short"), "••••");
         assert_eq!(mask(""), "");
+    }
+
+    #[test]
+    fn what_was_learned_about_thinking_stays_with_that_model() {
+        // A settings file from before (no `thinking`) reads, and writes back without it.
+        let old = r#"{"version":1,"providers":{},"models":{"chat":{"provider":"loop","model":"deepseek-x","protocol":"openai","json":"object","price":{"input":1,"cachedInput":0,"output":2}}}}"#;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.models["chat"].thinking, "");
+        assert!(!serde_json::to_string(&s).unwrap().contains("thinking"));
+        // Learned for the model that answered: kept, and saved with the file.
+        assert!(learn_thinking(&mut s, "chat", "deepseek-x", "always"));
+        assert!(!learn_thinking(&mut s, "chat", "deepseek-x", "always"), "same again: nothing to save");
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.models["chat"].thinking, "always");
+        // The model was changed meanwhile, an unknown word, a capability not set: ignored.
+        assert!(!learn_thinking(&mut s, "chat", "another-model", "no"));
+        assert!(!learn_thinking(&mut s, "chat", "deepseek-x", "maybe"));
+        assert!(!learn_thinking(&mut s, "reply", "deepseek-x", "no"));
+        assert_eq!(s.models["chat"].thinking, "always");
     }
 }

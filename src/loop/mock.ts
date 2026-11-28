@@ -279,6 +279,13 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "m2", role: "loop", text: "好。@树语 现在每条回复先给你看，近 30 天回了 41 条、成功 40 次。\n要我按每 2 小时一次来吗？", action: { kind: "assign", skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h", page: null, label: "交给 Loop · 每 2 小时回评论" }, meta: null, at: now - H + 5000, steps: ["查看 @树语 的人设、记忆和数据"] },
     { id: "m2p", role: "user", text: "帮我把 @树语 运营起来", action: null, meta: { mentions: ["@树语"] }, at: now - H + 30000 },
     { id: "m2q", role: "loop", text: "判断：@树语 数据稳但互动少，先把日常节奏立起来，再补内容。\n\n1. **养号**（Loop 自动）：每天上午刷同类笔记\n2. **读数据**（Loop 自动）：每天早晚各一次\n3. **回评论**（Loop 自动，先给你看）：每 2 小时\n4. **发笔记**（要你配合）：你给图，我写文案，你确认再发\n\n两个会改变方案的问题：\n- 每天能花多少时间配合？（10 分钟 / 半小时 / 一小时）\n- 先涨粉还是先变现？", action: { kind: "plan", steps: [{ skillId: "xhs.warmup", accountId: "shuyu", schedule: "at 10:00" }, { skillId: "xhs.read_stats", accountId: "shuyu", schedule: "at 07:30,19:30" }, { skillId: "xhs.reply_comments", accountId: "shuyu", schedule: "every 2h" }], label: "照这个排上（3 件事）" }, meta: null, at: now - H + 35000, steps: ["查看 @树语 的人设、记忆和数据"] },
+    { id: "m2r", role: "user", text: "@树语 最近哪条笔记最值得复刻？", action: null, meta: { mentions: ["@树语"] }, at: now - H + 40000 },
+    { id: "m2s", role: "loop", text: "「杭州早餐店」最值得复刻：收藏 11，是「周末去海边」的两倍多，说明本地具体的店比泛泛的风景更吃香。", action: null, meta: null, at: now - H + 52000, steps: ["查看 @树语 的人设、记忆和数据"],
+      thinking: { ms: 12000, timeline: [
+        { t: "think", text: "用户想知道哪条值得复刻，得先看这个号最近笔记的数据，不能凭印象说。" },
+        { t: "step", label: "查看 @树语 的人设、记忆和数据" },
+        { t: "think", text: "两条笔记：早餐店 30 赞 11 收藏，海边 12 赞 5 收藏。收藏比赞更能说明「有用」，早餐店的收藏率也更高。\n结论：早餐店，理由用收藏说。" },
+      ] } },
     { id: "m7", role: "user", text: "给 @树语 写一份人物背景补充到人设里", action: null, meta: { mentions: ["@树语"] }, at: now - H + 60000 },
     { id: "m8", role: "loop", text: "已写进 @树语 的人设（原来人物背景是空的，名字、性格、底线没动）。\n\n**要点**：28 岁，杭州，前幼师；周末带娃去海边、山里，随手拍不修图；回评论温和、不争辩。", action: null, meta: null, at: now - H + 80000,
       steps: ["查看 @树语 的人设、记忆和数据", "修改 @树语 的人设"],
@@ -286,6 +293,14 @@ const handlers: Record<string, (a: any) => any> = {
   loop_chat: (a: any) => { (window as any).__lastChat = a; return { threadId: a.threadId || "t1", messageId: "m3", text: "收到", action: null }; },
   loop_chat_undo: (a: any) => { mockChanges = mockChanges.map((c, i) => (i === a.index ? { ...c, undone: true } : c)); return mockChanges[a.index].label; },
   loop_delete_thread: (a: any) => { mockThreads = mockThreads.filter((t) => t.id !== a.threadId); return null; },
+  // 思考: ?think=no / ?think=always / ?think=unknown try the other cases.
+  loop_chat_thinking: () => {
+    const k = new URLSearchParams(location.search).get("think");
+    if (k === "no") return { support: "no", alwaysOn: false, levels: false, model: "uhub-optic-plus", protocol: "openai", reason: "试过了：当前对话模型 uhub-optic-plus 拿不到思考内容。可以在「设置 → 用哪个模型 → 对话」里换一个。" };
+    if (k === "always") return { support: "yes", alwaysOn: true, levels: true, model: "deepseek-v4.1-flash-1017", protocol: "openai" };
+    if (k === "unknown") return { support: "unknown", alwaysOn: false, levels: true, model: "my-gateway-alias", protocol: "openai" };
+    return { support: "yes", alwaysOn: false, levels: true, model: "claude-haiku-5-5", protocol: "anthropic" };
+  },
   loop_chat_skills: () => [
     { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [] },
     { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"] },

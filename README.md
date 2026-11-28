@@ -44,6 +44,7 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   - 记忆分层：关于你、Loop 自己的经验、账号、手机、App（`loop_core::memory`）。每次改动都留版本；推断出来的要你确认；每晚整理一次（`loop_core::dream`，评测在 `agent/eval/dream.ts`）。
   - 你自己的对话技能放在 `~/.loop/skills/`（`*.md` 或 `<文件夹>/SKILL.md`），对话会按描述自己用。
   - 对话可以跑在 pi-agent-core 上（`harness.ts` / `pi-models.ts`）：多轮消息、按钮走工具调用、流式输出。现在默认走 pi。要退回旧实现，在 `~/.loop/settings.json` 顶层写 `"harness": "ai-sdk"`，或者设 `LOOP_HARNESS=ai-sdk`。带 PDF 或视频附件的消息自动走旧实现。路线图见 `doc/AGENT_ROADMAP.md`
+  - 对话的「思考」开关（输入框旁，浅 / 中 / 深）：`agent/src/thinking.ts` 判断当前对话模型能不能思考（pi 的模型目录 → 名字规则 → 实际问一次）。Anthropic 协议用自适应思考，OpenAI 协议用 `reasoning_effort`。被拒就去掉思考重来，并在 `settings.json` 的路由上记下 `thinking`（`yes` / `no` / `always`），换模型后清掉。各网关的实际行为可以用 `cd agent && bun eval/thinking.ts` 实测
 - `skills/xhs/`：内置技能脚本
 - `crates/loopd/`：无界面入口。W0 是设备调试命令行：
   ```bash
