@@ -95,7 +95,20 @@ export interface MessageView {
   thinking?: ThinkingShown | null;
 }
 /** A skill for the chat model, picked with「/」(skills/ai/*.md). */
-export interface AiSkill { id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user"; path: string }
+export interface AiSkill {
+  id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user"; path: string;
+  /** Switched on: only enabled ones show in「/」and are used by Loop. */
+  enabled: boolean;
+  /** The plugin it came with (empty for the user's own and the bundled ones). */
+  origin?: string;
+  /** The full text (settings page only). */
+  instructions?: string;
+}
+/** Where to install an extension from: a path on this computer, a link, or pasted text. */
+export interface InstallSource { kind: "path" | "url" | "text"; value: string }
+/** One skill found in what the user picked, before anything is saved. */
+export interface FoundSkill { id: string; name: string; description: string; icon: string; tools: string[]; files: number; bytes: number; scripts: string[]; exists: boolean }
+export interface InstallPreview { token: string; skills: FoundSkill[]; warnings: string[] }
 /** A phone or account「@」ed in the chat box. */
 export interface Mention { kind: "phone" | "account"; id: string; label: string }
 /** One file going between the computer and a phone (互传记录). */
@@ -212,6 +225,15 @@ export const loop = {
   /** What the 对话's model can do about 思考 (for the switch). */
   chatThinking: () => invoke<ThinkingCaps>("loop_chat_thinking"),
   openSkillsDir: () => invoke<string>("loop_open_skills_dir"),
+  /** Every chat skill with its switch and full text (settings page). */
+  skillsAll: () => invoke<AiSkill[]>("loop_skills_all"),
+  skillSetEnabled: (id: string, enabled: boolean) => invoke("loop_skill_set_enabled", { id, enabled }),
+  skillDelete: (id: string) => invoke("loop_skill_delete", { id }),
+  /** Step one of installing: look inside, save nothing. */
+  skillInstallPreview: (source: InstallSource) => invoke<InstallPreview>("loop_skill_install_preview", { source }),
+  /** Step two: save the picked ones; returns their ids. */
+  skillInstallCommit: (token: string, ids: string[], overwrite: boolean) => invoke<string[]>("loop_skill_install_commit", { token, ids, overwrite }),
+  skillInstallCancel: (token: string) => invoke("loop_skill_install_cancel", { token }),
   errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),

@@ -2634,6 +2634,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "tokio",
+ "zip 9.6.1",
 ]
 
 [[package]]
@@ -6675,6 +6676,7 @@ checksum = "953a376f4930ed5af88e1e65948385f76866b45e7f75b21ac275327d0eeb9b46"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "libc",
@@ -6683,6 +6685,7 @@ dependencies = [
  "typed-path 0.13.0",
  "windows-sys 0.61.2",
  "zeroize",
+ "zopfli",
 ]
 
 [[package]]
