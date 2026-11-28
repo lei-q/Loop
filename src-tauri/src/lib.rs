@@ -89,9 +89,14 @@ pub fn run() {
                 let handle = app.handle().clone();
                 let orch = engine.orch.clone();
                 tauri::async_runtime::spawn(async move {
+                    // Which phones work is waiting for (they dropped): the pages show it, so they
+                    // are told the moment it starts or ends.
+                    let mut waiting = loop_device::adb::waiting_serials();
                     loop {
                         let events = orch.drain_events();
-                        if !events.is_empty() {
+                        let now = loop_device::adb::waiting_serials();
+                        if !events.is_empty() || now != waiting {
+                            waiting = now;
                             let _ = handle.emit("loop://changed", &events);
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(700)).await;

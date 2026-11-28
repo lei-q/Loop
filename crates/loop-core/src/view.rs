@@ -32,6 +32,16 @@ pub struct PhoneView {
     pub quality: String,
     /// Model as adb reports it when the phone was added (e.g. PFTM20).
     pub model: Option<String>,
+    /// Work is waiting for this phone to come back (it dropped): since when (ms), and how long
+    /// it will wait at most (seconds) before giving up.
+    pub waiting_back: Option<WaitingBack>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingBack {
+    pub since: u64,
+    pub limit_sec: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,9 +190,15 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
             },
             quality: serde_json::from_str::<Value>(&r.get::<_, String>(15)?).ok().and_then(|e| e["quality"].as_str().map(String::from)).unwrap_or_else(|| "hd".into()),
             model: r.get(16)?,
+            waiting_back: None,
         })
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut v: Vec<PhoneView> = rows.collect::<Result<_, _>>()?;
+    let limit_sec = loop_device::adb::wait_back_limit().as_secs();
+    for p in &mut v {
+        p.waiting_back = loop_device::adb::waiting_since(&p.serial).map(|since| WaitingBack { since, limit_sec });
+    }
+    Ok(v)
 }
 
 pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {

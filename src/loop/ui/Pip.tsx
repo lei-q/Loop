@@ -8,6 +8,7 @@ import { SoundButton } from "./Sound";
 import { PhoneTools, TAKEOVER_HINT, useClipKeys, useDropToPhone } from "./Clip";
 import { I, Ico } from "./icons";
 import { startTeach, useTeach } from "./Teach";
+import { WaitBack } from "./WaitBack";
 
 /** 画中画 (UI_SPEC §5.12): look, take over (Loop pauses), hand back (Loop resumes). */
 export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onClose: () => void }) {
@@ -55,6 +56,7 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
       </div>
       <div className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
       <div className="ft">
+        <WaitBack phone={p} />
         <div className="say">
           {teaching ? "示范中：像平时一样在画面上做一遍，Loop 在旁边记下每一步。" : taken ? `${TAKEOVER_HINT}完成后交还。` : p.running ? `正在${p.running}` : p.next ? `接下来：${p.next}` : "空闲"}
         </div>

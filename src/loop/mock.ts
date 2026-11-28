@@ -266,7 +266,9 @@ const handlers: Record<string, (a: any) => any> = {
   loop_adb_install: () => { mockInstall(); return null; },
   loop_adb_cancel: () => { clearInterval(adbTimer); adbTimer = null; adbSt = { ...adbSt, phase: "missing", downloaded: null, total: null, failedStep: "download" }; emitAdb(); return null; },
   loop_adb_dismiss: (a: any) => { adbSt = { ...adbSt, dismissed: a.dismissed }; return null; },
-  loop_today: () => today, loop_phones: () => phones, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
+  // `?lost=A` shows a phone that dropped while work needs it (waiting for it to come back).
+  loop_phones: () => { const lost = new URLSearchParams(location.search).get("lost"); return phones.map((p: any) => ({ ...p, waitingBack: lost && p.id === lost ? { since: Date.now() - 23_000, limitSec: 90 } : null })); },
+  loop_today: () => today, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
   loop_phone_runs: () => runs, loop_trace: () => trace,
   loop_patch_set: (a: any) => { const t: any = trace.find((x: any) => x.patch?.id === a.id); if (t) t.patch = { ...t.patch, status: a.status }; return null; },
   loop_step_shot: () => "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="270" height="480"><rect width="270" height="480" fill="#eee"/><rect x="30" y="180" width="210" height="120" rx="12" fill="#fff" stroke="#bbb"/><text x="135" y="225" font-size="13" text-anchor="middle">允许“小红书”发送通知？</text><text x="135" y="275" font-size="14" text-anchor="middle" fill="#1a73e8">允许</text></svg>'),

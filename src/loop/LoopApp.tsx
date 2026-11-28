@@ -238,7 +238,7 @@ export default function LoopApp() {
             {phones.map((p, i) => {
               const need = p.needsYou > 0 || taken.includes(p.id);
               return (
-                <button key={p.id} className={`ph ${pip === p.id ? "on" : ""} ${need ? "need" : ""}`} onClick={() => ctx.pip(p.id)} title={`${p.name} · ${p.region === "cn" ? "国内" : "海外"}${p.running ? ` · 正在${p.running}` : ""}`}>
+                <button key={p.id} className={`ph ${pip === p.id ? "on" : ""} ${need ? "need" : ""} ${p.waitingBack ? "lost" : ""}`} onClick={() => ctx.pip(p.id)} title={`${p.name} · ${p.region === "cn" ? "国内" : "海外"}${p.waitingBack ? " · 断了，在等它回来" : p.running ? ` · 正在${p.running}` : ""}`}>
                   <div className="mini"><Screen serial={p.serial} thumb={3000} /></div>
                   <span className="st2" />
                   <span className="lbl"><b>{String.fromCharCode(65 + i)}</b><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span></span>
