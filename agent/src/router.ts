@@ -21,6 +21,7 @@ import type { LanguageModel } from "ai";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isTemperatureRejection, learnTemperatureRejected, rejectsTemperatureSetting, stripTemperature } from "./temperature";
 
 /** Loop's app id on the Callfans platform (source of its gateway calls). */
 export const LOOP_APP_ID = "loop";
@@ -189,8 +190,25 @@ export function stripAutoToolChoice(body: unknown): unknown {
   return body;
 }
 
-const withoutAutoToolChoice = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
-  fetch(input, init && init.body ? { ...init, body: stripAutoToolChoice(init.body) as BodyInit } : init);
+/**
+ * The fetch the AI SDK providers use: leaves out what a model would refuse. A default
+ * `tool_choice` is always left out when `autoToolChoice` is off (OpenAI-style gateways). The
+ * temperature is left out for a model that has said it takes only its default; and when one says
+ * so now (400), it is remembered and the request is sent again without it.
+ */
+function adaptedFetch(route: { provider: string; model: string }, dropAutoToolChoice: boolean): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (!init || !init.body) return fetch(input, init);
+    let body = init.body;
+    if (dropAutoToolChoice) body = stripAutoToolChoice(body) as BodyInit;
+    if (rejectsTemperatureSetting(route)) body = stripTemperature(body) as BodyInit;
+    const res = await fetch(input, { ...init, body });
+    if (res.status !== 400 || typeof body !== "string" || !body.includes("temperature")) return res;
+    if (!isTemperatureRejection(await res.clone().text().catch(() => ""))) return res;
+    learnTemperatureRejected(route);
+    return fetch(input, { ...init, body: stripTemperature(body) as BodyInit });
+  }) as typeof fetch;
+}
 
 const isSettings = (x: any): x is ModelSettings => x && typeof x === "object" && ("providers" in x || "models" in x);
 
@@ -307,6 +325,7 @@ export class Router {
         // The SDK expects the base to include /v1.
         baseURL: baseURL ? `${baseURL.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1` : undefined,
         headers,
+        fetch: adaptedFetch(route, false),
       });
       return { model: a(route.model), route };
     }
@@ -318,8 +337,7 @@ export class Router {
       headers,
       supportsStructuredOutputs: route.json === "schema",
       includeUsage: true,
-      // Bun's types add fetch.preconnect, which the SDK never calls.
-      fetch: withoutAutoToolChoice as typeof fetch,
+      fetch: adaptedFetch(route, true),
     });
     return { model: o(route.model), route };
   }
