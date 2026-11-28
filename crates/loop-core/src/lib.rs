@@ -12,6 +12,7 @@ pub mod devices;
 pub mod docx;
 pub mod errand;
 pub mod explore;
+pub mod ext_install;
 pub mod feedback;
 pub mod gateway;
 pub mod health;

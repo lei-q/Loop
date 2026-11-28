@@ -4,6 +4,7 @@ mod adb_setup;
 mod commands;
 mod engine;
 mod errand_cmds;
+mod ext_cmds;
 mod loop_cmds;
 mod memory_cmds;
 mod settings_cmds;
@@ -187,6 +188,12 @@ pub fn run() {
             loop_cmds::loop_delete_memory,
             loop_cmds::loop_add_memory,
             loop_cmds::loop_open_skills_dir,
+            ext_cmds::loop_skills_all,
+            ext_cmds::loop_skill_set_enabled,
+            ext_cmds::loop_skill_delete,
+            ext_cmds::loop_skill_install_preview,
+            ext_cmds::loop_skill_install_commit,
+            ext_cmds::loop_skill_install_cancel,
             settings_cmds::loop_set_harness,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,

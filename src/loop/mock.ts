@@ -181,6 +181,13 @@ let mockRuns: any[] = [
   { id: "u3", jobId: null, accountId: "a3", handle: "@猫与书房", phoneId: "C", skillId: "xhs.morning_check", status: "queued", held: false, manual: false, plannedAt: Date.now() - 30 * H, startedAt: null, blocked: "账号已暂停：连续 3 次失败：找不到「消息」按钮" },
 ];
 
+let mockSkills: any[] = [
+  { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/write-doc.md", enabled: true, instructions: "把用户给的想法整理成结构清楚的文档……" },
+  { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"], source: "builtin", path: "/Applications/Loop.app/skills/ai/web-search.md", enabled: true, instructions: "先搜再答，附上来源……" },
+  { id: "xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/xhs-copy.md", enabled: true, instructions: "按人设写……" },
+  { id: "review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/review.md", enabled: true, instructions: "用真实数据复盘……" },
+  { id: "user:weekly-plan", name: "周计划", description: "用户要排下周发什么、什么时候发时用：按账号最近的数据和人设，排一份下周的发布计划", icon: "◷", tools: [], source: "user", path: "/Users/me/.loop/skills/weekly-plan/SKILL.md", enabled: true, instructions: "这一轮用户要一份下周的发布计划……" },
+];
 let mockThreads = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
@@ -301,11 +308,35 @@ const handlers: Record<string, (a: any) => any> = {
     if (k === "unknown") return { support: "unknown", alwaysOn: false, levels: true, model: "my-gateway-alias", protocol: "openai" };
     return { support: "yes", alwaysOn: false, levels: true, model: "claude-haiku-5-5", protocol: "anthropic" };
   },
-  loop_chat_skills: () => [
-    { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [] },
-    { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"] },
-    { id: "xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [] },
-    { id: "review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [] } ],
+  loop_chat_skills: () => mockSkills.filter((k) => k.enabled).map(({ instructions, ...k }) => k),
+  loop_skills_all: () => mockSkills,
+  loop_skill_set_enabled: (a: any) => { const k = mockSkills.find((x) => x.id === a.id); if (k) k.enabled = a.enabled; return null; },
+  loop_skill_delete: (a: any) => {
+    if (!a.id.startsWith("user:")) throw "内置技能不能删除，可以在列表里把它关掉";
+    mockSkills = mockSkills.filter((x) => x.id !== a.id); return null;
+  },
+  // Install: the text "bad" fails, "zip"/a path with .zip shows a pack of two, anything else one skill.
+  loop_skill_install_preview: (a: any) => {
+    const v = String(a.source.value);
+    if (/bad/i.test(v)) throw "里面没有找到技能：需要一个带 SKILL.md 的文件夹，或一个开头写着 --- name / description --- 的 .md 文件";
+    const pack = /zip|github/i.test(v);
+    const mk = (id: string, name: string, icon: string, scripts: string[] = []) => ({ id, name, description: `${name}：示例技能，用来演示安装预览`, icon, tools: [], files: 1 + scripts.length, bytes: 1800, scripts, exists: mockSkills.some((x) => x.id === `user:${id}`) });
+    return {
+      token: ["mock", "stage"].join("-"),
+      skills: pack ? [mk("daily-report", "日报", "▤"), mk("topic-ideas", "选题灵感", "✧", ["run.sh"])] : [mk("my-skill", "我的技能", "◇")],
+      warnings: pack ? ["「选题灵感」带了脚本（run.sh）。Loop 不会自动运行它们，只有你在对话里明确让它用时，模型才可能读到。"] : [],
+    };
+  },
+  loop_skill_install_commit: (a: any) => {
+    const names: Record<string, [string, string]> = { "daily-report": ["日报", "▤"], "topic-ideas": ["选题灵感", "✧"], "my-skill": ["我的技能", "◇"] };
+    return a.ids.map((id: string) => {
+      const [name, icon] = names[id] ?? [id, "◇"];
+      mockSkills = mockSkills.filter((x) => x.id !== `user:${id}`);
+      mockSkills.push({ id: `user:${id}`, name, description: `${name}：示例技能，用来演示安装预览`, icon, tools: [], source: "user", path: `/Users/me/.loop/skills/${id}/SKILL.md`, enabled: true, instructions: "（示例内容）" });
+      return `user:${id}`;
+    });
+  },
+  loop_skill_install_cancel: () => null,
   loop_rename_phone: (a: any) => { const p = phones.find((x: any) => x.id === a.phoneId); if (!a.name.trim()) throw "手机名称不能为空"; if (p) p.name = a.name; return null; },
   loop_rename_account: (a: any) => { const x = accounts.find((y: any) => y.id === a.accountId); if (x) x.handle = a.handle; return null; },
   loop_footprint: (a: any) => (a.kind === "phone"

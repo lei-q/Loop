@@ -310,10 +310,10 @@ function ThinkToggle({ pref, setPref, caps }: { pref: ThinkPref; setPref: (p: Th
     <span className={`thk ${on ? "on" : ""} ${no ? "no" : ""}`}>
       <button type="button" className="btn sm gh thk-b" disabled={no} title={title} aria-pressed={on}
         onMouseDown={(e) => e.preventDefault()} onClick={() => setPref({ ...pref, on: !pref.on })}>
-        <span className="thk-dot">{on ? "◉" : "○"}</span> 思考
+        <span className="thk-dot">{on ? "◉" : "○"}</span><span className="bl"> 思考</span>
       </button>
       {on && (
-        <Dropdown size="sm" className="thk-l" value={pref.level} disabled={caps ? !caps.levels : false}
+        <Dropdown size="sm" className="thk-l pill" value={pref.level} disabled={caps ? !caps.levels : false}
           items={(Object.keys(THINK_LEVEL) as ThinkLevel[]).map((l) => ({ value: l, label: THINK_LEVEL[l], note: l === "low" ? "快、省" : l === "high" ? "慢、贵，适合复杂规划" : undefined }))}
           onChange={(v) => setPref({ ...pref, level: v as ThinkLevel })} />
       )}
@@ -525,7 +525,7 @@ function Composer({ ctx, data, input, text, send, capsTick }: {
           {pop.kind === "/" && (
             <div className="cpop-f" onMouseDown={(e) => e.preventDefault()}>
               想要自己的技能？
-              <a onClick={() => { setPop(null); ctx.go({ page: "settings" }); }}>写一个对话技能</a>（一个 .md 文件）·
+              <a onClick={() => { setPop(null); ctx.go({ page: "settings", tab: "skills" }); }}>写一个对话技能</a>（一个 .md 文件）·
               <a onClick={() => { setPop(null); ctx.go({ page: "phones" }); }}>在手机上示范一遍</a>（记成自己的手机技能）
             </div>
           )}
@@ -549,16 +549,51 @@ function Composer({ ctx, data, input, text, send, capsTick }: {
           onKeyDown={key} />
       </div>
       <div className="bt">
-        <button className="btn sm gh" title="点名手机或账号" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("@")}>@ 点名</button>
-        <button className="btn sm gh" title="给模型选技能" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("/")}>/ 技能</button>
-        <button className="btn sm gh" title="附上图片、视频或文件" onClick={attach}>📎 附件</button>
-        <ThinkToggle pref={think} setPref={updateThink} caps={caps} />
-        <span className="cdiv" />
-        <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>
-        <button className="btn sm gh" onClick={() => ctx.newTask()}>交代一件事</button>
-        <span className="sp" />
-        <button className="btn sm pri" title="发送（Enter）· Shift+Enter 换行" disabled={!text.trim() && !files.length} onClick={submit}>发送<span className="kbd">Enter</span></button>
+        <div className="bt-l">
+          <button className="btn sm gh" title="点名手机或账号" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("@")}><span className="bi">@</span><span className="bl"> 点名</span></button>
+          <button className="btn sm gh" title="给模型选技能" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("/")}><span className="bi">/</span><span className="bl"> 技能</span></button>
+          <button className="btn sm gh" title="附上图片、视频或文件" onClick={attach}><span className="bi">📎</span><span className="bl"> 附件</span></button>
+          <ThinkToggle pref={think} setPref={updateThink} caps={caps} />
+          <PlusMenu items={[
+            { label: "＋ 内容", note: "发一篇笔记", run: () => ctx.newTask(undefined, "pub") },
+            { label: "交代一件事", note: "定时或重复的任务", run: () => ctx.newTask() },
+          ]} />
+        </div>
+        <button className="btn sm pri bt-send" title="发送（Enter）· Shift+Enter 换行" disabled={!text.trim() && !files.length} onClick={submit}>发送<span className="kbd">Enter</span></button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The 「＋」 menu by the chat box: what is rarely needed (发内容, 交代一件事) lives here so the
+ * row stays short. It never takes focus from the box, same as the @ and / buttons.
+ */
+function PlusMenu({ items }: { items: { label: string; note?: string; run: () => void }[] }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div className={`dd up pm ${open ? "open" : ""}`} ref={box}>
+      <button type="button" className="btn sm gh" title="更多：发内容、交代一件事" aria-haspopup="menu" aria-expanded={open}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen(!open)}>＋<span className="bl"> 更多</span></button>
+      {open && (
+        <div className="dd-pop" role="menu">
+          {items.map((x) => (
+            <div key={x.label} role="menuitem" className="dd-it" onMouseDown={(e) => { e.preventDefault(); setOpen(false); x.run(); }}>
+              <div className="dd-l"><span>{x.label}</span></div>
+              {x.note && <div className="dd-n">{x.note}</div>}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -159,7 +159,7 @@ export function AdbCard({ onOpen }: { onOpen: () => void }) {
   const [checking, setChecking] = useState(false);
   const SRC: Record<string, string> = { loop: "Loop 安装的", custom: "你指定的", system: "系统里的" };
   return (
-    <div className="card" style={{ padding: "14px 16px", marginTop: 14 }}>
+    <div className="card set-card">
       <h4 className="h4">环境检查 · adb<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>Loop 启动时自动检查、自动安装</span></h4>
       <div className="row2">
         {s?.phase === "found" ? (

@@ -155,6 +155,11 @@ pub struct AiSkill {
     pub source: String,
     /// The file it came from.
     pub path: String,
+    /// Switched on (the picker and the model only see enabled ones).
+    pub enabled: bool,
+    /// Where it came from besides the folder: a plugin's name, empty for the user's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 /// Tools a skill may ask for, by the names it may use (Loop's, or Claude's in SKILL.md files).
@@ -189,6 +194,8 @@ pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
         instructions: body.trim_start_matches('-').trim().to_string(),
         source: "builtin".into(),
         path: String::new(),
+        enabled: true,
+        origin: String::new(),
     };
     // YAML first (multi-line descriptions, lists); a line at a time when it isn't valid YAML.
     match serde_norway::from_str::<serde_norway::Value>(head) {
@@ -269,9 +276,52 @@ pub fn ai_skills_from(skills_dir: &std::path::Path, user: Option<&std::path::Pat
     v
 }
 
-/// The chat skills, bundled and the user's.
+/// Ids the user switched off (`settings.json` → `skills.disabled`).
+pub fn disabled_skill_ids() -> Vec<String> {
+    crate::settings::load(&crate::settings::path())
+        .ok()
+        .and_then(|s| {
+            s.extra.get("skills")?.get("disabled")?.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        })
+        .unwrap_or_default()
+}
+
+/// Switch one skill on or off. Only the id is stored, so a skill that is deleted and added
+/// back keeps its switch.
+pub fn set_skill_enabled(id: &str, enabled: bool) -> Result<()> {
+    let p = crate::settings::path();
+    let mut s = crate::settings::load(&p)?;
+    let entry = s.extra.entry("skills").or_insert_with(|| json!({}));
+    let mut off: Vec<String> = entry.get("disabled").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    off.retain(|x| x != id);
+    if !enabled {
+        off.push(id.to_string());
+    }
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    entry["disabled"] = json!(off);
+    crate::settings::save(&p, &s)
+}
+
+/// All chat skills with their switch (`enabled`), for the settings page.
+pub fn ai_skills_all(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
+    let off = disabled_skill_ids();
+    let mut v = ai_skills_from(skills_dir, user_ai_dir().as_deref(), with_body);
+    for k in &mut v {
+        k.enabled = !off.contains(&k.id);
+    }
+    v
+}
+
+/// The chat skills that are switched on, bundled and the user's.
 pub fn ai_skills(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
-    ai_skills_from(skills_dir, user_ai_dir().as_deref(), with_body)
+    ai_skills_all(skills_dir, with_body).into_iter().filter(|k| k.enabled).collect()
+}
+
+/// Ids (without `user:`) of the skills in the user's folder.
+pub fn user_skill_ids() -> Vec<String> {
+    user_ai_dir().map(|d| skills_in(&d, "", "user").into_iter().map(|k| k.id).collect()).unwrap_or_default()
 }
 
 /// Make the user's skills folder, with a README and one example, the first time it is opened.
