@@ -10,12 +10,14 @@ import { generateText, isStepCount, type ModelMessage } from "ai";
 import { z } from "zod";
 import { loopTools, type Turn, webStep } from "./loop-tools";
 import { withRetry } from "./retry";
-import { type Router, cost } from "./router";
+import { type Route, type Router, cost } from "./router";
 import { COMMIT_WORDS } from "./errand";
 import { webTools } from "./web";
 import { runAgent, type HarnessTool } from "./harness";
 import { callHost, notifyHost } from "./host";
 import { type PiRoute, piRoute } from "./pi-models";
+import { claudeAdaptive, isRequestRefused, learnFromTurn, THINK_EXTRA_TOKENS, thinkingCaps, thinkingModel, type Learned, type ThinkLevel } from "./thinking";
+import { modelKey } from "./temperature";
 
 /** A chat skill picked with「/」: extra instructions, maybe tools (see skills/ai/*.md). */
 export interface AiSkill {
@@ -66,6 +68,62 @@ export interface ChatRequest {
   threadSummary?: string | null;
   /** Every chat skill not picked for this message: the model may load one (use_skill, pi only). */
   skillCatalog?: { id: string; name: string; description: string }[];
+  /** 思考: ask the model to think at this level (浅 / 中 / 深); none = switch off. */
+  thinking?: ThinkLevel | null;
+}
+
+/** What the model thought, in order, with the lookups it did in between. */
+export type ThinkingItem = { t: "think"; text: string } | { t: "step"; label: string };
+export interface ThinkingShown {
+  timeline: ThinkingItem[];
+  /** From the question to the first word of the answer. */
+  ms: number;
+}
+
+/**
+ * Collects the thinking of one turn for the user: thinking text and the steps between, in order,
+ * passed on to the stream as it comes. `show` false (switch off, the model thinks anyway): counted,
+ * not kept or shown.
+ */
+export function thinkingCollector(show: boolean, stream?: Stream, now: () => number = Date.now) {
+  const t0 = now();
+  const timeline: ThinkingItem[] = [];
+  let chars = 0;
+  let answerAt: number | null = null;
+  return {
+    think(d: string) {
+      if (!d) return;
+      chars += d.length;
+      if (!show) return;
+      const last = timeline[timeline.length - 1];
+      if (last?.t === "think") last.text += d;
+      else timeline.push({ t: "think", text: d });
+      stream?.thinking?.(d);
+    },
+    step(label: string) {
+      if (!show) return;
+      timeline.push({ t: "step", label });
+      stream?.step?.(label);
+    },
+    text(d: string, reset: boolean) {
+      if (reset) answerAt = null;
+      else if (d.trim() && answerAt === null) answerAt = now();
+    },
+    /** Start over (the turn is asked again). */
+    clear() {
+      timeline.length = 0;
+      chars = 0;
+      answerAt = null;
+    },
+    get thought() {
+      return chars > 0;
+    },
+    /** What to keep with the answer: null when nothing was thought (or it isn't shown). */
+    result(): ThinkingShown | null {
+      if (!show || !timeline.some((x) => x.t === "think")) return null;
+      return { timeline: timeline.map((x) => ({ ...x })), ms: Math.max(0, (answerAt ?? now()) - t0) };
+    },
+  };
 }
 
 const Action = z
@@ -478,27 +536,52 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
   const tools = { ...loopTools(turn, host, handle, turnContext(req)), ...web };
   const long = (req.aiSkills ?? []).length > 0;
+  // 思考 here (a PDF or a video along): not streamed, the thinking comes with each step.
+  const was = (route.thinking ?? "") as Learned;
+  let asked: ThinkLevel | null = req.thinking && thinkingCaps({ ...route, thinking: was }).support !== "no" ? req.thinking : null;
+  const thought = thinkingCollector(!!req.thinking);
+  let shown = 0;
+  const ask = (level: ThinkLevel | null) =>
+    generateText({
+      model,
+      system: buildChatSystem(req),
+      messages: buildChatMessages(req),
+      tools,
+      stopWhen: isStepCount(CHAT_STEPS),
+      temperature: 0.5,
+      maxRetries: 0,
+      maxOutputTokens: (long ? 4000 : 3000) + (level ? THINK_EXTRA_TOKENS[level] : 0),
+      ...(level ? { providerOptions: aiSdkThinking(route, level) } : {}),
+      // Web tool calls get a label like Loop's own (those add theirs when they run).
+      onStepFinish: (st: any) => {
+        for (const c of st.toolCalls ?? []) {
+          const l = webStep(c.toolName, c.input);
+          if (l && !turn.steps.includes(l)) turn.steps.push(l);
+        }
+        // This step's thinking, then the lookups it led to.
+        if (typeof st.reasoningText === "string") thought.think(st.reasoningText);
+        for (const l of turn.steps.slice(shown)) thought.step(l);
+        shown = turn.steps.length;
+        if (typeof st.text === "string" && st.text.trim()) thought.text(st.text, false);
+      },
+    } as any);
   let res;
+  let refused = false;
   try {
-    res = await withRetry(() =>
-      generateText({
-        model,
-        system: buildChatSystem(req),
-        messages: buildChatMessages(req),
-        tools,
-        stopWhen: isStepCount(CHAT_STEPS),
-        temperature: 0.5,
-        maxRetries: 0,
-        maxOutputTokens: long ? 4000 : 3000,
-        // Web tool calls get a label like Loop's own (those add theirs when they run).
-        onStepFinish: (st: any) => {
-          for (const c of st.toolCalls ?? []) {
-            const l = webStep(c.toolName, c.input);
-            if (l && !turn.steps.includes(l)) turn.steps.push(l);
-          }
-        },
-      } as any),
-    );
+    res = await withRetry(async () => {
+      try {
+        return await ask(asked);
+      } catch (e) {
+        if (asked && isRequestRefused(e) && !turn.changes.length && !turn.reports) {
+          asked = null;
+          thought.clear();
+          const r = await ask(null);
+          refused = true;
+          return r;
+        }
+        throw e;
+      }
+    });
   } catch (e) {
     throw explainMediaError(e, req);
   }
@@ -510,25 +593,55 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
     // Ran out of steps (or said nothing after its tools): still say what happened.
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
   }
-  return { ...answer, steps: turn.steps, changes: turn.changes, costCny: cost(route.price, usage), model: route.model, usage, cap };
+  const learned = learnFromTurn(modelKey(route), was, { asked, thought: thought.thought, refused, answerChars: (res.text ?? "").length });
+  return {
+    ...answer,
+    steps: turn.steps,
+    changes: turn.changes,
+    thinking: thought.result(),
+    ...(learned !== null ? { learned: { thinking: learned } } : {}),
+    costCny: cost(route.price, usage),
+    model: route.model,
+    usage,
+    cap,
+  };
 }
+
+/** The AI SDK's way to ask for thinking, per protocol (OpenAI-style gateways: reasoning_effort). */
+export function aiSdkThinking(route: Route, level: ThinkLevel): Record<string, Record<string, unknown>> {
+  if (route.protocol === "anthropic") {
+    return claudeAdaptive(route.model) === false
+      ? { anthropic: { thinking: { type: "enabled", budgetTokens: THINK_EXTRA_TOKENS[level] } } }
+      : { anthropic: { thinking: { type: "adaptive", display: "summarized" }, effort: level } };
+  }
+  return { [route.provider]: { reasoningEffort: level } };
+}
+
+/**
+ * Where streamed 对话 goes. The call is the answer text (`reset`: a new message starts, the text
+ * so far was a step); `thinking` the model's thinking; `step` a lookup Loop did (「查看 @树语 …」).
+ */
+export type Stream = ((delta: string, reset: boolean) => void) & { flush?: () => void; thinking?: (delta: string) => void; step?: (label: string) => void };
 
 /**
  * Streamed text back to Loop, a few times a second (not one line per token). `reset`: a new
  * assistant message started, what came before was a step (e.g.「我先查一下」before a tool call).
  */
-export type Stream = ((delta: string, reset: boolean) => void) & { flush?: () => void };
 
 export function streamToLoop(key?: string, send: (method: string, params: unknown) => void = notifyHost, everyMs = 80): Stream | undefined {
   if (!key) return undefined;
   let buf = "";
+  let thought = "";
   let reset = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
+    if (timer) clearTimeout(timer);
     timer = undefined;
-    if (!buf && !reset) return;
-    send("chat_delta", { key, delta: buf, reset });
+    if (!buf && !reset && !thought) return;
+    // Thinking goes first: within one message it comes before the answer.
+    send("chat_delta", thought ? { key, delta: buf, reset, thinking: thought } : { key, delta: buf, reset });
     buf = "";
+    thought = "";
     reset = false;
   };
   const push: Stream = (delta: string, r: boolean) => {
@@ -539,11 +652,17 @@ export function streamToLoop(key?: string, send: (method: string, params: unknow
     } else buf += delta;
     timer ??= setTimeout(flush, everyMs);
   };
-  // What is still waiting goes out before the answer does.
-  push.flush = () => {
-    if (timer) clearTimeout(timer);
-    flush();
+  push.thinking = (delta: string) => {
+    thought += delta;
+    timer ??= setTimeout(flush, everyMs);
   };
+  // A step goes out at once, after what came before it: the order is what the user reads.
+  push.step = (label: string) => {
+    flush();
+    send("chat_delta", { key, delta: "", reset: false, step: label });
+  };
+  // What is still waiting goes out before the answer does.
+  push.flush = () => flush();
   return push;
 }
 
@@ -579,6 +698,10 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const long = (req.aiSkills ?? []).length > 0 || catalog.length > 0;
   const route = given ?? piRoute(router, cap, long ? 4000 : 3000);
   const turn: Turn = { steps: [], changes: [] };
+  // 思考: asked only when the switch is on and the model hasn't been found unable to.
+  const was = ((route.route as { thinking?: string }).thinking ?? "") as Learned;
+  let asked: ThinkLevel | null = req.thinking && thinkingCaps({ model: route.route.model, protocol: (route.route as any).protocol ?? "openai", thinking: was }).support !== "no" ? req.thinking : null;
+  const thought = thinkingCollector(!!req.thinking, stream);
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
   let proposed: unknown = null;
   let title: string | null = null;
@@ -589,9 +712,13 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       description: t.description ?? "",
       schema: t.inputSchema,
       execute: async (args: unknown) => {
+        const n = turn.steps.length;
         const l = label?.(name, args);
         if (l && !turn.steps.includes(l)) turn.steps.push(l);
-        return t.execute(args, { toolCallId: "", messages: [] });
+        // Loop's own tools add their label as they start: it joins the thinking, in order.
+        const out = t.execute(args, { toolCallId: "", messages: [] });
+        for (const x of turn.steps.slice(n)) thought.step(x);
+        return out;
       },
     }));
   const late: HarnessTool[] = [];
@@ -647,26 +774,46 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
   const earlierSummary = req.threadSummary?.trim() ? ["", `这个话题更早聊过（摘要）：${req.threadSummary.trim()}`] : [];
   const prompt = [...contextLines(req), ...earlierSummary, "", "用户这条消息：", last?.text ?? ""].join("\n");
-  const run = () =>
+  const onText = (d: string, reset: boolean) => {
+    thought.text(d, reset);
+    stream?.(d, reset);
+  };
+  const run = (level: ThinkLevel | null) =>
     runAgent({
       system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog),
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text })),
       prompt: { role: "user", text: prompt, images },
       tools,
       lateTools: late,
-      route,
+      // Thinking: the model marked as able to (pi asks only then), with room for it.
+      route: level ? { ...route, model: thinkingModel(route.model, (route.route as any).protocol ?? "openai", route.route.model, level) } : route,
+      thinking: level ?? undefined,
       maxTurns: CHAT_STEPS,
       temperature: 0.5,
-      maxTokens: long ? 4000 : 3000,
-      onText: stream,
+      maxTokens: (long ? 4000 : 3000) + (level ? THINK_EXTRA_TOKENS[level] : 0),
+      onText,
+      onThinking: (d) => thought.think(d),
     });
   let res;
+  let refused = false;
   try {
     // A failed request is tried again only when no tool ran yet: tools may have changed things.
     res = await withRetry(async () => {
       try {
-        return await run();
+        return await run(asked);
       } catch (e) {
+        // Refused while asked to think: ask once more without. If that goes through, thinking
+        // was the cause (gateways word it every way, or not at all), and the model learns "no".
+        // Some gateways take the first request and refuse a later one, after a lookup: starting
+        // over is still safe as long as nothing was written (人设 / 记忆 / a skill started).
+        if (asked && isRequestRefused(e) && !turn.changes.length && !turn.reports) {
+          asked = null;
+          thought.clear();
+          stream?.("", true);
+          const r = await run(null);
+          refused = true;
+          return r;
+        }
         if (turn.steps.length || turn.changes.length) throw Object.assign(new Error((e as Error).message), { final: true });
         throw e;
       }
@@ -684,6 +831,18 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     answer = { ...answer, text: turn.changes.length ? `改好了：${turn.changes.map((c) => c.label).join("；")}。` : "抱歉，这次我没理清楚该怎么回答。换个说法、或者说得具体一点再问我一次？" };
   }
   const usage = res.usage;
-  return { ...answer, steps: turn.steps, changes: turn.changes, costCny: cost(route.route.price, usage), model: route.route.model, usage, cap, harness: "pi" as const };
+  const learned = learnFromTurn(modelKey(route.route), was, { asked, thought: thought.thought, refused, answerChars: res.text.length });
+  return {
+    ...answer,
+    steps: turn.steps,
+    changes: turn.changes,
+    thinking: thought.result(),
+    ...(learned !== null ? { learned: { thinking: learned } } : {}),
+    costCny: cost(route.route.price, usage),
+    model: route.route.model,
+    usage,
+    cap,
+    harness: "pi" as const,
+  };
 }
 

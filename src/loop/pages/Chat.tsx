@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { ago, AiSkill, ChatAction, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { ago, AiSkill, ChatAction, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
 import { Sheet } from "../ui/Sheet";
+import { Dropdown } from "../ui/Dropdown";
 import { MEM_KIND, MemorySheet } from "../ui/MemorySheet";
-import { ask, AskOpts, clearError, pendingIn, reload, select, setChatVisible, setDraft, TODAY, useChat } from "./chatStore";
+import { ask, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
 
 /**
  * 对话 (prototype `#v-chat`): threads on the left (「今日」pinned, then your topics), the
@@ -143,7 +144,9 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
               <span className="who">{m.role === "user" ? "你" : <Logo size={16} />}</span>
               <div className="bb">
                 {m.role === "user" && <MetaChips meta={m.meta} />}
-                {m.role === "loop" && m.steps && m.steps.length > 0 && <Steps steps={m.steps} />}
+                {m.role === "loop" && (m.thinking?.timeline?.length
+                  ? <ThinkingBlock timeline={m.thinking.timeline} ms={m.thinking.ms} />
+                  : m.steps && m.steps.length > 0 && <Steps steps={m.steps} />)}
                 {m.role === "user" ? m.text.split("\n").map((l, i) => <p key={i} style={{ margin: "0 0 6px" }}><Mentioned text={l} names={m.meta?.mentions ?? []} /></p>) : <Markdown text={m.text} names={atNames} />}
                 {m.role === "loop" && <DocActions ctx={ctx} text={m.text} />}
                 {m.role === "loop" && m.changes && m.changes.length > 0 && <Changes ctx={ctx} m={m} onUndone={() => reload(sel)} />}
@@ -163,12 +166,15 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
             // list. Inside a wrapper it stood left while Loop was still answering.
             <Fragment key={p.at}>
               {!saved(p) && <div className="msg u"><span className="who">你</span><div className="bb"><MetaChips meta={p.meta ?? null} />{p.text && <p style={{ margin: 0 }}><Mentioned text={p.text} names={p.meta?.mentions ?? []} /></p>}</div></div>}
-              <div className="msg a"><span className="who"><Logo size={16} /></span><div className="bb">{p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : <span className="typing"><i /><i /><i /></span>}</div></div>
+              <div className="msg a"><span className="who"><Logo size={16} /></span><div className="bb">
+                {(p.thinking || (p.timeline?.length ?? 0) > 0) && <LiveThinking p={p} />}
+                {p.stream?.trim() ? <Markdown text={p.stream} names={atNames} /> : !(p.timeline?.length) && <span className="typing"><i /><i /><i /></span>}
+              </div></div>
             </Fragment>
           ))}
         </div>
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}</div>
-        <Composer ctx={ctx} data={data} input={input} text={text} send={send} />
+        <Composer ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
       </div>
 
       <ContextPanel ctx={ctx} data={data} tick={`${sel}-${msgs.length}`} />
@@ -243,6 +249,78 @@ function Steps({ steps }: { steps: string[] }) {
   );
 }
 
+const secs = (ms: number) => Math.max(1, Math.round(ms / 1000));
+
+/**
+ * 思考: what Loop thought, with the lookups in between, in order. Folded to「已思考 N 秒」unless
+ * opened; while Loop is still thinking (`live`) it is open, with a running count.
+ */
+export function ThinkingBlock({ timeline, ms, live, open: given }: { timeline: ThinkingItem[]; ms?: number; live?: boolean; open?: boolean }) {
+  const [mine, setMine] = useState<boolean | null>(null);
+  const open = mine ?? given ?? false;
+  const body = useRef<HTMLDivElement>(null);
+  // While it thinks, keep the newest line in view.
+  useEffect(() => { if (live && open && body.current) body.current.scrollTop = body.current.scrollHeight; }, [timeline, live, open]);
+  const head = live ? `思考中… ${secs(ms ?? 0)} 秒` : `已思考 ${secs(ms ?? 0)} 秒`;
+  return (
+    <div className={`think ${open ? "open" : ""} ${live ? "live" : ""}`}>
+      <button type="button" className="think-h" onClick={() => setMine(!open)} title={open ? "收起" : "展开"}>
+        <span className="think-car">{open ? "▾" : "▸"}</span>{live && <span className="think-dot">✻</span>}{head}
+      </button>
+      {open && (
+        <div className="think-b" ref={body}>
+          {timeline.length === 0 && <div className="think-e">还在想，没有可显示的内容…</div>}
+          {timeline.map((x, i) => (x.t === "think"
+            ? <div key={i} className="think-t">{x.text.trim()}</div>
+            : <div key={i} className="think-s">⌕ {x.label}</div>))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A question still being answered: open while Loop thinks, folded once the answer starts. */
+function LiveThinking({ p }: { p: Pending }) {
+  const answering = !!p.stream?.trim();
+  const [now, setNow] = useState(Date.now());
+  const [doneAt, setDoneAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (answering) { setDoneAt((d) => d ?? Date.now()); return; }
+    setDoneAt(null);
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [answering]);
+  const ms = (doneAt ?? now) - p.at;
+  return <ThinkingBlock key={answering ? "folded" : "live"} timeline={p.timeline ?? []} ms={ms} live={!answering} open={!answering} />;
+}
+
+/**
+ * The 思考 switch by the chat box: on / off and 浅 / 中 / 深, remembered for every topic. What the
+ * 对话's model can do decides how it shows: unable → greyed with why; always thinks → off only hides.
+ */
+function ThinkToggle({ pref, setPref, caps }: { pref: ThinkPref; setPref: (p: ThinkPref) => void; caps: ThinkingCaps | null }) {
+  const no = caps?.support === "no";
+  const on = pref.on && !no;
+  const title = no
+    ? caps?.reason ?? "当前对话模型不支持思考"
+    : caps?.alwaysOn
+      ? `${caps.model} 总会思考：打开时显示它想了什么，关掉只是不显示`
+      : on ? "思考已打开：回答前先想一想，过程显示在回复上方（更慢、更费一些）" : "打开后，回答前先想一想，过程显示在回复上方（更慢、更费一些）";
+  return (
+    <span className={`thk ${on ? "on" : ""} ${no ? "no" : ""}`}>
+      <button type="button" className="btn sm gh thk-b" disabled={no} title={title} aria-pressed={on}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => setPref({ ...pref, on: !pref.on })}>
+        <span className="thk-dot">{on ? "◉" : "○"}</span> 思考
+      </button>
+      {on && (
+        <Dropdown size="sm" className="thk-l" value={pref.level} disabled={caps ? !caps.levels : false}
+          items={(Object.keys(THINK_LEVEL) as ThinkLevel[]).map((l) => ({ value: l, label: THINK_LEVEL[l], note: l === "low" ? "快、省" : l === "high" ? "慢、贵，适合复杂规划" : undefined }))}
+          onChange={(v) => setPref({ ...pref, level: v as ThinkLevel })} />
+      )}
+    </span>
+  );
+}
+
 const FIELDS: [string, string][] = [["name", "名字"], ["voice", "一句话性格"], ["rules", "底线"], ["goal", "目标"], ["bio", "人物背景"]];
 const show = (v: any) => (Array.isArray(v) ? v.join("；") : String(v ?? "")).trim();
 
@@ -313,15 +391,22 @@ type Cand = { key: string; label: string; sub: string; icon: string; pick: () =>
  * 「/」 picks a skill for the model (写文档, 网页搜索 …, from skills/ai), 📎 attaches local images,
  * videos and files. Enter sends, Shift+Enter is a new line.
  */
-function Composer({ ctx, data, input, text, send }: {
+function Composer({ ctx, data, input, text, send, capsTick }: {
   ctx: Ctx; data: TodayView | null; input: React.RefObject<HTMLTextAreaElement | null>; text: string;
   send: (t: string, opts: AskOpts) => Promise<string | null>;
+  /** Changes when what the model can do may have (settings, an answer that taught something). */
+  capsTick: string;
 }) {
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [skills, setSkills] = useState<AiSkill[]>([]);
   const [files, setFiles] = useState<string[]>([]);
   const [all, setAll] = useState<AiSkill[]>([]);
   const [pop, setPop] = useState<Pop | null>(null);
+  // 思考: the switch (remembered) and what the 对话's model can do, asked again as things change.
+  const [think, setThink] = useState<ThinkPref>(thinkPref);
+  const [caps, setCaps] = useState<ThinkingCaps | null>(null);
+  const updateThink = (p: ThinkPref) => { setThink(p); setThinkPref(p); };
+  useEffect(() => { loop.chatThinking().then(setCaps).catch(() => setCaps(null)); }, [capsTick]);
   const alive = useRef(true);
   const hl = useRef<HTMLDivElement>(null);
   // The popup closes shortly after the box loses focus (so a click on an item still lands). A
@@ -406,7 +491,8 @@ function Composer({ ctx, data, input, text, send }: {
     const kept = inText(text);
     const sent = { mentions: kept, skills, files };
     setMentions([]); setSkills([]); setFiles([]); setPop(null);
-    send(text, { mentions: kept, skills: skills.map((k) => ({ id: k.id, name: k.name })), files }).then((r) => {
+    const thinking = think.on && caps?.support !== "no" ? think.level : null;
+    send(text, { mentions: kept, skills: skills.map((k) => ({ id: k.id, name: k.name })), files, thinking }).then((r) => {
       // Failed: the text comes back (chatStore), bring back what went with it.
       if (r === null && alive.current) { setMentions(sent.mentions); setSkills(sent.skills); setFiles(sent.files); }
     });
@@ -466,6 +552,7 @@ function Composer({ ctx, data, input, text, send }: {
         <button className="btn sm gh" title="点名手机或账号" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("@")}>@ 点名</button>
         <button className="btn sm gh" title="给模型选技能" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("/")}>/ 技能</button>
         <button className="btn sm gh" title="附上图片、视频或文件" onClick={attach}>📎 附件</button>
+        <ThinkToggle pref={think} setPref={updateThink} caps={caps} />
         <span className="cdiv" />
         <button className="btn sm gh" onClick={() => ctx.newTask(undefined, "pub")}>＋ 内容</button>
         <button className="btn sm gh" onClick={() => ctx.newTask()}>交代一件事</button>

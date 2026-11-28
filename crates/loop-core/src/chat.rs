@@ -37,26 +37,34 @@ pub struct MessageView {
     pub changes: Value,
     /// On Loop's: what it looked up / did on the way, one short label each (查看 @树语 的人设…).
     pub steps: Value,
+    /// On Loop's, when 思考 was on: `{ timeline: [{t:"think",text}|{t:"step",label}], ms }`.
+    pub thinking: Value,
     pub at: i64,
 }
 
-/// Loop's message column: `{action, changes, steps}`, or (older rows) the action itself.
-fn split_loop_refs(refs: Value) -> (Value, Value, Value) {
-    let new_form = refs.is_object() && refs.get("kind").is_none() && (refs.get("changes").is_some() || refs.get("steps").is_some() || refs.get("action").is_some());
+/// Loop's message column: `{action, changes, steps, thinking}`, or (older rows) the action itself.
+fn split_loop_refs(refs: Value) -> (Value, Value, Value, Value) {
+    let new_form = refs.is_object()
+        && refs.get("kind").is_none()
+        && ["changes", "steps", "action", "thinking"].iter().any(|k| refs.get(*k).is_some());
     if new_form {
         let g = |k: &str| refs.get(k).cloned().unwrap_or(Value::Null);
-        (g("action"), g("changes"), g("steps"))
+        (g("action"), g("changes"), g("steps"), g("thinking"))
     } else {
-        (refs, Value::Null, Value::Null)
+        (refs, Value::Null, Value::Null, Value::Null)
     }
 }
 
-/// What Loop's answer carries besides its text.
-pub fn loop_refs(action: &Value, changes: &[crate::assistant::Change], steps: &[String]) -> Value {
-    if changes.is_empty() && steps.is_empty() {
+/// What Loop's answer carries besides its text. `thinking`: what it thought (思考 on), or null.
+pub fn loop_refs(action: &Value, changes: &[crate::assistant::Change], steps: &[String], thinking: &Value) -> Value {
+    if changes.is_empty() && steps.is_empty() && thinking.is_null() {
         return action.clone();
     }
-    json!({ "action": action, "changes": changes, "steps": steps })
+    let mut v = json!({ "action": action, "changes": changes, "steps": steps });
+    if !thinking.is_null() {
+        v["thinking"] = thinking.clone();
+    }
+    v
 }
 
 pub fn threads(store: &Store) -> Result<Vec<ThreadView>> {
@@ -88,13 +96,13 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
         let role: String = r.get(1)?;
         let refs: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(Value::Null);
         // The same column holds Loop's proposed action, or the user's attachments ({"meta": …}).
-        let (action, meta, changes, steps) = if role == "user" {
-            (Value::Null, refs.get("meta").cloned().unwrap_or(Value::Null), Value::Null, Value::Null)
+        let (action, meta, changes, steps, thinking) = if role == "user" {
+            (Value::Null, refs.get("meta").cloned().unwrap_or(Value::Null), Value::Null, Value::Null, Value::Null)
         } else {
-            let (a, c, st) = split_loop_refs(refs);
-            (a, Value::Null, c, st)
+            let (a, c, st, th) = split_loop_refs(refs);
+            (a, Value::Null, c, st, th)
         };
-        Ok(MessageView { id: r.get(0)?, role, text: r.get(2)?, action, meta, changes, steps, at: r.get(4)? })
+        Ok(MessageView { id: r.get(0)?, role, text: r.get(2)?, action, meta, changes, steps, thinking, at: r.get(4)? })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -480,7 +488,7 @@ mod tests {
         let c: crate::assistant::Change = serde_json::from_value(r["change"].clone()).unwrap();
         let t = new_thread(&s, "x", &[]).unwrap();
         let action = json!({"kind":"assign","label":"交给 Loop","skillId":"xhs.warmup","accountId":"a1"});
-        let m = add_message(&s, &t, "loop", "改好了", &loop_refs(&action, &[c], &["查看 @树语 的人设".into()])).unwrap();
+        let m = add_message(&s, &t, "loop", "改好了", &loop_refs(&action, &[c], &["查看 @树语 的人设".into()], &Value::Null)).unwrap();
         let v = &messages(&s, &t).unwrap()[0];
         assert_eq!(v.action["kind"], "assign");
         assert_eq!(v.changes[0]["label"], "更新了 @树语 的人物背景");
@@ -492,7 +500,29 @@ mod tests {
         assert_eq!(messages(&s, &t).unwrap()[0].changes[0]["undone"], true);
         assert!(undo_change(&s, &m, 0).is_err(), "only once");
         // Without changes or steps the column stays the plain action (older rows look the same).
-        assert_eq!(loop_refs(&action, &[], &[]), action);
+        assert_eq!(loop_refs(&action, &[], &[], &Value::Null), action);
+    }
+
+    #[test]
+    fn what_loop_thought_is_kept_with_the_answer() {
+        let s = Store::memory().unwrap();
+        let t = new_thread(&s, "x", &[]).unwrap();
+        let thinking = json!({ "timeline": [{ "t": "think", "text": "先看数据" }, { "t": "step", "label": "查看 @树语" }, { "t": "think", "text": "早餐店那条更好" }], "ms": 12000 });
+        // Thinking alone (no changes, no steps, no button) still makes the new form.
+        let m = add_message(&s, &t, "loop", "我的判断：…", &loop_refs(&Value::Null, &[], &[], &thinking)).unwrap();
+        let v = &messages(&s, &t).unwrap()[0];
+        assert_eq!(v.thinking, thinking);
+        assert!(v.action.is_null());
+        // A button pressed later keeps the thinking.
+        let with_button = add_message(&s, &t, "loop", "点下面", &loop_refs(&json!({"kind":"open","page":"today","label":"去"}), &[], &[], &thinking)).unwrap();
+        action_done(&s, &with_button).unwrap();
+        let w = messages(&s, &t).unwrap().into_iter().find(|x| x.id == with_button).unwrap();
+        assert_eq!((w.action["done"].clone(), w.thinking["ms"].clone()), (json!(true), json!(12000)));
+        // Older rows (the plain action) have none.
+        s.conn().execute("UPDATE message SET refs=?2 WHERE id=?1", params![m, json!({"kind":"open","page":"today"}).to_string()]).unwrap();
+        let old = messages(&s, &t).unwrap().into_iter().find(|x| x.id == m).unwrap();
+        assert!(old.thinking.is_null());
+        assert_eq!(old.action["kind"], "open");
     }
 
     #[test]

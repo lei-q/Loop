@@ -134,7 +134,10 @@ pub fn loop_save_model(state: State<'_, AppState>, cap: String, route: Route, pr
             ..old
         },
     );
-    s.models.insert(cap, Route { model: route.model.trim().into(), ..route });
+    // What the 对话 learned about thinking holds for the same model only.
+    let same = s.models.get(&cap).is_some_and(|o| o.provider == route.provider && o.model == route.model.trim() && o.protocol == route.protocol);
+    let thinking = if same { s.models.get(&cap).map(|o| o.thinking.clone()).unwrap_or_default() } else { String::new() };
+    s.models.insert(cap, Route { model: route.model.trim().into(), thinking, ..route });
     settings::save(&path, &s).map_err(e)?;
     Ok(view(&s, &path))
 }

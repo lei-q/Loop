@@ -50,6 +50,14 @@ export interface RunOptions {
   lateTools?: HarnessTool[];
   /** Streamed answer text: `reset` when a new assistant message starts (the old text was a step). */
   onText?: (delta: string, reset: boolean) => void;
+  /**
+   * Ask the model to think, at this level (none = don't ask). `route.model` must already be the
+   * thinking one (thinking.ts `thinkingModel`): pi only sends a thinking request for a model
+   * marked as reasoning.
+   */
+  thinking?: "low" | "medium" | "high";
+  /** Streamed thinking text. Some models think unasked: this gets theirs too. */
+  onThinking?: (delta: string) => void;
   signal?: AbortSignal;
 }
 
@@ -232,7 +240,7 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
     initialState: {
       systemPrompt: o.system,
       model: route.model,
-      thinkingLevel: "off",
+      thinkingLevel: o.thinking ?? "off",
       tools: o.tools.map((t) => toAgentTool(t, answered)),
       messages: o.history.map((m) => (m.role === "user" ? userMessage(m) : assistantMessage(m, route))),
     },
@@ -260,6 +268,7 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
   agent.subscribe((ev) => {
     if (ev.type === "message_start" && ev.message.role === "assistant") o.onText?.("", true);
     else if (ev.type === "message_update" && ev.assistantMessageEvent.type === "text_delta") o.onText?.(ev.assistantMessageEvent.delta, false);
+    else if (ev.type === "message_update" && ev.assistantMessageEvent.type === "thinking_delta") o.onThinking?.(ev.assistantMessageEvent.delta);
     else if (ev.type === "tool_execution_start") toolCalls.push({ name: ev.toolName, args: ev.args });
     else if (ev.type === "message_end" && ev.message.role === "assistant") {
       said.push(ev.message as AssistantMessage);
