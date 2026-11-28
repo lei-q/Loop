@@ -685,7 +685,8 @@ mod tests {
         write(&h.join(".claude/settings.json"), r#"{"model":"x","hooks":{"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"prettier --write"}]}]}}"#);
         let pdir = h.join(".claude/plugins/cache/mk/notes-kit/1.2.0");
         make_plugin(&pdir);
-        write(&h.join(".claude/plugins/installed_plugins.json"), &format!(r#"{{"version":2,"plugins":{{"notes-kit@mk":[{{"scope":"user","installPath":"{}"}}]}}}}"#, pdir.display()));
+        // Built as JSON, not pasted into text: a Windows path has backslashes that would need escaping.
+        write(&h.join(".claude/plugins/installed_plugins.json"), &json!({ "version": 2, "plugins": { "notes-kit@mk": [{ "scope": "user", "installPath": pdir.to_string_lossy() }] } }).to_string());
         let before = std::fs::read_to_string(h.join(".claude.json")).unwrap();
         let sc = scan_claude(&h, &sp);
         assert!(sc.found);
