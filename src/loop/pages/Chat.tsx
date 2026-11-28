@@ -7,6 +7,7 @@ import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
 import { Sheet } from "../ui/Sheet";
 import { Dropdown } from "../ui/Dropdown";
+import { WaitBack } from "../ui/WaitBack";
 import { MEM_KIND, MemorySheet } from "../ui/MemorySheet";
 import { ask, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
 
@@ -665,6 +666,7 @@ function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageVi
                 {live && errand.status === "running" && <span className="typing"><i /><i /><i /></span>}
               </div>
             )}
+            {live && <WaitBack phone={phone} />}
             {errand.error && errand.status !== "done" && <p className="task-err">{errand.error}</p>}
             <div className="acts">
               {live && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}

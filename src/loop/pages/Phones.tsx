@@ -190,7 +190,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
   };
   useEffect(() => { setInfo(null); loadInfo(); }, [p?.id]);
   const groups = (["cn", "gl"] as const).map((r) => [r, ctx.phones.filter((v) => v.region === r)] as const).filter(([, xs]) => xs.length);
-  const status = !p ? "" : teaching ? "示范中 · Loop 在看着学" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
+  const status = !p ? "" : p.waitingBack ? "手机断了 · 在等它回来" : teaching ? "示范中 · Loop 在看着学" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
   return (
     <div className="pv">
       <div className="pv-list">

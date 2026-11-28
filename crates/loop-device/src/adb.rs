@@ -140,6 +140,48 @@ pub fn wait_back_limit() -> std::time::Duration {
     std::time::Duration::from_millis(WAIT_BACK_MS.load(std::sync::atomic::Ordering::SeqCst))
 }
 
+/// Phones that work is waiting for right now: serial → when the wait began (ms since the epoch).
+/// The UI shows "手机断了，在等它回来" from this, so a wait is never silent.
+static WAITING: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// When the wait for `serial` began (ms since the epoch), if work is waiting for it.
+pub fn waiting_since(serial: &str) -> Option<u64> {
+    WAITING.lock().unwrap().iter().find(|(s, _)| s == serial).map(|(_, t)| *t)
+}
+
+/// Serials being waited for (to notice when that changes).
+pub fn waiting_serials() -> Vec<String> {
+    let mut v: Vec<String> = WAITING.lock().unwrap().iter().map(|(s, _)| s.clone()).collect();
+    v.sort();
+    v
+}
+
+/// Marks a phone as waited for until dropped, whichever way the wait ends. Several jobs waiting for
+/// one phone count once; the first one's start time is kept until the last is done.
+struct WaitMark(String);
+
+impl WaitMark {
+    fn new(serial: &str) -> Self {
+        let mut w = WAITING.lock().unwrap();
+        // One entry per waiter: the oldest start time shows.
+        w.push((serial.to_string(), epoch_ms()));
+        WaitMark(serial.to_string())
+    }
+}
+
+impl Drop for WaitMark {
+    fn drop(&mut self) {
+        let mut w = WAITING.lock().unwrap();
+        if let Some(i) = w.iter().position(|(s, _)| *s == self.0) {
+            w.remove(i);
+        }
+    }
+}
+
 /// Wait for a phone that went away to answer again, reconnecting a network one (`host:port`)
 /// meanwhile. True when it is back within [`wait_back_limit`].
 pub async fn wait_back(serial: &str) -> bool {
@@ -147,6 +189,7 @@ pub async fn wait_back(serial: &str) -> bool {
     if limit.is_zero() {
         return false;
     }
+    let _mark = WaitMark::new(serial);
     log::info!("phone {serial} went away, waiting up to {}s for it", limit.as_secs());
     let until = std::time::Instant::now() + limit;
     loop {
@@ -256,6 +299,28 @@ pub async fn enable_wifi(serial: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_phone_waited_for_is_marked_until_the_wait_is_over() {
+        // Names no other test uses: the registry is shared by the whole process.
+        let (a, b) = ("test-wait-a:1", "test-wait-b:2");
+        assert!(super::waiting_since(a).is_none());
+        let m1 = super::WaitMark::new(a);
+        let t1 = super::waiting_since(a).expect("waiting");
+        assert!(t1 > 1_600_000_000_000, "a time in ms since the epoch");
+        // A second job waiting for the same phone doesn't move the start time, and the mark stays until the last one is done.
+        let m2 = super::WaitMark::new(a);
+        let m3 = super::WaitMark::new(b);
+        assert_eq!(super::waiting_since(a), Some(t1));
+        assert!(super::waiting_serials().contains(&b.to_string()));
+        drop(m1);
+        assert!(super::waiting_since(a).is_some());
+        drop(m2);
+        assert!(super::waiting_since(a).is_none());
+        assert!(super::waiting_since(b).is_some());
+        drop(m3);
+        assert!(!super::waiting_serials().iter().any(|s| s.starts_with("test-wait-")));
+    }
+
     #[test]
     fn tells_a_phone_that_went_away_from_a_wrong_command() {
         for lost in [

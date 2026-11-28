@@ -15,6 +15,8 @@ export interface PhoneView {
   cloud?: string | null;
   /** 投屏清晰度 hd / sd / smooth */
   quality?: string;
+  /** Work is waiting for this phone to come back (it dropped): since when (ms) and how long it waits at most. */
+  waitingBack?: { since: number; limitSec: number } | null;
 }
 /** A memory (any scope): 关于你、Loop 的经验、账号的…; status pending = Loop's guess waiting for a yes. */
 export interface Mem {
