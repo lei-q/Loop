@@ -198,6 +198,27 @@ let mockAudit: any[] = [
   { ts: Date.now() - 45_000, thread: "t1", scope: "chat", source: "mcp:filesystem", tool: "write_file", level: "exec", argsHash: "1b7d0c2e8a9f4433", argsPreview: '{"path":"/Users/me/Documents/下周计划.md","content":"# 下周发布计划…"}', decision: "allow-once", ms: 66, isError: false, resultBytes: 24, note: "" },
   { ts: Date.now() - 20_000, thread: "t1", scope: "chat", source: "mcp:filesystem", tool: "edit_file", level: "exec", argsHash: "c4e51a0b77d29988", argsPreview: '{"path":"/etc/hosts","edits":[…]}', decision: "deny", ms: null, isError: false, resultBytes: null, note: "" },
 ];
+let mockPlugins: any[] = [
+  { id: "notes-kit", name: "notes-kit", version: "1.2.0", description: "笔记小工具：总结笔记、按标签整理，并检查写入类调用", dir: "/Users/me/.loop/plugins/notes-kit",
+    skills: [{ id: "summarize", name: "总结", description: "用户要总结笔记时用" }],
+    mcp: [{ name: "notes-kit_db", commandLine: "/Users/me/.loop/plugins/notes-kit/bin/serve --root /Users/me/.loop/plugins/notes-kit/data" }],
+    hooks: [{ id: "notes-kit:PreToolUse-1", event: "PreToolUse", matcher: "mcp__notes-kit_db__.*", command: "/Users/me/.loop/plugins/notes-kit/check.sh", timeout: 5, enabled: true, origin: "notes-kit", approvedAt: null }],
+    skippedHooks: 1, enabled: true, chat: true, errand: false, approvedAt: null, needsApproval: true },
+  { id: "writing-pack", name: "writing-pack", version: "0.3.0", description: "写作技能包：标题、开头、结尾各一个技能", dir: "/Users/me/.loop/plugins/writing-pack",
+    skills: [{ id: "title", name: "起标题", description: "给笔记起 5 个标题" }, { id: "intro", name: "写开头", description: "写三个版本的开头" }],
+    mcp: [], hooks: [], skippedHooks: 0, enabled: false, chat: true, errand: false, approvedAt: 1795000000000, needsApproval: false },
+];
+let mockHooks: any[] = [
+  { id: "hk_1", event: "PreToolUse", matcher: "mcp__filesystem__(write|edit).*", command: "echo '不允许改文件' >&2; exit 2", timeout: 10, enabled: true, origin: "", approvedAt: 1795000000000 },
+  { id: "hk_2", event: "Stop", matcher: "", command: "cat >> ~/loop-answers.jsonl", timeout: 60, enabled: false, origin: "", approvedAt: null },
+];
+let mockClaude: any = {
+  found: true,
+  skills: [{ id: "pdf-notes", name: "PDF 笔记", detail: "整理 PDF 成要点", exists: false }, { id: "weekly-plan", name: "周计划", detail: "排下周发布计划", exists: true }],
+  mcp: [{ id: "everything", name: "everything", detail: "npx -y @modelcontextprotocol/server-everything", exists: false }],
+  hooks: [{ id: "claude:PostToolUse-1", name: "PostToolUse", detail: "PostToolUse（Edit） → prettier --write", exists: false }],
+  plugins: [{ id: "frontend-kit", name: "frontend-kit", detail: "3 个技能 · 0 个 MCP · 1 个 hook", exists: false }],
+};
 let mockThreads = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
@@ -329,6 +350,14 @@ const handlers: Record<string, (a: any) => any> = {
   loop_skill_install_preview: (a: any) => {
     const v = String(a.source.value);
     if (/bad/i.test(v)) throw "里面没有找到技能：需要一个带 SKILL.md 的文件夹，或一个开头写着 --- name / description --- 的 .md 文件";
+    const mk0 = (id: string, name: string, icon: string) => ({ id, name, description: `${name}：示例技能`, icon, tools: [], files: 1, bytes: 900, scripts: [], exists: false });
+    if (/plugin/i.test(v)) return {
+      token: ["mock", "stage"].join("-"), skills: [mk0("loose", "游离的技能", "◇")], pluginExists: mockPlugins.some((x) => x.id === "kit-new"),
+      plugin: { id: "kit-new", name: "kit-new", version: "0.1.0", description: "刚装上的示例插件：一个技能、一个 MCP、一个 hook", dir: "", skills: [{ id: "a", name: "示例技能", description: "演示" }],
+        mcp: [{ name: "kit-new_db", commandLine: "npx -y @example/kit-new-server --data ~/kit" }], hooks: [{ id: "kit-new:Stop-1", event: "Stop", matcher: "", command: "echo done", timeout: 60, enabled: true, origin: "kit-new", approvedAt: null }],
+        skippedHooks: 1, enabled: false, chat: true, errand: false, approvedAt: null, needsApproval: true },
+      warnings: ["插件「kit-new」带了要在你电脑上运行的程序（1 个 MCP、1 个 hook）。装好后它们不会自动运行，要你在「插件」页看过命令、点允许才会启动。"],
+    };
     const pack = /zip|github/i.test(v);
     const mk = (id: string, name: string, icon: string, scripts: string[] = []) => ({ id, name, description: `${name}：示例技能，用来演示安装预览`, icon, tools: [], files: 1 + scripts.length, bytes: 1800, scripts, exists: mockSkills.some((x) => x.id === `user:${id}`) });
     return {
@@ -393,6 +422,38 @@ const handlers: Record<string, (a: any) => any> = {
   loop_permission_remove: (a: any) => { mockAlways = mockAlways.filter((x) => !(x.server === a.server && x.tool === a.tool)); return null; },
   loop_audit_tail: () => mockAudit,
   loop_audit_clear: () => { mockAudit = []; return null; },
+  loop_plugins_list: () => mockPlugins,
+  loop_plugin_install_commit: (a: any) => {
+    const p = { id: "kit-new", name: "kit-new", version: "0.1.0", description: "刚装上的示例插件", dir: "/Users/me/.loop/plugins/kit-new", skills: [{ id: "a", name: "示例技能", description: "演示" }], mcp: [], hooks: [], skippedHooks: 0, enabled: true, chat: true, errand: false, approvedAt: Date.now(), needsApproval: false };
+    if (mockPlugins.some((x) => x.id === p.id) && !a.overwrite) throw "已经装了同名插件「kit-new」。要覆盖请勾选「覆盖」";
+    mockPlugins = mockPlugins.filter((x) => x.id !== p.id); mockPlugins.push(p); return p;
+  },
+  loop_plugin_set_enabled: (a: any) => { const p = mockPlugins.find((x) => x.id === a.id); if (p) p.enabled = a.enabled; return null; },
+  loop_plugin_set_chat: (a: any) => { const p = mockPlugins.find((x) => x.id === a.id); if (p) p.chat = a.on; return null; },
+  loop_plugin_approve: (a: any) => { const p = mockPlugins.find((x) => x.id === a.id); if (p) { p.approvedAt = Date.now(); p.hooks.forEach((h: any) => { h.approvedAt = p.approvedAt; }); } return null; },
+  loop_plugin_remove: (a: any) => { mockPlugins = mockPlugins.filter((x) => x.id !== a.id); return null; },
+  loop_hooks_list: () => ({ hooks: mockHooks, pluginHooks: mockPlugins.filter((p) => p.enabled).flatMap((p) => p.hooks), events: ["PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "Notification"], harness: new URLSearchParams(location.search).get("harness") === "old" ? "ai-sdk" : "pi" }),
+  loop_hook_save: (a: any) => {
+    const h = a.hook;
+    if (!h.command.trim()) throw "要填一条命令";
+    if (h.matcher === "(") throw "「匹配的工具」不是有效的正则：unclosed group";
+    const old = mockHooks.find((x) => x.id === h.id);
+    const id = h.id || `hk_${mockHooks.length + 10}`;
+    const v = { ...h, id, origin: "", approvedAt: a.approve ? Date.now() : old && old.command === h.command ? old.approvedAt : null };
+    mockHooks = old ? mockHooks.map((x) => (x.id === id ? v : x)) : [...mockHooks, v];
+    return id;
+  },
+  loop_hook_remove: (a: any) => { mockHooks = mockHooks.filter((x) => x.id !== a.id); return null; },
+  loop_hook_set_enabled: (a: any) => { const h = mockHooks.find((x) => x.id === a.id); if (h) h.enabled = a.enabled; return null; },
+  loop_hook_approve: (a: any) => { const h = mockHooks.find((x) => x.id === a.id); if (h) h.approvedAt = Date.now(); return null; },
+  loop_import_scan: () => mockClaude,
+  loop_import_commit: (a: any) => {
+    const done: string[] = [], failed: any[] = [];
+    for (const p of a.picks) { if (p.id === "everything") failed.push({ kind: p.kind, id: p.id, error: "名字只能用字母、数字、- 和 _（示例：失败也会逐项报告）" }); else done.push(`${p.kind}:${p.id}`); }
+    const key: Record<string, string> = { skill: "skills", mcp: "mcp", hook: "hooks", plugin: "plugins" };
+    for (const d of done) { const [k, id] = d.split(":"); const it = mockClaude[key[k]].find((x: any) => x.id === id); if (it) it.exists = true; }
+    return { done, failed };
+  },
   loop_rename_phone: (a: any) => { const p = phones.find((x: any) => x.id === a.phoneId); if (!a.name.trim()) throw "手机名称不能为空"; if (p) p.name = a.name; return null; },
   loop_rename_account: (a: any) => { const x = accounts.find((y: any) => y.id === a.accountId); if (x) x.handle = a.handle; return null; },
   loop_footprint: (a: any) => (a.kind === "phone"

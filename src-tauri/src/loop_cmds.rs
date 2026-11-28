@@ -534,6 +534,7 @@ pub async fn loop_chat(
         .collect();
     let accounts: Vec<Value> = accounts_v.iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
     let phone_list: Vec<Value> = phones.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect();
+    let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
     let req = json!({
         "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
@@ -551,7 +552,9 @@ pub async fn loop_chat(
         "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, &tid).ok().and_then(|x| x.0) } else { None },
         "thinking": thinking,
         // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
-        "mcp": loop_core::ext_mcp::for_chat(&engine.settings()),
+        "mcp": chat_ext.0,
+        // Hooks (the user's and plugins') that apply to this message.
+        "hooks": chat_ext.1,
     });
     use loop_core::agent::Agent as _;
     let t0 = std::time::Instant::now();

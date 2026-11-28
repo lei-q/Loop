@@ -489,6 +489,10 @@ impl Engine {
                     })
                     .await?;
                 }
+                // Installing an extension from the chat: stage / install / cancel (the model process asks the user in between).
+                if matches!(name.as_str(), "ext_preview" | "ext_commit" | "ext_cancel") {
+                    return crate::ext_cmds::chat_install(&settings, &name, args).await;
+                }
                 tokio::task::spawn_blocking(move || loop_core::assistant::tool(&store, &skills, &name, &args)).await?
             })
         });
@@ -517,6 +521,7 @@ async fn ask_user(
     use serde_json::json;
     let deny = || Ok(json!({ "decision": "deny" }));
     let (server, tool) = (params["server"].as_str().unwrap_or("").to_string(), params["tool"].as_str().unwrap_or("").to_string());
+    let card_kind = params["kind"].as_str().unwrap_or("tool").to_string();
     let id = loop_core::runlog::new_id("ap");
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().unwrap().insert(id.clone(), tx);
@@ -534,6 +539,9 @@ async fn ask_user(
         Ok(Ok(d)) if matches!(d.as_str(), "once" | "thread" | "always") => d,
         _ => return deny(),
     };
+    // Only a tool can be allowed for good or for a topic; installing something is asked every time.
+    let is_tool = card_kind == "tool";
+    let decision = if is_tool { decision } else { "once".to_string() };
     if decision == "always" {
         if let Err(e) = loop_core::ext_mcp::add_always(settings, &server, &tool) {
             log::warn!("remember always: {e:#}");
@@ -618,6 +626,18 @@ mod approval_tests {
         let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "server": "fs", "tool": "x" })).await.unwrap() });
         answer(&mut rx, &approvals, "sure-why-not").await;
         assert_eq!(task.await.unwrap(), json!({ "decision": "deny" }));
+    }
+
+    #[tokio::test]
+    async fn an_install_is_asked_every_time_whatever_the_page_says() {
+        let (stream, mut rx) = tokio::sync::broadcast::channel(8);
+        let approvals: Approvals = Arc::default();
+        let path = settings_file("install");
+        let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
+        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "kind": "install", "server": "Loop", "tool": "安装", "args": "技能「甲」" })).await.unwrap() });
+        answer(&mut rx, &approvals, "always").await;
+        assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
+        assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty(), "nothing is remembered for an install");
     }
 
     #[tokio::test]

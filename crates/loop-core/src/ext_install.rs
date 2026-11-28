@@ -150,6 +150,12 @@ fn copy_tree(src: &Path, dest: &Path, b: &mut Budget) -> Result<()> {
     Ok(())
 }
 
+/// Copy a folder into place (a plugin), under the same limits as every install: no links, no
+/// `.git`, within the size and file count.
+pub fn copy_dir_limited(src: &Path, dest: &Path) -> Result<()> {
+    copy_tree(src, dest, &mut Budget::default())
+}
+
 /// A name that is safe as a folder name: no separators, no leading dot.
 pub fn slug(s: &str) -> String {
     let t: String = s
@@ -255,6 +261,10 @@ fn count(dir: &Path, base: &Path, scripts: &mut Vec<String>) -> (usize, u64) {
 }
 
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<FoundSkill>, taken: &[String]) {
+    // A plugin's skills belong to the plugin: they are installed (and switched) with it.
+    if dir != root && crate::ext_plugin::is_plugin_dir(dir) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
@@ -323,6 +333,32 @@ pub fn find_skills(token: &str) -> Result<Vec<FoundSkill>> {
     let mut seen = std::collections::HashSet::new();
     v.retain(|k| seen.insert(k.id.clone()));
     Ok(v)
+}
+
+/// The plugin in a staged folder (the first, shallowest), and where it is below the staged root.
+pub fn find_plugin(token: &str) -> Result<Option<(PathBuf, crate::ext_plugin::Plugin)>> {
+    fn go(root: &Path, dir: &Path, depth: usize) -> Option<PathBuf> {
+        if crate::ext_plugin::is_plugin_dir(dir) {
+            return Some(dir.to_path_buf());
+        }
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        let mut subs: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
+        subs.sort();
+        subs.iter().find_map(|p| go(root, p, depth + 1))
+    }
+    let root = stage_dir(token)?;
+    Ok(go(&root, &root, 0).and_then(|d| crate::ext_plugin::read_plugin(&d).map(|p| (d.strip_prefix(&root).unwrap_or(Path::new("")).to_path_buf(), p))))
+}
+
+/// Install the plugin of a staged folder (it starts on; one with programs to run waits for the yes).
+pub fn commit_plugin(token: &str, overwrite: bool) -> Result<crate::ext_plugin::Plugin> {
+    let (rel, _) = find_plugin(token)?.context("里面没有插件")?;
+    let root = stage_dir(token)?;
+    let p = crate::ext_plugin::install_dir(&crate::settings::path(), &root.join(rel), overwrite)?;
+    discard(token);
+    Ok(p)
 }
 
 /// Install the chosen skills (by id) from a staged folder into `~/.loop/skills`. Returns the
@@ -394,21 +430,26 @@ pub fn remove_user_skill(id: &str) -> Result<()> {
 pub struct Preview {
     pub token: String,
     pub skills: Vec<FoundSkill>,
+    /// A plugin was found (its own skills are not listed in `skills`).
+    pub plugin: Option<crate::ext_plugin::Plugin>,
+    /// A plugin with this name is already installed.
+    pub plugin_exists: bool,
     /// Things worth a look before saying yes.
     pub warnings: Vec<String>,
 }
 
 pub fn preview(token: String) -> Result<Preview> {
-    let skills = match find_skills(&token) {
-        Ok(s) => s,
+    let found = (|| -> Result<_> { Ok((find_skills(&token)?, find_plugin(&token)?)) })();
+    let (skills, plugin) = match found {
+        Ok(x) => x,
         Err(e) => {
             discard(&token);
             return Err(e);
         }
     };
-    if skills.is_empty() {
+    if skills.is_empty() && plugin.is_none() {
         discard(&token);
-        bail!("里面没有找到技能：需要一个带 SKILL.md 的文件夹，或一个开头写着 --- name / description --- 的 .md 文件");
+        bail!("里面没有找到技能或插件：技能需要一个带 SKILL.md 的文件夹，或一个开头写着 --- name / description --- 的 .md 文件；插件需要 .claude-plugin/plugin.json");
     }
     let mut warnings = vec![];
     for k in &skills {
@@ -419,7 +460,17 @@ pub fn preview(token: String) -> Result<Preview> {
             warnings.push(format!("「{}」没有写 description，Loop 不知道什么时候该用它。", k.name));
         }
     }
-    Ok(Preview { token, skills, warnings })
+    let plugin_exists = plugin.as_ref().is_some_and(|(_, p)| crate::ext_plugin::plugins_dir(&crate::settings::path()).is_ok_and(|d| d.join(&p.id).is_dir()));
+    let plugin = plugin.map(|(_, p)| p);
+    if let Some(p) = &plugin {
+        if p.needs_approval {
+            warnings.push(format!("插件「{}」带了要在你电脑上运行的程序（{} 个 MCP、{} 个 hook）。装好后它们不会自动运行，要你在「插件」页看过命令、点允许才会启动。", p.name, p.mcp.len(), p.hooks.len()));
+        }
+        if p.skipped_hooks > 0 {
+            warnings.push(format!("插件里有 {} 条 hook Loop 用不了（不是命令，或是 Loop 没有的时机），会被忽略。", p.skipped_hooks));
+        }
+    }
+    Ok(Preview { token, skills, plugin, plugin_exists, warnings })
 }
 
 #[cfg(test)]
@@ -585,6 +636,46 @@ mod tests {
         assert!(crate::chat::ai_skills_all(&bundled, false).is_empty());
         assert!(remove_user_skill(&format!("user:{id}")).is_err());
         assert!(remove_user_skill("user:../x").is_err());
+        unsafe { std::env::remove_var("LOOP_SETTINGS") };
+    }
+
+    #[test]
+    fn a_plugin_is_previewed_as_one_thing_and_installed_with_its_skills() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tmp("plugin-e2e");
+        std::fs::write(home.join("settings.json"), "{}").unwrap();
+        // SAFETY: serialised by ENV above.
+        unsafe { std::env::set_var("LOOP_SETTINGS", home.join("settings.json")) };
+        let bundled = home.join("bundled");
+        std::fs::create_dir_all(&bundled).unwrap();
+        let src = home.join("kit-src");
+        for (f, t) in [
+            (".claude-plugin/plugin.json", r#"{"name":"kit","description":"工具包"}"#),
+            ("skills/a/SKILL.md", "---\nname: 甲\ndescription: 做甲\n---\n甲的步骤"),
+            ("hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo bye"}]}]}}"#),
+        ] {
+            std::fs::create_dir_all(src.join(f).parent().unwrap()).unwrap();
+            std::fs::write(src.join(f), t).unwrap();
+        }
+        let token = stage_path(&src, None).unwrap();
+        let pv = preview(token.clone()).unwrap();
+        let p = pv.plugin.as_ref().expect("a plugin");
+        assert_eq!((p.name.as_str(), p.skills.len(), p.hooks.len()), ("kit", 1, 1));
+        assert!(pv.skills.is_empty(), "the plugin's own skills are not offered separately");
+        assert!(!pv.plugin_exists);
+        assert!(pv.warnings.iter().any(|w| w.contains("要在你电脑上运行")));
+        let installed = commit_plugin(&token, false).unwrap();
+        assert!(installed.enabled && installed.approved_at.is_none());
+        assert!(stage_dir(&token).is_err(), "staging is cleaned up");
+        // Its skill is now among the chat skills, marked with where it came from.
+        let all = crate::chat::ai_skills_all(&bundled, true);
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].id.as_str(), all[0].source.as_str(), all[0].origin.as_str()), ("plugin:kit:a", "plugin", "kit"));
+        assert!(all[0].instructions.contains("甲的步骤"));
+        // Installing it again says so; a plain skill folder next to no plugin still previews as skills.
+        let t2 = stage_path(&src, None).unwrap();
+        assert!(preview(t2.clone()).unwrap().plugin_exists);
+        assert!(commit_plugin(&t2, false).is_err());
         unsafe { std::env::remove_var("LOOP_SETTINGS") };
     }
 }

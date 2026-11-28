@@ -66,7 +66,8 @@ export interface RunOptions {
   /** Checks every tool call before it runs (it may refuse one), and hears how it went. */
   guard?: {
     before: (c: { id: string; name: string; args: unknown }) => Promise<{ block: true; reason: string } | undefined>;
-    after?: (c: { id: string; name: string; args: unknown; isError: boolean; bytes?: number }) => void;
+    /** `output`: the text the tool returned (cut short). A `feedback` is added to the result the model sees. */
+    after?: (c: { id: string; name: string; args: unknown; isError: boolean; bytes?: number; output?: string }) => void | Promise<{ feedback?: string } | void>;
   };
 }
 
@@ -277,9 +278,9 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
       : undefined,
     afterToolCall: o.guard?.after
       ? async ({ toolCall, args, result, isError }) => {
-          const bytes = (result.content ?? []).reduce((n, c) => n + (c.type === "text" ? c.text.length : 0), 0);
-          o.guard!.after!({ id: toolCall.id, name: toolCall.name, args, isError, bytes });
-          return undefined;
+          const text = (result.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("");
+          const r = await o.guard!.after!({ id: toolCall.id, name: toolCall.name, args, isError, bytes: text.length, output: text.slice(0, 4000) });
+          return r && r.feedback ? { content: [...(result.content ?? []), { type: "text" as const, text: `\n（你设置的 hook 说：${r.feedback}）` }] } : undefined;
         }
       : undefined,
     finishTurn: () => (++turns >= o.maxTurns ? { action: "end" } : undefined),

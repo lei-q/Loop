@@ -3,6 +3,8 @@ import type { Ctx } from "../LoopApp";
 import { General } from "./settings/General";
 import { Skills } from "./settings/Skills";
 import { Mcp } from "./settings/Mcp";
+import { Plugins } from "./settings/Plugins";
+import { Hooks } from "./settings/Hooks";
 import { Env } from "./settings/Env";
 import { Update } from "./settings/Update";
 
@@ -11,6 +13,8 @@ const TABS = [
   { id: "general", label: "模型", icon: "◧" },
   { id: "skills", label: "技能", icon: "✦" },
   { id: "mcp", label: "MCP", icon: "◈" },
+  { id: "plugins", label: "插件", icon: "⬡" },
+  { id: "hooks", label: "Hook", icon: "⚑" },
   { id: "env", label: "环境与云机", icon: "▣" },
   { id: "update", label: "更新", icon: "↻" },
 ] as const;
@@ -41,6 +45,8 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
         {cur === "general" && <General ctx={ctx} />}
         {cur === "skills" && <Skills ctx={ctx} />}
         {cur === "mcp" && <Mcp ctx={ctx} />}
+        {cur === "plugins" && <Plugins ctx={ctx} />}
+        {cur === "hooks" && <Hooks ctx={ctx} />}
         {cur === "env" && <Env ctx={ctx} />}
         {cur === "update" && <Update ctx={ctx} />}
       </div>

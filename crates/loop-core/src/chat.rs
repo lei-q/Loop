@@ -238,7 +238,7 @@ pub fn user_ai_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Skills in one folder: `*.md`, and `<sub>/SKILL.md`. `prefix` goes before each id.
-fn skills_in(dir: &std::path::Path, prefix: &str, source: &str) -> Vec<AiSkill> {
+pub(crate) fn skills_in(dir: &std::path::Path, prefix: &str, source: &str) -> Vec<AiSkill> {
     let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     rd.flatten()
         .filter_map(|e| {
@@ -308,6 +308,16 @@ pub fn set_skill_enabled(id: &str, enabled: bool) -> Result<()> {
 pub fn ai_skills_all(skills_dir: &std::path::Path, with_body: bool) -> Vec<AiSkill> {
     let off = disabled_skill_ids();
     let mut v = ai_skills_from(skills_dir, user_ai_dir().as_deref(), with_body);
+    // Skills of the plugins that are on come after the user's own.
+    let sp = crate::settings::path();
+    if let Ok(s) = crate::settings::load(&sp) {
+        let mut ps = crate::ext_plugin::skills(&s, &sp);
+        ps.sort_by(|a, b| a.origin.cmp(&b.origin).then(a.name.cmp(&b.name)));
+        if !with_body {
+            ps.iter_mut().for_each(|k| k.instructions.clear());
+        }
+        v.extend(ps);
+    }
     for k in &mut v {
         k.enabled = !off.contains(&k.id);
     }
