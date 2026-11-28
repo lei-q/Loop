@@ -16,6 +16,8 @@ import { webTools } from "./web";
 import { runAgent, type HarnessTool } from "./harness";
 import { callHost, notifyHost } from "./host";
 import { makeGuard, mcpTools, type McpRequest } from "./ext/tools";
+import { runHooks, type HookDef } from "./ext/hooks";
+import { installExtension } from "./ext/install";
 import { type PiRoute, piRoute } from "./pi-models";
 import { claudeAdaptive, isRequestRefused, learnFromTurn, THINK_EXTRA_TOKENS, thinkingCaps, thinkingModel, type Learned, type ThinkLevel } from "./thinking";
 import { modelKey } from "./temperature";
@@ -73,6 +75,8 @@ export interface ChatRequest {
   thinking?: ThinkLevel | null;
   /** The MCP servers the user added and may be used now, and the tools allowed for good (pi only). */
   mcp?: McpRequest;
+  /** Hooks that apply to this message (the user's and plugins'; already allowed). */
+  hooks?: HookDef[];
 }
 
 /** What the model thought, in order, with the lookups it did in between. */
@@ -690,6 +694,12 @@ export function setRetryBaseMs(ms: number) {
   retryBaseMs = ms;
 }
 
+/** What the user's hooks added to what the model knows this turn. */
+export function hookNote(ctx: string[]): string {
+  const t = ctx.map((c) => c.trim()).filter(Boolean).join("\n");
+  return t ? `\n\n# 用户设置的 hook 补充的信息\n${t.slice(0, 4000)}` : "";
+}
+
 /** What the model should know about the user's MCP tools this turn. */
 export function mcpNote(ext: { tools: { name: string }[]; problems: string[] }): string {
   const parts: string[] = [];
@@ -770,6 +780,16 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
         ]
       : []),
     {
+      name: "install_extension",
+      description: "帮用户安装技能、插件或 MCP：source 填链接（GitHub 仓库、.zip、.md 直链）、SKILL.md 的全文，或 MCP 的配置 / 启动命令（比如 npx -y @modelcontextprotocol/server-xxx）。会先把里面有什么、要运行什么给用户看，用户点了允许才装；用户没点就是没装，别说装好了。只在用户明确要装某个东西时用，不要自己找东西来装。",
+      schema: z.object({ source: z.string().describe("链接，或要装的内容") }),
+      execute: async ({ source }: { source: string }) => {
+        const l = "安装扩展";
+        if (!turn.steps.includes(l)) turn.steps.push(l);
+        return installExtension(source, { host: host ? (n, a) => host(n, a) : undefined, threadId: req.threadId });
+      },
+    } as HarnessTool,
+    {
       name: "set_title",
       description: "给新话题起名（4–10 个字），只在话题的第一条消息时用。",
       schema: z.object({ title: z.string() }),
@@ -780,6 +800,22 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       },
     },
   ];
+  // Hooks the user (or a plugin) attached: SessionStart and UserPromptSubmit run before anything else,
+  // and may stop this message or add to what the model knows.
+  const hooks = req.hooks ?? [];
+  const hookContext: string[] = [];
+  if (hooks.length) {
+    const first = req.messages.length === 1 ? await runHooks(hooks, "SessionStart", { source: "startup" }, { threadId: req.threadId }) : null;
+    const sent = await runHooks(hooks, "UserPromptSubmit", { prompt: req.messages[req.messages.length - 1]?.text ?? "" }, { threadId: req.threadId });
+    for (const w of [...(first?.warnings ?? []), ...sent.warnings]) if (!turn.steps.includes(w)) turn.steps.push(w);
+    hookContext.push(...(first?.context ?? []), ...sent.context);
+    if (sent.block) {
+      return {
+        text: `这条消息被你设置的 hook 拦下了：${sent.block}`, action: null, title: null, steps: turn.steps, changes: [], thinking: null, costCny: 0,
+        model: route.route.model, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, cap, harness: "pi" as const,
+      };
+    }
+  }
   // MCP servers the user added: their tools join Loop's own, and the guard asks before anything is written or run.
   const ext = await mcpTools(req.mcp, (n) => tools.some((x) => x.name === n));
   for (const t of ext.tools) {
@@ -798,7 +834,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     });
   }
   for (const p of ext.problems) if (!turn.steps.includes(p)) turn.steps.push(p);
-  const guard = ext.tools.length ? makeGuard(ext.metas, { always: req.mcp?.always ?? [], threadId: req.threadId }) : undefined;
+  const guard = ext.tools.length || hooks.length ? makeGuard(ext.metas, { always: req.mcp?.always ?? [], threadId: req.threadId, hooks }) : undefined;
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
@@ -810,7 +846,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   };
   const run = (level: ThinkLevel | null) =>
     runAgent({
-      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog) + mcpNote(ext),
+      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog) + mcpNote(ext) + hookNote(hookContext),
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text })),
       prompt: { role: "user", text: prompt, images },
       tools,
@@ -854,6 +890,8 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   } finally {
     stream?.flush?.();
   }
+  // Stop hooks hear the answer, without holding it up.
+  if (hooks.length) void runHooks(hooks, "Stop", { stop_hook_active: false, final_text: res.text.slice(0, 4000) }, { threadId: req.threadId }).catch(() => {});
   const parsed = Answer.safeParse({ text: res.text, action: normalizeAction(proposed), title });
   let answer: ChatAnswer = parsed.success ? parsed.data : { text: res.text, action: null, title };
   answer = ensureAction(checkAction(answer, req), req);

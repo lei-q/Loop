@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AiSkill, loop } from "../../api";
 import { CardGrid, Drawer, SectionHead, Tag, Toggle } from "../../ui/kit";
+import { ImportSheet } from "./ImportSheet";
 import { InstallSheet } from "./InstallSheet";
 import type { Ctx } from "../../LoopApp";
 
@@ -19,6 +20,7 @@ export function Skills({ ctx }: { ctx: Ctx }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [detail, setDetail] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [menu, setMenu] = useState(false);
   const load = () => loop.skillsAll().then(setList).catch((e) => { setList([]); ctx.toast(String(e), true); });
   useEffect(() => { load(); }, []);
@@ -49,6 +51,7 @@ export function Skills({ ctx }: { ctx: Ctx }) {
           {menu && (
             <div className="dd-pop set-menu" role="menu">
               <button role="menuitem" className="dd-it" onClick={() => { setMenu(false); setInstalling(true); }}><div className="dd-l">从文件、链接或粘贴安装</div><div className="dd-n">文件夹、.md、.zip、GitHub 地址</div></button>
+              <button role="menuitem" className="dd-it" onClick={() => { setMenu(false); setImporting(true); }}><div className="dd-l">从 Claude Code 导入</div><div className="dd-n">把 ~/.claude/skills 里的挑过来</div></button>
               <button role="menuitem" className="dd-it" onClick={async () => { setMenu(false); try { await loop.openSkillsDir(); } catch (e) { ctx.toast(String(e), true); } }}><div className="dd-l">打开技能文件夹</div><div className="dd-n">自己把文件放进去，存好就生效</div></button>
             </div>
           )}
@@ -88,7 +91,7 @@ export function Skills({ ctx }: { ctx: Ctx }) {
       {list && !shown.length && <div className="dim set-empty">{q.trim() ? `没有找到「${q.trim()}」` : filter === "mine" ? "还没加过自己的技能，点右上角「安装」。" : "没有技能"}</div>}
       <div className="src">技能放在 ~/.loop/skills：一个 .md 文件，或一个带 SKILL.md 的文件夹（和 Claude 的 Agent Skills 格式一样），存好就生效。</div>
       {cur && (
-        <Drawer icon={cur.icon} title={cur.name} sub={cur.source === "user" ? "你加的" : "内置"} onClose={() => setDetail(null)}
+        <Drawer icon={cur.icon} title={cur.name} sub={cur.origin ? `来自插件「${cur.origin}」` : cur.source === "user" ? "你加的" : "内置"} onClose={() => setDetail(null)}
           foot={<>
             <Toggle on={cur.enabled} onChange={(v) => setEnabled(cur, v)} label={cur.enabled ? "关掉" : "打开"} />
             <span className="dim" style={{ fontSize: 12.5 }}>{cur.enabled ? "已开启" : "已关闭"}</span>
@@ -101,6 +104,7 @@ export function Skills({ ctx }: { ctx: Ctx }) {
           <div className="kdr-sec"><h4 className="h4">用它时 Loop 会照着做</h4><pre className="kdr-pre">{cur.instructions || "（空）"}</pre></div>
         </Drawer>
       )}
+      {importing && <ImportSheet ctx={ctx} kinds={["skill"]} onClose={() => setImporting(false)} onDone={() => { setImporting(false); load(); }} />}
       {installing && <InstallSheet ctx={ctx} onClose={() => setInstalling(false)} onDone={() => { setInstalling(false); load(); }} />}
     </>
   );

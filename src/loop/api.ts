@@ -96,7 +96,7 @@ export interface MessageView {
 }
 /** A skill for the chat model, picked with「/」(skills/ai/*.md). */
 export interface AiSkill {
-  id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user"; path: string;
+  id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user" | "plugin"; path: string;
   /** Switched on: only enabled ones show in「/」and are used by Loop. */
   enabled: boolean;
   /** The plugin it came with (empty for the user's own and the bundled ones). */
@@ -108,7 +108,7 @@ export interface AiSkill {
 export interface InstallSource { kind: "path" | "url" | "text"; value: string }
 /** One skill found in what the user picked, before anything is saved. */
 export interface FoundSkill { id: string; name: string; description: string; icon: string; tools: string[]; files: number; bytes: number; scripts: string[]; exists: boolean }
-export interface InstallPreview { token: string; skills: FoundSkill[]; warnings: string[] }
+export interface InstallPreview { token: string; skills: FoundSkill[]; warnings: string[]; plugin?: PluginView | null; pluginExists?: boolean }
 /** A phone or account「@」ed in the chat box. */
 export interface Mention { kind: "phone" | "account"; id: string; label: string }
 /** One file going between the computer and a phone (互传记录). */
@@ -251,6 +251,22 @@ export const loop = {
   permissionRemove: (server: string, tool: string) => invoke("loop_permission_remove", { server, tool }),
   auditTail: (n = 100) => invoke<AuditRow[]>("loop_audit_tail", { n }),
   auditClear: () => invoke("loop_audit_clear"),
+  // 插件, Hook, 导入
+  pluginsList: () => invoke<PluginView[]>("loop_plugins_list"),
+  pluginInstallCommit: (token: string, overwrite: boolean) => invoke<PluginView>("loop_plugin_install_commit", { token, overwrite }),
+  pluginSetEnabled: (id: string, enabled: boolean) => invoke("loop_plugin_set_enabled", { id, enabled }),
+  pluginSetChat: (id: string, on: boolean) => invoke("loop_plugin_set_chat", { id, on }),
+  pluginApprove: (id: string) => invoke("loop_plugin_approve", { id }),
+  pluginRemove: (id: string) => invoke("loop_plugin_remove", { id }),
+  hooksList: () => invoke<HooksList>("loop_hooks_list"),
+  /** `id` empty = a new one. `approve`: the user read the command and said yes to running it. */
+  hookSave: (hook: HookDef, approve: boolean) => invoke<string>("loop_hook_save", { hook, approve }),
+  hookRemove: (id: string) => invoke("loop_hook_remove", { id }),
+  hookSetEnabled: (id: string, enabled: boolean) => invoke("loop_hook_set_enabled", { id, enabled }),
+  hookApprove: (id: string) => invoke("loop_hook_approve", { id }),
+  /** What Claude Code has on this computer (only looked at). */
+  importScan: () => invoke<ClaudeScan>("loop_import_scan"),
+  importCommit: (picks: { kind: ImportKind; id: string }[]) => invoke<{ done: string[]; failed: { kind: string; id: string; error: string }[] }>("loop_import_commit", { picks }),
   errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
@@ -411,6 +427,8 @@ export interface McpServerView {
   name: string; description: string; command: string; args: string[]; cwd: string; url: string;
   env: Record<string, string>; headers: Record<string, string>;
   enabled: boolean; chat: boolean; errand: boolean;
+  /** The plugin it comes with (it is switched and allowed with the plugin). */
+  origin?: string;
   /** When the user said yes to running it (nothing connects before). */
   approvedAt: number | null;
   /** The user's own level per tool. */
@@ -432,6 +450,31 @@ export interface AuditRow {
   ts: number; thread: string; scope: "chat" | "errand"; source: string; tool: string; level: RiskLevel | string;
   argsHash: string; argsPreview: string; decision: string; ms: number | null; isError: boolean; resultBytes: number | null; note: string;
 }
+// ---- 插件, Hook, 从 Claude Code 导入 ----
+export type HookEvent = "PreToolUse" | "PostToolUse" | "UserPromptSubmit" | "Stop" | "SessionStart" | "Notification";
+export const HOOK_EVENT: Record<HookEvent, { label: string; note: string }> = {
+  PreToolUse: { label: "工具运行前", note: "可以拦下这次调用（命令以 2 退出）" },
+  PostToolUse: { label: "工具运行后", note: "可以给模型一句反馈（命令以 2 退出）" },
+  UserPromptSubmit: { label: "你发消息时", note: "可以拦下这条消息；命令打印的字会交给模型" },
+  Stop: { label: "回答完时", note: "拿到最终的回答，比如存一份记录" },
+  SessionStart: { label: "新话题开始时", note: "命令打印的字会交给模型" },
+  Notification: { label: "Loop 在等你允许时", note: "比如给手机发条通知" },
+};
+export interface HookDef { id: string; event: HookEvent | string; matcher: string; command: string; timeout: number; enabled: boolean; origin: string; approvedAt: number | null }
+export interface HooksList { hooks: HookDef[]; pluginHooks: HookDef[]; events: HookEvent[]; harness: "pi" | "ai-sdk" }
+export interface PluginView {
+  id: string; name: string; version: string; description: string; dir: string;
+  skills: { id: string; name: string; description: string }[];
+  mcp: { name: string; commandLine: string }[];
+  hooks: HookDef[]; skippedHooks: number;
+  enabled: boolean; chat: boolean; errand: boolean; approvedAt: number | null;
+  /** It has programs to run (MCP servers, hooks): they wait for the user's yes. */
+  needsApproval: boolean;
+}
+export interface ScanItem { id: string; name: string; detail: string; exists: boolean }
+export interface ClaudeScan { found: boolean; skills: ScanItem[]; mcp: ScanItem[]; hooks: ScanItem[]; plugins: ScanItem[] }
+export type ImportKind = "skill" | "mcp" | "hook" | "plugin";
+
 export function onApproval(fn: (a: Approval) => void): () => void {
   const un = listen<Approval>("loop://approval", (ev) => fn(ev.payload));
   un.catch(() => {});

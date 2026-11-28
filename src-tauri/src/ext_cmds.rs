@@ -5,6 +5,7 @@ use crate::commands::AppState;
 use anyhow::{Context, Result, bail, ensure};
 use loop_core::ext_install as ins;
 use loop_core::ext_mcp as mcp;
+use loop_core::ext_plugin as plug;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -86,9 +87,18 @@ fn settings_path(state: &State<'_, AppState>) -> std::path::PathBuf {
 #[tauri::command]
 pub async fn loop_mcp_list(state: State<'_, AppState>) -> R<Value> {
     let s = state.engine.settings();
+    let sp = settings_path(&state);
     tokio::task::spawn_blocking(move || {
         let path = mcp::login_path();
-        let servers: Vec<Value> = mcp::list(&s).iter().map(|(n, x)| mcp::view(n, x, &path)).collect();
+        let mut servers: Vec<Value> = mcp::list(&s).iter().map(|(n, x)| mcp::view(n, x, &path)).collect();
+        // Servers that come with plugins: shown here, switched with their plugin.
+        for (origin, n, x, on, approved) in plug::plugin_servers(&s, &sp) {
+            let mut v = mcp::view(&n, &x, &path);
+            v["origin"] = json!(origin);
+            v["enabled"] = json!(on);
+            v["approvedAt"] = json!(approved);
+            servers.push(v);
+        }
         let harness = if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" };
         json!({ "servers": servers, "always": mcp::always(&s), "harness": harness, "path": path })
     })
@@ -163,7 +173,14 @@ pub fn loop_mcp_set_tool_level(state: State<'_, AppState>, name: String, tool: S
 #[tauri::command]
 pub async fn loop_mcp_test(state: State<'_, AppState>, name: String) -> R<Value> {
     let s = state.engine.settings();
-    let x = mcp::list(&s).into_iter().find(|(n, _)| *n == name).map(|(_, x)| x).ok_or_else(|| format!("没有叫「{name}」的 MCP"))?;
+    let sp = settings_path(&state);
+    let mine = mcp::list(&s).into_iter().find(|(n, _)| *n == name).map(|(_, x)| x);
+    // A server of a plugin is allowed with its plugin.
+    let from_plugin = plug::plugin_servers(&s, &sp).into_iter().find(|(_, n, ..)| *n == name).map(|(_, _, mut x, _, ap)| {
+        x.approved_at = ap;
+        x
+    });
+    let x = mine.or(from_plugin).ok_or_else(|| format!("没有叫「{name}」的 MCP"))?;
     if x.approved_at.is_none() {
         return Err("还没有你的同意：先在这个 MCP 上点「允许运行」".into());
     }
@@ -205,6 +222,209 @@ pub fn loop_audit_tail(state: State<'_, AppState>, n: Option<usize>) -> R<Vec<Va
 #[tauri::command]
 pub fn loop_audit_clear(state: State<'_, AppState>) -> R<()> {
     mcp::audit_clear(&settings_path(&state)).map_err(e)
+}
+
+// ---- 插件 ----
+
+#[tauri::command]
+pub async fn loop_plugins_list(state: State<'_, AppState>) -> R<Vec<plug::Plugin>> {
+    let (s, sp) = (state.engine.settings(), settings_path(&state));
+    tokio::task::spawn_blocking(move || plug::plugins(&s, &sp)).await.map_err(|x| x.to_string())
+}
+
+/// Install the plugin found in a preview (it starts on; its programs wait for the yes).
+#[tauri::command]
+pub fn loop_plugin_install_commit(token: String, overwrite: bool) -> R<plug::Plugin> {
+    ins::commit_plugin(&token, overwrite).map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> R<()> {
+    plug::set_enabled(&settings_path(&state), &id, enabled).map_err(e)?;
+    if !enabled {
+        drop_plugin_servers(&state, &id).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn loop_plugin_set_chat(state: State<'_, AppState>, id: String, on: bool) -> R<()> {
+    plug::set_chat(&settings_path(&state), &id, on).map_err(e)
+}
+
+/// The user read what the plugin runs and said yes.
+#[tauri::command]
+pub fn loop_plugin_approve(state: State<'_, AppState>, id: String) -> R<()> {
+    plug::approve(&settings_path(&state), &id).map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_plugin_remove(state: State<'_, AppState>, id: String) -> R<()> {
+    plug::remove(&settings_path(&state), &id).map_err(e)?;
+    drop_plugin_servers(&state, &id).await;
+    Ok(())
+}
+
+/// Servers of a plugin that went away or off are disconnected.
+async fn drop_plugin_servers(state: &State<'_, AppState>, id: &str) {
+    let (s, sp) = (state.engine.settings(), settings_path(state));
+    let names: Vec<String> = plug::plugins(&s, &sp).into_iter().filter(|p| p.id == id).flat_map(|p| p.mcp.into_iter().map(|m| m.name)).collect();
+    for n in names {
+        let _ = agent_call(state, "mcp_restart", json!({ "name": n })).await;
+    }
+}
+
+// ---- Hook ----
+
+/// The user's hooks, those of plugins, and the points a hook can be attached to.
+#[tauri::command]
+pub fn loop_hooks_list(state: State<'_, AppState>) -> R<Value> {
+    let (s, sp) = (state.engine.settings(), settings_path(&state));
+    let from_plugins: Vec<plug::HookDef> = plug::plugins(&s, &sp).into_iter().filter(|p| p.enabled).flat_map(|p| p.hooks).collect();
+    Ok(json!({ "hooks": plug::hooks(&s), "pluginHooks": from_plugins, "events": plug::EVENTS, "harness": if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" } }))
+}
+
+/// Save a hook (`id` empty = new). `approve`: the user read the command and said yes.
+#[tauri::command]
+pub fn loop_hook_save(state: State<'_, AppState>, hook: plug::HookDef, approve: bool) -> R<String> {
+    plug::save_hook(&settings_path(&state), hook, approve).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_hook_remove(state: State<'_, AppState>, id: String) -> R<()> {
+    plug::remove_hook(&settings_path(&state), &id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_hook_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> R<()> {
+    plug::set_hook_enabled(&settings_path(&state), &id, enabled).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_hook_approve(state: State<'_, AppState>, id: String) -> R<()> {
+    plug::approve_hook(&settings_path(&state), &id).map_err(e)
+}
+
+// ---- 从 Claude Code 导入 ----
+
+fn home_dir() -> std::path::PathBuf {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default()
+}
+
+/// What Claude Code has on this computer (only looked at).
+#[tauri::command]
+pub async fn loop_import_scan(state: State<'_, AppState>) -> R<plug::ClaudeScan> {
+    let sp = settings_path(&state);
+    tokio::task::spawn_blocking(move || plug::scan_claude(&home_dir(), &sp)).await.map_err(|x| x.to_string())
+}
+
+#[derive(Deserialize)]
+pub struct Pick {
+    kind: String,
+    id: String,
+}
+
+/// Take the picked things over. Each one on its own: a failure is reported and the rest go on.
+/// MCP servers and hooks are saved as allowed (the page showed their commands and asked); a
+/// plugin's programs still wait for the yes on the plugin.
+#[tauri::command]
+pub fn loop_import_commit(state: State<'_, AppState>, picks: Vec<Pick>) -> R<Value> {
+    let sp = settings_path(&state);
+    let sc = plug::scan_claude(&home_dir(), &sp);
+    let (mut done, mut failed) = (vec![], vec![]);
+    for p in picks {
+        let r: Result<String> = (|| match p.kind.as_str() {
+            "skill" => {
+                let (_, dir) = sc.skill_paths.iter().find(|(id, _)| *id == p.id).context("找不到这个技能")?;
+                let token = ins::stage_path(dir, Some(&p.id))?;
+                ins::commit_skills(&token, &[p.id.clone()], false).map(|v| v.join("、")).inspect_err(|_| ins::discard(&token))
+            }
+            "mcp" => {
+                let (n, x) = sc.servers.iter().find(|(n, _)| *n == p.id).context("找不到这个 MCP")?;
+                mcp::upsert(&sp, n, x.clone())?;
+                mcp::approve(&sp, n)?;
+                Ok(n.clone())
+            }
+            "hook" => {
+                let mut h = sc.hook_defs.iter().find(|h| h.id == p.id).cloned().context("找不到这条 hook")?;
+                h.id.clear();
+                plug::save_hook(&sp, h, true)
+            }
+            "plugin" => {
+                let (_, dir) = sc.plugin_paths.iter().find(|(id, _)| *id == p.id).context("找不到这个插件")?;
+                let token = ins::stage_path(dir, Some(&p.id))?;
+                ins::commit_plugin(&token, false).map(|x| x.name).inspect_err(|_| ins::discard(&token))
+            }
+            k => bail!("不认识的类型：{k}"),
+        })();
+        match r {
+            Ok(_) => done.push(format!("{}:{}", p.kind, p.id)),
+            Err(err) => failed.push(json!({ "kind": p.kind, "id": p.id, "error": format!("{err:#}") })),
+        }
+    }
+    Ok(json!({ "done": done, "failed": failed }))
+}
+
+// ---- 对话里让 Loop 自己装 ----
+
+/// What the 对话's `install_extension` tool asks of Loop: `ext_preview` (look inside, say what is
+/// there), `ext_commit` (install it), `ext_cancel` (the user said no). Nothing is installed
+/// before the user has seen the summary and said yes (the model process asks, see agent/src/ext/install.ts).
+pub async fn chat_install(settings: &std::path::Path, name: &str, args: Value) -> Result<Value> {
+    match name {
+        "ext_preview" => {
+            let (kind, value) = (args["kind"].as_str().unwrap_or(""), args["value"].as_str().unwrap_or("").trim().to_string());
+            ensure!(!value.is_empty(), "没有给要装的东西");
+            let looks_like_skill = value.trim_start().starts_with("---");
+            let token = match kind {
+                "url" => stage_url(&value).await,
+                "text" if looks_like_skill => ins::stage_text(&value),
+                "text" => {
+                    // Not a skill: an MCP config or a command line.
+                    let found = mcp::parse_paste(&value).map_err(|x| anyhow::anyhow!("看不出这是技能、插件还是 MCP：{x:#}"))?;
+                    let summary: Vec<String> = found.iter().map(|(n, x)| format!("MCP「{n}」：{}{}", mcp::command_line(x), if x.env.is_empty() { String::new() } else { format!("（带环境变量 {}）", x.env.keys().cloned().collect::<Vec<_>>().join("、")) })).collect();
+                    return Ok(json!({ "ok": true, "kind": "mcp", "summary": summary.join("\n"), "warnings": ["装好后会允许它在你电脑上运行这条命令"] }));
+                }
+                k => bail!("不认识的来源：{k}"),
+            }?;
+            let pv = ins::preview(token.clone())?;
+            let mut lines: Vec<String> = vec![];
+            if let Some(p) = &pv.plugin {
+                lines.push(format!("插件「{}」{}：{}", p.name, p.version, p.description));
+                lines.extend(p.skills.iter().map(|k| format!("  技能「{}」：{}", k.name, k.description)));
+                lines.extend(p.mcp.iter().map(|m| format!("  MCP：{}", m.command_line)));
+                lines.extend(p.hooks.iter().map(|h| format!("  hook {} → {}", h.event, h.command)));
+            }
+            lines.extend(pv.skills.iter().map(|k| format!("技能「{}」：{}", k.name, k.description)));
+            Ok(json!({ "ok": true, "kind": if pv.plugin.is_some() { "plugin" } else { "skills" }, "token": pv.token, "summary": lines.join("\n"), "warnings": pv.warnings,
+                       "ids": pv.skills.iter().map(|k| k.id.clone()).collect::<Vec<_>>(), "exists": pv.plugin_exists || pv.skills.iter().any(|k| k.exists) }))
+        }
+        "ext_commit" => match args["kind"].as_str().unwrap_or("") {
+            "plugin" => {
+                let p = ins::commit_plugin(args["token"].as_str().unwrap_or(""), false)?;
+                Ok(json!({ "installed": [format!("插件「{}」", p.name)], "note": if p.needs_approval { "它带了要运行的程序（MCP / hook），要用户在「设置 → 插件」里看过命令并点允许才会启动" } else { "已经可以用了" } }))
+            }
+            "skills" => {
+                let ids: Vec<String> = args["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                let done = ins::commit_skills(args["token"].as_str().unwrap_or(""), &ids, false)?;
+                Ok(json!({ "installed": done, "note": "已经可以用了：对话里输入「/」就能选" }))
+            }
+            "mcp" => {
+                let found = mcp::parse_paste(args["text"].as_str().unwrap_or(""))?;
+                for (n, x) in &found {
+                    mcp::upsert(settings, n, x.clone())?;
+                    mcp::approve(settings, n)?;
+                }
+                Ok(json!({ "installed": found.iter().map(|(n, _)| format!("MCP「{n}」")).collect::<Vec<_>>(), "note": "下一条消息起就能用它的工具了" }))
+            }
+            k => bail!("不认识的类型：{k}"),
+        },
+        "ext_cancel" => {
+            ins::discard(args["token"].as_str().unwrap_or(""));
+            Ok(json!({ "ok": true }))
+        }
+        n => bail!("unknown tool {n}"),
+    }
 }
 
 // ---- from a link ----

@@ -4,6 +4,7 @@ import { Dropdown } from "../../ui/Dropdown";
 import { CardGrid, Drawer, SectionHead, Tag, Toggle } from "../../ui/kit";
 import { AddMcpSheet, commandLine } from "./AddMcpSheet";
 import { AuditSheet } from "./AuditSheet";
+import { ImportSheet } from "./ImportSheet";
 import type { Ctx } from "../../LoopApp";
 
 const LEVELS: RiskLevel[] = ["read", "write", "exec"];
@@ -19,6 +20,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
   const [detail, setDetail] = useState<string | null>(null);
   const [adding, setAdding] = useState<null | "new" | McpServerView>(null);
   const [audit, setAudit] = useState(false);
+  const [importing, setImporting] = useState(false);
   const load = () => loop.mcpList().then(setData).catch((e) => { setData({ servers: [], always: [], harness: "pi", path: "" }); ctx.toast(String(e), true); });
   useEffect(() => { load(); }, []);
   const cur = data?.servers.find((s) => s.name === detail) ?? null;
@@ -32,6 +34,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <SectionHead title="MCP" sub={data ? `共 ${data.servers.length} 个，${on} 个在用。MCP 让对话用上别的工具：文件、笔记、网页、你自己的服务。只读的直接用，会写入或运行的每次先问你。` : "读取中…"}>
+        <button className="btn gh" onClick={() => setImporting(true)}>从 Claude Code 导入</button>
         <button className="btn gh" onClick={() => setAudit(true)}>调用记录</button>
         <button className="btn pri" onClick={() => setAdding("new")}>＋ 添加</button>
       </SectionHead>
@@ -52,12 +55,14 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
                 <div className="sk-h">
                   <span className="sk-ic">◈</span>
                   <span className="sk-n">{s.name}</span>
-                  <Toggle on={s.enabled} onChange={(v) => act(() => loop.mcpSetEnabled(s.name, v))} label={s.enabled ? `关掉「${s.name}」` : `打开「${s.name}」`} />
+                  {s.origin
+                    ? <span className="dim hk-n" title="跟着插件一起开关">跟着插件</span>
+                    : <Toggle on={s.enabled} onChange={(v) => act(() => loop.mcpSetEnabled(s.name, v))} label={s.enabled ? `关掉「${s.name}」` : `打开「${s.name}」`} />}
                 </div>
                 <div className="sk-d mono mcp-line">{commandLine(s)}</div>
                 <div className="sk-f">
                   <Tag tone={state[1]}>{state[0]}</Tag>
-                  <Tag tone={s.url ? "orange" : undefined}>{s.url ? "远程" : "本机"}</Tag>
+                  {s.origin ? <Tag tone="orange">插件 · {s.origin}</Tag> : <Tag tone={s.url ? "orange" : undefined}>{s.url ? "远程" : "本机"}</Tag>}
                   {s.chat && <Tag>对话</Tag>}
                 </div>
               </div>
@@ -84,6 +89,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
       <div className="src">配置保存在 ~/.loop/settings.json（只有你能读），格式和别处的 MCP 配置一样，可以直接复制过来。手机上干活（交代的事）暂时不会用 MCP。</div>
       {cur && <Detail ctx={ctx} s={cur} onClose={() => setDetail(null)} onEdit={() => setAdding(cur)} act={act} />}
       {adding && <AddMcpSheet ctx={ctx} existing={adding === "new" ? undefined : adding} names={data?.servers.map((s) => s.name) ?? []} onClose={() => setAdding(null)} onDone={() => { setAdding(null); load(); }} />}
+      {importing && <ImportSheet ctx={ctx} kinds={["mcp"]} onClose={() => setImporting(false)} onDone={() => { setImporting(false); load(); }} />}
       {audit && <AuditSheet ctx={ctx} onClose={() => setAudit(false)} />}
     </>
   );
@@ -104,13 +110,14 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
   };
   const remove = async () => { await act(() => loop.mcpRemove(s.name), `删除了「${s.name}」`); onClose(); };
   const pairs = { ...s.env, ...s.headers };
+  const mine = !s.origin;
   return (
     <Drawer icon="◈" title={s.name} sub={s.url ? "远程服务" : "本机运行的程序"} width={540} onClose={onClose}
       foot={<>
-        <button className="btn gh" onClick={onEdit}>编辑</button>
+        {mine && <button className="btn gh" onClick={onEdit}>编辑</button>}
         <button className="btn gh" onClick={() => act(() => loop.mcpRestart(s.name), "已断开，下次用到会重新连接")} disabled={!s.approvedAt}>重新连接</button>
         <span className="sp" />
-        <button className="btn danger" onClick={remove}>删除</button>
+        {mine ? <button className="btn danger" onClick={remove}>删除</button> : <span className="dim inst-m">来自插件「{s.origin}」，要改去「插件」页</span>}
       </>}>
       <div className="kdr-sec">
         <h4 className="h4">{s.url ? "地址" : "启动命令"}</h4>
@@ -119,7 +126,9 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
         {!s.url && !s.commandFound && <div className="inst-warn" style={{ marginTop: 8 }}>⚠ 找不到「{s.command}」。它没有装，或者不在 Loop 能找到的位置：装好后点「重新连接」，或在「编辑」里写完整路径。</div>}
         {Object.keys(pairs).length > 0 && <div className="dim inst-m" style={{ marginTop: 6 }}>{Object.keys(s.env).length ? "环境变量" : "请求头"}：{Object.keys(pairs).join("、")}（已保存，不显示内容）</div>}
       </div>
-      {!s.approvedAt ? (
+      {!s.approvedAt && !mine ? (
+        <div className="kdr-sec"><div className="inst-warn">⚠ 这个插件的程序还没有你的同意，所以不会启动。去「插件」页看过命令后允许。</div></div>
+      ) : !s.approvedAt ? (
         <div className="kdr-sec">
           <div className="inst-warn">⚠ 还没有你的同意，所以不会启动。允许后，Loop 会在你的电脑上运行上面这条命令；它能读写你的文件、联网。只允许你信任的来源。</div>
           <button className="btn pri" style={{ marginTop: 10 }} onClick={() => act(() => loop.mcpApprove(s.name), "已允许运行")}>我看过了，允许运行</button>
@@ -127,7 +136,7 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
       ) : (
         <div className="kdr-sec">
           <h4 className="h4">使用范围</h4>
-          <div className="mcp-scope"><span>对话</span><Toggle on={s.chat} onChange={(v) => act(() => loop.mcpSetScope(s.name, "chat", v))} label="在对话里使用" /></div>
+          <div className="mcp-scope"><span>对话</span><Toggle on={s.chat} onChange={(v) => act(() => loop.mcpSetScope(s.name, "chat", v))} label="在对话里使用" disabled={!mine} /></div>
           <div className="mcp-scope dim"><span>手机任务（交代的事）</span><Toggle on={false} onChange={() => {}} disabled label="手机任务里使用（稍后开放）" /><span className="inst-m">稍后开放</span></div>
         </div>
       )}
@@ -141,8 +150,8 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
               {test.tools.map((t) => (
                 <div key={t.name} className="mcp-tool">
                   <div className="mcp-tn"><b>{t.name}</b><span className="dim">{t.description.split("\n")[0]}</span></div>
-                  <Dropdown size="sm" value={levels[t.name] ?? ""} onChange={(v) => setLevel(t.name, v as RiskLevel | "")}
-                    items={[{ value: "", label: `按服务说的 · ${RISK[t.serverLevel]}` }, ...LEVELS.map((l) => ({ value: l, label: RISK[l], note: LEVEL_NOTE[l] }))]} />
+                  {!mine ? <span className="dim inst-m">{RISK[t.serverLevel]}</span> : <Dropdown size="sm" value={levels[t.name] ?? ""} onChange={(v) => setLevel(t.name, v as RiskLevel | "")}
+                    items={[{ value: "", label: `按服务说的 · ${RISK[t.serverLevel]}` }, ...LEVELS.map((l) => ({ value: l, label: RISK[l], note: LEVEL_NOTE[l] }))]} />}
                 </div>
               ))}
               <div className="dim inst-m">服务没说清的按「写入」算，宁严勿松。你调整的级别比服务自己说的优先。</div>

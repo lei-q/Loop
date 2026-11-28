@@ -335,6 +335,14 @@ pub fn parse_paste(text: &str) -> Result<Vec<(String, McpServer)>> {
 
 // ---- finding programs ----
 
+/// The command line of a server, for showing (`npx -y pkg`, or its address).
+pub fn command_line(x: &McpServer) -> String {
+    if !x.url.is_empty() {
+        return x.url.clone();
+    }
+    std::iter::once(x.command.clone()).chain(x.args.iter().map(|a| if a.contains(char::is_whitespace) { format!("{a:?}") } else { a.clone() })).collect::<Vec<_>>().join(" ")
+}
+
 /// Where `cmd` is, looking in the directories of `path_env` (an absolute or relative path is checked as it is).
 pub fn which(cmd: &str, path_env: &str) -> Option<PathBuf> {
     let p = Path::new(cmd);

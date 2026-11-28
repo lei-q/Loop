@@ -14,6 +14,7 @@ pub mod errand;
 pub mod explore;
 pub mod ext_install;
 pub mod ext_mcp;
+pub mod ext_plugin;
 pub mod feedback;
 pub mod gateway;
 pub mod health;

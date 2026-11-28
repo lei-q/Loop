@@ -18,7 +18,7 @@ const size = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n 
  * 安装技能 in two steps: look inside what was picked (nothing is saved, nothing is run), then
  * install the ones ticked. A scripts warning and "already installed" are shown before the click.
  */
-export function InstallSheet({ ctx, onDone, onClose }: { ctx: Ctx; onDone: (ids: string[]) => void; onClose: () => void }) {
+export function InstallSheet({ ctx, title = "安装技能", onDone, onClose }: { ctx: Ctx; title?: string; onDone: (ids: string[]) => void; onClose: () => void }) {
   const [way, setWay] = useState<Way>("path");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -39,7 +39,8 @@ export function InstallSheet({ ctx, onDone, onClose }: { ctx: Ctx; onDone: (ids:
     try {
       const r = await loop.skillInstallPreview({ kind: way, value } as InstallSource);
       setPv(r);
-      setPicked(r.skills.map((k) => k.id));
+      // A plugin is installed as one thing; skills found beside it are left out (install them on their own).
+      setPicked(r.plugin ? [] : r.skills.map((k) => k.id));
       setOverwrite(false);
     } catch (e) { setErr(String(e)); } finally { setBusy(false); }
   };
@@ -47,22 +48,28 @@ export function InstallSheet({ ctx, onDone, onClose }: { ctx: Ctx; onDone: (ids:
     if (!pv) return;
     setBusy(true); setErr("");
     try {
-      const ids = await loop.skillInstallCommit(pv.token, picked, overwrite);
-      ctx.toast(`已装上 ${ids.length} 个技能`);
-      onDone(ids);
+      if (pv.plugin) {
+        const p = await loop.pluginInstallCommit(pv.token, overwrite);
+        ctx.toast(p.needsApproval ? `「${p.name}」装好了，它的程序要你在「插件」页允许后才运行` : `「${p.name}」装好了`);
+        onDone([p.id]);
+      } else {
+        const ids = await loop.skillInstallCommit(pv.token, picked, overwrite);
+        ctx.toast(`已装上 ${ids.length} 个技能`);
+        onDone(ids);
+      }
     } catch (e) { setErr(String(e)); } finally { setBusy(false); }
   };
-  const clash = pv?.skills.filter((k) => picked.includes(k.id) && k.exists) ?? [];
+  const clash = pv?.plugin ? (pv.pluginExists ? [pv.plugin] : []) : (pv?.skills.filter((k) => picked.includes(k.id) && k.exists) ?? []);
   const toggle = (k: FoundSkill) => setPicked(picked.includes(k.id) ? picked.filter((x) => x !== k.id) : [...picked, k.id]);
 
   return (
-    <Sheet icon="＋" title="安装技能" sub={pv ? "先看看里面有什么，确认再装" : "从文件、链接或粘贴的内容安装"} width={640} onClose={cancel}
+    <Sheet icon="＋" title={title} sub={pv ? "先看看里面有什么，确认再装" : "从文件、链接或粘贴的内容安装（技能或插件，会自动认出来）"} width={640} onClose={cancel}
       foot={<>
         <span className="sp" />
         {pv && <button className="btn gh" disabled={busy} onClick={() => { loop.skillInstallCancel(pv.token).catch(() => {}); setPv(null); setErr(""); }}>重新选</button>}
         <button className="btn gh" onClick={cancel}>取消</button>
         {pv
-          ? <button className="btn pri" disabled={busy || !picked.length || (clash.length > 0 && !overwrite)} onClick={install}>{busy ? "安装中…" : `安装 ${picked.length} 个`}</button>
+          ? <button className="btn pri" disabled={busy || (!pv.plugin && !picked.length) || (clash.length > 0 && !overwrite)} onClick={install}>{busy ? "安装中…" : pv.plugin ? "安装这个插件" : `安装 ${picked.length} 个`}</button>
           : <button className="btn pri" disabled={busy || !value.trim()} onClick={look}>{busy ? "检查中…" : "检查一下"}</button>}
       </>}>
       {!pv ? (
@@ -82,8 +89,21 @@ export function InstallSheet({ ctx, onDone, onClose }: { ctx: Ctx; onDone: (ids:
         </div>
       ) : (
         <div className="inst">
+          {pv.plugin && (
+            <div className="inst-it on plg-pv">
+              <span className="inst-ic">⬡</span>
+              <span className="inst-tx">
+                <span className="inst-n">{pv.plugin.name}{pv.plugin.version && <span className="dim"> {pv.plugin.version}</span>}{pv.pluginExists && <span className="ktag amber">已有同名</span>}<span className="ktag">插件</span></span>
+                <span className="dim inst-d">{pv.plugin.description || "（没有说明）"}</span>
+                {pv.plugin.skills.length > 0 && <span className="dim inst-m">技能：{pv.plugin.skills.map((k) => k.name).join("、")}</span>}
+                {pv.plugin.mcp.map((m) => <span key={m.name} className="mono inst-m plg-cmd">MCP · {m.commandLine}</span>)}
+                {pv.plugin.hooks.map((h) => <span key={h.id} className="mono inst-m plg-cmd">hook · {h.event}{h.matcher ? `（${h.matcher}）` : ""} → {h.command}</span>)}
+              </span>
+            </div>
+          )}
+          {pv.plugin && pv.skills.length > 0 && <div className="dim inst-m">里面另有 {pv.skills.length} 个不在插件里的技能，这次没有一起装；要的话单独装一次。</div>}
           <div className="inst-list">
-            {pv.skills.map((k) => (
+            {!pv.plugin && pv.skills.map((k) => (
               <label key={k.id} className={`inst-it ${picked.includes(k.id) ? "on" : ""}`}>
                 <input type="checkbox" checked={picked.includes(k.id)} onChange={() => toggle(k)} />
                 <span className="inst-ic">{k.icon}</span>
@@ -96,7 +116,7 @@ export function InstallSheet({ ctx, onDone, onClose }: { ctx: Ctx; onDone: (ids:
             ))}
           </div>
           {pv.warnings.map((w, i) => <div key={i} className="inst-warn">⚠ {w}</div>)}
-          {clash.length > 0 && <label className="inst-ow"><input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} /> 覆盖已有的「{clash.map((k) => k.name).join("、")}」（旧的会被替换）</label>}
+          {clash.length > 0 && <label className="inst-ow"><input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} /> 覆盖已有的「{clash.map((k) => k.name).join("、")}」（旧的会被替换{pv?.plugin ? "，它带的程序要重新允许才运行" : ""}）</label>}
           {err && <div className="down inst-err">{err}</div>}
         </div>
       )}
