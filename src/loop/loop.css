@@ -440,6 +440,23 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .at { color: var(--mint); background: color-mix(in srgb, var(--mint) 16%, transparent); border-radius: 4px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--mint) 16%, transparent); }
 .msg .at { font-weight: 500; }
 /* What Loop looked up / changed in an answer. */
+/* 思考: folded to one line, opens to what Loop thought with its lookups in between. */
+.think { margin-bottom: 8px; max-width: 100%; }
+.think-h { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 8px; border: 0; background: var(--panel2); color: var(--fg3); font: inherit; font-size: 12px; line-height: 1.6; cursor: pointer; }
+.think-h:hover { color: var(--fg2); }
+.think-car { width: 10px; flex: none; }
+.think.live .think-dot { color: var(--orange); animation: thinkpulse 1.4s ease-in-out infinite; }
+@keyframes thinkpulse { 50% { opacity: .35; } }
+.think-b { margin: 6px 0 2px 5px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line2); color: var(--fg3); font-size: 12.5px; line-height: 1.7; max-height: 320px; overflow: auto; display: grid; gap: 6px; }
+.think-t { white-space: pre-wrap; overflow-wrap: anywhere; }
+.think-s { color: var(--fg4); font-size: 12px; }
+.think-e { color: var(--fg4); }
+/* The 思考 switch by the chat box. */
+.thk { display: inline-flex; align-items: center; gap: 4px; }
+.thk.on .thk-b { color: var(--fg); }
+.thk.on .thk-dot { color: var(--orange); }
+.thk.no .thk-b { opacity: .45; cursor: not-allowed; }
+.thk-l { min-width: 0; }
 .steps { display: inline-flex; align-items: flex-start; gap: 6px; max-width: 100%; margin-bottom: 6px; padding: 3px 10px; border-radius: 8px; background: var(--panel2); color: var(--fg3); font-size: 12px; line-height: 1.6; cursor: pointer; }
 .steps:hover { color: var(--fg2); }
 .steps-1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
