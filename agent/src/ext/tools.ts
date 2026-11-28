@@ -12,7 +12,7 @@ import { callHost } from "../host";
 import { writeAudit } from "./audit";
 import { runHooks, type HookDef } from "./hooks";
 import { mcp, type ServerCfg } from "./mcp";
-import { check, type Always, type Decision, type Level, LEVEL_LABEL, levelOf, preview, rememberForThread } from "./policy";
+import { check, checkUnattended, type Always, type Decision, type Level, LEVEL_LABEL, levelOf, preview, rememberForThread } from "./policy";
 
 export interface McpRequest {
   servers: Record<string, ServerCfg>;
@@ -50,8 +50,10 @@ const emptySchema = z.any();
  */
 export async function mcpTools(req: McpRequest | undefined, taken: (name: string) => boolean = () => false): Promise<{ tools: HarnessTool[]; metas: Map<string, ToolMeta>; problems: string[] }> {
   const out = { tools: [] as HarnessTool[], metas: new Map<string, ToolMeta>(), problems: [] as string[] };
+  // Connections are shared by the 对话 and the phone tasks, which run side by side: one asking for
+  // other servers must not close what the other is using. A server that is removed, switched off
+  // or changed is closed by Loop (`mcp_restart`), not here.
   const servers = Object.entries(req?.servers ?? {});
-  await mcp.keepOnly(servers.map(([n]) => n));
   const got = await Promise.all(servers.map(async ([name, cfg]) => {
     try {
       return { name, cfg, tools: await mcp.tools(name, cfg) };
@@ -149,4 +151,41 @@ export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; thr
       if (h.block) return { feedback: h.block };
     },
   };
+}
+
+/**
+ * One MCP call made by a task on the phone. Nobody is there to ask, so only what the user allowed
+ * beforehand runs (reads, and writes / runs they said "always" to); the rest is refused with a
+ * reason the model can act on. Never throws: the answer is text for the model.
+ */
+export async function runUnattended(
+  metas: Map<string, ToolMeta>,
+  tools: HarnessTool[],
+  name: string,
+  args: unknown,
+  o: { always: Always; threadId?: string },
+): Promise<{ text: string; isError: boolean }> {
+  const m = metas.get(name);
+  const t = tools.find((x) => x.name === name);
+  if (!m || !t) return { text: `没有这个工具：${name}`, isError: true };
+  const log = (decision: string, extra: { ms?: number; isError?: boolean; resultBytes?: number } = {}) =>
+    writeAudit({ thread: o.threadId, scope: "errand", source: `mcp:${m.server}`, tool: m.tool, level: m.level, decision, args, ...extra });
+  const how = checkUnattended({ server: m.server, tool: m.tool, level: m.level, always: o.always });
+  if (how === "deny") {
+    log("unattended-deny");
+    return {
+      text: `没有执行：「${m.server}」的「${m.tool}」是${LEVEL_LABEL[m.level]}类操作，而手机任务是自己在跑，没有人能当场点允许。只有用户事先在「设置 → MCP」里选了「始终允许」的才能在这里用。换个办法；确实需要它，就用 ask 问用户，或 give_up 并说明。`,
+      isError: true,
+    };
+  }
+  const t0 = Date.now();
+  try {
+    const r = (await t.execute(args)) as { content: { type: string; text?: string }[]; isError?: boolean };
+    const text = r.content.map((c) => (c.type === "text" ? c.text ?? "" : `[${c.type}]`)).join("\n").trim();
+    log(how === "auto" ? "auto" : "allow-always", { ms: Date.now() - t0, isError: r.isError === true, resultBytes: text.length });
+    return { text: text || "（没有返回内容）", isError: r.isError === true };
+  } catch (e) {
+    log(how === "auto" ? "auto" : "allow-always", { ms: Date.now() - t0, isError: true });
+    return { text: (e as Error).message, isError: true };
+  }
 }

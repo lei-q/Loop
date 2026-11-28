@@ -186,19 +186,31 @@ pub fn view(name: &str, x: &McpServer, path_env: &str) -> Value {
 
 // ---- what the model process is told ----
 
-/// The servers the 对话 may use right now: on, approved, and allowed for the chat.
-pub fn for_chat(s: &Settings) -> Value {
-    let servers: Map<String, Value> = list(s)
+/// The servers a place may use right now: on, approved, and switched on for that place
+/// (`errand`: the phone tasks, otherwise the 对话).
+fn servers_for(s: &Settings, errand: bool) -> Map<String, Value> {
+    list(s)
         .into_iter()
-        .filter(|(_, x)| x.enabled && x.chat && x.approved_at.is_some())
+        .filter(|(_, x)| x.enabled && x.approved_at.is_some() && if errand { x.errand } else { x.chat })
         .map(|(n, x)| {
             (n, json!({
                 "command": x.command, "args": x.args, "env": x.env, "cwd": x.cwd,
                 "url": x.url, "headers": x.headers, "tools": x.tools,
             }))
         })
-        .collect();
-    json!({ "servers": servers, "always": always(s) })
+        .collect()
+}
+
+/// The servers the 对话 may use right now: on, approved, and allowed for the chat.
+pub fn for_chat(s: &Settings) -> Value {
+    json!({ "servers": servers_for(s, false), "always": always(s) })
+}
+
+/// The servers a task on the phone may use: switched on for phone tasks. Nobody can be asked
+/// while it runs, so what the model process may do with them is decided there (only reads, and
+/// what is in `always`).
+pub fn for_errand(s: &Settings) -> Value {
+    json!({ "servers": servers_for(s, true), "always": always(s) })
 }
 
 /// Tools the user said yes to for good: `[{server, tool}]`.
@@ -548,6 +560,14 @@ mod tests {
         let v = for_chat(&settings::load(&p).unwrap());
         let names: Vec<&String> = v["servers"].as_object().unwrap().keys().collect();
         assert_eq!(names, vec!["b"]);
+        // Phone tasks have their own switch, off unless the user turned it on.
+        assert!(for_errand(&settings::load(&p).unwrap())["servers"].as_object().unwrap().is_empty());
+        set_scope(&p, "b", "errand", true).unwrap();
+        set_scope(&p, "a", "errand", true).unwrap(); // not approved: still out
+        let e = for_errand(&settings::load(&p).unwrap());
+        assert_eq!(e["servers"].as_object().unwrap().keys().collect::<Vec<_>>(), vec!["b"]);
+        add_always(&p, "b", "write").unwrap();
+        assert_eq!(for_errand(&settings::load(&p).unwrap())["always"].as_array().unwrap().len(), 1);
     }
 
     #[test]

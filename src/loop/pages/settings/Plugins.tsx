@@ -80,7 +80,8 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
           <div className="kdr-sec">
             <h4 className="h4">使用范围</h4>
             <div className="mcp-scope"><span>对话</span><Toggle on={cur.chat} onChange={(v) => act(() => loop.pluginSetChat(cur.id, v))} label="在对话里使用它的 MCP 和 hook" /></div>
-            <div className="mcp-scope dim"><span>手机任务（交代的事）</span><Toggle on={false} onChange={() => {}} disabled label="稍后开放" /><span className="inst-m">稍后开放</span></div>
+            <div className="mcp-scope"><span>手机任务（交代的事）</span><Toggle on={cur.errand} onChange={(v) => act(() => loop.pluginSetErrand(cur.id, v))} label="在手机任务里使用它的 MCP" /></div>
+            {cur.errand && <div className="inst-warn">手机任务是 Loop 自己在手机上跑的，没人在旁边点允许：它的 MCP 里，只读的工具直接用；会写入或执行的，只有你选过「始终允许」的才会执行，其余一律拒绝。（hook 不在手机任务里运行。）</div>}
           </div>
         </Drawer>
       )}

@@ -225,6 +225,7 @@ pub fn run() {
             ext_cmds::loop_plugin_install_commit,
             ext_cmds::loop_plugin_set_enabled,
             ext_cmds::loop_plugin_set_chat,
+            ext_cmds::loop_plugin_set_errand,
             ext_cmds::loop_plugin_approve,
             ext_cmds::loop_plugin_remove,
             ext_cmds::loop_hooks_list,

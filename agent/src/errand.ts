@@ -10,6 +10,7 @@
  */
 import { generateText, Output } from "ai";
 import { z } from "zod";
+import { mcpTools, runUnattended, type McpRequest } from "./ext/tools";
 import { type StepMessage, step } from "./harness";
 import { jsonCall, withDefaults } from "./lenient";
 import { type PiRoute, piRoute } from "./pi-models";
@@ -47,10 +48,14 @@ export interface ErrandStepRequest {
   screenW: number;
   screenH: number;
   stepsLeft: number;
+  /** The MCP servers a task on the phone may use (on, allowed, switched on for phone tasks) and what is allowed for good. */
+  mcp?: McpRequest;
+  /** The task this is a step of (for the call log). */
+  errandId?: string;
 }
 
 const Action = z.object({
-  kind: z.enum(["tap", "long_press", "swipe", "drag", "input", "back", "home", "launch", "wait", "ask", "need_user", "done", "give_up"]),
+  kind: z.enum(["tap", "long_press", "swipe", "drag", "input", "back", "home", "launch", "wait", "ask", "need_user", "done", "give_up", "mcp_call"]),
   node: z.number().int().nullable().describe("tree index to tap / type into"),
   dir: z.enum(["up", "down", "left", "right"]).nullable().describe("for swipe: finger direction"),
   text: z.string().nullable().describe("input: what to type; ask: the question; need_user: what the user must do"),
@@ -58,6 +63,8 @@ const Action = z.object({
   options: z.array(z.string()).nullable().describe("for ask: short answers to pick from, if any"),
   dx: z.number().nullable().describe("for drag: percent of the screen width to move (negative = left)"),
   dy: z.number().nullable().describe("for drag: percent of the screen height to move (negative = up)"),
+  tool: z.string().nullable().optional().describe("for mcp_call: the tool's name"),
+  args: z.record(z.string(), z.unknown()).nullable().optional().describe("for mcp_call: what was passed to it"),
   result: z.string().nullable().describe("for done: what was done / found, for the user (Chinese, Markdown ok)"),
   reason: z.string().describe("one short Chinese sentence"),
   observation: z.string().describe("what the current screen is, in a few Chinese words"),
@@ -179,6 +186,13 @@ export function errandMessages(r: ErrandStepRequest): StepMessage[] {
   r.history.forEach((h, i) => {
     const a = (h.action ?? {}) as Record<string, unknown>;
     const kind = a.kind === "need_you" ? "need_user" : String(a.kind ?? "");
+    // An external tool the task used (MCP): its own name and arguments, and what it returned.
+    if (kind === "mcp_call" && typeof a.tool === "string" && a.tool) {
+      const id = `s${i + 1}`;
+      out.push({ role: "call", id, name: a.tool, args: (a.args && typeof a.args === "object" ? a.args : {}) as Record<string, unknown> });
+      out.push({ role: "result", id, name: a.tool, text: h.result });
+      return;
+    }
     if (!TOOL_NAMES.has(kind)) {
       note(`（Loop）${h.result}`);
       return;
@@ -230,21 +244,37 @@ function looksLikeAction(text: string): boolean {
   }
 }
 
+/** What the model should know about the external tools it may use in a phone task. */
+export function errandMcpNote(ext: { tools: { name: string }[]; problems: string[] }): string {
+  const parts: string[] = [];
+  if (ext.tools.length) {
+    parts.push("你还可以用一些外部工具（名字以 mcp__ 开头，描述前的方括号写着来自哪个服务、是只读/写入/执行）。它们不是在操作屏幕，而是查资料、读写文件、调用服务；调用一次算一步，结果会接在后面。");
+    parts.push("这件事是你自己在手机上跑，没有人在旁边点允许：只读的工具可以用；写入和执行类的只有用户事先选了「始终允许」才会执行，否则会被拒绝，被拒绝就别再试，换个办法，或者用 ask 问用户。");
+  }
+  if (ext.problems.length) parts.push(`有的外部工具这次没连上（${ext.problems.join("；")}），别指望它们。`);
+  return parts.length ? `\n\n# 外部工具（MCP）\n${parts.join("\n")}` : "";
+}
+
 export async function errandStepPi(router: Router, req: ErrandStepRequest, given?: PiRoute) {
   const route = given ?? piRoute(router, "explore", 2500);
+  // MCP tools the user switched on for phone tasks: the model may call them like any other tool.
+  const ext = await mcpTools(req.mcp, (n) => TOOL_NAMES.has(n));
+  const tools = [...ERRAND_TOOLS, ...ext.tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema, jsonSchema: t.jsonSchema }))];
+  const names = new Set(tools.map((t) => t.name));
+  const system = ERRAND_SYSTEM_PI + errandMcpNote(ext);
   const res = await withRetry(() =>
-    step({ system: ERRAND_SYSTEM_PI, messages: errandMessages(req), tools: ERRAND_TOOLS, route, requireTool: true, temperature: 0, maxTokens: 2500 }),
+    step({ system, messages: errandMessages(req), tools, route, requireTool: true, temperature: 0, maxTokens: 2500 }),
   );
-  let call = res.calls.find((c) => TOOL_NAMES.has(c.name));
+  let call = res.calls.find((c) => names.has(c.name));
   let usage = res.usage;
   // No tool called and nothing readable said (an empty answer, seen on DeepSeek): the same
   // request would get the same answer, so ask once more, saying what is missing.
   if (!call && !looksLikeAction(res.text)) {
     const again = await withRetry(() =>
       step({
-        system: ERRAND_SYSTEM_PI,
+        system,
         messages: [...errandMessages(req), { role: "call", id: "none", name: "wait", args: { observation: "", reason: res.text.slice(0, 200) || "（没有调用工具）" } }, { role: "result", id: "none", name: "wait", text: "你上一轮没有调用任何工具。这一步必须调用一个工具：做下一个动作，办完了就 done，办不到就 give_up。" }],
-        tools: ERRAND_TOOLS,
+        tools,
         route,
         requireTool: true,
         temperature: 0.3,
@@ -252,12 +282,24 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
       }),
     );
     usage = { inputTokens: (usage.inputTokens ?? 0) + (again.usage.inputTokens ?? 0), cachedTokens: (usage.cachedTokens ?? 0) + (again.usage.cachedTokens ?? 0), outputTokens: (usage.outputTokens ?? 0) + (again.usage.outputTokens ?? 0) };
-    call = again.calls.find((c) => TOOL_NAMES.has(c.name));
+    call = again.calls.find((c) => names.has(c.name));
     if (!call) res.text = again.text;
+  }
+  const out = (action: ErrandAction) => ({ action, costCny: cost(route.route.price, usage), model: route.route.model, usage, harness: "pi" as const });
+  // An external tool: run it here (the connection is here), under the rules for a task nobody watches,
+  // and hand the result back as the step's outcome. The phone is not touched.
+  if (call && ext.metas.has(call.name)) {
+    const r = await runUnattended(ext.metas, ext.tools, call.name, call.args, { always: req.mcp?.always ?? [], threadId: req.errandId });
+    const m = ext.metas.get(call.name)!;
+    const clip = r.text.length > 4000 ? `${r.text.slice(0, 4000)}…（后面的省略了）` : r.text;
+    return out(Action.parse({
+      kind: "mcp_call", node: null, dir: null, text: `用「${m.server}」的 ${m.tool}`, package: null, options: null, dx: null, dy: null,
+      tool: call.name, args: call.args, result: r.isError ? `出错：${clip}` : clip, reason: "", observation: "",
+    }));
   }
   // A model that wrote the action as text instead of calling the tool.
   const action = call ? actionOf(call) : parseErrandAction(res.text);
-  return { action, costCny: cost(route.route.price, usage), model: route.route.model, usage, harness: "pi" as const };
+  return out(action);
 }
 
 export async function errandStep(router: Router, req: ErrandStepRequest) {

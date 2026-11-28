@@ -62,3 +62,13 @@ export function preview(args: unknown, max = 400): string {
   }
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
+
+/**
+ * A call made while nobody is there to ask (a task on the phone running by itself): reading goes
+ * through; writing and running only when the user said yes for good beforehand. Anything else is
+ * refused, not left waiting: a phone task must never hang on a question nobody sees.
+ */
+export function checkUnattended(o: { server: string; tool: string; level: Level; always: Always }): "auto" | "always" | "deny" {
+  if (o.level === "read") return "auto";
+  return o.always.some((a) => a.server === o.server && a.tool === o.tool) ? "always" : "deny";
+}

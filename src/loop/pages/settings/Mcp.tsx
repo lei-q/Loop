@@ -86,7 +86,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
       )}
-      <div className="src">配置保存在 ~/.loop/settings.json（只有你能读），格式和别处的 MCP 配置一样，可以直接复制过来。手机上干活（交代的事）暂时不会用 MCP。</div>
+      <div className="src">配置保存在 ~/.loop/settings.json（只有你能读），格式和别处的 MCP 配置一样，可以直接复制过来。手机上干活（交代的事）默认不用 MCP，在每个 MCP 的详情里可以打开。</div>
       {cur && <Detail ctx={ctx} s={cur} onClose={() => setDetail(null)} onEdit={() => setAdding(cur)} act={act} />}
       {adding && <AddMcpSheet ctx={ctx} existing={adding === "new" ? undefined : adding} names={data?.servers.map((s) => s.name) ?? []} onClose={() => setAdding(null)} onDone={() => { setAdding(null); load(); }} />}
       {importing && <ImportSheet ctx={ctx} kinds={["mcp"]} onClose={() => setImporting(false)} onDone={() => { setImporting(false); load(); }} />}
@@ -137,7 +137,8 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
         <div className="kdr-sec">
           <h4 className="h4">使用范围</h4>
           <div className="mcp-scope"><span>对话</span><Toggle on={s.chat} onChange={(v) => act(() => loop.mcpSetScope(s.name, "chat", v))} label="在对话里使用" disabled={!mine} /></div>
-          <div className="mcp-scope dim"><span>手机任务（交代的事）</span><Toggle on={false} onChange={() => {}} disabled label="手机任务里使用（稍后开放）" /><span className="inst-m">稍后开放</span></div>
+          <div className="mcp-scope"><span>手机任务（交代的事）</span><Toggle on={s.errand} onChange={(v) => act(() => loop.mcpSetScope(s.name, "errand", v))} label="在手机任务里使用" disabled={!mine} /></div>
+          {s.errand && <div className="inst-warn">手机任务是 Loop 自己在手机上跑的，没人在旁边点允许：只读的工具直接用；会写入或执行的，只有你选过「始终允许」的才会执行，其余一律拒绝（不会停下来等你）。</div>}
         </div>
       )}
       {s.approvedAt && (
