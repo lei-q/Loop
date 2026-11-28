@@ -23,7 +23,11 @@ export interface HarnessTool {
   name: string;
   description: string;
   schema: z.ZodType;
-  execute: (args: any) => Promise<unknown>;
+  /** A JSON Schema from somewhere else (an MCP server): used as it is, `schema` is then unused. */
+  jsonSchema?: Record<string, unknown>;
+  /** `execute` returns `{ content, isError }` (text and images for the model) instead of a value to stringify. */
+  raw?: boolean;
+  execute: (args: any, signal?: AbortSignal) => Promise<unknown>;
   /**
    * Only bookkeeping (a button, a title): when the message calling it already says the answer,
    * the run ends there instead of asking the model again (a whole extra request).
@@ -59,6 +63,11 @@ export interface RunOptions {
   /** Streamed thinking text. Some models think unasked: this gets theirs too. */
   onThinking?: (delta: string) => void;
   signal?: AbortSignal;
+  /** Checks every tool call before it runs (it may refuse one), and hears how it went. */
+  guard?: {
+    before: (c: { id: string; name: string; args: unknown }) => Promise<{ block: true; reason: string } | undefined>;
+    after?: (c: { id: string; name: string; args: unknown; isError: boolean; bytes?: number }) => void;
+  };
 }
 
 export interface RunResult {
@@ -82,10 +91,14 @@ function toAgentTool(t: HarnessTool, answered: () => boolean): AgentTool<any> {
     name: t.name,
     label: t.name,
     description: t.description,
-    parameters: jsonSchema(t.schema) as any,
+    parameters: (t.jsonSchema ?? jsonSchema(t.schema)) as any,
     executionMode: "sequential",
-    execute: async (_id, params) => {
-      const out = await t.execute(params);
+    execute: async (_id, params, signal) => {
+      if (t.raw) {
+        const r = (await t.execute(params, signal)) as { content: (TextContent | ImageContent)[]; isError?: boolean };
+        return { content: r.content, details: undefined as any, isError: r.isError === true };
+      }
+      const out = await t.execute(params, signal);
       return { content: [{ type: "text", text: JSON.stringify(out ?? null) }], details: out as any, terminate: !!t.final && answered() };
     },
   };
@@ -256,6 +269,19 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
     // Requests say they come from Loop, with no pi attribution headers.
     identity: { attribution: null, userAgent: { custom: "loop-agent" } },
     toolExecution: "sequential",
+    beforeToolCall: o.guard
+      ? async ({ toolCall, args }) => {
+          const r = await o.guard!.before({ id: toolCall.id, name: toolCall.name, args });
+          return r ? { block: true, reason: r.reason } : undefined;
+        }
+      : undefined,
+    afterToolCall: o.guard?.after
+      ? async ({ toolCall, args, result, isError }) => {
+          const bytes = (result.content ?? []).reduce((n, c) => n + (c.type === "text" ? c.text.length : 0), 0);
+          o.guard!.after!({ id: toolCall.id, name: toolCall.name, args, isError, bytes });
+          return undefined;
+        }
+      : undefined,
     finishTurn: () => (++turns >= o.maxTurns ? { action: "end" } : undefined),
     // Tools added during the run: into the context of the next request.
     prepareNextTurnWithContext: ({ context }) => {

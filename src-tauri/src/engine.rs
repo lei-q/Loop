@@ -202,7 +202,15 @@ pub struct Engine {
     pub mirrors: Arc<SessionManager>,
     /// 对话 text as the model writes it (`{key, delta, reset}`), for the page waiting on it.
     pub chat_stream: tokio::sync::broadcast::Sender<serde_json::Value>,
+    /// Questions waiting for the user (a tool wants to write or run something), by id.
+    pub approvals: Approvals,
 }
+
+/// Where the answer goes for each question the model process asked and is waiting on.
+pub type Approvals = Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
+
+/// How long the user has to answer before it counts as a no.
+const APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// Where the repo (skills/, agent/) is: `LOOP_HOME`, or found by walking up from the
 /// executable (development builds live in <repo>/target/debug).
@@ -241,7 +249,7 @@ impl Engine {
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let (chat_stream, _) = tokio::sync::broadcast::channel(256);
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, chat_stream });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, chat_stream, approvals: Arc::default() });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -449,16 +457,25 @@ impl Engine {
             log::warn!("agent not found at {}", prog.display());
             return;
         }
-        let envs = vec![("LOOP_SETTINGS".to_string(), self.paths.settings.to_string_lossy().into_owned())];
+        // The PATH the user's own shell has: programs started from here (MCP servers: npx, node,
+        // uvx…) are found even though an app opened from the Finder starts with a bare one.
+        let login_path = tokio::task::spawn_blocking(loop_core::ext_mcp::login_path).await.unwrap_or_default();
+        let mut envs = vec![("LOOP_SETTINGS".to_string(), self.paths.settings.to_string_lossy().into_owned())];
+        if !login_path.is_empty() {
+            envs.push(("PATH".to_string(), login_path));
+        }
         // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
-        let (store, skills, settings, chat_stream) = (self.store.clone(), self.paths.skills.clone(), self.paths.settings.clone(), self.chat_stream.clone());
+        let (store, skills, settings, chat_stream, approvals) = (self.store.clone(), self.paths.skills.clone(), self.paths.settings.clone(), self.chat_stream.clone(), self.approvals.clone());
         let host: loop_core::agent::sidecar::Host = Arc::new(move |method: String, params: serde_json::Value| {
-            let (store, skills, settings, chat_stream) = (store.clone(), skills.clone(), settings.clone(), chat_stream.clone());
+            let (store, skills, settings, chat_stream, approvals) = (store.clone(), skills.clone(), settings.clone(), chat_stream.clone(), approvals.clone());
             Box::pin(async move {
                 if method == "chat_delta" {
                     // Nobody listening is fine: the answer still arrives whole.
                     let _ = chat_stream.send(params);
                     return Ok(serde_json::Value::Null);
+                }
+                if method == "approve" {
+                    return ask_user(&chat_stream, &approvals, &settings, params).await;
                 }
                 anyhow::ensure!(method == "tool", "unknown request {method}");
                 let name = params["name"].as_str().unwrap_or("").to_string();
@@ -488,6 +505,43 @@ impl Engine {
     }
 }
 
+/// A tool wants to write or run something: put a card in front of the user and wait for the answer
+/// (`once` | `thread` | `always` | `deny`). Nobody to ask, or no answer in time, is a no. A
+/// `always` is saved here, so it holds from the next message on.
+async fn ask_user(
+    stream: &tokio::sync::broadcast::Sender<serde_json::Value>,
+    approvals: &Approvals,
+    settings: &std::path::Path,
+    params: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    use serde_json::json;
+    let deny = || Ok(json!({ "decision": "deny" }));
+    let (server, tool) = (params["server"].as_str().unwrap_or("").to_string(), params["tool"].as_str().unwrap_or("").to_string());
+    let id = loop_core::runlog::new_id("ap");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    approvals.lock().unwrap().insert(id.clone(), tx);
+    let mut card = params;
+    card["id"] = json!(id);
+    if stream.send(json!({ "approval": card })).is_err() {
+        approvals.lock().unwrap().remove(&id);
+        return deny();
+    }
+    let answer = tokio::time::timeout(APPROVAL_WAIT, rx).await;
+    approvals.lock().unwrap().remove(&id);
+    // Tell the page the question is over (answered, or timed out): its card goes away.
+    let _ = stream.send(json!({ "approval": { "id": id, "closed": true } }));
+    let decision = match answer {
+        Ok(Ok(d)) if matches!(d.as_str(), "once" | "thread" | "always") => d,
+        _ => return deny(),
+    };
+    if decision == "always" {
+        if let Err(e) = loop_core::ext_mcp::add_always(settings, &server, &tool) {
+            log::warn!("remember always: {e:#}");
+        }
+    }
+    Ok(json!({ "decision": decision }))
+}
+
 fn which_bun() -> PathBuf {
     if let Ok(p) = std::env::var("LOOP_BUN") {
         return p.into();
@@ -499,4 +553,80 @@ fn which_bun() -> PathBuf {
         }
     }
     "bun".into()
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn settings_file(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("loop-approve-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("settings.json");
+        std::fs::write(&p, "{}").unwrap();
+        p
+    }
+
+    /// The page's side: take the card off the stream and answer it.
+    async fn answer(rx: &mut tokio::sync::broadcast::Receiver<serde_json::Value>, approvals: &Approvals, decision: &str) -> serde_json::Value {
+        // (A card that was closed is the end of an earlier question, not a new one.)
+        let card = loop {
+            let c = rx.recv().await.unwrap()["approval"].clone();
+            if c["closed"] != true {
+                break c;
+            }
+        };
+        let id = card["id"].as_str().unwrap().to_string();
+        let tx = approvals.lock().unwrap().remove(&id).expect("a question is waiting");
+        tx.send(decision.into()).unwrap();
+        card
+    }
+
+    #[tokio::test]
+    async fn the_card_carries_the_call_and_the_answer_goes_back() {
+        let (stream, mut rx) = tokio::sync::broadcast::channel(8);
+        let approvals: Approvals = Arc::default();
+        let path = settings_file("once");
+        let p = json!({ "kind": "tool", "server": "fs", "tool": "write_file", "level": "exec", "args": "{\"path\":\"/tmp/a\"}", "threadId": "t1" });
+        let (a2, p2) = (approvals.clone(), path.clone());
+        let s2 = stream.clone();
+        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, p).await.unwrap() });
+        let card = answer(&mut rx, &approvals, "once").await;
+        assert_eq!((card["server"].as_str(), card["tool"].as_str(), card["level"].as_str()), (Some("fs"), Some("write_file"), Some("exec")));
+        assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
+        // The page is told the question is over.
+        assert_eq!(rx.recv().await.unwrap()["approval"]["closed"], true);
+        // "once" is not remembered.
+        assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty());
+        assert!(approvals.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn always_is_saved_and_a_bad_answer_is_a_no() {
+        let (stream, mut rx) = tokio::sync::broadcast::channel(8);
+        let approvals: Approvals = Arc::default();
+        let path = settings_file("always");
+        let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
+        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "server": "fs", "tool": "write_file" })).await.unwrap() });
+        answer(&mut rx, &approvals, "always").await;
+        assert_eq!(task.await.unwrap(), json!({ "decision": "always" }));
+        assert_eq!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()), vec![json!({ "server": "fs", "tool": "write_file" })]);
+
+        let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
+        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "server": "fs", "tool": "x" })).await.unwrap() });
+        answer(&mut rx, &approvals, "sure-why-not").await;
+        assert_eq!(task.await.unwrap(), json!({ "decision": "deny" }));
+    }
+
+    #[tokio::test]
+    async fn nobody_to_ask_is_a_no() {
+        let (stream, rx) = tokio::sync::broadcast::channel::<serde_json::Value>(8);
+        drop(rx);
+        let approvals: Approvals = Arc::default();
+        let r = ask_user(&stream, &approvals, &settings_file("none"), json!({ "server": "fs", "tool": "x" })).await.unwrap();
+        assert_eq!(r, json!({ "decision": "deny" }));
+        assert!(approvals.lock().unwrap().is_empty());
+    }
 }

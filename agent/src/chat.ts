@@ -15,6 +15,7 @@ import { COMMIT_WORDS } from "./errand";
 import { webTools } from "./web";
 import { runAgent, type HarnessTool } from "./harness";
 import { callHost, notifyHost } from "./host";
+import { makeGuard, mcpTools, type McpRequest } from "./ext/tools";
 import { type PiRoute, piRoute } from "./pi-models";
 import { claudeAdaptive, isRequestRefused, learnFromTurn, THINK_EXTRA_TOKENS, thinkingCaps, thinkingModel, type Learned, type ThinkLevel } from "./thinking";
 import { modelKey } from "./temperature";
@@ -70,6 +71,8 @@ export interface ChatRequest {
   skillCatalog?: { id: string; name: string; description: string }[];
   /** 思考: ask the model to think at this level (浅 / 中 / 深); none = switch off. */
   thinking?: ThinkLevel | null;
+  /** The MCP servers the user added and may be used now, and the tools allowed for good (pi only). */
+  mcp?: McpRequest;
 }
 
 /** What the model thought, in order, with the lookups it did in between. */
@@ -687,6 +690,14 @@ export function setRetryBaseMs(ms: number) {
   retryBaseMs = ms;
 }
 
+/** What the model should know about the user's MCP tools this turn. */
+export function mcpNote(ext: { tools: { name: string }[]; problems: string[] }): string {
+  const parts: string[] = [];
+  if (ext.tools.length) parts.push("用户接入了一些外部工具（名字以 mcp__ 开头，描述前的方括号写着来自哪个服务、是只读/写入/执行）。写入和执行类的调用会先问用户：被拒绝就不要再试，换个办法或说明原因。");
+  if (ext.problems.length) parts.push(`有的外部工具这次没连上（${ext.problems.join("；")}）。用户问到时如实说，并告诉他可以在「设置 → MCP」里检查。`);
+  return parts.length ? `\n\n# 外部工具（MCP）\n${parts.join("\n")}` : "";
+}
+
 /** The skills the model may load by itself, for the system prompt. */
 export function skillCatalogText(cat: { id: string; name: string; description: string }[]): string {
   if (!cat.length) return "";
@@ -769,6 +780,25 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       },
     },
   ];
+  // MCP servers the user added: their tools join Loop's own, and the guard asks before anything is written or run.
+  const ext = await mcpTools(req.mcp, (n) => tools.some((x) => x.name === n));
+  for (const t of ext.tools) {
+    const m = ext.metas.get(t.name)!;
+    const run = t.execute;
+    tools.push({
+      ...t,
+      execute: async (args, signal) => {
+        const l = `用「${m.server}」的 ${m.tool}`;
+        if (!turn.steps.includes(l)) {
+          turn.steps.push(l);
+          thought.step(l);
+        }
+        return run(args, signal);
+      },
+    });
+  }
+  for (const p of ext.problems) if (!turn.steps.includes(p)) turn.steps.push(p);
+  const guard = ext.tools.length ? makeGuard(ext.metas, { always: req.mcp?.always ?? [], threadId: req.threadId }) : undefined;
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
@@ -780,11 +810,12 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   };
   const run = (level: ThinkLevel | null) =>
     runAgent({
-      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog),
+      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog) + mcpNote(ext),
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text })),
       prompt: { role: "user", text: prompt, images },
       tools,
       lateTools: late,
+      guard,
       // Thinking: the model marked as able to (pi asks only then), with room for it.
       route: level ? { ...route, model: thinkingModel(route.model, (route.route as any).protocol ?? "openai", route.route.model, level) } : route,
       thinking: level ?? undefined,

@@ -188,6 +188,16 @@ let mockSkills: any[] = [
   { id: "review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/review.md", enabled: true, instructions: "用真实数据复盘……" },
   { id: "user:weekly-plan", name: "周计划", description: "用户要排下周发什么、什么时候发时用：按账号最近的数据和人设，排一份下周的发布计划", icon: "◷", tools: [], source: "user", path: "/Users/me/.loop/skills/weekly-plan/SKILL.md", enabled: true, instructions: "这一轮用户要一份下周的发布计划……" },
 ];
+let mockMcp: any[] = [
+  { name: "filesystem", description: "", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/Users/me/Documents"], cwd: "", url: "", env: {}, headers: {}, enabled: true, chat: true, errand: false, approvedAt: 1795000000000, tools: { append_file: "exec" }, commandFound: true, commandPath: "/opt/homebrew/bin/npx" },
+  { name: "notes", description: "", command: "uvx", args: ["notes-mcp", "--db", "~/notes.db"], cwd: "", url: "", env: { NOTES_TOKEN: "••••••" }, headers: {}, enabled: true, chat: true, errand: false, approvedAt: null, tools: {}, commandFound: false, commandPath: null },
+];
+let mockAlways: any[] = [{ server: "filesystem", tool: "create_directory" }];
+let mockAudit: any[] = [
+  { ts: Date.now() - 60_000, thread: "t1", scope: "chat", source: "mcp:filesystem", tool: "read_text_file", level: "read", argsHash: "9f2c1a7b3d4e5f60", argsPreview: '{"path":"/Users/me/Documents/周计划.md"}', decision: "auto", ms: 41, isError: false, resultBytes: 1820, note: "" },
+  { ts: Date.now() - 45_000, thread: "t1", scope: "chat", source: "mcp:filesystem", tool: "write_file", level: "exec", argsHash: "1b7d0c2e8a9f4433", argsPreview: '{"path":"/Users/me/Documents/下周计划.md","content":"# 下周发布计划…"}', decision: "allow-once", ms: 66, isError: false, resultBytes: 24, note: "" },
+  { ts: Date.now() - 20_000, thread: "t1", scope: "chat", source: "mcp:filesystem", tool: "edit_file", level: "exec", argsHash: "c4e51a0b77d29988", argsPreview: '{"path":"/etc/hosts","edits":[…]}', decision: "deny", ms: null, isError: false, resultBytes: null, note: "" },
+];
 let mockThreads = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
@@ -337,6 +347,52 @@ const handlers: Record<string, (a: any) => any> = {
     });
   },
   loop_skill_install_cancel: () => null,
+  loop_mcp_list: () => ({ servers: mockMcp, always: mockAlways, harness: new URLSearchParams(location.search).get("harness") === "old" ? "ai-sdk" : "pi", path: "/opt/homebrew/bin:/usr/local/bin:/usr/bin" }),
+  // Paste: a command line or JSON; the word "bad" fails.
+  loop_mcp_parse: (a: any) => {
+    const t = String(a.text).trim();
+    if (!t) throw "先粘贴点内容";
+    if (/bad/i.test(t)) throw "不是有效的 JSON";
+    const base = { description: "", env: {}, cwd: "", url: "", headers: {}, enabled: true, chat: true, errand: false, approvedAt: null, tools: {} };
+    if (t.startsWith("{")) return [
+      { name: "github", server: { ...base, command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: { GITHUB_TOKEN: "your-token-here" } } },
+      { name: "docs", server: { ...base, command: "", args: [], url: "https://example.com/mcp", headers: { Authorization: "Bearer example" } } },
+    ];
+    const w = t.split(/\s+/);
+    return [{ name: (w[w.length - 1].split("/").pop() ?? "mcp").replace(/^server-/, ""), server: { ...base, command: w[0], args: w.slice(1) } }];
+  },
+  loop_mcp_save: (a: any) => {
+    const i = mockMcp.findIndex((x) => x.name === a.name);
+    const old = i >= 0 ? mockMcp[i] : null;
+    const keep = (m: Record<string, string>, o: Record<string, string> | undefined) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v === "••••••" ? (o?.[k] ?? "") : "••••••"]));
+    const v = { ...a.server, name: a.name, env: keep(a.server.env, old?.env), headers: keep(a.server.headers, old?.headers),
+      commandFound: !a.server.command || ["npx", "node", "bun"].includes(a.server.command), commandPath: a.server.command ? `/opt/homebrew/bin/${a.server.command}` : null,
+      approvedAt: a.approve ? Date.now() : (old && old.command === a.server.command && JSON.stringify(old.args) === JSON.stringify(a.server.args) ? old.approvedAt : null) };
+    if (i >= 0) mockMcp[i] = v; else mockMcp.push(v);
+    return null;
+  },
+  loop_mcp_remove: (a: any) => { mockMcp = mockMcp.filter((x) => x.name !== a.name); return null; },
+  loop_mcp_set_enabled: (a: any) => { const x = mockMcp.find((y) => y.name === a.name); if (x) x.enabled = a.enabled; return null; },
+  loop_mcp_set_scope: (a: any) => { if (a.scope === "errand" && a.on) throw "手机任务里用 MCP 还没开放"; const x = mockMcp.find((y) => y.name === a.name); if (x) x[a.scope] = a.on; return null; },
+  loop_mcp_approve: (a: any) => { const x = mockMcp.find((y) => y.name === a.name); if (x) x.approvedAt = Date.now(); return null; },
+  loop_mcp_set_tool_level: (a: any) => { const x = mockMcp.find((y) => y.name === a.name); if (x) { if (a.level) x.tools[a.tool] = a.level; else delete x.tools[a.tool]; } return null; },
+  loop_mcp_test: async (a: any) => {
+    const x = mockMcp.find((y) => y.name === a.name);
+    if (!x?.approvedAt) throw "还没有你的同意：先在这个 MCP 上点「允许运行」";
+    await new Promise((r) => setTimeout(r, 400));
+    if (!x.commandFound) return { ok: false, error: `找不到命令「${x.command}」：它没有装，或者不在 Loop 能找到的位置。可以改成完整路径（比如 /opt/homebrew/bin/${x.command}）` };
+    const t = (name: string, description: string, serverLevel: string) => ({ name, title: "", description, serverLevel, level: x.tools[name] ?? serverLevel });
+    return { ok: true, tools: [
+      t("read_text_file", "Read the complete contents of a file as text", "read"), t("list_directory", "Get a detailed listing of files and directories", "read"),
+      t("search_files", "Recursively search for files matching a pattern", "read"), t("create_directory", "Create a new directory", "write"),
+      t("append_file", "Append content to the end of a file", "write"), t("write_file", "Create or overwrite a file", "exec"), t("edit_file", "Make line-based edits to a text file", "exec"),
+    ] };
+  },
+  loop_mcp_restart: () => null,
+  loop_ext_approve: (a: any) => { (window as any).__mockApproved = a; (window as any).__mockEmit?.("loop://approval", { id: a.id, closed: true }); return null; },
+  loop_permission_remove: (a: any) => { mockAlways = mockAlways.filter((x) => !(x.server === a.server && x.tool === a.tool)); return null; },
+  loop_audit_tail: () => mockAudit,
+  loop_audit_clear: () => { mockAudit = []; return null; },
   loop_rename_phone: (a: any) => { const p = phones.find((x: any) => x.id === a.phoneId); if (!a.name.trim()) throw "手机名称不能为空"; if (p) p.name = a.name; return null; },
   loop_rename_account: (a: any) => { const x = accounts.find((y: any) => y.id === a.accountId); if (x) x.handle = a.handle; return null; },
   loop_footprint: (a: any) => (a.kind === "phone"
