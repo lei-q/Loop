@@ -1153,3 +1153,48 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .inst-m { font-size: 11px; }
 .inst-warn { font-size: 12.5px; line-height: 1.6; padding: 9px 12px; border-radius: 10px; background: color-mix(in srgb, var(--amber) 12%, transparent); color: var(--amber); }
 .inst-ow { font-size: 12.5px; display: flex; gap: 8px; align-items: center; }
+
+/* ---- MCP ---- */
+.mcp-line { -webkit-line-clamp: 2; word-break: break-all; font-size: 11.5px; color: var(--fg3); }
+.mcp-always { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcp-al { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
+.mcp-al button { border: 0; background: none; color: var(--fg4); cursor: pointer; padding: 0 2px; font-size: 11px; }
+.mcp-al button:hover { color: var(--red); }
+.mcp-scope { display: flex; align-items: center; gap: 12px; padding: 6px 0; font-size: 13px; }
+.mcp-scope > span:first-child { flex: 1; }
+.mcp-tools { display: flex; flex-direction: column; margin-top: 8px; }
+.mcp-tool { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.mcp-tool:first-child { border-top: 0; }
+.mcp-tn { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.mcp-tn .dim { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mcp-tool .dd.sm { flex: none; min-width: 150px; }
+.mcp-found { align-items: center; }
+.mcp-name { font: inherit; font-size: 13.5px; padding: 3px 8px; border-radius: 7px; width: 180px; }
+.mcp-cmd { font-size: 11.5px; color: var(--fg2); word-break: break-all; margin-top: 3px; }
+.mcp-ack { align-items: flex-start; line-height: 1.6; }
+.mcp-ack input { margin-top: 4px; }
+.mcp-form { display: flex; flex-direction: column; gap: 10px; }
+.mcp-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--fg3); }
+.mcp-form input, .mcp-ta { font-size: 13px; padding: 8px 11px; border-radius: 9px; font-family: var(--mono); }
+.mcp-ta { min-height: 76px; resize: vertical; line-height: 1.6; }
+
+/* call log */
+.aud { display: flex; flex-direction: column; }
+.aud-r { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 4px; border-top: 1px solid var(--line); cursor: pointer; font-size: 12.5px; }
+.aud-r:first-child { border-top: 0; }
+.aud-r:hover { background: var(--panel2); }
+.aud-t { color: var(--fg4); font-size: 11px; flex: none; }
+.aud-n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aud-m { font-size: 11px; min-width: 52px; text-align: right; }
+.aud-a { flex-basis: 100%; margin: 4px 0 2px; padding: 10px 12px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; cursor: text; }
+
+/* approval card: above everything, on whatever page */
+.apv { position: fixed; z-index: 90; left: 50%; bottom: 80px; transform: translateX(-50%); width: min(560px, calc(100vw - 48px)); padding: 14px 16px; border-radius: 16px; background: var(--panel); border: 1px solid var(--amber); box-shadow: 0 24px 80px rgba(0,0,0,.55); display: flex; flex-direction: column; gap: 10px; animation: fadein .15s; }
+.apv-h { display: flex; align-items: center; gap: 12px; }
+.apv-ic { flex: none; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); font-size: 16px; }
+.apv-ic.exec { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red); }
+.apv-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 14px; }
+.apv-t b { font-weight: 500; word-break: break-all; }
+.apv-t .dim { font-size: 12px; }
+.apv-args { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; max-height: 140px; overflow: auto; color: var(--fg2); }
+.apv-b { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

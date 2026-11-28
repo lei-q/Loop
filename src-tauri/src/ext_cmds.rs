@@ -4,7 +4,9 @@
 use crate::commands::AppState;
 use anyhow::{Context, Result, bail, ensure};
 use loop_core::ext_install as ins;
+use loop_core::ext_mcp as mcp;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::State;
 
@@ -64,6 +66,145 @@ pub fn loop_skill_install_commit(token: String, ids: Vec<String>, overwrite: boo
 #[tauri::command]
 pub fn loop_skill_install_cancel(token: String) {
     ins::discard(&token);
+}
+
+// ---- MCP ----
+
+/// The model process, asked to do something about one server. A process that isn't up is fine:
+/// nothing is connected then either.
+async fn agent_call(state: &State<'_, AppState>, method: &str, params: Value) -> Result<Value> {
+    use loop_core::agent::Agent as _;
+    state.engine.agent.call(method, params).await
+}
+
+fn settings_path(state: &State<'_, AppState>) -> std::path::PathBuf {
+    state.engine.paths.settings.clone()
+}
+
+/// What the page lists: every server (secrets masked), whether its command is found, and what is
+/// allowed for good. `harness` says whether the 对话 engine can use them at all (pi only).
+#[tauri::command]
+pub async fn loop_mcp_list(state: State<'_, AppState>) -> R<Value> {
+    let s = state.engine.settings();
+    tokio::task::spawn_blocking(move || {
+        let path = mcp::login_path();
+        let servers: Vec<Value> = mcp::list(&s).iter().map(|(n, x)| mcp::view(n, x, &path)).collect();
+        let harness = if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" };
+        json!({ "servers": servers, "always": mcp::always(&s), "harness": harness, "path": path })
+    })
+    .await
+    .map_err(|x| x.to_string())
+}
+
+/// Pasted text → the servers it describes (nothing saved, nothing run).
+#[tauri::command]
+pub fn loop_mcp_parse(text: String) -> R<Vec<Value>> {
+    mcp::parse_paste(&text).map_err(e).map(|v| v.into_iter().map(|(name, server)| json!({ "name": name, "server": server })).collect())
+}
+
+/// Save a server. `approve`: the user read what will run and said yes (nothing connects before that).
+#[tauri::command]
+pub async fn loop_mcp_save(state: State<'_, AppState>, name: String, server: mcp::McpServer, approve: bool) -> R<()> {
+    let path = settings_path(&state);
+    let n = name.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        mcp::upsert(&path, &n, server)?;
+        if approve {
+            mcp::approve(&path, &n)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|x| x.to_string())?
+    .map_err(e)?;
+    // What was connected under the old settings goes; the next use opens it fresh.
+    let _ = agent_call(&state, "mcp_restart", json!({ "name": name })).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn loop_mcp_remove(state: State<'_, AppState>, name: String) -> R<()> {
+    mcp::remove(&settings_path(&state), &name).map_err(e)?;
+    let _ = agent_call(&state, "mcp_restart", json!({ "name": name })).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn loop_mcp_set_enabled(state: State<'_, AppState>, name: String, enabled: bool) -> R<()> {
+    mcp::set_enabled(&settings_path(&state), &name, enabled).map_err(e)?;
+    if !enabled {
+        let _ = agent_call(&state, "mcp_restart", json!({ "name": name })).await;
+    }
+    Ok(())
+}
+
+/// `scope`: "chat" | "errand".
+#[tauri::command]
+pub fn loop_mcp_set_scope(state: State<'_, AppState>, name: String, scope: String, on: bool) -> R<()> {
+    if scope == "errand" && on {
+        return Err("手机任务里用 MCP 还没开放".into());
+    }
+    mcp::set_scope(&settings_path(&state), &name, &scope, on).map_err(e)
+}
+
+/// The user said yes to running a server that was saved without it.
+#[tauri::command]
+pub fn loop_mcp_approve(state: State<'_, AppState>, name: String) -> R<()> {
+    mcp::approve(&settings_path(&state), &name).map_err(e)
+}
+
+/// Say how risky one tool is (`level` empty: back to what the server says).
+#[tauri::command]
+pub fn loop_mcp_set_tool_level(state: State<'_, AppState>, name: String, tool: String, level: String) -> R<()> {
+    mcp::set_tool_level(&settings_path(&state), &name, &tool, &level).map_err(e)
+}
+
+/// Connect once and list the tools (with their levels). Only for a server the user has approved.
+#[tauri::command]
+pub async fn loop_mcp_test(state: State<'_, AppState>, name: String) -> R<Value> {
+    let s = state.engine.settings();
+    let x = mcp::list(&s).into_iter().find(|(n, _)| *n == name).map(|(_, x)| x).ok_or_else(|| format!("没有叫「{name}」的 MCP"))?;
+    if x.approved_at.is_none() {
+        return Err("还没有你的同意：先在这个 MCP 上点「允许运行」".into());
+    }
+    let cfg = json!({ "command": x.command, "args": x.args, "env": x.env, "cwd": x.cwd, "url": x.url, "headers": x.headers, "tools": x.tools });
+    agent_call(&state, "mcp_test", json!({ "name": name, "cfg": cfg })).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_mcp_restart(state: State<'_, AppState>, name: String) -> R<()> {
+    agent_call(&state, "mcp_restart", json!({ "name": name })).await.map(|_| ()).map_err(e)
+}
+
+// ---- 审批 and 调用记录 ----
+
+/// The user's answer to a card: "once" | "thread" | "always" | "deny".
+#[tauri::command]
+pub fn loop_ext_approve(state: State<'_, AppState>, id: String, decision: String) -> R<()> {
+    if !matches!(decision.as_str(), "once" | "thread" | "always" | "deny") {
+        return Err(format!("不认识的回答：{decision}"));
+    }
+    let tx = state.engine.approvals.lock().unwrap().remove(&id);
+    match tx {
+        Some(tx) => tx.send(decision).map_err(|_| "已经过期了".to_string()),
+        None => Err("这个请求已经过期了（超过 5 分钟没回答会按「不允许」处理）".into()),
+    }
+}
+
+/// Take back a「始终允许」.
+#[tauri::command]
+pub fn loop_permission_remove(state: State<'_, AppState>, server: String, tool: String) -> R<()> {
+    mcp::remove_always(&settings_path(&state), &server, &tool).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_audit_tail(state: State<'_, AppState>, n: Option<usize>) -> R<Vec<Value>> {
+    mcp::audit_tail(&settings_path(&state), n.unwrap_or(100).min(500)).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_audit_clear(state: State<'_, AppState>) -> R<()> {
+    mcp::audit_clear(&settings_path(&state)).map_err(e)
 }
 
 // ---- from a link ----

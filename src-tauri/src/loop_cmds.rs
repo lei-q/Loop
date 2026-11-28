@@ -550,6 +550,8 @@ pub async fn loop_chat(
         // A long topic: what it was about before the messages the model sees.
         "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, &tid).ok().and_then(|x| x.0) } else { None },
         "thinking": thinking,
+        // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
+        "mcp": loop_core::ext_mcp::for_chat(&engine.settings()),
     });
     use loop_core::agent::Agent as _;
     let t0 = std::time::Instant::now();

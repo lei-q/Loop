@@ -234,6 +234,23 @@ export const loop = {
   /** Step two: save the picked ones; returns their ids. */
   skillInstallCommit: (token: string, ids: string[], overwrite: boolean) => invoke<string[]>("loop_skill_install_commit", { token, ids, overwrite }),
   skillInstallCancel: (token: string) => invoke("loop_skill_install_cancel", { token }),
+  // MCP: servers the user added (the 对话 uses their tools; writing and running ask first)
+  mcpList: () => invoke<McpList>("loop_mcp_list"),
+  /** Pasted JSON (mcpServers) or a command line → what it describes. Nothing saved or run. */
+  mcpParse: (text: string) => invoke<{ name: string; server: McpServerInput }[]>("loop_mcp_parse", { text }),
+  /** `approve`: the user read the command and said yes to running it. */
+  mcpSave: (name: string, server: McpServerInput, approve: boolean) => invoke("loop_mcp_save", { name, server, approve }),
+  mcpRemove: (name: string) => invoke("loop_mcp_remove", { name }),
+  mcpSetEnabled: (name: string, enabled: boolean) => invoke("loop_mcp_set_enabled", { name, enabled }),
+  mcpSetScope: (name: string, scope: "chat" | "errand", on: boolean) => invoke("loop_mcp_set_scope", { name, scope, on }),
+  mcpApprove: (name: string) => invoke("loop_mcp_approve", { name }),
+  mcpSetToolLevel: (name: string, tool: string, level: RiskLevel | "") => invoke("loop_mcp_set_tool_level", { name, tool, level }),
+  mcpTest: (name: string) => invoke<McpTest>("loop_mcp_test", { name }),
+  mcpRestart: (name: string) => invoke("loop_mcp_restart", { name }),
+  extApprove: (id: string, decision: ApprovalAnswer) => invoke("loop_ext_approve", { id, decision }),
+  permissionRemove: (server: string, tool: string) => invoke("loop_permission_remove", { server, tool }),
+  auditTail: (n = 100) => invoke<AuditRow[]>("loop_audit_tail", { n }),
+  auditClear: () => invoke("loop_audit_clear"),
   errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
@@ -386,6 +403,41 @@ export type ThinkingItem = { t: "think"; text: string } | { t: "step"; label: st
 export interface ThinkingShown { timeline: ThinkingItem[]; ms: number }
 /** What the 对话's model can do (agent thinking.ts). */
 export interface ThinkingCaps { support: "yes" | "no" | "unknown"; alwaysOn: boolean; levels: boolean; model: string; protocol: string; reason?: string }
+// ---- MCP, 审批, 调用记录 ----
+export type RiskLevel = "read" | "write" | "exec";
+export const RISK: Record<RiskLevel, string> = { read: "只读", write: "写入", exec: "执行" };
+/** A server as the page gets it: secrets in `env` / `headers` are masked (••••••). */
+export interface McpServerView {
+  name: string; description: string; command: string; args: string[]; cwd: string; url: string;
+  env: Record<string, string>; headers: Record<string, string>;
+  enabled: boolean; chat: boolean; errand: boolean;
+  /** When the user said yes to running it (nothing connects before). */
+  approvedAt: number | null;
+  /** The user's own level per tool. */
+  tools: Record<string, RiskLevel>;
+  commandFound: boolean; commandPath: string | null;
+}
+/** What is sent to save one: `approvedAt` is decided by Loop, never by the page. */
+export interface McpServerInput {
+  description: string; command: string; args: string[]; env: Record<string, string>; cwd: string; url: string; headers: Record<string, string>;
+  enabled: boolean; chat: boolean; errand: boolean; approvedAt: number | null; tools: Record<string, RiskLevel>;
+}
+export interface McpList { servers: McpServerView[]; always: { server: string; tool: string }[]; harness: "pi" | "ai-sdk"; path: string }
+export interface McpTool { name: string; title: string; description: string; level: RiskLevel; serverLevel: RiskLevel }
+export type McpTest = { ok: true; tools: McpTool[] } | { ok: false; error: string };
+/** A tool wants to write or run something: the user answers (`closed`: the question is over). */
+export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; closed?: boolean }
+export type ApprovalAnswer = "once" | "thread" | "always" | "deny";
+export interface AuditRow {
+  ts: number; thread: string; scope: "chat" | "errand"; source: string; tool: string; level: RiskLevel | string;
+  argsHash: string; argsPreview: string; decision: string; ms: number | null; isError: boolean; resultBytes: number | null; note: string;
+}
+export function onApproval(fn: (a: Approval) => void): () => void {
+  const un = listen<Approval>("loop://approval", (ev) => fn(ev.payload));
+  un.catch(() => {});
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+
 export function onChatDelta(fn: (d: ChatDelta) => void): () => void {
   const un = listen<ChatDelta>("loop://chat-delta", (ev) => fn(ev.payload));
   // Outside the app (a plain browser) there are no events: answers still come whole.

@@ -107,7 +107,15 @@ pub fn run() {
                     loop {
                         match rx.recv().await {
                             Ok(v) => {
-                                let _ = handle.emit("loop://chat-delta", &v);
+                                // A question for the user (a tool wants to write or run something) rides the same channel.
+                                match v.get("approval") {
+                                    Some(a) => {
+                                        let _ = handle.emit("loop://approval", a);
+                                    }
+                                    None => {
+                                        let _ = handle.emit("loop://chat-delta", &v);
+                                    }
+                                }
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                             Err(_) => break,
@@ -194,6 +202,20 @@ pub fn run() {
             ext_cmds::loop_skill_install_preview,
             ext_cmds::loop_skill_install_commit,
             ext_cmds::loop_skill_install_cancel,
+            ext_cmds::loop_mcp_list,
+            ext_cmds::loop_mcp_parse,
+            ext_cmds::loop_mcp_save,
+            ext_cmds::loop_mcp_remove,
+            ext_cmds::loop_mcp_set_enabled,
+            ext_cmds::loop_mcp_set_scope,
+            ext_cmds::loop_mcp_approve,
+            ext_cmds::loop_mcp_set_tool_level,
+            ext_cmds::loop_mcp_test,
+            ext_cmds::loop_mcp_restart,
+            ext_cmds::loop_ext_approve,
+            ext_cmds::loop_permission_remove,
+            ext_cmds::loop_audit_tail,
+            ext_cmds::loop_audit_clear,
             settings_cmds::loop_set_harness,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,

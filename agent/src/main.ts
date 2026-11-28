@@ -18,6 +18,8 @@ import { triage, type TriageRequest } from "./triage";
 import { Router } from "./router";
 import { explainError } from "./retry";
 import { thinkingCaps } from "./thinking";
+import { mcp, type ServerCfg } from "./ext/mcp";
+import { levelOf } from "./ext/policy";
 
 type Handler = (params: any) => Promise<unknown>;
 
@@ -43,6 +45,20 @@ export function handlers(router: Router): Record<string, Handler> {
     chat: (p: ChatRequest) => chat(router, p),
     dream: (p: DreamRequest) => dream(router, p),
     summary: (p: SummaryRequest) => summarize(router, p),
+    // 设置 → MCP: connect once and list what the server offers, each tool with its level.
+    mcp_test: async (p: { name: string; cfg: ServerCfg }) => {
+      const r = await mcp.test(p.name, p.cfg);
+      if (!r.ok) return r;
+      return {
+        ok: true,
+        tools: r.tools.map((t) => ({ name: t.name, title: t.title ?? "", description: t.description ?? "", level: levelOf(t.annotations, p.cfg.tools?.[t.name]), serverLevel: levelOf(t.annotations) })),
+      };
+    },
+    // 设置 → MCP → 重新连接 / the server was removed or changed: drop the connection and what was learned about it.
+    mcp_restart: async (p: { name: string }) => {
+      await mcp.restart(p.name);
+      return { ok: true };
+    },
     // 思考 switch: what the 对话's model can do (the reply model when no chat model is set).
     thinking_caps: async () => {
       const cap = router.configured("chat") ? "chat" : router.configured("reply") ? "reply" : null;

@@ -23,6 +23,7 @@ import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { Space, SpaceStore } from "./pages/Space";
 import { UpdateDialog, useUpdate } from "./ui/Update";
 import { AdbSheet, useAdb } from "./ui/Adb";
+import { ApprovalDock } from "./ui/Approval";
 
 export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "billing" | "first" | "dev" | "space"; id?: string; tab?: string };
 
@@ -263,6 +264,7 @@ export default function LoopApp() {
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}
       {updOpen && upd && upd.version && <UpdateDialog s={upd} onClose={closeUpd} />}
+      <ApprovalDock toast={ctx.toast} />
       {toast && <div className={`toast ${toast.err ? "err" : ""}`}>{toast.msg}</div>}
     </div>
   );

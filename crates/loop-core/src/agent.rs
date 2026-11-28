@@ -406,8 +406,9 @@ pub mod sidecar {
                 w.write_all(format!("{msg}\n").as_bytes()).await?;
                 w.flush().await?;
             }
-            // 对话 may search the web over several steps or write a long document.
-            let secs = if method == "chat" { 300 } else { 90 };
+            // 对话 may search the web over several steps or write a long document, and may wait up to
+            // five minutes for the user to allow a tool (an MCP write).
+            let secs = if method == "chat" { 600 } else { 90 };
             match tokio::time::timeout(std::time::Duration::from_secs(secs), rx).await {
                 Ok(Ok(r)) => r,
                 Ok(Err(_)) => bail!("agent dropped request {method}"),
