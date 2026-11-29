@@ -68,6 +68,11 @@ fn serial_of(state: &AppState, phone_id: &str) -> R<(String, bool)> {
 /// Start recording on a phone: take it over and read its screen.
 #[tauri::command]
 pub async fn loop_teach_start(state: State<'_, AppState>, phone_id: String) -> R<TeachState> {
+    teach_start_impl(&state, phone_id).await
+}
+
+/// `loop_teach_start` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn teach_start_impl(state: &AppState, phone_id: String) -> R<TeachState> {
     let (serial, cloud) = serial_of(&state, &phone_id)?;
     if cloud {
         return Err("云手机暂时不能示范：这一版只支持 USB / 无线连接的手机".into());
@@ -137,6 +142,11 @@ async fn watch(dev: Device, stop: Arc<AtomicBool>) {
 /// One gesture the user made on the mirrored screen (the UI sends it alongside the touch).
 #[tauri::command]
 pub fn loop_teach_event(event: TeachEvent) -> R<TeachState> {
+    teach_event_impl(event)
+}
+
+/// `loop_teach_event` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn teach_event_impl(event: TeachEvent) -> R<TeachState> {
     let mut g = SESSION.lock().unwrap();
     let Some(s) = g.as_mut() else { return Err("没有在示范".into()) };
     let fresh = s.tree_events == s.events;
@@ -152,6 +162,11 @@ pub fn loop_teach_event(event: TeachEvent) -> R<TeachState> {
 
 #[tauri::command]
 pub fn loop_teach_undo() -> R<TeachState> {
+    teach_undo_impl()
+}
+
+/// `loop_teach_undo` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn teach_undo_impl() -> R<TeachState> {
     let mut g = SESSION.lock().unwrap();
     if let Some(s) = g.as_mut() {
         s.rec.undo();
@@ -161,12 +176,22 @@ pub fn loop_teach_undo() -> R<TeachState> {
 
 #[tauri::command]
 pub fn loop_teach_state() -> R<TeachState> {
+    teach_state_impl()
+}
+
+/// `loop_teach_state` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn teach_state_impl() -> R<TeachState> {
     Ok(snapshot(&SESSION.lock().unwrap()))
 }
 
 /// The skill YAML for what was recorded so far, to review (recording goes on until saved).
 #[tauri::command]
 pub fn loop_teach_finish(title: String) -> R<String> {
+    teach_finish_impl(title)
+}
+
+/// `loop_teach_finish` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn teach_finish_impl(title: String) -> R<String> {
     let mut g = SESSION.lock().unwrap();
     let Some(s) = g.as_mut() else { return Err("没有在示范".into()) };
     if s.rec.steps.is_empty() {
@@ -179,6 +204,11 @@ pub fn loop_teach_finish(title: String) -> R<String> {
 /// Save the (possibly edited) YAML as the user's skill; ends the recording.
 #[tauri::command]
 pub fn loop_teach_save(state: State<'_, AppState>, yaml: String) -> R<String> {
+    teach_save_impl(&state, yaml)
+}
+
+/// `loop_teach_save` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn teach_save_impl(state: &AppState, yaml: String) -> R<String> {
     let skill = loop_core::teach::save(&yaml).map_err(|e| format!("{e:#}"))?;
     state.engine.orch.forget_skill(&skill.id);
     if let Some(s) = SESSION.lock().unwrap().take() {
@@ -190,6 +220,11 @@ pub fn loop_teach_save(state: State<'_, AppState>, yaml: String) -> R<String> {
 /// Throw the recording away (the phone stays taken over until the user hands it back).
 #[tauri::command]
 pub fn loop_teach_cancel() -> R<()> {
+    teach_cancel_impl()
+}
+
+/// `loop_teach_cancel` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn teach_cancel_impl() -> R<()> {
     if let Some(s) = SESSION.lock().unwrap().take() {
         s.stop.store(true, Ordering::Relaxed);
     }

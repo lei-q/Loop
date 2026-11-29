@@ -18,6 +18,11 @@ fn scope_of(s: &str) -> R<Scope> {
 /// Memories of some scopes (user / loop / phone / app) with some statuses; empty = all.
 #[tauri::command]
 pub fn loop_memories(state: State<'_, AppState>, scopes: Vec<String>, statuses: Vec<String>) -> R<Vec<Mem>> {
+    memories_impl(&state, scopes, statuses)
+}
+
+/// `loop_memories` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn memories_impl(state: &AppState, scopes: Vec<String>, statuses: Vec<String>) -> R<Vec<Mem>> {
     let st: Vec<&str> = statuses.iter().map(String::as_str).collect();
     let mut out = vec![];
     for s in &scopes {
@@ -30,6 +35,11 @@ pub fn loop_memories(state: State<'_, AppState>, scopes: Vec<String>, statuses: 
 /// The user writes one down themself (active, theirs). `valid_until`: YYYY-MM-DD.
 #[tauri::command]
 pub fn loop_memory_add(state: State<'_, AppState>, scope: String, kind: String, text: String, valid_until: Option<String>) -> R<String> {
+    memory_add_impl(&state, scope, kind, text, valid_until)
+}
+
+/// `loop_memory_add` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn memory_add_impl(state: &AppState, scope: String, kind: String, text: String, valid_until: Option<String>) -> R<String> {
     let until = match valid_until.filter(|d| !d.trim().is_empty()) {
         Some(d) => Some(memory::date_end(&d, 480).ok_or("日期要写成 YYYY-MM-DD")?),
         None => None,
@@ -44,12 +54,22 @@ pub fn loop_memory_add(state: State<'_, AppState>, scope: String, kind: String, 
 
 #[tauri::command]
 pub fn loop_memory_update(state: State<'_, AppState>, id: String, text: String) -> R<()> {
+    memory_update_impl(&state, id, text)
+}
+
+/// `loop_memory_update` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn memory_update_impl(state: &AppState, id: String, text: String) -> R<()> {
     memory::update_text(&state.engine.store, &id, &text, None, "you", "你改的", None).map(|_| ()).map_err(e)
 }
 
 /// Yes: a guess becomes used; a proposed change to what the user said is made.
 #[tauri::command]
 pub fn loop_memory_confirm(state: State<'_, AppState>, id: String) -> R<()> {
+    memory_confirm_impl(&state, id)
+}
+
+/// `loop_memory_confirm` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn memory_confirm_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
     let m = memory::get(s, &id).map_err(e)?.ok_or("这条记忆已经不在了")?;
     if m.status == "pending" {
@@ -62,6 +82,11 @@ pub fn loop_memory_confirm(state: State<'_, AppState>, id: String) -> R<()> {
 /// No: a guess is never used nor suggested again; a proposed change is dropped (the memory stays).
 #[tauri::command]
 pub fn loop_memory_reject(state: State<'_, AppState>, id: String) -> R<()> {
+    memory_reject_impl(&state, id)
+}
+
+/// `loop_memory_reject` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn memory_reject_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
     let m = memory::get(s, &id).map_err(e)?.ok_or("这条记忆已经不在了")?;
     if m.status == "pending" {
@@ -76,6 +101,11 @@ pub fn loop_memory_reject(state: State<'_, AppState>, id: String) -> R<()> {
 /// How a memory came to be what it is: (at, by, op, reason), oldest first.
 #[tauri::command]
 pub fn loop_memory_history(state: State<'_, AppState>, id: String) -> R<Vec<Value>> {
+    memory_history_impl(&state, id)
+}
+
+/// `loop_memory_history` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn memory_history_impl(state: &AppState, id: String) -> R<Vec<Value>> {
     Ok(memory::history(&state.engine.store, &id)
         .map_err(e)?
         .into_iter()
@@ -86,18 +116,33 @@ pub fn loop_memory_history(state: State<'_, AppState>, id: String) -> R<Vec<Valu
 /// The latest tidy-up: when, what it did, each change.
 #[tauri::command]
 pub fn loop_dream_latest(state: State<'_, AppState>) -> R<Option<Value>> {
+    dream_latest_impl(&state)
+}
+
+/// `loop_dream_latest` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn dream_latest_impl(state: &AppState) -> R<Option<Value>> {
     loop_core::dream::latest(&state.engine.store).map_err(e)
 }
 
 /// Put back everything one tidy-up changed.
 #[tauri::command]
 pub fn loop_dream_undo(state: State<'_, AppState>, id: String) -> R<usize> {
+    dream_undo_impl(&state, id)
+}
+
+/// `loop_dream_undo` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn dream_undo_impl(state: &AppState, id: String) -> R<usize> {
     loop_core::dream::undo_batch(&state.engine.store, &id).map_err(e)
 }
 
 /// Tidy up now (instead of waiting for the night).
 #[tauri::command]
 pub async fn loop_dream_now(state: State<'_, AppState>) -> R<Value> {
+    dream_now_impl(&state).await
+}
+
+/// `loop_dream_now` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn dream_now_impl(state: &AppState) -> R<Value> {
     let engine = state.engine.clone();
     let (id, st) = loop_core::dream::run(&engine.store, engine.agent.as_ref()).await.map_err(e)?;
     Ok(json!({ "id": id, "stats": st }))

@@ -76,6 +76,7 @@ macro_rules! cmd {
     };
 }
 
+use crate::{account_cmds, ext_cmds, memory_cmds, settings_cmds, teach_cmds};
 use crate::errand_cmds as errand;
 use crate::loop_cmds as c;
 
@@ -106,7 +107,70 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_errand_stop", Allow, |h, a { id: String }| errand::errand_stop_impl(&h, a.id)),
         cmd!("loop_errand_save_skill", Allow, |h, a { id: String, message_id: Option<String> }| errand::errand_save_skill_impl(&h, a.id, a.message_id).await),
         // Answering a tool's approval card: 「始终允许」 is saved for good, so a phone confirms first.
-        cmd!("loop_ext_approve", Confirm, |h, a { id: String, decision: String }| crate::ext_cmds::ext_approve_impl(&h, a.id, a.decision)),
+        cmd!("loop_ext_approve", Confirm, |h, a { id: String, decision: String }| ext_cmds::ext_approve_impl(&h, a.id, a.decision)),
+        // ---- memory_cmds ----
+        cmd!("loop_memories", Allow, |h, a { scopes: Vec<String>, statuses: Vec<String> }| memory_cmds::memories_impl(&h, a.scopes, a.statuses)),
+        cmd!("loop_memory_add", Allow, |h, a { scope: String, kind: String, text: String, valid_until: Option<String> }| memory_cmds::memory_add_impl(&h, a.scope, a.kind, a.text, a.valid_until)),
+        cmd!("loop_memory_update", Allow, |h, a { id: String, text: String }| memory_cmds::memory_update_impl(&h, a.id, a.text)),
+        cmd!("loop_memory_confirm", Allow, |h, a { id: String }| memory_cmds::memory_confirm_impl(&h, a.id)),
+        cmd!("loop_memory_reject", Allow, |h, a { id: String }| memory_cmds::memory_reject_impl(&h, a.id)),
+        cmd!("loop_memory_history", Allow, |h, a { id: String }| memory_cmds::memory_history_impl(&h, a.id)),
+        cmd!("loop_dream_latest", Allow, |h| memory_cmds::dream_latest_impl(&h)),
+        cmd!("loop_dream_undo", Allow, |h, a { id: String }| memory_cmds::dream_undo_impl(&h, a.id)),
+        cmd!("loop_dream_now", Confirm, |h| memory_cmds::dream_now_impl(&h).await),
+        // ---- settings_cmds ----
+        cmd!("loop_settings", Allow, |h| settings_cmds::settings_impl(&h)),
+        cmd!("loop_cloud_status", Allow, |h| settings_cmds::cloud_status_impl(&h)),
+        cmd!("loop_set_harness", Confirm, |h, a { harness: String }| settings_cmds::set_harness_impl(&h, a.harness)),
+        cmd!("loop_save_model", Confirm, |h, a { cap: String, route: loop_core::settings::Route, provider: crate::settings_cmds::ProviderInput }| settings_cmds::save_model_impl(&h, a.cap, a.route, a.provider)),
+        cmd!("loop_list_models", Confirm, |h, a { provider_id: String, base_url: String, protocol: String, api_key: Option<String> }| settings_cmds::list_models_impl(&h, a.provider_id, a.base_url, a.protocol, a.api_key).await),
+        // ---- teach_cmds ----
+        cmd!("loop_teach_start", Allow, |h, a { phone_id: String }| teach_cmds::teach_start_impl(&h, a.phone_id).await),
+        cmd!("loop_teach_event", Allow, |_h, a { event: loop_core::teach::TeachEvent }| teach_cmds::teach_event_impl(a.event)),
+        cmd!("loop_teach_undo", Allow, |_h| teach_cmds::teach_undo_impl()),
+        cmd!("loop_teach_state", Allow, |_h| teach_cmds::teach_state_impl()),
+        cmd!("loop_teach_cancel", Allow, |_h| teach_cmds::teach_cancel_impl()),
+        cmd!("loop_teach_finish", Allow, |_h, a { title: String }| teach_cmds::teach_finish_impl(a.title)),
+        cmd!("loop_teach_save", Confirm, |h, a { yaml: String }| teach_cmds::teach_save_impl(&h, a.yaml)),
+        // ---- ext_cmds ----
+        cmd!("loop_skills_all", Allow, |h| ext_cmds::skills_all_impl(&h)),
+        cmd!("loop_skill_set_enabled", Allow, |_h, a { id: String, enabled: bool }| ext_cmds::skill_set_enabled_impl(a.id, a.enabled)),
+        cmd!("loop_mcp_list", Allow, |h| ext_cmds::mcp_list_impl(&h).await),
+        cmd!("loop_mcp_parse", Allow, |_h, a { text: String }| ext_cmds::mcp_parse_impl(a.text)),
+        cmd!("loop_mcp_set_enabled", Allow, |h, a { name: String, enabled: bool }| ext_cmds::mcp_set_enabled_impl(&h, a.name, a.enabled).await),
+        cmd!("loop_mcp_set_scope", Allow, |h, a { name: String, scope: String, on: bool }| ext_cmds::mcp_set_scope_impl(&h, a.name, a.scope, a.on).await),
+        cmd!("loop_mcp_test", Allow, |h, a { name: String }| ext_cmds::mcp_test_impl(&h, a.name).await),
+        cmd!("loop_mcp_restart", Allow, |h, a { name: String }| ext_cmds::mcp_restart_impl(&h, a.name).await),
+        cmd!("loop_permission_remove", Allow, |h, a { server: String, tool: String }| ext_cmds::permission_remove_impl(&h, a.server, a.tool)),
+        cmd!("loop_audit_tail", Allow, |h, a { n: Option<usize> }| ext_cmds::audit_tail_impl(&h, a.n)),
+        cmd!("loop_plugins_list", Allow, |h| ext_cmds::plugins_list_impl(&h).await),
+        cmd!("loop_plugin_set_enabled", Allow, |h, a { id: String, enabled: bool }| ext_cmds::plugin_set_enabled_impl(&h, a.id, a.enabled).await),
+        cmd!("loop_plugin_set_chat", Allow, |h, a { id: String, on: bool }| ext_cmds::plugin_set_chat_impl(&h, a.id, a.on)),
+        cmd!("loop_plugin_set_errand", Allow, |h, a { id: String, on: bool }| ext_cmds::plugin_set_errand_impl(&h, a.id, a.on)),
+        cmd!("loop_hooks_list", Allow, |h| ext_cmds::hooks_list_impl(&h)),
+        cmd!("loop_hook_set_enabled", Allow, |h, a { id: String, enabled: bool }| ext_cmds::hook_set_enabled_impl(&h, a.id, a.enabled)),
+        cmd!("loop_skill_delete", Confirm, |_h, a { id: String }| ext_cmds::skill_delete_impl(a.id)),
+        cmd!("loop_mcp_remove", Confirm, |h, a { name: String }| ext_cmds::mcp_remove_impl(&h, a.name).await),
+        cmd!("loop_mcp_approve", Confirm, |h, a { name: String }| ext_cmds::mcp_approve_impl(&h, a.name)),
+        cmd!("loop_mcp_set_tool_level", Confirm, |h, a { name: String, tool: String, level: String }| ext_cmds::mcp_set_tool_level_impl(&h, a.name, a.tool, a.level)),
+        cmd!("loop_audit_clear", Confirm, |h| ext_cmds::audit_clear_impl(&h)),
+        cmd!("loop_plugin_approve", Confirm, |h, a { id: String }| ext_cmds::plugin_approve_impl(&h, a.id)),
+        cmd!("loop_plugin_remove", Confirm, |h, a { id: String }| ext_cmds::plugin_remove_impl(&h, a.id).await),
+        cmd!("loop_hook_remove", Confirm, |h, a { id: String }| ext_cmds::hook_remove_impl(&h, a.id)),
+        cmd!("loop_hook_approve", Confirm, |h, a { id: String }| ext_cmds::hook_approve_impl(&h, a.id)),
+        // ---- account_cmds ----
+        cmd!("loop_me", Allow, |h| account_cmds::me_impl(&h)),
+        cmd!("loop_account_documents", Allow, |h| account_cmds::account_documents_impl(&h).await),
+        cmd!("loop_credits", Allow, |h| account_cmds::credits_impl(&h).await),
+        cmd!("loop_credit_ledger", Allow, |h, a { limit: Option<u32> }| account_cmds::credit_ledger_impl(&h, a.limit).await),
+        cmd!("loop_checkin_enabled", Allow, |h| account_cmds::checkin_enabled_impl(&h).await),
+        cmd!("loop_checkin", Allow, |h| account_cmds::checkin_impl(&h).await),
+        cmd!("loop_recharge_options", Allow, |h| account_cmds::recharge_options_impl(&h).await),
+        cmd!("loop_recharge_close", Allow, |h, a { id: String }| account_cmds::recharge_close_impl(&h, a.id).await),
+        cmd!("loop_recharge_orders", Allow, |h| account_cmds::recharge_orders_impl(&h).await),
+        cmd!("loop_recharge", Confirm, |h, a { credits: i64, channel: String }| account_cmds::recharge_impl(&h, a.credits, a.channel).await),
+        // ---- loop_cmds ----
+        cmd!("loop_skill_titles", Allow, |_h| Ok::<_, String>(c::skill_titles_impl())),
         // ---- second batch (generated from the level lists; edit freely) ----
         cmd!("loop_phone_runs", Allow, |h, a { phone_id: Option<String>, since: i64 }| c::phone_runs_impl(&h, a.phone_id, a.since)),
         cmd!("loop_trace", Allow, |h, a { run_id: String }| c::trace_impl(&h, a.run_id)),
@@ -265,7 +329,12 @@ mod tests {
     #[test]
     fn a_command_not_in_the_table_is_refused_for_a_phone() {
         // Not migrated (or host-only by nature): the phone cannot reach it.
-        for name in ["loop_adb_install", "loop_update_now", "loop_mcp_save", "definitely_not_a_command", ""] {
+        for name in [
+            "loop_adb_install", "loop_update_now", "definitely_not_a_command", "",
+            // Adding something the computer will run, or reading the computer's files and secrets.
+            "loop_mcp_save", "loop_hook_save", "loop_import_scan", "loop_import_commit", "loop_skill_install_preview",
+            "loop_skill_install_commit", "loop_plugin_install_commit", "loop_set_cloud_keys", "loop_login", "loop_logout",
+        ] {
             assert!(find(name).is_none(), "{name} must not be in the table");
         }
     }
@@ -306,6 +375,10 @@ mod tests {
             "loop_send_draft", "loop_confirm_post", "loop_set_trust", "loop_patch_set", "loop_set_budget",
             "loop_delete_job", "loop_delete_skill", "loop_remove_account", "loop_remove_phone",
             "loop_uninstall_app", "loop_reboot_phone", "loop_set_phone_proxy", "loop_clip_from_phone", "loop_clip_to_phone",
+            // Money, the model and its keys, what programs may run, and wiping the record of what they did.
+            "loop_recharge", "loop_set_harness", "loop_save_model", "loop_list_models", "loop_dream_now", "loop_teach_save",
+            "loop_mcp_approve", "loop_mcp_set_tool_level", "loop_mcp_remove", "loop_plugin_approve", "loop_plugin_remove",
+            "loop_hook_approve", "loop_hook_remove", "loop_audit_clear", "loop_skill_delete",
         ] {
             assert_eq!(level(n), Remote::Confirm, "{n}");
         }
@@ -315,7 +388,8 @@ mod tests {
     fn nothing_that_can_destroy_or_publish_is_plain_allow() {
         // Catch a future `cmd!(.., Allow, ..)` on a verb that should have asked first.
         for c in TABLE.iter().filter(|c| c.remote == Remote::Allow) {
-            for bad in ["remove_", "delete_job", "delete_skill", "uninstall", "reboot", "install_", "budget", "trust", "confirm_post", "send_draft", "proxy", "clip_"] {
+            assert_ne!(c.name, "loop_recharge", "paying is Confirm");
+            for bad in ["remove_", "delete_job", "delete_skill", "uninstall", "reboot", "install_", "budget", "trust", "confirm_post", "send_draft", "proxy", "clip_", "approve", "audit_clear", "save_model", "harness"] {
                 assert!(!c.name.contains(bad), "{} is Allow but looks sensitive ({bad})", c.name);
             }
         }

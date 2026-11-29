@@ -1546,6 +1546,11 @@ pub fn delete_job_impl(state: &AppState, job_id: String) -> R<()> {
 /// left), so the page can say 「抖音搜视频」 instead of `mine.ttp3hlo`.
 #[tauri::command]
 pub fn loop_skill_titles() -> Vec<Value> {
+    skill_titles_impl()
+}
+
+/// `loop_skill_titles` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn skill_titles_impl() -> Vec<Value> {
     loop_core::teach::all_titles().into_iter().map(|(id, title, removed)| json!({ "id": id, "title": title, "removed": removed })).collect()
 }
 

@@ -29,11 +29,21 @@ fn announce(app: &AppHandle) {
 
 #[tauri::command]
 pub fn loop_me(state: State<'_, AppState>) -> R<Value> {
+    me_impl(&state)
+}
+
+/// `loop_me` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn me_impl(state: &AppState) -> R<Value> {
     Ok(state_json(&state))
 }
 
 #[tauri::command]
 pub async fn loop_account_documents(state: State<'_, AppState>) -> R<Value> {
+    account_documents_impl(&state).await
+}
+
+/// `loop_account_documents` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn account_documents_impl(state: &AppState) -> R<Value> {
     state.account.documents().await.map_err(e)
 }
 
@@ -168,6 +178,11 @@ pub async fn loop_forgot_reset(state: State<'_, AppState>, challenge_id: String,
 
 #[tauri::command]
 pub async fn loop_credits(state: State<'_, AppState>) -> R<Value> {
+    credits_impl(&state).await
+}
+
+/// `loop_credits` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn credits_impl(state: &AppState) -> R<Value> {
     let b = state.account.balance().await.map_err(e)?;
     if b["totalMicro"].as_i64().unwrap_or(0) > 2_000_000 {
         state.engine.agent.clear_credits_out();
@@ -177,26 +192,51 @@ pub async fn loop_credits(state: State<'_, AppState>) -> R<Value> {
 
 #[tauri::command]
 pub async fn loop_credit_ledger(state: State<'_, AppState>, limit: Option<u32>) -> R<Value> {
+    credit_ledger_impl(&state, limit).await
+}
+
+/// `loop_credit_ledger` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn credit_ledger_impl(state: &AppState, limit: Option<u32>) -> R<Value> {
     state.account.ledger(limit.unwrap_or(50).min(200)).await.map_err(e)
 }
 
 #[tauri::command]
 pub async fn loop_checkin_enabled(state: State<'_, AppState>) -> R<bool> {
+    checkin_enabled_impl(&state).await
+}
+
+/// `loop_checkin_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn checkin_enabled_impl(state: &AppState) -> R<bool> {
     state.account.checkin_enabled().await.map_err(e)
 }
 
 #[tauri::command]
 pub async fn loop_checkin(state: State<'_, AppState>) -> R<Value> {
+    checkin_impl(&state).await
+}
+
+/// `loop_checkin` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn checkin_impl(state: &AppState) -> R<Value> {
     state.account.checkin().await.map_err(e)
 }
 
 #[tauri::command]
 pub async fn loop_recharge_options(state: State<'_, AppState>) -> R<Value> {
+    recharge_options_impl(&state).await
+}
+
+/// `loop_recharge_options` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn recharge_options_impl(state: &AppState) -> R<Value> {
     state.account.recharge_options().await.map_err(e)
 }
 
 #[tauri::command]
 pub async fn loop_recharge(state: State<'_, AppState>, credits: i64, channel: String) -> R<Value> {
+    recharge_impl(&state, credits, channel).await
+}
+
+/// `loop_recharge` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn recharge_impl(state: &AppState, credits: i64, channel: String) -> R<Value> {
     state.account.recharge(credits, &channel).await.map_err(e)
 }
 
@@ -212,11 +252,21 @@ pub async fn loop_recharge_order(app: AppHandle, state: State<'_, AppState>, id:
 
 #[tauri::command]
 pub async fn loop_recharge_close(state: State<'_, AppState>, id: String) -> R<()> {
+    recharge_close_impl(&state, id).await
+}
+
+/// `loop_recharge_close` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn recharge_close_impl(state: &AppState, id: String) -> R<()> {
     state.account.close_order(&id).await.map_err(e)
 }
 
 #[tauri::command]
 pub async fn loop_recharge_orders(state: State<'_, AppState>) -> R<Value> {
+    recharge_orders_impl(&state).await
+}
+
+/// `loop_recharge_orders` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn recharge_orders_impl(state: &AppState) -> R<Value> {
     state.account.orders().await.map_err(e)
 }
 

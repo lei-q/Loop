@@ -56,6 +56,15 @@
 | confirm | 手机上需先过生物识别（Face ID / 指纹） | `loop_send_draft`、`loop_confirm_post`、`ext_approve`、`mcp_approve`、`plugin_approve`、`loop_recharge` |
 | deny | 手机不可调用，UI 提示「请在电脑上完成」 | 新增 MCP / Hook、`loop_adb_*`、`loop_import_*`、`loop_update_now`、`loop_open_logs`、`loop_open_skills_dir`、`loop_login_window` |
 
+### 迁移进度（`src-tauri/src/dispatch.rs`）
+
+`loop_*` 命令共 175 个，已进表 150 个。**没进表的 25 个手机一律调不到**（返回 `unavailable:`），分两类：
+
+- 本来就只能在电脑上做：新增 MCP / Hook / 插件 / 技能的安装与导入（`loop_mcp_save`、`loop_hook_save`、`loop_import_*`、`loop_*_install_*`）、电脑上的 Loop 账号登录注册（`loop_login`、`loop_logout`、`loop_register_*`、`loop_forgot_*`、`loop_login_window`、`loop_account_key`）、云机密钥（`loop_set_cloud_keys`）、打开目录和日志、导出到电脑文件（`loop_save_*`、`loop_files_from_phone`、`loop_transfer_pull`）、`loop_usb_to_wifi`。
+- 手机端需要、但还没处理（依赖 `AppHandle` 或要先想清楚）：`loop_recharge_order`（支付后轮询订单）、`loop_phone_files`。
+
+`src-tauri/src/commands.rs` 里不带 `loop_` 前缀的命令是旧的开发者墙，不在手机范围。
+
 ## 5. 事件
 
 | 事件 | 说明 |
