@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use tauri::State;
 
+#[derive(Clone)]
 pub struct AppState {
     pub mgr: Arc<SessionManager>,
     pub store: Arc<Store>,

@@ -200,8 +200,10 @@ pub struct Engine {
     pub stop: Arc<AtomicBool>,
     pub paths: Paths,
     pub mirrors: Arc<SessionManager>,
-    /// 对话 text as the model writes it (`{key, delta, reset}`), for the page waiting on it.
-    pub chat_stream: tokio::sync::broadcast::Sender<serde_json::Value>,
+    /// Everything the UI is told as it happens (`bus.rs`): the window and paired phones both listen.
+    pub bus: crate::bus::EventBus,
+    /// The answers being written now, for a client that joins mid-answer.
+    pub chats: Arc<crate::bus::Chats>,
     /// Questions waiting for the user (a tool wants to write or run something), by id.
     pub approvals: Approvals,
 }
@@ -248,8 +250,8 @@ impl Engine {
         }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
-        let (chat_stream, _) = tokio::sync::broadcast::channel(256);
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, chat_stream, approvals: Arc::default() });
+        let bus = crate::bus::EventBus::new();
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), approvals: Arc::default() });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -465,17 +467,19 @@ impl Engine {
             envs.push(("PATH".to_string(), login_path));
         }
         // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
-        let (store, skills, settings, chat_stream, approvals) = (self.store.clone(), self.paths.skills.clone(), self.paths.settings.clone(), self.chat_stream.clone(), self.approvals.clone());
+        let (store, skills, settings, bus, chats, approvals) = (self.store.clone(), self.paths.skills.clone(), self.paths.settings.clone(), self.bus.clone(), self.chats.clone(), self.approvals.clone());
         let host: loop_core::agent::sidecar::Host = Arc::new(move |method: String, params: serde_json::Value| {
-            let (store, skills, settings, chat_stream, approvals) = (store.clone(), skills.clone(), settings.clone(), chat_stream.clone(), approvals.clone());
+            let (store, skills, settings, bus, chats, approvals) = (store.clone(), skills.clone(), settings.clone(), bus.clone(), chats.clone(), approvals.clone());
             Box::pin(async move {
                 if method == "chat_delta" {
                     // Nobody listening is fine: the answer still arrives whole.
-                    let _ = chat_stream.send(params);
+                    let mut params = params;
+                    chats.apply(&mut params);
+                    bus.emit("chat-delta", params);
                     return Ok(serde_json::Value::Null);
                 }
                 if method == "approve" {
-                    return ask_user(&chat_stream, &approvals, &settings, params).await;
+                    return ask_user(&bus, &approvals, &settings, params).await;
                 }
                 anyhow::ensure!(method == "tool", "unknown request {method}");
                 let name = params["name"].as_str().unwrap_or("").to_string();
@@ -513,7 +517,7 @@ impl Engine {
 /// (`once` | `thread` | `always` | `deny`). Nobody to ask, or no answer in time, is a no. A
 /// `always` is saved here, so it holds from the next message on.
 async fn ask_user(
-    stream: &tokio::sync::broadcast::Sender<serde_json::Value>,
+    bus: &crate::bus::EventBus,
     approvals: &Approvals,
     settings: &std::path::Path,
     params: serde_json::Value,
@@ -527,14 +531,14 @@ async fn ask_user(
     approvals.lock().unwrap().insert(id.clone(), tx);
     let mut card = params;
     card["id"] = json!(id);
-    if stream.send(json!({ "approval": card })).is_err() {
+    if !bus.emit("approval", &card) {
         approvals.lock().unwrap().remove(&id);
         return deny();
     }
     let answer = tokio::time::timeout(APPROVAL_WAIT, rx).await;
     approvals.lock().unwrap().remove(&id);
     // Tell the page the question is over (answered, or timed out): its card goes away.
-    let _ = stream.send(json!({ "approval": { "id": id, "closed": true } }));
+    let _ = bus.emit("approval", json!({ "id": id, "closed": true }));
     let decision = match answer {
         Ok(Ok(d)) if matches!(d.as_str(), "once" | "thread" | "always") => d,
         _ => return deny(),
@@ -578,10 +582,12 @@ mod approval_tests {
     }
 
     /// The page's side: take the card off the stream and answer it.
-    async fn answer(rx: &mut tokio::sync::broadcast::Receiver<serde_json::Value>, approvals: &Approvals, decision: &str) -> serde_json::Value {
+    async fn answer(rx: &mut tokio::sync::broadcast::Receiver<crate::bus::HostEvent>, approvals: &Approvals, decision: &str) -> serde_json::Value {
         // (A card that was closed is the end of an earlier question, not a new one.)
         let card = loop {
-            let c = rx.recv().await.unwrap()["approval"].clone();
+            let ev = rx.recv().await.unwrap();
+            assert_eq!(ev.name, "approval");
+            let c = ev.payload;
             if c["closed"] != true {
                 break c;
             }
@@ -594,7 +600,8 @@ mod approval_tests {
 
     #[tokio::test]
     async fn the_card_carries_the_call_and_the_answer_goes_back() {
-        let (stream, mut rx) = tokio::sync::broadcast::channel(8);
+        let stream = crate::bus::EventBus::new();
+        let mut rx = stream.subscribe();
         let approvals: Approvals = Arc::default();
         let path = settings_file("once");
         let p = json!({ "kind": "tool", "server": "fs", "tool": "write_file", "level": "exec", "args": "{\"path\":\"/tmp/a\"}", "threadId": "t1" });
@@ -605,7 +612,7 @@ mod approval_tests {
         assert_eq!((card["server"].as_str(), card["tool"].as_str(), card["level"].as_str()), (Some("fs"), Some("write_file"), Some("exec")));
         assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
         // The page is told the question is over.
-        assert_eq!(rx.recv().await.unwrap()["approval"]["closed"], true);
+        assert_eq!(rx.recv().await.unwrap().payload["closed"], true);
         // "once" is not remembered.
         assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty());
         assert!(approvals.lock().unwrap().is_empty());
@@ -613,7 +620,8 @@ mod approval_tests {
 
     #[tokio::test]
     async fn always_is_saved_and_a_bad_answer_is_a_no() {
-        let (stream, mut rx) = tokio::sync::broadcast::channel(8);
+        let stream = crate::bus::EventBus::new();
+        let mut rx = stream.subscribe();
         let approvals: Approvals = Arc::default();
         let path = settings_file("always");
         let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
@@ -630,7 +638,8 @@ mod approval_tests {
 
     #[tokio::test]
     async fn an_install_is_asked_every_time_whatever_the_page_says() {
-        let (stream, mut rx) = tokio::sync::broadcast::channel(8);
+        let stream = crate::bus::EventBus::new();
+        let mut rx = stream.subscribe();
         let approvals: Approvals = Arc::default();
         let path = settings_file("install");
         let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
@@ -642,8 +651,8 @@ mod approval_tests {
 
     #[tokio::test]
     async fn nobody_to_ask_is_a_no() {
-        let (stream, rx) = tokio::sync::broadcast::channel::<serde_json::Value>(8);
-        drop(rx);
+        // No window and no phone listening.
+        let stream = crate::bus::EventBus::new();
         let approvals: Approvals = Arc::default();
         let r = ask_user(&stream, &approvals, &settings_file("none"), json!({ "server": "fs", "tool": "x" })).await.unwrap();
         assert_eq!(r, json!({ "decision": "deny" }));

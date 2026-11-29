@@ -1,0 +1,363 @@
+//! The host's command table: every command the UI can run, by name, with who may run it.
+//!
+//! The desktop UI reaches the engine through Tauri (`invoke`), the phone through the relay
+//! (doc/MOBILE.md). Both end up here, so there is one command surface and one place that decides
+//! what a phone may do. A command that is not in this table does not exist for the phone.
+//!
+//! Migrating a command: split its `#[tauri::command]` into a thin wrapper plus a plain
+//! `fn x_impl(state: &AppState, ..)` (see `loop_cmds::today_impl`), then add one `cmd!` line below
+//! with an explicit `Remote` level. There is no default level on purpose.
+
+use crate::commands::AppState;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{future::Future, pin::Pin, sync::LazyLock};
+
+/// What a phone may do with a command.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Remote {
+    /// Run it.
+    Allow,
+    /// Run it only after the user passed Face ID / fingerprint on the phone.
+    Confirm,
+    /// Computer only: the phone shows 「请在电脑上完成」. (No migrated command uses it yet.)
+    #[allow(dead_code)]
+    Deny,
+}
+
+/// Who is calling.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// This app's own window.
+    Local,
+    /// A paired phone (built by the relay link, which is not wired in yet). `confirmed` is set by the relay link once the phone proved a biometric check.
+    #[allow(dead_code)]
+    Remote { confirmed: bool },
+}
+
+type Fut = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+
+pub struct Cmd {
+    pub name: &'static str,
+    pub remote: Remote,
+    run: fn(AppState, Value) -> Fut,
+}
+
+fn ok<T: Serialize>(r: Result<T, String>) -> Result<Value, String> {
+    r.and_then(|v| serde_json::to_value(v).map_err(|e| format!("{e}")))
+}
+
+fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
+    // A missing `args` and `{}` both mean「no arguments」.
+    let args = if args.is_null() { Value::Object(Default::default()) } else { args };
+    serde_json::from_value(args).map_err(|e| format!("bad arguments: {e}"))
+}
+
+/// `cmd!("loop_x", Allow, |h| expr)` or `cmd!("loop_x", Allow, |h, a { field: Type, .. }| expr)`.
+/// Fields are the camelCase JSON keys the UI already sends, written in snake_case.
+macro_rules! cmd {
+    ($name:literal, $lvl:ident, |$h:ident| $body:expr) => {
+        Cmd { name: $name, remote: Remote::$lvl, run: |$h, _a| Box::pin(async move { ok($body) }) }
+    };
+    ($name:literal, $lvl:ident, |$h:ident, $a:ident { $($f:ident : $t:ty),* $(,)? }| $body:expr) => {
+        Cmd {
+            name: $name,
+            remote: Remote::$lvl,
+            run: |$h, args| {
+                Box::pin(async move {
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct A { $($f: $t),* }
+                    let $a: A = parse(args)?;
+                    ok($body)
+                })
+            },
+        }
+    };
+}
+
+use crate::errand_cmds as errand;
+use crate::loop_cmds as c;
+
+static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
+    vec![
+        // 今天
+        cmd!("loop_today", Allow, |h| c::today_impl(&h)),
+        cmd!("loop_phones", Allow, |h| c::phones_impl(&h)),
+        cmd!("loop_accounts", Allow, |h| c::accounts_impl(&h)),
+        cmd!("loop_account", Allow, |h, a { id: String }| c::account_impl(&h, a.id)),
+        // 草稿 / 需要你: sending speaks as the user, so a phone must confirm it.
+        cmd!("loop_send_draft", Confirm, |h, a { id: String, text: Option<String> }| c::send_draft_impl(&h, a.id, a.text)),
+        cmd!("loop_drop_draft", Allow, |h, a { id: String, reason: Option<String> }| c::drop_draft_impl(&h, a.id, a.reason)),
+        cmd!("loop_close_ask", Allow, |h, a { id: String, done: bool }| c::close_ask_impl(&h, a.id, a.done)),
+        // 接管
+        cmd!("loop_takeover", Allow, |h, a { phone_id: String, take: bool }| c::takeover_impl(&h, a.phone_id, a.take)),
+        cmd!("loop_takeover_state", Allow, |h| c::takeover_state_impl(&h)),
+        // 对话
+        cmd!("loop_threads", Allow, |h| c::threads_impl(&h)),
+        cmd!("loop_messages", Allow, |h, a { thread_id: String }| c::messages_impl(&h, a.thread_id)),
+        // ---- 对话 and 交代的事 (needs the event bus) ----
+        cmd!("loop_chat", Allow, |h, a { thread_id: String, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking).await),
+        cmd!("loop_chat_inflight", Allow, |h, a { thread_id: String }| c::chat_inflight_impl(&h, a.thread_id)),
+        cmd!("loop_errands", Allow, |h, a { thread_id: String }| errand::errands_impl(&h, a.thread_id)),
+        cmd!("loop_errand_start", Allow, |h, a { message_id: String }| errand::errand_start_impl(&h, a.message_id)),
+        cmd!("loop_errand_answer", Allow, |h, a { id: String, text: String }| errand::errand_answer_impl(&h, a.id, a.text)),
+        cmd!("loop_errand_continue", Allow, |h, a { id: String }| errand::errand_continue_impl(&h, a.id)),
+        cmd!("loop_errand_stop", Allow, |h, a { id: String }| errand::errand_stop_impl(&h, a.id)),
+        cmd!("loop_errand_save_skill", Allow, |h, a { id: String, message_id: Option<String> }| errand::errand_save_skill_impl(&h, a.id, a.message_id).await),
+        // Answering a tool's approval card: 「始终允许」 is saved for good, so a phone confirms first.
+        cmd!("loop_ext_approve", Confirm, |h, a { id: String, decision: String }| crate::ext_cmds::ext_approve_impl(&h, a.id, a.decision)),
+        // ---- second batch (generated from the level lists; edit freely) ----
+        cmd!("loop_phone_runs", Allow, |h, a { phone_id: Option<String>, since: i64 }| c::phone_runs_impl(&h, a.phone_id, a.since)),
+        cmd!("loop_trace", Allow, |h, a { run_id: String }| c::trace_impl(&h, a.run_id)),
+        cmd!("loop_step_shot", Allow, |h, a { path: String }| c::step_shot_impl(&h, a.path)),
+        cmd!("loop_health", Allow, |h, a { days: f64 }| c::health_impl(&h, a.days)),
+        cmd!("loop_spaces", Allow, |h| c::spaces_impl(&h)),
+        cmd!("loop_skills", Allow, |h, a { space: String }| c::skills_impl(&h, a.space)),
+        cmd!("loop_live", Allow, |h| c::live_impl(&h)),
+        cmd!("loop_posts", Allow, |h| c::posts_impl(&h)),
+        cmd!("loop_calendar", Allow, |h, a { from: i64 }| c::calendar_impl(&h, a.from)),
+        cmd!("loop_billing", Allow, |h| c::billing_impl(&h)),
+        cmd!("loop_assigned", Allow, |h, a { account_id: Option<String>, phone_id: Option<String> }| c::assigned_impl(&h, a.account_id, a.phone_id)),
+        cmd!("loop_chat_skills", Allow, |h| c::chat_skills_impl(&h)),
+        cmd!("loop_chat_thinking", Allow, |h| c::chat_thinking_impl(&h).await),
+        cmd!("loop_phone_info", Allow, |h, a { phone_id: String }| c::phone_info_impl(&h, a.phone_id).await),
+        cmd!("loop_phone_apps", Allow, |h, a { phone_id: String }| c::phone_apps_impl(&h, a.phone_id).await),
+        cmd!("loop_phone_ls", Allow, |h, a { phone_id: String, path: String }| c::phone_ls_impl(&h, a.phone_id, a.path).await),
+        cmd!("loop_transfers", Allow, |h, a { phone_id: Option<String>, limit: Option<usize> }| c::transfers_impl(&h, a.phone_id, a.limit)),
+        cmd!("loop_usage", Allow, |h| c::usage_impl(&h).await),
+        cmd!("loop_cloud_ticket", Allow, |h, a { phone_code: String }| c::cloud_ticket_impl(&h, a.phone_code).await),
+        cmd!("loop_footprint", Allow, |h, a { kind: String, id: String }| c::footprint_impl(&h, a.kind, a.id)),
+        cmd!("loop_diagnose", Allow, |h, a { serial: String }| c::diagnose_impl(&h, a.serial).await),
+        cmd!("loop_delete_memory", Allow, |h, a { id: String }| c::delete_memory_impl(&h, a.id)),
+        cmd!("loop_add_memory", Allow, |h, a { account_id: String, kind: String, text: String }| c::add_memory_impl(&h, a.account_id, a.kind, a.text)),
+        cmd!("loop_flag_step", Allow, |h, a { run_id: String, seq: u32, reason: String, note: String }| c::flag_step_impl(&h, a.run_id, a.seq, a.reason, a.note)),
+        cmd!("loop_set_persona", Allow, |h, a { account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String> }| c::set_persona_impl(&h, a.account_id, a.name, a.voice, a.rules, a.bio, a.goal)),
+        cmd!("loop_rename_phone", Allow, |h, a { phone_id: String, name: String }| c::rename_phone_impl(&h, a.phone_id, a.name)),
+        cmd!("loop_rename_account", Allow, |h, a { account_id: String, handle: String }| c::rename_account_impl(&h, a.account_id, a.handle)),
+        cmd!("loop_set_space", Allow, |h, a { id: String, on: bool }| c::set_space_impl(&h, a.id, a.on)),
+        cmd!("loop_set_quality", Allow, |h, a { phone_id: String, quality: String }| c::set_quality_impl(&h, a.phone_id, a.quality)),
+        cmd!("loop_cancel_post", Allow, |h, a { content_id: String }| c::cancel_post_impl(&h, a.content_id)),
+        cmd!("loop_hold_run", Allow, |h, a { run_id: String, held: bool }| c::hold_run_impl(&h, a.run_id, a.held)),
+        cmd!("loop_cancel_run", Allow, |h, a { run_id: String }| c::cancel_run_impl(&h, a.run_id)),
+        cmd!("loop_delay_run", Allow, |h, a { run_id: String, at: i64 }| c::delay_run_impl(&h, a.run_id, a.at)),
+        cmd!("loop_set_job_enabled", Allow, |h, a { job_id: String, enabled: bool }| c::set_job_enabled_impl(&h, a.job_id, a.enabled)),
+        cmd!("loop_set_job_schedule", Allow, |h, a { job_id: String, schedule: String }| c::set_job_schedule_impl(&h, a.job_id, a.schedule)),
+        cmd!("loop_run_job", Allow, |h, a { job_id: String }| c::run_job_impl(&h, a.job_id)),
+        cmd!("loop_run_skill_now", Allow, |h, a { skill_id: String, phone_id: String, account_id: Option<String>, params: Option<Value> }| c::run_skill_now_impl(&h, a.skill_id, a.phone_id, a.account_id, a.params)),
+        cmd!("loop_plan_run", Allow, |h, a { account_id: String, skill_id: String, at: i64 }| c::plan_run_impl(&h, a.account_id, a.skill_id, a.at)),
+        cmd!("loop_assign", Allow, |h, a { account_id: String, skill_id: String, schedule: String, trust: Option<String>, params: Value, now: bool }| c::assign_impl(&h, a.account_id, a.skill_id, a.schedule, a.trust, a.params, a.now)),
+        cmd!("loop_resume_account", Allow, |h, a { account_id: String }| c::resume_account_impl(&h, a.account_id)),
+        cmd!("loop_new_thread", Allow, |h, a { title: String, refs: Vec<String> }| c::new_thread_impl(&h, a.title, a.refs)),
+        cmd!("loop_delete_thread", Allow, |h, a { thread_id: String }| c::delete_thread_impl(&h, a.thread_id)),
+        cmd!("loop_action_done", Allow, |h, a { message_id: String }| c::action_done_impl(&h, a.message_id)),
+        cmd!("loop_chat_undo", Allow, |h, a { message_id: String, index: usize }| c::chat_undo_impl(&h, a.message_id, a.index)),
+        cmd!("loop_transfer_cancel", Allow, |h, a { id: String }| c::transfer_cancel_impl(&h, a.id)),
+        cmd!("loop_transfer_clear", Allow, |h, a { phone_id: Option<String> }| c::transfer_clear_impl(&h, a.phone_id)),
+        cmd!("loop_new_post", Allow, |h, a { account_id: String, brief: String, files: Vec<String> }| c::new_post_impl(&h, a.account_id, a.brief, a.files).await),
+        cmd!("loop_phone_power", Allow, |h, a { serial: String, long: Option<bool> }| c::phone_power_impl(&h, a.serial, a.long).await),
+        cmd!("loop_confirm_post", Confirm, |h, a { draft_id: String, title: Option<String>, body: Option<String>, at: Option<i64> }| c::confirm_post_impl(&h, a.draft_id, a.title, a.body, a.at).await),
+        cmd!("loop_set_trust", Confirm, |h, a { job_id: String, trust: String }| c::set_trust_impl(&h, a.job_id, a.trust)),
+        cmd!("loop_patch_set", Confirm, |h, a { id: String, status: String }| c::patch_set_impl(&h, a.id, a.status)),
+        cmd!("loop_delete_job", Confirm, |h, a { job_id: String }| c::delete_job_impl(&h, a.job_id)),
+        cmd!("loop_delete_skill", Confirm, |h, a { skill_id: String }| c::delete_skill_impl(&h, a.skill_id)),
+        cmd!("loop_remove_account", Confirm, |h, a { account_id: String, purge: bool }| c::remove_account_impl(&h, a.account_id, a.purge)),
+        cmd!("loop_remove_phone", Confirm, |h, a { phone_id: String, purge: bool }| c::remove_phone_impl(&h, a.phone_id, a.purge).await),
+        cmd!("loop_set_budget", Confirm, |h, a { budget: loop_core::billing::Budget }| c::set_budget_impl(&h, a.budget)),
+        cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules)),
+        cmd!("loop_add_phone", Confirm, |h, a { serial: String, region: String, name: String }| c::add_phone_impl(&h, a.serial, a.region, a.name).await),
+        cmd!("loop_add_cloud_phone", Confirm, |h, a { phone_code: String, region: String, name: String }| c::add_cloud_phone_impl(&h, a.phone_code, a.region, a.name).await),
+        cmd!("loop_close_cloud_phone", Confirm, |h, a { phone_code: String }| c::close_cloud_phone_impl(&h, a.phone_code).await),
+        cmd!("loop_set_phone_proxy", Confirm, |h, a { phone_id: String, host: Option<String>, port: Option<u16> }| c::set_phone_proxy_impl(&h, a.phone_id, a.host, a.port).await),
+        cmd!("loop_uninstall_app", Confirm, |h, a { phone_id: String, package: String }| c::uninstall_app_impl(&h, a.phone_id, a.package).await),
+        cmd!("loop_reboot_phone", Confirm, |h, a { phone_id: String }| c::reboot_phone_impl(&h, a.phone_id).await),
+        cmd!("loop_clip_to_phone", Confirm, |h, a { serial: String, text: String, paste: bool }| c::clip_to_phone_impl(&h, a.serial, a.text, a.paste).await),
+        cmd!("loop_clip_from_phone", Confirm, |h, a { serial: String, press_copy: bool }| c::clip_from_phone_impl(&h, a.serial, a.press_copy).await),
+        cmd!("loop_restart_agent", Confirm, |h| c::restart_agent_impl(&h).await),
+        cmd!("loop_test_vision", Confirm, |h| c::test_vision_impl(&h).await),
+        cmd!("loop_install_apk", Deny, |h, a { phone_id: String, path: String }| c::install_apk_impl(&h, a.phone_id, a.path).await),
+        cmd!("loop_files_to_phone", Deny, |h, a { serial: String, files: Vec<String> }| c::files_to_phone_impl(&h, a.serial, a.files).await),
+        cmd!("loop_transfer_send", Deny, |h, a { phone_id: String, files: Vec<String> }| c::transfer_send_impl(&h, a.phone_id, a.files)),
+        cmd!("loop_audio", Deny, |h, a { serial: Option<String> }| c::audio_impl(&h, a.serial).await),
+        cmd!("loop_audio_state", Deny, |h| c::audio_state_impl(&h)),
+    ]
+});
+
+pub fn find(name: &str) -> Option<&'static Cmd> {
+    TABLE.iter().find(|c| c.name == name)
+}
+
+/// May `origin` run `cmd`? Errors are short codes the phone UI turns into words:
+/// `host-only:<cmd>` (do it on the computer), `confirm-required:<cmd>` (ask for Face ID first).
+pub fn authorize(origin: Origin, cmd: &Cmd) -> Result<(), String> {
+    match (origin, cmd.remote) {
+        (Origin::Local, _) | (Origin::Remote { .. }, Remote::Allow) => Ok(()),
+        (Origin::Remote { .. }, Remote::Deny) => Err(format!("host-only:{}", cmd.name)),
+        (Origin::Remote { confirmed: true }, Remote::Confirm) => Ok(()),
+        (Origin::Remote { confirmed: false }, Remote::Confirm) => Err(format!("confirm-required:{}", cmd.name)),
+    }
+}
+
+/// Arguments that name files on the computer. A phone may not send them (it uploads through a
+/// staging folder instead, doc/MOBILE.md), or it could make the computer read any file it names.
+fn host_path_args(cmd: &str) -> &'static [&'static str] {
+    match cmd {
+        "loop_chat" => &["files"],
+        _ => &[],
+    }
+}
+
+/// A phone sending a computer path: `host-only:<cmd>.<arg>`.
+pub fn check_args(origin: Origin, cmd: &str, args: &Value) -> Result<(), String> {
+    if matches!(origin, Origin::Local) {
+        return Ok(());
+    }
+    for arg in host_path_args(cmd) {
+        let present = match &args[*arg] {
+            Value::Null => false,
+            Value::Array(a) => !a.is_empty(),
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        };
+        if present {
+            return Err(format!("host-only:{cmd}.{arg}"));
+        }
+    }
+    Ok(())
+}
+
+/// Run a command by name. A name that is not in the table is refused for a phone
+/// (`unavailable:<cmd>`) and reported as unknown for the local window.
+pub async fn call(host: AppState, origin: Origin, name: &str, args: Value) -> Result<Value, String> {
+    let Some(cmd) = find(name) else {
+        return Err(match origin {
+            Origin::Local => format!("unknown command: {name}"),
+            Origin::Remote { .. } => format!("unavailable:{name}"),
+        });
+    };
+    authorize(origin, cmd)?;
+    check_args(origin, name, &args)?;
+    (cmd.run)(host, args).await
+}
+
+/// The Tauri entry point for the desktop window: same table, full rights.
+#[tauri::command]
+pub async fn loop_rpc(state: tauri::State<'_, AppState>, cmd: String, args: Option<Value>) -> Result<Value, String> {
+    call(state.inner().clone(), Origin::Local, &cmd, args.unwrap_or(Value::Null)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REMOTE: Origin = Origin::Remote { confirmed: false };
+
+    #[test]
+    fn names_are_unique_and_namespaced() {
+        let mut seen = std::collections::HashSet::new();
+        for c in TABLE.iter() {
+            assert!(c.name.starts_with("loop_"), "{}", c.name);
+            assert!(seen.insert(c.name), "duplicate {}", c.name);
+        }
+        assert!(!TABLE.is_empty());
+    }
+
+    #[test]
+    fn a_command_not_in_the_table_is_refused_for_a_phone() {
+        // Not migrated (or host-only by nature): the phone cannot reach it.
+        for name in ["loop_adb_install", "loop_update_now", "loop_mcp_save", "definitely_not_a_command", ""] {
+            assert!(find(name).is_none(), "{name} must not be in the table");
+        }
+    }
+
+    #[test]
+    fn deny_is_refused_for_a_phone_and_allowed_locally() {
+        let c = Cmd { name: "loop_x", remote: Remote::Deny, run: |_, _| Box::pin(async { Ok(Value::Null) }) };
+        assert_eq!(authorize(REMOTE, &c), Err("host-only:loop_x".into()));
+        assert_eq!(authorize(Origin::Remote { confirmed: true }, &c), Err("host-only:loop_x".into()));
+        assert_eq!(authorize(Origin::Local, &c), Ok(()));
+    }
+
+    #[test]
+    fn confirm_needs_the_biometric_proof_from_a_phone() {
+        let c = find("loop_send_draft").expect("registered");
+        assert_eq!(c.remote, Remote::Confirm);
+        assert_eq!(authorize(REMOTE, c), Err("confirm-required:loop_send_draft".into()));
+        assert_eq!(authorize(Origin::Remote { confirmed: true }, c), Ok(()));
+        assert_eq!(authorize(Origin::Local, c), Ok(()));
+    }
+
+    fn level(name: &str) -> Remote {
+        find(name).unwrap_or_else(|| panic!("{name} is not registered")).remote
+    }
+
+    #[test]
+    fn commands_that_take_computer_paths_or_use_computer_hardware_are_deny() {
+        // A phone must never name a file on the computer; uploads get their own staged path later.
+        for n in ["loop_install_apk", "loop_files_to_phone", "loop_transfer_send", "loop_audio", "loop_audio_state"] {
+            assert_eq!(level(n), Remote::Deny, "{n}");
+            assert_eq!(authorize(Origin::Remote { confirmed: true }, find(n).unwrap()), Err(format!("host-only:{n}")));
+        }
+    }
+
+    #[test]
+    fn publishing_spending_deleting_and_changing_autonomy_need_a_biometric_check() {
+        for n in [
+            "loop_send_draft", "loop_confirm_post", "loop_set_trust", "loop_patch_set", "loop_set_budget",
+            "loop_delete_job", "loop_delete_skill", "loop_remove_account", "loop_remove_phone",
+            "loop_uninstall_app", "loop_reboot_phone", "loop_set_phone_proxy", "loop_clip_from_phone", "loop_clip_to_phone",
+        ] {
+            assert_eq!(level(n), Remote::Confirm, "{n}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_can_destroy_or_publish_is_plain_allow() {
+        // Catch a future `cmd!(.., Allow, ..)` on a verb that should have asked first.
+        for c in TABLE.iter().filter(|c| c.remote == Remote::Allow) {
+            for bad in ["remove_", "delete_job", "delete_skill", "uninstall", "reboot", "install_", "budget", "trust", "confirm_post", "send_draft", "proxy", "clip_"] {
+                assert!(!c.name.contains(bad), "{} is Allow but looks sensitive ({bad})", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_phone_cannot_name_files_on_the_computer() {
+        let with_files = serde_json::json!({ "threadId": "t", "text": "hi", "files": ["/etc/passwd"] });
+        let no_files = serde_json::json!({ "threadId": "t", "text": "hi", "files": [] });
+        let missing = serde_json::json!({ "threadId": "t", "text": "hi" });
+        assert_eq!(check_args(REMOTE, "loop_chat", &with_files), Err("host-only:loop_chat.files".into()));
+        assert_eq!(check_args(Origin::Remote { confirmed: true }, "loop_chat", &with_files), Err("host-only:loop_chat.files".into()));
+        assert_eq!(check_args(REMOTE, "loop_chat", &no_files), Ok(()));
+        assert_eq!(check_args(REMOTE, "loop_chat", &missing), Ok(()));
+        // The computer's own window may attach its own files.
+        assert_eq!(check_args(Origin::Local, "loop_chat", &with_files), Ok(()));
+    }
+
+    #[test]
+    fn chat_and_errand_commands_are_registered() {
+        for n in ["loop_chat", "loop_chat_inflight", "loop_errands", "loop_errand_start", "loop_errand_answer", "loop_errand_continue", "loop_errand_stop", "loop_errand_save_skill"] {
+            assert_eq!(level(n), Remote::Allow, "{n}");
+        }
+        // 「始终允许」 is for good: a phone confirms it.
+        assert_eq!(level("loop_ext_approve"), Remote::Confirm);
+    }
+
+    #[test]
+    fn allow_runs_for_everyone() {
+        let c = find("loop_today").expect("registered");
+        assert_eq!(authorize(REMOTE, c), Ok(()));
+        assert_eq!(authorize(Origin::Local, c), Ok(()));
+    }
+
+    #[test]
+    fn arguments_use_the_camel_case_keys_the_ui_sends() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(rename_all = "camelCase")]
+        struct A { thread_id: String, reason: Option<String> }
+        let a: A = parse(serde_json::json!({ "threadId": "t1" })).unwrap();
+        assert_eq!(a, A { thread_id: "t1".into(), reason: None });
+        assert!(parse::<A>(serde_json::json!({ "thread_id": "t1" })).is_err());
+        assert!(parse::<A>(Value::Null).is_err()); // a required field is still required
+    }
+}

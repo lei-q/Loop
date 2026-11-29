@@ -204,6 +204,12 @@ pub async fn loop_mcp_restart(state: State<'_, AppState>, name: String) -> R<()>
 /// The user's answer to a card: "once" | "thread" | "always" | "deny".
 #[tauri::command]
 pub fn loop_ext_approve(state: State<'_, AppState>, id: String, decision: String) -> R<()> {
+    ext_approve_impl(&state, id, decision)
+}
+
+/// `loop_ext_approve` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+/// The first client to answer wins; the card then closes everywhere (`approval` with `closed`).
+pub fn ext_approve_impl(state: &AppState, id: String, decision: String) -> R<()> {
     if !matches!(decision.as_str(), "once" | "thread" | "always" | "deny") {
         return Err(format!("不认识的回答：{decision}"));
     }

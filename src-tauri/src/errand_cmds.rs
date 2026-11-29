@@ -9,7 +9,8 @@ use loop_core::gateway::Gateway;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use crate::bus::EventBus;
+use tauri::State;
 
 type R<T> = Result<T, String>;
 fn e(err: anyhow::Error) -> String {
@@ -18,7 +19,12 @@ fn e(err: anyhow::Error) -> String {
 
 /// Start the task a card proposed (its action `{kind: "do", goal, phoneId, app, allow}`).
 #[tauri::command]
-pub fn loop_errand_start(app: AppHandle, state: State<'_, AppState>, message_id: String) -> R<String> {
+pub fn loop_errand_start(state: State<'_, AppState>, message_id: String) -> R<String> {
+    errand_start_impl(&state, message_id)
+}
+
+/// `loop_errand_start` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let (thread, action) = loop_core::chat::message_action(s, &message_id).map_err(e)?;
@@ -33,7 +39,7 @@ pub fn loop_errand_start(app: AppHandle, state: State<'_, AppState>, message_id:
     let allow: Vec<String> = serde_json::from_value(action["allow"].clone()).unwrap_or_default();
     let id = errand::create(s, &thread, &message_id, &phone, action["goal"].as_str().unwrap_or_default(), action["app"].as_str(), &allow).map_err(e)?;
     loop_core::chat::action_set(s, &message_id, "errandId", json!(id)).map_err(e)?;
-    drive(app, engine, id.clone());
+    drive(engine.bus.clone(), engine, id.clone());
     Ok(id)
 }
 
@@ -52,29 +58,29 @@ fn check_phone(engine: &Engine, phone: &str) -> R<()> {
 }
 
 /// Work on an errand in the background: take the phone (other runs wait), do it, let it go.
-fn drive(app: AppHandle, engine: Arc<Engine>, id: String) {
+fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
     tauri::async_runtime::spawn(async move {
         let s = &engine.store;
         let Ok(start) = errand::get(s, &id) else { return };
         let phone = start.phone_id.clone();
         let notify = |x: &Errand| {
-            let _ = app.emit("loop://errand", x);
+            bus.emit("errand", x);
         };
         let gw = match take_phone(&engine, &phone).await {
             Ok(g) => g,
             Err(why) => {
                 let _ = errand::fail(s, &id, &why);
-                return refresh(&app, s, &id);
+                return refresh(&bus, s, &id);
             }
         };
         let apps = installed_apps(&engine, &phone).await;
         let opts = Opts { apps, ..Default::default() };
         if let Err(err) = errand::run(s, engine.agent.as_ref(), &gw, &id, &opts, &notify).await {
             log::warn!("errand {id}: {err:#}");
-            let _ = app.emit("loop://errand-error", json!({ "id": id, "error": format!("{err:#}") }));
+            bus.emit("errand-error", json!({ "id": id, "error": format!("{err:#}") }));
         }
         engine.orch.unreserve(&phone);
-        refresh(&app, s, &id);
+        refresh(&bus, s, &id);
     });
 }
 
@@ -98,9 +104,9 @@ async fn take_phone(engine: &Engine, phone: &str) -> Result<Gateway<Box<dyn loop
     }
 }
 
-fn refresh(app: &AppHandle, s: &loop_core::Store, id: &str) {
+fn refresh(bus: &EventBus, s: &loop_core::Store, id: &str) {
     if let Ok(x) = errand::get(s, id) {
-        let _ = app.emit("loop://errand", &x);
+        bus.emit("errand", &x);
     }
 }
 
@@ -122,21 +128,31 @@ async fn installed_apps(engine: &Engine, phone: &str) -> Vec<String> {
 /// The errands of a thread (their cards and progress).
 #[tauri::command]
 pub fn loop_errands(state: State<'_, AppState>, thread_id: String) -> R<Vec<Errand>> {
+    errands_impl(&state, thread_id)
+}
+
+/// `loop_errands` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn errands_impl(state: &AppState, thread_id: String) -> R<Vec<Errand>> {
     errand::in_thread(&state.engine.store, &thread_id).map_err(e)
 }
 
 /// The user's answer to what the errand asked (a button, or a message in its thread). Shown in
 /// the thread as the user's message.
 #[tauri::command]
-pub fn loop_errand_answer(app: AppHandle, state: State<'_, AppState>, id: String, text: String) -> R<()> {
+pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String) -> R<()> {
+    errand_answer_impl(&state, id, text)
+}
+
+/// `loop_errand_answer` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn errand_answer_impl(state: &AppState, id: String, text: String) -> R<()> {
     let engine = state.engine.clone();
     let x = errand::get(&engine.store, &id).map_err(e)?;
     loop_core::chat::add_message(&engine.store, &x.thread_id, "user", text.trim(), &Value::Null).map_err(e)?;
-    deliver(app, engine, &x, text.trim())
+    deliver(engine, &x, text.trim())
 }
 
 /// Hand an answer to the errand, or (when it let the phone go) keep it and start it again.
-pub fn deliver(app: AppHandle, engine: Arc<Engine>, x: &Errand, text: &str) -> R<()> {
+pub fn deliver(engine: Arc<Engine>, x: &Errand, text: &str) -> R<()> {
     if x.is_over() {
         return Err("这件事已经结束了".into());
     }
@@ -145,14 +161,19 @@ pub fn deliver(app: AppHandle, engine: Arc<Engine>, x: &Errand, text: &str) -> R
     }
     errand::resume_answer(&engine.store, &x.id, text).map_err(e)?;
     check_phone(&engine, &x.phone_id)?;
-    drive(app, engine, x.id.clone());
+    drive(engine.bus.clone(), engine, x.id.clone());
     Ok(())
 }
 
 /// 好了，继续 (after the user dealt with a login screen) or 接着做 (after it stopped, failed or let
 /// the phone go).
 #[tauri::command]
-pub fn loop_errand_continue(app: AppHandle, state: State<'_, AppState>, id: String) -> R<()> {
+pub fn loop_errand_continue(state: State<'_, AppState>, id: String) -> R<()> {
+    errand_continue_impl(&state, id)
+}
+
+/// `loop_errand_continue` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     let engine = state.engine.clone();
     let x = errand::get(&engine.store, &id).map_err(e)?;
     if x.status == "done" {
@@ -165,15 +186,20 @@ pub fn loop_errand_continue(app: AppHandle, state: State<'_, AppState>, id: Stri
         errand::resume_answer(&engine.store, &id, "好了").map_err(e)?;
     }
     check_phone(&engine, &x.phone_id)?;
-    drive(app, engine, id);
+    drive(engine.bus.clone(), engine, id);
     Ok(())
 }
 
 #[tauri::command]
-pub fn loop_errand_stop(app: AppHandle, state: State<'_, AppState>, id: String) -> R<()> {
+pub fn loop_errand_stop(state: State<'_, AppState>, id: String) -> R<()> {
+    errand_stop_impl(&state, id)
+}
+
+/// `loop_errand_stop` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn errand_stop_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
     if !errand::stop(s, &id).map_err(e)? {
-        refresh(&app, s, &id);
+        refresh(&state.engine.bus, s, &id);
     }
     Ok(())
 }
@@ -183,19 +209,24 @@ pub fn loop_errand_stop(app: AppHandle, state: State<'_, AppState>, id: String) 
 /// can be left meanwhile (the card says 正在存 from the errand's `saving`), and a failure is told
 /// in the thread, not only to whoever is still looking.
 #[tauri::command]
-pub async fn loop_errand_save_skill(app: AppHandle, state: State<'_, AppState>, id: String, message_id: Option<String>) -> R<Value> {
+pub async fn loop_errand_save_skill(state: State<'_, AppState>, id: String, message_id: Option<String>) -> R<Value> {
+    errand_save_skill_impl(&state, id, message_id).await
+}
+
+/// `loop_errand_save_skill` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn errand_save_skill_impl(state: &AppState, id: String, message_id: Option<String>) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let thread = errand::get(s, &id).map_err(e)?.thread_id;
     let saving = errand::begin_saving(&id).map_err(e)?;
-    refresh(&app, s, &id);
+    refresh(&engine.bus, s, &id);
     let r = errand::draft_skill(s, engine.agent.as_ref(), &id).await;
     drop(saving);
     let skill = match r {
         Ok(k) => k,
         Err(err) => {
             let _ = loop_core::chat::add_message(s, &thread, "loop", &format!("没能存成技能：{err:#}\n可以再点一次「存成技能」。"), &Value::Null);
-            refresh(&app, s, &id);
+            refresh(&engine.bus, s, &id);
             return Err(e(err));
         }
     };
@@ -211,6 +242,6 @@ pub async fn loop_errand_save_skill(app: AppHandle, state: State<'_, AppState>, 
         None => Value::Null,
     };
     loop_core::chat::add_message(s, &x.thread_id, "loop", &text, &action).map_err(e)?;
-    refresh(&app, s, &id);
+    refresh(&engine.bus, s, &id);
     Ok(json!({ "id": skill.id, "title": skill.title }))
 }

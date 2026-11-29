@@ -184,6 +184,7 @@ export const loop = {
   teachFinish: (title: string) => invoke<string>("loop_teach_finish", { title }),
   teachSave: (yaml: string) => invoke<string>("loop_teach_save", { yaml }),
   teachCancel: () => invoke("loop_teach_cancel"),
+  chatInflight: (threadId: string) => invoke<ChatInflight | null>("loop_chat_inflight", { threadId }),
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
   settings: () => invoke<SettingsView>("loop_settings"),
@@ -411,7 +412,10 @@ export const credits = (micro: number | null | undefined) => (micro == null ? "�
 
 /** Every change of a 交代的事 (each step, question, end). */
 /** 对话 text as Loop writes it: `reset` = start over (what came before was a step). */
-export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string };
+/** `threadId` and `seq` come from the host (seq counts the deltas of one answer, so a client that fetched `chatInflight` skips what it already has). */
+export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string; threadId?: string; seq?: number };
+/** The answer being written in a thread, for a client that opened it mid-answer. */
+export interface ChatInflight { key: string; threadId: string; text: string; timeline: ({ t: "think"; text: string } | { t: "step"; label: string })[]; seq: number }
 
 /** 浅 / 中 / 深 */
 export type ThinkLevel = "low" | "medium" | "high";
