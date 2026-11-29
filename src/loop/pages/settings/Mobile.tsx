@@ -56,6 +56,11 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
           <>
             <div className="rc-qr" dangerouslySetInnerHTML={{ __html: offer.svg }} />
             <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, margin: "8px 0" }}>用手机上的 Loop 扫这个码。只能用一次，5 分钟内有效；别人拍到也没用，因为还要你在这里点「允许」。</div>
+            <div className="row2" style={{ marginBottom: 8 }}>
+              <input readOnly value={offer.link} onFocus={(e) => e.currentTarget.select()} style={{ flex: 1, fontSize: 11.5 }} aria-label="配对链接" />
+              <button className="btn" onClick={() => navigator.clipboard?.writeText(offer.link).then(() => ctx.toast("已复制配对链接"), () => ctx.toast("复制失败，请手动选中", true))}>复制链接</button>
+            </div>
+            <div className="dim" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 8 }}>没有手机时可以用命令行手机：<code>loop-phone pair '链接' --token …</code>（见 doc/MOBILE.md）。</div>
             <button className="btn" onClick={async () => { await loop.pairCancel().catch(() => {}); setOffer(null); }}>取消</button>
           </>
         ) : (
