@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["src-tauri", "crates/loop-device", "crates/loop-core", "crates/loopd"]
+members = ["src-tauri", "crates/loop-device", "crates/loop-core", "crates/loopd", "crates/loop-proto", "crates/loop-relay"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 loop-device = { path = "crates/loop-device" }
 loop-core = { path = "crates/loop-core" }
+loop-proto = { path = "crates/loop-proto" }
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"

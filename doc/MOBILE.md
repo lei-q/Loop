@@ -65,6 +65,26 @@
 
 `src-tauri/src/commands.rs` 里不带 `loop_` 前缀的命令是旧的开发者墙，不在手机范围。
 
+### P1 进度：中继通路（协议 v0，未加密）
+
+- `crates/loop-proto`：帧类型（`hello` / `welcome` / `presence` / `req` / `res` / `evt` / `error`，JSON，按 `t` 分型）和一个小客户端 `Link`。宿主、手机端 Rust 侧、命令行共用，不会各写一份。
+- `crates/loop-relay`：`Router` 是纯逻辑（谁在线、帧去哪），再包一层 WebSocket。规则都有单测：
+  - 账号之间互不可见；请求里的 `from` 由中继填写，设备伪造不了。
+  - `res` 送给中继记录的发起者，不信宿主写的 `to`。
+  - 宿主掉线，正在等它的请求立刻返回 `host-offline`，并向设备发 `presence`。
+  - 同一 id 重连会顶掉旧连接，旧连接退出不影响新连接。
+  - 设备不能发 `evt`，宿主不能发 `req`，违规即断开。
+  - 每个连接有发送队列上限，积压过多的对端被断开，不拖累别人。
+- 宿主端 `src-tauri/src/relay_link.rs`：外连中继、断线退避重连、把手机的 `req` 交给 `dispatch::call`（身份是该手机，`Origin::Remote`），EventBus 的事件转发为 `evt`。
+- 试用：
+  ```
+  loop-relay serve --listen 127.0.0.1:7878 --token <t>
+  LOOP_RELAY_URL=ws://127.0.0.1:7878 LOOP_RELAY_TOKEN=<t> LOOP_RELAY_ACCOUNT=me pnpm tauri dev
+  loop-relay call --token <t> --account me --host host-<主机名> loop_today
+  ```
+- **还没有的**：端到端加密、扫码配对和吊销、Loop 账号 JWT 鉴权（现在是共享 token）、推送、TURN、防睡眠、离线告警。手机的生物识别证明协议 v0 里没有，所以远程调用一律按「未确认」，`Confirm` 级命令从手机调会得到 `confirm-required:`。手机断线时释放它持有的接管锁，也还没接（宿主尚不知道设备离开）。
+- 实现上没有用 axum：先只用 `tokio-tungstenite`（与 `ws.rs` 一致），等要加 HTTP 接口（健康检查、JWKS、推送回调）时再引入。
+
 ## 5. 事件
 
 | 事件 | 说明 |

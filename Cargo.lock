@@ -1190,6 +1190,7 @@ dependencies = [
  "log",
  "loop-core",
  "loop-device",
+ "loop-proto",
  "qrcode",
  "rand 0.9.5",
  "reqwest",
@@ -2661,6 +2662,32 @@ dependencies = [
  "tokio-util",
  "url",
  "urlencoding",
+]
+
+[[package]]
+name = "loop-proto"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "loop-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "futures-util",
+ "log",
+ "loop-proto",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

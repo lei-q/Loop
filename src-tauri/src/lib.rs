@@ -13,6 +13,7 @@ mod settings_cmds;
 mod teach_cmds;
 mod transfer;
 mod diagnose;
+mod relay_link;
 mod takeover;
 mod tray;
 mod updates;
@@ -134,7 +135,10 @@ pub fn run() {
             updates::start(app.handle().clone(), engine.clone());
             let home = engine.paths.settings.parent().map(std::path::PathBuf::from).unwrap_or_default();
             let account = std::sync::Arc::new(account::Account::new(home, engine.paths.settings.clone()));
-            app.manage(AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token, audio, account });
+            let state = AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token, audio, account };
+            // Phones reach this computer through the relay, when one is configured (relay_link.rs).
+            relay_link::start(state.clone());
+            app.manage(state);
             account_cmds::start(app.handle());
             Ok(())
         })
