@@ -341,6 +341,9 @@ export const loop = {
   closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),
   takeover: (phoneId: string, take: boolean) => invoke("loop_takeover", { phoneId, take }),
   takeoverState: () => invoke<string[]>("loop_takeover_state"),
+  /** 抢回: take a phone another screen (your phone, or this computer) is holding. */
+  takeoverSteal: (phoneId: string) => invoke("loop_takeover_steal", { phoneId }),
+  takeoverHolders: () => invoke<TakeoverHolder[]>("loop_takeover_holders"),
   setTrust: (jobId: string, trust: string) => invoke("loop_set_trust", { jobId, trust }),
   runJob: (jobId: string) => invoke<string>("loop_run_job", { jobId }),
   deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
@@ -415,6 +418,8 @@ export const credits = (micro: number | null | undefined) => (micro == null ? "�
 /** `threadId` and `seq` come from the host (seq counts the deltas of one answer, so a client that fetched `chatInflight` skips what it already has). */
 export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string; threadId?: string; seq?: number };
 /** The answer being written in a thread, for a client that opened it mid-answer. */
+/** Who has taken over a phone: the screen's id and name (「电脑」, 「小林的 iPhone」). */
+export interface TakeoverHolder { phoneId: string; client: { id: string; name: string }; since: number }
 export interface ChatInflight { key: string; threadId: string; text: string; timeline: ({ t: "think"; text: string } | { t: "step"; label: string })[]; seq: number }
 
 /** 浅 / 中 / 深 */

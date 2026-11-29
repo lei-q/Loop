@@ -92,6 +92,8 @@
 
 - `takeover` 状态增加 `holder`。谁接管谁能点；另一端只读，显示「xx 正在操作」，可一键「抢回」。
 - 网关（`loop_core::gateway`）逻辑不变：接管时仍拒绝 Loop 的一切动作。
+- 实现：`takeover.rs` 的 `Holders` 记「谁接管了哪部手机」，`loop_core` 里的接管标志位不动。`loop_takeover` 在被另一端持有时报错（消息里写明对方名字）；`loop_takeover_steal` 是抢回；`loop_takeover_holders` 列出当前持有者。每次变化发 `takeover` 事件（`{phoneId, holder}`，`holder` 为空 = 已交还），同时发一次 `changed`，只认 `changed` 的页面也会刷新。
+- 手机断线时要释放它持有的锁（`Holders::release_all`），由 P1 的中继连接在检测到断线时调用，还没接。
 - 本机即受控机：Android 版 App 暴露只读 ContentProvider 返回 `install_id`，宿主用 `adb shell content query` 匹配受控机并标「本机」；匹配不到允许手动标。
 
 ## 8. 离线与缓存

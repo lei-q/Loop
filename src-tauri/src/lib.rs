@@ -13,6 +13,7 @@ mod settings_cmds;
 mod teach_cmds;
 mod transfer;
 mod diagnose;
+mod takeover;
 mod tray;
 mod updates;
 
@@ -154,6 +155,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             dispatch::loop_rpc,
             loop_cmds::loop_chat_inflight,
+            loop_cmds::loop_takeover_steal,
+            loop_cmds::loop_takeover_holders,
             commands::server_config,
             commands::list_devices,
             commands::save_device_meta,

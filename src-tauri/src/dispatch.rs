@@ -9,6 +9,7 @@
 //! with an explicit `Remote` level. There is no default level on purpose.
 
 use crate::commands::AppState;
+use crate::takeover::Client;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{future::Future, pin::Pin, sync::LazyLock};
@@ -40,7 +41,7 @@ type Fut = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub struct Cmd {
     pub name: &'static str,
     pub remote: Remote,
-    run: fn(AppState, Value) -> Fut,
+    run: fn(AppState, Client, Value) -> Fut,
 }
 
 fn ok<T: Serialize>(r: Result<T, String>) -> Result<Value, String> {
@@ -57,13 +58,29 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
 /// Fields are the camelCase JSON keys the UI already sends, written in snake_case.
 macro_rules! cmd {
     ($name:literal, $lvl:ident, |$h:ident| $body:expr) => {
-        Cmd { name: $name, remote: Remote::$lvl, run: |$h, _a| Box::pin(async move { ok($body) }) }
+        Cmd { name: $name, remote: Remote::$lvl, run: |$h, _who, _a| Box::pin(async move { ok($body) }) }
     };
     ($name:literal, $lvl:ident, |$h:ident, $a:ident { $($f:ident : $t:ty),* $(,)? }| $body:expr) => {
         Cmd {
             name: $name,
             remote: Remote::$lvl,
-            run: |$h, args| {
+            run: |$h, _who, args| {
+                Box::pin(async move {
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct A { $($f: $t),* }
+                    let $a: A = parse(args)?;
+                    ok($body)
+                })
+            },
+        }
+    };
+    // The same, for a command that needs to know which screen asked (`who`).
+    ($name:literal, $lvl:ident, |$h:ident, $who:ident, $a:ident { $($f:ident : $t:ty),* $(,)? }| $body:expr) => {
+        Cmd {
+            name: $name,
+            remote: Remote::$lvl,
+            run: |$h, $who, args| {
                 Box::pin(async move {
                     #[derive(serde::Deserialize)]
                     #[serde(rename_all = "camelCase")]
@@ -92,7 +109,9 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_drop_draft", Allow, |h, a { id: String, reason: Option<String> }| c::drop_draft_impl(&h, a.id, a.reason)),
         cmd!("loop_close_ask", Allow, |h, a { id: String, done: bool }| c::close_ask_impl(&h, a.id, a.done)),
         // 接管
-        cmd!("loop_takeover", Allow, |h, a { phone_id: String, take: bool }| c::takeover_impl(&h, a.phone_id, a.take)),
+        cmd!("loop_takeover", Allow, |h, who, a { phone_id: String, take: bool }| c::takeover_impl(&h, a.phone_id, a.take, &who)),
+        cmd!("loop_takeover_steal", Allow, |h, who, a { phone_id: String }| c::takeover_steal_impl(&h, a.phone_id, &who)),
+        cmd!("loop_takeover_holders", Allow, |h| c::takeover_holders_impl(&h)),
         cmd!("loop_takeover_state", Allow, |h| c::takeover_state_impl(&h)),
         // 对话
         cmd!("loop_threads", Allow, |h| c::threads_impl(&h)),
@@ -290,9 +309,9 @@ pub fn check_args(origin: Origin, cmd: &str, args: &Value) -> Result<(), String>
     Ok(())
 }
 
-/// Run a command by name. A name that is not in the table is refused for a phone
+/// Run a command by name, for the screen `who` (this window, or a paired phone). A name that is not in the table is refused for a phone
 /// (`unavailable:<cmd>`) and reported as unknown for the local window.
-pub async fn call(host: AppState, origin: Origin, name: &str, args: Value) -> Result<Value, String> {
+pub async fn call(host: AppState, who: Client, origin: Origin, name: &str, args: Value) -> Result<Value, String> {
     let Some(cmd) = find(name) else {
         return Err(match origin {
             Origin::Local => format!("unknown command: {name}"),
@@ -301,13 +320,13 @@ pub async fn call(host: AppState, origin: Origin, name: &str, args: Value) -> Re
     };
     authorize(origin, cmd)?;
     check_args(origin, name, &args)?;
-    (cmd.run)(host, args).await
+    (cmd.run)(host, who, args).await
 }
 
 /// The Tauri entry point for the desktop window: same table, full rights.
 #[tauri::command]
 pub async fn loop_rpc(state: tauri::State<'_, AppState>, cmd: String, args: Option<Value>) -> Result<Value, String> {
-    call(state.inner().clone(), Origin::Local, &cmd, args.unwrap_or(Value::Null)).await
+    call(state.inner().clone(), Client::desktop(), Origin::Local, &cmd, args.unwrap_or(Value::Null)).await
 }
 
 #[cfg(test)]
@@ -341,7 +360,7 @@ mod tests {
 
     #[test]
     fn deny_is_refused_for_a_phone_and_allowed_locally() {
-        let c = Cmd { name: "loop_x", remote: Remote::Deny, run: |_, _| Box::pin(async { Ok(Value::Null) }) };
+        let c = Cmd { name: "loop_x", remote: Remote::Deny, run: |_, _, _| Box::pin(async { Ok(Value::Null) }) };
         assert_eq!(authorize(REMOTE, &c), Err("host-only:loop_x".into()));
         assert_eq!(authorize(Origin::Remote { confirmed: true }, &c), Err("host-only:loop_x".into()));
         assert_eq!(authorize(Origin::Local, &c), Ok(()));
@@ -415,6 +434,13 @@ mod tests {
         }
         // 「始终允许」 is for good: a phone confirms it.
         assert_eq!(level("loop_ext_approve"), Remote::Confirm);
+    }
+
+    #[test]
+    fn takeover_commands_are_registered() {
+        for n in ["loop_takeover", "loop_takeover_steal", "loop_takeover_holders", "loop_takeover_state"] {
+            assert_eq!(level(n), Remote::Allow, "{n}");
+        }
     }
 
     #[test]

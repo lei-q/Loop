@@ -80,7 +80,8 @@ pub async fn teach_start_impl(state: &AppState, phone_id: String) -> R<TeachStat
     if let Some(old) = SESSION.lock().unwrap().take() {
         old.stop.store(true, Ordering::Relaxed);
     }
-    state.engine.orch.takeover(&phone_id).take();
+    // Showing Loop how takes the phone, as this window.
+    crate::takeover::set(&state.engine, &phone_id, &crate::takeover::Client::desktop(), true, false)?;
     let dev = Device::new(serial.clone(), state.mgr.clone());
     let first = dev.ui_dump().await.map_err(|e| format!("读不到手机屏幕，没法开始示范：{e:#}"))?;
     let stop = Arc::new(AtomicBool::new(false));

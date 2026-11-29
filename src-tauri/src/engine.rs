@@ -204,6 +204,8 @@ pub struct Engine {
     pub bus: crate::bus::EventBus,
     /// The answers being written now, for a client that joins mid-answer.
     pub chats: Arc<crate::bus::Chats>,
+    /// Who has taken over which phone (`takeover.rs`).
+    pub holders: crate::takeover::Holders,
     /// Questions waiting for the user (a tool wants to write or run something), by id.
     pub approvals: Approvals,
 }
@@ -251,7 +253,7 @@ impl Engine {
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), approvals: Arc::default() });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default() });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");

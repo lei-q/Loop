@@ -2,6 +2,7 @@
 //! emits a `loop://changed` event whenever the orchestrator reports something.
 
 use crate::commands::AppState;
+use crate::takeover::Client;
 use loop_core::view;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -199,22 +200,37 @@ pub fn close_ask_impl(state: &AppState, id: String, done: bool) -> R<()> {
     view::close_ask(&state.engine.store, &id, done).map_err(e)
 }
 
+/// Take a phone over (`take`) or hand it back. Refused while another screen holds it:
+/// that one hands it back, or this one uses `loop_takeover_steal`.
 #[tauri::command]
 pub fn loop_takeover(state: State<'_, AppState>, phone_id: String, take: bool) -> R<()> {
-    takeover_impl(&state, phone_id, take)
+    takeover_impl(&state, phone_id, take, &Client::desktop())
 }
 
-/// `loop_takeover` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn takeover_impl(state: &AppState, phone_id: String, take: bool) -> R<()> {
-    let t = state.engine.orch.takeover(&phone_id);
-    if take {
-        t.take();
-    } else {
-        t.release();
-        // Handing back clears any「只能由你」freeze the user just handled on that phone.
-        state.engine.store.resolve_human_asks(&phone_id).map_err(e)?;
-    }
-    Ok(())
+/// `loop_takeover` without Tauri: the host dispatch table (`dispatch.rs`) calls this too, with
+/// the screen that asked.
+pub fn takeover_impl(state: &AppState, phone_id: String, take: bool, who: &Client) -> R<()> {
+    crate::takeover::set(&state.engine, &phone_id, who, take, false)
+}
+
+/// 抢回: take the phone from whoever holds it. They are told.
+#[tauri::command]
+pub fn loop_takeover_steal(state: State<'_, AppState>, phone_id: String) -> R<()> {
+    takeover_steal_impl(&state, phone_id, &Client::desktop())
+}
+
+pub fn takeover_steal_impl(state: &AppState, phone_id: String, who: &Client) -> R<()> {
+    crate::takeover::set(&state.engine, &phone_id, who, true, true)
+}
+
+/// Who holds which phone: `[{ phoneId, client: { id, name }, since }]`.
+#[tauri::command]
+pub fn loop_takeover_holders(state: State<'_, AppState>) -> R<Vec<Value>> {
+    takeover_holders_impl(&state)
+}
+
+pub fn takeover_holders_impl(state: &AppState) -> R<Vec<Value>> {
+    Ok(state.engine.holders.all().into_iter().map(|(phone, h)| json!({ "phoneId": phone, "client": h.client, "since": h.since })).collect())
 }
 
 #[tauri::command]

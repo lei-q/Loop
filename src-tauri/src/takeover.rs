@@ -1,0 +1,180 @@
+//! Who has a phone taken over. Taking over a phone makes the gateway refuse everything Loop does
+//! on it (`loop_core::gateway::Takeover`, a flag). With a phone in the picture two screens can
+//! both want the phone, so the lock also says **who** holds it: the holder can act, the other
+//! screen only looks and may take it back (抢回), and everyone is told when it changes.
+
+use crate::engine::Engine;
+use serde::Serialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// One screen that talks to the host: this app's window, or a paired phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Client {
+    pub id: String,
+    /// What the other screen is told: 「电脑」, 「小林的 iPhone」.
+    pub name: String,
+}
+
+impl Client {
+    /// This app's own window.
+    pub fn desktop() -> Self {
+        Client { id: "desktop".into(), name: "电脑".into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Holder {
+    pub client: Client,
+    /// ms since epoch.
+    pub since: i64,
+}
+
+/// Held by someone else: its name, for the message.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HeldBy(pub String);
+
+impl HeldBy {
+    pub fn message(&self) -> String {
+        format!("「{}」正在接管这部手机。要用的话先「抢回」，或等对方交还", self.0)
+    }
+}
+
+/// Who holds which phone (by phone id). A phone that is not here is free.
+#[derive(Default)]
+pub struct Holders(Mutex<HashMap<String, Holder>>);
+
+impl Holders {
+    /// `who` takes the phone. Taking what you already hold is fine; someone else's needs `force`.
+    pub fn acquire(&self, phone: &str, who: &Client, force: bool, now: i64) -> Result<(), HeldBy> {
+        let mut m = self.0.lock().unwrap();
+        if let Some(h) = m.get(phone) {
+            if h.client.id != who.id && !force {
+                return Err(HeldBy(h.client.name.clone()));
+            }
+            if h.client.id == who.id {
+                return Ok(());
+            }
+        }
+        m.insert(phone.to_string(), Holder { client: who.clone(), since: now });
+        Ok(())
+    }
+
+    /// `who` hands the phone back. Only the holder can (a screen that wants it uses `acquire` with `force`).
+    pub fn release(&self, phone: &str, who: &Client) -> Result<(), HeldBy> {
+        let mut m = self.0.lock().unwrap();
+        match m.get(phone) {
+            Some(h) if h.client.id != who.id => Err(HeldBy(h.client.name.clone())),
+            _ => {
+                m.remove(phone);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn holder(&self, phone: &str) -> Option<Holder> {
+        self.0.lock().unwrap().get(phone).cloned()
+    }
+
+    pub fn all(&self) -> Vec<(String, Holder)> {
+        let mut v: Vec<_> = self.0.lock().unwrap().iter().map(|(k, h)| (k.clone(), h.clone())).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    /// A screen went away (a phone lost its connection): let go of every phone it held. Returns them.
+    #[allow(dead_code)] // the relay link calls this when a phone drops (doc/MOBILE.md §8)
+    pub fn release_all(&self, client_id: &str) -> Vec<String> {
+        let mut m = self.0.lock().unwrap();
+        let gone: Vec<String> = m.iter().filter(|(_, h)| h.client.id == client_id).map(|(k, _)| k.clone()).collect();
+        for p in &gone {
+            m.remove(p);
+        }
+        gone
+    }
+}
+
+fn announce(engine: &Engine, phone: &str) {
+    let holder = engine.holders.holder(phone);
+    engine.bus.emit("takeover", json!({ "phoneId": phone, "holder": holder }));
+    // Pages that only know `changed` refresh too.
+    engine.bus.emit("changed", json!([]));
+}
+
+/// Take (`take`) or hand back a phone as `who`. `force` takes it from whoever holds it (抢回).
+pub fn set(engine: &Engine, phone: &str, who: &Client, take: bool, force: bool) -> Result<(), String> {
+    if take {
+        engine.holders.acquire(phone, who, force, loop_core::runlog::now_ms()).map_err(|h| h.message())?;
+        engine.orch.takeover(phone).take();
+    } else {
+        engine.holders.release(phone, who).map_err(|h| h.message())?;
+        engine.orch.takeover(phone).release();
+        // Handing back clears any「只能由你」freeze the user just handled on that phone.
+        engine.store.resolve_human_asks(phone).map_err(|e| format!("{e:#}"))?;
+    }
+    announce(engine, phone);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn phone() -> Client {
+        Client { id: "p1".into(), name: "小林的 iPhone".into() }
+    }
+
+    #[test]
+    fn a_free_phone_can_be_taken_and_handed_back_by_the_same_screen() {
+        let h = Holders::default();
+        assert_eq!(h.acquire("a", &Client::desktop(), false, 1), Ok(()));
+        assert_eq!(h.holder("a").unwrap().client, Client::desktop());
+        assert_eq!(h.acquire("a", &Client::desktop(), false, 2), Ok(()), "taking again is fine");
+        assert_eq!(h.holder("a").unwrap().since, 1, "…and does not move the start time");
+        assert_eq!(h.release("a", &Client::desktop()), Ok(()));
+        assert!(h.holder("a").is_none());
+    }
+
+    #[test]
+    fn the_other_screen_cannot_take_or_release_until_it_takes_it_back() {
+        let h = Holders::default();
+        h.acquire("a", &phone(), false, 1).unwrap();
+        assert_eq!(h.acquire("a", &Client::desktop(), false, 2), Err(HeldBy("小林的 iPhone".into())));
+        assert_eq!(h.release("a", &Client::desktop()), Err(HeldBy("小林的 iPhone".into())));
+        assert_eq!(h.holder("a").unwrap().client, phone(), "nothing changed");
+        // 抢回
+        assert_eq!(h.acquire("a", &Client::desktop(), true, 3), Ok(()));
+        let now = h.holder("a").unwrap();
+        assert_eq!((now.client, now.since), (Client::desktop(), 3));
+        assert!(h.release("a", &phone()).is_err(), "the old holder no longer can");
+    }
+
+    #[test]
+    fn phones_are_independent() {
+        let h = Holders::default();
+        h.acquire("a", &phone(), false, 1).unwrap();
+        assert_eq!(h.acquire("b", &Client::desktop(), false, 1), Ok(()));
+        assert_eq!(h.all().iter().map(|(p, x)| (p.as_str(), x.client.id.as_str())).collect::<Vec<_>>(), vec![("a", "p1"), ("b", "desktop")]);
+    }
+
+    #[test]
+    fn a_dropped_screen_lets_go_of_everything_it_held() {
+        let h = Holders::default();
+        h.acquire("a", &phone(), false, 1).unwrap();
+        h.acquire("b", &phone(), false, 1).unwrap();
+        h.acquire("c", &Client::desktop(), false, 1).unwrap();
+        let mut gone = h.release_all("p1");
+        gone.sort();
+        assert_eq!(gone, vec!["a", "b"]);
+        assert_eq!(h.all().len(), 1);
+        assert!(h.release("a", &Client::desktop()).is_ok(), "releasing a free phone is a no-op");
+    }
+
+    #[test]
+    fn the_message_names_who_holds_it() {
+        assert!(HeldBy("小林的 iPhone".into()).message().contains("小林的 iPhone"));
+    }
+}
