@@ -65,25 +65,47 @@
 
 `src-tauri/src/commands.rs` 里不带 `loop_` 前缀的命令是旧的开发者墙，不在手机范围。
 
-### P1 进度：中继通路（协议 v0，未加密）
+### P1 进度：中继、配对、端到端加密（协议 v1）
 
-- `crates/loop-proto`：帧类型（`hello` / `welcome` / `presence` / `req` / `res` / `evt` / `error`，JSON，按 `t` 分型）和一个小客户端 `Link`。宿主、手机端 Rust 侧、命令行共用，不会各写一份。
-- `crates/loop-relay`：`Router` 是纯逻辑（谁在线、帧去哪），再包一层 WebSocket。规则都有单测：
-  - 账号之间互不可见；请求里的 `from` 由中继填写，设备伪造不了。
-  - `res` 送给中继记录的发起者，不信宿主写的 `to`。
-  - 宿主掉线，正在等它的请求立刻返回 `host-offline`，并向设备发 `presence`。
-  - 同一 id 重连会顶掉旧连接，旧连接退出不影响新连接。
-  - 设备不能发 `evt`，宿主不能发 `req`，违规即断开。
-  - 每个连接有发送队列上限，积压过多的对端被断开，不拖累别人。
-- 宿主端 `src-tauri/src/relay_link.rs`：外连中继、断线退避重连、把手机的 `req` 交给 `dispatch::call`（身份是该手机，`Origin::Remote`），EventBus 的事件转发为 `evt`。
-- 试用：
-  ```
-  loop-relay serve --listen 127.0.0.1:7878 --token <t>
-  LOOP_RELAY_URL=ws://127.0.0.1:7878 LOOP_RELAY_TOKEN=<t> LOOP_RELAY_ACCOUNT=me pnpm tauri dev
-  loop-relay call --token <t> --account me --host host-<主机名> loop_today
-  ```
-- **还没有的**：端到端加密、扫码配对和吊销、Loop 账号 JWT 鉴权（现在是共享 token）、推送、TURN、防睡眠、离线告警。手机的生物识别证明协议 v0 里没有，所以远程调用一律按「未确认」，`Confirm` 级命令从手机调会得到 `confirm-required:`。手机断线时释放它持有的接管锁，也还没接（宿主尚不知道设备离开）。
-- 实现上没有用 axum：先只用 `tokio-tungstenite`（与 `ws.rs` 一致），等要加 HTTP 接口（健康检查、JWKS、推送回调）时再引入。
+**crate**
+- `loop-proto`：帧类型和一个小客户端。信封是 `sealed{kind, id, host, from, to, body}`，`body` 是密文；另有 `hello` / `welcome` / `presence` / `nack` / `gone` / `error`。中继只读信封，v0 里明文的 `req` / `res` / `evt` 已删除。
+- `loop-relay`：`Router`（纯逻辑）加 WebSocket 服务。账号互不可见；`from` 由中继填，设备伪造不了；宿主掉线，等它的请求立刻得到 `host-offline`；设备断线会通知宿主（`gone`）；发送队列有上限。
+- `loop-e2e`：加密、配对、生物识别确认。`Host` / `Device` 是纯状态机，`HostDriver` 把中继的帧翻译成动作，`loop-phone` 是命令行手机。
+- 宿主端 `src-tauri/src/relay_link.rs` 和 `pair_cmds.rs`；设置里的「手机 App」页（`settings/Mobile.tsx`）。
+
+**加密**（Noise，`snow` 库）
+- 日常会话 `Noise_IK_25519_ChaChaPoly_BLAKE2s`：手机知道电脑的公钥，电脑记得手机的公钥，双方互相确认身份。一次连接一次握手，之后每条消息有自己的计数器，重放、乱序、篡改都会解密失败并结束会话。大于 60 KB 的内容自动切块。
+- 配对 `Noise_IKpsk2_…`：二维码里有电脑公钥和一次性 32 字节码，码做预共享密钥，没扫过二维码的人完不成握手。码只能用一次，5 分钟过期。
+- 配对要两道关：手机用码证明自己扫过二维码，电脑上用户点「允许」。证明之前不会弹窗，所以不会被人刷屏；点允许之前，这部手机什么命令都不能跑。
+- 事件按手机各封一份（每部手机密钥不同），所以 `evt` 必须指定 `to`。
+
+**生物识别确认**
+- 手机有一把硬件保管的 P-256 密钥（Secure Enclave / Android Keystore，只在 Face ID 或指纹通过后才能签名），公钥在配对时登记。
+- `confirm` 级命令必须带签名，签名内容是（会话握手哈希、请求 id、命令、参数原文）：换个会话、换个请求、改一个参数，签名都不成立。验证通过才把 `Origin::Remote{confirmed:true}` 交给 dispatch。签名无效直接拒绝（`confirm-invalid`）。
+- 当前没有真手机，签名用 `softkey`（文件里的 P-256 密钥）代替，协议和验证是真的。
+
+**配对流程**：设置 → 手机 App → 显示二维码 → 手机扫码 → 手机出现在页面上 → 点「允许」。已配对列表里可以「移除」：它不能再连，正在进行的会话结束，它接管着的手机还给 Loop。手机断线时同样会释放它接管的手机（接管锁的最后一环）。配对命令只有 Tauri 能调，不在 dispatch 表里，手机无法给自己或别的手机配对。
+
+**文件**：电脑的密钥在 `~/.loop/host_key.json`，已配对的手机在 `~/.loop/paired.json`，权限都是 600。
+
+**试用**：
+```
+loop-relay serve --listen 127.0.0.1:7878 --token <t>
+LOOP_RELAY_URL=ws://127.0.0.1:7878 LOOP_RELAY_TOKEN=<t> LOOP_RELAY_ACCOUNT=me pnpm tauri dev
+# 设置 → 手机 App → 显示二维码，复制二维码对应的文本
+loop-phone pair 'loop://pair/…' --token <t>      # 然后在电脑上点「允许」
+loop-phone call loop_today --token <t>
+loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
+```
+
+**还没有的**
+- 手机 App 本体，以及它的硬件密钥和 Face ID 对接。
+- 中继的 Loop 账号 JWT 鉴权（现在是共享 token）。
+- 页面上目前没有显示二维码对应的文本，命令行手机要复制链接；真手机直接扫图。
+- 推送、TURN、防睡眠、离线告警。
+- 加密范围：命令、结果、事件内容。中继看得到的是：谁（账号、设备 id、昵称）、连哪台电脑、什么时候、多大的包、请求 id。
+- 前向保密：握手之后的消息用双方的临时密钥保护，长期密钥以后泄露也解不开旧会话（握手第一条里的少量内容，如配对时的手机名，只受电脑长期密钥保护，保护较弱）。长期密钥泄露后别人可以冒充对方，要移除后重新配对。
+- 没有对加密做第三方审计。
 
 ## 5. 事件
 

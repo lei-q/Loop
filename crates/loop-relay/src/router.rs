@@ -1,7 +1,7 @@
 //! Who is connected and where a frame goes. Pure bookkeeping over channels, no sockets, so every
 //! rule is a plain unit test. One account never sees another's hosts or devices.
 
-use loop_proto::{Frame, Peer, Role};
+use loop_proto::{Frame, Kind, Peer, Role};
 use std::collections::HashMap;
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 
@@ -99,7 +99,7 @@ impl Router {
                 for key in waiting {
                     if let Some(device) = a.pending.remove(&key) {
                         if let Some(d) = a.devices.get(&device) {
-                            push(d, Frame::fail(key.1, "host-offline"));
+                            push(d, Frame::nack(key.1, "host-offline"));
                         }
                     }
                 }
@@ -113,6 +113,9 @@ impl Router {
                 }
                 a.devices.remove(&s.id);
                 a.pending.retain(|_, device| *device != s.id);
+                for h in a.hosts.values() {
+                    push(h, Frame::Gone { device: s.id.clone() });
+                }
             }
         }
         if a.hosts.is_empty() && a.devices.is_empty() {
@@ -131,52 +134,62 @@ impl Router {
         }
     }
 
-    /// Route a frame from a joined connection. `Err` = refused; the caller tells the sender.
+    /// Route a frame from a joined connection. `Err` = refused; the caller tells the sender and
+    /// closes the connection. The relay reads only the envelope: `kind`, `id`, `host`, `to`.
     pub fn route(&mut self, s: &Session, f: Frame) -> Result<(), String> {
         let Some(a) = self.accounts.get_mut(&s.account) else { return Err("not joined".into()) };
-        match (s.role, f) {
-            (Role::Device, Frame::Req { id, host, cmd, args, .. }) => {
+        // A host can refuse a phone's request or handshake; the refusal goes to that phone.
+        if let (Role::Host, Frame::Nack { id, error, to: Some(to) }) = (s.role, &f) {
+            if let Some(d) = a.devices.get(to) {
+                push(d, Frame::Nack { id: id.clone(), error: error.clone(), to: None });
+            }
+            return Ok(());
+        }
+        let Frame::Sealed { kind, id, host, from: _, to, body } = f else { return Err(format!("a {:?} cannot send that", s.role)) };
+        match (s.role, kind) {
+            // A phone talks to one of its account's hosts.
+            (Role::Device, Kind::Hs1 | Kind::Hs1Pair | Kind::Req) => {
+                let tracked = kind == Kind::Req;
                 let key = (host.clone(), id.clone());
-                if a.pending.contains_key(&key) {
-                    return Err(format!("request id {id} is already waiting"));
-                }
-                if a.pending.len() >= MAX_PENDING {
-                    return Err("too many requests waiting".into());
+                if tracked {
+                    if a.pending.contains_key(&key) {
+                        return Err(format!("request id {id} is already waiting"));
+                    }
+                    if a.pending.len() >= MAX_PENDING {
+                        return Err("too many requests waiting".into());
+                    }
                 }
                 let from = a.devices.get(&s.id).map(|c| c.peer.clone()).ok_or("not joined")?;
-                let delivered = a.hosts.get(&host).map(|h| push(h, Frame::Req { id: id.clone(), host: host.clone(), cmd, args, from: Some(from) })).unwrap_or(false);
+                // `from` is whoever this connection really is, whatever the frame says.
+                let out = Frame::Sealed { kind, id: id.clone(), host: host.clone(), from: Some(from), to: None, body };
+                let delivered = a.hosts.get(&host).map(|h| push(h, out)).unwrap_or(false);
                 if delivered {
-                    a.pending.insert(key, s.id.clone());
+                    if tracked {
+                        a.pending.insert(key, s.id.clone());
+                    }
                 } else if let Some(d) = a.devices.get(&s.id) {
-                    push(d, Frame::fail(id, "host-offline"));
+                    push(d, Frame::nack(id, "host-offline"));
                 }
                 Ok(())
             }
-            (Role::Host, Frame::Res { id, ok, result, error }) => {
-                // The device that asked is whoever the relay recorded, whatever the host says.
+            // The answer goes to whoever the relay recorded as asking, whatever the host says.
+            (Role::Host, Kind::Res) => {
                 if let Some(device) = a.pending.remove(&(s.id.clone(), id.clone())) {
                     if let Some(d) = a.devices.get(&device) {
-                        push(d, Frame::Res { id, ok, result, error });
+                        push(d, Frame::Sealed { kind, id, host: s.id.clone(), from: None, to: Some(device), body });
                     }
                 }
                 Ok(()) // an answer nobody waits for (the device left) is dropped
             }
-            (Role::Host, Frame::Evt { name, payload, to }) => {
-                match to {
-                    Some(id) => {
-                        if let Some(d) = a.devices.get(&id) {
-                            push(d, Frame::Evt { name, payload, to: Some(id) });
-                        }
-                    }
-                    None => {
-                        for d in a.devices.values() {
-                            push(d, Frame::Evt { name: name.clone(), payload: payload.clone(), to: None });
-                        }
-                    }
+            // Handshake replies and events are encrypted for one phone's session: they name it.
+            (Role::Host, Kind::Hs2 | Kind::Evt) => {
+                let Some(to) = to else { return Err("hs2 and evt must name a device".into()) };
+                if let Some(d) = a.devices.get(&to) {
+                    push(d, Frame::Sealed { kind, id, host: s.id.clone(), from: None, to: Some(to), body });
                 }
                 Ok(())
             }
-            (role, _) => Err(format!("a {role:?} cannot send that")),
+            (role, kind) => Err(format!("a {role:?} cannot send {kind:?}")),
         }
     }
 }
@@ -184,7 +197,6 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
     use tokio::sync::mpsc::{Receiver, channel};
 
     fn peer(id: &str) -> Peer {
@@ -193,8 +205,8 @@ mod tests {
     fn conn() -> (Sender<Frame>, Receiver<Frame>) {
         channel(QUEUE)
     }
-    fn req(id: &str, host: &str) -> Frame {
-        Frame::Req { id: id.into(), host: host.into(), cmd: "loop_today".into(), args: Value::Null, from: None }
+    fn sealed(kind: Kind, id: &str, host: &str, to: Option<&str>) -> Frame {
+        Frame::Sealed { kind, id: id.into(), host: host.into(), from: None, to: to.map(String::from), body: "c2VjcmV0".into() }
     }
     fn drain(rx: &mut Receiver<Frame>) -> Vec<Frame> {
         let mut v = vec![];
@@ -211,14 +223,16 @@ mod tests {
         let (dtx, mut drx) = conn();
         let h = r.join("acct", Role::Host, peer("mac"), htx);
         let d = r.join("acct", Role::Device, peer("phone"), dtx);
-        r.route(&d, req("1", "mac")).unwrap();
-        let got = drain(&mut hrx);
-        assert_eq!(got, vec![Frame::Req { id: "1".into(), host: "mac".into(), cmd: "loop_today".into(), args: Value::Null, from: Some(peer("phone")) }]);
-        // The host says who it is answering; the relay uses its own record instead.
-        r.route(&h, Frame::ok("1", json!({ "sentence": "好" }))).unwrap();
-        assert_eq!(drain(&mut drx), vec![Frame::ok("1", json!({ "sentence": "好" }))]);
+        r.route(&d, sealed(Kind::Req, "1", "mac", None)).unwrap();
+        match &drain(&mut hrx)[..] {
+            [Frame::Sealed { kind: Kind::Req, id, from, body, .. }] => assert_eq!((id.as_str(), from.clone(), body.as_str()), ("1", Some(peer("phone")), "c2VjcmV0")),
+            f => panic!("{f:?}"),
+        }
+        // The host says nothing about who it answers; the relay uses its own record.
+        r.route(&h, sealed(Kind::Res, "1", "mac", None)).unwrap();
+        assert!(matches!(&drain(&mut drx)[..], [Frame::Sealed { kind: Kind::Res, to: Some(t), .. }] if t == "phone"));
         // Answering twice does nothing.
-        r.route(&h, Frame::ok("1", Value::Null)).unwrap();
+        r.route(&h, sealed(Kind::Res, "1", "mac", None)).unwrap();
         assert!(drain(&mut drx).is_empty());
     }
 
@@ -229,21 +243,19 @@ mod tests {
         let (dtx, _drx) = conn();
         r.join("acct", Role::Host, peer("mac"), htx);
         let d = r.join("acct", Role::Device, peer("phone"), dtx);
-        let forged = Frame::Req { id: "1".into(), host: "mac".into(), cmd: "x".into(), args: Value::Null, from: Some(peer("someone-else")) };
+        let forged = Frame::Sealed { kind: Kind::Hs1, id: "1".into(), host: "mac".into(), from: Some(peer("someone-else")), to: None, body: "x".into() };
         r.route(&d, forged).unwrap();
-        match &drain(&mut hrx)[0] {
-            Frame::Req { from, .. } => assert_eq!(from, &Some(peer("phone"))),
-            f => panic!("{f:?}"),
-        }
+        assert!(matches!(&drain(&mut hrx)[..], [Frame::Sealed { from: Some(p), .. }] if p.id == "phone"));
     }
 
     #[test]
-    fn asking_an_offline_host_fails_at_once() {
+    fn asking_an_offline_host_fails_at_once_for_a_request_and_a_handshake() {
         let mut r = Router::new();
         let (dtx, mut drx) = conn();
         let d = r.join("acct", Role::Device, peer("phone"), dtx);
-        r.route(&d, req("1", "mac")).unwrap();
-        assert_eq!(drain(&mut drx), vec![Frame::fail("1", "host-offline")]);
+        r.route(&d, sealed(Kind::Req, "1", "mac", None)).unwrap();
+        r.route(&d, sealed(Kind::Hs1, "2", "mac", None)).unwrap();
+        assert_eq!(drain(&mut drx), vec![Frame::nack("1", "host-offline"), Frame::nack("2", "host-offline")]);
     }
 
     #[test]
@@ -254,13 +266,12 @@ mod tests {
         let h = r.join("acct", Role::Host, peer("mac"), htx);
         let d = r.join("acct", Role::Device, peer("phone"), dtx);
         drain(&mut drx);
-        r.route(&d, req("1", "mac")).unwrap();
-        r.route(&d, req("2", "mac")).unwrap();
+        r.route(&d, sealed(Kind::Req, "1", "mac", None)).unwrap();
+        r.route(&d, sealed(Kind::Req, "2", "mac", None)).unwrap();
         r.leave(&h);
-        let mut got = drain(&mut drx);
-        got.sort_by_key(|f| format!("{f:?}"));
-        assert!(got.contains(&Frame::fail("1", "host-offline")));
-        assert!(got.contains(&Frame::fail("2", "host-offline")));
+        let got = drain(&mut drx);
+        assert!(got.contains(&Frame::nack("1", "host-offline")));
+        assert!(got.contains(&Frame::nack("2", "host-offline")));
         assert!(got.contains(&Frame::Presence { host: peer("mac"), online: false }));
         assert!(r.hosts("acct").is_empty());
     }
@@ -277,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn events_go_to_every_device_or_just_the_one_named() {
+    fn events_and_handshake_replies_go_to_the_one_device_they_name() {
         let mut r = Router::new();
         let (htx, _hrx) = conn();
         let (d1, mut r1) = conn();
@@ -287,11 +298,11 @@ mod tests {
         r.join("acct", Role::Device, peer("p2"), d2);
         drain(&mut r1);
         drain(&mut r2);
-        let evt = |to: Option<&str>| Frame::Evt { name: "changed".into(), payload: json!([]), to: to.map(String::from) };
-        r.route(&h, evt(None)).unwrap();
+        r.route(&h, sealed(Kind::Evt, "e", "mac", Some("p2"))).unwrap();
+        r.route(&h, sealed(Kind::Hs2, "h", "mac", Some("p1"))).unwrap();
         assert_eq!((drain(&mut r1).len(), drain(&mut r2).len()), (1, 1));
-        r.route(&h, evt(Some("p2"))).unwrap();
-        assert_eq!((drain(&mut r1).len(), drain(&mut r2).len()), (0, 1));
+        // An event for "everyone" cannot exist: each phone has its own key.
+        assert!(r.route(&h, sealed(Kind::Evt, "e", "mac", None)).is_err());
     }
 
     #[test]
@@ -299,27 +310,44 @@ mod tests {
         let mut r = Router::new();
         let (htx, mut hrx) = conn();
         let (dtx, mut drx) = conn();
-        let h = r.join("alice", Role::Host, peer("mac"), htx);
+        r.join("alice", Role::Host, peer("mac"), htx);
         let d = r.join("bob", Role::Device, peer("phone"), dtx);
         // Bob names Alice's host id: it is not his host.
-        r.route(&d, req("1", "mac")).unwrap();
+        r.route(&d, sealed(Kind::Req, "1", "mac", None)).unwrap();
         assert!(drain(&mut hrx).is_empty());
-        assert_eq!(drain(&mut drx), vec![Frame::fail("1", "host-offline")]);
-        r.route(&h, Frame::Evt { name: "changed".into(), payload: json!([]), to: None }).unwrap();
-        assert!(drain(&mut drx).is_empty());
+        assert_eq!(drain(&mut drx), vec![Frame::nack("1", "host-offline")]);
         assert!(r.hosts("bob").is_empty());
     }
 
     #[test]
-    fn roles_cannot_send_each_others_frames() {
+    fn roles_cannot_send_each_others_kinds() {
         let mut r = Router::new();
         let (htx, _h) = conn();
         let (dtx, _d) = conn();
         let h = r.join("a", Role::Host, peer("mac"), htx);
         let d = r.join("a", Role::Device, peer("phone"), dtx);
-        assert!(r.route(&d, Frame::Evt { name: "x".into(), payload: Value::Null, to: None }).is_err(), "a phone cannot fake host events");
-        assert!(r.route(&d, Frame::ok("1", Value::Null)).is_err());
-        assert!(r.route(&h, req("1", "mac")).is_err(), "a host does not send requests");
+        assert!(r.route(&d, sealed(Kind::Evt, "x", "mac", Some("phone"))).is_err(), "a phone cannot fake host events");
+        assert!(r.route(&d, sealed(Kind::Res, "1", "mac", None)).is_err());
+        assert!(r.route(&d, sealed(Kind::Hs2, "1", "mac", Some("phone"))).is_err());
+        assert!(r.route(&h, sealed(Kind::Req, "1", "mac", None)).is_err(), "a host does not send requests");
+        assert!(r.route(&h, sealed(Kind::Hs1, "1", "mac", None)).is_err());
+        assert!(r.route(&d, Frame::Presence { host: peer("x"), online: true }).is_err(), "only sealed frames are routed");
+        assert!(r.route(&d, Frame::Nack { id: "1".into(), error: "x".into(), to: Some("phone".into()) }).is_err(), "a phone cannot refuse on the host's behalf");
+    }
+
+    #[test]
+    fn a_host_is_told_when_a_device_leaves_but_not_when_one_is_replaced() {
+        let mut r = Router::new();
+        let (htx, mut hrx) = conn();
+        let (a, _arx) = conn();
+        let (b, _brx) = conn();
+        r.join("acct", Role::Host, peer("mac"), htx);
+        let old = r.join("acct", Role::Device, peer("phone"), a);
+        let new = r.join("acct", Role::Device, peer("phone"), b);
+        r.leave(&old);
+        assert!(drain(&mut hrx).is_empty(), "the phone is still there on its new connection");
+        r.leave(&new);
+        assert_eq!(drain(&mut hrx), vec![Frame::Gone { device: "phone".into() }]);
     }
 
     #[test]
@@ -335,22 +363,21 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_request_id_is_refused_and_a_slow_peer_does_not_block_others() {
+    fn a_duplicate_request_id_is_refused_and_a_slow_host_fails_requests_instead_of_piling_up() {
         let mut r = Router::new();
         let (htx, _hrx) = conn();
         let (dtx, _drx) = conn();
         r.join("a", Role::Host, peer("mac"), htx);
         let d = r.join("a", Role::Device, peer("phone"), dtx);
-        r.route(&d, req("1", "mac")).unwrap();
-        assert!(r.route(&d, req("1", "mac")).is_err());
-        // A host whose queue is full: the request fails as offline instead of piling up.
+        r.route(&d, sealed(Kind::Req, "1", "mac", None)).unwrap();
+        assert!(r.route(&d, sealed(Kind::Req, "1", "mac", None)).is_err());
         let (full, _keep) = channel(1);
         let mut r2 = Router::new();
         let (dtx2, mut drx2) = conn();
         r2.join("a", Role::Host, peer("slow"), full.clone());
         full.try_send(Frame::error("fill")).unwrap();
         let d2 = r2.join("a", Role::Device, peer("phone"), dtx2);
-        r2.route(&d2, req("9", "slow")).unwrap();
-        assert_eq!(drain(&mut drx2), vec![Frame::fail("9", "host-offline")]);
+        r2.route(&d2, sealed(Kind::Req, "9", "slow", None)).unwrap();
+        assert_eq!(drain(&mut drx2), vec![Frame::nack("9", "host-offline")]);
     }
 }

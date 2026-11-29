@@ -13,6 +13,7 @@ mod settings_cmds;
 mod teach_cmds;
 mod transfer;
 mod diagnose;
+mod pair_cmds;
 mod relay_link;
 mod takeover;
 mod tray;
@@ -161,6 +162,12 @@ pub fn run() {
             loop_cmds::loop_chat_inflight,
             loop_cmds::loop_takeover_steal,
             loop_cmds::loop_takeover_holders,
+            pair_cmds::loop_pair_start,
+            pair_cmds::loop_pair_cancel,
+            pair_cmds::loop_pair_pending,
+            pair_cmds::loop_pair_answer,
+            pair_cmds::loop_paired_devices,
+            pair_cmds::loop_pair_revoke,
             commands::server_config,
             commands::list_devices,
             commands::save_device_meta,

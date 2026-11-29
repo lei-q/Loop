@@ -344,6 +344,13 @@ export const loop = {
   /** 抢回: take a phone another screen (your phone, or this computer) is holding. */
   takeoverSteal: (phoneId: string) => invoke("loop_takeover_steal", { phoneId }),
   takeoverHolders: () => invoke<TakeoverHolder[]>("loop_takeover_holders"),
+  // 手机配对 (computer only; a phone cannot call these)
+  pairStart: () => invoke<PairOffer>("loop_pair_start"),
+  pairCancel: () => invoke("loop_pair_cancel"),
+  pairPending: () => invoke<PairPending[]>("loop_pair_pending"),
+  pairAnswer: (from: string, approve: boolean) => invoke<PairedDevice | null>("loop_pair_answer", { from, approve }),
+  pairedDevices: () => invoke<PairedDevice[]>("loop_paired_devices"),
+  pairRevoke: (deviceId: string) => invoke("loop_pair_revoke", { deviceId }),
   setTrust: (jobId: string, trust: string) => invoke("loop_set_trust", { jobId, trust }),
   runJob: (jobId: string) => invoke<string>("loop_run_job", { jobId }),
   deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
@@ -418,6 +425,11 @@ export const credits = (micro: number | null | undefined) => (micro == null ? "�
 /** `threadId` and `seq` come from the host (seq counts the deltas of one answer, so a client that fetched `chatInflight` skips what it already has). */
 export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string; threadId?: string; seq?: number };
 /** The answer being written in a thread, for a client that opened it mid-answer. */
+/** A QR code for a phone to scan: `link` is what it holds, `svg` the picture. */
+export interface PairOffer { link: string; svg: string; expiresAt: number }
+/** A phone that scanned the code and waits for your yes. */
+export interface PairPending { from: string; name: string; deviceId: string; since: number }
+export interface PairedDevice { id: string; name: string; staticPub: string; confirmPub: string; pairedAt: number }
 /** Who has taken over a phone: the screen's id and name (「电脑」, 「小林的 iPhone」). */
 export interface TakeoverHolder { phoneId: string; client: { id: string; name: string }; since: number }
 export interface ChatInflight { key: string; threadId: string; text: string; timeline: ({ t: "think"; text: string } | { t: "step"; label: string })[]; seq: number }

@@ -6,6 +6,7 @@ import { Mcp } from "./settings/Mcp";
 import { Plugins } from "./settings/Plugins";
 import { Hooks } from "./settings/Hooks";
 import { Env } from "./settings/Env";
+import { Mobile } from "./settings/Mobile";
 import { Update } from "./settings/Update";
 
 /** The sections of 设置, in order. New kinds of things (MCP, 插件, Hook) get their own entry here. */
@@ -15,6 +16,7 @@ const TABS = [
   { id: "mcp", label: "MCP", icon: "◈" },
   { id: "plugins", label: "插件", icon: "⬡" },
   { id: "hooks", label: "Hook", icon: "⚑" },
+  { id: "mobile", label: "手机 App", icon: "▤" },
   { id: "env", label: "环境与云机", icon: "▣" },
   { id: "update", label: "更新", icon: "↻" },
 ] as const;
@@ -47,6 +49,7 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
         {cur === "mcp" && <Mcp ctx={ctx} />}
         {cur === "plugins" && <Plugins ctx={ctx} />}
         {cur === "hooks" && <Hooks ctx={ctx} />}
+        {cur === "mobile" && <Mobile ctx={ctx} />}
         {cur === "env" && <Env ctx={ctx} />}
         {cur === "update" && <Update ctx={ctx} />}
       </div>

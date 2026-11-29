@@ -353,6 +353,8 @@ mod tests {
             // Adding something the computer will run, or reading the computer's files and secrets.
             "loop_mcp_save", "loop_hook_save", "loop_import_scan", "loop_import_commit", "loop_skill_install_preview",
             "loop_skill_install_commit", "loop_plugin_install_commit", "loop_set_cloud_keys", "loop_login", "loop_logout",
+            // A phone must never pair, approve or remove phones.
+            "loop_pair_start", "loop_pair_cancel", "loop_pair_pending", "loop_pair_answer", "loop_paired_devices", "loop_pair_revoke",
         ] {
             assert!(find(name).is_none(), "{name} must not be in the table");
         }
