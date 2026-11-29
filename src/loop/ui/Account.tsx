@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "../transport";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AccountState, credits, loop, Order } from "../api";
 import type { Ctx } from "../LoopApp";
