@@ -24,6 +24,7 @@ use loop_proto::client::{Hello, Link};
 use loop_proto::{Frame, Role};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -110,6 +111,32 @@ pub struct RelayHandle {
 }
 
 static HANDLE: OnceLock<Arc<RelayHandle>> = OnceLock::new();
+/// Connected to the relay right now.
+static ONLINE: AtomicBool = AtomicBool::new(false);
+
+/// Stay awake exactly while a paired phone could need this computer.
+fn refresh_keep_awake(d: &HostDriver) {
+    crate::keep_awake::set(crate::keep_awake::wanted(true, d.host.registry().devices.len()));
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileStatus {
+    /// LOOP_RELAY_* is set.
+    pub configured: bool,
+    /// Connected to the relay now.
+    pub online: bool,
+    pub devices: usize,
+    pub keep_awake: crate::keep_awake::State,
+}
+
+pub fn status() -> MobileStatus {
+    let (configured, devices) = match HANDLE.get() {
+        Some(h) => (true, h.driver.lock().unwrap().host.registry().devices.len()),
+        None => (false, 0),
+    };
+    MobileStatus { configured, online: ONLINE.load(Ordering::SeqCst), devices, keep_awake: crate::keep_awake::state() }
+}
 
 fn handle() -> Result<&'static Arc<RelayHandle>, String> {
     HANDLE.get().ok_or_else(|| "还没有配置中继：设置 LOOP_RELAY_URL、LOOP_RELAY_TOKEN、LOOP_RELAY_ACCOUNT 后重启 Loop".to_string())
@@ -152,6 +179,7 @@ pub fn pair_answer(from: &str, approve: bool) -> Result<Option<PairedDevice>, St
         if approve {
             let (dev, f) = d.approve(from, now()).map_err(|e| e.to_string())?;
             save_registry(&h.registry_path, d.host.registry());
+            refresh_keep_awake(&d);
             (f, Some(dev))
         } else {
             (d.reject(from).map_err(|e| e.to_string())?, None)
@@ -174,6 +202,7 @@ pub fn revoke(state: &AppState, device_id: &str) -> Result<(), String> {
             return Err("没有这部手机".into());
         }
         save_registry(&h.registry_path, d.host.registry());
+        refresh_keep_awake(&d);
     }
     release_held_by(state, device_id);
     Ok(())
@@ -200,6 +229,7 @@ pub fn start(state: AppState) {
     if HANDLE.set(Arc::new(RelayHandle { cfg: cfg.clone(), driver: driver.clone(), registry_path, out })).is_err() {
         return;
     }
+    refresh_keep_awake(&driver.lock().unwrap());
     log::info!("relay: connecting to {} as {} ({})", cfg.url, cfg.host_id, cfg.account);
     tauri::async_runtime::spawn(async move {
         let mut out_rx = out_rx;
@@ -225,11 +255,23 @@ pub fn start(state: AppState) {
 
 type Done = (String, String, Result<Value, String>);
 
+/// Marks the link as down when a session ends, however it ends.
+struct OnOffline;
+impl Drop for OnOffline {
+    fn drop(&mut self) {
+        ONLINE.store(false, Ordering::SeqCst);
+    }
+}
+
 async fn session(state: &AppState, cfg: &Config, driver: &Arc<Mutex<HostDriver>>, out_rx: &mut mpsc::Receiver<Frame>) -> anyhow::Result<()> {
     let hello = Hello { role: Role::Host, account: cfg.account.clone(), id: cfg.host_id.clone(), name: cfg.name.clone(), token: cfg.token.clone() };
     let (mut link, _) = Link::connect(&cfg.url, hello).await?;
     log::info!("relay: online");
+    ONLINE.store(true, Ordering::SeqCst);
+    let _offline = OnOffline;
     let mut events = state.engine.bus.subscribe();
+    // Tell the relay when work is next due, so it can warn if this computer drops off before then.
+    let mut report = tokio::time::interval(Duration::from_secs(60));
     // Answers come from tasks, one per request, so a slow command does not hold up the others.
     let (done_tx, mut done_rx) = mpsc::channel::<Done>(256);
     loop {
@@ -269,6 +311,10 @@ async fn session(state: &AppState, cfg: &Config, driver: &Arc<Mutex<HostDriver>>
                 if let Some(f) = frame { link.send(&f).await?; }
             }
             Some(f) = out_rx.recv() => link.send(&f).await?,
+            _ = report.tick() => {
+                let next = loop_core::view::next_task_at(&state.engine.store).unwrap_or(None);
+                link.send(&Frame::Status { next_task_at: next }).await?;
+            }
             ev = events.recv() => {
                 match ev {
                     Ok(ev) => {

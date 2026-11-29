@@ -18,5 +18,10 @@ async fn main() -> Result<()> {
     let Some(token) = arg(&args, "--token").or_else(|| std::env::var("LOOP_RELAY_TOKEN").ok()) else { bail!("give --token <t> (or set LOOP_RELAY_TOKEN)") };
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     log::info!("relay listening on {listen}");
-    loop_relay::server::serve(listener, loop_relay::server::Config { token }).await
+    let mut cfg = loop_relay::server::Config::new(token);
+    // How long a computer may be gone, with work coming, before the user is told (default 5 minutes).
+    if let Some(m) = arg(&args, "--offline-after-min").and_then(|m| m.parse::<f64>().ok()) {
+        cfg.policy.offline_after = (m * 60_000.0) as i64;
+    }
+    loop_relay::server::serve(listener, cfg).await
 }

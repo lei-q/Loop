@@ -73,6 +73,21 @@ pub enum Frame {
     /// To a host: a device of its account disconnected (so it can end that session and let go of
     /// what the phone held, e.g. a taken-over phone). `device` is the relay's id for it.
     Gone { device: String },
+    /// Host → relay, now and then: when the computer next has work to do (ms since epoch, none = nothing
+    /// planned). Not forwarded. If the computer drops off with work about to be missed, the relay alerts.
+    Status {
+        #[serde(default)]
+        next_task_at: Option<i64>,
+    },
+    /// Relay → device: the computer is offline and work will be missed. `kind` = `host-offline`.
+    Alert {
+        kind: String,
+        host: Peer,
+        /// When the computer dropped (ms since epoch).
+        since: i64,
+        #[serde(default)]
+        next_task_at: Option<i64>,
+    },
     /// A request or handshake `id` failed: the relay could not deliver it (`host-offline`), or the
     /// host refused it (`unknown-device`, `confirm-invalid`…; then `to` names the device).
     Nack {

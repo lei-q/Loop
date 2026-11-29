@@ -396,6 +396,25 @@ pub fn close_ask(store: &Store, ask_id: &str, done: bool) -> Result<()> {
     }
 }
 
+/// When Loop next has work to do on this computer: the soonest `next_at` of an enabled daily job,
+/// or a run already queued (due now when it has no time). `None` = nothing is planned. The relay
+/// uses it to tell the user when the computer is offline and work is about to be missed.
+pub fn next_task_at(store: &Store) -> Result<Option<i64>> {
+    let now = now_ms();
+    let c = store.conn();
+    let t: Option<i64> = c.query_row(
+        "SELECT min(t) FROM (
+           SELECT j.next_at AS t FROM job j JOIN account a ON a.id = j.account_id
+             WHERE j.enabled = 1 AND j.next_at IS NOT NULL AND a.removed_at IS NULL
+           UNION ALL
+           SELECT coalesce(r.planned_at, ?1) FROM run r WHERE r.status IN ('queued','yielded')
+         )",
+        params![now],
+        |r| r.get(0),
+    )?;
+    Ok(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +455,29 @@ mod tests {
         assert_eq!(runs(&s, Some("B"), None, 0).unwrap().len(), 1);
         close_ask(&s, "k1", false).unwrap();
         assert_eq!(asks(&s).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_next_task_is_the_soonest_enabled_job_or_a_queued_run() {
+        let s = Store::memory().unwrap();
+        assert_eq!(next_task_at(&s).unwrap(), None, "nothing planned");
+        s.conn()
+            .execute_batch(
+                "INSERT INTO persona(id, name) VALUES ('p', '树语');
+                 INSERT INTO phone(id, name, region, endpoint, persona_id) VALUES ('B', '树语', 'cn', 'adb:1.2.3.4:5555', 'p');
+                 INSERT INTO account(id, phone_id, persona_id, platform, handle, status) VALUES ('a1', 'B', 'p', 'xhs', '@树语', 'ok');
+                 INSERT INTO skill(id, app) VALUES ('s', 'x');
+                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('j1', 'a1', 's', 'every 2h', 20, 1, 5000);
+                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('j2', 'a1', 's', 'every 2h', 20, 1, 9000);
+                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('off', 'a1', 's', 'every 2h', 20, 0, 1000);",
+            )
+            .unwrap();
+        assert_eq!(next_task_at(&s).unwrap(), Some(5000), "a paused job does not count");
+        // A run already waiting is due now: sooner than any job in the future.
+        s.conn()
+            .execute_batch("INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at) VALUES ('r', 'j1', 'a1', 'B', 's', 1, 20, 'queued', 100);")
+            .unwrap();
+        assert_eq!(next_task_at(&s).unwrap(), Some(100));
     }
 }
 

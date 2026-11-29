@@ -8,6 +8,12 @@ use tauri::State;
 
 type R<T> = Result<T, String>;
 
+/// Is the relay configured and connected, how many phones are paired, is the computer being kept awake.
+#[tauri::command]
+pub fn loop_mobile_status() -> relay_link::MobileStatus {
+    relay_link::status()
+}
+
 /// A QR code for a phone to scan (one use, five minutes).
 #[tauri::command]
 pub fn loop_pair_start() -> R<relay_link::PairOffer> {

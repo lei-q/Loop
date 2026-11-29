@@ -3,4 +3,4 @@
 mod router;
 pub mod server;
 
-pub use router::Router;
+pub use router::{Alert, AlertPolicy, Router};

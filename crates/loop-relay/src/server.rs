@@ -1,7 +1,7 @@
 //! WebSocket front for the [`Router`]. Auth is a shared token for now (`--token`); the Loop
 //! account's JWT replaces it (doc/MOBILE.md §6, P1).
 
-use crate::router::{QUEUE, Router, Session};
+use crate::router::{Alert, AlertPolicy, QUEUE, Router, Session};
 use anyhow::{Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use loop_proto::{Frame, PROTO_VERSION, Peer};
@@ -12,9 +12,38 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+/// Tells people that their computer dropped. The relay only decides *when*; how it reaches a phone that
+/// is not connected (APNs, 个推 / 极光) is the notifier's job. The push carries no content: the
+/// kind and which computer.
+pub trait Notifier: Send + Sync {
+    fn notify(&self, alert: &Alert);
+}
+
+/// For now: write it to the log.
+pub struct LogNotifier;
+impl Notifier for LogNotifier {
+    fn notify(&self, a: &Alert) {
+        log::warn!("alert: {} ({}) of account {} is offline since {}; next work at {:?}", a.host.name, a.host.id, a.account, a.since, a.next_task_at);
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub token: String,
+    pub policy: AlertPolicy,
+    /// How often to look for computers that are due an alert.
+    pub tick: Duration,
+    pub notifier: Arc<dyn Notifier>,
+}
+
+impl Config {
+    pub fn new(token: impl Into<String>) -> Config {
+        Config { token: token.into(), policy: AlertPolicy::default(), tick: Duration::from_secs(30), notifier: Arc::new(LogNotifier) }
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// Longest a client may stay silent. The relay pings often; any live peer answers.
@@ -25,6 +54,20 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 pub async fn serve(listener: TcpListener, cfg: Config) -> Result<()> {
     let router = Arc::new(Mutex::new(Router::new()));
+    // Look for computers that dropped with work about to be missed.
+    {
+        let (router, cfg) = (router.clone(), cfg.clone());
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(cfg.tick);
+            loop {
+                t.tick().await;
+                let due = router.lock().unwrap().due_alerts(now_ms(), &cfg.policy);
+                for a in &due {
+                    cfg.notifier.notify(a);
+                }
+            }
+        });
+    }
     loop {
         let (stream, addr) = listener.accept().await?;
         stream.set_nodelay(true).ok();
@@ -136,7 +179,7 @@ async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, cfg: Config) 
     }
     .await;
 
-    router.lock().unwrap().leave(&session);
+    router.lock().unwrap().leave(&session, now_ms());
     writer.abort();
     log::info!("{:?} {} left", session.role, session.id);
     result

@@ -345,6 +345,7 @@ export const loop = {
   takeoverSteal: (phoneId: string) => invoke("loop_takeover_steal", { phoneId }),
   takeoverHolders: () => invoke<TakeoverHolder[]>("loop_takeover_holders"),
   // 手机配对 (computer only; a phone cannot call these)
+  mobileStatus: () => invoke<MobileStatus>("loop_mobile_status"),
   pairStart: () => invoke<PairOffer>("loop_pair_start"),
   pairCancel: () => invoke("loop_pair_cancel"),
   pairPending: () => invoke<PairPending[]>("loop_pair_pending"),
@@ -425,6 +426,8 @@ export const credits = (micro: number | null | undefined) => (micro == null ? "�
 /** `threadId` and `seq` come from the host (seq counts the deltas of one answer, so a client that fetched `chatInflight` skips what it already has). */
 export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string; threadId?: string; seq?: number };
 /** The answer being written in a thread, for a client that opened it mid-answer. */
+/** Is the relay set up and connected, how many phones are paired, is this computer kept awake. */
+export interface MobileStatus { configured: boolean; online: boolean; devices: number; keepAwake: { on: boolean; error: string | null } }
 /** A QR code for a phone to scan: `link` is what it holds, `svg` the picture. */
 export interface PairOffer { link: string; svg: string; expiresAt: number }
 /** A phone that scanned the code and waits for your yes. */

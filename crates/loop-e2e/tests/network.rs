@@ -19,7 +19,7 @@ const TOKEN: &str = "secret";
 async fn relay() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
-    tokio::spawn(serve(listener, Config { token: TOKEN.into() }));
+    tokio::spawn(serve(listener, Config::new(TOKEN)));
     url
 }
 
