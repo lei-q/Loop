@@ -25,6 +25,7 @@ use serde_json::Value;
 pub mod device;
 pub mod driver;
 pub mod host;
+pub mod phone;
 
 pub const NOISE_SESSION: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 pub const NOISE_PAIR: &str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";

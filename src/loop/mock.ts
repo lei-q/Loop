@@ -268,6 +268,10 @@ const handlers: Record<string, (a: any) => any> = {
   loop_adb_dismiss: (a: any) => { adbSt = { ...adbSt, dismissed: a.dismissed }; return null; },
   // `?lost=A` shows a phone that dropped while work needs it (waiting for it to come back).
   loop_phones: () => { const lost = new URLSearchParams(location.search).get("lost"); return phones.map((p: any) => ({ ...p, waitingBack: lost && p.id === lost ? { since: Date.now() - 23_000, limitSec: 90 } : null })); },
+  // The phone remote (src/mobile): `/mobile.html?mock` is paired; `&unpaired` shows the pairing screen; `&offline` the computer-offline banner.
+  remote_status: () => (q0.has("unpaired") ? { paired: false, hostName: null, name: null, selfId: null, status: null } : { paired: true, hostName: "我的 Mac", name: "我的手机", selfId: "me123", status: { state: q0.has("offline") ? "host-offline" : "online" } }),
+  remote_pair: async () => { await new Promise((r) => setTimeout(r, 800)); return "我的 Mac"; }, remote_forget: () => null,
+  loop_takeover_holders: () => [...mockTaken].map((id) => ({ phoneId: id, client: { id: "me123", name: "我的手机" }, since: Date.now() })), loop_takeover_steal: (a: any) => { mockTaken.add(a.phoneId); return null; },
   loop_today: () => today, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
   loop_phone_runs: () => runs, loop_trace: () => trace,
   loop_patch_set: (a: any) => { const t: any = trace.find((x: any) => x.patch?.id === a.id); if (t) t.patch = { ...t.patch, status: a.status }; return null; },

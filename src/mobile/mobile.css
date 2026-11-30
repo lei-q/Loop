@@ -1,0 +1,57 @@
+/* The phone remote. Uses the same design tokens as the desktop (src/loop/tokens.css). */
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+.dim { color: var(--fg3); }
+.up { color: var(--mint); } .dn { color: var(--red); } .warn { color: var(--amber); }
+.m-plain, .m-center { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; }
+
+.m-app { height: 100%; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
+.m-main { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.m-page { padding: 8px 16px 24px; }
+.m-lead { font-size: 18px; line-height: 1.55; margin: 12px 0 8px; }
+.m-h { font-size: 12.5px; font-weight: 600; letter-spacing: .04em; color: var(--fg3); margin: 20px 0 8px; text-transform: none; }
+
+.m-card { display: block; width: 100%; box-sizing: border-box; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 13px 14px; margin: 0 0 10px; color: inherit; font: inherit; }
+.m-tap { cursor: pointer; }
+.m-tap:active { background: var(--panel2); }
+.m-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.m-num { text-align: right; font-variant-numeric: tabular-nums; }
+.m-from { font-size: 12px; color: var(--fg3); margin-bottom: 2px; }
+.m-title { font-weight: 600; }
+.m-body { margin-top: 4px; color: var(--fg2); white-space: pre-wrap; word-break: break-word; }
+.m-body.strong { color: var(--fg); }
+.m-note { font-size: 12.5px; }
+.m-line { padding: 3px 0; }
+.m-acts { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
+
+.m-btn { min-height: 44px; padding: 0 18px; border-radius: 12px; border: 1px solid var(--line2); background: var(--panel2); color: var(--fg); font: inherit; font-weight: 500; cursor: pointer; }
+.m-btn:active:not(:disabled) { background: var(--panel3); }
+.m-btn:disabled { opacity: .45; }
+.m-btn.pri { background: var(--orange); border-color: var(--orange); color: #fff; }
+.m-btn.danger { color: var(--red); width: 100%; margin-top: 8px; }
+.m-link { background: none; border: 0; color: var(--blue); font: inherit; padding: 8px 0; cursor: pointer; margin-left: 10px; }
+
+.m-banner { padding: 9px 16px; font-size: 13px; line-height: 1.45; }
+.m-banner.warn { background: color-mix(in srgb, var(--amber) 16%, var(--bg)); color: var(--amber); }
+.m-banner.bad { background: color-mix(in srgb, var(--red) 16%, var(--bg)); color: var(--red); }
+
+.m-tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); background: var(--panel); padding-bottom: env(safe-area-inset-bottom); }
+.m-tabs button { background: none; border: 0; color: var(--fg3); font: inherit; font-size: 11.5px; min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; }
+.m-tabs button svg { display: block; }
+.m-tabs button.on { color: var(--orange); }
+
+.m-msg { margin: 8px 0; display: flex; }
+.m-msg > div { max-width: 84%; padding: 9px 12px; border-radius: 14px; background: var(--panel); white-space: pre-wrap; word-break: break-word; }
+.m-msg.user { justify-content: flex-end; }
+.m-msg.user > div { background: var(--panel3); }
+
+.m-toast { position: fixed; left: 16px; right: 16px; bottom: calc(70px + env(safe-area-inset-bottom)); background: var(--panel3); border: 1px solid var(--line2); padding: 11px 14px; border-radius: 12px; text-align: center; z-index: 10; }
+.m-toast.err { color: var(--red); }
+
+.m-pair { padding: calc(28px + env(safe-area-inset-top)) 20px 24px; max-width: 480px; margin: 0 auto; }
+.m-pair h1 { font-size: 24px; margin: 0 0 8px; }
+.m-pair label { display: block; font-size: 13px; color: var(--fg2); margin: 16px 0 0; }
+.m-pair textarea, .m-pair input { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line2); background: var(--panel); color: var(--fg); font: 14px var(--mono); }
+.m-pair input { font-family: var(--sans); font-size: 15px; }
+.m-pair .m-btn { width: 100%; margin-top: 20px; }
+.m-err { color: var(--red); margin-top: 12px; font-size: 13.5px; }

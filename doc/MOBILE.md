@@ -107,6 +107,29 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 - 阈值：`loop-relay serve --offline-after-min <分钟>`（默认 5）。
 - 中继看到的是这台电脑下一件事的时间（元数据，不是内容）。中继重启后它会忘记各电脑的状态，要等电脑下次上报。
 
+### P2 进度：手机 App 壳
+
+**结构**
+- `crates/loop-e2e/src/phone.rs`：手机端的连接对象。`pair()` 做一次性配对；`Phone::spawn()` 在后台保持会话：连中继、电脑在线就建加密会话、任一方重连就重建、断线退避重试；App 只看到 `call(cmd, args, confirm)` 和一串事件（状态、电脑的事件、告警）。有真中继测试：配对、调用与确认、事件、电脑掉线再回来（App 什么都不用做）、被移除后得知「已被移除」。
+- `mobile/src-tauri`（crate `loop-mobile`）：Tauri 2 手机壳，很薄。命令 `remote_status` / `remote_pair` / `remote_call` / `remote_forget`；电脑的事件用桌面同样的名字转发（`loop://changed`、`loop://chat-delta`…），另有 `remote://status`、`remote://alert`。电脑要求确认（`confirm-required:`）时，壳自动带签名重发一次；其余拒绝原样交给界面。
+- 前端 `src/mobile/`（入口 `mobile.html`，和桌面共用一个 vite）：`remote.ts` 是走 `remote_call` 的 Transport，页面直接用桌面的 `loop.*`。配对页、四个标签页：今天（需要你、草稿、账号）、对话（读）、手机（接管、交还、抢回）、我的。电脑不在线时顶部提示，所有写操作置灰。浏览器里 `/mobile.html?mock` 用示例数据预览，`&offline` 看离线样子，`&unpaired` 看配对页。
+
+**在 Android 上跑**（已在 `Pixel_8_Pro_API_31` 模拟器上验证：配对、重启后用保存的配对恢复连接、今天页显示电脑的真实数据、「手机」页显示接管者和「抢回」）
+- 需要：Android SDK 和 NDK 27、JDK 17、Rust 目标 `aarch64-linux-android`（模拟器 / 真机是 arm64；Intel 模拟器再加 `x86_64-linux-android`）。
+- 首次生成工程：`cd mobile && ../node_modules/.bin/tauri android init --ci --skip-targets-install`（跳过 armv7 / i686）。**生成后要改两处**，已提交在 `mobile/src-tauri/gen/android/`，重新 init 会被覆盖，要重做：
+  - `buildSrc/.../BuildTask.kt`：把 `node` + `tauri` 改成直接运行仓库的 `../../node_modules/.bin/tauri`（从 `pnpm tauri` 调会在仓库根目录找到桌面端的配置）。
+  - `app/src/main/java/com/loop/mobile/MainActivity.kt`：给内容视图加系统栏和键盘的内边距（旧 WebView 不报 `env(safe-area-inset-*)`，标签栏会被导航条盖住）。
+- 构建：`cd mobile && ../node_modules/.bin/tauri android build --debug --target aarch64 --apk`。窗口要加载 `mobile.html`（`tauri.conf.json` 里的 `url`）。
+- 在模拟器上试：只往模拟器装并转发中继端口，`adb -s emulator-5554 install -r <apk>`、`adb -s emulator-5554 reverse tcp:17878 tcp:17878`。`adb` 守护进程重启会丢掉 `reverse`，连不上中继（`Connection refused`）时先重做这一步。
+- 用 `adb input text` 输入长链接要分段（每段约 40 个字符），一次输入会被截断。
+- 已知的坑：`Phone::spawn` 要在 Tokio 运行时里调用；应用启动时恢复保存的配对发生在没有运行时的主线程，所以手机壳用 `Phone::spawn_on` 指定 Tauri 的运行时（回归测试 `the_connection_can_be_started_from_a_thread_with_no_runtime`）。
+
+**这一步的取舍**
+- 配对先用「粘贴链接」代替扫码（相机扫码要原生插件）。
+- 中继口令仍是开发用的共享 token，在配对页里填。
+- 手机的密钥和配对信息存在 App 私有目录的 `phone.json`；确认签名用软件密钥，没有 Face ID。移到系统钥匙串、把确认密钥放进 Secure Enclave / Keystore，是下一步。
+- 对话只能读，不能在手机上发消息；手机页只有接管和交还，没有看画面。
+
 **还没有的**
 - 手机 App 本体，以及它的硬件密钥和 Face ID 对接。
 - 中继的 Loop 账号 JWT 鉴权（现在是共享 token）。

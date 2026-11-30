@@ -2820,6 +2820,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "loop-mobile"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "log",
+ "loop-e2e",
+ "loop-proto",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+]
+
+[[package]]
 name = "loop-proto"
 version = "0.1.0"
 dependencies = [
