@@ -123,7 +123,8 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
   const q = text.trim();
   if (!q && !opts.files?.length) return null;
   const from = state.sel === TODAY ? "" : state.sel;
-  const key = `p${Date.now()}`;
+  // Unique across screens too: the computer and a phone may ask in the same millisecond, and the host tells them apart by key.
+  const key = `p${Date.now()}${Math.random().toString(36).slice(2, 7)}`;
   const meta: MessageMeta = { skills: opts.skills?.map((k) => k.name), files: opts.files?.map((f) => f.split(/[\\/]/).pop() ?? f), mentions: opts.mentions?.map((m) => m.label) };
   listenForDeltas();
   const think = opts.thinking ?? null;
@@ -147,6 +148,11 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
     set({ pending: rest, error: String(e), draft: state.draft || q });
     return null;
   }
+}
+
+/** Is this stream key one of this screen's own questions (still waiting for its answer)? */
+export function isOwnKey(key: string): boolean {
+  return key in state.pending;
 }
 
 export function clearError() {

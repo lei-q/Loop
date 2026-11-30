@@ -634,6 +634,49 @@ const handlers: Record<string, (a: any) => any> = {
   },
 };
 
+// ---- the phone's 对话 (/mobile.html?mock): our own question streams back; `__mockRemoteTurn(threadId)` plays the
+// computer asking in a thread (chat-start, chat-delta with seq, chat-done) so "watch someone else's answer" can be tried ----
+const mockExtraMsgs: Record<string, any[]> = {};
+let mockInflight: { key: string; threadId: string; text: string; timeline: any[]; seq: number } | null = null;
+const mockSay = (ev: string, p: any) => (window as any).__mockEmit?.(`loop://${ev}`, p);
+let mockMsgId = 100;
+function mockTurn(threadId: string, key: string, question: string | null, parts: string[], remote: boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const list = (mockExtraMsgs[threadId] ??= []);
+    if (question) list.push({ id: `m${++mockMsgId}`, role: "user", text: question, action: null, meta: null, at: Date.now() });
+    mockInflight = { key, threadId, text: "", timeline: [], seq: 0 };
+    if (remote) mockSay("chat-start", { key, threadId });
+    parts.forEach((part, i) => setTimeout(() => {
+      if (!mockInflight || mockInflight.key !== key) return;
+      mockInflight.seq += 1;
+      const step = i === 0 ? "查看 @树语 的数据" : undefined;
+      if (step) mockInflight.timeline.push({ t: "step", label: step });
+      mockInflight.text += part;
+      mockSay("chat-delta", { key, delta: part, reset: false, step, threadId, seq: mockInflight.seq });
+    }, 350 * (i + 1)));
+    setTimeout(() => {
+      list.push({ id: `m${++mockMsgId}`, role: "loop", text: parts.join(""), action: null, meta: null, at: Date.now() });
+      mockInflight = null;
+      mockSay("chat-done", { key, threadId });
+      resolve();
+    }, 350 * (parts.length + 1));
+  });
+}
+const MOCK_ANSWER = ["好的，", "我看了一下", "@树语 最近的数据：", "\n\n- 粉丝 +1,204", "\n- 互动是平时的 4.2 倍", "\n\n要我接着回评论吗？"];
+(window as any).__mockRemoteTurn = (threadId = "t1") => mockTurn(threadId, `remote${Date.now()}`, "（电脑上问的）最近数据怎么样？", MOCK_ANSWER, true);
+if (location.pathname.includes("mobile")) {
+  const baseMessages = handlers.loop_messages;
+  handlers.loop_messages = (a: any) => [...baseMessages(a), ...(mockExtraMsgs[a.threadId] ?? [])];
+  handlers.loop_chat_inflight = (a: any) => (mockInflight && mockInflight.threadId === a.threadId ? { ...mockInflight } : null);
+  handlers.loop_chat = async (a: any) => {
+    (window as any).__lastChat = a;
+    const threadId = a.threadId || "tnew";
+    if (!a.threadId && !mockThreads.some((t) => t.id === threadId)) mockThreads = [{ id: threadId, title: String(a.text).slice(0, 12), sub: "…", createdAt: Date.now(), lastAt: Date.now(), refs: [] }, ...mockThreads];
+    await mockTurn(threadId, a.streamKey ?? `own${Date.now()}`, a.text, MOCK_ANSWER, false);
+    return { threadId, messageId: `m${mockMsgId}`, text: MOCK_ANSWER.join(""), action: null };
+  };
+}
+
 export function installMock() {
   let n = 0;
   const cbs = new Map<number, (e: any) => void>();

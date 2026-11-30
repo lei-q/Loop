@@ -514,6 +514,20 @@ export function onChatDelta(fn: (d: ChatDelta) => void): () => void {
   return () => { un.then((u) => u()).catch(() => {}); };
 }
 
+/** Another screen (the computer, or a phone) asked Loop something: its question is stored and the answer follows as `chat-delta`s. */
+export function onChatStart(fn: (e: { key: string; threadId: string }) => void): () => void {
+  const un = listen<{ key: string; threadId: string }>("loop://chat-start", (ev) => fn(ev.payload));
+  un.catch(() => {});
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+
+/** The answer is stored (or the turn failed): read the thread again. */
+export function onChatDone(fn: (e: { key: string; threadId: string }) => void): () => void {
+  const un = listen<{ key: string; threadId: string }>("loop://chat-done", (ev) => fn(ev.payload));
+  un.catch(() => {});
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+
 export function onErrand(fn: (e: Errand) => void): () => void {
   const un = listen<Errand>("loop://errand", (ev) => fn(ev.payload));
   return () => { un.then((u) => u()); };

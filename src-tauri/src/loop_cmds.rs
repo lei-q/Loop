@@ -753,7 +753,7 @@ pub async fn chat_impl(
     let title_src = if text.is_empty() { attachments.first().and_then(|a| a["name"].as_str()).unwrap_or("附件").to_string() } else { text.clone() };
     let tid = if fresh { loop_core::chat::new_thread(s, &title_src.chars().take(12).collect::<String>(), &[]).map_err(e)? } else { thread_id };
     // While the answer is being written, any client can ask for it (`loop_chat_inflight`); gone when this returns.
-    let _inflight = stream_key.as_deref().map(|k| engine.chats.begin(k, &tid));
+    let _inflight = stream_key.as_deref().map(|k| engine.chats.begin_notify(k, &tid, &engine.bus));
     let meta = json!({ "meta": {
         "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
         "files": attachments.iter().map(|a| a["name"].clone()).collect::<Vec<_>>(),
@@ -761,6 +761,10 @@ pub async fn chat_impl(
     }});
     let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
     loop_core::chat::add_message(s, &tid, "user", &text, if has_meta { &meta } else { &Value::Null }).map_err(e)?;
+    // Another screen looking at this thread: the question is stored and the answer is on its way (`chat-delta`s).
+    if let Some(k) = stream_key.as_deref() {
+        engine.bus.emit("chat-start", json!({ "key": k, "threadId": tid }));
+    }
     // History as text; earlier attachments are named so later turns know they existed.
     let history: Vec<Value> = loop_core::chat::messages(s, &tid)
         .map_err(e)?

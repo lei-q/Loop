@@ -124,11 +124,18 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 - 用 `adb input text` 输入长链接要分段（每段约 40 个字符），一次输入会被截断。
 - 已知的坑：`Phone::spawn` 要在 Tokio 运行时里调用；应用启动时恢复保存的配对发生在没有运行时的主线程，所以手机壳用 `Phone::spawn_on` 指定 Tauri 的运行时（回归测试 `the_connection_can_be_started_from_a_thread_with_no_runtime`）。
 
+**对话（手机上发消息、接着聊）**
+- 手机和电脑看的是同一批线程：电脑上开头的对话，手机上能接着发；手机上新开的，电脑上也能看到。已在模拟器上用真实模型验证：电脑发了「hello」并得到回复，手机读到这条对话，再发一句，存进同一个线程，Loop 回复（含 Markdown 表格）。
+- 复用桌面的 `chatStore`（`ask`、流式、未读）。**别人的回答**（电脑正在答、手机后打开线程）放在 `src/mobile/live.ts`：用 `chat-start` / `chat-delta`（带 `seq`）/ `chat-done`，中途加入时先取 `loop_chat_inflight` 的快照，再只应用 `seq` 更大的片段。`key` 加了随机后缀，电脑和手机同一毫秒提问也不会串。
+- 「交代的事」卡片（回答、继续、停止、开始）和工具审批（只给「允许这一次 / 不允许」，「始终允许」留在电脑上）手机上都有。审批只在 App 连着的时候弹出；手机离线时电脑上问的不会补发（电脑 5 分钟后自己按「不允许」处理）。
+- 发送时直接读输入框的当前值，按钮不抢焦点：输入法还在组合文字时点发送，文字不会丢，键盘也不会收起。
+- 还没有：附件（`files` 手机不能传，要等上传暂存区）、@ 提及和 / 技能选择、思考开关、消息里的链接（`Markdown` 用的打开链接插件手机上没装，点了没反应）。
+
 **这一步的取舍**
 - 配对先用「粘贴链接」代替扫码（相机扫码要原生插件）。
 - 中继口令仍是开发用的共享 token，在配对页里填。
 - 手机的密钥和配对信息存在 App 私有目录的 `phone.json`；确认签名用软件密钥，没有 Face ID。移到系统钥匙串、把确认密钥放进 Secure Enclave / Keystore，是下一步。
-- 对话只能读，不能在手机上发消息；手机页只有接管和交还，没有看画面。
+- 手机页只有接管和交还，没有看画面。
 
 **还没有的**
 - 手机 App 本体，以及它的硬件密钥和 Face ID 对接。
@@ -146,6 +153,8 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 | `changed` | orchestrator 有变化，页面应刷新 |
 | `chat-delta` | 流式回复片段，**新增 `threadId`** |
 | `approval` | 工具审批提问 |
+| `chat-start`（新） | 有人（电脑或另一部手机）问了 Loop：问题已存好，回答随后用 `chat-delta` 到。带 `key`、`threadId` |
+| `chat-done`（新） | 这一轮结束（回答已存好，或失败）。看着别人回答的一端此时重新读这个线程 |
 | `approval`（`closed: true`） | 现有行为：答复或超时后广播，所有端收起卡片；不另设 `approval-resolved` |
 | `errand` | 交代的事进展 |
 | `transfer` / `account` | 文件传输、账号状态 |

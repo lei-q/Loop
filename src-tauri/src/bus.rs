@@ -58,15 +58,24 @@ struct Run {
     seq: u64,
 }
 
-/// Keeps the turn registered; dropping it (the answer arrived, or failed) takes it off the list.
+/// Keeps the turn registered; dropping it (the answer arrived, or failed) takes it off the list
+/// and, when it was started with a bus, tells everyone with `chat-done {key, threadId}`: a screen
+/// that was watching someone else's turn reloads the thread then. The answer is stored before
+/// this runs.
 pub struct RunGuard {
     chats: Arc<Chats>,
     key: String,
+    thread_id: String,
+    bus: Option<EventBus>,
 }
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
         self.chats.runs.lock().unwrap().remove(&self.key);
+        if let Some(bus) = &self.bus {
+            bus.emit("chat-done", json!({ "key": self.key, "threadId": self.thread_id }));
+            bus.emit("changed", json!([]));
+        }
     }
 }
 
@@ -75,7 +84,14 @@ impl Chats {
     pub fn begin(self: &Arc<Self>, key: &str, thread_id: &str) -> RunGuard {
         let run = Run { thread_id: thread_id.to_string(), text: String::new(), timeline: vec![], seq: 0 };
         self.runs.lock().unwrap().insert(key.to_string(), run);
-        RunGuard { chats: self.clone(), key: key.to_string() }
+        RunGuard { chats: self.clone(), key: key.to_string(), thread_id: thread_id.to_string(), bus: None }
+    }
+
+    /// Like [`Chats::begin`], and announce the end on `bus` (`chat-done`).
+    pub fn begin_notify(self: &Arc<Self>, key: &str, thread_id: &str, bus: &EventBus) -> RunGuard {
+        let mut g = self.begin(key, thread_id);
+        g.bus = Some(bus.clone());
+        g
     }
 
     /// A `chat_delta` from the model process (`{key, delta, reset, thinking?, step?}`): fold it
@@ -151,6 +167,25 @@ mod tests {
         assert_eq!(snap["key"], "k1");
         // Thinking in a row joins into one item; the step is its own.
         assert_eq!(snap["timeline"], json!([{ "t": "think", "text": "想想想" }, { "t": "step", "label": "查看 @树语" }]));
+    }
+
+    #[test]
+    fn the_end_of_a_turn_is_announced_even_when_it_fails() {
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        let chats = Arc::new(Chats::default());
+        {
+            let _run = chats.begin_notify("k1", "t1", &bus);
+            assert!(rx.try_recv().is_err(), "nothing is said while it runs");
+            // (an early `?` return in the command drops the guard just the same)
+        }
+        let done = rx.try_recv().unwrap();
+        assert_eq!((done.name.as_str(), done.payload["threadId"].as_str(), done.payload["key"].as_str()), ("chat-done", Some("t1"), Some("k1")));
+        assert_eq!(rx.try_recv().unwrap().name, "changed");
+        assert!(chats.snapshot("t1").is_none());
+        // The plain `begin` stays quiet (tests, and callers with no one to tell).
+        drop(chats.begin("k2", "t2"));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

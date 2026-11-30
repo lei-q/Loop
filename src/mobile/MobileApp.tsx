@@ -7,6 +7,7 @@ import { Chats } from "./tabs/Chats";
 import { Phones } from "./tabs/Phones";
 import { Me } from "./tabs/Me";
 import { Toast, useToast } from "./Toast";
+import { ApprovalSheet } from "./ApprovalSheet";
 
 // Drawn, not typed: the symbol characters we first used are missing from some Android fonts (shown as empty boxes).
 const ICONS: Record<string, string> = {
@@ -41,7 +42,7 @@ export default function MobileApp() {
 
   const link = statusText(st.status, st.hostName);
   const down = st.status?.state === "host-offline" || st.status?.state === "reconnecting" || st.status?.state === "unpaired";
-  const ctx: MCtx = { toast: toast.show, tick, offline: down, selfId: st.selfId };
+  const ctx: MCtx = { toast: toast.show, tick, offline: down, selfId: st.selfId, bump: () => setTick((n) => n + 1) };
   return (
     <div className="m-app">
       {link.tone !== "ok" && (
@@ -64,9 +65,10 @@ export default function MobileApp() {
           </button>
         ))}
       </nav>
+      <ApprovalSheet toast={toast.show} offline={down} />
       <Toast t={toast.t} />
     </div>
   );
 }
 
-export interface MCtx { toast: (msg: string, err?: boolean) => void; tick: number; offline: boolean; selfId: string | null }
+export interface MCtx { toast: (msg: string, err?: boolean) => void; tick: number; offline: boolean; selfId: string | null; bump: () => void }
