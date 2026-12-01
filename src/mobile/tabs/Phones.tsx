@@ -1,0 +1,40 @@
+import { useCallback, useEffect, useState } from "react";
+import { loop, type PhoneView, type TakeoverHolder } from "../../loop/api";
+import type { MCtx } from "../MobileApp";
+import { words } from "../Toast";
+
+/** 手机: the phones Loop runs, and who has taken each over. One screen holds a phone at a time. */
+export function Phones({ ctx }: { ctx: MCtx }) {
+  const [phones, setPhones] = useState<PhoneView[] | null>(null);
+  const [holders, setHolders] = useState<TakeoverHolder[]>([]);
+  const load = useCallback(() => {
+    Promise.all([loop.phones(), loop.takeoverHolders()]).then(([p, h]) => { setPhones(p); setHolders(h); }).catch((e) => ctx.toast(words(e), true));
+  }, [ctx]);
+  useEffect(() => { load(); }, [ctx.tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!phones) return <div className="m-center dim">…</div>;
+
+  const run = async (fn: () => Promise<unknown>) => { try { await fn(); load(); } catch (e) { ctx.toast(words(e), true); } };
+  return (
+    <div className="m-page">
+      <h3 className="m-h">手机</h3>
+      {phones.length === 0 && <div className="m-card dim">还没有手机</div>}
+      {phones.map((p) => {
+        const h = holders.find((x) => x.phoneId === p.id);
+        const mine = !!h && h.client.id === ctx.selfId;
+        return (
+          <div key={p.id} className="m-card">
+            <div className="m-title">{p.name}<span className="m-note dim"> · {p.region === "cn" ? "国内" : "海外"}</span></div>
+            <div className="m-note dim">{p.running ? `正在${p.running}` : p.next ? `下一件：${p.next}` : "空闲"}{p.needsYou ? ` · ${p.needsYou} 件等你` : ""}</div>
+            {h && <div className="m-note warn">{mine ? "你正在接管" : `「${h.client.name}」正在接管`}</div>}
+            <div className="m-acts">
+              {!h && <button className="m-btn pri" disabled={ctx.offline} onClick={() => run(() => loop.takeover(p.id, true))}>接管</button>}
+              {mine && <button className="m-btn" disabled={ctx.offline} onClick={() => run(() => loop.takeover(p.id, false))}>交还给 Loop</button>}
+              {h && !mine && <button className="m-btn" disabled={ctx.offline} onClick={() => run(() => loop.takeoverSteal(p.id))}>抢回</button>}
+            </div>
+          </div>
+        );
+      })}
+      <p className="m-note dim">接管后 Loop 不会碰这部手机。看画面和点按，下一步做。</p>
+    </div>
+  );
+}

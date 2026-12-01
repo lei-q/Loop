@@ -2,6 +2,7 @@
 //! emits a `loop://changed` event whenever the orchestrator reports something.
 
 use crate::commands::AppState;
+use crate::takeover::Client;
 use loop_core::view;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -26,6 +27,11 @@ pub struct TodayView {
 
 #[tauri::command]
 pub fn loop_today(state: State<'_, AppState>) -> R<TodayView> {
+    today_impl(&state)
+}
+
+/// `loop_today` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn today_impl(state: &AppState) -> R<TodayView> {
     let s = &state.engine.store;
     let facts = loop_core::summary::facts(s, 24).map_err(e)?;
     let since = loop_core::runlog::now_ms() - 24 * 3_600_000;
@@ -44,11 +50,21 @@ pub fn loop_today(state: State<'_, AppState>) -> R<TodayView> {
 
 #[tauri::command]
 pub fn loop_phones(state: State<'_, AppState>) -> R<Vec<view::PhoneView>> {
+    phones_impl(&state)
+}
+
+/// `loop_phones` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn phones_impl(state: &AppState) -> R<Vec<view::PhoneView>> {
     view::phones(&state.engine.store).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_accounts(state: State<'_, AppState>) -> R<Vec<view::AccountView>> {
+    accounts_impl(&state)
+}
+
+/// `loop_accounts` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn accounts_impl(state: &AppState) -> R<Vec<view::AccountView>> {
     view::accounts(&state.engine.store).map_err(e)
 }
 
@@ -67,6 +83,11 @@ pub struct AccountDetail {
 
 #[tauri::command]
 pub fn loop_account(state: State<'_, AppState>, id: String) -> R<AccountDetail> {
+    account_impl(&state, id)
+}
+
+/// `loop_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn account_impl(state: &AppState, id: String) -> R<AccountDetail> {
     let s = &state.engine.store;
     let account = view::accounts(s).map_err(e)?.into_iter().find(|a| a.id == id);
     let since = loop_core::runlog::now_ms() - 7 * 86_400_000;
@@ -94,23 +115,43 @@ pub fn loop_account(state: State<'_, AppState>, id: String) -> R<AccountDetail> 
 
 #[tauri::command]
 pub fn loop_phone_runs(state: State<'_, AppState>, phone_id: Option<String>, since: i64) -> R<Vec<view::RunView>> {
+    phone_runs_impl(&state, phone_id, since)
+}
+
+/// `loop_phone_runs` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn phone_runs_impl(state: &AppState, phone_id: Option<String>, since: i64) -> R<Vec<view::RunView>> {
     view::runs(&state.engine.store, phone_id.as_deref(), None, since).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_trace(state: State<'_, AppState>, run_id: String) -> R<Vec<loop_core::runlog::TraceStep>> {
+    trace_impl(&state, run_id)
+}
+
+/// `loop_trace` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn trace_impl(state: &AppState, run_id: String) -> R<Vec<loop_core::runlog::TraceStep>> {
     loop_core::runlog::trace(&state.engine.store, &run_id).map_err(e)
 }
 
 /// Keep (`merged`) or drop (`rejected`) a selector the vision fallback learned.
 #[tauri::command]
 pub fn loop_patch_set(state: State<'_, AppState>, id: String, status: String) -> R<()> {
+    patch_set_impl(&state, id, status)
+}
+
+/// `loop_patch_set` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn patch_set_impl(state: &AppState, id: String, status: String) -> R<()> {
     loop_core::runlog::set_patch_status(&state.engine.store, &id, &status).map_err(e)
 }
 
 /// A step's screenshot as a data URL. Only files under the runs folder can be read.
 #[tauri::command]
 pub fn loop_step_shot(state: State<'_, AppState>, path: String) -> R<String> {
+    step_shot_impl(&state, path)
+}
+
+/// `loop_step_shot` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn step_shot_impl(state: &AppState, path: String) -> R<String> {
     let root = std::fs::canonicalize(&state.engine.paths.runs).map_err(|x| x.to_string())?;
     let file = std::fs::canonicalize(&path).map_err(|x| x.to_string())?;
     if !file.starts_with(&root) || file.extension().and_then(|x| x.to_str()) != Some("png") {
@@ -125,6 +166,11 @@ pub fn loop_step_shot(state: State<'_, AppState>, path: String) -> R<String> {
 
 #[tauri::command]
 pub fn loop_send_draft(state: State<'_, AppState>, id: String, text: Option<String>) -> R<Value> {
+    send_draft_impl(&state, id, text)
+}
+
+/// `loop_send_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn send_draft_impl(state: &AppState, id: String, text: Option<String>) -> R<Value> {
     let s = &state.engine.store;
     let kind: String = s.draft_kind(&id).map_err(e)?;
     if kind == "caption" {
@@ -136,60 +182,125 @@ pub fn loop_send_draft(state: State<'_, AppState>, id: String, text: Option<Stri
 
 #[tauri::command]
 pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<String>) -> R<()> {
+    drop_draft_impl(&state, id, reason)
+}
+
+/// `loop_drop_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn drop_draft_impl(state: &AppState, id: String, reason: Option<String>) -> R<()> {
     loop_core::memory::drop_draft(&state.engine.store, &id, reason.as_deref()).map(|_| ()).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_close_ask(state: State<'_, AppState>, id: String, done: bool) -> R<()> {
+    close_ask_impl(&state, id, done)
+}
+
+/// `loop_close_ask` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn close_ask_impl(state: &AppState, id: String, done: bool) -> R<()> {
     view::close_ask(&state.engine.store, &id, done).map_err(e)
 }
 
+/// Take a phone over (`take`) or hand it back. Refused while another screen holds it:
+/// that one hands it back, or this one uses `loop_takeover_steal`.
 #[tauri::command]
 pub fn loop_takeover(state: State<'_, AppState>, phone_id: String, take: bool) -> R<()> {
-    let t = state.engine.orch.takeover(&phone_id);
-    if take {
-        t.take();
-    } else {
-        t.release();
-        // Handing back clears any「只能由你」freeze the user just handled on that phone.
-        state.engine.store.resolve_human_asks(&phone_id).map_err(e)?;
-    }
-    Ok(())
+    takeover_impl(&state, phone_id, take, &Client::desktop())
+}
+
+/// `loop_takeover` without Tauri: the host dispatch table (`dispatch.rs`) calls this too, with
+/// the screen that asked.
+pub fn takeover_impl(state: &AppState, phone_id: String, take: bool, who: &Client) -> R<()> {
+    crate::takeover::set(&state.engine, &phone_id, who, take, false)
+}
+
+/// 抢回: take the phone from whoever holds it. They are told.
+#[tauri::command]
+pub fn loop_takeover_steal(state: State<'_, AppState>, phone_id: String) -> R<()> {
+    takeover_steal_impl(&state, phone_id, &Client::desktop())
+}
+
+pub fn takeover_steal_impl(state: &AppState, phone_id: String, who: &Client) -> R<()> {
+    crate::takeover::set(&state.engine, &phone_id, who, true, true)
+}
+
+/// Who holds which phone: `[{ phoneId, client: { id, name }, since }]`.
+#[tauri::command]
+pub fn loop_takeover_holders(state: State<'_, AppState>) -> R<Vec<Value>> {
+    takeover_holders_impl(&state)
+}
+
+pub fn takeover_holders_impl(state: &AppState) -> R<Vec<Value>> {
+    Ok(state.engine.holders.all().into_iter().map(|(phone, h)| json!({ "phoneId": phone, "client": h.client, "since": h.since })).collect())
 }
 
 #[tauri::command]
 pub fn loop_takeover_state(state: State<'_, AppState>) -> R<Vec<String>> {
+    takeover_state_impl(&state)
+}
+
+/// `loop_takeover_state` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn takeover_state_impl(state: &AppState) -> R<Vec<String>> {
     let s = &state.engine.store;
     Ok(view::phones(s).map_err(e)?.into_iter().filter(|p| state.engine.orch.takeover(&p.id).is_held()).map(|p| p.id).collect())
 }
 
 #[tauri::command]
 pub fn loop_set_trust(state: State<'_, AppState>, job_id: String, trust: String) -> R<()> {
+    set_trust_impl(&state, job_id, trust)
+}
+
+/// `loop_set_trust` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_trust_impl(state: &AppState, job_id: String, trust: String) -> R<()> {
     loop_core::memory::set_trust(&state.engine.store, &job_id, &trust).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_run_job(state: State<'_, AppState>, job_id: String) -> R<String> {
+    run_job_impl(&state, job_id)
+}
+
+/// `loop_run_job` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn run_job_impl(state: &AppState, job_id: String) -> R<String> {
     state.engine.orch.trigger(&job_id).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_delete_memory(state: State<'_, AppState>, id: String) -> R<()> {
+    delete_memory_impl(&state, id)
+}
+
+/// `loop_delete_memory` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn delete_memory_impl(state: &AppState, id: String) -> R<()> {
     loop_core::memory::delete(&state.engine.store, &id).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_add_memory(state: State<'_, AppState>, account_id: String, kind: String, text: String) -> R<String> {
+    add_memory_impl(&state, account_id, kind, text)
+}
+
+/// `loop_add_memory` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn add_memory_impl(state: &AppState, account_id: String, kind: String, text: String) -> R<String> {
     loop_core::memory::add(&state.engine.store, &account_id, &kind, "you", &text, json!({})).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_flag_step(state: State<'_, AppState>, run_id: String, seq: u32, reason: String, note: String) -> R<Value> {
+    flag_step_impl(&state, run_id, seq, reason, note)
+}
+
+/// `loop_flag_step` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn flag_step_impl(state: &AppState, run_id: String, seq: u32, reason: String, note: String) -> R<Value> {
     loop_core::feedback::flag_step(&state.engine.store, &run_id, seq, &reason, &note).map(|r| json!(r)).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_set_persona(state: State<'_, AppState>, account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String>) -> R<()> {
+    set_persona_impl(&state, account_id, name, voice, rules, bio, goal)
+}
+
+/// `loop_set_persona` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_persona_impl(state: &AppState, account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String>) -> R<()> {
     let s = &state.engine.store;
     s.set_persona(&account_id, &name, &voice, &rules, bio.as_deref()).map_err(e)?;
     if let Some(g) = goal {
@@ -201,6 +312,11 @@ pub fn loop_set_persona(state: State<'_, AppState>, account_id: String, name: St
 /// 添加手机 + 第一个号 (首次使用). The phone id is the adb serial.
 #[tauri::command]
 pub fn loop_add_account(state: State<'_, AppState>, serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>) -> R<String> {
+    add_account_impl(&state, serial, region, handle, persona, voice, rules)
+}
+
+/// `loop_add_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn add_account_impl(state: &AppState, serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>) -> R<String> {
     let s = &state.engine.store;
     let id = s.add_phone_account(&serial, &region, &handle).map_err(e)?;
     s.set_persona(&id, &persona, &voice, &rules, None).map_err(e)?;
@@ -215,6 +331,11 @@ pub fn loop_add_account(state: State<'_, AppState>, serial: String, region: Stri
 
 #[tauri::command]
 pub async fn loop_new_post(state: State<'_, AppState>, account_id: String, brief: String, files: Vec<String>) -> R<Value> {
+    new_post_impl(&state, account_id, brief, files).await
+}
+
+/// `loop_new_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn new_post_impl(state: &AppState, account_id: String, brief: String, files: Vec<String>) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let content_id = loop_core::publish::create(s, &account_id, &files, &brief).map_err(e)?;
@@ -248,6 +369,11 @@ pub async fn loop_new_post(state: State<'_, AppState>, account_id: String, brief
 
 #[tauri::command]
 pub async fn loop_confirm_post(state: State<'_, AppState>, draft_id: String, title: Option<String>, body: Option<String>, at: Option<i64>) -> R<Value> {
+    confirm_post_impl(&state, draft_id, title, body, at).await
+}
+
+/// `loop_confirm_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn confirm_post_impl(state: &AppState, draft_id: String, title: Option<String>, body: Option<String>, at: Option<i64>) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let sch = loop_core::publish::confirm(s, &draft_id, title.as_deref(), body.as_deref(), at).map_err(e)?;
@@ -262,6 +388,11 @@ pub async fn loop_confirm_post(state: State<'_, AppState>, draft_id: String, tit
 
 #[tauri::command]
 pub fn loop_cancel_post(state: State<'_, AppState>, content_id: String) -> R<()> {
+    cancel_post_impl(&state, content_id)
+}
+
+/// `loop_cancel_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn cancel_post_impl(state: &AppState, content_id: String) -> R<()> {
     loop_core::publish::cancel(&state.engine.store, &content_id).map_err(e)
 }
 
@@ -277,6 +408,11 @@ pub struct Usage {
 
 #[tauri::command]
 pub async fn loop_usage(state: State<'_, AppState>) -> R<Usage> {
+    usage_impl(&state).await
+}
+
+/// `loop_usage` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn usage_impl(state: &AppState) -> R<Usage> {
     let engine = state.engine.clone();
     let now = loop_core::runlog::now_ms();
     let day = now - (now + 8 * 3_600_000).rem_euclid(86_400_000);
@@ -298,6 +434,11 @@ pub async fn loop_usage(state: State<'_, AppState>) -> R<Usage> {
 /// answered, picked the right element, how long it took and what it cost.
 #[tauri::command]
 pub async fn loop_test_vision(state: State<'_, AppState>) -> R<Value> {
+    test_vision_impl(&state).await
+}
+
+/// `loop_test_vision` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn test_vision_impl(state: &AppState) -> R<Value> {
     use loop_core::agent::Agent as _;
     let engine = state.engine.clone();
     let (req, want) = loop_core::agent::vision_probe().map_err(e)?;
@@ -319,6 +460,11 @@ pub async fn loop_test_vision(state: State<'_, AppState>) -> R<Value> {
 
 #[tauri::command]
 pub async fn loop_restart_agent(state: State<'_, AppState>) -> R<bool> {
+    restart_agent_impl(&state).await
+}
+
+/// `loop_restart_agent` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn restart_agent_impl(state: &AppState) -> R<bool> {
     let engine = state.engine.clone();
     engine.restart_agent().await;
     Ok(engine.agent.get().is_some())
@@ -326,6 +472,11 @@ pub async fn loop_restart_agent(state: State<'_, AppState>) -> R<bool> {
 
 #[tauri::command]
 pub fn loop_health(state: State<'_, AppState>, days: f64) -> R<Value> {
+    health_impl(&state, days)
+}
+
+/// `loop_health` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn health_impl(state: &AppState, days: f64) -> R<Value> {
     let r = loop_core::health::report(&state.engine.store, days).map_err(e)?;
     let h = state.engine.health.lock().unwrap().clone();
     Ok(json!({ "report": r, "selfHealing": h }))
@@ -342,22 +493,42 @@ pub struct Spaces {
 
 #[tauri::command]
 pub fn loop_spaces(state: State<'_, AppState>) -> R<Spaces> {
+    spaces_impl(&state)
+}
+
+/// `loop_spaces` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn spaces_impl(state: &AppState) -> R<Spaces> {
     Ok(Spaces { catalog: loop_core::spaces::CATALOG, installed: loop_core::spaces::installed(&state.engine.store).map_err(e)? })
 }
 
 #[tauri::command]
 pub fn loop_set_space(state: State<'_, AppState>, id: String, on: bool) -> R<Vec<String>> {
+    set_space_impl(&state, id, on)
+}
+
+/// `loop_set_space` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_space_impl(state: &AppState, id: String, on: bool) -> R<Vec<String>> {
     loop_core::spaces::set_installed(&state.engine.store, &id, on).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_skills(state: State<'_, AppState>, space: String) -> R<Vec<loop_core::spaces::SkillCard>> {
+    skills_impl(&state, space)
+}
+
+/// `loop_skills` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn skills_impl(state: &AppState, space: String) -> R<Vec<loop_core::spaces::SkillCard>> {
     loop_core::spaces::skills(&state.engine.store, &state.engine.paths.skills, &space).map_err(e)
 }
 
 /// 交代一件事: hand a skill to an account (creates or updates its job). `now` also queues a run.
 #[tauri::command]
 pub fn loop_assign(state: State<'_, AppState>, account_id: String, skill_id: String, schedule: String, trust: Option<String>, params: Value, now: bool) -> R<String> {
+    assign_impl(&state, account_id, skill_id, schedule, trust, params, now)
+}
+
+/// `loop_assign` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn assign_impl(state: &AppState, account_id: String, skill_id: String, schedule: String, trust: Option<String>, params: Value, now: bool) -> R<String> {
     let trust = match trust.as_deref() {
         Some("confirm") => Some(loop_core::policy::Trust::Confirm),
         Some("sample") => Some(loop_core::policy::Trust::Sample),
@@ -374,6 +545,11 @@ pub fn loop_assign(state: State<'_, AppState>, account_id: String, skill_id: Str
 /// 添加手机: USB / WiFi phones already seen by adb, or a network / cloud-phone address.
 #[tauri::command]
 pub async fn loop_add_phone(state: State<'_, AppState>, serial: String, region: String, name: String) -> R<String> {
+    add_phone_impl(&state, serial, region, name).await
+}
+
+/// `loop_add_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn add_phone_impl(state: &AppState, serial: String, region: String, name: String) -> R<String> {
     let mut serial = serial.trim().to_string();
     let online = |s: &str, l: &[loop_device::adb::AdbDevice]| l.iter().any(|d| d.serial == s && d.state == "device");
     let list = loop_device::adb::list_devices().await.map_err(e)?;
@@ -396,16 +572,31 @@ pub async fn loop_add_phone(state: State<'_, AppState>, serial: String, region: 
 
 #[tauri::command]
 pub fn loop_live(state: State<'_, AppState>) -> R<Vec<loop_core::spaces::LiveView>> {
+    live_impl(&state)
+}
+
+/// `loop_live` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn live_impl(state: &AppState) -> R<Vec<loop_core::spaces::LiveView>> {
     loop_core::spaces::live(&state.engine.store).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_posts(state: State<'_, AppState>) -> R<Vec<loop_core::spaces::PostRow>> {
+    posts_impl(&state)
+}
+
+/// `loop_posts` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn posts_impl(state: &AppState) -> R<Vec<loop_core::spaces::PostRow>> {
     loop_core::spaces::posts(&state.engine.store).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_calendar(state: State<'_, AppState>, from: i64) -> R<Vec<loop_core::spaces::CalItem>> {
+    calendar_impl(&state, from)
+}
+
+/// `loop_calendar` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn calendar_impl(state: &AppState, from: i64) -> R<Vec<loop_core::spaces::CalItem>> {
     loop_core::spaces::calendar(&state.engine.store, from).map_err(e)
 }
 
@@ -413,33 +604,76 @@ pub fn loop_calendar(state: State<'_, AppState>, from: i64) -> R<Vec<loop_core::
 
 #[tauri::command]
 pub fn loop_threads(state: State<'_, AppState>) -> R<Vec<loop_core::chat::ThreadView>> {
+    threads_impl(&state)
+}
+
+/// `loop_threads` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn threads_impl(state: &AppState) -> R<Vec<loop_core::chat::ThreadView>> {
     loop_core::chat::threads(&state.engine.store).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_messages(state: State<'_, AppState>, thread_id: String) -> R<Vec<loop_core::chat::MessageView>> {
+    messages_impl(&state, thread_id)
+}
+
+/// `loop_messages` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn messages_impl(state: &AppState, thread_id: String) -> R<Vec<loop_core::chat::MessageView>> {
     loop_core::chat::messages(&state.engine.store, &thread_id).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_new_thread(state: State<'_, AppState>, title: String, refs: Vec<String>) -> R<String> {
+    new_thread_impl(&state, title, refs)
+}
+
+/// `loop_new_thread` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn new_thread_impl(state: &AppState, title: String, refs: Vec<String>) -> R<String> {
     loop_core::chat::new_thread(&state.engine.store, &title, &refs).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_delete_thread(state: State<'_, AppState>, thread_id: String) -> R<()> {
+    delete_thread_impl(&state, thread_id)
+}
+
+/// `loop_delete_thread` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn delete_thread_impl(state: &AppState, thread_id: String) -> R<()> {
     loop_core::chat::delete(&state.engine.store, &thread_id).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_action_done(state: State<'_, AppState>, message_id: String) -> R<()> {
+    action_done_impl(&state, message_id)
+}
+
+/// `loop_action_done` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn action_done_impl(state: &AppState, message_id: String) -> R<()> {
     loop_core::chat::action_done(&state.engine.store, &message_id).map_err(e)
 }
 
 /// The chat model's skills (`skills/ai/*.md`) for the「/」picker.
 #[tauri::command]
 pub fn loop_chat_skills(state: State<'_, AppState>) -> R<Vec<loop_core::chat::AiSkill>> {
+    chat_skills_impl(&state)
+}
+
+/// `loop_chat_skills` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn chat_skills_impl(state: &AppState) -> R<Vec<loop_core::chat::AiSkill>> {
     Ok(loop_core::chat::ai_skills(&state.engine.paths.skills, false))
+}
+
+/// The answer being written in a thread right now (`{key, threadId, text, timeline, seq}`), or
+/// nothing. For a client that opened the thread mid-answer: show this, then follow `chat-delta`s
+/// with the same `key` and a `seq` above the one returned here.
+#[tauri::command]
+pub fn loop_chat_inflight(state: State<'_, AppState>, thread_id: String) -> R<Option<Value>> {
+    chat_inflight_impl(&state, thread_id)
+}
+
+/// `loop_chat_inflight` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn chat_inflight_impl(state: &AppState, thread_id: String) -> R<Option<Value>> {
+    Ok(state.engine.chats.snapshot(&thread_id))
 }
 
 /// Who「@」points at: `{ kind: "account" | "phone", id }`.
@@ -455,8 +689,22 @@ pub struct Mention {
 /// handed to the model with this message.
 #[tauri::command]
 pub async fn loop_chat(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
+    thread_id: String,
+    text: String,
+    mentions: Option<Vec<Mention>>,
+    skills: Option<Vec<String>>,
+    files: Option<Vec<String>>,
+    stream_key: Option<String>,
+    thinking: Option<String>,
+) -> R<Value> {
+    chat_impl(&state, thread_id, text, mentions, skills, files, stream_key, thinking).await
+}
+
+/// `loop_chat` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_impl(
+    state: &AppState,
     thread_id: String,
     text: String,
     mentions: Option<Vec<Mention>>,
@@ -478,7 +726,7 @@ pub async fn loop_chat(
     if !thread_id.is_empty() && !text.is_empty() && files.is_empty() {
         if let Some(x) = loop_core::errand::asking_in(s, &thread_id).map_err(e)? {
             let mid = loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
-            crate::errand_cmds::deliver(app, engine.clone(), &x, &text)?;
+            crate::errand_cmds::deliver(engine.clone(), &x, &text)?;
             return Ok(json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }));
         }
     }
@@ -504,6 +752,8 @@ pub async fn loop_chat(
     let fresh = thread_id.is_empty();
     let title_src = if text.is_empty() { attachments.first().and_then(|a| a["name"].as_str()).unwrap_or("附件").to_string() } else { text.clone() };
     let tid = if fresh { loop_core::chat::new_thread(s, &title_src.chars().take(12).collect::<String>(), &[]).map_err(e)? } else { thread_id };
+    // While the answer is being written, any client can ask for it (`loop_chat_inflight`); gone when this returns.
+    let _inflight = stream_key.as_deref().map(|k| engine.chats.begin_notify(k, &tid, &engine.bus));
     let meta = json!({ "meta": {
         "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
         "files": attachments.iter().map(|a| a["name"].clone()).collect::<Vec<_>>(),
@@ -511,6 +761,10 @@ pub async fn loop_chat(
     }});
     let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
     loop_core::chat::add_message(s, &tid, "user", &text, if has_meta { &meta } else { &Value::Null }).map_err(e)?;
+    // Another screen looking at this thread: the question is stored and the answer is on its way (`chat-delta`s).
+    if let Some(k) = stream_key.as_deref() {
+        engine.bus.emit("chat-start", json!({ "key": k, "threadId": tid }));
+    }
     // History as text; earlier attachments are named so later turns know they existed.
     let history: Vec<Value> = loop_core::chat::messages(s, &tid)
         .map_err(e)?
@@ -608,6 +862,11 @@ fn remember_thinking(engine: &crate::engine::Engine, cap: &str, model: &str, lea
 /// 思考 switch: what the 对话's model can do (yes / no / unknown, always thinks, has levels).
 #[tauri::command]
 pub async fn loop_chat_thinking(state: State<'_, AppState>) -> R<Value> {
+    chat_thinking_impl(&state).await
+}
+
+/// `loop_chat_thinking` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn chat_thinking_impl(state: &AppState) -> R<Value> {
     use loop_core::agent::Agent as _;
     state.engine.agent.call("thinking_caps", json!({})).await.map_err(e)
 }
@@ -624,6 +883,11 @@ pub fn loop_open_skills_dir(app: tauri::AppHandle) -> R<String> {
 /// Undo something Loop changed in a chat answer (人设, 记忆).
 #[tauri::command]
 pub fn loop_chat_undo(state: State<'_, AppState>, message_id: String, index: usize) -> R<String> {
+    chat_undo_impl(&state, message_id, index)
+}
+
+/// `loop_chat_undo` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn chat_undo_impl(state: &AppState, message_id: String, index: usize) -> R<String> {
     loop_core::chat::undo_change(&state.engine.store, &message_id, index).map(|c| c.label).map_err(e)
 }
 
@@ -633,6 +897,11 @@ pub fn loop_chat_undo(state: State<'_, AppState>, message_id: String, index: usi
 /// focused field on the phone.
 #[tauri::command]
 pub async fn loop_clip_to_phone(state: State<'_, AppState>, serial: String, text: String, paste: bool) -> R<()> {
+    clip_to_phone_impl(&state, serial, text, paste).await
+}
+
+/// `loop_clip_to_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn clip_to_phone_impl(state: &AppState, serial: String, text: String, paste: bool) -> R<()> {
     let s = state.mgr.ensure(&serial).await.map_err(e)?;
     if paste { s.paste_text(&text).await } else { s.set_clipboard(&text).await }.map_err(e)
 }
@@ -641,6 +910,11 @@ pub async fn loop_clip_to_phone(state: State<'_, AppState>, serial: String, text
 /// selection (like pressing 复制 there). Returns None if the phone has no text on its clipboard.
 #[tauri::command]
 pub async fn loop_clip_from_phone(state: State<'_, AppState>, serial: String, press_copy: bool) -> R<Option<String>> {
+    clip_from_phone_impl(&state, serial, press_copy).await
+}
+
+/// `loop_clip_from_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn clip_from_phone_impl(state: &AppState, serial: String, press_copy: bool) -> R<Option<String>> {
     let s = state.mgr.ensure(&serial).await.map_err(e)?;
     let mut rx = s.clipboard_changes();
     s.request_clipboard(press_copy).await.map_err(e)?;
@@ -654,6 +928,11 @@ pub async fn loop_clip_from_phone(state: State<'_, AppState>, serial: String, pr
 /// gallery and file pickers.
 #[tauri::command]
 pub async fn loop_files_to_phone(state: State<'_, AppState>, serial: String, files: Vec<String>) -> R<Vec<String>> {
+    files_to_phone_impl(&state, serial, files).await
+}
+
+/// `loop_files_to_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn files_to_phone_impl(state: &AppState, serial: String, files: Vec<String>) -> R<Vec<String>> {
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
     let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
     d.send_files(&files).await.map_err(e)
@@ -684,6 +963,11 @@ pub async fn loop_files_from_phone(app: tauri::AppHandle, state: State<'_, AppSt
 /// 添加云机: register it, open its ADB session + SSH tunnel and adb-connect. Returns the phone id.
 #[tauri::command]
 pub async fn loop_add_cloud_phone(state: State<'_, AppState>, phone_code: String, region: String, name: String) -> R<String> {
+    add_cloud_phone_impl(&state, phone_code, region, name).await
+}
+
+/// `loop_add_cloud_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn add_cloud_phone_impl(state: &AppState, phone_code: String, region: String, name: String) -> R<String> {
     let engine = state.engine.clone();
     let client = engine.vmaos().map_err(e)?;
     // Check the code and credentials before saving anything.
@@ -696,6 +980,11 @@ pub async fn loop_add_cloud_phone(state: State<'_, AppState>, phone_code: String
 /// One-time WebRTC ticket for a cloud phone's screen (signed here; the UI never sees AK/SK).
 #[tauri::command]
 pub async fn loop_cloud_ticket(state: State<'_, AppState>, phone_code: String) -> R<Value> {
+    cloud_ticket_impl(&state, phone_code).await
+}
+
+/// `loop_cloud_ticket` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn cloud_ticket_impl(state: &AppState, phone_code: String) -> R<Value> {
     let client = state.engine.vmaos().map_err(e)?;
     client.connection_ticket(&phone_code).await.map_err(e)
 }
@@ -703,6 +992,11 @@ pub async fn loop_cloud_ticket(state: State<'_, AppState>, phone_code: String) -
 /// Remove a cloud phone's tunnel and end its ADB session on the platform.
 #[tauri::command]
 pub async fn loop_close_cloud_phone(state: State<'_, AppState>, phone_code: String) -> R<()> {
+    close_cloud_phone_impl(&state, phone_code).await
+}
+
+/// `loop_close_cloud_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn close_cloud_phone_impl(state: &AppState, phone_code: String) -> R<()> {
     let client = state.engine.vmaos().ok();
     state.engine.tunnels.close(client.as_ref(), &phone_code).await;
     Ok(())
@@ -711,6 +1005,11 @@ pub async fn loop_close_cloud_phone(state: State<'_, AppState>, phone_code: Stri
 /// 投屏清晰度 for a phone (hd / sd / smooth); applied to its mirror right away.
 #[tauri::command]
 pub fn loop_set_quality(state: State<'_, AppState>, phone_id: String, quality: String) -> R<()> {
+    set_quality_impl(&state, phone_id, quality)
+}
+
+/// `loop_set_quality` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_quality_impl(state: &AppState, phone_id: String, quality: String) -> R<()> {
     let s = &state.engine.store;
     view::set_phone_quality(s, &phone_id, &quality).map_err(e)?;
     if let Some(p) = view::phones(s).map_err(e)?.into_iter().find(|p| p.id == phone_id) {
@@ -725,17 +1024,32 @@ pub fn loop_set_quality(state: State<'_, AppState>, phone_id: String, quality: S
 
 #[tauri::command]
 pub fn loop_rename_phone(state: State<'_, AppState>, phone_id: String, name: String) -> R<()> {
+    rename_phone_impl(&state, phone_id, name)
+}
+
+/// `loop_rename_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn rename_phone_impl(state: &AppState, phone_id: String, name: String) -> R<()> {
     loop_core::manage::rename_phone(&state.engine.store, &phone_id, &name).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_rename_account(state: State<'_, AppState>, account_id: String, handle: String) -> R<()> {
+    rename_account_impl(&state, account_id, handle)
+}
+
+/// `loop_rename_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn rename_account_impl(state: &AppState, account_id: String, handle: String) -> R<()> {
     loop_core::manage::rename_account(&state.engine.store, &account_id, &handle).map_err(e)
 }
 
 /// What removing a phone (`kind` = "phone") or an account would touch, for the dialog.
 #[tauri::command]
 pub fn loop_footprint(state: State<'_, AppState>, kind: String, id: String) -> R<loop_core::manage::Footprint> {
+    footprint_impl(&state, kind, id)
+}
+
+/// `loop_footprint` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn footprint_impl(state: &AppState, kind: String, id: String) -> R<loop_core::manage::Footprint> {
     let s = &state.engine.store;
     match kind.as_str() {
         "phone" => loop_core::manage::phone_footprint(s, &id),
@@ -747,6 +1061,11 @@ pub fn loop_footprint(state: State<'_, AppState>, kind: String, id: String) -> R
 /// Remove an account; `purge` also deletes its history, numbers, memory and content.
 #[tauri::command]
 pub fn loop_remove_account(state: State<'_, AppState>, account_id: String, purge: bool) -> R<()> {
+    remove_account_impl(&state, account_id, purge)
+}
+
+/// `loop_remove_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn remove_account_impl(state: &AppState, account_id: String, purge: bool) -> R<()> {
     loop_core::manage::remove_account(&state.engine.store, &account_id, purge).map_err(e)
 }
 
@@ -754,6 +1073,11 @@ pub fn loop_remove_account(state: State<'_, AppState>, account_id: String, purge
 /// network phone is adb-disconnected, a cloud phone's tunnel and ADB session are closed.
 #[tauri::command]
 pub async fn loop_remove_phone(state: State<'_, AppState>, phone_id: String, purge: bool) -> R<()> {
+    remove_phone_impl(&state, phone_id, purge).await
+}
+
+/// `loop_remove_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn remove_phone_impl(state: &AppState, phone_id: String, purge: bool) -> R<()> {
     let engine = state.engine.clone();
     let p = view::phones(&engine.store).map_err(e)?.into_iter().find(|p| p.id == phone_id);
     loop_core::manage::remove_phone(&engine.store, &phone_id, purge).map_err(e)?;
@@ -771,13 +1095,18 @@ pub async fn loop_remove_phone(state: State<'_, AppState>, phone_id: String, pur
 
 // ---- 互传文件：进度、取消、记录 ----
 
-fn phone_of(state: &State<'_, AppState>, phone_id: &str) -> R<view::PhoneView> {
+fn phone_of(state: &AppState, phone_id: &str) -> R<view::PhoneView> {
     view::phones(&state.engine.store).map_err(e)?.into_iter().find(|p| p.id == phone_id).ok_or_else(|| "找不到这部手机".to_string())
 }
 
 /// Computer → phone (into 下载/Loop). Returns the queued files; progress comes as `loop://transfer`.
 #[tauri::command]
 pub fn loop_transfer_send(state: State<'_, AppState>, phone_id: String, files: Vec<String>) -> R<Vec<loop_core::transfer::Transfer>> {
+    transfer_send_impl(&state, phone_id, files)
+}
+
+/// `loop_transfer_send` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn transfer_send_impl(state: &AppState, phone_id: String, files: Vec<String>) -> R<Vec<loop_core::transfer::Transfer>> {
     let p = phone_of(&state, &phone_id)?;
     crate::transfer::send(state.engine.store.clone(), &p.id, &p.name, &p.serial, &files).map_err(e)
 }
@@ -795,6 +1124,11 @@ pub struct PullFile {
 /// What is in a folder on the phone (the 手机 → 电脑 browser).
 #[tauri::command]
 pub async fn loop_phone_ls(state: State<'_, AppState>, phone_id: String, path: String) -> R<Vec<loop_device::device::PhoneEntry>> {
+    phone_ls_impl(&state, phone_id, path).await
+}
+
+/// `loop_phone_ls` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn phone_ls_impl(state: &AppState, phone_id: String, path: String) -> R<Vec<loop_device::device::PhoneEntry>> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     d.list_dir(&path).await.map_err(e)
@@ -814,18 +1148,33 @@ pub fn loop_transfer_pull(app: tauri::AppHandle, state: State<'_, AppState>, pho
 /// `phone_id` is given.
 #[tauri::command]
 pub fn loop_transfers(state: State<'_, AppState>, phone_id: Option<String>, limit: Option<usize>) -> R<Vec<loop_core::transfer::Transfer>> {
+    transfers_impl(&state, phone_id, limit)
+}
+
+/// `loop_transfers` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn transfers_impl(state: &AppState, phone_id: Option<String>, limit: Option<usize>) -> R<Vec<loop_core::transfer::Transfer>> {
     crate::transfer::list(&state.engine.store, phone_id.as_deref(), limit.unwrap_or(200)).map_err(e)
 }
 
 /// Cancel one file, or a whole batch (by its batch id).
 #[tauri::command]
 pub fn loop_transfer_cancel(state: State<'_, AppState>, id: String) -> R<()> {
+    transfer_cancel_impl(&state, id)
+}
+
+/// `loop_transfer_cancel` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn transfer_cancel_impl(state: &AppState, id: String) -> R<()> {
     crate::transfer::cancel(&state.engine.store, &id).map_err(e)
 }
 
 /// Clear the finished part of one phone's 互传记录 (all phones' when no `phone_id`).
 #[tauri::command]
 pub fn loop_transfer_clear(state: State<'_, AppState>, phone_id: Option<String>) -> R<usize> {
+    transfer_clear_impl(&state, phone_id)
+}
+
+/// `loop_transfer_clear` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn transfer_clear_impl(state: &AppState, phone_id: Option<String>) -> R<usize> {
     loop_core::transfer::clear(&state.engine.store, phone_id.as_deref()).map_err(e)
 }
 
@@ -835,6 +1184,11 @@ pub fn loop_transfer_clear(state: State<'_, AppState>, phone_id: Option<String>)
 /// versions the skills were verified on).
 #[tauri::command]
 pub async fn loop_phone_info(state: State<'_, AppState>, phone_id: String) -> R<loop_core::devinfo::DeviceInfo> {
+    phone_info_impl(&state, phone_id).await
+}
+
+/// `loop_phone_info` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn phone_info_impl(state: &AppState, phone_id: String) -> R<loop_core::devinfo::DeviceInfo> {
     let p = phone_of(&state, &phone_id)?;
     // Also kept for the 对话 model (phone_state).
     state.engine.check_phone(&p.id, &p.serial).await.map_err(|x| format!("读不到手机信息：{x:#}"))
@@ -843,6 +1197,11 @@ pub async fn loop_phone_info(state: State<'_, AppState>, phone_id: String) -> R<
 /// Apps the user installed on the phone, with a friendly name when Loop knows the package.
 #[tauri::command]
 pub async fn loop_phone_apps(state: State<'_, AppState>, phone_id: String) -> R<Vec<Value>> {
+    phone_apps_impl(&state, phone_id).await
+}
+
+/// `loop_phone_apps` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn phone_apps_impl(state: &AppState, phone_id: String) -> R<Vec<Value>> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     let apps = d.user_apps().await.map_err(|x| format!("读不到手机上的 App：{x:#}"))?;
@@ -852,6 +1211,11 @@ pub async fn loop_phone_apps(state: State<'_, AppState>, phone_id: String) -> R<
 /// Install an APK from this computer on the phone. Returns adb's answer.
 #[tauri::command]
 pub async fn loop_install_apk(state: State<'_, AppState>, phone_id: String, path: String) -> R<String> {
+    install_apk_impl(&state, phone_id, path).await
+}
+
+/// `loop_install_apk` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn install_apk_impl(state: &AppState, phone_id: String, path: String) -> R<String> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     d.install_apk(std::path::Path::new(&path)).await.map_err(e)
@@ -859,6 +1223,11 @@ pub async fn loop_install_apk(state: State<'_, AppState>, phone_id: String, path
 
 #[tauri::command]
 pub async fn loop_uninstall_app(state: State<'_, AppState>, phone_id: String, package: String) -> R<()> {
+    uninstall_app_impl(&state, phone_id, package).await
+}
+
+/// `loop_uninstall_app` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn uninstall_app_impl(state: &AppState, phone_id: String, package: String) -> R<()> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     d.uninstall(&package).await.map_err(e)
@@ -867,6 +1236,11 @@ pub async fn loop_uninstall_app(state: State<'_, AppState>, phone_id: String, pa
 /// The phone's HTTP proxy: host + port sets it, no host turns it off. Returns what it is now.
 #[tauri::command]
 pub async fn loop_set_phone_proxy(state: State<'_, AppState>, phone_id: String, host: Option<String>, port: Option<u16>) -> R<String> {
+    set_phone_proxy_impl(&state, phone_id, host, port).await
+}
+
+/// `loop_set_phone_proxy` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn set_phone_proxy_impl(state: &AppState, phone_id: String, host: Option<String>, port: Option<u16>) -> R<String> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial.clone(), state.mgr.clone());
     let want = match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
@@ -881,6 +1255,11 @@ pub async fn loop_set_phone_proxy(state: State<'_, AppState>, phone_id: String, 
 /// 电源键 (`long`: hold it, for the power menu). By adb serial, like the other takeover keys.
 #[tauri::command]
 pub async fn loop_phone_power(state: State<'_, AppState>, serial: String, long: Option<bool>) -> R<()> {
+    phone_power_impl(&state, serial, long).await
+}
+
+/// `loop_phone_power` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn phone_power_impl(state: &AppState, serial: String, long: Option<bool>) -> R<()> {
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
     d.power(long.unwrap_or(false)).await.map_err(e)
 }
@@ -968,6 +1347,11 @@ mod save_text_tests {
 /// last 30 days), budgets, and the cloud phones.
 #[tauri::command]
 pub fn loop_billing(state: State<'_, AppState>) -> R<Value> {
+    billing_impl(&state)
+}
+
+/// `loop_billing` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn billing_impl(state: &AppState) -> R<Value> {
     let s = &state.engine.store;
     let v = loop_core::billing::view(s, crate::engine::BUDGET_TZ_MIN).map_err(e)?;
     let cloud: Vec<Value> = view::phones(s)
@@ -986,12 +1370,22 @@ pub fn loop_billing(state: State<'_, AppState>) -> R<Value> {
 
 #[tauri::command]
 pub fn loop_set_budget(state: State<'_, AppState>, budget: loop_core::billing::Budget) -> R<()> {
+    set_budget_impl(&state, budget)
+}
+
+/// `loop_set_budget` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_budget_impl(state: &AppState, budget: loop_core::billing::Budget) -> R<()> {
     loop_core::billing::set_budget(&state.engine.store, &budget).map_err(e)
 }
 
 /// Play a phone's sound on this computer (`serial`), or stop (`None`). One phone at a time.
 #[tauri::command]
 pub async fn loop_audio(state: State<'_, AppState>, serial: Option<String>) -> R<()> {
+    audio_impl(&state, serial).await
+}
+
+/// `loop_audio` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn audio_impl(state: &AppState, serial: Option<String>) -> R<()> {
     match serial {
         Some(s) => state.audio.start(&s).await.map_err(e),
         None => {
@@ -1004,18 +1398,33 @@ pub async fn loop_audio(state: State<'_, AppState>, serial: Option<String>) -> R
 /// Which phone is playing here, and why the last one stopped by itself (once).
 #[tauri::command]
 pub fn loop_audio_state(state: State<'_, AppState>) -> R<Value> {
+    audio_state_impl(&state)
+}
+
+/// `loop_audio_state` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn audio_state_impl(state: &AppState) -> R<Value> {
     Ok(json!({ "serial": state.audio.current(), "error": state.audio.take_error() }))
 }
 
 /// 连接排查 for a phone (by adb serial: it may not be in Loop yet).
 #[tauri::command]
 pub async fn loop_diagnose(state: State<'_, AppState>, serial: String) -> R<Vec<crate::diagnose::Check>> {
+    diagnose_impl(&state, serial).await
+}
+
+/// `loop_diagnose` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn diagnose_impl(state: &AppState, serial: String) -> R<Vec<crate::diagnose::Check>> {
     Ok(crate::diagnose::run(&state.mgr, serial.trim()).await)
 }
 
 /// 重启手机. Its mirror reconnects by itself when the phone is back.
 #[tauri::command]
 pub async fn loop_reboot_phone(state: State<'_, AppState>, phone_id: String) -> R<()> {
+    reboot_phone_impl(&state, phone_id).await
+}
+
+/// `loop_reboot_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn reboot_phone_impl(state: &AppState, phone_id: String) -> R<()> {
     let p = phone_of(&state, &phone_id)?;
     if loop_core::manage::phone_footprint(&state.engine.store, &p.id).map(|f| f.busy).unwrap_or(false) {
         return Err("手机正在执行任务，等它做完再重启".into());
@@ -1072,44 +1481,84 @@ pub async fn loop_usb_to_wifi(serial: String) -> R<String> {
 /// 日常 and waiting runs of one account, or of every account on a phone.
 #[tauri::command]
 pub fn loop_assigned(state: State<'_, AppState>, account_id: Option<String>, phone_id: Option<String>) -> R<loop_core::tasks::Assigned> {
+    assigned_impl(&state, account_id, phone_id)
+}
+
+/// `loop_assigned` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn assigned_impl(state: &AppState, account_id: Option<String>, phone_id: Option<String>) -> R<loop_core::tasks::Assigned> {
     loop_core::tasks::assigned(&state.engine.store, account_id.as_deref(), phone_id.as_deref()).map_err(e)
 }
 
 /// 暂停 / 继续 one waiting run.
 #[tauri::command]
 pub fn loop_hold_run(state: State<'_, AppState>, run_id: String, held: bool) -> R<()> {
+    hold_run_impl(&state, run_id, held)
+}
+
+/// `loop_hold_run` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn hold_run_impl(state: &AppState, run_id: String, held: bool) -> R<()> {
     loop_core::tasks::hold_run(&state.engine.store, &run_id, held).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_cancel_run(state: State<'_, AppState>, run_id: String) -> R<()> {
+    cancel_run_impl(&state, run_id)
+}
+
+/// `loop_cancel_run` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn cancel_run_impl(state: &AppState, run_id: String) -> R<()> {
     loop_core::tasks::cancel_run(&state.engine.store, &run_id).map_err(e)
 }
 
 /// 延后 to `at` (unix ms).
 #[tauri::command]
 pub fn loop_delay_run(state: State<'_, AppState>, run_id: String, at: i64) -> R<()> {
+    delay_run_impl(&state, run_id, at)
+}
+
+/// `loop_delay_run` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn delay_run_impl(state: &AppState, run_id: String, at: i64) -> R<()> {
     loop_core::tasks::delay_run(&state.engine.store, &run_id, at).map_err(e)
 }
 
 /// 排一次: run a skill for an account at `at` (unix ms; now or later).
 #[tauri::command]
 pub fn loop_plan_run(state: State<'_, AppState>, account_id: String, skill_id: String, at: i64) -> R<String> {
+    plan_run_impl(&state, account_id, skill_id, at)
+}
+
+/// `loop_plan_run` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn plan_run_impl(state: &AppState, account_id: String, skill_id: String, at: i64) -> R<String> {
     state.engine.orch.plan(&account_id, &skill_id, at).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_set_job_enabled(state: State<'_, AppState>, job_id: String, enabled: bool) -> R<()> {
+    set_job_enabled_impl(&state, job_id, enabled)
+}
+
+/// `loop_set_job_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_job_enabled_impl(state: &AppState, job_id: String, enabled: bool) -> R<()> {
     loop_core::tasks::set_job_enabled(&state.engine.store, &job_id, enabled).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_set_job_schedule(state: State<'_, AppState>, job_id: String, schedule: String) -> R<()> {
+    set_job_schedule_impl(&state, job_id, schedule)
+}
+
+/// `loop_set_job_schedule` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_job_schedule_impl(state: &AppState, job_id: String, schedule: String) -> R<()> {
     loop_core::tasks::set_job_schedule(&state.engine.store, &job_id, &schedule).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_delete_job(state: State<'_, AppState>, job_id: String) -> R<()> {
+    delete_job_impl(&state, job_id)
+}
+
+/// `loop_delete_job` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn delete_job_impl(state: &AppState, job_id: String) -> R<()> {
     loop_core::tasks::delete_job(&state.engine.store, &job_id).map_err(e)
 }
 
@@ -1117,12 +1566,22 @@ pub fn loop_delete_job(state: State<'_, AppState>, job_id: String) -> R<()> {
 /// left), so the page can say 「抖音搜视频」 instead of `mine.ttp3hlo`.
 #[tauri::command]
 pub fn loop_skill_titles() -> Vec<Value> {
+    skill_titles_impl()
+}
+
+/// `loop_skill_titles` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn skill_titles_impl() -> Vec<Value> {
     loop_core::teach::all_titles().into_iter().map(|(id, title, removed)| json!({ "id": id, "title": title, "removed": removed })).collect()
 }
 
 /// Delete a skill the user saved or demonstrated, with its 日常 and waiting runs.
 #[tauri::command]
 pub fn loop_delete_skill(state: State<'_, AppState>, skill_id: String) -> R<loop_core::spaces::Deleted> {
+    delete_skill_impl(&state, skill_id)
+}
+
+/// `loop_delete_skill` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn delete_skill_impl(state: &AppState, skill_id: String) -> R<loop_core::spaces::Deleted> {
     let d = loop_core::spaces::delete_skill(&state.engine.store, &skill_id).map_err(e)?;
     state.engine.orch.forget_skill(&skill_id);
     Ok(d)
@@ -1132,6 +1591,11 @@ pub fn loop_delete_skill(state: State<'_, AppState>, skill_id: String) -> R<loop
 /// values for its params. Nothing comes back to a chat: the run shows under 交代的事.
 #[tauri::command]
 pub fn loop_run_skill_now(state: State<'_, AppState>, skill_id: String, phone_id: String, account_id: Option<String>, params: Option<Value>) -> R<String> {
+    run_skill_now_impl(&state, skill_id, phone_id, account_id, params)
+}
+
+/// `loop_run_skill_now` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn run_skill_now_impl(state: &AppState, skill_id: String, phone_id: String, account_id: Option<String>, params: Option<Value>) -> R<String> {
     let engine = &state.engine;
     let skill = loop_core::skill::Skill::load(&loop_core::orchestrator::skill_path(&engine.paths.skills, &skill_id)).map_err(|x| format!("没有这个技能：{skill_id}（{x:#}）"))?;
     let run = loop_core::orchestrator::queue_once(&engine.store, &skill, &phone_id, account_id.as_deref(), &params.unwrap_or_else(|| json!({})), None).map_err(e)?;
@@ -1141,5 +1605,10 @@ pub fn loop_run_skill_now(state: State<'_, AppState>, skill_id: String, phone_id
 /// Resume an account Loop paused after repeated failures.
 #[tauri::command]
 pub fn loop_resume_account(state: State<'_, AppState>, account_id: String) -> R<()> {
+    resume_account_impl(&state, account_id)
+}
+
+/// `loop_resume_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn resume_account_impl(state: &AppState, account_id: String) -> R<()> {
     loop_core::tasks::resume_account(&state.engine.store, &account_id).map_err(e)
 }

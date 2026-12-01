@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "../transport";
 import { AdbState, LiveDevice, loop } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "./Logo";

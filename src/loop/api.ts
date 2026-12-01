@@ -1,5 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, listen } from "./transport";
 
 export interface AccountView {
   id: string; handle: string; platform: string; phoneId: string; personaId: string; personaName: string;
@@ -185,6 +184,7 @@ export const loop = {
   teachFinish: (title: string) => invoke<string>("loop_teach_finish", { title }),
   teachSave: (yaml: string) => invoke<string>("loop_teach_save", { yaml }),
   teachCancel: () => invoke("loop_teach_cancel"),
+  chatInflight: (threadId: string) => invoke<ChatInflight | null>("loop_chat_inflight", { threadId }),
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
   settings: () => invoke<SettingsView>("loop_settings"),
@@ -341,6 +341,17 @@ export const loop = {
   closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),
   takeover: (phoneId: string, take: boolean) => invoke("loop_takeover", { phoneId, take }),
   takeoverState: () => invoke<string[]>("loop_takeover_state"),
+  /** 抢回: take a phone another screen (your phone, or this computer) is holding. */
+  takeoverSteal: (phoneId: string) => invoke("loop_takeover_steal", { phoneId }),
+  takeoverHolders: () => invoke<TakeoverHolder[]>("loop_takeover_holders"),
+  // 手机配对 (computer only; a phone cannot call these)
+  mobileStatus: () => invoke<MobileStatus>("loop_mobile_status"),
+  pairStart: () => invoke<PairOffer>("loop_pair_start"),
+  pairCancel: () => invoke("loop_pair_cancel"),
+  pairPending: () => invoke<PairPending[]>("loop_pair_pending"),
+  pairAnswer: (from: string, approve: boolean) => invoke<PairedDevice | null>("loop_pair_answer", { from, approve }),
+  pairedDevices: () => invoke<PairedDevice[]>("loop_paired_devices"),
+  pairRevoke: (deviceId: string) => invoke("loop_pair_revoke", { deviceId }),
   setTrust: (jobId: string, trust: string) => invoke("loop_set_trust", { jobId, trust }),
   runJob: (jobId: string) => invoke<string>("loop_run_job", { jobId }),
   deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
@@ -412,7 +423,19 @@ export const credits = (micro: number | null | undefined) => (micro == null ? "�
 
 /** Every change of a 交代的事 (each step, question, end). */
 /** 对话 text as Loop writes it: `reset` = start over (what came before was a step). */
-export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string };
+/** `threadId` and `seq` come from the host (seq counts the deltas of one answer, so a client that fetched `chatInflight` skips what it already has). */
+export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?: string; step?: string; threadId?: string; seq?: number };
+/** The answer being written in a thread, for a client that opened it mid-answer. */
+/** Is the relay set up and connected, how many phones are paired, is this computer kept awake. */
+export interface MobileStatus { configured: boolean; online: boolean; devices: number; keepAwake: { on: boolean; error: string | null } }
+/** A QR code for a phone to scan: `link` is what it holds, `svg` the picture. */
+export interface PairOffer { link: string; svg: string; expiresAt: number }
+/** A phone that scanned the code and waits for your yes. */
+export interface PairPending { from: string; name: string; deviceId: string; since: number }
+export interface PairedDevice { id: string; name: string; staticPub: string; confirmPub: string; pairedAt: number }
+/** Who has taken over a phone: the screen's id and name (「电脑」, 「小林的 iPhone」). */
+export interface TakeoverHolder { phoneId: string; client: { id: string; name: string }; since: number }
+export interface ChatInflight { key: string; threadId: string; text: string; timeline: ({ t: "think"; text: string } | { t: "step"; label: string })[]; seq: number }
 
 /** 浅 / 中 / 深 */
 export type ThinkLevel = "low" | "medium" | "high";
@@ -487,6 +510,20 @@ export function onApproval(fn: (a: Approval) => void): () => void {
 export function onChatDelta(fn: (d: ChatDelta) => void): () => void {
   const un = listen<ChatDelta>("loop://chat-delta", (ev) => fn(ev.payload));
   // Outside the app (a plain browser) there are no events: answers still come whole.
+  un.catch(() => {});
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+
+/** Another screen (the computer, or a phone) asked Loop something: its question is stored and the answer follows as `chat-delta`s. */
+export function onChatStart(fn: (e: { key: string; threadId: string }) => void): () => void {
+  const un = listen<{ key: string; threadId: string }>("loop://chat-start", (ev) => fn(ev.payload));
+  un.catch(() => {});
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+
+/** The answer is stored (or the turn failed): read the thread again. */
+export function onChatDone(fn: (e: { key: string; threadId: string }) => void): () => void {
+  const un = listen<{ key: string; threadId: string }>("loop://chat-done", (ev) => fn(ev.payload));
   un.catch(() => {});
   return () => { un.then((u) => u()).catch(() => {}); };
 }

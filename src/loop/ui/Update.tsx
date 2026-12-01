@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "../transport";
 import { loop, UpdateState } from "../api";
 import { Logo } from "./Logo";
 import { Sheet } from "./Sheet";

@@ -1,7 +1,9 @@
 mod account;
 mod account_cmds;
 mod adb_setup;
+mod bus;
 mod commands;
+mod dispatch;
 mod engine;
 mod errand_cmds;
 mod ext_cmds;
@@ -11,6 +13,10 @@ mod settings_cmds;
 mod teach_cmds;
 mod transfer;
 mod diagnose;
+mod keep_awake;
+mod pair_cmds;
+mod relay_link;
+mod takeover;
 mod tray;
 mod updates;
 
@@ -85,8 +91,7 @@ pub fn run() {
             transfer::init(app.handle().clone(), &engine.store);
             // Tell the UI when the orchestrator reports something, so pages refresh.
             {
-                use tauri::Emitter;
-                let handle = app.handle().clone();
+                let bus = engine.bus.clone();
                 let orch = engine.orch.clone();
                 tauri::async_runtime::spawn(async move {
                     // Which phones work is waiting for (they dropped): the pages show it, so they
@@ -97,30 +102,24 @@ pub fn run() {
                         let now = loop_device::adb::waiting_serials();
                         if !events.is_empty() || now != waiting {
                             waiting = now;
-                            let _ = handle.emit("loop://changed", &events);
+                            bus.emit("changed", &events);
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
                     }
                 });
             }
-            // 对话 text as the model writes it, for the page waiting on that question.
+            // This window listens to the bus like any phone would: each event goes out as `loop://<name>`
+            // (`changed`, `chat-delta`, `approval`, `errand`…). Subscribed here, before anything can emit:
+            // a question for the user with no listener counts as a no.
             {
                 use tauri::Emitter;
                 let handle = app.handle().clone();
-                let mut rx = engine.chat_stream.subscribe();
+                let mut rx = engine.bus.subscribe();
                 tauri::async_runtime::spawn(async move {
                     loop {
                         match rx.recv().await {
-                            Ok(v) => {
-                                // A question for the user (a tool wants to write or run something) rides the same channel.
-                                match v.get("approval") {
-                                    Some(a) => {
-                                        let _ = handle.emit("loop://approval", a);
-                                    }
-                                    None => {
-                                        let _ = handle.emit("loop://chat-delta", &v);
-                                    }
-                                }
+                            Ok(ev) => {
+                                let _ = handle.emit(&format!("loop://{}", ev.name), &ev.payload);
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                             Err(_) => break,
@@ -138,7 +137,10 @@ pub fn run() {
             updates::start(app.handle().clone(), engine.clone());
             let home = engine.paths.settings.parent().map(std::path::PathBuf::from).unwrap_or_default();
             let account = std::sync::Arc::new(account::Account::new(home, engine.paths.settings.clone()));
-            app.manage(AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token, audio, account });
+            let state = AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token, audio, account };
+            // Phones reach this computer through the relay, when one is configured (relay_link.rs).
+            relay_link::start(state.clone());
+            app.manage(state);
             account_cmds::start(app.handle());
             Ok(())
         })
@@ -157,6 +159,17 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            dispatch::loop_rpc,
+            loop_cmds::loop_chat_inflight,
+            loop_cmds::loop_takeover_steal,
+            loop_cmds::loop_takeover_holders,
+            pair_cmds::loop_mobile_status,
+            pair_cmds::loop_pair_start,
+            pair_cmds::loop_pair_cancel,
+            pair_cmds::loop_pair_pending,
+            pair_cmds::loop_pair_answer,
+            pair_cmds::loop_paired_devices,
+            pair_cmds::loop_pair_revoke,
             commands::server_config,
             commands::list_devices,
             commands::save_device_meta,

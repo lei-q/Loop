@@ -50,6 +50,11 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
 /// or "ai-sdk" (the earlier one). The model process picks it up on its next call.
 #[tauri::command]
 pub fn loop_set_harness(state: State<'_, AppState>, harness: String) -> R<Value> {
+    set_harness_impl(&state, harness)
+}
+
+/// `loop_set_harness` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_harness_impl(state: &AppState, harness: String) -> R<Value> {
     if !["pi", "ai-sdk"].contains(&harness.as_str()) {
         return Err(format!("不认识的对话引擎：{harness}"));
     }
@@ -62,6 +67,11 @@ pub fn loop_set_harness(state: State<'_, AppState>, harness: String) -> R<Value>
 
 #[tauri::command]
 pub fn loop_settings(state: State<'_, AppState>) -> R<Value> {
+    settings_impl(&state)
+}
+
+/// `loop_settings` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn settings_impl(state: &AppState) -> R<Value> {
     let p = &state.engine.paths.settings;
     Ok(view(&state.engine.settings(), p))
 }
@@ -85,6 +95,11 @@ fn valid_id(id: &str) -> bool {
 /// Save one capability's model and its provider (key optional: blank keeps the saved one).
 #[tauri::command]
 pub fn loop_save_model(state: State<'_, AppState>, cap: String, route: Route, provider: ProviderInput) -> R<Value> {
+    save_model_impl(&state, cap, route, provider)
+}
+
+/// `loop_save_model` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn save_model_impl(state: &AppState, cap: String, route: Route, provider: ProviderInput) -> R<Value> {
     if !CAPS.iter().any(|(id, ..)| *id == cap) {
         return Err(format!("没有「{cap}」这项"));
     }
@@ -214,6 +229,11 @@ pub fn parse_models(body: &Value, usd_cny: f64) -> Vec<ModelInfo> {
 /// the key typed in the form or the saved one.
 #[tauri::command]
 pub async fn loop_list_models(state: State<'_, AppState>, provider_id: String, base_url: String, protocol: String, api_key: Option<String>) -> R<Vec<ModelInfo>> {
+    list_models_impl(&state, provider_id, base_url, protocol, api_key).await
+}
+
+/// `loop_list_models` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn list_models_impl(state: &AppState, provider_id: String, base_url: String, protocol: String, api_key: Option<String>) -> R<Vec<ModelInfo>> {
     let s = state.engine.settings();
     let saved = s.providers.get(&provider_id);
     let key = api_key.filter(|k| !k.trim().is_empty()).map(|k| k.trim().to_string()).or_else(|| saved.map(|p| p.api_key.clone())).unwrap_or_default();
@@ -297,6 +317,11 @@ pub async fn refresh_loop_prices(path: &std::path::Path) -> anyhow::Result<Vec<S
 /// Whether AK/SK are set (never returns them).
 #[tauri::command]
 pub fn loop_cloud_status(state: State<'_, AppState>) -> R<Value> {
+    cloud_status_impl(&state)
+}
+
+/// `loop_cloud_status` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn cloud_status_impl(state: &AppState) -> R<Value> {
     let s = state.engine.settings();
     let ok = !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty();
     Ok(json!({ "configured": ok, "accessKey": settings::mask(&s.vmaos.access_key), "path": state.engine.paths.settings.display().to_string() }))

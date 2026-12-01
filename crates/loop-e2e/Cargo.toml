@@ -1,0 +1,20 @@
+[package]
+name = "loop-e2e"
+description = "End-to-end encryption, pairing and biometric confirmation between a Loop host and a phone (doc/MOBILE.md §6)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+loop-proto.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+rand.workspace = true
+snow = "0.10"
+ring = "0.17"
+tokio.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+[dev-dependencies]
+loop-relay = { path = "../loop-relay" }

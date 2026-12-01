@@ -1,0 +1,13 @@
+[package]
+name = "loop-proto"
+description = "Wire protocol between a Loop host (the computer), the relay and a phone, plus a small client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true

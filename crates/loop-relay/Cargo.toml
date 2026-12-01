@@ -1,0 +1,15 @@
+[package]
+name = "loop-relay"
+description = "Relay between Loop hosts and phones (doc/MOBILE.md): routes frames, keeps presence, never sees plans of its own"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+loop-proto.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true

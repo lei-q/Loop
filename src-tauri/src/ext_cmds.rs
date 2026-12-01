@@ -19,17 +19,32 @@ fn e(err: anyhow::Error) -> String {
 /// All chat skills with their switch and full text (for the cards and the detail panel).
 #[tauri::command]
 pub fn loop_skills_all(state: State<'_, AppState>) -> R<Vec<loop_core::chat::AiSkill>> {
+    skills_all_impl(&state)
+}
+
+/// `loop_skills_all` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn skills_all_impl(state: &AppState) -> R<Vec<loop_core::chat::AiSkill>> {
     Ok(loop_core::chat::ai_skills_all(&state.engine.paths.skills, true))
 }
 
 #[tauri::command]
 pub fn loop_skill_set_enabled(id: String, enabled: bool) -> R<()> {
+    skill_set_enabled_impl(id, enabled)
+}
+
+/// `loop_skill_set_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn skill_set_enabled_impl(id: String, enabled: bool) -> R<()> {
     loop_core::chat::set_skill_enabled(&id, enabled).map_err(e)
 }
 
 /// Delete one of the user's own skills. The bundled ones can only be switched off.
 #[tauri::command]
 pub fn loop_skill_delete(id: String) -> R<()> {
+    skill_delete_impl(id)
+}
+
+/// `loop_skill_delete` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn skill_delete_impl(id: String) -> R<()> {
     ins::remove_user_skill(&id).map_err(e)?;
     // Its switch goes with it; added back later it starts switched on.
     let _ = loop_core::chat::set_skill_enabled(&id, true);
@@ -73,12 +88,12 @@ pub fn loop_skill_install_cancel(token: String) {
 
 /// The model process, asked to do something about one server. A process that isn't up is fine:
 /// nothing is connected then either.
-async fn agent_call(state: &State<'_, AppState>, method: &str, params: Value) -> Result<Value> {
+async fn agent_call(state: &AppState, method: &str, params: Value) -> Result<Value> {
     use loop_core::agent::Agent as _;
     state.engine.agent.call(method, params).await
 }
 
-fn settings_path(state: &State<'_, AppState>) -> std::path::PathBuf {
+fn settings_path(state: &AppState) -> std::path::PathBuf {
     state.engine.paths.settings.clone()
 }
 
@@ -86,6 +101,11 @@ fn settings_path(state: &State<'_, AppState>) -> std::path::PathBuf {
 /// allowed for good. `harness` says whether the 对话 engine can use them at all (pi only).
 #[tauri::command]
 pub async fn loop_mcp_list(state: State<'_, AppState>) -> R<Value> {
+    mcp_list_impl(&state).await
+}
+
+/// `loop_mcp_list` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn mcp_list_impl(state: &AppState) -> R<Value> {
     let s = state.engine.settings();
     let sp = settings_path(&state);
     tokio::task::spawn_blocking(move || {
@@ -109,6 +129,11 @@ pub async fn loop_mcp_list(state: State<'_, AppState>) -> R<Value> {
 /// Pasted text → the servers it describes (nothing saved, nothing run).
 #[tauri::command]
 pub fn loop_mcp_parse(text: String) -> R<Vec<Value>> {
+    mcp_parse_impl(text)
+}
+
+/// `loop_mcp_parse` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn mcp_parse_impl(text: String) -> R<Vec<Value>> {
     mcp::parse_paste(&text).map_err(e).map(|v| v.into_iter().map(|(name, server)| json!({ "name": name, "server": server })).collect())
 }
 
@@ -134,6 +159,11 @@ pub async fn loop_mcp_save(state: State<'_, AppState>, name: String, server: mcp
 
 #[tauri::command]
 pub async fn loop_mcp_remove(state: State<'_, AppState>, name: String) -> R<()> {
+    mcp_remove_impl(&state, name).await
+}
+
+/// `loop_mcp_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn mcp_remove_impl(state: &AppState, name: String) -> R<()> {
     mcp::remove(&settings_path(&state), &name).map_err(e)?;
     let _ = agent_call(&state, "mcp_restart", json!({ "name": name })).await;
     Ok(())
@@ -141,6 +171,11 @@ pub async fn loop_mcp_remove(state: State<'_, AppState>, name: String) -> R<()> 
 
 #[tauri::command]
 pub async fn loop_mcp_set_enabled(state: State<'_, AppState>, name: String, enabled: bool) -> R<()> {
+    mcp_set_enabled_impl(&state, name, enabled).await
+}
+
+/// `loop_mcp_set_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn mcp_set_enabled_impl(state: &AppState, name: String, enabled: bool) -> R<()> {
     mcp::set_enabled(&settings_path(&state), &name, enabled).map_err(e)?;
     if !enabled {
         let _ = agent_call(&state, "mcp_restart", json!({ "name": name })).await;
@@ -151,6 +186,11 @@ pub async fn loop_mcp_set_enabled(state: State<'_, AppState>, name: String, enab
 /// `scope`: "chat" | "errand".
 #[tauri::command]
 pub async fn loop_mcp_set_scope(state: State<'_, AppState>, name: String, scope: String, on: bool) -> R<()> {
+    mcp_set_scope_impl(&state, name, scope, on).await
+}
+
+/// `loop_mcp_set_scope` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn mcp_set_scope_impl(state: &AppState, name: String, scope: String, on: bool) -> R<()> {
     let path = settings_path(&state);
     mcp::set_scope(&path, &name, &scope, on).map_err(e)?;
     // Used nowhere any more: close the connection (it reopens by itself when something needs it).
@@ -166,18 +206,33 @@ pub async fn loop_mcp_set_scope(state: State<'_, AppState>, name: String, scope:
 /// The user said yes to running a server that was saved without it.
 #[tauri::command]
 pub fn loop_mcp_approve(state: State<'_, AppState>, name: String) -> R<()> {
+    mcp_approve_impl(&state, name)
+}
+
+/// `loop_mcp_approve` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn mcp_approve_impl(state: &AppState, name: String) -> R<()> {
     mcp::approve(&settings_path(&state), &name).map_err(e)
 }
 
 /// Say how risky one tool is (`level` empty: back to what the server says).
 #[tauri::command]
 pub fn loop_mcp_set_tool_level(state: State<'_, AppState>, name: String, tool: String, level: String) -> R<()> {
+    mcp_set_tool_level_impl(&state, name, tool, level)
+}
+
+/// `loop_mcp_set_tool_level` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn mcp_set_tool_level_impl(state: &AppState, name: String, tool: String, level: String) -> R<()> {
     mcp::set_tool_level(&settings_path(&state), &name, &tool, &level).map_err(e)
 }
 
 /// Connect once and list the tools (with their levels). Only for a server the user has approved.
 #[tauri::command]
 pub async fn loop_mcp_test(state: State<'_, AppState>, name: String) -> R<Value> {
+    mcp_test_impl(&state, name).await
+}
+
+/// `loop_mcp_test` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn mcp_test_impl(state: &AppState, name: String) -> R<Value> {
     let s = state.engine.settings();
     let sp = settings_path(&state);
     let mine = mcp::list(&s).into_iter().find(|(n, _)| *n == name).map(|(_, x)| x);
@@ -196,6 +251,11 @@ pub async fn loop_mcp_test(state: State<'_, AppState>, name: String) -> R<Value>
 
 #[tauri::command]
 pub async fn loop_mcp_restart(state: State<'_, AppState>, name: String) -> R<()> {
+    mcp_restart_impl(&state, name).await
+}
+
+/// `loop_mcp_restart` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn mcp_restart_impl(state: &AppState, name: String) -> R<()> {
     agent_call(&state, "mcp_restart", json!({ "name": name })).await.map(|_| ()).map_err(e)
 }
 
@@ -204,6 +264,12 @@ pub async fn loop_mcp_restart(state: State<'_, AppState>, name: String) -> R<()>
 /// The user's answer to a card: "once" | "thread" | "always" | "deny".
 #[tauri::command]
 pub fn loop_ext_approve(state: State<'_, AppState>, id: String, decision: String) -> R<()> {
+    ext_approve_impl(&state, id, decision)
+}
+
+/// `loop_ext_approve` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+/// The first client to answer wins; the card then closes everywhere (`approval` with `closed`).
+pub fn ext_approve_impl(state: &AppState, id: String, decision: String) -> R<()> {
     if !matches!(decision.as_str(), "once" | "thread" | "always" | "deny") {
         return Err(format!("不认识的回答：{decision}"));
     }
@@ -217,16 +283,31 @@ pub fn loop_ext_approve(state: State<'_, AppState>, id: String, decision: String
 /// Take back a「始终允许」.
 #[tauri::command]
 pub fn loop_permission_remove(state: State<'_, AppState>, server: String, tool: String) -> R<()> {
+    permission_remove_impl(&state, server, tool)
+}
+
+/// `loop_permission_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn permission_remove_impl(state: &AppState, server: String, tool: String) -> R<()> {
     mcp::remove_always(&settings_path(&state), &server, &tool).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_audit_tail(state: State<'_, AppState>, n: Option<usize>) -> R<Vec<Value>> {
+    audit_tail_impl(&state, n)
+}
+
+/// `loop_audit_tail` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn audit_tail_impl(state: &AppState, n: Option<usize>) -> R<Vec<Value>> {
     mcp::audit_tail(&settings_path(&state), n.unwrap_or(100).min(500)).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_audit_clear(state: State<'_, AppState>) -> R<()> {
+    audit_clear_impl(&state)
+}
+
+/// `loop_audit_clear` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn audit_clear_impl(state: &AppState) -> R<()> {
     mcp::audit_clear(&settings_path(&state)).map_err(e)
 }
 
@@ -234,6 +315,11 @@ pub fn loop_audit_clear(state: State<'_, AppState>) -> R<()> {
 
 #[tauri::command]
 pub async fn loop_plugins_list(state: State<'_, AppState>) -> R<Vec<plug::Plugin>> {
+    plugins_list_impl(&state).await
+}
+
+/// `loop_plugins_list` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn plugins_list_impl(state: &AppState) -> R<Vec<plug::Plugin>> {
     let (s, sp) = (state.engine.settings(), settings_path(&state));
     tokio::task::spawn_blocking(move || plug::plugins(&s, &sp)).await.map_err(|x| x.to_string())
 }
@@ -246,6 +332,11 @@ pub fn loop_plugin_install_commit(token: String, overwrite: bool) -> R<plug::Plu
 
 #[tauri::command]
 pub async fn loop_plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> R<()> {
+    plugin_set_enabled_impl(&state, id, enabled).await
+}
+
+/// `loop_plugin_set_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn plugin_set_enabled_impl(state: &AppState, id: String, enabled: bool) -> R<()> {
     plug::set_enabled(&settings_path(&state), &id, enabled).map_err(e)?;
     if !enabled {
         drop_plugin_servers(&state, &id).await;
@@ -255,30 +346,50 @@ pub async fn loop_plugin_set_enabled(state: State<'_, AppState>, id: String, ena
 
 #[tauri::command]
 pub fn loop_plugin_set_chat(state: State<'_, AppState>, id: String, on: bool) -> R<()> {
+    plugin_set_chat_impl(&state, id, on)
+}
+
+/// `loop_plugin_set_chat` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn plugin_set_chat_impl(state: &AppState, id: String, on: bool) -> R<()> {
     plug::set_chat(&settings_path(&state), &id, on).map_err(e)
 }
 
 /// Use the plugin's MCP servers in tasks on the phone.
 #[tauri::command]
 pub fn loop_plugin_set_errand(state: State<'_, AppState>, id: String, on: bool) -> R<()> {
+    plugin_set_errand_impl(&state, id, on)
+}
+
+/// `loop_plugin_set_errand` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn plugin_set_errand_impl(state: &AppState, id: String, on: bool) -> R<()> {
     plug::set_errand(&settings_path(&state), &id, on).map_err(e)
 }
 
 /// The user read what the plugin runs and said yes.
 #[tauri::command]
 pub fn loop_plugin_approve(state: State<'_, AppState>, id: String) -> R<()> {
+    plugin_approve_impl(&state, id)
+}
+
+/// `loop_plugin_approve` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn plugin_approve_impl(state: &AppState, id: String) -> R<()> {
     plug::approve(&settings_path(&state), &id).map_err(e)
 }
 
 #[tauri::command]
 pub async fn loop_plugin_remove(state: State<'_, AppState>, id: String) -> R<()> {
+    plugin_remove_impl(&state, id).await
+}
+
+/// `loop_plugin_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn plugin_remove_impl(state: &AppState, id: String) -> R<()> {
     plug::remove(&settings_path(&state), &id).map_err(e)?;
     drop_plugin_servers(&state, &id).await;
     Ok(())
 }
 
 /// Servers of a plugin that went away or off are disconnected.
-async fn drop_plugin_servers(state: &State<'_, AppState>, id: &str) {
+async fn drop_plugin_servers(state: &AppState, id: &str) {
     let (s, sp) = (state.engine.settings(), settings_path(state));
     let names: Vec<String> = plug::plugins(&s, &sp).into_iter().filter(|p| p.id == id).flat_map(|p| p.mcp.into_iter().map(|m| m.name)).collect();
     for n in names {
@@ -291,6 +402,11 @@ async fn drop_plugin_servers(state: &State<'_, AppState>, id: &str) {
 /// The user's hooks, those of plugins, and the points a hook can be attached to.
 #[tauri::command]
 pub fn loop_hooks_list(state: State<'_, AppState>) -> R<Value> {
+    hooks_list_impl(&state)
+}
+
+/// `loop_hooks_list` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn hooks_list_impl(state: &AppState) -> R<Value> {
     let (s, sp) = (state.engine.settings(), settings_path(&state));
     let from_plugins: Vec<plug::HookDef> = plug::plugins(&s, &sp).into_iter().filter(|p| p.enabled).flat_map(|p| p.hooks).collect();
     Ok(json!({ "hooks": plug::hooks(&s), "pluginHooks": from_plugins, "events": plug::EVENTS, "harness": if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" } }))
@@ -304,16 +420,31 @@ pub fn loop_hook_save(state: State<'_, AppState>, hook: plug::HookDef, approve: 
 
 #[tauri::command]
 pub fn loop_hook_remove(state: State<'_, AppState>, id: String) -> R<()> {
+    hook_remove_impl(&state, id)
+}
+
+/// `loop_hook_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn hook_remove_impl(state: &AppState, id: String) -> R<()> {
     plug::remove_hook(&settings_path(&state), &id).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_hook_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> R<()> {
+    hook_set_enabled_impl(&state, id, enabled)
+}
+
+/// `loop_hook_set_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn hook_set_enabled_impl(state: &AppState, id: String, enabled: bool) -> R<()> {
     plug::set_hook_enabled(&settings_path(&state), &id, enabled).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_hook_approve(state: State<'_, AppState>, id: String) -> R<()> {
+    hook_approve_impl(&state, id)
+}
+
+/// `loop_hook_approve` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn hook_approve_impl(state: &AppState, id: String) -> R<()> {
     plug::approve_hook(&settings_path(&state), &id).map_err(e)
 }
 
