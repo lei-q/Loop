@@ -13,7 +13,8 @@ export function Phones({ ctx }: { ctx: MCtx }) {
   useEffect(() => { load(); }, [ctx.tick]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!phones) return <div className="m-center dim">…</div>;
 
-  const run = async (fn: () => Promise<unknown>) => { try { await fn(); load(); } catch (e) { ctx.toast(words(e), true); } };
+  // After a refusal too: it usually means the view was stale (someone else holds the phone now).
+  const run = async (fn: () => Promise<unknown>) => { try { await fn(); } catch (e) { ctx.toast(words(e), true); } load(); };
   return (
     <div className="m-page">
       <h3 className="m-h">手机</h3>

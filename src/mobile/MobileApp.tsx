@@ -32,7 +32,11 @@ export default function MobileApp() {
   const toast = useToast();
 
   const refreshStatus = useCallback(() => { remote.status().then(setSt).catch(() => {}); }, []);
-  useEffect(() => { refreshStatus(); return onStatus((s) => setSt((p) => (p ? { ...p, status: s } : p))); }, [refreshStatus]);
+  // Events sent while the link was down are lost (a takeover released when it dropped, say): read everything again once it is back.
+  useEffect(() => {
+    refreshStatus();
+    return onStatus((s) => { setSt((p) => (p ? { ...p, status: s } : p)); if (s.state === "online") setTick((n) => n + 1); });
+  }, [refreshStatus]);
   // The computer says something changed: every tab reads again. (Also every 15 s as a fallback.)
   useEffect(() => onChanged(() => setTick((n) => n + 1), 15000), []);
   const pick = (t: TabId) => { setTab(t); sessionStorage.setItem("m-tab", t); };
