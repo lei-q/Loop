@@ -150,7 +150,7 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 - 手机 App 本体，以及它的硬件密钥和 Face ID 对接。
 - 中继的 Loop 账号 JWT 鉴权（现在是共享 token）。
 - 页面上目前没有显示二维码对应的文本，命令行手机要复制链接；真手机直接扫图。
-- 推送本身（APNs、个推 / 极光）。TURN 服务器没有部署（视频的 STUN / TURN 地址由电脑的 `LOOP_ICE_SERVERS` 配，见 P3）。离线告警已经做到「中继判断该不该提醒」，真正送达没连着的手机要接推送通道（见下）。
+- 推送本身（APNs、个推 / 极光）。离线告警已经做到「中继判断该不该提醒」，真正送达没连着的手机要接推送通道（见下）。
 - 加密范围：命令、结果、事件内容。中继看得到的是：谁（账号、设备 id、昵称）、连哪台电脑、什么时候、多大的包、请求 id。
 - 前向保密：握手之后的消息用双方的临时密钥保护，长期密钥以后泄露也解不开旧会话（握手第一条里的少量内容，如配对时的手机名，只受电脑长期密钥保护，保护较弱）。长期密钥泄露后别人可以冒充对方，要移除后重新配对。
 - 没有对加密做第三方审计。
@@ -175,15 +175,37 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 - 除 `keyFrame` 外，每条消息都检查这部手机现在是否由这台手机持有接管锁（`may_control`），所以 抢回 立即生效。消息超过 8 KB 或不是合法 JSON 的直接丢弃。
 
 **网络**
-- 默认只用本机所在网络的地址，手机和电脑在同一个 Wi-Fi 即可。**`adb reverse` 只转发 TCP，转不了 WebRTC 的 UDP**，所以用 USB 加 `adb reverse` 的开发方式看不了画面，要靠同一个局域网。
-- 不在同一网络时在电脑上设 `LOOP_ICE_SERVERS`（逗号分隔，例：`stun:stun.example.com:3478,turn:turn.example.com:3478`）。目前只验证了这个变量的解析，没有连过任何真实的 STUN / TURN 服务器。
+- 默认只用本机所在网络的地址，手机和电脑在同一个 Wi-Fi 即可。**`adb reverse` 只转发 TCP，转不了 WebRTC 的 UDP**，所以用 USB 加 `adb reverse` 的开发方式不经 TURN 就看不了画面。
+- 不在同一网络时用 TURN。电脑上的环境变量：
+  - `LOOP_ICE_SERVERS`：逗号分隔，例 `stun:host:3478,turn:host:3478?transport=udp`。
+  - `LOOP_TURN_SECRET`：TURN 服务器的共享密钥（coturn 的 `static-auth-secret`）。不设时 `turn:` 地址会被丢掉并记一条警告，不会无凭据地提供。
+  - `LOOP_ICE_RELAY_ONLY=1`：电脑和手机都只用中转地址，用来在能直连的网络里单独验证 TURN 这条路。
+- **密钥只留在电脑上。** 电脑用它给自己和手机各生成一份临时凭据（coturn 的 REST 方式：用户名 `<过期时间>:<谁>`，密码是 `base64(HMAC-SHA1(密钥, 用户名))`，6 小时有效）。手机先调 `loop_rtc_ice`（`Allow` 级）拿到服务器列表和凭据，再用它们建 `RTCPeerConnection`，所以手机里从来没有长期密钥，泄漏的凭据自己会过期。
+
+**部署：中继和 TURN（2026-12-01，阿里云 ECS 8.159.138.163，cn-shanghai，Ubuntu 24.04）**
+- **TURN**：`coturn` 4.6.1，配置 `/etc/turnserver.conf`（不入库，密钥在里面）。要点：
+  - `use-auth-secret` 加 `static-auth-secret`；`external-ip=<公网>/<内网>`（这台机器是一对一 NAT）；`listening-ip` 和 `relay-ip` 都绑内网地址，不绑 Docker 网桥和回环。
+  - 转发端口固定 `49152-49251`；`no-tcp-relay`、`no-multicast-peers`、`no-loopback-peers`、`no-tls`、`no-dtls`、`no-cli`；`total-quota=60`、`user-quota=6`、`max-bps=1500000`（每个会话约 12 Mbit/s）。
+  - `denied-peer-ip` 屏蔽 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16`、`224+`：转发不到这台机器上的 Docker 容器和内网。
+- **中继**：`loop-relay` 编译后放在 `/usr/local/bin`，systemd 单元 `loop-relay.service`（专用的 `looprelay` 用户、`NoNewPrivileges`、`ProtectSystem=strict`、`MemoryMax=256M`），监听 `0.0.0.0:7878`，口令在 `/etc/loop-relay.env`（权限 600）。
+- **安全组入方向**（0.0.0.0/0）：UDP 3478、TCP 3478、UDP 49152/49251、TCP 7878。主机防火墙本来就是关的，不用动。
+- **本机保存**：`~/.loop/turn-secret`、`~/.loop/relay-token`（都是 600）。
+- 服务器上没有 rustup 能用的目标，也下不动 musl 工具链，所以中继是在服务器上用 apt 装的 `rustc-1.97` 编译的。
+- 用法（电脑端）：`LOOP_RELAY_URL=ws://8.159.138.163:7878 LOOP_RELAY_TOKEN=<口令> LOOP_RELAY_ACCOUNT=<账号> LOOP_ICE_SERVERS=stun:8.159.138.163:3478,turn:8.159.138.163:3478?transport=udp LOOP_TURN_SECRET=<密钥>`。
+- **已知的缺口**：中继现在是明文 `ws://`，口令在网上明文传。配对之后的命令、结果、画面是端到端加密的，看不懂也解不开，但拿到口令的人可以冒用电脑 id 把它顶下线。要杜绝需要域名加 TLS，没做。
 
 **已验证**（自动测试）：`loop-rtc` 的单元测试和回环测试，用真的 WebRTC 观看端对接 `RtcHost`——参数集先于画面、输入按接管锁放行、落后后在关键帧重新同步且不断开、同一屏幕只保留一个视图、坏 offer 不留残余；`dispatch` 里 `loop_rtc_open` 为 `Confirm`。
 
 **已验证**（真机）：OPPO PFTM20（Android 14，WebView 117）与电脑在同一个 Wi-Fi，看到本机 USB 手机的实时画面；先接管再看，画面上点「消息」页签、「返回」键都生效；关闭后电脑端连接状态变为 closed。
 
+**已验证**（TURN，2026-12-01）：
+- 用 `turnutils_uclient` 在服务器上测：错密码被拒，过期的凭据被拒，用真实密钥生成的凭据能建立分配并转发（发 4 收 4，0 丢包）。
+- 外部可达：从这台电脑测，UDP 3478 有应答（服务器看到的是我们的公网地址），TCP 3478 和 7878 能连。
+- 真机：电脑和手机都设为只用中转（`LOOP_ICE_RELAY_ONLY=1`），OPPO 看到「Lay iPhone」的画面，先接管再看，点「消息」页签和「返回」都生效。服务器上抓包看到电脑和手机各自的端口与 3478 之间的收发（进 1156 字节、出 1154 字节），也就是数据经 TURN 转发，没有走直连。
+
 **没验证的**
-- 局域网外：没连过 STUN / TURN，P2P 打通率和走 TURN 的延迟未知。
+- 真正的局域网外：手机没有 SIM（`gsm.sim.state` 为 `ABSENT`），电脑和手机又在同一个 Wi-Fi 和同一个公网出口，所以**没有在手机走蜂窝网络、两边在不同 NAT 之后的情况下测过**。上面的 TURN 验证用的是「两边都只用中转」，证明了中转路径能用，但没有证明跨 NAT 的 STUN 直连打通率。
+- 配对和命令经**公网中继**没有用真手机测：真机测试时电脑和手机仍用本机的中继（`adb reverse`），只用一台模拟的电脑连过公网中继，确认口令错被拒、口令对能加入。
 - 生物识别：手机壳的确认签名仍是软件密钥，「看画面」现在不会弹出指纹或面容（属 P4）。
 - 延迟和帧率没有量化，只看了截图。
 - 云机（vmaos）和多部手机同时看没试；只在 OPPO 的 WebView 上试过，iOS 没有。
