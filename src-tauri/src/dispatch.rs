@@ -112,6 +112,9 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_takeover", Allow, |h, who, a { phone_id: String, take: bool }| c::takeover_impl(&h, a.phone_id, a.take, &who)),
         cmd!("loop_takeover_steal", Allow, |h, who, a { phone_id: String }| c::takeover_steal_impl(&h, a.phone_id, &who)),
         cmd!("loop_takeover_holders", Allow, |h| c::takeover_holders_impl(&h)),
+        // 看画面: the offer goes in, the answer comes out; video and touch then go peer to peer. A phone confirms first.
+        cmd!("loop_rtc_open", Confirm, |h, who, a { phone_id: String, offer: String }| crate::live::open_impl(&h, a.phone_id, a.offer, &who).await),
+        cmd!("loop_rtc_close", Allow, |h, who, _a {}| crate::live::close_impl(&h, &who)),
         cmd!("loop_takeover_state", Allow, |h| c::takeover_state_impl(&h)),
         // 对话
         cmd!("loop_threads", Allow, |h| c::threads_impl(&h)),
@@ -443,6 +446,12 @@ mod tests {
         for n in ["loop_takeover", "loop_takeover_steal", "loop_takeover_holders", "loop_takeover_state"] {
             assert_eq!(level(n), Remote::Allow, "{n}");
         }
+    }
+
+    #[test]
+    fn watching_a_phone_needs_a_biometric_check_and_stopping_does_not() {
+        assert_eq!(level("loop_rtc_open"), Remote::Confirm);
+        assert_eq!(level("loop_rtc_close"), Remote::Allow);
     }
 
     #[test]

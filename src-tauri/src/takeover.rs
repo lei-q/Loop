@@ -131,11 +131,13 @@ pub fn set(engine: &Engine, phone: &str, who: &Client, take: bool, force: bool) 
 /// A phone's screen went away (its connection ended, or it was forgotten): what it held goes back to Loop.
 /// Unlike handing back by hand, this leaves the 「需要你」 items on those phones open: nobody handled them.
 pub fn drop_client(engine: &Engine, client_id: &str) {
+    engine.rtc.close(client_id);
     back_to_loop(engine, engine.holders.release_all(client_id));
 }
 
 /// The link to the phones is down: a phone cannot use what it holds, nor hand it back.
 pub fn drop_remote(engine: &Engine) {
+    engine.rtc.close_all();
     back_to_loop(engine, engine.holders.release_remote());
 }
 

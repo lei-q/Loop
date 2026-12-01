@@ -7,6 +7,7 @@ mod dispatch;
 mod engine;
 mod errand_cmds;
 mod ext_cmds;
+mod live;
 mod loop_cmds;
 mod memory_cmds;
 mod settings_cmds;

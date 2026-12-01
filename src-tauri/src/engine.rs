@@ -208,6 +208,8 @@ pub struct Engine {
     pub holders: crate::takeover::Holders,
     /// Questions waiting for the user (a tool wants to write or run something), by id.
     pub approvals: Approvals,
+    /// Phones watching a phone's screen, one live view each (`live.rs`).
+    pub rtc: Arc<loop_rtc::RtcHost>,
 }
 
 /// Where the answer goes for each question the model process asked and is waiting on.
@@ -253,7 +255,7 @@ impl Engine {
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default() });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_servers()) });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");

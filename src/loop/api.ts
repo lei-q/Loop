@@ -344,6 +344,9 @@ export const loop = {
   /** 抢回: take a phone another screen (your phone, or this computer) is holding. */
   takeoverSteal: (phoneId: string) => invoke("loop_takeover_steal", { phoneId }),
   takeoverHolders: () => invoke<TakeoverHolder[]>("loop_takeover_holders"),
+  /** 看画面 (a paired phone only): send a WebRTC offer, get the answer. Video and touch then go peer to peer. */
+  rtcOpen: (phoneId: string, offer: string) => invoke<string>("loop_rtc_open", { phoneId, offer }),
+  rtcClose: () => invoke("loop_rtc_close"),
   // 手机配对 (computer only; a phone cannot call these)
   mobileStatus: () => invoke<MobileStatus>("loop_mobile_status"),
   pairStart: () => invoke<PairOffer>("loop_pair_start"),
