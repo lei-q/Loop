@@ -78,12 +78,17 @@ fn wants_confirmation(err: &str) -> bool {
     err.starts_with("confirm-required:")
 }
 
+/// The runtime the connection runs on. Called from an async command (just paired) we are already on one, and
+/// blocking inside it would panic. Called from `setup` (the app starting with a saved pairing) we are on the
+/// main thread with none: use Tauri's own.
+fn runtime() -> tokio::runtime::Handle {
+    tokio::runtime::Handle::try_current().unwrap_or_else(|_| tauri::async_runtime::block_on(async { tokio::runtime::Handle::current() }))
+}
+
 /// Start (or restart) the connection for a saved pairing and pass its events to the UI.
 fn start(app: &AppHandle, shared: &Arc<Shared>, saved: &Saved) -> Result<(), String> {
     let signer = Arc::new(saved.state.soft_signer()?);
-    // `setup` runs on the main thread, which has no Tokio runtime: start the connection on Tauri's own.
-    let rt = tauri::async_runtime::block_on(async { tokio::runtime::Handle::current() });
-    let (phone, mut rx) = Phone::spawn_on(&rt, saved.state.clone(), saved.token.clone(), signer);
+    let (phone, mut rx) = Phone::spawn_on(&runtime(), saved.state.clone(), saved.token.clone(), signer);
     shared.inner.lock().unwrap().phone = Some(phone);
     let (app, shared) = (app.clone(), shared.clone());
     tauri::async_runtime::spawn(async move {
@@ -174,6 +179,21 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Both ways the connection gets started: just paired (inside an async command, a runtime is running) and at launch
+    // with a saved pairing (the main thread, none is). The first one panicked once and left the phone stuck on 「等你点允许」.
+    #[tokio::test]
+    async fn the_runtime_can_be_found_from_inside_an_async_command() {
+        let h = runtime();
+        assert_eq!(h.spawn(async { 7 }).await.unwrap(), 7);
+    }
+
+    #[test]
+    fn the_runtime_can_be_found_from_a_thread_with_none() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let h = runtime();
+        assert_eq!(tauri::async_runtime::block_on(async move { h.spawn(async { 7 }).await.unwrap() }), 7);
+    }
 
     #[test]
     fn only_the_computers_confirmation_demand_triggers_a_signed_retry() {

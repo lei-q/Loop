@@ -88,3 +88,14 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 /* tool approval */
 .m-sheet { position: fixed; left: 8px; right: 8px; bottom: calc(66px + env(safe-area-inset-bottom)); z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 16px; padding: 14px; box-shadow: 0 10px 40px rgba(0,0,0,.35); }
 .m-args { margin: 8px 0 0; padding: 8px 10px; max-height: 120px; overflow: auto; border-radius: 10px; background: var(--panel2); font: 12px var(--mono); white-space: pre-wrap; word-break: break-all; }
+
+/* Scanning the pairing code: the camera picture fills the screen, our controls sit on top of it. */
+.m-scan { position: fixed; inset: 0; background: #000; z-index: 30; }
+.m-scan-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.m-scan-ui { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 40px 20px 28px; pointer-events: none; }
+.m-scan-ui > * { pointer-events: auto; }
+.m-scan-hint { margin: 0; padding: 10px 16px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; text-align: center; line-height: 1.5; max-width: 90%; }
+.m-scan-hint span { font-size: 12.5px; opacity: .8; }
+.m-manual { margin-top: 18px; color: var(--fg2); }
+.m-manual summary { cursor: pointer; padding: 8px 0; font-size: 13.5px; }
+.m-manual .m-btn { width: 100%; margin-top: 12px; }

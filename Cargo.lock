@@ -2811,6 +2811,7 @@ dependencies = [
  "base64 0.23.1",
  "loop-proto",
  "loop-relay",
+ "qrcode",
  "rand 0.9.5",
  "ring",
  "serde",

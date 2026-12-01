@@ -14,6 +14,7 @@ rand.workspace = true
 snow = "0.10"
 ring = "0.17"
 tokio.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
 loop-relay = { path = "../loop-relay" }

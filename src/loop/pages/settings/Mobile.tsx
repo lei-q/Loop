@@ -65,7 +65,7 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
         <h4 className="h4">配对新手机</h4>
         {offer ? (
           <>
-            <div className="rc-qr" dangerouslySetInnerHTML={{ __html: offer.svg }} />
+            <div className="rc-qr" style={{ width: 300, height: 300 }} dangerouslySetInnerHTML={{ __html: offer.svg }} />
             <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, margin: "8px 0" }}>用手机上的 Loop 扫这个码。只能用一次，5 分钟内有效；别人拍到也没用，因为还要你在这里点「允许」。</div>
             <div className="row2" style={{ marginBottom: 8 }}>
               <input readOnly value={offer.link} onFocus={(e) => e.currentTarget.select()} style={{ flex: 1, fontSize: 11.5 }} aria-label="配对链接" />
