@@ -404,8 +404,10 @@ jobs:
         run: ../node_modules/.bin/tauri android build --target aarch64 --apk --config "$RUNNER_TEMP/version.json"
 
       # `tauri ios init` writes the Xcode project (mobile/src-tauri/gen/apple); it is not kept in the
-      # repository. With the certificate and profile the IPA is signed and exported; without them it is
-      # built unsigned (--no-sign) so a fork or a first run still gets a file.
+      # repository. It runs through `pnpm tauri` (mobile/package.json) because the project's build
+      # phase repeats that command from gen/apple, and called as a bare binary the CLI writes a phase
+      # that cannot find itself. With the certificate and profile the IPA is signed and exported;
+      # without them it is built unsigned (--no-sign) so a fork or a first run still gets a file.
       - name: Build IPA
         if: matrix.platform == 'ios'
         working-directory: mobile
@@ -420,15 +422,14 @@ jobs:
           for k in IOS_CERTIFICATE IOS_CERTIFICATE_PASSWORD IOS_MOBILE_PROVISION APPLE_DEVELOPMENT_TEAM; do
             [ -n "${!k}" ] || unset "$k"
           done
-          tauri=../node_modules/.bin/tauri
-          "$tauri" ios init --ci
+          pnpm tauri ios init --ci
           args=(--target aarch64 --config "$RUNNER_TEMP/version.json" --build-number "$GITHUB_RUN_NUMBER")
           if [ -n "${IOS_CERTIFICATE:-}" ] && [ -n "${IOS_MOBILE_PROVISION:-}" ]; then
-            "$tauri" ios build "${args[@]}" --export-method "${EXPORT_METHOD:-release-testing}"
+            pnpm tauri ios build "${args[@]}" --export-method "${EXPORT_METHOD:-release-testing}"
             echo "IOS_SIGNED=true" >> "$GITHUB_ENV"
           else
             echo "::warning::No iOS certificate: building an unsigned IPA (install it with AltStore or Sideloadly)"
-            "$tauri" ios build "${args[@]}" --no-sign
+            pnpm tauri ios build "${args[@]}" --no-sign
           fi
 
       - name: Collect

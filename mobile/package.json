@@ -1,0 +1,10 @@
+{
+  "name": "loop-mobile",
+  "private": true,
+  "description": "Forwards to the repository root so the Tauri CLI can run from mobile/: Xcode's build phase calls `pnpm tauri ...` from mobile/src-tauri/gen/apple, and the CLI must find mobile/src-tauri there, not the desktop app's.",
+  "scripts": {
+    "tauri": "../node_modules/.bin/tauri",
+    "dev": "pnpm --dir .. dev",
+    "build": "pnpm --dir .. build"
+  }
+}
