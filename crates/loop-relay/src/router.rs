@@ -5,7 +5,8 @@ use loop_proto::{Frame, Kind, Peer, Role};
 use std::collections::HashMap;
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 
-/// Frames queued for one connection. A peer that falls this far behind is dropped, not waited for.
+/// Frames queued for one connection. A peer that falls this far behind is cut off, never skipped: a
+/// lost sealed frame leaves a gap in the receiver's session counter and every later frame fails.
 pub const QUEUE: usize = 1024;
 /// Requests waiting for a host's answer, per account.
 const MAX_PENDING: usize = 4096;
@@ -77,12 +78,27 @@ pub struct Router {
     next_epoch: u64,
 }
 
+/// What happened to a frame offered to a connection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Push {
+    Sent,
+    /// The connection is ending.
+    Closed,
+    /// Its queue is full: it is hopelessly behind and the frame was not queued.
+    Behind,
+}
+
+fn try_push(c: &Conn, f: Frame) -> Push {
+    match c.tx.try_send(f) {
+        Ok(()) => Push::Sent,
+        Err(TrySendError::Full(_)) => Push::Behind,
+        Err(TrySendError::Closed(_)) => Push::Closed,
+    }
+}
+
 /// Queue a frame for a connection. `false` = it is gone or hopelessly behind.
 fn push(c: &Conn, f: Frame) -> bool {
-    match c.tx.try_send(f) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) | Err(TrySendError::Closed(_)) => false,
-    }
+    try_push(c, f) == Push::Sent
 }
 
 impl Router {
@@ -152,16 +168,34 @@ impl Router {
                 if a.devices.get(&s.id).map(|c| c.epoch) != Some(s.epoch) {
                     return;
                 }
-                a.devices.remove(&s.id);
-                a.pending.retain(|_, device| *device != s.id);
-                for h in a.hosts.values() {
-                    push(h, Frame::Gone { device: s.id.clone() });
-                }
+                Self::forget_device(a, &s.id);
             }
         }
         if a.hosts.is_empty() && a.devices.is_empty() && a.offline.is_empty() {
             self.accounts.remove(&s.account);
         }
+    }
+
+    /// A device is gone (it left, or was cut off): requests waiting on it are void and the hosts are
+    /// told, so they end its session.
+    fn forget_device(a: &mut Acct, id: &str) {
+        a.devices.remove(id);
+        a.pending.retain(|_, device| device.as_str() != id);
+        for h in a.hosts.values() {
+            push(h, Frame::Gone { device: id.to_string() });
+        }
+    }
+
+    /// Close a phone's connection because a sealed frame for it, or from it, could not be queued.
+    /// Skipping the frame would break its session for good; closing makes it reconnect and start
+    /// a new one.
+    fn cut_device(&mut self, account: &str, id: &str) {
+        let Some(a) = self.accounts.get_mut(account) else { return };
+        if !a.devices.contains_key(id) {
+            return;
+        }
+        log::warn!("cutting {id} off: a connection too far behind to keep its session in order");
+        Self::forget_device(a, id);
     }
 
     /// Computers that have been offline long enough, with work about to be missed, and have not
@@ -202,6 +236,16 @@ impl Router {
     /// Route a frame from a joined connection. `Err` = refused; the caller tells the sender and
     /// closes the connection. The relay reads only the envelope: `kind`, `id`, `host`, `to`.
     pub fn route(&mut self, s: &Session, f: Frame) -> Result<(), String> {
+        let mut cut = vec![];
+        let r = self.route_frame(s, f, &mut cut);
+        for id in cut {
+            self.cut_device(&s.account, &id);
+        }
+        r
+    }
+
+    /// `cut` collects the phones to close once the routing is done.
+    fn route_frame(&mut self, s: &Session, f: Frame, cut: &mut Vec<String>) -> Result<(), String> {
         let Some(a) = self.accounts.get_mut(&s.account) else { return Err("not joined".into()) };
         // A host says when it next has work (kept for the offline alert; not forwarded).
         if let (Role::Host, Frame::Status { next_task_at }) = (s.role, &f) {
@@ -232,13 +276,20 @@ impl Router {
                 let from = a.devices.get(&s.id).map(|c| c.peer.clone()).ok_or("not joined")?;
                 // `from` is whoever this connection really is, whatever the frame says.
                 let out = Frame::Sealed { kind, id: id.clone(), host: host.clone(), from: Some(from), to: None, body };
-                let delivered = a.hosts.get(&host).map(|h| push(h, out)).unwrap_or(false);
-                if delivered {
+                let sent = a.hosts.get(&host).map(|h| try_push(h, out));
+                if sent == Some(Push::Sent) {
                     if tracked {
                         a.pending.insert(key, s.id.clone());
                     }
-                } else if let Some(d) = a.devices.get(&s.id) {
-                    push(d, Frame::nack(id, "host-offline"));
+                } else {
+                    if let Some(d) = a.devices.get(&s.id) {
+                        push(d, Frame::nack(id, "host-offline"));
+                    }
+                    // A request the host never got used up a number in this phone's session: the host would
+                    // refuse everything after it. Start over.
+                    if tracked && sent == Some(Push::Behind) {
+                        cut.push(s.id.clone());
+                    }
                 }
                 Ok(())
             }
@@ -246,7 +297,10 @@ impl Router {
             (Role::Host, Kind::Res) => {
                 if let Some(device) = a.pending.remove(&(s.id.clone(), id.clone())) {
                     if let Some(d) = a.devices.get(&device) {
-                        push(d, Frame::Sealed { kind, id, host: s.id.clone(), from: None, to: Some(device), body });
+                        let f = Frame::Sealed { kind, id, host: s.id.clone(), from: None, to: Some(device.clone()), body };
+                        if try_push(d, f) == Push::Behind {
+                            cut.push(device);
+                        }
                     }
                 }
                 Ok(()) // an answer nobody waits for (the device left) is dropped
@@ -255,7 +309,11 @@ impl Router {
             (Role::Host, Kind::Hs2 | Kind::Evt) => {
                 let Some(to) = to else { return Err("hs2 and evt must name a device".into()) };
                 if let Some(d) = a.devices.get(&to) {
-                    push(d, Frame::Sealed { kind, id, host: s.id.clone(), from: None, to: Some(to), body });
+                    let f = Frame::Sealed { kind, id, host: s.id.clone(), from: None, to: Some(to.clone()), body };
+                    // Events and answers carry a number in the phone's session: one lost frame breaks every later one.
+                    if try_push(d, f) == Push::Behind && kind == Kind::Evt {
+                        cut.push(to);
+                    }
                 }
                 Ok(())
             }
@@ -267,7 +325,7 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::sync::mpsc::{Receiver, channel};
+    use tokio::sync::mpsc::{Receiver, channel, error::TryRecvError};
 
     fn peer(id: &str) -> Peer {
         Peer { id: id.into(), name: format!("name-{id}") }
@@ -449,6 +507,45 @@ mod tests {
         let d2 = r2.join("a", Role::Device, peer("phone"), dtx2);
         r2.route(&d2, sealed(Kind::Req, "9", "slow", None)).unwrap();
         assert_eq!(drain(&mut drx2), vec![Frame::nack("9", "host-offline")]);
+    }
+
+    #[test]
+    fn a_phone_that_falls_behind_is_cut_off_instead_of_skipping_frames() {
+        let mut r = Router::new();
+        let (htx, mut hrx) = conn();
+        let (dtx, mut drx) = channel(2);
+        let h = r.join("a", Role::Host, peer("mac"), htx);
+        r.join("a", Role::Device, peer("phone"), dtx);
+        drain(&mut hrx);
+        for i in 0..5 {
+            r.route(&h, sealed(Kind::Evt, &i.to_string(), "mac", Some("phone"))).unwrap();
+        }
+        // It got the first two, in order, nothing after: its session is valid up to there.
+        let ids: Vec<String> = drain(&mut drx).into_iter().map(|f| match f { Frame::Sealed { id, .. } => id, other => panic!("{other:?}") }).collect();
+        assert_eq!(ids, vec!["0", "1"]);
+        assert!(matches!(drx.try_recv(), Err(TryRecvError::Disconnected)), "its connection was closed");
+        // The computer is told once, so it drops that session.
+        assert_eq!(drain(&mut hrx), vec![Frame::Gone { device: "phone".into() }]);
+        // Coming back is a fresh join, not a replacement.
+        let (dtx2, mut drx2) = conn();
+        r.join("a", Role::Device, peer("phone"), dtx2);
+        assert!(drain(&mut drx2).is_empty());
+    }
+
+    #[test]
+    fn a_request_a_stuck_host_never_got_cuts_the_phone_off_but_a_lost_handshake_does_not() {
+        let mut r = Router::new();
+        let (full, _keep) = channel(1);
+        r.join("a", Role::Host, peer("slow"), full.clone());
+        full.try_send(Frame::error("fill")).unwrap();
+        let (dtx, mut drx) = conn();
+        let d = r.join("a", Role::Device, peer("phone"), dtx);
+        r.route(&d, sealed(Kind::Hs1, "h", "slow", None)).unwrap();
+        assert_eq!(drain(&mut drx), vec![Frame::nack("h", "host-offline")]);
+        assert!(matches!(drx.try_recv(), Err(TryRecvError::Empty)), "a handshake can simply be retried");
+        r.route(&d, sealed(Kind::Req, "9", "slow", None)).unwrap();
+        assert_eq!(drain(&mut drx), vec![Frame::nack("9", "host-offline")]);
+        assert!(matches!(drx.try_recv(), Err(TryRecvError::Disconnected)), "the request used a number in its session");
     }
 
     fn status(next: Option<i64>) -> Frame {
