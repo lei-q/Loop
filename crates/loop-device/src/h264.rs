@@ -86,6 +86,13 @@ fn skip_scaling_list(b: &mut Bits, size: usize) -> Option<()> {
     Some(())
 }
 
+/// The `profile-level-id` (six hex digits: profile_idc, constraint flags, level_idc) of the first
+/// SPS in an Annex-B config packet, as SDP wants it in `a=fmtp`.
+pub fn profile_level_id(annexb: &[u8]) -> Option<String> {
+    let nal = nals(annexb).into_iter().find(|n| n.len() >= 4 && n[0] & 0x1f == 7)?;
+    Some(format!("{:02x}{:02x}{:02x}", nal[1], nal[2], nal[3]))
+}
+
 /// Return (width, height) from the first SPS in an Annex-B config packet.
 pub fn sps_size(annexb: &[u8]) -> Option<(u32, u32)> {
     let nal = nals(annexb).into_iter().find(|n| !n.is_empty() && n[0] & 0x1f == 7)?;
@@ -170,5 +177,18 @@ mod tests {
             0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x00, 0x20, 0xf1, 0x83, 0x24, 0x80,
         ];
         assert_eq!(sps_size(&baseline_1280x720), Some((1280, 720)));
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn the_profile_level_id_is_the_three_bytes_after_the_nal_header() {
+        let high = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x32, 0xac, 0xd9, 0x40];
+        assert_eq!(profile_level_id(&high).as_deref(), Some("640032"));
+        // A config packet with PPS first and no SPS has none.
+        assert_eq!(profile_level_id(&[0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80]), None);
     }
 }

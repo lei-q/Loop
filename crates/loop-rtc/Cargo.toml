@@ -1,0 +1,18 @@
+[package]
+name = "loop-rtc"
+description = "A phone's live screen over WebRTC, straight from scrcpy's H.264 (doc/MOBILE.md P3)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+loop-device.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait = "0.1"
+bytes = "1"
+webrtc = "0.21.2"
+rtc = { version = "0.21.2", default-features = false }
