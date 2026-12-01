@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Scanning the pairing QR code (the page asks through getUserMedia). -->
+	<key>NSCameraUsageDescription</key>
+	<string>扫描电脑上 Loop 显示的配对二维码</string>
+	<!-- On the same Wi-Fi the live screen goes straight to the computer; iOS asks before an app talks to the local network. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>手机和电脑在同一个 Wi-Fi 时，画面直接走局域网，不经过中转服务器</string>
+</dict>
+</plist>

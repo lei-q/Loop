@@ -1,4 +1,5 @@
-# Tests on every push / pull request: Rust core (macOS + Windows), model process, frontend.
+# On every push / pull request: Rust core (macOS + Windows) and the desktop shell compiling, model process,
+# frontend, and the phone app (an Android debug APK, and the iOS target compiling). Installers are built by release.yml.
 name: CI
 
 on:
@@ -21,15 +22,14 @@ jobs:
       fail-fast: false
       matrix:
         # Hosted runners by default. The repository variable LOOP_RUNNERS (comma list, see
-        # release.yml) moves macOS ("mac") and/or Windows ("win") to our own machines: use that when
-        # hosted runners are refused for this private repo ("recent account payments have failed or
-        # your spending limit needs to be increased").
+        # release.yml) moves macOS ("mac") and/or Windows ("win") to our own machines. Pull requests
+        # from forks never get them: this repository is public, and a fork's code must not run there.
         include:
           - name: macOS
             runner: macos-latest
           - name: Windows
             runner: windows-latest
-    runs-on: ${{ (matrix.name == 'macOS' && contains(vars.LOOP_RUNNERS, 'mac')) && fromJSON('["self-hosted","macOS","loop-mac"]') || (matrix.name == 'Windows' && contains(vars.LOOP_RUNNERS, 'win')) && fromJSON('["self-hosted","Windows","loop-win"]') || matrix.runner }}
+    runs-on: ${{ (matrix.name == 'macOS' && contains(vars.LOOP_RUNNERS, 'mac') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","macOS","loop-mac"]') || (matrix.name == 'Windows' && contains(vars.LOOP_RUNNERS, 'win') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","Windows","loop-win"]') || matrix.runner }}
     steps:
       # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
       # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
@@ -59,13 +59,24 @@ jobs:
           "$git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The desktop shell (echo-hand) needs the bundled frontend and sidecar; it is built in release.yml.
       - run: cargo test --workspace --exclude echo-hand
+      # The desktop shell (echo-hand) is left out of the tests: it needs the bundled frontend and the
+      # model-process sidecar. Compile it against stand-ins (release.yml builds the real ones) so a
+      # change that breaks it shows up here and not on the next tag.
+      - name: Desktop shell compiles
+        shell: bash
+        run: |
+          triple=$(rustc -vV | sed -n 's/host: //p')
+          ext=""; case "$triple" in *-windows-*) ext=".exe" ;; esac
+          mkdir -p dist src-tauri/binaries
+          echo '<!doctype html>' > dist/index.html
+          : > "src-tauri/binaries/loop-agent-$triple$ext"
+          cargo check -p echo-hand
 
   agent:
     name: Model process
-    # Our own Mac when LOOP_RUNNERS has "mac" (hosted ubuntu is refused while billing is blocked).
-    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
+    # Our own Mac when LOOP_RUNNERS has "mac" (never for a fork's pull request); otherwise hosted ubuntu.
+    runs-on: ${{ (contains(vars.LOOP_RUNNERS, 'mac') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: agent
@@ -95,7 +106,7 @@ jobs:
 
   frontend:
     name: Frontend
-    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (contains(vars.LOOP_RUNNERS, 'mac') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
     steps:
       # Own Mac: fetch over SSH (see the rust job). Outside the job's default working directory,
       # which does not exist before the checkout.
@@ -125,3 +136,30 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+
+  # The phone app, on hosted runners: the Android and Xcode toolchains come from .github/actions/mobile-env.
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/mobile-env
+        with:
+          platform: android
+      # A debug build is signed with the debug key, so it needs no secrets. release.yml signs the real one.
+      - name: Build APK
+        working-directory: mobile
+        run: ../node_modules/.bin/tauri android build --debug --apk --target aarch64
+
+  ios:
+    name: iOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/mobile-env
+        with:
+          platform: ios
+      # Compiling the Rust side for iPhone and iPad is the part that breaks; the Xcode project and the
+      # IPA are built in release.yml.
+      - name: Rust compiles for iOS
+        run: cargo check -p loop-mobile --lib --target aarch64-apple-ios

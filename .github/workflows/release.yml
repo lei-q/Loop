@@ -1,25 +1,39 @@
-# Installers for macOS and Windows, each for Apple silicon / ARM64 and Intel / x64.
-#   - Push a tag like v0.1.0 → builds all four and publishes a draft GitHub Release.
-#   - Run manually (Actions → Release → Run workflow) → builds all four as downloadable artifacts.
+# Everything Loop ships, built when a tag like v0.1.0 is pushed:
+#   desktop  macOS (Apple silicon and Intel), Windows x64, Windows arm64
+#   phone    Android (arm64 APK), iOS and iPadOS (one IPA for iPhone and iPad)
+#   - Push a tag like v0.1.0 → builds all of it and publishes the GitHub Release.
+#   - Run manually (Actions → Release → Run workflow) → builds the same as downloadable artifacts;
+#     the "platforms" box narrows it, e.g. "Android,iOS".
 #
-# Signing is optional. Without secrets the mac app is ad-hoc signed (first launch: right-click → Open)
-# and the Windows installer is unsigned (SmartScreen warns). Add these repository secrets to sign:
+# Signing is optional, except the Android release key. Without secrets the mac app is ad-hoc signed
+# (first launch: right-click → Open), the Windows installer is unsigned (SmartScreen warns) and the iOS
+# IPA is unsigned (install it with AltStore or Sideloadly, which sign it again). Add these repository
+# secrets to sign:
 #   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
 #   APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID   → signed + notarized .dmg
+#   IOS_CERTIFICATE (base64 .p12), IOS_CERTIFICATE_PASSWORD, IOS_MOBILE_PROVISION (base64 profile),
+#   APPLE_TEAM_ID   → signed IPA. The repository variable LOOP_IOS_EXPORT_METHOD picks how it is
+#     exported: release-testing (default), app-store-connect or debugging.
+#   ANDROID_KEYSTORE_BASE64 (base64 .jks), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+#   ANDROID_KEY_PASSWORD   → the release APK. A tag build FAILS without them: an APK signed with
+#     another key cannot be installed over the one people already have. A manual run without them
+#     signs with a throwaway key.
 #
-# In-app updates (see src-tauri/src/updates.rs):
+# In-app updates of the desktop app (see src-tauri/src/updates.rs):
 #   TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD, empty if none) → signs the update packages; without it
 #     the installers are still built, but no update packages / latest.json.
 #   RELEASES_TOKEN → a token that can write to the public repo lei-q/loop-releases, where a tag
-#     publishes the installers, update packages and latest.json (the source repo stays private).
+#     publishes the installers, update packages and latest.json (installed apps look there).
 #     Each build machine hands its own files straight to that release (gh release upload); the
 #     publishing job pulls them back, adds latest.json and the notes. Actions artifacts are only
 #     the fallback without a token — GitHub refuses them once the account's storage is full.
 #   Gitee: scripts/gitee-sync.sh <tag> on the self-hosted Mac copies the release to
 #   callfans/loop-releases (Gitee's own pipeline never gets its token).
+#   The phone apps are not part of the updater: they ride on the same release page only.
 #
 # Which platforms: repository variable LOOP_RELEASE_PLATFORMS, a comma list of matrix names
-# ("macOS", "Windows x64", "Windows arm64"); unset = all.
+# ("macOS", "Windows x64", "Windows arm64", "Android", "iOS"); unset = all. A manual run's
+# "platforms" box wins over it.
 #
 # Where it runs: repository variable LOOP_RUNNERS, a comma list of our own machines to use.
 #   unset  → every job on GitHub's hosted runners (macos-latest, windows-latest, ubuntu-latest).
@@ -29,15 +43,21 @@
 #            loop-mac).
 #   "win"  → both Windows jobs on our own Windows PC (labels self-hosted, Windows, loop-win; set
 #            up with scripts/windows-runner-setup.ps1).
-#   "mac,win" → both. Use these when hosted runners are refused (private repo, Actions quota used
-#            up / billing blocked: "The job was not started because recent account payments have
-#            failed or your spending limit needs to be increased").
+#   "mac,win" → both. Use these when hosted runners are refused (Actions quota used up / billing
+#            blocked: "The job was not started because recent account payments have failed or your
+#            spending limit needs to be increased").
+#   Android and iOS always run on hosted runners (ubuntu-latest, macos-latest).
 name: Release
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'Only these (comma list: macOS, Windows x64, Windows arm64, Android, iOS); empty = LOOP_RELEASE_PLATFORMS, else all'
+        required: false
+        default: ''
 
 concurrency:
   group: release-${{ github.ref }}
@@ -53,11 +73,12 @@ jobs:
     runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      mobile: ${{ steps.m.outputs.mobile }}
       artifacts: ${{ steps.m.outputs.artifacts }}
     steps:
       - id: m
         env:
-          ONLY: ${{ vars.LOOP_RELEASE_PLATFORMS }}
+          ONLY: ${{ inputs.platforms || vars.LOOP_RELEASE_PLATFORMS }}
           RUNNERS: ${{ vars.LOOP_RUNNERS }}
         run: |
           node -e '
@@ -71,19 +92,27 @@ jobs:
             { name: "Windows x64", runner: win, targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
             { name: "Windows arm64", runner: win, targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
           ];
+          // The phone app: an Android APK (arm64) and one iOS/iPadOS IPA. Hosted runners only.
+          const phones = [
+            { name: "Android", runner: "ubuntu-latest", platform: "android" },
+            { name: "iOS", runner: "macos-latest", platform: "ios" },
+          ];
           const only = (process.env.ONLY || "").split(",").map((s) => s.trim()).filter(Boolean);
-          const m = only.length ? all.filter((x) => only.includes(x.name)) : all;
-          if (!m.length) { console.error("LOOP_RELEASE_PLATFORMS matches no platform: " + process.env.ONLY); process.exit(1); }
+          const pick = (l) => (only.length ? l.filter((x) => only.includes(x.name)) : l);
+          const m = pick(all), mobile = pick(phones);
+          if (!m.length && !mobile.length) { console.error("platforms match nothing: " + process.env.ONLY); process.exit(1); }
           const out = require("fs").createWriteStream(process.env.GITHUB_OUTPUT, { flags: "a" });
           out.write("matrix=" + JSON.stringify(m) + "\n");
+          out.write("mobile=" + JSON.stringify(mobile) + "\n");
           // Every job but the self-hosted Mac hands its files over as an artifact (that Mac keeps them locally).
-          out.write("artifacts=" + (m.some((x) => x.name !== "macOS" || !macSelf) ? "true" : "false") + "\n");
-          console.log("platforms: " + m.map((x) => x.name).join(", "));
+          out.write("artifacts=" + (mobile.length || m.some((x) => x.name !== "macOS" || !macSelf) ? "true" : "false") + "\n");
+          console.log("platforms: " + [...m, ...mobile].map((x) => x.name).join(", "));
           '
 
   build:
     name: ${{ matrix.name }}
     needs: plan
+    if: needs.plan.outputs.matrix != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -310,10 +339,151 @@ jobs:
           if-no-files-found: error
           retention-days: 7 # only the publishing job reads these, minutes later; keep them small
 
+  # The phone app: Android APK and iOS/iPadOS IPA. Hosted runners only (see the header).
+  mobile:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.mobile != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.mobile) }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Job level on purpose: a step's `if:` can see env from the job, never from its own `env:`.
+      RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/mobile-env
+        with:
+          platform: ${{ matrix.platform }}
+
+      - name: Version from tag
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+          else
+            v="$(node -p "require('./mobile/src-tauri/tauri.conf.json').version")"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "{\"version\":\"$v\"}" > "$RUNNER_TEMP/version.json"
+
+      # app/build.gradle.kts reads the release key from ~/.loop/android/keystore.properties; it never
+      # lives in the repository.
+      - name: Android signing key
+        if: matrix.platform == 'android'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          dir="$HOME/.loop/android"; mkdir -p "$dir"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$dir/loop-release.jks"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set. An APK signed with any other key cannot be installed over the one people already have: add the release key (see the header of release.yml) and re-run."
+            exit 1
+          else
+            echo "::warning::No release key: signing this APK with a throwaway key (fine for trying it out, not for handing out)."
+            STORE_PASSWORD="$(openssl rand -hex 16)"; KEY_ALIAS=loop; KEY_PASSWORD="$STORE_PASSWORD"
+            keytool -genkeypair -keystore "$dir/loop-release.jks" -storetype PKCS12 -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Loop CI (throwaway)" \
+              -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD"
+          fi
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$dir/loop-release.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > "$dir/keystore.properties"
+
+      - name: Build APK
+        if: matrix.platform == 'android'
+        working-directory: mobile
+        run: ../node_modules/.bin/tauri android build --target aarch64 --apk --config "$RUNNER_TEMP/version.json"
+
+      # `tauri ios init` writes the Xcode project (mobile/src-tauri/gen/apple); it is not kept in the
+      # repository. With the certificate and profile the IPA is signed and exported; without them it is
+      # built unsigned (--no-sign) so a fork or a first run still gets a file.
+      - name: Build IPA
+        if: matrix.platform == 'ios'
+        working-directory: mobile
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          EXPORT_METHOD: ${{ vars.LOOP_IOS_EXPORT_METHOD }}
+        run: |
+          # An unset secret still arrives as an empty variable, which tauri would try to use.
+          for k in IOS_CERTIFICATE IOS_CERTIFICATE_PASSWORD IOS_MOBILE_PROVISION APPLE_DEVELOPMENT_TEAM; do
+            [ -n "${!k}" ] || unset "$k"
+          done
+          tauri=../node_modules/.bin/tauri
+          "$tauri" ios init --ci
+          args=(--target aarch64 --config "$RUNNER_TEMP/version.json" --build-number "$GITHUB_RUN_NUMBER")
+          if [ -n "${IOS_CERTIFICATE:-}" ] && [ -n "${IOS_MOBILE_PROVISION:-}" ]; then
+            "$tauri" ios build "${args[@]}" --export-method "${EXPORT_METHOD:-release-testing}"
+            echo "IOS_SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No iOS certificate: building an unsigned IPA (install it with AltStore or Sideloadly)"
+            "$tauri" ios build "${args[@]}" --no-sign
+          fi
+
+      - name: Collect
+        run: |
+          v=${{ steps.version.outputs.version }}
+          rm -rf out && mkdir -p out
+          if [ "${{ matrix.platform }}" = android ]; then
+            apk="$(find mobile/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)"
+            [ -n "$apk" ] || { echo "::error::no APK was built"; exit 1; }
+            # Fails on an unsigned APK; prints the certificate to compare with the one people have.
+            "$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)" verify --print-certs "$apk" | grep -E "certificate (DN|SHA-256)"
+            cp "$apk" "out/Loop_${v}_android.apk"
+          else
+            ipa="$(find mobile/src-tauri/gen/apple/build -name '*.ipa' | head -1)"
+            [ -n "$ipa" ] || { echo "::error::no IPA was built"; exit 1; }
+            # One build for iPhone (1) and iPad (2).
+            family="$(unzip -p "$ipa" 'Payload/*.app/Info.plist' | plutil -extract UIDeviceFamily json -o - -)"
+            echo "UIDeviceFamily: $family"
+            case "$family" in *2*) ;; *) echo "::error::the IPA does not run on iPad (UIDeviceFamily $family)"; exit 1 ;; esac
+            if [ "${IOS_SIGNED:-}" = true ]; then name="Loop_${v}_ios.ipa"; else name="Loop_${v}_ios-unsigned.ipa"; fi
+            cp "$ipa" "out/$name"
+          fi
+          ls -la out
+
+      # Straight to the release page (see the desktop job); the artifact below is the fallback.
+      - name: Publish to the release repo
+        id: direct
+        if: startsWith(github.ref, 'refs/tags/v') && env.RELEASES_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          repo=lei-q/loop-releases
+          if gh release view "$GITHUB_REF_NAME" -R "$repo" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/* -R "$repo" --clobber
+          else
+            # The publishing job replaces these notes with the tag message later. Whoever loses the
+            # create race uploads.
+            gh release create "$GITHUB_REF_NAME" out/* -R "$repo" \
+              --title "Loop ${GITHUB_REF_NAME#v}" --notes "安装包正在上传，说明稍后补齐。" \
+              || gh release upload "$GITHUB_REF_NAME" out/* -R "$repo" --clobber
+          fi
+          echo "done=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.direct.outputs.done != 'true'
+        with:
+          name: Loop-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish release
-    needs: [plan, build]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, build, mobile]
+    # A failed phone build does not hold back the desktop release (re-run the failed job: this one runs again).
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     # Hosted: every file arrives as an artifact. LOOP_RUNNERS=self: on our own Mac, where the mac
     # files are already (kept by the macOS job) and which works while hosted runners are refused.
     runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
@@ -402,8 +572,12 @@ jobs:
             has _macos_x64.dmg && echo '| macOS（Intel） | `Loop_*_macos_x64.dmg` |'
             has _windows_x64-setup.exe && echo '| Windows 10/11（x64） | `Loop_*_windows_x64-setup.exe`（或 `.msi`） |'
             has _windows_arm64-setup.exe && echo '| Windows 11（ARM） | `Loop_*_windows_arm64-setup.exe` |'
+            has _android.apk && echo '| Android（arm64） | `Loop_*_android.apk` |'
+            has _ios.ipa && echo '| iPhone / iPad（iOS） | `Loop_*_ios.ipa` |'
+            has _ios-unsigned.ipa && echo '| iPhone / iPad（iOS，未签名） | `Loop_*_ios-unsigned.ipa`：用 AltStore、Sideloadly 等自签后安装 |'
             echo
             echo "已安装 Loop 的电脑会自动收到这次更新，不用重新下载。"
+            has _android.apk || has _ios.ipa || has _ios-unsigned.ipa && echo "手机端不会自动更新：下载新版本直接覆盖安装（Android 要是同一个签名）。"
             echo "未签名的版本：mac 首次打开请右键 →「打开」；Windows 若提示「已保护你的电脑」，点「更多信息 → 仍要运行」。"
           } > notes.md
           cat notes.md
@@ -460,8 +634,8 @@ jobs:
             # Public release repo: what users and the in-app updater download from.
             GH_TOKEN="$RELEASES_TOKEN" publish lei-q/loop-releases
           else
-            # No token for the public repo yet: keep the installers on this (private) repo's
-            # release page so they can still be downloaded.
+            # No token for the release repo: keep the files on this repository's release page so
+            # they can still be downloaded (installed apps do not look for updates there).
             echo "::warning::RELEASES_TOKEN not set: publishing to ${GITHUB_REPOSITORY} instead of lei-q/loop-releases"
             GH_TOKEN="$GITHUB_TOKEN" publish "$GITHUB_REPOSITORY"
           fi
