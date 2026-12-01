@@ -182,17 +182,20 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
   - `LOOP_ICE_RELAY_ONLY=1`：电脑和手机都只用中转地址，用来在能直连的网络里单独验证 TURN 这条路。
 - **密钥只留在电脑上。** 电脑用它给自己和手机各生成一份临时凭据（coturn 的 REST 方式：用户名 `<过期时间>:<谁>`，密码是 `base64(HMAC-SHA1(密钥, 用户名))`，6 小时有效）。手机先调 `loop_rtc_ice`（`Allow` 级）拿到服务器列表和凭据，再用它们建 `RTCPeerConnection`，所以手机里从来没有长期密钥，泄漏的凭据自己会过期。
 
-**部署：中继和 TURN（2026-12-01，阿里云 ECS 8.159.138.163，cn-shanghai，Ubuntu 24.04）**
-- **TURN**：`coturn` 4.6.1，配置 `/etc/turnserver.conf`（不入库，密钥在里面）。要点：
-  - `use-auth-secret` 加 `static-auth-secret`；`external-ip=<公网>/<内网>`（这台机器是一对一 NAT）；`listening-ip` 和 `relay-ip` 都绑内网地址，不绑 Docker 网桥和回环。
-  - 转发端口固定 `49152-49251`；`no-tcp-relay`、`no-multicast-peers`、`no-loopback-peers`、`no-tls`、`no-dtls`、`no-cli`；`total-quota=60`、`user-quota=6`、`max-bps=1500000`（每个会话约 12 Mbit/s）。
-  - `denied-peer-ip` 屏蔽 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16`、`224+`：转发不到这台机器上的 Docker 容器和内网。
-- **中继**：`loop-relay` 编译后放在 `/usr/local/bin`，systemd 单元 `loop-relay.service`（专用的 `looprelay` 用户、`NoNewPrivileges`、`ProtectSystem=strict`、`MemoryMax=256M`），监听 `0.0.0.0:7878`，口令在 `/etc/loop-relay.env`（权限 600）。
-- **安全组入方向**（0.0.0.0/0）：UDP 3478、TCP 3478、UDP 49152/49251、TCP 7878。主机防火墙本来就是关的，不用动。
-- **本机保存**：`~/.loop/turn-secret`、`~/.loop/relay-token`（都是 600）。
-- 服务器上没有 rustup 能用的目标，也下不动 musl 工具链，所以中继是在服务器上用 apt 装的 `rustc-1.97` 编译的。
-- 用法（电脑端）：`LOOP_RELAY_URL=ws://8.159.138.163:7878 LOOP_RELAY_TOKEN=<口令> LOOP_RELAY_ACCOUNT=<账号> LOOP_ICE_SERVERS=stun:8.159.138.163:3478,turn:8.159.138.163:3478?transport=udp LOOP_TURN_SECRET=<密钥>`。
-- **已知的缺口**：中继现在是明文 `ws://`，口令在网上明文传。配对之后的命令、结果、画面是端到端加密的，看不懂也解不开，但拿到口令的人可以冒用电脑 id 把它顶下线。要杜绝需要域名加 TLS，没做。
+**部署：中继和 TURN（`deploy/`，docker compose，2026-12-01）**
+
+一台公网机器上跑三个容器：`caddy`（`wss://` 的 TLS，证书来自 Let's Encrypt，自动续期）、`relay`（`loop-relay`，只经 caddy 到达）、`coturn`（TURN 和 STUN）。
+- 文件：`deploy/docker-compose.yml`、`deploy/Caddyfile`、`deploy/coturn/turnserver.conf.tpl`、`deploy/relay/Dockerfile`、`deploy/.env.example`；仓库根的 `.dockerignore` 让构建只带中继需要的两个 crate。
+- 起来：`cp deploy/.env.example deploy/.env`，填 `DOMAIN`、`LOOP_RELAY_TOKEN`（`openssl rand -hex 24`）、`TURN_SECRET`（`openssl rand -hex 32`）、`TURN_EXTERNAL_IP`（公网地址）、`TURN_LISTEN_IP`（网卡的内网地址），`chmod 600`，然后在 `deploy/` 下 `docker compose up -d --build`。国内网络下 `.env.example` 里注释了 apt、cargo 和镜像的替代源。
+- 要开放的端口（入方向，0.0.0.0/0）：`80/tcp`（只用于 Let's Encrypt 验证和续期，必须长期开着）、`7878/tcp`（`wss://域名:7878`）、`3478/udp` 和 `3478/tcp`（TURN；UDP 被封的网络回退到 TCP）、`49152-49251/udp`（TURN 转发端口）。
+- 域名的 A 记录要先指向这台机器，否则申请不到证书。
+- **为什么是 7878 而不是 443：** 这台机器的 443 已被另一套生产服务（`fastsso-gateway`）占用，没有去改它。如果以后要用 443，需要给那个网关加一个 `webrtc.callfansai.com` 的站点，再把电脑和手机的地址去掉端口。
+- **caddy**：只把 WebSocket 升级请求转给中继，其他请求返回 404；关掉了管理接口和 HTTP/3；证书和账号存在卷 `caddy-data` 里，不要删，否则下次启动会重新申请（Let's Encrypt 有频率限制）。
+- **coturn**：`use-auth-secret`（临时凭据）；`external-ip=<公网>/<内网>`（这台机器是一对一 NAT）；`listening-ip` 和 `relay-ip` 绑内网地址；转发端口固定为 `49152-49251`；`no-tcp-relay`、`no-multicast-peers`、`no-loopback-peers`、`no-tls`、`no-dtls`、`no-cli`；`total-quota=60`、`user-quota=6`、`max-bps=1500000`（每个会话约 12 Mbit/s）；`denied-peer-ip` 屏蔽所有私网段、回环和链路本地：转发不到这台机器上的其他容器和内网。用主机网络，因为 TURN 要发出一百来个 UDP 端口并且要知道自己的公网地址。
+- 三个容器都去掉了全部 capability（`cap_drop: ALL`）、不允许提权，中继的根文件系统只读、内存和进程数有上限。coturn 只加回 `NET_BIND_SERVICE`：它的二进制带这个文件能力，不在集合里内核就拒绝执行（退出码 126）。
+- 本机保存：`~/.loop/turn-secret`、`~/.loop/relay-token`（都是 600）；服务器上它们在 `deploy/.env`（600）。
+- 电脑端：`LOOP_RELAY_URL=wss://webrtc.callfansai.com:7878 LOOP_RELAY_TOKEN=<口令> LOOP_RELAY_ACCOUNT=<账号> LOOP_ICE_SERVERS=stun:webrtc.callfansai.com:3478,turn:webrtc.callfansai.com:3478?transport=udp LOOP_TURN_SECRET=<密钥>`。电脑和手机的中继客户端都内置 Mozilla 根证书（`webpki-roots`），不读系统证书库：Android 上 rustls 没有可用的系统证书库。
+- 中继的口令现在经 TLS 传输。之前的手工部署（systemd 加 apt 装的 coturn）是明文 `ws://`，口令曾在网上明文传过，所以换成了新口令，旧的作废；服务器上旧的服务、配置和构建目录都已删除。
 
 **已验证**（自动测试）：`loop-rtc` 的单元测试和回环测试，用真的 WebRTC 观看端对接 `RtcHost`——参数集先于画面、输入按接管锁放行、落后后在关键帧重新同步且不断开、同一屏幕只保留一个视图、坏 offer 不留残余；`dispatch` 里 `loop_rtc_open` 为 `Confirm`。
 
@@ -205,11 +208,18 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 
 **没验证的**
 - 真正的局域网外：手机没有 SIM（`gsm.sim.state` 为 `ABSENT`），电脑和手机又在同一个 Wi-Fi 和同一个公网出口，所以**没有在手机走蜂窝网络、两边在不同 NAT 之后的情况下测过**。上面的 TURN 验证用的是「两边都只用中转」，证明了中转路径能用，但没有证明跨 NAT 的 STUN 直连打通率。
-- 配对和命令经**公网中继**没有用真手机测：真机测试时电脑和手机仍用本机的中继（`adb reverse`），只用一台模拟的电脑连过公网中继，确认口令错被拒、口令对能加入。
+- 配对和命令经公网中继，用的是模拟电脑（`loop-fake-host`），不是真正的桌面端：所以公网中继下的**对话流式回复、接管、看画面**没有用真桌面端测过。
 - 生物识别：手机壳的确认签名仍是软件密钥，「看画面」现在不会弹出指纹或面容（属 P4）。
 - 延迟和帧率没有量化，只看了截图。
 - 云机（vmaos）和多部手机同时看没试；只在 OPPO 的 WebView 上试过，iOS 没有。
 - 日志里有噪声：电脑把 `feth` 虚拟网卡的地址也当候选发包，报 `No route to host`，不影响连接。数据通道建立时出现 `rtc_sctp: refusing first packet due to empty server_config`，数据通道最终可用，原因没查。
+
+**已验证**（域名、TLS 和 compose，2026-12-01）：
+- 证书：`webrtc.callfansai.com`，Let's Encrypt 签发，2027-03-01 到期；普通 HTTPS 请求返回 404，WebSocket 升级请求返回 101，明文 HTTP 请求 7878 被拒，80 端口跳转到 HTTPS。
+- 用项目自己的客户端代码（`loop-proto`）连 `wss://webrtc.callfansai.com:7878`：错口令被拒，对口令能加入；`loop-proto` 里有一个测试保证 `wss://` 不会因为没编进 TLS 而被拒绝。
+- compose 里的 coturn：错密码、过期凭据被拒，有效凭据能转发（0 丢包）；用域名从外部测 UDP 3478 有应答，TCP 3478、7878、80 能连。
+- 服务器上原有的生产容器（`fastsso-*`、`hfs`）没有动，443 仍由它们占用。
+- release 版 APK（`Loop-0.1.0-arm64-release.apk`，已签名）装到 OPPO PFTM20：用 `wss://webrtc.callfansai.com:7878` 扫不了码时粘贴配对链接，配对成功、「今天」页拿到模拟电脑的数据。服务器上的中继日志看到这部手机加入。
 
 ## 5. 事件
 

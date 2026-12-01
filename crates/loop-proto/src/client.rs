@@ -30,6 +30,8 @@ impl Link {
     /// Connect to `url` (`ws://host:port`), send `Hello` and wait for `Welcome`. Returns the hosts
     /// online (for a device).
     pub async fn connect(url: &str, hello: Hello) -> Result<(Link, Vec<Peer>)> {
+        // `wss://` needs a process-level crypto provider; installing one that is already there is a no-op.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url))
             .await
             .context("connecting to the relay timed out")?
@@ -64,3 +66,18 @@ impl Link {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The relay is reached over `wss://` on the internet. A build without TLS refuses the address before it even tries.
+    #[tokio::test]
+    async fn a_wss_address_is_tried_not_refused_for_lack_of_tls() {
+        let hello = Hello { role: Role::Device, account: "a".into(), id: "i".into(), name: "n".into(), token: "t".into() };
+        let e = Link::connect("wss://127.0.0.1:9", hello).await.err().expect("nothing listens there");
+        let text = format!("{e:#}");
+        assert!(!text.to_lowercase().contains("tls support not compiled"), "{text}");
+        assert!(text.contains("cannot reach the relay"), "{text}");
+    }
+}

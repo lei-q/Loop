@@ -1,0 +1,7 @@
+# The relay image is built with the repository root as its context: send only what it needs.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/loop-proto
+!crates/loop-relay
+crates/*/target

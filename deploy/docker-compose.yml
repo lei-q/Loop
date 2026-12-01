@@ -1,0 +1,87 @@
+# Loop's public side: the relay phones and computers meet at, and the TURN server for live screens
+# that cannot go straight between a phone and a computer (doc/MOBILE.md).
+#
+#   caddy   TLS for the relay (wss://<DOMAIN>:7878), certificate from Let's Encrypt (needs port 80 once in a while)
+#   relay   loop-relay, reachable only through caddy
+#   coturn  TURN/STUN on 3478 (UDP and TCP), relaying on 49152-49251/udp
+#
+# Set up:  cp .env.example .env  (fill it in, chmod 600)  &&  docker compose up -d --build
+# Ports to open in front of this machine: 80/tcp, 7878/tcp, 3478/udp, 3478/tcp, 49152-49251/udp.
+name: loop-edge
+
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/relay/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-ubuntu:24.04}
+        APT_MIRROR: ${APT_MIRROR:-}
+        CARGO_MIRROR: ${CARGO_MIRROR:-}
+    image: loop-relay:local
+    restart: unless-stopped
+    command: ["serve", "--listen", "0.0.0.0:7878"]
+    environment:
+      LOOP_RELAY_TOKEN: ${LOOP_RELAY_TOKEN:?set LOOP_RELAY_TOKEN in .env}
+      RUST_LOG: info
+    networks: [edge]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 512
+    logging: &log
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    depends_on: [relay]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    ports:
+      - "80:80"      # Let's Encrypt (HTTP-01) and nothing else
+      - "7878:7878"  # wss://<DOMAIN>:7878
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data      # the certificate and its account: keep it, or a fresh one is asked for each start
+      - caddy-config:/config
+    networks: [edge]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging: *log
+
+  # Host networking: a TURN server hands out hundreds of UDP ports and has to know its own public
+  # address, which a published-ports bridge makes harder, not easier.
+  coturn:
+    image: ${COTURN_IMAGE:-coturn/coturn:4.6.2}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TURN_SECRET: ${TURN_SECRET:?set TURN_SECRET in .env}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:?set TURN_EXTERNAL_IP in .env}
+      TURN_LISTEN_IP: ${TURN_LISTEN_IP:?set TURN_LISTEN_IP in .env}
+    volumes:
+      - ./coturn/turnserver.conf.tpl:/etc/coturn/turnserver.conf.tpl:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        sed -e "s|__TURN_SECRET__|$$TURN_SECRET|" -e "s|__EXTERNAL_IP__|$$TURN_EXTERNAL_IP|" -e "s|__LISTEN_IP__|$$TURN_LISTEN_IP|" /etc/coturn/turnserver.conf.tpl > /tmp/turnserver.conf
+        exec turnserver -c /tmp/turnserver.conf
+    read_only: true
+    tmpfs: [/tmp, /var/lib/turn]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]  # the turnserver binary carries this file capability: without it in the set, the kernel refuses to run it
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    logging: *log
+
+networks:
+  edge:
+
+volumes:
+  caddy-data:
+  caddy-config:

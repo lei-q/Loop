@@ -14,7 +14,23 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release signing. The key stays out of the repository: ~/.loop/android/keystore.properties
+// (storeFile, storePassword, keyAlias, keyPassword). Without it the release APK is unsigned and cannot be installed.
+val signingProps = Properties().apply {
+    val f = File(System.getProperty("user.home"), ".loop/android/keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
 android {
+    signingConfigs {
+        if (signingProps.containsKey("storeFile")) {
+            create("loopRelease") {
+                storeFile = file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
     compileSdk = 37
     namespace = "com.loop.mobile"
     defaultConfig {
@@ -39,6 +55,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfigs.findByName("loopRelease")?.let { signingConfig = it }
             optimization {
                enable = true
             }

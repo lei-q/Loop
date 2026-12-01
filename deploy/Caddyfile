@@ -1,0 +1,23 @@
+{
+	# Nothing to administer from outside, and nothing to ask about at start.
+	admin off
+	# HTTP/3 would need 7878/udp open, which it is not: do not advertise it.
+	servers {
+		protocols h1 h2
+	}
+}
+
+# Only WebSocket upgrades reach the relay; anything else gets a plain 404.
+# (`handle` blocks, because Caddy orders bare `respond` before `reverse_proxy`: a catch-all 404 written below the proxy would win.)
+{$DOMAIN}:7878 {
+	@ws {
+		header Connection *Upgrade*
+		header Upgrade websocket
+	}
+	handle @ws {
+		reverse_proxy relay:7878
+	}
+	handle {
+		respond 404
+	}
+}
