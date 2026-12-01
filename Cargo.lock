@@ -1469,6 +1469,7 @@ dependencies = [
  "loop-device",
  "loop-e2e",
  "loop-proto",
+ "loop-rtc",
  "qrcode",
  "rand 0.9.5",
  "reqwest",
