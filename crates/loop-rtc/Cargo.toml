@@ -14,5 +14,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 async-trait = "0.1"
 bytes = "1"
+hmac = "0.12"
+sha1 = "0.10"
+base64.workspace = true
 webrtc = "0.21.2"
 rtc = { version = "0.21.2", default-features = false }

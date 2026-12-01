@@ -18,6 +18,8 @@ pub use input::Input;
 
 use anyhow::{Context, Result, anyhow, bail};
 mod screen;
+mod turn;
+pub use turn::{IceConfig, IceServer};
 pub use screen::{Screen, SharedScreen};
 use rtc::media::Sample;
 use rtc::media_stream::MediaStreamTrack;
@@ -33,7 +35,7 @@ use webrtc::data_channel::{DataChannel, DataChannelEvent};
 use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::peer_connection::{
-    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState,
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceGatheringState, RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionState,
     RTCSessionDescription, Registry, register_default_interceptors,
 };
 use webrtc::runtime::default_runtime;
@@ -50,15 +52,24 @@ pub type MayControl = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// All the live views of one computer, one per viewing screen.
 pub struct RtcHost {
-    ice_servers: Vec<String>,
+    ice: IceConfig,
     views: Mutex<HashMap<String, CancellationToken>>,
 }
 
+fn now_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
 impl RtcHost {
-    /// `ice_servers`: STUN / TURN urls (`stun:host:3478`). Empty = only addresses on this network,
-    /// which is enough when both screens are on it.
-    pub fn new(ice_servers: Vec<String>) -> Arc<RtcHost> {
-        Arc::new(RtcHost { ice_servers, views: Mutex::default() })
+    /// `ice`: the STUN / TURN servers. With none, only addresses on this network are used, which is
+    /// enough when both screens are on it.
+    pub fn new(ice: IceConfig) -> Arc<RtcHost> {
+        Arc::new(RtcHost { ice, views: Mutex::default() })
+    }
+
+    /// What the phone `who` is to put in its `RTCPeerConnection`, with credentials made for it now.
+    pub fn ice_for(&self, who: &str) -> (Vec<IceServer>, bool) {
+        (self.ice.servers_for(who, now_s()), self.ice.relay_only)
     }
 
     /// Show `session` to the screen `viewer`, answering its `offer` (a JSON session description, as
@@ -76,7 +87,8 @@ impl RtcHost {
         let (answer_tx, answer_rx) = oneshot::channel();
         let (host, who, token) = (self.clone(), viewer.to_string(), cancel.clone());
         tokio::spawn(async move {
-            let r = run(&host.ice_servers, session, offer, may_control, answer_tx, token.clone()).await;
+            let servers = host.ice.servers_for("host", now_s());
+            let r = run(servers, host.ice.relay_only, session, offer, may_control, answer_tx, token.clone()).await;
             if let Err(e) = r {
                 log::warn!("live view for {who} ended: {e:#}");
             }
@@ -192,7 +204,7 @@ fn codecs(sps_profile: Option<String>) -> Vec<RTCRtpCodecParameters> {
         .collect()
 }
 
-async fn run(ice: &[String], session: SharedScreen, offer: RTCSessionDescription, may_control: MayControl, answer_tx: oneshot::Sender<Result<String>>, cancel: CancellationToken) -> Result<()> {
+async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, offer: RTCSessionDescription, may_control: MayControl, answer_tx: oneshot::Sender<Result<String>>, cancel: CancellationToken) -> Result<()> {
     // The config packet is in the snapshot a new subscriber gets: it says what profile is on the wire.
     let (snapshot, mut rx) = session.subscribe();
     let mut framer = Framer::default();
@@ -205,7 +217,8 @@ async fn run(ice: &[String], session: SharedScreen, offer: RTCSessionDescription
     }
     let registry = register_default_interceptors(Registry::new(), &mut media)?;
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(if ice.is_empty() { vec![] } else { vec![RTCIceServer { urls: ice.to_vec(), ..Default::default() }] })
+        .with_ice_servers(servers.into_iter().map(|s| RTCIceServer { urls: s.urls, username: s.username.unwrap_or_default(), credential: s.credential.unwrap_or_default() }).collect())
+        .with_ice_transport_policy(if relay_only { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::All })
         .build();
     let (gathered, mut gathered_rx) = watch::channel(false);
     let (state_tx, mut state_rx) = watch::channel(RTCPeerConnectionState::New);

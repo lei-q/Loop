@@ -255,7 +255,7 @@ impl Engine {
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_servers()) });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_config()) });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");

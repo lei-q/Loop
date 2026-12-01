@@ -48,28 +48,32 @@ export function Live({ phoneId, name, control, onClose }: { phoneId: string; nam
 
   useEffect(() => {
     let closed = false;
-    const pc = new RTCPeerConnection();
-    pc.addTransceiver("video", { direction: "recvonly" });
-    const dc = pc.createDataChannel("input");
-    channel.current = dc;
-    pc.ontrack = (e) => { const v = video.current; if (v) { v.srcObject = e.streams[0] ?? new MediaStream([e.track]); void v.play().catch(() => {}); } };
-    pc.onconnectionstatechange = () => {
-      if (closed) return;
-      if (pc.connectionState === "connected") setState("live");
-      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") { setState("failed"); setErr("画面断了"); }
-    };
+    let pc: RTCPeerConnection | null = null;
     (async () => {
-      await pc.setLocalDescription(await pc.createOffer());
-      await gathered(pc);
-      if (closed || !pc.localDescription) return;
-      const answer = await loop.rtcOpen(phoneId, JSON.stringify(pc.localDescription));
+      // The servers first: the connection has to be built with them, or it gathers no relay address.
+      const ice = await loop.rtcIce();
       if (closed) return;
-      await pc.setRemoteDescription(JSON.parse(answer));
+      const conn = new RTCPeerConnection({ iceServers: ice.iceServers, iceTransportPolicy: ice.relayOnly ? "relay" : "all" });
+      pc = conn;
+      conn.addTransceiver("video", { direction: "recvonly" });
+      channel.current = conn.createDataChannel("input");
+      conn.ontrack = (e) => { const v = video.current; if (v) { v.srcObject = e.streams[0] ?? new MediaStream([e.track]); void v.play().catch(() => {}); } };
+      conn.onconnectionstatechange = () => {
+        if (closed) return;
+        if (conn.connectionState === "connected") setState("live");
+        if (conn.connectionState === "failed" || conn.connectionState === "disconnected") { setState("failed"); setErr("画面断了"); }
+      };
+      await conn.setLocalDescription(await conn.createOffer());
+      await gathered(conn);
+      if (closed || !conn.localDescription) return;
+      const answer = await loop.rtcOpen(phoneId, JSON.stringify(conn.localDescription));
+      if (closed) return;
+      await conn.setRemoteDescription(JSON.parse(answer));
     })().catch((e) => { if (!closed) { setState("failed"); setErr(words(e)); } });
     return () => {
       closed = true;
       channel.current = null;
-      pc.close();
+      pc?.close();
       void loop.rtcClose().catch(() => {});
     };
   }, [phoneId]);

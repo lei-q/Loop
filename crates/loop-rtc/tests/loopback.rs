@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use bytes::BytesMut;
-use loop_rtc::{Input, MayControl, RtcHost, Screen};
+use loop_rtc::{IceConfig, Input, MayControl, RtcHost, Screen};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -168,7 +168,7 @@ fn nal_type(payload: &[u8]) -> u8 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_viewer_gets_the_parameter_sets_first_then_the_picture() {
-    let host = RtcHost::new(vec![]);
+    let host = RtcHost::new(IceConfig::default());
     let screen = FakeScreen::new(256);
     let (mut v, _) = connect(&host, screen.clone(), false).await;
 
@@ -190,7 +190,7 @@ async fn the_viewer_gets_the_parameter_sets_first_then_the_picture() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn input_acts_on_the_phone_only_while_the_viewer_may_control_it() {
-    let host = RtcHost::new(vec![]);
+    let host = RtcHost::new(IceConfig::default());
     let screen = FakeScreen::new(256);
     let (v, allowed) = connect(&host, screen.clone(), false).await;
     open(&v.dc).await;
@@ -212,7 +212,7 @@ async fn input_acts_on_the_phone_only_while_the_viewer_may_control_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_viewer_that_falls_behind_is_resynchronised_on_a_keyframe_not_cut_off() {
-    let host = RtcHost::new(vec![]);
+    let host = RtcHost::new(IceConfig::default());
     // A queue of 4: a burst of frames overruns it while the host task is not reading.
     let screen = FakeScreen::new(4);
     let (mut v, _) = connect(&host, screen.clone(), false).await;
@@ -249,7 +249,7 @@ async fn a_viewer_that_falls_behind_is_resynchronised_on_a_keyframe_not_cut_off(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn closing_a_view_ends_it_and_a_second_one_for_the_same_screen_replaces_the_first() {
-    let host = RtcHost::new(vec![]);
+    let host = RtcHost::new(IceConfig::default());
     let screen = FakeScreen::new(256);
     let (mut first, _) = connect(&host, screen.clone(), false).await;
     first_rtp(&mut first).await;

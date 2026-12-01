@@ -114,6 +114,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_takeover_holders", Allow, |h| c::takeover_holders_impl(&h)),
         // 看画面: the offer goes in, the answer comes out; video and touch then go peer to peer. A phone confirms first.
         cmd!("loop_rtc_open", Confirm, |h, who, a { phone_id: String, offer: String }| crate::live::open_impl(&h, a.phone_id, a.offer, &who).await),
+        // The STUN / TURN servers (with credentials made for this phone) to build its connection with.
+        cmd!("loop_rtc_ice", Allow, |h, who, _a {}| crate::live::ice_impl(&h, &who)),
         cmd!("loop_rtc_close", Allow, |h, who, _a {}| crate::live::close_impl(&h, &who)),
         cmd!("loop_takeover_state", Allow, |h| c::takeover_state_impl(&h)),
         // 对话
@@ -451,6 +453,7 @@ mod tests {
     #[test]
     fn watching_a_phone_needs_a_biometric_check_and_stopping_does_not() {
         assert_eq!(level("loop_rtc_open"), Remote::Confirm);
+        assert_eq!(level("loop_rtc_ice"), Remote::Allow);
         assert_eq!(level("loop_rtc_close"), Remote::Allow);
     }
 
