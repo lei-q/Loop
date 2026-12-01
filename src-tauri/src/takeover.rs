@@ -86,14 +86,23 @@ impl Holders {
     }
 
     /// A screen went away (a phone lost its connection): let go of every phone it held. Returns them.
-    #[allow(dead_code)] // the relay link calls this when a phone drops (doc/MOBILE.md §8)
     pub fn release_all(&self, client_id: &str) -> Vec<String> {
+        self.release_where(|h| h.client.id == client_id)
+    }
+
+    /// Let go of everything held by a screen other than this app's own window. Returns the phones.
+    pub fn release_remote(&self) -> Vec<String> {
+        let desktop = Client::desktop().id;
+        self.release_where(|h| h.client.id != desktop)
+    }
+
+    fn release_where(&self, gone: impl Fn(&Holder) -> bool) -> Vec<String> {
         let mut m = self.0.lock().unwrap();
-        let gone: Vec<String> = m.iter().filter(|(_, h)| h.client.id == client_id).map(|(k, _)| k.clone()).collect();
-        for p in &gone {
+        let phones: Vec<String> = m.iter().filter(|(_, h)| gone(h)).map(|(k, _)| k.clone()).collect();
+        for p in &phones {
             m.remove(p);
         }
-        gone
+        phones
     }
 }
 
@@ -117,6 +126,27 @@ pub fn set(engine: &Engine, phone: &str, who: &Client, take: bool, force: bool) 
     }
     announce(engine, phone);
     Ok(())
+}
+
+/// A phone's screen went away (its connection ended, or it was forgotten): what it held goes back to Loop.
+/// Unlike handing back by hand, this leaves the 「需要你」 items on those phones open: nobody handled them.
+pub fn drop_client(engine: &Engine, client_id: &str) {
+    back_to_loop(engine, engine.holders.release_all(client_id));
+}
+
+/// The link to the phones is down: a phone cannot use what it holds, nor hand it back.
+pub fn drop_remote(engine: &Engine) {
+    back_to_loop(engine, engine.holders.release_remote());
+}
+
+fn back_to_loop(engine: &Engine, phones: Vec<String>) {
+    for phone in phones {
+        // The window may have taken it since (抢回): then the gateway must keep refusing.
+        if engine.holders.holder(&phone).is_none() {
+            engine.orch.takeover(&phone).release();
+        }
+        announce(engine, &phone);
+    }
 }
 
 #[cfg(test)]
@@ -171,6 +201,19 @@ mod tests {
         assert_eq!(gone, vec!["a", "b"]);
         assert_eq!(h.all().len(), 1);
         assert!(h.release("a", &Client::desktop()).is_ok(), "releasing a free phone is a no-op");
+    }
+
+    #[test]
+    fn losing_the_link_frees_what_phones_hold_but_not_what_the_window_holds() {
+        let h = Holders::default();
+        h.acquire("a", &phone(), false, 1).unwrap();
+        h.acquire("b", &Client { id: "p2".into(), name: "小周的 Pixel".into() }, false, 1).unwrap();
+        h.acquire("c", &Client::desktop(), false, 1).unwrap();
+        let mut gone = h.release_remote();
+        gone.sort();
+        assert_eq!(gone, vec!["a", "b"]);
+        assert_eq!(h.holder("c").unwrap().client, Client::desktop());
+        assert!(h.release_remote().is_empty(), "nothing left to free");
     }
 
     #[test]

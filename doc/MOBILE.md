@@ -58,7 +58,7 @@
 
 ### 迁移进度（`src-tauri/src/dispatch.rs`）
 
-`loop_*` 命令共 175 个，已进表 150 个。**没进表的 25 个手机一律调不到**（返回 `unavailable:`），分两类：
+`loop_*` 命令共 197 个，已进表 170 个。**没进表的 27 个**（其中 `loop_rpc` 是入口自身）**手机一律调不到**（返回 `unavailable:`），分两类：
 
 - 本来就只能在电脑上做：新增 MCP / Hook / 插件 / 技能的安装与导入（`loop_mcp_save`、`loop_hook_save`、`loop_import_*`、`loop_*_install_*`）、电脑上的 Loop 账号登录注册（`loop_login`、`loop_logout`、`loop_register_*`、`loop_forgot_*`、`loop_login_window`、`loop_account_key`）、云机密钥（`loop_set_cloud_keys`）、打开目录和日志、导出到电脑文件（`loop_save_*`、`loop_files_from_phone`、`loop_transfer_pull`）、`loop_usb_to_wifi`。
 - 手机端需要、但还没处理（依赖 `AppHandle` 或要先想清楚）：`loop_recharge_order`（支付后轮询订单）、`loop_phone_files`。
@@ -185,7 +185,7 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 - `takeover` 状态增加 `holder`。谁接管谁能点；另一端只读，显示「xx 正在操作」，可一键「抢回」。
 - 网关（`loop_core::gateway`）逻辑不变：接管时仍拒绝 Loop 的一切动作。
 - 实现：`takeover.rs` 的 `Holders` 记「谁接管了哪部手机」，`loop_core` 里的接管标志位不动。`loop_takeover` 在被另一端持有时报错（消息里写明对方名字）；`loop_takeover_steal` 是抢回；`loop_takeover_holders` 列出当前持有者。每次变化发 `takeover` 事件（`{phoneId, holder}`，`holder` 为空 = 已交还），同时发一次 `changed`，只认 `changed` 的页面也会刷新。
-- 手机断线时要释放它持有的锁（`Holders::release_all`），由 P1 的中继连接在检测到断线时调用，还没接。
+- 手机断线时释放它持有的锁：中继发来 `gone`，`relay_link` 调 `takeover::drop_client`（忘掉手机时同样）；宿主自己与中继的连接断开时，调 `takeover::drop_remote` 放掉所有手机持有的锁（此时手机无法操作，也无法交还）。两处都只把接管标志放回 Loop 并发 `takeover` 事件，**不会**把这部手机上的「需要你」标为已处理，因为没有人处理过。窗口自己持有的锁不受影响。
 - 本机即受控机：Android 版 App 暴露只读 ContentProvider 返回 `install_id`，宿主用 `adb shell content query` 匹配受控机并标「本机」；匹配不到允许手动标。
 
 ## 8. 离线与缓存

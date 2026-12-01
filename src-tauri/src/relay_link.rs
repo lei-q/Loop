@@ -204,17 +204,8 @@ pub fn revoke(state: &AppState, device_id: &str) -> Result<(), String> {
         save_registry(&h.registry_path, d.host.registry());
         refresh_keep_awake(&d);
     }
-    release_held_by(state, device_id);
+    crate::takeover::drop_client(&state.engine, device_id);
     Ok(())
-}
-
-/// A phone went away: whatever it had taken over goes back to Loop.
-fn release_held_by(state: &AppState, device_id: &str) {
-    for (phone, holder) in state.engine.holders.all() {
-        if holder.client.id == device_id {
-            let _ = crate::takeover::set(&state.engine, &phone, &holder.client, false, false);
-        }
-    }
 }
 
 // ---- the connection ----
@@ -240,6 +231,8 @@ pub fn start(state: AppState) {
                 Ok(()) => log::info!("relay: connection closed"),
                 Err(e) => log::warn!("relay: {e:#}"),
             }
+            // Nothing a phone holds can be used or handed back while the link is down.
+            crate::takeover::drop_remote(&state.engine);
             if state.engine.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
@@ -300,7 +293,7 @@ async fn session(state: &AppState, cfg: &Config, driver: &Arc<Mutex<HostDriver>>
                         Action::Left { conn, device } => {
                             if let Some(dev) = device {
                                 log::info!("relay: {} ({conn}) left", dev.name);
-                                release_held_by(state, &dev.id);
+                                crate::takeover::drop_client(&state.engine, &dev.id);
                             }
                         }
                     }
