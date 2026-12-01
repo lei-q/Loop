@@ -12,6 +12,12 @@ dist
 dist-ssr
 *.local
 
+# CodeGraph local index
+.codegraph/
+
+# Local git worktrees (duplicated source, never part of the build)
+.claude/worktrees/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
