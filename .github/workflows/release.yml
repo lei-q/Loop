@@ -41,12 +41,15 @@
 #            Windows arm64 is cross-compiled on x64.
 #   "mac"  → the macOS job, planning and publishing on our own Mac (labels self-hosted, macOS,
 #            loop-mac).
-#   "win"  → both Windows jobs on our own Windows PC (labels self-hosted, Windows, loop-win; set
+#   "win"  → the Windows x64 job on our own Windows PC (labels self-hosted, Windows, loop-win; set
 #            up with scripts/windows-runner-setup.ps1).
 #   "mac,win" → both. Use these when hosted runners are refused (Actions quota used up / billing
 #            blocked: "The job was not started because recent account payments have failed or your
 #            spending limit needs to be increased").
-#   Android and iOS always run on hosted runners (ubuntu-latest, macos-latest).
+#   Android, iOS and Windows arm64 always run on hosted runners (ubuntu-latest, macos-latest,
+#   windows-latest). arm64 is cross-compiled on x64: ring (rustls) needs clang for that target, which
+#   the hosted image ships and our own PC has never had on the runner's PATH (every arm64 build there
+#   since ring joined the tree, v0.1.14 to v0.1.23, died with "failed to find tool clang").
 name: Release
 
 on:
@@ -90,7 +93,7 @@ jobs:
           const all = [
             { name: "macOS", runner: macSelf ? ["self-hosted", "macOS", "loop-mac"] : "macos-latest", targets: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" },
             { name: "Windows x64", runner: win, targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
-            { name: "Windows arm64", runner: win, targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
+            { name: "Windows arm64", runner: "windows-latest", targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
           ];
           // The phone app: an Android APK (arm64) and one iOS/iPadOS IPA. Hosted runners only.
           const phones = [
