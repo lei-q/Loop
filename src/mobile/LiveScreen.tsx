@@ -34,6 +34,50 @@ function gathered(pc: RTCPeerConnection, ms = 4000): Promise<void> {
 
 type State = "connecting" | "live" | "failed";
 
+/** How the connection reaches the computer, from the candidate pair the browser picked (`getStats`). */
+export type Route = "lan" | "direct" | "relay";
+export const ROUTE_TEXT: Record<Route, string> = { lan: "局域网直连", direct: "直连", relay: "经中转" };
+
+/** The fields of an `RTCStats` entry this file reads (the report's own entries are typed `any`). */
+interface Stat {
+  id: string;
+  type: string;
+  selectedCandidatePairId?: string;
+  selected?: boolean;
+  nominated?: boolean;
+  state?: string;
+  localCandidateId?: string;
+  remoteCandidateId?: string;
+  candidateType?: string;
+  address?: string;
+  ip?: string;
+}
+type Candidate = Pick<Stat, "candidateType" | "address" | "ip">;
+
+const PRIVATE_ADDRESS = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|fe80:|fd)/i;
+
+/** The pair is the one the connection actually uses. Both ends on private addresses = the same network. */
+export function routeOf(local: Candidate, remote: Candidate): Route {
+  if (local.candidateType === "relay" || remote.candidateType === "relay") return "relay";
+  const a = local.address ?? local.ip ?? "", b = remote.address ?? remote.ip ?? "";
+  return PRIVATE_ADDRESS.test(a) && PRIVATE_ADDRESS.test(b) ? "lan" : "direct";
+}
+
+async function selectedRoute(pc: RTCPeerConnection): Promise<Route | null> {
+  const stats = await pc.getStats();
+  const byId = new Map<string, Stat>();
+  let pairId: string | undefined;
+  stats.forEach((s: Stat) => {
+    byId.set(s.id, s);
+    if (s.type === "transport" && s.selectedCandidatePairId) pairId = s.selectedCandidatePairId;
+  });
+  let pair = pairId ? byId.get(pairId) : undefined;
+  if (!pair) stats.forEach((s: Stat) => { if (s.type === "candidate-pair" && (s.selected || (s.nominated && s.state === "succeeded"))) pair = s; });
+  const local = pair?.localCandidateId ? byId.get(pair.localCandidateId) : undefined;
+  const remote = pair?.remoteCandidateId ? byId.get(pair.remoteCandidateId) : undefined;
+  return local && remote ? routeOf(local, remote) : null;
+}
+
 /**
  * A phone's screen, full screen, with the same touch the computer's window has once you hold the phone.
  * `control`: you have taken it over, so touches are sent; otherwise it is only a picture.
@@ -45,6 +89,7 @@ export function Live({ phoneId, name, control, onClose }: { phoneId: string; nam
   controlRef.current = control;
   const [state, setState] = useState<State>("connecting");
   const [err, setErr] = useState<string | null>(null);
+  const [route, setRoute] = useState<Route | null>(null);
 
   useEffect(() => {
     let closed = false;
@@ -60,7 +105,7 @@ export function Live({ phoneId, name, control, onClose }: { phoneId: string; nam
       conn.ontrack = (e) => { const v = video.current; if (v) { v.srcObject = e.streams[0] ?? new MediaStream([e.track]); void v.play().catch(() => {}); } };
       conn.onconnectionstatechange = () => {
         if (closed) return;
-        if (conn.connectionState === "connected") setState("live");
+        if (conn.connectionState === "connected") { setState("live"); void selectedRoute(conn).then((r) => { if (!closed) setRoute(r); }).catch(() => {}); }
         if (conn.connectionState === "failed" || conn.connectionState === "disconnected") { setState("failed"); setErr("画面断了"); }
       };
       await conn.setLocalDescription(await conn.createOffer());
@@ -97,7 +142,7 @@ export function Live({ phoneId, name, control, onClose }: { phoneId: string; nam
       <video ref={video} className="m-live-video" playsInline muted autoPlay
         onPointerDown={touch(0)} onPointerMove={(e) => { if (e.buttons) touch(2)(e); }} onPointerUp={touch(1)} onPointerCancel={touch(1)} />
       <div className="m-live-bar">
-        <span className="m-live-name">{name}{control ? " · 你在操作" : " · 只看"}</span>
+        <span className="m-live-name">{name}{control ? " · 你在操作" : " · 只看"}{route ? ` · ${ROUTE_TEXT[route]}` : ""}</span>
         <button className="m-btn" onClick={repaint} disabled={state !== "live"}>刷新画面</button>
         {control && <button className="m-btn" onClick={() => send({ t: "back" })} disabled={state !== "live"}>返回</button>}
         <button className="m-btn" onClick={onClose}>关闭</button>

@@ -103,9 +103,9 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 /* 看画面: the phone's screen fills ours */
 .m-live { position: fixed; inset: 0; background: #000; z-index: 40; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
 .m-live-video { flex: 1; min-height: 0; width: 100%; object-fit: contain; touch-action: none; background: #000; }
-.m-live-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: rgba(20,20,20,.92); }
-.m-live-bar .m-btn { min-height: 40px; padding: 0 12px; }
-.m-live-name { flex: 1; color: #fff; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-live-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: rgba(20,20,20,.92); }
+.m-live-bar .m-btn { flex: 1; min-height: 40px; padding: 0 12px; }
+.m-live-name { flex: 1 0 100%; color: #fff; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-live-note { position: absolute; left: 24px; right: 24px; top: 40%; text-align: center; color: #fff; background: rgba(0,0,0,.6); padding: 12px 16px; border-radius: 14px; line-height: 1.6; }
 .m-live-note.err { color: #ff8a80; }
 .m-live-note span { font-size: 12.5px; opacity: .8; }
