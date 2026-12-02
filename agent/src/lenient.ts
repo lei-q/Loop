@@ -37,12 +37,19 @@ export function jsonText(res: any): string {
   throw new Error(`模型这次没有返回内容${why}`);
 }
 
+/** What a call that should answer JSON came to: the text to parse, what it used, and why it stopped (`length` = cut off). */
+export interface JsonAnswer {
+  text: string;
+  usage: { inputTokens?: number; outputTokens?: number; inputTokenDetails?: { cacheReadTokens?: number } };
+  finishReason?: string;
+}
+
 /**
  * One model call that should answer JSON, as text to parse. The SDK throws when its own parse
  * fails (NoObjectGeneratedError, with the raw text) or has nothing (`output` throws): either
  * way the raw text is used, so a step isn't lost to a stray character or a cut-off answer.
  */
-export async function jsonCall(run: () => Promise<any>): Promise<{ text: string; usage: any; finishReason?: string }> {
+export async function jsonCall(run: () => Promise<any>): Promise<JsonAnswer> {
   try {
     const res = await run();
     return { text: jsonText(res), usage: res.usage ?? {}, finishReason: res.finishReason };

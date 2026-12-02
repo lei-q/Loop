@@ -291,8 +291,9 @@ pub async fn wait_phone(serial: &str, max: Duration) -> bool {
 
 /// The phone went away during the task: the outcome says nothing about Loop.
 pub fn lost_phone(o: &Outcome) -> bool {
-    // Loop's own words for it come with the English ones adb prints (errand.rs, when the screen stays unreadable after waiting).
-    let gone = |s: &str| s.contains("not found") || s.contains("Connection refused") || s.contains("device offline") || s.contains("手机连不上了");
+    // Loop's own words for it come with the English ones adb prints (errand.rs, when the screen stays unreadable after waiting);
+    // a UI dump that times out over and over is the phone's trouble too (a cloud phone's tunnel dragging), not the model's.
+    let gone = |s: &str| s.contains("not found") || s.contains("Connection refused") || s.contains("device offline") || s.contains("手机连不上了") || s.contains("dump timed out");
     o.status == "timeout" || o.error.as_deref().is_some_and(gone) || o.checks.iter().any(|c| gone(&c.got))
 }
 
@@ -609,6 +610,9 @@ mod lost_tests {
         o.error = Some("看不到手机屏幕".into());
         assert!(!lost_phone(&o));
         o.error = Some("手机连不上了，等了一会儿也没有恢复".into());
+        assert!(lost_phone(&o));
+        // The UI dump timing out again and again (a cloud phone's tunnel dragging) is the phone's trouble, not the model's.
+        o.error = Some("读不到手机界面：uiautomator dump timed out".into());
         assert!(lost_phone(&o));
         o.error = Some("看不到手机屏幕".into());
         o.checks.push(CheckOut { what: "w".into(), ok: false, got: "adb: device '127.0.0.1:1' not found".into() });

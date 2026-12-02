@@ -13,7 +13,7 @@ import { z } from "zod";
 import { mcpTools, runUnattended, type McpRequest } from "./ext/tools";
 import { type StepMessage, step } from "./harness";
 import { callHost } from "./host";
-import { jsonCall, withDefaults } from "./lenient";
+import { type JsonAnswer, jsonCall, withDefaults } from "./lenient";
 import { type PiRoute, piRoute } from "./pi-models";
 import { withRetry } from "./retry";
 import { type Cap, type Router, cost } from "./router";
@@ -396,23 +396,47 @@ export function parseVerdict(text: string): z.infer<typeof Verdict> {
   return Verdict.parse(v);
 }
 
+/**
+ * Room for a call whose answer comes after the model's own thinking. That varies a lot (the same
+ * input took 964 and 2021 tokens, and one real task still ran past 6000): a cut-off answer is asked
+ * again with more room. Only what is used is paid for.
+ */
+const THINKING_ROOM = [6000, 16000];
+
+/** `run` with a token cap; an answer that was cut off (nothing, or half a JSON) is asked again with more. Any other error goes up at once. */
+export async function withThinkingRoom(run: (maxOutputTokens: number) => Promise<JsonAnswer>): Promise<JsonAnswer> {
+  let cut: Error | undefined;
+  for (const max of THINKING_ROOM) {
+    try {
+      const res = await run(max);
+      if (res.finishReason !== "length") return res;
+      cut = new Error("模型这次没有返回完整的内容（输出太长被截断）");
+    } catch (e) {
+      if (!/被截断/.test((e as Error).message)) throw e;
+      cut = e as Error;
+    }
+  }
+  throw cut ?? new Error("模型这次没有返回内容");
+}
+
 export async function errandVerify(router: Router, req: ErrandVerifyRequest) {
   if (!router.configured("explore")) throw new Error("在手机上干活用的模型还没配置");
   const { model, route } = router.model("explore");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [{ type: "text", text: buildErrandVerifyPrompt(req) }];
   if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
-  const res = await jsonCall(() =>
-    withRetry(() =>
-      generateText({
-        model,
-        system: ERRAND_VERIFY_SYSTEM,
-        messages: [{ role: "user", content }],
-        ...(route.json === "none" ? {} : { output: Output.json() }),
-        temperature: 0,
-        maxRetries: 0,
-        // Room for the thinking a model does before it answers, which varies a lot (the same input took 964 and 2021 tokens): at 600 the whole budget went on it and nothing came back, at 2500 a long task still got cut. Only what is used is paid for.
-        maxOutputTokens: 6000,
-      }),
+  const res = await withThinkingRoom((max) =>
+    jsonCall(() =>
+      withRetry(() =>
+        generateText({
+          model,
+          system: ERRAND_VERIFY_SYSTEM,
+          messages: [{ role: "user", content }],
+          ...(route.json === "none" ? {} : { output: Output.json() }),
+          temperature: 0,
+          maxRetries: 0,
+          maxOutputTokens: max,
+        }),
+      ),
     ),
   );
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
@@ -470,17 +494,19 @@ export async function errandLessons(router: Router, req: ErrandLessonsRequest) {
   const cap: Cap = (["summary", "chat", "reply"] as Cap[]).find((c) => router.configured(c)) ?? "summary";
   if (!router.configured(cap)) throw new Error("记经验用的模型还没配置（设置 → 用哪个模型）");
   const { model, route } = router.model(cap);
-  const res = await jsonCall(() =>
-    withRetry(() =>
-      generateText({
-        model,
-        system: ERRAND_LESSONS_SYSTEM,
-        messages: [{ role: "user", content: buildErrandLessonsPrompt(req) }],
-        ...(route.json === "none" ? {} : { output: Output.json() }),
-        temperature: 0,
-        maxRetries: 0,
-        maxOutputTokens: 6000,
-      }),
+  const res = await withThinkingRoom((max) =>
+    jsonCall(() =>
+      withRetry(() =>
+        generateText({
+          model,
+          system: ERRAND_LESSONS_SYSTEM,
+          messages: [{ role: "user", content: buildErrandLessonsPrompt(req) }],
+          ...(route.json === "none" ? {} : { output: Output.json() }),
+          temperature: 0,
+          maxRetries: 0,
+          maxOutputTokens: max,
+        }),
+      ),
     ),
   );
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
