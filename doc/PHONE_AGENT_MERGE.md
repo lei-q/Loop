@@ -360,7 +360,7 @@ errand 的工具集同时扩展：
 - [x] 确认策略：去掉「开始」卡；`allow` 要有字面依据（`allowBasis`，每个按钮有一组说法，如「发出去」算「发布」）；没依据的去掉并在工具结果里告诉模型。
 - [x] 自动再唤醒：G1–G7（见 5.4），迁移 0018。`wake_run.rs` 负责排队和跑回合，`loop_core::wake` 负责限额。
 - [x] 历史带工具调用：最近 3 条回复的工具记录（入参与结果各截断）以真实的调用和结果放回历史，存在消息的 `refs.tools`，页面拿不到。
-- [x] 对话级评测：`agent/src/phone-chat.test.ts`（S1、S1b、S2、S3、S3b）。**S4、S5 没做**：S4（用户插话清零）是 Rust 一侧的行为，只有 `wake::reset` 的单元测试，`chat_impl` 里的接线没有自动化测试；S5（来源污染）要等 P2 有 shell 才有意义。
+- [x] 对话级评测：`agent/src/phone-chat.test.ts`（S1、S1b、S2、S3、S3b）。S4 是 Rust 一侧的行为，拆开覆盖：「忙时不重复唤醒、排队合并」由 `loop_core::wake` 里的 `Turns`、`Queue` 测试覆盖（`turn_tests`），「用户一说话链清零」由 `wake::reset` 的单元测试覆盖；**`chat_impl` 里调用 `reset` 的那一行没有自动化测试**，要靠真机验证。**S5 没做**：来源污染要等 P2 有 shell 才有意义。
 
 **P1 的实现与设计的差别**
 - `phone_task` 不是立即启动：它登记，**对话回复入库之后**才启动。否则 errand 的问题或结果消息会排在宣布它的回复前面（`run_turn` 里 `drive` 在 `add_message` 之后）。

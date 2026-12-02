@@ -105,6 +105,67 @@ pub fn reset(store: &Store, thread_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Which threads have a 对话 turn going, and how many: the user's turn and one Loop takes by itself
+/// can overlap, and the thread is quiet only when none is left.
+#[derive(Default)]
+pub struct Turns(std::sync::Mutex<std::collections::HashMap<String, u32>>);
+
+impl Turns {
+    /// A turn starts, whatever else is going in the thread (the user's own: nothing makes them wait).
+    pub fn begin(&self, tid: &str) {
+        *self.0.lock().unwrap().entry(tid.to_string()).or_default() += 1;
+    }
+
+    /// A turn Loop takes by itself: only when the thread is quiet (two at once would answer the same
+    /// thing twice). False = not started.
+    pub fn try_begin(&self, tid: &str) -> bool {
+        let mut m = self.0.lock().unwrap();
+        if m.get(tid).is_some_and(|n| *n > 0) {
+            return false;
+        }
+        m.insert(tid.to_string(), 1);
+        true
+    }
+
+    /// A turn is over. One that was never begun leaves nothing behind.
+    pub fn end(&self, tid: &str) {
+        let mut m = self.0.lock().unwrap();
+        if let Some(n) = m.get_mut(tid) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(tid);
+            }
+        }
+    }
+
+    pub fn busy(&self, tid: &str) -> bool {
+        self.0.lock().unwrap().contains_key(tid)
+    }
+}
+
+/// Tasks that ended while their thread was in a turn: thread → errand ids, in the order they ended.
+#[derive(Default)]
+pub struct Queue(std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>);
+
+impl Queue {
+    pub fn push(&self, tid: &str, errand_id: String) {
+        self.0.lock().unwrap().entry(tid.to_string()).or_default().push(errand_id);
+    }
+
+    /// Everything waiting in the thread, emptied.
+    pub fn take(&self, tid: &str) -> Vec<String> {
+        self.0.lock().unwrap().remove(tid).unwrap_or_default()
+    }
+
+    /// What was taken but could not be woken for yet: back in front of what ended since.
+    pub fn put_back(&self, tid: &str, mut ids: Vec<String>) {
+        let mut m = self.0.lock().unwrap();
+        let later = m.remove(tid).unwrap_or_default();
+        ids.extend(later);
+        m.insert(tid.to_string(), ids);
+    }
+}
+
 fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
@@ -179,5 +240,56 @@ mod tests {
         assert!(stopped_text(Verdict::Cost, 1, 2.1).unwrap().contains("¥2.10"));
         assert_eq!(stopped_text(Verdict::Off, 0, 0.0), None);
         assert_eq!(stopped_text(Verdict::Wake { last: false }, 0, 0.0), None);
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    #[test]
+    fn loops_own_turn_waits_for_a_quiet_thread_and_the_users_turns_nest() {
+        let t = Turns::default();
+        assert!(!t.busy("a"));
+        t.begin("a");
+        // The user's turn is going: Loop's own must wait. Another thread is not in the way.
+        assert!(!t.try_begin("a"));
+        assert!(t.try_begin("b"));
+        // A second user turn on the same thread: the thread stays busy until both are over.
+        t.begin("a");
+        t.end("a");
+        assert!(t.busy("a") && !t.try_begin("a"));
+        t.end("a");
+        assert!(!t.busy("a"));
+        assert!(t.try_begin("a"), "quiet again");
+        // And now Loop's own turn blocks the next one of its own, until it is over.
+        assert!(!t.try_begin("a"));
+        t.end("a");
+        assert!(t.try_begin("a"));
+    }
+
+    #[test]
+    fn ending_a_turn_that_was_never_begun_leaves_nothing_behind() {
+        let t = Turns::default();
+        t.end("a");
+        t.end("a");
+        assert!(!t.busy("a"));
+        assert!(t.try_begin("a"), "no negative count to wait out");
+    }
+
+    #[test]
+    fn tasks_that_ended_meanwhile_are_woken_for_together_in_the_order_they_ended() {
+        let q = Queue::default();
+        q.push("a", "e1".into());
+        q.push("a", "e2".into());
+        q.push("b", "e9".into());
+        let first = q.take("a");
+        assert_eq!(first, vec!["e1", "e2"]);
+        assert!(q.take("a").is_empty(), "taken means gone");
+        // Could not be woken for yet; one more ended meanwhile: the older ones stay in front.
+        q.push("a", "e3".into());
+        q.put_back("a", first);
+        assert_eq!(q.take("a"), vec!["e1", "e2", "e3"]);
+        assert_eq!(q.take("b"), vec!["e9"]);
     }
 }

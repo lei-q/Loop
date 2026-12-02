@@ -24,30 +24,19 @@ pub struct TurnGuard {
 impl TurnGuard {
     /// The user's turn: it starts whatever is going on in the thread.
     pub fn begin(engine: &Arc<Engine>, tid: &str) -> TurnGuard {
-        *engine.turns.lock().unwrap().entry(tid.to_string()).or_default() += 1;
+        engine.turns.begin(tid);
         TurnGuard { engine: engine.clone(), tid: tid.to_string() }
     }
 
-    /// Loop's own turn: only when the thread is quiet. Two of them at once would answer the same thing twice.
+    /// Loop's own turn: only when the thread is quiet.
     fn try_begin(engine: &Arc<Engine>, tid: &str) -> Option<TurnGuard> {
-        let mut turns = engine.turns.lock().unwrap();
-        if turns.get(tid).is_some_and(|n| *n > 0) {
-            return None;
-        }
-        turns.insert(tid.to_string(), 1);
-        Some(TurnGuard { engine: engine.clone(), tid: tid.to_string() })
+        engine.turns.try_begin(tid).then(|| TurnGuard { engine: engine.clone(), tid: tid.to_string() })
     }
 }
 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
-        let mut turns = self.engine.turns.lock().unwrap();
-        if let Some(n) = turns.get_mut(&self.tid) {
-            *n -= 1;
-            if *n == 0 {
-                turns.remove(&self.tid);
-            }
-        }
+        self.engine.turns.end(&self.tid);
     }
 }
 
@@ -60,20 +49,20 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     }
     // The task's own money counts against the chain, woken or not.
     let _ = wake::add_cost(&engine.store, &x.thread_id, x.cost_cny);
-    engine.wake_queue.lock().unwrap().entry(x.thread_id.clone()).or_default().push(id);
+    engine.wake_queue.push(&x.thread_id, id);
     settle(engine, x.thread_id).await;
 }
 
 /// Wake the 对话 for the tasks waiting in a thread, one turn at a time, as far as the limits allow.
 pub async fn settle(engine: Arc<Engine>, tid: String) {
     loop {
-        let ids: Vec<String> = engine.wake_queue.lock().unwrap().remove(&tid).unwrap_or_default();
+        let ids = engine.wake_queue.take(&tid);
         if ids.is_empty() {
             return;
         }
         let Some(guard) = TurnGuard::try_begin(&engine, &tid) else {
             // A turn is going: it settles when it is done.
-            engine.wake_queue.lock().unwrap().entry(tid).or_default().extend(ids);
+            engine.wake_queue.put_back(&tid, ids);
             return;
         };
         let (depth, cost) = wake::state(&engine.store, &tid).unwrap_or((0, 0.0));

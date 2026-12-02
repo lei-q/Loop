@@ -213,9 +213,9 @@ pub struct Engine {
     /// Phone tasks the 对话 registered in a turn and that start when its reply is stored (`phone_tools.rs`).
     pub pending_errands: crate::phone_tools::Pending,
     /// Threads with a 对话 turn going now (the user's, or one Loop took by itself after a task ended).
-    pub turns: Mutex<std::collections::HashMap<String, u32>>,
+    pub turns: loop_core::wake::Turns,
     /// Tasks that ended while their thread was in a turn: thread → errand ids, woken for together after it.
-    pub wake_queue: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    pub wake_queue: loop_core::wake::Queue,
 }
 
 /// Where the answer goes for each question the model process asked and is waiting on.
@@ -261,7 +261,7 @@ impl Engine {
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_config()), pending_errands: Arc::default(), turns: Mutex::default(), wake_queue: Mutex::default() });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_config()), pending_errands: Arc::default(), turns: Default::default(), wake_queue: Default::default() });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
