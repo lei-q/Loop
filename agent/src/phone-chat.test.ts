@@ -89,4 +89,41 @@ describe("对话级：一句话交代手机上的事", () => {
     expect(seen).toContain('"name":"phone_task"');
     expect(seen).toContain('"name":"run_skill"');
   });
+
+  test("S6 woken by a task that already told the user its result, the model may add nothing: no text comes back", async () => {
+    const wake: ChatRequest = { ...base, messages: [...base.messages, { role: "loop", text: "1. 小咕噜 30.9万" }, { role: "user", text: NOTICE }], wake: { last: false, depth: 1 } };
+    for (const said of ["无需补充", "（无需补充）", "无需补充。"]) {
+      const { core, route } = faux();
+      core.setResponses([fauxAssistantMessage(said)]);
+      const r = await chatPi({} as never, wake, "chat", async () => ({ ok: true }), undefined, route);
+      expect(r.text).toBe("");
+    }
+    // Saying nothing at all is the same.
+    const { core, route } = faux();
+    core.setResponses([fauxAssistantMessage("")]);
+    expect((await chatPi({} as never, wake, "chat", async () => ({ ok: true }), undefined, route)).text).toBe("");
+  });
+
+  test("S6b a wake turn that has something to say still says it, and one that changed something says what", async () => {
+    const wake: ChatRequest = { ...base, messages: [...base.messages, { role: "user", text: NOTICE }], wake: { last: false, depth: 1 } };
+    const a = faux();
+    a.core.setResponses([fauxAssistantMessage("第一名 30.9 万点赞，比你们平时高很多，要不要再看看第二名？")]);
+    expect((await chatPi({} as never, wake, "chat", async () => ({ ok: true }), undefined, a.route)).text).toContain("要不要再看看");
+    const b = faux();
+    b.core.setResponses([
+      fauxAssistantMessage([fauxToolCall("add_memory", { account: "a1", kind: "pattern", text: "猫咪视频点赞普遍 3 万以上" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("无需补充"),
+    ]);
+    const host = async () => ({ ok: true, change: { label: "记下一条经验", kind: "memory", undo: {} } });
+    expect((await chatPi({} as never, wake, "chat", host as never, undefined, b.route)).text).toMatch(/^改好了：记下一条经验/);
+  });
+
+  test("S6c the user's own turn is never left without an answer, even when the model says nothing or 「无需补充」", async () => {
+    for (const said of ["", "无需补充"]) {
+      const { core, route } = faux();
+      core.setResponses([fauxAssistantMessage(said)]);
+      const r = await chatPi({} as never, { ...base, wake: null }, "chat", async () => ({ ok: true }), undefined, route);
+      expect(r.text.trim()).not.toBe("");
+    }
+  });
 });

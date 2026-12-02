@@ -565,7 +565,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// A run started from 对话: say in its topic how it went (once it is over or waits for the user).
     fn tell_thread(&self, run: &QueuedRun, skill: &Skill, outcome: &Outcome) {
         let Some(thread) = &run.thread_id else { return };
-        let Some(text) = outcome_text(skill, outcome) else { return };
+        let Some(text) = outcome_text(skill, outcome, &run.params) else { return };
         let action = json!({ "kind": "skill_run", "runId": run.id, "skillId": run.skill_id, "phoneId": run.phone_id });
         if let Err(e) = crate::chat::add_message(&self.store, thread, "loop", &text, &action) {
             log::warn!("run {}: could not tell its topic: {e:#}", run.id);
@@ -751,12 +751,22 @@ fn merge_params(job: Value, own: Option<Value>) -> Value {
 
 /// What a finished run started from 对话 tells its topic. `None`: nothing to say yet (it gave
 /// the phone to something more urgent, or was taken over, and will go on).
-pub fn outcome_text(skill: &Skill, outcome: &Outcome) -> Option<String> {
+/// `params`: what the run was given. A skill that comes back with only that has read nothing off the
+/// screen: it ran every step, and that is all anyone can say (the user must not take the echo for a result).
+pub fn outcome_text(skill: &Skill, outcome: &Outcome, params: &Value) -> Option<String> {
     let title = if skill.title.is_empty() { skill.id.as_str() } else { skill.title.as_str() };
     match outcome {
         Outcome::Done { result } => {
             let body = result_lines(result);
-            Some(if body.is_empty() { format!("「{title}」跑完了。") } else { format!("「{title}」跑完了：\n{body}") })
+            // What the run had to go on: the values it was given, and the skill's defaults for the rest.
+            let given = skill.bind(params).map(|m| Value::Object(m.into_iter().collect())).unwrap_or_else(|_| params.clone());
+            Some(if body.is_empty() {
+                format!("「{title}」跑完了：{NOTHING_READ}")
+            } else if only_echoes(result, &given) {
+                format!("「{title}」跑完了：{NOTHING_READ}（下面只是你交给它的值）\n{body}")
+            } else {
+                format!("「{title}」跑完了：\n{body}")
+            })
         }
         Outcome::Failed { reason, .. } => Some(format!("「{title}」没跑成：{reason}")),
         Outcome::Waiting { reason, .. } => Some(format!("「{title}」停下来等你：{reason}（在「今天 → 需要你」里处理）")),
@@ -784,6 +794,25 @@ fn result_lines(v: &Value) -> String {
         Value::Null => String::new(),
         other => one(other),
     }
+}
+
+const NOTHING_READ: &str = "每一步都执行完了，但这个技能没有读取任何结果，没法确认手机最后停在了哪个页面。";
+
+/// The result is made of values the run was given (a skill that ends with `finish: { result: { keyword: "{keyword}" } }`).
+fn only_echoes(result: &Value, params: &Value) -> bool {
+    fn plain(v: &Value) -> String {
+        v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())
+    }
+    let (Some(r), Some(p)) = (result.as_object(), params.as_object()) else { return false };
+    let given: Vec<String> = p.values().map(plain).collect();
+    let mut any = false;
+    for v in r.values().filter(|v| !v.is_null()) {
+        any = true;
+        if !given.contains(&plain(v)) {
+            return false;
+        }
+    }
+    any
 }
 
 /// Where a skill's file is: 示范的 / 存下来的 (`mine.*`) in the user's folder, the rest in `dir`

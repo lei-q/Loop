@@ -926,7 +926,20 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
         }
     }
     // The first task's card rides on the reply, unless the reply has a button of its own.
+    let mut reply = reply;
+    if reply.trim().is_empty() && !cards.is_empty() {
+        reply = "接着去做下一步。".into();
+    }
     let on_reply = if action.is_null() { cards.first().map(|(id, card)| { action = card.clone(); id.clone() }) } else { None };
+    // A turn Loop took by itself (a task ended) may have nothing to add: the task told the user its result. Nothing is stored, only what it cost.
+    if reply.trim().is_empty() && action.is_null() && changes.is_empty() {
+        if !trace.0.is_null() {
+            if let Err(err) = loop_core::runlog::record_chat_trace(s, tid, "", &trace.1, trace.2, &trace.0) {
+                log::warn!("chat trace (quiet turn): {err:#}");
+            }
+        }
+        return Ok(Turned { mid: String::new(), reply, action, changes, steps, thought, cost: trace.2 });
+    }
     let mid = loop_core::chat::add_message(s, tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps, &thought)).map_err(e)?;
     let _ = loop_core::chat::set_tools(s, &mid, &tool_log);
     if !trace.0.is_null() {

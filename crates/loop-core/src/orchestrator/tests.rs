@@ -325,6 +325,24 @@ async fn a_run_from_chat_takes_its_params_and_tells_its_topic() {
 }
 
 #[tokio::test]
+async fn a_result_that_only_gives_back_the_params_does_not_pass_for_a_reading() {
+    let e = env(("00:00", "00:00"));
+    let skill = e.orch.skill("t.echo").unwrap();
+    let said = |result: Value, params: Value| outcome_text(&skill, &Outcome::Done { result }, &params).unwrap();
+
+    // `finish: { result: { said: "{word}", times: "{times}" } }`: the param and a default, nothing read off the screen.
+    let t = said(json!({ "said": "狗狗", "times": "2" }), json!({ "word": "狗狗" }));
+    assert!(t.starts_with("「回声」跑完了：") && t.contains("没法确认手机最后停在了哪个页面"), "{t}");
+    assert!(t.contains("said：狗狗"), "the value is still shown: {t}");
+    // No result at all: the same admission, with nothing to list.
+    let t = said(json!({}), json!({ "word": "狗狗" }));
+    assert!(t.contains("没法确认手机最后停在了哪个页面") && !t.contains("下面只是"), "{t}");
+    // One field read from the screen next to the echo: a real result, said as before.
+    let t = said(json!({ "said": "狗狗", "first": "小咕噜 30.9万" }), json!({ "word": "狗狗" }));
+    assert!(t.starts_with("「回声」跑完了：\n") && !t.contains("没法确认") && t.contains("- first：小咕噜 30.9万") && t.contains("- said：狗狗"), "{t}");
+}
+
+#[tokio::test]
 async fn a_run_missing_a_param_is_refused_before_it_runs() {
     let e = env(("00:00", "00:00"));
     let skill = e.orch.skill("t.echo").unwrap();
