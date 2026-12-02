@@ -13,10 +13,20 @@ import type { PiRoute } from "./pi-models";
 import type { Usage } from "./router";
 import { isTemperatureRejection, learnTemperatureRejected, temperatureFor } from "./temperature";
 
+/** A tool an answer used: what it was asked and what it answered (both cut short), kept with the answer. */
+export interface ToolRecord {
+  name: string;
+  args: unknown;
+  result: string;
+  isError: boolean;
+}
+
 export interface HarnessMessage {
   role: "user" | "assistant";
   text: string;
   images?: { data: string; mimeType: string }[];
+  /** On an assistant message: what it looked up on the way, put back as real tool calls and results. */
+  calls?: ToolRecord[];
 }
 
 export interface HarnessTool {
@@ -75,6 +85,10 @@ export interface RunResult {
   /** The last thing the model said to the user. */
   text: string;
   toolCalls: { name: string; args: unknown }[];
+  /** Every tool that finished, in order: how long it took and whether it failed. */
+  tools: { name: string; ms: number; isError: boolean }[];
+  /** What each tool that finished was asked and answered, for keeping with the answer. */
+  log: ToolRecord[];
   usage: Usage;
   turns: number;
 }
@@ -121,6 +135,40 @@ function assistantMessage(m: HarnessMessage, route: PiRoute): AgentMessage {
     stopReason: "stop",
     timestamp: Date.now(),
   } as AssistantMessage;
+}
+
+/** The answer text of an earlier turn, with the tools it used before it as real calls and results (so they are not looked up again). */
+function historyMessages(m: HarnessMessage, route: PiRoute): AgentMessage[] {
+  if (m.role === "user") return [userMessage(m)];
+  const calls = m.calls ?? [];
+  if (!calls.length) return [assistantMessage(m, route)];
+  const stamp = Date.now();
+  const ids = calls.map((_, i) => `hist${stamp}_${i}`);
+  return [
+    {
+      role: "assistant",
+      content: calls.map((c, i) => ({ type: "toolCall", id: ids[i], name: c.name, arguments: c.args && typeof c.args === "object" ? c.args : {} })),
+      api: route.model.api,
+      provider: route.model.provider,
+      model: route.model.id,
+      usage: EMPTY,
+      stopReason: "toolUse",
+      timestamp: stamp,
+    } as AssistantMessage,
+    ...calls.map((c, i) => ({ role: "toolResult", toolCallId: ids[i], toolName: c.name, content: [{ type: "text", text: c.result }], isError: c.isError, timestamp: stamp }) as Message),
+    assistantMessage(m, route),
+  ];
+}
+
+const RESULT_MAX = 800;
+const ARGS_MAX = 400;
+
+/** What a finished tool was asked and answered, cut short: arguments too long to keep whole are not kept. */
+function toolRecord(name: string, args: unknown, result: unknown, isError: boolean): ToolRecord {
+  const parts: unknown[] = result && typeof result === "object" && "content" in result && Array.isArray(result.content) ? result.content : [];
+  const text = parts.map((c) => (c && typeof c === "object" && "text" in c && typeof c.text === "string" ? c.text : "")).join("");
+  const keep = args && typeof args === "object" && JSON.stringify(args).length <= ARGS_MAX;
+  return { name, args: keep ? args : {}, result: text.length > RESULT_MAX ? `${text.slice(0, RESULT_MAX)}…` : text, isError };
 }
 
 const textOf = (m: AssistantMessage) =>
@@ -242,6 +290,10 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
   const { route } = o;
   let turns = 0;
   const toolCalls: { name: string; args: unknown }[] = [];
+  const tools: RunResult["tools"] = [];
+  const log: ToolRecord[] = [];
+  // What each tool call was asked, until it answers.
+  const asked = new Map<string, unknown>();
   const usage: Usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
   // What the model said in this run (not the history handed in).
   const said: AssistantMessage[] = [];
@@ -256,7 +308,7 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
       model: route.model,
       thinkingLevel: o.thinking ?? "off",
       tools: o.tools.map((t) => toAgentTool(t, answered)),
-      messages: o.history.map((m) => (m.role === "user" ? userMessage(m) : assistantMessage(m, route))),
+      messages: o.history.flatMap((m) => historyMessages(m, route)),
     },
     streamFn: (model, context, options) =>
       route.api.streamSimple(model, context, {
@@ -296,7 +348,14 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
     if (ev.type === "message_start" && ev.message.role === "assistant") o.onText?.("", true);
     else if (ev.type === "message_update" && ev.assistantMessageEvent.type === "text_delta") o.onText?.(ev.assistantMessageEvent.delta, false);
     else if (ev.type === "message_update" && ev.assistantMessageEvent.type === "thinking_delta") o.onThinking?.(ev.assistantMessageEvent.delta);
-    else if (ev.type === "tool_execution_start") toolCalls.push({ name: ev.toolName, args: ev.args });
+    else if (ev.type === "tool_execution_start") {
+      toolCalls.push({ name: ev.toolName, args: ev.args });
+      asked.set(ev.toolCallId, ev.args);
+    } else if (ev.type === "tool_execution_end") {
+      tools.push({ name: ev.toolName, ms: Math.round(ev.durationMs ?? 0), isError: ev.isError === true });
+      log.push(toolRecord(ev.toolName, asked.get(ev.toolCallId), ev.result, ev.isError === true));
+      asked.delete(ev.toolCallId);
+    }
     else if (ev.type === "message_end" && ev.message.role === "assistant") {
       said.push(ev.message as AssistantMessage);
       const u = (ev.message as AssistantMessage).usage ?? EMPTY;
@@ -315,5 +374,5 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
   }
   // The answer: the last assistant message that said something (the final one may be only a tool call).
   const text = [...said].reverse().map(textOf).find((t) => t.length > 0) ?? "";
-  return { text, toolCalls, usage, turns };
+  return { text, toolCalls, tools, log, usage, turns };
 }

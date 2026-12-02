@@ -532,6 +532,103 @@ pub fn usage_since(store: &Store, account_id: Option<&str>, since_ms: i64) -> Re
     )?)
 }
 
+/// One answered 对话 message, as worked out (`agent/src/chat.ts` `trace`): the tools that ran and
+/// how long each took, and which of the model's outputs Loop repaired afterwards.
+pub fn record_chat_trace(store: &Store, thread_id: &str, message_id: &str, model: &str, cost_cny: f64, trace: &serde_json::Value) -> Result<()> {
+    let or = |k: &str, d: serde_json::Value| trace.get(k).filter(|v| !v.is_null()).cloned().unwrap_or(d);
+    store.conn().execute(
+        "INSERT INTO chat_trace(thread_id, message_id, model, harness, ms, turns, cost_cny, tools, patches) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            thread_id,
+            message_id,
+            model,
+            trace["harness"].as_str().unwrap_or(""),
+            trace["ms"].as_i64().unwrap_or(0),
+            trace["turns"].as_i64().unwrap_or(0),
+            cost_cny,
+            or("tools", serde_json::json!([])).to_string(),
+            or("patches", serde_json::json!({})).to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+/// What the 对话 traces since `since_ms` add up to.
+#[derive(Debug, Default, Serialize)]
+pub struct ChatTraceReport {
+    pub turns: i64,
+    pub with_tools: i64,
+    pub tool_calls: i64,
+    pub tool_errors: i64,
+    pub avg_ms: i64,
+    pub cost_cny: f64,
+    /// Repair → how many answers it touched.
+    pub patches: std::collections::BTreeMap<String, i64>,
+    /// Tool → (calls, errors), most used first.
+    pub tools: Vec<(String, i64, i64)>,
+}
+
+pub fn chat_trace_report(store: &Store, since_ms: i64) -> Result<ChatTraceReport> {
+    let conn = store.conn();
+    let mut st = conn.prepare("SELECT ms, cost_cny, tools, patches FROM chat_trace WHERE at >= ?1")?;
+    let rows = st.query_map(params![since_ms], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?;
+    let mut rep = ChatTraceReport::default();
+    let mut by_tool: std::collections::BTreeMap<String, (i64, i64)> = Default::default();
+    let mut total_ms = 0;
+    for row in rows {
+        let (ms, cost, tools, patches) = row?;
+        rep.turns += 1;
+        total_ms += ms;
+        rep.cost_cny += cost;
+        let tools: Vec<serde_json::Value> = serde_json::from_str(&tools).unwrap_or_default();
+        if !tools.is_empty() {
+            rep.with_tools += 1;
+        }
+        for t in &tools {
+            let e = by_tool.entry(t["name"].as_str().unwrap_or("?").to_string()).or_default();
+            e.0 += 1;
+            rep.tool_calls += 1;
+            if t["isError"].as_bool() == Some(true) {
+                e.1 += 1;
+                rep.tool_errors += 1;
+            }
+        }
+        if let Ok(serde_json::Value::Object(p)) = serde_json::from_str(&patches) {
+            for (k, v) in p {
+                if v.as_bool() == Some(true) {
+                    *rep.patches.entry(k).or_default() += 1;
+                }
+            }
+        }
+    }
+    rep.avg_ms = if rep.turns > 0 { total_ms / rep.turns } else { 0 };
+    rep.tools = by_tool.into_iter().map(|(k, (c, e))| (k, c, e)).collect();
+    rep.tools.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(rep)
+}
+
+impl ChatTraceReport {
+    pub fn to_text(&self) -> String {
+        let pct = |n: i64| if self.turns > 0 { n * 100 / self.turns } else { 0 };
+        let mut s = format!(
+            "对话 {} 轮（用了工具的 {}），工具调用 {} 次、出错 {} 次，平均 {} ms，花费 ¥{:.4}\n",
+            self.turns, self.with_tools, self.tool_calls, self.tool_errors, self.avg_ms, self.cost_cny
+        );
+        if self.patches.is_empty() {
+            s += "后处理修补：没有触发\n";
+        } else {
+            s += "后处理修补（触发的轮数，占比）：\n";
+            for (k, n) in &self.patches {
+                s += &format!("  {k:<16} {n:>4}  {}%\n", pct(*n));
+            }
+        }
+        for (name, calls, errors) in &self.tools {
+            s += &format!("  工具 {name:<28} {calls:>4} 次，出错 {errors}\n");
+        }
+        s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,5 +663,31 @@ mod tests {
         assert_eq!(summarize("auto", "null", "skip", "已处理过", "", None), "跳过：已处理过");
         assert_eq!(summarize("auto", "null", "ok", "then", "", None), "按脚本执行");
         assert_eq!(summarize("auto", r#"{"type":"tap","x":1,"y":2}"#, "ok", "", "底部的「我」", None), "按脚本点了底部的「我」（1, 2）");
+    }
+}
+
+#[cfg(test)]
+mod chat_trace_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn chat_traces_add_up_to_tool_errors_and_repair_rates() {
+        let s = Store::memory().unwrap();
+        let t = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let trace = |tools: serde_json::Value, patches: serde_json::Value| json!({ "harness": "pi", "ms": 1000, "turns": 2, "tools": tools, "patches": patches });
+        record_chat_trace(&s, &t, "m1", "m", 0.01, &trace(json!([{ "name": "get_phone", "ms": 5, "isError": false }, { "name": "run_skill", "ms": 9, "isError": true }]), json!({ "actionAdded": true, "promisesCut": false }))).unwrap();
+        record_chat_trace(&s, &t, "m2", "m", 0.02, &trace(json!([{ "name": "get_phone", "ms": 4, "isError": false }]), json!({}))).unwrap();
+        // A turn without tools, and a trace missing its fields, still count as turns.
+        record_chat_trace(&s, &t, "m3", "m", 0.0, &json!({})).unwrap();
+        let r = chat_trace_report(&s, 0).unwrap();
+        assert_eq!((r.turns, r.with_tools, r.tool_calls, r.tool_errors), (3, 2, 3, 1));
+        assert_eq!(r.patches.get("actionAdded"), Some(&1));
+        assert!(!r.patches.contains_key("promisesCut"), "a repair that did not happen is not counted");
+        assert_eq!(r.tools[0], ("get_phone".to_string(), 2, 0));
+        assert!(r.to_text().contains("actionAdded"));
+        // Deleting the thread takes its traces with it.
+        s.conn().execute("DELETE FROM thread WHERE id = ?1", params![t]).unwrap();
+        assert_eq!(chat_trace_report(&s, 0).unwrap().turns, 0);
     }
 }

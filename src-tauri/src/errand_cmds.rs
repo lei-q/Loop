@@ -45,20 +45,11 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
 
 /// Can an errand use this phone now?
 fn check_phone(engine: &Engine, phone: &str) -> R<()> {
-    if !loop_core::view::phones(&engine.store).map_err(e)?.iter().any(|p| p.id == phone) {
-        return Err("没有这部手机".into());
-    }
-    if engine.orch.is_reserved(phone) {
-        return Err("这部手机正在做另一件交代的事，等它做完再开始".into());
-    }
-    if engine.orch.takeover(phone).is_held() {
-        return Err("你正在接管这部手机：先交还给 Loop 再开始".into());
-    }
-    Ok(())
+    crate::phone_tools::check_phone_in(&engine.store, &engine.orch, phone).map_err(e)
 }
 
 /// Work on an errand in the background: take the phone (other runs wait), do it, let it go.
-fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
+pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
     tauri::async_runtime::spawn(async move {
         let s = &engine.store;
         let Ok(start) = errand::get(s, &id) else { return };
@@ -70,7 +61,9 @@ fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
             Ok(g) => g,
             Err(why) => {
                 let _ = errand::fail(s, &id, &why);
-                return refresh(&bus, s, &id);
+                refresh(&bus, s, &id);
+                // A task that could not even start is still news for the 对话 that started it.
+                return crate::wake_run::errand_over(engine.clone(), id.clone()).await;
             }
         };
         let apps = installed_apps(&engine, &phone).await;
@@ -81,6 +74,7 @@ fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
         }
         engine.orch.unreserve(&phone);
         refresh(&bus, s, &id);
+        crate::wake_run::errand_over(engine.clone(), id.clone()).await;
     });
 }
 

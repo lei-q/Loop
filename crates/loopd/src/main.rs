@@ -20,6 +20,7 @@
 //!                # was done as a skill in DIR/mine/
 //! loopd eval     <serial> eval/phone/tasks.yaml --agent CMD [--only id,prefix.] [--tag 设置] [--label NAME] [--baseline FILE] [--no-verify] [--no-learn] [--out DIR] [--db PATH]
 //!                # 交代一件事 on the task set, each checked on the phone with adb; report in DIR (eval/phone/runs)
+//! loopd chat-stats [days] [--db PATH]                        # 对话 traces: tool calls, errors, how often the output had to be repaired
 //! loopd usage    [--db PATH]                                # model spend today / all time
 //! loopd job add  <serial> <account> <skill_id> "<schedule>" [--priority N] [--trust confirm|sample|auto] [--db PATH]
 //! loopd job list [--db PATH]                                 # jobs, next run, recent runs
@@ -146,6 +147,12 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
             std::process::exit(0);
+        }
+        Some("chat-stats") => {
+            let store = open_db(flag("--db"))?;
+            let days: f64 = arg(1).and_then(|d| d.parse().ok()).unwrap_or(7.0);
+            let since = loop_core::runlog::now_ms() - (days * 86_400_000.0) as i64;
+            print!("{}", loop_core::runlog::chat_trace_report(&store, since)?.to_text());
         }
         Some("usage") => {
             let store = loop_core::Store::open(std::path::Path::new(&flag("--db").unwrap_or_else(|| "loop-dev.db".into())))?;

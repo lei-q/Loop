@@ -38,6 +38,7 @@ pub mod summary;
 pub mod tasks;
 pub mod teach;
 pub mod transfer;
+pub mod wake;
 pub mod view;
 pub mod store;
 

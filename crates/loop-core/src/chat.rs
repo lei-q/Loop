@@ -39,15 +39,20 @@ pub struct MessageView {
     pub steps: Value,
     /// On Loop's, when 思考 was on: `{ timeline: [{t:"think",text}|{t:"step",label}], ms }`.
     pub thinking: Value,
+    /// On Loop's: what it looked up on the way as it was asked and answered (`ToolRecord`s of the
+    /// model process), put back in the next turns' history as tool calls and results. Not shown.
+    #[serde(skip)]
+    pub tools: Value,
     pub at: i64,
 }
 
 /// Loop's message column: `{action, changes, steps, thinking}`, or (older rows) the action itself.
+fn is_new_form(refs: &Value) -> bool {
+    refs.is_object() && refs.get("kind").is_none() && ["changes", "steps", "action", "thinking", "tools"].iter().any(|k| refs.get(*k).is_some())
+}
+
 fn split_loop_refs(refs: Value) -> (Value, Value, Value, Value) {
-    let new_form = refs.is_object()
-        && refs.get("kind").is_none()
-        && ["changes", "steps", "action", "thinking"].iter().any(|k| refs.get(*k).is_some());
-    if new_form {
+    if is_new_form(&refs) {
         let g = |k: &str| refs.get(k).cloned().unwrap_or(Value::Null);
         (g("action"), g("changes"), g("steps"), g("thinking"))
     } else {
@@ -95,6 +100,7 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
     let rows = st.query_map(params![thread_id], |r| {
         let role: String = r.get(1)?;
         let refs: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(Value::Null);
+        let tools = if role == "user" { Value::Null } else { refs.get("tools").cloned().unwrap_or(Value::Null) };
         // The same column holds Loop's proposed action, or the user's attachments ({"meta": …}).
         let (action, meta, changes, steps, thinking) = if role == "user" {
             (Value::Null, refs.get("meta").cloned().unwrap_or(Value::Null), Value::Null, Value::Null, Value::Null)
@@ -102,7 +108,7 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
             let (a, c, st, th) = split_loop_refs(refs);
             (a, Value::Null, c, st, th)
         };
-        Ok(MessageView { id: r.get(0)?, role, text: r.get(2)?, action, meta, changes, steps, thinking, at: r.get(4)? })
+        Ok(MessageView { id: r.get(0)?, role, text: r.get(2)?, action, meta, changes, steps, thinking, tools, at: r.get(4)? })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -133,6 +139,22 @@ pub fn add_message(store: &Store, thread_id: &str, role: &str, text: &str, actio
         params![id, thread_id, role, text, action.to_string(), now_ms()],
     )?;
     Ok(id)
+}
+
+/// Keep with Loop's message what it looked up on the way (the `ToolRecord`s the model process
+/// reports), so the next turns see it as tool calls and results and do not look it up again.
+pub fn set_tools(store: &Store, message_id: &str, tools: &Value) -> Result<()> {
+    if !tools.as_array().is_some_and(|a| !a.is_empty()) {
+        return Ok(());
+    }
+    let cur: Option<String> = store.conn().query_row("SELECT refs FROM message WHERE id=?1 AND role='loop'", params![message_id], |r| r.get(0)).optional()?;
+    let Some(cur) = cur else { return Ok(()) };
+    let v: Value = serde_json::from_str(&cur).unwrap_or(Value::Null);
+    // An older row holds the action itself: it goes under `action`, next to the tools.
+    let mut v = if is_new_form(&v) { v } else { json!({ "action": v }) };
+    v["tools"] = tools.clone();
+    store.conn().execute("UPDATE message SET refs=?2 WHERE id=?1", params![message_id, v.to_string()])?;
+    Ok(())
 }
 
 /// A skill for the chat model (not an operations skill): `skills/ai/<id>.md`, Markdown with a
@@ -795,5 +817,43 @@ mod summary_tests {
         assert_eq!(r[0]["title"], "树语养号");
         assert_eq!(recall(&s, "存储", None, 5).unwrap()[0]["about"], "问了生活机的电量和存储");
         assert_eq!(recall(&s, "同类 存储", None, 5).unwrap().len(), 2, "any of the words");
+    }
+}
+
+#[cfg(test)]
+mod tool_log_tests {
+    use super::*;
+
+    fn log() -> Value {
+        json!([{ "name": "get_phone", "args": { "phone": "生活机" }, "result": "{\"battery\":80}", "isError": false }])
+    }
+
+    #[test]
+    fn what_an_answer_looked_up_is_kept_with_it_next_to_its_button_and_never_shown() {
+        let s = Store::memory().unwrap();
+        let t = new_thread(&s, "t", &[]).unwrap();
+        // An older row holds the action itself; the tools join it without turning it into something else.
+        let button = json!({ "kind": "open", "page": "today", "label": "去处理" });
+        let with_button = add_message(&s, &t, "loop", "好", &button).unwrap();
+        let plain = add_message(&s, &t, "loop", "电量 80%", &Value::Null).unwrap();
+        let user = add_message(&s, &t, "user", "手机呢", &Value::Null).unwrap();
+        set_tools(&s, &with_button, &log()).unwrap();
+        set_tools(&s, &plain, &log()).unwrap();
+        // Nothing to keep, a user's message, and a message that is not there: left alone.
+        set_tools(&s, &plain, &json!([])).unwrap();
+        set_tools(&s, &user, &log()).unwrap();
+        set_tools(&s, "nope", &log()).unwrap();
+        let m = messages(&s, &t).unwrap();
+        assert_eq!(m[0].action, button);
+        assert_eq!(m[0].tools, log());
+        assert_eq!(m[1].action, Value::Null);
+        assert_eq!(m[1].tools, log());
+        assert_eq!(m[2].tools, Value::Null);
+        // What the page gets does not carry them.
+        assert!(serde_json::to_value(&m[1]).unwrap().get("tools").is_none());
+        // And a button's `done` flag is still set on the action, not beside it.
+        action_set(&s, &with_button, "done", json!(true)).unwrap();
+        assert_eq!(messages(&s, &t).unwrap()[0].action["done"], true);
+        assert_eq!(messages(&s, &t).unwrap()[0].tools, log());
     }
 }

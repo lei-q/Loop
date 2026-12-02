@@ -480,7 +480,10 @@ describe("errand (交代一件事)", () => {
   });
 });
 
-describe("chat: do a one-off task on a phone", () => {
+import { allowBasis, type Turn } from "./loop-tools";
+import { turnContext, wakeTools } from "./chat";
+
+describe("chat: a task on a phone is handed over by the model, not by a button", () => {
   const base: ChatRequest = {
     messages: [{ role: "user", text: "帮我在小红书搜周末去哪儿，整理前 5 篇" }],
     context: "",
@@ -488,24 +491,68 @@ describe("chat: do a one-off task on a phone", () => {
     accounts: [{ id: "a1", handle: "@树语" }],
     phones: [{ id: "P1", name: "生活机" }],
   };
-  const doAct = (x: any) => ({ text: "好", title: null, action: { kind: "do", skillId: null, accountId: null, schedule: null, page: null, label: "", ...x } }) as any;
+  const opts = { toolCallId: "t", messages: [], context: {} };
 
   test("phones go into the prompt", () => {
     expect(buildChatPrompt(base)).toContain("手机：生活机=P1");
   });
 
-  test("the only phone is filled in, unknown submit words dropped, empty goal refused", () => {
-    const a = checkAction(doAct({ goal: " 搜周末去哪儿 ", phoneId: null, allow: ["发布", "随便点"] }), base);
-    expect(a.action).toMatchObject({ kind: "do", phoneId: "P1", goal: "搜周末去哪儿", allow: ["发布"], label: "让 Loop 去做" });
-    expect(checkAction(doAct({ goal: "", phoneId: "P1" }), base).action).toBeNull();
-    const two = { ...base, phones: [{ id: "P1", name: "a" }, { id: "P2", name: "b" }] };
-    expect(checkAction(doAct({ goal: "g", phoneId: "nope" }), two).action).toBeNull();
-    expect(checkAction(doAct({ goal: "g", phoneId: "P2" }), two).action?.phoneId).toBe("P2");
+  test("a submit button counts only when the user's own words ask for it, in their way of saying it", () => {
+    expect(allowBasis("搜完整理好，发出去", ["发布", "关注"])).toEqual({ kept: ["发布"], dropped: ["关注"] });
+    expect(allowBasis("搜一下猫咪", ["发布"])).toEqual({ kept: [], dropped: ["发布"] });
+    expect(allowBasis("关注他，再点个赞", ["关注", "点赞", "关注"])).toEqual({ kept: ["关注", "点赞"], dropped: [] });
+    expect(allowBasis("", ["发布"]).kept).toEqual([]);
+  });
+
+  test("phone_task hands the host only the buttons that were asked for, and says what it dropped", async () => {
+    const calls: [string, unknown][] = [];
+    const turn: Turn = { steps: [], changes: [] };
+    const tools = loopTools(turn, async (n, a) => { calls.push([n, a]); return { ok: true, errandId: "e1" }; }, (w) => w, { threadId: "T1", said: "搜一下猫咪，整理好发出去" });
+    const r = await tools.phone_task.execute?.({ goal: "搜猫咪并发布", allow: ["发布", "关注"] }, opts);
+    expect(calls).toEqual([["phone_task", { goal: "搜猫咪并发布", allow: ["发布"], _thread: "T1" }]]);
+    expect(r).toMatchObject({ ok: true, dropped: expect.stringContaining("关注") });
+    expect(turn.steps).toEqual(["交给手机去做：搜猫咪并发布"]);
+    // The task will tell how it went: promising that is allowed.
+    expect(turn.reports).toBe(true);
+  });
+
+  test("a task that was refused is not announced as started", async () => {
+    const turn: Turn = { steps: [], changes: [] };
+    const tools = loopTools(turn, async () => { throw new Error("这部手机正在做另一件交代的事，等它做完再开始"); }, (w) => w, { threadId: "T1", said: "搜猫咪" });
+    const r = await tools.phone_task.execute?.({ goal: "搜猫咪" }, opts);
+    expect(r).toEqual({ error: "这部手机正在做另一件交代的事，等它做完再开始" });
+    expect(turn.reports).toBeUndefined();
+  });
+
+  test("what the model knows the user said leaves out Loop's own notices", () => {
+    const r: ChatRequest = {
+      ...base,
+      threadId: "T",
+      messages: [{ role: "user", text: "整理好发出去" }, { role: "loop", text: "好，我去做" }, { role: "user", text: "（系统通知，不是用户说的话）任务结束：发布了" }],
+    };
+    expect(turnContext(r).said).toBe("整理好发出去");
+  });
+
+  test("on the last turn the chain allows, nothing that starts more work is there", () => {
+    const all = loopTools({ steps: [], changes: [] });
+    const names = (r: ChatRequest) => Object.keys(wakeTools(all, r));
+    const last = names({ ...base, wake: { last: true, depth: 3 } });
+    expect(last).not.toContain("phone_task");
+    expect(last).not.toContain("run_skill");
+    expect(last).toContain("phone_screen");
+    expect(last).toContain("get_phone");
+    expect(names({ ...base, wake: { last: false, depth: 1 } })).toContain("phone_task");
+    expect(names(base)).toContain("run_skill");
   });
 
   test("no card, no pointing at 开始", () => {
     const a = ensureAction({ text: "好的。点下面的开始，Loop 就去做。", action: null, title: null }, { ...base, accounts: [] });
     expect(a.text).toBe("好的。");
+  });
+
+  test("a turn Loop takes by itself does not guess a skill from the notice's words", () => {
+    const r: ChatRequest = { ...base, messages: [{ role: "user", text: "（系统通知，不是用户说的话）任务结束：回评论做完了" }], wake: { last: false, depth: 1 }, skills: [{ id: "xhs.reply_comments", title: "回评论" }] };
+    expect(ensureAction({ text: "好的", action: null, title: null }, r).action).toBeNull();
   });
 });
 
@@ -524,10 +571,10 @@ describe("chat: a loosely written action still becomes a button", () => {
     expect(a.action).toMatchObject({ kind: "assign", skillId: "xhs.warmup", accountId: "acc1", schedule: null });
   });
 
-  test("handles and skill titles are resolved; a do action without kind is a do", () => {
+  test("handles and skill titles are resolved; the old do action no longer exists", () => {
     const a = checkAction(parseChat('{"text":"好","action":{"kind":"assign","skillId":"养号","accountId":"@树语"}}'), req);
     expect(a.action).toMatchObject({ skillId: "xhs.warmup", accountId: "acc1" });
-    expect(normalizeAction({ goal: "搜一下", phoneId: "P1" })).toMatchObject({ kind: "do", allow: [] });
+    expect(normalizeAction({ goal: "搜一下", phoneId: "P1" })).toBeNull();
     expect(normalizeAction({ kind: "fly" })).toBeNull();
   });
 
@@ -959,7 +1006,9 @@ describe("promises Loop can't keep", () => {
 
   test("ordinary answers are left alone", () => {
     for (const t of ["点下面的按钮，我先做一次，之后按这个节奏来。", "提醒一下：今天有 2 条草稿等你确认。", "好，记下了：别用 emoji。"]) expect(guardPromises(t)).toBe(t);
-    expect(guardPromises("点下面的开始，做完我通知你。", { kind: "do" })).toBe("点下面的开始，做完我通知你。");
+    // A task or a skill run started this turn does tell the user how it went; without one the promise is cut.
+    expect(guardPromises("我去做了，做完我通知你。", null, true)).toBe("我去做了，做完我通知你。");
+    expect(guardPromises("我去做了，做完我通知你。")).toBe("（提醒这类事我现在还做不到。）");
   });
 });
 

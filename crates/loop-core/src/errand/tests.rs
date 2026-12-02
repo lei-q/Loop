@@ -667,3 +667,46 @@ async fn a_task_that_used_an_external_tool_cannot_be_saved_as_a_skill() {
     assert!(err.contains("外部工具") && err.contains("存不了技能"), "{err}");
     assert!(agent.calls.lock().unwrap().iter().all(|(m, _)| m != "errand_skill"), "the model is not even asked to write it");
 }
+
+#[tokio::test]
+async fn a_screen_that_cannot_be_read_ends_the_task_with_the_reason_instead_of_spinning() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    // A dump that never parses, and no scripted model answer: the model is never reached.
+    let (g, _) = gw(&["not a ui dump".to_string()]);
+    let agent = Script::new(&[]);
+    let e = tokio::time::timeout(Duration::from_secs(5), run(&env.store, &agent, &g, &id, &opts(), &|_| {})).await.expect("the loop must end").unwrap();
+    assert_eq!(e.status, "failed");
+    assert!(e.error.as_deref().is_some_and(|x| x.contains("读不到手机界面")), "{:?}", e.error);
+    assert!(agent.calls.lock().unwrap().iter().all(|(m, _)| m != "errand_step"));
+    assert!(stages(&env).contains(&"failed".to_string()));
+}
+
+#[test]
+fn a_task_the_chat_started_keeps_its_brief_and_waits_for_its_message() {
+    let env = env();
+    let id = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", Some("com.x"), &["发布".to_string(), "乱写".to_string()], "  背景：用户在做宠物号  ").unwrap();
+    let e = get(&env.store, &id).unwrap();
+    assert_eq!((e.origin.as_str(), e.message_id.as_str()), ("chat", ""));
+    assert_eq!(e.brief.as_deref(), Some("背景：用户在做宠物号"));
+    assert_eq!(e.allow, vec!["发布"], "only submit words that exist are kept");
+    attach_message(&env.store, &id, "m9").unwrap();
+    assert_eq!(get(&env.store, &id).unwrap().message_id, "m9");
+    // A task from a card has neither.
+    let card = get(&env.store, &new_errand(&env, &[])).unwrap();
+    assert_eq!((card.origin.as_str(), card.brief.as_deref()), ("card", None));
+}
+
+#[test]
+fn the_same_goal_is_not_started_again_after_it_failed_until_the_user_speaks() {
+    let env = env();
+    let id = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", None, &[], "").unwrap();
+    fail(&env.store, &id, "手机连不上了").unwrap();
+    assert!(failed_since_user_spoke(&env.store, &env.thread, "搜猫咪").unwrap());
+    assert!(failed_since_user_spoke(&env.store, &env.thread, " 搜猫咪 ").unwrap(), "spaces around the goal do not make it another one");
+    assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜狗狗").unwrap());
+    // The user speaks: it may be tried again.
+    std::thread::sleep(Duration::from_millis(5));
+    crate::chat::add_message(&env.store, &env.thread, "user", "再试一次", &Value::Null).unwrap();
+    assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜猫咪").unwrap());
+}

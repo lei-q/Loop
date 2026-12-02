@@ -726,6 +726,8 @@ pub async fn chat_impl(
     if !thread_id.is_empty() && !text.is_empty() && files.is_empty() {
         if let Some(x) = loop_core::errand::asking_in(s, &thread_id).map_err(e)? {
             let mid = loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
+            // The user spoke: a chain of turns Loop took by itself starts over.
+            let _ = loop_core::wake::reset(s, &thread_id);
             crate::errand_cmds::deliver(engine.clone(), &x, &text)?;
             return Ok(json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }));
         }
@@ -761,13 +763,32 @@ pub async fn chat_impl(
     }});
     let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
     loop_core::chat::add_message(s, &tid, "user", &text, if has_meta { &meta } else { &Value::Null }).map_err(e)?;
+    // The user spoke: a chain of turns Loop took by itself starts over. And while this turn goes on,
+    // a task that ends in this thread waits for it (see `wake_run`).
+    loop_core::wake::reset(s, &tid).map_err(e)?;
+    let turn_guard = crate::wake_run::TurnGuard::begin(&engine, &tid);
     // Another screen looking at this thread: the question is stored and the answer is on its way (`chat-delta`s).
     if let Some(k) = stream_key.as_deref() {
         engine.bus.emit("chat-start", json!({ "key": k, "threadId": tid }));
     }
-    // History as text; earlier attachments are named so later turns know they existed.
-    let history: Vec<Value> = loop_core::chat::messages(s, &tid)
-        .map_err(e)?
+    let history = chat_history(s, &tid).map_err(e)?;
+    let req = chat_request(&engine, &tid, &history, &mentioned, &picked, &attachments, stream_key.as_deref(), thinking.as_deref(), None).map_err(e)?;
+    let t = run_turn(&engine, &tid, fresh, req).await;
+    drop(turn_guard);
+    // Tasks that ended while this turn went on are woken for now; the answer does not wait for that.
+    tauri::async_runtime::spawn(crate::wake_run::settle(engine.clone(), tid.clone()));
+    let t = t?;
+    let _ = loop_core::wake::add_cost(s, &tid, t.cost);
+    Ok(json!({ "threadId": tid, "messageId": t.mid, "text": t.reply, "action": t.action, "changes": t.changes, "steps": t.steps, "thinking": t.thought }))
+}
+
+/// The thread as text for the model; earlier attachments are named so later turns know they existed.
+pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Vec<Value>> {
+    let msgs = loop_core::chat::messages(s, tid)?;
+    // What Loop looked up goes back as tool calls and results for its latest few answers only: older ones would just crowd the context.
+    let recent: std::collections::HashSet<String> =
+        msgs.iter().rev().filter(|m| m.role == "loop" && m.tools.as_array().is_some_and(|a| !a.is_empty())).take(3).map(|m| m.id.clone()).collect();
+    Ok(msgs
         .into_iter()
         .map(|m| {
             let files: Vec<&str> = m.meta["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
@@ -777,11 +798,33 @@ pub async fn chat_impl(
             if !done.is_empty() {
                 text = format!("{text}\n（当时的改动：{}）", done.join("；"));
             }
-            json!({ "role": m.role, "text": text })
+            let mut out = json!({ "role": m.role, "text": text });
+            if recent.contains(&m.id) {
+                out["calls"] = m.tools.clone();
+            }
+            out
         })
-        .collect();
-    let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "ops")
-        .map_err(e)?
+        .collect())
+}
+
+/// What the model process is asked in a 对话 turn: the facts of the app, what can be picked, the
+/// thread, the extensions. `wake` is set when Loop takes the turn by itself after a task ended.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn chat_request(
+    engine: &crate::engine::Engine,
+    tid: &str,
+    history: &[Value],
+    mentioned: &[Value],
+    picked: &[loop_core::chat::AiSkill],
+    attachments: &[Value],
+    stream_key: Option<&str>,
+    thinking: Option<&str>,
+    wake: Option<Value>,
+) -> anyhow::Result<Value> {
+    let s = &engine.store;
+    let phones = view::phones(s)?;
+    let accounts_v = view::accounts(s)?;
+    let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "ops")?
         .into_iter()
         .filter(|k| !k.id.ends_with(".publish"))
         .map(|k| json!({ "id": k.id, "title": k.title, "params": k.params, "mine": k.id.starts_with("mine.") }))
@@ -789,8 +832,8 @@ pub async fn chat_impl(
     let accounts: Vec<Value> = accounts_v.iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
     let phone_list: Vec<Value> = phones.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect();
     let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
-    let req = json!({
-        "messages": history, "context": loop_core::chat::context(s).map_err(e)?, "skills": skills, "accounts": accounts, "phones": phone_list,
+    Ok(json!({
+        "messages": history, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The page shows the answer as it is written (loop://chat-delta).
         "streamKey": stream_key,
@@ -803,17 +846,50 @@ pub async fn chat_impl(
         // What gets remembered in this turn points back at its topic.
         "threadId": tid,
         // A long topic: what it was about before the messages the model sees.
-        "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, &tid).ok().and_then(|x| x.0) } else { None },
+        "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, tid).ok().and_then(|x| x.0) } else { None },
         "thinking": thinking,
         // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
         "mcp": chat_ext.0,
         // Hooks (the user's and plugins') that apply to this message.
         "hooks": chat_ext.1,
-    });
+        // Set when this turn is Loop's own, after a phone task ended: `{ final, depth }`.
+        "wake": wake,
+    }))
+}
+
+/// What a turn came to.
+pub(crate) struct Turned {
+    pub mid: String,
+    pub reply: String,
+    pub action: Value,
+    pub changes: Vec<loop_core::assistant::Change>,
+    pub steps: Vec<String>,
+    pub thought: Value,
+    /// What the model call cost (yuan).
+    pub cost: f64,
+}
+
+/// The card a phone task the 对话 started shows in the thread (the same `do` card the user used
+/// to press 开始 on; with its `errandId` set it shows the progress instead).
+fn task_card(x: &loop_core::errand::Errand) -> Value {
+    json!({ "kind": "do", "goal": x.goal, "phoneId": x.phone_id, "app": x.app, "allow": x.allow, "label": "让 Loop 去做", "errandId": x.id })
+}
+
+/// Ask the model process, store what it said, and start the phone tasks it registered. Used for
+/// the user's turn and for the turn Loop takes by itself when a task ended (`wake_run`).
+pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid: &str, fresh: bool, req: Value) -> R<Turned> {
     use loop_core::agent::Agent as _;
+    let s = &engine.store;
     let t0 = std::time::Instant::now();
-    let (reply, action, changes, steps, thought) = match engine.agent.call("chat", req).await {
+    // What the agent says about how the answer was worked out: written to the 对话 trace once the reply is stored.
+    let mut trace: (Value, String, f64) = (Value::Null, String::new(), 0.0);
+    // What the lookups of this turn were asked and answered: kept with the reply.
+    let mut tool_log = Value::Null;
+    let mut failed = false;
+    let (reply, mut action, changes, steps, thought) = match engine.agent.call("chat", req).await {
         Ok(r) => {
+            tool_log = r["toolLog"].clone();
+            trace = (r["trace"].clone(), r["model"].as_str().unwrap_or("").to_string(), r["costCny"].as_f64().unwrap_or(0.0));
             // 对话 spends too: it goes on the 账单与用量 page like any other model call.
             if let Some(model) = r["model"].as_str() {
                 let usage: Option<loop_core::agent::Usage> = serde_json::from_value(r["usage"].clone()).ok();
@@ -821,7 +897,7 @@ pub async fn chat_impl(
             }
             if fresh {
                 if let Some(t) = r["title"].as_str().filter(|t| !t.trim().is_empty()) {
-                    loop_core::chat::rename(s, &tid, t.trim()).map_err(e)?;
+                    loop_core::chat::rename(s, tid, t.trim()).map_err(e)?;
                 }
             }
             // What the model changed with its tools (already in the store) and looked up.
@@ -829,23 +905,56 @@ pub async fn chat_impl(
             let steps: Vec<String> = serde_json::from_value(r["steps"].clone()).unwrap_or_default();
             // What asking taught about this model's thinking: kept with its route in the settings.
             if let (Some(learned), Some(cap), Some(model)) = (r["learned"]["thinking"].as_str(), r["cap"].as_str(), r["model"].as_str()) {
-                remember_thinking(&engine, cap, model, learned);
+                remember_thinking(engine, cap, model, learned);
             }
             (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone(), changes, steps, r["thinking"].clone())
         }
-        Err(err) => (chat_failure(&format!("{err:#}")), Value::Null, vec![], vec![], Value::Null),
+        Err(err) => {
+            failed = true;
+            (chat_failure(&format!("{err:#}")), Value::Null, vec![], vec![], Value::Null)
+        }
     };
-    let mid = loop_core::chat::add_message(s, &tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps, &thought)).map_err(e)?;
+    // Tasks the model registered in this turn (`phone_task`). When the turn failed the user got no
+    // reply that says so: they are not started.
+    let registered: Vec<String> = engine.pending_errands.lock().unwrap().remove(tid).unwrap_or_default();
+    let mut cards: Vec<(String, Value)> = vec![];
+    for id in &registered {
+        if failed {
+            let _ = loop_core::errand::stop(s, id);
+        } else if let Ok(x) = loop_core::errand::get(s, id) {
+            cards.push((id.clone(), task_card(&x)));
+        }
+    }
+    // The first task's card rides on the reply, unless the reply has a button of its own.
+    let on_reply = if action.is_null() { cards.first().map(|(id, card)| { action = card.clone(); id.clone() }) } else { None };
+    let mid = loop_core::chat::add_message(s, tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps, &thought)).map_err(e)?;
+    let _ = loop_core::chat::set_tools(s, &mid, &tool_log);
+    if !trace.0.is_null() {
+        if let Err(err) = loop_core::runlog::record_chat_trace(s, tid, &mid, &trace.1, trace.2, &trace.0) {
+            log::warn!("chat trace {mid}: {err:#}");
+        }
+    }
+    // Only now do the tasks start: their questions and results come after the reply that announces them.
+    for (id, card) in cards {
+        let card_mid = if on_reply.as_deref() == Some(id.as_str()) {
+            mid.clone()
+        } else {
+            let goal = card["goal"].as_str().unwrap_or("");
+            loop_core::chat::add_message(s, tid, "loop", &format!("在手机上做：{}", goal.chars().take(40).collect::<String>()), &card).map_err(e)?
+        };
+        let _ = loop_core::errand::attach_message(s, &id, &card_mid);
+        crate::errand_cmds::drive(engine.bus.clone(), engine.clone(), id);
+    }
     // Every 8 messages the topic's summary is brought up to date, in the background.
-    if loop_core::chat::needs_summary(s, &tid).unwrap_or(false) {
-        let (engine, tid) = (engine.clone(), tid.clone());
+    if loop_core::chat::needs_summary(s, tid).unwrap_or(false) {
+        let (engine, tid) = (engine.clone(), tid.to_string());
         tauri::async_runtime::spawn(async move {
             if let Err(err) = loop_core::chat::summarize(&engine.store, engine.agent.as_ref(), &tid).await {
                 log::warn!("topic summary {tid}: {err:#}");
             }
         });
     }
-    Ok(json!({ "threadId": tid, "messageId": mid, "text": reply, "action": action, "changes": changes, "steps": steps, "thinking": thought }))
+    Ok(Turned { mid, reply, action, changes, steps, thought, cost: trace.2 })
 }
 
 fn remember_thinking(engine: &crate::engine::Engine, cap: &str, model: &str, learned: &str) {

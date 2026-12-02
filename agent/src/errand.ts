@@ -12,6 +12,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 import { mcpTools, runUnattended, type McpRequest } from "./ext/tools";
 import { type StepMessage, step } from "./harness";
+import { callHost } from "./host";
 import { jsonCall, withDefaults } from "./lenient";
 import { type PiRoute, piRoute } from "./pi-models";
 import { withRetry } from "./retry";
@@ -52,6 +53,8 @@ export interface ErrandStepRequest {
   mcp?: McpRequest;
   /** The task this is a step of (for the call log). */
   errandId?: string;
+  /** What the 对话 handed over with a task it started: background, what is known about the user, the skills (`use_skill`). */
+  brief?: string | null;
 }
 
 const Action = z.object({
@@ -151,6 +154,9 @@ export const ERRAND_TOOLS = [
   { name: "done", description: "事情办完了。读数据类的事，把读到的内容整理在 result 里", schema: z.object({ result: z.string().describe("给用户的结果（中文，可以用 Markdown 列表 / 表格）"), ...why }) },
   { name: "give_up", description: "确实办不到", schema: z.object(why) },
 ];
+
+/** Read a skill's instructions (the ids are in the hand-over). Reading is a step like any other. */
+const USE_SKILL = { name: "use_skill", description: "读一个技能的说明（id 在交接单的技能清单里）。读到后照着它做。读一次算一步。", schema: z.object({ id: z.string() }) };
 const TOOL_NAMES = new Set(ERRAND_TOOLS.map((t) => t.name));
 
 export const ERRAND_SYSTEM_PI = `${ERRAND_SYSTEM.slice(0, ERRAND_SYSTEM.indexOf("每轮只返回一个动作"))}每轮调用且只调用一个工具，就是这一步要做的动作。
@@ -163,6 +169,8 @@ function errandBrief(r: ErrandStepRequest): string {
     r.app ? `从这个 App 开始：${r.app}` : "",
     `用户允许直接点：${r.allow.length ? r.allow.join("、") : "无（这类按钮要先问）"}`,
     r.apps?.length ? `手机上装的 App：${r.apps.slice(0, 80).join("，")}` : "",
+    // Written by the 对话, who talked to the user: what you cannot see from the phone. Data about the task, fixed for all its steps.
+    r.brief?.trim() ? `对话交给你的交接单（办这件事时照着来）：\n${r.brief.trim()}` : "",
   ].filter(Boolean).join("\n");
 }
 
@@ -259,7 +267,9 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
   const route = given ?? piRoute(router, "explore", 2500);
   // MCP tools the user switched on for phone tasks: the model may call them like any other tool.
   const ext = await mcpTools(req.mcp, (n) => TOOL_NAMES.has(n));
-  const tools = [...ERRAND_TOOLS, ...ext.tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema, jsonSchema: t.jsonSchema }))];
+  // Skills: only when the 对话 listed some for this task.
+  const skillTool = req.brief?.includes("use_skill") ? [USE_SKILL] : [];
+  const tools = [...ERRAND_TOOLS, ...skillTool, ...ext.tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema, jsonSchema: t.jsonSchema }))];
   const names = new Set(tools.map((t) => t.name));
   const system = ERRAND_SYSTEM_PI + errandMcpNote(ext);
   const res = await withRetry(() =>
@@ -295,6 +305,24 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
     return out(Action.parse({
       kind: "mcp_call", node: null, dir: null, text: `用「${m.server}」的 ${m.tool}`, package: null, options: null, dx: null, dy: null,
       tool: call.name, args: call.args, result: r.isError ? `出错：${clip}` : clip, reason: "", observation: "",
+    }));
+  }
+  // A skill: read here (the skills are on this computer), and hand the text back as the step's outcome. The phone is not touched.
+  if (call?.name === "use_skill") {
+    const id = typeof call.args.id === "string" ? call.args.id : "";
+    let name = id;
+    let text: string;
+    try {
+      const k: unknown = await callHost("tool", { name: "skill", args: { id } });
+      if (k && typeof k === "object" && "name" in k && typeof k.name === "string") name = k.name;
+      const body = k && typeof k === "object" && "instructions" in k ? String(k.instructions) : "";
+      text = body.length > 4000 ? `${body.slice(0, 4000)}…（后面的省略了）` : body || "（这个技能没有写说明）";
+    } catch (e) {
+      text = `出错：${(e as Error).message}`;
+    }
+    return out(Action.parse({
+      kind: "mcp_call", node: null, dir: null, text: `读技能「${name}」`, package: null, options: null, dx: null, dy: null,
+      tool: "use_skill", args: { id }, result: text, reason: "", observation: "",
     }));
   }
   // A model that wrote the action as text instead of calling the tool.
@@ -382,7 +410,8 @@ export async function errandVerify(router: Router, req: ErrandVerifyRequest) {
         ...(route.json === "none" ? {} : { output: Output.json() }),
         temperature: 0,
         maxRetries: 0,
-        maxOutputTokens: 600,
+        // Room for the thinking a model does before it answers, which varies a lot (the same input took 964 and 2021 tokens): at 600 the whole budget went on it and nothing came back, at 2500 a long task still got cut. Only what is used is paid for.
+        maxOutputTokens: 6000,
       }),
     ),
   );
@@ -450,7 +479,7 @@ export async function errandLessons(router: Router, req: ErrandLessonsRequest) {
         ...(route.json === "none" ? {} : { output: Output.json() }),
         temperature: 0,
         maxRetries: 0,
-        maxOutputTokens: 800,
+        maxOutputTokens: 6000,
       }),
     ),
   );

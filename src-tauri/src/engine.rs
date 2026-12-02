@@ -210,6 +210,12 @@ pub struct Engine {
     pub approvals: Approvals,
     /// Phones watching a phone's screen, one live view each (`live.rs`).
     pub rtc: Arc<loop_rtc::RtcHost>,
+    /// Phone tasks the 对话 registered in a turn and that start when its reply is stored (`phone_tools.rs`).
+    pub pending_errands: crate::phone_tools::Pending,
+    /// Threads with a 对话 turn going now (the user's, or one Loop took by itself after a task ended).
+    pub turns: Mutex<std::collections::HashMap<String, u32>>,
+    /// Tasks that ended while their thread was in a turn: thread → errand ids, woken for together after it.
+    pub wake_queue: Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 /// Where the answer goes for each question the model process asked and is waiting on.
@@ -255,7 +261,7 @@ impl Engine {
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_config()) });
+        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_config()), pending_errands: Arc::default(), turns: Mutex::default(), wake_queue: Mutex::default() });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -472,8 +478,11 @@ impl Engine {
         }
         // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
         let (store, skills, settings, bus, chats, approvals) = (self.store.clone(), self.paths.skills.clone(), self.paths.settings.clone(), self.bus.clone(), self.chats.clone(), self.approvals.clone());
+        // The phone tools of the 对话 need the phones (the orchestrator), not only the store.
+        let phone_host = crate::phone_tools::PhoneHost { store: self.store.clone(), orch: self.orch.clone(), bus: self.bus.clone(), skills: self.paths.skills.clone(), pending: self.pending_errands.clone() };
         let host: loop_core::agent::sidecar::Host = Arc::new(move |method: String, params: serde_json::Value| {
             let (store, skills, settings, bus, chats, approvals) = (store.clone(), skills.clone(), settings.clone(), bus.clone(), chats.clone(), approvals.clone());
+            let phone_host = phone_host.clone();
             Box::pin(async move {
                 if method == "chat_delta" {
                     // Nobody listening is fine: the answer still arrives whole.
@@ -500,6 +509,9 @@ impl Engine {
                 // Installing an extension from the chat: stage / install / cancel (the model process asks the user in between).
                 if matches!(name.as_str(), "ext_preview" | "ext_commit" | "ext_cancel") {
                     return crate::ext_cmds::chat_install(&settings, &name, args).await;
+                }
+                if crate::phone_tools::TOOLS.contains(&name.as_str()) {
+                    return crate::phone_tools::call(&phone_host, &name, &args).await;
                 }
                 tokio::task::spawn_blocking(move || loop_core::assistant::tool(&store, &skills, &name, &args)).await?
             })

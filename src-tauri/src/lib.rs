@@ -12,6 +12,8 @@ mod loop_cmds;
 mod memory_cmds;
 mod settings_cmds;
 mod teach_cmds;
+mod phone_tools;
+mod wake_run;
 mod transfer;
 mod diagnose;
 mod keep_awake;

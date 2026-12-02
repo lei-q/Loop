@@ -132,3 +132,51 @@ describe("交代一件事 with MCP tools", () => {
     expect((m[4] as any).text).toContain("hi");
   });
 });
+
+import { setHostWriter, takeHostReply } from "./host";
+
+describe("交代一件事 with a hand-over from the 对话", () => {
+  const brief = "对话里的背景：用户做宠物号\n可以先读的技能（用 use_skill，参数是 id；和这件事无关的别读）：\n- user:猫咪周报「猫咪周报」：整理周报";
+  // Loop answers the calls this process makes back to it; the writer sees each request and replies at once.
+  const hostSays = (answer: (params: unknown) => { result?: unknown; error?: { message: string } }, asked: unknown[] = []) =>
+    setHostWriter((line) => {
+      const m = JSON.parse(line);
+      asked.push(m.params);
+      takeHostReply({ id: m.id, ...answer(m.params) });
+    });
+  afterAll(() => setHostWriter((line) => { process.stdout.write(`${line}\n`); }));
+
+  test("the hand-over is in the first message every step, and a skill from it is read through Loop", async () => {
+    const { core, route } = faux();
+    let seen = "";
+    core.setResponses([(ctx: unknown) => { seen = JSON.stringify(ctx); return fauxAssistantMessage([fauxToolCall("use_skill", { id: "user:猫咪周报" })], { stopReason: "toolUse" }); }]);
+    const asked: unknown[] = [];
+    hostSays(() => ({ result: { name: "猫咪周报", instructions: "先看点赞再看评论" } }), asked);
+    const r = await errandStepPi({} as never, req({ brief }), route);
+    expect(r.action).toMatchObject({ kind: "mcp_call", tool: "use_skill", args: { id: "user:猫咪周报" }, text: "读技能「猫咪周报」", result: "先看点赞再看评论" });
+    expect(asked).toEqual([{ name: "skill", args: { id: "user:猫咪周报" } }]);
+    expect(seen).toContain("交接单");
+    expect(seen).toContain("用户做宠物号");
+    expect(seen).toContain('"name":"use_skill"');
+    // Reading it is a step like any other: it stays in the conversation under its own name.
+    const m = errandMessages(req({ brief, history: [{ action: r.action, result: r.action.result ?? "" }] }));
+    expect(m[1]).toMatchObject({ role: "call", name: "use_skill", args: { id: "user:猫咪周报" } });
+  });
+
+  test("a task with no skills listed has no use_skill tool", async () => {
+    const { core, route } = faux();
+    let seen = "";
+    core.setResponses([(ctx: unknown) => { seen = JSON.stringify(ctx); return fauxAssistantMessage([fauxToolCall("wait", { observation: "", reason: "等" })], { stopReason: "toolUse" }); }]);
+    await errandStepPi({} as never, req({ brief: "对话里的背景：用户做宠物号" }), route);
+    expect(seen).toContain("用户做宠物号");
+    expect(seen).not.toContain("use_skill");
+  });
+
+  test("a skill that cannot be read is an error the model can act on, not a failed step", async () => {
+    const { core, route } = faux();
+    core.setResponses([fauxAssistantMessage([fauxToolCall("use_skill", { id: "nope" })], { stopReason: "toolUse" })]);
+    hostSays(() => ({ error: { message: "没有这个技能：nope" } }));
+    const r = await errandStepPi({} as never, req({ brief }), route);
+    expect(r.action).toMatchObject({ kind: "mcp_call", tool: "use_skill", result: "出错：没有这个技能：nope" });
+  });
+});

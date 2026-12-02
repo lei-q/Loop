@@ -95,6 +95,11 @@ pub struct Errand {
     pub history: Vec<Value>,
     #[serde(skip)]
     pub answer: Option<String>,
+    /// `card` (the user pressed 开始 on a task card) or `chat` (the 对话 started it itself, `phone_task`).
+    pub origin: String,
+    /// What the 对话 handed over with a task it started: background, what is known about the user, the skills.
+    #[serde(skip)]
+    pub brief: Option<String>,
 }
 
 impl Errand {
@@ -106,7 +111,7 @@ impl Errand {
     }
 }
 
-const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at";
+const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief";
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
     let j = |i: usize| -> rusqlite::Result<Value> { Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)) };
@@ -137,6 +142,8 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
         skill_title: r.get(17)?,
         created_at: r.get(18)?,
         ended_at: r.get(19)?,
+        origin: r.get(20)?,
+        brief: r.get(21)?,
     })
 }
 
@@ -180,6 +187,32 @@ pub fn create(store: &Store, thread_id: &str, message_id: &str, phone_id: &str, 
         params![id, thread_id, message_id, phone_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), serde_json::to_string(&allow)?, now_ms()],
     )?;
     Ok(id)
+}
+
+/// A new errand the 对话 started (`phone_task`). It has no card message yet: the reply that
+/// shows it is stored after the turn ([`attach_message`]), and only then does the task start.
+pub fn create_from_chat(store: &Store, thread_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String], brief: &str) -> Result<String> {
+    let id = create(store, thread_id, "", phone_id, goal, app, allow)?;
+    store.conn().execute("UPDATE errand SET origin='chat', brief=?2 WHERE id=?1", params![id, Some(brief.trim()).filter(|b| !b.is_empty())])?;
+    Ok(id)
+}
+
+/// The message that shows an errand the 对话 started.
+pub fn attach_message(store: &Store, id: &str, message_id: &str) -> Result<()> {
+    store.conn().execute("UPDATE errand SET message_id=?2 WHERE id=?1", params![id, message_id])?;
+    Ok(())
+}
+
+/// Whether a task with this very goal already failed since the user last spoke in the thread:
+/// the 对话 may not start the same thing again (it would only fail the same way).
+pub fn failed_since_user_spoke(store: &Store, thread_id: &str, goal: &str) -> Result<bool> {
+    let n: i64 = store.conn().query_row(
+        "SELECT count(*) FROM errand WHERE thread_id=?1 AND goal=?2 AND status='failed'
+           AND created_at > (SELECT coalesce(max(at), 0) FROM message WHERE thread_id=?1 AND role='user')",
+        params![thread_id, goal.trim()],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Errand> {
@@ -363,6 +396,10 @@ fn swipe_above_keyboard(dir: Option<&str>, w: u32, h: u32) -> Action {
 
 /// How many times a「办完了」can be sent back as not done before it is taken as it is.
 pub const VERIFY_TRIES: u32 = 2;
+/// Looks at the screen in a row that may come back without a UI tree (a dump that failed, a phone
+/// that dropped) before the task is given up. Each one waits a settle; a dropped phone has
+/// already been waited for by the device itself.
+const BLIND_TRIES: u32 = 5;
 
 impl Default for Opts {
     fn default() -> Self {
@@ -634,6 +671,27 @@ fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
+/// What a task the 对话 started is handed to work from: the background from the conversation, what
+/// Loop knows about the user, and the skills it may read. `skills` is `(id, name, description)`.
+/// Everything in it is fixed when the task starts, so the model's context does not change from
+/// step to step (the provider's prompt cache keeps it).
+pub fn compose_brief(background: &str, prefs: &[String], skills: &[(String, String, String)]) -> String {
+    let mut out: Vec<String> = vec![];
+    let background = clip(background.trim(), 1500);
+    if !background.is_empty() {
+        out.push(format!("对话里的背景：{background}"));
+    }
+    if !prefs.is_empty() {
+        out.push("关于用户（办事时照着来）：".into());
+        out.extend(prefs.iter().take(10).map(|p| format!("- {}", clip(p.trim(), 120))));
+    }
+    if !skills.is_empty() {
+        out.push("可以先读的技能（用 use_skill，参数是 id；和这件事无关的别读）：".into());
+        out.extend(skills.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
+    }
+    out.join("\n")
+}
+
 fn kind_of(text: &str) -> AskKind {
     if text.contains("验证") {
         AskKind::Verify
@@ -680,6 +738,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     }
 
     let mut stall = Stall::default();
+    let mut blind = 0u32;
     let mut verifies = 0u32;
     // The screen the model last acted on.
     let mut prev: Option<loop_device::uitree::UiTree> = None;
@@ -704,10 +763,26 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             Err(x) => bail!("看不到手机屏幕：{x}"),
         };
         let Some(tree) = obs.tree.clone() else {
-            e.history.push(json!({ "action": { "kind": "observe" }, "result": "界面结构读取失败" }));
+            // No steps are used up here, so without a limit a phone that never answers keeps this loop turning.
+            blind += 1;
+            if blind >= BLIND_TRIES {
+                let why = if crate::phone::observation_lost(&obs, ObserveMode::Both) {
+                    "手机连不上了，等了一会儿也没有恢复".to_string()
+                } else {
+                    format!("读不到手机界面：{}", obs.tree_error.as_deref().map(|x| clip(x, 80)).unwrap_or_else(|| "没有返回".into()))
+                };
+                e.status = "failed".into();
+                e.error = Some(why.clone());
+                say(store, e, &format!("没办成：{why}"), "failed", json!({}))?;
+                return Ok(Pause::Over);
+            }
+            if blind == 1 {
+                e.history.push(json!({ "action": { "kind": "observe" }, "result": "界面结构读取失败" }));
+            }
             tokio::time::sleep(opts.settle).await;
             continue;
         };
+        blind = 0;
         let lines = tree.to_lines();
         // What the last action did, said plainly in its result (a switch now off, the text in a box).
         if let (Some(before), Some(last)) = (prev.as_ref(), e.history.last_mut()) {
@@ -762,6 +837,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             // External tools (MCP) switched on for tasks on the phone, read fresh each step.
             "mcp": crate::settings::load(&crate::settings::path()).ok().map(|s| crate::ext_plugin::for_errand(&s, &crate::settings::path())).unwrap_or(Value::Null),
             "errandId": e.id,
+            "brief": e.brief,
         });
         let t0 = Instant::now();
         // A model answer that can't be read, or a hiccup on the way: try the step again before

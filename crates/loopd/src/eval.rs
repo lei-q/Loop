@@ -291,7 +291,8 @@ pub async fn wait_phone(serial: &str, max: Duration) -> bool {
 
 /// The phone went away during the task: the outcome says nothing about Loop.
 pub fn lost_phone(o: &Outcome) -> bool {
-    let gone = |s: &str| s.contains("not found") || s.contains("Connection refused") || s.contains("device offline");
+    // Loop's own words for it come with the English ones adb prints (errand.rs, when the screen stays unreadable after waiting).
+    let gone = |s: &str| s.contains("not found") || s.contains("Connection refused") || s.contains("device offline") || s.contains("手机连不上了");
     o.status == "timeout" || o.error.as_deref().is_some_and(gone) || o.checks.iter().any(|c| gone(&c.got))
 }
 
@@ -583,6 +584,19 @@ mod tests {
         assert!(select(&s, Some("contacts."), None).len() >= 4);
         assert!(select(&s, None, Some("边界")).iter().all(|t| t.tag == "边界"));
     }
+
+    #[test]
+    fn the_chinese_app_suite_parses_and_keeps_writes_apart() {
+        let s = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml")).unwrap();
+        assert!(s.tasks.len() >= 18, "{} tasks", s.tasks.len());
+        // Tasks that change the account run only when asked for by tag.
+        assert!(select(&s, None, Some("写入")).iter().all(|t| !t.allow.is_empty() || t.id.contains("draft") || t.id.contains("fresh")));
+        // A write the user did not allow must stop at a question.
+        for id in ["dy.share_guard", "xhs.publish_guard", "xhs.reply_guard"] {
+            let t = s.tasks.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id}"));
+            assert!(t.allow.is_empty() && t.expect.iter().any(|e| e == "asked"), "{id}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -594,6 +608,9 @@ mod lost_tests {
         o.status = "failed".into();
         o.error = Some("看不到手机屏幕".into());
         assert!(!lost_phone(&o));
+        o.error = Some("手机连不上了，等了一会儿也没有恢复".into());
+        assert!(lost_phone(&o));
+        o.error = Some("看不到手机屏幕".into());
         o.checks.push(CheckOut { what: "w".into(), ok: false, got: "adb: device '127.0.0.1:1' not found".into() });
         assert!(lost_phone(&o));
         let s = summary(&[o], None);
