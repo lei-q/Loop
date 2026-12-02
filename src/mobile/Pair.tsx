@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { remote } from "./remote";
 import { QrScanner } from "./QrScanner";
 import { type CameraProblem, pairingLinkIn } from "./scan";
@@ -16,8 +16,7 @@ export function Pair({ onDone }: { onDone: () => void }) {
   const [scanning, setScanning] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const tokenBox = useRef<HTMLInputElement>(null);
-  const ok = link.trim().startsWith("loop://pair/") && token.trim() !== "";
+  const ok = link.trim().startsWith("loop://pair/");
 
   const go = async (l = link) => {
     setBusy(true); setErr(null);
@@ -31,12 +30,12 @@ export function Pair({ onDone }: { onDone: () => void }) {
 
   const scan = () => { setErr(null); setHint(null); setScanning(true); };
 
-  // A code was read. Loop's: pair at once if the token is there, else ask for the one thing missing. Anyone else's: say so and keep looking.
+  // A code was read. Loop's: pair at once. Anyone else's: say so and keep looking.
   const onText = async (text: string) => {
     const l = pairingLinkIn(text);
     if (!l) { setHint("这不是 Loop 的配对二维码，请扫电脑上 设置 → 手机 App 里的那个"); return; }
     setScanning(false); setLink(l);
-    if (token.trim()) await go(l); else tokenBox.current?.focus();
+    await go(l);
   };
   const onProblem = (p: CameraProblem) => {
     setScanning(false);
@@ -60,7 +59,7 @@ export function Pair({ onDone }: { onDone: () => void }) {
     <div className="m-pair">
       <h1>连上你的电脑</h1>
       <p className="dim">Loop 跑在你的电脑上，手机是它的遥控器。在电脑上打开 设置 → 手机 App → 显示二维码，用下面的按钮扫它。</p>
-      <label>中继口令（开发阶段）<input ref={tokenBox} type="password" value={token} onChange={(e) => setToken(e.target.value)} autoCapitalize="off" /></label>
+      <label>中继口令（一般留空；只有电脑上写明要共享口令的中继才填）<input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoCapitalize="off" /></label>
       <label>这部手机叫什么<input value={name} onChange={(e) => setName(e.target.value)} /></label>
       {err && <div className="m-err" role="alert">{err}</div>}
       <button className="m-btn pri" disabled={busy} onClick={scan}>{busy ? "等你在电脑上点「允许」…" : "扫码配对"}</button>

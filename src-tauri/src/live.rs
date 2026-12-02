@@ -12,12 +12,19 @@ use loop_rtc::{IceConfig, MayControl, SharedScreen};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// The STUN / TURN servers, from the environment:
+/// The STUN / TURN servers, from the environment, else what the installer was built with
+/// (`LOOP_DEFAULT_ICE_SERVERS`, `LOOP_DEFAULT_TURN_SECRET`):
 /// - `LOOP_ICE_SERVERS`: comma separated (`stun:host:3478,turn:host:3478?transport=udp`). None = this network only.
 /// - `LOOP_TURN_SECRET`: the TURN server's shared secret (coturn `static-auth-secret`); the `turn:` urls need it.
 /// - `LOOP_ICE_RELAY_ONLY=1`: use nothing but the relay, to try the TURN path from a phone that could connect directly.
 pub fn ice_config() -> IceConfig {
-    from_env(|k| std::env::var(k).ok())
+    from_env(|k| {
+        std::env::var(k).ok().filter(|v| !v.trim().is_empty()).or_else(|| match k {
+            "LOOP_ICE_SERVERS" => option_env!("LOOP_DEFAULT_ICE_SERVERS").map(String::from),
+            "LOOP_TURN_SECRET" => option_env!("LOOP_DEFAULT_TURN_SECRET").map(String::from),
+            _ => None,
+        })
+    })
 }
 
 fn from_env(get: impl Fn(&str) -> Option<String>) -> IceConfig {

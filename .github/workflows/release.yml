@@ -247,6 +247,13 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Baked into the app so a fresh install knows where the relay is (src-tauri/src/relay_link.rs,
+          # live.rs). Unset = the user types it in at 设置 → 手机 App. The relay token is NOT here: each
+          # computer makes its own. LOOP_DEFAULT_TURN_SECRET can be read out of the installer by anyone:
+          # it lets them use the TURN server, so leave it unset unless that is acceptable.
+          LOOP_DEFAULT_RELAY_URL: ${{ vars.LOOP_DEFAULT_RELAY_URL }}
+          LOOP_DEFAULT_ICE_SERVERS: ${{ vars.LOOP_DEFAULT_ICE_SERVERS }}
+          LOOP_DEFAULT_TURN_SECRET: ${{ secrets.LOOP_DEFAULT_TURN_SECRET }}
         run: |
           cfg="$RUNNER_TEMP/version.json"
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then

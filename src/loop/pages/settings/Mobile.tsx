@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { loop, onChanged, type MobileStatus, type PairOffer, type PairPending, type PairedDevice } from "../../api";
+import { loop, onChanged, type MobileStatus, type PairOffer, type PairPending, type PairedDevice, type RelayConfig } from "../../api";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
@@ -16,6 +16,9 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [off, setOff] = useState<string | null>(null);
   const [st, setSt] = useState<MobileStatus | null>(null);
+  const [rc, setRc] = useState<RelayConfig | null>(null);
+  const [form, setForm] = useState({ url: "", token: "", account: "" });
+  const [reveal, setReveal] = useState(false);
 
   const refresh = useCallback(() => {
     loop.mobileStatus().then(setSt).catch(() => {});
@@ -30,6 +33,19 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
     const t = setTimeout(() => setOffer(null), Math.max(0, offer.expiresAt - Date.now()));
     return () => clearTimeout(t);
   }, [offer]);
+  const loadRelay = useCallback(() => loop.relayConfig().then((c) => { setRc(c); setForm({ url: c.url, token: c.token, account: c.account }); }).catch(() => {}), []);
+  useEffect(() => { loadRelay(); }, [loadRelay]);
+  const dirty = !!rc && (form.url !== rc.url || form.token !== rc.token || form.account !== rc.account);
+  const saveRelay = async () => {
+    if (rc && form.account.trim() !== rc.account && !confirm("改了账号后，已经配对的手机要重新配对。继续？")) return;
+    try { await loop.relaySave(form.url, form.token, form.account); ctx.toast("已保存，正在连接中继"); loadRelay(); refresh(); }
+    catch (e) { ctx.toast(String(e), true); }
+  };
+  const reset = async () => {
+    if (!confirm("换新口令会同时换一个新账号，已经配对的手机全部移除，要重新扫码配对。继续？\n（如果你的中继要求一个共享口令，请直接把那个口令填进去，不要用这个按钮。）")) return;
+    try { await loop.relayReset(); setReveal(true); ctx.toast("已换新口令和账号，手机要重新配对"); loadRelay(); refresh(); }
+    catch (e) { ctx.toast(String(e), true); }
+  };
 
   const start = async () => { try { setOffer(await loop.pairStart()); } catch (e) { ctx.toast(String(e), true); } };
   const answer = async (p: PairPending, yes: boolean) => {
@@ -61,6 +77,29 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
           <div className="row2"><button className="btn pri" onClick={() => answer(p, true)}>允许</button><button className="btn" onClick={() => answer(p, false)}>拒绝</button></div>
         </div>
       ))}
+      <div className="card set-card">
+        <h4 className="h4">中继</h4>
+        <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>手机经中继找到这台电脑。账号和口令由这台电脑自己生成，中继第一次见到就记住，不用在中继上配置，手机也不用填。只有自建的、要求共享口令的中继才需要把那个口令填在这里，并在手机配对页填同一个。</div>
+        {rc?.fromEnv && <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>当前值来自环境变量 LOOP_RELAY_*，优先于这里：要改请改环境变量并重启 Loop。</div>}
+        <div className="row2" style={{ marginBottom: 8 }}>
+          <span style={{ width: 56 }}>地址</span>
+          <input style={{ flex: 1 }} value={form.url} disabled={rc?.fromEnv} placeholder="wss://relay.example.com:7878" onChange={(e) => setForm({ ...form, url: e.target.value })} aria-label="中继地址" />
+        </div>
+        <div className="row2" style={{ marginBottom: 8 }}>
+          <span style={{ width: 56 }}>账号</span>
+          <input style={{ flex: 1 }} value={form.account} disabled={rc?.fromEnv} onChange={(e) => setForm({ ...form, account: e.target.value })} aria-label="中继账号" />
+        </div>
+        <div className="row2" style={{ marginBottom: 8 }}>
+          <span style={{ width: 56 }}>口令</span>
+          <input style={{ flex: 1 }} type={reveal ? "text" : "password"} value={form.token} disabled={rc?.fromEnv} onChange={(e) => setForm({ ...form, token: e.target.value })} aria-label="中继口令" />
+          <button className="btn" onClick={() => setReveal(!reveal)}>{reveal ? "隐藏" : "显示"}</button>
+          <button className="btn" onClick={() => navigator.clipboard?.writeText(form.token).then(() => ctx.toast("已复制口令"), () => ctx.toast("复制失败，请手动选中", true))} disabled={!form.token}>复制</button>
+        </div>
+        <div className="row2">
+          <button className="btn pri" onClick={saveRelay} disabled={!dirty || rc?.fromEnv}>保存并连接</button>
+          <button className="btn" onClick={reset} disabled={rc?.fromEnv}>换新口令</button>
+        </div>
+      </div>
       <div className="card set-card">
         <h4 className="h4">配对新手机</h4>
         {offer ? (

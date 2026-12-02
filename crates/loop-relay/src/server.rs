@@ -1,6 +1,7 @@
-//! WebSocket front for the [`Router`]. Auth is a shared token for now (`--token`); the Loop
-//! account's JWT replaces it (doc/MOBILE.md §6, P1).
+//! WebSocket front for the [`Router`]. Who may join is either one shared token (`--token`, for a
+//! relay you run for yourself) or per-account tokens made up by the computers (`crate::accounts`).
 
+use crate::accounts::Accounts;
 use crate::router::{Alert, AlertPolicy, QUEUE, Router, Session};
 use anyhow::{Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -27,9 +28,18 @@ impl Notifier for LogNotifier {
     }
 }
 
+/// How a connection proves it may join.
+#[derive(Clone)]
+pub enum Auth {
+    /// Everyone presents this one token.
+    Shared(String),
+    /// Each computer makes up an account and a token; the relay remembers them (in `file`, if given).
+    PerAccount { file: Option<std::path::PathBuf> },
+}
+
 #[derive(Clone)]
 pub struct Config {
-    pub token: String,
+    pub auth: Auth,
     pub policy: AlertPolicy,
     /// How often to look for computers that are due an alert.
     pub tick: Duration,
@@ -37,8 +47,18 @@ pub struct Config {
 }
 
 impl Config {
+    /// Guarded by one shared token.
     pub fn new(token: impl Into<String>) -> Config {
-        Config { token: token.into(), policy: AlertPolicy::default(), tick: Duration::from_secs(30), notifier: Arc::new(LogNotifier) }
+        Config::with(Auth::Shared(token.into()))
+    }
+
+    /// Open to any computer: each makes its own account and token.
+    pub fn per_account(file: Option<std::path::PathBuf>) -> Config {
+        Config::with(Auth::PerAccount { file })
+    }
+
+    fn with(auth: Auth) -> Config {
+        Config { auth, policy: AlertPolicy::default(), tick: Duration::from_secs(30), notifier: Arc::new(LogNotifier) }
     }
 }
 
@@ -54,6 +74,10 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 pub async fn serve(listener: TcpListener, cfg: Config) -> Result<()> {
     let router = Arc::new(Mutex::new(Router::new()));
+    let accounts = Arc::new(Mutex::new(Accounts::load(match &cfg.auth {
+        Auth::PerAccount { file } => file.clone(),
+        Auth::Shared(_) => None,
+    })));
     // Look for computers that dropped with work about to be missed.
     {
         let (router, cfg) = (router.clone(), cfg.clone());
@@ -71,9 +95,9 @@ pub async fn serve(listener: TcpListener, cfg: Config) -> Result<()> {
     loop {
         let (stream, addr) = listener.accept().await?;
         stream.set_nodelay(true).ok();
-        let (router, cfg) = (router.clone(), cfg.clone());
+        let (router, cfg, accounts) = (router.clone(), cfg.clone(), accounts.clone());
         tokio::spawn(async move {
-            if let Err(e) = connection(stream, router, cfg).await {
+            if let Err(e) = connection(stream, router, accounts, cfg).await {
                 log::debug!("{addr}: {e:#}");
             }
         });
@@ -84,7 +108,7 @@ fn clean(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
 
-async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, cfg: Config) -> Result<()> {
+async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, accounts: Arc<Mutex<Accounts>>, cfg: Config) -> Result<()> {
     let ws_cfg = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
     let ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_cfg)).await?;
     let (mut sink, mut stream) = ws.split();
@@ -112,13 +136,18 @@ async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, cfg: Config) 
         sink.send(Message::text(reject(&format!("protocol {v} is not supported (this relay speaks {PROTO_VERSION})")))).await.ok();
         bail!("protocol mismatch");
     }
-    if token != cfg.token {
-        sink.send(Message::text(reject("bad token"))).await.ok();
-        bail!("bad token");
-    }
     if !clean(&account, 128) || !clean(&id, 128) || name.len() > 128 || name.chars().any(char::is_control) {
         sink.send(Message::text(reject("bad account, id or name"))).await.ok();
         bail!("bad hello fields");
+    }
+    let allowed = match &cfg.auth {
+        Auth::Shared(shared) if token == *shared => Ok(()),
+        Auth::Shared(_) => Err("bad token"),
+        Auth::PerAccount { .. } => accounts.lock().unwrap().authorize(role, &account, &token),
+    };
+    if let Err(why) = allowed {
+        sink.send(Message::text(reject(why))).await.ok();
+        bail!("{why}");
     }
 
     let (tx, mut rx) = mpsc::channel::<Frame>(QUEUE);

@@ -20,11 +20,15 @@ services:
         CARGO_MIRROR: ${CARGO_MIRROR:-}
     image: loop-relay:local
     restart: unless-stopped
-    command: ["serve", "--listen", "0.0.0.0:7878"]
+    command: ["serve", "--listen", "0.0.0.0:7878", "--accounts", "/data/accounts.json"]
     environment:
-      LOOP_RELAY_TOKEN: ${LOOP_RELAY_TOKEN:?set LOOP_RELAY_TOKEN in .env}
+      # Empty (the default): every computer makes its own account and token, no shared secret.
+      # Set: the old way, everyone presents this one token.
+      LOOP_RELAY_TOKEN: ${LOOP_RELAY_TOKEN:-}
       RUST_LOG: info
     networks: [edge]
+    volumes:
+      - relay-data:/data      # the accounts computers made (a hash of each token): keep it, or computers register again
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -85,3 +89,4 @@ networks:
 volumes:
   caddy-data:
   caddy-config:
+  relay-data:

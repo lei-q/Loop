@@ -351,6 +351,11 @@ export const loop = {
   rtcClose: () => invoke("loop_rtc_close"),
   // 手机配对 (computer only; a phone cannot call these)
   mobileStatus: () => invoke<MobileStatus>("loop_mobile_status"),
+  relayConfig: () => invoke<RelayConfig>("loop_relay_config"),
+  /** Save and reconnect now. A blank field goes back to its default. */
+  relaySave: (url: string, token: string, account: string) => invoke<void>("loop_relay_save", { url, token, account }),
+  /** Start over: a new account and token, no paired phones. */
+  relayReset: () => invoke<void>("loop_relay_reset"),
   pairStart: () => invoke<PairOffer>("loop_pair_start"),
   pairCancel: () => invoke("loop_pair_cancel"),
   pairPending: () => invoke<PairPending[]>("loop_pair_pending"),
@@ -433,6 +438,8 @@ export type ChatDelta = { key: string; delta: string; reset: boolean; thinking?:
 /** The answer being written in a thread, for a client that opened it mid-answer. */
 /** Is the relay set up and connected, how many phones are paired, is this computer kept awake. */
 export interface MobileStatus { configured: boolean; online: boolean; devices: number; keepAwake: { on: boolean; error: string | null } }
+/** The relay this computer connects to. `fromEnv`: set by LOOP_RELAY_* variables, which win over what is edited here. */
+export interface RelayConfig { url: string; token: string; account: string; fromEnv: boolean }
 /** A QR code for a phone to scan: `link` is what it holds, `svg` the picture. */
 export interface PairOffer { link: string; svg: string; expiresAt: number }
 /** A phone that scanned the code and waits for your yes. */

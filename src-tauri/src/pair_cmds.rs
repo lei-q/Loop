@@ -14,6 +14,25 @@ pub fn loop_mobile_status() -> relay_link::MobileStatus {
     relay_link::status()
 }
 
+/// The relay address, token and account in effect (settings, environment or built in). Computer-only:
+/// the token is shown to its owner here and never reaches a phone through `dispatch`.
+#[tauri::command]
+pub fn loop_relay_config() -> relay_link::RelayView {
+    relay_link::relay_view()
+}
+
+/// Save the relay settings and reconnect. A blank field goes back to its default.
+#[tauri::command]
+pub fn loop_relay_save(state: State<'_, AppState>, url: String, token: String, account: String) -> R<()> {
+    relay_link::relay_save(state.inner().clone(), &url, &token, &account)
+}
+
+/// Start over with a new account and token; every paired phone is removed.
+#[tauri::command]
+pub fn loop_relay_reset(state: State<'_, AppState>) -> R<()> {
+    relay_link::relay_reset(state.inner().clone())
+}
+
 /// A QR code for a phone to scan (one use, five minutes).
 #[tauri::command]
 pub fn loop_pair_start() -> R<relay_link::PairOffer> {

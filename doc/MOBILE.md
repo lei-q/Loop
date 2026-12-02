@@ -100,6 +100,8 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 
 **防睡眠**（`src-tauri/src/keep_awake.rs`）：配置了中继、并且至少配对了一部手机时，Loop 请求系统不要自动睡眠；配对或移除手机时自动开关。macOS 用 `caffeinate -i -s -w <pid>`（Loop 退出它也会结束），Windows 用 `SetThreadExecutionState`（见下文限制）。屏幕仍会熄灭；**笔记本合上盖子照样会睡眠**，手机会看到「电脑离线」。设置 → 手机 App 页显示是否已连上中继、防睡眠是否开启。
 
+**中继设置**（`relay_link.rs`）：地址、账号、口令按这个顺序取第一个非空值：环境变量 `LOOP_RELAY_*` → 设置页保存的 `~/.loop/relay.json`（600）→ 安装包编译进去的默认地址（只有地址，`LOOP_DEFAULT_RELAY_URL`，发布流水线从仓库变量传入）。**账号（128 位随机）和口令（192 位随机）由这台电脑第一次启动时自己生成并保存，不进安装包。** 中继不带共享口令时（`loop-relay serve --accounts <文件>`，部署默认）：电脑第一次带着新账号连上来，中继记住口令的 SHA-256；之后只有带同一口令的电脑能代表这个账号。手机只带账号名连接（账号名来自二维码，和口令一样长一样随机），不需要口令，且只能连接：电脑不和没配对过的手机说话，别人也冒充不了电脑。账号名短于 24 字符或口令短于 32 字符不能建账号，一个中继最多 20000 个账号。账号表（`--accounts`）只存口令的哈希。设置页「保存并连接」立即换连，不用重启；「换新口令」换一个新账号和口令并移除所有已配对的手机（它们拿的是旧账号，本来也连不上），要重新扫码。自建、用 `--token` 的共享口令中继照旧：把共享口令填进设置页，并填进手机配对页。环境变量设了值时设置页只读。TURN 地址和密钥（`LOOP_ICE_SERVERS` / `LOOP_TURN_SECRET`，编译进安装包的默认值 `LOOP_DEFAULT_ICE_SERVERS` / `LOOP_DEFAULT_TURN_SECRET`）只在启动时读；TURN 密钥放进安装包的话任何人都能读出来并用你的 TURN 服务器，默认不要放。
+
 **离线告警**：宿主每 60 秒向中继报一次 `status`（下一件要做的事的时间，来自启用的日常任务和排队中的 run，`view::next_task_at`）。中继记住每台电脑最后一次的报告；电脑掉线满 5 分钟、且下一件事在 30 分钟内（或已经过期），就判定「会错过任务」：
 - 给连着的手机发 `alert{kind: "host-offline", host, since, next_task_at}`；
 - 调用 `Notifier`（现在只写日志）。真正的推送要实现这个 trait：APNs、个推 / 极光，推送内容只带类别和电脑名，不带正文。
@@ -142,13 +144,13 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 
 **这一步的取舍**
 - 配对用相机扫码（见下），扫不了可以展开「粘贴链接」。
-- 中继口令仍是开发用的共享 token，在配对页里填。
+- 中继默认不再用共享口令（见「中继设置」）；手机配对页的口令栏只给自建的共享口令中继用，一般留空。
 - 手机的密钥和配对信息存在 App 私有目录的 `phone.json`；确认签名用软件密钥，没有 Face ID。移到系统钥匙串、把确认密钥放进 Secure Enclave / Keystore，是下一步。
 - 手机页可以接管、交还和「看画面」（见下一节 P3）。
 
 **还没有的**
 - 手机 App 本体，以及它的硬件密钥和 Face ID 对接。
-- 中继的 Loop 账号 JWT 鉴权（现在是共享 token）。
+- 中继的 Loop 账号 JWT 鉴权（现在是电脑自己生成的账号和口令，或自建中继的共享口令）。公开中继没有注册限流，只有账号总数上限。
 - 页面上目前没有显示二维码对应的文本，命令行手机要复制链接；真手机直接扫图。
 - 推送本身（APNs、个推 / 极光）。离线告警已经做到「中继判断该不该提醒」，真正送达没连着的手机要接推送通道（见下）。
 - 加密范围：命令、结果、事件内容。中继看得到的是：谁（账号、设备 id、昵称）、连哪台电脑、什么时候、多大的包、请求 id。
@@ -186,7 +188,7 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 
 一台公网机器上跑三个容器：`caddy`（`wss://` 的 TLS，证书来自 Let's Encrypt，自动续期）、`relay`（`loop-relay`，只经 caddy 到达）、`coturn`（TURN 和 STUN）。
 - 文件：`deploy/docker-compose.yml`、`deploy/Caddyfile`、`deploy/coturn/turnserver.conf.tpl`、`deploy/relay/Dockerfile`、`deploy/.env.example`；仓库根的 `.dockerignore` 让构建只带中继需要的两个 crate。
-- 起来：`cp deploy/.env.example deploy/.env`，填 `DOMAIN`、`LOOP_RELAY_TOKEN`（`openssl rand -hex 24`）、`TURN_SECRET`（`openssl rand -hex 32`）、`TURN_EXTERNAL_IP`（公网地址）、`TURN_LISTEN_IP`（网卡的内网地址），`chmod 600`，然后在 `deploy/` 下 `docker compose up -d --build`。国内网络下 `.env.example` 里注释了 apt、cargo 和镜像的替代源。
+- 起来：`cp deploy/.env.example deploy/.env`，填 `DOMAIN`、`TURN_SECRET`（`openssl rand -hex 32`）、`TURN_EXTERNAL_IP`（公网地址）、`TURN_LISTEN_IP`（网卡的内网地址），`chmod 600`，然后在 `deploy/` 下 `docker compose up -d --build`。`LOOP_RELAY_TOKEN` 留空：每台电脑自己生成账号和口令，中继记在卷 `relay-data` 里（不要删，否则电脑下次连上来会重新登记）；要共享口令才填它。国内网络下 `.env.example` 里注释了 apt、cargo 和镜像的替代源。
 - 要开放的端口（入方向，0.0.0.0/0）：`80/tcp`（只用于 Let's Encrypt 验证和续期，必须长期开着）、`7878/tcp`（`wss://域名:7878`）、`3478/udp` 和 `3478/tcp`（TURN；UDP 被封的网络回退到 TCP）、`49152-49251/udp`（TURN 转发端口）。
 - 域名的 A 记录要先指向这台机器，否则申请不到证书。
 - **为什么是 7878 而不是 443：** 这台机器的 443 已被另一套生产服务（`fastsso-gateway`）占用，没有去改它。如果以后要用 443，需要给那个网关加一个 `webrtc.callfansai.com` 的站点，再把电脑和手机的地址去掉端口。
@@ -194,7 +196,7 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 - **coturn**：`use-auth-secret`（临时凭据）；`external-ip=<公网>/<内网>`（这台机器是一对一 NAT）；`listening-ip` 和 `relay-ip` 绑内网地址；转发端口固定为 `49152-49251`；`no-tcp-relay`、`no-multicast-peers`、`no-loopback-peers`、`no-tls`、`no-dtls`、`no-cli`；`total-quota=60`、`user-quota=6`、`max-bps=1500000`（每个会话约 12 Mbit/s）；`denied-peer-ip` 屏蔽所有私网段、回环和链路本地：转发不到这台机器上的其他容器和内网。用主机网络，因为 TURN 要发出一百来个 UDP 端口并且要知道自己的公网地址。
 - 三个容器都去掉了全部 capability（`cap_drop: ALL`）、不允许提权，中继的根文件系统只读、内存和进程数有上限。coturn 只加回 `NET_BIND_SERVICE`：它的二进制带这个文件能力，不在集合里内核就拒绝执行（退出码 126）。
 - 本机保存：`~/.loop/turn-secret`、`~/.loop/relay-token`（都是 600）；服务器上它们在 `deploy/.env`（600）。
-- 电脑端：`LOOP_RELAY_URL=wss://webrtc.callfansai.com:7878 LOOP_RELAY_TOKEN=<口令> LOOP_RELAY_ACCOUNT=<账号> LOOP_ICE_SERVERS=stun:webrtc.callfansai.com:3478,turn:webrtc.callfansai.com:3478?transport=udp LOOP_TURN_SECRET=<密钥>`。电脑和手机的中继客户端都内置 Mozilla 根证书（`webpki-roots`），不读系统证书库：Android 上 rustls 没有可用的系统证书库。
+- 电脑端：什么都不用设，设置页里地址填 `wss://webrtc.callfansai.com:7878`（或构建时设 `LOOP_DEFAULT_RELAY_URL`）。要全用环境变量：`LOOP_RELAY_URL=wss://webrtc.callfansai.com:7878 LOOP_ICE_SERVERS=stun:webrtc.callfansai.com:3478,turn:webrtc.callfansai.com:3478?transport=udp LOOP_TURN_SECRET=<密钥>`。电脑和手机的中继客户端都内置 Mozilla 根证书（`webpki-roots`），不读系统证书库：Android 上 rustls 没有可用的系统证书库。
 - 中继的口令现在经 TLS 传输。之前的手工部署（systemd 加 apt 装的 coturn）是明文 `ws://`，口令曾在网上明文传过，所以换成了新口令，旧的作废；服务器上旧的服务、配置和构建目录都已删除。
 
 **已验证**（自动测试）：`loop-rtc` 的单元测试和回环测试，用真的 WebRTC 观看端对接 `RtcHost`——参数集先于画面、输入按接管锁放行、落后后在关键帧重新同步且不断开、同一屏幕只保留一个视图、坏 offer 不留残余；`dispatch` 里 `loop_rtc_open` 为 `Confirm`。

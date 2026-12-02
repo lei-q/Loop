@@ -19,7 +19,8 @@ RUN set -eu; \
     RUSTC=/usr/bin/rustc-1.97 cargo-1.97 build --release -p loop-relay
 
 FROM ${BASE_IMAGE}
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin relay
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin relay \
+    && mkdir /data && chown relay /data
 COPY --from=build /src/target/release/loop-relay /usr/local/bin/loop-relay
 USER relay
 EXPOSE 7878
