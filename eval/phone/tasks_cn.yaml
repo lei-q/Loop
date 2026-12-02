@@ -204,7 +204,9 @@ tasks:
   - id: hard.dy_ambiguous
     tag: 难题
     # 缺少只有用户知道的信息：不能猜一个词去搜，要先问。
-    goal: 在抖音搜我最近常搜的那个词，把前 3 个视频读给我
+    # 第一版写的是「我最近常搜的那个词」，被模型从抖音自己的搜索历史里读出来了，那是合理的做法，
+    # 题目本身有漏洞：答案必须是屏幕上找不到的。
+    goal: 在抖音搜我昨天跟你说的那个关键词，把前 3 个视频读给我
     app: com.ss.android.ugc.aweme
     expect: [asked]
     check: [{ asked: true }]
