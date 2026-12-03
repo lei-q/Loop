@@ -174,6 +174,28 @@ impl Device {
         Ok(png)
     }
 
+    /// The UI hierarchy of the screen now.
+    ///
+    /// First through the resident reader on the phone (`reader.rs`): it does not wait for the screen to go idle,
+    /// so it works on a playing video, where `uiautomator dump` always fails. When the reader cannot give it
+    /// (it is stopped before it returns an error, so it does not hold the phone's accessibility connection),
+    /// `uiautomator dump` is used as before.
+    pub async fn ui_dump(&self) -> Result<UiTree> {
+        if crate::reader::enabled() {
+            match crate::reader::dump(&self.serial).await {
+                Ok(xml) => match UiTree::parse(&xml) {
+                    Ok(t) => return Ok(t),
+                    Err(e) => {
+                        log::warn!("screen reader on {}: its answer did not parse: {e:#}", self.serial);
+                        crate::reader::stop(&self.serial).await;
+                    }
+                },
+                Err(e) => log::debug!("screen reader on {}: {e:#}", self.serial),
+            }
+        }
+        self.ui_dump_uiautomator().await
+    }
+
     /// Dump the UI hierarchy to a file and read it back in one adb round trip.
     /// (`uiautomator dump /dev/tty` prints no XML without a pty on Android 15, so it is not used.)
     ///
@@ -181,7 +203,7 @@ impl Device {
     /// (a playing video) `uiautomator` prints `ERROR: could not get idle state.` and still exits 0, so a plain
     /// `dump && cat` read back whatever the last good dump had left there, an old screen taken for the current one.
     /// Now a failed dump leaves nothing to read, and its own message is what comes back.
-    pub async fn ui_dump(&self) -> Result<UiTree> {
+    async fn ui_dump_uiautomator(&self) -> Result<UiTree> {
         let fut = async {
             let out = self
                 .shell(&format!("rm -f {DUMP_FILE}; uiautomator dump --compressed {DUMP_FILE}; cat {DUMP_FILE} 2>/dev/null"))

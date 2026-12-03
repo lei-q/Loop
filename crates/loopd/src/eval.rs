@@ -188,9 +188,25 @@ async fn sh(serial: &str, cmd: &str) -> String {
     }
 }
 
-/// Text and descriptions on the screen now, one per line.
+/// Text and descriptions on the screen now, one per line. Through the same reader the tasks use (a playing video cannot
+/// be read with `uiautomator dump`, and a second program asking for the accessibility connection would fail while the
+/// reader holds it); `uiautomator dump` only when the reader cannot give it.
 async fn screen_text(serial: &str) -> String {
-    let xml = sh(serial, "uiautomator dump /sdcard/loop-eval.xml >/dev/null && cat /sdcard/loop-eval.xml").await;
+    let through_reader = if loop_device::reader::enabled() {
+        match loop_device::reader::dump(serial).await {
+            Ok(x) => Some(x),
+            Err(e) => {
+                eprintln!("screen check: the reader could not read ({e:#}), using uiautomator dump");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let xml = match through_reader {
+        Some(x) => x,
+        None => sh(serial, "rm -f /sdcard/loop-eval.xml; uiautomator dump /sdcard/loop-eval.xml; cat /sdcard/loop-eval.xml").await,
+    };
     let re = Regex::new(r#"(?:text|content-desc)="([^"]+)""#).unwrap();
     re.captures_iter(&xml).map(|c| c[1].to_string()).collect::<Vec<_>>().join("\n")
 }
