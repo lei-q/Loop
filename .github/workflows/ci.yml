@@ -57,8 +57,21 @@ jobs:
         run: |
           $git = Split-Path (Split-Path (Get-Command git).Source) -Parent
           "$git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      # Our own machines fetch the toolchain through the mirror set in their runner environment
+      # (RUSTUP_DIST_SERVER=rsproxy.cn); when that fails, once more from the official server.
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        continue-on-error: true
+      - name: Rust toolchain from the official server (the mirror failed)
+        if: steps.rust.outcome == 'failure'
+        uses: dtolnay/rust-toolchain@stable
+        env:
+          RUSTUP_DIST_SERVER: https://static.rust-lang.org
+          RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
       - uses: Swatinem/rust-cache@v2
+      - name: Where crates come from
+        shell: bash
+        run: sh scripts/ci-cargo-source.sh
       - run: cargo test --workspace --exclude echo-hand
       # The desktop shell (echo-hand) is left out of the tests: it needs the bundled frontend and the
       # model-process sidecar. Compile it against stand-ins (release.yml builds the real ones) so a

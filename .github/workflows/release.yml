@@ -173,12 +173,27 @@ jobs:
           curl -sS -o /dev/null -x "$PROXY" --max-time 20 -w "proxy check: http %{http_code}, %{speed_download} B/s\n" https://github.com/ \
             || echo "::warning::LOOP_WIN_PROXY ($PROXY) is not reachable: downloads will hang"
 
+      # Our own machines fetch the toolchain through the mirror set in their runner environment
+      # (RUSTUP_DIST_SERVER=rsproxy.cn, which answers 504 now and then); when that fails, once more
+      # from the official server.
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        continue-on-error: true
+        with:
+          targets: ${{ matrix.targets }}
+      - name: Rust toolchain from the official server (the mirror failed)
+        if: steps.rust.outcome == 'failure'
+        uses: dtolnay/rust-toolchain@stable
+        env:
+          RUSTUP_DIST_SERVER: https://static.rust-lang.org
+          RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
         with:
           targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
+      - name: Where crates come from
+        run: sh scripts/ci-cargo-source.sh
 
       - uses: pnpm/action-setup@v4
         with:
@@ -207,10 +222,24 @@ jobs:
           bun --version
 
       - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
+        # The npm registry is reached through a mirror or a proxy from our own Windows PC and drops now and then.
+        run: |
+          for try in 1 2 3; do
+            pnpm install --frozen-lockfile && exit 0
+            echo "::warning::pnpm install failed (try $try of 3)"; sleep 20
+          done
+          exit 1
 
       - name: Build model process (loop-agent)
-        run: for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do sh scripts/build-agent.sh "$t" || exit 1; done
+        # `bun build --compile` fetches the runtime for the target from github.com: again a download that may need a second go.
+        run: |
+          for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
+            for try in 1 2 3; do
+              sh scripts/build-agent.sh "$t" && continue 2
+              echo "::warning::loop-agent for $t failed (try $try of 3)"; sleep 20
+            done
+            exit 1
+          done
 
       - name: Version from tag
         id: version
@@ -260,8 +289,20 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set: building installers without update packages"
             node -e "const f=process.argv[1],c=require(f);c.bundle={createUpdaterArtifacts:false};require('fs').writeFileSync(f,JSON.stringify(c))" "$cfg"
           fi
+          # A download that times out (rsproxy, GitHub from the self-hosted Windows PC: NSIS, WiX, the
+          # Tauri bundler's tools) is tried again, up to three times; the tools already fetched stay in
+          # the cache and the build in target/. A failure that is not a download is not repeated.
+          build() {
+            for try in 1 2 3; do
+              if pnpm tauri build --target "$1" --bundles ${{ matrix.bundles }} --config "$cfg" --ci 2>&1 | tee "$RUNNER_TEMP/build.log"; then return 0; fi
+              grep -qiE 'timed out|timeout|spurious network|failed to download|failed to get successful HTTP|could not resolve host|connection (reset|refused|closed)|error sending request|(^|[^0-9])50[234]([^0-9]|$)' "$RUNNER_TEMP/build.log" || return 1
+              echo "::warning::$1: a download failed (try $try of 3)"
+              sleep 30
+            done
+            return 1
+          }
           for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
-            pnpm tauri build --target "$t" --bundles ${{ matrix.bundles }} --config "$cfg" --ci || exit 1
+            build "$t" || exit 1
           done
 
       - name: Collect installers

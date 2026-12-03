@@ -1,4 +1,6 @@
 # crates.io is very slow from this network; use the rsproxy mirror for this project only.
+# CI: scripts/ci-cargo-source.sh drops this on GitHub's hosted runners (crates.io directly) and, on
+# our own machines, falls back to crates.io when the mirror cannot deliver the crates.
 [source.crates-io]
 replace-with = "rsproxy"
 
