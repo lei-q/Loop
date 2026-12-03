@@ -571,6 +571,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
             log::warn!("run {}: could not tell its topic: {e:#}", run.id);
         }
         self.emit("told", Some(&run.id), &run.phone_id, thread.clone());
+        // Over, for good: the 对话 may take a turn to look at what the run really left on the phone.
+        if matches!(outcome, Outcome::Done { .. } | Outcome::Failed { .. }) {
+            self.emit("run_over", Some(&run.id), &run.phone_id, thread.clone());
+        }
     }
 
     /// `retry`: a failed run may be tried again later (not when it was just rewritten and

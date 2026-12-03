@@ -127,6 +127,51 @@ async fn does_the_task_and_reports_the_result() {
 }
 
 #[tokio::test]
+async fn an_app_that_is_already_open_is_used_as_it_is_and_not_started_over() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), screen(&[("结果一", "", [0, 300, 1000, 400], true)])]);
+    g.phone_ref().focus("com.xingin.xhs");
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "- 结果一" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert_eq!(e.steps, vec!["已在小红书", "点「搜索」"]);
+    // Neither stopped nor launched: the first thing the phone gets is the model's own tap.
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    assert!(matches!(acts[..], [Action::Tap { x: 900, y: 150 }]), "{acts:?}");
+    // The model is told why there was no launch, so it does not try one itself.
+    assert!(e.history[0]["result"].as_str().unwrap().contains("已经在前台"), "{}", e.history[0]);
+}
+
+#[tokio::test]
+async fn another_app_in_front_is_left_for_the_task_app_as_before() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home(), home()]);
+    g.phone_ref().focus("com.android.settings");
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.steps, vec!["打开小红书"]);
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    assert!(matches!(acts[..], [Action::Stop { .. }, Action::Launch { .. }]), "{acts:?}");
+}
+
+#[tokio::test]
+async fn a_launch_the_model_asks_for_on_an_app_already_in_front_does_not_start_it_over() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    g.phone_ref().focus("com.xingin.xhs");
+    let agent = Script::new(&[step("launch", json!({ "package": "com.xingin.xhs" })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert!(g.phone_ref().actions.lock().unwrap().is_empty(), "nothing was sent to the phone");
+    // It still takes a step, so a model that keeps asking runs out of steps instead of looping.
+    assert_eq!(e.steps, vec!["已在小红书", "已在小红书"]);
+    assert!(e.history[1]["result"].as_str().unwrap().contains("不用再打开"), "{}", e.history[1]);
+}
+
+#[tokio::test]
 async fn asks_in_the_thread_and_goes_on_with_the_answer() {
     let env = env();
     let id = new_errand(&env, &[]);
@@ -214,6 +259,26 @@ async fn login_screen_waits_for_the_user_then_goes_on() {
     assert_eq!(r.unwrap().status, "done");
     let open: i64 = env.store.conn().query_row("SELECT count(*) FROM ask WHERE status='open'", [], |r| r.get(0)).unwrap();
     assert_eq!(open, 0);
+    assert_eq!(stages(&env), vec!["need_you", "done"]);
+}
+
+#[tokio::test]
+async fn a_login_screen_in_the_app_already_open_still_reaches_the_user() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, takeover) = gw(&[screen(&[("登录已失效，请重新登录", "", [0, 500, 1000, 600], false)])]);
+    g.phone_ref().focus("com.xingin.xhs");
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let user = async {
+        until(&env.store, &id, "need_you").await;
+        takeover.take();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        g.phone_ref().show(home());
+        takeover.release();
+    };
+    let o = opts();
+    let (r, _) = tokio::join!(run(&env.store, &agent, &g, &id, &o, &|_| {}), user);
+    assert_eq!(r.unwrap().status, "done");
     assert_eq!(stages(&env), vec!["need_you", "done"]);
 }
 

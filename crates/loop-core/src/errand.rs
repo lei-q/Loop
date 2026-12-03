@@ -717,14 +717,22 @@ async fn work<P: Phone, A: Agent + ?Sized>(
 ) -> Result<Pause> {
     let act = |a: Action| async move { gw.act(&a).await };
     if e.history.is_empty() {
-        // Start clean: in the app the task names, else on the home screen.
+        // Start in the app the task names, else on the home screen. An app that is already open is
+        // used as it is: what is on its screen is where the task goes on from, not a reason to start over.
         match &e.app {
             Some(app) => {
-                let _ = act(Action::Stop { package: app.clone() }).await;
-                act(Action::Launch { package: app.clone() }).await.map_err(|x| anyhow!("{x}"))?;
-                e.history.push(json!({ "action": { "kind": "launch", "package": app }, "result": "ok" }));
-                e.steps.push(format!("打开{}", app_name(app)));
-                tokio::time::sleep(opts.launch_wait).await;
+                // Asked of the phone itself, not through the gateway: a login screen in front would freeze the gateway here, and the task must meet it in its own loop (as 需要你).
+                let open = gw.phone_ref().observe(ObserveMode::Tree).await.is_in_foreground(app);
+                if open {
+                    e.history.push(json!({ "action": { "kind": "launch", "package": app }, "result": "ok；这个 App 已经在前台，没有重新打开，在当前页面接着做" }));
+                    e.steps.push(format!("已在{}", app_name(app)));
+                } else {
+                    let _ = act(Action::Stop { package: app.clone() }).await;
+                    act(Action::Launch { package: app.clone() }).await.map_err(|x| anyhow!("{x}"))?;
+                    e.history.push(json!({ "action": { "kind": "launch", "package": app }, "result": "ok" }));
+                    e.steps.push(format!("打开{}", app_name(app)));
+                    tokio::time::sleep(opts.launch_wait).await;
+                }
             }
             None => {
                 act(Action::Home).await.map_err(|x| anyhow!("{x}"))?;
@@ -1014,6 +1022,14 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             "back" => Action::Back,
             "home" => Action::Home,
             "launch" => match a.package.clone().or_else(|| e.app.clone()) {
+                // Already what the phone shows: no second start. It counts as a step, so a model that keeps asking for it runs out of steps instead of looping.
+                Some(p) if obs.is_in_foreground(&p) => {
+                    e.history.push(json!({ "action": a_json(&a), "result": "这个 App 已经在前台，不用再打开：直接在当前屏幕上操作" }));
+                    e.steps.push(format!("已在{}", app_name(&p)));
+                    save(store, e)?;
+                    changed(e);
+                    continue;
+                }
                 Some(p) => Action::Launch { package: p },
                 None => {
                     e.history.push(json!({ "action": a_json(&a), "result": "没有包名：回桌面找 App 图标" }));

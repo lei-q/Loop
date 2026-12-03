@@ -113,6 +113,10 @@ async fn launch(h: &PhoneHost, args: &Value) -> Result<Value> {
     let package = arg(args, "package").ok_or_else(|| anyhow!("package 不能为空：要打开的 App 的包名（get_phone 里能看到装了哪些）"))?;
     check_phone_in(&h.store, &h.orch, &p.id)?;
     let phone = h.orch.phone_handle(&p.id)?;
+    // Already what the phone shows: no second start (it would put the app back on its first page).
+    if phone.observe(ObserveMode::Tree).await.is_in_foreground(package) {
+        return Ok(json!({ "ok": true, "alreadyOpen": true, "phone": p.name, "package": package, "note": "这个 App 已经在前台，没有重新打开，直接用。要看现在的屏幕用 phone_screen。" }));
+    }
     phone.act(&Action::Launch { package: package.to_string() }).await.map_err(|x| anyhow!("打不开 {package}：{x:#}"))?;
     Ok(json!({ "ok": true, "phone": p.name, "package": package, "note": "已经打开。要看现在的屏幕用 phone_screen。" }))
 }

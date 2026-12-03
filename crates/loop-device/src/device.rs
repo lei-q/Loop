@@ -68,6 +68,12 @@ impl Observation {
     pub fn foreground_package(&self) -> Option<&str> {
         self.foreground.as_deref().map(|f| f.split('/').next().unwrap_or(f))
     }
+
+    /// Is this app what the phone shows right now? Only the focused window says so: a UI tree
+    /// that merely holds this app's nodes (a dialog over it, a window behind) does not count.
+    pub fn is_in_foreground(&self, package: &str) -> bool {
+        self.foreground_package() == Some(package)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

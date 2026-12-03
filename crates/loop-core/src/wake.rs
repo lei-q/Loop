@@ -9,7 +9,7 @@ use crate::Store;
 use crate::errand::Errand;
 use crate::settings::Settings;
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 pub const DEFAULT_MAX_DEPTH: u32 = 3;
@@ -143,26 +143,33 @@ impl Turns {
     }
 }
 
-/// Tasks that ended while their thread was in a turn: thread → errand ids, in the order they ended.
+/// Something the 对话 started that ended: a phone task, or a skill it ran with `run_skill`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ended {
+    Errand(String),
+    Run(String),
+}
+
+/// What ended while its thread was in a turn: thread → what ended, in the order it ended.
 #[derive(Default)]
-pub struct Queue(std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>);
+pub struct Queue(std::sync::Mutex<std::collections::HashMap<String, Vec<Ended>>>);
 
 impl Queue {
-    pub fn push(&self, tid: &str, errand_id: String) {
-        self.0.lock().unwrap().entry(tid.to_string()).or_default().push(errand_id);
+    pub fn push(&self, tid: &str, ended: Ended) {
+        self.0.lock().unwrap().entry(tid.to_string()).or_default().push(ended);
     }
 
     /// Everything waiting in the thread, emptied.
-    pub fn take(&self, tid: &str) -> Vec<String> {
+    pub fn take(&self, tid: &str) -> Vec<Ended> {
         self.0.lock().unwrap().remove(tid).unwrap_or_default()
     }
 
     /// What was taken but could not be woken for yet: back in front of what ended since.
-    pub fn put_back(&self, tid: &str, mut ids: Vec<String>) {
+    pub fn put_back(&self, tid: &str, mut ended: Vec<Ended>) {
         let mut m = self.0.lock().unwrap();
         let later = m.remove(tid).unwrap_or_default();
-        ids.extend(later);
-        m.insert(tid.to_string(), ids);
+        ended.extend(later);
+        m.insert(tid.to_string(), ended);
     }
 }
 
@@ -182,6 +189,48 @@ pub fn note(e: &Errand) -> Value {
         "steps": steps,
         "costCny": e.cost_cny,
     })
+}
+
+/// A skill run the 对话 started has ended: whose it is, what it cost, and what the 对话 is told.
+pub struct RunEnd {
+    pub thread_id: String,
+    pub cost_cny: f64,
+    pub note: Value,
+}
+
+/// What a skill run came to, for the 对话 that started it. `None`: not a run of a thread, or not over.
+///
+/// A skill only goes through its fixed steps, so what it says it did is not proof that the phone
+/// ended up where the user wanted. The note therefore carries what the user was already told
+/// (`toldUser`, the message the run left in the thread) next to the phone's name: the 对话 is asked
+/// to look at the screen itself (`phone_screen`) before it says the thing is done.
+pub fn run_end(store: &Store, run_id: &str) -> Result<Option<RunEnd>> {
+    let conn = store.conn();
+    let row = conn
+        .query_row(
+            "SELECT r.thread_id, r.skill_id, r.status, r.error, r.phone_id, COALESCE(p.name, r.phone_id), r.cost_cny FROM run r LEFT JOIN phone p ON p.id = r.phone_id WHERE r.id=?1",
+            params![run_id],
+            |x| Ok((x.get::<_, Option<String>>(0)?, x.get::<_, String>(1)?, x.get::<_, String>(2)?, x.get::<_, Option<String>>(3)?, x.get::<_, String>(4)?, x.get::<_, String>(5)?, x.get::<_, f64>(6)?)),
+        )
+        .optional()?;
+    let Some((Some(thread_id), skill_id, status, error, phone_id, phone, cost_cny)) = row else { return Ok(None) };
+    if status != "done" && status != "failed" {
+        return Ok(None);
+    }
+    let told: Option<String> = conn
+        .query_row("SELECT text FROM message WHERE thread_id=?1 AND json_extract(refs, '$.runId')=?2 ORDER BY at DESC LIMIT 1", params![thread_id, run_id], |x| x.get(0))
+        .optional()?;
+    let note = json!({
+        "kind": "skill_run",
+        "runId": run_id,
+        "skillId": skill_id,
+        "status": status,
+        "phone": phone,
+        "phoneId": phone_id,
+        "toldUser": told.map(|t| clip(&t, 2000)),
+        "error": error,
+    });
+    Ok(Some(RunEnd { thread_id, cost_cny, note }))
 }
 
 #[cfg(test)]
@@ -278,18 +327,66 @@ mod turn_tests {
     }
 
     #[test]
-    fn tasks_that_ended_meanwhile_are_woken_for_together_in_the_order_they_ended() {
+    fn tasks_and_runs_that_ended_meanwhile_are_woken_for_together_in_the_order_they_ended() {
+        let (e1, e2, r1) = (Ended::Errand("e1".into()), Ended::Errand("e2".into()), Ended::Run("r1".into()));
         let q = Queue::default();
-        q.push("a", "e1".into());
-        q.push("a", "e2".into());
-        q.push("b", "e9".into());
+        q.push("a", e1.clone());
+        q.push("a", r1.clone());
+        q.push("b", e2.clone());
         let first = q.take("a");
-        assert_eq!(first, vec!["e1", "e2"]);
+        assert_eq!(first, vec![e1.clone(), r1.clone()]);
         assert!(q.take("a").is_empty(), "taken means gone");
         // Could not be woken for yet; one more ended meanwhile: the older ones stay in front.
-        q.push("a", "e3".into());
+        q.push("a", e2.clone());
         q.put_back("a", first);
-        assert_eq!(q.take("a"), vec!["e1", "e2", "e3"]);
-        assert_eq!(q.take("b"), vec!["e9"]);
+        assert_eq!(q.take("a"), vec![e1, r1, e2.clone()]);
+        assert_eq!(q.take("b"), vec![e2]);
+    }
+
+    fn run_env() -> (Store, String) {
+        let s = Store::memory().unwrap();
+        s.ensure_dev_phone("B").unwrap();
+        let t = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        (s, t)
+    }
+
+    fn insert_run(s: &Store, id: &str, status: &str, thread: Option<&str>) {
+        s.conn()
+            .execute(
+                "INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status, thread_id, error, cost_cny) VALUES (?1, 'B', 'mine.x', 1, 0, ?2, ?3, ?4, 0.02)",
+                params![id, status, thread, if status == "failed" { Some("steps[2]: 没找到搜索框") } else { None }],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_skill_run_that_ended_carries_what_the_user_was_told() {
+        let (s, t) = run_env();
+        insert_run(&s, "run1", "done", Some(&t));
+        crate::chat::add_message(&s, &t, "loop", "「搜一下」跑完了：每一步都执行完了，但这个技能没有读取任何结果", &json!({ "kind": "skill_run", "runId": "run1" })).unwrap();
+        // Another run's message in the same thread is not this one's.
+        crate::chat::add_message(&s, &t, "loop", "别的运行说的话", &json!({ "kind": "skill_run", "runId": "run0" })).unwrap();
+        let end = run_end(&s, "run1").unwrap().unwrap();
+        assert_eq!(end.thread_id, t);
+        assert!((end.cost_cny - 0.02).abs() < 1e-9);
+        assert_eq!(end.note["kind"], "skill_run");
+        assert_eq!(end.note["status"], "done");
+        assert_eq!(end.note["phoneId"], "B");
+        assert!(end.note["toldUser"].as_str().unwrap().contains("没有读取任何结果"), "{}", end.note);
+    }
+
+    #[test]
+    fn a_failed_run_says_why_and_runs_that_are_not_the_threads_or_not_over_wake_nobody() {
+        let (s, t) = run_env();
+        insert_run(&s, "bad", "failed", Some(&t));
+        let end = run_end(&s, "bad").unwrap().unwrap();
+        assert_eq!((end.note["status"].as_str(), end.note["error"].as_str()), (Some("failed"), Some("steps[2]: 没找到搜索框")));
+        assert!(end.note["toldUser"].is_null(), "nothing was said in the thread");
+        // Scheduled work has no thread; a run that is going, or that does not exist, is not over.
+        insert_run(&s, "sched", "done", None);
+        insert_run(&s, "going", "running", Some(&t));
+        assert!(run_end(&s, "sched").unwrap().is_none());
+        assert!(run_end(&s, "going").unwrap().is_none());
+        assert!(run_end(&s, "nope").unwrap().is_none());
     }
 }

@@ -208,16 +208,22 @@ pub(crate) mod tests {
         pub screens: Mutex<VecDeque<String>>,
         pub current: Mutex<String>,
         pub actions: Mutex<Vec<Action>>,
+        /// The focused window's package, as the phone reports it (none: unknown).
+        pub foreground: Mutex<Option<String>>,
     }
 
     impl FakePhone {
         pub fn new(screens: &[String]) -> Self {
             let mut q: VecDeque<String> = screens.iter().cloned().collect();
             let current = q.pop_front().unwrap_or_default();
-            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]) }
+            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]), foreground: Mutex::new(None) }
         }
         pub fn show(&self, xml: String) {
             *self.current.lock().unwrap() = xml;
+        }
+        /// The phone reports this app as the focused window from now on.
+        pub fn focus(&self, package: &str) {
+            *self.foreground.lock().unwrap() = Some(package.to_string());
         }
     }
 
@@ -227,8 +233,9 @@ pub(crate) mod tests {
         }
         fn observe(&self, _mode: ObserveMode) -> BoxFut<'_, Observation> {
             let xml = self.current.lock().unwrap().clone();
+            let foreground = self.foreground.lock().unwrap().clone();
             Box::pin(async move {
-                let mut o = Observation { serial: "fake".into(), ..Default::default() };
+                let mut o = Observation { serial: "fake".into(), foreground, ..Default::default() };
                 match UiTree::parse(&xml) {
                     Ok(t) => o.tree = Some(t),
                     Err(e) => o.tree_error = Some(e.to_string()),

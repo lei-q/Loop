@@ -343,6 +343,28 @@ async fn a_result_that_only_gives_back_the_params_does_not_pass_for_a_reading() 
 }
 
 #[tokio::test]
+async fn a_run_from_chat_that_is_over_says_so_and_a_run_nobody_asked_for_in_a_thread_does_not() {
+    let e = env(("00:00", "00:00"));
+    let thread = crate::chat::new_thread(&e.store, "t", &[]).unwrap();
+    let skill = e.orch.skill("t.echo").unwrap();
+    let id = queue_once(&e.store, &skill, "B", None, &json!({ "word": "你好" }), Some(&thread)).unwrap();
+    tick_until(&e.orch, || status(&e.store, &id) == "done").await;
+    wait_idle(&e.orch).await;
+    let over: Vec<Event> = e.orch.drain_events().into_iter().filter(|ev| ev.kind == "run_over").collect();
+    assert_eq!(over.len(), 1, "{over:?}");
+    assert_eq!((over[0].run_id.as_deref(), over[0].detail.as_str()), (Some(id.as_str()), thread.as_str()));
+    // The note the 对话 is woken with is ready by the time the event is out, and holds what the user was told.
+    let end = crate::wake::run_end(&e.store, &id).unwrap().unwrap();
+    assert_eq!(end.thread_id, thread);
+    assert!(end.note["toldUser"].as_str().unwrap().contains("跑完了"), "{}", end.note);
+
+    let other = queue_once(&e.store, &skill, "B", None, &json!({ "word": "再来" }), None).unwrap();
+    tick_until(&e.orch, || status(&e.store, &other) == "done").await;
+    wait_idle(&e.orch).await;
+    assert!(e.orch.drain_events().iter().all(|ev| ev.kind != "run_over"), "no thread, nobody to wake");
+}
+
+#[tokio::test]
 async fn a_run_missing_a_param_is_refused_before_it_runs() {
     let e = env(("00:00", "00:00"));
     let skill = e.orch.skill("t.echo").unwrap();

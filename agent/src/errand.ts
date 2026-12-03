@@ -89,6 +89,7 @@ export const ERRAND_SYSTEM = `你是 Loop，在用户自己的安卓手机上替
 - 发送、发布、关注、点赞、评论、删除、购买这类改了收不回的按钮：只有在「用户允许直接点」里的可以直接点；其他的点了会被系统拦下并去问用户，所以要点之前先用 ask 问清楚。
 - 滑块（亮度、音量、进度这类）：用 drag 按住滑块左右拖，dx 是屏幕宽度的百分比，往左为负（例如 -40）。用 swipe 划过屏幕会被系统当成返回手势，滑块只会停在中间。
 - 滑块（亮度、音量、进度这类）：用 drag 按住滑块左右拖，dx 是屏幕宽度的百分比，往左为负（例如 -40）。用 swipe 划过屏幕会被系统当成返回手势，滑块只会停在中间。
+- 要办的事用到的 App 已经在前台（屏幕上就是它）时，直接在当前页面接着做，不要再用 launch 打开一次；系统已经在前台时会告诉你，不用重复。
 - 已做的步骤里写着「屏幕没有变化」，说明这条路走到头了：换个做法，不要重复。
 - 步骤结果里的「屏幕变化」是系统对比动作前后的屏幕得出的（开关从开到关、输入框里现在是什么、新出现了什么）：以它为准判断动作有没有生效。开关已经是想要的状态就别再点。
 - 「关于某个 App 的经验」是以前在这部手机上办事时记下的，照着走通常最快；但 App 可能更新过，和屏幕对不上时以屏幕为准。
@@ -147,7 +148,7 @@ export const ERRAND_TOOLS = [
   { name: "input", description: "在输入框里输入文字：会先点一下输入框，清掉原有的字，再输入", schema: z.object({ node: z.number().int().describe("输入框的编号"), text: z.string(), ...why }) },
   { name: "back", description: "返回上一级", schema: z.object(why) },
   { name: "home", description: "回到桌面", schema: z.object(why) },
-  { name: "launch", description: "打开一个 App。不知道包名就回桌面找图标", schema: z.object({ package: z.string().describe("包名"), ...why }) },
+  { name: "launch", description: "打开一个 App。App 已经在前台就不用打开，直接用当前屏幕。不知道包名就回桌面找图标", schema: z.object({ package: z.string().describe("包名"), ...why }) },
   { name: "wait", description: "等页面加载", schema: z.object(why) },
   { name: "ask", description: "缺少只有用户能决定的信息时问用户，问完会等回答。能从屏幕上看出来的不要问", schema: z.object({ text: z.string().describe("问题"), options: z.array(z.string()).optional().describe("可选的几个简短答案"), ...why }) },
   { name: "need_user", description: "要用户本人做的事：登录、验证码、付款、人脸、授权", schema: z.object({ text: z.string().describe("要用户做什么"), ...why }) },

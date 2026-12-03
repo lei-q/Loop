@@ -96,12 +96,17 @@ pub fn run() {
             {
                 let bus = engine.bus.clone();
                 let orch = engine.orch.clone();
+                let engine = engine.clone();
                 tauri::async_runtime::spawn(async move {
                     // Which phones work is waiting for (they dropped): the pages show it, so they
                     // are told the moment it starts or ends.
                     let mut waiting = loop_device::adb::waiting_serials();
                     loop {
                         let events = orch.drain_events();
+                        // A skill the 对话 ran is over: the 对话 may take a turn to check what it left on the phone.
+                        for run_id in events.iter().filter(|ev| ev.kind == "run_over").filter_map(|ev| ev.run_id.clone()) {
+                            tauri::async_runtime::spawn(wake_run::run_over(engine.clone(), run_id));
+                        }
                         let now = loop_device::adb::waiting_serials();
                         if !events.is_empty() || now != waiting {
                             waiting = now;
