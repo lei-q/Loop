@@ -923,7 +923,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         // It costs a step, so a model that keeps asking runs out of them; the next look may have the structure again.
         if screen_only && matches!(a.kind.as_str(), "tap" | "long_press" | "drag" | "input") {
             rec(log, json!({ "kind": a.kind }), StepResult::Blocked);
-            e.history.push(json!({ "action": a_json(&a), "result": "现在读不出界面结构，只有截图：不能点、拖、输入（没有元素编号）。可以滑动、返回、回桌面、等一等；读得到答案就 done", "screenSummary": a.observation }));
+            e.history.push(json!({ "action": a_json(&a), "result": "现在读不出界面结构，只有截图：不能点、拖、输入（没有元素编号）。可以滑动、返回、回桌面；需要点什么就先按返回，回到列表这类不在播放视频的页面再读结构。读得到答案就 done", "screenSummary": a.observation }));
             e.steps.push("读不出界面，没法点".into());
             save(store, e)?;
             changed(e);

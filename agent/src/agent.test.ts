@@ -1130,6 +1130,7 @@ describe("交代一件事 on pi: each step one request with tools", () => {
     expect(text).toContain("只有截图");
     expect(text).toContain("不能点、长按、拖、输入");
     expect(text).toContain("读全了就 done");
+    expect(text).toContain("先按返回");
     // The screenshot is what the model reads from.
     expect((only[only.length - 1] as any).images).toEqual([{ data: "AAAA", mimeType: "image/png" }]);
     expect(buildErrandPrompt(req({ tree: "", screenOnly: true }))).toContain("只有截图");

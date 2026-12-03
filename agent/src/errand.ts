@@ -60,7 +60,7 @@ export interface ErrandStepRequest {
 }
 
 /** Said with the screen when only the screenshot could be had. */
-export const SCREEN_ONLY_NOTE = "这一步读不出界面结构（手机的界面读取卡住了），只有截图：没有元素编号，所以不能点、长按、拖、输入。能做的：看截图读出要的信息，读全了就 done；往上/下滑看更多；返回；回桌面；等一等让界面稳下来再读。需要点什么时先 wait，下一步多半能读到界面结构。";
+export const SCREEN_ONLY_NOTE = "这一步读不出界面结构，只有截图：没有元素编号，所以不能点、长按、拖、输入。多半是页面里有视频在播放（播放中的页面读不出界面结构，等多久都一样）。能做的：看截图读出要的信息，读全了就 done；往上/下滑；返回；回桌面。需要点什么时先按返回，回到列表、搜索结果这类不在播放的页面，那里读得到界面结构。";
 
 const Action = z.object({
   kind: z.enum(["tap", "long_press", "swipe", "drag", "input", "back", "home", "launch", "wait", "ask", "need_user", "done", "give_up", "mcp_call"]),
