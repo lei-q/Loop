@@ -17,6 +17,13 @@
 //! So `Tunnels::ensure` checks the session, stops one that is over (34003) and creates a new one;
 //! the new tunnel keeps the old local port when it can, so the adb serial usually stays the same.
 //!
+//! The gateway also drops a tunnel now and then ("closed by remote host") and keeps its forward for about
+//! five minutes: every new forward on that session is refused until it lets go (D11: 550 warnings in one day,
+//! phones offline for minutes, and re-signing the password only handed the channel back and forth). A tunnel
+//! the gateway dropped is therefore not knocked on again: the session is ended (34003) and a new one made,
+//! which comes up in under half a minute, at most once in `MIN_BETWEEN_NEW` so a gateway that keeps dropping
+//! us is not hammered.
+//!
 //! AK/SK stay on this computer (like model keys); the UI only ever sees tickets.
 
 use crate::adb;
@@ -240,12 +247,6 @@ impl Client {
         Ok(serde_json::from_value(d).context("ADB 会话信息格式不对")?)
     }
 
-    /// 34002: new password for the phone's session. The gateway then drops whoever holds the
-    /// session's channel with the old one (another Loop, a tunnel left from a crash).
-    pub async fn resign_adb_password(&self, phone_code: &str) -> Result<()> {
-        self.post("/open-api/phone/adb/credentials", &json!({ "phoneCodes": [phone_code] })).await.map(|_| ())
-    }
-
     /// 34003: stop the phone's ADB session (idempotent).
     pub async fn stop_adb_session(&self, phone_code: &str) -> Result<()> {
         self.post("/open-api/phone/adb/stop", &json!({ "phoneCodes": [phone_code] })).await.map(|_| ())
@@ -392,8 +393,10 @@ struct Tunnel {
     /// The gateway refused the forward ("administratively prohibited"): someone else holds
     /// this session's channel.
     refused: Arc<std::sync::atomic::AtomicBool>,
-    /// Tunnels in a row that were refused like that.
-    refusals: u32,
+    /// The gateway ended the connection ("closed by remote host"): it keeps the forward for a while and refuses a new one
+    /// on the same session. A tunnel that ended any other way (killed, our network, a keepalive that got no answer) is
+    /// not that: the same session takes it back at once.
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What the UI shows about a cloud phone's connection.
@@ -415,6 +418,8 @@ pub struct TunnelInfo {
 pub struct Tunnels {
     map: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Tunnel>>>>>,
     info: Mutex<HashMap<String, TunnelInfo>>,
+    /// When the session of a phone was last replaced (by us, after the gateway dropped the tunnel).
+    replaced: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 fn free_port() -> Result<u16> {
@@ -448,6 +453,26 @@ const PORT_WAIT: Duration = Duration::from_secs(5);
 /// How often a healthy tunnel's session is re-read from the platform.
 const CHECK_EVERY: Duration = Duration::from_secs(120);
 
+/// The least time between two replaced sessions of one phone.
+const MIN_BETWEEN_NEW: Duration = Duration::from_secs(45);
+
+/// What to do about a tunnel the gateway dropped.
+#[derive(Debug, PartialEq)]
+enum Replace {
+    /// Take a session of its own now.
+    Now,
+    /// Too soon after the last replacement: try again after this long.
+    Wait(Duration),
+}
+
+/// Whether a new session may be made now, given how long ago the last one was (none: never).
+fn replacement(since_last: Option<Duration>) -> Replace {
+    match since_last {
+        Some(d) if d < MIN_BETWEEN_NEW => Replace::Wait(MIN_BETWEEN_NEW - d),
+        _ => Replace::Now,
+    }
+}
+
 fn ssh_dir() -> PathBuf {
     std::env::temp_dir().join("loop-cloud-ssh")
 }
@@ -461,7 +486,7 @@ impl Tunnels {
         let mut g = slot.lock().await;
         let mut prefer = prefer_port;
         let mut old: Option<AdbSession> = None;
-        let mut refusals = 0;
+        let mut dropped = false;
         if let Some(t) = g.as_mut() {
             let serial = format!("127.0.0.1:{}", t.local_port);
             let alive = t.child.try_wait().ok().flatten().is_none();
@@ -483,6 +508,13 @@ impl Tunnels {
                 }
                 return Ok(serial);
             }
+            // The gateway ended the tunnel (or refused its forward): its session is not worth another knock.
+            let dropped_now = t.closed.load(std::sync::atomic::Ordering::SeqCst) || t.refused.load(std::sync::atomic::Ordering::SeqCst);
+            if dropped_now && !t.session.ending(now_ms()) {
+                if let Replace::Wait(d) = replacement(self.replaced.lock().unwrap().get(phone_code).map(|at| at.elapsed())) {
+                    bail!("云机 {phone_code} 的通道刚被网关断开，换过新会话没多久：{} 秒后再换", d.as_secs() + 1);
+                }
+            }
             log::info!(
                 "cloud phone {phone_code}: session {} {}, opening a new tunnel",
                 t.session.id,
@@ -492,30 +524,16 @@ impl Tunnels {
             let _ = adb::disconnect(&serial).await;
             let _ = t.child.kill().await;
             prefer = Some(t.local_port);
-            refusals = if t.refused.load(std::sync::atomic::Ordering::SeqCst) { t.refusals + 1 } else { 0 };
+            dropped = t.closed.load(std::sync::atomic::Ordering::SeqCst) || t.refused.load(std::sync::atomic::Ordering::SeqCst);
             old = Some(t.session);
         }
-        let mut s = self.open_session(client, phone_code, old).await?;
-        if refusals >= 2 {
-            // Twice refused with a valid session: take the channel over with a new password.
-            log::info!("cloud phone {phone_code}: session {} is held by another connection, re-signing its password", s.id);
-            match client.resign_adb_password(phone_code).await {
-                Ok(()) => {
-                    let before = s.password.clone();
-                    for _ in 0..20 {
-                        tokio::time::sleep(Duration::from_millis(1500)).await;
-                        if let Ok(x) = client.adb_session(&s.id).await {
-                            if x.ready() && x.password != before {
-                                s = x;
-                                break;
-                            }
-                        }
-                    }
-                    refusals = 0;
-                }
-                Err(e) => log::info!("cloud phone {phone_code}: re-sign: {e:#}"),
-            }
-        }
+        let ended = old.as_ref().is_some_and(|o| o.ending(now_ms()));
+        let mut s = if dropped && !ended {
+            let old_id = old.as_ref().map(|o| o.id.clone()).unwrap_or_default();
+            self.replace_session(client, phone_code, &old_id).await?
+        } else {
+            self.open_session(client, phone_code, old).await?
+        };
         // A tunnel left from before (Loop restarted) still holds the port: end it first, so the
         // phone keeps its adb serial.
         kill_stray(phone_code);
@@ -528,7 +546,8 @@ impl Tunnels {
             let gw = s.gateway.clone().unwrap();
             let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let child = spawn_ssh(&gw, &s.ssh_username, s.password.as_deref().unwrap(), local_port, &s.remote_target(), phone_code, refused.clone(), denied.clone())?;
+            let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let child = spawn_ssh(&gw, &s.ssh_username, s.password.as_deref().unwrap(), local_port, &s.remote_target(), phone_code, refused.clone(), denied.clone(), closed.clone())?;
             {
                 let mut info = self.info.lock().unwrap();
                 let n = info.get(phone_code).map(|i| i.sessions + u32::from(i.session_id != s.id)).unwrap_or(1);
@@ -544,7 +563,7 @@ impl Tunnels {
                     },
                 );
             }
-            *g = Some(Tunnel { child, local_port, session: s.clone(), checked: std::time::Instant::now(), refused, refusals });
+            *g = Some(Tunnel { child, local_port, session: s.clone(), checked: std::time::Instant::now(), refused, closed });
             // Wait for the tunnel to listen, then adb connect.
             let mut last = anyhow!("隧道没有建立");
             let mut exited = None;
@@ -553,7 +572,7 @@ impl Tunnels {
                 if let Some(t) = g.as_mut() {
                     if let Ok(Some(st)) = t.child.try_wait() {
                         if t.refused.load(std::sync::atomic::Ordering::SeqCst) {
-                            bail!("云机 {phone_code} 的 ADB 通道被另一个连接占着（另一台电脑或另一个 Loop）；下次会重签密码接管");
+                            bail!("云机 {phone_code} 的 ADB 通道被网关拒绝了（可能另一台电脑或另一个 Loop 在用同一个会话）；下次会换一个新会话");
                         }
                         exited = Some(st);
                         break;
@@ -570,17 +589,7 @@ impl Tunnels {
                 // password. Signing a new one did not come through in practice (30 s), a new
                 // session does in a few seconds: end this one and open another.
                 log::info!("cloud phone {phone_code}: the gateway turned the password of session {} down, opening a new session", s.id);
-                if let Err(e) = client.stop_adb_session(phone_code).await {
-                    log::info!("cloud phone {phone_code}: stop session {}: {e:#}", s.id);
-                }
-                for _ in 0..20 {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
-                    match client.adb_session(&s.id).await {
-                        Ok(x) if x.control_state == 2 => continue,
-                        _ => break,
-                    }
-                }
-                match self.open_session(client, phone_code, None).await {
+                match self.replace_session(client, phone_code, &s.id).await {
                     Ok(x) => {
                         s = x;
                         continue;
@@ -647,6 +656,27 @@ impl Tunnels {
             last = anyhow!("云机 {phone_code} 的 ADB 会话已过期，新会话还没建好");
         }
         Err(last)
+    }
+
+    /// End the phone's session on the platform and make a new one (34003, then 34001): the way out of a session whose
+    /// forward the gateway keeps refusing. The platform answers 34001 with the old session's id while that one is
+    /// still being stopped, so this waits for the stop to finish first.
+    async fn replace_session(&self, client: &Client, phone_code: &str, old_id: &str) -> Result<AdbSession> {
+        self.replaced.lock().unwrap().insert(phone_code.to_string(), std::time::Instant::now());
+        log::info!("cloud phone {phone_code}: replacing session {old_id} with a new one");
+        if let Err(e) = client.stop_adb_session(phone_code).await {
+            log::info!("cloud phone {phone_code}: stop session {old_id}: {e:#}");
+        }
+        if !old_id.is_empty() {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                match client.adb_session(old_id).await {
+                    Ok(x) if x.control_state == 2 => continue,
+                    _ => break,
+                }
+            }
+        }
+        self.open_session(client, phone_code, None).await
     }
 
     /// Connection details for the UI (none before the first tunnel).
@@ -731,6 +761,7 @@ fn spawn_ssh(
     tag: &str,
     refused: Arc<std::sync::atomic::AtomicBool>,
     denied: Arc<std::sync::atomic::AtomicBool>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<tokio::process::Child> {
     let dir = ssh_dir();
     std::fs::create_dir_all(&dir)?;
@@ -800,17 +831,27 @@ fn spawn_ssh(
             use tokio::io::AsyncBufReadExt;
             let mut lines = tokio::io::BufReader::new(err).lines();
             while let Ok(Some(l)) = lines.next_line().await {
-                if l.contains("administratively prohibited") {
+                let (is_refused, is_denied, is_closed) = ssh_line(&l);
+                if is_refused {
                     refused.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
-                if l.contains("Permission denied") {
+                if is_denied {
                     denied.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if is_closed {
+                    closed.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
                 log::warn!("[ssh {tag}] {l}");
             }
         });
     }
     Ok(child)
+}
+
+/// What an ssh stderr line says about the tunnel: (the forward was refused, the password was turned down, the gateway
+/// closed the connection).
+fn ssh_line(l: &str) -> (bool, bool, bool) {
+    (l.contains("administratively prohibited"), l.contains("Permission denied"), l.contains("closed by remote host"))
 }
 
 #[cfg(test)]
@@ -891,5 +932,23 @@ mod tests {
         assert_eq!(parse_forward_target("ssh -N -L 0.0.0.0:5555:127.0.0.1:5555 -p 22 adb_100@gw").as_deref(), Some("127.0.0.1:5555"));
         assert_eq!(parse_forward_target("ssh -L5555:10.0.0.3:5555 x@y").as_deref(), Some("10.0.0.3:5555"));
         assert_eq!(parse_forward_target("ssh x@y"), None);
+    }
+
+    #[test]
+    fn a_tunnel_the_gateway_dropped_gets_a_new_session_but_not_in_quick_succession() {
+        assert_eq!(replacement(None), Replace::Now, "the first time, at once");
+        assert_eq!(replacement(Some(Duration::from_secs(300))), Replace::Now);
+        assert_eq!(replacement(Some(MIN_BETWEEN_NEW)), Replace::Now);
+        assert_eq!(replacement(Some(Duration::from_secs(10))), Replace::Wait(Duration::from_secs(35)), "a gateway that keeps dropping us is not hammered with sessions");
+    }
+
+    #[test]
+    fn what_ssh_says_tells_a_gateway_that_dropped_us_from_a_tunnel_that_just_ended() {
+        assert_eq!(ssh_line("Connection to region-qin.izuanke.com closed by remote host."), (false, false, true));
+        assert_eq!(ssh_line("channel 1: open failed: administratively prohibited: connection unavailable"), (true, false, false));
+        assert_eq!(ssh_line("adb_1@region-qin.izuanke.com: Permission denied (password)."), (false, true, false));
+        // Killed by us, or a keepalive that got no answer: not the gateway's doing.
+        assert_eq!(ssh_line("Timeout, server region-qin.izuanke.com not responding."), (false, false, false));
+        assert_eq!(ssh_line("Killed by signal 15."), (false, false, false));
     }
 }

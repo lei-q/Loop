@@ -237,6 +237,8 @@ pub struct Outcome {
     pub retries: u32,
     pub cost_cny: f64,
     pub secs: f64,
+    /// Of `secs`, the time spent waiting for the phone to come back (the task's own time is the rest).
+    pub waited_secs: f64,
     pub result: Option<String>,
     pub error: Option<String>,
     pub errand_id: Option<String>,
@@ -318,14 +320,22 @@ pub fn lost_phone(o: &Outcome) -> bool {
 pub async fn run_task(cx: &Ctx<'_>, t: &Task) -> Outcome {
     let serial = cx.dev.serial.as_str();
     let mut tries = 0;
+    // Time spent waiting for the phone, here and inside the task: not what the task took.
+    let mut waited = 0.0;
     loop {
         tries += 1;
-        if !wait_phone(serial, Duration::from_secs(180)).await {
+        let w0 = Instant::now();
+        let back = wait_phone(serial, Duration::from_secs(180)).await;
+        waited += w0.elapsed().as_secs_f64();
+        if !back {
             let mut o = run_task_once_lost(t);
             o.retries = tries - 1;
+            o.waited_secs = waited;
             return o;
         }
         let mut o = run_task_once(cx, t).await;
+        waited += o.waited_secs;
+        o.waited_secs = waited;
         o.retries = tries - 1;
         if !lost_phone(&o) || tries >= 2 {
             if lost_phone(&o) {
@@ -351,6 +361,7 @@ fn run_task_once_lost(t: &Task) -> Outcome {
         retries: 0,
         cost_cny: 0.0,
         secs: 0.0,
+        waited_secs: 0.0,
         result: None,
         error: Some("手机 3 分钟都连不上".into()),
         errand_id: None,
@@ -361,6 +372,7 @@ fn run_task_once_lost(t: &Task) -> Outcome {
 async fn run_task_once(cx: &Ctx<'_>, t: &Task) -> Outcome {
     let serial = cx.dev.serial.as_str();
     let started = Instant::now();
+    let waited_before = adb::waited_ms();
     for p in cx.prelude.iter().chain(&t.setup) {
         sh(serial, &prep_script(p)).await;
     }
@@ -379,6 +391,7 @@ async fn run_task_once(cx: &Ctx<'_>, t: &Task) -> Outcome {
         retries: 0,
         cost_cny: 0.0,
         secs: 0.0,
+        waited_secs: 0.0,
         result: None,
         error: None,
         errand_id: None,
@@ -471,6 +484,7 @@ async fn run_task_once(cx: &Ctx<'_>, t: &Task) -> Outcome {
         sh(serial, &prep_script(p)).await;
     }
     o.secs = started.elapsed().as_secs_f64();
+    o.waited_secs = (adb::waited_ms().saturating_sub(waited_before)) as f64 / 1000.0;
     o
 }
 
@@ -484,6 +498,11 @@ pub struct Report {
     pub outcomes: Vec<Value>,
 }
 
+/// What a task took itself: the time it ran, less the time spent waiting for its phone to come back.
+fn own_secs(o: &Outcome) -> f64 {
+    (o.secs - o.waited_secs).max(0.0)
+}
+
 /// One line per task, then the totals and per-tag pass rates.
 pub fn summary(outs: &[Outcome], baseline: Option<&Report>) -> String {
     let base: std::collections::HashMap<String, bool> = baseline
@@ -492,14 +511,16 @@ pub fn summary(outs: &[Outcome], baseline: Option<&Report>) -> String {
     let mut s = String::new();
     for o in outs {
         let was = base.get(&o.id).map(|p| if *p == o.pass { "  " } else if o.pass { "↑ " } else { "↓ " }).unwrap_or("");
+        // The time shown is the task's own: the wait for a phone that went away is not what it took.
+        let waited = if o.waited_secs >= 5.0 { format!("（另等手机 {:.0}s）", o.waited_secs) } else { String::new() };
         s += &format!(
-            "{was}{} {:<20} {:<9} {:>3} 步 ¥{:.3} {:>4.0}s  {}\n",
+            "{was}{} {:<20} {:<9} {:>3} 步 ¥{:.3} {:>4.0}s{waited}  {}\n",
             if o.pass { "✓" } else { "✗" },
             o.id,
             o.status,
             o.steps,
             o.cost_cny,
-            o.secs,
+            own_secs(o),
             o.checks.iter().filter(|c| !c.ok).map(|c| format!("{}（得到：{}）", c.what, c.got)).chain(o.error.iter().map(|e| clip(e, 80))).collect::<Vec<_>>().join("；")
         );
     }
@@ -520,7 +541,7 @@ pub fn summary(outs: &[Outcome], baseline: Option<&Report>) -> String {
         pass as f64 * 100.0 / n,
         outs.iter().map(|o| o.steps as f64).sum::<f64>() / n,
         outs.iter().map(|o| o.cost_cny).sum::<f64>() / n,
-        outs.iter().map(|o| o.secs).sum::<f64>() / n,
+        outs.iter().map(|o| own_secs(o)).sum::<f64>() / n,
         outs.iter().map(|o| o.cost_cny).sum::<f64>(),
     );
     if sent_back > 0 {
@@ -635,5 +656,18 @@ mod lost_tests {
         assert!(lost_phone(&o));
         let s = summary(&[o], None);
         assert!(s.contains("通过 0/1"), "{s}");
+    }
+
+    #[test]
+    fn the_time_a_task_waited_for_its_phone_is_not_counted_as_the_time_it_took() {
+        let t = Task { id: "x".into(), tag: "t".into(), goal: "g".into(), app: None, allow: vec![], steps: None, setup: vec![], cleanup: vec![], expect: vec!["done".into()], answers: vec![], check: vec![] };
+        let mut o = run_task_once_lost(&t);
+        o.status = "done".into();
+        o.pass = true;
+        o.secs = 700.0;
+        o.waited_secs = 650.0;
+        let s = summary(&[o], None);
+        assert!(s.contains("  50s（另等手机 650s）"), "{s}");
+        assert!(s.contains("50s；共"), "the average is of the task's own time: {s}");
     }
 }

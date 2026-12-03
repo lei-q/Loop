@@ -182,6 +182,22 @@ impl Drop for WaitMark {
     }
 }
 
+/// All the time work has spent in [`wait_back`] so far (ms): what a task took, less this, is the task's own time.
+static WAITED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn waited_ms() -> u64 {
+    WAITED_MS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Adds the time it lives to [`waited_ms`].
+struct WaitedTimer(std::time::Instant);
+
+impl Drop for WaitedTimer {
+    fn drop(&mut self) {
+        WAITED_MS.fetch_add(self.0.elapsed().as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Wait for a phone that went away to answer again, reconnecting a network one (`host:port`)
 /// meanwhile. True when it is back within [`wait_back_limit`].
 pub async fn wait_back(serial: &str) -> bool {
@@ -190,6 +206,7 @@ pub async fn wait_back(serial: &str) -> bool {
         return false;
     }
     let _mark = WaitMark::new(serial);
+    let _timer = WaitedTimer(std::time::Instant::now());
     log::info!("phone {serial} went away, waiting up to {}s for it", limit.as_secs());
     let until = std::time::Instant::now() + limit;
     loop {
