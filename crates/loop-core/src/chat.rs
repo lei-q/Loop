@@ -184,6 +184,78 @@ pub struct AiSkill {
     pub origin: String,
 }
 
+impl AiSkill {
+    /// The skill's own folder (a `<name>/SKILL.md` skill); none for a single `.md` file, which has nothing else to read.
+    pub fn dir(&self) -> Option<std::path::PathBuf> {
+        let p = std::path::Path::new(&self.path);
+        if p.file_name()? != "SKILL.md" {
+            return None;
+        }
+        p.parent().map(|d| d.to_path_buf())
+    }
+}
+
+/// A file a skill brings along, read for the model: text only, and not a whole book.
+const SKILL_FILE_MAX: u64 = 200_000;
+/// What `use_skill` lists: at most this many files, this deep.
+const SKILL_FILES_MAX: usize = 60;
+const SKILL_FILES_DEPTH: usize = 3;
+
+/// The files in a skill's folder (relative, `/`-separated, sorted), without `SKILL.md`, hidden files,
+/// `node_modules` and symbolic links (they may point out of the folder).
+pub fn skill_files(dir: &std::path::Path) -> Vec<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, depth: usize, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            if out.len() >= SKILL_FILES_MAX {
+                return;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
+            if name.starts_with('.') || name == "node_modules" || meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if depth < SKILL_FILES_DEPTH {
+                    walk(root, &e.path(), depth + 1, out);
+                }
+            } else if let Ok(rel) = e.path().strip_prefix(root) {
+                let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                if rel != "SKILL.md" {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, dir, 1, &mut out);
+    out.sort();
+    out
+}
+
+/// One file of a skill's folder, as text. `rel` is a path inside the folder: no `..`, no absolute
+/// path, and what it resolves to (links followed) must still be inside the folder.
+pub fn read_skill_file(dir: &std::path::Path, rel: &str) -> Result<String> {
+    use std::path::Component;
+    let rel_path = std::path::Path::new(rel.trim());
+    if rel.trim().is_empty() || rel_path.is_absolute() || rel_path.components().any(|c| !matches!(c, Component::Normal(_))) {
+        anyhow::bail!("path 要写成技能目录里的相对路径，例如 references/x.md");
+    }
+    let root = dir.canonicalize().map_err(|e| anyhow::anyhow!("技能目录读不到：{e}"))?;
+    let file = root.join(rel_path).canonicalize().map_err(|_| anyhow::anyhow!("技能里没有这个文件：{rel}"))?;
+    if !file.starts_with(&root) {
+        anyhow::bail!("这个文件在技能目录外面，不能读");
+    }
+    let meta = std::fs::metadata(&file)?;
+    if !meta.is_file() {
+        anyhow::bail!("{rel} 不是文件");
+    }
+    if meta.len() > SKILL_FILE_MAX {
+        anyhow::bail!("文件太大（{} KB，上限 {} KB）", meta.len() / 1000, SKILL_FILE_MAX / 1000);
+    }
+    String::from_utf8(std::fs::read(&file)?).map_err(|_| anyhow::anyhow!("{rel} 不是文本文件，读不了"))
+}
+
 /// Tools a skill may ask for, by the names it may use (Loop's, or Claude's in SKILL.md files).
 fn tool_name(t: &str) -> Option<&'static str> {
     match t.trim().trim_matches(|c| c == '"' || c == '\'') {
@@ -651,6 +723,46 @@ mod tests {
         assert_eq!(pdf.tools, ["fetch_page"], "Claude's WebFetch; Read means nothing here");
         assert!(pdf.instructions.starts_with("# Steps") && pdf.path.ends_with("SKILL.md"));
         std::fs::remove_dir_all(&user).ok();
+    }
+
+    #[test]
+    fn a_skill_folder_lists_its_files_and_reads_only_inside_itself() {
+        let base = std::env::temp_dir().join(format!("loop-skillfiles-{}", rand::random::<u32>()));
+        let skill = base.join("pdf-notes");
+        std::fs::create_dir_all(skill.join("references")).unwrap();
+        std::fs::create_dir_all(skill.join(".git")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: pdf-notes\ndescription: d\n---\nSee references/guide.md").unwrap();
+        std::fs::write(skill.join("references/guide.md"), "第一步：先读目录").unwrap();
+        std::fs::write(skill.join("template.txt"), "T").unwrap();
+        std::fs::write(skill.join(".git/config"), "hidden").unwrap();
+        std::fs::write(skill.join("logo.bin"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(skill.join("big.txt"), vec![b'a'; 200_001]).unwrap();
+        std::fs::write(base.join("secret.txt"), "不该被读到").unwrap();
+
+        assert_eq!(skill_files(&skill), ["big.txt", "logo.bin", "references/guide.md", "template.txt"], "no SKILL.md, nothing hidden");
+        assert_eq!(read_skill_file(&skill, "references/guide.md").unwrap(), "第一步：先读目录");
+        // Out of the folder, every way the model might write it.
+        for bad in ["../secret.txt", "references/../../secret.txt", "/etc/hosts", "", "references/.."] {
+            assert!(read_skill_file(&skill, bad).is_err(), "{bad:?} must be refused");
+        }
+        assert!(format!("{:#}", read_skill_file(&skill, "nope.md").unwrap_err()).contains("没有这个文件"));
+        assert!(format!("{:#}", read_skill_file(&skill, "big.txt").unwrap_err()).contains("太大"));
+        assert!(format!("{:#}", read_skill_file(&skill, "logo.bin").unwrap_err()).contains("不是文本"));
+        // A link inside the folder that points out of it: not listed, not read.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("secret.txt"), skill.join("link.txt")).unwrap();
+            assert!(!skill_files(&skill).iter().any(|f| f == "link.txt"));
+            assert!(format!("{:#}", read_skill_file(&skill, "link.txt").unwrap_err()).contains("目录外面"));
+        }
+        // Only a folder skill has a folder; a single .md file has none.
+        let k = parse_ai_skill("user:pdf-notes", &std::fs::read_to_string(skill.join("SKILL.md")).unwrap()).unwrap();
+        assert!(k.dir().is_none(), "no path yet");
+        let folder = AiSkill { path: skill.join("SKILL.md").to_string_lossy().into_owned(), ..k.clone() };
+        assert_eq!(folder.dir().unwrap(), skill);
+        let single = AiSkill { path: base.join("plan.md").to_string_lossy().into_owned(), ..k };
+        assert!(single.dir().is_none());
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

@@ -972,6 +972,49 @@ describe("skills the model loads by itself", () => {
     expect(r.text).toBe("查好了。");
   });
 
+  test("a skill's own files are listed by use_skill and read with skill_file; a refusal goes back to the model as text", async () => {
+    const core = createFauxCore({});
+    const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+    const toolResults: string[] = [];
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("use_skill", { id: "user:weekly" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("skill_file", { id: "user:weekly", path: "references/guide.md" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("skill_file", { id: "user:weekly", path: "../secret.txt" })], { stopReason: "toolUse" }),
+      (ctx: any) => {
+        for (const m of ctx.messages) if (m.role === "toolResult") toolResults.push(JSON.stringify(m.content));
+        return fauxAssistantMessage("按指南排好了。");
+      },
+    ]);
+    const asked: [string, any][] = [];
+    const host = async (name: string, args: any) => {
+      asked.push([name, args]);
+      if (name === "skill") return { name: "周计划", instructions: "先读 references/guide.md", tools: [], files: ["references/guide.md", "template.txt"] };
+      if (args.path.startsWith("..")) throw new Error("path 要写成技能目录里的相对路径，例如 references/x.md（这个技能里有：references/guide.md、template.txt）");
+      return { skill: "user:weekly", path: args.path, text: "第一步：先读目录" };
+    };
+    const r = await chatPi({} as any, { messages: [{ role: "user", text: "排下周的计划" }], context: "", skills: [], accounts: [], skillCatalog: [{ id: "user:weekly", name: "周计划", description: "排下周发什么" }] }, "chat", host, undefined, route);
+    expect(asked.map((a) => a[0])).toEqual(["skill", "skill_file", "skill_file"]);
+    expect(asked[1][1]).toEqual({ id: "user:weekly", path: "references/guide.md" });
+    expect(toolResults.join("\n")).toContain("references/guide.md"); // the file list from use_skill
+    expect(toolResults.join("\n")).toContain("第一步：先读目录"); // the file itself
+    expect(toolResults.join("\n")).toContain("这个技能里有"); // the refusal said what there is
+    expect(r.steps).toEqual(expect.arrayContaining(["用技能「周计划」", "读技能「user:weekly」的 references/guide.md"]));
+    expect(r.text).toBe("按指南排好了。");
+  });
+
+  test("a skill picked with 「/」 can read its files too, and with no skill at all there is no skill_file", async () => {
+    const names = async (req: any) => {
+      const core = createFauxCore({});
+      const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };
+      let seen: string[] = [];
+      core.setResponses([(ctx: any) => { seen = declared(ctx); return fauxAssistantMessage("好"); }]);
+      await chatPi({} as any, { messages: [{ role: "user", text: "排下周的计划" }], context: "", skills: [], accounts: [], ...req }, "chat", async () => ({}), undefined, route);
+      return seen;
+    };
+    expect(await names({ aiSkills: [{ id: "user:weekly", name: "周计划", instructions: "先读 references/guide.md", tools: [] }] })).toContain("skill_file");
+    expect(await names({})).not.toContain("skill_file");
+  });
+
   test("no catalog, no use_skill", async () => {
     const core = createFauxCore({});
     const route: any = { model: core.getModel(), api: { stream: core.stream, streamSimple: core.streamSimple }, apiKey: "k", route: { model: "f", price: { input: 0, cachedInput: 0, output: 0 } } };

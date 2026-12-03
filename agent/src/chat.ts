@@ -785,7 +785,26 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
               if (!turn.steps.includes(label)) turn.steps.push(label);
               const wanted = (k.tools ?? []).filter((t: string) => !tools.some((x) => x.name === t));
               if (wanted.length) late.push(...asTools(webTools(wanted), webStep));
-              return { name: k.name, instructions: k.instructions, tools: k.tools ?? [] };
+              return { name: k.name, instructions: k.instructions, tools: k.tools ?? [], files: k.files ?? [] };
+            },
+          } as HarnessTool,
+        ]
+      : []),
+    ...(catalog.length || (req.aiSkills ?? []).length
+      ? [
+          {
+            name: "skill_file",
+            description: "读技能自带的文件（技能说明里提到的 references/…、模板、示例）。id 是技能的 id，path 是 use_skill 返回的 files 里的相对路径。只能读技能目录里的文本文件，一次一个。",
+            schema: z.object({ id: z.string(), path: z.string() }),
+            execute: async ({ id, path }: { id: string; path: string }) => {
+              const ask = host ?? ((n: string, a: unknown) => callHost("tool", { name: n, args: a }));
+              const label = `读技能「${id}」的 ${path}`;
+              if (!turn.steps.includes(label)) turn.steps.push(label);
+              try {
+                return await ask("skill_file", { id, path });
+              } catch (e) {
+                return { error: (e as Error).message };
+              }
             },
           } as HarnessTool,
         ]

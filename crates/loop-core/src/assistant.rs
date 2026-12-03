@@ -39,7 +39,7 @@ pub struct Change {
 }
 
 /// The tools, for the model's instructions and for checking names.
-pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall", "skill", "run_skill"];
+pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall", "skill", "skill_file", "run_skill"];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
 pub fn schedule_text(s: &str) -> String {
@@ -470,7 +470,18 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             let k = all.iter().find(|k| k.id == id || k.name == id).ok_or_else(|| {
                 anyhow!("没有这个技能：{id}（有：{}）", all.iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、"))
             })?;
-            Ok(json!({ "id": k.id, "name": k.name, "instructions": k.instructions, "tools": k.tools }))
+            Ok(json!({ "id": k.id, "name": k.name, "instructions": k.instructions, "tools": k.tools, "files": k.dir().map(|d| crate::chat::skill_files(&d)).unwrap_or_default() }))
+        }
+        "skill_file" => {
+            let id = s(args, "id").ok_or_else(|| anyhow!("id 不能为空"))?;
+            let rel = s(args, "path").ok_or_else(|| anyhow!("path 不能为空：技能里的文件，用 use_skill 返回的 files 里的"))?;
+            let all = crate::chat::ai_skills(skills_dir, false);
+            let k = all.iter().find(|k| k.id == id || k.name == id).ok_or_else(|| anyhow!("没有这个技能：{id}"))?;
+            let dir = k.dir().ok_or_else(|| anyhow!("技能「{}」只有一个说明文件，没有别的文件可读", k.name))?;
+            match crate::chat::read_skill_file(&dir, rel) {
+                Ok(text) => Ok(json!({ "skill": k.id, "path": rel, "text": text })),
+                Err(e) => Err(anyhow!("{e:#}（这个技能里有：{}）", crate::chat::skill_files(&dir).join("、"))),
+            }
         }
         "recall" => {
             let q = s(args, "query").ok_or_else(|| anyhow!("query 不能为空"))?;
