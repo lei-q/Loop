@@ -210,13 +210,15 @@ pub(crate) mod tests {
         pub actions: Mutex<Vec<Action>>,
         /// The focused window's package, as the phone reports it (none: unknown).
         pub foreground: Mutex<Option<String>>,
+        /// A screenshot that comes with every look (none: the screencap failed). A dump that does not parse next to a screenshot is a phone whose UI dump hangs.
+        pub screenshot: Mutex<Option<Vec<u8>>>,
     }
 
     impl FakePhone {
         pub fn new(screens: &[String]) -> Self {
             let mut q: VecDeque<String> = screens.iter().cloned().collect();
             let current = q.pop_front().unwrap_or_default();
-            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]), foreground: Mutex::new(None) }
+            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]), foreground: Mutex::new(None), screenshot: Mutex::new(None) }
         }
         pub fn show(&self, xml: String) {
             *self.current.lock().unwrap() = xml;
@@ -224,6 +226,10 @@ pub(crate) mod tests {
         /// The phone reports this app as the focused window from now on.
         pub fn focus(&self, package: &str) {
             *self.foreground.lock().unwrap() = Some(package.to_string());
+        }
+        /// Every look from now on comes with a screenshot.
+        pub fn show_screenshot(&self) {
+            *self.screenshot.lock().unwrap() = Some(vec![0x89, b'P', b'N', b'G']);
         }
     }
 
@@ -234,8 +240,9 @@ pub(crate) mod tests {
         fn observe(&self, _mode: ObserveMode) -> BoxFut<'_, Observation> {
             let xml = self.current.lock().unwrap().clone();
             let foreground = self.foreground.lock().unwrap().clone();
+            let screenshot = self.screenshot.lock().unwrap().clone();
             Box::pin(async move {
-                let mut o = Observation { serial: "fake".into(), foreground, ..Default::default() };
+                let mut o = Observation { serial: "fake".into(), foreground, screenshot, ..Default::default() };
                 match UiTree::parse(&xml) {
                     Ok(t) => o.tree = Some(t),
                     Err(e) => o.tree_error = Some(e.to_string()),

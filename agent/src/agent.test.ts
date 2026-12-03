@@ -1122,6 +1122,20 @@ describe("交代一件事 on pi: each step one request with tools", () => {
     expect((m[0] as any).text).toContain("当前屏幕（720×1280）");
   });
 
+  test("when only the screenshot could be had, the model is told what it cannot do and what it can; otherwise it hears nothing of it", () => {
+    const normal = errandMessages(req({ screenshotB64: "AAAA" }));
+    expect((normal[normal.length - 1] as any).text).not.toContain("只有截图");
+    const only = errandMessages(req({ tree: "", screenOnly: true, screenshotB64: "AAAA" }));
+    const text = (only[only.length - 1] as any).text as string;
+    expect(text).toContain("只有截图");
+    expect(text).toContain("不能点、长按、拖、输入");
+    expect(text).toContain("读全了就 done");
+    // The screenshot is what the model reads from.
+    expect((only[only.length - 1] as any).images).toEqual([{ data: "AAAA", mimeType: "image/png" }]);
+    expect(buildErrandPrompt(req({ tree: "", screenOnly: true }))).toContain("只有截图");
+    expect(buildErrandPrompt(req())).not.toContain("只有截图");
+  });
+
   test("a tool call is the action the Rust side knows", () => {
     expect(actionOf({ name: "tap", args: { node: 4.0, observation: "设置", reason: "进显示" } })).toMatchObject({ kind: "tap", node: 4, dir: null, reason: "进显示", observation: "设置" });
     expect(actionOf({ name: "ask", args: { text: "发给谁？", options: ["妈妈", "爸爸"] } })).toMatchObject({ kind: "ask", text: "发给谁？", options: ["妈妈", "爸爸"], reason: "" });

@@ -55,7 +55,12 @@ export interface ErrandStepRequest {
   errandId?: string;
   /** What the 对话 handed over with a task it started: background, what is known about the user, the skills (`use_skill`). */
   brief?: string | null;
+  /** The UI structure could not be read this step: only the screenshot is there (no element numbers, so no tap / type / drag). */
+  screenOnly?: boolean;
 }
+
+/** Said with the screen when only the screenshot could be had. */
+export const SCREEN_ONLY_NOTE = "这一步读不出界面结构（手机的界面读取卡住了），只有截图：没有元素编号，所以不能点、长按、拖、输入。能做的：看截图读出要的信息，读全了就 done；往上/下滑看更多；返回；回桌面；等一等让界面稳下来再读。需要点什么时先 wait，下一步多半能读到界面结构。";
 
 const Action = z.object({
   kind: z.enum(["tap", "long_press", "swipe", "drag", "input", "back", "home", "launch", "wait", "ask", "need_user", "done", "give_up", "mcp_call"]),
@@ -119,6 +124,7 @@ export function buildErrandPrompt(r: ErrandStepRequest): string {
     "已做的步骤：",
     hist,
     `当前屏幕（${r.screenW}×${r.screenH}）：`,
+    r.screenOnly ? SCREEN_ONLY_NOTE : "",
     r.tree.trim() || "（空，看截图）",
   ];
   return lines.filter((l) => l !== "").join("\n");
@@ -177,7 +183,7 @@ function errandBrief(r: ErrandStepRequest): string {
 }
 
 function screenText(r: ErrandStepRequest): string {
-  return `剩余步数：${r.stepsLeft}\n当前屏幕（${r.screenW}×${r.screenH}）：\n${r.tree.trim() || "（空，看截图）"}`;
+  return `剩余步数：${r.stepsLeft}\n当前屏幕（${r.screenW}×${r.screenH}）：\n${r.screenOnly ? `${SCREEN_ONLY_NOTE}\n` : ""}${r.tree.trim() || "（空，看截图）"}`;
 }
 
 /**

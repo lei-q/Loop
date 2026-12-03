@@ -400,6 +400,9 @@ pub const VERIFY_TRIES: u32 = 2;
 /// that dropped) before the task is given up. Each one waits a settle; a dropped phone has
 /// already been waited for by the device itself.
 const BLIND_TRIES: u32 = 5;
+/// With a screenshot but no UI tree, the task goes on from the screenshot (read it out, scroll, back, wait) for this many
+/// looks in a row; a tree that comes back ends the count. Taps, typing and drags need an element, so they wait for one.
+const BLIND_SHOT_LIMIT: u32 = 10;
 
 impl Default for Opts {
     fn default() -> Self {
@@ -770,30 +773,41 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             }
             Err(x) => bail!("看不到手机屏幕：{x}"),
         };
-        let Some(tree) = obs.tree.clone() else {
-            // No steps are used up here, so without a limit a phone that never answers keeps this loop turning.
-            blind += 1;
-            if blind >= BLIND_TRIES {
-                let why = if crate::phone::observation_lost(&obs, ObserveMode::Both) {
-                    "手机连不上了，等了一会儿也没有恢复".to_string()
-                } else {
-                    format!("读不到手机界面：{}", obs.tree_error.as_deref().map(|x| clip(x, 80)).unwrap_or_else(|| "没有返回".into()))
-                };
-                e.status = "failed".into();
-                e.error = Some(why.clone());
-                say(store, e, &format!("没办成：{why}{}", last_seen_tail(e)), "failed", json!({}))?;
-                return Ok(Pause::Over);
+        let (tree, screen_only) = match obs.tree.clone() {
+            Some(t) => {
+                blind = 0;
+                (t, false)
             }
-            if blind == 1 {
-                e.history.push(json!({ "action": { "kind": "observe" }, "result": "界面结构读取失败" }));
+            None => {
+                // No steps are used up here, so without a limit a phone that never answers keeps this loop turning.
+                blind += 1;
+                // The structure failed but the screen came: a screenshot is enough to read the answer off it.
+                let can_look = obs.screenshot.is_some();
+                if if can_look { blind > BLIND_SHOT_LIMIT } else { blind >= BLIND_TRIES } {
+                    let why = if crate::phone::observation_lost(&obs, ObserveMode::Both) {
+                        "手机连不上了，等了一会儿也没有恢复".to_string()
+                    } else {
+                        format!("读不到手机界面：{}", obs.tree_error.as_deref().map(|x| clip(x, 80)).unwrap_or_else(|| "没有返回".into()))
+                    };
+                    e.status = "failed".into();
+                    e.error = Some(why.clone());
+                    say(store, e, &format!("没办成：{why}{}", last_seen_tail(e)), "failed", json!({}))?;
+                    return Ok(Pause::Over);
+                }
+                if blind == 1 {
+                    e.history.push(json!({ "action": { "kind": "observe" }, "result": "界面结构读取失败" }));
+                }
+                if !can_look {
+                    tokio::time::sleep(opts.settle).await;
+                    continue;
+                }
+                (loop_device::uitree::UiTree::default(), true)
             }
-            tokio::time::sleep(opts.settle).await;
-            continue;
         };
-        blind = 0;
         let lines = tree.to_lines();
-        // What the last action did, said plainly in its result (a switch now off, the text in a box).
-        if let (Some(before), Some(last)) = (prev.as_ref(), e.history.last_mut()) {
+        // What the last action did, said plainly in its result (a switch now off, the text in a box). Not across a look
+        // with no structure: there is nothing to compare with, and the screen before it is no longer the one before this.
+        if let (Some(before), Some(last), false) = (prev.as_ref(), e.history.last_mut(), screen_only) {
             let acted = matches!(last["action"]["kind"].as_str(), Some("tap" | "long_press" | "swipe" | "input" | "back" | "launch" | "home"));
             if acted && last["result"].as_str().is_some_and(|r| r.starts_with("ok")) && last.get("effect").is_none() {
                 let fx = crate::effect::effect(before, &tree).or_else(|| {
@@ -806,8 +820,8 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 }
             }
         }
-        prev = Some(tree.clone());
-        if stall.see(&lines, &mut e.history) {
+        prev = if screen_only { None } else { Some(tree.clone()) };
+        if !screen_only && stall.see(&lines, &mut e.history) {
             let _ = act(Action::Back).await;
             tokio::time::sleep(opts.settle).await;
             continue;
@@ -837,6 +851,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             "apps": opts.apps,
             "history": e.history,
             "tree": lines,
+            "screenOnly": screen_only,
             "screenshotB64": image.as_ref().map(|(j, _)| base64::engine::general_purpose::STANDARD.encode(j)),
             "screenshotMime": image.as_ref().map(|_| "image/jpeg"),
             "screenW": (w as f64 / scale).round() as u32,
@@ -904,6 +919,16 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 log::warn!("errand log: {x:#}");
             }
         };
+        // Only the screenshot: whatever needs an element (tap, long press, drag, type into a box) cannot be aimed.
+        // It costs a step, so a model that keeps asking runs out of them; the next look may have the structure again.
+        if screen_only && matches!(a.kind.as_str(), "tap" | "long_press" | "drag" | "input") {
+            rec(log, json!({ "kind": a.kind }), StepResult::Blocked);
+            e.history.push(json!({ "action": a_json(&a), "result": "现在读不出界面结构，只有截图：不能点、拖、输入（没有元素编号）。可以滑动、返回、回桌面、等一等；读得到答案就 done", "screenSummary": a.observation }));
+            e.steps.push("读不出界面，没法点".into());
+            save(store, e)?;
+            changed(e);
+            continue;
+        }
         let action = match a.kind.as_str() {
             "done" => {
                 // Done with nothing to tell the user: that is not an answer.

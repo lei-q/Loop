@@ -790,6 +790,77 @@ async fn a_screen_that_cannot_be_read_ends_the_task_with_the_reason_instead_of_s
     assert!(stages(&env).contains(&"failed".to_string()));
 }
 
+/// A dump that never parses.
+fn junk() -> String {
+    "not a ui dump".to_string()
+}
+
+/// A phone whose UI dump hangs but whose screen still comes (a feed that never goes idle).
+fn dump_hangs(g: &Gateway<FakePhone>) {
+    g.phone_ref().show_screenshot();
+}
+
+#[tokio::test]
+async fn with_a_screenshot_but_no_ui_structure_the_task_reads_the_answer_off_the_screenshot() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[junk()]);
+    dump_hangs(&g);
+    let agent = Script::new(&[step("done", json!({ "result": "粉丝 4.3 万，获赞 224.3 万" }))]);
+    let e = tokio::time::timeout(Duration::from_secs(5), run(&env.store, &agent, &g, &id, &opts(), &|_| {})).await.expect("the loop must end").unwrap();
+    assert_eq!((e.status.as_str(), e.result.as_deref()), ("done", Some("粉丝 4.3 万，获赞 224.3 万")));
+    // The model was told there is no structure this time, and no tree was made up for it.
+    let req = agent.calls.lock().unwrap().iter().find(|(m, _)| m == "errand_step").unwrap().1.clone();
+    assert_eq!((req["screenOnly"].as_bool(), req["tree"].as_str()), (Some(true), Some("")));
+}
+
+#[tokio::test]
+async fn without_structure_nothing_is_tapped_but_the_task_can_scroll_and_read() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[junk(), junk(), junk()]);
+    dump_hangs(&g);
+    // A tap needs an element number, which there are none of: refused (and it costs a step), then it scrolls and reads.
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("swipe", json!({ "dir": "up" })), step("done", json!({ "result": "读到了" }))]);
+    let e = tokio::time::timeout(Duration::from_secs(5), run(&env.store, &agent, &g, &id, &opts(), &|_| {})).await.expect("the loop must end").unwrap();
+    assert_eq!(e.status, "done");
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    assert!(!acts.iter().any(|a| matches!(a, Action::Tap { .. } | Action::Text { .. })), "nothing was tapped or typed: {acts:?}");
+    assert!(acts.iter().any(|a| matches!(a, Action::Swipe { .. })), "the scroll went through: {acts:?}");
+    assert!(e.steps.iter().any(|s| s == "读不出界面，没法点"), "{:?}", e.steps);
+    assert!(e.history.iter().any(|h| h["result"].as_str().is_some_and(|r| r.contains("不能点、拖、输入"))), "the model was told why");
+}
+
+#[tokio::test]
+async fn a_structure_that_never_comes_back_ends_the_task_after_a_bounded_number_of_looks() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[junk()]);
+    dump_hangs(&g);
+    // A model that only goes back, for ever: it is cut off by the looks, not by luck.
+    let agent = Script::new(&(0..30).map(|_| step("back", json!({}))).collect::<Vec<_>>());
+    let e = tokio::time::timeout(Duration::from_secs(10), run(&env.store, &agent, &g, &id, &opts(), &|_| {})).await.expect("the loop must end").unwrap();
+    assert_eq!(e.status, "failed");
+    assert!(e.error.as_deref().is_some_and(|x| x.contains("读不到手机界面")), "{:?}", e.error);
+    let asked = agent.calls.lock().unwrap().iter().filter(|(m, _)| m == "errand_step").count();
+    assert_eq!(asked as u32, BLIND_SHOT_LIMIT, "one model step per look, no more");
+}
+
+#[tokio::test]
+async fn when_the_structure_comes_back_the_next_step_is_a_normal_one() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    // The first look has no structure; the back it asks for leads to a screen that does (the start's stop and launch each move the fake phone on a screen, hence three bad ones before it).
+    let (g, _) = gw(&[junk(), junk(), junk(), home()]);
+    dump_hangs(&g);
+    let agent = Script::new(&[step("back", json!({})), step("done", json!({ "result": "好了" }))]);
+    let e = tokio::time::timeout(Duration::from_secs(5), run(&env.store, &agent, &g, &id, &opts(), &|_| {})).await.expect("the loop must end").unwrap();
+    assert_eq!(e.status, "done");
+    let calls: Vec<Value> = agent.calls.lock().unwrap().iter().filter(|(m, _)| m == "errand_step").map(|(_, r)| r.clone()).collect();
+    assert_eq!((calls[0]["screenOnly"].as_bool(), calls[1]["screenOnly"].as_bool()), (Some(true), Some(false)));
+    assert!(calls[1]["tree"].as_str().is_some_and(|t| t.contains("搜索")), "the structure is back: {}", calls[1]["tree"]);
+}
+
 #[test]
 fn a_task_the_chat_started_keeps_its_brief_and_waits_for_its_message() {
     let env = env();
