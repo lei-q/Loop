@@ -22,6 +22,7 @@ pub mod manage;
 pub mod memory;
 pub mod orchestrator;
 pub mod phone;
+pub mod popup;
 pub mod policy;
 pub mod repair;
 pub mod popups;

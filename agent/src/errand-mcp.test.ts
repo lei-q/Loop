@@ -185,3 +185,27 @@ describe("交代一件事 with a hand-over from the 对话", () => {
     expect(r.action).toMatchObject({ kind: "mcp_call", tool: "use_skill", result: "出错：没有这个技能：nope" });
   });
 });
+
+describe("tap_at: tapping where the screenshot shows something the structure has no element for", () => {
+  const tools = async (extra: Partial<ErrandStepRequest>) => {
+    const { core, route } = faux();
+    let seen = "";
+    core.setResponses([(ctx: any) => { seen = JSON.stringify(ctx); return fauxAssistantMessage([fauxToolCall("wait", { observation: "", reason: "等" })], { stopReason: "toolUse" }); }]);
+    await errandStepPi({} as any, req(extra), route);
+    return seen;
+  };
+
+  test("offered in a read-only task that has the structure and a screenshot; not when anything may be pressed that cannot be taken back, or the structure is missing", async () => {
+    expect(await tools({ screenshotB64: "AAAA", screenshotMime: "image/jpeg" })).toContain('"name":"tap_at"');
+    expect(await tools({ screenshotB64: "AAAA", allow: ["发布"] })).not.toContain('"name":"tap_at"');
+    expect(await tools({ screenshotB64: "AAAA", screenOnly: true })).not.toContain('"name":"tap_at"');
+    expect(await tools({})).not.toContain('"name":"tap_at"');
+  });
+
+  test("the model's position goes to the phone side as it was given", async () => {
+    const { core, route } = faux();
+    core.setResponses([fauxAssistantMessage([fauxToolCall("tap_at", { x: 310, y: 742.5, observation: "作品网格", reason: "封面没有文字" })], { stopReason: "toolUse" })]);
+    const r = await errandStepPi({} as any, req({ screenshotB64: "AAAA" }), route);
+    expect(r.action).toMatchObject({ kind: "tap_at", x: 310, y: 742.5, node: null });
+  });
+});

@@ -382,6 +382,39 @@ const KEY_DEL: i32 = 67;
 /// Characters deleted at most before typing into a box that already holds text.
 const CLEAR_MAX: usize = 40;
 
+/// Popups the rules close in one task: a screen that keeps showing them is not what the rules know.
+const POPUPS_MAX: u32 = 5;
+
+/// Fewer interesting nodes than this: the tree says too little, the screenshot is attached.
+const THIN_NODES: usize = 6;
+/// When more than this share of the screen is leaf views that carry no text (images, video, a canvas), the tree
+/// cannot say what is there (a grid of covers, a playing video): the screenshot is attached.
+const BLIND_SHARE: f64 = 0.5;
+
+/// The share of the screen's area that leaf views without text or description (and big enough to matter) cover.
+fn unlabelled_share(tree: &loop_device::uitree::UiTree, w: u32, h: u32) -> f64 {
+    let screen = (w as f64) * (h as f64);
+    if screen <= 0.0 {
+        return 0.0;
+    }
+    let parents: std::collections::HashSet<usize> = tree.nodes.iter().filter_map(|n| n.parent).collect();
+    let area: f64 = tree
+        .nodes
+        .iter()
+        .filter(|n| !parents.contains(&n.idx) && !n.has_label() && !n.password)
+        .map(|n| (n.bounds.width().max(0) as f64) * (n.bounds.height().max(0) as f64))
+        // A small icon or a divider is not what the tree is blind to.
+        .filter(|a| *a >= screen * 0.04)
+        .sum();
+    (area / screen).min(1.0)
+}
+
+/// Whether this step carries a screenshot: the tree is thin, the screen has not moved for two actions, or most of it is
+/// views the tree has no words for.
+fn wants_screenshot(tree: &loop_device::uitree::UiTree, stuck: bool, w: u32, h: u32) -> bool {
+    tree.interesting().count() < THIN_NODES || stuck || unlabelled_share(tree, w, h) > BLIND_SHARE
+}
+
 /// How many more looks a tap (or back, home) may get when the screen still shows what it showed before it. The model
 /// process reads the phone's screen at once, no longer waiting for it to be idle (uiautomator did), so a page that is
 /// still loading looks like nothing happened: v0.1.30 saw "屏幕没有变化" five times in a sixteen-step task on a search
@@ -397,7 +430,7 @@ fn looks_again(before: Option<&loop_device::uitree::UiTree>, last: Option<&Value
         return 0;
     }
     match last["action"]["kind"].as_str() {
-        Some("tap" | "long_press" | "back" | "home") => LOOK_AGAIN_TAP,
+        Some("tap" | "tap_at" | "long_press" | "back" | "home") => LOOK_AGAIN_TAP,
         Some("swipe") => LOOK_AGAIN_SWIPE,
         _ => 0,
     }
@@ -450,6 +483,11 @@ pub struct ModelAction {
     pub dx: Option<f64>,
     #[serde(default)]
     pub dy: Option<f64>,
+    /// tap_at: where to tap, in pixels of the screenshot the model was shown (not of the screen: see `scale`).
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
     #[serde(default)]
     pub result: Option<String>,
     /// mcp_call: the external tool's name and what was passed (it ran in the model process; `result` is what it returned).
@@ -661,6 +699,7 @@ fn label(a: &ModelAction, tree: &loop_device::uitree::UiTree, node: Option<&loop
         .map(|s| clip(&s, 12));
     match a.kind.as_str() {
         "tap" => name.map(|n| format!("点「{n}」")).unwrap_or_else(|| "点屏幕".into()),
+        "tap_at" => "按位置点屏幕".into(),
         "long_press" => name.map(|n| format!("长按「{n}」")).unwrap_or_else(|| "长按屏幕".into()),
         "input" => format!("输入「{}」", clip(a.text.as_deref().unwrap_or_default(), 12)),
         "swipe" => match a.dir.as_deref() {
@@ -771,6 +810,8 @@ async fn work<P: Phone, A: Agent + ?Sized>(
 
     let mut stall = Stall::default();
     let mut blind = 0u32;
+    // Popups closed by the rules (popup.rs) so far: a screen that keeps throwing them is left to the model.
+    let mut popups = 0u32;
     let mut verifies = 0u32;
     // The screen the model last acted on.
     let mut prev: Option<loop_device::uitree::UiTree> = None;
@@ -844,7 +885,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         // What the last action did, said plainly in its result (a switch now off, the text in a box). Not across a look
         // with no structure: there is nothing to compare with, and the screen before it is no longer the one before this.
         if let (Some(before), Some(last), false) = (prev.as_ref(), e.history.last_mut(), screen_only) {
-            let acted = matches!(last["action"]["kind"].as_str(), Some("tap" | "long_press" | "swipe" | "input" | "back" | "launch" | "home"));
+            let acted = matches!(last["action"]["kind"].as_str(), Some("tap" | "tap_at" | "long_press" | "swipe" | "input" | "back" | "launch" | "home"));
             if acted && last["result"].as_str().is_some_and(|r| r.starts_with("ok")) && last.get("effect").is_none() {
                 let fx = crate::effect::effect(before, &tree).or_else(|| {
                     // Something moved that the tree has no words for (a slider, a progress bar).
@@ -862,6 +903,21 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             tokio::time::sleep(opts.settle).await;
             continue;
         }
+        // A popup every app throws (an update, a rating, the youth mode): closed by fixed rules, before the model spends a step on it.
+        if !screen_only && popups < POPUPS_MAX {
+            if let Some(p) = crate::popup::find(&tree, &e.goal) {
+                if gw.act(&Action::Tap { x: p.x, y: p.y }).await.is_ok() {
+                    popups += 1;
+                    let said = format!("关掉了{}弹窗「{}」", p.kind, clip(&p.button, 12));
+                    e.history.push(json!({ "action": { "kind": "popup", "text": p.button }, "result": format!("ok；{said}") }));
+                    e.steps.push(said);
+                    save(store, e)?;
+                    changed(e);
+                    tokio::time::sleep(opts.settle).await;
+                    continue;
+                }
+            }
+        }
         // First time in an app: what Loop learned about it before.
         if opts.learn {
             if let Some(pkg) = tree.package().filter(|p| !crate::teach::is_launcher(p)).map(String::from) {
@@ -877,7 +933,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             }
         }
         let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((1080, 1920));
-        let thin = tree.interesting().count() < 6;
+        let thin = wants_screenshot(&tree, stall.stuck(), w, h);
         let image = if thin { obs.screenshot.as_deref().and_then(|p| model_image(p).ok()) } else { None };
         let scale = image.as_ref().map(|(_, s)| *s).unwrap_or(1.0);
         let req = json!({
@@ -958,7 +1014,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         };
         // Only the screenshot: whatever needs an element (tap, long press, drag, type into a box) cannot be aimed.
         // It costs a step, so a model that keeps asking runs out of them; the next look may have the structure again.
-        if screen_only && matches!(a.kind.as_str(), "tap" | "long_press" | "drag" | "input") {
+        if screen_only && matches!(a.kind.as_str(), "tap" | "tap_at" | "long_press" | "drag" | "input") {
             rec(log, json!({ "kind": a.kind }), StepResult::Blocked);
             e.history.push(json!({ "action": a_json(&a), "result": "现在读不出界面结构，只有截图：不能点、拖、输入（没有元素编号）。可以滑动、返回、回桌面；需要点什么就先按返回，回到列表这类不在播放视频的页面再读结构。读得到答案就 done", "screenSummary": a.observation }));
             e.steps.push("读不出界面，没法点".into());
@@ -1032,6 +1088,26 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                     Some(p) => return Ok(p),
                     None => continue,
                 }
+            }
+            // A tap by the screenshot's pixels, for what the tree has no element for (the covers on a profile's grid have no
+            // words). Only in a task that is read-only (nothing allowed that cannot be taken back; the model is offered the tool
+            // under the same rule) and with a screenshot on this step. The gateway still holds a tap that lands on a known
+            // submit button, by where it lands: without the structure it could not, which is why `screen_only` refuses it above.
+            "tap_at" => {
+                let (Some(px), Some(py)) = (a.x, a.y) else {
+                    e.history.push(json!({ "action": a_json(&a), "result": "tap_at 要 x 和 y（截图里的像素）" }));
+                    continue;
+                };
+                if !e.allow.is_empty() || image.is_none() {
+                    e.history.push(json!({ "action": a_json(&a), "result": "这件事里不能按位置点：只有不涉及发送、关注这类动作的只读任务、并且这一步有截图时才行。有元素编号就用 tap" }));
+                    continue;
+                }
+                let (x, y) = ((px * scale).round() as i32, (py * scale).round() as i32);
+                if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+                    e.history.push(json!({ "action": a_json(&a), "result": format!("位置在屏幕外：截图是 {}×{}，x、y 要在里面", (w as f64 / scale).round(), (h as f64 / scale).round()) }));
+                    continue;
+                }
+                Action::Tap { x, y }
             }
             "tap" | "long_press" => match target {
                 Some(n) => {
@@ -1269,7 +1345,7 @@ async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand,
 }
 
 fn a_json(a: &ModelAction) -> Value {
-    json!({ "kind": a.kind, "node": a.node, "dir": a.dir, "text": a.text, "package": a.package, "dx": a.dx, "dy": a.dy })
+    json!({ "kind": a.kind, "node": a.node, "dir": a.dir, "text": a.text, "package": a.package, "dx": a.dx, "dy": a.dy, "x": a.x, "y": a.y })
 }
 
 fn stopped(store: &Store, e: &mut Errand) -> Result<Pause> {

@@ -215,6 +215,11 @@ pub(crate) struct Stall {
 }
 
 impl Stall {
+    /// The last two actions left the screen as it was: the model is going in circles over what it can read.
+    pub(crate) fn stuck(&self) -> bool {
+        self.n >= 2
+    }
+
     /// A new screen was read. Tells the model (in the last history entry) when its action
     /// changed nothing, e.g. scrolling a list that ended. Models tend to repeat a dead end: after
     /// 3 no-change actions in a row this returns true and notes in the history that the caller

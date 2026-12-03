@@ -66,7 +66,7 @@ export interface ErrandStepRequest {
 export const SCREEN_ONLY_NOTE = "这一步读不出界面结构，只有截图：没有元素编号，所以不能点、长按、拖、输入。多半是页面里有视频在播放（播放中的页面读不出界面结构，等多久都一样）。能做的：看截图读出要的信息，读全了就 done；往上/下滑；返回；回桌面。需要点什么时先按返回，回到列表、搜索结果这类不在播放的页面，那里读得到界面结构。";
 
 const Action = z.object({
-  kind: z.enum(["tap", "long_press", "swipe", "drag", "input", "back", "home", "launch", "wait", "ask", "need_user", "done", "give_up", "mcp_call"]),
+  kind: z.enum(["tap", "tap_at", "long_press", "swipe", "drag", "input", "back", "home", "launch", "wait", "ask", "need_user", "done", "give_up", "mcp_call"]),
   node: z.number().int().nullable().describe("tree index to tap / type into"),
   dir: z.enum(["up", "down", "left", "right"]).nullable().describe("for swipe: finger direction"),
   text: z.string().nullable().describe("input: what to type; ask: the question; need_user: what the user must do"),
@@ -74,6 +74,8 @@ const Action = z.object({
   options: z.array(z.string()).nullable().describe("for ask: short answers to pick from, if any"),
   dx: z.number().nullable().describe("for drag: percent of the screen width to move (negative = left)"),
   dy: z.number().nullable().describe("for drag: percent of the screen height to move (negative = up)"),
+  x: z.number().nullable().optional().describe("for tap_at: pixels from the left edge of the screenshot"),
+  y: z.number().nullable().optional().describe("for tap_at: pixels from the top edge of the screenshot"),
   tool: z.string().nullable().optional().describe("for mcp_call: the tool's name"),
   args: z.record(z.string(), z.unknown()).nullable().optional().describe("for mcp_call: what was passed to it"),
   result: z.string().nullable().describe("for done: what was done / found, for the user (Chinese, Markdown ok)"),
@@ -167,6 +169,21 @@ export const ERRAND_TOOLS = [
   { name: "give_up", description: "确实办不到", schema: z.object(why) },
 ];
 
+/**
+ * Tap where the screenshot shows something the structure has no element for (the covers on a profile's grid carry
+ * no text). Only offered when it can be checked and is harmless to be wrong: the task is read-only (nothing was
+ * allowed to be pressed that cannot be taken back), the structure was read (the gateway holds a tap on a known
+ * button, by where it lands) and a screenshot is attached.
+ */
+const TAP_AT = {
+  name: "tap_at",
+  description: "按截图上的位置点一下（x、y 是截图里的像素，原点在左上角）。只在界面结构里找不到要点的东西、但截图上看得见时用（比如作品封面没有文字）；有元素编号就用 tap。点在发送、关注、点赞这类按钮上会被拦下。",
+  schema: z.object({ x: z.number().describe("离截图左边多少像素"), y: z.number().describe("离截图上边多少像素"), ...why }),
+};
+
+/** Whether this step may offer tap_at (the Rust side checks the same before it taps). */
+export const canTapAt = (r: Pick<ErrandStepRequest, "allow" | "screenOnly" | "screenshotB64">) => r.allow.length === 0 && !r.screenOnly && !!r.screenshotB64;
+
 /** Read a skill's instructions (the ids are in the hand-over). Reading is a step like any other. */
 const USE_SKILL = { name: "use_skill", description: "读一个技能的说明（id 在交接单的技能清单里）。读到后照着它做。读一次算一步。", schema: z.object({ id: z.string() }) };
 const TOOL_NAMES = new Set(ERRAND_TOOLS.map((t) => t.name));
@@ -243,6 +260,8 @@ export function actionOf(call: { name: string; args: Record<string, unknown> }):
   return Action.parse({
     kind: call.name,
     node: typeof a.node === "number" ? Math.trunc(a.node) : null,
+    x: typeof a.x === "number" ? a.x : null,
+    y: typeof a.y === "number" ? a.y : null,
     dx: typeof a.dx === "number" ? a.dx : null,
     dy: typeof a.dy === "number" ? a.dy : null,
     dir: str(a.dir),
@@ -290,7 +309,8 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
   const localMeta = localMetas(local);
   // Skills: only when the 对话 listed some for this task.
   const skillTool = req.brief?.includes("use_skill") ? [USE_SKILL] : [];
-  const tools = [...ERRAND_TOOLS, ...skillTool, ...local.map((t) => ({ name: t.name, description: t.description, schema: t.schema })), ...ext.tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema, jsonSchema: t.jsonSchema }))];
+  const tapAt = canTapAt(req) ? [TAP_AT] : [];
+  const tools = [...ERRAND_TOOLS, ...tapAt, ...skillTool, ...local.map((t) => ({ name: t.name, description: t.description, schema: t.schema })), ...ext.tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema, jsonSchema: t.jsonSchema }))];
   const names = new Set(tools.map((t) => t.name));
   const system = ERRAND_SYSTEM_PI + errandMcpNote(ext) + errandLocalNote(local);
   const res = await withRetry(() =>

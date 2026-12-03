@@ -952,3 +952,123 @@ async fn a_tap_that_really_changes_nothing_gets_a_bounded_number_of_extra_looks(
     // One look, and the two more: no more than that, however long it takes.
     assert_eq!(*g.phone_ref().since_tap.lock().unwrap(), Some(1 + LOOK_AGAIN_TAP as usize));
 }
+
+/// A dump: a full-screen root, then `(class, text, [l,t,r,b])` leaves under it.
+fn leaves(nodes: &[(&str, &str, [i32; 4])]) -> loop_device::uitree::UiTree {
+    let mut s = String::from(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme" content-desc="" bounds="[0,0][1080,1920]">"#);
+    for (class, text, b) in nodes {
+        s.push_str(&format!(r#"<node text="{text}" class="android.widget.{class}" package="com.ss.android.ugc.aweme" content-desc="" bounds="[{},{}][{},{}]" />"#, b[0], b[1], b[2], b[3]));
+    }
+    s.push_str("</node></hierarchy>");
+    loop_device::uitree::UiTree::parse(&s).unwrap()
+}
+
+#[test]
+fn a_screenshot_goes_along_when_the_tree_cannot_say_what_is_there() {
+    let words = |n: usize| (0..n).map(|i| ("TextView", "字", [0, 100 * i as i32, 200, 100 * i as i32 + 80])).collect::<Vec<_>>();
+    // A list of texts: the tree is enough.
+    assert!(!wants_screenshot(&leaves(&words(8)), false, 1080, 1920));
+    // A grid of covers without a word on them (the Douyin profile): most of the screen is views the tree has no words for.
+    let mut grid = words(7);
+    grid.push(("ImageView", "", [0, 400, 1080, 1700]));
+    assert!(wants_screenshot(&leaves(&grid), false, 1080, 1920));
+    // Small icons and dividers do not count as blind.
+    let mut icons = words(7);
+    icons.extend([("ImageView", "", [0, 1800, 100, 1900]), ("ImageView", "", [200, 1800, 300, 1900])]);
+    assert!(!wants_screenshot(&leaves(&icons), false, 1080, 1920));
+    // Too few things to read: always.
+    assert!(wants_screenshot(&leaves(&words(3)), false, 1080, 1920));
+    // Going in circles on a screen with plenty to read: look at it.
+    assert!(wants_screenshot(&leaves(&words(8)), true, 1080, 1920));
+}
+
+#[test]
+fn two_actions_in_a_row_that_changed_nothing_make_the_model_stuck_and_a_change_clears_it() {
+    let mut stall = crate::explore::Stall::default();
+    let mut history = vec![json!({ "action": { "kind": "tap" }, "result": "ok" })];
+    assert!(!stall.stuck());
+    stall.see("a", &mut history);
+    assert!(!stall.stuck());
+    stall.see("a", &mut history);
+    assert!(!stall.stuck(), "one action that changed nothing is not yet circling");
+    stall.see("a", &mut history);
+    assert!(stall.stuck());
+    stall.see("b", &mut history);
+    assert!(!stall.stuck());
+}
+
+/// A screenshot twice the size the model is shown (1440×2560 → 720×1280): what it points at must be doubled.
+fn big_png() -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(1440, 2560, image::Rgb([240, 240, 240]));
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    png
+}
+
+fn taps(g: &Gateway<crate::gateway::tests::FakePhone>) -> Vec<(i32, i32)> {
+    g.phone_ref().actions.lock().unwrap().iter().filter_map(|a| if let Action::Tap { x, y } = a { Some((*x, *y)) } else { None }).collect()
+}
+
+#[tokio::test]
+async fn tap_at_taps_where_the_screenshot_shows_it_in_the_phones_pixels() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    *g.phone_ref().screenshot.lock().unwrap() = Some(big_png());
+    let agent = Script::new(&[step("tap_at", json!({ "x": 100, "y": 200 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(taps(&g), vec![(200, 400)], "the model's 100,200 on a half-size picture");
+    let calls = agent.calls.lock().unwrap();
+    let first = calls.iter().find(|c| c.0 == "errand_step").unwrap();
+    assert_eq!((first.1["screenW"].as_u64(), first.1["screenH"].as_u64()), (Some(720), Some(1280)), "the size of the picture the model points on");
+    assert_eq!(e.status, "done");
+}
+
+#[tokio::test]
+async fn tap_at_is_for_read_only_tasks_with_a_screenshot_and_inside_it() {
+    let env = env();
+    // A task that was allowed to press something that cannot be taken back: no tapping by position.
+    let id = new_errand(&env, &["发布"]);
+    let (g, _) = gw(&[home()]);
+    *g.phone_ref().screenshot.lock().unwrap() = Some(big_png());
+    let agent = Script::new(&[step("tap_at", json!({ "x": 100, "y": 200 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert!(taps(&g).is_empty());
+    let said = e.history.iter().find(|h| h["action"]["kind"] == "tap_at").unwrap();
+    assert!(said["result"].as_str().unwrap().contains("不能按位置点"), "{said}");
+
+    // No screenshot on the step: nothing to point at.
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let agent = Script::new(&[step("tap_at", json!({ "x": 100, "y": 200 })), step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert!(taps(&g).is_empty());
+
+    // Outside the picture, or without a position.
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    *g.phone_ref().screenshot.lock().unwrap() = Some(big_png());
+    let agent = Script::new(&[step("tap_at", json!({ "x": 900, "y": 200 })), step("tap_at", json!({ "x": 5 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert!(taps(&g).is_empty());
+    let said: Vec<&str> = e.history.iter().filter(|h| h["action"]["kind"] == "tap_at").filter_map(|h| h["result"].as_str()).collect();
+    assert!(said[0].contains("屏幕外") && said[1].contains("x 和 y"), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_popup_the_rules_know_is_closed_before_the_model_is_asked() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let popup = screen(&[("发现新版本", "", [100, 600, 980, 700], false), ("立即更新", "", [100, 1000, 500, 1100], true), ("以后再说", "", [580, 1000, 980, 1100], true)]);
+    // Stop and Launch each move the fake phone on; the popup is what the phone shows after the launch.
+    let (g, _) = gw(&[home(), home(), popup, home()]);
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert_eq!(taps(&g), vec![(780, 1050)], "the 以后再说 button, not 立即更新");
+    assert!(e.steps.iter().any(|s| s == "关掉了更新弹窗「以后再说」"), "{:?}", e.steps);
+    // The model was asked once, after the popup was gone.
+    let calls = agent.calls.lock().unwrap();
+    assert_eq!(calls.iter().filter(|c| c.0 == "errand_step").count(), 1);
+    assert!(!calls.iter().find(|c| c.0 == "errand_step").unwrap().1["tree"].as_str().unwrap().contains("发现新版本"));
+}
