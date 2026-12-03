@@ -282,6 +282,49 @@ async fn a_login_screen_in_the_app_already_open_still_reaches_the_user() {
     assert_eq!(stages(&env), vec!["need_you", "done"]);
 }
 
+#[test]
+fn what_a_task_last_saw_is_the_last_few_different_notes_oldest_first() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let mut e = get(&env.store, &id).unwrap();
+    assert!(last_seen(&e).is_empty(), "nothing yet");
+    let seen = |s: &str| json!({ "action": { "kind": "tap" }, "result": "ok", "screenSummary": s });
+    e.history = vec![
+        seen("首页"),
+        json!({ "action": { "kind": "observe" }, "result": "界面结构读取失败" }),
+        seen("搜索结果页"),
+        seen("搜索结果页"),
+        seen(""),
+        seen("账号主页，粉丝 4.3 万"),
+        seen("视频页"),
+        seen("话题页"),
+    ];
+    // The same note twice in a row counts once, empty ones and steps without a note are skipped, four at most.
+    assert_eq!(last_seen(&e), ["搜索结果页", "账号主页，粉丝 4.3 万", "视频页", "话题页"]);
+}
+
+#[tokio::test]
+async fn a_task_that_gives_up_after_finding_something_does_not_take_it_with_it() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home(), home(), home()]);
+    let agent = Script::new(&[
+        step("tap", json!({ "node": 1, "observation": "账号主页，粉丝 4.3 万，获赞 224.3 万" })),
+        step("give_up", json!({ "reason": "后面的页面读不出来" })),
+    ]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "failed");
+    assert_eq!(e.error.as_deref(), Some("后面的页面读不出来"), "the reason stays a plain reason");
+    let told = crate::chat::messages(&env.store, &env.thread).unwrap().pop().unwrap().text;
+    assert!(told.starts_with("没办成：后面的页面读不出来") && told.contains("办到这里时屏幕上最后记下的：") && told.contains("粉丝 4.3 万，获赞 224.3 万"), "{told}");
+    // The chat that is woken for it is handed the same notes, and a task that finished is not (its result says it all).
+    let note = crate::wake::note(&e);
+    assert_eq!(note["lastSeen"], json!(["账号主页，粉丝 4.3 万，获赞 224.3 万"]));
+    let mut done = e.clone();
+    done.status = "done".into();
+    assert_eq!(crate::wake::note(&done)["lastSeen"], json!([]));
+}
+
 #[tokio::test]
 async fn waiting_too_long_lets_the_phone_go_and_a_later_answer_picks_it_up() {
     let env = env();

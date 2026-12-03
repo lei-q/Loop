@@ -600,7 +600,7 @@ pub async fn run<P: Phone, A: Agent + ?Sized>(
         Err(err) => {
             e.status = "failed".into();
             e.error = Some(format!("{err:#}"));
-            say(store, &e, &format!("没办成：{err:#}"), "failed", json!({}))?;
+            say(store, &e, &format!("没办成：{err:#}{}", last_seen_tail(&e)), "failed", json!({}))?;
             Pause::Over
         }
     };
@@ -781,7 +781,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 };
                 e.status = "failed".into();
                 e.error = Some(why.clone());
-                say(store, e, &format!("没办成：{why}"), "failed", json!({}))?;
+                say(store, e, &format!("没办成：{why}{}", last_seen_tail(e)), "failed", json!({}))?;
                 return Ok(Pause::Over);
             }
             if blind == 1 {
@@ -951,7 +951,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 rec(log, json!({ "kind": "give_up" }), StepResult::Fail);
                 e.status = "failed".into();
                 e.error = Some(a.reason.clone());
-                say(store, e, &format!("没办成：{}", a.reason), "failed", json!({}))?;
+                say(store, e, &format!("没办成：{}{}", a.reason, last_seen_tail(e)), "failed", json!({}))?;
                 return Ok(Pause::Over);
             }
             "ask" => {
@@ -1106,8 +1106,32 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     }
     e.status = "failed".into();
     e.error = Some("步数用完了，还没办完".into());
-    say(store, e, &format!("做了 {} 步还没办完，先停下了。可以换个说法再交代一次。", e.steps.len()), "failed", json!({}))?;
+    say(store, e, &format!("做了 {} 步还没办完，先停下了。{}可以换个说法再交代一次。", e.steps.len(), last_seen_tail(e)), "failed", json!({}))?;
     Ok(Pause::Over)
+}
+
+/// What the task last knew about the screen, from the notes it made as it went (what each screen was, in a few words),
+/// oldest first. A task that fails after it already found something should not take that with it.
+pub fn last_seen(e: &Errand) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for h in e.history.iter().rev() {
+        let Some(s) = h["screenSummary"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let s = clip(s, 100);
+        if out.last() != Some(&s) {
+            out.push(s);
+        }
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// `last_seen` as the tail of a failure message (nothing when there is nothing).
+fn last_seen_tail(e: &Errand) -> String {
+    let seen = last_seen(e);
+    if seen.is_empty() { String::new() } else { format!("\n\n办到这里时屏幕上最后记下的：{}", seen.join("；")) }
 }
 
 /// The goal, short, for reasons and labels.

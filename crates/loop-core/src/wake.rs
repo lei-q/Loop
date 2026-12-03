@@ -186,6 +186,8 @@ pub fn note(e: &Errand) -> Value {
         "goal": e.goal,
         "result": e.result.as_deref().map(|r| clip(r, 4000)),
         "error": e.error,
+        // What it last knew about the screen: a task that failed may still have found what was asked (use it before looking again).
+        "lastSeen": if e.status == "done" { Vec::new() } else { crate::errand::last_seen(e) },
         "steps": steps,
         "costCny": e.cost_cny,
     })
