@@ -176,10 +176,15 @@ impl Device {
 
     /// Dump the UI hierarchy to a file and read it back in one adb round trip.
     /// (`uiautomator dump /dev/tty` prints no XML without a pty on Android 15, so it is not used.)
+    ///
+    /// The file is removed first, and `cat` is not tied to the dump's exit status: on a screen that never goes idle
+    /// (a playing video) `uiautomator` prints `ERROR: could not get idle state.` and still exits 0, so a plain
+    /// `dump && cat` read back whatever the last good dump had left there, an old screen taken for the current one.
+    /// Now a failed dump leaves nothing to read, and its own message is what comes back.
     pub async fn ui_dump(&self) -> Result<UiTree> {
         let fut = async {
             let out = self
-                .shell(&format!("uiautomator dump --compressed {DUMP_FILE} >/dev/null && cat {DUMP_FILE}"))
+                .shell(&format!("rm -f {DUMP_FILE}; uiautomator dump --compressed {DUMP_FILE}; cat {DUMP_FILE} 2>/dev/null"))
                 .await
                 .context("uiautomator dump")?;
             let xml = extract_xml(&out).ok_or_else(|| anyhow!("uiautomator dump failed: {}", out.trim()))?;
@@ -551,6 +556,15 @@ mod tests {
         let out = "<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>UI hierchary dumped to: /dev/tty\n";
         assert_eq!(extract_xml(out), Some("<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>"));
         assert_eq!(extract_xml("ERROR: null root node returned by UiTestAutomationBridge."), None);
+    }
+
+    #[test]
+    fn a_dump_that_printed_an_error_has_no_xml_to_take() {
+        // What a playing video gives (exit status 0): the message alone, since the stale file is removed first.
+        assert_eq!(extract_xml("ERROR: could not get idle state.\n"), None);
+        // A good dump: its status line, then the file.
+        let ok = "UI hierchary dumped to: /data/local/tmp/loop-ui.xml\n<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>";
+        assert_eq!(extract_xml(ok), Some("<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>"));
     }
 
     #[test]
