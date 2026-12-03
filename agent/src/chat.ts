@@ -544,6 +544,20 @@ export function piCan(req: ChatRequest): boolean {
   return !(req.attachments ?? []).some((a) => a.kind === "pdf" || a.kind === "video");
 }
 
+/**
+ * What a message that has to go the ai-sdk way (a PDF or a video along) cannot use: the skills the
+ * model loads by itself, external tools (MCP) and hooks exist only on pi. The user is told on the reply
+ * instead of finding out from an answer that quietly ignored them.
+ */
+export function fallbackLoses(req: ChatRequest): string | null {
+  if (piCan(req)) return null;
+  const lost: string[] = [];
+  if ((req.skillCatalog ?? []).length) lost.push("技能");
+  if (Object.keys(req.mcp?.servers ?? {}).length) lost.push("外部工具（MCP）");
+  if ((req.hooks ?? []).length) lost.push("hook");
+  return lost.length ? `这条消息带了 PDF 或视频，${lost.join("、")}这次用不了` : null;
+}
+
 export async function chat(router: Router, req: ChatRequest, host?: LoopHost, stream?: Stream) {
   // Chat falls back to the reply model when no chat model is configured.
   const cap = router.configured("chat") ? "chat" : "reply";
@@ -551,6 +565,8 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   if (router.harness?.() === "pi" && piCan(req)) return chatPi(router, req, cap, host, stream ?? streamToLoop(req.streamKey));
   const { model, route } = router.model(cap);
   const turn: Turn = { steps: [], changes: [] };
+  const lost = fallbackLoses(req);
+  if (lost) turn.steps.push(lost);
   // Loop's own tools always; web tools when a picked skill asks for them.
   const web = webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]);
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;

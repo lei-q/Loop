@@ -309,7 +309,7 @@ test("chat: adds the skill button the model forgot, and never claims it is done"
   expect(plain.action).toBeNull();
 });
 
-import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, explainMediaError, type ChatRequest } from "./chat";
+import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, explainMediaError, fallbackLoses, type ChatRequest } from "./chat";
 import { pageText, parseBing, realUrl } from "./web";
 
 describe("chat skills, mentions, attachments", () => {
@@ -1013,6 +1013,19 @@ describe("skills the model loads by itself", () => {
     };
     expect(await names({ aiSkills: [{ id: "user:weekly", name: "周计划", instructions: "先读 references/guide.md", tools: [] }] })).toContain("skill_file");
     expect(await names({})).not.toContain("skill_file");
+  });
+
+  test("a message with a PDF or video goes the ai-sdk way: it says what it cannot use this time, and only what it would have used", () => {
+    const base: any = { messages: [{ role: "user", text: "读一下" }], context: "", skills: [], accounts: [] };
+    const pdf = [{ kind: "pdf", name: "a.pdf", mediaType: "application/pdf", data: "x" }];
+    const server = { x: { command: "node" } };
+    // Nothing that pi alone has: nothing to say.
+    expect(fallbackLoses({ ...base, attachments: pdf })).toBeNull();
+    // On pi (no PDF or video) everything is there.
+    expect(fallbackLoses({ ...base, skillCatalog: [{ id: "a", name: "a", description: "" }], mcp: { servers: server, always: [] } })).toBeNull();
+    expect(fallbackLoses({ ...base, attachments: [{ kind: "image", name: "a.png", mediaType: "image/png", data: "x" }], skillCatalog: [{ id: "a", name: "a", description: "" }] })).toBeNull();
+    expect(fallbackLoses({ ...base, attachments: pdf, skillCatalog: [{ id: "a", name: "a", description: "" }] })).toBe("这条消息带了 PDF 或视频，技能这次用不了");
+    expect(fallbackLoses({ ...base, attachments: pdf, skillCatalog: [{ id: "a", name: "a", description: "" }], mcp: { servers: server, always: [] }, hooks: [{ event: "Stop", command: "x" }] })).toBe("这条消息带了 PDF 或视频，技能、外部工具（MCP）、hook这次用不了");
   });
 
   test("no catalog, no use_skill", async () => {
