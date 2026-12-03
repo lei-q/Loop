@@ -860,6 +860,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             // External tools (MCP) switched on for tasks on the phone, read fresh each step.
             "mcp": crate::settings::load(&crate::settings::path()).ok().map(|s| crate::ext_plugin::for_errand(&s, &crate::settings::path())).unwrap_or(Value::Null),
             "errandId": e.id,
+            "phone": e.phone_id,
             "brief": e.brief,
         });
         let t0 = Instant::now();

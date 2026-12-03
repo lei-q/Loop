@@ -34,6 +34,9 @@ describe("what a task nobody watches may do", () => {
     expect(checkUnattended({ ...base, level: "exec" })).toBe("deny");
     expect(checkUnattended({ ...base, level: "exec", always: [{ server: "s", tool: "t" }] })).toBe("always");
     expect(checkUnattended({ ...base, level: "exec", always: [{ server: "s", tool: "other" }] })).toBe("deny");
+    // A task reads a screen, whose text anyone may have written: no write or run, whatever was allowed for good.
+    expect(checkUnattended({ ...base, level: "exec", always: [{ server: "s", tool: "t" }], tainted: true })).toBe("deny");
+    expect(checkUnattended({ ...base, level: "read", tainted: true })).toBe("auto");
   });
 });
 
@@ -54,25 +57,27 @@ describe("交代一件事 with MCP tools", () => {
     expect(log[0]).toMatchObject({ scope: "errand", source: "mcp:stub", tool: "echo", level: "read", decision: "auto", thread: "E1" });
   });
 
-  test("a write nobody allowed beforehand is refused with a reason, and never reaches the server", async () => {
+  test("a write is refused with a reason the model can use, and never reaches the server", async () => {
     const { core, route } = faux();
     core.setResponses([fauxAssistantMessage([fauxToolCall("mcp__stub__write_note", { text: "买牛奶" })], { stopReason: "toolUse" })]);
     const before = audit().length;
     const r = await errandStepPi({} as any, req({ mcp: { servers: { stub: stub() }, always: [] } }), route);
     expect(r.action.kind).toBe("mcp_call");
     expect(r.action.result).toContain("出错：没有执行");
-    expect(r.action.result).toContain("没有人能当场点允许");
+    expect(r.action.result).toContain("可能是别人写的");
     expect(r.action.result).not.toContain("saved"); // the server's own answer to a write
-    expect(audit().slice(before).map((l) => l.decision)).toEqual(["unattended-deny"]);
+    expect(audit().slice(before).map((l) => l.decision)).toEqual(["unattended-tainted"]);
   });
 
-  test("a write the user allowed for good runs, and so is logged", async () => {
+  test("a write the user allowed for good is still refused in a phone task: the task reads screens, and their text may be someone else's", async () => {
     const { core, route } = faux();
     core.setResponses([fauxAssistantMessage([fauxToolCall("mcp__stub__write_note", { text: "买牛奶" })], { stopReason: "toolUse" })]);
     const before = audit().length;
     const r = await errandStepPi({} as any, req({ mcp: { servers: { stub: stub() }, always: [{ server: "stub", tool: "write_note" }] } }), route);
-    expect(r.action.result).toBe("saved");
-    expect(audit().slice(before).map((l) => `${l.scope}:${l.decision}`)).toEqual(["errand:allow-always"]);
+    expect(r.action.result).toContain("出错：没有执行");
+    expect(r.action.result).toContain("可能是别人写的");
+    expect(r.action.result).not.toBe("saved");
+    expect(audit().slice(before).map((l) => `${l.scope}:${l.decision}`)).toEqual(["errand:unattended-tainted"]);
   });
 
   test("a tool that reports its own error says so; phone actions still come back as before", async () => {

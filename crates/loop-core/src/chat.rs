@@ -171,6 +171,12 @@ pub struct AiSkill {
     pub description: String,
     pub icon: String,
     pub tools: Vec<String>,
+    /// Programs the skill's scripts need on this computer (`requires: [python3]`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    /// A phone skill (`skills/…yaml`, or one saved from 交代一件事) this skill is for: `runs: <skill id>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instructions: String,
     /// builtin | user
@@ -192,6 +198,11 @@ impl AiSkill {
             return None;
         }
         p.parent().map(|d| d.to_path_buf())
+    }
+
+    /// The `requires` that are not on this computer (looked up in `PATH`).
+    pub fn missing_requires(&self) -> Vec<String> {
+        self.requires.iter().filter(|r| !on_path(r)).cloned().collect()
     }
 }
 
@@ -256,24 +267,82 @@ pub fn read_skill_file(dir: &std::path::Path, rel: &str) -> Result<String> {
     String::from_utf8(std::fs::read(&file)?).map_err(|_| anyhow::anyhow!("{rel} 不是文本文件，读不了"))
 }
 
-/// Tools a skill may ask for, by the names it may use (Loop's, or Claude's in SKILL.md files).
-fn tool_name(t: &str) -> Option<&'static str> {
-    match t.trim().trim_matches(|c| c == '"' || c == '\'') {
-        "web_search" | "WebSearch" | "web-search" => Some("web_search"),
-        "fetch_page" | "WebFetch" | "fetch" | "fetch-page" => Some("fetch_page"),
-        _ => None,
+/// Whether a program is somewhere in `PATH` (with `PATHEXT` on Windows).
+fn on_path(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return false;
+    }
+    let Some(paths) = std::env::var_os("PATH") else { return false };
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".into()).split(';').map(|e| e.to_lowercase()).collect()
+    } else {
+        vec![]
+    };
+    std::env::split_paths(&paths).any(|dir| dir.join(name).is_file() || exts.iter().any(|e| dir.join(format!("{name}{e}")).is_file()))
+}
+
+/// Tools a skill may ask for, by the names it may use (Loop's, or Claude's in SKILL.md files). What a
+/// name maps to only decides whether the tool is offered: the permission to use it is asked for on each call.
+fn tool_names(t: &str) -> &'static [&'static str] {
+    // `Bash(git add:*)` is the tool `Bash`, narrowed; the narrowing is dropped (every call is asked about anyway).
+    let t = t.trim().trim_matches(|c| c == '"' || c == '\'');
+    match t.split('(').next().unwrap_or("").trim() {
+        "web_search" | "WebSearch" | "web-search" => &["web_search"],
+        "fetch_page" | "WebFetch" | "fetch" | "fetch-page" => &["fetch_page"],
+        "shell" | "Bash" => &["shell"],
+        "files_read" | "Read" => &["files_read", "files_list"],
+        "files_list" | "LS" => &["files_list"],
+        "files_glob" | "Glob" => &["files_glob"],
+        "files_grep" | "Grep" => &["files_grep"],
+        "files_write" | "Write" => &["files_write"],
+        "files_edit" | "Edit" => &["files_edit"],
+        _ => &[],
+    }
+}
+
+/// `a, b(c d), e` → `a`, `b(c d)`, `e`: separated by commas and spaces that are not inside brackets.
+fn split_names(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (vec![], String::new(), 0i32);
+    for c in s.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' | ' ' | '\n' if depth <= 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn items_of(v: &serde_norway::Value) -> Vec<String> {
+    match v {
+        serde_norway::Value::String(s) => split_names(s),
+        serde_norway::Value::Sequence(xs) => xs.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        _ => vec![],
     }
 }
 
 fn tools_of(v: &serde_norway::Value) -> Vec<String> {
-    let items: Vec<String> = match v {
-        serde_norway::Value::String(s) => s.split([',', ' ']).map(String::from).collect(),
-        serde_norway::Value::Sequence(xs) => xs.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
-        _ => vec![],
-    };
-    let mut out: Vec<String> = items.iter().filter_map(|t| tool_name(t)).map(String::from).collect();
-    out.dedup();
+    let mut out: Vec<String> = vec![];
+    for name in items_of(v).iter().flat_map(|t| tool_names(t)) {
+        if !out.iter().any(|o| o == name) {
+            out.push((*name).into());
+        }
+    }
     out
+}
+
+fn requires_of(v: &serde_norway::Value) -> Vec<String> {
+    items_of(v).into_iter().map(|s| s.trim_matches(|c: char| matches!(c, '[' | ']' | '"' | '\'')).to_string()).filter(|s| !s.is_empty()).collect()
 }
 
 pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
@@ -285,6 +354,8 @@ pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
         description: String::new(),
         icon: "◇".into(),
         tools: vec![],
+        requires: vec![],
+        runs: None,
         instructions: body.trim_start_matches('-').trim().to_string(),
         source: "builtin".into(),
         path: String::new(),
@@ -308,6 +379,12 @@ pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
             if let Some(t) = get("tools").or(get("allowed-tools")) {
                 k.tools = tools_of(t);
             }
+            if let Some(r) = get("requires") {
+                k.requires = requires_of(r);
+            }
+            if let Some(r) = text(get("runs")) {
+                k.runs = Some(r);
+            }
         }
         _ => {
             for line in head.lines() {
@@ -318,6 +395,8 @@ pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
                     "description" => k.description = v,
                     "icon" => k.icon = v,
                     "tools" | "allowed-tools" => k.tools = tools_of(&serde_norway::Value::String(v)),
+                    "requires" => k.requires = requires_of(&serde_norway::Value::String(v)),
+                    "runs" if !v.is_empty() => k.runs = Some(v),
                     _ => {}
                 }
             }
@@ -720,7 +799,7 @@ mod tests {
         assert_eq!((plan.name.as_str(), plan.description.as_str()), ("周计划", "排下周 发什么时用"));
         assert_eq!(plan.tools, ["web_search"]);
         let pdf = mine.iter().find(|k| k.id == "user:pdf-notes").unwrap();
-        assert_eq!(pdf.tools, ["fetch_page"], "Claude's WebFetch; Read means nothing here");
+        assert_eq!(pdf.tools, ["files_read", "files_list", "fetch_page"], "Claude's Read and WebFetch");
         assert!(pdf.instructions.starts_with("# Steps") && pdf.path.ends_with("SKILL.md"));
         std::fs::remove_dir_all(&user).ok();
     }
@@ -967,5 +1046,39 @@ mod tool_log_tests {
         action_set(&s, &with_button, "done", json!(true)).unwrap();
         assert_eq!(messages(&s, &t).unwrap()[0].action["done"], true);
         assert_eq!(messages(&s, &t).unwrap()[0].tools, log());
+    }
+}
+
+#[cfg(test)]
+mod skill_tools_tests {
+    use super::*;
+
+    fn tools(front: &str) -> Vec<String> {
+        parse_ai_skill("t", &format!("---\nname: t\n{front}\n---\nbody")).unwrap().tools
+    }
+
+    #[test]
+    fn claude_tool_names_map_to_loops_and_a_narrowing_is_dropped() {
+        assert_eq!(tools("allowed-tools: Bash(git add:*), Read, Write"), ["shell", "files_read", "files_list", "files_write"]);
+        assert_eq!(tools("allowed-tools: [Edit, Glob, Grep, WebFetch, WebSearch]"), ["files_edit", "files_glob", "files_grep", "fetch_page", "web_search"]);
+        // Loop's own names work too; the same tool asked twice is offered once; what Loop doesn't have is left out.
+        assert_eq!(tools("tools: files_read, Read, NotebookEdit, shell"), ["files_read", "files_list", "shell"]);
+    }
+
+    #[test]
+    fn requires_lists_what_this_computer_lacks() {
+        for front in ["requires: [cargo, no-such-program-zz]", "requires: cargo no-such-program-zz", "requires:\n  - cargo\n  - no-such-program-zz"] {
+            let k = parse_ai_skill("t", &format!("---\nname: t\n{front}\n---\nbody")).unwrap();
+            assert_eq!(k.requires, ["cargo", "no-such-program-zz"], "{front}");
+            assert_eq!(k.missing_requires(), ["no-such-program-zz"], "{front}");
+        }
+        assert!(parse_ai_skill("t", "---\nname: t\n---\nbody").unwrap().missing_requires().is_empty());
+    }
+
+    #[test]
+    fn a_skill_can_name_the_phone_skill_it_is_for() {
+        let k = parse_ai_skill("t", "---\nname: t\nruns: xhs.comment\n---\nbody").unwrap();
+        assert_eq!(k.runs.as_deref(), Some("xhs.comment"));
+        assert_eq!(parse_ai_skill("t", "---\nname: t\n---\nbody").unwrap().runs, None);
     }
 }

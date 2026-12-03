@@ -22,6 +22,7 @@ export function ApprovalDock({ toast }: { toast: (t: string, bad?: boolean) => v
   };
   const install = cur.kind === "install";
   const what = cur.level === "exec" ? "执行" : "写入";
+  const once = install || cur.tainted === true; // only this one time: nothing is remembered for the topic or for good
   return (
     <div className="apv" role="alertdialog" aria-label="需要你允许" aria-live="assertive">
       <div className="apv-h">
@@ -31,11 +32,12 @@ export function ApprovalDock({ toast }: { toast: (t: string, bad?: boolean) => v
           <span className="dim">{install ? "装之前先给你看里面有什么，你点了允许才装" : `${RISK[cur.level]}类操作，你允许了才会做`}{queue.length > 1 ? ` · 还有 ${queue.length - 1} 个在等` : ""}</span>
         </div>
       </div>
+      {cur.tainted && <div className="dim" role="note">这次调用的参数可能来自刚读到的屏幕、网页或外部工具的内容（别人写的文字）：看清楚再允许。这类调用每次都要问你。</div>}
       <pre className="apv-args" title={install ? "要安装的内容" : "这次调用带的参数"}>{cur.args || "（没有参数）"}</pre>
       <div className="apv-b">
         <button className="btn pri" disabled={busy} onClick={() => answer("once")}>{install ? "允许安装" : "允许这一次"}</button>
-        {!install && <button className="btn" disabled={busy} onClick={() => answer("thread")} title="这个话题里，这个操作不再问">这个话题都允许</button>}
-        {!install && <button className="btn gh" disabled={busy} onClick={() => answer("always")} title="以后都不再问；可以在「设置 → MCP」里收回">始终允许</button>}
+        {!once && <button className="btn" disabled={busy} onClick={() => answer("thread")} title="这个话题里，这个操作不再问">这个话题都允许</button>}
+        {!once && <button className="btn gh" disabled={busy} onClick={() => answer("always")} title="以后都不再问；可以在「设置 → MCP」里收回">始终允许</button>}
         <span className="sp" />
         <button className="btn danger" disabled={busy} onClick={() => answer("deny")}>{install ? "不装" : "不允许"}</button>
       </div>

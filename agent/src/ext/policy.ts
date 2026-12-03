@@ -44,9 +44,15 @@ export function forgetThreads() {
   threadAllowed.clear();
 }
 
-/** What to do with a call: let it through (`auto`, `thread`, `always`) or ask the user (`ask`). */
-export function check(o: { server: string; tool: string; level: Level; threadId?: string; always: Always }): "auto" | "always" | "thread" | "ask" {
+/**
+ * What to do with a call: let it through (`auto`, `thread`, `always`) or ask the user (`ask`).
+ * `tainted`: the model has read text this turn that someone else wrote (the phone's screen, a
+ * comment, a web page, a tool's answer). Whatever it now wants to write or run may be what that
+ * text told it to, so it is asked every time, even for a tool allowed for good.
+ */
+export function check(o: { server: string; tool: string; level: Level; threadId?: string; always: Always; tainted?: boolean }): "auto" | "always" | "thread" | "ask" {
   if (o.level === "read") return "auto";
+  if (o.tainted) return "ask";
   if (o.always.some((a) => a.server === o.server && a.tool === o.tool)) return "always";
   if (o.threadId && threadAllowed.get(o.threadId)?.has(key(o.server, o.tool))) return "thread";
   return "ask";
@@ -68,7 +74,8 @@ export function preview(args: unknown, max = 400): string {
  * through; writing and running only when the user said yes for good beforehand. Anything else is
  * refused, not left waiting: a phone task must never hang on a question nobody sees.
  */
-export function checkUnattended(o: { server: string; tool: string; level: Level; always: Always }): "auto" | "always" | "deny" {
+export function checkUnattended(o: { server: string; tool: string; level: Level; always: Always; tainted?: boolean }): "auto" | "always" | "deny" {
   if (o.level === "read") return "auto";
+  if (o.tainted) return "deny";
   return o.always.some((a) => a.server === o.server && a.tool === o.tool) ? "always" : "deny";
 }

@@ -470,7 +470,19 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             let k = all.iter().find(|k| k.id == id || k.name == id).ok_or_else(|| {
                 anyhow!("没有这个技能：{id}（有：{}）", all.iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、"))
             })?;
-            Ok(json!({ "id": k.id, "name": k.name, "instructions": k.instructions, "tools": k.tools, "files": k.dir().map(|d| crate::chat::skill_files(&d)).unwrap_or_default() }))
+            let dir = k.dir();
+            // The phone skill this one is for: how it is started (`run_skill`) and what it takes.
+            let runs = k.runs.as_ref().map(|id| match crate::spaces::skills(store, skills_dir, "ops").ok().and_then(|all| all.into_iter().find(|p| &p.id == id)) {
+                Some(p) => json!({ "id": p.id, "title": p.title, "params": p.params, "how": "用 run_skill 跑它（skill 填这个 id，params 按上面的参数填）" }),
+                None => json!({ "id": id, "missing": "这个手机技能现在找不到：别假装能跑，告诉用户" }),
+            });
+            Ok(json!({
+                "id": k.id, "name": k.name, "instructions": k.instructions, "tools": k.tools,
+                "files": dir.as_ref().map(|d| crate::chat::skill_files(d)).unwrap_or_default(),
+                "dir": dir.as_ref().map(|d| d.to_string_lossy()),
+                "missing": k.missing_requires(),
+                "runs": runs,
+            }))
         }
         "skill_file" => {
             let id = s(args, "id").ok_or_else(|| anyhow!("id 不能为空"))?;

@@ -33,7 +33,7 @@ pub struct PhoneHost {
 }
 
 /// The tool names this module answers.
-pub const TOOLS: &[&str] = &["phone_screen", "phone_launch", "phone_task", "phone_task_stop"];
+pub const TOOLS: &[&str] = &["phone_screen", "phone_launch", "phone_task", "phone_task_stop", "phone_adb"];
 
 /// The screen, as much as the model gets to read.
 const SCREEN_MAX: usize = 6000;
@@ -75,6 +75,7 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
         "phone_launch" => launch(h, args).await,
         "phone_task" => task(h, args),
         "phone_task_stop" => stop(h, args),
+        "phone_adb" => adb(h, args).await,
         _ => bail!("没有这个工具：{name}"),
     }
 }
@@ -167,4 +168,71 @@ fn stop(h: &PhoneHost, args: &Value) -> Result<Value> {
         }
     }
     Ok(json!({ "ok": true, "note": "已经让它停下。" }))
+}
+
+/// What `adb_shell` may print back to the model.
+const ADB_OUT_MAX: usize = 12_000;
+
+/// Words that turn a `dumpsys <service>` into a change (`dumpsys battery set …`, `deviceidle force-idle`).
+const DUMPSYS_CHANGES: &[&str] = &["set", "reset", "unplug", "enable", "disable", "force-idle", "unforce", "step", "whitelist", "clear", "kill", "stop", "start", "add", "remove"];
+
+/// The commands `adb_shell` runs: only ones that read. This is the check that makes the tool read-level, so
+/// it lets through what is listed and refuses everything else (no `;` `&` `|` `<` `>` `$` `` ` ``, no `\`, no brackets, no new lines).
+pub fn adb_read_only(cmd: &str) -> Result<()> {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        bail!("command 不能为空");
+    }
+    if let Some(c) = cmd.chars().find(|c| ";&|<>$`\\()\n\r".contains(*c)) {
+        bail!("命令里不能有「{}」：一次只执行一条简单的只读命令，不能拼接、重定向或嵌套", c.escape_default());
+    }
+    let t: Vec<&str> = cmd.split_whitespace().collect();
+    let ok = match t[0] {
+        "getprop" => t.len() <= 2,
+        "settings" => matches!(t.get(1), Some(&"get") | Some(&"list")) && (3..=4).contains(&t.len()),
+        "wm" => matches!(t.as_slice(), ["wm", "size"] | ["wm", "density"]),
+        "pm" => t.get(1) == Some(&"list"),
+        "cmd" => t.get(1) == Some(&"package") && t.get(2) == Some(&"query-activities"),
+        "dumpsys" => t.len() >= 2 && !t[1..].iter().any(|a| DUMPSYS_CHANGES.contains(a)),
+        _ => false,
+    };
+    if !ok {
+        bail!("adb_shell 只能执行这些只读命令：dumpsys <服务>、pm list …、settings get <表> <键>、getprop [键]、wm size、wm density、cmd package query-activities …。「{cmd}」不在里面");
+    }
+    Ok(())
+}
+
+/// A read-only question to a phone (`adb shell <command>`).
+async fn adb(h: &PhoneHost, args: &Value) -> Result<Value> {
+    let command = arg(args, "command").ok_or_else(|| anyhow!("command 不能为空：例如 dumpsys battery"))?;
+    adb_read_only(command)?;
+    let p = pick_phone(&h.store, args)?;
+    let phone = h.orch.phone_handle(&p.id)?;
+    let out = loop_device::adb::run_serial(phone.serial(), &["shell", command]).await.map_err(|e| anyhow!("在「{}」上执行失败：{e:#}", p.name))?;
+    let total = out.chars().count();
+    let text: String = out.chars().take(ADB_OUT_MAX).collect();
+    Ok(json!({ "phone": p.name, "output": text, "truncated": (total > ADB_OUT_MAX).then_some(format!("输出有 {total} 个字，只给了前 {ADB_OUT_MAX} 个：换个更具体的命令")) }))
+}
+
+#[cfg(test)]
+mod adb_tests {
+    use super::adb_read_only;
+
+    #[test]
+    fn reads_pass() {
+        for c in ["dumpsys battery", "dumpsys window displays", "pm list packages -3", "settings get secure android_id", "getprop", "getprop ro.build.version.release", "wm size", "wm density", "cmd package query-activities --brief -a android.intent.action.VIEW"] {
+            assert!(adb_read_only(c).is_ok(), "{c}");
+        }
+    }
+
+    #[test]
+    fn changes_and_chaining_are_refused() {
+        for c in [
+            "", "rm -rf /sdcard", "pm uninstall com.x", "pm list packages; rm -rf /sdcard", "getprop && reboot", "dumpsys battery | cat", "dumpsys battery set level 5", "dumpsys deviceidle force-idle",
+            "settings put global x 1", "wm size 100x100", "wm size reset", "getprop $(reboot)", "getprop `reboot`", "dumpsys battery > /sdcard/x", "cmd package install x", "input tap 1 1", "dumpsys",
+            "getprop\nreboot", "cmd activity start x",
+        ] {
+            assert!(adb_read_only(c).is_err(), "should refuse: {c:?}");
+        }
+    }
 }

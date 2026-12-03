@@ -482,7 +482,7 @@ export interface McpList { servers: McpServerView[]; always: { server: string; t
 export interface McpTool { name: string; title: string; description: string; level: RiskLevel; serverLevel: RiskLevel }
 export type McpTest = { ok: true; tools: McpTool[] } | { ok: false; error: string };
 /** A tool wants to write or run something: the user answers (`closed`: the question is over). */
-export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; closed?: boolean }
+export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean }
 export type ApprovalAnswer = "once" | "thread" | "always" | "deny";
 export interface AuditRow {
   ts: number; thread: string; scope: "chat" | "errand"; source: string; tool: string; level: RiskLevel | string;

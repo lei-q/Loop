@@ -335,6 +335,16 @@ pub fn find_skills(token: &str) -> Result<Vec<FoundSkill>> {
     Ok(v)
 }
 
+/// Names of Loop's own things (a skill called that would be mistaken for them in 对话). Compared without
+/// spaces and case, as a part of the name: 「交代一件事 Pro」 is no better than 「交代一件事」.
+const RESERVED_NAMES: &[&str] = &["交代一件事", "交给loop"];
+
+/// The reserved name this skill name contains, if any.
+pub fn reserved_name(name: &str) -> Option<&'static str> {
+    let n: String = name.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    RESERVED_NAMES.iter().find(|r| n.contains(*r)).copied()
+}
+
 /// The plugin in a staged folder (the first, shallowest), and where it is below the staged root.
 pub fn find_plugin(token: &str) -> Result<Option<(PathBuf, crate::ext_plugin::Plugin)>> {
     fn go(root: &Path, dir: &Path, depth: usize) -> Option<PathBuf> {
@@ -368,6 +378,8 @@ pub fn commit_skills(token: &str, ids: &[String], overwrite: bool) -> Result<Vec
     // Looked up again here: what the UI says is only a choice among what is really staged.
     let found: Vec<FoundSkill> = find_skills(token)?.into_iter().filter(|k| ids.contains(&k.id)).collect();
     ensure!(!found.is_empty(), "没有选中任何技能");
+    let clash: Vec<String> = found.iter().filter_map(|k| reserved_name(&k.name).map(|r| format!("「{}」（含「{r}」）", k.name))).collect();
+    ensure!(clash.is_empty(), "技能的名字和 Loop 自己的功能名重了：{}。请先在 SKILL.md 的 name 里改一个别的名字（比如写得更具体），再装", clash.join("、"));
     if !overwrite {
         let dup: Vec<&str> = found.iter().filter(|k| k.exists).map(|k| k.name.as_str()).collect();
         ensure!(dup.is_empty(), "已经有同名技能：{}。要覆盖请勾选「覆盖」", dup.join("、"));
@@ -454,10 +466,13 @@ pub fn preview(token: String) -> Result<Preview> {
     let mut warnings = vec![];
     for k in &skills {
         if !k.scripts.is_empty() {
-            warnings.push(format!("「{}」带了脚本（{}）。Loop 不会自动运行它们，只有你在对话里明确让它用时，模型才可能读到。", k.name, k.scripts.join("、")));
+            warnings.push(format!("「{}」带了脚本（{}）。Loop 不会自动运行它们：模型要用 shell 工具才能跑，而每次执行都会先弹卡片问你。", k.name, k.scripts.join("、")));
         }
         if k.description.is_empty() {
             warnings.push(format!("「{}」没有写 description，Loop 不知道什么时候该用它。", k.name));
+        }
+        if let Some(r) = reserved_name(&k.name) {
+            warnings.push(format!("「{}」的名字含「{r}」，和 Loop 自己的功能名重了，装的时候会被拒绝：先改 SKILL.md 里的 name。", k.name));
         }
     }
     let plugin_exists = plugin.as_ref().is_some_and(|(_, p)| crate::ext_plugin::plugins_dir(&crate::settings::path()).is_ok_and(|d| d.join(&p.id).is_dir()));
@@ -677,5 +692,14 @@ mod tests {
         assert!(preview(t2.clone()).unwrap().plugin_exists);
         assert!(commit_plugin(&t2, false).is_err());
         unsafe { std::env::remove_var("LOOP_SETTINGS") };
+    }
+
+    #[test]
+    fn names_of_loops_own_things_are_reserved() {
+        assert_eq!(reserved_name("交代一件事"), Some("交代一件事"));
+        assert_eq!(reserved_name("我的 交代 一件事 Pro"), Some("交代一件事"));
+        assert_eq!(reserved_name("交给 LOOP"), Some("交给loop"));
+        assert_eq!(reserved_name("重新想想"), None);
+        assert_eq!(reserved_name("周计划"), None);
     }
 }

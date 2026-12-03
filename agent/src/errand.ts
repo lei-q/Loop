@@ -16,6 +16,7 @@ import { callHost } from "./host";
 import { type JsonAnswer, jsonCall, withDefaults } from "./lenient";
 import { type PiRoute, piRoute } from "./pi-models";
 import { withRetry } from "./retry";
+import { localMetas, localTools, makeRoots, phoneAdbTool } from "./local";
 import { type Cap, type Router, cost } from "./router";
 
 /**
@@ -57,6 +58,8 @@ export interface ErrandStepRequest {
   brief?: string | null;
   /** The UI structure could not be read this step: only the screenshot is there (no element numbers, so no tap / type / drag). */
   screenOnly?: boolean;
+  /** The phone this task runs on (adb_shell asks this one). */
+  phone?: string;
 }
 
 /** Said with the screen when only the screenshot could be had. */
@@ -265,21 +268,30 @@ export function errandMcpNote(ext: { tools: { name: string }[]; problems: string
   const parts: string[] = [];
   if (ext.tools.length) {
     parts.push("你还可以用一些外部工具（名字以 mcp__ 开头，描述前的方括号写着来自哪个服务、是只读/写入/执行）。它们不是在操作屏幕，而是查资料、读写文件、调用服务；调用一次算一步，结果会接在后面。");
-    parts.push("这件事是你自己在手机上跑，没有人在旁边点允许：只读的工具可以用；写入和执行类的只有用户事先选了「始终允许」才会执行，否则会被拒绝，被拒绝就别再试，换个办法，或者用 ask 问用户。");
+    parts.push("这件事是你自己在手机上跑，没有人在旁边点允许，而且你读着的屏幕内容可能是别人写的：只读的工具可以用；写入和执行类的在这里不会执行（用户设过「始终允许」也一样），被拒绝就别再试，换个办法，或者用 ask 问用户。");
   }
   if (ext.problems.length) parts.push(`有的外部工具这次没连上（${ext.problems.join("；")}），别指望它们。`);
   return parts.length ? `\n\n# 外部工具（MCP）\n${parts.join("\n")}` : "";
+}
+
+/** What the model should know about the tools of this computer it has in a phone task. */
+export function errandLocalNote(local: { name: string }[]): string {
+  if (!local.length) return "";
+  return "\n\n# 这台电脑和手机的只读工具\n除了在屏幕上操作，你还可以读工作区文件（files_*）、用 adb_shell 查这部手机的信息（只读）。调用一次算一步，结果接在后面；它们不动屏幕。写文件、执行命令在手机任务里不能用。";
 }
 
 export async function errandStepPi(router: Router, req: ErrandStepRequest, given?: PiRoute) {
   const route = given ?? piRoute(router, "explore", 2500);
   // MCP tools the user switched on for phone tasks: the model may call them like any other tool.
   const ext = await mcpTools(req.mcp, (n) => TOOL_NAMES.has(n));
+  // Tools of this computer that only read: files of the workspace, and questions to this phone (adb_shell).
+  const local = [...localTools(["files_read", "files_list", "files_glob", "files_grep"], makeRoots()), ...(req.phone ? [phoneAdbTool(undefined, req.phone)] : [])];
+  const localMeta = localMetas(local);
   // Skills: only when the 对话 listed some for this task.
   const skillTool = req.brief?.includes("use_skill") ? [USE_SKILL] : [];
-  const tools = [...ERRAND_TOOLS, ...skillTool, ...ext.tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema, jsonSchema: t.jsonSchema }))];
+  const tools = [...ERRAND_TOOLS, ...skillTool, ...local.map((t) => ({ name: t.name, description: t.description, schema: t.schema })), ...ext.tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema, jsonSchema: t.jsonSchema }))];
   const names = new Set(tools.map((t) => t.name));
-  const system = ERRAND_SYSTEM_PI + errandMcpNote(ext);
+  const system = ERRAND_SYSTEM_PI + errandMcpNote(ext) + errandLocalNote(local);
   const res = await withRetry(() =>
     step({ system, messages: errandMessages(req), tools, route, requireTool: true, temperature: 0, maxTokens: 2500 }),
   );
@@ -306,9 +318,11 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
   const out = (action: ErrandAction) => ({ action, costCny: cost(route.route.price, usage), model: route.route.model, usage, harness: "pi" as const });
   // An external tool: run it here (the connection is here), under the rules for a task nobody watches,
   // and hand the result back as the step's outcome. The phone is not touched.
-  if (call && ext.metas.has(call.name)) {
-    const r = await runUnattended(ext.metas, ext.tools, call.name, call.args, { always: req.mcp?.always ?? [], threadId: req.errandId });
-    const m = ext.metas.get(call.name)!;
+  if (call && (ext.metas.has(call.name) || localMeta.has(call.name))) {
+    // Nobody is there to ask, and the screen's text may be anyone's: writes and runs are refused here whatever was allowed for good.
+    const metas = new Map([...ext.metas, ...localMeta]);
+    const r = await runUnattended(metas, [...ext.tools, ...local], call.name, call.args, { always: req.mcp?.always ?? [], threadId: req.errandId, tainted: true });
+    const m = metas.get(call.name)!;
     const clip = r.text.length > 4000 ? `${r.text.slice(0, 4000)}…（后面的省略了）` : r.text;
     return out(Action.parse({
       kind: "mcp_call", node: null, dir: null, text: `用「${m.server}」的 ${m.tool}`, package: null, options: null, dx: null, dy: null,

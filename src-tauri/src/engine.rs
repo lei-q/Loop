@@ -542,6 +542,8 @@ async fn ask_user(
     let deny = || Ok(json!({ "decision": "deny" }));
     let (server, tool) = (params["server"].as_str().unwrap_or("").to_string(), params["tool"].as_str().unwrap_or("").to_string());
     let card_kind = params["kind"].as_str().unwrap_or("tool").to_string();
+    // Asked because the model had read text someone else wrote: this one call only, never "for the topic" or "for good".
+    let tainted = params["tainted"].as_bool().unwrap_or(false);
     let id = loop_core::runlog::new_id("ap");
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().unwrap().insert(id.clone(), tx);
@@ -560,7 +562,7 @@ async fn ask_user(
         _ => return deny(),
     };
     // Only a tool can be allowed for good or for a topic; installing something is asked every time.
-    let is_tool = card_kind == "tool";
+    let is_tool = card_kind == "tool" && !tainted;
     let decision = if is_tool { decision } else { "once".to_string() };
     if decision == "always" {
         if let Err(e) = loop_core::ext_mcp::add_always(settings, &server, &tool) {
@@ -663,6 +665,20 @@ mod approval_tests {
         answer(&mut rx, &approvals, "always").await;
         assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
         assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty(), "nothing is remembered for an install");
+    }
+
+    #[tokio::test]
+    async fn a_call_asked_because_of_what_was_read_is_allowed_once_and_never_remembered() {
+        let stream = crate::bus::EventBus::new();
+        let mut rx = stream.subscribe();
+        let approvals: Approvals = Arc::default();
+        let path = settings_file("tainted");
+        let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
+        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "kind": "tool", "server": "loop", "tool": "shell", "level": "exec", "args": "{}", "tainted": true })).await.unwrap() });
+        let card = answer(&mut rx, &approvals, "always").await;
+        assert_eq!(card["tainted"], true, "the page is told why it is asked");
+        assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
+        assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty());
     }
 
     #[tokio::test]

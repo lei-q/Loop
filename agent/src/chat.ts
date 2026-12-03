@@ -15,6 +15,9 @@ import { webTools } from "./web";
 import { runAgent, type HarnessTool, type ToolRecord } from "./harness";
 import { callHost, notifyHost } from "./host";
 import { makeGuard, mcpTools, type McpRequest } from "./ext/tools";
+import { isLocalToolName, localMetas, localNote, localStep, localTools, makeRoots, phoneAdbTool, type LocalTool } from "./local";
+import type { ToolMeta } from "./ext/tools";
+import { dirname } from "node:path";
 import { runHooks, type HookDef } from "./ext/hooks";
 import { installExtension } from "./ext/install";
 import { type PiRoute, piRoute } from "./pi-models";
@@ -27,6 +30,8 @@ export interface AiSkill {
   name: string;
   instructions: string;
   tools: string[];
+  /** The file it came from (a `<folder>/SKILL.md` has a folder of its own, where its scripts are). */
+  path?: string;
 }
 
 /** A local file handed to the model with the message. */
@@ -553,6 +558,7 @@ export function fallbackLoses(req: ChatRequest): string | null {
   if (piCan(req)) return null;
   const lost: string[] = [];
   if ((req.skillCatalog ?? []).length) lost.push("技能");
+  if ((req.aiSkills ?? []).some((k) => k.tools.some(isLocalToolName))) lost.push("本机工具（文件、命令）");
   if (Object.keys(req.mcp?.servers ?? {}).length) lost.push("外部工具（MCP）");
   if ((req.hooks ?? []).length) lost.push("hook");
   return lost.length ? `这条消息带了 PDF 或视频，${lost.join("、")}这次用不了` : null;
@@ -770,7 +776,31 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       },
     }));
   const late: HarnessTool[] = [];
+  // Tools of this computer: what a picked skill asks for (`tools:` / `allowed-tools:`), and adb_shell when there are phones.
+  // The guard asks before anything is written or run (ext/tools.ts), whichever way they came.
+  const roots = makeRoots();
+  for (const k of req.aiSkills ?? []) if (k.path?.endsWith("SKILL.md")) roots.addSkillDir(dirname(k.path));
+  const metas = new Map<string, ToolMeta>();
+  const localAs = (list: LocalTool[]): HarnessTool[] => {
+    for (const [n, m] of localMetas(list)) metas.set(n, m);
+    return list.map((t) => ({
+      ...t,
+      execute: async (args: unknown, signal?: AbortSignal) => {
+        const l = localStep(t.name, args);
+        if (l && !turn.steps.includes(l)) {
+          turn.steps.push(l);
+          thought.step(l);
+        }
+        return t.execute(args, signal);
+      },
+    }));
+  };
+  const localNow = [
+    ...localAs(localTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))], roots)),
+    ...(req.phones?.length ? localAs([phoneAdbTool(host ?? ((n: string, a: unknown) => callHost("tool", { name: n, args: a })))]) : []),
+  ];
   const tools: HarnessTool[] = [
+    ...localNow,
     ...asTools(wakeTools(loopTools(turn, host, handle, turnContext(req)), req)),
     ...asTools(webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]), webStep),
     {
@@ -800,8 +830,9 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
               const label = `用技能「${k.name ?? id}」`;
               if (!turn.steps.includes(label)) turn.steps.push(label);
               const wanted = (k.tools ?? []).filter((t: string) => !tools.some((x) => x.name === t));
-              if (wanted.length) late.push(...asTools(webTools(wanted), webStep));
-              return { name: k.name, instructions: k.instructions, tools: k.tools ?? [], files: k.files ?? [] };
+              if (wanted.length) late.push(...asTools(webTools(wanted), webStep), ...localAs(localTools(wanted, roots)));
+              if (k.dir) roots.addSkillDir(k.dir);
+              return { name: k.name, instructions: k.instructions, tools: k.tools ?? [], files: k.files ?? [], ...(k.dir ? { dir: k.dir } : {}), ...(k.missing?.length ? { missing: k.missing, note: `这个技能要用的 ${k.missing.join("、")} 这台电脑上没有：别假装能跑，告诉用户要先装。` } : {}) };
             },
           } as HarnessTool,
         ]
@@ -880,7 +911,9 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     });
   }
   for (const p of ext.problems) if (!turn.steps.includes(p)) turn.steps.push(p);
-  const guard = ext.tools.length || hooks.length ? makeGuard(ext.metas, { always: req.mcp?.always ?? [], threadId: req.threadId, hooks }) : undefined;
+  for (const [n, m] of ext.metas) metas.set(n, m);
+  // Always on: it also keeps track of what the model has read that someone else wrote (screens, pages, tool answers).
+  const guard = makeGuard(metas, { always: req.mcp?.always ?? [], threadId: req.threadId, hooks, tainted: !!req.wake });
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
@@ -892,7 +925,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   };
   const run = (level: ThinkLevel | null) =>
     runAgent({
-      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog) + mcpNote(ext) + hookNote(hookContext),
+      system: buildChatSystem(req, CHAT_SYSTEM_PI) + skillCatalogText(catalog) + mcpNote(ext) + localNote([...metas.keys()].filter(isLocalToolName)) + hookNote(hookContext),
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text, calls: m.calls })),
       prompt: { role: "user", text: prompt, images },
       tools,
