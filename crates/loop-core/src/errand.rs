@@ -382,6 +382,27 @@ const KEY_DEL: i32 = 67;
 /// Characters deleted at most before typing into a box that already holds text.
 const CLEAR_MAX: usize = 40;
 
+/// How many more looks a tap (or back, home) may get when the screen still shows what it showed before it. The model
+/// process reads the phone's screen at once, no longer waiting for it to be idle (uiautomator did), so a page that is
+/// still loading looks like nothing happened: v0.1.30 saw "屏幕没有变化" five times in a sixteen-step task on a search
+/// result list, the kind of page that loads from the network after the tap.
+const LOOK_AGAIN_TAP: u32 = 2;
+/// A swipe's scrolling ends sooner; and a list that has ended really does not change, so it gets one more look only.
+const LOOK_AGAIN_SWIPE: u32 = 1;
+
+/// More looks the last action earns: only one that went through, on a screen equal to the one it was done on.
+fn looks_again(before: Option<&loop_device::uitree::UiTree>, last: Option<&Value>, lines: &str) -> u32 {
+    let (Some(before), Some(last)) = (before, last) else { return 0 };
+    if !last["result"].as_str().is_some_and(|r| r.starts_with("ok")) || before.to_lines() != lines {
+        return 0;
+    }
+    match last["action"]["kind"].as_str() {
+        Some("tap" | "long_press" | "back" | "home") => LOOK_AGAIN_TAP,
+        Some("swipe") => LOOK_AGAIN_SWIPE,
+        _ => 0,
+    }
+}
+
 /// A swipe that stays in the top 55% of the screen, clear of an open keyboard.
 fn swipe_above_keyboard(dir: Option<&str>, w: u32, h: u32) -> Action {
     let (cx, top, bottom, dx) = (w as i32 / 2, h as i32 * 18 / 100, h as i32 * 52 / 100, w as i32 / 4);
@@ -757,7 +778,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         if ctl.stop.load(Ordering::SeqCst) {
             return stopped(store, e);
         }
-        let obs = match gw.observe(ObserveMode::Both).await {
+        let mut obs = match gw.observe(ObserveMode::Both).await {
             Ok(o) => o,
             Err(GateError::HumanOnly(h)) => {
                 match need_you(store, gw, ctl, e, log, opts, h.kind, &format!("手机上出现了「{}」，要你本人处理：接管手机处理好，再交还给 Loop。", h.word), changed).await? {
@@ -773,7 +794,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             }
             Err(x) => bail!("看不到手机屏幕：{x}"),
         };
-        let (tree, screen_only) = match obs.tree.clone() {
+        let (mut tree, screen_only) = match obs.tree.clone() {
             Some(t) => {
                 blind = 0;
                 (t, false)
@@ -804,7 +825,22 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 (loop_device::uitree::UiTree::default(), true)
             }
         };
-        let lines = tree.to_lines();
+        let mut lines = tree.to_lines();
+        // The screen still shows what it showed before the action: look again a moment later before taking it for "nothing happened".
+        let mut again = if screen_only { 0 } else { looks_again(prev.as_ref(), e.history.last(), &lines) };
+        while again > 0 && !ctl.stop.load(Ordering::SeqCst) {
+            again -= 1;
+            tokio::time::sleep(opts.settle).await;
+            // A look that fails here is not handled here: the next turn of the loop looks again and handles it.
+            let Ok(next) = gw.observe(ObserveMode::Both).await else { break };
+            let Some(t) = next.tree.clone() else { break };
+            let l = t.to_lines();
+            let moved = l != lines;
+            (obs, tree, lines) = (next, t, l);
+            if moved {
+                break;
+            }
+        }
         // What the last action did, said plainly in its result (a switch now off, the text in a box). Not across a look
         // with no structure: there is nothing to compare with, and the screen before it is no longer the one before this.
         if let (Some(before), Some(last), false) = (prev.as_ref(), e.history.last_mut(), screen_only) {

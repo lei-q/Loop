@@ -889,3 +889,66 @@ fn the_same_goal_is_not_started_again_after_it_failed_until_the_user_speaks() {
     crate::chat::add_message(&env.store, &env.thread, "user", "再试一次", &Value::Null).unwrap();
     assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜猫咪").unwrap());
 }
+
+/// A phone whose page loads from the network: a tap shows the new page only from the `late`-th look after it.
+struct Slow {
+    before: String,
+    after: String,
+    late: usize,
+    /// Looks since the last tap (none: not tapped yet).
+    since_tap: Mutex<Option<usize>>,
+}
+
+impl Phone for Slow {
+    fn serial(&self) -> &str {
+        "fake"
+    }
+    fn observe(&self, _mode: ObserveMode) -> BoxFut<'_, loop_device::device::Observation> {
+        let n = self.since_tap.lock().unwrap().as_mut().map(|n| {
+            *n += 1;
+            *n
+        });
+        let xml = if n.is_some_and(|n| n >= self.late) { self.after.clone() } else { self.before.clone() };
+        Box::pin(async move {
+            let mut o = loop_device::device::Observation { serial: "fake".into(), ..Default::default() };
+            o.tree = loop_device::uitree::UiTree::parse(&xml).ok();
+            o
+        })
+    }
+    fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<loop_device::device::ActResult>> {
+        if matches!(action, Action::Tap { .. }) {
+            *self.since_tap.lock().unwrap() = Some(0);
+        }
+        Box::pin(async { Ok(loop_device::device::ActResult { ms: 1, via: None }) })
+    }
+}
+
+fn slow(late: usize) -> Gateway<Slow> {
+    let after = screen(&[("搜索", "", [800, 100, 1000, 200], true), ("首页", "", [0, 1800, 200, 1900], true), ("最近搜过", "", [0, 300, 1000, 400], false)]);
+    Gateway::new(Slow { before: home(), after, late, since_tap: Mutex::new(None) }, Takeover::default(), commit_buttons(), vec![])
+}
+
+#[tokio::test]
+async fn a_page_that_is_slow_to_load_is_looked_at_again_before_nothing_happened_is_said() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    // The new page shows at the third look after the tap: the first look and the two more a tap earns.
+    let g = slow(3);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let tap = e.history.iter().find(|h| h["action"]["kind"] == "tap").unwrap();
+    assert_eq!(tap["result"], "ok；屏幕变化：新出现：最近搜过", "{tap}");
+}
+
+#[tokio::test]
+async fn a_tap_that_really_changes_nothing_gets_a_bounded_number_of_extra_looks() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let g = slow(usize::MAX);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let tap = e.history.iter().find(|h| h["action"]["kind"] == "tap").unwrap();
+    assert!(tap["result"].as_str().unwrap().contains("屏幕没有变化"), "{tap}");
+    // One look, and the two more: no more than that, however long it takes.
+    assert_eq!(*g.phone_ref().since_tap.lock().unwrap(), Some(1 + LOOK_AGAIN_TAP as usize));
+}
