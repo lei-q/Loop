@@ -116,7 +116,7 @@ pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
     let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?.into_iter().map(|a| (a.id, a.handle)).collect();
     let mut mems: Vec<Mem> = vec![];
     for sc in [Scope::User, Scope::Loop, Scope::Account, Scope::App] {
-        mems.extend(memory::list(store, sc, &["active", "pending"])?);
+        mems.extend(memory::list(store, sc, &["active", "pending"])?.into_iter().filter(|m| !crate::charter::is_charter(m)));
     }
     mems.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
     mems.truncate(MAX_MEMORIES);
@@ -190,7 +190,7 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
         let reason = op.reason.trim();
         match op.op.as_str() {
             "merge" => {
-                let rows: Vec<Mem> = op.ids.iter().filter_map(|id| memory::get(store, id).ok().flatten()).filter(|m| m.status != "archived" && m.status != "rejected").collect();
+                let rows: Vec<Mem> = op.ids.iter().filter_map(|id| memory::get(store, id).ok().flatten()).filter(|m| m.status != "archived" && m.status != "rejected" && !crate::charter::is_charter(m)).collect();
                 let Some(text) = text_of(op) else { st.skipped += 1; continue };
                 // Same scope and account only; at least two real rows.
                 if rows.len() < 2 || rows.iter().any(|m| m.scope != rows[0].scope || m.subject != rows[0].subject || m.account_id != rows[0].account_id || m.kind == "example") {
@@ -210,7 +210,7 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                 st.merged += 1;
             }
             "update" | "fix_date" | "retire" => {
-                let Some(m) = op.id.as_deref().and_then(|id| memory::get(store, id).ok().flatten()) else { st.skipped += 1; continue };
+                let Some(m) = op.id.as_deref().and_then(|id| memory::get(store, id).ok().flatten()).filter(|m| !crate::charter::is_charter(m)) else { st.skipped += 1; continue };
                 if m.kind == "example" || m.status == "archived" || m.status == "rejected" || (op.op != "retire" && text_of(op).is_none()) {
                     st.skipped += 1;
                     continue;

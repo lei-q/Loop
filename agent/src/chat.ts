@@ -498,6 +498,9 @@ export function guardPromises(text: string, _action?: { kind: string } | null, r
   return `${body}${body ? "\n" : ""}（${notes.join("；")}。）`;
 }
 
+/** What the answer may not promise, one note each: the page in 设置 → 边界 lists them from here (`boundaries.ts`). */
+export const PROMISE_NOTES: string[] = PROMISES.map((p) => p.note);
+
 /**
  * An assign step with real ids, or null. Models sometimes name things the way the user does: a
  * handle for the account, the skill's title or the part after the dot for the skill.
@@ -551,6 +554,33 @@ export function turnContext(req: ChatRequest) {
   return { threadId: req.threadId, quote: users[users.length - 1]?.text.slice(0, 200), said: users.slice(-2).map((m) => m.text).join("\n") };
 }
 
+/**
+ * Whether a turn starts out tainted (see `Turn.tainted`): it begins from what a task read off a screen (a wake-up), or the user
+ * attached a document or a text file, whose words are somebody else's. A photo or a video is the user's own life, not that.
+ */
+export function startsTainted(req: ChatRequest): boolean {
+  return !!req.wake || (req.attachments ?? []).some((a) => a.kind === "text" || a.kind === "pdf");
+}
+
+/** Web tools bring back what somebody else wrote: once one has run, the turn is tainted. (On pi the guard sees them.) */
+function tainting<T extends Record<string, any>>(tools: T, turn: Turn): T {
+  return Object.fromEntries(
+    Object.entries(tools).map(([k, t]) => [
+      k,
+      {
+        ...t,
+        execute: async (...a: unknown[]) => {
+          try {
+            return await t.execute(...a);
+          } finally {
+            turn.tainted = true;
+          }
+        },
+      },
+    ]),
+  ) as T;
+}
+
 /** On the last turn Loop may take by itself nothing that starts more work is there: the tools are taken away, not asked to be left alone. */
 const STARTS_WORK: Record<string, true> = { phone_task: true, run_skill: true, publish_post: true };
 export function wakeTools<T>(tools: Record<string, T>, req: ChatRequest): Record<string, T> {
@@ -587,11 +617,11 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   if (!router.configured(cap)) throw new Error("对话用的模型还没配置（设置 → 用哪个模型 → 对话）");
   if (router.harness?.() === "pi" && piCan(req)) return chatPi(router, req, cap, host, stream ?? streamToLoop(req.streamKey));
   const { model, route } = router.model(cap);
-  const turn: Turn = { steps: [], changes: [] };
+  const turn: Turn = { steps: [], changes: [], tainted: startsTainted(req) };
   const lost = fallbackLoses(req);
   if (lost) turn.steps.push(lost);
   // Loop's own tools always; web tools when a picked skill asks for them.
-  const web = webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]);
+  const web = tainting(webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]), turn);
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
   const tools = { ...wakeTools(loopTools(turn, host, handle, turnContext(req)), req), ...web };
   const long = (req.aiSkills ?? []).length > 0;
@@ -767,7 +797,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const catalog = req.skillCatalog ?? [];
   const long = (req.aiSkills ?? []).length > 0 || catalog.length > 0;
   const route = given ?? piRoute(router, cap, long ? 4000 : 3000);
-  const turn: Turn = { steps: [], changes: [] };
+  const turn: Turn = { steps: [], changes: [], tainted: startsTainted(req) };
   const startedAt = Date.now();
   // 思考: asked only when the switch is on and the model hasn't been found unable to.
   const was = ((route.route as { thinking?: string }).thinking ?? "") as Learned;
@@ -930,7 +960,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   for (const p of ext.problems) if (!turn.steps.includes(p)) turn.steps.push(p);
   for (const [n, m] of ext.metas) metas.set(n, m);
   // Always on: it also keeps track of what the model has read that someone else wrote (screens, pages, tool answers).
-  const guard = makeGuard(metas, { always: req.mcp?.always ?? [], threadId: req.threadId, hooks, tainted: !!req.wake });
+  const guard = makeGuard(metas, { always: req.mcp?.always ?? [], threadId: req.threadId, hooks, tainted: !!req.wake, onTaint: () => { turn.tainted = true; } });
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));

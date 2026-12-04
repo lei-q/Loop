@@ -2,6 +2,7 @@
 //! nightly tidy-up and its undo. Account memories stay on the account page (loop_cmds).
 
 use crate::commands::AppState;
+use loop_core::agent::Agent;
 use loop_core::memory::{self, Mem, NewMemory, Scope};
 use serde_json::{Value, json};
 use tauri::State;
@@ -59,6 +60,9 @@ pub fn loop_memory_update(state: State<'_, AppState>, id: String, text: String) 
 
 /// `loop_memory_update` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn memory_update_impl(state: &AppState, id: String, text: String) -> R<()> {
+    if memory::get(&state.engine.store, &id).map_err(e)?.is_some_and(|m| loop_core::charter::is_charter(&m)) {
+        return Err("这是一条公约：它的字和实际拦的是一回事，要改请在「设置 → 边界」里停用后重新写一条".into());
+    }
     memory::update_text(&state.engine.store, &id, &text, None, "you", "你改的", None).map(|_| ()).map_err(e)
 }
 
@@ -146,4 +150,63 @@ pub async fn dream_now_impl(state: &AppState) -> R<Value> {
     let engine = state.engine.clone();
     let (id, st) = loop_core::dream::run(&engine.store, engine.agent.as_ref()).await.map_err(e)?;
     Ok(json!({ "id": id, "stats": st }))
+}
+
+/// 「Loop 绝不会做的事」for 设置 → 边界: the gateway's words from `loop_core::boundaries`, and the model process's own guards from
+/// it (`agent/src/boundaries.ts`). Without the model process that half is missing, and `modelSide` says so.
+#[tauri::command]
+pub async fn loop_boundaries(state: State<'_, AppState>) -> R<Value> {
+    boundaries_impl(&state).await
+}
+
+/// `loop_boundaries` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn boundaries_impl(state: &AppState) -> R<Value> {
+    let engine = state.engine.clone();
+    let mut groups = loop_core::boundaries::groups().into_iter().map(|g| serde_json::to_value(g).map_err(|x| x.to_string())).collect::<R<Vec<Value>>>()?;
+    let model = match engine.agent.call("boundaries", json!({})).await {
+        Ok(v) => v["groups"].as_array().cloned(),
+        Err(x) => {
+            log::warn!("boundaries: {x:#}");
+            None
+        }
+    };
+    if let Some(m) = &model {
+        groups.extend(m.iter().cloned());
+    }
+    Ok(json!({ "groups": groups, "modelSide": model.is_some() }))
+}
+
+/// 设置 → 边界 → 我的公约: what is in force and what is off, and which buttons can be forbidden.
+#[tauri::command]
+pub fn loop_charters(state: State<'_, AppState>) -> R<Value> {
+    charters_impl(&state)
+}
+
+/// `loop_charters` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn charters_impl(state: &AppState) -> R<Value> {
+    let s = &state.engine.store;
+    let accounts: Vec<Value> = loop_core::view::accounts(s).map_err(e)?.into_iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
+    Ok(json!({ "list": loop_core::charter::views(s).map_err(e)?, "choices": loop_core::charter::choices(), "accounts": accounts }))
+}
+
+/// Write one (the user's own, from the page). Returns its id.
+#[tauri::command]
+pub fn loop_charter_add(state: State<'_, AppState>, charter: loop_core::charter::Charter) -> R<String> {
+    charter_add_impl(&state, charter)
+}
+
+/// `loop_charter_add` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn charter_add_impl(state: &AppState, charter: loop_core::charter::Charter) -> R<String> {
+    loop_core::charter::add(&state.engine.store, &charter).map_err(e)
+}
+
+/// Switch one off or on (kept either way, with its versions).
+#[tauri::command]
+pub fn loop_charter_set(state: State<'_, AppState>, id: String, on: bool) -> R<()> {
+    charter_set_impl(&state, id, on)
+}
+
+/// `loop_charter_set` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn charter_set_impl(state: &AppState, id: String, on: bool) -> R<()> {
+    loop_core::charter::set_on(&state.engine.store, &id, on).map_err(e)
 }

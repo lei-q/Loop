@@ -824,7 +824,7 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
                 .collect();
             let req = serde_json::json!({
                 "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
-                "rules": ctx.rules, "memories": ctx.memories,
+                "rules": ctx.rules, "memories": ctx.memories, "charterWords": ctx.charter_words,
                 "examples": ctx.examples.iter().filter(|e| e.comment.starts_with("（文案）")).map(|e| serde_json::json!({ "draft": e.draft, "final": e.final_text })).collect::<Vec<_>>(),
                 "brief": brief, "images": images, "kind": c.kind,
             });

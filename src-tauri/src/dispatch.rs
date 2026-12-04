@@ -143,6 +143,11 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_dream_latest", Allow, |h| memory_cmds::dream_latest_impl(&h)),
         cmd!("loop_dream_undo", Allow, |h, a { id: String }| memory_cmds::dream_undo_impl(&h, a.id)),
         cmd!("loop_dream_now", Confirm, |h| memory_cmds::dream_now_impl(&h).await),
+        cmd!("loop_boundaries", Allow, |h| memory_cmds::boundaries_impl(&h).await),
+        cmd!("loop_charters", Allow, |h| memory_cmds::charters_impl(&h)),
+        // A rule that stops tasks and replies: from the phone it needs the same yes as a send (Face ID / fingerprint).
+        cmd!("loop_charter_add", Confirm, |h, a { charter: loop_core::charter::Charter }| memory_cmds::charter_add_impl(&h, a.charter)),
+        cmd!("loop_charter_set", Confirm, |h, a { id: String, on: bool }| memory_cmds::charter_set_impl(&h, a.id, a.on)),
         // ---- settings_cmds ----
         cmd!("loop_settings", Allow, |h| settings_cmds::settings_impl(&h)),
         cmd!("loop_cloud_status", Allow, |h| settings_cmds::cloud_status_impl(&h)),
@@ -406,6 +411,8 @@ mod tests {
             "loop_recharge", "loop_set_harness", "loop_save_model", "loop_list_models", "loop_dream_now", "loop_teach_save",
             "loop_mcp_approve", "loop_mcp_set_tool_level", "loop_mcp_remove", "loop_plugin_approve", "loop_plugin_remove",
             "loop_hook_approve", "loop_hook_remove", "loop_audit_clear", "loop_skill_delete",
+            // A rule that stops tasks and replies, and switching one off.
+            "loop_charter_add", "loop_charter_set",
         ] {
             assert_eq!(level(n), Remote::Confirm, "{n}");
         }

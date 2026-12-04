@@ -197,6 +197,15 @@ describe("the guard", () => {
       }
     });
 
+    test("the guard tells whoever asked when something somebody else wrote was read", async () => {
+      let told = 0;
+      const g = makeGuard(local, { always: [], threadId: "T6", onTaint: () => { told++; } });
+      await g.after({ id: "1", name: "get_phone", args: {}, isError: false });
+      expect(told).toBe(0);
+      await g.after({ id: "2", name: "fetch_page", args: {}, isError: false });
+      expect(told).toBe(1);
+    });
+
     test("a turn that starts from a task's result (a wake-up) is tainted from the first call; reading local files does not taint", async () => {
       forgetThreads();
       const woken = makeGuard(local, { always: [{ server: "loop", tool: "shell" }], threadId: "T5", tainted: true, ask: async () => "deny" });

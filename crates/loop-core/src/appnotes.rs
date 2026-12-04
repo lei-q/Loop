@@ -52,8 +52,9 @@ pub fn for_app(store: &Store, package: &str) -> Result<Vec<Mem>> {
 }
 
 /// The neighbouring pairs of letters / characters of a text, without spaces and punctuation: enough to see that
-/// 「清理缓存」 is what both a goal and a note are about, without cutting Chinese into words.
-fn pairs(t: &str) -> HashSet<(char, char)> {
+/// 「清理缓存」 is what both a goal and a note are about, without cutting Chinese into words. Also what picks the
+/// preferences a task is handed (`errand::prefs_for`).
+pub(crate) fn pairs(t: &str) -> HashSet<(char, char)> {
     let c: Vec<char> = t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     c.windows(2).map(|w| (w[0], w[1])).collect()
 }

@@ -45,6 +45,11 @@ const HUMAN_ONLY: &[(AskKind, &[&str])] = &[
     (AskKind::Login, &["重新登录", "登录已失效", "登录过期", "账号已在其他设备登录", "账号下线通知", "在线设备数量已达上限", "自动退出登录"]),
 ];
 
+/// The built-in "only you" words by kind, for the page that lists what Loop never does (`boundaries.rs`).
+pub fn human_only_words() -> &'static [(AskKind, &'static [&'static str])] {
+    HUMAN_ONLY
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HumanOnlyHit {

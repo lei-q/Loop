@@ -8,6 +8,7 @@ import { Hooks } from "./settings/Hooks";
 import { Env } from "./settings/Env";
 import { Mobile } from "./settings/Mobile";
 import { Update } from "./settings/Update";
+import { Boundaries } from "./settings/Boundaries";
 
 /** The sections of 设置, in order. New kinds of things (MCP, 插件, Hook) get their own entry here. */
 const TABS = [
@@ -18,6 +19,7 @@ const TABS = [
   { id: "hooks", label: "Hook", icon: "⚑" },
   { id: "mobile", label: "手机 App", icon: "▤" },
   { id: "env", label: "环境与云机", icon: "▣" },
+  { id: "bounds", label: "边界", icon: "⊘" },
   { id: "update", label: "更新", icon: "↻" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
@@ -51,6 +53,7 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
         {cur === "hooks" && <Hooks ctx={ctx} />}
         {cur === "mobile" && <Mobile ctx={ctx} />}
         {cur === "env" && <Env ctx={ctx} />}
+        {cur === "bounds" && <Boundaries ctx={ctx} />}
         {cur === "update" && <Update ctx={ctx} />}
       </div>
     </div>

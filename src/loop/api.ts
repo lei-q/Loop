@@ -29,6 +29,16 @@ export interface DreamView {
   stats: { expired: number; dropped: number; archived: number; merged: number; updated: number; retired: number; added: number; asked: number; skipped: number; note: string };
   changes: { memoryId: string; by: string; op: string; before: string | null; after: string | null; reason: string }[];
 }
+/** 设置 → 边界: what the code holds Loop to, read out of the code that enforces it. */
+export interface BoundariesView {
+  modelSide: boolean;
+  groups: { id: string; title: string; summary: string; enforcedAt: string; items: string[] }[];
+}
+/** 设置 → 边界 → 我的公约. `scope`: all, one account (words only) or one app. */
+export type CharterWhere = { kind: "all" } | { kind: "account"; value: string } | { kind: "app"; value: string };
+export interface CharterBody { scope: CharterWhere; denyButtons: string[]; denyWords: string[] }
+export interface CharterView { id: string; text: string; on: boolean; charter: CharterBody; hits: number }
+export interface CharterList { list: CharterView[]; choices: { buttons: string[] }; accounts: { id: string; handle: string }[] }
 export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
 export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
 export interface RunView {
@@ -378,6 +388,10 @@ export const loop = {
   dreamLatest: () => invoke<DreamView | null>("loop_dream_latest"),
   dreamUndo: (id: string) => invoke<number>("loop_dream_undo", { id }),
   dreamNow: () => invoke<{ id: string; stats: DreamView["stats"] }>("loop_dream_now"),
+  boundaries: () => invoke<BoundariesView>("loop_boundaries"),
+  charters: () => invoke<CharterList>("loop_charters"),
+  charterAdd: (charter: CharterBody) => invoke<string>("loop_charter_add", { charter }),
+  charterSet: (id: string, on: boolean) => invoke("loop_charter_set", { id, on }),
   addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
   flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
   setPersona: (accountId: string, name: string, voice: string, rules: string[], bio?: string, goal?: string) => invoke("loop_set_persona", { accountId, name, voice, rules, bio, goal }),

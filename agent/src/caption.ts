@@ -16,6 +16,8 @@ export interface CaptionRequest {
   /** Earlier captions the user edited: draft → final. */
   examples: { draft: string; final?: string }[];
   brief: string;
+  /** Words the user's 公约 forbid in what is written for this account: a caption that has one is flagged for the user. */
+  charterWords?: string[];
   /** Up to 4 downscaled images (base64 JPEG). */
   images?: string[];
   kind: "image" | "video";
@@ -59,7 +61,7 @@ export function buildCaptionPrompt(r: CaptionRequest): string {
 
 const CONTACT = /(微信|vx|v信|wx|qq|QQ|电话|手机号|加我|\d{7,}|https?:\/\/|www\.|抖音|快手|淘宝|拼多多)/i;
 
-export function guard(a: z.infer<typeof Answer>) {
+export function guard(a: z.infer<typeof Answer>, charterWords: string[] = []) {
   const title = [...a.title.trim()].slice(0, 20).join("");
   const body = a.body.trim();
   const flags: string[] = [];
@@ -67,6 +69,8 @@ export function guard(a: z.infer<typeof Answer>) {
   if ([...body].length < 20) flags.push("正文太短");
   if ([...body].length > 1000) flags.push("正文超过 1000 字");
   if (CONTACT.test(title + body)) flags.push("出现了联系方式、链接或其他平台");
+  const text = (title + body).toLowerCase();
+  for (const w of charterWords) if (text.includes(w.toLowerCase())) flags.push(`出现了你的公约不让出现的词「${w}」`);
   return { title, body, reason: a.reason, flags };
 }
 
@@ -93,7 +97,7 @@ export async function caption(router: Router, req: CaptionRequest) {
   const s = raw.indexOf("{");
   const e = raw.lastIndexOf("}");
   if (s < 0 || e <= s) throw new Error(`model did not return JSON: ${raw.slice(0, 120)}`);
-  const answer = guard(Answer.parse(withDefaults({ reason: "" }, JSON.parse(raw.slice(s, e + 1)))));
+  const answer = guard(Answer.parse(withDefaults({ reason: "" }, JSON.parse(raw.slice(s, e + 1)))), req.charterWords ?? []);
   const usage = {
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,

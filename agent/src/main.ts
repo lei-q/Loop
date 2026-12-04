@@ -11,6 +11,7 @@ import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepReques
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
 import { reply, type ReplyRequest } from "./reply";
+import { boundaries } from "./boundaries";
 import { triage, type TriageRequest } from "./triage";
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
@@ -45,6 +46,8 @@ export function handlers(router: Router): Record<string, Handler> {
     chat: (p: ChatRequest) => chat(router, p),
     dream: (p: DreamRequest) => dream(router, p),
     summary: (p: SummaryRequest) => summarize(router, p),
+    // 设置 → 边界: what the code holds the model to (the gateway's words come from the Rust side).
+    boundaries: async () => boundaries(),
     // 设置 → MCP: connect once and list what the server offers, each tool with its level.
     mcp_test: async (p: { name: string; cfg: ServerCfg }) => {
       const r = await mcp.test(p.name, p.cfg);

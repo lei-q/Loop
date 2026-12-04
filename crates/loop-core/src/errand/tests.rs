@@ -1205,3 +1205,63 @@ fn recounting_gives_notes_back_what_a_phone_that_could_not_be_read_took_from_the
     assert_eq!(crate::memory::get(s, &lonely).unwrap().unwrap().meta["ok"], 5, "no task shows it: left as it was");
     assert_eq!(crate::appnotes::recount_once(s).unwrap(), None, "once per database");
 }
+
+#[test]
+fn a_task_is_handed_the_preferences_that_fit_it_and_told_how_many_were_left_out() {
+    // Few: all of them, as before.
+    let few: Vec<String> = ["不喜欢灰白色", "习惯用很短的一句话下指令"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(prefs_for("回到桌面", &few), (few.clone(), 0));
+    assert!(!compose_brief("", &few, 0, &[], &[]).contains("没有带上"));
+
+    // More than fit: the ones that share words with the goal come first, the rest keep the newest-first order, and the
+    // task is told how many are not there (nothing is dropped silently).
+    let mut many: Vec<String> = (0..12).map(|i| format!("无关的偏好第{i}条：别太啰嗦")).collect();
+    many[9] = "发小红书笔记时标题不要超过十五个字".into();
+    many[11] = "抖音装在铭铭那部手机上，抖音的事默认用它".into();
+    let (got, left) = prefs_for("在小红书发一条笔记，标题写周末去哪儿", &many);
+    assert_eq!((got.len(), left), (PREFS_MAX, 2));
+    assert!(got.iter().any(|p| p.contains("小红书笔记")), "the one about this task is there: {got:?}");
+    // Same score for the unrelated ones: the newest are kept (`prefs` comes newest first), the two oldest are the ones left out.
+    assert!(got.iter().all(|p| !p.contains("第10条") && !p.contains("抖音")), "{got:?}");
+    assert!(got.iter().any(|p| p.contains("第0条")) && got.iter().any(|p| p.contains("第8条")));
+    // What is taken keeps the order it came in.
+    let at = |p: &str| got.iter().position(|x| x.contains(p)).unwrap();
+    assert!(at("第8条") < at("小红书笔记"));
+    let brief = compose_brief("", &got, left, &[], &[]);
+    assert!(brief.contains("还有 2 条关于用户的没有带上"), "{brief}");
+    assert_eq!(brief.matches("\n- ").count() + usize::from(brief.starts_with("- ")), PREFS_MAX);
+
+    // The same twelve for a task about something else: a different choice.
+    let (other, other_left) = prefs_for("打开抖音，找铭铭手机上的缓存", &many);
+    assert_eq!(other_left, 2);
+    assert!(other.iter().any(|p| p.contains("铭铭")), "{other:?}");
+}
+
+#[tokio::test]
+async fn a_charter_stops_a_button_the_task_was_allowed_to_press_and_says_which_rule_did() {
+    let env = env();
+    // The user said 「关注」 in their own words (allow), and also has a 公约 that forbids it in this app.
+    let id = new_errand(&env, &["关注"]);
+    crate::charter::add(&env.store, &crate::charter::Charter { scope: crate::charter::Where::App("com.xingin.xhs".into()), deny_buttons: vec!["关注".into()], deny_words: vec![] }).unwrap();
+    let s = screen(&[("关注", "", [800, 100, 1000, 200], true)]);
+    let (g, _) = gw(&[s.clone(), s.clone(), s.clone(), s]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "没有关注，公约不让" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    // Not tapped, not asked about, and the model was told which rule it was.
+    assert_eq!(g.phone_ref().actions.lock().unwrap().iter().filter(|a| matches!(a, Action::Tap { .. })).count(), 0);
+    assert!(!stages(&env).contains(&"ask".to_string()), "{:?}", stages(&env));
+    let told = e.history.iter().find_map(|h| h["result"].as_str().filter(|r| r.contains("你的公约不让"))).expect("the model is told");
+    assert!(told.contains("App com.xingin.xhs") && told.contains("不点「关注」"), "{told}");
+    let rule = crate::charter::list(&env.store).unwrap().remove(0);
+    assert_eq!(rule.hits, 1, "the refusal is counted on the rule");
+
+    // Switched off: the same task goes back to what the user allowed.
+    crate::charter::set_on(&env.store, &rule.id, false).unwrap();
+    let id = new_errand(&env, &["关注"]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "关注了" }))]);
+    let (g2, _) = gw(&[screen(&[("关注", "", [800, 100, 1000, 200], true)]), screen(&[("关注", "", [800, 100, 1000, 200], true)]), screen(&[("关注", "", [800, 100, 1000, 200], true)])]);
+    let e = run(&env.store, &agent, &g2, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert_eq!(g2.phone_ref().actions.lock().unwrap().iter().filter(|a| matches!(a, Action::Tap { .. })).count(), 1, "allowed again");
+}

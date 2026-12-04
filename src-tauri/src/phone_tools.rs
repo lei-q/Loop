@@ -156,7 +156,8 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false).into_iter().map(|k| (k.id, k.name, k.description)).collect();
     // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
     let flows: Vec<(String, String, String)> = loop_core::spaces::skills(&h.store, &h.skills, "ops").unwrap_or_default().into_iter().map(|k| (k.id, k.title, k.about)).collect();
-    let mut brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, &skills, &flows);
+    let (prefs, left_out) = errand::prefs_for(goal, &prefs);
+    let mut brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &skills, &flows);
     // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
     let step = args.get("step").and_then(Value::as_i64);
     if let Some(seq) = step {

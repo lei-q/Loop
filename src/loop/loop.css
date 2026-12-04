@@ -1237,3 +1237,12 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .waitback { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin: 8px 0 0; border-radius: 10px; font-size: 12.5px; line-height: 1.5; background: color-mix(in srgb, var(--amber) 12%, transparent); color: var(--amber); }
 .dock .ph.lost .st2 { background: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
 .dock .ph.lost .mini { opacity: .55; }
+
+/* 设置 → 边界: what Loop never does, read-only */
+.bd-sum { font-size: 13px; line-height: 1.6; color: var(--fg2); margin-top: 4px; }
+.bd-items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.bd-list { margin: 10px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.75; color: var(--fg2); }
+.bd-row { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.5; }
+.bd-row.off { opacity: .5; }
+.bd-form { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.bd-l { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--fg2); }

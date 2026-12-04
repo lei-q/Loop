@@ -271,6 +271,9 @@ pub fn loop_delete_memory(state: State<'_, AppState>, id: String) -> R<()> {
 
 /// `loop_delete_memory` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn delete_memory_impl(state: &AppState, id: String) -> R<()> {
+    if loop_core::memory::get(&state.engine.store, &id).map_err(e)?.is_some_and(|m| loop_core::charter::is_charter(&m)) {
+        return Err("这是一条公约：要在「设置 → 边界」里停用或删除".into());
+    }
     loop_core::memory::delete(&state.engine.store, &id).map_err(e)
 }
 
@@ -353,7 +356,7 @@ pub async fn new_post_impl(state: &AppState, account_id: String, brief: String, 
         .collect();
     let req = json!({
         "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
-        "rules": ctx.rules, "memories": ctx.memories, "examples": [],
+        "rules": ctx.rules, "memories": ctx.memories, "charterWords": ctx.charter_words, "examples": [],
         "brief": brief, "images": images, "kind": c.kind, "accountId": account_id,
     });
     use loop_core::agent::Agent as _;

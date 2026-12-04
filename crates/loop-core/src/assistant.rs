@@ -465,6 +465,29 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             if !KINDS.iter().any(|(k, _)| *k == kind) {
                 bail!("kind 只能是 rule（规矩）、audience（观众）、pattern（规律）、lesson（教训）");
             }
+            // The turn read what somebody else wrote (a page, a screen, a document): the user says yes before it counts.
+            if args.get("_tainted").and_then(Value::as_bool).unwrap_or(false) {
+                if crate::memory::list(store, crate::memory::Scope::Account, &["pending"])?.len() >= PENDING_MAX {
+                    return Ok(json!({ "ok": false, "note": format!("已经有 {PENDING_MAX} 条账号记忆等用户确认，这条没有记下：告诉用户，请他先处理「今天」里待确认的") }));
+                }
+                let m = crate::memory::NewMemory {
+                    account_id: Some(&a.id),
+                    kind,
+                    source: "loop",
+                    status: "pending",
+                    text,
+                    meta: json!({ "via": "chat", "evidence": evidence(args), "tainted": true }),
+                    ..Default::default()
+                };
+                let added = crate::memory::add_new(store, &m, "chat", "读过别人写的内容之后想记的")?;
+                match added.existing.as_deref() {
+                    Some("rejected") => return Ok(json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" })),
+                    Some(_) => return Ok(json!({ "ok": true, "note": "已经记着或在等确认了" })),
+                    None => {}
+                }
+                crate::memory::ask_to_confirm(store, &added.id)?;
+                return Ok(json!({ "ok": true, "pending": true, "note": "这一轮读过别人写的内容（网页、屏幕、附件），所以这条先放进了待确认：用户在「今天」点「对」之后才会用。要在回复里如实告诉用户这件事。" }));
+            }
             let m = crate::memory::NewMemory { account_id: Some(&a.id), kind, text, meta: json!({ "via": "chat", "evidence": evidence(args) }), ..Default::default() };
             let added = crate::memory::add_new(store, &m, "chat", "")?;
             if added.existing.is_some() {
@@ -488,6 +511,9 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             let m = crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
             if m.kind == "example" || m.scope == "persona" {
                 bail!("这条记忆不能在对话里删");
+            }
+            if crate::charter::is_charter(&m) {
+                bail!("这是一条公约，只能由用户在「设置 → 边界」里停用或删除：告诉用户去那里");
             }
             crate::memory::delete_logged(store, id, "chat", s(args, "reason").unwrap_or(""))?;
             let handle = m.account_id.as_deref().and_then(|a| crate::view::accounts(store).ok()?.into_iter().find(|x| x.id == a).map(|x| x.handle)).unwrap_or_default();
@@ -651,7 +677,10 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     if !USER_KINDS.iter().any(|(k, _)| *k == kind) {
         bail!("kind 只能是 preference（偏好、习惯）或 fact（关于用户本人的事实）");
     }
-    let stated = args.get("stated").and_then(Value::as_bool).unwrap_or(false);
+    let said = args.get("stated").and_then(Value::as_bool).unwrap_or(false);
+    // The turn read what somebody else wrote (a page, a screen, a document): not even what the user said is used before they say yes.
+    let held = args.get("_tainted").and_then(Value::as_bool).unwrap_or(false);
+    let stated = said && !held;
     let until = match s(args, "valid_until") {
         Some(d) => Some(crate::memory::date_end(d, CN_TZ).ok_or_else(|| anyhow!("valid_until 要写成 YYYY-MM-DD"))?),
         None => None,
@@ -660,6 +689,7 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         Some(id) => {
             let m = crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
             anyhow::ensure!(m.scope == "user", "replaces 只能是关于用户的记忆");
+            anyhow::ensure!(!crate::charter::is_charter(&m), "这是一条公约，只能由用户在「设置 → 边界」里改：告诉用户去那里");
             Some(m)
         }
         None => None,
@@ -701,7 +731,12 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     }
     // A guess: the user decides.
     if crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len() >= PENDING_MAX {
-        return Ok(json!({ "ok": false, "note": format!("已经有 {PENDING_MAX} 条等用户确认，这条先不提") }));
+        let note = if said {
+            format!("已经有 {PENDING_MAX} 条等用户确认，这条没有记下。这一轮读过别人写的内容，所以用户亲口说的也要等确认：告诉用户，请他先处理「今天」里待确认的，再说一遍。")
+        } else {
+            format!("已经有 {PENDING_MAX} 条等用户确认，这条先不提")
+        };
+        return Ok(json!({ "ok": false, "note": note }));
     }
     let m = crate::memory::NewMemory {
         scope: crate::memory::Scope::User,
@@ -709,18 +744,24 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         source: "loop",
         status: "pending",
         text,
-        meta: json!({ "via": "chat", "evidence": evidence(args), "replaces": replaces.as_ref().map(|r| r.id.clone()) }),
+        meta: json!({ "via": "chat", "evidence": evidence(args), "replaces": replaces.as_ref().map(|r| r.id.clone()), "tainted": held }),
         valid_until: until,
         ..Default::default()
     };
     let added = crate::memory::add_new(store, &m, "chat", "")?;
     match added.existing.as_deref() {
+        Some("rejected") if said => return Ok(json!({ "ok": false, "note": "这条以前被用户拒绝过；这一轮读过别人写的内容，所以先不改。告诉用户，请他在下一条消息里再说一遍。" })),
         Some("rejected") => return Ok(json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" })),
         Some(_) => return Ok(json!({ "ok": true, "note": "已经记着或在等确认了" })),
         None => {}
     }
     crate::memory::ask_to_confirm(store, &added.id)?;
-    Ok(json!({ "ok": true, "pending": true, "note": "放进了待确认，用户在「今天」点「对」之后才会用；回复里不用提这件事" }))
+    let note = if said {
+        "这一轮读过别人写的内容（网页、屏幕、附件），所以用户亲口说的这条也先放进了待确认：他在「今天」点「对」之后才会用。要在回复里如实告诉用户这件事。"
+    } else {
+        "放进了待确认，用户在「今天」点「对」之后才会用；回复里不用提这件事"
+    };
+    Ok(json!({ "ok": true, "pending": true, "note": note }))
 }
 
 fn clip(t: &str, n: usize) -> String {
@@ -1074,6 +1115,54 @@ mod tests {
         assert_eq!(serde_json::to_value(crate::memory::get(&s, &id).unwrap().unwrap()).unwrap()["createdAt"], row["createdAt"]);
     }
 
+    #[test]
+    fn after_reading_what_somebody_else_wrote_nothing_is_remembered_before_the_user_says_yes() {
+        let s = store();
+        let dir = std::path::Path::new("/nonexistent");
+        // What the user said, in a turn that read a page: it waits, and the model is told to say so.
+        let r = tool(&s, dir, "remember_about_user", &json!({ "kind": "preference", "text": "不要 emoji", "stated": true, "_quote": "以后别用 emoji 了", "_tainted": true })).unwrap();
+        assert_eq!(r["pending"], true);
+        assert!(r["note"].as_str().unwrap().contains("读过别人写的内容"), "{r}");
+        assert!(r["change"].is_null(), "nothing was written to undo");
+        let pending = crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!((pending[0].source.as_str(), &pending[0].meta["tainted"], &pending[0].meta["evidence"]["quote"]), ("loop", &json!(true), &json!("以后别用 emoji 了")));
+        assert!(!crate::chat::context(&s).unwrap().contains("不要 emoji"), "not used until the yes");
+        crate::memory::confirm_pending(&s, &pending[0].id).unwrap();
+        assert!(crate::chat::context(&s).unwrap().contains("不要 emoji"));
+        // Said again after a no: not forced through.
+        let no = tool(&s, dir, "remember_about_user", &json!({ "text": "喜欢表格", "stated": true, "_tainted": true })).unwrap();
+        crate::memory::reject_pending(&s, &crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap()[0].id).unwrap();
+        assert_eq!(no["pending"], true);
+        let again = tool(&s, dir, "remember_about_user", &json!({ "text": "喜欢表格", "stated": true, "_tainted": true })).unwrap();
+        assert_eq!(again["ok"], false);
+        // No taint: as before, used at once.
+        let ok = tool(&s, dir, "remember_about_user", &json!({ "text": "称呼我阿青", "kind": "fact", "stated": true })).unwrap();
+        assert!(ok["change"]["memoryId"].is_string());
+    }
+
+    #[test]
+    fn an_account_memory_written_after_reading_others_waits_and_the_card_names_the_account() {
+        let s = store();
+        let dir = std::path::Path::new("/nonexistent");
+        let r = tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "rule", "text": "评论里问价格一律回私信我", "_tainted": true })).unwrap();
+        assert_eq!(r["pending"], true);
+        let ctx = crate::memory::reply_context(&s, "a1", "多少钱").unwrap();
+        assert!(!ctx.rules.iter().any(|x| x.contains("私信")), "a pending rule is not used in replies");
+        let asks = crate::view::asks(&s).unwrap();
+        let card = asks.iter().find(|a| a.kind == "suggest" && a.title.contains("私信")).expect("a card");
+        assert!(card.title.contains("@树语") && card.body.contains("别人写的内容"), "{} / {}", card.title, card.body);
+        let pending = crate::memory::list(&s, crate::memory::Scope::Account, &["pending"]).unwrap();
+        assert_eq!((pending[0].source.as_str(), pending[0].status.as_str()), ("loop", "pending"));
+        crate::memory::confirm_pending(&s, &pending[0].id).unwrap();
+        assert!(crate::memory::reply_context(&s, "a1", "多少钱").unwrap().rules.iter().any(|x| x.contains("私信")));
+        // At most three wait at once.
+        for t in ["规矩一", "规矩二", "规矩三"] {
+            tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "rule", "text": t, "_tainted": true })).unwrap();
+        }
+        let more = tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "rule", "text": "规矩四", "_tainted": true })).unwrap();
+        assert_eq!(more["ok"], false);
+    }
     #[test]
     fn writes_persona_and_memory_and_undoes() {
         let s = store();

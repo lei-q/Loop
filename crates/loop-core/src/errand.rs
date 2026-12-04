@@ -766,12 +766,36 @@ fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
+/// Preferences a task is handed at most (what is above this is counted, and the task is told).
+pub const PREFS_MAX: usize = 10;
+
+// The neighbouring pairs of characters picks the preferences as it picks an app's notes: `crate::appnotes::pairs`.
+use crate::appnotes::pairs;
+
+/// What Loop knows about the user that this task is handed: all of it when it is few, else [`PREFS_MAX`] — those that share
+/// the most with the goal first, the rest by how recently they changed (`prefs` comes newest first). Returns the lines and how
+/// many were left out.
+pub fn prefs_for(goal: &str, prefs: &[String]) -> (Vec<String>, usize) {
+    if prefs.len() <= PREFS_MAX {
+        return (prefs.to_vec(), 0);
+    }
+    let goal = pairs(goal);
+    let mut order: Vec<usize> = (0..prefs.len()).collect();
+    // Stable: ties keep the newest first.
+    order.sort_by_key(|i| std::cmp::Reverse(pairs(&prefs[*i]).intersection(&goal).count()));
+    let mut chosen: Vec<usize> = order.into_iter().take(PREFS_MAX).collect();
+    chosen.sort_unstable();
+    let out: Vec<String> = chosen.iter().map(|i| prefs[*i].clone()).collect();
+    let left = prefs.len() - out.len();
+    (out, left)
+}
+
 /// What a task the 对话 started is handed to work from: the background from the conversation, what
 /// Loop knows about the user, the 技能 it may read (the ones installed in 设置) and the 流程 (saved,
 /// shown on the phone, the ones that come with Loop). Both are `(id, name, description)`, and both are read with
 /// `use_skill`. Everything in it is fixed when the task starts, so the model's context does not change from
-/// step to step (the provider's prompt cache keeps it).
-pub fn compose_brief(background: &str, prefs: &[String], skills: &[(String, String, String)], flows: &[(String, String, String)]) -> String {
+/// step to step (the provider's prompt cache keeps it). `prefs` is what [`prefs_for`] gave, `left_out` how many it did not.
+pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills: &[(String, String, String)], flows: &[(String, String, String)]) -> String {
     let mut out: Vec<String> = vec![];
     let background = clip(background.trim(), 1500);
     if !background.is_empty() {
@@ -779,7 +803,10 @@ pub fn compose_brief(background: &str, prefs: &[String], skills: &[(String, Stri
     }
     if !prefs.is_empty() {
         out.push("关于用户（办事时照着来）：".into());
-        out.extend(prefs.iter().take(10).map(|p| format!("- {}", clip(p.trim(), 120))));
+        out.extend(prefs.iter().map(|p| format!("- {}", clip(p.trim(), 120))));
+        if left_out > 0 {
+            out.push(format!("（还有 {left_out} 条关于用户的没有带上，和这件事关系不大；拿不准某件事该不该做，问用户。）"));
+        }
     }
     if !skills.is_empty() {
         out.push("可以先读的技能（用 use_skill，参数是 id；和这件事无关的别读）：".into());
@@ -1267,13 +1294,31 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         };
         // Submits the user allowed are granted when the gateway stops on them.
         let mut r = gw.act(&action).await;
+        // A 公约 (the user's own rule, 设置 → 边界) comes before what the task was allowed: it is not asked about and not granted.
+        // The model is told which one, so it does not try another way round and the user can find it.
+        let mut chartered: Option<String> = None;
         if let Err(GateError::CommitDenied { kind, .. }) = &r {
-            if e.allow.contains(kind) {
+            match crate::charter::refuses_button(store, kind, package.as_deref()) {
+                Ok(Some((_, why))) => chartered = Some(why),
+                Ok(None) => {}
+                Err(x) => log::warn!("charter: {x:#}"),
+            }
+            if chartered.is_none() && e.allow.contains(kind) {
                 gw.grant(kind);
                 r = gw.act(&action).await;
             }
         }
         let step_label = label(&a, &tree, picked, target);
+        if let (Some(why), Err(GateError::CommitDenied { kind, .. })) = (&chartered, &r) {
+            rec(log, serde_json::to_value(&action).unwrap_or_default(), StepResult::Blocked);
+            let said = format!("没有点「{kind}」：你的公约不让（{why}）。这件事里别再点它，换个办法；办不成就告诉用户是这条公约挡住的。");
+            e.history.push(json!({ "action": a_json(&a), "selector": selector, "result": said, "screenSummary": a.observation, "package": package }));
+            e.steps.push(step_label);
+            save(store, e)?;
+            changed(e);
+            tokio::time::sleep(opts.settle).await;
+            continue;
+        }
         let result = match r {
             Ok(_) => "ok".to_string(),
             Err(GateError::CommitDenied { kind, .. }) => {

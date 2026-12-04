@@ -28,6 +28,8 @@ export interface ReplyRequest {
   rules: string[];
   /** Relevant lessons / patterns (memory kind=lesson|pattern). */
   memories: string[];
+  /** Words the user's 公约 forbid in what is written for this account: a reply that has one goes to the user. */
+  charterWords?: string[];
   examples: ReplyExample[];
   comment: { user: string; text: string; note?: string; isReplyToMe?: boolean };
 }
@@ -80,15 +82,23 @@ export function buildReplyPrompt(r: ReplyRequest): string {
   return lines.join("\n");
 }
 
-const CONTACT = /(微信|vx|v信|wx|qq|QQ|电话|手机号|加我|私我|\d{6,}|https?:\/\/|www\.)/i;
+/** Words a reply never carries: the page in 设置 → 边界 lists them from here (`boundaries.ts`). */
+export const CONTACT_WORDS = ["微信", "vx", "v信", "wx", "qq", "电话", "手机号", "加我", "私我"];
+/** A run of this many digits is a phone or a QQ number. */
+export const CONTACT_DIGITS = 6;
+/** A reply longer than this many characters goes to the owner to read. */
+export const REPLY_MAX = 120;
+const CONTACT = new RegExp(`(${CONTACT_WORDS.join("|")}|\\d{${CONTACT_DIGITS},}|https?:\\/\\/|www\\.)`, "i");
 
-/** Last line of defence on the model's text: never send contact info or links. */
-export function guard(a: ReplyAnswer): ReplyAnswer {
+/** Last line of defence on the model's text: never send contact info or links, nor a word the user's 公约 forbid. */
+export function guard(a: ReplyAnswer, charterWords: string[] = []): ReplyAnswer {
   if (a.action === "reply") {
     const t = (a.text ?? "").trim();
     if (!t) return { action: "skip", sensitive: null, text: null, reason: "模型没有给出回复" };
     if (CONTACT.test(t)) return { action: "ask", sensitive: "回复里出现了联系方式或链接", text: t, reason: a.reason };
-    if ([...t].length > 120) return { action: "ask", sensitive: "回复太长，需要本人看一下", text: t, reason: a.reason };
+    const banned = charterWords.find((w) => t.toLowerCase().includes(w.toLowerCase()));
+    if (banned) return { action: "ask", sensitive: `回复里有你的公约不让出现的词「${banned}」`, text: t, reason: a.reason };
+    if ([...t].length > REPLY_MAX) return { action: "ask", sensitive: "回复太长，需要本人看一下", text: t, reason: a.reason };
     return { ...a, text: t };
   }
   return a;
@@ -122,6 +132,6 @@ export async function reply(router: Router, req: ReplyRequest) {
     outputTokens: res.usage.outputTokens,
     cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens,
   };
-  const answer = guard(parseReply(res.text));
+  const answer = guard(parseReply(res.text), req.charterWords ?? []);
   return { ...answer, costCny: cost(route.price, usage), model: route.model, usage };
 }

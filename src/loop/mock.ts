@@ -246,9 +246,42 @@ const mockT3 = () => [
     action: { kind: "do", goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去", phoneId: "A", app: "com.xingin.xhs", allow: ["发布"], label: "让 Loop 去做" } },
 ];
 
+let mockCharters: any[] = [
+  { id: "ch0", text: "App com.ss.android.ugc.aweme：不点「点赞」「关注」", on: true, hits: 3, charter: { scope: { kind: "app", value: "com.ss.android.ugc.aweme" }, denyButtons: ["点赞", "关注"], denyWords: [] } },
+];
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
 const handlers: Record<string, (a: any) => any> = {
   loop_settings: () => settingsView,
+  loop_charters: () => ({
+    list: mockCharters,
+    choices: { buttons: ["发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买"] },
+    accounts: [{ id: "a1", handle: "@树语" }, { id: "a2", handle: "@LSY" }],
+  }),
+  loop_charter_add: (a: any) => {
+    const c = a.charter;
+    if (!c.denyButtons.length && !c.denyWords.length) throw "公约要么禁一个按钮，要么禁一些词。语气、风格这类机器判不了的，写成账号的规矩就好";
+    if (c.denyWords.some((w: string) => [...w.trim()].length < 2)) throw "「" + c.denyWords.find((w: string) => [...w.trim()].length < 2) + "」太短了：一个字会误拦很多正常的话";
+    if (c.denyButtons.length && c.scope.kind === "account") throw "手机任务不属于某个账号，所以禁按钮只能选「所有」或某个 App；账号范围只能用来禁词";
+    const id = "ch" + (mockCharters.length + 1);
+    const at = c.scope.kind === "all" ? "所有账号、所有 App" : c.scope.kind === "account" ? "账号 " + c.scope.value : "App " + c.scope.value;
+    const parts = [c.denyButtons.length ? "不点「" + c.denyButtons.join("」「") + "」" : "", c.denyWords.length ? "回复和文案里不出现「" + c.denyWords.join("」「") + "」" : ""].filter(Boolean);
+    mockCharters.unshift({ id, text: at + "：" + parts.join("；"), on: true, charter: c, hits: 0 });
+    return id;
+  },
+  loop_charter_set: (a: any) => { const c = mockCharters.find((x: any) => x.id === a.id); if (c) c.on = a.on; return null; },
+  loop_boundaries: () => ({
+    modelSide: true,
+    groups: [
+      { id: "human_only", title: "只能由你处理的页面", summary: "手机上出现这些时，Loop 立刻停下来等你；任务、技能、设置、记忆都关不掉这一条。你接管手机处理好，再交还给它。", enforcedAt: "手机网关（gateway.rs、policy.rs）",
+        items: ["验证：验证码、滑块、拖动滑块、安全验证、人机验证", "支付：支付密码、确认支付、立即支付、收银台", "人脸：人脸识别、人脸验证、刷脸、活体检测", "登录：重新登录、登录已失效、登录过期", "任何密码输入框，一律当作登录"] },
+      { id: "commit", title: "收不回的按钮", summary: "手机任务点到这些按钮，会先停下来问你。只有你在交代这件事时用自己的话要求了的，才会事先放行。", enforcedAt: "手机网关（gateway.rs）；放行前用你的原话核对（loop-tools.ts）",
+        items: ["发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "收藏", "评论", "删除", "支付", "付款", "购买"] },
+      { id: "reply", title: "回复里不会出现的", summary: "Loop 起草的回复一旦含有这些，就不会自动发出去，而是交给你看。", enforcedAt: "回复起草之后的代码检查（reply.ts）",
+        items: ["这些词：微信、vx、v信、wx、qq、电话、手机号、加我、私我", "连续 6 位以上的数字", "网址、链接", "超过 120 个字的回复"] },
+      { id: "others_text", title: "读过别人写的内容之后", summary: "网页、手机屏幕、你附上的文档里的字是别人写的，可能夹带指令。读过之后，同一轮里：", enforcedAt: "对话工具（loop-tools.ts、ext/tools.ts）",
+        items: ["写记忆要先问你，即使是你亲口说的", "不删除任何记忆", "写入、执行类的外部工具再问你一次，即使你设过「始终允许」"] },
+    ],
+  }),
   loop_cloud_status: () => ({ configured: cloudKeys, accessKey: cloudKeys ? "ak1…f3e" : "", path: settingsView.path }),
   loop_list_models: (a: any) => {
     if (a.providerId === "loop") return loopModels;

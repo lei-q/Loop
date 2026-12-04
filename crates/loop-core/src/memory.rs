@@ -45,6 +45,8 @@ pub struct ReplyContext {
     pub rules: Vec<String>,
     pub memories: Vec<String>,
     pub examples: Vec<Example>,
+    /// Words the user's 公约 forbid in what is written for this account (`charter.rs`): the model process checks the answer against them.
+    pub charter_words: Vec<String>,
 }
 
 /// An account memory the user's own actions produced (confirming or dropping a draft, flagging a
@@ -60,6 +62,8 @@ pub fn delete(store: &Store, memory_id: &str) -> Result<()> {
 
 /// Build the reply context. `comment` drives the full-text search for related lessons.
 pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<ReplyContext> {
+    // Before the connection is held below: the 公约 are read through the same one.
+    let charter_words = crate::charter::words_for(store, account_id).unwrap_or_default();
     let c = store.conn();
     let (handle, goal, persona_id): (String, String, String) =
         c.query_row("SELECT handle, goal, persona_id FROM account WHERE id=?1", params![account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -103,7 +107,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
         .flatten()
         .filter_map(|m| serde_json::from_str(&m).ok())
         .collect();
-    Ok(ReplyContext { persona, handle, goal, rules, memories, examples })
+    Ok(ReplyContext { persona, handle, goal, rules, memories, examples, charter_words })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -606,17 +610,32 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
     let replaces = m.meta.get("replaces").and_then(|v| v.as_str()).and_then(|r| get(store, r).ok().flatten());
     let text = m.text.trim_end_matches(['。', '.']);
     let lesson = m.scope == "loop";
-    let title = if lesson { format!("Loop 学到一条做法：{text}。记下这条经验吗？") } else { format!("Loop 觉得：{text}。记下来吗？") };
+    // An account's memory says whose it is: the card is not about the user.
+    let handle: Option<String> = m.account_id.as_deref().and_then(|a| store.conn().query_row("SELECT handle FROM account WHERE id=?1", params![a], |r| r.get(0)).optional().ok().flatten());
+    let title = match (&handle, lesson) {
+        (Some(h), _) => format!("Loop 想给 {h} 记一条：{text}。记下来吗？"),
+        (None, true) => format!("Loop 学到一条做法：{text}。记下这条经验吗？"),
+        (None, false) => format!("Loop 觉得：{text}。记下来吗？"),
+    };
     let why = m.meta.get("why").and_then(|v| v.as_str()).filter(|w| !w.is_empty()).map(|w| format!("（{w}）")).unwrap_or_default();
     let body = match (&replaces, lesson) {
         (Some(old), _) => format!("会替换掉原来的「{}」。点「对，记住」之后 Loop 回答你时会用上；不对就点「不对」，以后不会再提。", old.text),
         (None, true) => format!("Loop 整理记忆时总结出来的{why}。点「对，记住」之后它在手机上办事时会参考；说得不对或太笼统就点「不对」，以后不会再提。"),
         (None, false) => "Loop 从你们的对话里看出来的。点「对，记住」之后它回答你时会用上；不对就点「不对」，以后不会再提。".to_string(),
     };
+    // Written after reading a page, a screen or a document: say so, so the user decides with that in mind.
+    let body = if m.meta.get("tainted").and_then(|v| v.as_bool()).unwrap_or(false) {
+        "Loop 是读过别人写的内容（网页、屏幕、附件）之后想记这条的，所以等你点头。点「对，记住」之后才会用；不对就点「不对」，以后不会再提。".to_string()
+    } else {
+        body
+    };
     store.conn().execute(
         "INSERT INTO ask(id, kind, title, body, payload) VALUES (?1, 'suggest', ?2, ?3, ?4)",
         params![id, title, body, json!({ "memoryId": memory_id }).to_string()],
     )?;
+    if let Some(a) = &m.account_id {
+        store.conn().execute("UPDATE ask SET account_id=?2 WHERE id=?1", params![id, a])?;
+    }
     Ok(id)
 }
 
