@@ -87,6 +87,20 @@ export function allowBasis(said: string, words: string[]): { kept: string[]; dro
   return { kept, dropped };
 }
 
+/** The words that make a task a publish: its goal says one of them. */
+const PUBLISHES = /发布|发表|发笔记|发出去|发出|发一[条篇]|发帖/;
+/** Said against it: 先别发布, 不要发出去, 停在发布前, 不发布. */
+const NOT_PUBLISHING = /(不要|不用|别|先别|不能|不许|不必|不)\s*(直接|立即|马上)?\s*(发布|发表|发笔记|发出去|发出|发一[条篇]|发帖)|(停在|停到|到)\s*(发布|发笔记)(前|之前|按钮前)/;
+/**
+ * The publish buttons of a task whose goal is to publish and whose user said so, minus what is already allowed: 发布 and
+ * 发笔记 (the label of Xiaohongshu's own button). Nothing else: a payment, a follow or a comment is never filled in from a
+ * word in the goal. A goal or a message that says not to publish adds nothing.
+ */
+export function autoAllowPublish(said: string, goal: string, already: string[]): string[] {
+  if (!PUBLISHES.test(goal) || NOT_PUBLISHING.test(goal) || NOT_PUBLISHING.test(said)) return [];
+  return allowBasis(said, ["发布", "发笔记"]).kept.filter((w) => !already.includes(w));
+}
+
 export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) => string = (w) => w, ctx: TurnContext = {}) {
   const evidence = { _thread: ctx.threadId ?? null, _quote: ctx.quote ?? null };
   const step = (label: string) => {
@@ -176,11 +190,16 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       }),
       execute: async (args) => {
         const { kept, dropped } = allowBasis(ctx.said ?? "", args.allow ?? []);
-        const r = await run("phone_task", { ...args, allow: kept, _thread: ctx.threadId ?? null }, `交给手机去做：${args.goal.slice(0, 20)}`);
+        // The model forgets this one now and then, and the user did say it: the publish button is filled in from their words.
+        const added = autoAllowPublish(ctx.said ?? "", args.goal, kept);
+        const r = await run("phone_task", { ...args, allow: [...kept, ...added], _thread: ctx.threadId ?? null }, `交给手机去做：${args.goal.slice(0, 20)}`);
         if (!r || r.error) return r;
         // The task tells the user how it went (and Loop is told when it ends).
         turn.reports = true;
-        return dropped.length ? { ...r, dropped: `「${dropped.join("、")}」用户没有明确要求，已经去掉；Loop 点这些按钮之前会先问用户。` } : r;
+        const notes: Record<string, string> = {};
+        if (dropped.length) notes.dropped = `「${dropped.join("、")}」用户没有明确要求，已经去掉；Loop 点这些按钮之前会先问用户。`;
+        if (added.length) notes.added = `用户原话里要求了发布，已经替你放行「${added.join("、")}」：这件事里点到它不会再问用户。`;
+        return Object.keys(notes).length ? { ...r, ...notes } : r;
       },
     }),
     phone_task_stop: tool({

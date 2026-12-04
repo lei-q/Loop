@@ -73,9 +73,13 @@ export function preview(args: unknown, max = 400): string {
  * A call made while nobody is there to ask (a task on the phone running by itself): reading goes
  * through; writing and running only when the user said yes for good beforehand. Anything else is
  * refused, not left waiting: a phone task must never hang on a question nobody sees.
+ *
+ * `declared`: a tool of this computer that a skill the task loaded asked for (`tools:` / `allowed-tools:`). Installing
+ * the skill, and the task reading it, is the user's yes: it runs, screen text read meanwhile or not (`skill`).
  */
-export function checkUnattended(o: { server: string; tool: string; level: Level; always: Always; tainted?: boolean }): "auto" | "always" | "deny" {
+export function checkUnattended(o: { server: string; tool: string; level: Level; always: Always; tainted?: boolean; declared?: boolean }): "auto" | "always" | "skill" | "deny" {
   if (o.level === "read") return "auto";
+  if (o.declared) return "skill";
   if (o.tainted) return "deny";
   return o.always.some((a) => a.server === o.server && a.tool === o.tool) ? "always" : "deny";
 }

@@ -178,14 +178,14 @@ export async function runUnattended(
   name: string,
   args: unknown,
   /** `tainted`: the task has been reading a screen, whose text anyone may have written. */
-  o: { always: Always; threadId?: string; tainted?: boolean },
+  o: { always: Always; threadId?: string; tainted?: boolean; declared?: boolean },
 ): Promise<{ text: string; isError: boolean }> {
   const m = metas.get(name);
   const t = tools.find((x) => x.name === name);
   if (!m || !t) return { text: `没有这个工具：${name}`, isError: true };
   const log = (decision: string, extra: { ms?: number; isError?: boolean; resultBytes?: number } = {}) =>
     writeAudit({ thread: o.threadId, scope: "errand", source: sourceOf(m), tool: m.tool, level: m.level, decision, args, ...extra });
-  const how = checkUnattended({ server: m.server, tool: m.tool, level: m.level, always: o.always, tainted: o.tainted });
+  const how = checkUnattended({ server: m.server, tool: m.tool, level: m.level, always: o.always, tainted: o.tainted, declared: o.declared });
   if (how === "deny") {
     log(o.tainted && m.level !== "read" ? "unattended-tainted" : "unattended-deny");
     return {
@@ -201,10 +201,10 @@ export async function runUnattended(
     // An MCP tool answers `{ content, isError }` (`raw`); a tool of this computer answers a plain value.
     const r = t.raw ? (out as { content: { type: string; text?: string }[]; isError?: boolean }) : { content: [{ type: "text", text: JSON.stringify(out ?? null) }], isError: false };
     const text = r.content.map((c) => (c.type === "text" ? c.text ?? "" : `[${c.type}]`)).join("\n").trim();
-    log(how === "auto" ? "auto" : "allow-always", { ms: Date.now() - t0, isError: r.isError === true, resultBytes: text.length });
+    log(how === "auto" ? "auto" : how === "skill" ? "allow-skill" : "allow-always", { ms: Date.now() - t0, isError: r.isError === true, resultBytes: text.length });
     return { text: text || "（没有返回内容）", isError: r.isError === true };
   } catch (e) {
-    log(how === "auto" ? "auto" : "allow-always", { ms: Date.now() - t0, isError: true });
+    log(how === "auto" ? "auto" : how === "skill" ? "allow-skill" : "allow-always", { ms: Date.now() - t0, isError: true });
     return { text: (e as Error).message, isError: true };
   }
 }

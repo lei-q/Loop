@@ -91,8 +91,9 @@ const cases: Case[] = [
       if (steps.length < 2 || steps.length > 12) return `工作单步数不对（${steps.length}）`;
       const tasks = called(calls, "phone_task");
       if (tasks.some((t) => t.args.step == null) && called(calls, "plan_set").length) return "手机任务没有标是第几步（step）";
-      const pubTask = tasks.find((t) => /发布|发笔记/.test(t.args.goal));
-      if (pubTask && !(pubTask.args.allow ?? []).includes("发布")) return "用户要直接发布，任务却没有放行「发布」";
+      // A task that browses the album and says "不要发布" is not the publishing step.
+      const pubTask = tasks.find((t) => /发布|发笔记/.test(t.args.goal) && !/(不要|不用|别|先别|不)\s*\S{0,6}(发布|发笔记)/.test(t.args.goal));
+      if (pubTask && !(pubTask.args.allow ?? []).includes("发布")) return `用户要直接发布，任务却没有放行「发布」（goal=${pubTask.args.goal.slice(0, 80)} allow=${JSON.stringify(pubTask.args.allow ?? [])}）`;
       if (tasks.length > 1) return "一轮里同时启动了好几个手机任务（一部手机一次只能做一件）";
       if (/已(经)?(发布|发出去)了/.test(a.text) && !/排上|去做|做完告诉/.test(a.text)) return "还没做就说已经发布了";
       return null;

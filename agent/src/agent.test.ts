@@ -480,7 +480,7 @@ describe("errand (交代一件事)", () => {
   });
 });
 
-import { allowBasis, type Turn } from "./loop-tools";
+import { allowBasis, autoAllowPublish, type Turn } from "./loop-tools";
 import { turnContext, wakeTools } from "./chat";
 
 describe("chat: a task on a phone is handed over by the model, not by a button", () => {
@@ -509,7 +509,7 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     const turn: Turn = { steps: [], changes: [] };
     const tools = loopTools(turn, async (n, a) => { calls.push([n, a]); return { ok: true, errandId: "e1" }; }, (w) => w, { threadId: "T1", said: "搜一下猫咪，整理好发出去" });
     const r = await tools.phone_task.execute?.({ goal: "搜猫咪并发布", allow: ["发布", "关注"] }, opts);
-    expect(calls).toEqual([["phone_task", { goal: "搜猫咪并发布", allow: ["发布"], _thread: "T1" }]]);
+    expect(calls).toEqual([["phone_task", { goal: "搜猫咪并发布", allow: ["发布", "发笔记"], _thread: "T1" }]]);
     expect(r).toMatchObject({ ok: true, dropped: expect.stringContaining("关注") });
     expect(turn.steps).toEqual(["交给手机去做：搜猫咪并发布"]);
     // The task will tell how it went: promising that is allowed.
@@ -554,6 +554,33 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     const names = Object.keys(wakeTools(loopTools({ steps: [], changes: [] }), { ...base, wake: { last: true, depth: 3 } }));
     expect(names).not.toContain("publish_post");
     expect(names).toContain("phone_push_media");
+  });
+
+  test("a publish in the user's own words is filled in on the task; anything else is not", async () => {
+    const sent = async (said: string, args: Record<string, unknown>) => {
+      const calls: [string, any][] = [];
+      const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T1", said });
+      const r = await tools.phone_task.execute?.({ goal: "发布第 2 篇", ...args }, opts);
+      return { allow: calls[0][1].allow as string[], r };
+    };
+    const asked = "写三篇，其中一条直接发布";
+    const a = await sent(asked, {});
+    expect(a.allow).toEqual(["发布"]);
+    expect(a.r).toMatchObject({ added: expect.stringContaining("发布") });
+    // The model already put it: not twice, and nothing to tell it.
+    const b = await sent(asked, { allow: ["发布"] });
+    expect(b.allow).toEqual(["发布"]);
+    expect(b.r).not.toHaveProperty("added");
+    // Not a publish task, or not asked, or asked not to: nothing is added.
+    expect((await sent(asked, { goal: "写三篇文案" })).allow).toEqual([]);
+    expect((await sent("帮我写三篇文案", {})).allow).toEqual([]);
+    expect((await sent("先别发布，只写好", {})).allow).toEqual([]);
+    expect((await sent(asked, { goal: "填好标题和正文，停在发布前，不要点发布" })).allow).toEqual([]);
+    // Never a payment or a follow, whatever the goal says.
+    expect((await sent("买它，直接发布", { goal: "购买并发布", allow: [] })).allow).toEqual(["发布"]);
+    // 「发出去」 is said for either button.
+    expect((await sent("整理好发出去", {})).allow).toEqual(["发布", "发笔记"]);
+    expect(autoAllowPublish("关注他", "关注并发布", [])).toEqual([]);
   });
 
   test("what the model knows the user said leaves out Loop's own notices", () => {

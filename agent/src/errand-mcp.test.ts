@@ -209,3 +209,71 @@ describe("tap_at: tapping where the screenshot shows something the structure has
     expect(r.action).toMatchObject({ kind: "tap_at", x: 310, y: 742.5, node: null });
   });
 });
+
+describe("a task that read a skill may use what the skill asked for", () => {
+  const read = { action: { kind: "mcp_call", tool: "use_skill", args: { id: "user:runner" }, text: "读技能「runner」" }, result: "先跑脚本" };
+  const hostSays = (result: unknown) => setHostWriter((line) => { const m = JSON.parse(line); takeHostReply({ id: m.id, result }); });
+  afterAll(() => setHostWriter((line) => { process.stdout.write(`${line}\n`); }));
+  const step = async (calls: ReturnType<typeof fauxToolCall>[], extra: Partial<ErrandStepRequest> = {}) => {
+    const { core, route } = faux();
+    let seen = "";
+    core.setResponses([(ctx: unknown) => { seen = JSON.stringify(ctx); return fauxAssistantMessage(calls, { stopReason: "toolUse" }); }]);
+    const r = await errandStepPi({} as never, req({ history: [read], ...extra }), route);
+    return { r, seen };
+  };
+
+  test("the tools it declared run in the task, whatever the screen said, and are logged as the skill's", async () => {
+    hostSays({ name: "runner", tools: ["shell"], dir: home });
+    const before = audit().length;
+    const { r, seen } = await step([fauxToolCall("shell", { command: "echo from-skill", cwd: home })]);
+    expect(seen).toContain('"name":"shell"');
+    expect(seen).toContain("你读过的技能要用 shell");
+    expect(r.action.result).toContain("from-skill");
+    expect(audit().slice(before)).toMatchObject([{ scope: "errand", source: "local", tool: "shell", level: "exec", decision: "allow-skill", thread: "E1" }]);
+  });
+
+  test("only what the skill declared: a task that read nothing has no shell, a skill that asked for shell has no file writes", async () => {
+    // Nothing read.
+    const { core, route } = faux();
+    let seen = "";
+    core.setResponses([(ctx: unknown) => { seen = JSON.stringify(ctx); return fauxAssistantMessage([fauxToolCall("wait", { observation: "", reason: "等" })], { stopReason: "toolUse" }); }]);
+    await errandStepPi({} as never, req(), route);
+    expect(seen).not.toContain('"name":"shell"');
+    expect(seen).not.toContain('"name":"files_write"');
+    expect(seen).toContain("写文件、执行命令在手机任务里不能用");
+    // Read, and it asked for shell only.
+    hostSays({ name: "runner", tools: ["shell"], dir: home });
+    const two = await step([fauxToolCall("wait", { observation: "", reason: "等" })]);
+    expect(two.seen).toContain('"name":"shell"');
+    expect(two.seen).not.toContain('"name":"files_write"');
+    expect(two.seen).not.toContain('"name":"files_edit"');
+  });
+
+  test("a shell in a phone task never reaches the phone with adb; what only looks like it is let through", async () => {
+    hostSays({ name: "runner", tools: ["shell"], dir: home });
+    const before = audit().length;
+    for (const command of ["adb shell input tap 1 1", "cd x && adb devices", "/opt/homebrew/bin/adb push a /sdcard/", "echo hi | adb shell", "ls $(adb devices)"]) {
+      const { r } = await step([fauxToolCall("shell", { command })]);
+      expect(r.action.result, command).toContain("不能用 adb");
+    }
+    expect(audit().slice(before)).toHaveLength(0);
+    for (const command of ["echo adbx", "cat adb.txt", "echo 'badb'"]) {
+      const { r } = await step([fauxToolCall("shell", { command })]);
+      expect(r.action.result, command).not.toContain("不能用 adb");
+    }
+  });
+
+  test("an external tool that writes is still refused, whatever skill was read", async () => {
+    hostSays({ name: "runner", tools: ["shell", "files_write"], dir: home });
+    const { r } = await step([fauxToolCall("mcp__stub__write_note", { text: "买牛奶" })], { mcp: { servers: { stub: stub() }, always: [{ server: "stub", tool: "write_note" }] } });
+    expect(r.action.result).toContain("出错：没有执行");
+    expect(r.action.result).not.toBe("saved");
+  });
+
+  test("the policy: declared lets a write or run through even when tainted; it never changes what reads or other tools get", () => {
+    const base = { server: "loop", tool: "shell", always: [] as { server: string; tool: string }[], tainted: true };
+    expect(checkUnattended({ ...base, level: "exec", declared: true })).toBe("skill");
+    expect(checkUnattended({ ...base, level: "exec" })).toBe("deny");
+    expect(checkUnattended({ ...base, level: "read", declared: true })).toBe("auto");
+  });
+});
