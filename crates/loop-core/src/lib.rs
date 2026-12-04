@@ -27,6 +27,7 @@ pub mod policy;
 pub mod repair;
 pub mod popups;
 pub mod publish;
+pub mod plan;
 pub mod runlog;
 pub mod runtime;
 pub mod schedule;

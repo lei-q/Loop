@@ -130,6 +130,17 @@ pub fn errands_impl(state: &AppState, thread_id: String) -> R<Vec<Errand>> {
     errand::in_thread(&state.engine.store, &thread_id).map_err(e)
 }
 
+/// The 工作单 of a thread (what a bigger job was broken into, and how far it is).
+#[tauri::command]
+pub fn loop_thread_plan(state: State<'_, AppState>, thread_id: String) -> R<Vec<loop_core::plan::Step>> {
+    thread_plan_impl(&state, thread_id)
+}
+
+/// `loop_thread_plan` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn thread_plan_impl(state: &AppState, thread_id: String) -> R<Vec<loop_core::plan::Step>> {
+    loop_core::plan::get(&state.engine.store, &thread_id).map_err(e)
+}
+
 /// The user's answer to what the errand asked (a button, or a message in its thread). Shown in
 /// the thread as the user's message.
 #[tauri::command]

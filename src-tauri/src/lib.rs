@@ -202,6 +202,7 @@ pub fn run() {
             commands::run_skill,
             errand_cmds::loop_errand_start,
             errand_cmds::loop_errands,
+            errand_cmds::loop_thread_plan,
             errand_cmds::loop_errand_answer,
             errand_cmds::loop_errand_continue,
             errand_cmds::loop_errand_stop,

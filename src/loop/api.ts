@@ -73,6 +73,9 @@ export interface ChatAction {
   /** skill_run: a run started from 对话 with run_skill, telling how it went */
   runId?: string;
 }
+/** One step of a topic's 工作单 (what a bigger job was broken into); `status`: todo | doing | done | failed | skipped. */
+export interface PlanStep { seq: number; text: string; status: "todo" | "doing" | "done" | "failed" | "skipped"; note: string; errandId: string | null }
+
 /** 交代一件事 being done on a phone (loop-core errand.rs). */
 export interface Errand {
   id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null; allow: string[];
@@ -271,6 +274,7 @@ export const loop = {
   importScan: () => invoke<ClaudeScan>("loop_import_scan"),
   importCommit: (picks: { kind: ImportKind; id: string }[]) => invoke<{ done: string[]; failed: { kind: string; id: string; error: string }[] }>("loop_import_commit", { picks }),
   errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
+  threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
   errandContinue: (id: string) => invoke("loop_errand_continue", { id }),

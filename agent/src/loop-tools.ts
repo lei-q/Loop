@@ -172,6 +172,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         app: z.string().optional().describe("从哪个 App 开始（包名，小红书是 com.xingin.xhs），不确定就不填"),
         allow: z.array(z.string()).optional().describe("用户原话里明确要它点的收不回的按钮（发布、发送、关注、点赞……）。用户没明说的不要放：放了就等于替用户决定"),
         brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),
+        step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机上的助手会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
       }),
       execute: async (args) => {
         const { kept, dropped } = allowBasis(ctx.said ?? "", args.allow ?? []);
@@ -186,6 +187,20 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       description: "让这个话题里一件正在做的手机任务停下（id 是 phone_task 返回的 errandId）。用户说「停」「算了」「别做了」时用。",
       inputSchema: z.object({ id: z.string() }),
       execute: (args) => run("phone_task_stop", { ...args, _thread: ctx.threadId ?? null }, "让手机任务停下"),
+    }),
+    plan_set: tool({
+      description:
+        "给这个话题写（或重写）工作单：把一件要好几步才能办完的事拆成按顺序的几步，一步一句话（最多 12 步）。工作单会记在这个话题里，之后每一轮你都能看到做到哪了，不用靠翻聊天记录。" +
+        "步骤没变的会保留它的进度，所以中途改写不会忘了已经办完的。一件一两步就能办完的事不用写。",
+      inputSchema: z.object({ steps: z.array(z.string()).describe("按顺序的步骤，每步一句话，写清做什么、用什么（例如「用相册里最新的 3 张图写 3 篇文案」「发布第 2 篇」）") }),
+      execute: (args) => run("plan_set", { ...args, _thread: ctx.threadId ?? null }, `列工作单（${args.steps.length} 步）`),
+    }),
+    plan_update: tool({
+      description:
+        "标一步的进度：status 是 todo（待做）、doing（进行中）、done（办完了）、failed（没办成）、skipped（不做了）；note 记这一步的结果或原因（例如写好的标题、读到的数据、失败的原因），后面的步骤和你下一轮都会看到。" +
+        "用 phone_task 办的那一步，任务结束时会自己标好，不用再标。",
+      inputSchema: z.object({ step: z.number().int().describe("第几步，从 1 数"), status: z.enum(["todo", "doing", "done", "failed", "skipped"]), note: z.string().optional() }),
+      execute: (args) => run("plan_update", { ...args, _thread: ctx.threadId ?? null }, `第 ${args.step} 步：${args.status}`),
     }),
     phone_push_media: tool({
       description:

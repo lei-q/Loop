@@ -462,6 +462,20 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .steps-1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .steps-l { display: grid; gap: 1px; }
 .steps-ic, .steps-car { flex: none; }
+/* 工作单: the steps of a bigger job, folded to one line above the messages. */
+.plan { margin: 0 32px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); font-size: 12.5px; }
+.plan-h { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--fg2); }
+.plan-h .plan-n { flex: none; color: var(--fg3); font-family: var(--mono); }
+.plan-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.plan-bar i { display: block; height: 100%; background: var(--mint); }
+.plan-l { display: grid; gap: 3px; padding: 8px 2px 2px; }
+.plan-s { display: flex; gap: 8px; line-height: 1.6; color: var(--fg2); }
+.plan-s .plan-m { flex: none; width: 14px; text-align: center; color: var(--fg3); }
+.plan-s.done .plan-m { color: var(--mint); }
+.plan-s.doing .plan-m { color: var(--orange); }
+.plan-s.failed .plan-m { color: var(--red); }
+.plan-s.skipped { opacity: .55; text-decoration: line-through; }
+.plan-s .plan-note { color: var(--fg3); }
 .chg { display: grid; gap: 6px; margin-top: 8px; }
 .chg-it { border: 1px solid color-mix(in srgb, var(--mint) 30%, var(--line)); border-radius: 10px; padding: 6px 8px 6px 10px; background: color-mix(in srgb, var(--mint) 6%, transparent); }
 .chg-it.undone { border-color: var(--line); background: none; opacity: .75; }

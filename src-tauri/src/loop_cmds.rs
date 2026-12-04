@@ -851,6 +851,8 @@ pub(crate) fn chat_request(
     Ok(json!({
         "messages": history, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
+        // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
+        "plan": loop_core::plan::text(s, tid).unwrap_or_default(),
         // The page shows the answer as it is written (loop://chat-delta).
         "streamKey": stream_key,
         // Every chat skill by name and when to use it: the model loads one with use_skill.

@@ -125,6 +125,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_chat", Allow, |h, a { thread_id: String, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking).await),
         cmd!("loop_chat_inflight", Allow, |h, a { thread_id: String }| c::chat_inflight_impl(&h, a.thread_id)),
         cmd!("loop_errands", Allow, |h, a { thread_id: String }| errand::errands_impl(&h, a.thread_id)),
+        cmd!("loop_thread_plan", Allow, |h, a { thread_id: String }| errand::thread_plan_impl(&h, a.thread_id)),
         cmd!("loop_errand_start", Allow, |h, a { message_id: String }| errand::errand_start_impl(&h, a.message_id)),
         cmd!("loop_errand_answer", Allow, |h, a { id: String, text: String }| errand::errand_answer_impl(&h, a.id, a.text)),
         cmd!("loop_errand_continue", Allow, |h, a { id: String }| errand::errand_continue_impl(&h, a.id)),
@@ -436,7 +437,7 @@ mod tests {
 
     #[test]
     fn chat_and_errand_commands_are_registered() {
-        for n in ["loop_chat", "loop_chat_inflight", "loop_errands", "loop_errand_start", "loop_errand_answer", "loop_errand_continue", "loop_errand_stop", "loop_errand_save_skill"] {
+        for n in ["loop_chat", "loop_chat_inflight", "loop_errands", "loop_thread_plan", "loop_errand_start", "loop_errand_answer", "loop_errand_continue", "loop_errand_stop", "loop_errand_save_skill"] {
             assert_eq!(level(n), Remote::Allow, "{n}");
         }
         // 「始终允许」 is for good: a phone confirms it.

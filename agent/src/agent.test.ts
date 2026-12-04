@@ -586,6 +586,25 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     const r: ChatRequest = { ...base, messages: [{ role: "user", text: "（系统通知，不是用户说的话）任务结束：回评论做完了" }], wake: { last: false, depth: 1 }, skills: [{ id: "xhs.reply_comments", title: "回评论" }] };
     expect(ensureAction({ text: "好的", action: null, title: null }, r).action).toBeNull();
   });
+
+  test("the topic's 工作单 is in the facts of every turn, and the plan tools and a step on a task carry the topic", async () => {
+    const plan = "1. [已完成] 写三篇文案：标题「海边」\n2. [进行中] 发布第 2 篇\n3. [待做] 复盘";
+    const lines = contextLines({ ...base, plan }).join("\n");
+    expect(lines).toContain("这个话题的工作单");
+    expect(lines).toContain("2. [进行中] 发布第 2 篇");
+    expect(contextLines({ ...base, plan: "  " }).join("\n")).not.toContain("工作单");
+    expect(contextLines(base).join("\n")).not.toContain("工作单");
+    const calls: [string, any][] = [];
+    const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T3", said: "写三篇，发布一条" });
+    await tools.plan_set.execute?.({ steps: ["写三篇文案", "发布第 2 篇"] }, opts);
+    await tools.plan_update.execute?.({ step: 1, status: "done", note: "标题「海边」" }, opts);
+    await tools.phone_task.execute?.({ goal: "发布第 2 篇", step: 2, allow: ["发布"] }, opts);
+    expect(calls).toEqual([
+      ["plan_set", { steps: ["写三篇文案", "发布第 2 篇"], _thread: "T3" }],
+      ["plan_update", { step: 1, status: "done", note: "标题「海边」", _thread: "T3" }],
+      ["phone_task", { goal: "发布第 2 篇", step: 2, allow: ["发布"], _thread: "T3" }],
+    ]);
+  });
 });
 
 describe("chat: a loosely written action still becomes a button", () => {

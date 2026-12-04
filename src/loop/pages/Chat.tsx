@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { ago, AiSkill, ChatAction, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { ago, AiSkill, ChatAction, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
@@ -45,6 +45,12 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
       reload(sel);
     });
   }, [sel, tick]);
+  // The 工作单 of this thread: read again when its tasks move and when the thread reloads (a turn ended).
+  const [plan, setPlan] = useState<PlanStep[]>([]);
+  useEffect(() => {
+    if (!sel || sel === TODAY) { setPlan([]); return; }
+    loop.threadPlan(sel).then(setPlan).catch(() => setPlan([]));
+  }, [sel, tick, msgs.length, errands]);
   useEffect(() => { setChatVisible(true); if (sel && sel !== TODAY) reload(sel); return () => setChatVisible(false); }, []);
   // A skill run started from this topic tells it how it went (the engine reports a change).
   useEffect(() => { if (sel && sel !== TODAY && tick) reload(sel); }, [tick]);
@@ -138,6 +144,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           </div>
           <div className="m">和 Loop · {sel === TODAY ? "每天早上的简报，说一句话就能交代事情" : cur ? `开始于 ${ago(cur.createdAt)}` : "说清楚想要的结果"}</div>
         </div>
+        {plan.length > 0 && <PlanBar plan={plan} />}
         <div className="msgs" ref={box}>
           {sel === TODAY && waiting.length === 0 && <TodayBrief ctx={ctx} data={data} />}
           {msgs.map((m) => (
@@ -236,6 +243,35 @@ function Mentioned({ text, names }: { text: string; names: string[] }) {
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const parts = text.split(new RegExp(`(${ns.map(esc).join("|")})`, "g"));
   return <>{parts.map((p, i) => (ns.includes(p) ? <span key={i} className="at">{p}</span> : p))}</>;
+}
+
+/** The 工作单 as one line (how far it is), opened to every step and what each came to. */
+function PlanBar({ plan }: { plan: PlanStep[] }) {
+  const [open, setOpen] = useState(false);
+  const done = plan.filter((s) => s.status === "done" || s.status === "skipped").length;
+  const cur = plan.find((s) => s.status === "doing") ?? plan.find((s) => s.status === "todo");
+  const mark = { done: "✓", doing: "▶", failed: "✕", skipped: "–", todo: "○" } as const;
+  return (
+    <div className="plan">
+      <div className="plan-h" onClick={() => setOpen(!open)} title={open ? "收起" : "展开"}>
+        <span>工作单</span>
+        <span className="plan-n">{done}/{plan.length}</span>
+        <span className="plan-bar"><i style={{ width: `${(done / plan.length) * 100}%` }} /></span>
+        <span className="dim" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "50%" }}>{done === plan.length ? "都办完了" : cur ? `${cur.status === "doing" ? "正在做" : "下一步"}：${cur.text}` : "有一步没办成"}</span>
+        <span>{open ? "⌃" : "⌄"}</span>
+      </div>
+      {open && (
+        <div className="plan-l">
+          {plan.map((s) => (
+            <div key={s.seq} className={`plan-s ${s.status}`}>
+              <span className="plan-m">{mark[s.status]}</span>
+              <span>{s.text}{s.note && <span className="plan-note"> · {s.note}</span>}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** What Loop looked up on the way to the answer (its tool calls), folded to one line. */

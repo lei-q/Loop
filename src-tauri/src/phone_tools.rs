@@ -156,8 +156,20 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false).into_iter().map(|k| (k.id, k.name, k.description)).collect();
     // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
     let flows: Vec<(String, String, String)> = loop_core::spaces::skills(&h.store, &h.skills, "ops").unwrap_or_default().into_iter().map(|k| (k.id, k.title, k.about)).collect();
-    let brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, &skills, &flows);
+    let mut brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, &skills, &flows);
+    // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
+    let step = args.get("step").and_then(Value::as_i64);
+    if let Some(seq) = step {
+        let extra = loop_core::plan::brief_for(&h.store, thread, seq)?;
+        if extra.is_empty() {
+            bail!("工作单里没有第 {seq} 步：先用 plan_set 写一份，或者不填 step");
+        }
+        brief = format!("{extra}\n{brief}");
+    }
     let id = errand::create_from_chat(&h.store, thread, &p.id, goal, arg(args, "app"), &allow, &brief)?;
+    if let Some(seq) = step {
+        loop_core::plan::attach_errand(&h.store, thread, seq, &id)?;
+    }
     mine.push(id.clone());
     Ok(json!({
         "ok": true,

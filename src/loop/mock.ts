@@ -301,6 +301,11 @@ const handlers: Record<string, (a: any) => any> = {
     { accountId: "a2", at: at(19, 30) + 86400000, kind: "read_stats", title: "读数据", status: "planned", phoneId: "B" } ],
   loop_threads: () => mockThreads,
   loop_errands: (a: any) => mockErrands.filter((e) => e.threadId === a.threadId),
+  loop_thread_plan: (a: any) => (a.threadId === "t3" ? [
+    { seq: 1, text: "用相册最新的图写 3 篇文案", status: "done", note: "标题「海边看云」等 3 篇", errandId: null },
+    { seq: 2, text: "发布第 1 篇", status: "doing", note: "", errandId: "e1" },
+    { seq: 3, text: "明天复盘数据", status: "todo", note: "", errandId: null },
+  ] : []),
   loop_errand_start: (a: any) => { const id = `err${mockErrands.length + 1}`; mockErrands.push({ ...mockErrands[0], id, messageId: a.messageId, status: "running", steps: ["打开小红书"], question: null, allow: ["发布"], costCny: 0.01, goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去" }); return id; },
   loop_errand_answer: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
   loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
