@@ -129,3 +129,27 @@ fn set_device_media_updates_the_queued_run_without_deadlock() {
     let cp: String = s.conn().query_row("SELECT checkpoint FROM run WHERE id=?1", [&sch.run_id], |r| r.get(0)).unwrap();
     assert!(cp.contains("001.jpg"));
 }
+
+#[test]
+fn a_post_from_chat_is_a_draft_that_waits_and_its_limits_are_checked_before_anything_is_stored() {
+    let (s, f) = store();
+    let count = |sql: &str| -> i64 { s.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    let post = post_from_chat(&s, "a1", &[f.clone()], "周末", "周末去公园", "阳光很好").unwrap();
+    assert_eq!(get(&s, &post.content_id).unwrap().status, "draft");
+    assert_eq!(count("SELECT count(*) FROM draft WHERE status='pending' AND kind='caption'"), 1);
+    assert_eq!(count("SELECT count(*) FROM run WHERE skill_id='xhs.publish'"), 0, "nothing is queued until it is confirmed");
+    // Confirmed (what the 对话 does when the user's words said publish): queued with the post.
+    let sch = confirm(&s, &post.draft_id, None, None, None).unwrap();
+    assert_eq!(get(&s, &post.content_id).unwrap().status, "scheduled");
+    let status: String = s.conn().query_row("SELECT status FROM run WHERE id=?1", [&sch.run_id], |r| r.get(0)).unwrap();
+    assert_eq!(status, "queued");
+    // Limits are checked first.
+    let before = count("SELECT count(*) FROM content");
+    let long_title = "标".repeat(21);
+    let long_body = "文".repeat(1001);
+    for (t, b) in [("", "正文"), (long_title.as_str(), "正文"), ("标题", ""), ("标题", long_body.as_str())] {
+        assert!(post_from_chat(&s, "a1", &[f.clone()], "x", t, b).is_err(), "{t:?} {}", b.len());
+    }
+    assert!(post_from_chat(&s, "a1", &[], "x", "标题", "正文").is_err(), "no media");
+    assert_eq!(count("SELECT count(*) FROM content"), before);
+}

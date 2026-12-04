@@ -130,7 +130,7 @@ pub fn find(tree: &UiTree, foreground: Option<&str>, extra: &[PopupRule], commit
             });
             if let Some((_, (x, y))) = found {
                 let name = if r.name.is_empty() { r.when.first().cloned().unwrap_or_default() } else { r.name.clone() };
-                return Some(PopupHit { x, y, button: word.clone(), why: format!("技能规则「{name}」") });
+                return Some(PopupHit { x, y, button: word.clone(), why: format!("流程规则「{name}」") });
             }
         }
     }

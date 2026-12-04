@@ -58,7 +58,7 @@ pub fn run() {
 
             // Settings first: they may say where adb is.
             let data_dir = app.path().app_data_dir()?;
-            // 示范的技能 are the user's: kept with their data, never in the app bundle.
+            // 示范的流程 are the user's: kept with their data, never in the app bundle.
             loop_core::teach::set_user_dir(data_dir.join("skills"));
             let paths = engine::Paths::resolve(app.path().resource_dir().ok(), data_dir);
 

@@ -1,4 +1,4 @@
-//! 技能第一次跑没跑通，Loop 自己改好它.
+//! 流程第一次跑没跑通，Loop 自己改好它.
 //!
 //! A skill saved from 交代一件事 is no longer tried on the phone before it is saved, so a wrong
 //! guess (a page it thought was there, a button named differently) shows the first time it runs.
@@ -70,7 +70,7 @@ const DRAFTS: usize = 2;
 /// Rewrite `skill` after a run (`run_id`) failed at `step` because of `reason`, on `screen` (the
 /// UI tree right after). Returns the new version, already saved in place of the old one.
 pub async fn repair<A: Agent + ?Sized>(store: &Store, agent: &A, skill: &Skill, run_id: &str, step: &str, reason: &str, screen: &str) -> Result<Skill> {
-    let path = crate::teach::user_skill_path(&skill.id).ok_or_else(|| anyhow!("只有自己存的技能能改：{}", skill.id))?;
+    let path = crate::teach::user_skill_path(&skill.id).ok_or_else(|| anyhow!("只有自己存的流程能改：{}", skill.id))?;
     let current = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let from = source(store, &skill.id);
     let (goal, history, result) = match &from {
@@ -80,7 +80,7 @@ pub async fn repair<A: Agent + ?Sized>(store: &Store, agent: &A, skill: &Skill, 
     let names: Vec<&str> = skill.params.iter().map(|p| p.name.as_str()).collect();
     let mut previous = current.clone();
     let mut error = format!(
-        "这个技能存下来以后第一次真的在手机上跑，在 {step} 失败了：{reason}\n失败时手机上的屏幕（界面结构）：\n{screen}\n\
+        "这条流程存下来以后第一次真的在手机上跑，在 {step} 失败了：{reason}\n失败时手机上的屏幕（界面结构）：\n{screen}\n\
          照着这个屏幕改：选择器对不上就换成屏幕上真有的文字或描述；以为在某一页其实不在，就补上进到那一页的步骤；页面慢就补 wait。\
          只改出问题的地方，其他步骤不动；params 一个都不要改名、不要增删{}。",
         if names.is_empty() { String::new() } else { format!("（现在是：{}）", names.join("、")) }

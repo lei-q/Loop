@@ -145,7 +145,7 @@ function TeachReview({ ctx, onBack, onSaved }: { ctx: Ctx; onBack: () => void; o
     setBusy(true);
     try {
       const id = await loop.teachSave(yaml);
-      ctx.toast(`学会了「${title.trim() || "我示范的技能"}」· 交给一个号，它就能照着做`);
+      ctx.toast(`学会了「${title.trim() || "我示范的流程"}」· 交给一个号，它就能照着做`);
       ctx.refresh();
       onSaved(id);
     } catch (e) {
@@ -155,11 +155,11 @@ function TeachReview({ ctx, onBack, onSaved }: { ctx: Ctx; onBack: () => void; o
     }
   };
   return (
-    <Sheet icon={<span style={{ color: "var(--red)" }}>●</span>} title="把示范存成技能" sub="Loop 把你做的每一步写成了下面的脚本；需要的话可以直接改" width={680} onClose={onBack}
+    <Sheet icon={<span style={{ color: "var(--red)" }}>●</span>} title="把示范存成流程" sub="Loop 把你做的每一步写成了下面的脚本；需要的话可以直接改" width={680} onClose={onBack}
       foot={<>
-        <span className="nt">存在你自己的技能目录里，应用更新不会覆盖</span><span className="sp" />
+        <span className="nt">存在你自己的目录里，应用更新不会覆盖</span><span className="sp" />
         <button className="btn gh" onClick={onBack}>回去继续示范</button>
-        <button className="btn pri" disabled={busy || !yaml} onClick={save}>{busy ? "…" : "保存为技能"}</button>
+        <button className="btn pri" disabled={busy || !yaml} onClick={save}>{busy ? "…" : "保存为流程"}</button>
       </>}>
       <div className="step">
         <div className="lab">叫什么<small>以后在「交代一件事」里按这个名字找到它</small></div>

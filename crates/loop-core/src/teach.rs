@@ -432,7 +432,7 @@ pub fn all_titles() -> Vec<(String, String, bool)> {
             let Some(name) = p.file_stem().and_then(|n| n.to_str()) else { continue };
             let id = format!("mine.{name}");
             if let Some(t) = std::fs::read_to_string(&p).ok().and_then(|t| Skill::parse(&t).ok()).map(|k| k.title) {
-                out.push((id, if t.trim().is_empty() { "我存的技能".into() } else { t }, removed));
+                out.push((id, if t.trim().is_empty() { "我存的流程".into() } else { t }, removed));
             }
         }
     }
@@ -441,8 +441,8 @@ pub fn all_titles() -> Vec<(String, String, bool)> {
 
 /// Take a user skill out of use (the file moves to `.removed`). `Err` when it isn't one.
 pub fn remove(id: &str) -> Result<()> {
-    let from = user_skill_path(id).filter(|p| p.is_file()).ok_or_else(|| anyhow::anyhow!("没有这个技能：{id}（只能删自己存的、示范的）"))?;
-    let to = removed_path(id).ok_or_else(|| anyhow::anyhow!("没有这个技能：{id}"))?;
+    let from = user_skill_path(id).filter(|p| p.is_file()).ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}（只能删自己存的、示范的）"))?;
+    let to = removed_path(id).ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}"))?;
     std::fs::create_dir_all(to.parent().unwrap())?;
     std::fs::rename(&from, &to).with_context(|| format!("move {} to {}", from.display(), to.display()))?;
     Ok(())
@@ -451,7 +451,7 @@ pub fn remove(id: &str) -> Result<()> {
 /// Check and save a taught skill (the YAML may have been edited by hand). Returns its id.
 pub fn save(yaml: &str) -> Result<Skill> {
     let skill = Skill::parse(yaml)?;
-    let Some(path) = user_skill_path(&skill.id) else { bail!("示范的技能 id 要是 mine.<字母数字>，现在是 {}", skill.id) };
+    let Some(path) = user_skill_path(&skill.id) else { bail!("示范的流程 id 要是 mine.<字母数字>，现在是 {}", skill.id) };
     std::fs::create_dir_all(path.parent().unwrap()).with_context(|| format!("create {}", path.display()))?;
     std::fs::write(&path, yaml).with_context(|| format!("write {}", path.display()))?;
     Ok(skill)

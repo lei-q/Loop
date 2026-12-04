@@ -269,7 +269,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         let (phone_id, removed): (String, Option<i64>) =
             self.store.conn().query_row("SELECT phone_id, removed_at FROM account WHERE id=?1", params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         anyhow::ensure!(removed.is_none(), "这个账号已经移除了");
-        self.skill(skill_id).with_context(|| format!("没有这个技能：{skill_id}"))?;
+        self.skill(skill_id).with_context(|| format!("没有这个流程：{skill_id}"))?;
         let job: Option<(String, i64)> = self
             .store
             .conn()
@@ -527,7 +527,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     }
                     Err(x) => {
                         log::warn!("repair {}: {x:#}", skill.id);
-                        let told = Outcome::Failed { step: step.clone(), reason: format!("{reason}（Loop 试着照失败时的屏幕改这个技能，没改成：{x:#}）") };
+                        let told = Outcome::Failed { step: step.clone(), reason: format!("{reason}（Loop 试着照失败时的屏幕改这条流程，没改成：{x:#}）") };
                         self.tell_thread(run, &skill, &told);
                         return self.after(run, &outcome, true);
                     }
@@ -800,7 +800,7 @@ fn result_lines(v: &Value) -> String {
     }
 }
 
-const NOTHING_READ: &str = "每一步都执行完了，但这个技能没有读取任何结果，没法确认手机最后停在了哪个页面。";
+const NOTHING_READ: &str = "每一步都执行完了，但这条流程没有读取任何结果，没法确认手机最后停在了哪个页面。";
 
 /// The result is made of values the run was given (a skill that ends with `finish: { result: { keyword: "{keyword}" } }`).
 fn only_echoes(result: &Value, params: &Value) -> bool {

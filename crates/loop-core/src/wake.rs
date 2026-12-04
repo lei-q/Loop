@@ -365,7 +365,7 @@ mod turn_tests {
     fn a_skill_run_that_ended_carries_what_the_user_was_told() {
         let (s, t) = run_env();
         insert_run(&s, "run1", "done", Some(&t));
-        crate::chat::add_message(&s, &t, "loop", "「搜一下」跑完了：每一步都执行完了，但这个技能没有读取任何结果", &json!({ "kind": "skill_run", "runId": "run1" })).unwrap();
+        crate::chat::add_message(&s, &t, "loop", "「搜一下」跑完了：每一步都执行完了，但这条流程没有读取任何结果", &json!({ "kind": "skill_run", "runId": "run1" })).unwrap();
         // Another run's message in the same thread is not this one's.
         crate::chat::add_message(&s, &t, "loop", "别的运行说的话", &json!({ "kind": "skill_run", "runId": "run0" })).unwrap();
         let end = run_end(&s, "run1").unwrap().unwrap();

@@ -41,6 +41,7 @@ pub mod teach;
 pub mod transfer;
 pub mod wake;
 pub mod view;
+pub mod video;
 pub mod store;
 
 pub use store::Store;

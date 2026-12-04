@@ -117,7 +117,7 @@ async fn does_the_task_and_reports_the_result() {
     assert!(matches!(acts[2], Action::Tap { x: 900, y: 150 }));
     assert_eq!(stages(&env), vec!["done"]);
     let msg = &crate::chat::messages(&env.store, &env.thread).unwrap()[0];
-    assert!(msg.text.starts_with("- 结果一") && msg.text.contains("存成技能"));
+    assert!(msg.text.starts_with("- 结果一") && msg.text.contains("存成流程"));
     let run_status: String = env.store.conn().query_row("SELECT status FROM run WHERE id=?1", [e.run_id.unwrap()], |r| r.get(0)).unwrap();
     assert_eq!(run_status, "done");
     // The model saw the goal and what was done so far.
@@ -772,7 +772,7 @@ async fn a_task_that_used_an_external_tool_cannot_be_saved_as_a_skill() {
     let agent = Script::new(&[step("mcp_call", json!({ "tool": "mcp__n__s", "args": {}, "text": "用「n」的 s", "result": "ok" })), step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
     run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
     let err = draft_skill(&env.store, &agent, &id).await.unwrap_err().to_string();
-    assert!(err.contains("外部工具") && err.contains("存不了技能"), "{err}");
+    assert!(err.contains("外部工具") && err.contains("存不了流程"), "{err}");
     assert!(agent.calls.lock().unwrap().iter().all(|(m, _)| m != "errand_skill"), "the model is not even asked to write it");
 }
 
@@ -995,6 +995,57 @@ fn two_actions_in_a_row_that_changed_nothing_make_the_model_stuck_and_a_change_c
     assert!(stall.stuck());
     stall.see("b", &mut history);
     assert!(!stall.stuck());
+}
+
+#[test]
+fn a_ticking_clock_is_not_a_moving_screen() {
+    use crate::explore::mask_clock;
+    assert_eq!(mask_clock("播放 00:12/03:45 (1,2)"), mask_clock("播放 00:13/03:45 (1,2)"));
+    // Numbers that are not times still tell screens apart.
+    assert_ne!(mask_clock("第 1 页"), mask_clock("第 2 页"));
+    assert_ne!(mask_clock("(10,20)"), mask_clock("(10,21)"));
+    assert_eq!(mask_clock("时长 1:02:33 结束"), "时长 # 结束");
+    let mut stall = crate::explore::Stall::default();
+    let mut history = vec![json!({ "action": { "kind": "tap" }, "result": "ok" })];
+    for t in ["视频 00:01", "视频 00:02", "视频 00:03"] {
+        stall.see(t, &mut history);
+    }
+    assert!(stall.stuck(), "a video's progress label does not make the screen new");
+}
+
+#[test]
+fn the_same_action_on_the_same_screen_is_going_round_but_scrolling_is_not() {
+    let mut c = Circles::default();
+    let tap = || "tap|Some((900, 150))|None|None|None".to_string();
+    assert!(!c.going_round(tap(), "s".into()));
+    assert!(!c.going_round(tap(), "s".into()));
+    assert!(c.going_round(tap(), "s".into()), "the third time");
+    // The same swipe on a list that moves each time is reading, not circling.
+    let mut c = Circles::default();
+    for i in 0..8 {
+        assert!(!c.going_round("swipe|None|None|Some(\"up\")|None".into(), format!("list {i}")));
+    }
+    // Two actions taking turns on a screen that does not move.
+    let mut c = Circles::default();
+    for (k, s) in [("a", "s1"), ("b", "s1"), ("a", "s1"), ("b", "s1"), ("a", "s1")] {
+        assert!(!c.going_round(k.into(), s.into()));
+    }
+    assert!(c.going_round("b".into(), "s1".into()));
+}
+
+#[tokio::test]
+async fn a_model_that_keeps_repeating_one_action_is_stopped_instead_of_spending_every_step() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let script: Vec<Value> = (0..30).map(|_| step("tap", json!({ "node": 1 }))).collect();
+    let agent = Script::new(&script);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "failed");
+    assert!(e.error.as_deref().is_some_and(|x| x.contains("没有进展")), "{:?}", e.error);
+    let asked = agent.calls.lock().unwrap().iter().filter(|c| c.0 == "errand_step").count();
+    assert!(asked < 15, "{asked} model calls");
+    assert!(taps(&g).len() < 6, "the stopped taps were not made: {:?}", taps(&g));
 }
 
 /// A screenshot twice the size the model is shown (1440×2560 → 720×1280): what it points at must be doubled.

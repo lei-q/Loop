@@ -125,7 +125,7 @@ function RunNowSheet({ skill, onRun, onClose }: { skill: SkillCard; onRun: (para
 }
 
 /**
- * 我存的技能: what you saved from a finished 交代一件事 or demonstrated. Run one right now (on this
+ * 我存的流程: what you saved from a finished 交代一件事 or demonstrated. Run one right now (on this
  * phone, or the account's), give it to an account on a rhythm, or delete it. Shown on both the
  * account's and the phone's 交代的事.
  */
@@ -144,7 +144,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
   if (mine.length === 0) return null;
   return (
     <div className="asg-s">
-      <div className="asg-h"><b>我存的技能</b><span className="dim">从做完的事里存下来的、你示范的</span></div>
+      <div className="asg-h"><b>我存的流程</b><span className="dim">从做完的事里存下来的、你示范的</span></div>
       {mine.map((k) => {
         const rate = k.runs30d ? Math.round((k.ok30d / k.runs30d) * 100) : null;
         return (
@@ -165,7 +165,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
       })}
       {running && <RunNowSheet skill={running} onClose={() => setRunning(null)} onRun={(p) => start(running, p)} />}
       {deleting && (
-        <Sheet icon="⊖" title={`删除技能「${deleting.title}」？`} width={460} onClose={() => setDeleting(null)}
+        <Sheet icon="⊖" title={`删除流程「${deleting.title}」？`} width={460} onClose={() => setDeleting(null)}
           foot={<><span className="sp" /><button className="btn gh" onClick={() => setDeleting(null)}>取消</button>
             <button className="btn rd" onClick={async () => {
               const k = deleting; setDeleting(null);
@@ -173,7 +173,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
             }}>删除</button></>}>
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>
             以后不能再用它了{deleting.accounts.length ? `，已经交给 ${deleting.accounts.join("、")} 的日常也会一起删掉` : ""}，排着没跑的会取消。做过的记录还在。
-            想再用，在对话里重新交代一次、再存成技能就行。
+            想再用，在对话里重新交代一次、再存成流程就行。
           </p>
         </Sheet>
       )}

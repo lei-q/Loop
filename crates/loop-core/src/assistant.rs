@@ -277,6 +277,27 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
         .filter(|p| crate::devinfo::latest(store, &p.id).ok().flatten().is_some_and(|st| now_ms() - st.at <= STATE_FRESH_MS))
         .count();
     let accounts = crate::view::accounts(store)?;
+    // The external tools (MCP) the user added, and for each one why it can or cannot be used here: a tool that is
+    // switched off, not allowed yet, or not opened for this place is not there for the model, and it has to be able to say so.
+    let mcp: Vec<Value> = crate::ext_mcp::list(settings)
+        .into_iter()
+        .map(|(name, x)| {
+            let chat_why = if !x.enabled {
+                Some("没开（设置 → MCP 里打开）")
+            } else if x.approved_at.is_none() {
+                Some("还没批准：要用户在「设置 → MCP」里看过它的命令后点允许")
+            } else if !x.chat {
+                Some("没有对「对话」开放（设置 → MCP 里打开「对话」范围）")
+            } else {
+                None
+            };
+            json!({
+                "name": name, "description": x.description,
+                "usableInChat": chat_why.is_none(), "notUsableInChatBecause": chat_why,
+                "usableInPhoneTasks": x.enabled && x.approved_at.is_some() && x.errand,
+            })
+        })
+        .collect();
     Ok(json!({
         "name": "Loop",
         "version": version,
@@ -287,20 +308,22 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
         "canDo": [
             "查和改账号的人设、底线、目标和记忆",
             "查手机：型号、系统、电量、存储、网络、装了哪些 App、正在做什么",
-            "把重复的事交给技能，按节奏在手机上做（用户点按钮后生效）",
-            "在手机上办一件一次性的事（交代一件事），途中会问用户，做完可以存成技能",
+            "把重复的事交给流程，按节奏在手机上做（用户点按钮后生效）",
+            "在手机上办一件一次性的事（交代一件事），途中会问用户，做完可以存成流程",
             "用户选了「网页搜索」技能时上网查资料",
             "看用户发来的图片、PDF、文本",
-            "用用户在「设置 → MCP」里接入的外部工具（名字以 mcp__ 开头）：只读的直接用，会写入或执行的先请用户点允许",
+            "用用户在「设置 → MCP」里接入的外部工具（名字以 mcp__ 开头）：只读的直接用，会写入或执行的先请用户点允许；手机上干活时只能用已对「手机任务」开放的、只读的",
             "帮用户安装技能、插件或 MCP（install_extension）：先把里面有什么给用户看，用户点了允许才装；插件带的程序还要用户在「设置 → 插件」里再允许一次才运行",
             "用户在「设置 → Hook」和插件里放的 hook 会在对话的某些时刻自动运行（比如拦下某类工具调用）；被拦下时如实告诉用户原因",
         ],
         "cannotDoYet": [
             "在电脑上执行命令或脚本",
             "用浏览器打开需要登录的网页",
-            "手机上干活（交代的事）里用 MCP 工具",
+            "手机上干活时写入或执行类的外部工具",
             "操作没连上的手机",
         ],
+        "mcp": mcp,
+        "mcpNote": "只列出用户自己加的外部工具；插件带的在「设置 → 插件」里。用户问「为什么没用上某个外部工具」时，照 notUsableInChatBecause 说。",
         "never": ["输入验证码、登录、付款、人脸验证：永远由用户本人完成"],
     }))
 }
@@ -409,11 +432,29 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             Ok(json!({ "matches": rows }))
         }
         "skills" => {
-            let list: Vec<Value> = crate::spaces::skills(store, skills_dir, "ops")?
+            // 流程: what runs on a phone (`run_skill`, `assign`). 技能: what the user installed in 设置 (`use_skill`), the
+            // switched-off ones too, so the model can say they exist and why one is not used.
+            let flows: Vec<Value> = crate::spaces::skills(store, skills_dir, "ops")?
                 .into_iter()
                 .map(|k| json!({ "id": k.id, "title": k.title, "params": k.params }))
                 .collect();
-            Ok(json!({ "skills": list }))
+            let installed: Vec<Value> = crate::chat::ai_skills_all(skills_dir, false)
+                .into_iter()
+                .map(|k| {
+                    let missing = k.missing_requires();
+                    json!({
+                        "id": k.id, "name": k.name, "description": k.description, "enabled": k.enabled,
+                        "origin": if k.origin.is_empty() { k.source.clone() } else { format!("插件「{}」", k.origin) },
+                        "tools": k.tools, "runsFlow": k.runs,
+                        "missing": (!missing.is_empty()).then_some(format!("这台电脑上没有 {}：用到它们的脚本跑不起来", missing.join("、"))),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "flows": flows,
+                "installedSkills": installed,
+                "note": "flows（流程）：在手机上跑的，id 给 run_skill 的 skill、assign 的 skillId 用。installedSkills（技能）：用户在设置里装的说明书，enabled 为 false 的现在用不了；用 use_skill 读，不要当流程去 run_skill。",
+            }))
         }
         "run_skill" => run_skill(store, skills_dir, args),
         "update_persona" => update_persona(store, args).map(|c| json!({ "ok": true, "change": c })),
@@ -467,14 +508,16 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
         "skill" => {
             let id = s(args, "id").ok_or_else(|| anyhow!("id 不能为空"))?;
             let all = crate::chat::ai_skills(skills_dir, true);
-            let k = all.iter().find(|k| k.id == id || k.name == id).ok_or_else(|| {
-                anyhow!("没有这个技能：{id}（有：{}）", all.iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、"))
-            })?;
+            let Some(k) = all.iter().find(|k| k.id == id || k.name == id) else {
+                // Not a 技能 of 设置: maybe a 流程 (saved, shown on the phone, or one that comes with Loop). Its steps are
+                // what a task on the phone can follow.
+                return flow_text(store, skills_dir, id).map_err(|e| anyhow!("没有这个技能或流程：{id}（技能有：{}；{e:#}）", all.iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、")));
+            };
             let dir = k.dir();
             // The phone skill this one is for: how it is started (`run_skill`) and what it takes.
             let runs = k.runs.as_ref().map(|id| match crate::spaces::skills(store, skills_dir, "ops").ok().and_then(|all| all.into_iter().find(|p| &p.id == id)) {
                 Some(p) => json!({ "id": p.id, "title": p.title, "params": p.params, "how": "用 run_skill 跑它（skill 填这个 id，params 按上面的参数填）" }),
-                None => json!({ "id": id, "missing": "这个手机技能现在找不到：别假装能跑，告诉用户" }),
+                None => json!({ "id": id, "missing": "这条流程现在找不到：别假装能跑，告诉用户" }),
             });
             Ok(json!({
                 "id": k.id, "name": k.name, "instructions": k.instructions, "tools": k.tools,
@@ -504,6 +547,19 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
         }
         _ => bail!("没有这个工具：{name}"),
     }
+}
+
+/// A 流程's steps as text for a task on the phone to follow: the script as it is (each step's `intent` says what it is for),
+/// and how to use it.
+fn flow_text(store: &Store, skills_dir: &std::path::Path, id: &str) -> Result<Value> {
+    let card = crate::spaces::skills(store, skills_dir, "ops")?.into_iter().find(|k| k.id == id || k.title == id).ok_or_else(|| anyhow!("流程里也没有"))?;
+    let text = std::fs::read_to_string(crate::orchestrator::skill_path(skills_dir, &card.id)).map_err(|_| anyhow!("读不到这条流程的脚本"))?;
+    Ok(json!({
+        "id": card.id, "name": card.title, "kind": "流程",
+        "instructions": format!("这是一条在手机上办成过的流程（脚本）：按它的步骤在屏幕上做，每步的 intent 说明这一步是为了什么；元素按文字找，别照抄坐标，App 改版了以屏幕为准。\n\n{}", clip(&text, 6000)),
+        "tools": [], "files": [], "params": card.params,
+        "runs": { "id": card.id, "how": "要整条照着跑，用 run_skill（skill 填这个 id）" },
+    }))
 }
 
 /// What 「关于你」 memories can be.
@@ -555,7 +611,7 @@ pub const PENDING_MAX: usize = 3;
 /// (`_thread`) when the run ends. Runs that need an account (the platform skills) say so.
 fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Result<Value> {
     let id = s(args, "skill").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| anyhow!("skill 不能为空：用 list_skills 里的 id"))?;
-    let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, id)).map_err(|_| anyhow!("没有这个技能：{id}（用 list_skills 看有哪些）"))?;
+    let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, id)).map_err(|_| anyhow!("没有这个流程：{id}（用 list_skills 看有哪些）"))?;
     let title = if skill.title.is_empty() { skill.id.clone() } else { skill.title.clone() };
     let account = match s(args, "account").map(str::trim).filter(|x| !x.is_empty()) {
         Some(w) => Some(resolve_account(store, w)?),
@@ -799,9 +855,42 @@ mod tests {
         let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.echo", "params": { "word": "x" } })).unwrap_err().to_string();
         assert!(e.contains("是给账号做的"), "platform skills need an account: {e}");
         let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.nope", "account": "树语" })).unwrap_err().to_string();
-        assert!(e.contains("没有这个技能"), "{e}");
+        assert!(e.contains("没有这个流程"), "{e}");
         let n: i64 = s.conn().query_row("SELECT count(*) FROM run", [], |x| x.get(0)).unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_task_on_the_phone_can_read_a_流程_through_the_same_tool_as_a_技能() {
+        let s = store();
+        let dir = skills_dir();
+        std::fs::create_dir_all(dir.join("xhs")).unwrap();
+        std::fs::write(dir.join("xhs/demo.yaml"), "# 演示：打开我的页\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { desc: 我 }, intent: 底部「我」, timeout: 3s }\n  - finish: {}\n").unwrap();
+        let v = tool(&s, &dir, "skill", &json!({ "id": "xhs.demo" })).unwrap();
+        assert_eq!((v["kind"].as_str(), v["name"].as_str()), (Some("流程"), Some("看我的页")));
+        let text = v["instructions"].as_str().unwrap();
+        assert!(text.contains("intent: 底部「我」") && text.contains("别照抄坐标"), "{text}");
+        assert_eq!(v["runs"]["id"], "xhs.demo");
+        // By its name too; and something that is neither says so.
+        assert_eq!(tool(&s, &dir, "skill", &json!({ "id": "看我的页" })).unwrap()["id"], "xhs.demo");
+        let e = tool(&s, &dir, "skill", &json!({ "id": "nope" })).unwrap_err().to_string();
+        assert!(e.contains("没有这个技能或流程"), "{e}");
+    }
+
+    #[test]
+    fn the_skills_tool_lists_flows_and_installed_skills_apart_and_says_which_are_off() {
+        let s = store();
+        let dir = skills_dir();
+        std::fs::create_dir_all(dir.join("xhs")).unwrap();
+        std::fs::write(dir.join("xhs/demo.yaml"), "# 演示\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: {}\n").unwrap();
+        std::fs::create_dir_all(dir.join("ai")).unwrap();
+        std::fs::write(dir.join("ai/weekly.md"), "---\nname: 周计划\ndescription: 排下周要发什么时用\nrequires: [definitely-not-a-program-xyz]\n---\n步骤……").unwrap();
+        let v = tool(&s, &dir, "skills", &json!({})).unwrap();
+        assert!(v["flows"].as_array().unwrap().iter().any(|f| f["id"] == "xhs.demo" && f["title"] == "看我的页"), "{v}");
+        let k = v["installedSkills"].as_array().unwrap().iter().find(|k| k["name"] == "周计划").expect("the installed skill is listed");
+        assert_eq!((k["enabled"].clone(), k["description"].clone()), (json!(true), json!("排下周要发什么时用")));
+        assert!(k["missing"].as_str().unwrap().contains("definitely-not-a-program-xyz"), "{k}");
+        assert!(v["installedSkills"].as_array().unwrap().iter().all(|k| k["id"] != "xhs.demo"), "a flow is not a skill");
     }
 
     #[test]
@@ -903,6 +992,30 @@ mod tests {
         assert_eq!(v["phones"]["total"], 1);
         assert_eq!(v["phones"]["reachableNow"], 0);
         assert!(TOOLS.contains(&"about_loop"));
+    }
+
+    #[test]
+    fn about_loop_says_why_an_external_tool_is_not_there() {
+        let s = store();
+        let mut st = crate::settings::Settings::default();
+        let srv = |enabled: bool, approved: bool, chat: bool| {
+            json!({ "description": "查文档", "command": "x", "enabled": enabled, "chat": chat, "errand": true, "approvedAt": if approved { json!(1) } else { Value::Null } })
+        };
+        st.extra.insert("mcp".into(), json!({ "servers": {
+            "ready": srv(true, true, true),
+            "unapproved": srv(true, false, true),
+            "phone_only": srv(true, true, false),
+            "off": srv(false, true, true),
+        } }));
+        let v = about(&s, &st, "0.1.0").unwrap();
+        let row = |n: &str| v["mcp"].as_array().unwrap().iter().find(|m| m["name"] == n).unwrap().clone();
+        assert_eq!(row("ready")["usableInChat"], true);
+        assert_eq!(row("ready")["notUsableInChatBecause"], Value::Null);
+        assert!(row("unapproved")["notUsableInChatBecause"].as_str().unwrap().contains("批准"));
+        assert!(row("phone_only")["notUsableInChatBecause"].as_str().unwrap().contains("对话"));
+        assert_eq!((row("phone_only")["usableInChat"].clone(), row("phone_only")["usableInPhoneTasks"].clone()), (json!(false), json!(true)));
+        assert_eq!(row("off")["usableInPhoneTasks"], false);
+        assert!(!v["cannotDoYet"].to_string().contains("MCP"), "phone tasks can use them now");
     }
 
     #[test]

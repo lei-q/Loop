@@ -482,7 +482,7 @@ pub fn health_impl(state: &AppState, days: f64) -> R<Value> {
     Ok(json!({ "report": r, "selfHealing": h }))
 }
 
-// ---- 空间 · 可用技能 · 交代一件事 · 添加手机 ----
+// ---- 空间 · 可用流程 · 交代一件事 · 添加手机 ----
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -733,7 +733,20 @@ pub async fn chat_impl(
         }
     }
     // Read attachments first: a file that can't go to the model fails before anything is stored.
-    let attachments: Vec<Value> = files.iter().map(|f| loop_core::chat::attachment(std::path::Path::new(f))).collect::<Result<_, _>>().map_err(e)?;
+    // Videos are cut into frames (ffmpeg, which takes a moment): off the async threads.
+    let attachments: Vec<Value> = {
+        let paths = files.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
+            let mut all = vec![];
+            for f in &paths {
+                all.extend(loop_core::chat::attachments(std::path::Path::new(f))?);
+            }
+            Ok(all)
+        })
+        .await
+        .map_err(|x| e(x.into()))?
+        .map_err(e)?
+    };
     let picked: Vec<loop_core::chat::AiSkill> = {
         let want = skills.unwrap_or_default();
         loop_core::chat::ai_skills(&engine.paths.skills, true).into_iter().filter(|k| want.contains(&k.id)).collect()
@@ -754,11 +767,14 @@ pub async fn chat_impl(
     let fresh = thread_id.is_empty();
     let title_src = if text.is_empty() { attachments.first().and_then(|a| a["name"].as_str()).unwrap_or("附件").to_string() } else { text.clone() };
     let tid = if fresh { loop_core::chat::new_thread(s, &title_src.chars().take(12).collect::<String>(), &[]).map_err(e)? } else { thread_id };
+    // The files of this message, for the tools that put them on a phone (the model names them, only here are the paths).
+    crate::phone_tools::remember_files(&engine.thread_files, &tid, &files);
     // While the answer is being written, any client can ask for it (`loop_chat_inflight`); gone when this returns.
     let _inflight = stream_key.as_deref().map(|k| engine.chats.begin_notify(k, &tid, &engine.bus));
     let meta = json!({ "meta": {
         "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
-        "files": attachments.iter().map(|a| a["name"].clone()).collect::<Vec<_>>(),
+        // The frames of one video are listed once, under the video's name.
+        "files": attachments.iter().map(|a| a.get("from").unwrap_or(&a["name"]).clone()).fold(Vec::<Value>::new(), |mut v, n| { if !v.contains(&n) { v.push(n); } v }),
         "mentions": mentioned.iter().map(|m| m["label"].clone()).collect::<Vec<_>>(),
     }});
     let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
@@ -1719,7 +1735,7 @@ pub fn loop_run_skill_now(state: State<'_, AppState>, skill_id: String, phone_id
 /// `loop_run_skill_now` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn run_skill_now_impl(state: &AppState, skill_id: String, phone_id: String, account_id: Option<String>, params: Option<Value>) -> R<String> {
     let engine = &state.engine;
-    let skill = loop_core::skill::Skill::load(&loop_core::orchestrator::skill_path(&engine.paths.skills, &skill_id)).map_err(|x| format!("没有这个技能：{skill_id}（{x:#}）"))?;
+    let skill = loop_core::skill::Skill::load(&loop_core::orchestrator::skill_path(&engine.paths.skills, &skill_id)).map_err(|x| format!("没有这个流程：{skill_id}（{x:#}）"))?;
     let run = loop_core::orchestrator::queue_once(&engine.store, &skill, &phone_id, account_id.as_deref(), &params.unwrap_or_else(|| json!({})), None).map_err(e)?;
     Ok(run)
 }

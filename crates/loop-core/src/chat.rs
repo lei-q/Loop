@@ -556,6 +556,44 @@ pub fn attachment(path: &std::path::Path) -> Result<Value> {
     Ok(json!({ "name": name, "kind": kind, "mediaType": media, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))
 }
 
+/// Videos up to this size are read for frames (ffmpeg reads them from disk; none of it goes to the model as it is).
+const VIDEO_FRAMES_MAX_MB: u64 = 500;
+
+/// What a local file becomes for the chat model, as one or more attachments. A video becomes pictures:
+/// frames spread over it (see [`crate::video`]), the first carrying a `note` that says what they are
+/// and that there is no sound; a message with only pictures and text stays on the pi loop, with its
+/// skills, external tools and hooks. Without ffmpeg on this computer a video goes along as it did
+/// before (one `video` attachment, which only some models take).
+pub fn attachments(path: &std::path::Path) -> Result<Vec<Value>> {
+    use base64::Engine as _;
+    let ext = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm") {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let size = std::fs::metadata(path).map_err(|e| anyhow::anyhow!("读不到「{name}」：{e}"))?.len();
+        anyhow::ensure!(size <= VIDEO_FRAMES_MAX_MB * 1024 * 1024, "「{name}」太大了（{:.0} MB），视频最多 {VIDEO_FRAMES_MAX_MB} MB", size as f64 / 1048576.0);
+        if let Some(v) = crate::video::extract(path).map_err(|e| anyhow::anyhow!("「{name}」：{e}"))? {
+            let length = if v.duration > 0.0 { format!("，时长 {}", crate::video::clock(v.duration)) } else { String::new() };
+            let note = format!("视频「{name}」{length}，下面 {} 张图是按时间均匀抽出的画面（图名里是它在视频里的时刻），没有声音：口播、字幕和背景音乐你听不到，没看到的内容别编。", v.frames.len());
+            return Ok(v
+                .frames
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let mut a = json!({
+                        "name": format!("{name} · {}", crate::video::clock(f.at)), "from": name, "kind": "image", "mediaType": "image/jpeg",
+                        "data": base64::engine::general_purpose::STANDARD.encode(&f.jpeg),
+                    });
+                    if i == 0 {
+                        a["note"] = json!(note);
+                    }
+                    a
+                })
+                .collect());
+        }
+    }
+    Ok(vec![attachment(path)?])
+}
+
 /// Mark a proposed action as done (the button turns into「已交给 Loop」).
 pub fn action_done(store: &Store, message_id: &str) -> Result<()> {
     action_set(store, message_id, "done", json!(true))
@@ -855,6 +893,58 @@ mod tests {
         let img = attachment(&dir.join("b.png")).unwrap();
         assert_eq!((img["kind"].as_str(), img["mediaType"].as_str()), (Some("image"), Some("image/png")));
         assert!(attachment(&dir.join("c.exe")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tmp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("loop-vid-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_video_becomes_frames_with_a_note_that_says_there_is_no_sound() {
+        use base64::Engine as _;
+        let Some(ffmpeg) = crate::ext_mcp::which("ffmpeg", &crate::ext_mcp::login_path()) else {
+            eprintln!("no ffmpeg on this computer: skipped");
+            return;
+        };
+        let dir = tmp_dir();
+        let file = dir.join("clip.mp4");
+        let made = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=10", "-pix_fmt", "yuv420p"])
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let a = attachments(&file).unwrap();
+        assert_eq!(a.len(), crate::video::MIN_FRAMES);
+        assert!(a.iter().all(|x| x["kind"] == "image" && x["mediaType"] == "image/jpeg" && x["from"] == "clip.mp4"), "{a:?}");
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(a[0]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "a JPEG");
+        assert!(a[0]["note"].as_str().unwrap().contains("没有声音"));
+        assert!(a[0]["note"].as_str().unwrap().contains("时长 0:03"));
+        assert!(a[1].get("note").is_none(), "the note is said once");
+        assert!(a[0]["name"].as_str().unwrap().starts_with("clip.mp4 · 0:"));
+        // Pictures only: nothing in it makes the message leave the pi loop.
+        assert!(a.iter().all(|x| x["kind"] != "video"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_video_that_cannot_be_read_says_so_instead_of_going_on_without_it() {
+        if crate::ext_mcp::which("ffmpeg", &crate::ext_mcp::login_path()).is_none() {
+            eprintln!("no ffmpeg on this computer: skipped");
+            return;
+        }
+        let dir = tmp_dir();
+        let file = dir.join("broken.mp4");
+        std::fs::write(&file, b"this is not a video").unwrap();
+        let err = attachments(&file).unwrap_err().to_string();
+        assert!(err.contains("broken.mp4") && err.contains("读不出"), "{err}");
+        // Other files are as they were.
+        std::fs::write(dir.join("a.md"), "# 标题").unwrap();
+        assert_eq!(attachments(&dir.join("a.md")).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -131,17 +131,17 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: ({ query, account }) => run("search_memory", { query, account }, `在记忆里找「${query}」`),
     }),
     list_skills: tool({
-      description: "Loop 能交代给账号去做的事（技能 id 和名字），给 assign 动作挑 skillId 用。",
+      description: "列出两类东西：flows（流程：在手机上跑的，包括用户存下来的、示范的和运营里自带的，id 给 run_skill 的 skill、assign 的 skillId 用）和 installedSkills（技能：用户在设置里装的、从 Claude 导入的说明书，带 enabled、来源、会用的工具、缺什么程序；用 use_skill 读）。用户问「我有哪些技能 / 流程」「为什么没用上某个技能」时先调用它。",
       inputSchema: z.object({}),
       execute: () => run("skills", {}, "查看能交代的事"),
     }),
     run_skill: tool({
       description:
-        "现在就在手机上跑一次一个技能，带上它的参数（「可用技能」里写着每个技能要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
+        "现在就在手机上跑一次一条流程，带上它的参数（「可用流程」里写着每条流程要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
         "参数要按用户的意图填，默认值只是没说时的兜底、不是上限（用户要「全部」就把数量类参数调大）。" +
-        "账号的技能填 account；用户存下来的技能（手机上跑，不用账号）填 phone（只有一部手机可不填）。必填参数用户没说的先问，别拿例子顶上。",
+        "账号的流程填 account；用户存下来的流程（手机上跑，不用账号）填 phone（只有一部手机可不填）。必填参数用户没说的先问，别拿例子顶上。",
       inputSchema: z.object({
-        skill: z.string().describe("技能 id（「可用技能」里 = 后面的）"),
+        skill: z.string().describe("流程 id（「可用流程」里 = 后面的）"),
         params: z.record(z.string(), z.string()).optional().describe("参数名 → 值，例如 { keyword: \"猫咪\" }"),
         account: who.optional(),
         phone: z.string().optional().describe("手机名或 id"),
@@ -187,8 +187,33 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       inputSchema: z.object({ id: z.string() }),
       execute: (args) => run("phone_task_stop", { ...args, _thread: ctx.threadId ?? null }, "让手机任务停下"),
     }),
+    phone_push_media: tool({
+      description:
+        "把用户附上的图片或视频推到手机的相册（手机上的「LoopChat」文件夹），然后用 phone_task 让手机上的助手用它们办事（比如在抖音发视频）。files 填附件的名字，不填就是最近一条带附件的消息里的全部图片和视频。推一次，这个文件夹里原来的就换掉了。发小红书笔记直接用 publish_post，不用先推。",
+      inputSchema: z.object({ phone: z.string().optional().describe("手机名或 id；只有一部时可不填"), files: z.array(z.string()).optional().describe("附件的名字（带扩展名）；不填就是全部") }),
+      execute: (args) => run("phone_push_media", { ...args, _thread: ctx.threadId ?? null }, "把素材推到手机"),
+    }),
+    publish_post: tool({
+      description:
+        "替用户在小红书发一篇笔记：标题（最多 20 字）和正文（最多 1000 字）由你写，素材是用户附上的图片（多张）或一个视频。默认只存成草稿，放进「今天」等用户点确认；只有用户原话里明确要发布（「发布」「发出去」「发一条」……）并且你把 publish_now 填 true，才会立刻排上、把素材推到手机、由 Loop 在手机上发出去。视频你只看得到几张关键帧、听不到声音，别编口播里的内容。",
+      inputSchema: z.object({
+        account: who,
+        title: z.string().describe("标题，最多 20 个字"),
+        body: z.string().describe("正文，最多 1000 个字，可以带话题标签"),
+        files: z.array(z.string()).optional().describe("附件的名字（带扩展名），按发布顺序；不填就是最近一条带附件消息里的全部。一篇最多 18 张图，或一个视频"),
+        brief: z.string().optional().describe("这篇的一句话主题，用来记下用户之后怎么改你的文案"),
+        publish_now: z.boolean().optional().describe("用户原话明确要发布才填 true；没明说就不填，只存草稿"),
+      }),
+      execute: async (args) => {
+        const asked = allowBasis(ctx.said ?? "", ["发布"]).kept.length > 0;
+        const { publish_now, ...rest } = args;
+        const r = await run("publish_post", { ...rest, confirm_now: !!publish_now && asked, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);
+        if (r && !r.error && publish_now && !asked) return { ...r, dropped: "用户没有明确要求发布，只存成了草稿，要他自己确认。" };
+        return r;
+      },
+    }),
     about_loop: tool({
-      description: "关于你自己（Loop）：你是什么、版本、每项能力现在用的哪个模型、连了几部手机几个账号、现在能做和还做不到的事。用户问「你是谁」「你能做什么」「你用的什么模型」「你能不能……」时先调用它，照实回答，不要猜。",
+      description: "关于你自己（Loop）：你是什么、版本、每项能力现在用的哪个模型、连了几部手机几个账号、现在能做和还做不到的事，以及用户接入的每个外部工具（MCP）在对话和手机任务里能不能用、为什么不能。用户问「你是谁」「你能做什么」「你用的什么模型」「你能不能……」「为什么没用上某个外部工具」时先调用它，照实回答，不要猜。",
       inputSchema: z.object({}),
       execute: () => run("about_loop", {}, "看看自己的情况"),
     }),

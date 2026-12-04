@@ -198,7 +198,7 @@ pub fn teach_finish_impl(title: String) -> R<String> {
     if s.rec.steps.is_empty() {
         return Err("还没有记下任何一步".into());
     }
-    let title = if title.trim().is_empty() { "我示范的技能".to_string() } else { title };
+    let title = if title.trim().is_empty() { "我示范的流程".to_string() } else { title };
     Ok(s.rec.compile(&loop_core::teach::new_name(), &title))
 }
 

@@ -527,7 +527,7 @@ function Composer({ ctx, data, input, text, send, capsTick }: {
             <div className="cpop-f" onMouseDown={(e) => e.preventDefault()}>
               想要自己的技能？
               <a onClick={() => { setPop(null); ctx.go({ page: "settings", tab: "skills" }); }}>写一个对话技能</a>（一个 .md 文件）·
-              <a onClick={() => { setPop(null); ctx.go({ page: "phones" }); }}>在手机上示范一遍</a>（记成自己的手机技能）
+              <a onClick={() => { setPop(null); ctx.go({ page: "phones" }); }}>在手机上示范一遍</a>（记成自己的流程）
             </div>
           )}
         </div>
@@ -685,7 +685,7 @@ function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageVi
 
 /**
  * Loop's messages while doing a task: a question (answers to pick, or just type in the box), a
- * screen only you may handle (接管 / 好了，继续), the result (存成技能?).
+ * screen only you may handle (接管 / 好了，继续), the result (存成流程?).
  */
 function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageView; msgs: MessageView[]; errand?: Errand; onChange: () => void }) {
   const a = m.action!;
@@ -724,10 +724,10 @@ function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageV
     if (errand.skillId && !saving) {
       return (
         <div className="acts errand-acts">
-          <button className="btn sm" disabled>✓ 已存成技能「{errand.skillTitle}」</button>
+          <button className="btn sm" disabled>✓ 已存成流程「{errand.skillTitle}」</button>
           {errand.skillRemoved && (
             <>
-              <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>这个技能后来删掉了</span>
+              <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>这个流程后来删掉了</span>
               <button className="btn sm gh" onClick={save}>重新存</button>
             </>
           )}
@@ -737,7 +737,7 @@ function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageV
     if (a.done && !saving) return null;
     return (
       <div className="acts errand-acts">
-        <button className="btn sm pri" disabled={saving} onClick={save}>{saving ? "正在写技能…" : "存成技能"}</button>
+        <button className="btn sm pri" disabled={saving} onClick={save}>{saving ? "正在写流程…" : "存成流程"}</button>
         <button className="btn sm gh" disabled={saving} onClick={run(() => loop.actionDone(m.id))}>不用</button>
         {saving && <span className="dim" style={{ fontSize: 12, alignSelf: "center" }}>可以先去别的页面，写好了会在这里说</span>}
       </div>

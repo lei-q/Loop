@@ -119,7 +119,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
     <Sheet
       icon={<span>＋</span>}
       title="交代一件事"
-      sub="说清楚想要的结果，Loop 会匹配技能、选手机和账号"
+      sub="说清楚想要的结果，Loop 会匹配流程、选手机和账号"
       onClose={onClose}
       foot={<>
         <span className="nt">{note}</span><span className="sp" />
@@ -143,7 +143,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
             <input className="tin" autoFocus value={want} onChange={(e) => { setWant(e.target.value); setSkill(undefined); }} placeholder="例如：每 2 小时把新评论回一遍；每天下午刷 15 分钟同类笔记" />
           </div>
           <div className="step">
-            <div className="lab">{cur && !skill ? "Loop 找到了能用的技能" : "用哪个技能"}<small>都是「社媒运营」里的可用技能</small></div>
+            <div className="lab">{cur && !skill ? "Loop 找到了能用的流程" : "用哪个流程"}<small>都是「社媒运营」里的可用流程</small></div>
             <div style={{ display: "grid", gap: 8 }}>
               {(cur ? [cur, ...repeatable.filter((s) => s.id !== cur.id)] : repeatable).map((s) => (
                 <div key={s.id} className={`match ${cur?.id === s.id ? "on" : ""}`} onClick={() => setSkill(s.id)}>
@@ -190,7 +190,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
             <ol className="teach-how">
               <li>先把手机停在要开始的地方：桌面，或 App 的首页。</li>
               <li>点「开始示范」，在手机画面上像平时一样做一遍。每一步做完，等面板显示「看清了」再做下一步。</li>
-              <li>做完点「完成示范」，起个名字，Loop 把它存成技能，再交给一个号按时做。</li>
+              <li>做完点「完成示范」，起个名字，Loop 把它存成流程，再交给一个号按时做。</li>
             </ol>
           </div>
           {teach.phoneId && <div className="teach-warn">已经有一个示范在进行，先在示范面板里完成或放弃它。</div>}
@@ -249,8 +249,8 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
             : kind === "pub"
             ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>我先按这个号的人设写标题和正文，你在「账号 · 内容」里改好、确认后才发；同一部手机上的发布会自动错开 20 分钟。</>
             : cur
-              ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>用「{cur.title}」技能，{freq === "manual" ? "现在就做一次" : `现在先做一次，之后${schedText(freq || cur.schedule)}做一遍`}。{cur.commits.length > 0 ? `${TRUST[trust ?? cur.trust]}；` : ""}验证码、登录这类事永远停下来叫你。</>
-              : "说一句想要的结果，或直接选一个技能。"}
+              ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>用「{cur.title}」流程，{freq === "manual" ? "现在就做一次" : `现在先做一次，之后${schedText(freq || cur.schedule)}做一遍`}。{cur.commits.length > 0 ? `${TRUST[trust ?? cur.trust]}；` : ""}验证码、登录这类事永远停下来叫你。</>
+              : "说一句想要的结果，或直接选一个流程。"}
         </span>
       </div>
     </Sheet>

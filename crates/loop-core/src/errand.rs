@@ -147,7 +147,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
     })
 }
 
-// ---- 存成技能 in progress ----
+// ---- 存成流程 in progress ----
 
 fn saving_now() -> &'static Mutex<std::collections::HashSet<String>> {
     static S: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
@@ -458,6 +458,38 @@ const BLIND_TRIES: u32 = 5;
 /// looks in a row; a tree that comes back ends the count. Taps, typing and drags need an element, so they wait for one.
 const BLIND_SHOT_LIMIT: u32 = 10;
 
+/// Calls to the model a task may spend per step it is allowed: a refused action or a look costs a call but no step, so
+/// without a limit of its own a model that keeps asking for something that cannot be done never runs out.
+const CALLS_PER_STEP: u32 = 2;
+/// The same action on the same screen this many times in a row: nothing is coming of it.
+const REPEATS: usize = 3;
+/// Times the model is told it is going in circles (the action is not done) before the task is given up.
+const CIRCLE_WARNINGS: u32 = 2;
+
+/// What the model keeps doing while the screen does not move: one action again and again, or two taking turns.
+#[derive(Default)]
+struct Circles {
+    /// The last six actions, each with the screen it was chosen on (clocks blanked, see [`crate::explore::mask_clock`]).
+    recent: Vec<(String, String)>,
+    /// Times the model was stopped and told so.
+    told: u32,
+}
+
+impl Circles {
+    /// The action the model just chose, on this screen: is it going round?
+    fn going_round(&mut self, action: String, screen: String) -> bool {
+        self.recent.push((action, screen));
+        if self.recent.len() > 6 {
+            self.recent.remove(0);
+        }
+        let r = &self.recent;
+        let n = r.len();
+        let same = n >= REPEATS && r[n - REPEATS..].iter().all(|x| *x == r[n - 1]);
+        let turns = n == 6 && r[0] != r[1] && (0..4).all(|i| r[i] == r[i + 2]);
+        same || turns
+    }
+}
+
 impl Default for Opts {
     fn default() -> Self {
         Opts { max_steps: 60, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true }
@@ -735,10 +767,11 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// What a task the 对话 started is handed to work from: the background from the conversation, what
-/// Loop knows about the user, and the skills it may read. `skills` is `(id, name, description)`.
-/// Everything in it is fixed when the task starts, so the model's context does not change from
+/// Loop knows about the user, the 技能 it may read (the ones installed in 设置) and the 流程 (saved,
+/// shown on the phone, the ones that come with Loop). Both are `(id, name, description)`, and both are read with
+/// `use_skill`. Everything in it is fixed when the task starts, so the model's context does not change from
 /// step to step (the provider's prompt cache keeps it).
-pub fn compose_brief(background: &str, prefs: &[String], skills: &[(String, String, String)]) -> String {
+pub fn compose_brief(background: &str, prefs: &[String], skills: &[(String, String, String)], flows: &[(String, String, String)]) -> String {
     let mut out: Vec<String> = vec![];
     let background = clip(background.trim(), 1500);
     if !background.is_empty() {
@@ -751,6 +784,10 @@ pub fn compose_brief(background: &str, prefs: &[String], skills: &[(String, Stri
     if !skills.is_empty() {
         out.push("可以先读的技能（用 use_skill，参数是 id；和这件事无关的别读）：".into());
         out.extend(skills.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
+    }
+    if !flows.is_empty() {
+        out.push("可以参考的流程（在手机上办成过的做法；用 use_skill 读它的步骤，参数是 id；元素按文字找，别照抄坐标；和这件事无关的别读）：".into());
+        out.extend(flows.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
     }
     out.join("\n")
 }
@@ -809,6 +846,9 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     }
 
     let mut stall = Stall::default();
+    let mut circles = Circles::default();
+    let mut calls = 0u32;
+    let max_calls = opts.max_steps.saturating_mul(CALLS_PER_STEP);
     let mut blind = 0u32;
     // Popups closed by the rules (popup.rs) so far: a screen that keeps throwing them is left to the model.
     let mut popups = 0u32;
@@ -816,6 +856,10 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     // The screen the model last acted on.
     let mut prev: Option<loop_device::uitree::UiTree> = None;
     while (e.steps.len() as u32) < opts.max_steps {
+        // Refused actions and looks use a call but no step: the task ends when the calls are spent as well.
+        if calls >= max_calls {
+            break;
+        }
         if ctl.stop.load(Ordering::SeqCst) {
             return stopped(store, e);
         }
@@ -971,6 +1015,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             }
         };
         let model_ms = t0.elapsed().as_millis() as u64;
+        calls += 1;
         e.cost_cny += reply.cost_cny;
         if !reply.model.is_empty() {
             log.ledger("errand", &reply.model, reply.usage.as_ref(), reply.cost_cny, model_ms)?;
@@ -1012,6 +1057,27 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 log::warn!("errand log: {x:#}");
             }
         };
+        // The same action on a screen that did not move, three times; or two taking turns: it is not done, the model is told, and
+        // after it was told twice and still does it, the task ends instead of spending every step (and call) on it.
+        // Not without the structure: the screen's text is empty then, every screen "the same"; the looks without it have their own limit.
+        if !screen_only && !matches!(a.kind.as_str(), "done" | "give_up" | "ask" | "need_user" | "mcp_call" | "wait") {
+            let at = target.or(picked).map(|n| n.bounds.center());
+            let key = format!("{}|{:?}|{:?}|{:?}|{:?}", a.kind, at, a.text, a.dir, a.package);
+            if circles.going_round(key, crate::explore::mask_clock(&lines)) {
+                circles.told += 1;
+                rec(log, json!({ "kind": a.kind, "blocked": "circles" }), StepResult::Blocked);
+                if circles.told > CIRCLE_WARNINGS {
+                    e.status = "failed".into();
+                    e.error = Some("反复做同一个动作，没有进展".into());
+                    say(store, e, &format!("没办成：反复做同一个动作，屏幕一直没有变化，先停下了。{}可以换个说法再交代一次。", last_seen_tail(e)), "failed", json!({}))?;
+                    return Ok(Pause::Over);
+                }
+                e.history.push(json!({ "action": a_json(&a), "result": "没有执行：同一个动作在同一个界面上已经做了两次，屏幕没有变化（两个动作来回交替也算）。这条路走不通：换一个元素或入口、先返回上一级，确实办不到就 give_up", "screenSummary": a.observation }));
+                save(store, e)?;
+                changed(e);
+                continue;
+            }
+        }
         // Only the screenshot: whatever needs an element (tap, long press, drag, type into a box) cannot be aimed.
         // It costs a step, so a model that keeps asking runs out of them; the next look may have the structure again.
         if screen_only && matches!(a.kind.as_str(), "tap" | "tap_at" | "long_press" | "drag" | "input") {
@@ -1062,7 +1128,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 e.status = "done".into();
                 e.result = Some(result.clone());
                 e.question = None;
-                say(store, e, &format!("{result}\n\n要把这次的做法存成技能吗？以后一句话就能再做，也能定时做。"), "done", json!({}))?;
+                say(store, e, &format!("{result}\n\n要把这次的做法存成流程吗？以后一句话就能再做，也能定时做。"), "done", json!({}))?;
                 return Ok(Pause::Over);
             }
             "give_up" => {
@@ -1242,9 +1308,15 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         changed(e);
         tokio::time::sleep(if a.kind == "launch" { opts.launch_wait } else { opts.settle }).await;
     }
+    let steps_spent = e.steps.len() as u32 >= opts.max_steps;
     e.status = "failed".into();
-    e.error = Some("步数用完了，还没办完".into());
-    say(store, e, &format!("做了 {} 步还没办完，先停下了。{}可以换个说法再交代一次。", e.steps.len(), last_seen_tail(e)), "failed", json!({}))?;
+    if steps_spent {
+        e.error = Some("步数用完了，还没办完".into());
+        say(store, e, &format!("做了 {} 步还没办完，先停下了。{}可以换个说法再交代一次。", e.steps.len(), last_seen_tail(e)), "failed", json!({}))?;
+    } else {
+        e.error = Some("来回试了很多次，还没办成".into());
+        say(store, e, &format!("试了 {calls} 次，只做成 {} 步，还没办完，先停下了。{}可以换个说法再交代一次。", e.steps.len(), last_seen_tail(e)), "failed", json!({}))?;
+    }
     Ok(Pause::Over)
 }
 
@@ -1452,7 +1524,7 @@ async fn paused<P: Phone>(
     Ok(None)
 }
 
-// ---- 存成技能 ----
+// ---- 存成流程 ----
 
 /// The app most steps happened in (or the one the task named).
 fn main_app(e: &Errand) -> Option<String> {
@@ -1501,15 +1573,15 @@ const DRAFTS: usize = 3;
 pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) -> Result<Skill> {
     let mut e = get(store, id)?;
     if e.status != "done" {
-        bail!("这件事还没做完，存不了技能");
+        bail!("这件事还没做完，存不了流程");
     }
     // Saved before: only again when that skill was deleted since.
     if let Some(s) = e.skill_id.as_ref().filter(|_| !e.skill_removed) {
-        bail!("已经存成技能了（{s}）");
+        bail!("已经存成流程了（{s}）");
     }
     // A skill replays screen steps; an external tool's call can't be replayed from one.
     if e.history.iter().any(|h| h["action"]["kind"] == "mcp_call") {
-        bail!("这次用到了外部工具（MCP），技能里没法重放它们，存不了技能。想定期做的话，把用到外部工具的那部分去掉再交代一次");
+        bail!("这次用到了外部工具（MCP），流程里没法重放它们，存不了流程。想定期做的话，把用到外部工具的那部分去掉再交代一次");
     }
     let app = main_app(&e).ok_or_else(|| anyhow!("不知道这件事是在哪个 App 里做的"))?;
     let skill_id = format!("mine.{}", crate::teach::new_name());

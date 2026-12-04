@@ -311,7 +311,7 @@ export const loop = {
   setJobEnabled: (jobId: string, enabled: boolean) => invoke("loop_set_job_enabled", { jobId, enabled }),
   setJobSchedule: (jobId: string, schedule: string) => invoke("loop_set_job_schedule", { jobId, schedule }),
   deleteJob: (jobId: string) => invoke("loop_delete_job", { jobId }),
-  /** 存成技能 的名字（含已删除的，运行记录里还要用）。 */
+  /** 存成流程 的名字（含已删除的，运行记录里还要用）。 */
   skillTitles: () => invoke<{ id: string; title: string; removed: boolean }[]>("loop_skill_titles"),
   deleteSkill: (skillId: string) => invoke<{ jobs: number; runs: number }>("loop_delete_skill", { skillId }),
   runSkillNow: (skillId: string, phoneId: string, accountId: string | null, params: Record<string, string>) => invoke<string>("loop_run_skill_now", { skillId, phoneId, accountId, params }),
@@ -573,7 +573,7 @@ export function setSkillNames(list: { id: string; title: string }[]): boolean {
 }
 export const skillTitle = (id: string) =>
   id.startsWith("mine.")
-    ? savedNames.get(id) ?? "我存的技能"
+    ? savedNames.get(id) ?? "我存的流程"
     : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
 /** Human words for a job schedule (`every 2h jitter 15m`, `at 07:30,19:30`, `manual`). */
 export const schedText = (s: string) => {

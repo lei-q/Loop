@@ -134,9 +134,9 @@ pub fn cap_label(cap: &str) -> &'static str {
         "classify_sensitive" => "判断敏感评论",
         "summary" => "每日总结",
         "chat" => "对话",
-        "explore" => "探索新技能",
+        "explore" => "探索新流程",
         "errand" => "在手机上办交代的事",
-        "errand_skill" => "把做法存成技能",
+        "errand_skill" => "把做法存成流程",
         _ => "其他",
     }
 }

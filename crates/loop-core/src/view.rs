@@ -142,7 +142,7 @@ pub struct MemoryView {
 /// left keep their name).
 pub fn skill_title(skill_id: &str) -> String {
     if skill_id.starts_with("mine.") {
-        return crate::teach::title_of(skill_id).unwrap_or_else(|| "我存的技能".into());
+        return crate::teach::title_of(skill_id).unwrap_or_else(|| "我存的流程".into());
     }
     match skill_id.rsplit('.').next().unwrap_or("") {
         "reply_comments" => "回评论",

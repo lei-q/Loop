@@ -1,6 +1,6 @@
 //! 交代一件事 (loop-core `errand`): started from the task card Loop gives in 对话, worked on in
 //! the background while the chat shows its progress (`loop://errand`), and talked to from the
-//! thread: answers, 好了 / 接着做, 停止, 存成技能.
+//! thread: answers, 好了 / 接着做, 停止, 存成流程.
 
 use crate::commands::AppState;
 use crate::engine::Engine;
@@ -198,7 +198,7 @@ pub fn errand_stop_impl(state: &AppState, id: String) -> R<()> {
     Ok(())
 }
 
-/// 存成技能: write the way it was done as the user's own skill, then offer to hand it to an
+/// 存成流程: write the way it was done as the user's own skill, then offer to hand it to an
 /// account on that phone. No trial run on the phone: it takes the model a few seconds, the page
 /// can be left meanwhile (the card says 正在存 from the errand's `saving`), and a failure is told
 /// in the thread, not only to whoever is still looking.
@@ -219,7 +219,7 @@ pub async fn errand_save_skill_impl(state: &AppState, id: String, message_id: Op
     let skill = match r {
         Ok(k) => k,
         Err(err) => {
-            let _ = loop_core::chat::add_message(s, &thread, "loop", &format!("没能存成技能：{err:#}\n可以再点一次「存成技能」。"), &Value::Null);
+            let _ = loop_core::chat::add_message(s, &thread, "loop", &format!("没能存成流程：{err:#}\n可以再点一次「存成流程」。"), &Value::Null);
             refresh(&engine.bus, s, &id);
             return Err(e(err));
         }

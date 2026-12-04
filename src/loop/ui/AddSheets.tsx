@@ -197,7 +197,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
         </div>
       )}
       <input className="tin" value={code} disabled={cloudOk === false} onChange={(e) => setCode(e.target.value)} placeholder={cloudOk === false ? "填好 AK / SK 后再填云机编号" : "云机编号"} />
-      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>Loop 会为它建 ADB 会话和 SSH 隧道（每次最长 2 天，到期自动续建），然后像自有手机一样跑技能；画面走 WebRTC。</div>
+      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>Loop 会为它建 ADB 会话和 SSH 隧道（每次最长 2 天，到期自动续建），然后像自有手机一样跑流程；画面走 WebRTC。</div>
     </div>
   ) : kind === "wifi" ? (
     <div className="step">
@@ -332,7 +332,7 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
         <div className="lab">2 · 在这部手机上登录账号<small>目前 Loop 只会运营小红书；密码不经过 Loop，登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
         <div className="plats">
           <span className="pl on">小红书<small>可用</small></span>
-          {["抖音", "快手", "B站", "其他平台"].map((n) => <span key={n} className="pl" title="Loop 还没有这个平台的技能，接入后会出现在这里">{n}<small>接入中</small></span>)}
+          {["抖音", "快手", "B站", "其他平台"].map((n) => <span key={n} className="pl" title="Loop 还没有这个平台的流程，接入后会出现在这里">{n}<small>接入中</small></span>)}
         </div>
         <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
       </div>

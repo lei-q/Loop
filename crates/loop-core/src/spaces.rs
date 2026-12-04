@@ -38,7 +38,7 @@ pub const CATALOG: &[SpaceDef] = &[
         short: "运营",
         color: "#FF5A1F",
         desc: "小红书（TikTok、抖音、Instagram 之后接入）",
-        features: &["账号一览与数据", "可用技能：发布、回评论、养号、读数据、晨检", "评论确认流与「爆了」"],
+        features: &["账号一览与数据", "可用流程：发布、回评论、养号、读数据、晨检", "评论确认流与「爆了」"],
         apps: &["小红书"],
         skill_prefixes: &["xhs."],
         available: true,
@@ -196,15 +196,15 @@ pub struct Deleted {
 /// kept aside (see [`crate::teach::remove`]). The task card it was saved from keeps saying it was
 /// saved, now with 已删除 (see [`crate::errand::Errand::skill_removed`]).
 pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
-    anyhow::ensure!(id.starts_with("mine."), "只有自己存的、示范的技能能删，自带的不行");
+    anyhow::ensure!(id.starts_with("mine."), "只有自己存的、示范的流程能删，自带的不行");
     // A skill that is not there (deleted already, a wrong id): nothing changes.
-    anyhow::ensure!(crate::teach::user_skill_path(id).is_some_and(|p| p.is_file()), "没有这个技能：{id}");
+    anyhow::ensure!(crate::teach::user_skill_path(id).is_some_and(|p| p.is_file()), "没有这个流程：{id}");
     let c = store.conn();
     let running: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE skill_id=?1 AND status='running')", params![id], |r| r.get(0))?;
     anyhow::ensure!(!running, "它正在手机上跑，等这次跑完再删");
     let now = crate::runlog::now_ms();
     let runs = c.execute(
-        "UPDATE run SET status='cancelled', ended_at=?2, error='技能已删除' WHERE skill_id=?1 AND status IN ('queued','yielded','waiting')",
+        "UPDATE run SET status='cancelled', ended_at=?2, error='流程已删除' WHERE skill_id=?1 AND status IN ('queued','yielded','waiting')",
         params![id, now],
     )?;
     let jobs = c.execute("DELETE FROM job WHERE skill_id=?1", params![id])?;
@@ -583,7 +583,7 @@ mod delete_tests {
         let s = store();
         save("mine.tdelone", "抖音搜视频");
         assert_eq!(crate::view::skill_title("mine.tdelone"), "抖音搜视频", "not the id");
-        assert_eq!(crate::view::skill_title("mine.tnever"), "我存的技能");
+        assert_eq!(crate::view::skill_title("mine.tnever"), "我存的流程");
         assert_eq!(crate::view::skill_title("xhs.warmup"), "养号");
 
         // A 日常 for an account, a run waiting, a finished run, and the card it was saved from.

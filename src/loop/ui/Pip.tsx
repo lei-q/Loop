@@ -63,7 +63,7 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
         {!teaching && (
           <div className="row2" style={{ gap: 8 }}>
             <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} disabled={busy} onClick={toggle}>{taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}</button>
-            {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成技能" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
+            {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
             <button className="btn gh" onClick={() => { ctx.go({ page: "phones", id: p.id, tab: "sched" }); onClose(); }}>日程</button>
           </div>
         )}

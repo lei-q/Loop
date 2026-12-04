@@ -225,7 +225,8 @@ impl Stall {
     /// 3 no-change actions in a row this returns true and notes in the history that the caller
     /// goes back one level, which it then does before looking again.
     pub(crate) fn see(&mut self, lines: &str, history: &mut Vec<serde_json::Value>) -> bool {
-        if !self.last.is_empty() && lines == self.last {
+        let now = mask_clock(lines);
+        if !self.last.is_empty() && now == self.last {
             self.n += 1;
             if let Some(last) = history.last_mut() {
                 last["result"] = json!(format!("{}，但屏幕没有变化（列表可能已到底，换个做法）", last["result"].as_str().unwrap_or("ok")));
@@ -233,7 +234,7 @@ impl Stall {
         } else {
             self.n = 0;
         }
-        self.last = lines.to_string();
+        self.last = now;
         if self.n >= 3 {
             self.n = 0;
             self.last.clear();
@@ -242,6 +243,40 @@ impl Stall {
         }
         false
     }
+}
+
+/// The screen's text with clock-like times (`00:12`, `1:02:33`) blanked: a playing video or a timer changes them every
+/// second, and a screen that differs only by them has not moved.
+pub(crate) fn mask_clock(lines: &str) -> String {
+    let b = lines.as_bytes();
+    let mut out = String::with_capacity(lines.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let mut j = i;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let mut end = j;
+            while end + 1 < b.len() && b[end] == b':' && b[end + 1].is_ascii_digit() {
+                end += 1;
+                while end < b.len() && b[end].is_ascii_digit() {
+                    end += 1;
+                }
+            }
+            if end > j {
+                out.push('#');
+            } else {
+                out.push_str(&lines[i..j]);
+            }
+            i = end;
+        } else {
+            let ch = lines[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 fn a_json(a: &ModelAction) -> serde_json::Value {

@@ -14,14 +14,19 @@ use loop_core::Store;
 use loop_core::errand;
 use loop_core::orchestrator::Orchestrator;
 use loop_core::view::PhoneView;
-use loop_device::device::{Action, ObserveMode};
+use loop_device::device::{Action, Device, ObserveMode};
+use loop_device::scrcpy::SessionManager;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Tasks the 对话 registered in a turn and that have not started: thread → errand ids.
 pub type Pending = Arc<Mutex<HashMap<String, Vec<String>>>>;
+
+/// What the user attached to a thread's latest message that had files, by the name the model sees: thread → (file name, path).
+/// Only here are the paths of the user's computer: the model names a file and never holds one.
+pub type ThreadFiles = Arc<Mutex<HashMap<String, Vec<(String, PathBuf)>>>>;
 
 #[derive(Clone)]
 pub struct PhoneHost {
@@ -30,10 +35,12 @@ pub struct PhoneHost {
     pub bus: EventBus,
     pub skills: PathBuf,
     pub pending: Pending,
+    pub files: ThreadFiles,
+    pub mirrors: Arc<SessionManager>,
 }
 
 /// The tool names this module answers.
-pub const TOOLS: &[&str] = &["phone_screen", "phone_launch", "phone_task", "phone_task_stop", "phone_adb"];
+pub const TOOLS: &[&str] = &["phone_screen", "phone_launch", "phone_task", "phone_task_stop", "phone_adb", "phone_push_media", "publish_post"];
 
 /// The screen, as much as the model gets to read.
 const SCREEN_MAX: usize = 6000;
@@ -76,6 +83,8 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
         "phone_task" => task(h, args),
         "phone_task_stop" => stop(h, args),
         "phone_adb" => adb(h, args).await,
+        "phone_push_media" => push_media(h, args).await,
+        "publish_post" => publish_post(h, args).await,
         _ => bail!("没有这个工具：{name}"),
     }
 }
@@ -145,7 +154,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         .map(|m| m.text)
         .collect();
     let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false).into_iter().map(|k| (k.id, k.name, k.description)).collect();
-    let brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, &skills);
+    // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
+    let flows: Vec<(String, String, String)> = loop_core::spaces::skills(&h.store, &h.skills, "ops").unwrap_or_default().into_iter().map(|k| (k.id, k.title, k.about)).collect();
+    let brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, &skills, &flows);
     let id = errand::create_from_chat(&h.store, thread, &p.id, goal, arg(args, "app"), &allow, &brief)?;
     mine.push(id.clone());
     Ok(json!({
@@ -154,6 +165,132 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         "phone": p.name,
         "note": "已经登记，你的回复发出后 Loop 就在手机上开始做，跑完会回到这个话题。回复里说「我去做了，做完告诉你」，不要编结果，也不用等。",
     }))
+}
+
+/// Where the media a task works from is put on the phone (not the publish folder: pushing replaces what a folder holds).
+pub const CHAT_MEDIA_DIR: &str = "/sdcard/Pictures/LoopChat";
+
+/// Remember what a thread's message attached. A message with files replaces the thread's earlier set: "the pictures"
+/// is what the user attached last.
+pub fn remember_files(files: &ThreadFiles, thread: &str, paths: &[String]) {
+    let now: Vec<(String, PathBuf)> = paths
+        .iter()
+        .filter_map(|p| {
+            let path = PathBuf::from(p);
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            Some((name, path))
+        })
+        .collect();
+    if !now.is_empty() {
+        files.lock().unwrap().insert(thread.to_string(), now);
+    }
+}
+
+fn is_media(path: &Path) -> bool {
+    let ext = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    ["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "m4v", "webm", "3gp"].contains(&ext.as_str())
+}
+
+/// The pictures and videos the model meant, from what was attached: by name, or (no names) all of them.
+pub fn pick_media(attached: &[(String, PathBuf)], names: &[String]) -> Result<Vec<PathBuf>> {
+    let media: Vec<&(String, PathBuf)> = attached.iter().filter(|(_, p)| is_media(p)).collect();
+    if media.is_empty() {
+        bail!("这个话题里用户没有附过图片或视频：让他把素材拖进对话再试");
+    }
+    if names.is_empty() {
+        return Ok(media.iter().map(|(_, p)| p.clone()).collect());
+    }
+    names
+        .iter()
+        .map(|n| {
+            media.iter().find(|(name, _)| name == n).map(|(_, p)| p.clone()).ok_or_else(|| anyhow!("没有叫「{n}」的图片或视频（附过的有：{}）", media.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("、")))
+        })
+        .collect()
+}
+
+fn files_of(h: &PhoneHost, args: &Value) -> Result<Vec<PathBuf>> {
+    let thread = arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里"))?;
+    let names: Vec<String> = args.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let attached = h.files.lock().unwrap().get(thread).cloned().unwrap_or_default();
+    pick_media(&attached, &names)
+}
+
+/// Put the attached pictures or videos on a phone (its gallery), for a task there to work from.
+async fn push_media(h: &PhoneHost, args: &Value) -> Result<Value> {
+    let p = pick_phone(&h.store, args)?;
+    let files = files_of(h, args)?;
+    let paths = Device::new(p.serial.clone(), h.mirrors.clone()).push_media(CHAT_MEDIA_DIR, &files).await.map_err(|x| anyhow!("推不到「{}」：{x:#}", p.name))?;
+    Ok(json!({
+        "ok": true, "phone": p.name, "count": paths.len(),
+        "note": format!("已经推到手机相册的「LoopChat」文件夹（按顺序，{} 个）。接着用 phone_task，goal 里说「从相册的 LoopChat 文件夹里选刚放进去的」那几张图或那个视频。每推一次，这个文件夹里原来的就换掉了。", paths.len()),
+    }))
+}
+
+/// Write a post for an account: a draft for the user's yes, or (`confirm_now`, which the model process gives only when the
+/// user's words asked to publish) scheduled at once with the media on the phone.
+async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
+    let account = loop_core::assistant::resolve_account(&h.store, arg(args, "account").unwrap_or(""))?;
+    let title = arg(args, "title").ok_or_else(|| anyhow!("title 不能为空：笔记标题，最多 20 个字"))?;
+    let body = arg(args, "body").ok_or_else(|| anyhow!("body 不能为空：笔记正文，最多 1000 个字"))?;
+    let files = files_of(h, args)?;
+    let media: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    let confirm_now = args.get("confirm_now").and_then(Value::as_bool).unwrap_or(false);
+    let post = loop_core::publish::post_from_chat(&h.store, &account.id, &media, arg(args, "brief").unwrap_or(title), title, body)?;
+    if !confirm_now {
+        return Ok(json!({
+            "ok": true, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
+            "note": "已经存成草稿，放在「今天」里等用户确认，他点了确认才会发。回复里把标题和正文写给他看，说清楚要他确认；不要说已经发布。",
+        }));
+    }
+    // The user's words said publish: the media goes onto the phone first (the run reads it from there). If that fails the draft
+    // stays, waiting for the user's yes like any other (confirming it pushes the media again).
+    let serial = h.store.phone_serial_of(&account.id)?;
+    let paths = Device::new(serial, h.mirrors.clone())
+        .push_media(loop_core::publish::DEVICE_DIR, &files)
+        .await
+        .map_err(|x| anyhow!("素材推不到手机，笔记没有排上（草稿还在「今天」里，等用户确认）：{x:#}"))?;
+    let sch = loop_core::publish::confirm(&h.store, &post.draft_id, None, None, None)?;
+    loop_core::publish::set_device_media(&h.store, &post.content_id, &paths)?;
+    Ok(json!({
+        "ok": true, "account": account.handle, "contentId": post.content_id, "published": false, "scheduled": true, "plannedAt": sch.planned_at,
+        "note": "已经排上，Loop 会在手机上发出去（同一部手机上的发布至少错开 20 分钟，时间会顺延）。发出后在「今天」里能看到结果。回复里说「已经排上了」，不要说已经发出去。",
+    }))
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    fn attached() -> Vec<(String, PathBuf)> {
+        ["a.png", "clip.mp4", "notes.md"].iter().map(|n| (n.to_string(), PathBuf::from(format!("/Users/me/{n}")))).collect()
+    }
+
+    #[test]
+    fn no_names_means_every_picture_and_video_but_not_text() {
+        let got = pick_media(&attached(), &[]).unwrap();
+        assert_eq!(got, vec![PathBuf::from("/Users/me/a.png"), PathBuf::from("/Users/me/clip.mp4")]);
+    }
+
+    #[test]
+    fn a_name_is_looked_up_and_a_wrong_one_says_what_there_is() {
+        assert_eq!(pick_media(&attached(), &["clip.mp4".into()]).unwrap(), vec![PathBuf::from("/Users/me/clip.mp4")]);
+        let e = pick_media(&attached(), &["nope.png".into()]).unwrap_err().to_string();
+        assert!(e.contains("nope.png") && e.contains("a.png、clip.mp4") && !e.contains("notes.md"), "{e}");
+        // A text file is not media, even when asked for by name.
+        assert!(pick_media(&attached(), &["notes.md".into()]).is_err());
+        assert!(pick_media(&[], &[]).unwrap_err().to_string().contains("没有附过"));
+    }
+
+    #[test]
+    fn a_message_with_files_replaces_the_set_and_one_without_keeps_it() {
+        let files: ThreadFiles = Arc::default();
+        remember_files(&files, "t1", &["/x/a.png".into(), "/x/b.png".into()]);
+        remember_files(&files, "t1", &[]);
+        assert_eq!(files.lock().unwrap()["t1"].len(), 2, "no new files: what was attached stays");
+        remember_files(&files, "t1", &["/x/c.mp4".into()]);
+        assert_eq!(files.lock().unwrap()["t1"], vec![("c.mp4".to_string(), PathBuf::from("/x/c.mp4"))]);
+        assert!(files.lock().unwrap().get("t2").is_none());
+    }
 }
 
 /// Stop a task of this thread (the card also has 停止).

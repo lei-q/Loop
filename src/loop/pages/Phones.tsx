@@ -232,7 +232,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
                   <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>
                     {taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}
                   </button>
-                  {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成技能" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
+                  {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
                 </div>
               )}
               {(taken || teaching) && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
@@ -366,7 +366,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
   const missing = info && p.region === "cn" && !info.apps.some((a) => a.package === "com.xingin.xhs");
   return (
     <div style={{ display: "grid", gap: 12 }}>
-      <div className="lockn">🔒 建议在应用商店里关掉这些 App 的自动更新：技能按验证过的版本做，App 改版后先在这里看还在不在范围内，再决定更新。</div>
+      <div className="lockn">🔒 建议在应用商店里关掉这些 App 的自动更新：流程按验证过的版本做，App 改版后先在这里看还在不在范围内，再决定更新。</div>
       {!info ? <InfoState err={err} reload={reload} /> : (
         <div className="pnl" style={{ padding: "6px 14px" }}>
           <div className="apl-h">Loop 用到的 App</div>
@@ -375,16 +375,16 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
               <span className="ap-ic">{a.name.slice(0, 1)}</span>
               <div style={{ minWidth: 0 }}>
                 <div>{a.name}</div>
-                <div className="dim" style={{ fontSize: 11.5 }}>{a.skills.length ? `${a.skills.length} 个技能用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
+                <div className="dim" style={{ fontSize: 11.5 }}>{a.skills.length ? `${a.skills.length} 个流程用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
               </div>
               <span className="mono" style={{ fontSize: 12 }}>{a.version}</span>
-              {a.verified === true ? <span className="st ok">已验证</span> : a.verified === false ? <span className="st need" title={`技能验证过 ${a.verifiedRange}`}>超出验证范围</span> : <span className="dim" style={{ fontSize: 11 }}>—</span>}
+              {a.verified === true ? <span className="st ok">已验证</span> : a.verified === false ? <span className="st need" title={`流程验证过 ${a.verifiedRange}`}>超出验证范围</span> : <span className="dim" style={{ fontSize: 11 }}>—</span>}
             </div>
           ))}
           {missing && (
             <div className="apr2">
               <span className="ap-ic">小</span>
-              <div><div>小红书</div><div className="dim" style={{ fontSize: 11.5 }}>Loop 的运营技能都要用它 · 从应用商店装，或点下面「安装 APK」</div></div>
+              <div><div>小红书</div><div className="dim" style={{ fontSize: 11.5 }}>Loop 的运营流程都要用它 · 从应用商店装，或点下面「安装 APK」</div></div>
               <span className="dim">—</span>
               <span className="st bad">未安装</span>
             </div>

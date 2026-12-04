@@ -330,5 +330,26 @@ pub fn cancel(store: &Store, content_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a post the 对话 wrote came to: a caption draft waiting for the user's yes.
+#[derive(Debug, Clone)]
+pub struct ChatPost {
+    pub content_id: String,
+    pub draft_id: String,
+}
+
+/// A post the 对话 wrote itself: the title and body are the model's, the media what the user attached. It waits as a
+/// caption draft for the user's yes (`confirm`, from the 「今天」 page, or from the 对话 when the user's own words asked to
+/// publish). The limits are checked before anything is stored.
+pub fn post_from_chat(store: &Store, account_id: &str, media: &[String], brief: &str, title: &str, body: &str) -> Result<ChatPost> {
+    let (title, body) = (title.trim(), body.trim());
+    ensure!(!title.is_empty(), "标题不能为空");
+    ensure!(title.chars().count() <= 20, "标题最多 20 个字（现在 {} 个）", title.chars().count());
+    ensure!(!body.is_empty(), "正文不能为空");
+    ensure!(body.chars().count() <= 1000, "正文最多 1000 个字（现在 {} 个）", body.chars().count());
+    let content_id = create(store, account_id, media, brief)?;
+    let draft_id = propose_caption(store, &content_id, title, body)?;
+    Ok(ChatPost { content_id, draft_id })
+}
+
 #[cfg(test)]
 mod tests;

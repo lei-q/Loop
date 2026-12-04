@@ -309,7 +309,7 @@ test("chat: adds the skill button the model forgot, and never claims it is done"
   expect(plain.action).toBeNull();
 });
 
-import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, explainMediaError, fallbackLoses, type ChatRequest } from "./chat";
+import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, contextLines, explainMediaError, fallbackLoses, piCan, type ChatRequest } from "./chat";
 import { pageText, parseBing, realUrl } from "./web";
 
 describe("chat skills, mentions, attachments", () => {
@@ -522,6 +522,38 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     const r = await tools.phone_task.execute?.({ goal: "搜猫咪" }, opts);
     expect(r).toEqual({ error: "这部手机正在做另一件交代的事，等它做完再开始" });
     expect(turn.reports).toBeUndefined();
+  });
+
+  test("publish_post schedules at once only when the user's own words said publish; otherwise it is a draft", async () => {
+    const post = async (said: string, publish_now: boolean | undefined) => {
+      const calls: [string, any][] = [];
+      const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T1", said });
+      const r = await tools.publish_post.execute?.({ account: "@树语", title: "周末去公园", body: "阳光很好", publish_now }, opts);
+      return { sent: calls[0][1], r };
+    };
+    // Asked, and the model says so: confirmed on the spot.
+    expect((await post("这个视频写个文案，立即发布", true)).sent).toMatchObject({ confirm_now: true, _thread: "T1", account: "@树语" });
+    // The model wants to publish, the user never said it: a draft, and the model is told why.
+    const unasked = await post("给这个视频写个文案", true);
+    expect(unasked.sent.confirm_now).toBe(false);
+    expect(unasked.r).toMatchObject({ dropped: expect.stringContaining("草稿") });
+    // Asked, but the model did not say publish_now: still a draft (the model decides, the words only allow).
+    expect((await post("写好发出去", undefined)).sent.confirm_now).toBe(false);
+    // `publish_now` itself is never passed on to the host.
+    expect(unasked.sent).not.toHaveProperty("publish_now");
+  });
+
+  test("publish_post and phone_push_media name files and never hold a path; the host is told the thread", async () => {
+    const calls: [string, any][] = [];
+    const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T9", said: "推到手机" });
+    await tools.phone_push_media.execute?.({ files: ["clip.mp4"] }, opts);
+    expect(calls).toEqual([["phone_push_media", { files: ["clip.mp4"], _thread: "T9" }]]);
+  });
+
+  test("on the last turn the chain allows, publishing is taken away with the other work that starts", () => {
+    const names = Object.keys(wakeTools(loopTools({ steps: [], changes: [] }), { ...base, wake: { last: true, depth: 3 } }));
+    expect(names).not.toContain("publish_post");
+    expect(names).toContain("phone_push_media");
   });
 
   test("what the model knows the user said leaves out Loop's own notices", () => {
@@ -1026,6 +1058,23 @@ describe("skills the model loads by itself", () => {
     expect(fallbackLoses({ ...base, attachments: [{ kind: "image", name: "a.png", mediaType: "image/png", data: "x" }], skillCatalog: [{ id: "a", name: "a", description: "" }] })).toBeNull();
     expect(fallbackLoses({ ...base, attachments: pdf, skillCatalog: [{ id: "a", name: "a", description: "" }] })).toBe("这条消息带了 PDF 或视频，技能这次用不了");
     expect(fallbackLoses({ ...base, attachments: pdf, skillCatalog: [{ id: "a", name: "a", description: "" }], mcp: { servers: server, always: [] }, hooks: [{ event: "Stop", command: "x" }] })).toBe("这条消息带了 PDF 或视频，技能、外部工具（MCP）、hook这次用不了");
+  });
+
+  test("a video cut into frames stays on pi: its pictures go along, listed once, with what they are said once", () => {
+    const frames = [0, 1, 2, 3].map((i) => ({
+      kind: "image" as const, name: `clip.mp4 · 0:0${i}`, from: "clip.mp4", mediaType: "image/jpeg", data: "x",
+      ...(i === 0 ? { note: "视频「clip.mp4」，时长 0:04，下面 4 张图是按时间均匀抽出的画面，没有声音" } : {}),
+    }));
+    const base: any = { messages: [{ role: "user", text: "给这个视频写文案" }], context: "", skills: [], accounts: [], attachments: frames };
+    expect(piCan(base)).toBe(true);
+    expect(fallbackLoses({ ...base, skillCatalog: [{ id: "a", name: "a", description: "" }], mcp: { servers: { x: { command: "node" } }, always: [] } })).toBeNull();
+    const lines = contextLines(base).join("\n");
+    expect(lines.match(/clip\.mp4/g)?.length).toBe(2); // the list says it once, the note once
+    expect(lines).toContain("用户随消息附上了：clip.mp4（");
+    expect(lines.match(/没有声音/g)?.length).toBe(1);
+    // The model gets four pictures.
+    const content = buildChatMessages(base)[0].content as any[];
+    expect(content.filter((c) => c.type === "image")).toHaveLength(4);
   });
 
   test("no catalog, no use_skill", async () => {

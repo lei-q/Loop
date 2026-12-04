@@ -35,14 +35,14 @@ export function Space({ ctx, space, tab, tick, newTask }: { ctx: Ctx; space: Spa
             <button className={t === "acct" ? "on" : ""} onClick={() => setT("acct")}>账号一览</button>
             <button className={t === "ct" ? "on" : ""} onClick={() => setT("ct")}>内容表现</button>
             <button className={t === "cal" ? "on" : ""} onClick={() => setT("cal")}>日历</button>
-            <button className={t === "tpl" ? "on" : ""} onClick={() => setT("tpl")}>可用技能</button>
+            <button className={t === "tpl" ? "on" : ""} onClick={() => setT("tpl")}>可用流程</button>
           </div>
           <button className="btn pri" onClick={() => newTask(undefined, "pub")}>↑ 发布内容</button>
         </div>
       </div>
       <div className="roi">
         <div><div className="k">粉丝</div><div className="n">{fans(followers)}</div><div className="s">{accounts.length} 个账号合计 · 昨天 {signed(delta)}</div></div>
-        <div><div className="k">在跑的技能</div><div className="n">{skills.filter((s) => s.accounts.length).length} / {skills.length}</div><div className="s">交给 Loop 的日常</div></div>
+        <div><div className="k">在跑的流程</div><div className="n">{skills.filter((s) => s.accounts.length).length} / {skills.length}</div><div className="s">交给 Loop 的日常</div></div>
         <div><div className="k">近 30 天运行</div><div className="n">{runs}</div><div className="s">次</div></div>
         <div><div className="k">成功率</div><div className="n" style={{ color: runs ? "var(--mint)" : undefined }}>{runs ? `${Math.round((ok / runs) * 100)}%` : "—"}</div><div className="s">近 30 天</div></div>
       </div>
@@ -75,7 +75,7 @@ export function Space({ ctx, space, tab, tick, newTask }: { ctx: Ctx; space: Spa
         {t === "tpl" && (
           <>
           <div className="dirn" style={{ margin: "0 0 12px" }}>
-            <span>这些是 Loop 自带的技能，脚本随 Loop 版本更新，不能直接改。想要自己的？到「手机」点画面下的「示范」，在手机上照着做一遍，Loop 会记成你自己的技能。对话里用「/」选的是另一类——给模型的写作、搜索技能，放在 skills/ai 里，一个 .md 文件一个。</span>
+            <span>这些是 Loop 自带的流程，脚本随 Loop 版本更新，不能直接改。想要自己的？到「手机」点画面下的「示范」，在手机上照着做一遍，Loop 会记成你自己的流程。对话里用「/」选的是「技能」：说明书、脚本、外部工具调用都行，在「设置 → 技能」里装和管理。技能和流程在对话、手机任务里都能用。</span>
           </div>
           <div className="tpl">
             {skills.map((s) => {
@@ -90,13 +90,13 @@ export function Space({ ctx, space, tab, tick, newTask }: { ctx: Ctx; space: Spa
                     {schedText(s.schedule)}{s.commits.length ? ` · 提交前要放行（${s.commits.map((c) => ({ reply: "发送", publish: "发笔记", like: "点赞", follow: "关注" } as Record<string, string>)[c] ?? c).join("、")}）` : ""}
                   </div>
                   <div className="f">
-                    <span className={`st ${s.accounts.length ? "ok" : "fx"}`}>{s.accounts.length ? `${s.accounts.length} 个号在用` : "已有技能"}</span>
+                    <span className={`st ${s.accounts.length ? "ok" : "fx"}`}>{s.accounts.length ? `${s.accounts.length} 个号在用` : "已有流程"}</span>
                     <button className="btn sm" onClick={() => newTask(s.id, k === "publish" ? "pub" : "rep")}>交给 Loop</button>
                   </div>
                 </div>
               );
             })}
-            {skills.length === 0 && <div className="dim">这个空间还没有技能</div>}
+            {skills.length === 0 && <div className="dim">这个空间还没有流程</div>}
           </div>
           </>
         )}
@@ -328,7 +328,7 @@ export function SpaceStore({ ctx, installed, catalog, onChange, onClose }: {
     }
   };
   return (
-    <Sheet icon="◆" title="空间" sub="为一个垂直场景打包好的技能和工作台。不装它 Loop 照样能做；装了它，这类事有专属的工作台。" width={860} onClose={onClose}>
+    <Sheet icon="◆" title="空间" sub="为一个垂直场景打包好的流程和工作台。不装它 Loop 照样能做；装了它，这类事有专属的工作台。" width={860} onClose={onClose}>
       <div className="spc">
         {catalog.map((s) => {
           const on = installed.includes(s.id);
@@ -346,7 +346,7 @@ export function SpaceStore({ ctx, installed, catalog, onChange, onClose }: {
           );
         })}
       </div>
-      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>空间只是一层视图：它用的技能、账号和记忆是同一套。移除空间不会丢任何数据。</div>
+      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>空间只是一层视图：它用的流程、账号和记忆是同一套。移除空间不会丢任何数据。</div>
     </Sheet>
   );
 }
