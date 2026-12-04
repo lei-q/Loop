@@ -3,11 +3,13 @@
 ## 怎么发一个新版本
 
 ```bash
+sh scripts/bump-version.sh 0.2.0     # 把版本号写进 Cargo.toml、package.json、agent/package.json、两个 tauri.conf.json 和 Cargo.lock
+git commit -am "chore: 0.2.0"        # 版本号和这次发版的改动在 tag 指向的提交里，检出 tag 看到的版本号就是它的名字
 git tag -a v0.2.0 -m "修复手机画面黑屏；新增空间与可用技能"
-git push origin v0.2.0
+git push origin main v0.2.0
 ```
 
-tag 说明会成为用户更新弹窗里的「更新内容」。推送后：
+**每次打 tag 都先改版本号**，不要只打 tag：CI 发布时版本号取自 tag 名，但从分支构建的包（本地、`workflow_dispatch`）读的是这些文件里的版本，文件不改就一直显示旧版本。tag 说明会成为用户更新弹窗里的「更新内容」。推送后：
 
 1. **GitHub Actions**（`.github/workflows/release.yml`，约 30 分钟）：构建 mac（arm64、x64）和 Windows（x64、arm64）的安装包和签名更新包，生成 `latest.json`，发布到公开仓库 [lei-q/loop-releases](https://github.com/lei-q/loop-releases)。
 2. **Gitee**：源码仓库 `callfans/Loop` 从 GitHub 自动同步，同一个 tag 触发 Gitee Go 流水线 `.workflow/release.yml`。它等 GitHub 发布完成，把所有文件搬到公开仓库 `callfans/loop-releases` 的同名发行版，并提交指向 Gitee 下载地址的 `latest.json`。
