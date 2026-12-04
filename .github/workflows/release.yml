@@ -24,32 +24,21 @@
 #     the installers are still built, but no update packages / latest.json.
 #   RELEASES_TOKEN → a token that can write to the public repo lei-q/loop-releases, where a tag
 #     publishes the installers, update packages and latest.json (installed apps look there).
-#     Each build machine hands its own files straight to that release (gh release upload); the
-#     publishing job pulls them back, adds latest.json and the notes. Actions artifacts are only
+#     Each build job hands its own files straight to that release (gh release upload); the
+#     publishing job pulls the signatures back, adds latest.json and the notes. Actions artifacts are only
 #     the fallback without a token — GitHub refuses them once the account's storage is full.
-#   Gitee: scripts/gitee-sync.sh <tag> on the self-hosted Mac copies the release to
-#   callfans/loop-releases (Gitee's own pipeline never gets its token).
+#   Gitee: scripts/gitee-sync.sh <tag>, run by hand on a computer with a gh login, copies the release to
+#     callfans/loop-releases (Gitee's own pipeline never gets its token).
 #   The phone apps are not part of the updater: they ride on the same release page only.
 #
 # Which platforms: repository variable LOOP_RELEASE_PLATFORMS, a comma list of matrix names
 # ("macOS", "Windows x64", "Windows arm64", "Android", "iOS"); unset = all. A manual run's
 # "platforms" box wins over it.
 #
-# Where it runs: repository variable LOOP_RUNNERS, a comma list of our own machines to use.
-#   unset  → every job on GitHub's hosted runners (macos-latest, windows-latest, ubuntu-latest).
-#            The "macOS" job builds both Mac targets (Apple silicon runner, x64 cross-compiled);
-#            Windows arm64 is cross-compiled on x64.
-#   "mac"  → the macOS job, planning and publishing on our own Mac (labels self-hosted, macOS,
-#            loop-mac).
-#   "win"  → the Windows x64 job on our own Windows PC (labels self-hosted, Windows, loop-win; set
-#            up with scripts/windows-runner-setup.ps1).
-#   "mac,win" → both. Use these when hosted runners are refused (Actions quota used up / billing
-#            blocked: "The job was not started because recent account payments have failed or your
-#            spending limit needs to be increased").
-#   Android, iOS and Windows arm64 always run on hosted runners (ubuntu-latest, macos-latest,
-#   windows-latest). arm64 is cross-compiled on x64: ring (rustls) needs clang for that target, which
-#   the hosted image ships and our own PC has never had on the runner's PATH (every arm64 build there
-#   since ring joined the tree, v0.1.14 to v0.1.23, died with "failed to find tool clang").
+# Where it runs: every job on GitHub's hosted runners (macos-latest, windows-latest, ubuntu-latest).
+#   The "macOS" job builds both Mac targets (Apple silicon runner, x64 cross-compiled).
+#   Windows arm64 is cross-compiled on x64: ring (rustls) needs clang for that target, which the hosted
+#   image ships.
 name: Release
 
 on:
@@ -73,26 +62,20 @@ env:
 jobs:
   plan:
     name: Plan
-    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
       mobile: ${{ steps.m.outputs.mobile }}
-      artifacts: ${{ steps.m.outputs.artifacts }}
     steps:
       - id: m
         env:
           ONLY: ${{ inputs.platforms || vars.LOOP_RELEASE_PLATFORMS }}
-          RUNNERS: ${{ vars.LOOP_RUNNERS }}
         run: |
           node -e '
-          // Both Mac targets in one job (Apple silicon cross-compiles x64 fine): on the hosted
-          // macos-latest, or on our own Mac when LOOP_RUNNERS has "mac"; likewise Windows with "win".
-          const mine = (process.env.RUNNERS || "").split(",").map((s) => s.trim());
-          const macSelf = mine.includes("mac"), winSelf = mine.includes("win");
-          const win = winSelf ? ["self-hosted", "Windows", "loop-win"] : "windows-latest";
+          // Both Mac targets in one job (Apple silicon cross-compiles x64 fine).
           const all = [
-            { name: "macOS", runner: macSelf ? ["self-hosted", "macOS", "loop-mac"] : "macos-latest", targets: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" },
-            { name: "Windows x64", runner: win, targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
+            { name: "macOS", runner: "macos-latest", targets: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" },
+            { name: "Windows x64", runner: "windows-latest", targets: "x86_64-pc-windows-msvc", bundles: "nsis,msi" },
             { name: "Windows arm64", runner: "windows-latest", targets: "aarch64-pc-windows-msvc", bundles: "nsis" }, // WiX (msi) cannot build ARM64
           ];
           // The phone app: an Android APK (arm64) and one iOS/iPadOS IPA. Hosted runners only.
@@ -107,8 +90,6 @@ jobs:
           const out = require("fs").createWriteStream(process.env.GITHUB_OUTPUT, { flags: "a" });
           out.write("matrix=" + JSON.stringify(m) + "\n");
           out.write("mobile=" + JSON.stringify(mobile) + "\n");
-          // Every job but the self-hosted Mac hands its files over as an artifact (that Mac keeps them locally).
-          out.write("artifacts=" + (mobile.length || m.some((x) => x.name !== "macOS" || !macSelf) ? "true" : "false") + "\n");
           console.log("platforms: " + [...m, ...mobile].map((x) => x.name).join(", "));
           '
 
@@ -128,65 +109,9 @@ jobs:
       # Job level on purpose: a step's `if:` can see env from the job, never from its own `env:`.
       RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
     steps:
-      # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
-      # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
-      # incremental builds.
-      - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
-        shell: bash
-        run: |
-          [ -d .git ] || git init -q .
-          git remote remove origin 2>/dev/null || true
-          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
-          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
-          git checkout -q --force FETCH_HEAD
-          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
-          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted' || runner.os != 'macOS'
-        with:
-          clean: ${{ runner.environment != 'self-hosted' }} # self-hosted: keep target/ and node_modules
 
-      # Self-hosted Windows: System32\bash.exe (the WSL launcher, no distro installed) comes before
-      # Git's bash on PATH, so every `shell: bash` step dies with "execvpe(/bin/bash) failed".
-      - name: Git bash first on PATH (self-hosted Windows)
-        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
-        shell: powershell
-        run: |
-          $git = Split-Path (Split-Path (Get-Command git).Source) -Parent
-          "$git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-
-      # Self-hosted Windows reaches github.com at ~20 KB/s (bun, the arm64 runtime, NSIS and WiX
-      # are all downloaded from there). Repository variable LOOP_WIN_PROXY, e.g.
-      # http://192.168.9.41:7897 (the Mac's proxy, "allow LAN" on), sends this job's downloads
-      # through it. Only the build steps: the runner's own link to GitHub stays direct.
-      - name: Proxy for downloads (self-hosted Windows)
-        if: runner.os == 'Windows' && runner.environment == 'self-hosted' && vars.LOOP_WIN_PROXY != ''
-        env:
-          PROXY: ${{ vars.LOOP_WIN_PROXY }}
-        run: |
-          {
-            echo "HTTPS_PROXY=$PROXY"; echo "HTTP_PROXY=$PROXY"
-            echo "https_proxy=$PROXY"; echo "http_proxy=$PROXY"
-            echo "NO_PROXY=localhost,127.0.0.1,::1"; echo "no_proxy=localhost,127.0.0.1,::1"
-          } >> "$GITHUB_ENV"
-          curl -sS -o /dev/null -x "$PROXY" --max-time 20 -w "proxy check: http %{http_code}, %{speed_download} B/s\n" https://github.com/ \
-            || echo "::warning::LOOP_WIN_PROXY ($PROXY) is not reachable: downloads will hang"
-
-      # Our own machines fetch the toolchain through the mirror set in their runner environment
-      # (RUSTUP_DIST_SERVER=rsproxy.cn, which answers 504 now and then); when that fails, once more
-      # from the official server.
       - uses: dtolnay/rust-toolchain@stable
-        id: rust
-        continue-on-error: true
-        with:
-          targets: ${{ matrix.targets }}
-      - name: Rust toolchain from the official server (the mirror failed)
-        if: steps.rust.outcome == 'failure'
-        uses: dtolnay/rust-toolchain@stable
-        env:
-          RUSTUP_DIST_SERVER: https://static.rust-lang.org
-          RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
         with:
           targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
@@ -198,31 +123,16 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10.12.4
-          # Per job: on our own Mac the default (~/setup-pnpm) is shared by every job and a
-          # leftover there fails the next install with ENOTEMPTY.
-          dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
       - uses: oven-sh/setup-bun@v2
-        if: runner.environment != 'self-hosted' || runner.os != 'Windows'
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      # Self-hosted Windows: setup-bun downloads from github.com/oven-sh/bun/releases, which hangs
-      # from there (three tries, ~1.5 h, "Error: aborted"). Install bun from the npm registry
-      # instead, through a mirror that is reachable from China.
-      - name: Bun from npm (self-hosted Windows)
-        if: runner.environment == 'self-hosted' && runner.os == 'Windows'
-        timeout-minutes: 15
-        run: |
-          if [ "$(bun --version 2>/dev/null)" != "$BUN_VERSION" ]; then
-            npm install -g "bun@$BUN_VERSION" --registry=https://registry.npmmirror.com
-          fi
-          bun --version
 
       - name: Install frontend dependencies
-        # The npm registry is reached through a mirror or a proxy from our own Windows PC and drops now and then.
+        # The npm registry drops a connection now and then: try again.
         run: |
           for try in 1 2 3; do
             pnpm install --frozen-lockfile && exit 0
@@ -289,9 +199,9 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set: building installers without update packages"
             node -e "const f=process.argv[1],c=require(f);c.bundle={createUpdaterArtifacts:false};require('fs').writeFileSync(f,JSON.stringify(c))" "$cfg"
           fi
-          # A download that times out (rsproxy, GitHub from the self-hosted Windows PC: NSIS, WiX, the
-          # Tauri bundler's tools) is tried again, up to three times; the tools already fetched stay in
-          # the cache and the build in target/. A failure that is not a download is not repeated.
+          # A download that times out (NSIS, WiX, the Tauri bundler's tools) is tried again, up to three times;
+          # the tools already fetched stay in the cache and the build in target/. A failure that is not a
+          # download is not repeated.
           build() {
             for try in 1 2 3; do
               if pnpm tauri build --target "$1" --bundles ${{ matrix.bundles }} --config "$cfg" --ci 2>&1 | tee "$RUNNER_TEMP/build.log"; then return 0; fi
@@ -308,9 +218,7 @@ jobs:
       - name: Collect installers
         run: |
           v=${{ steps.version.outputs.version }}
-          # Start empty: on a self-hosted runner the workspace keeps the previous build's out/,
-          # and the publishing step below now uploads this folder as it stands — leftovers from
-          # earlier versions would land on the release (v0.1.16–v0.1.18 did, first time round).
+          # Start empty: this folder is uploaded as it stands.
           rm -rf out
           mkdir -p out
           # Update package (+ .sig) per platform: the .app.tar.gz on mac, the NSIS installer on
@@ -336,19 +244,6 @@ jobs:
           done
           ls -la out
 
-      # On our own Mac, keep the files outside the runner workspace (the next job's checkout
-      # wipes out/): scripts/gitee-sync.sh uploads them to Gitee from there instead of pulling
-      # them back over the slow cross-border link.
-      - name: Keep a copy for Gitee
-        if: runner.environment == 'self-hosted' && runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
-        run: |
-          keep="$HOME/loop-release/${GITHUB_REF_NAME}"
-          mkdir -p "$keep" && cp out/* "$keep/" && ls -la "$keep"
-          # Only the last 3 versions (BSD head has no -n -3, hence awk).
-          ls -1d "$HOME"/loop-release/v* 2>/dev/null | sort -V \
-            | awk '{ a[NR] = $0 } END { for (i = 1; i <= NR - 3; i++) print a[i] }' \
-            | while read -r old; do rm -rf "$old"; done
-
       # Straight to the release page, from the machine that built the files. This is the normal
       # path for a tag: actions/upload-artifact is refused outright — "Artifact storage quota has
       # been hit" — once the account's Actions storage is full, and that silently kept v0.1.14 … v0.1.19
@@ -356,7 +251,7 @@ jobs:
       # without gh on PATH) the artifact below still carries the files to the publishing job.
       - name: Publish installers to the release repo
         id: direct
-        if: startsWith(github.ref, 'refs/tags/v') && env.RELEASES_TOKEN != '' && (runner.os != 'macOS' || runner.environment != 'self-hosted')
+        if: startsWith(github.ref, 'refs/tags/v') && env.RELEASES_TOKEN != ''
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
@@ -380,10 +275,8 @@ jobs:
           fi
           echo "done=true" >> "$GITHUB_OUTPUT"
 
-      # A tag build on our own Mac publishes from ~/loop-release (above): no need to send ~200 MB
-      # over the slow link and back. Manual runs and hosted (Windows) builds upload as before.
       - uses: actions/upload-artifact@v4
-        if: steps.direct.outputs.done != 'true' && (runner.environment != 'self-hosted' || runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v'))
+        if: steps.direct.outputs.done != 'true'
         with:
           name: Loop-${{ matrix.name }}
           path: out/*
@@ -536,9 +429,7 @@ jobs:
     needs: [plan, build, mobile]
     # A failed phone build does not hold back the desktop release (re-run the failed job: this one runs again).
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
-    # Hosted: every file arrives as an artifact. LOOP_RUNNERS=self: on our own Mac, where the mac
-    # files are already (kept by the macOS job) and which works while hosted runners are refused.
-    runs-on: ${{ contains(vars.LOOP_RUNNERS, 'mac') && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     defaults:
@@ -547,38 +438,16 @@ jobs:
     env:
       RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
     steps:
-      # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
-      # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
-      # incremental builds.
-      - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
-        shell: bash
-        run: |
-          [ -d .git ] || git init -q .
-          git remote remove origin 2>/dev/null || true
-          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
-          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
-          git checkout -q --force FETCH_HEAD
-          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
-          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted' || runner.os != 'macOS'
         with:
-          clean: ${{ runner.environment != 'self-hosted' }}
           sparse-checkout: scripts
-      - name: Mac files (kept by the macOS job; none when it ran hosted)
-        run: |
-          rm -rf out && mkdir -p out
-          keep="$HOME/loop-release/${GITHUB_REF_NAME}"
-          if [ -d "$keep" ]; then find "$keep" -maxdepth 1 -type f -exec cp {} out/ \; ; fi
-          ls -la out
-      # With a publishing token the other machines put their files on the release themselves.
-      # Only the signature files come back (a few hundred bytes each): the installers stay where
-      # they were uploaded, because pulling ~200 MB of them here over the cross-border link takes
-      # hours. latest-json.mjs needs nothing but the names and the .sig files, so empty files stand
-      # in for the installers — nothing in this folder is ever uploaded.
+      - name: Start empty
+        run: rm -rf out && mkdir -p out
+      # With a publishing token every build job puts its files on the release itself. Only the signature
+      # files come back (a few hundred bytes each): latest-json.mjs needs nothing but the names and the
+      # .sig files, so empty files stand in for the installers — nothing in this folder is ever uploaded.
       - name: Manifest entries from the other machines
-        if: needs.plan.outputs.artifacts == 'true' && env.RELEASES_TOKEN != ''
+        if: env.RELEASES_TOKEN != ''
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
@@ -594,7 +463,7 @@ jobs:
           done
           ls -la "$other"
       - name: Files from hosted runners (artifact fallback)
-        if: needs.plan.outputs.artifacts == 'true' && env.RELEASES_TOKEN == ''
+        if: env.RELEASES_TOKEN == ''
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -663,8 +532,7 @@ jobs:
           # same tag (after a failed job, or after uploading by hand) must not fail here.
           publish() {
             if gh release view "$GITHUB_REF_NAME" -R "$1" >/dev/null 2>&1; then
-              # Send only what is missing or differs in size: the Windows machine already put its
-              # installers there, and pushing ~200 MB back up the cross-border link takes ages.
+              # Send only what is missing or differs in size: the build jobs already put their installers there.
               have="$RUNNER_TEMP/have.txt"
               gh release view "$GITHUB_REF_NAME" -R "$1" --json assets \
                 -q '.assets[] | "\(.name) \(.size)"' > "$have" || : > "$have"

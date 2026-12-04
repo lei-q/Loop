@@ -10,18 +10,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # See ci.yml: the toolchain through the runner's mirror, else from the official server.
     - uses: dtolnay/rust-toolchain@stable
-      id: rust
-      continue-on-error: true
-      with:
-        targets: ${{ inputs.platform == 'android' && 'aarch64-linux-android' || 'aarch64-apple-ios' }}
-    - name: Rust toolchain from the official server (the mirror failed)
-      if: steps.rust.outcome == 'failure'
-      uses: dtolnay/rust-toolchain@stable
-      env:
-        RUSTUP_DIST_SERVER: https://static.rust-lang.org
-        RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
       with:
         targets: ${{ inputs.platform == 'android' && 'aarch64-linux-android' || 'aarch64-apple-ios' }}
     - uses: Swatinem/rust-cache@v2

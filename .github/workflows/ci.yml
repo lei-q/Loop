@@ -21,53 +21,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Hosted runners by default. The repository variable LOOP_RUNNERS (comma list, see
-        # release.yml) moves macOS ("mac") and/or Windows ("win") to our own machines. Pull requests
-        # from forks never get them: this repository is public, and a fork's code must not run there.
         include:
           - name: macOS
             runner: macos-latest
           - name: Windows
             runner: windows-latest
-    runs-on: ${{ (matrix.name == 'macOS' && contains(vars.LOOP_RUNNERS, 'mac') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","macOS","loop-mac"]') || (matrix.name == 'Windows' && contains(vars.LOOP_RUNNERS, 'win') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","Windows","loop-win"]') || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     steps:
-      # On our own Mac, HTTPS to github.com is unreliable (timeouts, resets) while SSH with this
-      # machine's key is fine: fetch the exact commit over SSH. target/ and node_modules stay for
-      # incremental builds.
-      - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
-        shell: bash
-        run: |
-          [ -d .git ] || git init -q .
-          git remote remove origin 2>/dev/null || true
-          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
-          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
-          git checkout -q --force FETCH_HEAD
-          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
-          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted' || runner.os != 'macOS'
-        with:
-          clean: ${{ runner.environment != 'self-hosted' }} # self-hosted: keep target/ and node_modules
-      # Self-hosted Windows: System32\bash.exe (the WSL launcher, no distro installed) comes before
-      # Git's bash on PATH, so every `shell: bash` step dies with "execvpe(/bin/bash) failed".
-      - name: Git bash first on PATH (self-hosted Windows)
-        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
-        shell: powershell
-        run: |
-          $git = Split-Path (Split-Path (Get-Command git).Source) -Parent
-          "$git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      # Our own machines fetch the toolchain through the mirror set in their runner environment
-      # (RUSTUP_DIST_SERVER=rsproxy.cn); when that fails, once more from the official server.
       - uses: dtolnay/rust-toolchain@stable
-        id: rust
-        continue-on-error: true
-      - name: Rust toolchain from the official server (the mirror failed)
-        if: steps.rust.outcome == 'failure'
-        uses: dtolnay/rust-toolchain@stable
-        env:
-          RUSTUP_DIST_SERVER: https://static.rust-lang.org
-          RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
       - uses: Swatinem/rust-cache@v2
       - name: Where crates come from
         shell: bash
@@ -88,28 +50,12 @@ jobs:
 
   agent:
     name: Model process
-    # Our own Mac when LOOP_RUNNERS has "mac" (never for a fork's pull request); otherwise hosted ubuntu.
-    runs-on: ${{ (contains(vars.LOOP_RUNNERS, 'mac') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: agent
     steps:
-      # Own Mac: fetch over SSH (see the rust job). Outside the job's default working directory,
-      # which does not exist before the checkout.
-      - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        working-directory: .
-        run: |
-          [ -d .git ] || git init -q .
-          git remote remove origin 2>/dev/null || true
-          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
-          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
-          git checkout -q --force FETCH_HEAD
-          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
-          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -119,30 +65,12 @@ jobs:
 
   frontend:
     name: Frontend
-    runs-on: ${{ (contains(vars.LOOP_RUNNERS, 'mac') && github.event.pull_request.head.repo.fork != true) && fromJSON('["self-hosted","macOS","loop-mac"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
-      # Own Mac: fetch over SSH (see the rust job). Outside the job's default working directory,
-      # which does not exist before the checkout.
-      - name: Checkout over SSH (self-hosted)
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        working-directory: .
-        run: |
-          [ -d .git ] || git init -q .
-          git remote remove origin 2>/dev/null || true
-          git remote add origin "git@github.com:${GITHUB_REPOSITORY}.git"
-          for t in 1 2 3 4; do git fetch -q --depth=1 origin "$GITHUB_SHA" && break; sleep $((t * 10)); done
-          git checkout -q --force FETCH_HEAD
-          git clean -q -ffdx -e target -e node_modules -e agent/node_modules
-          git log -1 --format='%h %s'
       - uses: actions/checkout@v4
-        if: runner.environment != 'self-hosted'
       - uses: pnpm/action-setup@v4
         with:
           version: 10.12.4
-          # Per job: on our own Mac the default (~/setup-pnpm) is shared by every job and a
-          # leftover there fails the next install with ENOTEMPTY.
-          dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@v4
         with:
           node-version: 24
