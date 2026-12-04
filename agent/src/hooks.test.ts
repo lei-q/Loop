@@ -191,7 +191,9 @@ describe("对话 with hooks, end to end", () => {
     expect(JSON.stringify(res.content)).toContain("battery");
     expect(JSON.stringify(res.content)).toContain("hook 说：数字要核对一遍");
     expect(r.steps.some((s: string) => s.includes("退出码 5"))).toBe(true);
-    expect(await waitFor(() => existsSync(stopFile))).toBe(true);
+    // The hook runs in the background: the file exists as soon as the shell opens it, before `cat` has written to it.
+    const written = () => { try { JSON.parse(readFileSync(stopFile, "utf8")); return true; } catch { return false; } };
+    expect(await waitFor(written)).toBe(true);
     expect(JSON.parse(readFileSync(stopFile, "utf8"))).toMatchObject({ hook_event_name: "Stop", final_text: "电量 34%。", stop_hook_active: false });
   });
 });
