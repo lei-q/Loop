@@ -751,7 +751,7 @@ function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageV
       </div>
     );
   }
-  if (a.stage === "done") {
+  if (a.stage === "done" && errand.mode !== "explore") {
     // `errand.saving` comes from Loop itself, so the card says so also when you left this page
     // while it was writing and came back.
     const saving = busy || errand.saving;

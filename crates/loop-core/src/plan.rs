@@ -188,7 +188,7 @@ mod tests {
     fn a_task_for_a_step_moves_it_on_and_its_end_moves_it_again() {
         let (s, t) = store();
         set(&s, &t, &steps(&["读数据", "发布"])).unwrap();
-        let id = crate::errand::create_from_chat(&s, &t, "fake", "读数据", None, &[], "").unwrap();
+        let id = crate::errand::create_from_chat(&s, &t, "fake", "读数据", None, &[], "", false).unwrap();
         attach_errand(&s, &t, 1, &id).unwrap();
         let doing = get(&s, &t).unwrap();
         assert_eq!((doing[0].status.as_str(), doing[0].errand_id.as_deref()), ("doing", Some(id.as_str())));

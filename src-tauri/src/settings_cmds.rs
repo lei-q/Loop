@@ -43,6 +43,8 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
         // Which loop runs the 对话 (the model process reads it on its next call): pi unless ai-sdk.
         "harness": if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" },
+        // 自学: a task may look up how something is done on the web (on unless switched off; the next task picks it up).
+        "webResearch": s.web_research(),
     })
 }
 
@@ -61,6 +63,22 @@ pub fn set_harness_impl(state: &AppState, harness: String) -> R<Value> {
     let path = state.engine.paths.settings.clone();
     let mut s = state.engine.settings();
     s.extra.insert("harness".into(), Value::String(harness));
+    settings::save(&path, &s).map_err(e)?;
+    Ok(view(&s, &path))
+}
+
+/// 自学: whether a task on the phone may look up how something is done on the web and write down what it learned that way.
+/// On unless switched off here; the next task picks it up.
+#[tauri::command]
+pub fn loop_set_web_research(state: State<'_, AppState>, enabled: bool) -> R<Value> {
+    set_web_research_impl(&state, enabled)
+}
+
+/// `loop_set_web_research` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub fn set_web_research_impl(state: &AppState, enabled: bool) -> R<Value> {
+    let path = state.engine.paths.settings.clone();
+    let mut s = state.engine.settings();
+    s.extra.insert("webResearch".into(), Value::Bool(enabled));
     settings::save(&path, &s).map_err(e)?;
     Ok(view(&s, &path))
 }

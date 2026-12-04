@@ -15,6 +15,10 @@ struct Script {
     verdicts: Mutex<VecDeque<Value>>,
     /// Answers to `errand_lessons`.
     lessons: Mutex<VecDeque<Value>>,
+    /// Answers to `errand_playbook`: the whole playbook file.
+    playbooks: Mutex<VecDeque<String>>,
+    /// What `errand_lessons` says about the playbooks the task was given.
+    pb_notes: Mutex<Option<Value>>,
     calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -41,7 +45,8 @@ impl Agent for Script {
                 Some(d) if d == json!("fail") => return Box::pin(async { Err(anyhow!("模型这次没有返回内容（输出太长被截断）")) }),
                 d => d,
             },
-            "errand_lessons" => self.lessons.lock().unwrap().pop_front().map(|l| json!({ "lessons": l, "costCny": 0.002, "model": "m" })),
+            "errand_lessons" => self.lessons.lock().unwrap().pop_front().map(|l| json!({ "lessons": l, "playbookNotes": self.pb_notes.lock().unwrap().clone().unwrap_or(json!([])), "costCny": 0.002, "model": "m" })),
+            "errand_playbook" => self.playbooks.lock().unwrap().pop_front().map(|m| json!({ "markdown": m, "costCny": 0.003, "model": "m" })),
             "errand_verify" => self.verdicts.lock().unwrap().pop_front().map(|v| json!({ "verdict": v, "missing": "开关还是关着的", "costCny": 0.001, "model": "m" })),
             _ => None,
         };
@@ -56,7 +61,7 @@ fn step(kind: &str, extra: Value) -> Value {
 }
 
 fn opts() -> Opts {
-    Opts { max_steps: 20, wait_user: Duration::from_secs(3), settle: Duration::from_millis(1), launch_wait: Duration::from_millis(1), apps: vec![], verify: false, learn: false }
+    Opts { max_steps: Some(20), wait_user: Duration::from_secs(3), settle: Duration::from_millis(1), launch_wait: Duration::from_millis(1), apps: vec![], verify: false, learn: false, playbooks: Default::default(), research: false }
 }
 
 struct Env {
@@ -864,7 +869,7 @@ async fn when_the_structure_comes_back_the_next_step_is_a_normal_one() {
 #[test]
 fn a_task_the_chat_started_keeps_its_brief_and_waits_for_its_message() {
     let env = env();
-    let id = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", Some("com.x"), &["发布".to_string(), "乱写".to_string()], "  背景：用户在做宠物号  ").unwrap();
+    let id = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", Some("com.x"), &["发布".to_string(), "乱写".to_string()], "  背景：用户在做宠物号  ", false).unwrap();
     let e = get(&env.store, &id).unwrap();
     assert_eq!((e.origin.as_str(), e.message_id.as_str()), ("chat", ""));
     assert_eq!(e.brief.as_deref(), Some("背景：用户在做宠物号"));
@@ -879,15 +884,15 @@ fn a_task_the_chat_started_keeps_its_brief_and_waits_for_its_message() {
 #[test]
 fn the_same_goal_is_not_started_again_after_it_failed_until_the_user_speaks() {
     let env = env();
-    let id = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", None, &[], "").unwrap();
+    let id = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", None, &[], "", false).unwrap();
     fail(&env.store, &id, "手机连不上了").unwrap();
-    assert!(failed_since_user_spoke(&env.store, &env.thread, "搜猫咪").unwrap());
-    assert!(failed_since_user_spoke(&env.store, &env.thread, " 搜猫咪 ").unwrap(), "spaces around the goal do not make it another one");
-    assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜狗狗").unwrap());
+    assert!(failed_since_user_spoke(&env.store, &env.thread, "搜猫咪", false).unwrap());
+    assert!(failed_since_user_spoke(&env.store, &env.thread, " 搜猫咪 ", false).unwrap(), "spaces around the goal do not make it another one");
+    assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜狗狗", false).unwrap());
     // The user speaks: it may be tried again.
     std::thread::sleep(Duration::from_millis(5));
     crate::chat::add_message(&env.store, &env.thread, "user", "再试一次", &Value::Null).unwrap();
-    assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜猫咪").unwrap());
+    assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜猫咪", false).unwrap());
 }
 
 /// A phone whose page loads from the network: a tap shows the new page only from the `late`-th look after it.
@@ -1264,4 +1269,263 @@ async fn a_charter_stops_a_button_the_task_was_allowed_to_press_and_says_which_r
     let e = run(&env.store, &agent, &g2, &id, &opts(), &|_| {}).await.unwrap();
     assert_eq!(e.status, "done");
     assert_eq!(g2.phone_ref().actions.lock().unwrap().iter().filter(|a| matches!(a, Action::Tap { .. })).count(), 1, "allowed again");
+}
+
+fn pb_dirs(tag: &str) -> crate::playbook::Dirs {
+    let d = std::env::temp_dir().join(format!("loop-errand-pb-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("builtin")).unwrap();
+    crate::playbook::Dirs { builtin: Some(d.join("builtin")), user: Some(d.join("user")) }
+}
+
+const XHS_PLAYBOOK: &str = "---\napp: com.xingin.xhs\ntitle: 小红书搜索\nabout: 搜一个主题读笔记\nkeywords: [周末]\ngates: [关注]\n---\n\n## 步骤\n1. 点右上角搜索框\n";
+
+#[tokio::test]
+async fn the_playbook_for_the_task_is_given_in_full_on_entering_the_app_and_what_the_task_found_is_kept_with_it() {
+    let env = env();
+    let dirs = pb_dirs("given");
+    std::fs::write(dirs.builtin.as_ref().unwrap().join("xhs-search.md"), XHS_PLAYBOOK).unwrap();
+    let o = Opts { learn: true, playbooks: dirs.clone(), ..opts() };
+    let (g, _) = gw(&[home()]);
+
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("swipe", json!({ "dir": "up" })), step("done", json!({ "result": "好了" }))]);
+    agent.lessons.lock().unwrap().push_back(json!([]));
+    *agent.pb_notes.lock().unwrap() = Some(json!([{ "id": "xhs-search", "text": "搜索结果页要先切到笔记分类" }, { "id": "not-given", "text": "没给过它的做法，不记" }]));
+    let e = run(&env.store, &agent, &g, &id, &o, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    let given: Vec<_> = e.history.iter().filter(|h| h["action"]["kind"] == "playbook").collect();
+    assert_eq!(given.len(), 1, "once per app");
+    let text = given[0]["result"].as_str().unwrap();
+    assert!(text.contains("点右上角搜索框") && text.contains("不可逆的按钮：关注"), "{text}");
+    let calls = agent.calls.lock().unwrap();
+    assert!(calls.iter().find(|c| c.0 == "errand_step").unwrap().1["history"].to_string().contains("点右上角搜索框"), "the model saw it on its first step");
+    // What it was given goes to the lessons call, so the model can say what was wrong in it; history without the long text.
+    let lessons = calls.iter().find(|c| c.0 == "errand_lessons").expect("asked to learn");
+    assert_eq!(lessons.1["playbooks"][0]["id"], "xhs-search");
+    assert!(!lessons.1["history"].to_string().contains("点右上角搜索框"));
+    drop(calls);
+    let st = crate::playbook::state(&dirs, "xhs-search");
+    assert_eq!((st.ok, st.fail), (1, 0));
+    assert_eq!(st.reviews, vec!["搜索结果页要先切到笔记分类"], "only for a playbook it was given");
+
+    // The next task is given what was found, and its end counts too.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &o, &|_| {}).await.unwrap();
+    let text = e.history.iter().find(|h| h["action"]["kind"] == "playbook").unwrap()["result"].as_str().unwrap();
+    assert!(text.contains("搜索结果页要先切到笔记分类") && text.contains("用过 1 次，办成 1 次"), "{text}");
+    assert_eq!(crate::playbook::state(&dirs, "xhs-search").ok, 2);
+
+    // A task about something else in the same app is not handed it.
+    let other = create(&env.store, &env.thread, "m2", "fake", "把设置里的字体调大", Some("com.xingin.xhs"), &[]).unwrap();
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &other, &o, &|_| {}).await.unwrap();
+    assert!(!e.history.iter().any(|h| h["action"]["kind"] == "playbook"));
+}
+
+const EXPLORED: &str = "---\napp: com.xingin.xhs\ntitle: 小红书探索\nabout: 摸出来的\nkeywords: [探索]\ngates: [提交订单, 乱写的]\n---\n\n## 步骤\n1. 点搜索\n";
+
+#[tokio::test]
+async fn an_exploring_task_does_not_press_a_submit_and_ends_with_a_playbook_of_what_it_saw() {
+    let env = env();
+    let dirs = pb_dirs("explore");
+    let id = create_from_chat(&env.store, &env.thread, "fake", "摸清怎么在小红书下单", Some("com.xingin.xhs"), &["提交订单".into()], "", true).unwrap();
+    let e = get(&env.store, &id).unwrap();
+    assert_eq!((e.mode.as_str(), e.allow.len()), ("explore", 0), "what the 对话 allowed is not carried into a read-only task");
+    let s = screen(&[("搜索", "", [800, 100, 1000, 200], true), ("提交订单", "", [800, 1700, 1000, 1800], true)]);
+    let (g, _) = gw(&[s.clone(), s.clone(), s.clone(), s]);
+    let agent = Script::new(&[step("tap", json!({ "node": 2 })), step("done", json!({ "result": "走到了确认订单页，提交订单在页面底部" }))]);
+    agent.playbooks.lock().unwrap().push_back(EXPLORED.into());
+    // The checker is on, and not asked: an exploration has nothing to check against.
+    let o = Opts { verify: true, playbooks: dirs.clone(), ..opts() };
+    let e = run(&env.store, &agent, &g, &id, &o, &|_| {}).await.unwrap();
+    // Not asked about (a question would have waited for the user and let the phone go); not pressed.
+    assert_eq!(e.status, "done");
+    assert!(!g.phone_ref().actions.lock().unwrap().iter().any(|a| matches!(a, Action::Tap { .. })), "nothing was tapped");
+    assert!(e.history.iter().any(|h| h["result"].as_str().unwrap_or("").contains("探索里不点「提交订单」")));
+    let calls = agent.calls.lock().unwrap();
+    assert!(!calls.iter().any(|c| c.0 == "errand_verify"));
+    assert_eq!(calls.iter().find(|c| c.0 == "errand_step").unwrap().1["mode"], "explore", "the model is told it is exploring");
+    let asked = calls.iter().find(|c| c.0 == "errand_playbook").expect("asked to write the playbook");
+    assert_eq!(asked.1["map"]["gates"], json!([{ "page": "p1", "word": "提交订单" }]));
+    assert_eq!(asked.1["map"]["pages"][0]["keys"], json!(["搜索", "提交订单"]));
+    drop(calls);
+    // Kept as the user's own, unverified, with only the gate the gateway knows.
+    let kept = crate::playbook::all(&dirs);
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].status.as_str(), kept[0].verified, kept[0].gates.as_slice()), ("explored", false, &["提交订单".to_string()][..]));
+    assert!(e.result.as_deref().unwrap().contains("已存成做法「小红书探索」"), "the 对话 that started it reads the id from the result");
+    assert!(stages(&env).contains(&"playbook".to_string()));
+}
+
+#[tokio::test]
+async fn an_exploring_task_types_only_into_search_boxes_and_is_told_when_a_page_keeps_coming_back() {
+    let env = env();
+    let id = create_from_chat(&env.store, &env.thread, "fake", "摸清小红书的搜索", Some("com.xingin.xhs"), &[], "", true).unwrap();
+    let results = screen(&[("综合", "", [0, 100, 200, 200], true), ("商家", "", [200, 100, 400, 200], true)]);
+    let address = screen(&[("收货地址", "", [0, 100, 600, 200], true), ("搜索", "", [800, 100, 1000, 200], true)]);
+    // Home, results, home, results, home: the third time home is reached is the one the model is told about.
+    let (g, _) = gw(&[home(), results.clone(), home(), results, home(), address]);
+    g.phone_ref().focus("com.xingin.xhs");
+    let agent = Script::new(&[
+        step("tap", json!({ "node": 1 })),
+        step("back", json!({})),
+        step("tap", json!({ "node": 1 })),
+        step("back", json!({})),
+        step("done", json!({ "result": "探完了" })),
+    ]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done", "{:?}", e.error);
+    assert!(e.history.iter().any(|h| h["result"].as_str().unwrap_or("").contains("第 3 次回来")), "{:#?}", e.history);
+    // No playbook was asked for: there is nowhere to write one (no folder), and no model answer scripted: the task still ends well.
+    assert!(e.result.as_deref().unwrap().starts_with("探完了"));
+
+    // Typing into a box that is not a search box.
+    let id = create_from_chat(&env.store, &env.thread, "fake", "摸清小红书", Some("com.xingin.xhs"), &[], "", true).unwrap();
+    let s = screen(&[("收货地址", "", [0, 100, 600, 200], true)]);
+    let (g, _) = gw(&[s.clone(), s]);
+    g.phone_ref().focus("com.xingin.xhs");
+    let agent = Script::new(&[step("input", json!({ "node": 1, "text": "北京市" })), step("done", json!({ "result": "好" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert!(e.history.iter().any(|h| h["result"].as_str().unwrap_or("").contains("只能在搜索框里输入")));
+    assert!(!g.phone_ref().actions.lock().unwrap().iter().any(|a| matches!(a, Action::Text { .. })), "nothing was typed");
+}
+
+#[tokio::test]
+async fn a_payment_is_asked_about_with_what_is_on_the_order_page() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let s = screen(&[("提交订单", "", [800, 1700, 1000, 1800], true), ("喜茶（万象城店）", "", [0, 300, 600, 400], false), ("送达 28 分钟", "", [0, 400, 600, 500], false), ("合计 ¥38.00", "", [0, 500, 600, 600], false), ("无关的一行", "", [0, 600, 600, 700], false)]);
+    let (g, _) = gw(&[s.clone(), s.clone(), s]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "没点" }))]);
+    let look = async {
+        until(&env.store, &id, "asking").await;
+        let q = get(&env.store, &id).unwrap().question.unwrap();
+        assert_eq!(q["word"], "提交订单");
+        let text = q["text"].as_str().unwrap();
+        assert!(text.contains("当前页面上：") && text.contains("合计 ¥38.00") && text.contains("喜茶（万象城店）") && text.contains("送达 28 分钟"), "{text}");
+        assert!(!text.contains("无关的一行"));
+        answer(&id, "不点");
+    };
+    let o = opts();
+    let (r, _) = tokio::join!(run(&env.store, &agent, &g, &id, &o, &|_| {}), look);
+    assert_eq!(r.unwrap().status, "done");
+}
+
+fn web_step(tool: &str, args: Value, result: &str) -> Value {
+    step("mcp_call", json!({ "tool": tool, "args": args, "text": format!("用 {tool}"), "result": result }))
+}
+
+const TUTORIAL_PB: &str = "---\napp: com.xingin.xhs\ntitle: 小红书搜索\nkeywords: [周末]\nsources: [\"https://example.com/tut\", \"https://made-up.example/x\"]\n---\n\n## 步骤\n1. 点右上角搜索框\n";
+
+#[tokio::test]
+async fn a_task_that_read_a_tutorial_and_got_it_done_writes_down_what_worked_and_counts_it_as_done() {
+    let env = env();
+    let dirs = pb_dirs("web");
+    let o = Opts { research: true, playbooks: dirs.clone(), ..opts() };
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home()]);
+    let agent = Script::new(&[
+        web_step("web_search", json!({ "query": "小红书 搜周末" }), "1. 小红书搜索教程\nhttps://example.com/tut\n点右上角放大镜"),
+        web_step("fetch_page", json!({ "url": "https://example.com/tut" }), "标题：教程\n正文：先点右上角放大镜"),
+        step("tap", json!({ "node": 1 })),
+        step("done", json!({ "result": "搜到了" })),
+    ]);
+    agent.playbooks.lock().unwrap().push_back(TUTORIAL_PB.into());
+    let e = run(&env.store, &agent, &g, &id, &o, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    // Told on entering the app that nothing is known about it here, and where to look.
+    assert!(e.history.iter().any(|h| h["action"]["kind"] == "howto_hint"));
+    let calls = agent.calls.lock().unwrap();
+    assert_eq!(calls.iter().find(|c| c.0 == "errand_step").unwrap().1["web"], true);
+    let asked = calls.iter().find(|c| c.0 == "errand_playbook").expect("asked to write it down");
+    assert_eq!(asked.1["origin"], "web");
+    assert_eq!(asked.1["sources"], json!(["https://example.com/tut"]), "the pages it saw, once each");
+    drop(calls);
+    // Kept as learned, naming only the page the task really read (the one the model made up is dropped), and done for real once.
+    let kept = crate::playbook::all(&dirs);
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].status.as_str(), kept[0].verified), ("learned", false));
+    assert_eq!(kept[0].sources, vec![String::from("https://example.com/tut")]);
+    assert_eq!(crate::playbook::state(&dirs, &kept[0].id).ok, 1);
+    assert!(e.result.as_deref().unwrap().contains("已存成做法「小红书搜索」"));
+    assert!(stages(&env).contains(&String::from("playbook")));
+    // Reading the web does not stop it being saved as a skill (it is information; there is nothing to replay).
+    let err = draft_skill(&env.store, &agent, &id).await.unwrap_err();
+    assert!(!format!("{err:#}").contains("外部工具"), "{err:#}");
+    assert!(agent.calls.lock().unwrap().iter().any(|(m, _)| m == "errand_skill"));
+}
+
+#[tokio::test]
+async fn the_web_is_only_offered_when_asked_for_and_nothing_is_said_about_it_where_a_playbook_exists() {
+    let env = env();
+    let (g, _) = gw(&[home()]);
+    // Switched off: no hint, and the model is told the web is not there.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert!(!e.history.iter().any(|h| h["action"]["kind"] == "howto_hint"));
+    assert_eq!(agent.calls.lock().unwrap()[0].1["web"], false);
+    // Switched on, and a playbook for the task: it is handed over and nothing says "unknown".
+    let dirs = pb_dirs("hint");
+    std::fs::write(dirs.builtin.as_ref().unwrap().join("xhs-search.md"), XHS_PLAYBOOK).unwrap();
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &Opts { research: true, playbooks: dirs, ..opts() }, &|_| {}).await.unwrap();
+    assert!(e.history.iter().any(|h| h["action"]["kind"] == "playbook"));
+    assert!(!e.history.iter().any(|h| h["action"]["kind"] == "howto_hint"));
+}
+
+#[test]
+fn a_task_told_to_read_up_first_may_start_again_after_one_that_failed_without_it() {
+    let env = env();
+    let first = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", None, &[], "背景", false).unwrap();
+    fail(&env.store, &first, "反复做同一个动作，没有进展").unwrap();
+    assert!(failed_since_user_spoke(&env.store, &env.thread, "搜猫咪", false).unwrap());
+    assert!(!failed_since_user_spoke(&env.store, &env.thread, "搜猫咪", true).unwrap(), "the first try did not read up");
+    // Once it has failed that way too, it is the same thing again.
+    let second = create_from_chat(&env.store, &env.thread, "fake", "搜猫咪", None, &[], &format!("{RESEARCH_MARK}先搜教程再做"), false).unwrap();
+    fail(&env.store, &second, "步数用完了").unwrap();
+    assert!(failed_since_user_spoke(&env.store, &env.thread, "搜猫咪", true).unwrap());
+}
+
+#[tokio::test]
+async fn a_task_without_a_step_limit_goes_on_past_what_a_limit_would_have_stopped_and_the_model_is_not_told_of_one() {
+    let env = env();
+    let (g, _) = gw(&[home()]);
+    g.phone_ref().focus("com.xingin.xhs");
+    // 25 lookups (each is a step), then done: more than the 20 the tests' limit allows.
+    let mut script: Vec<Value> = (0..25).map(|i| web_step("web_search", json!({ "query": format!("q{i}") }), "没有结果")).collect();
+    script.push(step("done", json!({ "result": "好了" })));
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&script);
+    let e = run(&env.store, &agent, &g, &id, &Opts { max_steps: None, ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done", "{:?}", e.error);
+    assert!(e.steps.len() > 25, "{}", e.steps.len());
+    assert!(agent.calls.lock().unwrap().iter().filter(|c| c.0 == "errand_step").all(|c| c.1["stepsLeft"].is_null()), "no limit, nothing to count down");
+
+    // The same task with a limit is stopped by it, and is told how many steps are left.
+    let mut script: Vec<Value> = (0..25).map(|i| web_step("web_search", json!({ "query": format!("q{i}") }), "没有结果")).collect();
+    script.push(step("done", json!({ "result": "好了" })));
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&script);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!((e.status.as_str(), e.error.as_deref()), ("failed", Some("步数用完了，还没办完")));
+    assert_eq!(agent.calls.lock().unwrap()[0].1["stepsLeft"], 19);
+}
+
+#[tokio::test]
+async fn without_a_step_limit_a_model_that_keeps_asking_for_what_cannot_be_done_still_runs_out() {
+    let env = env();
+    let (g, _) = gw(&[home()]);
+    g.phone_ref().focus("com.xingin.xhs");
+    // `done` with nothing to tell is refused and costs no step: only the calls in a row that add none can end it.
+    let script: Vec<Value> = (0..60).map(|_| step("done", json!({ "result": null }))).collect();
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&script);
+    let e = run(&env.store, &agent, &g, &id, &Opts { max_steps: None, ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "failed");
+    assert!(e.error.as_deref().is_some_and(|x| x.starts_with("来回试了很多次")), "{:?}", e.error);
+    assert_eq!(agent.calls.lock().unwrap().iter().filter(|c| c.0 == "errand_step").count(), 30);
 }

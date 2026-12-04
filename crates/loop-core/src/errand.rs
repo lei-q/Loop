@@ -44,6 +44,7 @@ use tokio::sync::Notify;
 pub const COMMIT_WORDS: &[&str] = &[
     "发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买", "立即购买",
     "确认支付", "退出登录", "注销", "举报", "拉黑", "投诉", "分享", "转发", "提交", "确定删除",
+    "提交订单", "立即支付", "去支付", "确认下单",
 ];
 
 /// One commit kind per word (the kind is the word), matched on the label or the description
@@ -100,6 +101,8 @@ pub struct Errand {
     /// What the 对话 handed over with a task it started: background, what is known about the user, the skills.
     #[serde(skip)]
     pub brief: Option<String>,
+    /// `do` (办事), or `explore` (摸索: only reads, keeps a map of the pages, and writes how it went as a playbook).
+    pub mode: String,
 }
 
 impl Errand {
@@ -111,7 +114,7 @@ impl Errand {
     }
 }
 
-const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief";
+const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
     let j = |i: usize| -> rusqlite::Result<Value> { Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)) };
@@ -144,6 +147,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Errand> {
         ended_at: r.get(19)?,
         origin: r.get(20)?,
         brief: r.get(21)?,
+        mode: r.get(22)?,
     })
 }
 
@@ -191,9 +195,12 @@ pub fn create(store: &Store, thread_id: &str, message_id: &str, phone_id: &str, 
 
 /// A new errand the 对话 started (`phone_task`). It has no card message yet: the reply that
 /// shows it is stored after the turn ([`attach_message`]), and only then does the task start.
-pub fn create_from_chat(store: &Store, thread_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String], brief: &str) -> Result<String> {
+#[allow(clippy::too_many_arguments)]
+pub fn create_from_chat(store: &Store, thread_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String], brief: &str, explore: bool) -> Result<String> {
+    // Exploring only reads: whatever the 对话 allowed is not carried over.
+    let allow: &[String] = if explore { &[] } else { allow };
     let id = create(store, thread_id, "", phone_id, goal, app, allow)?;
-    store.conn().execute("UPDATE errand SET origin='chat', brief=?2 WHERE id=?1", params![id, Some(brief.trim()).filter(|b| !b.is_empty())])?;
+    store.conn().execute("UPDATE errand SET origin='chat', brief=?2, mode=?3 WHERE id=?1", params![id, Some(brief.trim()).filter(|b| !b.is_empty()), if explore { "explore" } else { "do" }])?;
     Ok(id)
 }
 
@@ -205,11 +212,13 @@ pub fn attach_message(store: &Store, id: &str, message_id: &str) -> Result<()> {
 
 /// Whether a task with this very goal already failed since the user last spoke in the thread:
 /// the 对话 may not start the same thing again (it would only fail the same way).
-pub fn failed_since_user_spoke(store: &Store, thread_id: &str, goal: &str) -> Result<bool> {
+pub fn failed_since_user_spoke(store: &Store, thread_id: &str, goal: &str, research: bool) -> Result<bool> {
+    // A task told to read up on the web first is another way of doing it: only an earlier failure of that kind stops it.
     let n: i64 = store.conn().query_row(
         "SELECT count(*) FROM errand WHERE thread_id=?1 AND goal=?2 AND status='failed'
-           AND created_at > (SELECT coalesce(max(at), 0) FROM message WHERE thread_id=?1 AND role='user')",
-        params![thread_id, goal.trim()],
+           AND created_at > (SELECT coalesce(max(at), 0) FROM message WHERE thread_id=?1 AND role='user')
+           AND (?3 = 0 OR instr(coalesce(brief, ''), ?4) > 0)",
+        params![thread_id, goal.trim(), research, RESEARCH_MARK],
         |r| r.get(0),
     )?;
     Ok(n > 0)
@@ -362,7 +371,10 @@ impl Drop for Active {
 // ---- 干活 ----
 
 pub struct Opts {
-    pub max_steps: u32,
+    /// Steps a task may take at most; `None`: no limit, which is how a task that does something runs. What ends one then is
+    /// what ends it with a limit too: it says it is done or cannot, the user stops it, it goes round in circles ([`Circles`]),
+    /// or the model keeps asking for what cannot be done ([`MAX_IDLE_CALLS`]).
+    pub max_steps: Option<u32>,
     /// How long to keep the phone while waiting for the user.
     pub wait_user: Duration,
     /// Pause after each action, for the screen to settle.
@@ -375,7 +387,21 @@ pub struct Opts {
     pub verify: bool,
     /// Use the App 经验库 and add to it afterwards ([`crate::appnotes`]).
     pub learn: bool,
+    /// Where the playbooks are (the bundled ones and the user's).
+    pub playbooks: crate::playbook::Dirs,
+    /// The task may search the web for how something is done and read a tutorial (`web_search`, `fetch_page`), and what it
+    /// learned that way is written down as a playbook when the task is done.
+    pub research: bool,
 }
+
+/// Steps an exploring task gets (a task that does something has no limit): it has to find the way, not walk all of it,
+/// and an app's feed will take every step it is given.
+pub const EXPLORE_STEPS: u32 = 30;
+/// The time a page is reached again at which an exploring task is told it keeps coming back.
+const REVISITS: u32 = 3;
+/// Written at the head of the brief of a task told to read up on the web first (`phone_task` with `research`): a task with
+/// the same goal may be started again after one that failed without having done so.
+pub const RESEARCH_MARK: &str = "【先查教程】";
 
 const KEY_MOVE_END: i32 = 123;
 const KEY_DEL: i32 = 67;
@@ -458,9 +484,9 @@ const BLIND_TRIES: u32 = 5;
 /// looks in a row; a tree that comes back ends the count. Taps, typing and drags need an element, so they wait for one.
 const BLIND_SHOT_LIMIT: u32 = 10;
 
-/// Calls to the model a task may spend per step it is allowed: a refused action or a look costs a call but no step, so
-/// without a limit of its own a model that keeps asking for something that cannot be done never runs out.
-const CALLS_PER_STEP: u32 = 2;
+/// Calls to the model in a row that add no step (a refused action, a look, a wait): a model that keeps asking for something
+/// that cannot be done would never run out of steps, so the task ends after this many.
+const MAX_IDLE_CALLS: u32 = 30;
 /// The same action on the same screen this many times in a row: nothing is coming of it.
 const REPEATS: usize = 3;
 /// Times the model is told it is going in circles (the action is not done) before the task is given up.
@@ -492,7 +518,7 @@ impl Circles {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { max_steps: 60, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true }
+        Opts { max_steps: None, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true, playbooks: Default::default(), research: true }
     }
 }
 
@@ -688,7 +714,8 @@ pub async fn run<P: Phone, A: Agent + ?Sized>(
     save(store, &e)?;
     changed(&e);
 
-    let r = work(store, agent, gw, &ctl, &mut e, &mut log, opts, changed).await;
+    let mut map = crate::pagemap::PageMap::default();
+    let r = work(store, agent, gw, &ctl, &mut e, &mut log, opts, &mut map, changed).await;
     let r = match r {
         Ok(p) => p,
         Err(err) => {
@@ -700,8 +727,11 @@ pub async fn run<P: Phone, A: Agent + ?Sized>(
     };
     match r {
         Pause::Over => {
+            if e.status == "done" && (e.mode == "explore" || researched(&e)) {
+                write_playbook(store, agent, &mut e, &mut log, opts, &map).await;
+            }
             if opts.learn && (e.status == "done" || e.status == "failed") {
-                learn_from(store, agent, &mut e, &mut log).await;
+                learn_from(store, agent, &mut e, &mut log, opts).await;
             }
             e.ended_at = Some(now_ms());
             let st = if e.status == "done" { "done" } else { "failed" };
@@ -840,9 +870,13 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     e: &mut Errand,
     log: &mut RunLog<'_>,
     opts: &Opts,
+    map: &mut crate::pagemap::PageMap,
     changed: &(dyn Fn(&Errand) + Send + Sync),
 ) -> Result<Pause> {
     let act = |a: Action| async move { gw.act(&a).await };
+    let explore = e.mode == "explore";
+    // Apps whose playbook was looked for already (looking reads the files).
+    let mut playbook_looked: std::collections::HashSet<String> = Default::default();
     if e.history.is_empty() {
         // Start in the app the task names, else on the home screen. An app that is already open is
         // used as it is: what is on its screen is where the task goes on from, not a reason to start over.
@@ -875,16 +909,22 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     let mut stall = Stall::default();
     let mut circles = Circles::default();
     let mut calls = 0u32;
-    let max_calls = opts.max_steps.saturating_mul(CALLS_PER_STEP);
+    // Calls in a row that added no step, and how many steps there were when the count began.
+    let mut idle = 0u32;
+    let mut steps_seen = e.steps.len();
     let mut blind = 0u32;
     // Popups closed by the rules (popup.rs) so far: a screen that keeps throwing them is left to the model.
     let mut popups = 0u32;
     let mut verifies = 0u32;
     // The screen the model last acted on.
     let mut prev: Option<loop_device::uitree::UiTree> = None;
-    while (e.steps.len() as u32) < opts.max_steps {
-        // Refused actions and looks use a call but no step: the task ends when the calls are spent as well.
-        if calls >= max_calls {
+    while opts.max_steps.is_none_or(|m| (e.steps.len() as u32) < m) {
+        // Refused actions, looks and waits use a call but add no step: the task ends when that goes on too long.
+        if e.steps.len() > steps_seen {
+            steps_seen = e.steps.len();
+            idle = 0;
+        }
+        if idle >= MAX_IDLE_CALLS {
             break;
         }
         if ctl.stop.load(Ordering::SeqCst) {
@@ -974,6 +1014,21 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             tokio::time::sleep(opts.settle).await;
             continue;
         }
+        // Exploring: the map of pages, and a word when the model walks back into a page it was in over and over.
+        if explore && !screen_only {
+            // What the model noted about the screen it last acted on is what the page it left was.
+            if let Some(said) = e.history.last().and_then(|h| h["screenSummary"].as_str()) {
+                map.describe_current(said);
+            }
+            let via = e.history.last().filter(|h| h["result"].as_str().is_some_and(|r| r.starts_with("ok"))).and_then(|_| e.steps.last().cloned());
+            let seen = map.see(&tree, via.as_deref());
+            if !seen.new && !seen.unchanged && seen.visits >= REVISITS {
+                if let Some(last) = e.history.last_mut() {
+                    let was = String::from(last["result"].as_str().unwrap_or("ok"));
+                    last["result"] = json!(format!("{was}；这个页面已经是第 {} 次回来：前面都看过了，别再重复进入。去没看过的入口，或者这条路探完了就换一条；路径够了就 done", seen.visits));
+                }
+            }
+        }
         // A popup every app throws (an update, a rating, the youth mode): closed by fixed rules, before the model spends a step on it.
         if !screen_only && popups < POPUPS_MAX {
             if let Some(p) = crate::popup::find(&tree, &e.goal) {
@@ -1003,6 +1058,19 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 }
             }
         }
+        // First time in an app: the playbook for this kind of task, if there is one. Written out in full: the model follows it.
+        if let Some(pkg) = tree.package().filter(|p| !crate::teach::is_launcher(p)) {
+            let in_history = e.history.iter().any(|h| h["action"]["kind"] == "playbook" && h["action"]["package"] == pkg);
+            if playbook_looked.insert(String::from(pkg)) && !in_history {
+                if let Some(pb) = crate::playbook::for_errand(&opts.playbooks, pkg, &e.goal) {
+                    let st = crate::playbook::state(&opts.playbooks, &pb.id);
+                    e.history.push(json!({ "action": { "kind": "playbook", "package": pkg, "id": pb.id }, "result": crate::playbook::prompt_text(&pb, &st, opts.research) }));
+                } else if opts.research && !e.history.iter().any(|h| h["action"]["kind"] == "app_notes" && h["action"]["package"] == pkg) {
+                    // Nothing is known about doing this here: the model is told where it can learn, once, instead of guessing its way through.
+                    e.history.push(json!({ "action": { "kind": "howto_hint", "package": pkg }, "result": "Loop 还没有记过在这个 App 里办这类事的做法。不会怎么走、或者走不通的时候，用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到屏幕上做；办成后会把走通的路记成做法。" }));
+                }
+            }
+        }
         let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((1080, 1920));
         let thin = wants_screenshot(&tree, stall.stuck(), w, h);
         let image = if thin { obs.screenshot.as_deref().and_then(|p| model_image(p).ok()) } else { None };
@@ -1019,12 +1087,14 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             "screenshotMime": image.as_ref().map(|_| "image/jpeg"),
             "screenW": (w as f64 / scale).round() as u32,
             "screenH": (h as f64 / scale).round() as u32,
-            "stepsLeft": opts.max_steps.saturating_sub(e.steps.len() as u32),
+            "stepsLeft": opts.max_steps.map(|m| m.saturating_sub(e.steps.len() as u32)),
             // External tools (MCP) switched on for tasks on the phone, read fresh each step.
             "mcp": crate::settings::load(&crate::settings::path()).ok().map(|s| crate::ext_plugin::for_errand(&s, &crate::settings::path())).unwrap_or(Value::Null),
             "errandId": e.id,
             "phone": e.phone_id,
             "brief": e.brief,
+            "mode": e.mode,
+            "web": opts.research,
         });
         let t0 = Instant::now();
         // A model answer that can't be read, or a hiccup on the way: try the step again before
@@ -1043,6 +1113,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         };
         let model_ms = t0.elapsed().as_millis() as u64;
         calls += 1;
+        idle += 1;
         e.cost_cny += reply.cost_cny;
         if !reply.model.is_empty() {
             log.ledger("errand", &reply.model, reply.usage.as_ref(), reply.cost_cny, model_ms)?;
@@ -1099,7 +1170,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                     say(store, e, &format!("没办成：反复做同一个动作，屏幕一直没有变化，先停下了。{}可以换个说法再交代一次。", last_seen_tail(e)), "failed", json!({}))?;
                     return Ok(Pause::Over);
                 }
-                e.history.push(json!({ "action": a_json(&a), "result": "没有执行：同一个动作在同一个界面上已经做了两次，屏幕没有变化（两个动作来回交替也算）。这条路走不通：换一个元素或入口、先返回上一级，确实办不到就 give_up", "screenSummary": a.observation }));
+                e.history.push(json!({ "action": a_json(&a), "result": format!("没有执行：同一个动作在同一个界面上已经做了两次，屏幕没有变化（两个动作来回交替也算）。这条路走不通：换一个元素或入口、先返回上一级{}，确实办不到就 give_up", if opts.research { "，或者用 web_search 搜教程看别人怎么走" } else { "" }), "screenSummary": a.observation }));
                 save(store, e)?;
                 changed(e);
                 continue;
@@ -1127,7 +1198,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 }
                 let result = a.result.clone().unwrap_or_default();
                 // A second look, by a checker that did not do the work: not done yet → go on.
-                if opts.verify && verifies < VERIFY_TRIES {
+                if opts.verify && !explore && verifies < VERIFY_TRIES {
                     verifies += 1;
                     let vreq = json!({ "goal": e.goal, "result": result, "history": e.history, "tree": lines, "screenshotB64": req["screenshotB64"], "screenshotMime": req["screenshotMime"] });
                     let t1 = Instant::now();
@@ -1155,7 +1226,8 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 e.status = "done".into();
                 e.result = Some(result.clone());
                 e.question = None;
-                say(store, e, &format!("{result}\n\n要把这次的做法存成流程吗？以后一句话就能再做，也能定时做。"), "done", json!({}))?;
+                let tail = if explore { "" } else { "\n\n要把这次的做法存成流程吗？以后一句话就能再做，也能定时做。" };
+                say(store, e, &format!("{result}{tail}"), "done", json!({}))?;
                 return Ok(Pause::Over);
             }
             "give_up" => {
@@ -1233,6 +1305,14 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             "swipe" if tree.nodes.iter().any(|n| n.focused && n.class.ends_with("EditText")) => swipe_above_keyboard(a.dir.as_deref(), w, h),
             "swipe" => swipe_for(a.dir.as_deref(), w, h),
             "input" => {
+                // Exploring types into a search box and nowhere else: the other boxes take an address, a phone number, a message.
+                if explore && !picked.is_some_and(|n| {
+                    let l = format!("{} {} {}", n.text, n.desc, n.id).to_lowercase();
+                    l.contains("搜索") || l.contains("search")
+                }) {
+                    e.history.push(json!({ "action": a_json(&a), "result": "摸索时只能在搜索框里输入；别的输入框（地址、手机号、留言）不动。" }));
+                    continue;
+                }
                 if let Some(n) = picked {
                     let (x, y) = n.bounds.center();
                     if let Err(x) = gw.act(&Action::Tap { x, y }).await {
@@ -1323,8 +1403,21 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             Ok(_) => "ok".to_string(),
             Err(GateError::CommitDenied { kind, .. }) => {
                 rec(log, serde_json::to_value(&action).unwrap_or_default(), StepResult::Blocked);
+                if explore {
+                    // Exploring does not press it: the button is noted as the gate of this page, and the model goes on from there.
+                    map.gate(&kind);
+                    let said = format!("探索里不点「{kind}」：这是收不回的一步，已记下它在这个页面。把页面上的内容（金额、收件信息、规格）读进 observation，然后换别的入口接着探；已经摸清了就 done");
+                    e.history.push(json!({ "action": a_json(&a), "selector": selector, "result": said, "screenSummary": a.observation, "package": package }));
+                    e.steps.push(step_label);
+                    save(store, e)?;
+                    changed(e);
+                    tokio::time::sleep(opts.settle).await;
+                    continue;
+                }
                 e.history.push(json!({ "action": a_json(&a), "selector": selector, "result": format!("系统拦下了：点「{kind}」要先问用户"), "screenSummary": a.observation }));
-                let q = json!({ "kind": "commit", "word": kind, "text": format!("要点「{kind}」吗？（{}）", a.reason), "options": ["点", "不点"] });
+                // What the user is about to say yes to, read off the screen: an order's lines and amount, the text that goes out.
+                let preview = commit_preview(&kind, &tree);
+                let q = json!({ "kind": "commit", "word": kind, "text": format!("要点「{kind}」吗？（{}）{preview}", a.reason), "options": ["点", "不点"] });
                 match ask(store, ctl, gw, e, opts, q, changed).await? {
                     Some(p) => return Ok(p),
                     None => continue,
@@ -1355,14 +1448,14 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         changed(e);
         tokio::time::sleep(if a.kind == "launch" { opts.launch_wait } else { opts.settle }).await;
     }
-    let steps_spent = e.steps.len() as u32 >= opts.max_steps;
+    let steps_spent = opts.max_steps.is_some_and(|m| e.steps.len() as u32 >= m);
     e.status = "failed".into();
     if steps_spent {
         e.error = Some("步数用完了，还没办完".into());
         say(store, e, &format!("做了 {} 步还没办完，先停下了。{}可以换个说法再交代一次。", e.steps.len(), last_seen_tail(e)), "failed", json!({}))?;
     } else {
         e.error = Some("来回试了很多次，还没办成".into());
-        say(store, e, &format!("试了 {calls} 次，只做成 {} 步，还没办完，先停下了。{}可以换个说法再交代一次。", e.steps.len(), last_seen_tail(e)), "failed", json!({}))?;
+        say(store, e, &format!("试了 {calls} 次，最后连续 {MAX_IDLE_CALLS} 次没有进展，只做成 {} 步，还没办完，先停下了。{}可以换个说法再交代一次。", e.steps.len(), last_seen_tail(e)), "failed", json!({}))?;
     }
     Ok(Pause::Over)
 }
@@ -1396,6 +1489,144 @@ pub(crate) fn clip_goal(goal: &str) -> String {
     clip(goal, 20)
 }
 
+/// What the user needs to see before they say yes to a button that cannot be taken back, read off the screen as it is:
+/// for a payment the lines with amounts, address and delivery; for a publish or a send the text that goes out. Empty when
+/// nothing is found (or the button is something else, a like needs no preview).
+fn commit_preview(kind: &str, tree: &loop_device::uitree::UiTree) -> String {
+    const PAY: [&str; 10] = ["支付", "付款", "购买", "立即购买", "确认支付", "提交订单", "立即支付", "去支付", "确认下单", "提交"];
+    const SEND: [&str; 7] = ["发送", "发布", "发表", "发笔记", "评论", "转发", "分享"];
+    const MONEY: [&str; 10] = ["¥", "￥", "合计", "实付", "应付", "共", "送达", "配送", "地址", "店"];
+    let mut lines: Vec<String> = vec![];
+    fn add(lines: &mut Vec<String>, t: &str, max: usize) {
+        let t = t.trim();
+        if !t.is_empty() && !lines.iter().any(|l| l == t) {
+            lines.push(clip(t, max));
+        }
+    }
+    if PAY.contains(&kind) {
+        for n in tree.interesting() {
+            for t in [n.text.as_str(), n.desc.as_str()] {
+                if t.chars().count() <= 40 && MONEY.iter().any(|m| t.contains(m)) {
+                    add(&mut lines, t, 40);
+                }
+            }
+            if lines.len() >= 8 {
+                break;
+            }
+        }
+    } else if SEND.contains(&kind) {
+        for n in tree.interesting().filter(|n| n.class.ends_with("EditText") || n.text.chars().count() >= 8) {
+            if !n.password {
+                add(&mut lines, &n.text, 80);
+            }
+            if lines.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if lines.is_empty() { String::new() } else { format!("\n当前页面上：{}", lines.join(" ｜ ")) }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybookReply {
+    /// The whole playbook file: the head and the body.
+    markdown: String,
+    #[serde(default)]
+    cost_cny: f64,
+    #[serde(default)]
+    model: String,
+    usage: Option<Usage>,
+}
+
+/// Tools of the model process that only read the web: what they bring is information, not something a skill could replay.
+const WEB_TOOLS: [&str; 2] = ["web_search", "fetch_page"];
+
+fn is_web_call(h: &Value) -> bool {
+    h["action"]["kind"] == "mcp_call" && h["action"]["tool"].as_str().is_some_and(|t| WEB_TOOLS.contains(&t))
+}
+
+/// Whether the task looked something up on the web.
+fn researched(e: &Errand) -> bool {
+    e.history.iter().any(is_web_call)
+}
+
+/// The pages the task opened, and the addresses its searches gave: the only places a playbook learned from the web may say
+/// it read something.
+fn web_pages(e: &Errand) -> Vec<String> {
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s"'<>）)\]】，,。]+"#).expect("a fixed pattern"));
+    let re = &*URL;
+    let mut out: Vec<String> = vec![];
+    for h in e.history.iter().filter(|h| is_web_call(h)) {
+        let opened = h["action"]["args"]["url"].as_str().into_iter().map(String::from);
+        let seen = re.find_iter(h["result"].as_str().unwrap_or_default()).map(|m| String::from(m.as_str()));
+        for u in opened.chain(seen) {
+            if !out.contains(&u) {
+                out.push(u);
+            }
+        }
+    }
+    out
+}
+
+/// After a task that explored, or that looked something up on the web and got it done: the model writes what worked as a
+/// playbook (from the map of pages, the steps, what was read), kept for the next task of this kind. A task that did the thing
+/// for real counts as one success for it at once; an exploration did not do anything. Best effort, like the notes: a failure
+/// here does not change how the task ended, but the thread says so.
+async fn write_playbook<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand, log: &mut RunLog<'_>, opts: &Opts, map: &crate::pagemap::PageMap) {
+    let web = researched(e);
+    let origin = if web { crate::playbook::Origin::Web } else { crate::playbook::Origin::Explored };
+    let what = if e.mode == "explore" { "摸索完了" } else { "办成了" };
+    let apps = apps_used(e);
+    if apps.is_empty() || (!web && map.is_empty()) {
+        learn_step(log, Method::Auto, StepResult::Skip, json!({ "apps": apps, "pages": map.len() }), String::from("没有写做法：没进过 App，或没有读到界面"), 0);
+        return;
+    }
+    let pages = web_pages(e);
+    let known: Vec<Value> = crate::playbook::all(&opts.playbooks).iter().filter(|p| apps.contains(&p.app)).map(|p| json!({ "id": p.id, "title": p.title, "app": p.app, "keywords": p.keywords })).collect();
+    let history: Vec<&Value> = e.history.iter().filter(|h| !matches!(h["action"]["kind"].as_str(), Some("app_notes" | "playbook" | "howto_hint"))).collect();
+    let req = json!({ "goal": e.goal, "apps": apps, "result": e.result, "history": history, "map": map.to_json(), "known": known, "origin": if web { "web" } else { "explore" }, "sources": pages });
+    let t0 = Instant::now();
+    let got = agent.call("errand_playbook", req).await.and_then(|v| serde_json::from_value::<PlaybookReply>(v).context("bad errand_playbook reply"));
+    let ms = t0.elapsed().as_millis() as u64;
+    let r = match got {
+        Ok(r) => r,
+        Err(x) => {
+            log::warn!("errand playbook: {x:#}");
+            log.ai_failed(ms);
+            learn_step(log, Method::Ai, StepResult::Fail, json!({ "apps": apps }), format!("写做法失败：{x:#}"), ms);
+            let _ = say(store, e, &format!("{what}，但没能把走通的路写成做法：{x:#}"), "playbook", json!({}));
+            return;
+        }
+    };
+    e.cost_cny += r.cost_cny;
+    if !r.model.is_empty() {
+        let _ = log.ledger("errand", &r.model, r.usage.as_ref(), r.cost_cny, ms);
+    }
+    match crate::playbook::save_generated(&opts.playbooks, &r.markdown, origin, &pages) {
+        Ok(pb) => {
+            log::info!("errand {}: wrote playbook {}", e.id, pb.id);
+            learn_step(log, Method::Ai, StepResult::Ok, json!({ "apps": apps, "playbook": pb.id, "pages": map.len(), "sources": pb.sources }), format!("存成做法「{}」", pb.title), ms);
+            let note = if web {
+                if let Err(x) = crate::playbook::record_outcome(&opts.playbooks, &pb.id, true) {
+                    log::warn!("playbook outcome: {x:#}");
+                }
+                format!("这件事不是现成会的：查了网上的教程（{} 个网页），按它办成了。已把走通的路记成做法「{}」，下次直接照着走；不想留，对我说「忘掉这份做法」（id：{}）。", pb.sources.len(), pb.title, pb.id)
+            } else {
+                format!("摸索完了，把走通的路存成了做法「{}」。下次办这类事会照着它走；它还没在真机上办成过，办成一次以后才算验证过。", pb.title)
+            };
+            let _ = say(store, e, &note, "playbook", json!({ "playbookId": pb.id }));
+            // The 对话 that started it reads this too: the next task can name the playbook.
+            e.result = Some(format!("{}\n\n（已存成做法「{}」，id：{}）", e.result.as_deref().unwrap_or_default(), pb.title, pb.id));
+        }
+        Err(x) => {
+            log::warn!("errand playbook not kept: {x:#}");
+            learn_step(log, Method::Ai, StepResult::Fail, json!({ "apps": apps }), format!("做法不合要求，没有存：{x:#}"), ms);
+            let _ = say(store, e, &format!("{what}，但模型写的做法不合要求，没有存下：{x:#}"), "playbook", json!({}));
+        }
+    }
+}
+
 /// Apps the errand worked in (not the home screen), in order of first use.
 fn apps_used(e: &Errand) -> Vec<String> {
     let mut out: Vec<String> = vec![];
@@ -1419,6 +1650,15 @@ struct LessonsReply {
     #[serde(default)]
     model: String,
     usage: Option<Usage>,
+    /// What the task found wrong or missing in the playbooks it was given: `(playbook id, note)`.
+    #[serde(default)]
+    playbook_notes: Vec<PlaybookNote>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaybookNote {
+    id: String,
+    text: String,
 }
 
 /// What happened to the App 经验库 after an errand, written to its run as a step (`learn`): a task that taught nothing
@@ -1429,7 +1669,7 @@ fn learn_step(log: &mut RunLog<'_>, method: Method, result: StepResult, action: 
 
 /// After an errand: count its outcome for the notes it was shown, and keep what it taught.
 /// Best effort: a failure here never changes how the errand ended.
-async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand, log: &mut RunLog<'_>) {
+async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand, log: &mut RunLog<'_>, opts: &Opts) {
     let shown: Vec<String> = e
         .history
         .iter()
@@ -1437,10 +1677,18 @@ async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand,
         .flat_map(|h| h["notes"].as_array().cloned().unwrap_or_default())
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
-    // Only an end that says something about the notes counts (not a phone that could not be read).
+    // Only an end that says something about the notes counts (not a phone that could not be read). The playbooks the task
+    // was given answer for it the same way.
+    let used: Vec<String> = e.history.iter().filter(|h| h["action"]["kind"] == "playbook").filter_map(|h| h["action"]["id"].as_str().map(String::from)).collect();
     if let Some(ok) = crate::appnotes::outcome(&e.status, e.error.as_deref(), &e.history) {
         if let Err(x) = crate::appnotes::record_outcome(store, &shown, ok) {
             log::warn!("app notes outcome: {x:#}");
+        }
+        // An exploration did not do the task, so what it ended with proves nothing about the way it was told.
+        for id in used.iter().filter(|_| e.mode != "explore") {
+            if let Err(x) = crate::playbook::record_outcome(&opts.playbooks, id, ok) {
+                log::warn!("playbook outcome: {x:#}");
+            }
         }
     }
     let apps = apps_used(e);
@@ -1451,12 +1699,19 @@ async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand,
         return;
     }
     let known = crate::appnotes::known(store, &apps).unwrap_or_default();
-    let history: Vec<&Value> = e.history.iter().filter(|h| h["action"]["kind"] != "app_notes").collect();
-    let req = json!({ "goal": e.goal, "status": e.status, "result": e.result, "error": e.error, "apps": apps, "history": history, "known": known });
+    let history: Vec<&Value> = e.history.iter().filter(|h| !matches!(h["action"]["kind"].as_str(), Some("app_notes" | "playbook"))).collect();
+    let playbooks: Vec<Value> = used.iter().filter_map(|id| crate::playbook::get(&opts.playbooks, id)).map(|p| json!({ "id": p.id, "title": p.title, "text": clip(&p.body, 1500) })).collect();
+    let req = json!({ "goal": e.goal, "status": e.status, "result": e.result, "error": e.error, "apps": apps, "history": history, "known": known, "playbooks": playbooks });
     let t0 = Instant::now();
     match agent.call("errand_lessons", req).await.and_then(|v| serde_json::from_value::<LessonsReply>(v).context("bad errand_lessons reply")) {
         Ok(r) => {
             e.cost_cny += r.cost_cny;
+            for n in r.playbook_notes.iter().take(2).filter(|n| used.contains(&n.id)) {
+                match crate::playbook::add_review(&opts.playbooks, &n.id, &n.text) {
+                    Ok(kept) => log::info!("errand {}: review of playbook {} {}", e.id, n.id, if kept { "kept" } else { "already known" }),
+                    Err(x) => log::warn!("playbook review: {x:#}"),
+                }
+            }
             if !r.model.is_empty() {
                 let _ = log.ledger("errand", &r.model, r.usage.as_ref(), r.cost_cny, t0.elapsed().as_millis() as u64);
             }
@@ -1651,7 +1906,7 @@ pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) 
         bail!("已经存成流程了（{s}）");
     }
     // A skill replays screen steps; an external tool's call can't be replayed from one.
-    if e.history.iter().any(|h| h["action"]["kind"] == "mcp_call") {
+    if e.history.iter().any(|h| h["action"]["kind"] == "mcp_call" && !is_web_call(h)) {
         bail!("这次用到了外部工具（MCP），流程里没法重放它们，存不了流程。想定期做的话，把用到外部工具的那部分去掉再交代一次");
     }
     let app = main_app(&e).ok_or_else(|| anyhow!("不知道这件事是在哪个 App 里做的"))?;

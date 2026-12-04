@@ -75,6 +75,17 @@ export function General({ ctx }: { ctx: Ctx }) {
           <span className="dim">模型进程 {u?.agentRunning ? "运行中" : "未启动"}</span>
           <button className="btn sm gh" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重启" : "模型进程没起来", !ok); load(); }}>重启</button>
         </div>
+        <div className="row2" style={{ marginTop: 6, fontSize: 12 }}>
+          <span className="dim">自学</span>
+          <span className="seg seg-sm">
+            {([[true, "开"], [false, "关"]] as const).map(([on, l]) => (
+              <button key={l} className={(st?.webResearch ?? true) === on ? "on" : ""} onClick={async () => {
+                try { setSt(await loop.setWebResearch(on)); ctx.toast(on ? "自学已开：手机任务不会做时会上网查教程，办成后记成做法" : "自学已关：手机任务不再上网查教程"); } catch (e) { ctx.toast(String(e), true); }
+              }}>{l}</button>
+            ))}
+          </span>
+          <span className="dim">手机任务不会做、或总出错时，上网搜教程，办成后把走通的路记成做法；搜索词只写 App 名和要办的事</span>
+        </div>
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>
       {edit && st && <ModelSheet cap={edit} st={st} onSaved={(v) => { setSt(v); load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}

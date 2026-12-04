@@ -197,6 +197,12 @@ impl Settings {
         let Some(p) = self.providers.get(&r.provider) else { return false };
         !p.api_key.is_empty() && !r.model.is_empty() && (!p.base_url.is_empty() || r.protocol == "anthropic")
     }
+
+    /// Whether a task on the phone may look up how something is done on the web, and write down what it learned that way
+    /// (`webResearch` in `settings.json`). On unless switched off: a missing key, or anything but a plain `false`, leaves it on.
+    pub fn web_research(&self) -> bool {
+        self.extra.get("webResearch").and_then(Value::as_bool).unwrap_or(true)
+    }
 }
 
 // ---- file ----
@@ -230,6 +236,11 @@ pub fn load(p: &Path) -> Result<Settings> {
     let mut s: Settings = serde_json::from_str(&text).with_context(|| format!("{} is not valid settings JSON", p.display()))?;
     s.fill_defaults();
     Ok(s)
+}
+
+/// `web_research` as the file says now, so that a switch takes effect on the next task. On when the file cannot be read.
+pub fn web_research_on() -> bool {
+    load(&path()).map(|s| s.web_research()).unwrap_or(true)
 }
 
 /// Write atomically (temp file + rename), readable only by this user.
@@ -452,6 +463,22 @@ mod tests {
         // An existing file is not replaced by the .env import.
         let again = load_or_migrate(&p, &[]).unwrap();
         assert_eq!(again.providers["anthropic"].api_key, "tok");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn web_research_is_on_unless_switched_off_and_survives_the_file() {
+        let mut s = Settings::default();
+        assert!(s.web_research());
+        s.extra.insert("webResearch".into(), Value::Bool(false));
+        assert!(!s.web_research());
+        s.extra.insert("webResearch".into(), Value::from("off"));
+        assert!(s.web_research(), "only a plain false switches it off");
+        s.extra.insert("webResearch".into(), Value::Bool(false));
+        let dir = std::env::temp_dir().join(format!("loop-settings-web-{}-{}", std::process::id(), rand::random::<u32>()));
+        let p = dir.join("settings.json");
+        save(&p, &s).unwrap();
+        assert!(!load(&p).unwrap().web_research(), "kept across a save and a load");
         std::fs::remove_dir_all(dir).ok();
     }
 

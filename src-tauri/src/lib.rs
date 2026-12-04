@@ -261,6 +261,7 @@ pub fn run() {
             ext_cmds::loop_import_scan,
             ext_cmds::loop_import_commit,
             settings_cmds::loop_set_harness,
+            settings_cmds::loop_set_web_research,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,
             memory_cmds::loop_memory_update,

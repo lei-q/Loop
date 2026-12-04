@@ -29,6 +29,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0017_chat_trace", include_str!("migrations/0017_chat_trace.sql")),
     ("0018_chat_errand", include_str!("migrations/0018_chat_errand.sql")),
     ("0019_thread_plan", include_str!("migrations/0019_thread_plan.sql")),
+    ("0020_errand_mode", include_str!("migrations/0020_errand_mode.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

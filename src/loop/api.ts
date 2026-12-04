@@ -79,7 +79,7 @@ export interface ChatAction {
   /** do: a task card (交代一件事); errandId once started */
   goal?: string | null; phoneId?: string | null; app?: string | null; allow?: string[] | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
-  stage?: "ask" | "need_you" | "done" | "failed" | "stopped"; options?: string[] | null; askKind?: string;
+  stage?: "ask" | "need_you" | "done" | "failed" | "stopped" | "playbook"; options?: string[] | null; askKind?: string;
   /** skill_run: a run started from 对话 with run_skill, telling how it went */
   runId?: string;
 }
@@ -97,6 +97,8 @@ export interface Errand {
   saving: boolean;
   /** The skill it was saved as has been deleted since (the card still says it was saved). */
   skillRemoved: boolean;
+  /** `explore`: a read-only task that maps the way and writes it down as a playbook (no 存成流程: its result is the playbook). */
+  mode: "do" | "explore";
 }
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
@@ -169,6 +171,8 @@ export interface SettingsView {
   vmaos: { configured: boolean; accessKey: string };
   /** Which loop runs the 对话. */
   harness?: "pi" | "ai-sdk";
+  /** 自学: a task on the phone may look up how something is done on the web (on unless switched off). */
+  webResearch?: boolean;
 }
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
 export interface AdbState {
@@ -202,6 +206,7 @@ export const loop = {
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
   settings: () => invoke<SettingsView>("loop_settings"),
   setHarness: (harness: "pi" | "ai-sdk") => invoke<SettingsView>("loop_set_harness", { harness }),
+  setWebResearch: (enabled: boolean) => invoke<SettingsView>("loop_set_web_research", { enabled }),
   saveModel: (cap: string, route: RouteCfg, provider: { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }) =>
     invoke<SettingsView>("loop_save_model", { cap, route, provider }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),

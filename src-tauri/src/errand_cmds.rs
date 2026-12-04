@@ -67,7 +67,11 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
             }
         };
         let apps = installed_apps(&engine, &phone).await;
-        let opts = Opts { apps, ..Default::default() };
+        let mut opts = Opts { apps, playbooks: loop_core::playbook::Dirs::standard(&engine.paths.skills), research: loop_core::settings::web_research_on(), ..Default::default() };
+        // Exploring reads: it gets fewer steps, because it has to find the way and not walk all of it.
+        if start.mode == "explore" {
+            opts.max_steps = Some(errand::EXPLORE_STEPS);
+        }
         if let Err(err) = errand::run(s, engine.agent.as_ref(), &gw, &id, &opts, &notify).await {
             log::warn!("errand {id}: {err:#}");
             bus.emit("errand-error", json!({ "id": id, "error": format!("{err:#}") }));

@@ -3,12 +3,15 @@
 pub mod agent;
 pub mod appnotes;
 pub mod assistant;
+pub mod catalog;
 pub mod billing;
 pub mod boundaries;
 pub mod chat;
 pub mod charter;
 pub mod devinfo;
 pub mod dream;
+pub mod pagemap;
+pub mod playbook;
 pub mod effect;
 pub mod devices;
 pub mod docx;

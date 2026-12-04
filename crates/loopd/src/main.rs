@@ -131,7 +131,7 @@ async fn main() -> Result<()> {
         Some("errand") => {
             let goal = arg(2).context("missing \"<goal>\"")?.to_string();
             let allow: Vec<String> = flag("--allow").map(|a| a.split([',', '，']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()).unwrap_or_default();
-            let steps = flag("--steps").and_then(|s| s.parse().ok()).unwrap_or(40);
+            let steps: Option<u32> = flag("--steps").and_then(|s| s.parse().ok());
             let r = errand(device(1)?, goal, flag("--app"), allow, steps, flag("--agent"), flag("--save"), flag("--db"), flag("--from")).await;
             // Exit here: the stdin reader would otherwise keep the runtime from shutting down.
             if let Err(e) = r {
@@ -516,7 +516,7 @@ async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_c
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<String>, steps: u32, agent_cmd: Option<String>, save: Option<String>, db: Option<String>, from: Option<String>) -> Result<()> {
+async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<String>, steps: Option<u32>, agent_cmd: Option<String>, save: Option<String>, db: Option<String>, from: Option<String>) -> Result<()> {
     use loop_core::agent::sidecar::Sidecar;
     use loop_core::errand::{self, Errand, Opts};
     use loop_core::gateway::{Gateway, Takeover};
@@ -573,7 +573,7 @@ async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<Strin
     };
     let gw = Gateway::new(dev, Takeover::default(), errand::commit_buttons(), vec![]);
     let started = Instant::now();
-    let e = if from.is_some() { errand::get(&store, &id)? } else { errand::run(&store, agent.as_ref(), &gw, &id, &Opts { max_steps: steps, apps, ..Default::default() }, &print).await? };
+    let e = if from.is_some() { errand::get(&store, &id)? } else { errand::run(&store, agent.as_ref(), &gw, &id, &Opts { max_steps: steps, apps, research: loop_core::settings::web_research_on(), ..Default::default() }, &print).await? };
     println!("\n{} in {} steps, {:.0}s, ¥{:.4}", e.status, e.steps.len(), started.elapsed().as_secs_f32(), e.cost_cny);
     if let Some(r) = &e.result {
         println!("result:\n{r}");

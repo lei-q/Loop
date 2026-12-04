@@ -447,7 +447,7 @@ async fn run_task_once(cx: &Ctx<'_>, t: &Task) -> Outcome {
         }
     };
     let gw = Gateway::new(cx.dev.clone(), Takeover::default(), errand::commit_buttons(), vec![]);
-    let opts = Opts { max_steps: t.steps.unwrap_or(30), apps: cx.apps.clone(), verify: cx.verify, learn: cx.learn, ..Default::default() };
+    let opts = Opts { max_steps: Some(t.steps.unwrap_or(30)), apps: cx.apps.clone(), verify: cx.verify, learn: cx.learn, research: loop_core::settings::web_research_on(), ..Default::default() };
     let ran = tokio::time::timeout(cx.timeout, errand::run(cx.store, cx.agent, &gw, &id, &opts, &on_change)).await;
     let s = seen.into_inner().unwrap();
     o.asked = s.asked;

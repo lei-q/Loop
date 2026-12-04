@@ -40,7 +40,7 @@ pub struct PhoneHost {
 }
 
 /// The tool names this module answers.
-pub const TOOLS: &[&str] = &["phone_screen", "phone_launch", "phone_task", "phone_task_stop", "phone_adb", "phone_push_media", "publish_post"];
+pub const TOOLS: &[&str] = &["phone_screen", "phone_launch", "phone_task", "phone_task_stop", "phone_adb", "phone_push_media", "publish_post", "prepare_task", "forget_playbook"];
 
 /// The screen, as much as the model gets to read.
 const SCREEN_MAX: usize = 6000;
@@ -81,6 +81,8 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
         "phone_screen" => screen(h, args).await,
         "phone_launch" => launch(h, args).await,
         "phone_task" => task(h, args),
+        "prepare_task" => prepare(h, args).await,
+        "forget_playbook" => forget(h, args),
         "phone_task_stop" => stop(h, args),
         "phone_adb" => adb(h, args).await,
         "phone_push_media" => push_media(h, args).await,
@@ -137,7 +139,10 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let goal = arg(args, "goal").ok_or_else(|| anyhow!("goal 不能为空：整件事，带上用户给的关键词、数量、原文"))?;
     let p = pick_phone(&h.store, args)?;
     check_phone_in(&h.store, &h.orch, &p.id)?;
-    if errand::failed_since_user_spoke(&h.store, thread, goal)? {
+    let asked_research = args.get("research").and_then(Value::as_bool).unwrap_or(false);
+    // Switched off in 设置: the task is not told to read up, and is not let through a second time for it either.
+    let research = asked_research && loop_core::settings::web_research_on();
+    if errand::failed_since_user_spoke(&h.store, thread, goal, research)? {
         bail!("这件事刚失败过，再做一次也是同样的结果。换个办法，或者把失败的原因告诉用户。");
     }
     let mut pending = h.pending.lock().unwrap();
@@ -146,13 +151,7 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         bail!("这一轮已经为「{}」登记了一件事：一部手机一次只做一件，等它做完再安排下一件", p.name);
     }
     let allow: Vec<String> = args.get("allow").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    let now = loop_core::runlog::now_ms();
-    let prefs: Vec<String> = loop_core::memory::list(&h.store, loop_core::memory::Scope::User, &["active"])
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| m.valid_until.is_none_or(|t| t > now))
-        .map(|m| m.text)
-        .collect();
+    let prefs = user_prefs(&h.store);
     let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false).into_iter().map(|k| (k.id, k.name, k.description)).collect();
     // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
     let flows: Vec<(String, String, String)> = loop_core::spaces::skills(&h.store, &h.skills, "ops").unwrap_or_default().into_iter().map(|k| (k.id, k.title, k.about)).collect();
@@ -167,7 +166,14 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         }
         brief = format!("{extra}\n{brief}");
     }
-    let id = errand::create_from_chat(&h.store, thread, &p.id, goal, arg(args, "app"), &allow, &brief)?;
+    let explore = args.get("explore").and_then(Value::as_bool).unwrap_or(false);
+    if explore {
+        brief = format!("这是摸索，不是办事：只读，目的是摸清「这类事在这个 App 里怎么走」。能搜索、浏览、进详情、选规格、加入购物车；不付款、不提交订单、不发送、不关注点赞。走到收不回的那一步（提交订单、支付、发送、发布）之前停下，把沿途页面的特点和那一步的位置读出来，然后 done。步数有限，别被推荐流带走。\n{brief}");
+    }
+    if research {
+        brief = format!("{}这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}", errand::RESEARCH_MARK);
+    }
+    let id = errand::create_from_chat(&h.store, thread, &p.id, goal, arg(args, "app"), &allow, &brief, explore)?;
     if let Some(seq) = step {
         loop_core::plan::attach_errand(&h.store, thread, seq, &id)?;
     }
@@ -176,8 +182,110 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         "ok": true,
         "errandId": id,
         "phone": p.name,
-        "note": "已经登记，你的回复发出后 Loop 就在手机上开始做，跑完会回到这个话题。回复里说「我去做了，做完告诉你」，不要编结果，也不用等。",
+        "explore": explore,
+        "research": research,
+        "researchNote": (asked_research && !research).then_some("自学（上网查教程）在设置里关了：这次没有先查教程，按平常的做法办。要用的话，让用户在设置里打开。"),
+        "note": if explore {
+            "已经登记，你的回复发出后 Loop 就在手机上开始摸索（只读，不会点付款、发送这类按钮），摸完会把走通的路存成做法，结果里带着做法的 id。回复里说「我先去摸一遍，摸完告诉你」，不要编结果，也不用等。"
+        } else {
+            "已经登记，你的回复发出后 Loop 就在手机上开始做，跑完会回到这个话题。回复里说「我去做了，做完告诉你」，不要编结果，也不用等。"
+        },
     }))
+}
+
+/// What the user said about themselves that is still true: preferences and facts, not the ones that ran out.
+fn user_prefs(store: &Store) -> Vec<String> {
+    let now = loop_core::runlog::now_ms();
+    loop_core::memory::list(store, loop_core::memory::Scope::User, &["active"])
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.valid_until.is_none_or(|t| t > now))
+        .map(|m| m.text)
+        .collect()
+}
+
+/// What the 对话 needs to know before it hands a task to a phone (`prepare_task`): which apps could do it and are on the
+/// phone, which playbooks exist for it (what the user has to decide, which buttons stop it), and what the user has said
+/// that bears on it. Facts only: what to ask, what to assume and what to tell the user is for the 对话 to decide.
+async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
+    let goal = arg(args, "goal").ok_or_else(|| anyhow!("goal 不能为空：用户要办的事，用他的原话"))?;
+    let phone = pick_phone(&h.store, args).ok();
+    // The apps that are there: asked of the phone itself (what a task would see), else what the last check found.
+    let mut installed: Option<Vec<(String, String)>> = None;
+    if let Some(p) = &phone {
+        match Device::new(p.serial.clone(), h.mirrors.clone()).openable_apps().await {
+            Ok(v) => installed = Some(v.into_iter().map(|pkg| { let n = loop_core::devinfo::app_name(&pkg); (pkg, n) }).collect()),
+            Err(x) => {
+                log::debug!("prepare_task apps: {x:#}");
+                if let Ok(Some(st)) = loop_core::devinfo::latest(&h.store, &p.id) {
+                    if st.apps_at.is_some() {
+                        installed = Some(st.apps.into_iter().map(|a| (a.package, a.name)).collect());
+                    }
+                }
+            }
+        }
+    }
+    let list: Option<Vec<loop_core::catalog::Installed>> = installed.as_ref().map(|v| v.iter().map(|(p, n)| loop_core::catalog::Installed { package: p, name: n }).collect());
+    let cands = loop_core::catalog::candidates(goal, list.as_deref());
+    let dirs = loop_core::playbook::Dirs::standard(&h.skills);
+    let all = loop_core::playbook::all(&dirs);
+    let pkgs: Option<Vec<&str>> = installed.as_ref().map(|v| v.iter().map(|(p, _)| p.as_str()).collect());
+    let hits = loop_core::playbook::find(&all, goal, None, pkgs.as_deref());
+    let playbooks: Vec<Value> = hits
+        .iter()
+        .take(3)
+        .map(|hit| {
+            let p = hit.playbook;
+            let st = loop_core::playbook::state(&dirs, &p.id);
+            json!({ "id": p.id, "title": p.title, "app": p.app, "about": p.about, "status": p.status, "verified": p.verified || st.ok > 0, "needs": p.needs, "gates": p.gates, "used": st.ok + st.fail, "worked": st.ok, "failing": st.fail >= 2 && st.ok == 0 })
+        })
+        .collect();
+    let (prefs, left_out) = errand::prefs_for(goal, &user_prefs(&h.store));
+
+    let usable = cands.iter().filter(|c| c.installed != Some(false)).count();
+    let mut next: Vec<&str> = vec![];
+    if cands.is_empty() {
+        next.push("没有认出能办这件事的 App：问用户想用哪个 App（get_phone 能看到装了哪些）。");
+    } else if usable == 0 {
+        next.push("能办这件事的 App 手机上都没装：告诉用户，别硬做。");
+    } else if usable > 1 {
+        next.push("不止一个 App 能办：preferences 里有用户的偏好就用它并说一声；没有就和其他缺的信息一起问用户选哪个，一次问完。");
+    } else {
+        next.push("只有一个 App 能用：直接用它，回复里说一声。");
+    }
+    let web = loop_core::settings::web_research_on();
+    if playbooks.is_empty() {
+        next.push(if web {
+            "没有现成的做法：缺的信息问齐后，可以先 phone_task 加 explore=true 摸一遍（只读，不点付款和发送，摸完存成做法）再按做法办；用户急着要就直接 phone_task。手机上的助手不会时也会自己上网查教程，办成后记成做法。"
+        } else {
+            "没有现成的做法：缺的信息问齐后，可以先 phone_task 加 explore=true 摸一遍（只读，不点付款和发送，摸完存成做法）再按做法办；用户急着要就直接 phone_task。"
+        });
+    } else {
+        next.push("做法里 needs 的 ask 项用户还没说的，必须问；有 default 的用默认并在回复里说出来。缺的一次问完，别一个个挤牙膏。");
+    }
+    if web && playbooks.iter().any(|p| p["failing"] == true) {
+        next.push("有做法已经失败好几次、一次也没办成过（failing）：别照着它办，phone_task 加 research=true，先查教程再做。");
+    }
+    if playbooks.iter().any(|p| p["gates"].as_array().is_some_and(|g| !g.is_empty())) {
+        next.push("做法里有 gates（收不回的一步）：到那一步手机会停下，把订单或内容的摘要发到话题里等用户点头。开始前就跟用户说清楚。");
+    }
+    Ok(json!({
+        "phone": phone.as_ref().map(|p| p.name.as_str()),
+        "installedKnown": installed.is_some(),
+        "candidates": cands,
+        "playbooks": playbooks,
+        "preferences": prefs,
+        "preferencesLeftOut": left_out,
+        "webResearch": web,
+        "next": next,
+    }))
+}
+
+/// Forget one of the user's own playbooks (what Loop explored or learned for them), not the ones that come with Loop.
+fn forget(h: &PhoneHost, args: &Value) -> Result<Value> {
+    let id = arg(args, "id").ok_or_else(|| anyhow!("id 不能为空：做法的 id（prepare_task 的 playbooks 里有）"))?;
+    let title = loop_core::playbook::remove(&loop_core::playbook::Dirs::standard(&h.skills), id)?;
+    Ok(json!({ "ok": true, "forgotten": title }))
 }
 
 /// Where the media a task works from is put on the phone (not the publish folder: pushing replaces what a folder holds).

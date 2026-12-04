@@ -84,6 +84,7 @@ const catalog = [
 ];
 const settingsView: any = {
   path: "/Users/you/.loop/settings.json", catalog,
+  webResearch: true,
   providers: { loop: { name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", builtin: "loop", auth: "", keySet: false, keyHint: "" },
     myco: { name: "myco", baseUrl: "https://relay.example.com/v1", builtin: "", auth: "", keySet: true, keyHint: "sk-…x9f" } },
   caps: [
@@ -294,6 +295,7 @@ const handlers: Record<string, (a: any) => any> = {
     settingsView.caps = settingsView.caps.map((c: any) => (c.id === a.cap ? { ...c, route: a.route, configured: settingsView.providers[a.provider.id].keySet } : c));
     return settingsView;
   },
+  loop_set_web_research: (a: any) => { settingsView.webResearch = !!a.enabled; return settingsView; },
   loop_adb_state: () => adbSt,
   loop_adb_check: () => adbSt,
   loop_adb_install: () => { mockInstall(); return null; },

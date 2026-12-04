@@ -152,6 +152,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_settings", Allow, |h| settings_cmds::settings_impl(&h)),
         cmd!("loop_cloud_status", Allow, |h| settings_cmds::cloud_status_impl(&h)),
         cmd!("loop_set_harness", Confirm, |h, a { harness: String }| settings_cmds::set_harness_impl(&h, a.harness)),
+        // Lets a task on the phone reach out to the web: from the phone it needs the same yes as the model and the engine.
+        cmd!("loop_set_web_research", Confirm, |h, a { enabled: bool }| settings_cmds::set_web_research_impl(&h, a.enabled)),
         cmd!("loop_save_model", Confirm, |h, a { cap: String, route: loop_core::settings::Route, provider: crate::settings_cmds::ProviderInput }| settings_cmds::save_model_impl(&h, a.cap, a.route, a.provider)),
         cmd!("loop_list_models", Confirm, |h, a { provider_id: String, base_url: String, protocol: String, api_key: Option<String> }| settings_cmds::list_models_impl(&h, a.provider_id, a.base_url, a.protocol, a.api_key).await),
         // ---- teach_cmds ----
@@ -408,7 +410,7 @@ mod tests {
             "loop_delete_job", "loop_delete_skill", "loop_remove_account", "loop_remove_phone",
             "loop_uninstall_app", "loop_reboot_phone", "loop_set_phone_proxy", "loop_clip_from_phone", "loop_clip_to_phone",
             // Money, the model and its keys, what programs may run, and wiping the record of what they did.
-            "loop_recharge", "loop_set_harness", "loop_save_model", "loop_list_models", "loop_dream_now", "loop_teach_save",
+            "loop_recharge", "loop_set_harness", "loop_set_web_research", "loop_save_model", "loop_list_models", "loop_dream_now", "loop_teach_save",
             "loop_mcp_approve", "loop_mcp_set_tool_level", "loop_mcp_remove", "loop_plugin_approve", "loop_plugin_remove",
             "loop_hook_approve", "loop_hook_remove", "loop_audit_clear", "loop_skill_delete",
             // A rule that stops tasks and replies, and switching one off.
