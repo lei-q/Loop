@@ -115,7 +115,7 @@ pub fn rules(store: &Store, now: i64, batch: &str) -> Result<(usize, usize, usiz
 pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
     let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?.into_iter().map(|a| (a.id, a.handle)).collect();
     let mut mems: Vec<Mem> = vec![];
-    for sc in [Scope::User, Scope::Loop, Scope::Account] {
+    for sc in [Scope::User, Scope::Loop, Scope::Account, Scope::App] {
         mems.extend(memory::list(store, sc, &["active", "pending"])?);
     }
     mems.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
@@ -124,7 +124,7 @@ pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
         .iter()
         .map(|m| {
             json!({
-                "id": m.id, "scope": m.scope, "account": m.account_id.as_ref().and_then(|a| handles.get(a)),
+                "id": m.id, "scope": m.scope, "subject": m.subject, "account": m.account_id.as_ref().and_then(|a| handles.get(a)),
                 "kind": m.kind, "source": m.source, "status": m.status, "text": m.text,
                 "changed": memory::date_text(m.updated_at, crate::assistant::CN_TZ), "hits": m.hits,
                 "validUntil": m.valid_until.map(|t| memory::date_text(t, crate::assistant::CN_TZ)),
@@ -193,7 +193,7 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                 let rows: Vec<Mem> = op.ids.iter().filter_map(|id| memory::get(store, id).ok().flatten()).filter(|m| m.status != "archived" && m.status != "rejected").collect();
                 let Some(text) = text_of(op) else { st.skipped += 1; continue };
                 // Same scope and account only; at least two real rows.
-                if rows.len() < 2 || rows.iter().any(|m| m.scope != rows[0].scope || m.account_id != rows[0].account_id || m.kind == "example") {
+                if rows.len() < 2 || rows.iter().any(|m| m.scope != rows[0].scope || m.subject != rows[0].subject || m.account_id != rows[0].account_id || m.kind == "example") {
                     st.skipped += 1;
                     continue;
                 }

@@ -260,6 +260,12 @@ impl Engine {
         if let Err(e) = loop_core::errand::recover(&store) {
             log::warn!("errand recover: {e:#}");
         }
+        // The App 经验库 once counted every failure against every note it was shown: count again from the tasks themselves.
+        match loop_core::appnotes::recount_once(&store) {
+            Ok(Some((changed, back))) => log::info!("app notes recounted: {changed} changed, {back} back in use"),
+            Ok(None) => {}
+            Err(e) => log::warn!("app notes recount: {e:#}"),
+        }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();

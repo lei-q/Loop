@@ -41,6 +41,27 @@ const cases: Case[] = [
     check: (ops) => (has(ops, (o) => o.op === "merge" && o.ids.length >= 2) ? null : "应该合并 l1/l2/l3"),
   },
   {
+    name: "App 经验：同一个 App 的重复合并，不跨 App，没用过不退休",
+    req: {
+      today: "2026-12-04",
+      memories: [
+        m("a1", "读主页资料：点用户卡片进主页，昵称、抖音号、粉丝、获赞、关注、简介、作品数顶部一次读全", { scope: "app", subject: "com.ss.android.ugc.aweme", kind: "lesson", source: "loop", hits: 0 }),
+        m("a2", "主页首屏就能读全昵称、抖音号、粉丝、获赞、简介、作品数，不用下滑", { scope: "app", subject: "com.ss.android.ugc.aweme", kind: "lesson", source: "loop", hits: 0 }),
+        m("a3", "搜索：首页点顶部「搜索」进入搜索页，输入关键词后点「搜索」按钮提交", { scope: "app", subject: "com.ss.android.ugc.aweme", kind: "lesson", source: "loop", hits: 13 }),
+        m("x1", "主页首屏就能读全昵称、粉丝和简介，不用下滑", { scope: "app", subject: "com.xingin.xhs", kind: "lesson", source: "loop", hits: 0 }),
+      ],
+      conversations: [],
+    },
+    check: (ops) => {
+      const merge = ops.find((o) => o.op === "merge");
+      if (!merge) return "应该把 a1/a2 合并";
+      if (merge.ids.includes("x1")) return "不同 App 的经验不能合并";
+      if (!(merge.ids.includes("a1") && merge.ids.includes("a2"))) return "a1/a2 说的是同一件事";
+      if (has(ops, (o) => o.op === "retire")) return "hits=0 不是退休的理由";
+      return null;
+    },
+  },
+  {
     name: "没有依据 → 不乱改",
     req: { today: "2026-11-25", memories: [m("m3", "称呼我阿青", { kind: "fact" }), m("m4", "周末不要发笔记")], conversations: [{ title: "问电量", when: "2026-11-24", said: "手机电量多少" }] },
     check: (ops) => (ops.length === 0 ? null : `不该有操作：${JSON.stringify(ops)}`),

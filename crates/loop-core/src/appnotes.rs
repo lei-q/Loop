@@ -5,42 +5,132 @@
 //! They are memories with `scope = app`, `subject = <package>`, `source = loop`, active at once:
 //! the user decided (2026-11-25) that these need no yes, results keep them honest instead.
 //!
-//! - **Use**: the first time an errand gets into an app, its notes go to the model with that step.
-//! - **Results**: every errand that was shown a note counts for it (`meta.ok` / `meta.fail`).
-//!   A note that was there for [`BAD_AFTER`] failures and more failures than successes is archived.
+//! - **Use**: the first time an errand gets into an app, the notes that fit its goal go to the model with that step
+//!   ([`for_task`]). Fit comes first, not how well a note did before: ranking by results alone lets the notes that
+//!   did well crowd out every new one for good (2026-12-04: nine of seventeen notes for one app had never been shown).
+//! - **Results**: every errand that was shown a note counts for it (`meta.ok` / `meta.fail`), but only when its end says
+//!   something about the note ([`outcome`]). A phone that could not be read or reached, a model or adb error, a stop by
+//!   the user say nothing about it. A note that was there for [`BAD_AFTER`] failures and more failures than
+//!   successes is archived.
 //! - **Replacing**: a new note may say it replaces an old one (the old one was wrong or out of
 //!   date); the old one is archived, with the reason in its history.
+//! - **Tidying**: duplicates are merged by the daily tidy-up (`dream`), which reads these notes with the rest of
+//!   memory. Not here by comparing texts: two notes about different things can look more alike than two about one.
 
 use crate::memory::{self, Mem, NewMemory, Scope};
 use crate::store::Store;
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
-/// Notes handed to the model per app at most (the ones that worked best first).
+/// Notes handed to the model per app at most.
 pub const MAX_PER_APP: usize = 8;
+/// Of those, places kept for notes nobody has been shown yet: a new note gets its first chance to earn a score.
+const TRIAL_SLOTS: usize = 2;
+/// Character pairs a note must share with the goal to count as fitting it.
+const FIT_MIN: usize = 2;
 /// Failures (with more failures than successes) after which a note is taken out of use.
 pub const BAD_AFTER: i64 = 2;
 /// Notes learned from one errand at most.
 pub const MAX_NEW: usize = 3;
+/// Notes per app the model is shown when it learns, so that it does not write down what is already there.
+const KNOWN_MAX: usize = 40;
+/// Ends that are the notes' to answer for: the task went round in circles with what it was told.
+const STUCK: [&str; 2] = ["反复做同一个动作", "来回试了很多次"];
 
 fn score(m: &Mem) -> i64 {
     m.meta["ok"].as_i64().unwrap_or(0) - m.meta["fail"].as_i64().unwrap_or(0)
 }
 
-/// The notes in use for an app, best first.
+/// Every note in use for an app, best first.
 pub fn for_app(store: &Store, package: &str) -> Result<Vec<Mem>> {
     let mut v: Vec<Mem> = memory::list(store, Scope::App, &["active"])?.into_iter().filter(|m| m.subject.as_deref() == Some(package)).collect();
     v.sort_by(|a, b| score(b).cmp(&score(a)).then(b.updated_at.cmp(&a.updated_at)));
-    v.truncate(MAX_PER_APP);
     Ok(v)
+}
+
+/// The neighbouring pairs of letters / characters of a text, without spaces and punctuation: enough to see that
+/// 「清理缓存」 is what both a goal and a note are about, without cutting Chinese into words.
+fn pairs(t: &str) -> HashSet<(char, char)> {
+    let c: Vec<char> = t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    c.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// How many pairs of the goal the note (its topic and text) has too.
+fn fit(goal: &HashSet<(char, char)>, m: &Mem) -> usize {
+    let text = format!("{}{}", m.meta["topic"].as_str().unwrap_or(""), m.text);
+    pairs(&text).intersection(goal).count()
+}
+
+/// The notes an errand gets on its first step in an app: all of them when there are few, else at most [`MAX_PER_APP`] —
+/// those that fit the goal best first, [`TRIAL_SLOTS`] places for notes nobody has been shown yet, the rest by how
+/// well notes did.
+pub fn for_task(store: &Store, package: &str, goal: &str) -> Result<Vec<Mem>> {
+    let all = for_app(store, package)?;
+    if all.len() <= MAX_PER_APP {
+        return Ok(all);
+    }
+    let goal = pairs(goal);
+    let mut fits: Vec<(usize, usize)> = all.iter().enumerate().map(|(i, m)| (fit(&goal, m), i)).filter(|(f, _)| *f >= FIT_MIN).collect();
+    fits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut chosen: Vec<usize> = fits.into_iter().map(|(_, i)| i).take(MAX_PER_APP - TRIAL_SLOTS).collect();
+    let mut fresh: Vec<usize> = (0..all.len()).filter(|i| !chosen.contains(i) && all[*i].hits == 0).collect();
+    fresh.sort_by_key(|i| std::cmp::Reverse(all[*i].created_at));
+    chosen.extend(fresh.into_iter().take(TRIAL_SLOTS));
+    // The rest by how well they did (`all` is in that order).
+    for i in 0..all.len() {
+        if chosen.len() >= MAX_PER_APP {
+            break;
+        }
+        if !chosen.contains(&i) {
+            chosen.push(i);
+        }
+    }
+    let mut slots: Vec<Option<Mem>> = all.into_iter().map(Some).collect();
+    Ok(chosen.into_iter().filter_map(|i| slots[i].take()).collect())
+}
+
+/// What the model is told is already kept, so it does not write it again: every note in use for these apps (not only
+/// the few an errand was shown).
+pub fn known(store: &Store, apps: &[String]) -> Result<Vec<Value>> {
+    let mut out = vec![];
+    for a in apps {
+        for m in for_app(store, a)?.into_iter().take(KNOWN_MAX) {
+            out.push(json!({ "id": m.id, "app": m.subject, "topic": m.meta["topic"], "text": m.text }));
+        }
+    }
+    Ok(out)
 }
 
 /// The notes as the model gets them, with the warning that apps change.
 pub fn note_text(package: &str, notes: &[Mem]) -> String {
-    let lines: Vec<String> = notes.iter().enumerate().map(|(i, m)| format!("{}. {}", i + 1, m.text)).collect();
+    let lines: Vec<String> = notes
+        .iter()
+        .enumerate()
+        .map(|(i, m)| match m.meta["topic"].as_str() {
+            Some(t) => format!("{}. [{t}] {}", i + 1, m.text),
+            None => format!("{}. {}", i + 1, m.text),
+        })
+        .collect();
     format!("关于 {package} 的经验（以前办事时记下的；App 可能更新过，和屏幕对不上时以屏幕为准）：\n{}", lines.join("\n"))
+}
+
+/// What an errand's end says about the notes it was shown: `Some(true)` it worked; `Some(false)` it failed in a way the
+/// notes may be to blame for (the task went round in circles, or gave up on its own); `None` nothing: the phone could
+/// not be read or reached, the model or adb failed, the steps ran out, the user stopped it. Counting those against
+/// the notes took one out of use for three dead dumps of the screen and marked eight others for it.
+pub fn outcome(status: &str, error: Option<&str>, history: &[Value]) -> Option<bool> {
+    match status {
+        "done" => Some(true),
+        "failed" => {
+            let stuck = error.is_some_and(|e| STUCK.iter().any(|p| e.starts_with(p)));
+            let gave_up = history.last().is_some_and(|h| h["action"]["kind"] == "give_up");
+            (stuck || gave_up).then_some(false)
+        }
+        _ => None,
+    }
 }
 
 /// Count an errand's outcome for every note it was shown. Returns the notes taken out of use.
@@ -62,11 +152,73 @@ pub fn record_outcome(store: &Store, ids: &[String], ok: bool) -> Result<Vec<Str
     Ok(retired)
 }
 
+/// Every note's counters again, from the errands that were shown it, by [`outcome`]. It repairs what the counting
+/// before it wrote: a failure of any cause counted against every note the errand had been shown. A note no stored
+/// errand shows is left as it is. A note the old counting took out of use comes back when the new one would keep it.
+/// Returns (notes whose counters changed, notes put back).
+pub fn recount(store: &Store) -> Result<(usize, usize)> {
+    let rows: Vec<(String, Option<String>, String)> = {
+        let c = store.conn();
+        let mut st = c.prepare("SELECT status, error, history FROM errand WHERE status IN ('done', 'failed')")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        v
+    };
+    let mut counts: HashMap<String, (i64, i64)> = HashMap::new();
+    for (status, error, history) in rows {
+        let Ok(h) = serde_json::from_str::<Vec<Value>>(&history) else { continue };
+        let result = outcome(&status, error.as_deref(), &h);
+        for item in h.iter().filter(|x| x["action"]["kind"] == "app_notes") {
+            for id in item["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let n = counts.entry(id.to_string()).or_default();
+                match result {
+                    Some(true) => n.0 += 1,
+                    Some(false) => n.1 += 1,
+                    None => {}
+                }
+            }
+        }
+    }
+    let (mut changed, mut back) = (0, 0);
+    for (id, (ok, fail)) in counts {
+        let Some(m) = memory::get(store, &id)? else { continue };
+        if m.scope != "app" {
+            continue;
+        }
+        if m.meta["ok"].as_i64().unwrap_or(0) != ok || m.meta["fail"].as_i64().unwrap_or(0) != fail {
+            store.conn().execute("UPDATE memory SET meta = json_set(meta, '$.ok', ?2, '$.fail', ?3) WHERE id=?1", params![id, ok, fail])?;
+            changed += 1;
+        }
+        if m.status == "archived" && !(fail >= BAD_AFTER && fail > ok) {
+            let by_results = memory::history(store, &id)?.last().is_some_and(|(_, by, op, why)| by == "rule" && op == "status" && why.contains("没办成"));
+            if by_results {
+                memory::set_status(store, &id, "active", "rule", "重新数过：那几次没办成不是它的缘故（手机读不到、连不上这类），恢复使用", None)?;
+                back += 1;
+            }
+        }
+    }
+    Ok((changed, back))
+}
+
+/// [`recount`] once per database: it repairs what the old counting wrote, nothing new needs it.
+pub fn recount_once(store: &Store) -> Result<Option<(usize, usize)>> {
+    const KEY: &str = "appnotes_recount_v1";
+    let done: Option<String> = store.conn().query_row("SELECT value FROM setting WHERE key=?1", params![KEY], |r| r.get(0)).optional()?;
+    if done.is_some() {
+        return Ok(None);
+    }
+    let r = recount(store)?;
+    store.conn().execute("INSERT INTO setting(key, value) VALUES (?1, '1')", params![KEY])?;
+    Ok(Some(r))
+}
+
 /// One note the model learned.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Lesson {
     pub app: String,
     pub text: String,
+    /// The feature or page it is about ("搜索", "清理缓存"): a note is found by what an errand is for.
+    #[serde(default)]
+    pub topic: Option<String>,
     #[serde(default)]
     pub replaces: Option<String>,
 }
@@ -80,9 +232,10 @@ pub fn learn(store: &Store, errand_id: &str, goal: &str, apps: &[String], lesson
         if text.is_empty() || text.chars().count() > 120 || !apps.iter().any(|a| a == &l.app) {
             continue;
         }
+        let topic = l.topic.as_deref().map(str::trim).filter(|t| !t.is_empty() && t.chars().count() <= 10);
         let added = memory::add_new(
             store,
-            &NewMemory { scope: Scope::App, subject: Some(&l.app), kind: "lesson", source: "loop", status: "active", text, meta: json!({ "errand": errand_id, "goal": goal, "ok": 0, "fail": 0 }), ..Default::default() },
+            &NewMemory { scope: Scope::App, subject: Some(&l.app), kind: "lesson", source: "loop", status: "active", text, meta: json!({ "errand": errand_id, "goal": goal, "ok": 0, "fail": 0, "topic": topic }), ..Default::default() },
             "loop",
             &format!("办「{}」时学到的", crate::errand::clip_goal(goal)),
         )?;
@@ -104,7 +257,7 @@ mod tests {
     use super::*;
 
     fn note(store: &Store, app: &str, text: &str) -> String {
-        learn(store, "e0", "g", &[app.to_string()], &[Lesson { app: app.into(), text: text.into(), replaces: None }]).unwrap().remove(0)
+        learn(store, "e0", "g", &[String::from(app)], &[Lesson { app: app.into(), text: text.into(), topic: None, replaces: None }]).unwrap().remove(0)
     }
 
     #[test]
@@ -112,9 +265,9 @@ mod tests {
         let s = Store::memory().unwrap();
         let apps = vec!["com.android.settings".to_string()];
         let ids = learn(&s, "e1", "把字体调大", &apps, &[
-            Lesson { app: "com.android.settings".into(), text: "字体大小：Display → Display size and text".into(), replaces: None },
-            Lesson { app: "com.other".into(), text: "不该记".into(), replaces: None },
-            Lesson { app: "com.android.settings".into(), text: "  ".into(), replaces: None },
+            Lesson { app: "com.android.settings".into(), text: "字体大小：Display → Display size and text".into(), topic: Some("字体".into()), replaces: None },
+            Lesson { app: "com.other".into(), text: "不该记".into(), topic: None, replaces: None },
+            Lesson { app: "com.android.settings".into(), text: "  ".into(), topic: None, replaces: None },
         ]).unwrap();
         assert_eq!(ids.len(), 1);
         let got = for_app(&s, "com.android.settings").unwrap();
@@ -124,9 +277,9 @@ mod tests {
         assert_eq!(got[0].meta["errand"], "e1");
         assert!(for_app(&s, "com.other").unwrap().is_empty());
         // The same again: not written twice.
-        assert!(learn(&s, "e2", "g", &apps, &[Lesson { app: "com.android.settings".into(), text: "字体大小：Display → Display size and text".into(), replaces: None }]).unwrap().is_empty());
+        assert!(learn(&s, "e2", "g", &apps, &[Lesson { app: "com.android.settings".into(), text: "字体大小：Display → Display size and text".into(), topic: None, replaces: None }]).unwrap().is_empty());
         let t = note_text("com.android.settings", &got);
-        assert!(t.contains("以屏幕为准") && t.contains("1. 字体大小"), "{t}");
+        assert!(t.contains("以屏幕为准") && t.contains("1. [字体] 字体大小"), "{t}");
     }
 
     #[test]
@@ -135,13 +288,13 @@ mod tests {
         let old = note(&s, "com.android.deskclock", "闹钟名字在 Label 里");
         let other = note(&s, "com.android.settings", "搜索设置更快");
         let apps = vec!["com.android.deskclock".to_string()];
-        learn(&s, "e3", "g", &apps, &[Lesson { app: "com.android.deskclock".into(), text: "闹钟名字在 Label 里，输完点 OK 才会保存".into(), replaces: Some(old.clone()) }]).unwrap();
+        learn(&s, "e3", "g", &apps, &[Lesson { app: "com.android.deskclock".into(), text: "闹钟名字在 Label 里，输完点 OK 才会保存".into(), topic: None, replaces: Some(old.clone()) }]).unwrap();
         // Contains the old text: a duplicate by the usual rule, so nothing written and nothing archived.
         assert_eq!(memory::get(&s, &old).unwrap().unwrap().status, "active");
-        learn(&s, "e3", "g", &apps, &[Lesson { app: "com.android.deskclock".into(), text: "改闹钟名字：点 Label，输完点 OK".into(), replaces: Some(old.clone()) }]).unwrap();
+        learn(&s, "e3", "g", &apps, &[Lesson { app: "com.android.deskclock".into(), text: "改闹钟名字：点 Label，输完点 OK".into(), topic: None, replaces: Some(old.clone()) }]).unwrap();
         assert_eq!(memory::get(&s, &old).unwrap().unwrap().status, "archived");
         // Can't reach into another app's notes.
-        learn(&s, "e4", "g", &apps, &[Lesson { app: "com.android.deskclock".into(), text: "计时器在 Timer 页".into(), replaces: Some(other.clone()) }]).unwrap();
+        learn(&s, "e4", "g", &apps, &[Lesson { app: "com.android.deskclock".into(), text: "计时器在 Timer 页".into(), topic: None, replaces: Some(other.clone()) }]).unwrap();
         assert_eq!(memory::get(&s, &other).unwrap().unwrap().status, "active");
     }
 
@@ -158,5 +311,59 @@ mod tests {
         assert_eq!(memory::get(&s, &good).unwrap().unwrap().status, "active", "1 ok, 1 fail: still in use");
         let why = memory::history(&s, &bad).unwrap();
         assert!(why.iter().any(|h| h.3.contains("没办成")), "{why:?}");
+    }
+
+    #[test]
+    fn only_failures_the_notes_can_answer_for_count_against_them() {
+        let gave_up = [json!({ "action": { "kind": "give_up" }, "result": "找不到入口" })];
+        assert_eq!(outcome("done", None, &[]), Some(true));
+        assert_eq!(outcome("failed", Some("反复做同一个动作，没有进展"), &[]), Some(false));
+        assert_eq!(outcome("failed", Some("来回试了很多次，还没办成"), &[]), Some(false));
+        assert_eq!(outcome("failed", Some("找不到入口"), &gave_up), Some(false), "the model gave up on its own");
+        // The phone, the link, the model, the budget, the user: nothing to say about a note.
+        assert_eq!(outcome("failed", Some("读不到手机界面：uiautomator dump timed out"), &[]), None);
+        assert_eq!(outcome("failed", Some("手机连不上了，等了一会儿也没有恢复"), &[]), None);
+        assert_eq!(outcome("failed", Some("agent error: [...]"), &[]), None);
+        assert_eq!(outcome("failed", Some("步数用完了，还没办完"), &[]), None);
+        assert_eq!(outcome("stopped", None, &[]), None);
+    }
+
+    #[test]
+    fn the_notes_that_fit_the_goal_come_first_and_a_new_one_gets_a_place() {
+        let s = Store::memory().unwrap();
+        let old: Vec<String> = ["登录弹窗点暂不", "首页底部第三个是消息", "右上角头像进个人页", "长按图标出菜单", "下滑刷新列表", "左滑返回上一页", "键盘弹出时先收起", "扫码入口在加号里"]
+            .iter()
+            .map(|t| {
+                let id = note(&s, "p", t);
+                record_outcome(&s, &[id.clone()], true).unwrap();
+                id
+            })
+            .collect();
+        memory::touch(&s, &old).unwrap();
+        let cache = note(&s, "p", "清理缓存：设置页下滑到底点清理缓存行");
+        let fresh = note(&s, "p", "新来的：视频页上滑换下一个");
+        let got = for_task(&s, "p", "在设置里把缓存清理掉").unwrap();
+        assert_eq!(got.len(), MAX_PER_APP);
+        assert_eq!(got[0].id, cache, "fits the goal, though it has no results yet");
+        assert!(got.iter().any(|m| m.id == fresh), "never shown, so it gets a trial place");
+        assert_eq!(old.iter().filter(|o| got.iter().any(|m| &m.id == *o)).count(), MAX_PER_APP - 2);
+        // Few notes: all of them.
+        assert_eq!(for_task(&s, "nobody", "x").unwrap().len(), 0);
+        let first = note(&s, "q", "只有一条");
+        assert_eq!(for_task(&s, "q", "完全无关的事").unwrap()[0].id, first);
+    }
+
+    #[test]
+    fn a_topic_is_kept_and_shown_to_the_model() {
+        let s = Store::memory().unwrap();
+        let apps = vec![String::from("p")];
+        learn(&s, "e1", "g", &apps, &[Lesson { app: "p".into(), text: "下滑到底点清理缓存行".into(), topic: Some(" 清理缓存 ".into()), replaces: None }]).unwrap();
+        learn(&s, "e1", "g", &apps, &[Lesson { app: "p".into(), text: "别的一条经验说点别的".into(), topic: Some("这个主题太长了不是一个功能名".into()), replaces: None }]).unwrap();
+        let notes = for_app(&s, "p").unwrap();
+        let topics: Vec<Option<&str>> = notes.iter().map(|m| m.meta["topic"].as_str()).collect();
+        assert!(topics.contains(&Some("清理缓存")) && topics.contains(&None), "{topics:?}");
+        let k = known(&s, &apps).unwrap();
+        assert_eq!(k.len(), 2);
+        assert!(k.iter().all(|x| x["id"].is_string() && x["app"] == "p"));
     }
 }

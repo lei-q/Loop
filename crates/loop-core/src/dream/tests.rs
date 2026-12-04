@@ -120,3 +120,32 @@ async fn a_tidy_up_runs_once_a_day_and_says_what_it_did() {
     assert!(!due(&s, now_ms(), 480).unwrap(), "just ran");
     assert!(due(&s, now_ms() + 37 * 3_600_000, 480).unwrap(), "a day and a half later, whatever the hour");
 }
+
+fn app_note(s: &Store, app: &str, text: &str) -> String {
+    let m = NewMemory { scope: Scope::App, subject: Some(app), kind: "lesson", source: "loop", text, meta: json!({ "ok": 0, "fail": 0 }), ..Default::default() };
+    memory::add_new(s, &m, "loop", "").unwrap().id
+}
+
+#[test]
+fn app_notes_are_tidied_with_their_app_and_are_merged_only_within_one_app() {
+    let s = Store::memory().unwrap();
+    let a1 = app_note(&s, "com.ss.android.ugc.aweme", "读主页资料：点用户卡片进主页，首屏一次读全");
+    let a2 = app_note(&s, "com.ss.android.ugc.aweme", "主页首屏就能读全昵称、粉丝和简介，不用下滑");
+    let x1 = app_note(&s, "com.xingin.xhs", "主页首屏就能读全昵称、粉丝和简介，不用下滑，笔记在下面");
+    // The model sees them, with the app each is about.
+    let seen = input(&s, 0, now_ms()).unwrap();
+    let subjects: Vec<&str> = seen["memories"].as_array().unwrap().iter().filter(|m| m["scope"] == "app").filter_map(|m| m["subject"].as_str()).collect();
+    assert_eq!(subjects.len(), 3, "{seen}");
+    // A merge that reaches over to another app is refused; within one app it goes through and can be undone.
+    let ops = vec![
+        Op { op: "merge".into(), ids: vec![a1.clone(), x1.clone()], text: Some("读主页资料".into()), ..Default::default() },
+        Op { op: "merge".into(), ids: vec![a1.clone(), a2.clone()], text: Some("读主页资料：点用户卡片进主页，首屏一次读全，不用下滑".into()), reason: "说的是一回事".into(), ..Default::default() },
+    ];
+    let st = apply(&s, &ops, "b-app").unwrap();
+    assert_eq!((st.merged, st.skipped), (1, 1), "{st:?}");
+    assert_eq!(memory::get(&s, &x1).unwrap().unwrap().status, "active", "the other app's note is untouched");
+    assert_eq!(memory::get(&s, &a2).unwrap().unwrap().status, "archived");
+    assert!(memory::get(&s, &a1).unwrap().unwrap().text.contains("不用下滑"));
+    undo_batch(&s, "b-app").unwrap();
+    assert_eq!(memory::get(&s, &a2).unwrap().unwrap().status, "active");
+}

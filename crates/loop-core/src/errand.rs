@@ -967,7 +967,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             if let Some(pkg) = tree.package().filter(|p| !crate::teach::is_launcher(p)).map(String::from) {
                 let shown = e.history.iter().any(|h| h["action"]["kind"] == "app_notes" && h["action"]["package"] == pkg.as_str());
                 if !shown {
-                    let notes = crate::appnotes::for_app(store, &pkg).unwrap_or_default();
+                    let notes = crate::appnotes::for_task(store, &pkg, &e.goal).unwrap_or_default();
                     if !notes.is_empty() {
                         let ids: Vec<String> = notes.iter().map(|m| m.id.clone()).collect();
                         let _ = crate::memory::touch(store, &ids);
@@ -1133,6 +1133,8 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             }
             "give_up" => {
                 rec(log, json!({ "kind": "give_up" }), StepResult::Fail);
+                // Kept in the history: this end is the model's own, which the notes it was shown answer for.
+                e.history.push(json!({ "action": { "kind": "give_up" }, "result": a.reason }));
                 e.status = "failed".into();
                 e.error = Some(a.reason.clone());
                 say(store, e, &format!("没办成：{}{}", a.reason, last_seen_tail(e)), "failed", json!({}))?;
@@ -1374,6 +1376,12 @@ struct LessonsReply {
     usage: Option<Usage>,
 }
 
+/// What happened to the App 经验库 after an errand, written to its run as a step (`learn`): a task that taught nothing
+/// says why, instead of leaving it to a log line nobody reads.
+fn learn_step(log: &mut RunLog<'_>, method: Method, result: StepResult, action: Value, reason: String, ms: u64) {
+    let _ = log.step(&StepRecord { step_path: "learn".into(), intent: "记下 App 经验".into(), method, action, result, reason, confidence: None, screenshot: None, ms, cost_cny: 0.0 });
+}
+
 /// After an errand: count its outcome for the notes it was shown, and keep what it taught.
 /// Best effort: a failure here never changes how the errand ended.
 async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand, log: &mut RunLog<'_>) {
@@ -1384,19 +1392,20 @@ async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand,
         .flat_map(|h| h["notes"].as_array().cloned().unwrap_or_default())
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
-    if let Err(x) = crate::appnotes::record_outcome(store, &shown, e.status == "done") {
-        log::warn!("app notes outcome: {x:#}");
+    // Only an end that says something about the notes counts (not a phone that could not be read).
+    if let Some(ok) = crate::appnotes::outcome(&e.status, e.error.as_deref(), &e.history) {
+        if let Err(x) = crate::appnotes::record_outcome(store, &shown, ok) {
+            log::warn!("app notes outcome: {x:#}");
+        }
     }
     let apps = apps_used(e);
     let model_steps = e.history.iter().filter(|h| h.get("tapped").is_some() || matches!(h["action"]["kind"].as_str(), Some("swipe" | "back"))).count();
     if apps.is_empty() || model_steps < 2 {
+        let why = if apps.is_empty() { "这次没进过 App".to_string() } else { format!("只走了 {model_steps} 步，太短") };
+        learn_step(log, Method::Auto, StepResult::Skip, json!({ "apps": apps, "modelSteps": model_steps }), format!("没有提炼：{why}"), 0);
         return;
     }
-    let known: Vec<Value> = apps
-        .iter()
-        .flat_map(|a| crate::appnotes::for_app(store, a).unwrap_or_default())
-        .map(|m| json!({ "id": m.id, "app": m.subject, "text": m.text }))
-        .collect();
+    let known = crate::appnotes::known(store, &apps).unwrap_or_default();
     let history: Vec<&Value> = e.history.iter().filter(|h| h["action"]["kind"] != "app_notes").collect();
     let req = json!({ "goal": e.goal, "status": e.status, "result": e.result, "error": e.error, "apps": apps, "history": history, "known": known });
     let t0 = Instant::now();
@@ -1406,13 +1415,30 @@ async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand,
             if !r.model.is_empty() {
                 let _ = log.ledger("errand", &r.model, r.usage.as_ref(), r.cost_cny, t0.elapsed().as_millis() as u64);
             }
+            let ms = t0.elapsed().as_millis() as u64;
             match crate::appnotes::learn(store, &e.id, &e.goal, &apps, &r.lessons) {
-                Ok(ids) if !ids.is_empty() => log::info!("errand {}: learned {} app notes", e.id, ids.len()),
-                Ok(_) => {}
-                Err(x) => log::warn!("app notes: {x:#}"),
+                Ok(ids) => {
+                    log::info!("errand {}: learned {} app notes", e.id, ids.len());
+                    let why = match (ids.len(), r.lessons.len()) {
+                        (0, 0) => "模型认为没有值得记的".to_string(),
+                        (0, n) => format!("模型给了 {n} 条，都已经有了或不合要求"),
+                        (n, _) => format!("记下 {n} 条"),
+                    };
+                    let result = if ids.is_empty() { StepResult::Skip } else { StepResult::Ok };
+                    learn_step(log, Method::Ai, result, json!({ "apps": apps, "known": known.len(), "proposed": r.lessons.len(), "written": ids }), why, ms);
+                }
+                Err(x) => {
+                    log::warn!("app notes: {x:#}");
+                    learn_step(log, Method::Ai, StepResult::Fail, json!({ "apps": apps, "known": known.len() }), format!("写入失败：{x:#}"), ms);
+                }
             }
         }
-        Err(x) => log::warn!("errand lessons: {x:#}"),
+        Err(x) => {
+            let ms = t0.elapsed().as_millis() as u64;
+            log::warn!("errand lessons: {x:#}");
+            log.ai_failed(ms);
+            learn_step(log, Method::Ai, StepResult::Fail, json!({ "apps": apps, "known": known.len() }), format!("提炼失败：{x:#}"), ms);
+        }
     }
 }
 

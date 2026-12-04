@@ -525,30 +525,31 @@ export interface ErrandLessonsRequest {
   apps: string[];
   history: ErrandHistoryItem[];
   /** Notes already kept for these apps. */
-  known: { id: string; app: string; text: string }[];
+  known: { id: string; app: string; topic?: string | null; text: string }[];
 }
 
-export const ERRAND_LESSONS_SYSTEM = `你在帮一个手机助手积累「App 怎么用」的经验。下面是它刚在用户的安卓手机上办的一件事：要办的事、每一步做了什么、屏幕怎么变的、最后的结局，以及它已经记下的关于这些 App 的经验。
+export const ERRAND_LESSONS_SYSTEM = `你在帮一个手机助手积累「App 怎么用」的经验。下面是它刚在用户的安卓手机上办的一件事：要办的事、每一步做了什么、屏幕怎么变的、最后的结局，以及它已经记下的关于这些 App 的全部经验。
 从这次的经过里总结 0–3 条下次办类似的事用得上的经验，每条只说一个 App：
 - 写怎么走：某个功能在哪个页面、从哪进最快（例如「字体大小：Settings → Display → Display size and text」「找设置项用顶部搜索比一层层翻快」），哪个按钮才算保存，会冒出什么弹窗、怎么处理，哪条路走不通、该换哪条。
 - 只写这次步骤里确实验证过的。没办成的事也可以记「X 走不通」，但要是这次反复试过确实不行的。
 - 不写这次任务的具体内容（人名、号码、取件码、搜索词、账号），不写用户的隐私。
 - 每条不超过 60 个字，按钮和页面用界面上的原文。
-- 已有的经验说过的不要重复。这次发现已有的某条不对或过时了，在 replaces 里写它的 id，并给出改正后的那条。
+- topic 写这条讲的是哪个功能或页面，2–6 个字（「搜索」「评论」「清理缓存」「登录弹窗」）；同一个功能的经验用同一个 topic，已有的经验里有就沿用它的。
+- 先对照已有的经验：说的是同一件事的（哪怕换了说法）不要再写一条。已有的某条不对、过时了，或这次发现了更准确的说法，在 replaces 里写它的 id，并给出改正后的那条。
 - 没有值得记的就返回空列表，不要为了凑数硬写。
-只输出 JSON：{"lessons": [{"app": "包名", "text": "...", "replaces": null}]}`;
+只输出 JSON：{"lessons": [{"app": "包名", "topic": "搜索", "text": "...", "replaces": null}]}`;
 
 export function buildErrandLessonsPrompt(r: ErrandLessonsRequest): string {
   const steps = r.history
     .slice(-40)
     .map((h, i) => `${i + 1}. ${JSON.stringify(h.action)}${(h as any).package ? ` @${(h as any).package}` : ""} → ${h.result}${h.screenSummary ? `（${h.screenSummary}）` : ""}`)
     .join("\n");
-  const known = r.known.length ? r.known.map((k) => `- [${k.id}] ${k.app}：${k.text}`).join("\n") : "（还没有）";
+  const known = r.known.length ? r.known.map((k) => `- [${k.id}] ${k.app}${k.topic ? `（${k.topic}）` : ""}：${k.text}`).join("\n") : "（还没有）";
   const end = r.status === "done" ? `办成了：${(r.result ?? "").slice(0, 300)}` : `没办成：${(r.error ?? "").slice(0, 300)}`;
   return [`要办的事：${r.goal}`, `结局：${end}`, `用到的 App：${r.apps.join("、")}`, "走过的步骤：", steps || "（无）", "已经记下的经验：", known].join("\n");
 }
 
-const Lessons = z.object({ lessons: z.array(z.object({ app: z.string(), text: z.string(), replaces: z.string().nullable() })) });
+const Lessons = z.object({ lessons: z.array(z.object({ app: z.string(), topic: z.string().nullable(), text: z.string(), replaces: z.string().nullable() })) });
 
 export function parseLessons(text: string, apps: string[]): z.infer<typeof Lessons>["lessons"] {
   const start = text.indexOf("{");
@@ -556,7 +557,7 @@ export function parseLessons(text: string, apps: string[]): z.infer<typeof Lesso
   if (start < 0 || end <= start) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
   const raw = JSON.parse(text.slice(start, end + 1));
   const list = Array.isArray(raw.lessons) ? raw.lessons : [];
-  return Lessons.parse({ lessons: list.map((l: any) => withDefaults({ replaces: null }, l)) })
+  return Lessons.parse({ lessons: list.map((l: any) => withDefaults({ replaces: null, topic: null }, l)) })
     .lessons.filter((l) => apps.includes(l.app) && l.text.trim().length > 0)
     .slice(0, 3);
 }

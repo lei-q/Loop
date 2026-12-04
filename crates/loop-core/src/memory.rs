@@ -670,12 +670,16 @@ pub fn context_lines(store: &Store, now: i64) -> Result<Vec<String>> {
     let user = list(store, Scope::User, &["active"])?;
     let lessons = list(store, Scope::Loop, &["active"])?;
     let mut out = vec![];
-    let u: Vec<String> = user.iter().filter(fresh).take(20).map(tag).collect();
+    let shown_user: Vec<&Mem> = user.iter().filter(fresh).take(20).collect();
+    let shown_lessons: Vec<&Mem> = lessons.iter().filter(fresh).take(8).collect();
+    // They go to the model with this turn: counted, or the tidy-up takes what is read every day for something nobody uses.
+    touch(store, &shown_user.iter().chain(&shown_lessons).map(|m| m.id.clone()).collect::<Vec<_>>())?;
+    let u: Vec<String> = shown_user.into_iter().map(tag).collect();
     if !u.is_empty() {
         out.push("关于用户（Loop 记得的；是记下时的情况，和用户现在说的冲突时以现在为准）：".to_string());
         out.extend(u.into_iter().map(|l| format!("  · {l}")));
     }
-    let l: Vec<String> = lessons.iter().filter(fresh).take(8).map(tag).collect();
+    let l: Vec<String> = shown_lessons.into_iter().map(tag).collect();
     if !l.is_empty() {
         out.push("Loop 自己的经验：".to_string());
         out.extend(l.into_iter().map(|x| format!("  · {x}")));

@@ -1315,7 +1315,8 @@ describe("App 经验库", () => {
     const apps = ["com.android.settings"];
     const l = parseLessons('{"lessons":[{"app":"com.android.settings","text":"字体：Display → Display size and text"},{"app":"com.x","text":"别处"},{"app":"com.android.settings","text":" "},{"app":"com.android.settings","text":"a"},{"app":"com.android.settings","text":"b"},{"app":"com.android.settings","text":"c"}]}', apps);
     expect(l.length).toBe(3);
-    expect(l[0]).toEqual({ app: "com.android.settings", text: "字体：Display → Display size and text", replaces: null });
+    expect(l[0]).toEqual({ app: "com.android.settings", text: "字体：Display → Display size and text", topic: null, replaces: null });
+    expect(parseLessons('{"lessons":[{"app":"com.android.settings","topic":"字体","text":"x"}]}', apps)[0].topic).toBe("字体");
     expect(parseLessons('{"lessons":[]}', apps)).toEqual([]);
     expect(parseLessons("{}", apps)).toEqual([]);
   });

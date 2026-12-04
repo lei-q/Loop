@@ -1123,3 +1123,85 @@ async fn a_popup_the_rules_know_is_closed_before_the_model_is_asked() {
     assert_eq!(calls.iter().filter(|c| c.0 == "errand_step").count(), 1);
     assert!(!calls.iter().find(|c| c.0 == "errand_step").unwrap().1["tree"].as_str().unwrap().contains("发现新版本"));
 }
+
+fn learn_rows(store: &Store, run_id: &str) -> Vec<(String, String)> {
+    let c = store.conn();
+    let mut st = c.prepare("SELECT result, reason FROM run_step WHERE run_id=?1 AND step_path='learn' ORDER BY seq").unwrap();
+    let v = st.query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    v
+}
+
+#[tokio::test]
+async fn only_a_failure_the_notes_can_answer_for_counts_and_what_was_learned_is_written_to_the_run() {
+    let env = env();
+    let learn = Opts { learn: true, ..opts() };
+    let (g, _) = gw(&[home()]);
+    // One errand teaches a note.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("swipe", json!({ "dir": "up" })), step("done", json!({ "result": "好了" }))]);
+    agent.lessons.lock().unwrap().push_back(json!([{ "app": "com.xingin.xhs", "topic": "搜索", "text": "搜索在右上角", "replaces": null }]));
+    let e = run(&env.store, &agent, &g, &id, &learn, &|_| {}).await.unwrap();
+    assert_eq!(learn_rows(&env.store, e.run_id.as_deref().unwrap()), vec![("ok".to_string(), "记下 1 条".to_string())]);
+    let note = crate::appnotes::for_app(&env.store, "com.xingin.xhs").unwrap().remove(0);
+    assert_eq!(note.meta["topic"], "搜索");
+    let counts = |env: &Env| {
+        let m = crate::memory::get(&env.store, &note.id).unwrap().unwrap();
+        (m.meta["ok"].as_i64().unwrap(), m.meta["fail"].as_i64().unwrap(), m.status)
+    };
+
+    // The model is gone: it was shown the note, the end says nothing about it, and why nothing was learned is on the run.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[json!("fail"), json!("fail"), json!("fail"), json!("fail")]);
+    let e = run(&env.store, &agent, &g, &id, &learn, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "failed");
+    assert!(e.history.iter().any(|h| h["action"]["kind"] == "app_notes"), "it was shown the note");
+    assert_eq!(counts(&env), (0, 0, "active".to_string()));
+    let rows = learn_rows(&env.store, e.run_id.as_deref().unwrap());
+    assert!(rows.len() == 1 && rows[0].0 == "skip" && rows[0].1.contains("太短"), "{rows:?}");
+
+    // Gives up on its own: that one is the notes' to answer for. And the lessons model failing is on the run, too.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("swipe", json!({ "dir": "up" })), step("give_up", json!({ "reason": "找不到入口" }))]);
+    let e = run(&env.store, &agent, &g, &id, &learn, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "failed");
+    assert_eq!(counts(&env), (0, 1, "active".to_string()));
+    let rows = learn_rows(&env.store, e.run_id.as_deref().unwrap());
+    assert!(rows.len() == 1 && rows[0].0 == "fail" && rows[0].1.contains("提炼失败"), "{rows:?}");
+    // What the model was told is already kept: all of it.
+    let asked = agent.calls.lock().unwrap().iter().find(|c| c.0 == "errand_lessons").cloned().expect("asked to learn");
+    assert_eq!(asked.1["known"][0]["topic"], "搜索");
+}
+
+#[test]
+fn recounting_gives_notes_back_what_a_phone_that_could_not_be_read_took_from_them() {
+    let env = env();
+    let s = &env.store;
+    let apps = vec![String::from("com.x")];
+    let lesson = |t: &str| crate::appnotes::Lesson { app: "com.x".into(), text: t.into(), topic: None, replaces: None };
+    let a = crate::appnotes::learn(s, "e0", "g", &apps, &[lesson("一号：从首页进")]).unwrap().remove(0);
+    let b = crate::appnotes::learn(s, "e0", "g", &apps, &[lesson("二号：搜索在右上角")]).unwrap().remove(0);
+    let lonely = crate::appnotes::learn(s, "e0", "g", &apps, &[lesson("三号：没有任何任务见过它")]).unwrap().remove(0);
+    s.conn().execute("UPDATE memory SET meta = json_set(meta, '$.ok', 5) WHERE id=?1", params![lonely]).unwrap();
+    // The old counting: one success and two failures of any kind put both notes out of use.
+    crate::appnotes::record_outcome(s, &[a.clone(), b.clone()], true).unwrap();
+    crate::appnotes::record_outcome(s, &[a.clone(), b.clone()], false).unwrap();
+    assert_eq!(crate::appnotes::record_outcome(s, &[a.clone(), b.clone()], false).unwrap().len(), 2);
+    // What the errands say: one done; two that failed because the phone could not be read; one that gave up by itself.
+    let end = |status: &str, error: Option<&str>, last: Option<Value>| {
+        let id = create(s, &env.thread, "m1", "fake", "在小红书搜周末去哪儿", Some("com.x"), &[]).unwrap();
+        let mut h = vec![json!({ "action": { "kind": "app_notes", "package": "com.x" }, "result": "…", "notes": [a, b] })];
+        h.extend(last);
+        s.conn().execute("UPDATE errand SET status=?2, error=?3, history=?4 WHERE id=?1", params![id, status, error, serde_json::to_string(&h).unwrap()]).unwrap();
+    };
+    end("done", None, None);
+    end("failed", Some("读不到手机界面：uiautomator dump timed out"), None);
+    end("failed", Some("读不到手机界面：uiautomator dump timed out"), None);
+    end("failed", Some("找不到入口"), Some(json!({ "action": { "kind": "give_up" }, "result": "找不到入口" })));
+    assert_eq!(crate::appnotes::recount_once(s).unwrap(), Some((2, 2)));
+    for id in [&a, &b] {
+        let m = crate::memory::get(s, id).unwrap().unwrap();
+        assert_eq!((m.meta["ok"].as_i64(), m.meta["fail"].as_i64(), m.status.as_str()), (Some(1), Some(1), "active"), "{m:?}");
+    }
+    assert_eq!(crate::memory::get(s, &lonely).unwrap().unwrap().meta["ok"], 5, "no task shows it: left as it was");
+    assert_eq!(crate::appnotes::recount_once(s).unwrap(), None, "once per database");
+}
