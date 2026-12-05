@@ -796,36 +796,49 @@ fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
-/// Preferences a task is handed at most (what is above this is counted, and the task is told).
-pub const PREFS_MAX: usize = 10;
+/// Characters of what Loop knows about the user that a task is handed at most (what does not fit is counted, and the task is told).
+pub const PREFS_BUDGET: usize = 1200;
 
-// The neighbouring pairs of characters picks the preferences as it picks an app's notes: `crate::appnotes::pairs`.
-use crate::appnotes::pairs;
-
-/// What Loop knows about the user that this task is handed: all of it when it is few, else [`PREFS_MAX`] — those that share
-/// the most with the goal first, the rest by how recently they changed (`prefs` comes newest first). Returns the lines and how
-/// many were left out.
-pub fn prefs_for(goal: &str, prefs: &[String]) -> (Vec<String>, usize) {
-    if prefs.len() <= PREFS_MAX {
-        return (prefs.to_vec(), 0);
-    }
-    let goal = pairs(goal);
-    let mut order: Vec<usize> = (0..prefs.len()).collect();
-    // Stable: ties keep the newest first.
-    order.sort_by_key(|i| std::cmp::Reverse(pairs(&prefs[*i]).intersection(&goal).count()));
-    let mut chosen: Vec<usize> = order.into_iter().take(PREFS_MAX).collect();
-    chosen.sort_unstable();
-    let out: Vec<String> = chosen.iter().map(|i| prefs[*i].clone()).collect();
-    let left = prefs.len() - out.len();
-    (out, left)
+/// What a preference takes up in the brief: its text and the line's dash.
+fn pref_cost(m: &crate::memory::Mem) -> usize {
+    m.text.trim().chars().count() + 3
 }
+
+/// What Loop knows about the user that this task is handed: all of it while it fits [`PREFS_BUDGET`], else the ones that fit
+/// the goal best (what they say and the questions they were written to answer, `retrieval::rank`) until the budget is used.
+/// `prefs` comes newest first and the lines keep that order. Returns the lines and how many were left out.
+pub fn prefs_for(goal: &str, prefs: &[crate::memory::Mem], now: i64) -> (Vec<String>, usize) {
+    prefs_within(goal, prefs, PREFS_BUDGET, now)
+}
+
+pub(crate) fn prefs_within(goal: &str, prefs: &[crate::memory::Mem], budget: usize, now: i64) -> (Vec<String>, usize) {
+    let mut chosen = vec![true; prefs.len()];
+    if prefs.iter().map(pref_cost).sum::<usize>() > budget {
+        chosen.fill(false);
+        let mut left = budget;
+        for (i, _) in crate::retrieval::rank(goal, prefs, now) {
+            let cost = pref_cost(&prefs[i]);
+            if cost <= left {
+                chosen[i] = true;
+                left -= cost;
+            }
+        }
+    }
+    let out: Vec<String> = prefs.iter().zip(&chosen).filter(|(_, c)| **c).map(|(m, _)| String::from(m.text.trim())).collect();
+    let left_out = prefs.len() - out.len();
+    (out, left_out)
+}
+
+/// Characters of past examples a task is handed at most.
+const TRACES_BUDGET: usize = 600;
 
 /// What a task the 对话 started is handed to work from: the background from the conversation, what
 /// Loop knows about the user, the 技能 it may read (the ones installed in 设置) and the 流程 (saved,
 /// shown on the phone, the ones that come with Loop). Both are `(id, name, description)`, and both are read with
 /// `use_skill`. Everything in it is fixed when the task starts, so the model's context does not change from
 /// step to step (the provider's prompt cache keeps it). `prefs` is what [`prefs_for`] gave, `left_out` how many it did not.
-pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills: &[(String, String, String)], flows: &[(String, String, String)]) -> String {
+/// `traces` are how tasks like this one were done before and worked (`trace::similar`), as an example only.
+pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills: &[(String, String, String)], flows: &[(String, String, String)], traces: &[crate::trace::Trace]) -> String {
     let mut out: Vec<String> = vec![];
     let background = clip(background.trim(), 1500);
     if !background.is_empty() {
@@ -833,7 +846,7 @@ pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills
     }
     if !prefs.is_empty() {
         out.push("关于用户（办事时照着来）：".into());
-        out.extend(prefs.iter().map(|p| format!("- {}", clip(p.trim(), 120))));
+        out.extend(prefs.iter().map(|p| format!("- {p}")));
         if left_out > 0 {
             out.push(format!("（还有 {left_out} 条关于用户的没有带上，和这件事关系不大；拿不准某件事该不该做，问用户。）"));
         }
@@ -845,6 +858,20 @@ pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills
     if !flows.is_empty() {
         out.push("可以参考的流程（在手机上办成过的做法；用 use_skill 读它的步骤，参数是 id；元素按文字找，别照抄坐标；和这件事无关的别读）：".into());
         out.extend(flows.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
+    }
+    if !traces.is_empty() {
+        out.push("以前办成过的类似的事（只供参考：界面可能变了，里面的具体内容属于那一次，别照搬）：".into());
+        let mut left = TRACES_BUDGET;
+        for t in traces {
+            let apps: Vec<&str> = t.apps.iter().map(|a| app_name(a)).collect();
+            let line = clip(&format!("- 「{}」（{}）：{}", t.goal, apps.join("、"), t.steps.join(" → ")), 300);
+            let n = line.chars().count();
+            if n > left {
+                break;
+            }
+            left -= n;
+            out.push(line);
+        }
     }
     out.join("\n")
 }
@@ -1688,6 +1715,12 @@ async fn learn_from<A: Agent + ?Sized>(store: &Store, agent: &A, e: &mut Errand,
         for id in used.iter().filter(|_| e.mode != "explore") {
             if let Err(x) = crate::playbook::record_outcome(&opts.playbooks, id, ok) {
                 log::warn!("playbook outcome: {x:#}");
+            }
+        }
+        // An errand that worked is kept as an example for the next one like it (an exploration only reads: no example).
+        if ok && e.mode != "explore" {
+            if let Err(x) = crate::trace::record(store, e, &apps_used(e)) {
+                log::warn!("errand trace: {x:#}");
             }
         }
     }

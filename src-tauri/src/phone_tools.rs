@@ -155,8 +155,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false).into_iter().map(|k| (k.id, k.name, k.description)).collect();
     // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
     let flows: Vec<(String, String, String)> = loop_core::spaces::skills(&h.store, &h.skills, "ops").unwrap_or_default().into_iter().map(|k| (k.id, k.title, k.about)).collect();
-    let (prefs, left_out) = errand::prefs_for(goal, &prefs);
-    let mut brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &skills, &flows);
+    let (prefs, left_out) = errand::prefs_for(goal, &prefs, loop_core::runlog::now_ms());
+    let traces = loop_core::trace::similar(&h.store, goal, arg(args, "app"), 2).unwrap_or_default();
+    let mut brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &skills, &flows, &traces);
     // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
     let step = args.get("step").and_then(Value::as_i64);
     if let Some(seq) = step {
@@ -194,14 +195,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
 }
 
 /// What the user said about themselves that is still true: preferences and facts, not the ones that ran out.
-fn user_prefs(store: &Store) -> Vec<String> {
+fn user_prefs(store: &Store) -> Vec<loop_core::memory::Mem> {
     let now = loop_core::runlog::now_ms();
-    loop_core::memory::list(store, loop_core::memory::Scope::User, &["active"])
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| m.valid_until.is_none_or(|t| t > now))
-        .map(|m| m.text)
-        .collect()
+    loop_core::memory::list(store, loop_core::memory::Scope::User, &["active"]).unwrap_or_default().into_iter().filter(|m| m.valid_until.is_none_or(|t| t > now)).collect()
 }
 
 /// What the 对话 needs to know before it hands a task to a phone (`prepare_task`): which apps could do it and are on the
@@ -240,7 +236,7 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
             json!({ "id": p.id, "title": p.title, "app": p.app, "about": p.about, "status": p.status, "verified": p.verified || st.ok > 0, "needs": p.needs, "gates": p.gates, "used": st.ok + st.fail, "worked": st.ok, "failing": st.fail >= 2 && st.ok == 0 })
         })
         .collect();
-    let (prefs, left_out) = errand::prefs_for(goal, &user_prefs(&h.store));
+    let (prefs, left_out) = errand::prefs_for(goal, &user_prefs(&h.store), loop_core::runlog::now_ms());
 
     let usable = cands.iter().filter(|c| c.installed != Some(false)).count();
     let mut next: Vec<&str> = vec![];

@@ -624,10 +624,11 @@ export const ERRAND_LESSONS_SYSTEM = `你在帮一个手机助手积累「App �
 - 不写这次任务的具体内容（人名、号码、取件码、搜索词、账号），不写用户的隐私。
 - 每条不超过 60 个字，按钮和页面用界面上的原文。
 - topic 写这条讲的是哪个功能或页面，2–6 个字（「搜索」「评论」「清理缓存」「登录弹窗」）；同一个功能的经验用同一个 topic，已有的经验里有就沿用它的。
+- aliases 写这条经验日后会被怎么问到：最多 3 个短语，每个不超过 12 个字，是办事时会说的另一种说法（同义词、上位词，例如经验写「搜索店名」，办事时会说「找店」「点外卖」），不要重复原文里已有的词，也不要写到处都对得上的宽泛词；没有就给空数组。
 - 先对照已有的经验：说的是同一件事的（哪怕换了说法）不要再写一条。已有的某条不对、过时了，或这次发现了更准确的说法，在 replaces 里写它的 id，并给出改正后的那条。
 - 没有值得记的就返回空列表，不要为了凑数硬写。
 - 这次给它的做法（playbook）里，对照走过的步骤：哪一步和屏幕对不上、缺了哪个弹窗的处理、哪个入口更快，每处写一条到 playbookNotes（带做法的 id，不超过 60 个字，最多 2 条）。做法是对的就不写。
-只输出 JSON：{"lessons": [{"app": "包名", "topic": "搜索", "text": "...", "replaces": null}], "playbookNotes": [{"id": "做法的 id", "text": "..."}]}`;
+只输出 JSON：{"lessons": [{"app": "包名", "topic": "搜索", "text": "...", "aliases": ["..."], "replaces": null}], "playbookNotes": [{"id": "做法的 id", "text": "..."}]}`;
 
 export function buildErrandLessonsPrompt(r: ErrandLessonsRequest): string {
   const steps = r.history
@@ -640,7 +641,7 @@ export function buildErrandLessonsPrompt(r: ErrandLessonsRequest): string {
   return [`要办的事：${r.goal}`, `结局：${end}`, `用到的 App：${r.apps.join("、")}`, ...pbs, "走过的步骤：", steps || "（无）", "已经记下的经验：", known].join("\n");
 }
 
-const Lessons = z.object({ lessons: z.array(z.object({ app: z.string(), topic: z.string().nullable(), text: z.string(), replaces: z.string().nullable() })) });
+const Lessons = z.object({ lessons: z.array(z.object({ app: z.string(), topic: z.string().nullable(), text: z.string(), aliases: z.array(z.string()), replaces: z.string().nullable() })) });
 
 export function parseLessons(text: string, apps: string[]): z.infer<typeof Lessons>["lessons"] {
   const start = text.indexOf("{");
@@ -648,7 +649,7 @@ export function parseLessons(text: string, apps: string[]): z.infer<typeof Lesso
   if (start < 0 || end <= start) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
   const raw = JSON.parse(text.slice(start, end + 1));
   const list = Array.isArray(raw.lessons) ? raw.lessons : [];
-  return Lessons.parse({ lessons: list.map((l: any) => withDefaults({ replaces: null, topic: null }, l)) })
+  return Lessons.parse({ lessons: list.map((l: unknown) => withDefaults({ replaces: null, topic: null, aliases: [] }, l)) })
     .lessons.filter((l) => apps.includes(l.app) && l.text.trim().length > 0)
     .slice(0, 3);
 }

@@ -149,3 +149,58 @@ fn app_notes_are_tidied_with_their_app_and_are_merged_only_within_one_app() {
     undo_batch(&s, "b-app").unwrap();
     assert_eq!(memory::get(&s, &a2).unwrap().unwrap().status, "active");
 }
+
+/// A model for the tidy-up that also writes aliases: `dream` has nothing to change, `aliases` answers with a fixed list and
+/// keeps what it was asked.
+struct Aliaser {
+    asked: std::sync::Mutex<Vec<Value>>,
+    answer: Value,
+}
+impl Agent for Aliaser {
+    fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
+        Box::pin(async { Err(anyhow!("no")) })
+    }
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, Result<Value>> {
+        Box::pin(async move {
+            match method {
+                "dream" => Ok(json!({ "ops": [] })),
+                "aliases" => {
+                    self.asked.lock().unwrap().push(params);
+                    Ok(self.answer.clone())
+                }
+                _ => Err(anyhow!("unexpected {method}")),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_tidy_up_writes_the_other_ways_a_memory_may_be_asked_after_once_and_not_as_a_change() {
+    let s = Store::memory().unwrap();
+    let tea = mem(&s, Scope::User, "preference", "you", "常点喜茶，少冰半糖");
+    let city = memory::add_new(&s, &NewMemory { scope: Scope::User, kind: "fact", source: "you", text: "住在杭州", meta: json!({ "aliases": ["所在城市"] }), ..Default::default() }, "chat", "").unwrap().id;
+    let before = memory::get(&s, &tea).unwrap().unwrap();
+    let agent = Aliaser {
+        asked: Default::default(),
+        answer: json!({ "aliases": [{ "id": tea, "aliases": [" 点奶茶 ", "买饮品", "点奶茶", "叫外卖喝的", "第四个"] }, { "id": "mem_nope", "aliases": ["别人的"] }], "model": "m", "costCny": 0.01 }),
+    };
+    run(&s, &agent).await.unwrap();
+    {
+        let asked = agent.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        let ids: Vec<&str> = asked[0]["memories"].as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
+        assert_eq!(ids, [tea.as_str()], "the one that has them is not asked about again: {ids:?} / {city}");
+    }
+    let after = memory::get(&s, &tea).unwrap().unwrap();
+    assert_eq!(after.meta["aliases"], json!(["点奶茶", "买饮品", "叫外卖喝的"]), "cleaned: trimmed, once each, three at most");
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(memory::history(&s, &tea).unwrap().len(), 1, "only the add: aliases are derived, not a change");
+    assert_eq!(memory::search(&s, "奶茶偏好", None, 5).unwrap()[0].id, tea, "found by what it was written to answer");
+    // Nothing without them left: the next tidy-up does not ask.
+    run(&s, &agent).await.unwrap();
+    assert_eq!(agent.asked.lock().unwrap().len(), 1);
+    // The text changes: what was written for the old one goes, and the next tidy-up writes them again.
+    memory::update_text(&s, &tea, "常点霸王茶姬，不要甜", None, "you", "", None).unwrap();
+    assert!(memory::get(&s, &tea).unwrap().unwrap().meta["aliases"].is_null());
+    assert_eq!(memory::needing_aliases(&s, 10).unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [tea.as_str()]);
+}

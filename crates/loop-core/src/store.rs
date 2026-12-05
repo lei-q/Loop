@@ -30,6 +30,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0018_chat_errand", include_str!("migrations/0018_chat_errand.sql")),
     ("0019_thread_plan", include_str!("migrations/0019_thread_plan.sql")),
     ("0020_errand_mode", include_str!("migrations/0020_errand_mode.sql")),
+    ("0021_retrieval", include_str!("migrations/0021_retrieval.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -96,7 +97,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        for t in ["devices", "phone", "persona", "account", "memory", "memory_fts", "skill", "skill_version",
+        for t in ["devices", "phone", "persona", "account", "memory", "errand_trace", "skill", "skill_version",
             "skill_patch", "job", "run", "run_step", "progress", "commit_log", "ask", "draft", "content",
             "snapshot", "thread", "message", "ledger", "setting"]
         {
@@ -134,23 +135,5 @@ mod tests {
         let s = Store::init(conn).unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(s.device_metas().unwrap()["10.0.0.2:5555"].alias, "一号机");
-    }
-
-    #[test]
-    fn memory_fts_tracks_inserts_and_deletes() {
-        let s = Store::memory().unwrap();
-        let c = s.conn();
-        c.execute_batch(
-            "INSERT INTO persona(id, name) VALUES ('p1', '小鹿');
-             INSERT INTO phone(id, name, region, endpoint) VALUES ('B', '小鹿', 'cn', 'usb:R58M');
-             INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES ('a1', 'B', 'p1', 'xhs', '@小鹿的厨房');
-             INSERT INTO memory(id, account_id, kind, source, text) VALUES ('m1', 'a1', 'rule', 'you', 'never mention price');",
-        )
-        .unwrap();
-        let hit: i64 = c.query_row("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'price'", [], |r| r.get(0)).unwrap();
-        assert_eq!(hit, 1);
-        c.execute("DELETE FROM memory WHERE id='m1'", []).unwrap();
-        let hit: i64 = c.query_row("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'price'", [], |r| r.get(0)).unwrap();
-        assert_eq!(hit, 0);
     }
 }

@@ -7,6 +7,7 @@
 //! - 30 agreeing in a row (≥95%) → suggest moving to 抽查 20% (an Ask of kind `suggest`)
 
 use crate::Store;
+use crate::retrieval;
 use crate::runlog::{new_id, now_ms};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -76,27 +77,17 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
     )?;
     let rules: Vec<String> = stmt.query_map(params![account_id, persona_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
 
-    // Lessons / patterns related to this comment (trigram FTS needs ≥3 chars), then recent ones.
-    let mut memories: Vec<String> = vec![];
-    let q: String = comment.chars().filter(|ch| !ch.is_whitespace() && !"\"'*()".contains(*ch)).take(30).collect();
-    if q.chars().count() >= 3 {
-        let mut stmt = c.prepare(
-            "SELECT m.text FROM memory_fts f JOIN memory m ON m.rowid = f.rowid
-             WHERE memory_fts MATCH ?2 AND m.account_id=?1 AND m.status='active' AND m.kind IN ('lesson','pattern','audience') LIMIT 5",
-        )?;
-        // Any 3-char window of the comment may match; OR them together.
-        let grams: Vec<String> = q.chars().collect::<Vec<_>>().windows(3).map(|w| format!("\"{}\"", w.iter().collect::<String>())).collect();
-        let expr = grams.join(" OR ");
-        if let Ok(rows) = stmt.query_map(params![account_id, expr], |r| r.get::<_, String>(0)) {
-            memories.extend(rows.flatten());
-        }
-    }
-    let mut stmt = c.prepare(
-        "SELECT text FROM memory WHERE account_id=?1 AND status='active' AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 5",
-    )?;
-    for t in stmt.query_map(params![account_id], |r| r.get::<_, String>(0))?.flatten() {
-        if !memories.contains(&t) {
-            memories.push(t);
+    // Lessons / patterns related to this comment first (best match first), then the latest ones.
+    let mut stmt = c.prepare(&format!(
+        "SELECT {MEM_COLS} FROM memory WHERE account_id=?1 AND status='active' AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 500"
+    ))?;
+    let lessons: Vec<Mem> = stmt.query_map(params![account_id], mem_row)?.collect::<Result<_, _>>()?;
+    let question: String = comment.chars().take(60).collect();
+    let mut memories: Vec<String> =
+        retrieval::rank(&question, &lessons, now_ms()).into_iter().filter(|(_, rel)| *rel > 0.0).take(5).map(|(i, _)| lessons[i].text.clone()).collect();
+    for m in lessons.iter().take(5) {
+        if !memories.contains(&m.text) {
+            memories.push(m.text.clone());
         }
     }
     memories.truncate(8);
@@ -479,7 +470,8 @@ pub fn update_text(store: &Store, id: &str, text: &str, valid_until: Option<Opti
     let text = text.trim();
     anyhow::ensure!(!text.is_empty(), "记忆不能是空的");
     let until = valid_until.unwrap_or(before.valid_until);
-    store.conn().execute("UPDATE memory SET text=?2, valid_until=?3, updated_at=?4 WHERE id=?1", params![id, text, until, now_ms()])?;
+    // The aliases were written for the old text: they are asked for again (the tidy-up does).
+    store.conn().execute("UPDATE memory SET text=?2, valid_until=?3, updated_at=?4, meta=json_remove(meta, '$.aliases') WHERE id=?1", params![id, text, until, now_ms()])?;
     version(store, id, by, "update", Some(&before), get(store, id)?.as_ref(), reason, batch)?;
     Ok(before)
 }
@@ -515,6 +507,37 @@ pub fn restore(store: &Store, m: &Mem, by: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// Questions a memory is written with at most (`meta.aliases`).
+pub const MAX_ALIASES: usize = 3;
+
+/// The other ways a memory may be asked after, as the model gave them, kept: trimmed, short, once each, [`MAX_ALIASES`] at most.
+pub fn clean_aliases(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for a in raw.iter().map(|a| a.trim()) {
+        if !a.is_empty() && a.chars().count() <= 20 && !out.iter().any(|o| o == a) {
+            out.push(String::from(a));
+        }
+    }
+    out.truncate(MAX_ALIASES);
+    out
+}
+
+/// Keep how a memory may be asked after (`meta.aliases`, see `retrieval`). Derived from its text: no new version, and
+/// `updated_at` stays. An empty list says it was asked and nothing was worth adding.
+pub fn set_aliases(store: &Store, id: &str, aliases: &[String]) -> Result<()> {
+    store.conn().execute("UPDATE memory SET meta = json_set(meta, '$.aliases', json(?2)) WHERE id=?1", params![id, serde_json::to_string(&clean_aliases(aliases))?])?;
+    Ok(())
+}
+
+/// Memories nobody has written aliases for yet (not examples, not rejected or archived), the most used first.
+pub fn needing_aliases(store: &Store, limit: usize) -> Result<Vec<Mem>> {
+    let c = store.conn();
+    let mut st = c.prepare(&format!(
+        "SELECT {MEM_COLS} FROM memory WHERE kind != 'example' AND status IN ('active','pending') AND json_extract(meta, '$.aliases') IS NULL ORDER BY hits DESC, updated_at DESC LIMIT ?1"
+    ))?;
+    Ok(st.query_map(params![limit as i64], mem_row)?.collect::<Result<_, _>>()?)
+}
+
 /// Memories that were looked up and handed to the model: counted, so the tidy-up knows what is used.
 pub fn touch(store: &Store, ids: &[String]) -> Result<()> {
     let now = now_ms();
@@ -532,23 +555,24 @@ pub fn history(store: &Store, id: &str) -> Result<Vec<(i64, String, String, Stri
     Ok(v)
 }
 
-/// Search every scope (not rejected / archived, no examples). Three characters or more use the
-/// full-text index; shorter words a plain match. Newest first.
+/// Search every scope (not rejected / archived, no examples), best match first (`retrieval::rank`: what the memory says, its
+/// topic and the questions it was written to answer). A query with nothing to match by but one character is a plain
+/// substring match, newest first.
 pub fn search(store: &Store, query: &str, account_id: Option<&str>, limit: usize) -> Result<Vec<Mem>> {
-    let q: String = query.chars().filter(|ch| !"\"'*()".contains(*ch)).collect::<String>().trim().to_string();
+    let q = query.trim();
     anyhow::ensure!(!q.is_empty(), "query 不能为空");
     let c = store.conn();
     let cols = MEM_COLS.split(", ").map(|x| format!("m.{x}")).collect::<Vec<_>>().join(", ");
-    let filter = "m.status IN ('active','pending') AND m.kind != 'example' AND (?2 IS NULL OR m.account_id = ?2)";
-    let rows: Vec<Mem> = if q.chars().count() >= 3 {
-        let expr = q.split_whitespace().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR ");
-        let mut st = c.prepare(&format!("SELECT {cols} FROM memory_fts f JOIN memory m ON m.rowid = f.rowid WHERE memory_fts MATCH ?1 AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
-        st.query_map(params![expr, account_id, limit as i64], mem_row)?.collect::<Result<_, _>>()?
-    } else {
-        let mut st = c.prepare(&format!("SELECT {cols} FROM memory m WHERE m.text LIKE '%' || ?1 || '%' AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
-        st.query_map(params![q, account_id, limit as i64], mem_row)?.collect::<Result<_, _>>()?
-    };
-    Ok(rows)
+    let filter = "m.status IN ('active','pending') AND m.kind != 'example' AND (?1 IS NULL OR m.account_id = ?1)";
+    if !retrieval::has_terms(q) {
+        let mut st = c.prepare(&format!("SELECT {cols} FROM memory m WHERE m.text LIKE '%' || ?2 || '%' AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
+        return Ok(st.query_map(params![account_id, q, limit as i64], mem_row)?.collect::<Result<_, _>>()?);
+    }
+    let mut st = c.prepare(&format!("SELECT {cols} FROM memory m WHERE {filter} ORDER BY m.updated_at DESC"))?;
+    let all: Vec<Mem> = st.query_map(params![account_id], mem_row)?.collect::<Result<_, _>>()?;
+    let order: Vec<usize> = retrieval::rank(q, &all, now_ms()).into_iter().filter(|(_, rel)| *rel > 0.0).take(limit).map(|(i, _)| i).collect();
+    let mut slots: Vec<Option<Mem>> = all.into_iter().map(Some).collect();
+    Ok(order.into_iter().filter_map(|i| slots[i].take()).collect())
 }
 
 // ---- 日期：记忆里的时效用绝对日期（中国时间） ----

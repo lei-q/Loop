@@ -1182,7 +1182,7 @@ fn recounting_gives_notes_back_what_a_phone_that_could_not_be_read_took_from_the
     let env = env();
     let s = &env.store;
     let apps = vec![String::from("com.x")];
-    let lesson = |t: &str| crate::appnotes::Lesson { app: "com.x".into(), text: t.into(), topic: None, replaces: None };
+    let lesson = |t: &str| crate::appnotes::Lesson { app: "com.x".into(), text: t.into(), topic: None, replaces: None, aliases: vec![] };
     let a = crate::appnotes::learn(s, "e0", "g", &apps, &[lesson("一号：从首页进")]).unwrap().remove(0);
     let b = crate::appnotes::learn(s, "e0", "g", &apps, &[lesson("二号：搜索在右上角")]).unwrap().remove(0);
     let lonely = crate::appnotes::learn(s, "e0", "g", &apps, &[lesson("三号：没有任何任务见过它")]).unwrap().remove(0);
@@ -1211,35 +1211,89 @@ fn recounting_gives_notes_back_what_a_phone_that_could_not_be_read_took_from_the
     assert_eq!(crate::appnotes::recount_once(s).unwrap(), None, "once per database");
 }
 
+/// Preferences as `user_prefs` hands them over: the first of `prefs` is the newest.
+fn user_prefs_of(s: &Store, prefs: &[(String, Vec<&str>)]) -> Vec<crate::memory::Mem> {
+    let base = now_ms() - 1_000_000;
+    for (i, (text, aliases)) in prefs.iter().enumerate().rev() {
+        let m = crate::memory::NewMemory { scope: crate::memory::Scope::User, kind: "preference", source: "you", text, meta: json!({ "aliases": aliases }), ..Default::default() };
+        let id = crate::memory::add_new(s, &m, "you", "").unwrap().id;
+        s.conn().execute("UPDATE memory SET updated_at=?2 WHERE id=?1", params![id, base - i as i64 * 1000]).unwrap();
+    }
+    crate::memory::list(s, crate::memory::Scope::User, &["active"]).unwrap()
+}
+
 #[test]
-fn a_task_is_handed_the_preferences_that_fit_it_and_told_how_many_were_left_out() {
-    // Few: all of them, as before.
-    let few: Vec<String> = ["不喜欢灰白色", "习惯用很短的一句话下指令"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(prefs_for("回到桌面", &few), (few.clone(), 0));
-    assert!(!compose_brief("", &few, 0, &[], &[]).contains("没有带上"));
+fn a_task_is_handed_the_preferences_that_fit_it_within_a_budget_and_told_how_many_were_left_out() {
+    let now = now_ms();
+    // They fit the budget: all of them, whatever the goal.
+    let few = user_prefs_of(&Store::memory().unwrap(), &[("不喜欢灰白色".into(), vec![]), ("习惯用很短的一句话下指令".into(), vec![])]);
+    let all: Vec<String> = few.iter().map(|m| m.text.clone()).collect();
+    assert_eq!(prefs_for("回到桌面", &few, now), (all.clone(), 0));
+    assert!(!compose_brief("", &all, 0, &[], &[], &[]).contains("没有带上"));
 
-    // More than fit: the ones that share words with the goal come first, the rest keep the newest-first order, and the
-    // task is told how many are not there (nothing is dropped silently).
-    let mut many: Vec<String> = (0..12).map(|i| format!("无关的偏好第{i}条：别太啰嗦")).collect();
-    many[9] = "发小红书笔记时标题不要超过十五个字".into();
-    many[11] = "抖音装在铭铭那部手机上，抖音的事默认用它".into();
-    let (got, left) = prefs_for("在小红书发一条笔记，标题写周末去哪儿", &many);
-    assert_eq!((got.len(), left), (PREFS_MAX, 2));
+    // More than the budget: the ones that fit the goal come first, then the newest; the task is told how many are not there
+    // (nothing is dropped silently), and what is taken keeps the order it came in.
+    let mut many: Vec<(String, Vec<&str>)> = (0..12).map(|i| (format!("无关的偏好第{i}条：别太啰嗦"), vec![])).collect();
+    many[9].0 = "发小红书笔记时标题不要超过十五个字".into();
+    many[11].0 = "抖音装在铭铭那部手机上，抖音的事默认用它".into();
+    // The oldest, and about the task only by what it was written to answer.
+    many.push(("常点喜茶，少冰半糖".into(), vec!["点奶茶"]));
+    let prefs = user_prefs_of(&Store::memory().unwrap(), &many);
+    let budget = 100;
+    let (got, left) = prefs_within("在小红书发一条笔记，标题写周末去哪儿", &prefs, budget, now);
+    assert_eq!(got.len() + left, 13);
+    assert!(left >= 2 && got.iter().map(|p| p.chars().count() + 3).sum::<usize>() <= budget, "{got:?}");
     assert!(got.iter().any(|p| p.contains("小红书笔记")), "the one about this task is there: {got:?}");
-    // Same score for the unrelated ones: the newest are kept (`prefs` comes newest first), the two oldest are the ones left out.
-    assert!(got.iter().all(|p| !p.contains("第10条") && !p.contains("抖音")), "{got:?}");
-    assert!(got.iter().any(|p| p.contains("第0条")) && got.iter().any(|p| p.contains("第8条")));
-    // What is taken keeps the order it came in.
+    // Same fit for the unrelated ones: the newest are kept, the oldest are the ones left out.
+    assert!(got.iter().any(|p| p.contains("第0条")) && got.iter().all(|p| !p.contains("第8条") && !p.contains("抖音") && !p.contains("喜茶")), "{got:?}");
     let at = |p: &str| got.iter().position(|x| x.contains(p)).unwrap();
-    assert!(at("第8条") < at("小红书笔记"));
-    let brief = compose_brief("", &got, left, &[], &[]);
-    assert!(brief.contains("还有 2 条关于用户的没有带上"), "{brief}");
-    assert_eq!(brief.matches("\n- ").count() + usize::from(brief.starts_with("- ")), PREFS_MAX);
+    assert!(at("第0条") < at("小红书笔记"));
+    let brief = compose_brief("", &got, left, &[], &[], &[]);
+    assert!(brief.contains(&format!("还有 {left} 条关于用户的没有带上")), "{brief}");
+    assert_eq!(brief.matches("\n- ").count(), got.len());
 
-    // The same twelve for a task about something else: a different choice.
-    let (other, other_left) = prefs_for("打开抖音，找铭铭手机上的缓存", &many);
-    assert_eq!(other_left, 2);
+    // The same for a task about something else: a different choice.
+    let (other, _) = prefs_within("打开抖音，找铭铭手机上的缓存", &prefs, budget, now);
     assert!(other.iter().any(|p| p.contains("铭铭")), "{other:?}");
+    // What a preference was written to answer finds it for a goal that shares no word with its text.
+    let (tea, _) = prefs_within("点杯奶茶", &prefs, budget, now);
+    assert!(tea.iter().any(|p| p.contains("喜茶")), "{tea:?}");
+}
+
+#[tokio::test]
+async fn an_errand_that_worked_leaves_how_it_was_done_and_a_task_like_it_is_handed_that_in_its_brief() {
+    let env = env();
+    let learn = Opts { learn: true, ..opts() };
+    let (g, _) = gw(&[home()]);
+    let goal = "在小红书搜周末去哪儿";
+    // One that gave up leaves nothing to follow.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("swipe", json!({ "dir": "up" })), step("give_up", json!({ "reason": "找不到入口" }))]);
+    assert_eq!(run(&env.store, &agent, &g, &id, &learn, &|_| {}).await.unwrap().status, "failed");
+    assert!(crate::trace::similar(&env.store, goal, None, 2).unwrap().is_empty());
+
+    // One that worked does.
+    let id = new_errand(&env, &[]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("swipe", json!({ "dir": "up" })), step("done", json!({ "result": "好了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &learn, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    let asked_like = |goal: &str, app: Option<&str>| crate::trace::similar(&env.store, goal, app, 2).unwrap();
+    let got = asked_like("帮我在小红书搜一下周末去哪玩", Some("com.xingin.xhs"));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0].goal.as_str(), got[0].apps.as_slice()), (goal, &[String::from("com.xingin.xhs")][..]));
+    assert!(got[0].steps.len() >= 2 && got[0].steps.iter().all(|s| e.steps.iter().any(|x| x.starts_with(s.as_str()))), "{:?} / {:?}", got[0].steps, e.steps);
+    // Not another kind of thing, and not what was done in another app.
+    assert!(asked_like("把手机字体调大一点", None).is_empty());
+    assert!(asked_like(goal, Some("com.tencent.mm")).is_empty());
+
+    // The task is told, as an example only, with the steps.
+    let brief = compose_brief("", &[], 0, &[], &[], &got);
+    assert!(brief.contains("以前办成过的类似的事") && brief.contains(&format!("「{goal}」（小红书）")) && brief.contains(&got[0].steps.join(" → ")), "{brief}");
+    assert_eq!(compose_brief("", &[], 0, &[], &[], &[]), "", "nothing like it: nothing said");
+
+    // It goes with the errand.
+    env.store.conn().execute("DELETE FROM errand WHERE id=?1", params![id]).unwrap();
+    assert!(asked_like(goal, None).is_empty());
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
  * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
  * Methods: ping, routes, locate, triage, explore_step, reply, caption, chat. stdout carries protocol only; logs go to stderr.
  */
+import { aliases, type AliasesRequest } from "./aliases";
 import { caption, type CaptionRequest } from "./caption";
 import { chat, type ChatRequest } from "./chat";
 import { dream, type DreamRequest } from "./dream";
@@ -46,6 +47,7 @@ export function handlers(router: Router): Record<string, Handler> {
     caption: (p: CaptionRequest) => caption(router, p),
     chat: (p: ChatRequest) => chat(router, p),
     dream: (p: DreamRequest) => dream(router, p),
+    aliases: (p: AliasesRequest) => aliases(router, p),
     summary: (p: SummaryRequest) => summarize(router, p),
     // 设置 → 边界: what the code holds the model to (the gateway's words come from the Rust side).
     boundaries: async () => boundaries(),

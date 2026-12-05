@@ -9,6 +9,9 @@
 //!    change becomes a question on 今天 instead. Anything new (about the user, or a lesson of
 //!    Loop's own) waits for the user's yes too. The rest is applied, each change a version in
 //!    this tidy-up's batch, so one tidy-up (or one change) can be undone.
+//! 4. Apart from that, the model writes for memories that have none the other ways they may be asked after (`meta.aliases`,
+//!    what `retrieval` finds a memory by when the words differ: 「点奶茶」 for a note about 喜茶). Derived from the text, so
+//!    not a version and nothing to undo; a failure here changes nothing above.
 //!
 //! The idea follows Anthropic's Managed Agents "dreams": incremental writes pile up duplicates,
 //! contradictions and stale entries; a pass over memory and recent sessions reorganizes them,
@@ -335,6 +338,40 @@ pub fn undo_batch(store: &Store, batch: &str) -> Result<usize> {
     Ok(rows.len())
 }
 
+/// Memories given aliases per tidy-up at most.
+const ALIAS_BATCH: usize = 40;
+
+#[derive(Debug, Deserialize)]
+struct AliasReply {
+    id: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+}
+
+/// Step 4: aliases for memories that have none. Returns how many got them and what it cost.
+pub async fn backfill_aliases<A: Agent>(store: &Store, agent: &A) -> Result<(usize, f64)> {
+    let todo = memory::needing_aliases(store, ALIAS_BATCH)?;
+    if todo.is_empty() {
+        return Ok((0, 0.0));
+    }
+    let memories: Vec<Value> = todo.iter().map(|m| json!({ "id": m.id, "scope": m.scope, "subject": m.subject, "kind": m.kind, "text": m.text })).collect();
+    let t0 = std::time::Instant::now();
+    let r = agent.call("aliases", json!({ "memories": memories })).await?;
+    let mut cost = 0.0;
+    if let Some(model) = r["model"].as_str() {
+        let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
+        cost = r["costCny"].as_f64().unwrap_or(0.0);
+        crate::runlog::record_call(store, None, None, None, "summary", model, usage.as_ref(), cost, t0.elapsed().as_millis() as u64)?;
+    }
+    let got: Vec<AliasReply> = serde_json::from_value(r["aliases"].clone()).unwrap_or_default();
+    let mut written = 0;
+    for g in got.iter().filter(|g| todo.iter().any(|m| m.id == g.id)) {
+        memory::set_aliases(store, &g.id, &g.aliases)?;
+        written += 1;
+    }
+    Ok((written, cost))
+}
+
 /// One tidy-up: the rules, then the model (when there is anything to look at), then the checks.
 pub async fn run<A: Agent>(store: &Store, agent: &A) -> Result<(String, Stats)> {
     let now = now_ms();
@@ -358,6 +395,15 @@ pub async fn run<A: Agent>(store: &Store, agent: &A) -> Result<(String, Stats)> 
             let ops: Vec<Op> = serde_json::from_value(r["ops"].clone()).unwrap_or_default();
             let applied = apply(store, &ops, &id)?;
             stats = Stats { expired, dropped, archived, note: r["note"].as_str().unwrap_or_default().to_string(), ..applied };
+        }
+        match backfill_aliases(store, agent).await {
+            Ok((n, c)) => {
+                cost += c;
+                if n > 0 {
+                    log::info!("dream {id}: wrote aliases for {n} memories");
+                }
+            }
+            Err(x) => log::warn!("dream aliases: {x:#}"),
         }
         Ok::<_, anyhow::Error>((stats, cost))
     }

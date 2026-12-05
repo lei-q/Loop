@@ -1315,8 +1315,9 @@ describe("App 经验库", () => {
     const apps = ["com.android.settings"];
     const l = parseLessons('{"lessons":[{"app":"com.android.settings","text":"字体：Display → Display size and text"},{"app":"com.x","text":"别处"},{"app":"com.android.settings","text":" "},{"app":"com.android.settings","text":"a"},{"app":"com.android.settings","text":"b"},{"app":"com.android.settings","text":"c"}]}', apps);
     expect(l.length).toBe(3);
-    expect(l[0]).toEqual({ app: "com.android.settings", text: "字体：Display → Display size and text", topic: null, replaces: null });
-    expect(parseLessons('{"lessons":[{"app":"com.android.settings","topic":"字体","text":"x"}]}', apps)[0].topic).toBe("字体");
+    expect(l[0]).toEqual({ app: "com.android.settings", text: "字体：Display → Display size and text", topic: null, aliases: [], replaces: null });
+    expect(parseLessons('{"lessons":[{"app":"com.android.settings","topic":"字体","text":"x","aliases":["字号","文字变大"]}]}', apps)[0]).toMatchObject({ topic: "字体", aliases: ["字号", "文字变大"] });
+    expect(parseLessons('{"lessons":[{"app":"com.android.settings","text":"x","aliases":null}]}', apps)[0].aliases).toEqual([]);
     expect(parseLessons('{"lessons":[]}', apps)).toEqual([]);
     expect(parseLessons("{}", apps)).toEqual([]);
   });
@@ -1332,6 +1333,28 @@ describe("App 经验库", () => {
     expect(p).toContain("没办成：步数用完了");
     expect(p).toContain("@com.android.settings");
     expect(p).toContain("[mem_1] com.android.settings：搜索更快");
+  });
+});
+
+import { parseAliases, buildAliasesPrompt } from "./aliases";
+
+describe("给记忆补同义问法", () => {
+  test("only for the memories asked about, once each, at most 3 short phrases", () => {
+    const ids = ["mem_a", "mem_b"];
+    const got = parseAliases(
+      '{"aliases":[{"id":"mem_a","aliases":[" 点奶茶 ","买饮品","点奶茶","叫外卖喝的","第四个","","一二三四五六七八九十一二三四五六七八九十一"]},{"id":"mem_x","aliases":["别人的"]},{"id":"mem_b","aliases":[]},{"id":"mem_b","aliases":["重复的条目"]},{"id":"mem_c"}]}',
+      ids,
+    );
+    expect(got).toEqual([
+      { id: "mem_a", aliases: ["点奶茶", "买饮品", "叫外卖喝的"] },
+      { id: "mem_b", aliases: [] },
+    ]);
+    expect(parseAliases('{"aliases":"x"}', ids)).toEqual([]);
+    expect(() => parseAliases("没有 JSON", ids)).toThrow();
+  });
+  test("the prompt lists each memory with its id, scope and app", () => {
+    const p = buildAliasesPrompt({ memories: [{ id: "mem_a", scope: "app", subject: "com.sankuai.meituan", kind: "lesson", text: "优惠券在结算页" }] });
+    expect(p).toContain("mem_a scope=app[com.sankuai.meituan] kind=lesson：优惠券在结算页");
   });
 });
 
