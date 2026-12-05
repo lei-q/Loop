@@ -16,6 +16,10 @@ pub trait Phone: Send + Sync {
     fn notifications<'a>(&'a self, _package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
         Box::pin(async { Ok(vec![]) })
     }
+    /// Turn the screen on if it is off, and clear a lock screen that has no password. Whether it was off.
+    fn wake<'a>(&'a self) -> BoxFut<'a, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 /// Did this look at the phone fail because the phone went away (every part that was asked for)?
@@ -56,6 +60,9 @@ impl Phone for Device {
     fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
         Box::pin(Device::notifications(self, Some(package)))
     }
+    fn wake<'a>(&'a self) -> BoxFut<'a, Result<bool>> {
+        Box::pin(Device::wake_screen(self))
+    }
 }
 
 impl Phone for Box<dyn Phone> {
@@ -70,6 +77,9 @@ impl Phone for Box<dyn Phone> {
     }
     fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
         (**self).notifications(package)
+    }
+    fn wake<'a>(&'a self) -> BoxFut<'a, Result<bool>> {
+        (**self).wake()
     }
 }
 

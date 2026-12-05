@@ -6,7 +6,7 @@ import { Dropdown } from "../ui/Dropdown";
 import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
-import { PhoneTools, TAKEOVER_HINT, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { PhoneTools, TAKEOVER_HINT, useClipKeys, useDropToPhone, useIdleRelease } from "../ui/Clip";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
 
@@ -93,6 +93,7 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
   const taken = ctx.taken.includes(a.phoneId);
   useClipKeys(ctx, phoneSerial, taken);
   useDropToPhone(ctx, a.phoneId, taken, stage);
+  useIdleRelease(ctx, a.phoneId, taken);
   const toggle = async () => {
     try {
       await loop.takeover(a.phoneId, !taken);

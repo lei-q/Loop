@@ -200,12 +200,24 @@ fn account_facts(store: &Store, account_id: &str) -> Result<Vec<(&'static str, V
         .optional()?
         .unwrap_or((None, None));
     let added: Option<i64> = c.query_row("SELECT created_at FROM account WHERE id=?1", params![account_id], |r| r.get(0)).optional()?;
+    // Posts a phone task (from the 对话) put out by pressing the publish button: they are not in `content`, which only
+    // holds what Loop's own publish flow made. Without this the chat says nothing was published about a note it just sent.
+    let mut by_task = c.prepare(
+        "SELECT e.ended_at, e.goal FROM errand e JOIN account a ON a.phone_id = e.phone_id
+         WHERE a.id=?1 AND e.status='done' AND (e.history LIKE '%\"committed\":\"发布\"%' OR e.history LIKE '%\"committed\":\"发笔记\"%' OR e.history LIKE '%\"committed\":\"发表\"%')
+         ORDER BY e.ended_at DESC",
+    )?;
+    let tasks: Vec<(Option<i64>, String)> = by_task.query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let recent: Vec<Value> = tasks.iter().take(3).map(|(at, goal)| json!({ "when": ago(*at), "task": goal })).collect();
     Ok(vec![
         ("loginCheckedAt", ago(checked)),
         ("loginProblem", login.map(Value::String).unwrap_or(Value::Null)),
         ("postsPublishedByLoop", json!(published)),
         ("lastPublishedAt", ago(last)),
         ("lastPublishedTitle", last_title.filter(|t| !t.trim().is_empty()).map(Value::String).unwrap_or(Value::Null)),
+        // The 对话's own phone tasks that pressed 发布 (on this account's phone): counted apart, and also real posts.
+        ("postsPublishedByPhoneTasks", json!(tasks.len())),
+        ("recentPhoneTaskPublishes", json!(recent)),
         // When it was added to Loop: not how old the account is.
         ("addedToLoopAt", ago(added)),
     ])
@@ -1014,6 +1026,28 @@ mod tests {
         assert_eq!(v["loginCheckedAt"], "2 小时前");
         assert_eq!(v["loginProblem"], "@树语 要重新登录");
         assert_eq!((v["postsPublishedByLoop"].clone(), v["lastPublishedAt"].clone(), v["lastPublishedTitle"].clone()), (json!(1), json!("2 小时前"), json!("秋天")));
+    }
+
+    #[test]
+    fn a_note_a_phone_task_published_is_told_though_it_is_not_in_content() {
+        let s = store();
+        let dir = std::path::Path::new("/nonexistent");
+        let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
+        assert_eq!((v["postsPublishedByLoop"].clone(), v["postsPublishedByPhoneTasks"].clone()), (json!(0), json!(0)));
+        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let t = now_ms() - 3_600_000;
+        let hist = |committed: &str| json!([{ "action": { "kind": "tap" }, "result": "ok", "committed": committed }]).to_string();
+        let c = s.conn();
+        // One that published, one that only pressed 关注, one that did not finish.
+        for (id, goal, status, h) in [("e1", "发一条三代嘎子的笔记", "done", hist("发布")), ("e2", "关注一个号", "done", hist("关注")), ("e3", "发另一条", "failed", hist("发布"))] {
+            c.execute("INSERT INTO errand(id, thread_id, message_id, phone_id, goal, status, history, ended_at, created_at) VALUES (?1, ?2, '', 'B', ?3, ?4, ?5, ?6, ?6)", params![id, thread, goal, status, h, t]).unwrap();
+        }
+        drop(c);
+        let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
+        assert_eq!(v["postsPublishedByLoop"], 0);
+        assert_eq!(v["postsPublishedByPhoneTasks"], 1);
+        assert_eq!(v["recentPhoneTaskPublishes"][0]["task"], "发一条三代嘎子的笔记");
+        assert_eq!(v["recentPhoneTaskPublishes"][0]["when"], "1 小时前");
     }
 
     #[test]

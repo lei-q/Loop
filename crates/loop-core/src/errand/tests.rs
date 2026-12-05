@@ -61,7 +61,7 @@ fn step(kind: &str, extra: Value) -> Value {
 }
 
 fn opts() -> Opts {
-    Opts { max_steps: Some(20), wait_user: Duration::from_secs(3), settle: Duration::from_millis(1), launch_wait: Duration::from_millis(1), apps: vec![], verify: false, learn: false, playbooks: Default::default(), research: false }
+    Opts { max_steps: Some(20), wait_user: Duration::from_secs(3), settle: Duration::from_millis(1), launch_wait: Duration::from_millis(1), apps: vec![], verify: false, learn: false, playbooks: Default::default(), research: false, runs_dir: None }
 }
 
 struct Env {
@@ -146,6 +146,33 @@ async fn an_app_that_is_already_open_is_used_as_it_is_and_not_started_over() {
     assert!(matches!(acts[..], [Action::Tap { x: 900, y: 150 }]), "{acts:?}");
     // The model is told why there was no launch, so it does not try one itself.
     assert!(e.history[0]["result"].as_str().unwrap().contains("已经在前台"), "{}", e.history[0]);
+}
+
+#[tokio::test]
+async fn a_task_with_no_app_starts_from_what_the_phone_shows_not_from_the_home_screen() {
+    let env = env();
+    let id = create(&env.store, &env.thread, "m1", "fake", "读一下屏幕里的评论", None, &[]).unwrap();
+    let (g, _) = gw(&[home(), screen(&[("结果一", "", [0, 300, 1000, 400], true)])]);
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "- 结果一" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    // No Home press: the first thing the phone gets is the model's own tap.
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    assert!(matches!(acts[..], [Action::Tap { x: 900, y: 150 }]), "{acts:?}");
+    assert!(e.history[0]["result"].as_str().unwrap().contains("没有回桌面"), "{}", e.history[0]);
+}
+
+#[tokio::test]
+async fn a_phone_whose_screen_is_off_is_lit_before_the_task_looks_and_the_model_is_told() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[home(), home(), home(), screen(&[("结果一", "", [0, 300, 1000, 400], true)])]);
+    *g.phone_ref().asleep.lock().unwrap() = true;
+    let agent = Script::new(&[step("tap", json!({ "node": 1 })), step("done", json!({ "result": "- 结果一" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done");
+    assert!(e.history[0]["result"].as_str().unwrap().contains("已经点亮"), "{}", e.history[0]);
+    assert!(!*g.phone_ref().asleep.lock().unwrap());
 }
 
 #[tokio::test]
@@ -265,6 +292,31 @@ async fn login_screen_waits_for_the_user_then_goes_on() {
     let open: i64 = env.store.conn().query_row("SELECT count(*) FROM ask WHERE status='open'", [], |r| r.get(0)).unwrap();
     assert_eq!(open, 0);
     assert_eq!(stages(&env), vec!["need_you", "done"]);
+}
+
+#[tokio::test]
+async fn the_card_of_a_login_screen_keeps_the_picture_from_when_it_came_up() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let dir = std::env::temp_dir().join(format!("loop-errand-shot-{id}"));
+    let (g, takeover) = gw(&[screen(&[("登录已失效，请重新登录", "", [0, 500, 1000, 600], false)])]);
+    g.phone_ref().show_screenshot();
+    let agent = Script::new(&[step("done", json!({ "result": "好了" }))]);
+    let user = async {
+        until(&env.store, &id, "need_you").await;
+        let payload: String = env.store.conn().query_row("SELECT payload FROM ask WHERE kind='login'", [], |r| r.get(0)).unwrap();
+        let p: Value = serde_json::from_str(&payload).unwrap();
+        let path = p["shot"].as_str().unwrap_or_default().to_string();
+        assert!(std::path::Path::new(&path).is_file(), "the picture is on disk: {payload}");
+        takeover.take();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        g.phone_ref().show(home());
+        takeover.release();
+    };
+    let o = Opts { runs_dir: Some(dir.clone()), ..opts() };
+    let (r, _) = tokio::join!(run(&env.store, &agent, &g, &id, &o, &|_| {}), user);
+    assert_eq!(r.unwrap().status, "done");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -582,6 +634,19 @@ async fn typing_replaces_what_the_box_held_and_swipes_miss_the_keyboard() {
     let Some(Action::Swipe { y1, y2, .. }) = acts.iter().find(|a| matches!(a, Action::Swipe { .. })) else { panic!("no swipe: {acts:?}") };
     let h = 1920;
     assert!(*y1 <= h * 55 / 100 && *y2 <= h * 55 / 100, "the swipe stays above the keyboard: {y1} → {y2}");
+}
+
+#[tokio::test]
+async fn typing_with_append_adds_after_what_the_box_holds_and_wipes_nothing() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[form("三代嘎子姐替换脚已上架 ～", true)]);
+    let agent = Script::new(&[step("input", json!({ "node": 1, "text": "#潮玩", "append": true })), step("done", json!({ "result": "好了" }))]);
+    run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    let acts = g.phone_ref().actions.lock().unwrap().clone();
+    let keys: Vec<i32> = acts.iter().filter_map(|a| if let Action::Key { code } = a { Some(*code) } else { None }).collect();
+    assert_eq!(keys, vec![KEY_MOVE_END], "only to the end: no delete of the body");
+    assert!(acts.iter().any(|a| matches!(a, Action::Text { text } if text == "#潮玩")), "{acts:?}");
 }
 
 #[tokio::test]

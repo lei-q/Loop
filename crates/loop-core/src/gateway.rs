@@ -212,13 +212,15 @@ pub(crate) mod tests {
         pub foreground: Mutex<Option<String>>,
         /// A screenshot that comes with every look (none: the screencap failed). A dump that does not parse next to a screenshot is a phone whose UI dump hangs.
         pub screenshot: Mutex<Option<Vec<u8>>>,
+        /// The screen is off: the next `wake` lights it (once) and says so.
+        pub asleep: Mutex<bool>,
     }
 
     impl FakePhone {
         pub fn new(screens: &[String]) -> Self {
             let mut q: VecDeque<String> = screens.iter().cloned().collect();
             let current = q.pop_front().unwrap_or_default();
-            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]), foreground: Mutex::new(None), screenshot: Mutex::new(None) }
+            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]), foreground: Mutex::new(None), screenshot: Mutex::new(None), asleep: Mutex::new(false) }
         }
         pub fn show(&self, xml: String) {
             *self.current.lock().unwrap() = xml;
@@ -256,6 +258,10 @@ pub(crate) mod tests {
                 *self.current.lock().unwrap() = next;
             }
             Box::pin(async { Ok(ActResult { ms: 1, via: None }) })
+        }
+        fn wake<'a>(&'a self) -> BoxFut<'a, anyhow::Result<bool>> {
+            let was = std::mem::replace(&mut *self.asleep.lock().unwrap(), false);
+            Box::pin(async move { Ok(was) })
         }
     }
 

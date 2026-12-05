@@ -5,7 +5,7 @@ import { Screen } from "./Screen";
 import { TakeoverControls } from "./NavBar";
 import { QualityPill } from "./Quality";
 import { SoundButton } from "./Sound";
-import { PhoneTools, TAKEOVER_HINT, useClipKeys, useDropToPhone } from "./Clip";
+import { PhoneTools, TAKEOVER_HINT, useClipKeys, useDropToPhone, useIdleRelease } from "./Clip";
 import { I, Ico } from "./icons";
 import { startTeach, useTeach } from "./Teach";
 import { WaitBack } from "./WaitBack";
@@ -24,6 +24,7 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
   const teaching = teach.phoneId === phoneId;
   useClipKeys(ctx, p?.serial, taken);
   useDropToPhone(ctx, p?.id, taken);
+  useIdleRelease(ctx, p?.id, taken);
   if (!p) return null;
   const toggle = async () => {
     setBusy(true);

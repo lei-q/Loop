@@ -1,6 +1,7 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ago, AiSkill, ChatAction, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
@@ -419,6 +420,8 @@ function MetaChips({ meta }: { meta: MessageMeta | null }) {
 }
 
 const ATTACH_EXT = ["png", "jpg", "jpeg", "webp", "gif", "pdf", "mp4", "mov", "m4v", "webm", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "xml", "html", "log"];
+/** The tallest the chat box grows before it scrolls. */
+const MAX_INPUT_H = 200;
 
 type Pop = { kind: "@" | "/"; query: string; start: number; hi: number };
 type Cand = { key: string; label: string; sub: string; icon: string; pick: () => void };
@@ -509,11 +512,43 @@ function Composer({ ctx, data, input, text, send, capsTick }: {
     const picked = Array.isArray(r) ? r : [r];
     setFiles((xs) => [...xs, ...picked.filter((f) => !xs.includes(f))].slice(0, 10));
   };
+  // Files dragged onto the window join the message like picked ones. While a phone is being taken over the same drop
+  // belongs to the phone (Clip.tsx useDropToPhone), so the chat leaves it alone then.
+  const takenNow = useRef(false);
+  takenNow.current = ctx.taken.length > 0;
+  const toastRef = useRef(ctx.toast);
+  toastRef.current = ctx.toast;
+  const [dropping, setDropping] = useState(false);
+  useEffect(() => {
+    let un: Promise<() => void>;
+    try {
+      un = getCurrentWebview().onDragDropEvent((ev) => {
+        const p = ev.payload;
+        if (takenNow.current) return;
+        setDropping(p.type === "enter" || p.type === "over");
+        if (p.type !== "drop" || !p.paths.length) return;
+        const ok = p.paths.filter((f) => ATTACH_EXT.includes((f.split(".").pop() ?? "").toLowerCase()));
+        if (ok.length) setFiles((xs) => [...xs, ...ok.filter((f) => !xs.includes(f))].slice(0, 10));
+        if (ok.length < p.paths.length) toastRef.current(`有 ${p.paths.length - ok.length} 个文件没加上：只收图片、视频、PDF 和文本（文件夹不行）`, true);
+      });
+    } catch {
+      return; // not inside the app window (dev preview): no file drop
+    }
+    return () => { un.then((f) => f()).catch(() => {}); };
+  }, []);
   // Every phone and account by its「@」text: typed by hand counts as much as picked.
   const known: Mention[] = [
     ...(data?.accounts ?? []).map((a) => ({ kind: "account" as const, id: a.id, label: a.handle })),
     ...ctx.phones.map((p) => ({ kind: "phone" as const, id: p.id, label: p.name })),
   ];
+  // The box grows with what is typed, up to MAX_INPUT_H, then scrolls; it goes back to one-and-a-bit lines when emptied (after a send).
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_H)}px`;
+    el.style.overflowY = el.scrollHeight > MAX_INPUT_H ? "auto" : "hidden";
+  }, [text, input]);
   const inText = (t: string) => {
     const out: Mention[] = [];
     for (const m of [...mentions, ...known]) {
@@ -548,7 +583,7 @@ function Composer({ ctx, data, input, text, send, capsTick }: {
   const name = (f: string) => f.split(/[\\/]/).pop() ?? f;
 
   return (
-    <div className="comp">
+    <div className={`comp${dropping ? " drop" : ""}`}>
       {pop && (
         <div className="cpop">
           <div className="cpop-h">{pop.kind === "@" ? "点名一部手机或一个账号" : "给这条消息选个技能"}</div>
@@ -570,7 +605,7 @@ function Composer({ ctx, data, input, text, send, capsTick }: {
       )}
       {(skills.length > 0 || files.length > 0) && (
         <div className="cchips">
-          {skills.map((k) => <span key={k.id} className="cchip sk" title={k.description}>{k.icon} {k.name}<button onClick={() => setSkills(skills.filter((x) => x.id !== k.id))}>✕</button></span>)}
+          {skills.map((k) => <span key={k.id} className="cchip skill" title={k.description}>{k.icon} {k.name}<button onClick={() => setSkills(skills.filter((x) => x.id !== k.id))}>✕</button></span>)}
           {files.map((f) => <span key={f} className="cchip" title={f}>📎 {name(f)}<button onClick={() => setFiles(files.filter((x) => x !== f))}>✕</button></span>)}
         </div>
       )}
@@ -705,7 +740,7 @@ function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageVi
             {live && <WaitBack phone={phone} />}
             {errand.error && errand.status !== "done" && <p className="task-err">{errand.error}</p>}
             <div className="acts">
-              {live && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
+              {live && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
               {(errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
               {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}
               {errand.runId && <button className="btn sm gh" onClick={() => ctx.trace(errand.runId!)}>每一步</button>}
@@ -895,3 +930,4 @@ function ContextPanel({ ctx, data, tick }: { ctx: Ctx; data: TodayView | null; t
     </div>
   );
 }
+

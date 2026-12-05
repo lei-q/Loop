@@ -204,7 +204,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     AskKind::Face => "需要你本人验证",
                     _ => "需要你重新登录",
                 };
-                match self.log.ask(&self.opts.phone_id, hit.kind, title, &reason) {
+                let shot = self.obs.as_ref().and_then(|o| o.screenshot.clone());
+                match self.log.ask(&self.opts.phone_id, hit.kind, title, &reason, shot.as_deref()) {
                     Ok(id) => Flow::Stop(Outcome::Waiting { ask_id: id, kind: hit.kind, reason }),
                     Err(e) => Flow::Stop(Outcome::Failed { step: path.into(), reason: format!("{e:#}") }),
                 }
@@ -943,7 +944,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Step::Ask(a) => {
                 let title = self.render(&a.title);
                 let body = self.render(&a.body);
-                let id = self.log.ask(&self.opts.phone_id, a.kind, &title, &body).map_err(StepError::Other)?;
+                let shot = self.obs.as_ref().and_then(|o| o.screenshot.clone());
+                let id = self.log.ask(&self.opts.phone_id, a.kind, &title, &body, shot.as_deref()).map_err(StepError::Other)?;
                 if a.keep_going && !a.kind.is_human_only() {
                     self.record(path, "", Method::Auto, json!({ "type": "ask", "kind": a.kind }), StepResult::Skip, &format!("需要你：{title}"), el(t0));
                     return Ok(Flow::Next);

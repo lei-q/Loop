@@ -392,6 +392,8 @@ pub struct Opts {
     /// The task may search the web for how something is done and read a tutorial (`web_search`, `fetch_page`), and what it
     /// learned that way is written down as a playbook when the task is done.
     pub research: bool,
+    /// Where a run's screenshots are kept (`<dir>/<run id>/…`), so a「需要你」card can show what the phone showed. `None`: not kept.
+    pub runs_dir: Option<std::path::PathBuf>,
 }
 
 /// Steps an exploring task gets (a task that does something has no limit): it has to find the way, not walk all of it,
@@ -518,7 +520,7 @@ impl Circles {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { max_steps: None, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true, playbooks: Default::default(), research: true }
+        Opts { max_steps: None, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true, playbooks: Default::default(), research: true, runs_dir: None }
     }
 }
 
@@ -532,6 +534,9 @@ pub struct ModelAction {
     pub dir: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    /// input: add to what the box holds instead of replacing it (a topic after the body).
+    #[serde(default)]
+    pub append: Option<bool>,
     #[serde(default)]
     pub package: Option<String>,
     #[serde(default)]
@@ -688,9 +693,9 @@ pub async fn run<P: Phone, A: Agent + ?Sized>(
         bail!("这件事已经做完了");
     }
     let mut log = match &e.run_id {
-        Some(r) => RunLog::resume(store, r, None)?,
+        Some(r) => RunLog::resume(store, r, opts.runs_dir.as_deref())?,
         None => {
-            let l = RunLog::start(store, NewRun { phone_id: &e.phone_id, account_id: None, job_id: None, skill_id: "errand", skill_version: 0, priority: 0 }, None)?;
+            let l = RunLog::start(store, NewRun { phone_id: &e.phone_id, account_id: None, job_id: None, skill_id: "errand", skill_version: 0, priority: 0 }, opts.runs_dir.as_deref())?;
             e.run_id = Some(l.run_id.clone());
             l
         }
@@ -905,8 +910,12 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     // Apps whose playbook was looked for already (looking reads the files).
     let mut playbook_looked: std::collections::HashSet<String> = Default::default();
     if e.history.is_empty() {
-        // Start in the app the task names, else on the home screen. An app that is already open is
+        // Start in the app the task names, else on whatever the phone shows. An app that is already open is
         // used as it is: what is on its screen is where the task goes on from, not a reason to start over.
+        // A dark screen shows nothing to work on: turn it on first (a lock screen without a password is cleared too).
+        if gw.phone_ref().wake().await.unwrap_or(false) {
+            e.history.push(json!({ "action": { "kind": "observe" }, "result": "ok；手机屏幕是灭的，已经点亮" }));
+        }
         match &e.app {
             Some(app) => {
                 // Asked of the phone itself, not through the gateway: a login screen in front would freeze the gateway here, and the task must meet it in its own loop (as 需要你).
@@ -923,10 +932,9 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 }
             }
             None => {
-                act(Action::Home).await.map_err(|x| anyhow!("{x}"))?;
-                e.history.push(json!({ "action": { "kind": "home" }, "result": "ok" }));
-                e.steps.push("回到桌面".into());
-                tokio::time::sleep(opts.settle).await;
+                // No app named: start from what the phone shows. The user may have opened the very page the task is about,
+                // and going home first threw that away. The model goes home itself when it needs to.
+                e.history.push(json!({ "action": { "kind": "observe" }, "result": "ok；没有指定 App，从手机现在的屏幕开始，没有回桌面" }));
             }
         }
         save(store, e)?;
@@ -996,6 +1004,13 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 }
                 if blind == 1 {
                     e.history.push(json!({ "action": { "kind": "observe" }, "result": "界面结构读取失败" }));
+                    // The phone may have gone dark in the middle of the task: light it, then look again.
+                    if gw.phone_ref().wake().await.unwrap_or(false) {
+                        if let Some(h) = e.history.last_mut() {
+                            h["result"] = json!("界面结构读取失败；手机屏幕灭了，已经点亮");
+                        }
+                        continue;
+                    }
                 }
                 if !can_look {
                     tokio::time::sleep(opts.settle).await;
@@ -1347,10 +1362,14 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                         continue;
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                    // Typing replaces what the box held (else a retry ends up as「王五王五」).
+                    // Typing replaces what the box held (else a retry ends up as「王五王五」), unless the model asked to add to it
+                    // (a topic after the body: clearing would wipe the body it just wrote).
                     // When the box only shows its hint, the deletes do nothing.
                     let had = n.text.chars().count().min(CLEAR_MAX);
-                    if had > 0 && !n.password {
+                    if a.append == Some(true) {
+                        // The tap put the cursor where it landed; adding to the text means after its last character.
+                        let _ = gw.act(&Action::Key { code: KEY_MOVE_END }).await;
+                    } else if had > 0 && !n.password {
                         let _ = gw.act(&Action::Key { code: KEY_MOVE_END }).await;
                         for _ in 0..had {
                             let _ = gw.act(&Action::Key { code: KEY_DEL }).await;
@@ -1404,6 +1423,9 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         // A 公约 (the user's own rule, 设置 → 边界) comes before what the task was allowed: it is not asked about and not granted.
         // The model is told which one, so it does not try another way round and the user can find it.
         let mut chartered: Option<String> = None;
+        // The button this action pressed that cannot be taken back (a granted one): recorded on the step, so what the
+        // task really did (a note published) can be told later, not only that the task "ended".
+        let mut committed: Option<String> = None;
         if let Err(GateError::CommitDenied { kind, .. }) = &r {
             match crate::charter::refuses_button(store, kind, package.as_deref()) {
                 Ok(Some((_, why))) => chartered = Some(why),
@@ -1412,7 +1434,11 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             }
             if chartered.is_none() && e.allow.contains(kind) {
                 gw.grant(kind);
+                let kind = kind.clone();
                 r = gw.act(&action).await;
+                if r.is_ok() {
+                    committed = Some(kind);
+                }
             }
         }
         let step_label = label(&a, &tree, picked, target);
@@ -1468,6 +1494,9 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         let mut item = json!({ "action": a_json(&a), "selector": selector, "result": result, "screenSummary": a.observation, "package": package });
         if matches!(a.kind.as_str(), "tap" | "long_press" | "input") {
             item["tapped"] = json!(tapped);
+        }
+        if let Some(k) = committed {
+            item["committed"] = json!(k);
         }
         e.history.push(item);
         e.steps.push(step_label);
@@ -1828,7 +1857,9 @@ async fn need_you<P: Phone>(
     text: &str,
     changed: &(dyn Fn(&Errand) + Send + Sync),
 ) -> Result<Option<Pause>> {
-    let ask_id = log.ask(&e.phone_id, kind, &format!("交代的事要你处理：{}", clip(&e.goal, 20)), text)?;
+    // What the phone shows right now, kept with the card: the user reads it later, with the phone showing something else.
+    let shot = gw.phone_ref().observe(ObserveMode::Screen).await.screenshot;
+    let ask_id = log.ask(&e.phone_id, kind, &format!("交代的事要你处理：{}", clip(&e.goal, 20)), text, shot.as_deref())?;
     e.status = "need_you".into();
     e.question = Some(json!({ "kind": "need_you", "text": text, "askKind": kind.as_str(), "askId": ask_id }));
     say(store, e, text, "need_you", json!({ "askKind": kind.as_str() }))?;

@@ -60,6 +60,39 @@ export function useClipKeys(ctx: Ctx, serial: string | undefined, active: boolea
   }, [serial, active]);
 }
 
+/** How long a taken-over phone may sit untouched before it goes back to Loop (Loop is paused the whole time). */
+export const TAKEOVER_IDLE_MS = 5 * 60 * 1000;
+
+/**
+ * Taking a phone over pauses Loop on it, and people forget to hand it back. After {@link TAKEOVER_IDLE_MS} with no
+ * touch, scroll or key on the phone's picture or its tools, it goes back to Loop (and the user is told). Activity
+ * elsewhere in the app does not count: the phone is what stays paused.
+ */
+export function useIdleRelease(ctx: Ctx, phoneId: string | undefined, active: boolean) {
+  useEffect(() => {
+    if (!phoneId || !active) return;
+    let timer = 0;
+    const arm = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        loop.takeover(phoneId, false)
+          .then(() => ctx.toast("接管 5 分钟没有操作，已交还给 Loop"))
+          .catch((e) => ctx.toast(String(e), true));
+      }, TAKEOVER_IDLE_MS);
+    };
+    const touch = (e: Event) => { if ((e.target as Element | null)?.closest?.(".phone, .tools")) arm(); };
+    arm();
+    const evs = ["pointerdown", "pointermove", "wheel"] as const;
+    evs.forEach((n) => window.addEventListener(n, touch, true));
+    window.addEventListener("keydown", arm, true);
+    return () => {
+      window.clearTimeout(timer);
+      evs.forEach((n) => window.removeEventListener(n, touch, true));
+      window.removeEventListener("keydown", arm, true);
+    };
+  }, [phoneId, active]);
+}
+
 /**
  * While taking over: files dropped onto the window go to that phone (images also land in its
  * gallery). `stage` gets a highlight while files hover.

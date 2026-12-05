@@ -6,7 +6,7 @@ import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
 import { QualityPicker } from "../ui/Quality";
-import { PhoneTools, useClipKeys, useDropToPhone } from "../ui/Clip";
+import { PhoneTools, useClipKeys, useDropToPhone, useIdleRelease } from "../ui/Clip";
 import { I, Ico } from "../ui/icons";
 import { startTeach, useTeach } from "../ui/Teach";
 import { RemoveSheet, Rename } from "../ui/Manage";
@@ -182,6 +182,7 @@ function Devices({ ctx, sel, setSel }: { ctx: Ctx; sel?: string; setSel: (s: str
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
   useClipKeys(ctx, p?.serial, taken);
   useDropToPhone(ctx, p?.id, taken, stage);
+  useIdleRelease(ctx, p?.id, taken);
   useEffect(() => { loop.accounts().then(setAccts).catch(() => {}); }, [ctx.phones]);
   const loadInfo = () => {
     if (!p) return;

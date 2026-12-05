@@ -30,7 +30,7 @@ const runs = [
 const today = {
   sentence: "4 个号，2 个照常。@小鹿的厨房 正在爆，Loop 已接管评论区。4 件事需要你，其余都处理好了：回了 41 条评论，发了 1 篇，粉丝 +1,211。",
   asks: [
-    { id: "k1", kind: "login", accountId: "a3", handle: "@猫与书房", phoneId: "C", title: "小红书需要重新登录", body: "登录状态失效，请接管手机登录后交还给 Loop", payload: {}, createdAt: now - H },
+    { id: "k1", kind: "login", accountId: "a3", handle: "@猫与书房", phoneId: "C", title: "小红书需要重新登录", body: "登录状态失效，请接管手机登录后交还给 Loop", payload: { shot: "/mock/runs/r/ask-k1.png", shotAt: now - H }, createdAt: now - H },
     { id: "k2", kind: "decide", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", title: "「阿杰」的评论需要你看一下", body: "这个锅在哪买的？多少钱（询价）", payload: {}, createdAt: now - 2 * H },
   ],
   drafts: [

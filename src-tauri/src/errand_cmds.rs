@@ -67,7 +67,7 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
             }
         };
         let apps = installed_apps(&engine, &phone).await;
-        let mut opts = Opts { apps, playbooks: loop_core::playbook::Dirs::standard(&engine.paths.skills), research: loop_core::settings::web_research_on(), ..Default::default() };
+        let mut opts = Opts { apps, playbooks: loop_core::playbook::Dirs::standard(&engine.paths.skills), research: loop_core::settings::web_research_on(), runs_dir: Some(engine.paths.runs.clone()), ..Default::default() };
         // Exploring reads: it gets fewer steps, because it has to find the way and not walk all of it.
         if start.mode == "explore" {
             opts.max_steps = Some(errand::EXPLORE_STEPS);

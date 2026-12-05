@@ -129,9 +129,13 @@ impl<'s> RunLog<'s> {
     }
 
     pub fn save_screenshot(&self, png: &[u8]) -> Option<String> {
+        self.save_named(&format!("{:04}.png", self.seq + 1), png)
+    }
+
+    fn save_named(&self, name: &str, png: &[u8]) -> Option<String> {
         let dir = self.runs_dir.as_ref()?.join(&self.run_id);
         std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(format!("{:04}.png", self.seq + 1));
+        let path = dir.join(name);
         std::fs::write(&path, png).ok()?;
         Some(path.to_string_lossy().into_owned())
     }
@@ -262,11 +266,18 @@ impl<'s> RunLog<'s> {
         Ok(id)
     }
 
-    pub fn ask(&self, phone_id: &str, kind: AskKind, title: &str, body: &str) -> Result<String> {
+    /// Opens a「需要你」. `shot`: what the phone showed at that moment (a PNG), kept with the ask so the card can show it
+    /// later, when the user comes back and the phone is showing something else (or is dark). It is saved beside the run's
+    /// step screenshots as `ask-<id>.png` and its path goes into the ask's `payload.shot`.
+    pub fn ask(&self, phone_id: &str, kind: AskKind, title: &str, body: &str, shot: Option<&[u8]>) -> Result<String> {
         let id = new_id("ask");
+        let mut payload = serde_json::json!({});
+        if let Some(path) = shot.and_then(|png| self.save_named(&format!("ask-{id}.png"), png)) {
+            payload = serde_json::json!({ "shot": path, "shotAt": now_ms() });
+        }
         self.store.conn().execute(
-            "INSERT INTO ask(id, kind, account_id, phone_id, run_id, title, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, kind.as_str(), self.account_id, phone_id, self.run_id, title, body],
+            "INSERT INTO ask(id, kind, account_id, phone_id, run_id, title, body, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, kind.as_str(), self.account_id, phone_id, self.run_id, title, body, payload.to_string()],
         )?;
         Ok(id)
     }
@@ -635,6 +646,30 @@ mod tests {
 
     fn rec(method: Method, action: serde_json::Value, reason: &str) -> StepRecord {
         StepRecord { step_path: "steps[0]".into(), intent: "发送按钮".into(), method, action, result: StepResult::Ok, reason: reason.into(), confidence: None, screenshot: None, ms: 900, cost_cny: 0.0 }
+    }
+
+    #[test]
+    fn an_ask_keeps_what_the_phone_showed_and_says_where() {
+        let s = Store::memory().unwrap();
+        s.conn().execute_batch("INSERT INTO phone(id, name, region, endpoint) VALUES ('B', 'B', 'cn', 'adb:x');").unwrap();
+        let dir = std::env::temp_dir().join(format!("loop-ask-shot-{}", new_id("t")));
+        let log = RunLog::start(&s, NewRun { phone_id: "B", account_id: None, job_id: None, skill_id: "errand", skill_version: 0, priority: 0 }, Some(&dir)).unwrap();
+        let png = [0x89, b'P', b'N', b'G', 1, 2, 3];
+        let id = log.ask("B", AskKind::Login, "要重新登录", "x", Some(&png)).unwrap();
+        let payload: String = s.conn().query_row("SELECT payload FROM ask WHERE id=?1", [&id], |r| r.get(0)).unwrap();
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let path = p["shot"].as_str().expect("payload.shot");
+        assert!(path.starts_with(dir.to_str().unwrap()) && path.ends_with(&format!("ask-{id}.png")), "{path}");
+        assert_eq!(std::fs::read(path).unwrap(), png, "the file is what the phone showed");
+        // No picture (the phone gave none) or nowhere to keep it: the ask is still opened, with nothing in the payload.
+        let id2 = log.ask("B", AskKind::Login, "t", "x", None).unwrap();
+        let none: String = s.conn().query_row("SELECT payload FROM ask WHERE id=?1", [&id2], |r| r.get(0)).unwrap();
+        assert_eq!(none, "{}");
+        let log2 = RunLog::start(&s, NewRun { phone_id: "B", account_id: None, job_id: None, skill_id: "errand", skill_version: 0, priority: 0 }, None).unwrap();
+        let id3 = log2.ask("B", AskKind::Login, "t", "x", Some(&png)).unwrap();
+        let none: String = s.conn().query_row("SELECT payload FROM ask WHERE id=?1", [&id3], |r| r.get(0)).unwrap();
+        assert_eq!(none, "{}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

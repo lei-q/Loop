@@ -870,6 +870,27 @@ impl Device {
     pub async fn power(&self, long: bool) -> Result<()> {
         self.shell(if long { "input keyevent --longpress 26" } else { "input keyevent 26" }).await.map(|_| ())
     }
+
+    /// Is the screen off (or dozing)? Asked of the power service; an answer it cannot give counts as awake.
+    pub async fn is_asleep(&self) -> bool {
+        let out = self.shell("dumpsys power | grep -m1 mWakefulness=").await.unwrap_or_default();
+        out.contains("Asleep") || out.contains("Dozing")
+    }
+
+    /// Turn a dark screen on and clear a lock screen that has no PIN, pattern or password.
+    /// Returns whether the screen was off. A phone with a secure lock stays on its lock screen: the task meets it
+    /// there as an only-you page. Awake phones are not touched.
+    pub async fn wake_screen(&self) -> Result<bool> {
+        if !self.is_asleep().await {
+            return Ok(false);
+        }
+        self.shell("input keyevent 224").await?;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        // Android 8+: dismisses a keyguard that is not secure; on a secure one it does nothing.
+        let _ = self.shell("wm dismiss-keyguard").await;
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        Ok(true)
+    }
 }
 
 /// adb install's failure codes in words.

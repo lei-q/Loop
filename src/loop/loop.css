@@ -185,7 +185,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .phone .scr { border-radius: 22px; overflow: hidden; background: #000; aspect-ratio: var(--ar, 9 / 18.6); position: relative; }
 .phone.taken { box-shadow: 0 0 0 3px var(--orange), 0 0 30px color-mix(in srgb, var(--orange) 40%, transparent); }
 .phone canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
-.pip { position: fixed; right: 100px; top: 70px; width: 312px; border-radius: 22px; background: var(--panel2); box-shadow: 0 30px 90px rgba(0,0,0,.55); z-index: 40; padding: 12px; }
+.pip { position: fixed; right: 100px; top: 70px; width: 312px; max-height: calc(100vh - 90px); overflow-y: auto; border-radius: 22px; background: var(--panel2); box-shadow: 0 30px 90px rgba(0,0,0,.55); z-index: 40; padding: 12px; }
 .pip.big { width: 420px; }
 .pip .hd { touch-action: none; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: move; min-width: 0; }
 .pip-l { font: 600 12px var(--mono); width: 24px; height: 24px; border-radius: 7px; background: var(--panel3); color: var(--fg2); display: grid; place-items: center; flex: none; }
@@ -427,9 +427,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .qr button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--line2); font-size: 12.5px; color: var(--fg2); background: none; cursor: pointer; }
 .qr button:hover { color: var(--fg); border-color: var(--fg3); }
 .comp { container-type: inline-size; margin: 0 32px 20px; border-radius: 16px; border: 1px solid var(--line2); background: var(--panel); padding: 12px 14px 10px; }
-.comp textarea { width: 100%; height: 44px; font-size: 14px; line-height: 1.55; border: 0; background: none; padding: 0; resize: none; }
+.comp textarea { width: 100%; min-height: 44px; font-size: 14px; line-height: 1.55; border: 0; background: none; padding: 0; resize: none; }
 /* The global :focus-visible ring hugged this padding-less textarea (text touching the line); the whole box shows focus instead. */
 .comp textarea:focus-visible { outline: none; }
+.comp.drop { border-color: var(--mint); box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint) 25%, transparent); }
 .comp:focus-within { border-color: var(--fg3); }
 .btn.pri .kbd { color: var(--bg); border-color: color-mix(in srgb, var(--bg) 30%, transparent); }
 /* 「@」 highlight: the same text behind the box, names marked, letters invisible. */
@@ -565,6 +566,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .kv { display: flex; justify-content: space-between; font-size: 12.5px; padding: 5px 0; border-top: 1px solid var(--line); }
 .kv span { color: var(--fg3); } .kv b { font-weight: 500; }
 .dock .mini canvas, .ask .thumb canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ask .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ask-shot { display: block; width: 100%; max-height: 70vh; object-fit: contain; border-radius: 8px; background: #050505; }
 .flist { display: grid; gap: 2px; max-height: 340px; overflow: auto; }
 .fi { display: grid; grid-template-columns: 18px 22px 1fr 70px 80px auto; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 9px; cursor: pointer; font-size: 13px; }
 .fi:hover { background: var(--panel2); }
@@ -746,7 +749,7 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .cpop-f a:hover { color: var(--fg); }
 .cchips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .cchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 4px 2px 9px; border-radius: 7px; background: var(--panel2); color: var(--fg2); border: 1px solid var(--line); max-width: 260px; }
-.cchip.sk { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 35%, transparent); }
+.cchip.skill { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 35%, transparent); }
 .cchip button { border: 0; background: none; color: var(--fg4); cursor: pointer; font-size: 10px; width: 18px; height: 18px; border-radius: 5px; }
 .cchip button:hover { color: var(--fg); background: var(--line); }
 .comp .bt .pm { display: inline-block; }
