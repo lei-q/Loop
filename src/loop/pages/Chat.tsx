@@ -182,6 +182,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
             </Fragment>
           ))}
         </div>
+        <TakenBanner ctx={ctx} send={send} />
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}</div>
         <Composer ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
       </div>
@@ -194,6 +195,34 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>这个话题里的对话会一起删除，不能恢复。已经交给 Loop 的事不受影响。</p>
         </Sheet>
       )}
+    </div>
+  );
+}
+
+/**
+ * While the user holds a phone, Loop cannot look at it or touch it, and a chat that needs it has nothing to say but "you are
+ * in the way". This is the way out: hand the phone back and tell the chat to go on with what it was doing.
+ */
+function TakenBanner({ ctx, send }: { ctx: Ctx; send: (t?: string, opts?: AskOpts) => Promise<string | null> }) {
+  const [busy, setBusy] = useState(false);
+  const held = ctx.phones.filter((p) => ctx.taken.includes(p.id));
+  if (held.length === 0) return null;
+  const giveBack = async () => {
+    setBusy(true);
+    try {
+      for (const p of held) await loop.takeover(p.id, false);
+      ctx.refresh();
+      await send("我把手机交还给你了，接着刚才的事。");
+    } catch (e) {
+      ctx.toast(String(e), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="taken-bar">
+      <span>你正在接管 {held.map((p) => p.name).join("、")}：Loop 暂时看不到、也动不了手机</span>
+      <button className="btn sm pri" disabled={busy} onClick={giveBack}>交还给 Loop 并接着做</button>
     </div>
   );
 }

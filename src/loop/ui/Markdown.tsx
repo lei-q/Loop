@@ -84,7 +84,7 @@ function inline(s: string): React.ReactNode[] {
   while ((m = re.exec(s))) {
     if (m.index > last) out.push(...marked(s.slice(last, m.index), out.length));
     const k = out.length;
-    if (m[1]) out.push(<b key={k}>{m[1]}</b>);
+    if (m[1]) out.push(<b key={k} className="md-b">{m[1]}</b>);
     else if (m[2]) out.push(<code key={k} className="md-ic">{m[2]}</code>);
     else {
       const href = m[4] ?? m[5];

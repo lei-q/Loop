@@ -215,10 +215,27 @@ const ANCH: [string, string, string, string][] = [
   ["⑤", "周净涨粉", "账号层", "策略有没有用"],
 ];
 
+/** The most posts 更新全部 asks the read to take (the skill's own limit, `read_stats.yaml`). */
+const FULL_READ_NOTES = 50;
+
 /** 内容表现 (prototype `renderContent`): every post Loop has read, with the few numbers that drive a decision. */
 function Posts({ ctx, tick }: { ctx: Ctx; tick: number }) {
   const [rows, setRows] = useState<PostRow[]>([]);
   useEffect(() => { loop.posts().then(setRows).catch((e) => ctx.toast(String(e), true)); }, [tick]);
+  const [busy, setBusy] = useState(false);
+  // 更新全部: the daily read looks at the newest ten; this reads up to FULL_READ_NOTES of every account (the same skill, asked for more).
+  const readAll = async () => {
+    setBusy(true);
+    try {
+      const accts = (await loop.accounts()).filter((a) => a.platform === "xhs");
+      for (const a of accts) await loop.runSkillNow("xhs.read_stats", a.phoneId, a.id, { notes: String(FULL_READ_NOTES) });
+      ctx.toast(accts.length ? `已排上：读 ${accts.length} 个号的全部笔记（最多 ${FULL_READ_NOTES} 篇），读完这里更新` : "还没有小红书账号");
+    } catch (e) {
+      ctx.toast(String(e), true);
+    } finally {
+      setBusy(false);
+    }
+  };
   const verdict = (p: PostRow): [string, string] =>
     p.vsUsual == null ? ["gy", "样本不够"] : p.vsUsual >= 3 ? ["or", "爆了"] : p.vsUsual >= 1.3 ? ["ok", "高于平时"] : p.vsUsual <= 0.6 ? ["wn", "低于平时"] : ["gy", "持平"];
   return (
@@ -243,7 +260,7 @@ function Posts({ ctx, tick }: { ctx: Ctx; tick: number }) {
           );
         })}
         {rows.length === 0 && <div className="dim" style={{ padding: 18 }}>还没读过数据 · 「读数据」每天 07:30、19:30 跑，也可以在账号的「它在做的事」里点「现在跑一次」</div>}
-        <div className="ctf">比平时 = 这条的赞评藏 ÷ 本号其余笔记的中位数 · 读不到的数字显示「—」，不猜<span style={{ marginLeft: "auto" }}>点任意一条看账号内容</span></div>
+        <div className="ctf">比平时 = 这条的赞评藏 ÷ 本号其余笔记的中位数 · 读不到的数字显示「—」，不猜 · 每天只读最新 10 篇，更早的保留上次读到的（「读于」是那次的时间）<button className="btn sm" style={{ marginLeft: "auto" }} disabled={busy} title={`把每个号的笔记（最多 ${FULL_READ_NOTES} 篇）都读一遍，比每天的读数据慢得多`} onClick={readAll}>更新全部</button></div>
       </div>
     </div>
   );

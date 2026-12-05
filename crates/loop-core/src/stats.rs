@@ -21,6 +21,10 @@ pub struct PostStat {
     pub saves: Option<i64>,
     #[serde(default)]
     pub views: Option<i64>,
+    /// When these numbers were read (ms). A read that only reached the newest posts leaves the older ones as they were, and
+    /// this says how old they are. `None`: read at the snapshot's own time (every snapshot before this field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
 }
 
 impl PostStat {
@@ -42,16 +46,41 @@ pub struct Snapshot {
     pub posts: Vec<PostStat>,
 }
 
+/// Posts kept from before that this read did not reach are dropped once they are older than this.
+const CARRY_MAX_AGE_MS: i64 = 90 * 24 * 3_600_000;
+/// The most posts a snapshot holds.
+const POSTS_MAX: usize = 200;
+
+/// This read's posts first (in the order read, stamped `now`), then those of the previous snapshot it did not reach, with
+/// the time they were read. The daily read looks at the newest ten; without this the posts further down would vanish from
+/// the 运营空间 the moment a shorter read followed a full one. A post is the same post by its title.
+pub fn merge_posts(prev: &[PostStat], prev_at: i64, read: &[PostStat], now: i64) -> Vec<PostStat> {
+    let mut out: Vec<PostStat> = read.iter().cloned().map(|p| PostStat { read_at: Some(now), ..p }).collect();
+    for p in prev {
+        let at = p.read_at.unwrap_or(prev_at);
+        if now - at > CARRY_MAX_AGE_MS || out.iter().any(|q| q.title.trim() == p.title.trim()) {
+            continue;
+        }
+        out.push(PostStat { read_at: Some(at), ..p.clone() });
+    }
+    out.truncate(POSTS_MAX);
+    out
+}
+
 /// Save a snapshot. Refuses an empty read (no followers and no posts), so a failed read never
-/// overwrites good data with nothing.
+/// overwrites good data with nothing. The posts are merged with the last snapshot's ([`merge_posts`]).
 pub fn save_snapshot(store: &Store, account_id: &str, followers: Option<i64>, posts: &[PostStat]) -> Result<i64> {
     if followers.is_none() && posts.is_empty() {
         bail!("empty read, snapshot not saved");
     }
     let at = now_ms();
+    let merged = match latest(store, account_id)? {
+        Some(prev) => merge_posts(&prev.posts, prev.at, posts, at),
+        None => merge_posts(&[], at, posts, at),
+    };
     store.conn().execute(
         "INSERT OR REPLACE INTO snapshot(account_id, at, followers, posts) VALUES (?1, ?2, ?3, ?4)",
-        params![account_id, at, followers, serde_json::to_string(posts)?],
+        params![account_id, at, followers, serde_json::to_string(&merged)?],
     )?;
     if let Some(f) = followers {
         store.conn().execute(
@@ -140,6 +169,27 @@ mod tests {
         assert!(vs_usual(&[post("x", 1), post("y", 2)]).iter().all(|p| p.ratio.is_none()));
         // zero baseline -> no ratio
         assert!(vs_usual(&[post("x", 5), post("a", 0), post("b", 0), post("c", 0)])[0].ratio.is_none());
+    }
+
+    #[test]
+    fn a_shorter_read_keeps_the_older_posts_with_the_time_they_were_read() {
+        let day = 24 * 3_600_000;
+        let t0 = 100 * day;
+        // A full read of three posts, then the daily read that only reaches the newest two (one of them with new numbers).
+        let first = merge_posts(&[], t0, &[post("新", 5), post("中", 10), post("旧", 30)], t0);
+        assert!(first.iter().all(|p| p.read_at == Some(t0)));
+        let t1 = t0 + 2 * day;
+        let second = merge_posts(&first, t0, &[post("新", 9), post("中", 10)], t1);
+        assert_eq!(second.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), vec!["新", "中", "旧"], "this read's first, then what it did not reach");
+        assert_eq!(second[0].likes, Some(9), "the new number wins");
+        assert_eq!((second[0].read_at, second[2].read_at), (Some(t1), Some(t0)), "the old one says when it was read");
+        // A post not read for 90 days is let go (deleted, or not worth carrying).
+        let t2 = t1 + 91 * day;
+        let third = merge_posts(&second, t1, &[post("新", 9)], t2);
+        assert_eq!(third.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), vec!["新"]);
+        // Snapshots from before the field had no time on the posts: the snapshot's own time stands for it.
+        let legacy = merge_posts(&[post("旧", 30)], t0, &[post("新", 1)], t1);
+        assert_eq!(legacy[1].read_at, Some(t0));
     }
 
     #[test]

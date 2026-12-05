@@ -62,6 +62,9 @@ fn pick_phone(store: &Store, args: &Value) -> Result<PhoneView> {
     }
 }
 
+/// What the model is told when the user holds the phone: it cannot look at or move it, and must not answer as if it had.
+const TAKEN_OVER: &str = "用户正在接管这部手机，Loop 现在动不了它，也看不到它的屏幕。不要用没读到的手机内容回答、不要编；直接告诉用户：你在接管，交还给 Loop 之后我再去看 / 去做（对话输入框上方有「交还给 Loop」按钮，点了我就接着做刚才的事）。";
+
 /// Can something be done on this phone now? One task at a time; never while the user holds it.
 pub fn check_phone_in(store: &Store, orch: &Orchestrator<AgentSlot>, phone: &str) -> Result<()> {
     if !loop_core::view::phones(store)?.iter().any(|p| p.id == phone) {
@@ -71,7 +74,7 @@ pub fn check_phone_in(store: &Store, orch: &Orchestrator<AgentSlot>, phone: &str
         bail!("这部手机正在做另一件交代的事，等它做完再开始");
     }
     if orch.takeover(phone).is_held() {
-        bail!("你正在接管这部手机：先交还给 Loop 再开始");
+        bail!("{TAKEN_OVER}");
     }
     Ok(())
 }
@@ -96,7 +99,7 @@ pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
 async fn screen(h: &PhoneHost, args: &Value) -> Result<Value> {
     let p = pick_phone(&h.store, args)?;
     if h.orch.takeover(&p.id).is_held() {
-        bail!("你正在接管「{}」：交还给 Loop 之后才能看屏幕", p.name);
+        bail!("你正在接管「{}」。{TAKEN_OVER}", p.name);
     }
     let phone = h.orch.phone_handle(&p.id)?;
     let obs = phone.observe(ObserveMode::Tree).await;

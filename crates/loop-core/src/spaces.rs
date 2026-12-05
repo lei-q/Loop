@@ -452,11 +452,12 @@ pub fn posts(store: &Store) -> Result<Vec<PostRow>> {
                     _ => None,
                 },
                 vs_usual: vs.get(i).and_then(|v| v.ratio),
+                // A post this read did not reach has the numbers of the read that did: nothing changed that anyone saw.
                 delta: match (p.engagement(), before) {
-                    (Some(a), Some(b)) => Some(a - b),
+                    (Some(a), Some(b)) if p.read_at.is_none_or(|t| t >= *at) => Some(a - b),
                     _ => None,
                 },
-                read_at: *at,
+                read_at: p.read_at.unwrap_or(*at),
                 brief: pub_.map(|c| c.brief.clone()).filter(|b| !b.is_empty()),
                 published_at: pub_.and_then(|c| c.planned_at),
             });

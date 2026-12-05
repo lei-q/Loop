@@ -185,6 +185,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .phone .scr { border-radius: 22px; overflow: hidden; background: #000; aspect-ratio: var(--ar, 9 / 18.6); position: relative; }
 .phone.taken { box-shadow: 0 0 0 3px var(--orange), 0 0 30px color-mix(in srgb, var(--orange) 40%, transparent); }
 .phone canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* A cloud phone's picture has the phone's own shape, which is not always the frame's: the player's own `cover` cut the top (the clock) off. Fit it, with black bars. */
+.cloud-screen .webrtc-remote-view { object-fit: contain !important; }
 .pip { position: fixed; right: 100px; top: 70px; width: 312px; max-height: calc(100vh - 90px); overflow-y: auto; border-radius: 22px; background: var(--panel2); box-shadow: 0 30px 90px rgba(0,0,0,.55); z-index: 40; padding: 12px; }
 .pip.big { width: 420px; }
 .pip .hd { touch-action: none; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: move; min-width: 0; }
@@ -395,6 +397,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .msg .who { width: 30px; height: 30px; border-radius: 9px; flex: none; display: grid; place-items: center; font-size: 11.5px; font-weight: 600; }
 .msg.a .who { background: var(--fg); color: var(--bg); }
 .msg .bb { font-size: 14px; line-height: 1.75; min-width: 0; flex: 1; }
+/* Replies read in the softer colour and what the reply marks with ** comes out in the full one, at weight 700: with the same colour and a font that has no real bold, bold and plain could not be told apart. */
+.msg.a .bb { color: var(--fg2); }
+.msg .bb .md-b { font-weight: 700; color: var(--fg); }
 .msg.u { align-self: flex-end; flex-direction: row-reverse; max-width: 560px; }
 .msg.u .who { border-radius: 50%; background: linear-gradient(135deg, #d9cbb0, #8c7b62); color: #1a160f; }
 /* flex-shrink 1: a long message wraps inside the row (avatar + gap included) instead of running 44px past it, to the left. */
@@ -422,6 +427,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .typing { display: inline-flex; gap: 4px; padding: 8px 0; }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--fg3); animation: blink 1s infinite; }
 .typing i:nth-child(2) { animation-delay: .2s } .typing i:nth-child(3) { animation-delay: .4s }
+.taken-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 32px 8px; padding: 7px 12px; border-radius: 10px; background: color-mix(in srgb, var(--orange) 14%, transparent); border: 1px solid color-mix(in srgb, var(--orange) 40%, transparent); font-size: 12.5px; }
+.taken-bar span { flex: 1 1 200px; min-width: 0; }
+.taken-bar button { flex: none; max-width: 100%; white-space: normal; height: auto; min-height: 26px; }
+@media (max-width: 1100px) { .taken-bar { margin: 0 14px 8px; } }
 @keyframes blink { 0%, 100% { opacity: .2 } 50% { opacity: 1 } }
 .qr { display: flex; gap: 6px; padding: 0 32px 10px; flex-wrap: wrap; }
 .qr button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--line2); font-size: 12.5px; color: var(--fg2); background: none; cursor: pointer; }
