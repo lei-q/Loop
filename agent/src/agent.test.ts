@@ -1327,6 +1327,30 @@ describe("核验", () => {
   });
 });
 
+import { buildErrandProgressPrompt, parseProgress } from "./errand";
+
+describe("进度核对", () => {
+  test("what the checker says parses; a missing or odd field is empty, a list is joined", () => {
+    expect(parseProgress('{"read":"标题、赞","missing":"","unreadable":"视频内容","advice":"现在 done"}')).toEqual({ read: "标题、赞", missing: "", unreadable: "视频内容", advice: "现在 done" });
+    expect(parseProgress('好的 {"read":["a","b"],"advice":"x"}')).toEqual({ read: "a；b", missing: "", unreadable: "", advice: "x" });
+    expect(() => parseProgress("没有 JSON")).toThrow();
+  });
+  test("the checker sees the goal, what each step found and the screen, not more than the last 40 steps", () => {
+    const history = Array.from({ length: 50 }, (_, i) => ({ action: { kind: "swipe" }, result: `ok；第${i + 1}步`, screenSummary: i === 49 ? "主页只有一篇笔记" : undefined }));
+    const p = buildErrandProgressPrompt({ goal: "读主页最近 3 篇笔记", history, tree: "[1] \"粉丝 166\"" });
+    expect(p).toContain("要办的事：读主页最近 3 篇笔记");
+    expect(p).toContain("主页只有一篇笔记");
+    expect(p).toContain("粉丝 166");
+    expect(p).toContain("第50步");
+    expect(p).not.toContain("第10步");
+  });
+  test("the step rules tell the model when to stop reading and how to say what could not be read", () => {
+    expect(ERRAND_SYSTEM_PI).toContain("一个页面最多往下滑 2 次");
+    expect(ERRAND_SYSTEM_PI).toContain("读不到");
+    expect(ERRAND_SYSTEM_PI).toContain("同一个笔记、作品只点进去一次");
+  });
+});
+
 import { buildErrandLessonsPrompt, parseLessons } from "./errand";
 
 describe("App 经验库", () => {

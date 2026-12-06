@@ -225,11 +225,14 @@ impl Stall {
     /// changed nothing, e.g. scrolling a list that ended. Models tend to repeat a dead end: after
     /// 3 no-change actions in a row this returns true and notes in the history that the caller
     /// goes back one level, which it then does before looking again.
+    /// Only an action done to the screen that went through can have changed nothing. The user's answer, a note the system
+    /// added, a web search or a refused action did not touch it: they are not counted, and nothing is said under them
+    /// (saying 「屏幕没有变化」 under the user's answer told the model its answer had done nothing).
     pub(crate) fn see(&mut self, lines: &str, history: &mut Vec<serde_json::Value>) -> bool {
         let now = mask_clock(lines);
         if !self.last.is_empty() && now == self.last {
-            self.n += 1;
-            if let Some(last) = history.last_mut() {
+            if let Some(last) = history.last_mut().filter(|h| touches_screen(&h["action"]["kind"]) && h["result"].as_str().is_some_and(|r| r.starts_with("ok"))) {
+                self.n += 1;
                 last["result"] = json!(format!("{}，但屏幕没有变化（列表可能已到底，换个做法）", last["result"].as_str().unwrap_or("ok")));
             }
         } else {
@@ -244,6 +247,11 @@ impl Stall {
         }
         false
     }
+}
+
+/// Whether an action of this kind is done to the screen (and so may have left it as it was).
+fn touches_screen(kind: &serde_json::Value) -> bool {
+    matches!(kind.as_str(), Some("tap" | "tap_at" | "long_press" | "swipe" | "drag" | "input" | "back" | "home" | "launch"))
 }
 
 /// The screen's text with clock-like times (`00:12`, `1:02:33`) blanked: a playing video or a timer changes them every

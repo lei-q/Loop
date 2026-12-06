@@ -19,6 +19,8 @@ struct Script {
     playbooks: Mutex<VecDeque<String>>,
     /// What `errand_lessons` says about the playbooks the task was given.
     pb_notes: Mutex<Option<Value>>,
+    /// Answers to `errand_progress`; none left: the checker is not there (an error).
+    progress: Mutex<VecDeque<Value>>,
     calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -48,6 +50,11 @@ impl Agent for Script {
             "errand_lessons" => self.lessons.lock().unwrap().pop_front().map(|l| json!({ "lessons": l, "playbookNotes": self.pb_notes.lock().unwrap().clone().unwrap_or(json!([])), "costCny": 0.002, "model": "m" })),
             "errand_playbook" => self.playbooks.lock().unwrap().pop_front().map(|m| json!({ "markdown": m, "costCny": 0.003, "model": "m" })),
             "errand_verify" => self.verdicts.lock().unwrap().pop_front().map(|v| json!({ "verdict": v, "missing": "开关还是关着的", "costCny": 0.001, "model": "m" })),
+            "errand_progress" => self.progress.lock().unwrap().pop_front().map(|mut p| {
+                p["costCny"] = json!(0.001);
+                p["model"] = json!("m");
+                p
+            }),
             _ => None,
         };
         Box::pin(async move { out.ok_or_else(|| anyhow!("script ran out")) })
@@ -1732,4 +1739,108 @@ async fn reading_one_card_after_another_is_not_going_round() {
     let e = run(&env.store, &agent, &g, &id, &Opts { max_steps: Some(30), ..opts() }, &|_| {}).await.unwrap();
     assert_eq!(e.status, "done", "{:?}", e.error);
     assert_eq!(g.phone_ref().actions.lock().unwrap().len(), 2 + 12);
+}
+
+// ---- the end of a page, and how far the reading has got ----
+
+#[test]
+fn only_an_action_done_to_the_screen_that_went_through_can_have_changed_nothing() {
+    let mut stall = Stall::default();
+    let mut h: Vec<Value> = vec![];
+    stall.see("[1] 昵称", &mut h);
+    // The user's answer, a refused action and a web search leave the screen as it was: not counted, nothing said under them.
+    for (action, result) in [("ask", "用户回答：42733193721（166粉）"), ("tap", "没有执行：同一个动作已经做了两次"), ("mcp_call", "1. 教程")] {
+        h.push(json!({ "action": { "kind": action }, "result": result }));
+        assert!(!stall.see("[1] 昵称", &mut h));
+        assert_eq!(h.last().unwrap()["result"], result);
+    }
+    assert!(!stall.stuck(), "three looks at the same screen after things that did not touch it are no sign of going round");
+    // An action that did go through and changed nothing is counted and said.
+    h.push(json!({ "action": { "kind": "swipe" }, "result": "ok" }));
+    stall.see("[1] 昵称", &mut h);
+    assert!(h.last().unwrap()["result"].as_str().unwrap().contains("屏幕没有变化"));
+}
+
+/// A profile that has 3 words and a count: what a swipe shows of it never changes but the count.
+fn short_profile(n: u32) -> String {
+    screen(&[("昵称甲", "", [0, 100, 500, 200], true), ("简介乙丙", "", [0, 300, 500, 400], false), ("笔记丁", "", [0, 500, 500, 600], true), (&format!("粉丝 {n}"), "", [0, 700, 500, 800], false)])
+}
+
+/// A list that shows a new row with every swipe (rows told apart by letters: digits are not words).
+fn longer_list(n: usize) -> String {
+    let rows: Vec<String> = (0..=n).map(|i| format!("笔记{}{}", (b'a' + (i / 26) as u8) as char, (b'a' + (i % 26) as u8) as char)).collect();
+    let nodes: Vec<(&str, &str, [i32; 4], bool)> = rows.iter().enumerate().map(|(i, r)| (r.as_str(), "", [0, 20 + 60 * i as i32, 900, 70 + 60 * i as i32], true)).collect();
+    screen(&nodes)
+}
+
+#[tokio::test]
+async fn swiping_a_page_that_has_shown_everything_is_refused_even_though_its_count_changes_every_time() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    // The count moves (the page bounces), the words do not.
+    let (g, _) = gw(&[short_profile(0), short_profile(0), short_profile(1), short_profile(2), short_profile(3), short_profile(4), short_profile(5)]);
+    let swipe = || step("swipe", json!({ "dir": "up" }));
+    let agent = Script::new(&[swipe(), swipe(), swipe(), step("done", json!({ "result": "主页只有这些" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done", "{:?}", e.error);
+    let acts = g.phone_ref().actions.lock().unwrap().len();
+    assert_eq!(acts, 4, "stop, launch and two swipes: the third swipe never reached the phone");
+    let told = e.history.iter().filter_map(|h| h["result"].as_str()).any(|r| r.starts_with("没有执行：这一页连着滑了 2 次都没有出现新内容"));
+    assert!(told, "{:?}", e.history);
+}
+
+#[tokio::test]
+async fn a_list_that_keeps_showing_new_rows_can_be_swiped_as_long_as_it_goes_on() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&[longer_list(0), longer_list(0), longer_list(1), longer_list(2), longer_list(3), longer_list(4), longer_list(5)]);
+    let swipe = || step("swipe", json!({ "dir": "up" }));
+    let agent = Script::new(&[swipe(), swipe(), swipe(), swipe(), step("done", json!({ "result": "读完了" }))]);
+    let e = run(&env.store, &agent, &g, &id, &opts(), &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done", "{:?}", e.error);
+    assert_eq!(g.phone_ref().actions.lock().unwrap().len(), 2 + 4, "every swipe showed something new and was done");
+}
+
+#[tokio::test]
+async fn a_model_that_keeps_swiping_at_the_end_is_stopped_and_leaves_a_note_for_the_next_task() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let screens: Vec<String> = (0..12).map(short_profile).collect();
+    let (g, _) = gw(&screens);
+    let script: Vec<Value> = (0..8).map(|_| step("swipe", json!({ "dir": "up" }))).collect();
+    let agent = Script::new(&script);
+    let e = run(&env.store, &agent, &g, &id, &Opts { learn: true, ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "failed");
+    // Counted like going round in circles: the notes and playbooks it was given answer for it.
+    assert!(e.error.as_deref().is_some_and(|x| x.starts_with("反复做同一个动作")), "{:?}", e.error);
+    let notes = crate::appnotes::for_app(&env.store, "com.xingin.xhs").unwrap();
+    assert!(notes.iter().any(|n| n.text.contains("已经没有新内容")), "{notes:?}");
+}
+
+#[tokio::test]
+async fn after_enough_steps_a_checker_says_what_is_read_and_the_model_sees_it_in_its_history() {
+    let first = env();
+    let id = new_errand(&first, &[]);
+    let screens: Vec<String> = [longer_list(0), longer_list(0)].into_iter().chain((1..16).map(longer_list)).collect();
+    let (g, _) = gw(&screens);
+    let mut script: Vec<Value> = (0..12).map(|_| step("swipe", json!({ "dir": "up" }))).collect();
+    script.push(step("done", json!({ "result": "读完了" })));
+    let agent = Script::new(&script);
+    agent.progress.lock().unwrap().push_back(json!({ "read": "标题甲乙丙", "missing": "", "unreadable": "视频的内容", "advice": "该 done 了" }));
+    let o = Opts { verify: true, ..opts() };
+    let e = run(&first.store, &agent, &g, &id, &o, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done", "{:?}", e.error);
+    let calls = agent.calls.lock().unwrap();
+    assert_eq!(calls.iter().filter(|c| c.0 == "errand_progress").count(), 1, "once at 10 steps, not at every step");
+    let seen = calls.iter().filter(|c| c.0 == "errand_step").any(|c| {
+        c.1["history"].as_array().unwrap().iter().any(|h| h["action"]["kind"] == "progress" && h["result"].as_str().is_some_and(|r| r.contains("已经读到：标题甲乙丙") && r.contains("读不到的：视频的内容") && r.contains("建议：该 done 了")))
+    });
+    assert!(seen, "the model was shown what the checker found");
+    // A task that is not checked (the checker off) is not charged for it.
+    let other = env();
+    let id2 = new_errand(&other, &[]);
+    let (g2, _) = gw(&screens);
+    let agent2 = Script::new(&script);
+    run(&other.store, &agent2, &g2, &id2, &opts(), &|_| {}).await.unwrap();
+    assert!(agent2.calls.lock().unwrap().iter().all(|c| c.0 != "errand_progress"));
 }

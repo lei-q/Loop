@@ -564,6 +564,96 @@ fn wander_key(a: &ModelAction, tree: &loop_device::uitree::UiTree, picked: Optio
     }
 }
 
+/// Swipes in a row on the same kind of page after which nothing new appeared: the page has no more to show.
+const SWIPES_DRY: u32 = 2;
+/// Times a swipe is refused for it before the task is given up (the model was told it is at the end, and swipes anyway).
+const SWIPE_WARNINGS: u32 = 2;
+/// From this many steps on, and then every [`PROGRESS_EVERY`], a checker says how far the reading has got.
+const PROGRESS_FROM: usize = 10;
+const PROGRESS_EVERY: usize = 8;
+
+/// The words a screen shows, without digits (a count or a clock changes every look and is no news): what a swipe is
+/// judged by. A list that came to its end shows the same words again; a longer one shows new ones.
+fn words_of(tree: &loop_device::uitree::UiTree) -> std::collections::HashSet<String> {
+    tree.interesting()
+        .filter(|n| !n.password)
+        .flat_map(|n| [n.text.as_str(), n.desc.as_str()])
+        .filter_map(|t| {
+            let w: String = t.chars().filter(|c| c.is_alphabetic()).take(24).collect();
+            (w.chars().count() >= 2).then_some(w)
+        })
+        .collect()
+}
+
+/// Whether swiping still shows anything new. The scroll of a short page bounces (the top, a little lower, the top again), so
+/// the screen text changes with every swipe and [`Stall`] never sees the end; the words on it do not change. Words are
+/// gathered over a run of swipes (the page's layout may change as it scrolls); anything else done to the screen starts a new run.
+#[derive(Default)]
+struct Swipes {
+    seen: std::collections::HashSet<String>,
+    /// Swipes in a row that showed nothing this run had not shown.
+    dry: u32,
+    /// Times a swipe was refused and the model told so.
+    told: u32,
+}
+
+impl Swipes {
+    /// The screen just read; `done`: the kind of the action that led to it, when it went through (a refused action or a note
+    /// from the system leaves the screen as it was, so it neither counts nor starts a new run).
+    fn look(&mut self, tree: &loop_device::uitree::UiTree, done: Option<&str>) {
+        let words = words_of(tree);
+        match done {
+            Some("swipe") => {
+                // A page of pictures has no words to tell one view from the next: nothing can be said about its end.
+                if words.len() >= 3 && words.is_subset(&self.seen) { self.dry += 1 } else { self.dry = 0 }
+                self.seen.extend(words);
+            }
+            Some(_) => {
+                self.seen = words;
+                self.dry = 0;
+            }
+            None if self.seen.is_empty() => self.seen = words,
+            None => {}
+        }
+    }
+
+    fn at_the_end(&self) -> bool {
+        self.dry >= SWIPES_DRY
+    }
+}
+
+/// What the progress checker found: what the task asked to read, what is read, what is not and cannot be.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+    #[serde(default)]
+    read: String,
+    #[serde(default)]
+    missing: String,
+    #[serde(default)]
+    unreadable: String,
+    #[serde(default)]
+    advice: String,
+    #[serde(default)]
+    cost_cny: f64,
+    #[serde(default)]
+    model: String,
+    usage: Option<Usage>,
+}
+
+impl Progress {
+    /// As the model reads it, in its history.
+    fn note(&self) -> String {
+        let mut parts = vec![String::from("进度核对（另一个助手对照要办的事，看了你走过的步骤和现在的屏幕）：")];
+        for (what, text) in [("已经读到", &self.read), ("还缺", &self.missing), ("在这个 App 里读不到的", &self.unreadable), ("建议", &self.advice)] {
+            if !text.trim().is_empty() {
+                parts.push(format!("{what}：{}", text.trim()));
+            }
+        }
+        parts.join("\n")
+    }
+}
+
 impl Default for Opts {
     fn default() -> Self {
         Opts { max_steps: None, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true, playbooks: Default::default(), research: true, runs_dir: None }
@@ -990,6 +1080,11 @@ async fn work<P: Phone, A: Agent + ?Sized>(
     let mut stall = Stall::default();
     let mut circles = Circles::default();
     let mut wander = Wander::default();
+    let mut swipes = Swipes::default();
+    // Steps at the last progress check; a swipe was refused and the next look should say what is read (so the model has
+    // something to finish with).
+    let mut checked_at = 0usize;
+    let mut progress_now = false;
     // Where in the history the model was last told it was going round (by [`Circles`] or [`Wander`]): until it has searched
     // the web after that, the next step is the search (`mustSearch`).
     let mut stuck_at: Option<usize> = None;
@@ -1101,6 +1196,10 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             }
         }
         prev = if screen_only { None } else { Some(tree.clone()) };
+        if !screen_only {
+            let done = e.history.last().filter(|h| h["result"].as_str().is_some_and(|r| r.starts_with("ok"))).and_then(|h| h["action"]["kind"].as_str());
+            swipes.look(&tree, done);
+        }
         if !screen_only && stall.see(&lines, &mut e.history) {
             let _ = act(Action::Back).await;
             tokio::time::sleep(opts.settle).await;
@@ -1167,6 +1266,25 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         let thin = wants_screenshot(&tree, stall.stuck(), w, h);
         let image = if thin { obs.screenshot.as_deref().and_then(|p| model_image(p).ok()) } else { None };
         let scale = image.as_ref().map(|(_, s)| *s).unwrap_or(1.0);
+        // How far the task has got, said by something that is not doing it: a model that cannot tell it has read all there is
+        // goes on swiping and opening the same page. Only a task that reads and that is checked (not an exploration).
+        let due = e.steps.len() >= PROGRESS_FROM && e.steps.len() >= checked_at + PROGRESS_EVERY || progress_now && e.steps.len() >= checked_at + 3;
+        progress_now = false;
+        if opts.verify && !explore && !screen_only && due {
+            checked_at = e.steps.len();
+            let t1 = Instant::now();
+            let preq = json!({ "goal": e.goal, "history": e.history, "tree": lines });
+            match agent.call("errand_progress", preq).await.and_then(|v| serde_json::from_value::<Progress>(v).context("bad errand_progress reply")) {
+                Ok(p) => {
+                    e.cost_cny += p.cost_cny;
+                    if !p.model.is_empty() {
+                        log.ledger("errand", &p.model, p.usage.as_ref(), p.cost_cny, t1.elapsed().as_millis() as u64)?;
+                    }
+                    e.history.push(json!({ "action": { "kind": "progress" }, "result": p.note() }));
+                }
+                Err(x) => log::warn!("errand progress: {x:#}"),
+            }
+        }
         let must_search = opts.research && stuck_at.is_some_and(|i| !e.history.iter().skip(i + 1).any(is_web_search));
         let req = json!({
             "goal": e.goal,
@@ -1249,6 +1367,23 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 log::warn!("errand log: {x:#}");
             }
         };
+        // The page has shown everything it has: another swipe only bounces. Not done; the model is told there is no more.
+        if !screen_only && a.kind == "swipe" && swipes.at_the_end() {
+            swipes.told += 1;
+            rec(log, json!({ "kind": "swipe", "blocked": "end" }), StepResult::Blocked);
+            if swipes.told > SWIPE_WARNINGS {
+                dead_end(store, e, opts, package.as_deref(), &a.observation, "反复往下滑，已经没有新内容");
+                e.status = "failed".into();
+                e.error = Some("反复做同一个动作，没有进展：页面已经到底还在滑".into());
+                say(store, e, &format!("没办成：这一页已经到底了还在不停地滑，没有进展，先停下了。{}可以换个说法再交代一次。", last_seen_tail(e)), "failed", json!({}))?;
+                return Ok(Pause::Over);
+            }
+            e.history.push(json!({ "action": a_json(&a), "result": format!("没有执行：这一页连着滑了 {SWIPES_DRY} 次都没有出现新内容，已经到底了（或者这一页本来就只有这些）。要读的就是屏幕上和已经读到的这些：用它们 done；读不到的项在 result 里写明「读不到」，别再滑，也别点进点出同一个东西想多读一点"), "screenSummary": a.observation }));
+            progress_now = true;
+            save(store, e)?;
+            changed(e);
+            continue;
+        }
         // The same action on a screen that did not move, three times; or two taking turns: it is not done, the model is told, and
         // after it was told twice and still does it, the task ends instead of spending every step (and call) on it.
         // Not without the structure: the screen's text is empty then, every screen "the same"; the looks without it have their own limit.
