@@ -3,7 +3,7 @@ resolver = "3"
 members = ["src-tauri", "crates/loop-device", "crates/loop-core", "crates/loopd", "crates/loop-proto", "crates/loop-relay", "crates/loop-e2e", "crates/loop-rtc", "mobile/src-tauri"]
 
 [workspace.package]
-version = "0.1.35"
+version = "0.1.36"
 edition = "2024"
 
 [workspace.dependencies]

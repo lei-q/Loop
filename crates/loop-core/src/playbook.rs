@@ -522,4 +522,17 @@ mod tests {
         // An id that is not a file name is not written anywhere.
         assert!(record_outcome(&d, "../x", true).is_err());
     }
+
+    #[test]
+    fn the_bundled_playbooks_all_load_and_a_goal_gets_the_one_that_is_about_it() {
+        let d = Dirs { builtin: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/playbooks")), user: None };
+        let loaded = all(&d);
+        let files = std::fs::read_dir(d.builtin.as_ref().unwrap()).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "md")).count();
+        assert_eq!(loaded.len(), files, "a bundled playbook that does not parse is dropped with only a warning");
+        let pick = |app: &str, goal: &str| for_errand(&d, app, goal).map(|p| p.id);
+        // The app's name is in every goal about it: it must not make the read-only search playbook the answer to a message.
+        assert_eq!(pick("com.xingin.xhs", "找一个(小红书号185500603)，跟他发个信息打个招呼").as_deref(), Some("xhs-send-dm"));
+        assert_eq!(pick("com.xingin.xhs", "在小红书搜周末去哪儿，读前三篇笔记").as_deref(), Some("xhs-search-read"));
+        assert_eq!(pick("com.ss.android.ugc.aweme", "看一下抖音账号5347863235，收集她的信息").as_deref(), Some("douyin-read-profile"));
+    }
 }

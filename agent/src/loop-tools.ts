@@ -64,7 +64,7 @@ const ASKED_AS: Record<string, string[]> = {
   发布: ["发布", "发出去", "发出", "发一条", "发一篇", "发帖"],
   发表: ["发表", "发出去"],
   发笔记: ["发笔记", "发出去"],
-  发送: ["发送", "发给", "发出去"],
+  发送: ["发送", "发给", "发出去", "发消息", "发信息", "发个信息", "发条信息", "发条消息", "发个消息", "发私信", "私信", "打招呼", "打个招呼"],
   关注: ["关注"],
   回关: ["回关", "关注"],
   点赞: ["点赞", "点个赞", "赞"],
@@ -107,6 +107,21 @@ const NOT_PUBLISHING = /(不要|不用|别|先别|不能|不许|不必|不)\s*(�
 export function autoAllowPublish(said: string, goal: string, already: string[]): string[] {
   if (!PUBLISHES.test(goal) || NOT_PUBLISHING.test(goal) || NOT_PUBLISHING.test(said)) return [];
   return allowBasis(said, ["发布", "发笔记"]).kept.filter((w) => !already.includes(w));
+}
+
+/** The words that make a task a message: its goal says one of them. 打招呼 is a message too: the point is to send one. */
+const MESSAGES = /发消息|发信息|发个信息|发条信息|发条消息|发个消息|发私信|私信|打招呼|打个招呼/;
+/** Said against it: 先别发, 不要发消息, 别打招呼, 停在发送前. */
+const NOT_MESSAGING = /(不要|不用|别|先别|不能|不许|不必|不)\s*(直接|立即|马上)?\s*(发送|发消息|发信息|发私信|发出去|发出|打招呼|发)|(停在|停到|到)\s*(发送)(前|之前|按钮前)/;
+/**
+ * 发送 for a task whose goal is to send a message and whose user said so (「发消息」, 「打招呼」 count as asking): the
+ * words of the user are the yes, so the model need not remember to fill it in, and the user is not asked a second time
+ * for the one thing they just asked. Nothing else is filled in from a word in the goal. A goal or a message that says
+ * not to send adds nothing.
+ */
+export function autoAllowSend(said: string, goal: string, already: string[]): string[] {
+  if (!MESSAGES.test(goal) || NOT_MESSAGING.test(goal) || NOT_MESSAGING.test(said)) return [];
+  return allowBasis(said, ["发送"]).kept.filter((w) => !already.includes(w));
 }
 
 export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) => string = (w) => w, ctx: TurnContext = {}) {
@@ -212,14 +227,14 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: async (args) => {
         const { kept, dropped } = allowBasis(ctx.said ?? "", args.allow ?? []);
         // The model forgets this one now and then, and the user did say it: the publish button is filled in from their words.
-        const added = autoAllowPublish(ctx.said ?? "", args.goal, kept);
+        const added = [...autoAllowPublish(ctx.said ?? "", args.goal, kept), ...autoAllowSend(ctx.said ?? "", args.goal, kept)];
         const r = await run("phone_task", { ...args, allow: [...kept, ...added], _thread: ctx.threadId ?? null }, `交给手机去做：${args.goal.slice(0, 20)}`);
         if (!r || r.error) return r;
         // The task tells the user how it went (and Loop is told when it ends).
         turn.reports = true;
         const notes: Record<string, string> = {};
         if (dropped.length) notes.dropped = `「${dropped.join("、")}」用户没有明确要求，已经去掉；Loop 点这些按钮之前会先问用户。`;
-        if (added.length) notes.added = `用户原话里要求了发布，已经替你放行「${added.join("、")}」：这件事里点到它不会再问用户。`;
+        if (added.length) notes.added = `用户原话里要求了${added.includes("发送") ? "发消息" : "发布"}，已经替你放行「${added.join("、")}」：这件事里点到它不会再问用户。`;
         return Object.keys(notes).length ? { ...r, ...notes } : r;
       },
     }),

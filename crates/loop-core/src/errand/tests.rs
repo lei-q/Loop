@@ -1648,3 +1648,88 @@ async fn without_a_step_limit_a_model_that_keeps_asking_for_what_cannot_be_done_
     assert!(e.error.as_deref().is_some_and(|x| x.starts_with("来回试了很多次")), "{:?}", e.error);
     assert_eq!(agent.calls.lock().unwrap().iter().filter(|c| c.0 == "errand_step").count(), 30);
 }
+
+// ---- going round pages ----
+
+/// A list and a profile page: the words on each change every look (a feed, a count), the layout does not.
+fn list_page(n: u32) -> String {
+    screen(&[("用户卡片", "", [0, 300, 1000, 400], true), (&format!("播放量 {n}"), "", [0, 500, 1000, 600], false)])
+}
+
+fn profile_page(n: u32) -> String {
+    screen(&[("返回", "", [0, 0, 100, 100], true), (&format!("粉丝 {n}"), "", [0, 200, 1000, 300], false)])
+}
+
+/// What the fake phone shows: the list (the start, the stop and the launch each show one), then a profile and the list again after every action.
+fn round_trips(n: u32) -> Vec<String> {
+    let mut s = vec![list_page(0), list_page(0), list_page(1)];
+    for i in 0..n {
+        s.push(profile_page(i));
+        s.push(list_page(i + 2));
+    }
+    s
+}
+
+#[tokio::test]
+async fn going_round_two_pages_is_stopped_even_though_the_words_change_and_the_next_step_has_to_be_a_search() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&round_trips(6));
+    let tap = || step("tap", json!({ "node": 1 }));
+    let search = web_step("web_search", json!({ "query": "抖音 查账号 教程" }), "1. 教程\nhttps://example.com/a");
+    // The third tap on the same card of the same kind of page is not done; the step after it is the search.
+    let agent = Script::new(&[tap(), step("back", json!({})), tap(), step("back", json!({})), tap(), search, step("done", json!({ "result": "读到了" }))]);
+    let o = Opts { research: true, ..opts() };
+    let e = run(&env.store, &agent, &g, &id, &o, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done", "{:?}", e.error);
+    let acts = g.phone_ref().actions.lock().unwrap().len();
+    assert_eq!(acts, 6, "stop, launch, two taps and two backs: the third tap never reached the phone");
+    let calls = agent.calls.lock().unwrap();
+    let must: Vec<bool> = calls.iter().filter(|c| c.0 == "errand_step").map(|c| c.1["mustSearch"].as_bool().unwrap()).collect();
+    assert_eq!(must, vec![false, false, false, false, false, true, false], "told after the refused tap, until it has searched");
+    let told = calls.iter().filter(|c| c.0 == "errand_step").nth(5).unwrap().1["history"].as_array().unwrap().iter().filter_map(|h| h["result"].as_str()).any(|r| r.starts_with("没有执行：同一种页面上") && r.contains("web_search"));
+    assert!(told, "the model is told what was refused and to search");
+}
+
+#[tokio::test]
+async fn a_task_that_keeps_going_round_is_ended_and_leaves_a_note_for_the_next_one() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let (g, _) = gw(&round_trips(14));
+    let mut script: Vec<Value> = vec![];
+    for _ in 0..3 {
+        script.extend([step("tap", json!({ "node": 1 })), step("back", json!({})), step("tap", json!({ "node": 1 })), step("back", json!({})), step("tap", json!({ "node": 1 }))]);
+    }
+    let agent = Script::new(&script);
+    let e = run(&env.store, &agent, &g, &id, &Opts { learn: true, ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "failed");
+    // Counted like a circle: the notes and playbooks it was given answer for it.
+    assert!(e.error.as_deref().is_some_and(|x| x.starts_with("反复做同一个动作")), "{:?}", e.error);
+    let notes = crate::appnotes::for_app(&env.store, "com.xingin.xhs").unwrap();
+    assert!(notes.iter().any(|n| n.text.contains("没有进展") && n.text.contains("别再走这条路")), "{notes:?}");
+    assert_eq!(crate::appnotes::outcome(&e.status, e.error.as_deref(), &e.history), Some(false));
+}
+
+#[tokio::test]
+async fn reading_one_card_after_another_is_not_going_round() {
+    let env = env();
+    let id = new_errand(&env, &[]);
+    let list = || screen(&[("笔记一", "", [0, 300, 1000, 400], true), ("笔记二", "", [0, 500, 1000, 600], true), ("笔记三", "", [0, 700, 1000, 800], true)]);
+    let detail = |n: u32| screen(&[("返回", "", [0, 0, 100, 100], true), (&format!("正文 {n}"), "", [0, 200, 1000, 300], false)]);
+    let mut screens = vec![list(), list(), list()];
+    for i in 0..6 {
+        screens.push(detail(i));
+        screens.push(list());
+    }
+    let (g, _) = gw(&screens);
+    // Each card twice: the same page layout, but not the same thing pressed three times.
+    let mut script: Vec<Value> = vec![];
+    for n in [1, 2, 3, 1, 2, 3] {
+        script.extend([step("tap", json!({ "node": n })), step("back", json!({}))]);
+    }
+    script.push(step("done", json!({ "result": "读完了" })));
+    let agent = Script::new(&script);
+    let e = run(&env.store, &agent, &g, &id, &Opts { max_steps: Some(30), ..opts() }, &|_| {}).await.unwrap();
+    assert_eq!(e.status, "done", "{:?}", e.error);
+    assert_eq!(g.phone_ref().actions.lock().unwrap().len(), 2 + 12);
+}

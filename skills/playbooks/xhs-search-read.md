@@ -2,7 +2,7 @@
 app: com.xingin.xhs
 title: 小红书搜索并读笔记
 about: 在小红书搜一个主题，读前几篇笔记的标题、要点和数据，整理给用户；只读，不互动
-keywords: [小红书, 笔记, 种草, 攻略, 探店, 测评]
+keywords: [笔记, 种草, 攻略, 探店, 测评]
 needs:
 - { name: 搜索关键词, ask: true, hint: "用户给的原话优先" }
 - { name: 读几篇, default: "3" }

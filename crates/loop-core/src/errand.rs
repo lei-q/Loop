@@ -518,6 +518,52 @@ impl Circles {
     }
 }
 
+/// The same thing pressed on the same kind of page (the layout, not the words on it) this often within [`WANDER_WINDOW`]
+/// actions: the model is going round pages, e.g. search list → a profile → back → the same card again.
+const WANDER_REPEATS: usize = 3;
+const WANDER_WINDOW: usize = 12;
+/// Times the model is told so (the action is not done) before the task is given up.
+const WANDER_WARNINGS: u32 = 2;
+
+/// [`Circles`] only sees a screen whose text did not change. A feed or a view count changes it every time, so a model that goes
+/// round two pages gets past it for as long as it has steps: this counts what is pressed on which layout instead.
+#[derive(Default)]
+struct Wander {
+    recent: Vec<String>,
+    /// Times the model was stopped and told so.
+    told: u32,
+}
+
+impl Wander {
+    /// The press the model just chose (page layout + what it presses): is it going round? Starts counting again once it said so.
+    fn going_round(&mut self, key: String) -> bool {
+        self.recent.push(key.clone());
+        if self.recent.len() > WANDER_WINDOW {
+            self.recent.remove(0);
+        }
+        if self.recent.iter().filter(|k| **k == key).count() >= WANDER_REPEATS {
+            self.recent.clear();
+            return true;
+        }
+        false
+    }
+}
+
+/// What a press is, for telling presses apart: the words of the thing pressed (a card is told by its title, so reading
+/// one card after another is not going round), where it is when it has none; for typing, the text.
+fn wander_key(a: &ModelAction, tree: &loop_device::uitree::UiTree, picked: Option<&loop_device::uitree::Node>, target: Option<&loop_device::uitree::Node>) -> String {
+    if a.kind == "input" {
+        return clip(a.text.as_deref().unwrap_or_default(), 20);
+    }
+    let name = label(a, tree, picked, target);
+    // `label` has nothing but these for an element without words.
+    if matches!(name.as_str(), "点屏幕" | "长按屏幕") {
+        format!("{name}@{:?}", target.or(picked).map(|n| n.bounds.center()))
+    } else {
+        name
+    }
+}
+
 impl Default for Opts {
     fn default() -> Self {
         Opts { max_steps: None, wait_user: Duration::from_secs(30 * 60), settle: Duration::from_millis(1200), launch_wait: Duration::from_secs(4), apps: vec![], verify: true, learn: true, playbooks: Default::default(), research: true, runs_dir: None }
@@ -943,6 +989,10 @@ async fn work<P: Phone, A: Agent + ?Sized>(
 
     let mut stall = Stall::default();
     let mut circles = Circles::default();
+    let mut wander = Wander::default();
+    // Where in the history the model was last told it was going round (by [`Circles`] or [`Wander`]): until it has searched
+    // the web after that, the next step is the search (`mustSearch`).
+    let mut stuck_at: Option<usize> = None;
     let mut calls = 0u32;
     // Calls in a row that added no step, and how many steps there were when the count began.
     let mut idle = 0u32;
@@ -1117,6 +1167,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
         let thin = wants_screenshot(&tree, stall.stuck(), w, h);
         let image = if thin { obs.screenshot.as_deref().and_then(|p| model_image(p).ok()) } else { None };
         let scale = image.as_ref().map(|(_, s)| *s).unwrap_or(1.0);
+        let must_search = opts.research && stuck_at.is_some_and(|i| !e.history.iter().skip(i + 1).any(is_web_search));
         let req = json!({
             "goal": e.goal,
             "app": e.app,
@@ -1137,6 +1188,7 @@ async fn work<P: Phone, A: Agent + ?Sized>(
             "brief": e.brief,
             "mode": e.mode,
             "web": opts.research,
+            "mustSearch": must_search,
         });
         let t0 = Instant::now();
         // A model answer that can't be read, or a hiccup on the way: try the step again before
@@ -1207,12 +1259,36 @@ async fn work<P: Phone, A: Agent + ?Sized>(
                 circles.told += 1;
                 rec(log, json!({ "kind": a.kind, "blocked": "circles" }), StepResult::Blocked);
                 if circles.told > CIRCLE_WARNINGS {
+                    dead_end(store, e, opts, package.as_deref(), &a.observation, "反复做同一个动作，屏幕一直没变");
                     e.status = "failed".into();
                     e.error = Some("反复做同一个动作，没有进展".into());
                     say(store, e, &format!("没办成：反复做同一个动作，屏幕一直没有变化，先停下了。{}可以换个说法再交代一次。", last_seen_tail(e)), "failed", json!({}))?;
                     return Ok(Pause::Over);
                 }
                 e.history.push(json!({ "action": a_json(&a), "result": format!("没有执行：同一个动作在同一个界面上已经做了两次，屏幕没有变化（两个动作来回交替也算）。这条路走不通：换一个元素或入口、先返回上一级{}，确实办不到就 give_up", if opts.research { "，或者用 web_search 搜教程看别人怎么走" } else { "" }), "screenSummary": a.observation }));
+                stuck_at = Some(e.history.len() - 1);
+                save(store, e)?;
+                changed(e);
+                continue;
+            }
+        }
+        // The same thing pressed on the same kind of page again and again, though the words on the screen differ each time (a
+        // feed, a count): `Circles` does not see it. Not done; the model is told, and has to search for how it is done.
+        if !screen_only && matches!(a.kind.as_str(), "tap" | "long_press" | "input") {
+            let key = format!("{}|{}|{}", crate::pagemap::page_sig(&tree), a.kind, wander_key(&a, &tree, picked, target));
+            if wander.going_round(key) {
+                wander.told += 1;
+                rec(log, json!({ "kind": a.kind, "blocked": "wander" }), StepResult::Blocked);
+                if wander.told > WANDER_WARNINGS {
+                    dead_end(store, e, opts, package.as_deref(), &a.observation, "反复点同一个入口，每次都回到原处");
+                    e.status = "failed".into();
+                    e.error = Some("反复做同一个动作，没有进展：在几个页面之间来回走".into());
+                    say(store, e, &format!("没办成：一直在几个页面之间来回走（点同一个入口，返回，再点），没有进展，先停下了。{}可以换个说法再交代一次。", last_seen_tail(e)), "failed", json!({}))?;
+                    return Ok(Pause::Over);
+                }
+                let search = if opts.research { "这一步先用 web_search 搜一次教程（关键词：App 名 + 要办的事 + 教程），照教程换一条路；" } else { "" };
+                e.history.push(json!({ "action": a_json(&a), "result": format!("没有执行：同一种页面上你已经第 {WANDER_REPEATS} 次点同样的东西了，每次都回到原来的地方，没有进展。{search}不要再点它：换别的入口，或者用已经读到的内容 done；确实办不到就 give_up"), "screenSummary": a.observation }));
+                stuck_at = Some(e.history.len() - 1);
                 save(store, e)?;
                 changed(e);
                 continue;
@@ -1600,6 +1676,25 @@ const WEB_TOOLS: [&str; 2] = ["web_search", "fetch_page"];
 
 fn is_web_call(h: &Value) -> bool {
     h["action"]["kind"] == "mcp_call" && h["action"]["tool"].as_str().is_some_and(|t| WEB_TOOLS.contains(&t))
+}
+
+/// Whether this step searched the web (reading a page is not searching).
+fn is_web_search(h: &Value) -> bool {
+    h["action"]["kind"] == "mcp_call" && h["action"]["tool"] == "web_search"
+}
+
+/// A task that went round and was stopped leaves a note for the next one in this app: where it went round. Written without
+/// the model (the one that went round is not the one to say why) and counted like any note: shown to a task that fails the
+/// same way, it is retired ([`crate::appnotes::outcome`]).
+fn dead_end(store: &Store, e: &Errand, opts: &Opts, package: Option<&str>, page: &str, what: &str) {
+    let Some(pkg) = package.filter(|p| opts.learn && !crate::teach::is_launcher(p)) else { return };
+    let page = clip(page.trim(), 12);
+    let page = if page.is_empty() { String::from("同一个页面") } else { page };
+    let text = format!("办「{}」时，在「{page}」{what}，没有进展：别再走这条路，换别的入口，或先上网搜教程", clip_goal(&e.goal));
+    let lesson = crate::appnotes::Lesson { app: String::from(pkg), text, topic: Some(String::from("走不通")), replaces: None, aliases: vec![] };
+    if let Err(x) = crate::appnotes::learn(store, &e.id, &e.goal, &[String::from(pkg)], &[lesson]) {
+        log::warn!("errand {}: dead-end note: {x:#}", e.id);
+    }
 }
 
 /// Whether the task looked something up on the web.
