@@ -1,7 +1,7 @@
 {
   "name": "loop-agent",
   "private": true,
-  "version": "0.1.37",
+  "version": "0.1.38",
   "type": "module",
   "description": "Loop model sidecar: JSON-RPC over stdio. Only talks to models; never touches the phone.",
   "scripts": {

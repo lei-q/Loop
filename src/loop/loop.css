@@ -189,6 +189,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .cloud-screen .webrtc-remote-view { object-fit: contain !important; }
 .pip { position: fixed; right: 100px; top: 70px; width: 312px; max-height: calc(100vh - 90px); overflow-y: auto; border-radius: 22px; background: var(--panel2); box-shadow: 0 30px 90px rgba(0,0,0,.55); z-index: 40; padding: 12px; }
 .pip.big { width: 420px; }
+/* 画中画: the phone is as wide as the window allows and no wider than its whole picture can be tall, in the phone's own shape (`--arn`, set from the picture), so it is just the dock's phone made larger: nothing cut, no bars. */
+.pip .phone { width: min(100%, calc((100vh - 245px) * var(--arn, .484) + 12px)); margin: 0 auto; }
 .pip .hd { touch-action: none; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: move; min-width: 0; }
 .pip-l { font: 600 12px var(--mono); width: 24px; height: 24px; border-radius: 7px; background: var(--panel3); color: var(--fg2); display: grid; place-items: center; flex: none; }
 .pip-id { flex: 1; min-width: 0; display: grid; gap: 1px; margin-right: 2px; }

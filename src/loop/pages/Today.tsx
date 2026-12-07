@@ -7,11 +7,16 @@ import { Sheet } from "../ui/Sheet";
 const HUMAN = ["verify", "pay", "face", "login"];
 
 /**
- * The phone picture on a 需要你 card: what the phone showed when Loop asked (the card may be read hours later, with the
- * phone dark or on something else), click to see it large. A card without one (older, or the phone gave no picture) falls
- * back to the phone's live thumbnail, which opens the phone window.
+ * The phone picture on a 需要你 card: the phone as it is now, the same live picture as the dock's (refreshed every 3 s),
+ * click to open the phone window. The picture saved when Loop asked is not the card's face: a cloud phone's saved
+ * screenshot comes out black, and the card may be read long after it was taken. It stays reachable (`AskShot`).
  */
-function AskThumb({ ctx, ask, phoneId, serial }: { ctx: Ctx; ask: AskView; phoneId: string | null; serial: string | null }) {
+function AskThumb({ ctx, phoneId, serial }: { ctx: Ctx; phoneId: string | null; serial: string | null }) {
+  return <div className={`thumb ${phoneId ? "need" : ""}`} onClick={() => phoneId && ctx.pip(phoneId)}>{serial && <Screen serial={serial} thumb={3000} />}</div>;
+}
+
+/** 「当时的画面」: what the phone showed when the task asked, kept with the ask (`payload.shot`). */
+function AskShot({ ask }: { ask: AskView }) {
   const path: string | undefined = ask.payload?.shot;
   const [src, setSrc] = useState<string | null>(null);
   const [big, setBig] = useState(false);
@@ -21,19 +26,17 @@ function AskThumb({ ctx, ask, phoneId, serial }: { ctx: Ctx; ask: AskView; phone
     loop.stepShot(path).then((s) => alive && setSrc(s)).catch(() => alive && setSrc(null));
     return () => { alive = false; };
   }, [path]);
-  if (path && src) {
-    return (
-      <>
-        <div className="thumb need" title="点开看当时手机上的画面" onClick={() => setBig(true)}><img src={src} alt="当时手机上的画面" /></div>
-        {big && (
-          <Sheet icon="▯" title="当时手机上的画面" sub={`${ago(ask.payload.shotAt ?? ask.createdAt)} · ${ask.title}`} width={420} onClose={() => setBig(false)}>
-            <img className="ask-shot" src={src} alt="当时手机上的画面" />
-          </Sheet>
-        )}
-      </>
-    );
-  }
-  return <div className={`thumb ${phoneId ? "need" : ""}`} onClick={() => phoneId && ctx.pip(phoneId)}>{serial && <Screen serial={serial} thumb={3000} />}</div>;
+  if (!path || !src) return null;
+  return (
+    <>
+      <button className="btn gh" onClick={() => setBig(true)}>当时的画面</button>
+      {big && (
+        <Sheet icon="▯" title="当时手机上的画面" sub={`${ago(ask.payload.shotAt ?? ask.createdAt)} · ${ask.title}`} width={420} onClose={() => setBig(false)}>
+          <img className="ask-shot" src={src} alt="当时手机上的画面" />
+        </Sheet>
+      )}
+    </>
+  );
 }
 
 /** 今天 (UI_SPEC §6): one sentence, 需要你 (left), accounts (right), 刚刚处理完. */
@@ -55,12 +58,13 @@ export function Today({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
             const human = HUMAN.includes(a.kind);
             return (
               <div key={a.id} className={`card ask ${human ? "human" : ""}`}>
-                <AskThumb ctx={ctx} ask={a} phoneId={p?.id ?? null} serial={p?.serial ?? null} />
+                <AskThumb ctx={ctx} phoneId={p?.id ?? null} serial={p?.serial ?? null} />
                 <div>
                   <div className="from"><span className="pd or" />{p ? `手机 ${p.name}` : ""}{a.handle ? ` · ${a.handle}` : ""}</div>
                   <div className="ti">{a.title}</div>
                   {a.body && <div className="one">{a.body}</div>}
                   <div className="acts">
+                    {a.payload?.shot && <AskShot ask={a} />}
                     {human && p && <button className="btn or" onClick={async () => { await loop.takeover(p.id, true); ctx.pip(p.id); ctx.refresh(); }}>{a.kind === "pay" ? "我来付款" : a.kind === "login" ? "去登录" : "去输入"}</button>}
                     {!human && a.kind === "suggest" && a.payload?.memoryId && (
                       <>

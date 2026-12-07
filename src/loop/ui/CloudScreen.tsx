@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { applyShape } from "../../lib/hub";
 import "@vmaos/webrtc-sdk/styles.css";
 import { loop } from "../api";
 
@@ -184,6 +185,18 @@ export function CloudScreen({ code, interactive = false, quality }: { code: stri
     slot.current?.appendChild(c.host);
     const un = c.subscribe((s, m) => { setState(s); setMsg(m); });
     return () => { un(); c.detach(); };
+  }, [code]);
+  // The player draws the phone in its own shape: read it off the video, so that the frame is that shape and nothing is cut or barred.
+  useEffect(() => {
+    let w = 0, h = 0;
+    const t = setInterval(() => {
+      const v = cloudConn(code).host.querySelector("video");
+      if (v && v.videoWidth && (v.videoWidth !== w || v.videoHeight !== h)) {
+        [w, h] = [v.videoWidth, v.videoHeight];
+        applyShape(slot.current?.parentElement ?? null, w, h);
+      }
+    }, 1000);
+    return () => clearInterval(t);
   }, [code]);
   useEffect(() => { cloudConn(code).setQuality(quality); }, [code, quality]);
   useEffect(() => {

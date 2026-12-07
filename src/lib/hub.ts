@@ -58,7 +58,7 @@ class Feed {
       c.height = ch;
       // The frame around the picture takes the phone's own shape (see `.phone .scr`): a fixed
       // shape left black bars of different widths on the sides and at the top and bottom.
-      c.parentElement?.style.setProperty("--ar", `${w} / ${h}`);
+      applyShape(c.parentElement, w, h);
     }
     c.getContext("2d", { alpha: false })?.drawImage(this.src, 0, 0, cw, ch);
     s.last = now;
@@ -88,6 +88,16 @@ class Feed {
     this.stream.close();
     this.onIdle();
   }
+}
+
+/**
+ * Give the frame around a picture the picture's own shape: `--ar` on the frame (`.scr`, or a thumbnail), and `--arn` (the
+ * same as a number) on the phone around it, which the picture-in-picture uses to size the phone so that all of it fits the window.
+ */
+export function applyShape(frame: HTMLElement | null, w: number, h: number) {
+  if (!frame || !w || !h) return;
+  frame.style.setProperty("--ar", `${w} / ${h}`);
+  frame.closest<HTMLElement>(".phone")?.style.setProperty("--arn", String(w / h));
 }
 
 const feeds = new Map<string, Feed>();
