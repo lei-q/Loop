@@ -1,0 +1,327 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { AdmissionResult, KnowledgeStore } from "../knowledge/store.ts";
+import type { Scope } from "../trajectory/events.ts";
+import { listRuns, listScopes, readBlob, readRun } from "../trajectory/writer.ts";
+import { attributeFailure, isFailure, type Attribution, type FailureReviewer } from "./attribution.ts";
+import { assistanceOf, edgeIdFor, environmentIssues, extractTransitions, intentOf, nodeIdFor, wrongTurns, judgeByRules, provenanceFor, selfReportedSubgoals, toChange, toPlaybook, type Judgment, type ModelReview, type SketchResolver } from "./abstraction.ts";
+
+export interface EvolutionReport {
+  runId: string;
+  scope: Scope;
+  judgment: Judgment;
+  admitted: AdmissionResult[];
+  dropped: Array<{ actionEventId: string; reason: string }>;
+  /** 规则通过但没有模型复核：暂不入库，也不记为已处理。 */
+  awaitingReview: boolean;
+  /** 失败归因（只对失败的运行）。 */
+  attribution?: Attribution;
+  /** 新打上的负向标注（这类任务在某个页面走错的那一下）。 */
+  negatives?: Array<{ edgeId: string; intent: string; label: string; why: "detour" | "playbook_step_failed" | "attributed_gap" }>;
+  /** playbook：新建或记一次结果；没生成时给出原因。 */
+  playbook?: { id: string; created: boolean; success: boolean } | { reason: string } | { id: string; skipped: string };
+}
+
+interface LedgerEntry {
+  at: string;
+  admitted: boolean;
+  rule?: Judgment["rule"];
+  model?: Judgment["model"];
+  disagreement?: boolean;
+  selfReported?: string[];
+  assistance?: Judgment["assistance"];
+  /** 写入知识的来源（exploration / demonstration）。 */
+  source?: string;
+  attribution?: Attribution;
+}
+
+/** 已处理过的运行：保证同一次运行只入库一次（否则成功次数会被重复计入置信度）。 */
+export class ProcessedLedger {
+  private readonly file: string;
+  private readonly done: Record<string, LedgerEntry>;
+
+  private constructor(file: string, done: Record<string, LedgerEntry>) {
+    this.file = file;
+    this.done = done;
+  }
+
+  static open(file: string): ProcessedLedger {
+    return new ProcessedLedger(file, existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {});
+  }
+
+  has(runId: string): boolean {
+    return runId in this.done;
+  }
+
+  get(runId: string): LedgerEntry | undefined {
+    return this.done[runId];
+  }
+
+  /** 同时保存裁判记录：规则结论、模型结论与是否分歧（进化分册“裁判记录”）。 */
+  add(runId: string, admitted: boolean, now: number, judgment?: Judgment, attribution?: Attribution): void {
+    this.done[runId] = {
+      at: new Date(now).toISOString(),
+      admitted,
+      ...(attribution ? { attribution } : {}),
+      ...(judgment ? { rule: judgment.rule, model: judgment.model, disagreement: judgment.disagreement, selfReported: judgment.selfReported, assistance: judgment.assistance, source: provenanceFor(judgment).source } : {}),
+    };
+    mkdirSync(dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.done, null, 2));
+    renameSync(tmp, this.file);
+  }
+}
+
+/**
+ * 抽象入库（进化上下文，ADR 0002、0005）：读取全部作用域中已结束、未处理的运行，
+ * 先裁判，再把通过的运行抽成页面图增量，经知识库唯一的入库入口写入。
+ * 进化是唯一获准跨账号读取轨迹的一方；写入知识的只有参数化后的页面、动作与结果。
+ */
+export async function abstractAll(opts: {
+  trajectoryRoot: string;
+  store: KnowledgeStore;
+  ledger: ProcessedLedger;
+  review?: ModelReview;
+  /** 失败归因的模型复核；不提供时只做规则初判。 */
+  failureReviewer?: FailureReviewer;
+  /** 旧轨迹没有记录骨架摘要时，从控件树原件重新计算。 */
+  sketchFor?: (scope: Scope) => SketchResolver;
+  now: number;
+}): Promise<EvolutionReport[]> {
+  const reports: EvolutionReport[] = [];
+  for (const scope of listScopes(opts.trajectoryRoot)) {
+    for (const runId of listRuns(opts.trajectoryRoot, scope)) {
+      if (opts.ledger.has(runId)) continue;
+      const { events } = readRun(opts.trajectoryRoot, scope, runId);
+      if (!events.some((e) => e.type === "RunFinished")) continue; // 还在进行中，以后再处理
+
+      const rule = judgeByRules(events);
+      const reviewed = opts.review && rule.pass ? await opts.review.review(runId, events, (ref) => readBlob(opts.trajectoryRoot, scope, ref)) : null;
+      // 复核没做成（调用失败、超时）不是“不通过”：和没有复核一样，留待下次
+      const unavailable = reviewed?.unavailable === true;
+      const model = reviewed && !unavailable ? { pass: reviewed.pass, reason: reviewed.reason } : null;
+      // 双重裁判：规则与模型都通过才入库；没有模型复核时不入库
+      const judgment: Judgment = {
+        runId,
+        rule,
+        model,
+        selfReported: selfReportedSubgoals(events),
+        assistance: assistanceOf(events),
+        fromDemonstration: events.some((e) => e.type === "RunStarted" && !!e.payload.demonstration_run_id),
+        admit: rule.pass && model !== null && model.pass,
+        disagreement: model !== null && model.pass !== rule.pass,
+      };
+      if (rule.pass && !model) {
+        if (unavailable) judgment.rule = { pass: true, reasons: [`模型复核没做成：${reviewed!.reason}`] };
+        // 没有复核就不记入已处理，配置好复核后还能再裁判
+        reports.push({ runId, scope, judgment, admitted: [], dropped: [], awaitingReview: true });
+        continue;
+      }
+
+      const admitted: AdmissionResult[] = [];
+      let dropped: EvolutionReport["dropped"] = [];
+      let playbook: EvolutionReport["playbook"];
+      let negatives: EvolutionReport["negatives"];
+      const started = events.find((e) => e.type === "RunStarted");
+      const usedPlaybook = started && started.type === "RunStarted" ? started.payload.playbook_id : null;
+      // 执行模式的运行结束时已经把结果回写过一次（reuse-feedback）：同一次运行不在这里再记一遍
+      const reuseRecorded = usedPlaybook ? (opts.store.playbook(usedPlaybook)?.outcomes.some((o) => o.runId === runId) ?? false) : false;
+      const env = environmentIssues(events);
+      if (judgment.admit) {
+        const ex = extractTransitions(events, opts.sketchFor?.(scope));
+        dropped = ex.dropped;
+        const apps = new Set(ex.transitions.map((t) => t.app));
+        for (const app of apps) {
+          const change = toChange(app, opts.store.graph(app), ex.transitions, opts.store.similarity, intentOf(events) ?? undefined);
+          const empty = !change.nodes?.length && !change.edges?.length && !change.outcomes?.length && !change.fingerprints?.length && !change.nodeUpdates?.length;
+          if (!empty) admitted.push(opts.store.admit(change, provenanceFor(judgment), opts.now));
+        }
+        // 负向标注：弯路的第一步（见 markDetours）
+        for (const n of markDetours(opts.store, events, apps, provenanceFor(judgment), runId, opts.now, opts.sketchFor?.(scope))) (negatives ??= []).push(n);
+        // playbook：只为单个 app 的任务生成；入库后的页面图用来把指纹换成节点
+        const inApp = [...apps].filter((a) => ex.transitions.some((t) => t.app === a && t.fromFingerprint !== null));
+        if (inApp.length === 1) {
+          const app = inApp[0]!;
+          const pb = toPlaybook(app, events, extractTransitions(events, opts.sketchFor?.(scope), { allAttempts: true }), resolveOrCreateNode(opts.store, provenanceFor(judgment), opts.now));
+          if ("reason" in pb) playbook = pb;
+          else {
+            // 同一模板下动作序列完全相同的，视为同一个 playbook：页面图里同一页面常有几个相似节点，
+            // 节点 ID 不同不代表做法不同（真机：完全照做的运行被当成了新 playbook）
+            const sameActions = (x: { steps: { action: unknown }[] }) => JSON.stringify(x.steps.map((s) => s.action)) === JSON.stringify(pb.steps.map((s) => s.action));
+            // 按 ID 找到的也要核对动作：ID 相同、动作却不同时不能混为一谈
+            const byId = opts.store.playbook(pb.id);
+            const existing = (byId && sameActions(byId) ? byId : undefined) ?? opts.store.findPlaybooks(pb.template, opts.now).map((x) => x.playbook).find((x) => x.app === app && x.id !== pb.id && sameActions(x));
+            if (!existing && byId) {
+              playbook = { reason: `playbook ID ${pb.id} 已被动作不同的 playbook 占用，不入库` };
+            } else if (!existing && env.length > 0) {
+              // 有环境问题的运行，路线被环境扭曲过（如输入法不对时改打拼音），不学成新的做法
+              playbook = { reason: `运行中有环境问题，不新建 playbook：${env.join("、")}` };
+            } else {
+              const id = existing?.id ?? pb.id;
+              // 同一次运行只在执行模式回写时记一次；这里按需要补记新建的流程
+              if (!(reuseRecorded && id === usedPlaybook)) {
+                opts.store.admit({ app, ...(existing ? {} : { playbooks: [pb] }), playbookOutcomes: [{ playbookId: id, success: true }] }, provenanceFor(judgment), opts.now);
+              }
+              playbook = { id, created: !existing, success: true };
+            }
+          }
+          // 照着某个 playbook 做，实际走出的步骤却不同（中途走偏，由模型补完）：原来那条没能独自完成任务，记一次失败；
+          // 走偏是环境问题造成的（如输入法被切走），换哪套做法都一样，不算在 playbook 头上
+          if (usedPlaybook && usedPlaybook !== (playbook && "id" in playbook ? playbook.id : null) && opts.store.playbook(usedPlaybook) && env.length === 0 && !reuseRecorded) {
+            opts.store.admit({ app: opts.store.playbook(usedPlaybook)!.app, playbookOutcomes: [{ playbookId: usedPlaybook, success: false }] }, { source: "exploration", runId, judged: "none" }, opts.now);
+          }
+        } else playbook = { reason: inApp.length === 0 ? "app 内没有步骤" : "跨多个 app，暂不支持" };
+      }
+      // 照着 playbook 做时某一步执行失败（不是环境问题）：在那一步对应的边上标注它对这类任务走不通
+      if (usedPlaybook && env.length === 0 && opts.store.playbook(usedPlaybook)) {
+        for (const n of failedPlaybookSteps(events, opts.store.playbook(usedPlaybook)!, (a, fp, sk, act) => opts.store.lookup(a, fp, sk, act)?.nodeId ?? null)) {
+          const g = opts.store.graph(n.app);
+          const edge = g?.outgoing(n.from).find((e) => JSON.stringify(e.action) === JSON.stringify(n.action));
+          const intent = intentOf(events);
+          if (!edge || !intent) continue;
+          opts.store.admit({ app: n.app, negatives: [{ edgeId: edge.id, intent }] }, { source: "exploration", runId, judged: "none" }, opts.now);
+          (negatives ??= []).push({ edgeId: edge.id, intent, label: n.action.target?.text ?? n.action.target?.content_desc ?? n.action.primitive, why: "playbook_step_failed" });
+        }
+      }
+      if (!judgment.admit && usedPlaybook && !rule.pass && opts.store.playbook(usedPlaybook)) {
+        if (env.length > 0) {
+          // 环境问题导致的失败：不算在 playbook 头上
+          playbook = { id: usedPlaybook, skipped: `环境问题，不计入：${env.join("、")}` };
+        } else if (reuseRecorded) {
+          // 执行模式结束时已经回写过这次失败
+          playbook = { id: usedPlaybook, created: false, success: false };
+        } else {
+          // 照着 playbook 做却失败了：记一次失败（失败结果不需要裁判）
+          opts.store.admit({ app: opts.store.playbook(usedPlaybook)!.app, playbookOutcomes: [{ playbookId: usedPlaybook, success: false }] }, { source: "exploration", runId, judged: "none" }, opts.now);
+          playbook = { id: usedPlaybook, created: false, success: false };
+        }
+      }
+      // 失败归因：先规则后模型；根因是知识缺口且落在页面图已有的边上时，打负向标注
+      let attribution: Attribution | undefined;
+      if (isFailure(events)) {
+        attribution = (await attributeFailure(runId, events, opts.failureReviewer)) ?? undefined;
+        if (attribution) for (const n of markFromAttribution(opts.store, events, attribution, runId, opts.now)) (negatives ??= []).push(n);
+      }
+      opts.ledger.add(runId, judgment.admit, opts.now, judgment, attribution);
+      reports.push({ runId, scope, judgment, admitted, dropped, awaitingReview: false, ...(playbook ? { playbook } : {}), ...(negatives ? { negatives } : {}), ...(attribution ? { attribution } : {}) });
+    }
+  }
+  return reports;
+}
+
+/**
+ * 指纹换节点；页面图里还没有这个页面时，按本次运行（已过裁判）补一个节点。
+ *
+ * 真机：一次运行第一次尝试负责导航、第二次尝试接着滑完，流程按「所有尝试」抽取才连贯；
+ * 但页面图只收通过验收的尝试（避免把弯路页面当成知识），第一次尝试经过的页面不在图里，
+ * 流程生成就会报「有页面匹配不到页面图节点」。补节点不补边：页面是真的，路线不带。
+ */
+export function resolveOrCreateNode(
+  store: KnowledgeStore,
+  provenance: import("../knowledge/store.ts").Provenance,
+  now: number,
+): (app: string, fingerprint: string, sketch: number[] | undefined, activity: string) => string {
+  return (app, fingerprint, sketch, activity) => {
+    const hit = store.lookup(app, fingerprint, sketch, activity)?.nodeId ?? null;
+    if (hit) return hit;
+    const id = nodeIdFor(app, fingerprint);
+    const judged = provenance.judged === "dual_judge" || provenance.judged === "maintainer";
+    if (judged && !store.graph(app)?.node(id)) {
+      store.admit(
+        {
+          app,
+          nodes: [{ id, name: activity || "未知页面", kind: null, fingerprints: [fingerprint], deepLink: null, isHome: false, activity, ...(sketch ? { sketches: { [fingerprint]: sketch } } : {}), lastVerifiedVersion: null }],
+        },
+        provenance,
+        now,
+      );
+    }
+    return id;
+  };
+}
+
+/** 照着 playbook 做时执行失败的那些步骤：动作与 playbook 某一步相同、动作前所在页面正是该步的起点。 */
+function failedPlaybookSteps(
+  events: readonly import("../trajectory/events.ts").AnyTrajectoryEvent[],
+  pb: import("../knowledge/playbook.ts").Playbook,
+  resolve: (app: string, fp: string, sketch: number[] | undefined, activity: string) => string | null,
+): Array<{ app: string; from: string; action: import("../knowledge/page-graph.ts").EdgeAction }> {
+  const out: Array<{ app: string; from: string; action: import("../knowledge/page-graph.ts").EdgeAction }> = [];
+  let lastObs: (typeof events)[number] | null = null;
+  const reqs = new Map<string, { before: (typeof events)[number] | null; primitive: string; target: { text?: string; content_desc?: string } | null }>();
+  for (const e of events) {
+    if (e.type === "ObservationTaken") lastObs = e;
+    if (e.type === "ActionRequested") reqs.set(e.event_id, { before: lastObs, primitive: e.payload.primitive, target: e.payload.target });
+    if (e.type === "ActionExecuted" && !e.payload.ok && e.causation_id) {
+      const r = reqs.get(e.causation_id);
+      const b = r?.before;
+      if (!r || !b || b.type !== "ObservationTaken" || !b.payload.fingerprint) continue;
+      const from = resolve(b.payload.package, b.payload.fingerprint, b.payload.skeleton_sketch, b.payload.activity);
+      const step = pb.steps.find((s) => s.from === from && s.action.primitive === r.primitive && (s.action.target?.text ?? null) === (r.target?.text ?? null) && (s.action.target?.content_desc ?? null) === (r.target?.content_desc ?? null));
+      if (step && from) out.push({ app: b.payload.package, from, action: step.action });
+    }
+  }
+  return out;
+}
+
+/**
+ * 负向标注（弯路）：在复核通过的运行里，找出走出去又绕回来的那一圈的第一步。
+ * 页面图原本不收走错的路径，这里把这条真实发生过的转移补进来（不记成功），再标注它对这类任务是弯路（D-13：只降优先级、不禁止）。
+ */
+export function markDetours(
+  store: KnowledgeStore,
+  events: readonly import("../trajectory/events.ts").AnyTrajectoryEvent[],
+  apps: Iterable<string>,
+  provenance: import("../knowledge/store.ts").Provenance,
+  runId: string,
+  now: number,
+  sketchFor?: SketchResolver,
+): NonNullable<EvolutionReport["negatives"]> {
+  const out: NonNullable<EvolutionReport["negatives"]> = [];
+  const intent = intentOf(events);
+  if (!intent) return out;
+  const all = extractTransitions(events, sketchFor, { allAttempts: true });
+  const resolve = (a: string, fp: string, sk: number[] | undefined, act: string) => store.lookup(a, fp, sk, act)?.nodeId ?? null;
+  for (const app of apps) {
+    for (const t of wrongTurns(app, all, resolve)) {
+      const change = toChange(app, store.graph(app), [t], store.similarity);
+      if (change.nodes?.length || change.edges?.length || change.fingerprints?.length) {
+        store.admit({ app, ...(change.nodes?.length ? { nodes: change.nodes } : {}), ...(change.fingerprints?.length ? { fingerprints: change.fingerprints } : {}), ...(change.edges?.length ? { edges: change.edges } : {}) }, provenance, now);
+      }
+      const from = t.fromFingerprint ? resolve(app, t.fromFingerprint, t.fromSketch, t.fromActivity) : null;
+      const to = resolve(app, t.toFingerprint, t.toSketch, t.toActivity);
+      if (!from || !to || from === to) continue;
+      const edgeId = edgeIdFor(app, from, to, t.action);
+      if (!store.graph(app)?.edge(edgeId)) continue;
+      store.admit({ app, negatives: [{ edgeId, intent }] }, { source: "exploration", runId, judged: "none" }, now);
+      out.push({ edgeId, intent, label: t.action.target?.text ?? t.action.target?.content_desc ?? t.action.primitive, why: "detour" });
+    }
+  }
+  return out;
+}
+
+/**
+ * 由失败归因生成负向标注：根因是知识缺口（找不到入口、不会应对页面分支），根因步是一次点击、
+ * 并且这次点击在页面图里有对应的边时，标注这条边对这类任务走不通。只由知识缺口类失败产生（知识术语表）。
+ */
+export function markFromAttribution(
+  store: KnowledgeStore,
+  events: readonly import("../trajectory/events.ts").AnyTrajectoryEvent[],
+  a: Attribution,
+  runId: string,
+  now: number,
+): NonNullable<EvolutionReport["negatives"]> {
+  if ((a.primary !== "app_gap" && a.primary !== "page_gap") || a.rootSeq === null) return [];
+  const intent = intentOf(events);
+  const i = events.findIndex((e) => e.seq === a.rootSeq);
+  const req = events[i];
+  if (!intent || !req || req.type !== "ActionRequested" || !req.payload.target) return [];
+  const before = [...events.slice(0, i)].reverse().find((e) => e.type === "ObservationTaken");
+  if (!before || before.type !== "ObservationTaken" || !before.payload.fingerprint) return [];
+  const from = store.lookup(before.payload.package, before.payload.fingerprint, before.payload.skeleton_sketch, before.payload.activity)?.nodeId;
+  const t = req.payload.target;
+  const edge = from ? store.graph(before.payload.package)?.outgoing(from).find((e) => e.action.primitive === req.payload.primitive && (e.action.target?.text ?? null) === (t.text ?? null) && (e.action.target?.content_desc ?? null) === (t.content_desc ?? null)) : undefined;
+  if (!edge) return [];
+  store.admit({ app: before.payload.package, negatives: [{ edgeId: edge.id, intent }] }, { source: "exploration", runId, judged: "none" }, now);
+  return [{ edgeId: edge.id, intent, label: t.text ?? t.content_desc ?? req.payload.primitive, why: "attributed_gap" }];
+}

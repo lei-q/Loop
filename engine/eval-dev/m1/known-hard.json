@@ -1,0 +1,15 @@
+{
+  "frozenSet": "echo-hand-m1-readonly.yaml",
+  "note": "已知难题只用于分析和报告标注；这些任务仍计入分母，不得因此从冻结集中剔除，也不改变任何运行条件。",
+  "tasks": {
+    "xhs.list_notes": {
+      "markedAt": "2026-12-13",
+      "basis": "单条验证中 shadow 与 errand 各跑一次均未完成：shadow 反复滑动并遇到两次模型超时（396.7 秒），errand 逐篇点开笔记后提问收尾（612 秒）。",
+      "evidence": [
+        "batch-single/shadow-batch-1797138480595-78436/report.json",
+        "batch-single/errand-list-notes/20261213-1351-errand-list-notes.json"
+      ],
+      "limits": "各一次、同一设备、非配对正式样本；不能据此判断两条路径的优劣。"
+    }
+  }
+}

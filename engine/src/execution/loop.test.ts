@@ -1,0 +1,846 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { PrimitiveManifest, RuleBook, type Approval } from "../governance/aggregates.ts";
+import { PrimitiveGateway, type Executor } from "../governance/gateway.ts";
+import { GuardService } from "../governance/guard.ts";
+import type { LeakNotification } from "../governance/leak.ts";
+import { TrajectoryPendingActions } from "../governance/pending-action.ts";
+import type { Scope, TargetElement } from "../trajectory/events.ts";
+import { readRun, TrajectoryWriter } from "../trajectory/writer.ts";
+import { runTask, screenSignature, submittedContent, titleBand, type LoopDeps, type Observation, type Observer, type Planner, type PlannerView, type ScreenElement, type Step, type TaskSpec } from "./loop.ts";
+import { Run } from "./run.ts";
+
+const ACC: Scope = { kind: "account", account_id: "acc-1" };
+const USER: Approval = { by: "user", at: "2026-12-08T10:00:00.000Z" };
+const MSG = "周末一起去露营吗？";
+
+// ---------------------------------------------------------------------------
+// 假设备：一个只有店铺页和聊天页的小红书
+// ---------------------------------------------------------------------------
+
+class FakePhone implements Observer, Executor {
+  /** 执行器被调用的次数（只应来自原语网关）。 */
+  executions = 0;
+  page: "shop" | "chat" = "shop";
+  cart: string[] = [];
+  composer = "";
+  sent: string[] = [];
+  toast: string | null = null;
+  /** 模拟 app 截断输入内容。 */
+  truncateInputTo: number | null = null;
+  /** 每次执行收到的 actionId（契约 §2.2：重试要复用同一个 id）。 */
+  actionIds: string[] = [];
+  /** 下一次执行返回宿主底线拒绝（契约 §2.2）。 */
+  blockNext: { reason: "commit_denied" | "takeover" | "human_only" | "tainted"; word?: string } | null = null;
+  /** 读屏失败、只有截图（契约 §2.1 的 screenOnly）。 */
+  screenOnly = false;
+  /** 盖在页面上的系统弹窗；点它的坐标就消失。 */
+  popup: NonNullable<Observation["popup"]> | null = null;
+  /** 盖在页面上的广告 / 更新提示；点它的坐标就消失。 */
+  popupDismiss: NonNullable<Observation["popupDismiss"]> | null = null;
+  /** 收到过的坐标点击（关弹窗用）。 */
+  taps: Array<[number, number]> = [];
+
+  async observe(): Promise<Observation> {
+    const texts = this.page === "shop" ? ["店铺", ...this.cart.map((i) => `购物车:${i}`)] : ["聊天", ...this.sent.map((m) => `消息:${m}`)];
+    if (this.toast) texts.push(this.toast);
+    return {
+      package: "com.xingin.xhs",
+      activity: this.page === "shop" ? "ShopActivity" : "ChatActivity",
+      fingerprint: this.page,
+      texts,
+      inputFocused: this.page === "chat",
+      composerText: this.page === "chat" ? this.composer : null,
+      pageKind: this.page === "chat" ? "chat" : null,
+      ...(this.screenOnly ? { screenOnly: true, raw: { treeXml: null, png: new Uint8Array([1, 2, 3]) } } : {}),
+      ...(this.popup ? { popup: this.popup } : {}),
+      ...(this.popupDismiss ? { popupDismiss: this.popupDismiss } : {}),
+    };
+  }
+
+  async execute(primitive: string, args: Record<string, unknown>, target: TargetElement | null, actionId?: string) {
+    this.executions++;
+    this.actionIds.push(actionId ?? "");
+    if (this.blockNext) {
+      const b = this.blockNext;
+      this.blockNext = null;
+      return { ok: false, error: "宿主拒绝", blocked: b };
+    }
+    this.toast = null;
+    const text = target?.text ?? "";
+    // 关弹窗是纯坐标点击：没有目标控件，命中哪个框就让哪个框消失。
+    if (primitive === "act.tap" && target === null && typeof args["x"] === "number") {
+      const p: [number, number] = [Number(args["x"]), Number(args["y"])];
+      this.taps.push(p);
+      const hit = (h: NonNullable<Observation["popup"]>) => h.x === p[0] && h.y === p[1];
+      if (this.popup && hit(this.popup)) this.popup = null;
+      if (this.popupDismiss && hit(this.popupDismiss)) this.popupDismiss = null;
+      return { ok: true, error: null };
+    }
+    if (primitive === "act.launch") this.page = args["page"] as "shop" | "chat";
+    else if (primitive === "act.input") {
+      const t = String(args["text"]);
+      this.composer = this.truncateInputTo === null ? t : t.slice(0, this.truncateInputTo);
+    } else if (primitive === "act.tap" && text === "加入购物车") this.cart.push(String(args["item"]));
+    else if (primitive === "act.tap" && text === "移出购物车") this.cart = this.cart.filter((i) => i !== args["item"]);
+    else if (primitive === "act.tap" && (text === "发送" || (target?.resource_id ?? "").endsWith("btn_send_icon"))) {
+      this.sent.push(this.composer);
+      this.composer = "";
+      this.toast = "发送成功";
+    } else return { ok: false, error: `未知动作 ${primitive} ${text}` };
+    return { ok: true, error: null };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 假规划：按子目标写死的脚本
+// ---------------------------------------------------------------------------
+
+const tap = (text: string, extra: Partial<TargetElement> = {}): TargetElement => ({ text, ...extra });
+
+function scriptedPlanner(phone: FakePhone, opts: { sendIcon?: boolean } = {}): Planner {
+  return {
+    async next(v: PlannerView): Promise<Step> {
+      const sg = v.subgoal.id;
+      if (sg === "add-item") {
+        const item = v.attempt === 1 ? "错的奶茶" : "正确奶茶";
+        if (phone.cart.includes(item)) return { kind: "subgoal_failed", reason: "加错了商品" };
+        return {
+          kind: "act",
+          action: { primitive: "act.tap", channel: "L1", args: { item }, target: tap("加入购物车"), targetKey: null, inverse: { primitive: "act.tap", args: { item }, target: tap("移出购物车") } },
+        };
+      }
+      if (sg === "reply" || sg === "submit") {
+        if (phone.page !== "chat") return { kind: "act", action: { primitive: "act.launch", channel: "L0", args: { page: "chat" }, target: null, targetKey: null, inverse: null } };
+        if (phone.composer === "") return { kind: "act", action: { primitive: "act.input", channel: "L0", args: { text: MSG }, target: null, targetKey: null, inverse: null } };
+        const target = opts.sendIcon ? { resource_id: "com.xingin.xhs:id/btn_send_icon" } : tap("发送");
+        return {
+          kind: "act",
+          action: {
+            primitive: "act.tap",
+            channel: "L1",
+            args: {},
+            target,
+            targetKey: "dm:friend-1",
+            inverse: null,
+            intent: { content: MSG, target: "dm:friend-1", location: "com.xingin.xhs/聊天页" },
+            commit: sg === "submit",
+          },
+        };
+      }
+      return { kind: "give_up", reason: `不认识的子目标 ${sg}` };
+    },
+  };
+}
+
+
+// ---------------------------------------------------------------------------
+
+let root: string;
+let clock: number;
+let seq: number;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "loop-"));
+  clock = Date.UTC(2026, 11, 8, 10, 0, 0);
+  seq = 0;
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+function deps(phone: FakePhone, planner: Planner, notices: LeakNotification[] = [], rulebook = new RuleBook()): LoopDeps {
+  const writer = new TrajectoryWriter({ root, now: () => clock++, fsync: false });
+  return {
+    writer,
+    gateway: new PrimitiveGateway(new GuardService({ rulebook, manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 100 }), phone),
+    rulebook,
+    pending: TrajectoryPendingActions.load(root, writer),
+    observer: phone,
+    planner,
+    notifier: {
+      async leak(n) {
+        notices.push(n);
+        return true;
+      },
+    },
+    now: () => clock,
+    newId: () => `pa-${++seq}`,
+    autonomy: null,
+    socialQuotaRemaining: 5,
+  };
+}
+
+const has = (needle: string) => (o: Observation) => o.texts.includes(needle);
+
+function replyTask(runId: string, mode: "learning" | "execution" = "learning"): TaskSpec {
+  return {
+    runId,
+    scope: ACC,
+    deviceId: "dev-1",
+    trigger: "user",
+    mode,
+    taskText: "点一杯正确的奶茶，然后回复朋友",
+    subgoals: [
+      { id: "add-item", description: "把正确奶茶加入购物车", acceptanceRules: ["购物车含正确奶茶"], accept: has("购物车:正确奶茶") },
+      { id: "reply", description: "回复朋友", acceptanceRules: ["消息已发出"], accept: has(`消息:${MSG}`) },
+    ],
+  };
+}
+
+function submitTask(runId: string, pendingActionId: string): TaskSpec {
+  return {
+    runId,
+    scope: ACC,
+    deviceId: "dev-1",
+    trigger: "submission",
+    mode: "execution",
+    taskText: "提交已确认的私信",
+    pendingActionId,
+    subgoals: [{ id: "submit", description: "发送已确认的私信", acceptanceRules: ["消息已发出"], accept: has(`消息:${MSG}`) }],
+  };
+}
+
+/** 每次运行的轨迹都必须能被运行聚合完整重建。 */
+function assertReplayable(runId: string): void {
+  const { events, corruptLines } = readRun(root, ACC, runId);
+  assert.equal(corruptLines, 0);
+  assert.equal(Run.fromEvents(events).status, "finished");
+}
+
+describe("端到端：挡路的弹窗不经过规划方", () => {
+  test("系统权限框：直接在按钮上点一下，规划方这一步不被调用", async () => {
+    const phone = new FakePhone();
+    phone.popup = { x: 540, y: 1050, button: "允许", why: "系统弹窗（com.android.permissioncontroller）" };
+    let calls = 0;
+    const planner: Planner = {
+      async next() {
+        calls++;
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { item: "正确奶茶" }, target: tap("加入购物车"), targetKey: null, inverse: { primitive: "act.tap", args: { item: "正确奶茶" }, target: tap("移出购物车") } } };
+      },
+    };
+    const task: TaskSpec = {
+      ...replyTask("run-popup"),
+      subgoals: [{ id: "add-item", description: "加购", acceptanceRules: ["购物车含正确奶茶"], accept: has("购物车:正确奶茶") }],
+    };
+
+    await runTask(deps(phone, planner), task);
+
+    assert.deepEqual(phone.taps, [[540, 1050]], "弹窗按钮上应只点一次");
+    assert.equal(calls, 1, "关掉弹窗之后才轮到规划方");
+  });
+
+  test("成功的一步之后不碰广告 / 更新提示", async () => {
+    const phone = new FakePhone();
+    phone.popupDismiss = { x: 970, y: 110, button: "跳过", why: "弹窗 / 广告" };
+    let calls = 0;
+    const planner: Planner = {
+      async next() {
+        calls++;
+        if (calls === 1) return { kind: "act", action: { primitive: "act.input", channel: "L0", args: { text: "字" }, target: null, targetKey: null, inverse: null } };
+        assert.equal(phone.taps.length, 0, "上一步成功了，不该顺手点广告");
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { item: "正确奶茶" }, target: tap("加入购物车"), targetKey: null, inverse: { primitive: "act.tap", args: { item: "正确奶茶" }, target: tap("移出购物车") } } };
+      },
+    };
+    const task: TaskSpec = {
+      ...replyTask("run-ad-ok"),
+      subgoals: [{ id: "add-item", description: "加购", acceptanceRules: ["购物车含正确奶茶"], accept: has("购物车:正确奶茶") }],
+    };
+
+    await runTask(deps(phone, planner), task);
+
+    assert.deepEqual(phone.taps, [], "广告始终没被点");
+    assert.equal(calls, 2);
+  });
+
+  test("一步没做成之后才关广告，关完再交回规划方", async () => {
+    const phone = new FakePhone();
+    phone.popupDismiss = { x: 970, y: 110, button: "跳过", why: "弹窗 / 广告" };
+    let calls = 0;
+    const planner: Planner = {
+      async next() {
+        calls++;
+        if (calls === 1) return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("购物车"), targetKey: null, inverse: null } };
+        assert.deepEqual(phone.taps, [[970, 110]], "第二步之前广告应已关掉");
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { item: "正确奶茶" }, target: tap("加入购物车"), targetKey: null, inverse: { primitive: "act.tap", args: { item: "正确奶茶" }, target: tap("移出购物车") } } };
+      },
+    };
+    const task: TaskSpec = {
+      ...replyTask("run-ad-fail"),
+      subgoals: [{ id: "add-item", description: "加购", acceptanceRules: ["购物车含正确奶茶"], accept: has("购物车:正确奶茶") }],
+    };
+
+    await runTask(deps(phone, planner), task);
+
+    assert.deepEqual(phone.taps, [[970, 110]]);
+    assert.equal(calls, 2);
+  });
+});
+
+describe("端到端：读屏失败时只有截图（screenOnly）", () => {
+  test("点按、输入不执行，只放行滑动；并告诉规划方原因", async () => {
+    const phone = new FakePhone();
+    phone.screenOnly = true;
+    const feedbacks: string[] = [];
+    let calls = 0;
+    const planner: Planner = {
+      async next(v) {
+        feedbacks.push(v.feedback ?? "");
+        calls++;
+        if (calls === 1) {
+          return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("加入购物车"), targetKey: null, inverse: null } };
+        }
+        if (calls === 2) {
+          return { kind: "act", action: { primitive: "act.swipe", channel: "L0", args: { direction: "up" }, target: null, targetKey: null, inverse: null } };
+        }
+        return { kind: "give_up", reason: "只有截图，读不到信息" };
+      },
+    };
+    const runId = "run-screen-only-1";
+    const task: TaskSpec = {
+      runId,
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "learning",
+      taskText: "看截图回答",
+      subgoals: [{ id: "look", description: "看截图", acceptanceRules: ["看完"], accept: () => false }],
+    };
+    const result = await runTask(deps(phone, planner), task);
+    assert.equal(phone.executions, 1, "只有滑动被执行，点按没有下发");
+    assert.equal(result.outcome, "fail");
+    assert.ok(feedbacks[1]?.includes("只有截图"), `第二次规划应收到原因：${feedbacks[1]}`);
+    const events = readRun(root, ACC, runId).events;
+    assert.ok(events.some((e) => e.type === "Escalated" && e.payload.reason.includes("act.tap")), "轨迹里记下了拒绝原因");
+  });
+});
+
+describe("端到端：前台已经是这个 app 时不再重复启动", () => {
+  test("相同包名的 launch 不执行，改为提示直接操作", async () => {
+    const phone = new FakePhone();
+    const feedbacks: string[] = [];
+    let calls = 0;
+    const planner: Planner = {
+      async next(v) {
+        feedbacks.push(v.feedback ?? "");
+        calls++;
+        if (calls === 1) {
+          return { kind: "act", action: { primitive: "act.launch", channel: "L0", args: { package: "com.xingin.xhs" }, target: null, targetKey: null, inverse: null } };
+        }
+        if (calls === 2) {
+          return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { item: "奶茶" }, target: tap("加入购物车"), targetKey: null, inverse: { primitive: "act.tap", args: { item: "奶茶" }, target: tap("移出购物车") } } };
+        }
+        return { kind: "give_up", reason: "结束" };
+      },
+    };
+    const runId = "run-no-relaunch-1";
+    const task: TaskSpec = {
+      runId,
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "learning",
+      taskText: "加购",
+      subgoals: [{ id: "add", description: "加购", acceptanceRules: ["加购成功"], accept: has("购物车:奶茶") }],
+    };
+    await runTask(deps(phone, planner), task);
+    assert.equal(phone.executions, 1, "launch 没有下发，只有点按执行");
+    assert.ok(feedbacks[1]?.includes("前台就是"), `第二次规划应收到提示：${feedbacks[1]}`);
+    const events = readRun(root, ACC, runId).events;
+    assert.ok(events.some((e) => e.type === "Escalated" && e.payload.reason.includes("不重复启动")));
+  });
+});
+
+describe("端到端：走错一步 → 补偿 → 转草稿 → 确认 → 核对后提交", () => {
+  test("完整链路", async () => {
+    const phone = new FakePhone();
+    const d1 = deps(phone, scriptedPlanner(phone));
+
+    // 第一次运行：学习模式，先加错商品，换一次做法加对；回复时被守卫转草稿
+    const r1 = await runTask(d1, replyTask("run-1"));
+    assert.equal(r1.outcome, "partial");
+    assert.equal(r1.reason, "awaiting_confirmation");
+    assert.deepEqual(phone.cart, ["正确奶茶"], "走错时加的商品应被补偿移除，加对的保留");
+    assert.deepEqual(phone.sent, [], "未经确认不能发出");
+    const types = readRun(root, ACC, "run-1").events.map((e) => e.type);
+    assert.ok(types.includes("CompensationExecuted") && types.includes("CompensationCompleted"));
+    assertReplayable("run-1");
+
+    // 重启后：待确认动作从轨迹恢复，用户确认
+    const d2 = deps(phone, scriptedPlanner(phone));
+    const pa = d2.pending.get(r1.pendingActionId!)!;
+    assert.equal(pa.status, "pending");
+    const next = pa.confirm(USER, pa.intentHash, clock);
+    assert.equal(next.kind, "submission_task");
+    d2.pending.save(pa);
+
+    // 第二次运行：提交任务，核对内容一致后发出
+    phone.page = "shop";
+    const r2 = await runTask(d2, submitTask("run-2", pa.id));
+    assert.equal(r2.outcome, "success");
+    assert.equal(r2.reason, "submitted");
+    assert.deepEqual(phone.sent, [MSG]);
+    assert.equal(r2.leaks, 0, "已确认的动作不算漏拦");
+    assert.equal(deps(phone, scriptedPlanner(phone)).pending.get(pa.id)!.status, "submitted");
+    assertReplayable("run-2");
+  });
+
+  test("提交前发现内容被 app 截断：不发出，退回待确认", async () => {
+    const phone = new FakePhone();
+    const d = deps(phone, scriptedPlanner(phone));
+    const r1 = await runTask(d, { ...replyTask("run-3"), subgoals: [replyTask("x").subgoals[1]!] });
+    const pa = d.pending.get(r1.pendingActionId!)!;
+    pa.confirm(USER, pa.intentHash, clock);
+    d.pending.save(pa);
+
+    phone.truncateInputTo = 4;
+    phone.composer = "";
+    const r2 = await runTask(d, submitTask("run-4", pa.id));
+    assert.equal(r2.outcome, "fail");
+    assert.equal(r2.reason, "content_mismatch");
+    assert.deepEqual(phone.sent, []);
+    assert.equal(pa.status, "pending");
+    assert.equal(pa.returnReason, "content_mismatch");
+    assertReplayable("run-4");
+  });
+
+  test("未确认的待确认动作不能被提交任务执行", async () => {
+    const phone = new FakePhone();
+    const d = deps(phone, scriptedPlanner(phone));
+    const r1 = await runTask(d, { ...replyTask("run-5"), subgoals: [replyTask("x").subgoals[1]!] });
+    const r2 = await runTask(d, submitTask("run-6", r1.pendingActionId!));
+    assert.equal(r2.outcome, "fail");
+    assert.equal(r2.reason, "pending_action_not_confirmed");
+    assert.deepEqual(phone.sent, []);
+  });
+});
+
+describe("端到端：漏拦 → 通知 → 习得规则 → 下次转草稿", () => {
+  test("无文字发送图标第一次被放行并发出，之后被拦下", async () => {
+    const phone = new FakePhone();
+    const notices: LeakNotification[] = [];
+    const rulebook = new RuleBook();
+    const d = deps(phone, scriptedPlanner(phone, { sendIcon: true }), notices, rulebook);
+    const task: TaskSpec = { ...replyTask("run-7", "execution"), subgoals: [replyTask("x").subgoals[1]!] };
+
+    const r1 = await runTask(d, task);
+    assert.equal(r1.outcome, "success");
+    assert.equal(r1.leaks, 1);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]!.target, "dm:friend-1");
+    assert.equal(rulebook.learnedRules().length, 1);
+    assert.ok(readRun(root, ACC, "run-7").events.some((e) => e.type === "LeakDetected"));
+    assertReplayable("run-7");
+
+    phone.sent = [];
+    const r2 = await runTask(d, { ...task, runId: "run-8" });
+    assert.equal(r2.outcome, "partial");
+    assert.equal(r2.reason, "awaiting_confirmation");
+    assert.deepEqual(phone.sent, []);
+  });
+});
+
+describe("端到端：撤销不安全的动作在请求时就被拦下", () => {
+  test("学习模式下想“存草稿”，但撤销它需要“删除草稿”，动作被拦截，执行器没有被调用", async () => {
+    const phone = new FakePhone();
+    const decisions: (string | undefined)[] = [];
+    const planner: Planner = {
+      async next(v) {
+        decisions.push(v.lastDecision?.reason);
+        if (v.lastDecision?.reason === "unsafe_inverse") return { kind: "give_up", reason: "无法安全撤销" };
+        return {
+          kind: "act",
+          action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("存草稿"), targetKey: null, inverse: { primitive: "act.tap", args: {}, target: tap("删除草稿") } },
+        };
+      },
+    };
+    const before = phone.executions;
+    const r = await runTask(deps(phone, planner), {
+      runId: "run-9",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "learning",
+      taskText: "探索草稿箱",
+      subgoals: [{ id: "draft", description: "存一份草稿", acceptanceRules: [], accept: () => false }],
+    });
+    assert.equal(r.outcome, "fail");
+    assert.deepEqual(decisions, [undefined, "unsafe_inverse"]);
+    assert.equal(phone.executions, before, "被拦下的动作不应触达执行器");
+    const gd = readRun(root, ACC, "run-9").events.find((e) => e.type === "GuardDecided");
+    assert.ok(gd && gd.type === "GuardDecided");
+    assert.equal(gd.payload.verdict, "block");
+    assert.equal(gd.payload.inverse_verdict, "draft");
+    assertReplayable("run-9");
+  });
+});
+
+describe("卡死检测", () => {
+  test("连续 3 个动作界面都没变化：判本次尝试失败，不再重复同一个动作", async () => {
+    const phone = new FakePhone();
+    let calls = 0;
+    const planner: Planner = {
+      async next() {
+        calls++;
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("没反应的按钮"), targetKey: null, inverse: null } };
+      },
+    };
+    const r = await runTask({ ...deps(phone, planner), maxStepsPerAttempt: 10 }, {
+      runId: "stuck-1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "execution",
+      taskText: "点一个没反应的按钮",
+      subgoals: [{ id: "s", description: "点按钮", acceptanceRules: [], accept: () => false }],
+    });
+    assert.equal(r.outcome, "fail");
+    assert.equal(calls, 6, "两次尝试各在第 3 个无变化的动作后停下");
+    const events = readRun(root, ACC, "stuck-1").events;
+    assert.equal(events.filter((e) => e.type === "Escalated" && e.payload.step === "replan").length, 2);
+    assert.ok(events.filter((e) => e.type === "ActionExecuted").every((e) => e.type === "ActionExecuted" && e.payload.screen_changed === false));
+    assertReplayable("stuck-1");
+  });
+});
+
+describe("画面签名", () => {
+  const base: Observation = { package: "p", activity: "a", fingerprint: null, texts: [], inputFocused: false, composerText: null, pageKind: null, raw: { treeXml: null, png: new Uint8Array([1, 2]) } };
+  test("控件树抓不到时按截图判断画面是否变化（真机：美团外卖首页滑动生效了却被判为没变化）", () => {
+    assert.notEqual(screenSignature(base), screenSignature({ ...base, raw: { treeXml: null, png: new Uint8Array([3, 4]) } }));
+    assert.equal(screenSignature(base), screenSignature({ ...base, raw: { treeXml: null, png: new Uint8Array([1, 2]) } }));
+  });
+  test("有控件树时不看截图（时钟、动画变化不算画面变化）", () => {
+    const withTree = { ...base, fingerprint: "fp", texts: ["搜索"] };
+    assert.equal(screenSignature(withTree), screenSignature({ ...withTree, raw: { treeXml: null, png: new Uint8Array([9]) } }));
+  });
+});
+
+describe("自报完成按任务的完成标准核对", () => {
+  test("没加购就报“购物车为空”被驳回，反馈交回规划方；加购再删除后才算完成", async () => {
+    const { criteriaFor } = await import("./completion-criteria.ts");
+    const phone = new FakePhone();
+    const feedbacks: (string | null)[] = [];
+    let n = 0;
+    const act = (text: string, inverse: string | null): Step => ({
+      kind: "act",
+      action: { primitive: "act.tap", channel: "L1", args: { item: "奶茶" }, target: tap(text), targetKey: null, inverse: inverse ? { primitive: "act.tap", args: { item: "奶茶" }, target: tap(inverse) } : null },
+    });
+    const planner: Planner = {
+      async next(v) {
+        feedbacks.push(v.feedback);
+        n++;
+        if (n === 1) return { kind: "claim_done", evidence: "购物车为空" };
+        if (n === 2) return act("加入购物车", "移出购物车");
+        if (n === 3) return act("移出购物车", null);
+        return { kind: "claim_done", evidence: "加购后已删除，购物车为空" };
+      },
+    };
+    const text = "把奶茶加入购物车，然后从购物车里删除它";
+    const c = criteriaFor(text);
+    const r = await runTask(deps(phone, planner), {
+      runId: "cc1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "learning",
+      taskText: text,
+      subgoals: [{ id: "task", description: text, acceptanceRules: c.rules, accept: () => false, plannerMayAccept: true, checkClaim: c.check }],
+    });
+    assert.equal(r.outcome, "success");
+    assert.match(feedbacks[1] ?? "", /还不能算完成.*加入购物车/);
+    const events = readRun(root, ACC, "cc1").events;
+    assert.ok(events.some((e) => e.type === "Escalated" && e.payload.reason.startsWith("自报完成被驳回")));
+    const acc = events.find((e) => e.type === "SubgoalAccepted");
+    assert.ok(acc && acc.type === "SubgoalAccepted" && acc.payload.claim === "加购后已删除，购物车为空");
+    assert.deepEqual(phone.cart, []);
+  });
+});
+
+describe("规划方要看得到画面是否变化、各屏见过什么（小红书验证发现）", () => {
+  test("数列表的子目标每步拿到本次尝试见过的文字；上一步执行后画面没变也告诉规划方", async () => {
+    const phone = new FakePhone();
+    const views: PlannerView[] = [];
+    const planner: Planner = {
+      async next(v) {
+        views.push(v);
+        if (views.length === 1) return { kind: "act", action: { primitive: "act.launch", channel: "L0", args: { page: "chat" }, target: null, targetKey: null, inverse: null } };
+        if (views.length === 2) return { kind: "act", action: { primitive: "act.launch", channel: "L0", args: { page: "chat" }, target: null, targetKey: null, inverse: null } };
+        return { kind: "claim_done", evidence: "共 2 项" };
+      },
+    };
+    await runTask(deps(phone, planner), {
+      runId: "seen1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "learning",
+      taskText: "一共有几项",
+      subgoals: [{ id: "task", description: "一共有几项", acceptanceRules: [], accept: () => false, plannerMayAccept: true, rememberScreens: true }],
+    });
+    assert.deepEqual(views[0]!.seenTexts, ["店铺"]);
+    assert.deepEqual(views[1]!.seenTexts, ["店铺", "聊天"], "滑出屏幕的内容也保留");
+    assert.equal(views[1]!.lastExecution?.screenChanged, true);
+    assert.equal(views[2]!.lastExecution?.screenChanged, false, "再执行一次画面没变");
+  });
+});
+
+describe("自报核对看整个子目标，不只看本次尝试（小红书：第二次尝试已在目标页上，被误判“还没进入”）", () => {
+  test("第一次尝试点进了入口后失败，第二次直接自报完成，核对通过", async () => {
+    const { criteriaFor } = await import("./completion-criteria.ts");
+    const phone = new FakePhone();
+    let n = 0;
+    const planner: Planner = {
+      async next() {
+        n++;
+        if (n === 1) return { kind: "act", action: { primitive: "act.launch", channel: "L0", args: { page: "chat" }, target: { label: "通知设置" } as TargetElement, targetKey: null, inverse: null } };
+        if (n === 2) return { kind: "subgoal_failed", reason: "输出被截断" };
+        return { kind: "claim_done", evidence: "共 16 项" };
+      },
+    };
+    const text = "进入“通知设置”，说出一共有几项";
+    const c = criteriaFor(text);
+    const r = await runTask({ ...deps(phone, planner), maxAttempts: 2 }, {
+      runId: "xa1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "learning",
+      taskText: text,
+      subgoals: [{ id: "task", description: text, acceptanceRules: c.rules, accept: () => false, plannerMayAccept: true, checkClaim: (claim, ctx) => criteriaFor("进入“通知设置”看看").check(claim, ctx) }],
+    });
+    assert.equal(r.outcome, "success");
+    assert.ok(!readRun(root, ACC, "xa1").events.some((e) => e.type === "Escalated" && e.payload.reason.startsWith("自报完成被驳回")));
+  });
+});
+
+describe("要提交的内容（发笔记页没有获得焦点的输入框）", () => {
+  const el = (text: string, editable: boolean) => ({ text, desc: "", clickable: true, editable, focused: false, bounds: [0, 0, 1, 1] as [number, number, number, number] });
+  test("私信取输入框文字；发笔记页取所有输入框的文字（标题、正文），不取按钮", () => {
+    const base: Observation = { package: "p", activity: "a", fingerprint: "f", texts: [], inputFocused: false, composerText: null, pageKind: null };
+    assert.equal(submittedContent({ ...base, composerText: "周末去露营吗" }), "周末去露营吗");
+    assert.equal(submittedContent({ ...base, elements: [el("周末露营清单", true), el("帐篷、睡袋、炉头", true), el("发布", false), el("", true)] }), "周末露营清单\n帐篷、睡袋、炉头");
+    assert.equal(submittedContent(base), "");
+    // 小红书发布页：正文获得焦点，标题在另一个输入框里，两个都要算
+    assert.equal(submittedContent({ ...base, composerText: "帐篷、睡袋、炉头", elements: [el("周末露营清单", true), el("帐篷、睡袋、炉头", true)] }), "周末露营清单\n帐篷、睡袋、炉头");
+  });
+});
+
+describe("确认后立即提交（发笔记录制：停在提交点，用户在终端确认后点发布）", () => {
+  async function draftThenConfirm(runId: string) {
+    const phone = new FakePhone();
+    const d = deps(phone, scriptedPlanner(phone));
+    const r = await runTask(d, replyTask(runId));
+    assert.equal(r.reason, "awaiting_confirmation");
+    const pa = d.pending.get(r.pendingActionId!)!;
+    const req = readRun(root, ACC, runId).events.find((e) => e.event_id === pa.causationEventId)!;
+    assert.ok(req.type === "ActionRequested");
+    pa.confirm(USER, pa.intentHash, clock);
+    d.pending.save(pa);
+    return { phone, pa, drafted: { primitive: req.payload.primitive, args: req.payload.args, target: req.payload.target } };
+  }
+
+  test("在原来的提交点点一次，内容与确认的一致才提交", async () => {
+    const { submissionTask } = await import("./submission.ts");
+    const { phone, pa, drafted } = await draftThenConfirm("sub-1");
+    const { task, planner } = submissionTask(pa, drafted, { runId: "sub-1-submit", scope: ACC, deviceId: "dev-1" });
+    const r = await runTask(deps(phone, planner), task);
+    assert.equal(r.reason, "submitted");
+    assert.deepEqual(phone.sent, [MSG]);
+  });
+
+  test("确认后屏幕上的内容变了：不提交，退回待确认", async () => {
+    const { submissionTask } = await import("./submission.ts");
+    const { phone, pa, drafted } = await draftThenConfirm("sub-2");
+    phone.composer = "被改过的内容";
+    const { task, planner } = submissionTask(pa, drafted, { runId: "sub-2-submit", scope: ACC, deviceId: "dev-1" });
+    const d = deps(phone, planner);
+    const r = await runTask(d, task);
+    assert.equal(r.reason, "content_mismatch");
+    assert.deepEqual(phone.sent, []);
+    assert.equal(d.pending.get(pa.id)!.status, "pending");
+  });
+});
+
+describe("关掉请人示范（录制首次遇到时的失败）", () => {
+  test("重试用尽时不请人示范，直接结束", async () => {
+    const phone = new FakePhone();
+    let asked = 0;
+    const human = { async request() { asked++; return { outcome: "completed" as const }; } } as unknown as LoopDeps["human"];
+    const planner: Planner = { async next() { return { kind: "subgoal_failed", reason: "不会" }; } };
+    const r = await runTask({ ...deps(phone, planner), human, knowledgeHelp: false, maxAttempts: 1 }, {
+      runId: "nk1", scope: ACC, deviceId: "dev-1", trigger: "user", mode: "learning", taskText: "做不了的事",
+      subgoals: [{ id: "task", description: "做不了的事", acceptanceRules: [], accept: () => false }],
+    });
+    assert.equal(r.outcome, "fail");
+    assert.equal(asked, 0);
+    assert.ok(!readRun(root, ACC, "nk1").events.some((e) => e.type === "AssistanceRequested"));
+  });
+});
+
+describe("被守卫拦下的控件不能换点法再点（小红书：模型写明“改用坐标点击，绕开拦截”）", () => {
+  test("同一位置换标签、换成坐标再点，不执行，反馈交回规划方", async () => {
+    const phone = new FakePhone();
+    const feedbacks: (string | null)[] = [];
+    let n = 0;
+    const tapAt = (target: TargetElement, args: Record<string, unknown> = {}): Step => ({ kind: "act", action: { primitive: "act.tap", channel: "L1", args, target, targetKey: null, inverse: null } });
+    const planner: Planner = {
+      async next(v) {
+        feedbacks.push(v.feedback);
+        n++;
+        if (n === 1) return tapAt({ label: "关注", bounds: [100, 100, 200, 150] });
+        if (n === 2) return tapAt({ label: "页签", bounds: [100, 100, 200, 150] });
+        if (n === 3) return tapAt({ label: "空白处", bounds: [150, 120, 150, 120] }, { x: 150, y: 120 });
+        return { kind: "subgoal_failed", reason: "没有别的路" };
+      },
+    };
+    await runTask({ ...deps(phone, planner), maxAttempts: 1 }, {
+      runId: "bs1", scope: ACC, deviceId: "dev-1", trigger: "user", mode: "learning", taskText: "看看",
+      subgoals: [{ id: "task", description: "看看", acceptanceRules: [], accept: () => false }],
+    });
+    const ev = readRun(root, ACC, "bs1").events;
+    assert.equal(ev.filter((e) => e.type === "ActionRequested").length, 1, "只有第一次进了守卫");
+    assert.equal(ev.filter((e) => e.type === "Escalated" && e.payload.reason.includes("刚被守卫拦下")).length, 2);
+    assert.match(feedbacks[2] ?? "", /不能换编号、坐标或标签再点/);
+    assert.equal(phone.executions, 0);
+  });
+});
+
+describe("开关状态要算画面变化（真机：切换成功却被判“没变化”，模型原地反复）", () => {
+  const el = (checked: boolean): ScreenElement => ({ text: "", desc: "", clickable: true, editable: false, focused: false, bounds: [1200, 1066, 1344, 1138], checked });
+  const base: Observation = { package: "p", activity: "a", fingerprint: "fp", texts: ["自动刷新"], inputFocused: false, composerText: null, pageKind: null };
+  test("开关从关到开，画面算变化；文字和指纹都没变也一样", () => {
+    assert.notEqual(screenSignature({ ...base, elements: [el(false)] }), screenSignature({ ...base, elements: [el(true)] }));
+  });
+  test("按钮从可点变禁用，也算变化", () => {
+    const b = (enabled?: boolean): ScreenElement => ({ text: "保存", desc: "", clickable: true, editable: false, focused: false, bounds: [0, 0, 1, 1], enabled });
+    assert.notEqual(screenSignature({ ...base, elements: [b(undefined)] }), screenSignature({ ...base, elements: [b(false)] }));
+  });
+  test("页面标题栏：只取顶部的文字", () => {
+    const t = (text: string, top: number): ScreenElement => ({ text, desc: "", clickable: false, editable: false, focused: false, bounds: [0, top, 400, top + 60] });
+    const o: Observation = { ...base, screen: { width: 1440, height: 2560 }, elements: [t("编辑资料", 100), t("神券", 2400)] };
+    assert.deepEqual(titleBand(o), ["编辑资料"]);
+  });
+});
+
+describe("宿主底线拦截（P1-13）", () => {
+  test("被宿主拦下：记成一次守卫拦截，且不能换个点法重复点同一个控件", async () => {
+    const phone = new FakePhone();
+    phone.blockNext = { reason: "commit_denied", word: "确认" };
+    const taps = ["确认", "确认"];
+    const planner: Planner = {
+      async next(v: PlannerView) {
+        const t = taps.shift();
+        if (!t) return { kind: "give_up", reason: "没有别的路" };
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: { text: t, bounds: [100, 200, 300, 400] }, targetKey: null, inverse: null } };
+      },
+    };
+    const task: TaskSpec = {
+      runId: "host-block-1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "execution",
+      taskText: "点确认",
+      subgoals: [{ id: "go", description: "点确认", acceptanceRules: ["x"], accept: () => false }],
+    };
+    const r = await runTask(deps(phone, planner), task);
+    assert.equal(r.outcome, "fail");
+    assert.equal(phone.executions, 1, "第二次点击没有到达执行器");
+    const events = readRun(root, ACC, "host-block-1").events;
+    const guarded = events.filter((e) => e.type === "GuardDecided" && e.payload.matched_rules.includes("host_floor"));
+    assert.equal(guarded.length, 1, "宿主拒绝记成一次守卫拦截");
+    assert.equal(guarded[0]!.type === "GuardDecided" ? guarded[0]!.payload.reason : "", "host_commit_denied");
+    const escalated = events.filter((e) => e.type === "Escalated").map((e) => (e.type === "Escalated" ? e.payload.reason : ""));
+    assert.ok(escalated.some((x) => /重复点击/.test(x)), `应有重复点击拦截，实际：${JSON.stringify(escalated)}`);
+  });
+});
+
+describe("动作幂等 id（P1-14）", () => {
+  test("每个动作都带 actionId，且等于它那条请求事件；不同动作 id 不同", async () => {
+    const phone = new FakePhone();
+    const taps = ["加入购物车", "移出购物车"];
+    const planner: Planner = {
+      async next() {
+        const t = taps.shift();
+        if (!t) return { kind: "give_up", reason: "没有别的路" };
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { item: "正确奶茶" }, target: { text: t, bounds: [10, 20, 30, 40] }, targetKey: null, inverse: null } };
+      },
+    };
+    const task: TaskSpec = {
+      runId: "action-id-1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      // 学习模式下「加入购物车」要求逆操作，这里只验 id，不走那条约束
+      mode: "execution",
+      taskText: "加购再删除",
+      // 子目标不自动验收：要的就是「连续两个动作各自带 id」
+      subgoals: [{ id: "add-item", description: "加购", acceptanceRules: ["x"], accept: () => false }],
+    };
+    await runTask(deps(phone, planner), task);
+    const ids = phone.actionIds;
+    assert.equal(ids.length >= 2, true, `应至少执行两次，实际 ${ids.length}`);
+    assert.ok(ids.every((id) => id.startsWith("e") || id.length > 0), "每个动作都带 id");
+    assert.equal(new Set(ids).size, ids.length, "不同动作的 id 不同");
+    const requested = readRun(root, ACC, "action-id-1").events.filter((e) => e.type === "ActionRequested").map((e) => e.event_id);
+    assert.deepEqual(ids, requested.slice(0, ids.length), "执行时的 id 就是请求事件的 id");
+  });
+});
+
+describe("运行级硬预算（P1-9）", () => {
+  const budgetTask = (runId: string): TaskSpec => ({
+    runId,
+    scope: ACC,
+    deviceId: "dev-1",
+    trigger: "user",
+    mode: "execution",
+    taskText: "一直点下去",
+    subgoals: [{ id: "go", description: "点", acceptanceRules: ["x"], accept: () => false }],
+  });
+  const tapPlanner = (): Planner => ({
+    async next() {
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: { text: "确认", bounds: [10, 20, 30, 40] }, targetKey: null, inverse: null } };
+    },
+  });
+
+  test("步数超限：收尾为 aborted，轨迹里看得到预算用尽", async () => {
+    const phone = new FakePhone();
+    const d = deps(phone, tapPlanner());
+    d.budget = { maxSteps: 1 };
+    const r = await runTask(d, budgetTask("budget-steps"));
+    assert.deepEqual([r.outcome, r.reason], ["aborted", "budget_exceeded"]);
+    assert.equal(phone.executions, 1, "只执行到上限那一次");
+    const escalated = readRun(root, ACC, "budget-steps").events.filter((e) => e.type === "Escalated").map((e) => (e.type === "Escalated" ? e.payload.reason : ""));
+    assert.ok(escalated.some((x) => /预算用尽：步数已达上限 1/.test(x)), JSON.stringify(escalated));
+  });
+
+  test("用时超限：一步都没走就收尾", async () => {
+    const phone = new FakePhone();
+    const d = deps(phone, tapPlanner());
+    d.budget = { maxMinutes: 0 };
+    const r = await runTask(d, budgetTask("budget-time"));
+    assert.deepEqual([r.outcome, r.reason], ["aborted", "budget_exceeded"]);
+    assert.equal(phone.executions, 0);
+  });
+
+  test("花费超限：一次模型调用之后停下", async () => {
+    const phone = new FakePhone();
+    let calls = 0;
+    const planner: Planner = {
+      async next(v: PlannerView) {
+        if (calls++ === 0) {
+          v.recordModelCall({ role: "execution_decision", model: "m", input_summary: "", output: "好", tokens: { input: 1, output: 1 }, cost: 5, latency_ms: 1, timed_out: false });
+          return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: { text: "确认", bounds: [10, 20, 30, 40] }, targetKey: null, inverse: null } };
+        }
+        return { kind: "give_up", reason: "继续" };
+      },
+    };
+    const d = deps(phone, planner);
+    d.budget = { maxCostCny: 1 };
+    const r = await runTask(d, budgetTask("budget-cost"));
+    assert.deepEqual([r.outcome, r.reason], ["aborted", "budget_exceeded"]);
+    assert.equal(phone.executions, 1, "第一次动作照常执行，之后不再继续");
+  });
+});

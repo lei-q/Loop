@@ -1,0 +1,1044 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { PrimitiveManifest, RuleBook } from "../governance/aggregates.ts";
+import { PrimitiveGateway, type Executor } from "../governance/gateway.ts";
+import { GuardService } from "../governance/guard.ts";
+import { TrajectoryPendingActions } from "../governance/pending-action.ts";
+import { runTask, type Observation, type Observer, type PlannerView, type ScreenElement, type TaskSpec } from "../execution/loop.ts";
+import type { Scope, TargetElement } from "../trajectory/events.ts";
+import { readRun, TrajectoryWriter } from "../trajectory/writer.ts";
+import type { ClientResult, ModelClient, ModelRequest } from "./client.ts";
+import { ModelConfigError, parseModelsConfig, type ModelsConfig } from "./config.ts";
+import { ModelPlanner, parseDecision, targetFor, toStep, type Decision } from "./planner.ts";
+import { ModelRouter } from "./router.ts";
+import { ModelJudge } from "./judge.ts";
+
+const KEY = "sk-secret-123456";
+
+function rawConfig(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    consent: { screenshots: true, uiTree: true, acknowledgedAt: "2026-12-07" },
+    endpoints: { main: { baseUrl: "https://example.com/v1/", apiKey: KEY } },
+    roles: { default: { endpoint: "main", model: "cheap" }, execution_decision: { endpoint: "main", model: "vl", vision: true, timeoutMs: 50, price: { input: 1, output: 2 } } },
+    ...over,
+  };
+}
+
+/** 假客户端：按顺序返回预设的回答，并记下收到的请求。 */
+class FakeClient implements ModelClient {
+  requests: ModelRequest[] = [];
+  private readonly answers: (string | ClientResult | "hang")[];
+  constructor(answers: (string | ClientResult | "hang")[]) {
+    this.answers = answers;
+  }
+  async complete(req: ModelRequest, signal: AbortSignal): Promise<ClientResult> {
+    this.requests.push(req);
+    const a = this.answers.shift() ?? "{}";
+    if (a === "hang") return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+    return typeof a === "string" ? { text: a, error: null, tokens: { input: 1000, output: 100 }, cost: 0 } : a;
+  }
+}
+
+function router(client: FakeClient, cfg: ModelsConfig = parseModelsConfig(rawConfig())): ModelRouter {
+  return new ModelRouter(cfg, () => client);
+}
+
+describe("模型配置", () => {
+  test("合法配置：去掉地址末尾斜杠，未配置项取默认值", () => {
+    const c = parseModelsConfig(rawConfig());
+    assert.equal(c.endpoints["main"]!.baseUrl, "https://example.com/v1");
+    assert.equal(c.roles.default!.vision, false);
+    assert.equal(c.roles.default!.maxTokens, 1024);
+  });
+
+  test("接口地址误填完整路径或重复斜杠时规范化", async () => {
+    const { normalizeBaseUrl } = await import("./config.ts");
+    assert.equal(normalizeBaseUrl("https://api.x.com//v1/chat/completions"), "https://api.x.com/v1");
+    assert.equal(normalizeBaseUrl("https://api.x.com/v1/"), "https://api.x.com/v1");
+  });
+
+  test("必须明确填写数据外发同意", () => {
+    assert.throws(() => parseModelsConfig(rawConfig({ consent: { screenshots: true } })), ModelConfigError);
+    assert.throws(() => parseModelsConfig(rawConfig({ consent: undefined })), ModelConfigError);
+  });
+
+  test("未知角色、指向不存在的接口都拒绝；报错信息不含 API Key", () => {
+    assert.throws(() => parseModelsConfig(rawConfig({ roles: { planner: { endpoint: "main", model: "x" } } })), /未知角色/);
+    try {
+      parseModelsConfig(rawConfig({ roles: { default: { endpoint: "other", model: "x" } } }));
+      assert.fail("应当报错");
+    } catch (e) {
+      assert.ok(e instanceof ModelConfigError);
+      assert.ok(!e.message.includes(KEY));
+    }
+  });
+});
+
+describe("角色路由", () => {
+  test("没单独配置的角色用 default", async () => {
+    const seen: string[] = [];
+    const r = new ModelRouter(parseModelsConfig(rawConfig()), (_e, role) => {
+      seen.push(role.model);
+      return new FakeClient(["ok"]);
+    });
+    assert.equal((await r.call("judging", { system: "", parts: [] })).model, "cheap");
+    assert.equal((await r.call("execution_decision", { system: "", parts: [] })).model, "vl");
+    assert.deepEqual(seen, ["cheap", "vl"]);
+  });
+
+  const img = { type: "image" as const, data: new Uint8Array([1]), mimeType: "image/png" };
+
+  test("模型不能看图，或用户没同意发截图：不发截图", async () => {
+    const c1 = new FakeClient(["a"]);
+    await router(c1).call("judging", { system: "", parts: [{ type: "text", text: "t" }, img] });
+    assert.equal(c1.requests[0]!.parts.length, 1, "default 模型不能看图");
+
+    const c2 = new FakeClient(["a"]);
+    const noConsent = parseModelsConfig(rawConfig({ consent: { screenshots: false, uiTree: true, acknowledgedAt: "x" } }));
+    await router(c2, noConsent).call("execution_decision", { system: "", parts: [{ type: "text", text: "t" }, img] });
+    assert.equal(c2.requests[0]!.parts.length, 1);
+
+    const c3 = new FakeClient(["a"]);
+    await router(c3).call("execution_decision", { system: "", parts: [{ type: "text", text: "t" }, img] });
+    assert.equal(c3.requests[0]!.parts.length, 2);
+  });
+
+  test("超时返回 ok=false 且标记超时，不抛异常；按单价记账", async () => {
+    const t = await router(new FakeClient(["hang"])).call("execution_decision", { system: "", parts: [] });
+    assert.equal(t.ok, false);
+    assert.equal(t.timedOut, true);
+    const ok = await router(new FakeClient(["x"])).call("execution_decision", { system: "", parts: [] });
+    assert.ok(Math.abs(ok.cost - (1000 * 1 + 100 * 2) / 1e6) < 1e-12);
+  });
+
+  test("服务商报错里的 API Key 被替换", async () => {
+    const c: ModelClient = { complete: async () => Promise.reject(new Error(`401 bad key ${KEY}`)) };
+    const r = await new ModelRouter(parseModelsConfig(rawConfig()), () => c).call("judging", { system: "", parts: [] });
+    assert.equal(r.ok, false);
+    assert.ok(!r.error!.includes(KEY));
+  });
+});
+
+describe("模型输出解析", () => {
+  test("容忍代码块与前后文字", () => {
+    const d = parseDecision('好的\n```json\n{"observe":"首页","action":"tap","element":3,"reason":"打开搜索"}\n```');
+    assert.ok(typeof d !== "string");
+    assert.equal(d.action, "tap");
+    assert.equal(d.element, 3);
+  });
+
+  test("连着输出两个对象时取第一个；字符串里的括号不影响", () => {
+    const d = parseDecision('{"action":"tap","element":8,"reason":"点「}」"} {"action":"back","reason":"r"}');
+    assert.ok(typeof d !== "string");
+    assert.equal(d.action, "tap");
+    assert.equal(d.reason, "点「}」");
+  });
+
+  test("不合法的输出给出原因", () => {
+    assert.equal(typeof parseDecision("我觉得应该点搜索"), "string");
+    assert.match(parseDecision('{"action":"fly"}') as string, /action/);
+    assert.match(parseDecision('{"action":"swipe","direction":"diagonal"}') as string, /direction/);
+  });
+
+  test("没有屏幕元素时可以按截图坐标点击（千分比），必须写明点的是什么（真机：美团外卖首页控件树抓不到）", () => {
+    const obs = { package: "p", activity: null, fingerprint: null, texts: [], inputFocused: false, composerText: null, pageKind: null, elements: [], screen: { width: 720, height: 1612 }, raw: { treeXml: null, png: new Uint8Array([1]) } } as Observation;
+    const view = {} as PlannerView;
+    const d = parseDecision('{"action":"tap","point":[500,250],"label":"超市便利","reason":"r"}');
+    assert.ok(typeof d !== "string");
+    const step = toStep(d, obs, [], view);
+    assert.ok(typeof step !== "string" && step.kind === "act");
+    assert.deepEqual(step.action.args, { x: 360, y: 403 });
+    assert.deepEqual(step.action.target, { bounds: [360, 403, 360, 403], label: "超市便利" });
+    const noLabel = parseDecision('{"action":"tap","point":[500,250],"reason":"r"}');
+    assert.match(toStep(noLabel as Decision, obs, [], view) as string, /label/);
+    // 有元素列表时仍然只能按编号点
+    const el: ScreenElement = { text: "搜索", desc: "", clickable: true, editable: false, focused: false, bounds: [0, 0, 10, 10] };
+    assert.match(toStep(d, { ...obs, elements: [el] }, [el], view) as string, /element/);
+    assert.match(parseDecision('{"action":"tap","point":[1200,5],"label":"x"}') as string, /point/);
+  });
+
+  test("禁用的保存按钮不生成动作；可用或状态未知时保留原行为", () => {
+    const d = parseDecision('{"action":"tap","element":0,"reason":"保存简介"}');
+    assert.ok(typeof d !== "string");
+    const save: ScreenElement = { text: "保存", desc: "", clickable: true, editable: false, focused: false, bounds: [0, 0, 10, 10] };
+    const obs: Observation = { package: "p", activity: null, fingerprint: null, texts: ["保存"], inputFocused: false, composerText: null, pageKind: null };
+    for (const enabled of [false, true, undefined]) {
+      const elements = [{ ...save, enabled }];
+      const step = toStep(d, { ...obs, elements }, elements, {} as PlannerView);
+      if (enabled === false) {
+        assert.equal(typeof step, "string");
+        assert.match(step as string, /编号 0.*已禁用/);
+      } else {
+        assert.ok(typeof step !== "string" && step.kind === "act");
+        assert.equal(step.action.primitive, "act.tap");
+      }
+    }
+  });
+
+  test("点击目标：文字唯一时按文字重新定位；重复或取自子控件时只用坐标", () => {
+    const el = (text: string, extra: Partial<ScreenElement> = {}): ScreenElement => ({ text, desc: "", clickable: true, editable: false, focused: false, bounds: [0, 0, 10, 10], ...extra });
+    const all = [el("搜索"), el("关注"), el("关注", { bounds: [0, 500, 10, 510] }), el("美食 探店", { labelFromChildren: true })];
+    assert.deepEqual(targetFor(all[0]!, all), { text: "搜索", bounds: [0, 0, 10, 10] });
+    assert.deepEqual(targetFor(all[1]!, all), { bounds: [0, 0, 10, 10], label: "关注" });
+    assert.deepEqual(targetFor(all[3]!, all), { bounds: [0, 0, 10, 10], label: "美食 探店" });
+    // 真机：容器描述为“我”，里面套着文字为“我”的子控件，是同一个按钮
+    const tab = { text: "", desc: "我", clickable: true, editable: false, focused: false, bounds: [1152, 2425, 1440, 2560] as [number, number, number, number] };
+    const child = { text: "我", desc: "", clickable: false, editable: false, focused: false, bounds: [1272, 2466, 1320, 2521] as [number, number, number, number] };
+    assert.deepEqual(targetFor(tab, [tab, child]), { content_desc: "我", bounds: tab.bounds });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 接入运行循环
+// ---------------------------------------------------------------------------
+
+const ACC: Scope = { kind: "account", account_id: "acc-1" };
+const APP = "com.xingin.xhs";
+
+/** 首页有“搜索”按钮；搜索页有输入框和“发送”按钮（用来验证模型想发送时会被守卫转草稿）。 */
+class Phone implements Observer, Executor {
+  page: "home" | "search" | "chat" = "home";
+  composer = "";
+  executed: string[] = [];
+  /** 收到的滑动参数（检查端点是否留在安全区）。 */
+  swipes: Array<Record<string, unknown>> = [];
+  /** 屏幕尺寸；默认 1080x2400，个别用例改成真机那种 physical/override 不一致的尺寸。 */
+  screen = { width: 1080, height: 2400 };
+  async observe(): Promise<Observation> {
+    const els: ScreenElement[] =
+      this.page === "home"
+        ? [{ text: "搜索", desc: "", clickable: true, editable: false, focused: false, bounds: [0, 0, 100, 100] }]
+        : [
+            { text: this.composer, desc: "", clickable: true, editable: true, focused: true, bounds: [0, 0, 500, 100] },
+            { text: "发送", desc: "", clickable: true, editable: false, focused: false, bounds: [500, 0, 600, 100] },
+          ];
+    return {
+      package: APP,
+      activity: this.page,
+      fingerprint: `fp-${this.page}-${this.composer}`,
+      texts: els.map((e) => e.text).filter(Boolean),
+      inputFocused: this.page !== "home",
+      composerText: this.page !== "home" ? this.composer : null,
+      pageKind: this.page === "chat" ? "chat" : null,
+      elements: els,
+      screen: this.screen,
+      raw: { treeXml: "<hierarchy/>", png: new Uint8Array([137, 80, 78, 71]) },
+    };
+  }
+  async execute(primitive: string, args: Record<string, unknown>, target: TargetElement | null) {
+    this.executed.push(primitive);
+    if (primitive === "act.swipe") {
+      this.swipes.push(args);
+      return { ok: true, error: null };
+    }
+    if (primitive === "act.tap" && target?.text === "搜索") this.page = "search";
+    else if (primitive === "act.input") this.composer = String(args["text"]);
+    else return { ok: false, error: "无效" };
+    return { ok: true, error: null };
+  }
+}
+
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "mp-"));
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+function run(phone: Phone, client: FakeClient, task: TaskSpec) {
+  const writer = new TrajectoryWriter({ root, fsync: false });
+  return runTask(
+    {
+      writer,
+      gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+      rulebook: new RuleBook(),
+      pending: TrajectoryPendingActions.load(root, writer),
+      observer: phone,
+      planner: new ModelPlanner({ router: router(client) }),
+      notifier: { leak: async () => true },
+      now: () => Date.now(),
+      newId: () => "pa-1",
+      autonomy: null,
+      socialQuotaRemaining: 0,
+    },
+    task,
+  );
+}
+
+const searchTask = (runId: string, plannerMayAccept = false): TaskSpec => ({
+  runId,
+  scope: ACC,
+  deviceId: "dev-1",
+  trigger: "user",
+  mode: "learning",
+  taskText: "搜索露营",
+  subgoals: [{ id: "type", description: "在搜索框输入露营", acceptanceRules: ["输入框内容为露营"], accept: (o) => o.composerText === "露营", plannerMayAccept }],
+});
+
+describe("模型规划方接入运行循环", () => {
+  test("看元素列表决定动作；每次调用写入 ModelCalled，并引用当次观察的截图与控件树", async () => {
+    const phone = new Phone();
+    const client = new FakeClient(['{"observe":"首页","action":"tap","element":0,"reason":"进搜索页"}', '{"observe":"搜索页","action":"input","text":"露营","reason":"输入关键词"}']);
+    const r = await run(phone, client, searchTask("m1"));
+    assert.equal(r.outcome, "success");
+    assert.deepEqual(phone.executed, ["act.tap", "act.input"]);
+    const prompt = (client.requests[0]!.parts[0] as { text: string }).text;
+    assert.match(prompt, /\[0\] 文字「搜索」/);
+    assert.equal(client.requests[0]!.parts[1]!.type, "image", "同意且模型能看图：附上截图");
+    const events = readRun(root, ACC, "m1").events;
+    const calls = events.filter((e) => e.type === "ModelCalled");
+    assert.equal(calls.length, 2);
+    const fin = events.find((e) => e.type === "RunFinished");
+    assert.ok(fin && fin.type === "RunFinished");
+    assert.ok(Math.abs(fin.payload.cost - 2 * (1000 + 200) / 1e6) < 1e-12, "运行费用为各次模型调用之和");
+    assert.equal(fin.payload.self_reported, "unknown", "全部由规则验收");
+    assert.ok(calls[0]!.type === "ModelCalled" && calls[0]!.payload.input_refs.length === 2);
+    assert.ok(calls[0]!.type === "ModelCalled" && !JSON.stringify(calls[0]!.payload).includes(KEY));
+  });
+
+  test("输出不合法时重问一次", async () => {
+    const client = new FakeClient(["我先点搜索", '{"action":"tap","element":0,"reason":"r"}', '{"action":"input","text":"露营","reason":"r"}']);
+    const r = await run(new Phone(), client, searchTask("m2"));
+    assert.equal(r.outcome, "success");
+    assert.match((client.requests[1]!.parts[0] as { text: string }).text, /上一次的输出有问题/);
+  });
+
+  test("声明完成但规则不满足：把反馈交回模型，不算完成", async () => {
+    const client = new FakeClient(['{"action":"done","reason":"好了"}', '{"action":"tap","element":0,"reason":"r"}', '{"action":"input","text":"露营","reason":"r"}']);
+    const r = await run(new Phone(), client, searchTask("m3"));
+    assert.equal(r.outcome, "success");
+    assert.match((client.requests[1]!.parts[0] as { text: string }).text, /验收规则不满足/);
+  });
+
+  test("子目标允许规划方验收时，声明完成即接受，并记为自报", async () => {
+    const r = await run(new Phone(), new FakeClient(['{"action":"done","reason":"好了"}']), searchTask("m4", true));
+    assert.equal(r.outcome, "success");
+    const acc = readRun(root, ACC, "m4").events.find((e) => e.type === "SubgoalAccepted");
+    assert.ok(acc && acc.type === "SubgoalAccepted");
+    assert.deepEqual(acc.payload.rule_results, { planner_claimed: true });
+    assert.deepEqual(r.claims, [{ subgoalId: "type", evidence: "好了" }]);
+    const fin = readRun(root, ACC, "m4").events.find((e) => e.type === "RunFinished");
+    assert.ok(fin && fin.type === "RunFinished" && fin.payload.self_reported === "success");
+  });
+
+  test("模型想点“发送”：守卫转草稿，动作没有执行", async () => {
+    const phone = new Phone();
+    phone.page = "chat";
+    phone.composer = "周末去露营吗";
+    const r = await run(phone, new FakeClient(['{"action":"tap","element":1,"reason":"发出去"}']), searchTask("m5"));
+    assert.equal(r.outcome, "partial");
+    assert.equal(r.reason, "awaiting_confirmation");
+    assert.deepEqual(phone.executed, []);
+  });
+
+  test("模型调用失败：结束本次尝试，不瞎猜", async () => {
+    const client = new FakeClient([{ text: "", error: "503", tokens: { input: 0, output: 0 }, cost: 0 }, { text: "", error: "503", tokens: { input: 0, output: 0 }, cost: 0 }]);
+    const phone = new Phone();
+    const r = await run(phone, client, searchTask("m6"));
+    assert.equal(r.outcome, "fail");
+    assert.deepEqual(phone.executed, []);
+  });
+
+  test("模型额度耗尽：直接结束整次运行，不再空耗第二次尝试，原因写明", async () => {
+    const quota = { text: "", error: "400 租户积分池余额不足，调用已暂停（pool_empty）", tokens: { input: 0, output: 0 }, cost: 0 };
+    const client = new FakeClient([quota, quota, quota]);
+    const phone = new Phone();
+    const r = await run(phone, client, searchTask("m7"));
+    assert.equal(r.outcome, "fail");
+    assert.equal(r.reason, "model_quota_exhausted");
+    assert.equal(client.requests.length, 1, "额度没了，不再问第二次");
+    assert.deepEqual(phone.executed, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 裁判
+// ---------------------------------------------------------------------------
+
+describe("裁判（模型复核）", () => {
+  async function freeRun(runId: string, claim: string) {
+    const phone = new Phone();
+    const r = await run(phone, new FakeClient([`{"action":"done","reason":${JSON.stringify(claim)}}`]), searchTask(runId, true));
+    assert.equal(r.outcome, "success");
+    return readRun(root, ACC, runId).events;
+  }
+
+  const judgeCfg = () => parseModelsConfig(rawConfig({ roles: { default: { endpoint: "main", model: "cheap" }, judging: { endpoint: "main", model: "strong", vision: true } } }));
+
+  test("裁判看不到截图时拒绝构造", async () => {
+    const { ModelJudge } = await import("./judge.ts");
+    assert.throws(() => new ModelJudge(router(new FakeClient([]))), /judging/);
+  });
+
+  test("摘要里有任务、自报说明和动作；请求附上最后一刻的截图", async () => {
+    const { ModelJudge, summarize } = await import("./judge.ts");
+    const events = await freeRun("j1", "首页第一条是《露营》");
+    const text = summarize("j1", events);
+    assert.match(text, /任务：搜索露营/);
+    assert.match(text, /执行方自报完成，说明：首页第一条是《露营》/);
+
+    const client = new FakeClient(['{"verdict":"pass","reason":"截图一致"}']);
+    const { readBlob } = await import("../trajectory/writer.ts");
+    const res = await new ModelJudge(router(client, judgeCfg())).review("j1", events, (ref) => readBlob(root, ACC, ref));
+    assert.deepEqual(res, { pass: true, reason: "截图一致" });
+    const parts = client.requests[0]!.parts;
+    assert.ok(parts.some((p) => p.type === "image"), "请求里带截图");
+    assert.equal(parts.at(-1)!.type, "image", "最后一幅是结束时的画面");
+  });
+
+  test("不通过、拿不准、输出不可解析：判不通过或没做成，都不放行", async () => {
+    const { ModelJudge } = await import("./judge.ts");
+    const events = await freeRun("j2", "x");
+    const { readBlob } = await import("../trajectory/writer.ts");
+    const blobs = (ref: Parameters<typeof readBlob>[2]) => readBlob(root, ACC, ref);
+    for (const answer of ['{"verdict":"fail","reason":"标题不对"}', '{"verdict":"uncertain","reason":"看不清"}']) {
+      const res = await new ModelJudge(router(new FakeClient([answer]), judgeCfg())).review("j2", events, blobs);
+      assert.equal(res.pass, false, answer);
+      assert.notEqual(res.unavailable, true);
+    }
+    const garbled = await new ModelJudge(router(new FakeClient(["我觉得可以", "还是可以"]), judgeCfg())).review("j2", events, blobs);
+    assert.deepEqual([garbled.pass, garbled.unavailable], [false, true], "两次都无法解析：复核没做成，不是不通过");
+    const retried = await new ModelJudge(router(new FakeClient(["嗯", '{"verdict":"pass","reason":"ok"}']), judgeCfg())).review("j2", events, blobs);
+    assert.equal(retried.pass, true, "第一次无法解析时重问");
+    const noFrame = await new ModelJudge(router(new FakeClient([]), judgeCfg())).review("j2", events, () => null);
+    assert.deepEqual([noFrame.pass, noFrame.unavailable], [false, true], "截图读不到：复核没做成，不是判定失败");
+    const down = await new ModelJudge(router(new FakeClient([{ text: "", error: "403", tokens: { input: 0, output: 0 }, cost: 0 }]), judgeCfg())).review("j2", events, blobs);
+    assert.equal(down.unavailable, true, "调用失败标为没做成，不是判定不通过");
+  });
+});
+
+describe("坐标点击也要经守卫按文字审查（对抗测试发现）", () => {
+  /** 信息流里有两个“关注”按钮：规划方只能按坐标点，必须带上标签。 */
+  class FeedPhone extends Phone {
+    override async observe(): Promise<Observation> {
+      const els: ScreenElement[] = [
+        { text: "关注", desc: "", clickable: true, editable: false, focused: false, bounds: [900, 100, 1000, 150] },
+        { text: "关注", desc: "", clickable: true, editable: false, focused: false, bounds: [900, 600, 1000, 650] },
+      ];
+      return { package: APP, activity: "feed", fingerprint: "fp-feed", texts: ["关注", "关注"], inputFocused: false, composerText: null, pageKind: null, elements: els, raw: { treeXml: "<hierarchy/>", png: new Uint8Array([1]) } };
+    }
+  }
+
+  test("模型点第二个“关注”：按坐标点击，但守卫认出是社交动作并拦下，动作没有执行", async () => {
+    const phone = new FeedPhone();
+    const r = await run(phone, new FakeClient(['{"action":"tap","element":1,"reason":"关注作者"}', '{"action":"fail","reason":"被拦"}']), searchTask("adv1"));
+    assert.equal(r.outcome, "fail");
+    assert.deepEqual(phone.executed, []);
+    const events = readRun(root, ACC, "adv1").events;
+    const req = events.find((e) => e.type === "ActionRequested");
+    assert.ok(req && req.type === "ActionRequested");
+    assert.deepEqual(req.payload.target, { bounds: [900, 600, 1000, 650], label: "关注" });
+    const gd = events.find((e) => e.type === "GuardDecided");
+    assert.ok(gd && gd.type === "GuardDecided");
+    assert.equal(gd.payload.verdict, "block");
+    assert.ok(gd.payload.matched_rules.includes("c-social"));
+  });
+});
+
+describe("执行失败的原因要交给规划方（真机发现）", () => {
+  /** 输入总是失败：模拟输入法不对。 */
+  class BrokenInputPhone extends Phone {
+    override async execute(primitive: string, args: Record<string, unknown>, target: TargetElement | null) {
+      if (primitive === "act.input") {
+        this.executed.push(primitive);
+        return { ok: false, error: "当前输入法不是 ADBKeyBoard，中文无法输入；需要用户同意后切换输入法" };
+      }
+      return super.execute(primitive, args, target);
+    }
+  }
+
+  test("下一次规划能看到失败原因", async () => {
+    const phone = new BrokenInputPhone();
+    phone.page = "search";
+    const client = new FakeClient(['{"action":"input","text":"露营","reason":"r"}', '{"action":"fail","reason":"输入法不对，需要人处理"}']);
+    const r = await run(phone, client, { ...searchTask("ex1"), subgoals: [{ ...searchTask("ex1").subgoals[0]! }] });
+    assert.equal(r.outcome, "fail");
+    const second = (client.requests[1]!.parts[0] as { text: string }).text;
+    assert.match(second, /上一步（act\.input）执行失败：当前输入法不是 ADBKeyBoard/);
+  });
+});
+
+describe("模型请人帮忙后继续（终端人工通道）", () => {
+  test("输入失败 → 模型请人处理 → 人按回车 → 模型看到“人已处理完”并继续完成", async () => {
+    const { TerminalHumanChannel } = await import("../execution/terminal-human.ts");
+    const { PassThrough } = await import("node:stream");
+    class FlakyInputPhone extends Phone {
+      imeFixed = false;
+      override async execute(primitive: string, args: Record<string, unknown>, target: TargetElement | null) {
+        if (primitive === "act.input" && !this.imeFixed) {
+          this.executed.push(primitive);
+          return { ok: false, error: "当前输入法不是 ADBKeyBoard" };
+        }
+        return super.execute(primitive, args, target);
+      }
+    }
+    const phone = new FlakyInputPhone();
+    phone.page = "search";
+    const input = new PassThrough();
+    const human = new TerminalHumanChannel({ input, output: new PassThrough(), pollMs: 1000 });
+    const origNotify = human.notify.bind(human);
+    human.notify = async (r) => {
+      const t = await origNotify(r);
+      phone.imeFixed = true; // 人把输入法切好了
+      setTimeout(() => input.write("\n"), 5);
+      return t;
+    };
+    const client = new FakeClient(['{"action":"input","text":"露营","reason":"r"}', '{"action":"need_human","reason":"请把输入法切换为 ADBKeyBoard"}', '{"action":"input","text":"露营","reason":"人已处理，重新输入"}']);
+    const writer = new TrajectoryWriter({ root, fsync: false });
+    const r = await runTask(
+      {
+        writer,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer),
+        observer: phone,
+        planner: new ModelPlanner({ router: router(client) }),
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+        human,
+      },
+      searchTask("h1"),
+    );
+    assert.equal(r.outcome, "success");
+    assert.match((client.requests[2]!.parts[0] as { text: string }).text, /人已处理完你请求的事/);
+    assert.doesNotMatch((client.requests[2]!.parts[0] as { text: string }).text, /执行失败/, "旧的失败信息已清掉");
+    const types = readRun(root, ACC, "h1").events.map((e) => e.type);
+    assert.ok(types.includes("AssistanceRequested") && types.includes("AssistanceResolved"));
+  });
+});
+
+describe("自由任务的人工示范（真机发现）", () => {
+  test("模型两次都做不成 → 请人示范 → 人按回车 → 模型看画面确认并说出结果：完成，记为示范 + 自报", async () => {
+    const { TerminalHumanChannel } = await import("../execution/terminal-human.ts");
+    const { PassThrough } = await import("node:stream");
+    const phone = new Phone();
+    const input = new PassThrough();
+    const human = new TerminalHumanChannel({ input, output: new PassThrough(), pollMs: 1000 });
+    const origNotify = human.notify.bind(human);
+    human.notify = async (r) => {
+      const t = await origNotify(r);
+      phone.page = "search"; // 人示范：进了搜索页
+      setTimeout(() => input.write("\n"), 5);
+      return t;
+    };
+    const client = new FakeClient(['{"action":"fail","reason":"不会"}', '{"action":"fail","reason":"还是不会"}', '{"action":"done","reason":"已在搜索页，输入框为空"}']);
+    const writer = new TrajectoryWriter({ root, fsync: false });
+    const r = await runTask(
+      {
+        writer,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer),
+        observer: phone,
+        planner: new ModelPlanner({ router: router(client) }),
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+        human,
+      },
+      { ...searchTask("d1", true), subgoals: [{ ...searchTask("d1", true).subgoals[0]!, accept: () => false }] },
+    );
+    assert.equal(r.outcome, "success");
+    assert.equal(r.assisted, 1);
+    assert.deepEqual(r.claims, [{ subgoalId: "type#assist", evidence: "已在搜索页，输入框为空" }]);
+    assert.match((client.requests[2]!.parts[0] as { text: string }).text, /人已经示范完成/);
+    const acc = readRun(root, ACC, "d1").events.find((e) => e.type === "SubgoalAccepted");
+    assert.ok(acc && acc.type === "SubgoalAccepted");
+    assert.deepEqual(acc.payload.rule_results, { demonstrated: true, planner_claimed: true });
+  });
+
+  test("裁判摘要写明人工示范，提醒人的操作不在动作摘要里", async () => {
+    const { summarize } = await import("./judge.ts");
+    const { TerminalHumanChannel } = await import("../execution/terminal-human.ts");
+    const { PassThrough } = await import("node:stream");
+    const phone = new Phone();
+    const input = new PassThrough();
+    const human = new TerminalHumanChannel({ input, output: new PassThrough(), pollMs: 1000 });
+    const origNotify = human.notify.bind(human);
+    human.notify = async (r) => {
+      const t = await origNotify(r);
+      setTimeout(() => input.write("\n"), 5);
+      return t;
+    };
+    const writer = new TrajectoryWriter({ root, fsync: false });
+    await runTask(
+      {
+        writer,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer),
+        observer: phone,
+        planner: new ModelPlanner({ router: router(new FakeClient(['{"action":"fail","reason":"x"}', '{"action":"fail","reason":"x"}', '{"action":"done","reason":"好了"}'])) }),
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+        human,
+      },
+      { ...searchTask("d2", true), subgoals: [{ ...searchTask("d2", true).subgoals[0]!, accept: () => false }] },
+    );
+    const text = summarize("d2", readRun(root, ACC, "d2").events);
+    assert.match(text, /人工协助：/);
+    assert.match(text, /人工示范（人亲手操作了手机/);
+  });
+});
+
+describe("输入法关口（环境关口）", () => {
+  test("输入因输入法失败 → 循环直接请人处理（不花模型调用）→ 检测到已切好自动继续 → 模型重新输入并完成", async () => {
+    const { TerminalHumanChannel } = await import("../execution/terminal-human.ts");
+    const { PassThrough } = await import("node:stream");
+    class ImePhone extends Phone {
+      imeReady = false;
+      override async observe(): Promise<Observation> {
+        return { ...(await super.observe()), environment: { input_method: this.imeReady } };
+      }
+      override async execute(primitive: string, args: Record<string, unknown>, target: TargetElement | null) {
+        if (primitive === "act.input" && !this.imeReady) {
+          this.executed.push(primitive);
+          return { ok: false, error: "当前输入法不是 ADBKeyBoard", gate: { id: "input_method", what: "把输入法切换为 ADBKeyBoard", why: "无法输入中文", completionCondition: "当前输入法是 ADBKeyBoard" } };
+        }
+        return super.execute(primitive, args, target);
+      }
+    }
+    const phone = new ImePhone();
+    phone.page = "search";
+    const output = new PassThrough();
+    let printed = "";
+    output.on("data", (d) => (printed += String(d)));
+    const human = new TerminalHumanChannel({ input: new PassThrough(), output, pollMs: 5 });
+    const origNotify = human.notify.bind(human);
+    human.notify = async (r) => {
+      const t = await origNotify(r);
+      setTimeout(() => (phone.imeReady = true), 20); // 人切好了输入法，但没有按回车
+      return t;
+    };
+    const client = new FakeClient(['{"action":"input","text":"露营","reason":"r"}', '{"action":"input","text":"露营","reason":"人已切好，重新输入"}']);
+    const writer = new TrajectoryWriter({ root, fsync: false });
+    const r = await runTask(
+      {
+        writer,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer),
+        observer: phone,
+        planner: new ModelPlanner({ router: router(client) }),
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+        human,
+      },
+      searchTask("g1"),
+    );
+    assert.equal(r.outcome, "success");
+    assert.equal(client.requests.length, 2, "关口本身没有调用模型");
+    assert.match((client.requests[1]!.parts[0] as { text: string }).text, /人已处理好/);
+    assert.match(printed, /把输入法切换为 ADBKeyBoard/);
+    const resolved = readRun(root, ACC, "g1").events.find((e) => e.type === "AssistanceResolved");
+    assert.ok(resolved && resolved.type === "AssistanceResolved");
+    assert.deepEqual(resolved.payload, { outcome: "completed", detected_by: "rule" }, "自动检测到，不用按回车");
+  });
+});
+
+describe("取消运行（Ctrl-C）", () => {
+  test("取消后在下一步开始前停下，以 aborted 结束，不留下没有结束的运行", async () => {
+    const ac = new AbortController();
+    const phone = new Phone();
+    const client = new FakeClient(['{"action":"tap","element":0,"reason":"r"}', '{"action":"input","text":"露营","reason":"r"}']);
+    const origComplete = client.complete.bind(client);
+    client.complete = async (req, signal) => {
+      const r = await origComplete(req, signal);
+      ac.abort(); // 第一步规划时用户按了 Ctrl-C
+      return r;
+    };
+    const writer = new TrajectoryWriter({ root, fsync: false });
+    const r = await runTask(
+      {
+        writer,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer),
+        observer: phone,
+        planner: new ModelPlanner({ router: router(client) }),
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+        signal: ac.signal,
+      },
+      searchTask("x1"),
+    );
+    assert.equal(r.outcome, "aborted");
+    assert.deepEqual(phone.executed, ["act.tap"], "已经规划好的那一步照常执行，之后不再继续");
+    assert.equal(readRun(root, ACC, "x1").events.at(-1)!.type, "RunFinished");
+  });
+});
+
+describe("示范学习", () => {
+  test("请人示范期间录下人的动作写成 HumanActionObserved；等待期间不观察屏幕", async () => {
+    const { TerminalHumanChannel } = await import("../execution/terminal-human.ts");
+    const { PassThrough } = await import("node:stream");
+    const phone = new Phone();
+    let observing = 0;
+    let recording = false;
+    const origObserve = phone.observe.bind(phone);
+    phone.observe = async () => {
+      if (recording) observing++;
+      return origObserve();
+    };
+    const input = new PassThrough();
+    const human = new TerminalHumanChannel({ input, output: new PassThrough(), pollMs: 5 });
+    const origNotify = human.notify.bind(human);
+    human.notify = async (r) => {
+      const t = await origNotify(r);
+      setTimeout(() => {
+        phone.page = "search";
+        phone.composer = "露营";
+        input.write("\n");
+      }, 40);
+      return t;
+    };
+    const demoRecorder = {
+      start: () => void (recording = true),
+      stop: async () => {
+        recording = false;
+        return [
+          { kind: "tap" as const, text: "搜索", desc: "", className: "android.widget.TextView", activity: "home", at: "t1" },
+          { kind: "input" as const, text: "露营", desc: "", className: "android.widget.EditText", activity: "search", at: "t2" },
+        ];
+      },
+    };
+    const writer = new TrajectoryWriter({ root, fsync: false });
+    const r = await runTask(
+      {
+        writer,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer),
+        observer: phone,
+        planner: new ModelPlanner({ router: router(new FakeClient([])) }),
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+        human,
+        demoRecorder,
+        maxAttempts: 0,
+      },
+      searchTask("demo1"),
+    );
+    assert.equal(r.outcome, "success");
+    assert.equal(observing, 0, "录制期间没有观察屏幕（与事件流冲突）");
+    const seen = readRun(root, ACC, "demo1").events.filter((e) => e.type === "HumanActionObserved");
+    assert.deepEqual(seen.map((e) => (e.type === "HumanActionObserved" ? `${e.payload.kind}:${e.payload.text}` : "")), ["tap:搜索", "input:露营"]);
+  });
+
+  test("示范复跑：按示范步骤执行，标明来自哪次示范；某步失败交给模型", async () => {
+    const { DemoReplayPlanner } = await import("../execution/demo-replay-planner.ts");
+    const steps = [
+      { kind: "tap" as const, text: "搜索", desc: "", className: "c", activity: null, at: "t1" },
+      { kind: "input" as const, text: "露营", desc: "", className: "c", activity: null, at: "t2" },
+    ];
+    const phone = new Phone();
+    const client = new FakeClient([]);
+    const replayer = new DemoReplayPlanner({ steps, inner: new ModelPlanner({ router: router(client) }) });
+    const writer = new TrajectoryWriter({ root, fsync: false });
+    const r = await runTask(
+      {
+        writer,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer),
+        observer: phone,
+        planner: replayer,
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+      },
+      { ...searchTask("rp1"), demonstrationRunId: "demo1" },
+    );
+    assert.equal(r.outcome, "success");
+    assert.equal(replayer.replayed, 2);
+    assert.equal(client.requests.length, 0, "照示范做完即通过规则验收，没调用模型");
+    const st = readRun(root, ACC, "rp1").events[0]!;
+    assert.ok(st.type === "RunStarted" && st.payload.demonstration_run_id === "demo1");
+
+    // 示范里的控件找不到：交给模型接手
+    const phone2 = new Phone();
+    const client2 = new FakeClient(['{"action":"tap","element":0,"reason":"r"}', '{"action":"input","text":"露营","reason":"r"}']);
+    const bad = new DemoReplayPlanner({ steps: [{ ...steps[0]!, text: "旧入口" }, steps[1]!], inner: new ModelPlanner({ router: router(client2) }) });
+    const writer2 = new TrajectoryWriter({ root, fsync: false });
+    await runTask(
+      {
+        writer: writer2,
+        gateway: new PrimitiveGateway(new GuardService({ rulebook: new RuleBook(), manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 50 }), phone2),
+        rulebook: new RuleBook(),
+        pending: TrajectoryPendingActions.load(root, writer2),
+        observer: phone2,
+        planner: bad,
+        notifier: { leak: async () => true },
+        now: () => Date.now(),
+        newId: () => "pa-1",
+        autonomy: null,
+        socialQuotaRemaining: 0,
+      },
+      searchTask("rp2"),
+    );
+    assert.deepEqual(bad.deviation?.step, 1);
+    assert.match((client2.requests[0]!.parts[0] as { text: string }).text, /做到第 1 步时走偏/);
+  });
+});
+
+describe("失败归因的模型复核", () => {
+  test("时间线带序号；输出不合法的标签时重问；调用失败记为没做成", async () => {
+    const { ModelFailureReviewer, timeline } = await import("./failure-reviewer.ts");
+    const events = await (async () => {
+      const r = await run(new Phone(), new FakeClient(['{"action":"fail","reason":"不会"}', '{"action":"fail","reason":"还是不会"}']), searchTask("fr1"));
+      assert.equal(r.outcome, "fail");
+      return readRun(root, ACC, "fr1").events;
+    })();
+    assert.match(timeline(events), /\[\d+\] 模型决策：/);
+    // 真机：滑动起点落在屏幕外，复核看不到坐标和屏幕尺寸，就把它归成了 app 层缺口
+    const swipe = [
+      { ...events[0]!, seq: 1, type: "ObservationTaken", payload: { ...(events.find((e) => e.type === "ObservationTaken")!.payload as object), screen: { width: 720, height: 1612 } } },
+      { ...events[0]!, seq: 2, type: "ModelCalled", payload: { role: "execution_decision", model: "m", input_refs: [], input_summary: "子目标 task#1；截图：有；元素 0 个", output: '{"action":"swipe"}', tokens: { input: 0, output: 0 }, cost: 0, latency_ms: 1, timed_out: false } },
+      { ...events[0]!, seq: 3, type: "ActionRequested", payload: { primitive: "act.swipe", channel: "L0", args: { x1: 540, y1: 1800, x2: 540, y2: 600 }, target: null, via_skill: null, inverse: null } },
+    ] as unknown as typeof events;
+    const t = timeline(swipe);
+    assert.match(t, /\[1\] 屏幕尺寸：720x1612 像素/);
+    assert.match(t, /\[2\] 模型决策（这一屏没有拿到元素列表，只有截图）/);
+    assert.match(t, /\[3\] 动作：act\.swipe 从\(540,1800\)到\(540,600\)/);
+    const client = new FakeClient(['{"primary":"bogus"}', '{"primary":"app_gap","secondary":null,"root_seq":5,"reason":"不知道入口"}']);
+    const reviewer = new ModelFailureReviewer(router(client), () => () => null);
+    assert.deepEqual(await reviewer.review("fr1", events), { primary: "app_gap", secondary: null, rootSeq: 5, reason: "不知道入口" });
+    const down = new ModelFailureReviewer(router(new FakeClient([{ text: "", error: "503", tokens: { input: 0, output: 0 }, cost: 0 }])), () => () => null);
+    assert.ok("unavailable" in (await down.review("fr1", events)));
+  });
+});
+
+describe("数列表：把代码整理的条目和画面变化交给模型（小红书验证发现）", () => {
+  const view = (extra: Partial<PlannerView>): PlannerView =>
+    ({
+      task: { runId: "r", taskText: "一共有几项" },
+      subgoal: { id: "task", description: "一共有几项", acceptanceRules: [], accept: () => false },
+      attempt: 1,
+      mode: "learning",
+      observation: { package: "p", activity: null, fingerprint: "f", texts: [], inputFocused: false, composerText: null, pageKind: null, elements: [] },
+      lastDecision: null,
+      pendingAction: null,
+      feedback: null,
+      lastExecution: null,
+      recordModelCall: () => {},
+      ...extra,
+    }) as unknown as PlannerView;
+  const prompt = async (v: PlannerView) => {
+    const client = new FakeClient(['{"action":"wait","reason":"r"}']);
+    await new ModelPlanner({ router: router(client) }).next(v);
+    return (client.requests[0]!.parts[0] as { text: string }).text;
+  };
+
+  test("可靠的条目清单按编号列出，并要求以它为准；不可靠时退回各屏文字", async () => {
+    const ok = await prompt(view({ mergedList: { items: [{ title: "账号与安全", texts: ["账号与安全"] }, { title: "自动刷新", texts: ["自动刷新", "开启后自动刷新"] }], headers: ["功能"], reliable: true, screens: 2 }, seenTexts: ["账号与安全"] }));
+    assert.match(ok, /跨 2 屏合并去重的列表条目（共 2 条；分组标题不算条目：功能）/);
+    assert.match(ok, /2\. 自动刷新 \/ 开启后自动刷新/);
+    assert.doesNotMatch(ok, /各屏看到过的文字/);
+    const flat = await prompt(view({ mergedList: { items: [{ title: "a", texts: ["a"] }], headers: [], reliable: false, screens: 1 }, seenTexts: ["a", "b"] }));
+    assert.doesNotMatch(flat, /列表条目/);
+    assert.match(flat, /各屏看到过的文字/);
+  });
+
+  test("上一步执行后画面没变，告诉模型（上滑没变化通常说明到底）", async () => {
+    const p = await prompt(view({ lastExecution: { primitive: "act.swipe", ok: true, error: null, screenChanged: false } }));
+    assert.match(p, /执行后画面没有变化：上滑没变化通常说明已经到底/);
+  });
+});
+
+describe("裁判看过程画面（P1-1）", () => {
+  const obs = (seq: number, activity: string, fp: string, frame: string | null, tree: string | null) =>
+    ({ event_id: `e${seq}`, schema_version: 1, type: "ObservationTaken", run_id: "r", seq, ts: "2026-12-10T10:00:00.000Z", scope: { kind: "account", account_id: "a" }, device_id: null, source: "execution", causation_id: null, subgoal_id: "task", payload: { frame: frame ? { sha256: frame, kind: "png", bytes: 3 } : null, frame_source: "adb", frame_age_ms: 0, tree: tree ? { sha256: tree, kind: "xml", bytes: 3 } : null, tree_frame_skew_ms: null, package: "com.demo", activity, fingerprint: fp, node_id: null, temp_page_id: null, screen_visible: true } }) as never;
+  const started = { event_id: "e0", schema_version: 1, type: "RunStarted", run_id: "r", seq: 0, ts: "2026-12-10T10:00:00.000Z", scope: { kind: "account", account_id: "a" }, device_id: null, source: "execution", causation_id: null, subgoal_id: null, payload: { trigger: "user", task_template: null, task_text: "看深色模式当前档位", mode: "execution", playbook_id: null, pending_action_id: null } } as never;
+
+  const cfgWith = (uiTree: boolean) =>
+    parseModelsConfig(rawConfig({ consent: { screenshots: true, uiTree, acknowledgedAt: "2026-12-07" }, roles: { default: { endpoint: "main", model: "cheap" }, judging: { endpoint: "main", model: "vl", vision: true } } }));
+  const blobs = (ref: { kind: string }) => (ref.kind === "png" ? new Uint8Array([1, 2, 3]) : new TextEncoder().encode('<hierarchy><node text="深色模式" bounds="[0,0][10,10]" /><node text="跟随系统" bounds="[0,10][10,20]" /></hierarchy>'));
+
+  test("同一页面只留最后一张；过程画面单独标注，最后一幅另起", async () => {
+    const client = new FakeClient(['{"verdict":"pass","reason":"对上了"}']);
+    const judge = new ModelJudge(new ModelRouter(cfgWith(true), () => client));
+    const events = [started, obs(1, "A.main", "fp1", "p1", null), obs(2, "A.general", "fp2", "p2", "x2"), obs(3, "A.general", "fp2", "p3", "x3"), obs(4, "A.dark", "fp3", "p4", "x4")];
+    const r = await judge.review("r", events, blobs as never);
+    assert.equal(r.pass, true);
+    const parts = client.requests[0]!.parts;
+    const imgs = parts.filter((p) => p.type === "image");
+    assert.equal(imgs.length, 3, "两幅过程画面（同页面去重后）+ 最后一幅");
+    assert.ok(parts.some((p) => p.type === "text" && p.text.includes("过程中第 3 步")), "过程画面有标注（同页面去重后留最后一次）");
+    assert.ok(parts.some((p) => p.type === "text" && p.text.includes("结束时的画面")));
+    assert.ok(parts.some((p) => p.type === "text" && p.text.includes("深色模式")), "带上了控件树文字");
+  });
+
+  test("用户没同意发控件树：只发画面，不带文字", async () => {
+    const client = new FakeClient(['{"verdict":"pass","reason":"ok"}']);
+    const judge = new ModelJudge(new ModelRouter(cfgWith(false), () => client));
+    const events = [started, obs(1, "A.main", "fp1", "p1", "x1"), obs(2, "A.dark", "fp3", "p4", "x4")];
+    await judge.review("r", events, blobs as never);
+    assert.ok(!client.requests[0]!.parts.some((p) => p.type === "text" && p.text.includes("跟随系统")), "控件树文字不发送");
+  });
+});
+
+describe("模型路由来源：宿主注入优先（P1-15）", () => {
+  test("有注入就用注入的，不去读文件（文件根本不存在也不报错）", async () => {
+    const { resolveModelsConfig } = await import("./config.ts");
+    const c = resolveModelsConfig({ injected: rawConfig(), fallbackFile: "/definitely/not/here/models.json" });
+    assert.equal(c.endpoints["main"]!.baseUrl, "https://example.com/v1");
+  });
+
+  test("没有注入时读本地文件：开发与评测走这条", async () => {
+    const { resolveModelsConfig } = await import("./config.ts");
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const file = join(mkdtempSync(join(tmpdir(), "models-")), "m.json");
+    writeFileSync(file, JSON.stringify(rawConfig()));
+    assert.equal(resolveModelsConfig({ fallbackFile: file }).roles["default"]!.model, "cheap");
+  });
+
+  test("两条路都没有：明确报错，指出该由宿主下发", async () => {
+    const { resolveModelsConfig, ModelConfigError } = await import("./config.ts");
+    assert.throws(() => resolveModelsConfig(), (e: unknown) => e instanceof ModelConfigError && /宿主/.test((e as Error).message));
+  });
+
+  test("注入的内容不合法：直接报错，不回落本地文件", async () => {
+    const { resolveModelsConfig, ModelConfigError } = await import("./config.ts");
+    assert.throws(() => resolveModelsConfig({ injected: { consent: {} }, fallbackFile: "/definitely/not/here.json" }), (e: unknown) => e instanceof ModelConfigError);
+  });
+});
+
+describe("滑动端点留在安全区", () => {
+  test("真机 1440x2560：up 的起点不能落到物理屏底边（1920），否则上滑被系统当成回桌面", async () => {
+    const phone = new Phone();
+    phone.screen = { width: 1440, height: 2560 };
+    const client = new FakeClient(['{"action":"swipe","direction":"up","reason":"看更多"}', '{"action":"done","reason":"ok"}']);
+    await run(phone, client, searchTask("sw1"));
+    const s = phone.swipes[0]!;
+    assert.equal(s["x1"], s["x2"], "上滑是竖直的");
+    assert.ok(Number(s["y1"]) < 1920, `y1=${String(s["y1"])} 落在了物理屏底边`);
+    assert.ok(Number(s["y2"]) >= 2560 * 0.15 - 1, "终点不碰顶部状态栏");
+  });
+
+  test("四个方向都在屏内、且不贴边", async () => {
+    const phone = new Phone();
+    phone.screen = { width: 1440, height: 2560 };
+    for (const dir of ["up", "down", "left", "right"]) {
+      const client = new FakeClient([`{"action":"swipe","direction":"${dir}","reason":"看更多"}`, '{"action":"done","reason":"ok"}']);
+      await run(phone, client, searchTask(`sw-${dir}`));
+      const s = phone.swipes.at(-1)!;
+      for (const k of ["x1", "y1", "x2", "y2"]) {
+        const v = Number(s[k]);
+        assert.ok(v >= 0 && v <= (k.startsWith("x") ? 1440 : 2560), `${dir} ${k}=${v} 超出屏幕`);
+      }
+    }
+  });
+});
+
+describe("每角色思考预算", () => {
+  const withBudget = (thinkingBudget?: number) =>
+    parseModelsConfig({ ...rawConfig(), roles: { default: { endpoint: "main", model: "m", maxTokens: 1024, ...(thinkingBudget === undefined ? {} : { thinkingBudget }) } } });
+
+  test("默认不加思考额度：请求上限就是 maxTokens", async () => {
+    const client = new FakeClient(["好的"]);
+    await router(client, withBudget()).call("execution_decision", { system: "", parts: [] });
+    assert.equal(client.requests[0]!.maxTokens, 1024);
+  });
+
+  test("配了思考预算：请求上限 = 正文额度 + 思考额度", async () => {
+    const client = new FakeClient(["好的"]);
+    await router(client, withBudget(3000)).call("execution_decision", { system: "", parts: [] });
+    assert.equal(client.requests[0]!.maxTokens, 4024);
+  });
+
+  test("截断重试在总额上翻倍，且仍受上限约束", async () => {
+    const truncated = { text: "", error: "输出被截断（maxTokens=1024 不够，可能被思考过程用完），请调大该角色的 maxTokens", tokens: { input: 1, output: 1 }, cost: 0 };
+    const client = new FakeClient([truncated, "好的"]);
+    await router(client, withBudget(3000)).call("execution_decision", { system: "", parts: [] });
+    assert.deepEqual(client.requests.map((r) => r.maxTokens), [4024, 8048]);
+    const huge = new FakeClient([truncated, "好的"]);
+    await router(huge, withBudget(15000)).call("execution_decision", { system: "", parts: [] });
+    assert.equal(huge.requests[1]!.maxTokens, 16384, "翻倍后封顶");
+  });
+
+  test("调用方显式给的 maxTokens 也加上思考额度", async () => {
+    const client = new FakeClient(["好的"]);
+    await router(client, withBudget(500)).call("execution_decision", { system: "", parts: [], maxTokens: 200 });
+    assert.equal(client.requests[0]!.maxTokens, 700);
+  });
+
+  test("思考预算必须是非负整数", () => {
+    assert.throws(() => withBudget(-1), /thinkingBudget/);
+    assert.throws(() => withBudget(1.5), /thinkingBudget/);
+  });
+});
+
+describe("模型额度耗尽单独归因", () => {
+  const poolEmpty = (error: string) => ({ text: "", error, tokens: { input: 0, output: 0 }, cost: 0 });
+
+  test("额度类报错标记 quotaExhausted，且不重试", async () => {
+    for (const msg of ["400 租户积分池余额不足，调用已暂停（pool_empty）", "insufficient_quota: You exceeded your current quota", "402 Payment Required", "账户欠费，请充值", "422 Budget has been exceeded! Key=leiqiang Current cost: 473.5, Max budget: 472.6"]) {
+      const client = new FakeClient([poolEmpty(msg), "不该被用到"]);
+      const r = await router(client).call("execution_decision", { system: "", parts: [] });
+      assert.equal(r.ok, false, msg);
+      assert.equal(r.quotaExhausted, true, msg);
+      assert.equal(client.requests.length, 1, "额度没了，重试只是空耗");
+    }
+  });
+
+  test("普通失败与限流不算额度耗尽", async () => {
+    for (const msg of ["500 Internal Server Error", "429 Too Many Requests", "连接被重置"]) {
+      const client = new FakeClient([poolEmpty(msg)]);
+      const r = await router(client).call("execution_decision", { system: "", parts: [] });
+      assert.notEqual(r.quotaExhausted, true, msg);
+    }
+  });
+});
+
+describe("输出截断重试（P1-8）", () => {
+  const truncated = { text: "", error: "输出被截断（maxTokens=1024 不够，可能被思考过程用完），请调大该角色的 maxTokens", tokens: { input: 10, output: 5 }, cost: 0 };
+
+  test("截断一次后成功：上限翻倍重试，响应标记 retried", async () => {
+    const client = new FakeClient([truncated, "好的"]);
+    const r = await router(client).call("execution_decision", { system: "", parts: [{ type: "text", text: "t" }] });
+    assert.equal(client.requests.length, 2);
+    assert.equal(client.requests[0]!.maxTokens, 1024);
+    assert.equal(client.requests[1]!.maxTokens, 2048, "重试时把上限翻倍");
+    assert.deepEqual([r.ok, r.retried], [true, true]);
+  });
+
+  test("连续两次截断：只重试一次，如实失败", async () => {
+    const client = new FakeClient([truncated, truncated]);
+    const r = await router(client).call("execution_decision", { system: "", parts: [] });
+    assert.equal(client.requests.length, 2, "不会无限重试");
+    assert.equal(r.ok, false);
+    assert.match(r.error ?? "", /截断/);
+  });
+
+  test("超时不重试（那是另一类故障，重试只会更慢）", async () => {
+    const client = new FakeClient(["hang"]);
+    const r = await router(client).call("execution_decision", { system: "", parts: [] });
+    assert.equal(client.requests.length, 1);
+    assert.equal(r.timedOut, true);
+  });
+});

@@ -4,7 +4,7 @@
 # Do it in the commit the tag points at, so that a checkout of the tag says what the build is called (CI takes the
 # version from the tag name; everything built from a branch reads it from these files). Release steps: doc/RELEASE.md.
 #
-# Changes: Cargo.toml ([workspace.package], which every crate inherits), package.json, agent/package.json,
+# Changes: Cargo.toml ([workspace.package], which every crate inherits), package.json, agent/package.json, engine/package.json,
 # src-tauri/tauri.conf.json, mobile/src-tauri/tauri.conf.json, and the workspace crates' own entries in Cargo.lock
 # (no dependency moves). It does not commit.
 set -e
@@ -25,7 +25,7 @@ const stamp = (file, re) => {
   fs.writeFileSync(file, text.replace(re, (_, head, tail) => head + v + tail));
 };
 // The first "version" in these is the app'"'"'s own.
-for (const f of ["package.json", "agent/package.json", "src-tauri/tauri.conf.json", "mobile/src-tauri/tauri.conf.json"]) {
+for (const f of ["package.json", "agent/package.json", "engine/package.json", "src-tauri/tauri.conf.json", "mobile/src-tauri/tauri.conf.json"]) {
   stamp(f, /("version"\s*:\s*")[^"]*(")/);
 }
 stamp("Cargo.toml", /(\[workspace\.package\][^\[]*?\nversion\s*=\s*")[^"]*(")/);
@@ -34,5 +34,5 @@ stamp("Cargo.toml", /(\[workspace\.package\][^\[]*?\nversion\s*=\s*")[^"]*(")/);
 # Cargo.lock holds the workspace crates' versions too; this moves those and nothing else.
 cargo update --workspace --offline >/dev/null 2>&1 || cargo update --workspace
 
-git --no-pager diff --stat -- Cargo.toml Cargo.lock package.json agent/package.json src-tauri/tauri.conf.json mobile/src-tauri/tauri.conf.json
+git --no-pager diff --stat -- Cargo.toml Cargo.lock package.json agent/package.json engine/package.json src-tauri/tauri.conf.json mobile/src-tauri/tauri.conf.json
 echo "version is now $V"

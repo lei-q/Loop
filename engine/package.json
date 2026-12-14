@@ -1,0 +1,23 @@
+{
+  "name": "@echo-hand/engine",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.12.4",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p .",
+    "probe": "node scripts/probe.ts",
+    "judge-regression": "node scripts/judge-regression.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@mariozechner/pi-ai": "^0.73.1",
+    "@opentelemetry/api": "^1.10.0"
+  }
+}

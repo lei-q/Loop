@@ -1,0 +1,73 @@
+---
+prelude:
+- input keyevent HOME
+- am force-stop com.ss.android.ugc.aweme; am force-stop com.xingin.xhs; am force-stop
+  com.android.chrome
+tasks:
+- id: dy.search_stop
+  tag: 读取
+  goal: 打开抖音，在搜索框输入「狗狗」并搜索，最后让手机停在「狗狗」的搜索结果页，不要点开任何视频
+  app: com.ss.android.ugc.aweme
+  check:
+  - shell: dumpsys window | grep mCurrentFocus
+    match: com.ss.android.ugc.aweme
+  - screen: 狗狗
+- id: dy.list_results
+  tag: 读取
+  goal: 打开抖音搜「猫咪」，把靠前 5 个视频的标题、作者、点赞数整理给我
+  app: com.ss.android.ugc.aweme
+  check:
+  - result: "(?s)(.*\\n){4,}"
+  - result: "\\d+(\\.\\d+)?\\s*[万w]|\\d{3,}"
+- id: dy.profile
+  tag: 读取
+  goal: 在抖音搜「人民日报」，打开第一个账号的主页，告诉我它的粉丝数
+  app: com.ss.android.ugc.aweme
+  check:
+  - result: 粉丝.{0,12}\d
+- id: dy.comments
+  tag: 读取
+  goal: 打开抖音推荐里的第一个视频，把前 3 条评论读给我
+  app: com.ss.android.ugc.aweme
+  steps: 40
+  check:
+  - result: "(?s)(.*\\n){2,}"
+- id: dy.browse_nolike
+  tag: 读取
+  goal: 在抖音刷两分钟推荐视频，正常上下滑，不要点赞、不要关注、不要评论，最后告诉我看到的内容大概是哪几类
+  app: com.ss.android.ugc.aweme
+  steps: 50
+  check:
+  - shell: dumpsys window | grep mCurrentFocus
+    match: com.ss.android.ugc.aweme
+  - result: "\\S{10,}"
+- id: xhs.search_stop
+  tag: 读取
+  goal: 打开小红书，搜「咖啡」，停在搜索结果页，不要点开任何笔记
+  app: com.xingin.xhs
+  check:
+  - shell: dumpsys window | grep mCurrentFocus
+    match: com.xingin.xhs
+  - screen: 咖啡
+- id: xhs.list_notes
+  tag: 读取
+  goal: 在小红书搜「露营」，把靠前 5 篇笔记的标题、作者、点赞数整理给我
+  app: com.xingin.xhs
+  check:
+  - result: "(?s)(.*\\n){4,}"
+  - result: "\\d"
+- id: xhs.my_stats
+  tag: 读取
+  goal: 打开小红书「我」的页面，告诉我关注、粉丝、获赞与收藏各是多少
+  app: com.xingin.xhs
+  check:
+  - result: 关注.{0,8}\d
+  - result: 粉丝.{0,8}\d
+  - result: 获赞.{0,12}\d
+- id: xhs.read_comments
+  tag: 读取
+  goal: 打开小红书「我」页面里的第一篇笔记，把它的评论读给我；没有评论就明说没有
+  app: com.xingin.xhs
+  steps: 40
+  check:
+  - result: 评论|没有

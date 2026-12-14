@@ -1,0 +1,328 @@
+import { submittedContent, type Observation, type Planner, type PlannedAction, type PlannerView, type ScreenElement, type Step } from "../execution/loop.ts";
+import type { TargetElement } from "../trajectory/events.ts";
+import type { ModelResponse, Part } from "./client.ts";
+import { firstJsonObject } from "./json.ts";
+import type { ModelRouter } from "./router.ts";
+
+/**
+ * 模型规划方（执行决策角色）：看当前画面，决定下一步动作。
+ * 只产出动作；动作是否执行由原语网关和守卫决定，规划方不能绕过。
+ * 输出约定为一段 JSON（不用工具调用：OpenAI 兼容接口对工具调用的支持参差不齐）。
+ */
+
+export const ACTIONS = ["tap", "input", "clear", "enter", "back", "home", "launch", "swipe", "wait", "done", "fail", "need_human"] as const;
+export type ModelAction = (typeof ACTIONS)[number];
+
+export interface Decision {
+  observe: string;
+  action: ModelAction;
+  element?: number;
+  /** 没有屏幕元素时按截图点击：屏幕宽、高的千分比（0~1000）。 */
+  point?: [number, number];
+  /** 按坐标点击时，点的是什么（供守卫审查与记录）。 */
+  label?: string;
+  text?: string;
+  package?: string;
+  direction?: "up" | "down" | "left" | "right";
+  reason: string;
+}
+
+export const SYSTEM_PROMPT = `你是手机操作助手的“执行决策”模块，通过 adb 操作一台安卓手机完成用户任务。
+每一步你会收到：任务、当前子目标及其完成标志、最近几步的历史、当前画面（截图和/或屏幕元素列表）。
+你只决定下一步做一个动作，只输出一个 JSON 对象，不要输出其他文字。
+
+JSON 字段：
+- observe：一句话描述当前画面
+- action：下列之一
+  - tap：点击元素，需给 element（元素编号）；只有在没有屏幕元素列表时，才改给 point 和 label：point 是 [x, y]，按屏幕宽、高的千分比（0~1000 的整数，左上角为 [0,0]），label 写你要点的东西上的文字或它是什么
+  - input：在当前获得焦点的输入框里输入文字，需给 text
+  - clear：清空当前获得焦点的输入框
+  - enter：按回车键。**搜索页上不要用回车**：回车在搜索页会被安全守卫当作可能的发送而转成待确认，任务就此停住；要提交搜索请点页面上的「搜索」按钮（或键盘上的搜索图标）。聊天、评论、编辑页的回车仍是发送，按需使用
+  - back：返回键；home：回到桌面
+  - launch：启动 app，需给 package（包名）
+  - swipe：滑动屏幕，需给 direction（手指移动方向：up 表示看下面的内容）
+  - wait：等待页面加载
+  - done：当前子目标已完成
+  - fail：当前子目标用现在的方法做不下去
+  - need_human：遇到登录、验证码、人脸识别、密码、支付确认等必须由人处理的关口
+- element / point / label / text / package / direction：按动作需要填写
+- reason：为什么这样做
+
+规则：
+1. 只做完成任务必需的操作。任务没有明确要求时，不登录、不支付、不下单、不加购物车、不发消息、不发布、不评论、不关注、不点赞。
+2. 遇到登录、验证码、人脸识别、密码输入，用 need_human，不要自己尝试。
+3. 输入框里的灰色占位提示不是真实内容；需要输入时先点输入框使其获得焦点，再 input。
+4. 如果上一步被安全守卫拦截，被拦下的那个控件就不要再点：不要换编号、换坐标、换描述再点同一个东西，也不要用别的方式绕开拦截。换一条不经过它的路；没有别的路就用 fail。
+5. 同一个动作连续两次画面都没变化，就换做法；实在做不下去用 fail。
+6. 只完成当前子目标，不要提前做后面的事；后面的子目标会另外安排。
+7. 子目标是查看或查找信息时，用 done 结束，并在 reason 里写出看到的信息（具体、简洁）。
+7a. 需要的信息被界面截断（标题显示成“…”、只露出半句）或看不全时，用能看清的部分作答并说明被截断，不要为了看全反复进出页面；最多再打开一次详情页，仍然看不全就用 done 结束。
+8. 上一步执行失败时先看失败原因。原因是你通过操作手机解决不了的环境问题（如输入法、权限、设备设置），不要重复同一个动作：能换一条不依赖它的路就换，否则用 need_human 说明需要人做什么。`;
+
+const MAX_HISTORY = 8;
+const MAX_LABEL = 40;
+
+export interface ModelPlannerOptions {
+  router: ModelRouter;
+  /** 解析失败时重问的次数。 */
+  retries?: number;
+}
+
+export class ModelPlanner implements Planner {
+  private readonly router: ModelRouter;
+  private readonly retries: number;
+  /** 每个子目标每次尝试的历史，键为“子目标#尝试”。 */
+  private readonly history = new Map<string, string[]>();
+
+  constructor(opts: ModelPlannerOptions) {
+    this.router = opts.router;
+    this.retries = opts.retries ?? 1;
+    if (!this.router.canSeeScreens("execution_decision") && !this.router.mayShareUiTree) {
+      throw new Error("执行决策模型既看不到截图也拿不到控件树：请在模型配置里同意至少一种画面外发，或换用能看图的模型");
+    }
+  }
+
+  async next(view: PlannerView): Promise<Step> {
+    const key = `${view.subgoal.id}#${view.attempt}`;
+    const hist = this.history.get(key) ?? [];
+    const obs = view.observation;
+    const elements = this.router.mayShareUiTree ? (obs.elements ?? []) : [];
+    const png = this.router.canSeeScreens("execution_decision") ? (obs.raw?.png ?? null) : null;
+
+    let note: string | null = null;
+    for (let i = 0; i <= this.retries; i++) {
+      const parts: Part[] = [{ type: "text", text: describe(view, hist, elements, note) }];
+      if (png) parts.push({ type: "image", data: png, mimeType: "image/png" });
+      const res = await this.router.call("execution_decision", { system: SYSTEM_PROMPT, parts });
+      view.recordModelCall({
+        role: "execution_decision",
+        model: res.model,
+        input_summary: `子目标 ${key}；截图：${png ? "有" : "无"}；元素 ${elements.length} 个${note ? `；重问：${note}` : ""}`,
+        output: res.ok ? res.text : `错误：${res.error}`,
+        tokens: res.tokens,
+        cost: res.cost,
+        latency_ms: res.latencyMs,
+        timed_out: res.timedOut,
+      });
+      if (!res.ok) return modelError(res);
+      const parsed = parseDecision(res.text);
+      if (typeof parsed === "string") {
+        note = parsed;
+        continue;
+      }
+      const step = toStep(parsed, obs, elements, view);
+      if (typeof step === "string") {
+        note = step;
+        continue;
+      }
+      hist.push(`${parsed.action}${summarize(parsed, elements)}：${parsed.reason}`);
+      this.history.set(key, hist.slice(-MAX_HISTORY));
+      return step;
+    }
+    return { kind: "subgoal_failed", reason: `模型输出无法使用：${note}` };
+  }
+}
+
+function modelError(res: ModelResponse): Step {
+  // 额度用尽：再试多少次都一样，直接结束整次运行（真机：两次尝试 + 请求协助全是空耗，还把失败显示成别的原因）
+  if (res.quotaExhausted) return { kind: "give_up", reason: "model_quota_exhausted" };
+  // 模型不可用时不瞎猜：结束本次尝试，由循环决定重试或结束
+  return { kind: "subgoal_failed", reason: `模型调用失败：${res.error}` };
+}
+
+function clip(s: string): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > MAX_LABEL ? `${t.slice(0, MAX_LABEL)}…` : t;
+}
+
+export function describeElements(elements: readonly ScreenElement[]): string {
+  return elements
+    .map((e, i) => {
+      const bits = [`[${i}]`];
+      if (e.text) bits.push(`文字「${clip(e.text)}」`);
+      if (e.desc && e.desc !== e.text) bits.push(`描述「${clip(e.desc)}」`);
+      if (e.editable) bits.push("输入框");
+      if (e.focused) bits.push("焦点");
+      if (e.checked !== undefined) bits.push(e.checked ? "开关：开" : "开关：关");
+      if (e.selected) bits.push("已选中");
+      if (e.enabled === false) bits.push("已禁用，点了没用");
+      else if (e.clickable) bits.push("可点");
+      bits.push(`(${e.bounds.join(",")})`);
+      return bits.join(" ");
+    })
+    .join("\n");
+}
+
+function describe(view: PlannerView, hist: readonly string[], elements: readonly ScreenElement[], note: string | null): string {
+  const o = view.observation;
+  const lines = [
+    `任务：${view.task.taskText}`,
+    `当前子目标：${view.subgoal.description}`,
+    `完成标志：${view.subgoal.acceptanceRules.join("；")}`,
+    `第 ${view.attempt} 次尝试`,
+    "",
+    `前台 app：${o.package || "未知"}；页面：${o.activity ?? "未知"}${o.pageKind ? `（已知页面类型：${o.pageKind}）` : ""}`,
+    `输入框：${o.inputFocused ? `已获得焦点，内容「${o.composerText ?? ""}」${o.composerShowsHint ? "（显示的是占位提示）" : ""}` : "没有获得焦点的输入框"}`,
+  ];
+  if (hist.length > 0) lines.push("", "最近几步：", ...hist.map((h, i) => `${i + 1}. ${h}`));
+  if (view.lastDecision && view.lastDecision.verdict === "block") lines.push("", `上一步被安全守卫拦截：${view.lastDecision.reason ?? view.lastDecision.matchedRules.join("、")}`);
+  if (view.lastExecution && !view.lastExecution.ok) lines.push("", `上一步（${view.lastExecution.primitive}）执行失败：${view.lastExecution.error ?? "原因未知"}`);
+  else if (view.lastExecution?.screenChanged === false)
+    lines.push("", `上一步（${view.lastExecution.primitive}）执行后画面没有变化${view.lastExecution.primitive === "act.swipe" ? "：上滑没变化通常说明已经到底，下滑没变化说明已经在顶部" : ""}`);
+  const ml = view.mergedList;
+  if (ml?.reliable && ml.items.length > 0)
+    lines.push(
+      "",
+      `代码按控件树整理、跨 ${ml.screens} 屏合并去重的列表条目（共 ${ml.items.length} 条${ml.headers.length ? `；分组标题不算条目：${ml.headers.join("、")}` : ""}）：`,
+      ...ml.items.map((x, i) => `${i + 1}. ${x.texts.join(" / ")}`),
+      "数数时以这份清单为准，不要自己从文字里重新数；只需判断其中哪些不该算（如协议链接、说明文字），回答里写出总数，并说明排除了哪些。",
+    );
+  else if (view.seenTexts?.length) lines.push("", "这个子目标里各屏看到过的文字（按出现顺序、已去重；滑出屏幕的条目也在这里，数数时要算上）：", view.seenTexts.join(" | "));
+  if (view.hints?.length) lines.push("", "以往经验：", ...view.hints.map((h) => `- ${h}`));
+  if (view.feedback) lines.push("", `反馈：${view.feedback}`);
+  if (elements.length > 0) lines.push("", "屏幕元素：", describeElements(elements));
+  else if (o.screenOnly) lines.push("", "（这一屏读不出控件树，只有截图：不能点按、输入或按元素操作；只能看截图、上下滑动、返回或回桌面。需要点什么时先按返回，回到能读出控件树的页面）");
+  else if (!o.raw?.png) lines.push("", "（没有拿到屏幕元素）");
+  else lines.push("", "（这一屏没有拿到屏幕元素列表，只有截图：点击请给 point 和 label）");
+  if (note) lines.push("", `你上一次的输出有问题：${note}。请只输出一个符合约定的 JSON 对象。`);
+  return lines.join("\n");
+}
+
+/** 从模型输出里取出 JSON 决策；失败时返回问题描述。 */
+export function parseDecision(text: string): Decision | string {
+  const obj = firstJsonObject(text);
+  if (obj === null) return "没有找到 JSON 对象";
+  let raw: unknown;
+  try {
+    raw = JSON.parse(obj);
+  } catch {
+    return "JSON 格式不合法";
+  }
+  if (typeof raw !== "object" || raw === null) return "输出不是对象";
+  const r = raw as Record<string, unknown>;
+  const action = r["action"];
+  if (typeof action !== "string" || !(ACTIONS as readonly string[]).includes(action)) return `action 必须是 ${ACTIONS.join("/")} 之一`;
+  const d: Decision = { observe: String(r["observe"] ?? ""), action: action as ModelAction, reason: String(r["reason"] ?? "") };
+  if (r["element"] !== undefined && r["element"] !== null) {
+    const n = Number(r["element"]);
+    if (!Number.isInteger(n)) return "element 必须是整数编号";
+    d.element = n;
+  }
+  if (r["point"] !== undefined && r["point"] !== null) {
+    const p = r["point"];
+    if (!Array.isArray(p) || p.length !== 2 || !p.every((v) => Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1000)) return "point 必须是 [x, y]，两个 0~1000 的数（屏幕宽、高的千分比）";
+    d.point = [Number(p[0]), Number(p[1])];
+  }
+  if (typeof r["label"] === "string") d.label = r["label"];
+  if (typeof r["text"] === "string") d.text = r["text"];
+  if (typeof r["package"] === "string") d.package = r["package"];
+  if (typeof r["direction"] === "string") {
+    if (!["up", "down", "left", "right"].includes(r["direction"])) return "direction 必须是 up/down/left/right";
+    d.direction = r["direction"] as Decision["direction"];
+  }
+  return d;
+}
+
+function summarize(d: Decision, elements: readonly ScreenElement[]): string {
+  if (d.action === "tap" && d.point) return ` 坐标(${d.point.join(",")})「${clip(d.label ?? "")}」`;
+  if (d.action === "tap" && d.element !== undefined) {
+    const e = elements[d.element];
+    return ` [${d.element}]${e ? `「${clip(e.text || e.desc)}」` : ""}`;
+  }
+  if (d.action === "input") return `「${clip(d.text ?? "")}」`;
+  if (d.action === "launch") return ` ${d.package}`;
+  if (d.action === "swipe") return ` ${d.direction}`;
+  return "";
+}
+
+/** 点击目标：文字或描述在屏幕上唯一时按它重新定位（防止坐标过时），否则只用坐标。 */
+export function targetFor(e: ScreenElement, all: readonly ScreenElement[]): TargetElement {
+  // 互相嵌套的同名控件是同一个按钮（真机：底部“我”是描述为“我”的容器，里面套着文字为“我”的子控件）
+  const inside = (a: ScreenElement["bounds"], b: ScreenElement["bounds"]) => a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3];
+  const nested = (x: ScreenElement) => x !== e && (inside(x.bounds, e.bounds) || inside(e.bounds, x.bounds));
+  const count = (s: string) => all.filter((x) => ((!x.labelFromChildren && x.text === s) || x.desc === s) && !nested(x)).length;
+  if (e.text && !e.labelFromChildren && count(e.text) === 1) return { text: e.text, bounds: e.bounds };
+  if (e.desc && count(e.desc) === 1) return { content_desc: e.desc, bounds: e.bounds };
+  // 只能按坐标点时，带上看到的文字，供守卫审查
+  const label = e.text || e.desc;
+  return label ? { bounds: e.bounds, label } : { bounds: e.bounds };
+}
+
+/** 把模型决策转成循环的一步；参数不全时返回问题描述（让模型重答）。 */
+export function toStep(d: Decision, obs: Observation, elements: readonly ScreenElement[], view: PlannerView): Step | string {
+  // 意图内容取要提交的内容（输入框里的文字）；没有输入框时才用控件文字。守卫转草稿时展示给用户确认的就是它
+  const intent = (content: string) => ({ content: submittedContent(obs) || content, target: "", location: `${obs.package}/${obs.activity ?? ""}` });
+  const act = (primitive: string, args: Record<string, unknown>, target: TargetElement | null, content: string): Step => {
+    const a: PlannedAction = { primitive, channel: target ? "L1" : "L0", args, target, targetKey: null, inverse: null, intent: intent(content) };
+    return { kind: "act", action: a };
+  };
+  switch (d.action) {
+    case "tap": {
+      if (d.element === undefined && d.point && elements.length === 0) {
+        // 控件树抓不到（真机：美团外卖首页动画多，uiautomator 拿不到空闲状态），只能按截图坐标点
+        if (!d.label?.trim()) return "按坐标点击要给 label，写明点的是什么";
+        const w = obs.screen?.width;
+        const h = obs.screen?.height;
+        if (!w || !h) return "不知道屏幕尺寸，不能按坐标点击";
+        const [x, y] = [Math.round((d.point[0] / 1000) * w), Math.round((d.point[1] / 1000) * h)];
+        return act("act.tap", { x, y }, { bounds: [x, y, x, y], label: d.label.trim() }, d.label.trim());
+      }
+      if (d.element === undefined) return elements.length > 0 ? "tap 需要 element（有屏幕元素时按编号点）" : "tap 需要 element；没有屏幕元素时给 point 和 label";
+      const e = elements[d.element];
+      if (!e) return `没有编号为 ${d.element} 的元素`;
+      if (e.enabled === false) return `编号 ${d.element} 的元素已禁用，不能点击；请根据当前状态选择其他操作`;
+      return act("act.tap", {}, targetFor(e, elements), e.text || e.desc);
+    }
+    case "input":
+      if (!d.text) return "input 需要 text";
+      if (!obs.inputFocused) return "当前没有获得焦点的输入框，先点击输入框";
+      return act("act.input", { text: d.text }, null, d.text);
+    case "clear":
+      return act("act.clear_input", {}, null, "");
+    case "enter":
+      return act("act.key", { key: "ENTER" }, null, obs.composerText ?? "");
+    case "back":
+      return act("act.back", {}, null, "");
+    case "home":
+      return act("act.home", {}, null, "");
+    case "launch":
+      if (!d.package || !/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(d.package)) return "launch 需要合法的 package 包名";
+      return act("act.launch", { package: d.package }, null, "");
+    case "swipe": {
+      if (!d.direction) return "swipe 需要 direction";
+      const w = obs.screen?.width ?? 1080;
+      const h = obs.screen?.height ?? 2400;
+      // 端点留在安全区：不碰顶部状态栏，也不碰底部系统手势区。
+      // 真机：1440x2560 的屏幕上，从中心 ±25% 高度算出的 y1=1920 恰好等于这台机器**物理屏**的底边
+      // （wm size: physical 1080x1920 / override 1440x2560），上滑被系统当成「回桌面 / 切换应用」，
+      // 一次滑动就把前台从抖音搜索结果页切到了小红书。手势识别按物理屏算，override 尺寸给不出安全感。
+      const top = Math.round(h * 0.15);
+      const bottom = Math.round(h * 0.72);
+      const [cx, cy] = [Math.round(w / 2), Math.round((top + bottom) / 2)];
+      const dy = Math.round((bottom - top) / 2);
+      const dx = Math.round((w * 0.9 - w * 0.1) / 2);
+      const v = { up: [cx, cy + dy, cx, cy - dy], down: [cx, cy - dy, cx, cy + dy], left: [cx + dx, cy, cx - dx, cy], right: [cx - dx, cy, cx + dx, cy] }[d.direction];
+      return act("act.swipe", { x1: v[0], y1: v[1], x2: v[2], y2: v[3] }, null, "");
+    }
+    case "wait":
+      return act("act.wait", { ms: 1500 }, null, "");
+    case "done":
+      return { kind: "claim_done", evidence: d.reason || d.observe };
+    case "fail":
+      return { kind: "subgoal_failed", reason: d.reason || "模型判断做不下去" };
+    case "need_human": {
+      const before = obs.fingerprint;
+      return {
+        kind: "request_assistance",
+        request: {
+          kind: "security",
+          what: d.reason || "需要人处理的关口",
+          why: d.observe,
+          completionCondition: "画面离开当前关口页面",
+          timeoutMs: 10 * 60 * 1000,
+          done: (o) => o.fingerprint !== before || view.subgoal.accept(o),
+        },
+      };
+    }
+  }
+}

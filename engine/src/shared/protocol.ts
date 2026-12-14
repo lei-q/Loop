@@ -1,0 +1,308 @@
+/**
+ * 引擎 ↔ 宿主协议 schema（契约 §1–§3、P2-0）。
+ *
+ * 只做「形状校验」：必填字段在不在、类型对不对、取值在不在枚举里。
+ * **未知字段一律忽略**——契约 §3.2 要求前向兼容，宿主加字段不能把引擎搞崩。
+ * 跨字段规则（例如 blocked 与 error 不能同时出现）写成 check 函数。
+ */
+
+export const PROTOCOL_VERSION = "1" as const;
+
+export type Type =
+  | { kind: "string"; enum?: readonly string[] }
+  | { kind: "number" }
+  | { kind: "boolean" }
+  | { kind: "null" }
+  | { kind: "array"; items: Type }
+  | { kind: "object"; fields: Fields }
+  | { kind: "union"; of: readonly Type[] }
+  | { kind: "any" };
+
+export interface Fields {
+  [name: string]: { type: Type; optional?: boolean };
+}
+
+export interface MessageSchema {
+  /** 协议里的方法名或事件名。 */
+  name: string;
+  /** 谁发、发给谁；写进文档，也便于测试分组。 */
+  direction: "host->engine" | "engine->host";
+  fields: Fields;
+  /** 跨字段规则：返回错误描述，null 表示通过。 */
+  check?: (value: Record<string, unknown>) => string | null;
+}
+
+export type Validation = { ok: true } | { ok: false; errors: string[] };
+
+const S = (enumValues?: readonly string[]): Type => (enumValues ? { kind: "string", enum: enumValues } : { kind: "string" });
+const N: Type = { kind: "number" };
+const B: Type = { kind: "boolean" };
+const NULL: Type = { kind: "null" };
+const ANY: Type = { kind: "any" };
+const arr = (items: Type): Type => ({ kind: "array", items });
+const obj = (fields: Fields): Type => ({ kind: "object", fields });
+const nullable = (of: Type): Type => ({ kind: "union", of: [of, NULL] });
+
+function checkType(type: Type, value: unknown, path: string, errors: string[]): void {
+  switch (type.kind) {
+    case "any":
+      return;
+    case "null":
+      if (value !== null) errors.push(`${path}: 应为 null`);
+      return;
+    case "string":
+      if (typeof value !== "string") return void errors.push(`${path}: 应为字符串`);
+      if (type.enum && !type.enum.includes(value)) errors.push(`${path}: 取值不在允许范围（${type.enum.join("|")}），实际 ${value}`);
+      return;
+    case "number":
+      if (typeof value !== "number" || !Number.isFinite(value)) errors.push(`${path}: 应为数字`);
+      return;
+    case "boolean":
+      if (typeof value !== "boolean") errors.push(`${path}: 应为布尔值`);
+      return;
+    case "array":
+      if (!Array.isArray(value)) return void errors.push(`${path}: 应为数组`);
+      value.forEach((v, i) => checkType(type.items, v, `${path}[${i}]`, errors));
+      return;
+    case "union":
+      for (const of of type.of) {
+        const local: string[] = [];
+        checkType(of, value, path, local);
+        if (local.length === 0) return;
+      }
+      errors.push(`${path}: 不符合联合类型中的任何一种`);
+      return;
+    case "object":
+      checkFields(type.fields, value, path, errors);
+      return;
+  }
+}
+
+function checkFields(fields: Fields, value: unknown, path: string, errors: string[]): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    errors.push(`${path}: 应为对象`);
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  for (const [name, spec] of Object.entries(fields)) {
+    const here = path === "" ? name : `${path}.${name}`;
+    if (!(name in record)) {
+      if (!spec.optional) errors.push(`${here}: 缺少必填字段`);
+      continue;
+    }
+    checkType(spec.type, record[name], here, errors);
+  }
+  // 其余字段一律忽略：前向兼容（契约 §3.2）
+}
+
+/** 校验一条消息。未知字段不报错。 */
+export function validate(schema: MessageSchema, value: unknown): Validation {
+  const errors: string[] = [];
+  checkFields(schema.fields, value, "", errors);
+  if (errors.length === 0 && schema.check) {
+    const problem = schema.check(value as Record<string, unknown>);
+    if (problem) errors.push(problem);
+  }
+  return errors.length === 0 ? { ok: true } : { ok: false, errors };
+}
+
+// ---------------------------------------------------------------------------
+// 消息定义（契约 §1–§3）
+// ---------------------------------------------------------------------------
+
+const SCOPE: Type = obj({
+  kind: { type: S(["account", "user"]) },
+  account_id: { type: S(), optional: true },
+});
+
+/** 宿主 → 引擎：握手与运行请求。 */
+export const HOST_TO_ENGINE: readonly MessageSchema[] = [
+  {
+    name: "engine.hello",
+    direction: "host->engine",
+    fields: {
+      protocolVersion: { type: S([PROTOCOL_VERSION]) },
+      hostVersion: { type: S() },
+      deviceIds: { type: arr(S()) },
+      primitiveManifest: { type: arr(S()) },
+      safetyFloor: {
+        type: obj({
+          commitWords: { type: arr(S()) },
+          humanOnlyKinds: { type: arr(S()) },
+          taintedPolicy: { type: B },
+        }),
+      },
+      modelRoutes: { type: ANY },
+      dataDir: { type: S() },
+    },
+  },
+  {
+    name: "run.start",
+    direction: "host->engine",
+    fields: {
+      runId: { type: S() },
+      deviceId: { type: S() },
+      accountId: { type: S(), optional: true },
+      scope: { type: SCOPE },
+      taskText: { type: S() },
+      brief: { type: ANY, optional: true },
+      allow: { type: arr(S()) },
+      origin: { type: S(["chat", "card", "job", "revalidation", "shadow"]) },
+      budget: {
+        type: obj({ maxSteps: { type: N, optional: true }, maxCostCny: { type: N, optional: true }, maxMinutes: { type: N, optional: true } }),
+      },
+      playbookId: { type: nullable(S()), optional: true },
+      pendingActionId: { type: nullable(S()), optional: true },
+      demonstrationRunId: { type: nullable(S()), optional: true },
+    },
+  },
+  { name: "run.stop", direction: "host->engine", fields: { runId: { type: S() }, reason: { type: S() } } },
+  { name: "run.resume", direction: "host->engine", fields: { runId: { type: S() } } },
+  { name: "pending.confirm", direction: "host->engine", fields: { pendingActionId: { type: S() }, editedText: { type: S(), optional: true } } },
+  { name: "pending.reject", direction: "host->engine", fields: { pendingActionId: { type: S() } } },
+  {
+    name: "assistance.answer",
+    direction: "host->engine",
+    fields: { runId: { type: S() }, answer: { type: S() } },
+  },
+  {
+    // 宿主在空闲窗口来问：现在有哪些流程该重验（契约 §4.2、v1.2）
+    name: "knowledge.revalidation_queue",
+    direction: "host->engine",
+    fields: { limit: { type: N, optional: true }, staleDays: { type: N, optional: true } },
+  },
+];
+
+/** 引擎 → 宿主：握手应答、设备原语请求与结果、运行事件。 */
+export const ENGINE_TO_HOST: readonly MessageSchema[] = [
+  {
+    name: "engine.hello.reply",
+    direction: "engine->host",
+    fields: { kernelVersion: { type: S() }, capabilities: { type: arr(S()) }, schemaVersion: { type: N } },
+  },
+  {
+    name: "device.observe",
+    direction: "engine->host",
+    fields: { deviceId: { type: S() }, mode: { type: S(["both", "tree", "screen"]) }, settleMs: { type: N, optional: true }, maxWidth: { type: N, optional: true } },
+  },
+  {
+    name: "device.observe.result",
+    direction: "host->engine",
+    fields: {
+      at: { type: S() },
+      package: { type: S() },
+      activity: { type: S() },
+      treeXml: { type: nullable(S()) },
+      treeError: { type: nullable(S()) },
+      pngB64: { type: nullable(S()) },
+      screenError: { type: nullable(S()) },
+      screen: { type: obj({ width: { type: N }, height: { type: N } }) },
+      // 设备环境条件（如 input_method），引擎据此自动检测人是否已处理完关口（v1.1 补）
+      environment: { type: ANY, optional: true },
+      timings: { type: obj({ screencapMs: { type: N }, dumpMs: { type: N }, foregroundMs: { type: N }, totalMs: { type: N } }) },
+    },
+  },
+  {
+    name: "device.act",
+    direction: "engine->host",
+    fields: {
+      deviceId: { type: S() },
+      runId: { type: S() },
+      actionId: { type: S() },
+      action: {
+        type: obj({
+          kind: { type: S(["tap", "longPress", "swipe", "text", "key", "back", "home", "launch", "stop", "keyboard"]) },
+        }),
+      },
+    },
+  },
+  {
+    name: "device.act.result",
+    direction: "host->engine",
+    fields: {
+      ok: { type: B },
+      ms: { type: N, optional: true },
+      via: { type: S(["ime", "input", "paste"]), optional: true },
+      // 执行过程中值得记下的事（如自动切回输入法、清空改用逐字删除）：引擎写进轨迹，排障要用
+      notes: { type: arr(S()), optional: true },
+      error: { type: S(), optional: true },
+      gate: { type: obj({ id: { type: S() }, what: { type: S() }, why: { type: S() }, completionCondition: { type: S() } }), optional: true },
+      blocked: {
+        type: obj({ reason: { type: S(["commit_denied", "takeover", "human_only", "tainted"]) }, word: { type: S(), optional: true }, askId: { type: S(), optional: true } }),
+        optional: true,
+      },
+    },
+    // 契约 §2.2：blocked 与 error 严格分开——一个是底线拦截，一个是设备故障
+    check: (v) => (v["blocked"] !== undefined && v["error"] !== undefined ? "blocked 与 error 不能同时出现：一个是被底线拦下，一个是设备故障" : null),
+  },
+  {
+    name: "assistance.request",
+    direction: "engine->host",
+    fields: {
+      runId: { type: S() },
+      kind: { type: S(["security", "knowledge", "clarify"]) },
+      what: { type: S() },
+      why: { type: S() },
+      completionCondition: { type: S() },
+      timeoutS: { type: N },
+      notifyTargets: { type: arr(S()) },
+    },
+    // 业务澄清必须有明确的完成条件：不然人不知道该回答什么（D3）
+    check: (v) => (v["kind"] === "clarify" && String(v["completionCondition"] ?? "").trim() === "" ? "clarify 必须有完成条件：写明要人回答什么" : null),
+  },
+  {
+    name: "run.event",
+    direction: "engine->host",
+    fields: { runId: { type: S() }, event: { type: ANY } },
+  },
+  {
+    // 复验队列的应答（宿主在空闲窗口按它发起 run.start(origin:"revalidation")）
+    name: "knowledge.revalidation_queue.reply",
+    direction: "engine->host",
+    fields: {
+      jobs: {
+        type: arr(
+          obj({
+            playbookId: { type: S() },
+            taskText: { type: S() },
+            app: { type: S() },
+            reasons: { type: arr(S(["suspect", "stale"])) },
+            daysSinceSuccess: { type: nullable(N) },
+          }),
+        ),
+      },
+    },
+  },
+  {
+    name: "run.finished",
+    direction: "engine->host",
+    fields: {
+      runId: { type: S() },
+      outcome: { type: S(["success", "fail", "partial", "aborted"]) },
+      result: { type: S() },
+      selfReported: { type: S(["success", "fail", "unknown"]) },
+      lastSeen: { type: arr(S()) },
+      steps: { type: N },
+      cost: { type: N },
+      pendingActionId: { type: S(), optional: true },
+      prelimFailureTag: { type: nullable(S()), optional: true },
+    },
+  },
+];
+
+export const MESSAGES: readonly MessageSchema[] = [...HOST_TO_ENGINE, ...ENGINE_TO_HOST];
+
+export function message(name: string): MessageSchema | undefined {
+  return MESSAGES.find((m) => m.name === name);
+}
+
+/**
+ * 发消息前自检（契约 §1.1）：形状不对就当场抛错，不要发到线上再靠对端猜。
+ * 未知字段照旧忽略。
+ */
+export function assertMessage(name: string, payload: unknown): void {
+  const schema = message(name);
+  if (!schema) throw new Error(`契约里没有这条消息：${name}`);
+  const v = validate(schema, payload);
+  if (!v.ok) throw new Error(`${name} 不符合契约：${v.errors.join("；")}`);
+}

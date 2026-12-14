@@ -1,0 +1,13 @@
+# P3-1 配对预演：首页由人工复位，两边都不执行预置或清理脚本。
+# 与 echo-hand/eval/phone/tasks_cn.yaml 的 xhs.my_stats 保持相同任务和检查。
+prelude: []
+tasks:
+  - id: xhs.my_stats
+    tag: 读取
+    goal: 打开小红书「我」的页面，告诉我关注、粉丝、获赞与收藏各是多少
+    app: com.xingin.xhs
+    steps: 16
+    check:
+      - { result: "关注.{0,8}\\d" }
+      - { result: "粉丝.{0,8}\\d" }
+      - { result: "获赞.{0,12}\\d" }

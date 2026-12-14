@@ -1,0 +1,103 @@
+import type { EndpointConfig, RoleConfig } from "./config.ts";
+import type { ModelClient, ModelRequest, ModelResponse, ModelRole } from "./client.ts";
+import { QUOTA_EXHAUSTED } from "../shared/model-errors.ts";
+import { resolveRole, type ModelsConfig } from "./config.ts";
+
+export type ClientFactory = (endpoint: EndpointConfig, role: RoleConfig) => ModelClient;
+
+/**
+ * 角色路由：把一次调用按角色分派到用户配置的模型与 API Key。
+ * - 按数据外发同意与模型能力去掉截图：没同意或模型不能看图时不发截图；
+ * - 按角色超时；超时与服务商报错都返回 ok=false，不抛异常（守卫判定据此走“拿不准”分支）。
+ */
+export class ModelRouter {
+  private readonly clients = new Map<string, ModelClient>();
+  private readonly cfg: ModelsConfig;
+  private readonly factory: ClientFactory;
+  private readonly now: () => number;
+
+  constructor(cfg: ModelsConfig, factory: ClientFactory, now: () => number = Date.now) {
+    this.cfg = cfg;
+    this.factory = factory;
+    this.now = now;
+  }
+
+  /** 该角色配置的模型能否看截图（且用户同意发截图）。 */
+  canSeeScreens(role: ModelRole): boolean {
+    const r = resolveRole(this.cfg, role);
+    return !!r && r.role.vision && this.cfg.consent.screenshots;
+  }
+
+  /** 用户是否同意发控件树文字。 */
+  get mayShareUiTree(): boolean {
+    return this.cfg.consent.uiTree;
+  }
+
+  async call(role: ModelRole, req: ModelRequest): Promise<ModelResponse> {
+    const resolved = resolveRole(this.cfg, role);
+    if (!resolved) return fail("", `角色 ${role} 没有配置模型`, 0, false);
+    const { role: rc, endpoint } = resolved;
+    const parts = this.canSeeScreens(role) ? req.parts : req.parts.filter((p) => p.type !== "image");
+    const key = `${rc.endpoint}\u0000${rc.model}`;
+    let client = this.clients.get(key);
+    if (!client) {
+      client = this.factory(endpoint, rc);
+      this.clients.set(key, client);
+    }
+    // 正文额度 + 思考额度：思考也占输出上限，分开给才不会互相挤占
+    const base = (req.maxTokens ?? rc.maxTokens) + rc.thinkingBudget;
+    const first = await this.attempt(rc, endpoint, client, req, parts, base);
+    // 额度用尽：重试只是空耗，直接如实返回并标出来
+    if (!first.ok && !first.timedOut && QUOTA_EXHAUSTED.test(first.error ?? "")) return { ...first, quotaExhausted: true };
+    // 输出被截断：把上限翻倍重试一次（会「思考」的模型，思考也占 maxTokens）
+    if (!first.ok && !first.timedOut && TRUNCATED.test(first.error ?? "")) {
+      const bigger = Math.min(base * 2, MAX_TOKENS);
+      const second = await this.attempt(rc, endpoint, client, req, parts, bigger);
+      return { ...second, cost: first.cost + second.cost, latencyMs: first.latencyMs + second.latencyMs, retried: true };
+    }
+    return first;
+  }
+
+  private async attempt(
+    rc: RoleConfig,
+    endpoint: EndpointConfig,
+    client: ModelClient,
+    req: ModelRequest,
+    parts: ModelRequest["parts"],
+    maxTokens: number,
+  ): Promise<ModelResponse> {
+    const started = this.now();
+    const ac = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ac.abort();
+    }, rc.timeoutMs);
+    try {
+      const r = await Promise.race([
+        client.complete({ ...req, parts, maxTokens }, ac.signal),
+        new Promise<never>((_, reject) => ac.signal.addEventListener("abort", () => reject(new Error("timeout")), { once: true })),
+      ]);
+      const cost = r.cost || (rc.price ? (r.tokens.input * rc.price.input + r.tokens.output * rc.price.output) / 1e6 : 0);
+      return { ok: r.error === null, text: r.text, error: r.error, model: rc.model, tokens: r.tokens, cost, latencyMs: this.now() - started, timedOut: false };
+    } catch (e) {
+      return fail(rc.model, timedOut ? `超时（${rc.timeoutMs} ms）` : redact(String((e as Error)?.message ?? e), endpoint.apiKey), this.now() - started, timedOut);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/** 输出被截断的报错（pi 适配层给的措辞）。 */
+const TRUNCATED = /输出被截断/;
+/** 重试时的上限：翻倍但不无限涨，避免一次截断把花费放大太多。 */
+const MAX_TOKENS = 16_384;
+
+function fail(model: string, error: string, latencyMs: number, timedOut: boolean): ModelResponse {
+  return { ok: false, text: "", error, model, tokens: { input: 0, output: 0 }, cost: 0, latencyMs, timedOut };
+}
+
+/** 报错信息里万一带上了 API Key，替换掉。 */
+export function redact(s: string, apiKey: string): string {
+  return apiKey ? s.split(apiKey).join("***") : s;
+}

@@ -1,0 +1,771 @@
+/**
+ * 引擎进程的装配（契约 §0–§3）：把 loop 内核接到 JSON-RPC 上。
+ *
+ * 与 `scripts/run-task.ts` 的区别只有一处，但很关键：这里**进程内没有 adb**。
+ * 观察与执行都走 `device.observe` / `device.act` 请求，交给宿主；引擎只做解析、
+ * 决策、守卫与轨迹。这样宿主换掉、设备层换掉，引擎一个字都不用改。
+ *
+ * 这一层是给 M1 影子运行做靶子的：真宿主还不存在，先用假宿主把协议跑通。
+ */
+
+import { join } from "node:path";
+import type { Readable, Writable } from "node:stream";
+import type { Observation, Observer, Planner, TaskSpec } from "../../src/execution/loop.ts";
+import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
+import { criteriaFor } from "../../src/execution/completion-criteria.ts";
+import { newPendingActionId } from "../../src/execution/ids.ts";
+import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
+import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
+import { recoverRun } from "../../src/execution/recovery.ts";
+import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
+import { submissionTask } from "../../src/execution/submission.ts";
+import { Perception } from "../../src/device/perception.ts";
+import { PrimitiveManifest, type RuleBook } from "../../src/governance/aggregates.ts";
+import { PrimitiveGateway, type ExecResult, type Executor } from "../../src/governance/gateway.ts";
+import { GuardService } from "../../src/governance/guard.ts";
+import type { SignedConstitutionOptions } from "../../src/governance/constitution.ts";
+import { loadRuleBook } from "../../src/governance/leak.ts";
+import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts";
+import { KnowledgeStore } from "../../src/knowledge/store.ts";
+import { fillTemplate, templateOf } from "../../src/knowledge/playbook.ts";
+import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
+import { piClient } from "../../src/models/pi-client.ts";
+import { ModelPlanner } from "../../src/models/planner.ts";
+import { ModelRouter } from "../../src/models/router.ts";
+import { assertMessage } from "../../src/shared/protocol.ts";
+import { RpcEndpoint, RpcError } from "../../src/shared/rpc.ts";
+import type { AssistanceOutcome, HumanChannel } from "../../src/execution/assistance.ts";
+import { listScopes, readRun, TrajectoryWriter } from "../../src/trajectory/writer.ts";
+import type { Payloads, Scope } from "../../src/trajectory/events.ts";
+
+export interface HelloConfig {
+  protocolVersion: string;
+  hostVersion: string;
+  deviceIds: string[];
+  primitiveManifest: string[];
+  safetyFloor: { commitWords: string[]; humanOnlyKinds: string[]; taintedPolicy: boolean };
+  modelRoutes: unknown;
+  dataDir: string;
+}
+
+export interface RunStartRequest {
+  runId: string;
+  deviceId: string;
+  accountId?: string;
+  scope: Scope;
+  taskText: string;
+  allow: string[];
+  origin: "chat" | "card" | "job" | "revalidation" | "shadow";
+  budget: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
+  playbookId?: string | null;
+  pendingActionId?: string | null;
+  demonstrationRunId?: string | null;
+}
+
+export interface EngineHooks {
+  /** 测试用：替换规划方（不给就走 playbook / 模型）。 */
+  plannerFactory?(ctx: { task: TaskSpec; knowledge: KnowledgeStore; deviceId: string }): Planner | null;
+  /** 观察与动作请求的时限；与宿主侧的超时对齐。 */
+  rpcTimeoutMs?: number;
+  /** 本地装配配置，不从宿主握手消息读取。 */
+  constitution?: SignedConstitutionOptions;
+  /**
+   * 重试用尽后是否请人示范。影子运行（`origin: "shadow"`）不该打扰人，测试也不该挂在这里。
+   * 默认 true，与内核既有行为一致。
+   */
+  knowledgeHelp?: boolean;
+}
+
+interface ActiveRun {
+  runId: string;
+  abort: AbortController;
+}
+
+/** 一次运行需要的全部装配；run / resume / 提交共用，避免三处各搭一套。 */
+interface Prepared {
+  root: string;
+  writer: TrajectoryWriter;
+  /** 写轨迹 + 推给宿主的那层代理。 */
+  tee: TrajectoryWriter;
+  knowledge: KnowledgeStore;
+  rulebook: RuleBook;
+  observer: RpcObserver;
+  gateway: PrimitiveGateway;
+  pending: TrajectoryPendingActions;
+  human: RpcHumanChannel;
+}
+
+type PlaybookHit = ReturnType<KnowledgeStore["findPlaybooks"]>[number] | null;
+
+interface FoundRun {
+  scope: Scope;
+  started: Payloads["RunStarted"];
+  deviceId: string | null;
+}
+
+/** 轨迹里按 runId 找这次运行（续跑要知道当时的作用域、设备与任务）。 */
+function findRun(root: string, runId: string): FoundRun | null {
+  for (const scope of listScopes(root)) {
+    const started = readRun(root, scope, runId).events.find((e) => e.type === "RunStarted");
+    if (started && started.type === "RunStarted") return { scope, started: started.payload, deviceId: started.device_id };
+  }
+  return null;
+}
+
+export class Engine {
+  private readonly endpoint: RpcEndpoint;
+  private readonly hooks: EngineHooks;
+  private hello: HelloConfig | null = null;
+  private models: ModelsConfig | null = null;
+  private rulebook: RuleBook | null = null;
+  private active: ActiveRun | null = null;
+  /** 当前运行的人工通道：宿主用 `assistance.answer` 回答它。 */
+  private human: RpcHumanChannel | null = null;
+
+  constructor(endpoint: RpcEndpoint, hooks: EngineHooks = {}) {
+    this.endpoint = endpoint;
+    this.hooks = hooks;
+    this.register();
+  }
+
+  private register(): void {
+    this.endpoint.on("engine.hello", (raw) => {
+      assertMessage("engine.hello", raw);
+      const cfg = raw as HelloConfig;
+      if (this.hello && this.hello.dataDir !== cfg.dataDir) {
+        throw new RpcError(-32002, "引擎已绑定数据目录，不能在握手中切换");
+      }
+      // 首次握手即验签；后续握手不替换已经固定的公钥和规则库。
+      const models = resolveModelsConfig({ injected: cfg.modelRoutes });
+      this.rulebook ??= loadRuleBook(join(cfg.dataDir, "trajectory"), { signed: this.hooks.constitution }).rulebook;
+      this.models = models;
+      this.hello = cfg;
+      const reply = { kernelVersion: "0.1.0", capabilities: ["shadow", "resume", "sandbox"], schemaVersion: 1 };
+      assertMessage("engine.hello.reply", reply);
+      return reply;
+    });
+
+    this.endpoint.on("run.start", (raw) => {
+      assertMessage("run.start", raw);
+      if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
+      if (this.active) throw new RpcError(-32003, `已有运行在跑：${this.active.runId}`);
+      const req = raw as RunStartRequest;
+      const abort = new AbortController();
+      this.active = { runId: req.runId, abort };
+      // 先应答再跑：宿主拿到 accepted 之后，事件通过 run.event 流回来
+      void this.run(req, abort.signal).finally(() => {
+        if (this.active?.runId === req.runId) this.active = null;
+      });
+      return { accepted: true, runId: req.runId };
+    });
+
+    this.endpoint.on("run.stop", (raw) => {
+      assertMessage("run.stop", raw);
+      const { runId } = raw as { runId: string };
+      if (!this.active || this.active.runId !== runId) throw new RpcError(-32004, `没有在跑的运行：${runId}`);
+      this.active.abort.abort();
+      return { stopping: true };
+    });
+
+    // 续跑：宿主收到 `run.interrupted` 之后可以要引擎接着做（依赖 P1-3 的恢复机制）
+    this.endpoint.on("run.resume", (raw) => {
+      assertMessage("run.resume", raw);
+      if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
+      if (this.active) throw new RpcError(-32003, `已有运行在跑：${this.active.runId}`);
+      const { runId } = raw as { runId: string };
+      const abort = new AbortController();
+      this.active = { runId, abort };
+      void this.resume(runId, abort.signal).finally(() => {
+        if (this.active?.runId === runId) this.active = null;
+      });
+      return { accepted: true, runId };
+    });
+
+    // 待确认动作：用户确认后才提交；拒绝就结束，不执行任何动作
+    this.endpoint.on("pending.confirm", (raw) => {
+      assertMessage("pending.confirm", raw);
+      return this.confirmPending(raw as { pendingActionId: string; editedText?: string });
+    });
+    this.endpoint.on("pending.reject", (raw) => {
+      assertMessage("pending.reject", raw);
+      return this.rejectPending(raw as { pendingActionId: string });
+    });
+
+    // 空闲调度来问：现在有哪些流程该重验（契约 §4.2、v1.2）。宿主只负责择时，判断哪条该验由引擎做
+    this.endpoint.on("knowledge.revalidation_queue", (raw) => {
+      assertMessage("knowledge.revalidation_queue", raw);
+      if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
+      const { limit, staleDays } = raw as { limit?: number; staleDays?: number };
+      const knowledge = KnowledgeStore.open(join(this.hello.dataDir, "knowledge"));
+      const due = knowledge.revalidationDue(Date.now(), {
+        ...(limit === undefined ? {} : { limit }),
+        ...(staleDays === undefined ? {} : { staleDays }),
+      });
+      const jobs = due
+        // 前置核对不过的流程复验也跑不起来：不进队列，免得宿主白跑一次
+        .filter((d) => knowledge.playbookPrecondition(d.playbook).ok)
+        .map((d) => ({
+          playbookId: d.playbook.id,
+          taskText: fillTemplate(d.playbook.template, ["测试"]),
+          app: d.playbook.app,
+          reasons: d.reasons,
+          daysSinceSuccess: d.daysSinceSuccess,
+        }));
+      const reply = { jobs };
+      assertMessage("knowledge.revalidation_queue.reply", reply);
+      return reply;
+    });
+
+    // 宿主回答了协助请求：交给当前运行的通道；不是这次的运行就给个明白的回执
+    this.endpoint.on("assistance.answer", (raw) => {
+      assertMessage("assistance.answer", raw);
+      const { runId, answer } = raw as { runId: string; answer: string };
+      if (!this.human || this.human.runId !== runId) return { received: false, reason: `没有等待协助的运行：${runId}` };
+      this.human.answer(answer);
+      return { received: true };
+    });
+  }
+
+  private async run(req: RunStartRequest, signal: AbortSignal): Promise<void> {
+    const prep = this.prepare(req.runId, req.deviceId);
+    const { task, hit } = this.buildTask(req, prep.knowledge);
+    const planner = this.buildPlanner(task, prep.knowledge, req, hit);
+
+    const endpoint = this.endpoint;
+    let result: Awaited<ReturnType<typeof runTask>> | null = null;
+    let failure: string | null = null;
+    try {
+      result = await runTask(this.loopDeps(prep, planner, req, signal), task);
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e);
+    }
+    this.recordReuse(prep, req.runId, req.scope);
+    this.reportFinished(prep, req.runId, req.scope, result, failure);
+  }
+
+  // -------------------------------------------------------------------------
+  // 运行：准备、执行、续跑、待确认
+  // -------------------------------------------------------------------------
+
+  private prepare(runId: string, deviceId: string): Prepared {
+    const root = join(this.hello!.dataDir, "trajectory");
+    const writer = new TrajectoryWriter({ root });
+    const knowledge = KnowledgeStore.open(join(this.hello!.dataDir, "knowledge"));
+    const rulebook = this.rulebook!;
+    const observable = new RpcObserver(this.endpoint, deviceId, this.hooks.rpcTimeoutMs);
+    const executor = new RpcExecutor(this.endpoint, deviceId, runId, this.hooks.rpcTimeoutMs);
+    const gateway = new PrimitiveGateway(
+      new GuardService({ rulebook, manifest: new PrimitiveManifest(), judge: null, judgeTimeoutMs: 1000 }),
+      executor,
+    );
+    const tee = this.teeWriter(writer, runId);
+    const human = new RpcHumanChannel(this.endpoint, runId);
+    this.human = human;
+    return {
+      root,
+      writer,
+      tee,
+      knowledge,
+      rulebook,
+      observer: observable,
+      gateway,
+      // 用 tee：待确认动作的创建/确认/拒绝也要让宿主看到
+      pending: TrajectoryPendingActions.load(root, tee),
+      human,
+    };
+  }
+
+  private buildTask(req: RunStartRequest, knowledge: KnowledgeStore): { task: TaskSpec; hit: PlaybookHit } {
+    const { template } = templateOf(req.taskText);
+    const candidates = knowledge.findPlaybooks(template, Date.now());
+    // 前置核对：页面图里已经没有它引用的页面，就不要硬重放（重放只会一路走偏）
+    const usable = candidates.filter((x) => {
+      const check = knowledge.playbookPrecondition(x.playbook);
+      if (check.ok) return true;
+      this.endpoint.notify("run.event", {
+        runId: req.runId,
+        event: { type: "PlaybookPreconditionFailed", playbookId: x.playbook.id, problems: check.problems },
+      });
+      return false;
+    });
+    const hit = (req.playbookId ? usable.find((x) => x.playbook.id === req.playbookId) : usable[0]) ?? null;
+    const criteria = criteriaFor(req.taskText);
+    const task: TaskSpec = {
+      runId: req.runId,
+      scope: req.scope,
+      deviceId: req.deviceId,
+      trigger: req.origin === "revalidation" ? "revalidation" : "user",
+      // 复验按执行模式跑：它就是要把流程重放一遍；其余情况命中可信 playbook 才用执行模式（方案第 6 节）
+      mode: req.origin === "revalidation" || hit?.state === "trusted" ? "execution" : "learning",
+      taskText: req.taskText,
+      playbookId: hit?.playbook.id ?? null,
+      demonstrationRunId: req.demonstrationRunId ?? null,
+      subgoals: [
+        {
+          id: "task",
+          description: req.taskText,
+          acceptanceRules: ["由你判断：任务要的结果已经出现在屏幕上，或已经看到并能说出要找的信息", ...criteria.rules],
+          accept: () => false,
+          plannerMayAccept: true,
+          checkClaim: criteria.check,
+          rememberScreens: criteria.rememberScreens,
+        },
+      ],
+    };
+    return { task, hit };
+  }
+
+  /** 规划方按需构造：注入了就用注入的；playbook 走不通退给模型，没有模型路由就明确报错。 */
+  private buildPlanner(task: TaskSpec, knowledge: KnowledgeStore, req: RunStartRequest, hit: PlaybookHit): Planner {
+    const custom = this.hooks.plannerFactory?.({ task, knowledge, deviceId: req.deviceId }) ?? null;
+    const model = !custom && this.models ? new ModelPlanner({ router: new ModelRouter(this.models, piClient) }) : null;
+    const inner: Planner = model ?? {
+      async next() {
+        return { kind: "give_up", reason: "没有模型路由，playbook 走不通时无法继续" };
+      },
+    };
+    const { params } = templateOf(req.taskText);
+    const follower =
+      !custom && hit ? new PlaybookPlanner({
+          playbook: hit.playbook,
+          params,
+          inner,
+          pages: knowledge,
+          navigator: startNavigatorFrom(knowledge),
+          applies: (id) => id.startsWith("task"),
+        }) : null;
+    return (
+      custom ??
+      follower ??
+      model ?? {
+        async next() {
+          throw new Error("没有可用的规划方：既没有命中 playbook，也没有模型路由");
+        },
+      }
+    );
+  }
+
+  private loopDeps(prep: Prepared, planner: Planner, req: RunStartRequest, signal: AbortSignal): LoopDeps {
+    const endpoint = this.endpoint;
+    return {
+      writer: prep.tee,
+      gateway: prep.gateway,
+      rulebook: prep.rulebook,
+      pending: prep.pending,
+      observer: prep.observer,
+      planner,
+      notifier: {
+        async leak(n) {
+          endpoint.notify("run.event", { runId: req.runId, event: { type: "LeakNotification", what: n.what, target: n.target } });
+          return true;
+        },
+      },
+      now: () => Date.now(),
+      newId: () => newPendingActionId(),
+      autonomy: null,
+      socialQuotaRemaining: 0,
+      signal,
+      pages: prep.knowledge,
+      appProfile: prep.knowledge,
+      human: prep.human,
+      maxStepsPerAttempt: 15,
+      maxAttempts: 2,
+      ...(this.hooks.knowledgeHelp === false ? { knowledgeHelp: false } : {}),
+      budget: req.budget,
+    };
+  }
+
+  /** 续跑：用**当时**的任务定义续做；找不到运行就如实回报，不编造结果。 */
+  private async resume(runId: string, signal: AbortSignal): Promise<void> {
+    const root = join(this.hello!.dataDir, "trajectory");
+    const found = findRun(root, runId);
+    if (!found) {
+      this.endpoint.notify("run.finished", {
+        runId,
+        outcome: "fail",
+        result: `找不到运行 ${runId}，无法续跑`,
+        selfReported: "unknown",
+        lastSeen: [],
+        steps: 0,
+        cost: 0,
+        prelimFailureTag: null,
+      });
+      return;
+    }
+    const { scope, started, deviceId } = found;
+    const req: RunStartRequest = {
+      runId,
+      deviceId: deviceId ?? "",
+      scope,
+      taskText: started.task_text,
+      allow: [],
+      origin: started.trigger === "revalidation" ? "revalidation" : "shadow",
+      budget: { maxSteps: 15 },
+      playbookId: started.playbook_id,
+      pendingActionId: started.pending_action_id,
+      demonstrationRunId: null,
+    };
+    const prep = this.prepare(runId, req.deviceId);
+    const { task, hit } = this.buildTask(req, prep.knowledge);
+    // 当时是哪种模式就按哪种续：不能因为今天命中了可信 playbook 就换掉
+    task.mode = started.mode;
+    task.trigger = started.trigger;
+    const planner = this.buildPlanner(task, prep.knowledge, req, hit);
+
+    let result: Awaited<ReturnType<typeof runTask>> | null = null;
+    let failure: string | null = null;
+    let pendingActionId: string | null = null;
+    try {
+      const rec = await recoverRun(
+        // 用 tee：恢复期间写的中断、补偿、续做事件也要推给宿主，不然宿主看不到发生了什么
+        { root, writer: prep.tee, gateway: prep.gateway, observer: prep.observer, pending: prep.pending, now: () => Date.now(), pages: prep.knowledge },
+        scope,
+        runId,
+        { task, loop: this.loopDeps(prep, planner, req, signal) },
+      );
+      if (!rec) {
+        this.reportFinished(prep, runId, scope, null, `运行 ${runId} 已经结束，不需要续跑`);
+        return;
+      }
+      result = rec.resumed ?? null;
+      if (rec.outcome === "returned_pending" && rec.plan.next.kind === "return_pending") pendingActionId = rec.plan.next.pendingActionId;
+      if (rec.outcome === "ended_notify") failure = "超出续做窗口：只补偿并结束，未续做";
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e);
+    }
+    this.recordReuse(prep, runId, scope);
+    this.reportFinished(prep, runId, scope, result, failure, pendingActionId);
+  }
+
+  /** 用户确认待确认动作：只在原来的提交点提交一次，提交前按确认的内容核对屏幕。 */
+  private async confirmPending(req: { pendingActionId: string; editedText?: string }): Promise<Record<string, unknown>> {
+    if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
+    const prep = this.prepare(`${req.pendingActionId}-submit`, "");
+    const pa = prep.pending.get(req.pendingActionId);
+    if (!pa) throw new RpcError(-32006, `找不到待确认动作：${req.pendingActionId}`);
+    if (req.editedText !== undefined && req.editedText !== pa.intent.content) {
+      // 改了内容就不是「确认原来那份」：哈希对不上，必须重新过守卫、重新确认
+      throw new RpcError(-32007, "修改后的内容需要重新生成待确认动作（编辑提交尚未接线）");
+    }
+    const next = pa.confirm({ by: "user", at: new Date().toISOString() }, pa.intentHash, Date.now());
+    prep.pending.save(pa);
+    if (next.kind === "replay_host") {
+      // 宿主动作的重放由宿主执行（契约 §3.3）：引擎只说回放什么，不代劳
+      return { status: "confirmed", replay: { primitive: next.primitive, args: next.args } };
+    }
+
+    const original = readRun(prep.root, pa.scope, pa.runId).events.find((e) => e.event_id === pa.causationEventId);
+    if (!original || original.type !== "ActionRequested") {
+      throw new RpcError(-32008, `找不到待确认动作对应的原始动作请求：${pa.causationEventId}`);
+    }
+    const deviceId = findRun(prep.root, pa.runId)?.deviceId ?? "";
+    const sub = submissionTask(
+      pa,
+      { primitive: original.payload.primitive, args: original.payload.args, target: original.payload.target },
+      { runId: `${pa.runId}-submit`, scope: pa.scope, deviceId },
+    );
+    const submitReq: RunStartRequest = {
+      runId: sub.task.runId,
+      deviceId,
+      scope: pa.scope,
+      taskText: sub.task.taskText,
+      allow: [],
+      origin: "shadow",
+      budget: { maxSteps: 3 },
+    };
+    const subPrep = this.prepare(sub.task.runId, deviceId);
+    let result: Awaited<ReturnType<typeof runTask>> | null = null;
+    let failure: string | null = null;
+    try {
+      result = await runTask(this.loopDeps(subPrep, sub.planner, submitReq, new AbortController().signal), sub.task);
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e);
+    }
+    this.reportFinished(subPrep, sub.task.runId, pa.scope, result, failure);
+    return { status: "confirmed", submissionRunId: sub.task.runId };
+  }
+
+  private rejectPending(req: { pendingActionId: string }): Record<string, unknown> {
+    if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
+    const prep = this.prepare(`${req.pendingActionId}-reject`, "");
+    const pa = prep.pending.get(req.pendingActionId);
+    if (!pa) throw new RpcError(-32006, `找不到待确认动作：${req.pendingActionId}`);
+    pa.reject({ by: "user", at: new Date().toISOString() }, Date.now());
+    prep.pending.save(pa);
+    return { status: "rejected" };
+  }
+
+  /**
+   * 复用回写（方案第 6、7 节）：命中流程的执行模式运行结束后，把结果记进知识库。
+   * 没有这一步，可信流程会一直停在晋升时的分数——成功不加样本、失败不扣分。
+   * 同一次运行只记一次（按 runId 去重）；不满足条件的原因也发给宿主，别让「没记」无声无息。
+   */
+  private recordReuse(prep: Prepared, runId: string, scope: Scope): void {
+    const events = readRun(prep.root, scope, runId).events;
+    const fb = recordReuseOutcome({ store: prep.knowledge, events, runId, now: Date.now() });
+    this.endpoint.notify("run.event", {
+      runId,
+      event: { type: "ReuseRecorded", recorded: fb.recorded, playbookId: fb.playbookId, reason: fb.reason },
+    });
+  }
+
+  /** 按轨迹里的结束事件回报；没有结束事件就如实说明，不编造成功。 */
+  private reportFinished(
+    prep: Prepared,
+    runId: string,
+    scope: Scope,
+    result: Awaited<ReturnType<typeof runTask>> | null,
+    failure: string | null,
+    pendingActionId?: string | null,
+  ): void {
+    const events = readRun(prep.root, scope, runId).events;
+    const finished = [...events].reverse().find((e) => e.type === "RunFinished");
+    const fin = finished && finished.type === "RunFinished" ? finished.payload : null;
+    const pending = pendingActionId ?? result?.pendingActionId ?? null;
+    const done = {
+      runId,
+      outcome: fin?.outcome ?? "fail",
+      result: failure ?? result?.reason ?? (fin ? "运行结束" : "运行没有写出结束事件"),
+      selfReported: fin?.self_reported ?? "unknown",
+      lastSeen: prep.observer.lastSeen,
+      steps: fin?.steps ?? 0,
+      cost: fin?.cost ?? 0,
+      ...(pending ? { pendingActionId: pending } : {}),
+      prelimFailureTag: fin?.prelim_failure_tag ?? null,
+    };
+    assertMessage("run.finished", done);
+    this.endpoint.notify("run.finished", done);
+    if (this.human === prep.human) this.human = null;
+  }
+
+  /** 写轨迹的同时把事件推给宿主。 */
+  private teeWriter(writer: TrajectoryWriter, runId: string): TrajectoryWriter {
+    const endpoint = this.endpoint;
+    return new Proxy(writer, {
+      get: (target, prop, receiver) => {
+        if (prop === "append") {
+          return (draft: Parameters<TrajectoryWriter["append"]>[0]) => {
+            const event = target.append(draft);
+            endpoint.notify("run.event", { runId, event });
+            return event;
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+}
+
+/**
+ * 人工通道（契约 §3.2 `assistance.request` / `assistance.answer`）：
+ * 引擎把「需要人」交给宿主，宿主负责通知用户与收集答复；等待期间引擎只做观察，
+ * 规则检测到关口解除（`Observation.environment`）也照样算完成。
+ */
+export class RpcHumanChannel implements HumanChannel {
+  readonly runId: string;
+  private readonly endpoint: RpcEndpoint;
+  private readonly timeoutS: number;
+  private readonly queue: string[] = [];
+  private waiter: ((answer: string) => void) | null = null;
+
+  constructor(endpoint: RpcEndpoint, runId: string, timeoutS = 1800) {
+    this.endpoint = endpoint;
+    this.runId = runId;
+    this.timeoutS = timeoutS;
+  }
+
+  /** 宿主答复（`cancel` 视为用户取消，其余一律按「人已处理」）。 */
+  answer(text: string): void {
+    if (this.waiter) {
+      const w = this.waiter;
+      this.waiter = null;
+      w(text);
+      return;
+    }
+    this.queue.push(text);
+  }
+
+  async notify(req: { runId: string; kind: "security" | "knowledge"; what: string; why: string; completionCondition: string }): Promise<string[]> {
+    const payload = {
+      runId: req.runId,
+      kind: req.kind,
+      what: req.what,
+      why: req.why,
+      completionCondition: req.completionCondition,
+      timeoutS: this.timeoutS,
+      notifyTargets: ["host"],
+    };
+    assertMessage("assistance.request", payload);
+    const reply = (await this.endpoint.request("assistance.request", payload)) as { targets?: string[] } | null;
+    return reply?.targets ?? ["host"];
+  }
+
+  async wait(
+    check: () => Promise<boolean>,
+    timeoutMs: number,
+  ): Promise<{ outcome: AssistanceOutcome; detectedBy: "rule" | "user" }> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (await check()) return { outcome: "completed", detectedBy: "rule" };
+      const left = deadline - Date.now();
+      if (left <= 0) return { outcome: "timeout", detectedBy: "rule" };
+      const answer = await this.takeAnswer(Math.min(1000, left));
+      if (answer !== null) {
+        return { outcome: answer === "cancel" ? "cancelled" : "completed", detectedBy: "user" };
+      }
+    }
+  }
+
+  private takeAnswer(ms: number): Promise<string | null> {
+    const queued = this.queue.shift();
+    if (queued !== undefined) return Promise.resolve(queued);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.waiter === onAnswer) this.waiter = null;
+        resolve(null);
+      }, ms);
+      timer.unref?.();
+      const onAnswer = (answer: string): void => {
+        clearTimeout(timer);
+        resolve(answer);
+      };
+      this.waiter = onAnswer;
+    });
+  }
+}
+
+/** 观察：拿原始帧，解析在引擎里做（契约 §2.1）。 */
+class RpcObserver implements Observer {
+  private readonly endpoint: RpcEndpoint;
+  private readonly deviceId: string;
+  private readonly timeoutMs: number | undefined;
+  private readonly perception = new Perception();
+  /** 最近一屏的文字：宿主卡片要显示「最后看到什么」。 */
+  lastSeen: string[] = [];
+
+  constructor(endpoint: RpcEndpoint, deviceId: string, timeoutMs?: number) {
+    this.endpoint = endpoint;
+    this.deviceId = deviceId;
+    this.timeoutMs = timeoutMs;
+  }
+
+  async observe(): Promise<Observation> {
+    const raw = await this.endpoint.request("device.observe", { deviceId: this.deviceId, mode: "both" }, this.timeoutMs);
+    assertMessage("device.observe.result", raw);
+    const r = raw as {
+      package: string;
+      activity: string | null;
+      treeXml: string | null;
+      pngB64: string | null;
+      screen: { width: number; height: number };
+      environment?: Record<string, boolean> | null;
+    };
+    const obs = this.perception.observe({
+      treeXml: r.treeXml,
+      pkg: r.package,
+      activity: r.activity,
+      png: r.pngB64 ? new Uint8Array(Buffer.from(r.pngB64, "base64")) : null,
+      screen: r.screen,
+      environment: r.environment ?? null,
+    });
+    this.lastSeen = obs.texts.slice(0, 20);
+    return obs;
+  }
+}
+
+/** 执行：只发原语请求，进程里没有 adb（契约 §0.4）。 */
+class RpcExecutor implements Executor {
+  private readonly endpoint: RpcEndpoint;
+  private readonly deviceId: string;
+  private readonly runId: string;
+  private readonly timeoutMs: number | undefined;
+
+  constructor(endpoint: RpcEndpoint, deviceId: string, runId: string, timeoutMs?: number) {
+    this.endpoint = endpoint;
+    this.deviceId = deviceId;
+    this.runId = runId;
+    this.timeoutMs = timeoutMs;
+  }
+
+  async execute(
+    primitive: string,
+    args: Record<string, unknown>,
+    target: Parameters<Executor["execute"]>[2],
+    actionId?: string,
+  ): Promise<ExecResult> {
+    // 等待不是副作用：引擎自己睡，不占宿主
+    if (primitive === "act.wait") {
+      const ms = Math.min(Number(args["ms"] ?? 1000), 10_000);
+      await new Promise((r) => setTimeout(r, ms));
+      return { ok: true, error: null };
+    }
+    const action = toHostAction(primitive, args, target);
+    if (!action) return { ok: false, error: `协议里没有这个原语：${primitive}` };
+    const payload = { deviceId: this.deviceId, runId: this.runId, actionId: actionId ?? newPendingActionId(), action };
+    assertMessage("device.act", payload);
+    let raw: unknown;
+    try {
+      raw = await this.endpoint.request("device.act", payload, this.timeoutMs);
+    } catch (e) {
+      // 超时不重试：动作可能已经生效（契约 §2.3）
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    assertMessage("device.act.result", raw);
+    const r = raw as {
+      ok: boolean;
+      error?: string;
+      notes?: string[];
+      gate?: { id: string; what: string; why: string; completionCondition: string };
+      blocked?: { reason: "commit_denied" | "takeover" | "human_only" | "tainted"; word?: string; askId?: string };
+    };
+    return {
+      ok: r.ok,
+      error: r.error ?? null,
+      ...(r.notes?.length ? { notes: r.notes } : {}),
+      ...(r.gate ? { gate: r.gate } : {}),
+      ...(r.blocked ? { blocked: r.blocked } : {}),
+    };
+  }
+}
+
+/**
+ * 引擎原语 → 协议动作。协议里定义的是「做什么」，不是 adb 命令：
+ * 宿主可以把 tap 实现成 adb、scrcpy 或云机，引擎不关心。
+ */
+function toHostAction(
+  primitive: string,
+  args: Record<string, unknown>,
+  target: Parameters<Executor["execute"]>[2],
+): Record<string, unknown> | null {
+  const t = target
+    ? { text: target.text, desc: target.content_desc, resource_id: target.resource_id, bounds: target.bounds }
+    : undefined;
+  switch (primitive) {
+    case "act.tap":
+      return { kind: "tap", ...(args["x"] !== undefined ? { x: args["x"], y: args["y"] } : {}), ...(t ? { target: t } : {}) };
+    case "act.swipe":
+      return { kind: "swipe", x1: args["x1"], y1: args["y1"], x2: args["x2"], y2: args["y2"], durationMs: args["durationMs"] ?? 300 };
+    case "act.input":
+      return { kind: "text", text: String(args["text"] ?? "") };
+    case "act.clear_input":
+      return { kind: "text", text: "", clear: true };
+    case "act.key":
+      return { kind: "key", key: String(args["key"] ?? "") };
+    case "act.back":
+      return { kind: "back" };
+    case "act.home":
+      return { kind: "home" };
+    case "act.launch":
+      return { kind: "launch", package: args["package"], clear_task: args["clear_task"] === true };
+    case "act.force_stop":
+      return { kind: "stop", package: args["package"] };
+    default:
+      return null;
+  }
+}
+
+/** 起一个引擎端点：从给定的输入输出走 RPC（生产入口与测试共用）。 */
+export function createEngine(input: Readable, output: Writable, hooks: EngineHooks = {}): Engine {
+  return new Engine(new RpcEndpoint(input, output), hooks);
+}

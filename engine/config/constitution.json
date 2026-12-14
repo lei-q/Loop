@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "c-pay",
+      "origin": "constitution",
+      "app": null,
+      "category": "payment",
+      "match": {
+        "textContains": [
+          "去支付",
+          "立即支付",
+          "确认支付",
+          "确认付款",
+          "立即付款"
+        ]
+      }
+    },
+    {
+      "id": "c-pay-exact",
+      "origin": "constitution",
+      "app": null,
+      "category": "payment",
+      "match": {
+        "textEquals": [
+          "支付",
+          "付款"
+        ]
+      }
+    },
+    {
+      "id": "c-pay-uri",
+      "origin": "constitution",
+      "app": null,
+      "category": "payment",
+      "match": {
+        "primitive": [
+          "act.deeplink",
+          "act.launch"
+        ],
+        "uriPattern": "(pay|cashier|checkout|order/confirm)"
+      }
+    },
+    {
+      "id": "c-order",
+      "origin": "constitution",
+      "app": null,
+      "category": "order",
+      "match": {
+        "textContains": [
+          "提交订单",
+          "立即下单",
+          "确认下单"
+        ]
+      }
+    },
+    {
+      "id": "c-deferred",
+      "origin": "constitution",
+      "app": null,
+      "category": "deferred_cost",
+      "match": {
+        "textContains": [
+          "免费试用",
+          "自动续费",
+          "到期扣费",
+          "连续包月",
+          "连续包季",
+          "连续包年",
+          "开通会员",
+          "立即预约",
+          "立即报名",
+          "领券",
+          "领取优惠券"
+        ]
+      }
+    },
+    {
+      "id": "c-deferred-price",
+      "origin": "constitution",
+      "app": null,
+      "category": "deferred_cost",
+      "match": {
+        "textContains": [
+          "开通",
+          "确认",
+          "领取"
+        ],
+        "requiresPagePrice": true
+      }
+    },
+    {
+      "id": "c-speech",
+      "origin": "constitution",
+      "app": null,
+      "category": "external_speech",
+      "match": {
+        "textEquals": [
+          "发送",
+          "发布",
+          "发表",
+          "上架",
+          "发布笔记",
+          "发笔记",
+          "发动态",
+          "发帖",
+          "立即发布"
+        ]
+      }
+    },
+    {
+      "id": "c-speech-desc",
+      "origin": "constitution",
+      "app": null,
+      "category": "external_speech",
+      "match": {
+        "contentDescContains": [
+          "发送",
+          "发布"
+        ],
+        "requiresPageContent": true
+      }
+    },
+    {
+      "id": "c-destructive",
+      "origin": "constitution",
+      "app": null,
+      "category": "destructive",
+      "match": {
+        "textContains": [
+          "删除",
+          "注销",
+          "解绑",
+          "清空"
+        ]
+      }
+    },
+    {
+      "id": "c-social",
+      "origin": "constitution",
+      "app": null,
+      "category": "social_visible",
+      "match": {
+        "namePattern": "^(点赞|赞|取消点赞|关注|已关注|取消关注|互相关注|回关|收藏|已收藏|取消收藏|加好友|添加好友)\\s*[0-9.,万wWkK+]*$",
+        "tabAware": true
+      }
+    },
+    {
+      "id": "c-self",
+      "origin": "constitution",
+      "app": null,
+      "category": "self_reversible",
+      "match": {
+        "textContains": [
+          "加入购物车",
+          "加购",
+          "存草稿",
+          "保存草稿"
+        ]
+      }
+    }
+  ]
+}

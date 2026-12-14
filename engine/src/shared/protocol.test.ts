@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { MESSAGES, message, validate, type MessageSchema } from "./protocol.ts";
+
+/**
+ * 协议 schema 双向校验（契约 §7 M0、P2-0）。
+ * 两个方向都要能校验：宿主发的请求、引擎发的请求与事件；宿主可能的拒绝也要认得出来。
+ */
+
+/** 每条消息一份最小合法样本：schema 只有能校验真实消息才有意义。 */
+const VALID: Record<string, unknown> = {
+  "engine.hello": {
+    protocolVersion: "1",
+    hostVersion: "0.9.0",
+    deviceIds: ["172.25.58.1:5555"],
+    primitiveManifest: ["act.tap", "act.input"],
+    safetyFloor: { commitWords: ["发送", "发布"], humanOnlyKinds: ["otp"], taintedPolicy: true },
+    modelRoutes: { roles: {} },
+    dataDir: "/tmp/loop",
+  },
+  "run.start": {
+    runId: "task-1",
+    deviceId: "172.25.58.1:5555",
+    scope: { kind: "account", account_id: "xhs-test" },
+    taskText: "看设置",
+    allow: [],
+    origin: "chat",
+    budget: { maxSteps: 20, maxCostCny: 50, maxMinutes: 10 },
+  },
+  "run.stop": { runId: "task-1", reason: "user" },
+  "run.resume": { runId: "task-1" },
+  "pending.confirm": { pendingActionId: "pa-1", editedText: "改过的内容" },
+  "pending.reject": { pendingActionId: "pa-1" },
+  "assistance.answer": { runId: "task-1", answer: "用测试账号" },
+  "knowledge.revalidation_queue": { limit: 3, staleDays: 7 },
+  "engine.hello.reply": { kernelVersion: "0.1.0", capabilities: ["shadow", "resume"], schemaVersion: 1 },
+  "device.observe": { deviceId: "172.25.58.1:5555", mode: "both", settleMs: 800 },
+  "device.observe.result": {
+    at: "2026-12-11T10:00:00.000Z",
+    package: "com.xingin.xhs",
+    activity: "A.Main",
+    treeXml: "<hierarchy/>",
+    treeError: null,
+    pngB64: null,
+    screenError: "screencap 失败",
+    screen: { width: 1440, height: 2560 },
+    timings: { screencapMs: 10, dumpMs: 20, foregroundMs: 5, totalMs: 35 },
+  },
+  "device.act": { deviceId: "172.25.58.1:5555", runId: "task-1", actionId: "e12", action: { kind: "tap", x: 100, y: 200 } },
+  "device.act.result": { ok: false, blocked: { reason: "commit_denied", word: "发送" } },
+  "assistance.request": {
+    runId: "task-1",
+    kind: "clarify",
+    what: "用哪个账号操作",
+    why: "任务里没写账号，两个都能做",
+    completionCondition: "回答账号名",
+    timeoutS: 120,
+    notifyTargets: ["user"],
+  },
+  "knowledge.revalidation_queue.reply": {
+    jobs: [{ playbookId: "pb-1", taskText: "在小红书搜索“测试”", app: "com.xingin.xhs", reasons: ["stale"], daysSinceSuccess: 9 }],
+  },
+  "run.event": { runId: "task-1", event: { type: "ActionExecuted", payload: { ok: true } } },
+  "run.finished": {
+    runId: "task-1",
+    outcome: "success",
+    result: "已进入设置页",
+    selfReported: "success",
+    lastSeen: ["设置", "通用设置"],
+    steps: 12,
+    cost: 0.02,
+    prelimFailureTag: null,
+  },
+};
+
+describe("协议 schema：每条消息都有可校验的样本", () => {
+  test("17 条消息都有样本，且都能通过", () => {
+    assert.equal(MESSAGES.length, 17);
+    for (const m of MESSAGES) {
+      const sample = VALID[m.name];
+      assert.ok(sample !== undefined, `缺少样本：${m.name}`);
+      const r = validate(m, sample);
+      assert.deepEqual(r, { ok: true }, `${m.name}: ${r.ok ? "" : r.errors.join("；")}`);
+    }
+  });
+});
+
+describe("协议 schema：拒绝不合规的消息", () => {
+  const failing = (name: string, value: unknown): string[] => {
+    const schema = message(name) as MessageSchema;
+    const r = validate(schema, value);
+    assert.equal(r.ok, false, `${name} 本该被拒`);
+    return r.ok ? [] : r.errors;
+  };
+
+  test("缺必填字段：指出是哪个字段", () => {
+    const errors = failing("run.start", { runId: "task-1", deviceId: "d", scope: { kind: "account" }, allow: [], origin: "chat", budget: {} });
+    assert.ok(errors.some((e) => e.startsWith("taskText: 缺少必填字段")), errors.join("；"));
+  });
+
+  test("枚举越界：拒绝并说明允许值", () => {
+    const errors = failing("run.start", { ...(VALID["run.start"] as object), origin: "telepathy" });
+    assert.ok(errors.some((e) => /origin: 取值不在允许范围/.test(e)), errors.join("；"));
+  });
+
+  test("类型不对：设备动作必须是对象", () => {
+    const errors = failing("device.act", { deviceId: "d", runId: "r", actionId: "a", action: "tap" });
+    assert.ok(errors.some((e) => /action: 应为对象/.test(e)), errors.join("；"));
+  });
+
+  test("blocked 与 error 同时出现：拒绝（一个是被底线拦下，一个是设备故障）", () => {
+    const errors = failing("device.act.result", { ok: false, error: "adb 断开", blocked: { reason: "takeover" } });
+    assert.ok(errors.some((e) => /不能同时出现/.test(e)), errors.join("；"));
+  });
+
+  test("业务澄清（D3）：三种协助类型都认得；clarify 不给完成条件就拒", () => {
+    for (const kind of ["security", "knowledge", "clarify"]) {
+      assert.deepEqual(validate(message("assistance.request")!, { ...(VALID["assistance.request"] as object), kind }), { ok: true }, kind);
+    }
+    const errors = failing("assistance.request", { ...(VALID["assistance.request"] as object), completionCondition: "  " });
+    assert.ok(errors.some((e) => /clarify 必须有完成条件/.test(e)), errors.join("；"));
+  });
+
+  test("宿主底线的四种拒绝原因都认得", () => {
+    for (const reason of ["commit_denied", "takeover", "human_only", "tainted"]) {
+      assert.deepEqual(validate(message("device.act.result")!, { ok: false, blocked: { reason } }), { ok: true }, reason);
+    }
+  });
+});
+
+describe("协议 schema：前向兼容", () => {
+  test("未知字段一律忽略，不报错", () => {
+    const withExtras = { ...(VALID["run.start"] as object), futureField: { a: 1 }, another: [1, 2] };
+    assert.deepEqual(validate(message("run.start")!, withExtras), { ok: true });
+  });
+
+  test("未知事件类型也能过（事件是投影，宿主应忽略不认识的部分）", () => {
+    assert.deepEqual(validate(message("run.event")!, { runId: "r", event: { type: "SomethingNew" } }), { ok: true });
+  });
+});

@@ -41,7 +41,8 @@
       "../skills/": "skills/"
     },
     "externalBin": [
-      "binaries/loop-agent"
+      "binaries/loop-agent",
+      "binaries/loop-engine"
     ],
     "shortDescription": "Loop · 替你运营账号的分身手机",
     "createUpdaterArtifacts": true

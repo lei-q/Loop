@@ -1,0 +1,17 @@
+{
+  "consent": {
+    "screenshots": true,
+    "uiTree": true,
+    "acknowledgedAt": "2026-12-07"
+  },
+  "endpoints": {
+    "main": {
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "apiKey": "在这里填你的 API Key"
+    }
+  },
+  "roles": {
+    "default": { "endpoint": "main", "model": "qwen-plus", "vision": false },
+    "execution_decision": { "endpoint": "main", "model": "qwen-vl-max-latest", "vision": true, "maxTokens": 1024, "thinkingBudget": 0, "timeoutMs": 60000 }
+  }
+}

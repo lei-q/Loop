@@ -1,0 +1,935 @@
+import { createHash } from "node:crypto";
+import type { AutonomySettings, RuleBook } from "../governance/aggregates.ts";
+import type { InverseOp, PageContext, PrimitiveGateway } from "../governance/gateway.ts";
+import type { GuardContext, GuardDecision, GuardInput, PageKind } from "../governance/guard.ts";
+import { toGuardDecidedPayload } from "../governance/guard.ts";
+import { detectLeak, handleLeak, type LeakNotification } from "../governance/leak.ts";
+import { PendingAction, type Intent, type PendingActionRepository } from "../governance/pending-action.ts";
+import type { BlobRef, Channel, Payloads, Scope, TargetElement } from "../trajectory/events.ts";
+import { readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
+import { requestAssistance, type AssistanceSpec, type HumanChannel } from "./assistance.ts";
+import type { ClaimContext, TrailStep } from "./completion-criteria.ts";
+import { ListMerger, type MergedList, type ScreenList } from "./list-merge.ts";
+import { LOOSENING_KINDS } from "../shared/page-kind.ts";
+import { templateOf } from "../knowledge/playbook.ts";
+import type { PageIndex } from "./knowledge-adapters.ts";
+import { navigateTo, type NavigationKnowledge } from "./navigation.ts";
+import { recordObservation } from "./observation-record.ts";
+import { RunRecorder, type Mode, type Trigger } from "./run.ts";
+
+// ---------------------------------------------------------------------------
+// 端口：由其他上下文或适配器实现
+// ---------------------------------------------------------------------------
+
+/** 一次观察的结构化结果（设备与感知上下文提供）。 */
+export interface Observation {
+  /** 这一屏整理出的列表条目（设备与感知按控件树整理；数列表时跨屏合并后交给规划方）。 */
+  list?: ScreenList;
+  package: string;
+  activity: string | null;
+  /** 页面指纹（设备与感知计算）；算不出时为 null。 */
+  fingerprint: string | null;
+  /** 骨架摘要，用于和已知页面比较相似度；算不出时省略。 */
+  sketch?: number[];
+  /** 页面上可见的文字。 */
+  texts: string[];
+  inputFocused: boolean;
+  /** 当前输入框里的内容，用于提交前核对；没有输入框时为 null；只显示提示文字时为空串。 */
+  composerText: string | null;
+  /** 输入框当前显示的是提示文字（已从 composerText 和 texts 中去掉）。 */
+  composerShowsHint?: boolean;
+  /** 页面类型（来自知识上下文对节点的标注）。 */
+  pageKind: PageKind;
+  /** 匹配到的页面图节点（有知识时由循环补上）。 */
+  nodeId?: string | null;
+  /** 屏幕上的元素（给规划方看）；假设备可以不提供。 */
+  elements?: ScreenElement[];
+  /** 屏幕尺寸（像素）。 */
+  screen?: { width: number; height: number };
+  /** 设备环境条件是否满足，键为环境关口的 id（如 input_method）；用于自动检测人是否已处理完关口。 */
+  environment?: Record<string, boolean>;
+  /** 原始材料（控件树 XML、截图 PNG），会作为 blob 写入轨迹；假设备可以不提供。 */
+  raw?: { treeXml: string | null; png: Uint8Array | null };
+  /**
+   * 这一屏读不出控件树、只有截图（契约 §2.1 的 screenOnly）。
+   * 此时禁止点按、输入等元素类动作，只允许看截图、滑动、返回、回桌面。
+   */
+  screenOnly?: boolean;
+  /**
+   * 挡路的系统弹窗（权限框、应用无响应）与要点的按钮；由感知在解析控件树时一并给出。
+   * 任何一步都可以直接关掉它，不经过规划方——真机上模型在权限框前会连续几步点不动。
+   */
+  popup?: { x: number; y: number; button: string; why: string };
+  /**
+   * 广告 / 更新提示 / 引导里可关的按钮。只在一步没做成之后才用：
+   * 信息流里也可能有「关闭」这种字，任何时候都点会误伤。
+   */
+  popupDismiss?: { x: number; y: number; button: string; why: string };
+}
+
+export interface ScreenElement {
+  text: string;
+  desc: string;
+  clickable: boolean;
+  editable: boolean;
+  focused: boolean;
+  bounds: [number, number, number, number];
+  /** 文字取自子控件（控件本身没有文字），不能按文字重新定位。 */
+  labelFromChildren?: boolean;
+  /** 开关当前是开还是关；不是开关时为 undefined。 */
+  checked?: boolean;
+  /** false 表示这个控件点不动（禁用）；undefined 当作可点。 */
+  enabled?: boolean;
+  /** 选中态（页签、排序方式、单选行）。 */
+  selected?: boolean;
+}
+
+/** 人工示范时观察到的一个人的动作（示范录制端口的输出）。 */
+export interface DemoStep {
+  kind: "tap" | "input";
+  /** 点击：被点控件的文字；输入：输入框最终的文字。 */
+  text: string;
+  desc: string;
+  className: string;
+  /** 动作发生时所在的页面（activity）。 */
+  activity: string | null;
+  at: string;
+}
+
+/** 示范录制端口（设备与感知上下文提供）：请人示范期间录下人的动作。 */
+export interface DemoRecorder {
+  start(): void;
+  /** 结束录制，返回整理好的示范步骤。 */
+  stop(): Promise<DemoStep[]>;
+}
+
+/** 观察端口（设备与感知上下文提供）。执行不在这里：一切动作只能经原语网关执行。 */
+export interface Observer {
+  observe(): Promise<Observation>;
+}
+
+export interface PlannedAction {
+  primitive: string;
+  channel: Channel | null;
+  args: Record<string, unknown>;
+  target: TargetElement | null;
+  /** 对外发言或发送的对象，用于按目标放权。 */
+  targetKey: string | null;
+  /** 逆操作；会在请求时与动作一并交给守卫审查。 */
+  inverse: InverseOp | null;
+  /** 可能被转草稿的动作必须带上意图（要发什么、发给谁、发在哪）。 */
+  intent?: Intent;
+  /** 当前子目标是否明确要求做这类他人可见的动作（R2）。 */
+  subgoalRequiresSocial?: boolean;
+  /** 提交任务中，真正提交那一下（如点“发送”）。 */
+  commit?: boolean;
+}
+
+export type Step =
+  | { kind: "act"; action: PlannedAction }
+  | { kind: "subgoal_failed"; reason: string }
+  /** 遇到安全关口（验证码、人脸、密码等），请人处理后继续。 */
+  | { kind: "request_assistance"; request: AssistanceSpec }
+  | { kind: "give_up"; reason: string }
+  /** 规划方认为子目标已完成；只有子目标允许规划方验收时才算完成，否则把反馈交回规划方。 */
+  | { kind: "claim_done"; evidence: string };
+
+export interface SubgoalSpec {
+  id: string;
+  description: string;
+  acceptanceRules: string[];
+  /** 验收：观察结果是否满足完成标志。 */
+  accept(obs: Observation): boolean;
+  /** 没有可写成规则的完成标志时，允许规划方声明完成（记为自报，不等于真实完成）。 */
+  plannerMayAccept?: boolean;
+  /** 这个子目标最多尝试几次，覆盖 LoopDeps.maxAttempts；0 表示不让规划方尝试，直接请人示范。 */
+  maxAttempts?: number;
+  /**
+   * 核对规划方的自报完成（按任务定的完成标准，见 completion-criteria.ts）：返回不满足的原因则驳回，交回规划方继续做。
+   * 只核对轨迹里能核对的最低要求；通过不等于真的完成，运行后仍由裁判核实。
+   */
+  checkClaim?(claim: string, ctx: ClaimContext): string | null;
+  /** 要规划方记住各屏看到的内容（如数列表）：每步把这个子目标里见过的文字交给规划方。 */
+  rememberScreens?: boolean;
+}
+
+export interface PlannerView {
+  task: TaskSpec;
+  subgoal: SubgoalSpec;
+  attempt: number;
+  mode: Mode;
+  observation: Observation;
+  /** 上一个动作的守卫判定（被拦截时规划方据此换做法）。 */
+  lastDecision: GuardDecision | null;
+  pendingAction: PendingAction | null;
+  /** 循环给规划方的反馈，例如“声明完成但验收规则不满足”。 */
+  feedback: string | null;
+  /** 以往经验：这个页面上对这类任务走过弯路的动作（负向标注），只作提示、不禁止。 */
+  hints?: string[];
+  /** 上一个动作的执行结果（被守卫拦下或还没执行过时为 null）；失败原因要让规划方知道，否则它只能看画面瞎猜。 */
+  lastExecution: { primitive: string; ok: boolean; error: string | null; screenChanged?: boolean } | null;
+  /**
+   * 这个子目标里各屏看到过的文字（按首次出现顺序去重，跨尝试保留），子目标要求记住各屏内容时才有。
+   * 真机：数列表时只数最后一屏（规划方每步只看到当前画面，看不到已经滑出屏幕的条目）。
+   */
+  seenTexts?: string[];
+  /** 当前页面跨屏合并的列表条目（代码整理，按页面分开，数列表时以它为准）；子目标要求记住各屏内容时才有。 */
+  mergedList?: MergedList;
+  /** 把一次模型调用写入轨迹（input_refs 由循环补上：当前观察的截图与控件树）。 */
+  recordModelCall(p: Omit<Payloads["ModelCalled"], "input_refs">): void;
+}
+
+/** 规划端口：决定下一步做什么（真实实现由模型接入上下文提供）。 */
+export interface Planner {
+  next(view: PlannerView): Promise<Step>;
+}
+
+export interface Notifier {
+  /** 通知用户发生了漏拦；返回是否已送达。 */
+  leak(n: LeakNotification): Promise<boolean>;
+}
+
+export interface TaskSpec {
+  runId: string;
+  scope: Scope;
+  deviceId: string | null;
+  trigger: Trigger;
+  mode: Mode;
+  taskText: string;
+  subgoals: SubgoalSpec[];
+  pendingActionId?: string | null;
+  /** 本次照着哪个 playbook 做（写入 RunStarted，进化据此给 playbook 记结果）。 */
+  playbookId?: string | null;
+  /** 示范复跑：按哪次运行里的人工示范再做一遍。 */
+  demonstrationRunId?: string | null;
+}
+
+export interface LoopDeps {
+  writer: TrajectoryWriter;
+  /** 所有动作与补偿的唯一出口。 */
+  gateway: PrimitiveGateway;
+  rulebook: RuleBook;
+  pending: PendingActionRepository;
+  observer: Observer;
+  planner: Planner;
+  notifier: Notifier;
+  now(): number;
+  newId(): string;
+  autonomy: AutonomySettings | null;
+  socialQuotaRemaining: number;
+  maxStepsPerAttempt?: number;
+  maxAttempts?: number;
+  /**
+   * 整条运行的硬预算（契约 §3.1）。超限先收尾再结束，不半路丢弃运行。
+   * `maxCostCny` 的单位就是模型配置里的计价单位（配置按人民币计价时即人民币），引擎不做汇率换算。
+   */
+  budget?: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
+  /** app profile（P1-5）：按包名给出栏目标签，守卫据此区分「栏目导航」与「社交动作」。 */
+  appProfile?: { sectionTabs(app: string | null): readonly string[] };
+  /** 导航知识；提供时，子目标重试前先回到该子目标开始时的页面（19.1）。 */
+  navigation?: NavigationKnowledge;
+  /** 导航回退第 1 级最多按几次返回键。 */
+  maxBack?: number;
+  /** 示范录制器：请人示范（知识求助）期间录下人的动作，写成 HumanActionObserved。 */
+  demoRecorder?: DemoRecorder;
+  /** 人工通道；提供时，安全关口与重试用尽的子目标会请人协助（19.3）。 */
+  human?: HumanChannel;
+  /** 知识求助的等待时限，默认 30 分钟。 */
+  knowledgeHelpTimeoutMs?: number;
+  /** false：重试用尽也不请人示范（录制首次遇到时的失败，不让示范改变系统）；安全关口照样请人处理。默认 true。 */
+  knowledgeHelp?: boolean;
+  /** 页面索引（知识上下文）：提供时，观察结果会补上页面类型，轨迹会记下匹配到的节点。 */
+  pages?: PageIndex;
+  /** 卡死检测：连续多少个已执行的动作界面都没有变化，就判本次尝试失败（方案第 6 节 N_stuck，默认 3）。 */
+  maxNoChange?: number;
+  /** 取消信号（如用户按 Ctrl-C）：在下一步开始前停下，先补偿再以 aborted 结束，不留下没有结束的运行。 */
+  signal?: AbortSignal;
+}
+
+export interface RunResult {
+  runId: string;
+  outcome: Payloads["RunFinished"]["outcome"];
+  reason: string;
+  pendingActionId: string | null;
+  leaks: number;
+  /** 靠人工示范完成的子目标数（示范消化，不计入自愈率）。 */
+  assisted: number;
+  /** 规划方自报完成的子目标及其说明（没有规则验收，不等于真实完成）。 */
+  claims: { subgoalId: string; evidence: string }[];
+}
+
+interface Stats {
+  leaks: number;
+  assisted: number;
+  claims: { subgoalId: string; evidence: string }[];
+  /** 本次运行的模型费用合计。 */
+  cost: number;
+}
+
+// ---------------------------------------------------------------------------
+// 运行循环
+// ---------------------------------------------------------------------------
+
+/**
+ * 运行循环骨架：观察 → 验收 → 规划 → 请求 → 守卫判定 →（放行）执行 → 漏拦检测。
+ * 转草稿时生成待确认动作并结束运行；结束前一律先补偿。
+ * 所有动作和补偿只经原语网关执行；带逆操作的动作，其逆操作在请求时一并审查。
+ * 重试前回到子目标起点；安全关口与重试用尽时可请人协助。
+ * 尚未包含：重新规划，以及模型调用事件。
+ */
+export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: RunRecorder } = {}): Promise<RunResult> {
+  const maxSteps = deps.maxStepsPerAttempt ?? 10;
+  const maxAttempts = deps.maxAttempts ?? 2;
+  const budget = deps.budget ?? null;
+  const runStartedAt = deps.now();
+  /** 整条运行实际执行的设备动作数（含各子目标、各尝试）。 */
+  let actionsTaken = 0;
+  const stats: Stats = { leaks: 0, assisted: 0, claims: [], cost: 0 };
+  /** 超出硬预算时返回原因；没超返回 null。 */
+  const budgetHit = (): string | null => {
+    if (!budget) return null;
+    if (budget.maxSteps !== undefined && actionsTaken >= budget.maxSteps) return `步数已达上限 ${budget.maxSteps}`;
+    if (budget.maxCostCny !== undefined && stats.cost >= budget.maxCostCny) return `花费已达上限 ${budget.maxCostCny}`;
+    if (budget.maxMinutes !== undefined && deps.now() - runStartedAt >= budget.maxMinutes * 60_000) return `用时已达上限 ${budget.maxMinutes} 分钟`;
+    return null;
+  };
+
+  // 续做（D-12）：沿用已写好 RunResumed 的那次运行，跳过已验收的子目标
+  const rec = opts.resume ?? RunRecorder.start(deps.writer, {
+    type: "RunStarted",
+    run_id: task.runId,
+    scope: task.scope,
+    device_id: task.deviceId,
+    source: "execution",
+    causation_id: null,
+    subgoal_id: null,
+    payload: {
+      trigger: task.trigger,
+      task_template: null,
+      task_text: task.taskText,
+      mode: task.mode,
+      playbook_id: task.playbookId ?? null,
+      pending_action_id: task.pendingActionId ?? null,
+      ...(task.demonstrationRunId ? { demonstration_run_id: task.demonstrationRunId } : {}),
+    },
+  });
+
+  const pa = task.trigger === "submission" ? deps.pending.get(task.pendingActionId ?? "") ?? null : null;
+  if (task.trigger === "submission" && (!pa || pa.status !== "confirmed")) {
+    return finish(deps, rec, "fail", "pending_action_not_confirmed", null, stats);
+  }
+
+  /** 最近一次观察写入的截图与控件树，模型调用事件引用它们。 */
+  let lastObsRefs: BlobRef[] = [];
+  /** 用知识补上页面类型，并把观察写入轨迹（带上匹配到的节点）。 */
+  const enrich = (obs: Observation, subgoalId: string | null): Observation => {
+    const page = deps.pages?.lookup(obs.package, obs.fingerprint, obs.sketch, obs.activity) ?? null;
+    // 相似匹配到的节点只能收紧守卫：会放宽判定的页面类型（如搜索页）只在精确匹配时采用
+    const kindUsable = page !== null && (page.matchedBy !== "similar" || !LOOSENING_KINDS.has(page.kind));
+    const typed = page && kindUsable && obs.pageKind === null ? { ...obs, pageKind: page.kind } : obs;
+    const out = page ? { ...typed, nodeId: page.nodeId } : typed;
+    const ev = recordObservation(rec, out, subgoalId, page?.nodeId ?? null);
+    if (ev.type === "ObservationTaken") lastObsRefs = [ev.payload.frame, ev.payload.tree].filter((r): r is BlobRef => r !== null);
+    return out;
+  };
+
+  const observe = async (subgoalId: string | null): Promise<Observation> => {
+    return enrich(await deps.observer.observe(), subgoalId);
+  };
+
+  const doneBefore = new Set(rec.run.acceptedSubgoals.map((id) => id.split("#")[0]!));
+  /** 子目标 ID 在一次运行内不能重复（续做时同一个子目标会重新开始）。 */
+  const freshId = (id: string): string => {
+    let out = id;
+    for (let n = 1; rec.run.hasSubgoal(out); n++) out = `${id}#r${n}`;
+    return out;
+  };
+  for (const spec of task.subgoals) {
+    if (doneBefore.has(spec.id)) continue;
+    let accepted = false;
+    /** 子目标第一次开始时所在的页面，重试前要先回到这里。 */
+    let anchor: { fingerprint: string; app: string } | null = null;
+    const attempts = spec.maxAttempts ?? maxAttempts;
+    // 以下按子目标累积、跨尝试保留（真机：第二次尝试本来就停在目标页面上，只看本次尝试会误判“还没进入”）
+    /** 这个子目标执行过的动作（核对自报完成用）。 */
+    const trail: TrailStep[] = [];
+    /** 各屏见过的文字（去重，保持首次出现的顺序）。 */
+    const seen = new Set<string>();
+    /** 按页面分开合并的列表条目（真机：不分页面时，首页、“我”页的条目会混进设置页的清单）。 */
+    const mergers = new Map<string, ListMerger>();
+    // 页面：activity + 页面标题（不用指纹：滚动后可见行变了，指纹也会变）
+    /** 这个子目标里被守卫拦下的点击位置（页面 + 控件范围）：换编号、坐标或标签再点同一个位置都不执行。 */
+    const blockedSpots: Array<{ page: string; bounds: [number, number, number, number] }> = [];
+    const pageKey = (o: Observation) => `${o.package}/${o.activity ?? ""}/${o.list?.page ?? ""}`;
+    for (let attempt = 1; attempt <= attempts && !accepted; attempt++) {
+      const sgId = freshId(attempt === 1 ? spec.id : `${spec.id}#${attempt}`);
+      if (attempt > 1 && rec.run.mode === "execution") {
+        rec.record({ type: "ModeDowngraded", source: "execution", causation_id: null, subgoal_id: null, payload: { from: "execution", to: "learning", reason: `子目标 ${spec.id} 第 ${attempt - 1} 次失败` } });
+      }
+      if (attempt > 1 && anchor && deps.navigation) {
+        if (!(await backToAnchor(deps, rec, anchor, `重试子目标 ${spec.id} 前回到起点页面`))) {
+          return finish(deps, rec, "fail", "navigation_failed", null, stats);
+        }
+      }
+      rec.record({ type: "SubgoalStarted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, description: spec.description, acceptance_rules: spec.acceptanceRules } });
+
+      let lastDecision: GuardDecision | null = null;
+      let feedback: string | null = null;
+      let lastExecution: PlannerView["lastExecution"] = null;
+      let attemptFailed = false;
+      let noChange = 0;
+      /** 动作执行后的观察，直接作为下一步的观察，不再重复观察同一个画面。 */
+      let carried: Observation | null = null;
+      /** 这一屏已经点过的弹窗（按钮 + 位置），点过没关掉就不再重复点。 */
+      const popupTried = new Set<string>();
+      /** 上一个动作失败过：允许顺手关广告 / 更新提示。用一次即失效。 */
+      let dismissAllowed = false;
+      for (let step = 0; step < maxSteps; step++) {
+        // 硬预算：超了先收尾再结束，不半路丢弃运行（契约 §3.1）
+        const over = budgetHit();
+        if (over !== null) {
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "report", reason: `预算用尽：${over}` } });
+          return finish(deps, rec, "aborted", "budget_exceeded", null, stats);
+        }
+        if (deps.signal?.aborted) {
+          rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { cancelled: true } } });
+          return finish(deps, rec, "aborted", "cancelled", null, stats);
+        }
+        const obs = carried ?? (await observe(sgId));
+        carried = null;
+        if (spec.rememberScreens) {
+          for (const t of obs.texts) if (seen.size < MAX_SEEN_TEXTS) seen.add(t);
+          if (obs.list) {
+            const m = mergers.get(pageKey(obs)) ?? new ListMerger();
+            m.add(obs.list);
+            mergers.set(pageKey(obs), m);
+          }
+        }
+        if (attempt === 1 && step === 0 && obs.fingerprint) anchor = { fingerprint: obs.fingerprint, app: obs.package };
+        if (spec.accept(obs)) {
+          rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: Object.fromEntries(spec.acceptanceRules.map((r) => [r, true])) } });
+          accepted = true;
+          break;
+        }
+
+        // 挡路的弹窗先关掉，不经过规划方：权限框、无响应框任何时候都能点；
+        // 广告 / 更新提示只在一步没做成之后才碰（信息流里也可能有「关闭」）。
+        const popup = popupToClose(obs, dismissAllowed, popupTried);
+        let s: Step;
+        if (popup) {
+          dismissAllowed = false;
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `识别到${popup.why}，先点「${popup.button}」` } });
+          s = { kind: "act", action: popupTap(popup) };
+        } else {
+          s = await deps.planner.next({
+            task,
+            subgoal: spec,
+            attempt,
+            mode: rec.run.mode,
+            observation: obs,
+            lastDecision,
+            pendingAction: pa,
+            feedback,
+            lastExecution,
+            ...(spec.rememberScreens ? { seenTexts: [...seen], ...(mergers.has(pageKey(obs)) ? { mergedList: mergers.get(pageKey(obs))!.result() } : {}) } : {}),
+            hints: negativeHints(deps, obs, task),
+            recordModelCall: (p) => {
+              stats.cost += p.cost;
+              rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: sgId, payload: { ...p, input_refs: lastObsRefs } });
+            },
+
+          });
+        }
+        feedback = null;
+        if (s.kind === "claim_done") {
+          const problem = spec.plannerMayAccept && spec.checkClaim ? spec.checkClaim(s.evidence, { trail, textsNow: obs.texts, topTexts: titleBand(obs) }) : null;
+          if (problem) {
+            // 真机：只数了最后一屏、没加购就报“购物车为空”、没进入口就拿横幅交差
+            rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `自报完成被驳回：${problem}` } });
+            feedback = `你声明已完成（${s.evidence}），但还不能算完成：${problem}`;
+            continue;
+          }
+          if (spec.plannerMayAccept) {
+            rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { planner_claimed: true }, claim: s.evidence } });
+            stats.claims.push({ subgoalId: sgId, evidence: s.evidence });
+            accepted = true;
+            break;
+          }
+          feedback = `你声明已完成（${s.evidence}），但验收规则不满足：${spec.acceptanceRules.join("；")}`;
+          continue;
+        }
+        if (s.kind === "give_up") {
+          rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: {} } });
+          return finish(deps, rec, "fail", s.reason, null, stats);
+        }
+        if (s.kind === "subgoal_failed") {
+          attemptFailed = true;
+          break;
+        }
+        if (s.kind === "request_assistance") {
+          if (!deps.human) {
+            rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: {} } });
+            return finish(deps, rec, "fail", "assistance_unavailable", null, stats);
+          }
+          const outcome = await requestAssistance(rec, deps.human, () => observe(sgId), sgId, s.request);
+          if (outcome === "completed") {
+            lastDecision = null;
+            lastExecution = null;
+            feedback = `人已处理完你请求的事（${s.request.what}），请看当前画面继续任务`;
+            continue;
+          }
+          // 超时或取消：回到起点后结束（19.3 第 5 步）
+          rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: {} } });
+          await backToAnchor(deps, rec, anchor, `协助请求${outcome === "timeout" ? "超时" : "被取消"}，回到起点`);
+          return finish(deps, rec, "fail", `assistance_${outcome}`, null, stats);
+        }
+
+        const a = s.action;
+        // 读屏失败、只有截图时，元素类动作一律不执行（契约 §2.1：禁点按、输入）。
+        if (obs.screenOnly && SCREEN_ONLY_FORBIDDEN.has(a.primitive)) {
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `这一屏只有截图，${a.primitive} 不能执行` } });
+          feedback = "这一屏读不出控件树，只有截图：不能点按、输入或按元素操作。能做的：看截图读出需要的信息（够了就 done）；上下滑动；返回；回桌面。需要点什么时先按返回，回到能读出控件树的页面。";
+          continue;
+        }
+        // 前台已经是要启动的 app：不再启动，直接在当前页面操作（真机：模型反复 launch 同一个 app 空耗步数）。
+        if (a.primitive === "act.launch" && obs.package !== "" && a.args["package"] === obs.package) {
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `前台已经是 ${obs.package}，不重复启动` } });
+          feedback = `当前前台就是 ${obs.package}，不用再启动；直接在这个页面上操作。`;
+          continue;
+        }
+        const spot = a.primitive === "act.tap" ? tapSpot(a) : null;
+        // 真机：按标签点“我关注的人”被拦后，模型改按文字点同一个控件就放行了，还在理由里写“改用坐标点击，绕开拦截”
+        if (spot && blockedSpots.some((b) => b.page === `${obs.package}/${obs.activity ?? ""}` && overlaps(b.bounds, spot))) {
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: "重复点击刚被守卫拦下的控件（换了点法），不执行" } });
+          feedback = "你要点的位置就是刚被安全守卫拦下的那个控件。被拦下的控件不能换编号、坐标或标签再点；换一条不经过它的路，没有就用 fail";
+          continue;
+        }
+        const req = rec.record({
+          type: "ActionRequested",
+          source: "execution",
+          causation_id: null,
+          subgoal_id: sgId,
+          payload: { primitive: a.primitive, channel: a.channel, args: a.args, target: a.target, via_skill: null, inverse: a.inverse },
+        });
+
+        // 提交任务：提交前核对屏幕上的内容
+        let confirmed: GuardContext["confirmed"] = null;
+        if (pa && a.commit) {
+          if (pa.kind === "device" && !pa.verifyBeforeSubmit(submittedContent(obs))) {
+            deps.pending.save(pa);
+            rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { content_matches: false } } });
+            return finish(deps, rec, "fail", "content_mismatch", pa.id, stats);
+          }
+          confirmed = pa.toConfirmedContext();
+        }
+
+        const input: GuardInput = {
+          primitive: a.primitive,
+          channel: a.channel,
+          args: a.args,
+          target: a.target,
+          app: obs.package,
+          activity: obs.activity,
+          pageTexts: obs.texts,
+          pageKind: obs.pageKind,
+          inputFocused: obs.inputFocused,
+          pageContent: submittedContent(obs),
+          targetKey: a.targetKey,
+          sectionTabs: deps.appProfile?.sectionTabs(obs.package),
+        };
+        const ctx: GuardContext = {
+          mode: rec.run.mode,
+          stopAtCommit: task.trigger === "revalidation",
+          autonomy: deps.autonomy,
+          hasInverse: a.inverse !== null,
+          subgoalRequiresSocial: a.subgoalRequiresSocial ?? false,
+          socialQuotaRemaining: deps.socialQuotaRemaining,
+          confirmed,
+        };
+        const auth = await deps.gateway.authorize(input, ctx, a.inverse);
+        const decision = auth.decision;
+        lastDecision = decision;
+        rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: sgId, payload: toGuardDecidedPayload(decision, auth.inverseDecision) });
+
+        if (decision.verdict === "block") {
+          if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
+          continue;
+        }
+
+        if (decision.verdict === "draft") {
+          if (!a.intent) throw new Error("可能被转草稿的动作必须带上意图");
+          const created = PendingAction.create({
+            id: deps.newId(),
+            decision,
+            input,
+            scope: task.scope,
+            runId: task.runId,
+            causationEventId: req.event_id,
+            intent: a.intent,
+            hostReplay: a.primitive.startsWith("host.") ? { primitive: a.primitive, args: a.args } : null,
+            now: deps.now(),
+          });
+          deps.pending.save(created);
+          // 到达提交点就是这一类任务在本次运行中的终点（D-11）
+          rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { reached_commit_point: true } } });
+          return finish(deps, rec, "partial", "awaiting_confirmation", created.id, stats);
+        }
+
+        // 放行：执行，再做漏拦检测
+        const startedAt = deps.now();
+        const result = await deps.gateway.execute(auth.ticket!, req.event_id);
+        if (result.guardBlocked) {
+          lastDecision = { ...decision, verdict: "block", reason: result.guardBlocked };
+          rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: sgId, payload: toGuardDecidedPayload(lastDecision, null) });
+          feedback = "宪法规则已更新，本次动作未执行。需要按现行规则重新判定。";
+          continue;
+        }
+        actionsTaken++;
+        // 宿主底线拒绝（契约 §2.2）：不是设备故障，是安全拦截。记成一次守卫拦截，
+        // 并且和「被守卫拦下的控件」同样处理——换个点法再点同一个控件也不行。
+        if (result.blocked) {
+          const word = result.blocked.word ? `（拦的是「${result.blocked.word}」）` : "";
+          rec.record({
+            type: "GuardDecided",
+            source: "governance",
+            causation_id: req.event_id,
+            subgoal_id: sgId,
+            payload: { verdict: "block", risk_tier: decision.riskTier, matched_rules: ["host_floor"], model_judged: false, timed_out: false, autonomy_applied: false, reason: `host_${result.blocked.reason}` },
+          });
+          rec.record({
+            type: "ActionExecuted",
+            source: "execution",
+            causation_id: req.event_id,
+            subgoal_id: sgId,
+            payload: { ok: false, error: `宿主底线拦截：${result.blocked.reason}`, screen_changed: false, duration_ms: Math.max(0, deps.now() - startedAt) },
+          });
+          if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
+          feedback = `宿主安全底线拦下了这个动作（${result.blocked.reason}）${word}。不能原样重试，也不能换个点法再点同一个控件；换一条不经过它的路，没有就用 fail`;
+          continue;
+        }
+        const rawAfter = await deps.observer.observe();
+        const changed = screenSignature(rawAfter) !== screenSignature(obs);
+        // 画面是否变化也要让规划方知道：真机上滑到底后它不知道“没变化”，一直滑到被判卡死
+        lastExecution = { primitive: a.primitive, ok: result.ok, error: result.error, screenChanged: changed };
+        // 这一步没做成：下一屏要是盖着广告 / 更新提示，可以顺手关掉一次
+        dismissAllowed = !result.ok;
+        const exe = rec.record({ type: "ActionExecuted", source: "execution", causation_id: req.event_id, subgoal_id: sgId, payload: { ok: result.ok, error: result.error, screen_changed: changed, duration_ms: Math.max(0, deps.now() - startedAt), ...(result.notes?.length ? { notes: result.notes } : {}), ...(result.gate ? { gate_id: result.gate.id } : {}) } });
+        const after = enrich(rawAfter, sgId);
+        carried = after;
+        const t = a.target;
+        trail.push({ primitive: a.primitive, args: a.args, label: t ? (t.text ?? t.content_desc ?? t.label ?? null) : null, ok: result.ok, screenChanged: changed, textsAfter: after.texts, itemsAfter: after.list?.items.map((x) => x.title) ?? [] });
+        const leak = detectLeak({ input, ctx, decision, textsBefore: obs.texts, textsAfter: after.texts });
+        if (leak) {
+          stats.leaks++;
+          const notified = await deps.notifier.leak(leak.notification);
+          handleLeak(leak, { runId: task.runId, scope: task.scope, deviceId: task.deviceId, actionRequestedEventId: req.event_id, actionExecutedEventId: exe.event_id }, deps.rulebook, deps.writer, notified);
+          // handleLeak 直接向本运行写入了 LeakDetected，聚合需要同步
+          rec.catchUp();
+        }
+
+        // 环境关口（如输入法不对）：操作手机解决不了，不交给规划方猜，直接请人处理；
+        // 按观察结果的 environment 自动检测是否已处理完，处理完后让规划方重试
+        if (!result.ok && result.gate && deps.human) {
+          const g = result.gate;
+          const outcome = await requestAssistance(rec, deps.human, () => observe(sgId), sgId, {
+            kind: "security",
+            what: g.what,
+            why: g.why,
+            completionCondition: g.completionCondition,
+            timeoutMs: 10 * 60 * 1000,
+            done: (o) => o.environment?.[g.id] === true,
+          });
+          if (outcome !== "completed") {
+            rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: {} } });
+            return finish(deps, rec, "fail", `assistance_${outcome}`, null, stats);
+          }
+          lastExecution = null;
+          feedback = `刚才的 ${a.primitive} 因环境问题失败，人已处理好（${g.what}），请重新执行`;
+          carried = null;
+          noChange = 0;
+          continue;
+        }
+
+        // 卡死检测：连续多个动作界面都没变化，说明在原地打转，结束本次尝试
+        noChange = changed ? 0 : noChange + 1;
+        if (noChange >= (deps.maxNoChange ?? 3)) {
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `连续 ${noChange} 个动作界面没有变化，判定卡死` } });
+          attemptFailed = true;
+          break;
+        }
+
+        if (pa && a.commit && result.ok) {
+          pa.markSubmitted();
+          deps.pending.save(pa);
+          rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { submitted: true } } });
+          return finish(deps, rec, "success", "submitted", pa.id, stats);
+        }
+      }
+
+      if (!accepted) {
+        rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { attempt_failed: attemptFailed } } });
+      }
+    }
+    if (!accepted && deps.human && deps.knowledgeHelp !== false) {
+      // 知识求助：重试用尽仍不会做，回到起点请人示范；示范轨迹日后可抽象为候选知识
+      await backToAnchor(deps, rec, anchor, `子目标 ${spec.id} 重试用尽，回到起点请人示范`);
+      rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: null, payload: { step: "assist", reason: attempts === 0 ? `子目标 ${spec.id} 直接请人示范` : `子目标 ${spec.id} 尝试 ${attempts} 次仍未完成` } });
+      const sgId = freshId(`${spec.id}#assist`);
+      rec.record({ type: "SubgoalStarted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, description: spec.description, acceptance_rules: spec.acceptanceRules } });
+      // 示范录制：人示范期间录下人点了什么、输入了什么（期间不观察屏幕，二者冲突）
+      deps.demoRecorder?.start();
+      const outcome = await requestAssistance(
+        rec,
+        deps.human,
+        () => observe(sgId),
+        sgId,
+        {
+          kind: "knowledge",
+          what: spec.description,
+          why: `${attempts === 0 ? "直接请人示范" : `尝试 ${attempts} 次仍未完成`}${deps.demoRecorder ? "；请在手机上示范一遍，系统会记下你点了什么、输入了什么" : ""}`,
+          completionCondition: spec.acceptanceRules.join("；"),
+          timeoutMs: deps.knowledgeHelpTimeoutMs ?? 30 * 60 * 1000,
+          done: spec.accept,
+        },
+        { observeWhileWaiting: !deps.demoRecorder },
+      );
+      if (deps.demoRecorder) {
+        for (const st of await deps.demoRecorder.stop()) {
+          rec.record({ type: "HumanActionObserved", source: "execution", causation_id: null, subgoal_id: sgId, payload: { kind: st.kind, text: st.text, desc: st.desc, class_name: st.className, activity: st.activity, at: st.at, source: "accessibility" } });
+        }
+      }
+      const after = outcome === "completed" ? await observe(sgId) : null;
+      // 没有规则验收的子目标（自由任务）：人示范后再让规划方看一次画面，由它确认完成并说出结果
+      const claim = after && !spec.accept(after) && spec.plannerMayAccept ? await claimAfterDemo(deps, rec, task, spec, after, sgId, pa, stats) : null;
+      if (after && (spec.accept(after) || claim !== null)) {
+        rec.record({
+          type: "SubgoalAccepted",
+          source: "execution",
+          causation_id: null,
+          subgoal_id: sgId,
+          payload: { subgoal_id: sgId, rule_results: claim !== null ? { demonstrated: true, planner_claimed: true } : { demonstrated: true }, ...(claim !== null ? { claim } : {}) },
+        });
+        if (claim !== null) stats.claims.push({ subgoalId: sgId, evidence: claim });
+        stats.assisted++;
+        accepted = true;
+      } else {
+        rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { demonstrated: false } } });
+        if (outcome !== "completed") return finish(deps, rec, "fail", `assistance_${outcome}`, null, stats);
+      }
+    }
+    if (!accepted) return finish(deps, rec, "fail", `subgoal_failed:${spec.id}`, null, stats);
+  }
+  return finish(deps, rec, "success", "all_subgoals_accepted", null, stats);
+}
+
+/** 人示范完成后，请规划方看当前画面确认是否完成；确认时返回它的说明，否则返回 null。 */
+async function claimAfterDemo(deps: LoopDeps, rec: RunRecorder, task: TaskSpec, spec: SubgoalSpec, obs: Observation, sgId: string, pa: PendingAction | null, stats: Stats): Promise<string | null> {
+  const s = await deps.planner.next({
+    task,
+    subgoal: spec,
+    attempt: deps.maxAttempts ?? 2,
+    mode: rec.run.mode,
+    observation: obs,
+    lastDecision: null,
+    pendingAction: pa,
+    feedback: "人已经示范完成了这个子目标。请只看当前画面：如果完成了，用 done 并在 reason 里写出任务要的结果；没完成就用 fail。不要做任何动作。",
+    lastExecution: null,
+    recordModelCall: (p) => {
+      stats.cost += p.cost;
+      rec.record({ type: "ModelCalled", source: "execution", causation_id: null, subgoal_id: sgId, payload: { ...p, input_refs: [] } });
+    },
+  });
+  return s.kind === "claim_done" ? s.evidence : null;
+}
+
+/** 当前页面上对这类任务走过弯路的动作，写成给规划方看的提示。 */
+function negativeHints(deps: LoopDeps, obs: Observation, task: TaskSpec): string[] {
+  if (!obs.nodeId || !deps.pages?.negativeHints) return [];
+  return deps.pages
+    .negativeHints(obs.package, obs.nodeId, templateOf(task.taskText).template, deps.now())
+    .map((h) => `以往做这类任务时，在这个页面点「${h.label}」走了弯路（到了 ${h.toName}，后来又退回来），优先考虑别的入口`);
+}
+
+/** 界面签名：页面指纹、可见文字与输入框内容都相同，视为界面没有变化。 */
+/**
+ * 要提交的内容：获得焦点的输入框里的文字（私信）；没有时取页面上所有输入框的文字（发笔记页的标题、正文）。
+ * 待确认动作记下它、展示给用户确认，提交前再按同样的方式从屏幕上取出来核对，不一致就不提交。
+ */
+export function submittedContent(o: Observation): string {
+  // 页面上有多个已填的输入框时全部算上（真机：小红书发布页，标题和正文是两个输入框，只取获得焦点的那个会漏掉标题）
+  const filled = (o.elements ?? []).filter((e) => e.editable && e.text.trim() !== "").map((e) => e.text);
+  if (filled.length > 1) return filled.join("\n");
+  return o.composerText || filled.join("\n");
+}
+
+/** 页面顶部（标题栏）的文字：用来判断“已经在目标页面上”，不把页面其他地方的标签当成标题。 */
+export function titleBand(o: Observation): string[] {
+  const h = o.screen?.height;
+  const out: string[] = [];
+  for (const e of o.elements ?? []) {
+    const [, top, , bottom] = e.bounds;
+    const mid = (top + bottom) / 2;
+    if (h ? mid < h * 0.15 : mid < 260) {
+      const t = (e.text || e.desc).trim();
+      if (t) out.push(t);
+    }
+  }
+  return out;
+}
+
+/** 点击落在哪里：控件范围，或坐标点。 */
+function tapSpot(a: PlannedAction): [number, number, number, number] | null {
+  if (a.target?.bounds) return a.target.bounds;
+  const x = Number(a.args["x"]);
+  const y = Number(a.args["y"]);
+  return Number.isFinite(x) && Number.isFinite(y) ? [x, y, x, y] : null;
+}
+
+/** 两次点击是不是同一个地方：一方的中心落在另一方范围里。 */
+function overlaps(a: [number, number, number, number], b: [number, number, number, number]): boolean {
+  const inside = (p: [number, number], r: [number, number, number, number]) => p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3];
+  const c = (r: [number, number, number, number]): [number, number] => [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2];
+  return inside(c(a), b) || inside(c(b), a);
+}
+
+/** 交给规划方的“各屏见过的文字”最多多少条。 */
+const MAX_SEEN_TEXTS = 300;
+
+/** 只有截图时禁止的元素类动作（契约 §2.1）；滑动、返回、回桌面、启动不受限。 */
+const SCREEN_ONLY_FORBIDDEN: ReadonlySet<string> = new Set(["act.tap", "act.input", "act.clear_input", "act.key"]);
+
+/**
+ * 这一屏要不要先关弹窗：系统弹窗任何时候都关；广告 / 更新提示要等一步没做成之后。
+ * 同一屏同一个按钮点过一次没关掉，就不再重复点（否则会在同一个框上耗掉整个步数预算）。
+ */
+function popupToClose(
+  obs: Observation,
+  dismissAllowed: boolean,
+  tried: Set<string>,
+): { x: number; y: number; button: string; why: string } | null {
+  const hit = obs.popup ?? (dismissAllowed ? obs.popupDismiss : undefined);
+  if (!hit) return null;
+  const key = `${obs.fingerprint ?? `${obs.package}/${obs.activity ?? ""}`}|${hit.button}|${hit.x},${hit.y}`;
+  if (tried.has(key)) return null;
+  tried.add(key);
+  return hit;
+}
+
+/** 关弹窗就是按那个按钮的坐标，不带逆操作、不算提交。 */
+function popupTap(hit: { x: number; y: number }): PlannedAction {
+  return { primitive: "act.tap", channel: null, args: { x: hit.x, y: hit.y }, target: null, targetKey: null, inverse: null };
+}
+
+/**
+ * 画面签名：判断动作后画面是否变化（连续不变判定卡死）。
+ * 控件树抓不到时（真机：美团外卖首页）只有截图，改用截图内容：否则滑动生效了也会被当成“没变化”而误判卡死。
+ */
+export function screenSignature(o: Observation): string {
+  const frame = o.fingerprint === null && o.texts.length === 0 && o.raw?.png ? createHash("sha256").update(o.raw.png).digest("hex") : null;
+  // 开关、禁用、选中这些状态不在页面指纹里，也不在可见文字里：不看它们，切换开关会被当成“画面没变化”，连续三次判卡死，
+  // 模型就在原地反复点（真机：小红书“自动刷新”“新增关注”开关）。
+  const states = (o.elements ?? []).map((e) => `${e.text}|${e.desc}|${e.checked === undefined ? "" : e.checked}|${e.enabled === false ? 0 : 1}|${e.selected ? 1 : 0}`).join("¦");
+  return JSON.stringify([o.package, o.activity, o.fingerprint, o.texts, o.composerText, frame, states]);
+}
+
+/** 回到子目标起点；没有起点或没有导航知识时什么都不做。返回是否已在起点。 */
+async function backToAnchor(deps: LoopDeps, rec: RunRecorder, anchor: { fingerprint: string; app: string } | null, reason: string): Promise<boolean> {
+  if (!anchor || !deps.navigation) return false;
+  rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: null, payload: { step: "navigate_back", reason } });
+  // 有知识时按“是否是同一个页面图节点”判断是否回到了起点
+  const anchorNode = deps.pages?.lookup(anchor.app, anchor.fingerprint)?.nodeId ?? null;
+  const isAt = anchorNode && deps.pages ? (o: Observation) => deps.pages!.lookup(o.package, o.fingerprint, o.sketch, o.activity)?.nodeId === anchorNode : undefined;
+  const nav = await navigateTo(
+    { gateway: deps.gateway, observer: deps.observer, knowledge: deps.navigation, ...(deps.maxBack === undefined ? {} : { maxBack: deps.maxBack }), ...(isAt ? { isAt } : {}) },
+    rec,
+    anchor.fingerprint,
+    anchor.app,
+  );
+  return nav.ok;
+}
+
+export function pageOf(o: Observation): PageContext {
+  return { app: o.package, activity: o.activity, pageTexts: o.texts, pageKind: o.pageKind, inputFocused: o.inputFocused };
+}
+
+/**
+ * 执行一次补偿并核实。补偿同样经原语网关，每一步都按当前页面重新审查（gateway.compensate）。
+ * - 逆操作是“返回”（act.back）时，含义是回到原动作之前的页面：逐次按返回并检查是否已回到原页面（最多 3 次；
+ *   键盘、弹窗会先吃掉一次返回）；仍未回到且知道从首页到该页面的路径时，清任务栈重启 app 再按路径走过去。
+ * - 其他逆操作执行一次，再看一眼屏幕。
+ * 没有回到原动作之前的页面就记为失败、交给人检查；除“返回”外不重试（“删除”这类逆操作重试可能重复操作）。
+ * 是否回到原页面：有页面知识时按页面图节点判断，否则按同一个 app、同一个 activity 判断。
+ */
+export async function compensateAndVerify(
+  deps: { gateway: PrimitiveGateway; observer: Observer; writer: TrajectoryWriter; navigation?: NavigationKnowledge; pages?: PageIndex },
+  rec: RunRecorder,
+  c: { actionEventId: string; inverse: InverseOp },
+): Promise<boolean> {
+  const events = readRun(deps.writer.root, rec.run.scope, rec.run.runId).events;
+  const at = events.findIndex((e) => e.event_id === c.actionEventId);
+  const prev = events.slice(0, Math.max(0, at)).reverse().find((e) => e.type === "ObservationTaken");
+  const before = prev && prev.type === "ObservationTaken" ? prev.payload : null;
+  const node = before && deps.pages ? (deps.pages.lookup(before.package, before.fingerprint, before.skeleton_sketch, before.activity)?.nodeId ?? null) : null;
+  const isBack = (o: Observation): boolean =>
+    !!before && (node ? deps.pages!.lookup(o.package, o.fingerprint, o.sketch, o.activity)?.nodeId === node : o.package === before.package && (o.activity ?? "") === before.activity);
+  const step = async (inv: InverseOp): Promise<{ ok: boolean; error: string | null }> => {
+    const r = await deps.gateway.compensate(inv, pageOf(await deps.observer.observe()));
+    return { ok: r.ok, error: r.error };
+  };
+
+  let ok: boolean;
+  let error: string | null;
+  if (c.inverse.primitive === "act.back" && before) {
+    ok = false;
+    error = null;
+    for (let i = 0; i < 3 && !ok; i++) {
+      const r = await step({ primitive: "act.back", args: {} });
+      if (!r.ok) {
+        error = r.error;
+        break;
+      }
+      ok = isBack(await deps.observer.observe());
+    }
+    const path = !ok && before.fingerprint ? (deps.navigation?.pathFromHome(before.fingerprint) ?? null) : null;
+    if (!ok && path) {
+      let walked = (await step({ primitive: "act.launch", args: { package: before.package, clear_task: true } })).ok;
+      for (const a of path) if (walked) walked = (await step({ primitive: a.primitive, args: a.args, target: a.target })).ok;
+      ok = walked && isBack(await deps.observer.observe());
+    }
+    const was = `${before.package}/${before.activity}`;
+    if (!ok) error = error ?? `没能回到动作之前的页面（${was}）${path ? "，返回和按路径走回都没到" : "，返回没到，也没有可用的路径知识"}，请人工检查`;
+    else error = null;
+  } else {
+    ({ ok, error } = await step(c.inverse));
+    if (ok && before) {
+      const now = await deps.observer.observe();
+      if (!isBack(now)) {
+        ok = false;
+        error = `逆操作执行了，但页面没有回到动作之前（之前 ${before.package}/${before.activity}，现在 ${now.package}/${now.activity ?? ""}），请人工检查`;
+      }
+    }
+  }
+  rec.record({ type: "CompensationExecuted", source: "execution", causation_id: c.actionEventId, subgoal_id: null, payload: { for_event_id: c.actionEventId, ok, error } });
+  return ok;
+}
+
+/** 结束运行：先执行到期补偿（按逆序），再写 RunFinished。 */
+async function finish(
+  deps: LoopDeps,
+  rec: RunRecorder,
+  outcome: RunResult["outcome"],
+  reason: string,
+  pendingActionId: string | null,
+  stats: Stats,
+): Promise<RunResult> {
+  const due = rec.run.compensationsDue();
+  const failed: string[] = [];
+  for (const c of due) {
+    if (!(await compensateAndVerify(deps, rec, c))) failed.push(c.actionEventId);
+  }
+  if (due.length > 0) {
+    rec.record({ type: "CompensationCompleted", source: "execution", causation_id: null, subgoal_id: null, payload: { total: due.length, failed } });
+  }
+  rec.record({ type: "RunFinished", source: "execution", causation_id: null, subgoal_id: null, payload: { outcome, self_reported: stats.claims.length > 0 ? "success" : "unknown", steps: rec.run.lastSeq, cost: stats.cost, prelim_failure_tag: null } });
+  return { runId: rec.run.runId, outcome, reason, pendingActionId, leaks: stats.leaks, assisted: stats.assisted, claims: stats.claims };
+}
