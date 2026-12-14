@@ -174,7 +174,14 @@ export interface SettingsView {
   /** 自学: a task on the phone may look up how something is done on the web (on unless switched off). */
   webResearch?: boolean;
 }
-export interface PhoneEngineSettingsView { enabled: boolean; routesPath: string | null; error: string | null }
+interface PhoneEngineModel { providerId: string; model: string; confirmedBaseUrl: string; screenshots: boolean }
+export type PhoneEngineRouteChoice =
+  | ({ source: "settings"; shareUiTree: boolean } & PhoneEngineModel)
+  | { source: "file"; path: string };
+export interface PhoneEngineSettingsView {
+  enabled: boolean; source: PhoneEngineRouteChoice["source"]; model: PhoneEngineModel | null;
+  routesPath: string | null; error: string | null;
+}
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
 export interface AdbState {
   phase: "idle" | "checking" | "found" | "missing" | "downloading" | "extracting" | "verifying" | "error";
@@ -209,8 +216,8 @@ export const loop = {
   setHarness: (harness: "pi" | "ai-sdk") => invoke<SettingsView>("loop_set_harness", { harness }),
   setWebResearch: (enabled: boolean) => invoke<SettingsView>("loop_set_web_research", { enabled }),
   phoneEngineSettings: () => invoke<PhoneEngineSettingsView>("loop_phone_engine_settings"),
-  setPhoneEngine: (enabled: boolean, routesPath: string | null, acknowledged: boolean) =>
-    invoke<PhoneEngineSettingsView>("loop_set_phone_engine", { enabled, routesPath, acknowledged }),
+  setPhoneEngine: (enabled: boolean, routes: PhoneEngineRouteChoice | null, acknowledged: boolean) =>
+    invoke<PhoneEngineSettingsView>("loop_set_phone_engine", { enabled, routes, acknowledged }),
   saveModel: (cap: string, route: RouteCfg, provider: { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }) =>
     invoke<SettingsView>("loop_save_model", { cap, route, provider }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),

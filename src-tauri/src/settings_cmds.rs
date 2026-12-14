@@ -93,10 +93,10 @@ pub(crate) fn loop_phone_engine_settings(state: State<'_, AppState>) -> R<crate:
 
 #[tauri::command]
 pub(crate) fn loop_set_phone_engine(
-    state: State<'_, AppState>, enabled: bool, routes_path: Option<std::path::PathBuf>, acknowledged: bool,
+    state: State<'_, AppState>, enabled: bool, routes: Option<crate::phone_engine_settings::RouteChoice>, acknowledged: bool,
 ) -> R<crate::phone_engine_settings::View> {
     use crate::phone_engine_settings as config;
-    config::save_choice(&state.engine.paths.settings, &config::default_root(), enabled, routes_path, acknowledged)
+    config::save_choice(&state.engine.paths.settings, &config::default_root(), enabled, routes, acknowledged)
 }
 
 #[tauri::command]

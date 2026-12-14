@@ -2,6 +2,8 @@
  * Dev-only: lets the UI run in a plain browser (`pnpm dev`, open /?mock) with sample data, for
  * layout checks. Never loaded inside the app.
  */
+import type { PhoneEngineRouteChoice, PhoneEngineSettingsView } from "./api";
+
 const now = Date.now();
 const H = 3_600_000;
 const day0 = new Date(); day0.setHours(0, 0, 0, 0);
@@ -251,15 +253,28 @@ let mockCharters: any[] = [
   { id: "ch0", text: "App com.ss.android.ugc.aweme：不点「点赞」「关注」", on: true, hits: 3, charter: { scope: { kind: "app", value: "com.ss.android.ugc.aweme" }, denyButtons: ["点赞", "关注"], denyWords: [] } },
 ];
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
-let phoneEngineSettings = { enabled: false, routesPath: null as string | null, error: null };
+let phoneEngineSettings: PhoneEngineSettingsView = { enabled: false, source: "settings", model: null, routesPath: null, error: null };
 const handlers: Record<string, (a: any) => any> = {
   loop_settings: () => settingsView,
-  loop_phone_engine_settings: () => phoneEngineSettings,
-  loop_set_phone_engine: (a: { enabled: boolean; routesPath: string | null; acknowledged: boolean }) => {
-    const routesPath = a.routesPath ?? phoneEngineSettings.routesPath;
-    if (a.enabled && !a.acknowledged) throw "请先确认模型服务的数据共享说明";
-    if (a.enabled && !routesPath?.startsWith("/")) throw "请选择模型路由 JSON 文件，或填写绝对路径";
-    phoneEngineSettings = { enabled: a.enabled, routesPath, error: null };
+  loop_set_harness: ({ harness }) => { settingsView.harness = harness; return { ...settingsView }; },
+  loop_phone_engine_settings: () => {
+    const { enabled, model } = phoneEngineSettings;
+    const changed = enabled && model && settingsView.providers[model.providerId]?.baseUrl !== model.confirmedBaseUrl;
+    return { ...phoneEngineSettings, error: changed ? "供应商接口地址已变更，请重新确认数据共享选项" : null };
+  },
+  loop_set_phone_engine: ({ enabled, routes, acknowledged }: { enabled: boolean; routes: PhoneEngineRouteChoice | null; acknowledged: boolean }) => {
+    if (!enabled) return phoneEngineSettings = { ...phoneEngineSettings, enabled: false, error: null };
+    if (!acknowledged || !routes) throw "请先确认模型服务的数据共享说明";
+    if (routes.source === "file") {
+      if (!/^(\/|[A-Za-z]:[\\/])/.test(routes.path)) throw "请选择模型路由 JSON 文件，或填写绝对路径";
+      phoneEngineSettings = { enabled, source: "file", routesPath: routes.path, model: null, error: null };
+    } else {
+      const { providerId, model, confirmedBaseUrl, screenshots, shareUiTree } = routes;
+      const provider = settingsView.providers[providerId];
+      if (!provider?.keySet || !provider.baseUrl) throw "请先配置供应商的接口地址和 API Key";
+      if (!shareUiTree || !model.trim() || confirmedBaseUrl !== provider.baseUrl) throw "请确认模型和数据共享选项";
+      phoneEngineSettings = { ...phoneEngineSettings, enabled, source: "settings", model: { providerId, model, confirmedBaseUrl, screenshots }, error: null };
+    }
     return phoneEngineSettings;
   },
   loop_charters: () => ({
@@ -302,7 +317,7 @@ const handlers: Record<string, (a: any) => any> = {
     const p = settingsView.providers[a.provider.id] ?? {};
     settingsView.providers[a.provider.id] = { ...p, name: a.provider.name, baseUrl: a.provider.baseUrl, builtin: a.provider.builtin, keySet: p.keySet || !!a.provider.apiKey, keyHint: a.provider.apiKey ? "sk-…new" : p.keyHint ?? "" };
     settingsView.caps = settingsView.caps.map((c: any) => (c.id === a.cap ? { ...c, route: a.route, configured: settingsView.providers[a.provider.id].keySet } : c));
-    return settingsView;
+    return { ...settingsView, providers: { ...settingsView.providers } };
   },
   loop_set_web_research: (a: any) => { settingsView.webResearch = !!a.enabled; return settingsView; },
   loop_adb_state: () => adbSt,
@@ -736,6 +751,7 @@ export function installMock() {
     invoke: async (cmd: string, args: any) => {
       if (cmd === "plugin:event|listen") { listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]); return args.handler; }
       if (cmd.startsWith("plugin:event")) return n;
+      if (cmd === "plugin:dialog|open" && args?.options?.filters?.some((f: any) => f.extensions.includes("json"))) return "/mock/models.json";
       // The file picker returns two sample files.
       if (cmd === "plugin:dialog|open") return args?.options?.multiple ? ["/Users/me/Desktop/封面.png", "/Users/me/Documents/上周数据.csv"] : "/Users/me/Desktop/封面.png";
       const h = handlers[cmd];

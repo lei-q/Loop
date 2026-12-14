@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { CapView, loop, SettingsView } from "../../api";
 import { ModelSheet } from "../../ui/ModelSheet";
+import { getTransport, tauriTransport } from "../../transport";
+import { PhoneEngineCard } from "./PhoneEngineCard";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
@@ -11,6 +13,7 @@ export function General({ ctx }: { ctx: Ctx }) {
   useEffect(() => { load(); }, []);
   const [st, setSt] = useState<SettingsView | null>(null);
   useEffect(() => { loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true)); }, []);
+  const desktop = getTransport() === tauriTransport;
   const [edit, setEdit] = useState<CapView | null>(null);
   const [testing, setTesting] = useState(false);
   const [vision, setVision] = useState<{ ok: boolean; text: string } | null>(null);
@@ -43,7 +46,7 @@ export function General({ ctx }: { ctx: Ctx }) {
             const p = r ? st.providers[r.provider] : undefined;
             return (
               <div key={c.id} className="cap" onClick={() => setEdit(c)}>
-                <div><div className="t">{c.label}</div><div className="d">{c.hint}</div></div>
+                <div><div className="t">{c.label}</div><div className="d">{desktop && c.id === "explore" ? "原手机引擎用它办事、探索新流程。实验引擎的模型在下方单独设置。" : c.hint}</div></div>
                 <div className="m">
                   <div><span>{p?.name || r?.provider || "—"}</span> · <span className="mono">{r?.model || "没选模型"}</span></div>
                   <div className="d mono">{r ? `${r.protocol} · json ${r.json} · ¥${r.price.input} / ¥${r.price.output} 每百万` : ""}</div>
@@ -88,6 +91,7 @@ export function General({ ctx }: { ctx: Ctx }) {
         </div>
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>
+      {desktop && st && <PhoneEngineCard st={st} toast={ctx.toast} />}
       {edit && st && <ModelSheet cap={edit} st={st} onSaved={(v) => { setSt(v); load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
       <div className="card set-card">
         <h4 className="h4">开发者</h4>

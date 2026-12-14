@@ -76,6 +76,7 @@ const MODEL_ROUTES = {
 };
 
 interface HarnessOptions {
+  modelRoutes?: Record<string, unknown>;
   constitution?: SignedConstitutionOptions;
   floor?: HostFloor;
   planner?: Planner;
@@ -174,7 +175,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
     deviceIds: ["fake-device"],
     primitiveManifest: ["act.tap"],
     safetyFloor: { commitWords: [], humanOnlyKinds: [], taintedPolicy: true },
-    modelRoutes: MODEL_ROUTES,
+    modelRoutes: opts.modelRoutes ?? MODEL_ROUTES,
     dataDir,
   };
   assertMessage("engine.hello", hello);
@@ -198,6 +199,16 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
 }
 
 describe("假宿主 × 引擎：握手与运行", () => {
+  test("桌面设置只注入执行决策模型，不需要默认路由或外部文件", async (t) => {
+    const conn = await connect({ modelRoutes: {
+      consent: { screenshots: false, uiTree: true, acknowledgedAt: "2026-12-14T00:00:00Z" },
+      endpoints: { main: { baseUrl: "https://example.invalid/v1", apiKey: "fixture" } },
+      roles: { execution_decision: { endpoint: "main", model: "test-model", vision: false } },
+    } });
+    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
+    assert.equal(conn.reply["schemaVersion"], 1);
+  });
+
   test("握手后的同一次运行使用新签名规则，拦截发生在 device.act 前", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "loop-host-constitution-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));

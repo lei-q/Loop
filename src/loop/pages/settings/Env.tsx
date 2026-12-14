@@ -3,8 +3,6 @@ import { loop } from "../../api";
 import { AdbCard } from "../../ui/Adb";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
-import { getTransport, tauriTransport } from "../../transport";
-import { PhoneEngineCard } from "./PhoneEngineCard";
 
 /** 环境与云机: adb for real phones, and the cloud-phone keys (vmaos). */
 export function Env({ ctx }: { ctx: Ctx }) {
@@ -16,8 +14,7 @@ export function Env({ ctx }: { ctx: Ctx }) {
   useEffect(() => { loop.cloudStatus().then(setCloud).catch(() => {}); }, []);
   return (
     <>
-      <SectionHead title="环境与云机" sub="手机连接、任务引擎与云机账号" />
-      {getTransport() === tauriTransport && <PhoneEngineCard toast={ctx.toast} />}
+      <SectionHead title="环境与云机" sub="手机连接与云机账号" />
       <div className="set-grid">
         <AdbCard onOpen={() => ctx.adb()} />
       <div className="card set-card">
