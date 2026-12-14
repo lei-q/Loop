@@ -85,14 +85,30 @@ impl Node {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiTree {
     pub rotation: u8,
     pub nodes: Vec<Node>,
+    // 同一次读屏的原始数据，仅供进程内桥接读取，不改变产品 JSON。
+    #[serde(skip)]
+    raw_xml: Option<std::sync::Arc<str>>,
+}
+
+impl std::fmt::Debug for UiTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiTree")
+            .field("rotation", &self.rotation)
+            .field("nodes", &self.nodes)
+            .finish()
+    }
 }
 
 impl UiTree {
+    pub fn raw_xml(&self) -> Option<&str> {
+        self.raw_xml.as_deref()
+    }
+
     pub fn parse(xml: &str) -> Result<UiTree> {
         let mut reader = Reader::from_str(xml);
         let mut tree = UiTree::default();
@@ -123,6 +139,7 @@ impl UiTree {
         if !saw_root {
             bail!("not a uiautomator dump (no <hierarchy>)");
         }
+        tree.raw_xml = Some(xml.into());
         Ok(tree)
     }
 

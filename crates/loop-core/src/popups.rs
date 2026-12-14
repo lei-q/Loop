@@ -61,7 +61,12 @@ pub const SYSTEM_PACKAGES: &[&str] = &[
 
 /// Buttons on a system dialog, most permissive first. 「等待」 keeps an "app isn't responding"
 /// dialog from killing the app.
-const SYSTEM_ALLOW: &[&str] = &["始终允许", "允许", "仅在使用中允许", "使用时允许", "仅限这一次", "本次运行允许", "等待", "确定", "Allow", "While using the app", "Only this time", "Wait", "OK"];
+const SYSTEM_ALLOW: &[&str] = &[
+    "始终允许", "允许", "仅在使用中允许", "仅在使用该应用时允许", "使用应用时允许", "使用时允许",
+    // 一次性授权排最后：下次还会再弹，能持久就持久（真机 Android 15 录音框的文案是「仅在使用该应用时允许」）
+    "仅限这一次", "本次运行允许", "等待", "确定",
+    "Allow", "While using the app", "Only this time", "Wait", "OK",
+];
 
 /// Buttons that close an ad / update prompt / guide inside an app.
 const DISMISS: &[&str] = &[

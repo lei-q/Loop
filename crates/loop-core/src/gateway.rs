@@ -311,6 +311,22 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn shadow_observation_preserves_the_same_xml_and_does_not_reuse_it_on_failure() {
+        let xml = format!("{}<!-- raw-only-marker -->", screen(&[("设置", "", [0, 0, 100, 100], true)]));
+        let g = gateway(std::slice::from_ref(&xml));
+        let obs = g.observe(ObserveMode::Tree).await.unwrap();
+        let tree = obs.tree.unwrap();
+        assert_eq!(tree.raw_xml(), Some(xml.as_str()));
+        assert!(tree.nodes.iter().any(|node| node.text == "设置"));
+        assert!(serde_json::to_value(&tree).unwrap().get("rawXml").is_none());
+        assert!(!format!("{tree:?}").contains("raw-only-marker"));
+        g.phone_ref().show("读屏失败".to_owned());
+        let obs = g.observe(ObserveMode::Both).await.unwrap();
+        assert!(obs.tree.is_none());
+        assert!(obs.tree_error.is_some());
+    }
+
+    #[tokio::test]
     async fn taps_blind_trigger_a_look_first() {
         let s = screen(&[("发送", "", [900, 1800, 1060, 1900], true)]);
         let g = gateway(&[s]);

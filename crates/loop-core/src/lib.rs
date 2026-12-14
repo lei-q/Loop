@@ -13,6 +13,7 @@ pub mod dream;
 pub mod pagemap;
 pub mod playbook;
 pub mod effect;
+pub mod engine_host;
 pub mod devices;
 pub mod docx;
 pub mod errand;

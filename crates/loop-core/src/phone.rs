@@ -83,6 +83,24 @@ impl Phone for Box<dyn Phone> {
     }
 }
 
+impl<T: Phone + ?Sized> Phone for &T {
+    fn serial(&self) -> &str {
+        (**self).serial()
+    }
+    fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
+        (**self).observe(mode)
+    }
+    fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
+        (**self).act(action)
+    }
+    fn notifications<'a>(&'a self, package: &'a str) -> BoxFut<'a, Result<Vec<Notice>>> {
+        (**self).notifications(package)
+    }
+    fn wake<'a>(&'a self) -> BoxFut<'a, Result<bool>> {
+        (**self).wake()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

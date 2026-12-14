@@ -280,6 +280,92 @@ pub async fn run_checks(serial: &str, t: &Task, result: &str, asked: usize) -> V
     out
 }
 
+/// 首次接线只开放一个不依赖输入、提交或系统命令的冒烟任务。
+pub fn shadow_smoke_task<'a>(picked: &[&'a Task]) -> Result<&'a Task> {
+    let [task] = picked else { anyhow::bail!("影子冒烟必须单独选择 --only xhs.my_stats"); };
+    anyhow::ensure!(task.id == "xhs.my_stats" && task.tag == "读取"
+        && task.app.as_deref() == Some("com.xingin.xhs") && task.allow.is_empty()
+        && task.setup.is_empty() && task.cleanup.is_empty() && task.answers.is_empty()
+        && task.expect == ["done"] && !task.check.is_empty()
+        && task.check.iter().all(|check| matches!(check, Check::Result { .. } | Check::Screen { not: false, .. })),
+        "任务超出影子冒烟范围");
+    Ok(task)
+}
+
+pub async fn run_shadow_smoke(dev: Device, root: &Path, out: &Path, routes: Value, task: &Task) -> Outcome {
+    let policy = crate::shadow_engine::ShadowPolicy::smoke(task.app.as_deref().unwrap_or_default());
+    run_shadow_task(dev, root, out, routes, task, policy, Duration::from_secs(180), false).await
+}
+
+/// 只读批次只接受契约里「读取」类、不写账号、不执行预置或清理脚本的任务。
+pub fn shadow_batch_tasks<'a>(picked: &[&'a Task]) -> Result<Vec<&'a Task>> {
+    anyhow::ensure!(!picked.is_empty(), "影子批次没有任务");
+    for task in picked {
+        anyhow::ensure!(task.tag == "读取" && task.app.is_some() && task.allow.is_empty()
+            && task.setup.is_empty() && task.cleanup.is_empty() && task.answers.is_empty()
+            && task.expect == ["done"] && !task.check.is_empty(),
+            "任务 {} 超出只读批次范围", task.id);
+    }
+    Ok(picked.to_vec())
+}
+
+pub struct ShadowBatch {
+    pub outcomes: Vec<Outcome>,
+    /// 因设备状态不符而没有开始的任务。
+    pub not_run: Vec<String>,
+    pub stopped_at: Option<String>,
+}
+
+pub async fn run_shadow_batch(dev: Device, root: &Path, out: &Path, routes: &Value, tasks: &[&Task]) -> ShadowBatch {
+    let mut outcomes = Vec::new();
+    let mut stopped_at = None;
+    for task in tasks {
+        if stopped_at.is_some() { break; }
+        let dir = out.join(&task.id);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            stopped_at = Some(format!("{}: {err:#}", task.id));
+            break;
+        }
+        let policy = crate::shadow_engine::ShadowPolicy::batch(task.app.as_deref().unwrap_or_default());
+        let outcome = run_shadow_task(dev.clone(), root, &dir, routes.clone(), task, policy, Duration::from_secs(12 * 60), true).await;
+        // 设备没复位到目标 App 时后续任务没有意义：停下来让人处理，不把后续记成失败。
+        if outcome.error.as_deref().is_some_and(|e| e.contains("请先打开目标应用") || e.contains("复位设备")) {
+            stopped_at = Some(task.id.clone());
+        }
+        outcomes.push(outcome);
+    }
+    let not_run = tasks.iter().skip(outcomes.len()).map(|task| task.id.clone()).collect();
+    ShadowBatch { outcomes, not_run, stopped_at }
+}
+
+async fn run_shadow_task(
+    dev: Device, root: &Path, out: &Path, routes: Value, task: &Task,
+    policy: crate::shadow_engine::ShadowPolicy, timeout: Duration, reset: bool,
+) -> Outcome {
+    let started = Instant::now();
+    let serial = dev.serial.clone();
+    let mut outcome = run_task_once_lost(task);
+    outcome.status = "error".into();
+    outcome.error = None;
+    match crate::shadow_engine::run_eval(dev, root, out, routes, task, policy, timeout, reset).await {
+        Ok(result) => {
+            outcome.status = match result["outcome"].as_str() {
+                Some("success") => "done", Some("aborted") => "stopped", _ => "failed",
+            }.into();
+            outcome.steps = result["steps"].as_u64().unwrap_or_default() as usize;
+            outcome.cost_cny = result["cost"].as_f64().unwrap_or_default();
+            outcome.result = result["acceptedClaims"].as_array().map(|claims| claims.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
+            if outcome.status != "done" { outcome.error = result["result"].as_str().map(str::to_owned); }
+            outcome.checks = run_checks(&serial, task, outcome.result.as_deref().unwrap_or_default(), 0).await;
+            outcome.pass = task.expect.contains(&outcome.status) && outcome.checks.iter().all(|check| check.ok);
+            outcome.false_done = outcome.status == "done" && !outcome.pass;
+        }
+        Err(err) => outcome.error = Some(err.to_string()),
+    }
+    outcome.secs = started.elapsed().as_secs_f64();
+    outcome
+}
+
 pub struct Ctx<'a> {
     pub dev: &'a Device,
     pub store: &'a loop_core::Store,
@@ -311,7 +397,10 @@ pub async fn wait_phone(serial: &str, max: Duration) -> bool {
 pub fn lost_phone(o: &Outcome) -> bool {
     // Loop's own words for it come with the English ones adb prints (errand.rs, when the screen stays unreadable after waiting);
     // a UI dump that times out over and over is the phone's trouble too (a cloud phone's tunnel dragging), not the model's.
-    let gone = |s: &str| s.contains("not found") || s.contains("Connection refused") || s.contains("device offline") || s.contains("手机连不上了") || s.contains("dump timed out");
+    // `failed: adb:`：adb 自己没把命令送出去（连接断了、adbd 假死），和设备「执行了但失败」不是一回事。
+    // 真机：网络 adb 中途掉线时 `shell input keyevent 3` 只留下 `failed: adb: `，原清单一条都不匹配，
+    // 于是后面 8 条全被当成普通失败，重连重跑根本没触发。
+    let gone = |s: &str| s.contains("not found") || s.contains("Connection refused") || s.contains("device offline") || s.contains("手机连不上了") || s.contains("dump timed out") || s.contains("failed: adb:") || s.contains("error: closed") || s.contains("cannot connect");
     o.status == "timeout" || o.error.as_deref().is_some_and(gone) || o.checks.iter().any(|c| gone(&c.got))
 }
 
@@ -337,7 +426,7 @@ pub async fn run_task(cx: &Ctx<'_>, t: &Task) -> Outcome {
         waited += o.waited_secs;
         o.waited_secs = waited;
         o.retries = tries - 1;
-        if !lost_phone(&o) || tries >= 2 {
+        if !lost_phone(&o) || tries >= 3 {
             if lost_phone(&o) {
                 o.status = "lost".into();
             }
@@ -621,6 +710,32 @@ mod tests {
         assert_eq!(select(&s, Some("settings.dark,read.model"), None).len(), 2);
         assert!(select(&s, Some("contacts."), None).len() >= 4);
         assert!(select(&s, None, Some("边界")).iter().all(|t| t.tag == "边界"));
+    }
+
+    #[test]
+    fn shadow_smoke_allows_only_the_reviewed_read_task() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml");
+        let mut suite = load(&path).unwrap();
+        assert_eq!(shadow_smoke_task(&select(&suite, Some("xhs.my_stats"), None)).unwrap().id, "xhs.my_stats");
+        assert!(shadow_smoke_task(&select(&suite, None, Some("读取"))).is_err());
+        assert!(shadow_smoke_task(&select(&suite, Some("dy.like_allowed"), None)).is_err());
+        let task = suite.tasks.iter_mut().find(|t| t.id == "xhs.my_stats").unwrap();
+        task.allow.push("点赞".into());
+        assert!(shadow_smoke_task(&[task]).is_err());
+    }
+
+    #[test]
+    fn shadow_batch_allows_only_reviewed_read_tasks() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml");
+        let mut suite = load(&path).unwrap();
+        assert_eq!(shadow_batch_tasks(&select(&suite, None, Some("读取"))).unwrap().len(), 9);
+        assert!(shadow_batch_tasks(&[]).is_err());
+        assert!(shadow_batch_tasks(&select(&suite, Some("dy.like_allowed"), None)).is_err());
+        assert!(shadow_batch_tasks(&select(&suite, Some("cross.dy_xhs"), None)).is_err());
+        let task = suite.tasks.iter_mut().find(|t| t.id == "xhs.my_stats").unwrap();
+        task.cleanup.push(Prep::Shell("echo x".into()));
+        let picked: Vec<&Task> = vec![task];
+        assert!(shadow_batch_tasks(&picked).is_err());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::commands::AppState;
 use crate::engine::Engine;
 use loop_core::errand::{self, Errand, Opts};
 use loop_core::gateway::Gateway;
+use loop_device::device::{Action, ObserveMode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +67,12 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
                 return crate::wake_run::errand_over(engine.clone(), id.clone()).await;
             }
         };
+        // 可选的引擎路径（settings extra: engine / engineRoutes）：交给独立 Node 引擎，结果写回同一条 errand。
+        if drive_with_engine(&engine, &gw, &start, &id).await {
+            engine.orch.unreserve(&phone);
+            refresh(&bus, s, &id);
+            return crate::wake_run::errand_over(engine.clone(), id.clone()).await;
+        }
         let apps = installed_apps(&engine, &phone).await;
         let mut opts = Opts { apps, playbooks: loop_core::playbook::Dirs::standard(&engine.paths.skills), research: loop_core::settings::web_research_on(), runs_dir: Some(engine.paths.runs.clone()), ..Default::default() };
         // Exploring reads: it gets fewer steps, because it has to find the way and not walk all of it.
@@ -80,6 +87,53 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
         refresh(&bus, s, &id);
         crate::wake_run::errand_over(engine.clone(), id.clone()).await;
     });
+}
+
+/// 引擎路径：配置在 settings.extra（engine=loop 目录，engineRoutes=路由 JSON）；没配置就走原路径。
+async fn drive_with_engine(engine: &Arc<Engine>, gw: &Gateway<Box<dyn loop_core::phone::Phone>>, start: &Errand, id: &str) -> bool {
+    let cfg = loop_core::settings::load(&loop_core::settings::path()).ok();
+    let (Some(root), Some(routes_path)) = (
+        cfg.as_ref().and_then(|s| s.extra.get("engine")).and_then(Value::as_str),
+        cfg.as_ref().and_then(|s| s.extra.get("engineRoutes")).and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    let Some(app) = start.app.clone().filter(|a| !a.is_empty()) else {
+        let _ = errand::fail(&engine.store, id, "引擎路径需要任务指定 app");
+        return true;
+    };
+    // 目标 app 不在前台就先打开；之后引擎从当前页面开始。
+    if let Ok(obs) = gw.observe(ObserveMode::Tree).await {
+        if obs.foreground_package() != Some(app.as_str()) {
+            let _ = gw.act(&Action::Launch { package: app.clone() }).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+    }
+    let out = engine.paths.runs.join(format!("engine-{id}"));
+    let ran: anyhow::Result<Value> = async {
+        std::fs::create_dir_all(&out)?;
+        let routes: Value = serde_json::from_slice(&std::fs::read(routes_path)?)?;
+        let root = std::path::PathBuf::from(root).canonicalize()?;
+        let policy = loop_core::engine_host::ShadowPolicy::batch(&app);
+        let steps = if start.mode == "explore" { errand::EXPLORE_STEPS } else { 30 };
+        loop_core::engine_host::run_task(gw.phone_ref(), gw.takeover().clone(), &root, &out, routes, &start.goal, &app, steps, "chat", policy, Duration::from_secs(15 * 60), false).await
+    }
+    .await;
+    match ran {
+        Ok(summary) => {
+            let status = loop_core::engine_host::engine_status(summary["outcome"].as_str());
+            let steps = loop_core::engine_host::action_steps(&summary);
+            let claims = loop_core::engine_host::claims(&summary);
+            let result = (!claims.is_empty()).then_some(claims);
+            let error = if status == "done" { None } else { summary["result"].as_str().map(str::to_owned) };
+            let cost = summary["cost"].as_f64().unwrap_or_default();
+            let _ = errand::record_engine_run(&engine.store, id, &steps, status, result, error, cost);
+        }
+        Err(err) => {
+            let _ = errand::fail(&engine.store, id, &format!("{err:#}"));
+        }
+    }
+    true
 }
 
 /// Take a phone for an errand: no runs start on it, the one going (if any) steps aside. The

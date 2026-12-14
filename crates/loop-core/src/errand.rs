@@ -247,6 +247,22 @@ pub fn asking_in(store: &Store, thread_id: &str) -> Result<Option<Errand>> {
     Ok(in_thread(store, thread_id)?.into_iter().rev().find(|e| e.status == "asking" || e.status == "need_you"))
 }
 
+/// 引擎跑完一次任务后把步骤、终态与结果写回。卡片、续做和统计读的是同一份记录，
+/// 与 errand 自己的循环共用状态机，不另造一套。
+pub fn record_engine_run(store: &Store, id: &str, steps: &[String], status: &str, result: Option<String>, error: Option<String>, cost_cny: f64) -> Result<()> {
+    let mut e = get(store, id)?;
+    e.steps = steps.to_vec();
+    e.status = status.to_owned();
+    e.cost_cny = cost_cny;
+    e.result = result;
+    e.error = error;
+    e.question = None;
+    if matches!(status, "done" | "failed" | "stopped") {
+        e.ended_at = Some(crate::runlog::now_ms());
+    }
+    save(store, &e)
+}
+
 fn save(store: &Store, e: &Errand) -> Result<()> {
     store.conn().execute(
         "UPDATE errand SET allow=?2, status=?3, history=?4, steps=?5, question=?6, answer=?7, result=?8, error=?9, run_id=?10, cost_cny=?11, skill_id=?12, skill_title=?13, ended_at=?14 WHERE id=?1",

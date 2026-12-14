@@ -43,6 +43,7 @@
 //!                # `give <serial>` on stdin to take over / hand back a phone
 //! ```
 mod eval;
+mod shadow_engine;
 
 use anyhow::{Context, Result, bail};
 use loop_device::device::{Action, Device, ObserveMode, Observation};
@@ -56,7 +57,14 @@ async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // ~/.loop/settings.json (models, keys, adb) — shared with the app; imports ./.env once.
-    match loop_core::settings::load_or_migrate(&loop_core::settings::path(), &[PathBuf::from(".env")]) {
+    let shadow_eval = args.first().is_some_and(|arg| arg == "eval") && args.iter().any(|arg| arg == "--shadow-engine");
+    let settings_path = loop_core::settings::path();
+    let settings = if shadow_eval {
+        loop_core::settings::load(&settings_path)
+    } else {
+        loop_core::settings::load_or_migrate(&settings_path, &[PathBuf::from(".env")])
+    };
+    match settings {
         Ok(st) if !st.adb.path.is_empty() => loop_device::adb::set_adb_path(Some(PathBuf::from(&st.adb.path))),
         Ok(_) => {}
         Err(e) => eprintln!("settings: {e:#}"),
@@ -132,7 +140,7 @@ async fn main() -> Result<()> {
             let goal = arg(2).context("missing \"<goal>\"")?.to_string();
             let allow: Vec<String> = flag("--allow").map(|a| a.split([',', '，']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()).unwrap_or_default();
             let steps: Option<u32> = flag("--steps").and_then(|s| s.parse().ok());
-            let r = errand(device(1)?, goal, flag("--app"), allow, steps, flag("--agent"), flag("--save"), flag("--db"), flag("--from")).await;
+            let r = errand(device(1)?, goal, flag("--app"), allow, steps, flag("--agent"), flag("--engine"), flag("--model-routes"), flag("--save"), flag("--db"), flag("--from")).await;
             // Exit here: the stdin reader would otherwise keep the runtime from shutting down.
             if let Err(e) = r {
                 eprintln!("Error: {e:#}");
@@ -516,7 +524,14 @@ async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_c
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<String>, steps: Option<u32>, agent_cmd: Option<String>, save: Option<String>, db: Option<String>, from: Option<String>) -> Result<()> {
+async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<String>, steps: Option<u32>, agent_cmd: Option<String>, engine: Option<String>, routes: Option<String>, save: Option<String>, db: Option<String>, from: Option<String>) -> Result<()> {
+    // 引擎路径：宿主把任务交给独立 Node 进程（run.start），结果写回同一条 errand 记录。
+    if let Some(root) = engine {
+        let _ = (&allow, &save, &from);
+        anyhow::ensure!(allow.is_empty(), "引擎路径暂不支持 --allow");
+        anyhow::ensure!(save.is_none() && from.is_none(), "引擎路径暂不支持 --save / --from");
+        return errand_with_engine(dev, goal, app, steps, root, routes, db).await;
+    }
     use loop_core::agent::sidecar::Sidecar;
     use loop_core::errand::{self, Errand, Opts};
     use loop_core::gateway::{Gateway, Takeover};
@@ -595,11 +610,95 @@ async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<Strin
     Ok(())
 }
 
+/// 任务入口的引擎路径：用 run.start 驱动独立 Node 进程，结果写回同一条 errand 记录。
+async fn errand_with_engine(dev: Device, goal: String, app: Option<String>, steps: Option<u32>, engine: String, routes: Option<String>, db: Option<String>) -> Result<()> {
+    use loop_core::errand;
+    let app = app.context("引擎路径需要 --app <包名>")?;
+    let routes = routes.context("引擎路径需要 --model-routes JSON 文件")?;
+    let store = loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))?;
+    store.ensure_dev_phone(&dev.serial)?;
+    let thread = loop_core::chat::new_thread(&store, "loopd errand", &[])?;
+    let msg = loop_core::chat::add_message(&store, &thread, "loop", "(loopd)", &serde_json::Value::Null)?;
+    let id = errand::create(&store, &thread, &msg, &dev.serial, &goal, Some(&app), &[])?;
+    println!("errand {id}: {goal}（engine）");
+    let out = std::env::temp_dir().join(format!("loop-engine-{}-{}", std::process::id(), loop_core::runlog::now_ms()));
+    std::fs::create_dir_all(&out)?;
+    let routes: serde_json::Value = serde_json::from_slice(&std::fs::read(&routes).with_context(|| format!("read {routes}"))?)?;
+    let root = PathBuf::from(engine).canonicalize()?;
+    let policy = crate::shadow_engine::ShadowPolicy::batch(&app);
+    let summary = loop_core::engine_host::run_device_task(dev, loop_core::gateway::Takeover::default(), &root, &out, routes, &goal, &app, steps.unwrap_or(30), "product", policy, Duration::from_secs(15 * 60), false).await?;
+    let status = loop_core::engine_host::engine_status(summary["outcome"].as_str());
+    let steps_done: Vec<String> = summary["actionSteps"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let result = summary["acceptedClaims"].as_array().map(|c| c.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty());
+    let error = if status == "done" { None } else { summary["result"].as_str().map(str::to_owned) };
+    let cost = summary["cost"].as_f64().unwrap_or_default();
+    errand::record_engine_run(&store, &id, &steps_done, status, result.clone(), error.clone(), cost)?;
+    for (i, step) in steps_done.iter().enumerate() { println!("  {:>2}. {step}", i + 1); }
+    println!("[{status}] {}", result.or(error).unwrap_or_default());
+    println!("报告：{}", out.display());
+    Ok(())
+}
+
 async fn eval_cmd(dev: Device, tasks: PathBuf, flag: &dyn Fn(&str) -> Option<String>) -> Result<()> {
     use loop_core::agent::sidecar::Sidecar;
     let suite = eval::load(&tasks)?;
     let picked = eval::select(&suite, flag("--only").as_deref(), flag("--tag").as_deref());
     anyhow::ensure!(!picked.is_empty(), "no task matches");
+    if std::env::args().any(|arg| arg == "--shadow-batch") {
+        let root = flag("--shadow-batch").filter(|arg| !arg.starts_with("--")).context("--shadow-batch 需要引擎目录")?;
+        let tasks = eval::shadow_batch_tasks(&picked)?;
+        let routes = flag("--model-routes").context("影子批次需要显式指定 --model-routes JSON 文件")?;
+        let routes = serde_json::from_slice(&std::fs::read(routes).context("读不到模型路由文件")?).context("模型路由不是合法 JSON")?;
+        let root = PathBuf::from(root).canonicalize()?;
+        // 先读完所有外部输入再碰设备：难题标注读不到、设备不响应，都在第一条任务之前失败。
+        let known_hard: std::collections::HashMap<String, serde_json::Value> = match flag("--known-hard") {
+            Some(path) => serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).with_context(|| format!("读不到难题标注 {path}"))?)?
+                .get("tasks").and_then(serde_json::Value::as_object).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default(),
+            None => Default::default(),
+        };
+        anyhow::ensure!(eval::wait_phone(&dev.serial, Duration::from_secs(15)).await, "手机 {} 在 15 秒内没有响应，批次未开始", dev.serial);
+        let out = eval::out_dir(flag("--out"));
+        std::fs::create_dir_all(&out)?;
+        let out = out.canonicalize()?.join(format!("shadow-batch-{}-{}", loop_core::runlog::now_ms(), std::process::id()));
+        std::fs::create_dir(&out)?;
+        println!("影子批次：{} 条只读任务，手机 {}", tasks.len(), dev.serial);
+        let batch = eval::run_shadow_batch(dev, &root, &out, &routes, &tasks).await;
+        let mut report = eval::report_json("shadow-batch", "explicit", "loop-node", true, &batch.outcomes);
+        // 只有跑满冻结的 9 条才可能用于 M1 对照；单条验证不能被当成正式样本。
+        report["m1Comparable"] = serde_json::json!(tasks.len() == 9);
+        // 已标注的难题只是报告里的注解，仍计入分母。
+        report["knownHard"] = serde_json::json!(tasks.iter().filter_map(|t| known_hard.get(&t.id).map(|v| serde_json::json!({ "id": t.id, "note": v }))).collect::<Vec<_>>());
+        report["notRun"] = serde_json::json!(batch.not_run);
+        if let Some(stopped) = &batch.stopped_at {
+            report["stoppedAt"] = serde_json::json!(stopped);
+        }
+        let path = out.join("report.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&report)?)?;
+        let passed = batch.outcomes.iter().filter(|o| o.pass).count();
+        println!("影子批次：通过 {passed}/{}，未运行 {}；报告：{}", batch.outcomes.len(), batch.not_run.len(), path.display());
+        anyhow::ensure!(batch.not_run.is_empty(), "影子批次未跑完：{}", batch.not_run.join("、"));
+        return Ok(());
+    }
+    if std::env::args().any(|arg| arg == "--shadow-engine") {
+        let root = flag("--shadow-engine").filter(|arg| !arg.starts_with("--")).context("--shadow-engine 需要引擎目录")?;
+        let task = eval::shadow_smoke_task(&picked)?;
+        let routes = flag("--model-routes").context("影子评测需要显式指定 --model-routes JSON 文件")?;
+        let routes = serde_json::from_slice(&std::fs::read(routes).context("读不到模型路由文件")?).context("模型路由不是合法 JSON")?;
+        let root = PathBuf::from(root).canonicalize()?;
+        let out = eval::out_dir(flag("--out"));
+        std::fs::create_dir_all(&out)?;
+        let out = out.canonicalize()?.join(format!("shadow-{}-{}", loop_core::runlog::now_ms(), std::process::id()));
+        std::fs::create_dir(&out)?;
+        let outcome = eval::run_shadow_smoke(dev, &root, &out, routes, task).await;
+        let mut report = eval::report_json("shadow-smoke", "explicit", "loop-node", true, std::slice::from_ref(&outcome));
+        report["hostAudit"] = serde_json::json!(out.join("host-audit.jsonl").is_file().then_some("host-audit.jsonl"));
+        report["m1Comparable"] = serde_json::json!(false);
+        let path = out.join("report.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&report)?)?;
+        println!("影子冒烟：{}；报告：{}", if outcome.pass { "通过" } else { "未通过" }, path.display());
+        anyhow::ensure!(outcome.pass, "影子冒烟未通过");
+        return Ok(());
+    }
     let out = eval::out_dir(flag("--out"));
     std::fs::create_dir_all(&out)?;
     let cmd = flag("--agent").context("eval needs --agent \"bun agent/src/main.ts\"")?;

@@ -47,6 +47,9 @@ public final class Reader {
     static int count;
 
     public static void main(String[] args) {
+        // Android 15：app_process 启动的进程默认没有主 Looper，而 UiAutomationConnection 在构造时要取它
+        // （AccessibilityInteractionClient 用主 Looper 建 Handler），缺了就是 null → NPE 崩溃。
+        Looper.prepareMainLooper();
         OutputStream out = new FileOutputStream(FileDescriptor.out);
         try {
             connect();
