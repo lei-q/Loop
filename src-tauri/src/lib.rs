@@ -10,6 +10,7 @@ mod ext_cmds;
 mod live;
 mod loop_cmds;
 mod memory_cmds;
+mod phone_engine_settings;
 mod settings_cmds;
 mod teach_cmds;
 mod phone_tools;
@@ -262,6 +263,8 @@ pub fn run() {
             ext_cmds::loop_import_commit,
             settings_cmds::loop_set_harness,
             settings_cmds::loop_set_web_research,
+            settings_cmds::loop_phone_engine_settings,
+            settings_cmds::loop_set_phone_engine,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,
             memory_cmds::loop_memory_update,

@@ -151,6 +151,16 @@ jobs:
             exit 1
           done
 
+      - name: 构建手机引擎并验证握手（loop-engine）
+        run: |
+          for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
+            for try in 1 2 3; do
+              sh scripts/build-engine.sh "$t" && continue 2
+              echo "::warning::loop-engine $t 构建或握手失败（第 $try 次）"; sleep 20
+            done
+            exit 1
+          done
+
       - name: Version from tag
         id: version
         run: |

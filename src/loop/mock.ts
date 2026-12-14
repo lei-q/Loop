@@ -251,8 +251,17 @@ let mockCharters: any[] = [
   { id: "ch0", text: "App com.ss.android.ugc.aweme：不点「点赞」「关注」", on: true, hits: 3, charter: { scope: { kind: "app", value: "com.ss.android.ugc.aweme" }, denyButtons: ["点赞", "关注"], denyWords: [] } },
 ];
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
+let phoneEngineSettings = { enabled: false, routesPath: null as string | null, error: null };
 const handlers: Record<string, (a: any) => any> = {
   loop_settings: () => settingsView,
+  loop_phone_engine_settings: () => phoneEngineSettings,
+  loop_set_phone_engine: (a: { enabled: boolean; routesPath: string | null; acknowledged: boolean }) => {
+    const routesPath = a.routesPath ?? phoneEngineSettings.routesPath;
+    if (a.enabled && !a.acknowledged) throw "请先确认模型服务的数据共享说明";
+    if (a.enabled && !routesPath?.startsWith("/")) throw "请选择模型路由 JSON 文件，或填写绝对路径";
+    phoneEngineSettings = { enabled: a.enabled, routesPath, error: null };
+    return phoneEngineSettings;
+  },
   loop_charters: () => ({
     list: mockCharters,
     choices: { buttons: ["发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买"] },

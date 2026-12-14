@@ -1,0 +1,2 @@
+# 宪法签名覆盖原始字节，Windows 检出时也必须保留 LF。
+engine/config/constitution.json text eol=lf

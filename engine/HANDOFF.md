@@ -33,15 +33,26 @@ cd .. && ./target/debug/loopd errand <serial> "<任务>" --app <包> \
   --engine ./engine --model-routes <路由 JSON>
 ```
 
+## 桌面端切换
+
+在「设置 → 环境与云机 → 新手机引擎（实验）」选择模型路由 JSON 并确认开启。路由格式见
+`models.example.json`。开启前请核对路由的数据共享选项：截图和界面文字可能发给其中配置的模型服务。
+无需重启；只影响此宿主之后执行的手机办事，不影响已经开始的执行、对话或定时技能。实验引擎不适合
+需要中途确认或提交订单的任务。关闭开关即切回原引擎，已选路由会保留。已有手动配置继续有效，直到在界面明确关闭。
+
+在桌面应用数据目录里，任务的宿主审计是 `runs/engine-<errand-id>/host-audit.jsonl`，引擎事件是
+`runs/engine-<errand-id>/engine/trajectory/account/chat/runs/<run-id>/events.jsonl`。看到 `RunStarted`
+才说明引擎完成握手并开始执行；仅出现目录或审计文件不足以证明。轨迹可能含手机画面，请勿公开分享。
+
 ## 打包
 
 ```sh
 sh scripts/build-engine.sh          # 产出 src-tauri/binaries/loop-engine-<triple>
 ```
 
-和 `build-agent.sh` 同一套路：`bun build --compile` 成单二进制，构建后发一条 `engine.hello`
-冒烟请求，答不上来就不让打包。`tauri.conf.json` 的 `externalBin` 已加 `binaries/loop-engine`，
-`scripts/bump-version.sh` 已包含 `engine/package.json`。
+`bun build --compile` 产出单二进制，内嵌默认规则原文、公钥和签名，不包含私钥。源码入口仍从 `config/` 读取，职责不变。
+在可运行目标二进制的构建机上，`scripts/smoke-engine.mjs` 从空目录发送完整的 `engine.hello`，只有验签通过并返回协议版本才算成功。
+`tauri.conf.json` 的 `externalBin` 包含 `binaries/loop-engine`，`scripts/bump-version.sh` 包含 `engine/package.json`。
 
 宿主侧 `crates/loop-core/src/engine_host.rs` 同时认两种入口：有 `scripts/host/engine-main.ts`
 就 `node` 跑源码（开发、评测），否则找同目录的 `loop-engine` 二进制（发布）。
@@ -60,9 +71,7 @@ sh scripts/build-engine.sh          # 产出 src-tauri/binaries/loop-engine-<tri
    发布产物不需要 Node。如果以后要彻底去 Node，先验证 `bun test` 能跑这 608 条。
 2. **`@opentelemetry/api` 是显式补的依赖**：`pi-ai` 的传递依赖 `@mistralai/mistralai` 需要它，
    pnpm 的隔离结构下不会自动提升，缺了 `bun build` 会失败。升级 `pi-ai` 后留意这条。
-3. **宪法配置的查找路径**：引擎从宿主下发的 `dataDir` 下加载 rulebook；`config/` 是开发期
-   默认。打包后若要带默认规则，需要确认 `dataDir` 的初始化逻辑。
-4. 引擎没有自己的 git 历史——`loop` 不是 git 仓库，合并只带来快照。
+3. 引擎没有自己的 git 历史——`loop` 不是 git 仓库，合并只带来快照。
 
 ## 评测资产
 

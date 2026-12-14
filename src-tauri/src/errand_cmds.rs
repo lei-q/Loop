@@ -89,14 +89,18 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
     });
 }
 
-/// 引擎路径：配置在 settings.extra（engine=loop 目录，engineRoutes=路由 JSON）；没配置就走原路径。
+/// 与桌面设置使用同一套配置；仅在明确未启用时使用旧路径。
 async fn drive_with_engine(engine: &Arc<Engine>, gw: &Gateway<Box<dyn loop_core::phone::Phone>>, start: &Errand, id: &str) -> bool {
-    let cfg = loop_core::settings::load(&loop_core::settings::path()).ok();
-    let (Some(root), Some(routes_path)) = (
-        cfg.as_ref().and_then(|s| s.extra.get("engine")).and_then(Value::as_str),
-        cfg.as_ref().and_then(|s| s.extra.get("engineRoutes")).and_then(Value::as_str),
-    ) else {
-        return false;
+    use crate::phone_engine_settings as config;
+    let config::EngineConfig { root, routes } = match config::load(&engine.paths.settings)
+        .and_then(|s| config::resolve(&s, &config::default_root()))
+    {
+        Ok(Some(config)) => config,
+        Ok(None) => return false,
+        Err(why) => {
+            let _ = errand::fail(&engine.store, id, &why);
+            return true;
+        }
     };
     let Some(app) = start.app.clone().filter(|a| !a.is_empty()) else {
         let _ = errand::fail(&engine.store, id, "引擎路径需要任务指定 app");
@@ -112,8 +116,6 @@ async fn drive_with_engine(engine: &Arc<Engine>, gw: &Gateway<Box<dyn loop_core:
     let out = engine.paths.runs.join(format!("engine-{id}"));
     let ran: anyhow::Result<Value> = async {
         std::fs::create_dir_all(&out)?;
-        let routes: Value = serde_json::from_slice(&std::fs::read(routes_path)?)?;
-        let root = std::path::PathBuf::from(root).canonicalize()?;
         let policy = loop_core::engine_host::ShadowPolicy::batch(&app);
         let steps = if start.mode == "explore" { errand::EXPLORE_STEPS } else { 30 };
         loop_core::engine_host::run_task(gw.phone_ref(), gw.takeover().clone(), &root, &out, routes, &start.goal, &app, steps, "chat", policy, Duration::from_secs(15 * 60), false).await

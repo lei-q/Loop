@@ -22,8 +22,13 @@ export interface ConstitutionFile {
   rules: GuardRule[];
 }
 
-const DEFAULT_FILE = fileURLToPath(new URL("../../config/constitution.json", import.meta.url));
-const DEFAULT_PUBLIC_KEY = fileURLToPath(new URL("../../config/constitution.pub", import.meta.url));
+// Bun 将独立可执行文件的模块和单文件资源放在虚拟根目录；源码运行仍读仓库的 config/。
+declare const __LOOP_ENGINE_COMPILED__: boolean | undefined;
+const CONFIG_DIR = typeof __LOOP_ENGINE_COMPILED__ !== "undefined" && __LOOP_ENGINE_COMPILED__
+  ? "./"
+  : "../../config/";
+const DEFAULT_FILE = fileURLToPath(new URL(`${CONFIG_DIR}constitution.json`, import.meta.url));
+const DEFAULT_PUBLIC_KEY = fileURLToPath(new URL(`${CONFIG_DIR}constitution.pub`, import.meta.url));
 
 /** 给一段宪法文本签名（Ed25519）；返回 base64。 */
 export function signConstitution(content: string, privateKeyPem: string): string {

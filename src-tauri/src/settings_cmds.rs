@@ -83,6 +83,22 @@ pub fn set_web_research_impl(state: &AppState, enabled: bool) -> R<Value> {
     Ok(view(&s, &path))
 }
 
+/// 实验引擎配置只在桌面窗口读写，不通过配对端的 dispatch 表。
+#[tauri::command]
+pub(crate) fn loop_phone_engine_settings(state: State<'_, AppState>) -> R<crate::phone_engine_settings::View> {
+    use crate::phone_engine_settings as config;
+    let s = config::load(&state.engine.paths.settings)?;
+    Ok(config::view(&s, &config::default_root()))
+}
+
+#[tauri::command]
+pub(crate) fn loop_set_phone_engine(
+    state: State<'_, AppState>, enabled: bool, routes_path: Option<std::path::PathBuf>, acknowledged: bool,
+) -> R<crate::phone_engine_settings::View> {
+    use crate::phone_engine_settings as config;
+    config::save_choice(&state.engine.paths.settings, &config::default_root(), enabled, routes_path, acknowledged)
+}
+
 #[tauri::command]
 pub fn loop_settings(state: State<'_, AppState>) -> R<Value> {
     settings_impl(&state)
