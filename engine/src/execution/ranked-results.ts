@@ -20,8 +20,11 @@ export function rankedRequest(text: string): RankedRequest | null {
   return { kind: m[2] as RankedRequest["kind"], limit, ...(query ? { query } : {}) };
 }
 
+/** 清单行的字段分隔符：不能用竖线，作者名里经常带「｜」。 */
+const SEP = " · ";
+
 export function rankedRule({ kind, limit }: RankedRequest): string {
-  const fields = kind === "评论" ? "仅原视频主评论，不含楼中楼，不要切换视频" : "每行格式：序号. 标题｜作者｜点赞数（保留万等单位）";
+  const fields = kind === "评论" ? "仅原视频主评论，不含楼中楼，不要切换视频" : `每行格式：序号. 标题${SEP}作者${SEP}点赞数（保留万等单位）；列表卡片上读不到的字段，点开该条详情读，读完返回，只写详情里明确显示的数字`;
   return `按首次出现顺序取前 ${limit} 条${kind}，${fields}。每条单独一行；先记录再小幅上滑，缺字段只补原条目，不拿后面的凑数。无法核全时用 fail，不要把缺项或截断当成完成。`;
 }
 
@@ -36,10 +39,11 @@ export function checkRanked(request: RankedRequest, claim: string): string | nul
     let key = body;
     if (request.kind !== "评论") {
       // 标题可能自带竖线，从右侧取作者和点赞数。
-      const fields = body.split(/[｜|]/).map((s) => s.trim());
+      const sep = body.includes(SEP) ? SEP : "｜";
+      const fields = (sep === SEP ? body.split(SEP) : body.split(/[｜|]/)).map((s) => s.trim());
       const likes = fields.pop() ?? "";
       const author = fields.pop() ?? "";
-      const title = fields.join("｜");
+      const title = fields.join(sep);
       if (!completeText(title) || !completeText(author) || !LIKE_COUNT.test(likes)) return `第 ${i + 1} 条缺完整标题、作者或点赞数，请只回查该条`;
       key = JSON.stringify([title, author]);
     } else if (!completeText(body) || /[:：]$/.test(body)) return `第 ${i + 1} 条评论内容不完整`;
@@ -58,6 +62,8 @@ export class RankedResults {
   private readonly rows: RankedRow[] = [];
   private page: string | null = null;
   private readonly visible = new Set<number>();
+  /** 当屏每一行明确显示出来的点赞数（没有数字时为空串）；补录只能照它核对 0。 */
+  private readonly screenLikes = new Map<number, string>();
   private sawCards = false;
 
   get needsEvidence(): boolean {
@@ -70,12 +76,19 @@ export class RankedResults {
 
   observe(obs: Observation, previousPrimitive?: string): void {
     this.visible.clear();
+    this.screenLikes.clear();
+    // 笔记详情页：列表卡片上没有的字段（常见是点赞数只有「赞」），从这条笔记的详情补。
+    if (/NoteDetail/i.test(obs.activity ?? "")) {
+      this.fillFromDetail(obs);
+      return;
+    }
     const screen = obs.rankedScreen;
     if (!screen || screen.kind !== this.request.kind) return;
     this.sawCards = true;
     const page = `${obs.package}/${obs.activity ?? ""}`;
     if (this.page && this.page !== page) return;
-    if (this.request.query && !obs.elements?.some((e) => e.text === this.request.query && e.bounds[1] < (obs.screen?.height ?? 2000) * 0.15)) return;
+    // 首屏用搜索词确认页面；滚动后搜索框会滚出屏幕，后续同页不再复查，否则整屏条目会被丢掉。
+    if (this.request.query && this.rows.length === 0 && !obs.elements?.some((e) => e.text === this.request.query)) return;
     const overlap = screen.rows.some((row) => this.rows.some((r) => r.title === row.title && (!row.author || !r.author || r.author === row.author)));
     if (this.rows.length && !overlap) {
       if (screen.kind === "评论") return;
@@ -89,10 +102,13 @@ export class RankedResults {
         const existing = matches[0]!;
         existing.author ||= row.author;
         existing.likes ||= row.likes;
-        this.visible.add(this.rows.indexOf(existing) + 1);
+        const index = this.rows.indexOf(existing) + 1;
+        this.visible.add(index);
+        this.screenLikes.set(index, row.likes);
       } else if (!matches.length && this.rows.length < this.request.limit) {
         this.rows.push({ ...row });
         this.visible.add(this.rows.length);
+        this.screenLikes.set(this.rows.length, row.likes);
       }
     }
   }
@@ -109,17 +125,55 @@ export class RankedResults {
       const { index, author, likes } = value as Record<string, unknown>;
       if (typeof index !== "number" || !this.visible.has(index)) continue;
       const row = this.rows[index - 1]!;
-      if (typeof author === "string" && author.length <= 80 && !/[\r\n|｜]/.test(author) && completeText(author.trim())) {
+      if (typeof author === "string" && author.length <= 80 && !/[\r\n]/.test(author) && completeText(author.trim())) {
         if (row.author && row.author !== author.trim()) continue;
         row.author ||= author.trim();
       }
-      if ((typeof likes === "string" || typeof likes === "number") && LIKE_COUNT.test(String(likes))) row.likes ||= String(likes);
+      if ((typeof likes === "string" || typeof likes === "number") && LIKE_COUNT.test(String(likes))) {
+        const value = String(likes);
+        // 屏幕上只有「赞」没有数字时，0 不是看到的值；只有该行当屏明确写着 0 才接受补录。
+        if (value === "0" && this.screenLikes.get(index) !== "0") continue;
+        row.likes ||= value;
+      }
     }
+  }
+
+  /** 详情页明确显示的点赞数，补到标题匹配、还缺点赞的那一条上。 */
+  private fillFromDetail(obs: Observation): void {
+    const texts = obs.texts ?? [];
+    const all = [...texts, ...(obs.elements ?? []).flatMap((e) => [e.text, e.desc])];
+    const like = all.map((t) => t.match(/(?:点赞|赞)[：:，,]?\s*(\d[\d.]*[万亿wW]?\+?)/)?.[1]).find(Boolean);
+    if (!like) return;
+    // 详情页的标题常常是截断的（「这露营装备够了吗？」），清单里还带话题和空格；按去空白/井号后的前 8 字匹配。
+    const key = (s: string) => s.replace(/[#＃\s]+/g, "").slice(0, 8);
+    const row = this.rows.find((r) => {
+      if (r.likes || r.title.length < 4) return false;
+      const k = key(r.title);
+      return k.length >= 4 && texts.some((t) => t.length >= 4 && (key(t).startsWith(k) || k.startsWith(key(t))));
+    });
+    if (row) row.likes = like;
+  }
+
+  /** 还缺字段的行（给规划方点名用）。 */
+  get missing(): { index: number; title: string; fields: string[] }[] {
+    return this.rows.map((r, i) => {
+      const fields: string[] = [];
+      if (!r.author) fields.push("作者");
+      if (!r.likes && this.request.kind !== "评论") fields.push("点赞");
+      return { index: i + 1, title: r.title, fields };
+    }).filter((x) => x.fields.length > 0);
+  }
+
+  /** 自报完成被驳回时交给规划方的具体补法。 */
+  get hint(): string {
+    const parts = this.missing.slice(0, 6).map((m) => `第 ${m.index} 行「${m.title.slice(0, 18)}」缺${m.fields.join("和")}`);
+    if (parts.length) return `还需要补齐：${parts.join("；")}。逐条点开这些笔记的详情读，读完返回；列表卡片上的「赞」不是数字。`;
+    return `清单还差 ${this.request.limit - this.rows.length} 条，先回到列表顶部按顺序补。`;
   }
 
   get progress(): string {
     if (this.request.kind === "评论") return this.rows.map((r, i) => `${i + 1}. ${r.author}：${r.title}`).join("\n");
-    return this.rows.map((r, i) => `${i + 1}. ${r.title}｜${r.author || "缺作者"}｜${r.likes || "缺点赞数"}`).join("\n");
+    return this.rows.map((r, i) => `${i + 1}. ${r.title}${SEP}${r.author || "缺作者"}${SEP}${r.likes || "缺点赞数"}`).join("\n");
   }
 
   get evidence(): string | null {

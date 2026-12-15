@@ -21,3 +21,118 @@ test("不改变搜索词、互动任务、普通计数和单个视频阅读的�
     assert.ok(!criteriaFor(text).rules.some((r) => r.includes("逐条") || r.includes("单独一行")), text);
   }
 });
+
+import { RankedResults, rankedRequest } from "./ranked-results.ts";
+import type { Observation } from "./loop.ts";
+
+const observation = (rows: { title: string; author: string; likes: string }[], withQuery = true): Observation =>
+  ({
+    package: "com.xingin.xhs",
+    activity: "SearchResultActivity",
+    fingerprint: null,
+    texts: rows.flatMap((r) => [r.title, r.author]),
+    inputFocused: false,
+    composerText: null,
+    pageKind: null,
+    elements: withQuery ? [{ text: "露营", desc: "", clickable: false, editable: false, focused: false, bounds: [0, 10, 100, 50] }] : [],
+    screen: { width: 1440, height: 2560 },
+    rankedScreen: { kind: "笔记", rows },
+  }) as Observation;
+
+test("屏幕上只有「赞」没有数字时，补录 0 不算证据", () => {
+  const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
+  const r = new RankedResults(request);
+  r.observe(observation([
+    { title: "山", author: "甲", likes: "" },
+    { title: "水", author: "乙", likes: "0" },
+  ]));
+  r.supplement([{ index: 1, likes: "0" }, { index: 2, likes: "0" }]);
+  const lines = r.progress.split("\n");
+  assert.match(lines[0]!, /缺点赞数/);
+  assert.match(lines[1]!, / · 0$/);
+  assert.equal(r.evidence, null);
+  // 非零数可以从截图补录；补全后才有证据。
+  r.supplement([{ index: 1, likes: "1.2万" }]);
+  assert.match(r.progress.split("\n")[0]!, /1\.2万/);
+  assert.ok(r.evidence);
+});
+
+test("滚动后搜索框不在屏上，仍继续按首见顺序收条目", () => {
+  const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
+  const r = new RankedResults(request);
+  r.observe(observation([{ title: "山", author: "甲", likes: "1" }]));
+  // 滚动后搜索框滚出屏幕：同一页面的新条目仍要收集，不能整屏丢掉。
+  r.observe(observation([{ title: "水", author: "乙", likes: "2" }], false), "act.swipe");
+  assert.equal(r.progress.split("\n").length, 2);
+  assert.ok(r.evidence);
+});
+
+test("作者名里的竖线不当字段分隔符，补录后证据完整", () => {
+  const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
+  const r = new RankedResults(request);
+  r.observe(observation([
+    { title: "山", author: "", likes: "" },
+    { title: "水", author: "", likes: "" },
+  ]));
+  r.supplement([{ index: 1, author: "李不忙｜入山野", likes: "60" }, { index: 2, author: "乙", likes: "1" }]);
+  const evidence = r.evidence!;
+  assert.match(evidence, /山 · 李不忙｜入山野 · 60/);
+  assert.match(evidence, /水 · 乙 · 1/);
+});
+
+test("列表卡片缺点赞时，详情页明确显示的点赞数可以补上", () => {
+  const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
+  const r = new RankedResults(request);
+  r.observe(observation([
+    { title: "山谷露营", author: "甲", likes: "" },
+    { title: "水边营地", author: "乙", likes: "1" },
+  ]));
+  const detail = {
+    package: "com.xingin.xhs",
+    activity: "com.xingin.matrix.notedetail.NoteDetailActivity",
+    fingerprint: null,
+    texts: ["山谷露营", "甲", "点赞 0"],
+    inputFocused: false,
+    composerText: null,
+    pageKind: null,
+    elements: [],
+    screen: { width: 1440, height: 2560 },
+  } as Observation;
+  r.observe(detail);
+  assert.match(r.progress, /山谷露营 · 甲 · 0/);
+  assert.ok(r.evidence);
+});
+
+test("详情页标题被截断时也能匹配到对应行并补点赞", () => {
+  const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
+  const r = new RankedResults(request);
+  r.observe(observation([
+    { title: "这露营装备够了吗？ #公园微野餐 #一起去露营", author: "jane", likes: "" },
+    { title: "另一篇笔记", author: "乙", likes: "1" },
+  ]));
+  const detail = {
+    package: "com.xingin.xhs",
+    activity: "com.xingin.matrix.notedetail.NoteDetailActivity",
+    fingerprint: null,
+    texts: ["这露营装备够了吗？", "jane", "点赞 0"],
+    inputFocused: false,
+    composerText: null,
+    pageKind: null,
+    elements: [],
+    screen: { width: 1440, height: 2560 },
+  } as Observation;
+  r.observe(detail);
+  assert.match(r.progress, /这露营装备够了吗？ #公园微野餐 #一起去露营 · jane · 0/);
+  assert.ok(r.evidence);
+});
+
+test("驳回时点名缺哪几行、缺什么字段", () => {
+  const request = rankedRequest("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我")!;
+  const r = new RankedResults(request);
+  r.observe(observation([
+    { title: "山谷露营", author: "", likes: "" },
+    { title: "水边营地", author: "乙", likes: "1" },
+  ]));
+  assert.match(r.hint, /第 1 行「山谷露营」缺作者和点赞/);
+  assert.doesNotMatch(r.hint, /第 2 行/);
+});

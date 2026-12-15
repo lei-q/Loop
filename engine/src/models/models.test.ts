@@ -400,7 +400,7 @@ test("双列搜索：按首见位置保留同名不同作者，跨屏补齐边�
   ]);
   const client = new FakeClient(['{"action":"swipe","direction":"up"}', '{"action":"done","reason":"山顶、湖边等"}']);
   const result = await run(phone, client, task);
-  assert.equal(result.claims[0]?.evidence, "1. 山顶｜甲｜1万\n2. 山顶｜乙｜12\n3. 湖边｜丙｜0");
+  assert.equal(result.claims[0]?.evidence, "1. 山顶 · 甲 · 1万\n2. 山顶 · 乙 · 12\n3. 湖边 · 丙 · 0");
   assert.equal(client.requests.length, 2);
   assert.match(JSON.stringify(client.requests[1]!.parts), /山顶.*甲.*1万/);
 });
@@ -415,15 +415,16 @@ test("直接逐行交付前三条主评论，不把楼中楼当主评论，也�
 });
 
 test("小红书：只从当屏卡片补截图字段，跨屏保留零赞，不接受给已滑走的卡片改值", async () => {
-  const note = (title: string) => `<node clickable="true" bounds="[10,400][520,1300]"><node text="${title}" bounds="[16,1110][514,1200]"/></node>`;
-  const phone = rankedPhone([tabs + note("山谷"), tabs + note("大海")], APP);
+  // 第一张卡片明确显示 0 赞；第二张没有数字（补录非零可以，补录 0 不行）。
+  const note = (title: string, likes = "") => `<node clickable="true" bounds="[10,400][520,1300]"><node text="${title}" bounds="[16,1110][514,1200]"/>${likes ? `<node content-desc="喜欢${likes}，按钮" bounds="[16,1210][514,1260]"/>` : ""}</node>`;
+  const phone = rankedPhone([tabs + note("山谷", "0"), tabs + note("大海")], APP);
   const client = new FakeClient([
     '{"action":"swipe","direction":"up","rows":[{"index":1,"author":"甲","likes":"0"},{"index":2,"author":"串行","likes":"999"}]}',
     '{"action":"done","rows":[{"index":1,"author":"改写","likes":"8"},{"index":2,"author":"乙","likes":"1.5万"}]}',
   ]);
   const result = await run(phone, client, rankedTask("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我"));
-  assert.equal(result.claims[0]?.evidence, "1. 山谷｜甲｜0\n2. 大海｜乙｜1.5万");
-  assert.match(JSON.stringify(client.requests[1]!.parts), /山谷｜甲｜0/);
+  assert.equal(result.claims[0]?.evidence, "1. 山谷 · 甲 · 0\n2. 大海 · 乙 · 1.5万");
+  assert.match(JSON.stringify(client.requests[1]!.parts), /山谷 · 甲 · 0/);
 });
 
 test("首条缺字段时拒绝后续结果凑数；反复滑动不同画面、清单无新增时停止", async () => {
@@ -445,7 +446,7 @@ test("等待搜索结果刷新时不能把两版首屏拼在一起", async () =>
   phone.observe = async () => rankedPhone([frames[phone.executed.length ? 1 : 0]!]).observe();
   const client = new FakeClient(['{"action":"wait"}', '{"action":"done"}']);
   const r = await run(phone, client, rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我"));
-  assert.equal(r.claims[0]?.evidence, "1. 新卡片｜乙｜2\n2. 第三张｜丙｜3");
+  assert.equal(r.claims[0]?.evidence, "1. 新卡片 · 乙 · 2\n2. 第三张 · 丙 · 3");
 });
 
 test("旧搜索结果不能靠格式正确的清单报成功", async () => {

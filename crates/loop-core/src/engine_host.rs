@@ -286,7 +286,23 @@ fn same_target(before: &Observation, now: &Observation, x: i32, y: i32) -> bool 
     };
     match (signature(before, screen(before)), signature(now, screen(now))) {
         // 两边都只命中容器（没有小控件）：前台一致就够了，容器本来就不承载点击语义。
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => {
+            if a == b { return true; }
+            // 列表网格重排/刷新会让小控件的边界整体变化；同一位置还是同一个标题，就仍算同一目标。
+            // 真机：搜索结果刷新后点开一条笔记被误判 page_changed，模型只能继续滑列表。
+            let label_at = |frame: &Observation| -> Option<String> {
+                let tree = frame.tree.as_ref()?;
+                let mut hits: Vec<&loop_device::uitree::Node> = tree.nodes.iter().filter(|n| {
+                    let b = n.bounds;
+                    !b.is_empty() && x >= b.left && x < b.right && y >= b.top && y < b.bottom
+                        && !(n.text.trim().is_empty() && n.desc.trim().is_empty())
+                }).collect();
+                hits.sort_by_key(|n| area(n));
+                let n = hits.first()?;
+                Some(if n.text.trim().is_empty() { n.desc.trim() } else { n.text.trim() }.to_owned())
+            };
+            matches!((label_at(before), label_at(now)), (Some(x), Some(y)) if x.chars().count() >= 2 && x == y)
+        }
         _ => false,
     }
 }
@@ -822,6 +838,8 @@ mod tests {
         text_drift: std::sync::atomic::AtomicBool,
         /// 模拟容器被整体重建：全屏容器的边界变了，里面的小控件没变。
         container_drift: std::sync::atomic::AtomicBool,
+        /// 模拟搜索网格重排：同一标题的控件边界整体微移（列表刷新/换行）。
+        shift: std::sync::atomic::AtomicBool,
         actions: std::sync::Mutex<Vec<Action>>,
     }
 
@@ -834,9 +852,10 @@ mod tests {
                 let activity = if self.changed.load(Ordering::Relaxed) { ".Other" } else { ".Main" };
                 let label = if self.text_drift.load(Ordering::Relaxed) { "发送中" } else { "发送" };
                 let h = if self.container_drift.load(Ordering::Relaxed) { 2410 } else { 2400 };
+                let sx = if self.shift.load(Ordering::Relaxed) { 2 } else { 0 };
                 Observation {
                     foreground: Some(format!("com.example/{activity}")),
-                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="{page}" package="com.example" clickable="true" bounds="[110,10][200,100]"/><node text="旧词" class="android.widget.EditText" package="com.example" focused="true" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#)).unwrap()),
+                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="{page}" package="com.example" clickable="true" bounds="[{},{}][{},{}]"/><node text="旧词" class="android.widget.EditText" package="com.example" focused="true" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#, 110 + sx, 10 + sx, 200 + sx, 100 + sx)).unwrap()),
                     screenshot: Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec()),
                     ..Default::default()
                 }
@@ -941,6 +960,19 @@ mod tests {
         bridge.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await.unwrap();
         bridge.gateway.phone_ref().text_drift.store(true, Ordering::Relaxed);
         let result = bridge.request("device.act", &json!({"deviceId":"fixture","runId":"r1","actionId":"tap","action":{"kind":"tap","x":55,"y":55}})).await.unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(bridge.gateway.phone_ref().calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn shadow_tap_allows_the_same_title_after_a_grid_reflow() {
+        // 真机：搜索结果网格重排后，卡片标题没变，点击不该被判成 page_changed（否则点不进笔记详情）。
+        let dir = TestDir::new();
+        let path = dir.0.join("audit.jsonl");
+        let mut bridge = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &path).unwrap();
+        bridge.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await.unwrap();
+        bridge.gateway.phone_ref().shift.store(true, Ordering::Relaxed);
+        let result = bridge.request("device.act", &json!({"deviceId":"fixture","runId":"r1","actionId":"tap","action":{"kind":"tap","x":155,"y":55}})).await.unwrap();
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(bridge.gateway.phone_ref().calls.load(Ordering::Relaxed), 1);
     }

@@ -42,6 +42,44 @@ export function rankedScreen(nodes: readonly UiNode[], pkg: string, width: numbe
     if (rows.length) return { kind: "评论", rows };
   }
   if (!nodes.some((n) => n.text === "综合" || n.text === "搜索")) return;
+  // 小红书搜索结果卡片把标题、作者、点赞放在卡片的 content-desc 里：
+  // "笔记  标题 来自作者 123"。子控件常常只有图片，读不到这三项。
+  if (!video) {
+    const descCards: { x: number; y: number; row: RankedRow }[] = [];
+    const seen = new Set<string>();
+    for (const node of nodes) {
+      if (node.password || !node.bounds || (node.packageName && node.packageName !== pkg)) continue;
+      const desc = node.contentDesc.trim();
+      if (!/^(?:笔记|视频)\s/.test(desc)) continue;
+      const [l, t, r, b] = node.bounds;
+      if (r - l < width * 0.3 || b - t < width * 0.2) continue;
+      const rest = desc.replace(/^(?:笔记|视频)\s+/, "");
+      const at = rest.lastIndexOf(" 来自");
+      let title = rest.trim();
+      let author = "";
+      let likes = "";
+      if (at >= 0) {
+        title = rest.slice(0, at).trim();
+        const tail = rest.slice(at + 3).trim();
+        const m = tail.match(/^(.*?)\s+(\d[\d.]*[万亿wW]?\+?)$/);
+        if (m && m[1]!.trim()) {
+          author = m[1]!.trim();
+          likes = m[2]!;
+        } else {
+          author = tail;
+        }
+      }
+      if (!title) continue;
+      const key = `${l},${t},${r},${b}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      descCards.push({ x: l, y: t, row: { title: clean(title), author: clean(author), likes: clean(likes) } });
+    }
+    if (descCards.length) {
+      descCards.sort((a, b) => a.y - b.y || a.x - b.x);
+      return { kind: "笔记", rows: descCards.map((c) => c.row) };
+    }
+  }
   const cards: { x: number; y: number; row: RankedRow }[] = [];
   nodes.forEach((node, i) => {
     if (!node.clickable || !node.bounds || node.password || (node.packageName && node.packageName !== pkg)) return;

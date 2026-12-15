@@ -480,7 +480,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         }
         if (s.kind === "claim_done") {
           const problem = ranked?.needsEvidence
-            ? "请确认搜索词及目标页面，补齐首见清单的缺失字段，不能用后面的结果替代"
+            ? ranked.hint
             : spec.plannerMayAccept ? spec.checkClaim?.(s.evidence, { trail, textsNow: obs.texts, topTexts: titleBand(obs) }) : null;
           if (problem) {
             // 真机：只数了最后一屏、没加购就报“购物车为空”、没进入口就拿横幅交差
