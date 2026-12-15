@@ -21,22 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Instant;
 
-/// Labels exploration may never tap, whatever the model says.
-pub const NEVER_TAP: &[&str] = &[
-    "发送", "发布", "发表", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买", "立即购买",
-    "确认支付", "退出登录", "注销", "举报", "拉黑", "投诉", "分享", "转发", "提交", "确定删除",
-    "提交订单", "立即支付", "去支付", "确认下单",
-];
-
+/// 探索和手机办事使用同一套动作标签，探索不授予提交许可。
 pub fn never_tap_buttons() -> Vec<(String, Selector)> {
-    vec![(
-        "explore_forbidden".into(),
-        Selector { text_any: Some(NEVER_TAP.iter().map(|s| s.to_string()).collect()), ..Default::default() },
-    ), (
-        "explore_forbidden_desc".into(),
-        // Icon buttons often carry the label only in content-desc, e.g. desc="点赞 52790".
-        Selector { desc_regex: Some(format!("^({})( |$)", NEVER_TAP.join("|"))), ..Default::default() },
-    )]
+    crate::phone_task::commit_buttons()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -81,7 +68,7 @@ pub struct ExploreOptions {
 }
 
 pub async fn explore<P: Phone>(phone: P, agent: &Sidecar, mut log: RunLog<'_>, opts: &ExploreOptions) -> Result<ExploreOutcome> {
-    let gw = Gateway::new(phone, Takeover::default(), never_tap_buttons(), vec![]);
+    let gw = Gateway::read_only(phone, Takeover::default());
     let mut history: Vec<serde_json::Value> = vec![];
     let mut total = 0.0;
     gw.act(&Action::Stop { package: opts.app.clone() }).await.map_err(|e| anyhow!("{e}"))?;
@@ -216,11 +203,6 @@ pub(crate) struct Stall {
 }
 
 impl Stall {
-    /// The last two actions left the screen as it was: the model is going in circles over what it can read.
-    pub(crate) fn stuck(&self) -> bool {
-        self.n >= 2
-    }
-
     /// A new screen was read. Tells the model (in the last history entry) when its action
     /// changed nothing, e.g. scrolling a list that ended. Models tend to repeat a dead end: after
     /// 3 no-change actions in a row this returns true and notes in the history that the caller

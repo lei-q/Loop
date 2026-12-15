@@ -79,6 +79,8 @@ export class ProcessedLedger {
  */
 export async function abstractAll(opts: {
   trajectoryRoot: string;
+  /** 桌面只处理刚结束的运行，不能用本次授权复核历史或影子轨迹。 */
+  only?: { scope: Scope; runId: string };
   store: KnowledgeStore;
   ledger: ProcessedLedger;
   review?: ModelReview;
@@ -89,8 +91,8 @@ export async function abstractAll(opts: {
   now: number;
 }): Promise<EvolutionReport[]> {
   const reports: EvolutionReport[] = [];
-  for (const scope of listScopes(opts.trajectoryRoot)) {
-    for (const runId of listRuns(opts.trajectoryRoot, scope)) {
+  for (const scope of opts.only ? [opts.only.scope] : listScopes(opts.trajectoryRoot)) {
+    for (const runId of opts.only ? [opts.only.runId] : listRuns(opts.trajectoryRoot, scope)) {
       if (opts.ledger.has(runId)) continue;
       const { events } = readRun(opts.trajectoryRoot, scope, runId);
       if (!events.some((e) => e.type === "RunFinished")) continue; // 还在进行中，以后再处理

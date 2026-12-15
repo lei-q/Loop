@@ -2,7 +2,7 @@
  * Dev-only: lets the UI run in a plain browser (`pnpm dev`, open /?mock) with sample data, for
  * layout checks. Never loaded inside the app.
  */
-import type { PhoneEngineRouteChoice, PhoneEngineSettingsView } from "./api";
+import type { CapView, PhoneEngineSettingsView, ProviderInput, RouteCfg, SettingsView } from "./api";
 
 const now = Date.now();
 const H = 3_600_000;
@@ -75,26 +75,27 @@ const trace = [
   { ...ns, seq: 5, stepPath: "steps[7].do#0[6]", intent: "回复框右边的「发送」", method: "auto", action: "{}", result: "skip", reason: "等你确认", screenshot: null, ms: 0, summary: "跳过：等你确认" },
 ];
 const usage = { today: { calls: 6, tokensIn: 4200, tokensOut: 800, costCny: 0.0123 }, month: { calls: 40, tokensIn: 30000, tokensOut: 6000, costCny: 0.21 }, agentRunning: true, envPath: "/…/echo-hand/.env",
-  routes: { locate: { provider: "myco", model: "uhub-optic-plus", price: { input: 1.5, output: 7.5 }, configured: true }, reply: { provider: "myco", model: "uhub-muse-lite", price: { input: 0, output: 0 }, configured: true }, caption: { provider: "anthropic", model: "claude-sonnet-5-5", price: { input: 22, output: 108 }, configured: false }, explore: { provider: "anthropic", model: "claude-opus-5-5", price: { input: 36, output: 180 }, configured: false } } };
+  routes: { locate: { provider: "myco", model: "uhub-optic-plus", price: { input: 1.5, output: 7.5 }, configured: true }, reply: { provider: "myco", model: "uhub-muse-lite", price: { input: 0, output: 0 }, configured: true }, caption: { provider: "anthropic", model: "claude-sonnet-5-5", price: { input: 22, output: 108 }, configured: false }, phone: { provider: "myco", model: "uhub-optic-plus", price: { input: 1, output: 4 }, configured: true }, chat: { provider: "loop", model: "claude-sonnet-5-5", price: { input: 12.96, output: 64.8 }, configured: false } } };
 
 // 设置 / adb. `?mock&adb=missing` (download runs) or `adb=fail` (download fails → manual steps).
-const catalog = [
+const catalog: SettingsView["catalog"] = [
   { id: "loop", name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", protocol: "openai", json: "object", modelsUrl: "https://api.callfansai.com/models", keyUrl: "https://api.callfansai.com", note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好" },
   { id: "anthropic", name: "Claude", baseUrl: "https://api.anthropic.com/v1", protocol: "anthropic", json: "object", modelsUrl: "", keyUrl: "https://console.anthropic.com/settings/keys", note: "Anthropic 官方" },
   { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", protocol: "openai", json: "schema", modelsUrl: "", keyUrl: "", note: "支持 json_schema" },
   { id: "qwen", name: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai", json: "object", modelsUrl: "", keyUrl: "", note: "" },
 ];
-const settingsView: any = {
+const settingsView: SettingsView = {
   path: "/Users/you/.loop/settings.json", catalog,
-  webResearch: true,
+  webResearch: true, locateOverride: true,
   providers: { loop: { name: "Loop 官方", baseUrl: "https://api.callfansai.com/v1", builtin: "loop", auth: "", keySet: false, keyHint: "" },
     myco: { name: "myco", baseUrl: "https://relay.example.com/v1", builtin: "", auth: "", keySet: true, keyHint: "sk-…x9f" } },
   caps: [
-    { id: "locate", label: "看屏幕", hint: "脚本找不到按钮时，看截图找位置；要能看图的模型", vision: true, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
+    { id: "chat", label: "对话与规划", hint: "在「对话」里回答你、帮你交代事情", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 12.96, cachedInput: 0.648, output: 64.8 } } },
+    { id: "phone", label: "手机操作", hint: "在手机上看界面、做操作，完成交代的任务", vision: false, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
     { id: "reply", label: "写回复", hint: "回评论、判断哪些评论要你来回", vision: false, configured: true, route: { provider: "myco", model: "uhub-muse-lite", protocol: "openai", json: "none", price: { input: 0.5, cachedInput: 0.5, output: 2 } } },
     { id: "caption", label: "写文案", hint: "发布笔记的标题和正文", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 12.96, cachedInput: 0.648, output: 64.8 } } },
-    { id: "chat", label: "对话", hint: "在「对话」里回答你、帮你交代事情", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 12.96, cachedInput: 0.648, output: 64.8 } } },
-    { id: "explore", label: "探索新技能", hint: "在手机上试走，写出新技能的草稿", vision: true, configured: false, route: { provider: "loop", model: "claude-opus-5-5", protocol: "anthropic", json: "object", price: { input: 25.92, cachedInput: 1.296, output: 129.6 } } } ],
+    { id: "locate", label: "看屏幕", hint: "脚本找不到按钮时，看截图找位置；要能看图的模型", vision: true, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
+  ],
   vmaos: { configured: true, accessKey: "ak1…f3e" },
 };
 const adbMode = new URLSearchParams(location.search).get("adb");
@@ -253,29 +254,51 @@ let mockCharters: any[] = [
   { id: "ch0", text: "App com.ss.android.ugc.aweme：不点「点赞」「关注」", on: true, hits: 3, charter: { scope: { kind: "app", value: "com.ss.android.ugc.aweme" }, denyButtons: ["点赞", "关注"], denyWords: [] } },
 ];
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
-let phoneEngineSettings: PhoneEngineSettingsView = { enabled: false, source: "settings", model: null, routesPath: null, error: null };
+let phoneEngineSettings: PhoneEngineSettingsView = { enabled: false, source: "settings", screenshots: false, routesPath: null, error: null };
+let confirmedBaseUrl: string | null = null;
+const modelCap = (id: CapView["id"]) => settingsView.caps.find((c) => c.id === id)!;
+function saveMockModel(cap: CapView["id"], route: RouteCfg, provider: ProviderInput) {
+  const p = settingsView.providers[provider.id];
+  settingsView.providers = { ...settingsView.providers, [provider.id]: {
+    ...p, auth: p?.auth ?? "", name: provider.name, baseUrl: provider.baseUrl, builtin: provider.builtin,
+    keySet: !!p?.keySet || !!provider.apiKey, keyHint: provider.apiKey ? "sk-…new" : p?.keyHint ?? "",
+  } };
+  if (cap === "locate") settingsView.locateOverride = true;
+  settingsView.caps = settingsView.caps.map((c) => {
+    const next = c.id === cap || (cap === "phone" && c.id === "locate" && !settingsView.locateOverride) ? route : c.route;
+    return { ...c, route: next, configured: !!next && !!settingsView.providers[next.provider]?.keySet };
+  });
+  return { ...settingsView };
+}
 const handlers: Record<string, (a: any) => any> = {
-  loop_settings: () => settingsView,
+  loop_settings: () => ({ ...settingsView }),
   loop_set_harness: ({ harness }) => { settingsView.harness = harness; return { ...settingsView }; },
+  loop_restart_agent: () => true,
   loop_phone_engine_settings: () => {
-    const { enabled, model } = phoneEngineSettings;
-    const changed = enabled && model && settingsView.providers[model.providerId]?.baseUrl !== model.confirmedBaseUrl;
+    const { enabled, source } = phoneEngineSettings;
+    const route = modelCap("phone").route;
+    const changed = enabled && source === "settings" && route && settingsView.providers[route.provider]?.baseUrl !== confirmedBaseUrl;
     return { ...phoneEngineSettings, error: changed ? "供应商接口地址已变更，请重新确认数据共享选项" : null };
   },
-  loop_set_phone_engine: ({ enabled, routes, acknowledged }: { enabled: boolean; routes: PhoneEngineRouteChoice | null; acknowledged: boolean }) => {
+  loop_set_phone_engine: ({ enabled, routesPath, acknowledged }) => {
     if (!enabled) return phoneEngineSettings = { ...phoneEngineSettings, enabled: false, error: null };
-    if (!acknowledged || !routes) throw "请先确认模型服务的数据共享说明";
-    if (routes.source === "file") {
-      if (!/^(\/|[A-Za-z]:[\\/])/.test(routes.path)) throw "请选择模型路由 JSON 文件，或填写绝对路径";
-      phoneEngineSettings = { enabled, source: "file", routesPath: routes.path, model: null, error: null };
-    } else {
-      const { providerId, model, confirmedBaseUrl, screenshots, shareUiTree } = routes;
-      const provider = settingsView.providers[providerId];
-      if (!provider?.keySet || !provider.baseUrl) throw "请先配置供应商的接口地址和 API Key";
-      if (!shareUiTree || !model.trim() || confirmedBaseUrl !== provider.baseUrl) throw "请确认模型和数据共享选项";
-      phoneEngineSettings = { ...phoneEngineSettings, enabled, source: "settings", model: { providerId, model, confirmedBaseUrl, screenshots }, error: null };
-    }
-    return phoneEngineSettings;
+    if (!acknowledged) throw "请先确认模型服务的数据共享说明";
+    if (!routesPath || !/^(\/|[A-Za-z]:[\\/])/.test(routesPath)) throw "请选择模型路由 JSON 文件，或填写绝对路径";
+    return phoneEngineSettings = { enabled, source: "file", routesPath, screenshots: false, error: null };
+  },
+  loop_save_phone_model: ({ route, provider, shareUiTree, screenshots }) => {
+    if (!shareUiTree || !route.model.trim() || route.provider !== provider.id) throw "请确认模型和数据共享选项";
+    if (!provider.baseUrl || (!provider.apiKey && !settingsView.providers[provider.id]?.keySet)) throw "请先配置供应商的接口地址和 API Key";
+    const next = saveMockModel("phone", route, provider);
+    confirmedBaseUrl = provider.baseUrl;
+    phoneEngineSettings = { ...phoneEngineSettings, enabled: true, source: "settings", screenshots: !!screenshots, error: null };
+    return next;
+  },
+  loop_reset_locate: () => {
+    settingsView.locateOverride = false;
+    const { route, configured } = modelCap("phone");
+    settingsView.caps = settingsView.caps.map((c) => c.id === "locate" ? { ...c, route, configured } : c);
+    return { ...settingsView };
   },
   loop_charters: () => ({
     list: mockCharters,
@@ -313,13 +336,11 @@ const handlers: Record<string, (a: any) => any> = {
     if (!a.apiKey && !settingsView.providers[a.providerId]?.keySet) throw "先填 API Key，才能查模型列表";
     throw "拿不到模型列表（HTTP 401，Key 不对或没有权限）。可以直接手动填模型名和价格";
   },
-  loop_save_model: (a: any) => {
-    const p = settingsView.providers[a.provider.id] ?? {};
-    settingsView.providers[a.provider.id] = { ...p, name: a.provider.name, baseUrl: a.provider.baseUrl, builtin: a.provider.builtin, keySet: p.keySet || !!a.provider.apiKey, keyHint: a.provider.apiKey ? "sk-…new" : p.keyHint ?? "" };
-    settingsView.caps = settingsView.caps.map((c: any) => (c.id === a.cap ? { ...c, route: a.route, configured: settingsView.providers[a.provider.id].keySet } : c));
-    return { ...settingsView, providers: { ...settingsView.providers } };
+  loop_save_model: ({ cap, route, provider }) => {
+    if (cap === "phone") throw "请在手机操作中确认数据共享";
+    return saveMockModel(cap, route, provider);
   },
-  loop_set_web_research: (a: any) => { settingsView.webResearch = !!a.enabled; return settingsView; },
+  loop_set_web_research: (a: any) => { settingsView.webResearch = !!a.enabled; return { ...settingsView }; },
   loop_adb_state: () => adbSt,
   loop_adb_check: () => adbSt,
   loop_adb_install: () => { mockInstall(); return null; },
@@ -335,7 +356,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_phone_runs: () => runs, loop_trace: () => trace,
   loop_patch_set: (a: any) => { const t: any = trace.find((x: any) => x.patch?.id === a.id); if (t) t.patch = { ...t.patch, status: a.status }; return null; },
   loop_step_shot: () => "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="270" height="480"><rect width="270" height="480" fill="#eee"/><rect x="30" y="180" width="210" height="120" rx="12" fill="#fff" stroke="#bbb"/><text x="135" y="225" font-size="13" text-anchor="middle">允许“小红书”发送通知？</text><text x="135" y="275" font-size="14" text-anchor="middle" fill="#1a73e8">允许</text></svg>'),
-  loop_test_vision: async () => { await new Promise((r) => setTimeout(r, 600)); return { answered: true, ok: true, model: "uhub-optic-plus", ms: 2410, reason: "编号 5 是「我」", costCny: 0.0031 }; }, loop_takeover_state: () => [...mockTaken], loop_takeover: (a: any) => { a.take ? mockTaken.add(a.phoneId) : mockTaken.delete(a.phoneId); return null; }, loop_usage: () => usage,
+  loop_test_vision: async () => { await new Promise((r) => setTimeout(r, 600)); return { answered: true, ok: true, model: modelCap("locate").route?.model, ms: 2410, reason: "编号 5 是「我」", costCny: 0.0031 }; }, loop_takeover_state: () => [...mockTaken], loop_takeover: (a: any) => { a.take ? mockTaken.add(a.phoneId) : mockTaken.delete(a.phoneId); return null; }, loop_usage: () => usage,
   loop_spaces: () => ({ installed: ["ops"], catalog: [
     { id: "ops", name: "社媒运营", short: "运营", color: "#FF5A1F", desc: "小红书", features: ["账号一览与数据", "可用技能"], apps: ["小红书"], skillPrefixes: ["xhs."], available: true },
     { id: "trade", name: "外贸客服", short: "外贸", color: "#8FB3FF", desc: "WhatsApp", features: ["询价看板"], apps: [], skillPrefixes: [], available: false } ] }),

@@ -17,7 +17,7 @@ import { type JsonAnswer, jsonCall, withDefaults } from "./lenient";
 import { type PiRoute, piRoute } from "./pi-models";
 import { withRetry } from "./retry";
 import { isLocalToolName, localMetas, localTools, makeRoots, phoneAdbTool } from "./local";
-import { type Cap, type Router, cost } from "./router";
+import { type Cap, type Router, cost, requirePhoneModel } from "./router";
 import { type SearchResult, fetchPage, webSearch } from "./web";
 
 /**
@@ -410,7 +410,12 @@ export async function loadedSkills(history: ErrandHistoryItem[]): Promise<{ tool
 const ADB_IN_SHELL = /(^|[\s;&|(`$])(\.\/)?(\S*\/)?adb(\s|$)/;
 
 export async function errandStepPi(router: Router, req: ErrandStepRequest, given?: PiRoute, web?: Web) {
-  const route = given ?? piRoute(router, "explore", 2500);
+  const route = given ?? piRoute(router, "phone", 2500);
+  if (route.route.screenshots === false) {
+    if (!req.tree.trim()) throw new Error("读不到界面文字，且手机操作未授权发送截图，无法继续这一步");
+    // Strip before tool selection and message building, including the empty-answer retry.
+    req = { ...req, screenshotB64: undefined, screenshotMime: undefined, screenOnly: false };
+  }
   // MCP tools the user switched on for phone tasks: the model may call them like any other tool.
   const ext = await mcpTools(req.mcp, (n) => TOOL_NAMES.has(n));
   // Tools of this computer: the ones that only read, the questions to this phone (adb_shell), and what the skills the task has read asked for.
@@ -504,31 +509,10 @@ export async function errandStepPi(router: Router, req: ErrandStepRequest, given
   return out(action);
 }
 
+/** The compatibility phone executor always uses pi, independently of the chat harness. */
 export async function errandStep(router: Router, req: ErrandStepRequest) {
-  if (!router.configured("explore")) throw new Error("在手机上干活用的模型还没配置（设置 → 用哪个模型 → 在手机上干活）");
-  if (router.harness?.() === "pi") return errandStepPi(router, req);
-  const { model, route } = router.model("explore");
-  const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
-    { type: "text", text: buildErrandPrompt(req) },
-  ];
-  if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
-  const jsonMode = route.json;
-  const res = await jsonCall(() =>
-    withRetry(() =>
-      generateText({
-        model,
-        system: ERRAND_SYSTEM + (req.mode === "explore" ? ERRAND_EXPLORE_NOTE : ""),
-        messages: [{ role: "user", content }],
-        ...(jsonMode === "none" ? {} : { output: Output.json() }),
-        temperature: 0,
-        maxRetries: 0,
-        maxOutputTokens: 2500,
-      }),
-    ),
-  );
-  const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
-  const action = parseErrandAction(res.text);
-  return { action, costCny: cost(route.price, usage), model: route.model, usage };
+  requirePhoneModel(router);
+  return errandStepPi(router, req);
 }
 
 // ---- 核验：说办完了，是不是真的办完了 ----
@@ -594,10 +578,10 @@ export async function withThinkingRoom(run: (maxOutputTokens: number) => Promise
 }
 
 export async function errandVerify(router: Router, req: ErrandVerifyRequest) {
-  if (!router.configured("explore")) throw new Error("在手机上干活用的模型还没配置");
-  const { model, route } = router.model("explore");
+  requirePhoneModel(router);
+  const { model, route } = router.model("phone");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [{ type: "text", text: buildErrandVerifyPrompt(req) }];
-  if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
+  if (route.screenshots !== false && req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const res = await withThinkingRoom((max) =>
     jsonCall(() =>
       withRetry(() =>
@@ -654,8 +638,8 @@ export function parseProgress(text: string): z.infer<typeof Progress> {
 }
 
 export async function errandProgress(router: Router, req: ErrandProgressRequest) {
-  if (!router.configured("explore")) throw new Error("在手机上干活用的模型还没配置");
-  const { model, route } = router.model("explore");
+  requirePhoneModel(router);
+  const { model, route } = router.model("phone");
   const res = await withThinkingRoom((max) =>
     jsonCall(() =>
       withRetry(() =>
@@ -833,8 +817,8 @@ export function parseErrandSkill(text: string): { title: string; yaml: string } 
 }
 
 export async function errandSkill(router: Router, req: ErrandSkillRequest) {
-  if (!router.configured("explore")) throw new Error("写流程用的模型还没配置（设置 → 用哪个模型 → 在手机上干活）");
-  const { model, route } = router.model("explore");
+  requirePhoneModel(router);
+  const { model, route } = router.model("phone");
   const jsonMode = route.json;
   const res = await jsonCall(() =>
     withRetry(() =>
@@ -961,8 +945,8 @@ export function parseErrandPlaybook(text: string): { markdown: string } {
 }
 
 export async function errandPlaybook(router: Router, req: ErrandPlaybookRequest) {
-  if (!router.configured("explore")) throw new Error("写做法用的模型还没配置（设置 → 用哪个模型 → 在手机上干活）");
-  const { model, route } = router.model("explore");
+  requirePhoneModel(router);
+  const { model, route } = router.model("phone");
   const res = await withThinkingRoom((max) =>
     jsonCall(() =>
       withRetry(() =>

@@ -91,3 +91,39 @@ describe("按任务定完成标准（真机：6 次假成功）", () => {
     assert.equal(c.rules.length, 1);
   });
 });
+
+describe("打开账号主页：没进主页、只在搜索页读粉丝数不算完成（真机 dy.profile 假成功）", () => {
+  // 第一轮 dy.profile 影子终屏：仍是搜索结果页（搜索框 + 结果分类），从未进入账号主页。
+  const searchPage = ["返回", "人民日报", "清空", "搜索", "综合", "用户", "视频", "商品", "店铺", "直播", "单双列切换图标", "关注按钮", "继续追问"];
+  // 对照原执行器成功终屏：账号主页（名字 + 获赞 / 关注 / 粉丝 三项 + 简介 + 发私信）。
+  const profilePage = ["人民日报", "人民日报官方账号", "196.1亿", "获赞", "35", "关注", "2.0亿", "粉丝", "参与、沟通、记录时代。", "发私信"];
+  const task = "在抖音搜「人民日报」，打开第一个账号的主页，告诉我它的粉丝数";
+
+  test("识别为主页类任务", () => {
+    assert.ok(criteriaFor(task).kinds.includes("open_profile"));
+  });
+
+  test("只在搜索页读到「粉丝指数」就报完成：驳回", () => {
+    const c = criteriaFor(task);
+    const trail = [tap("搜索"), tap("人民日报", { textsAfter: searchPage })];
+    assert.match(c.check("搜索结果的用户卡片显示粉丝指数：2.0亿", { trail, textsNow: searchPage })!, /主页/);
+  });
+
+  test("真的进了主页（看到粉丝、获赞）：通过", () => {
+    const c = criteriaFor(task);
+    const trail = [tap("搜索"), tap("人民日报", { textsAfter: profilePage })];
+    assert.equal(c.check("粉丝 2.0亿", { trail, textsNow: profilePage }), null);
+  });
+
+  test("进主页读作品（dy.works）同样要求真的进入", () => {
+    const c = criteriaFor("在抖音搜「人民日报」，进第一个账号的主页，把它主页上最前面 3 个作品的标题或文案读给我");
+    assert.ok(c.kinds.includes("open_profile"));
+    assert.match(c.check("作品一、作品二、作品三", { trail: [tap("人民日报", { textsAfter: searchPage })], textsNow: searchPage })!, /主页/);
+  });
+
+  test("停在搜索结果页 / 整理列表 / 在首页办事：不触发主页核验", () => {
+    assert.deepEqual(criteriaFor("打开抖音，在搜索框输入「狗狗」并搜索，最后让手机停在「狗狗」的搜索结果页，不要点开任何视频").kinds, []);
+    assert.deepEqual(criteriaFor("打开抖音搜「猫咪」，把靠前 5 个视频的标题、作者、点赞数整理给我").kinds, []);
+    assert.ok(!criteriaFor("在美团外卖首页第一家店里，把任意一件商品加入购物车，然后从购物车里删除它，确认购物车为空").kinds.includes("open_profile"));
+  });
+});

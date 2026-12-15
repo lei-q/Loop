@@ -28,6 +28,90 @@ describe("router", () => {
     expect(() => new Router({ LOOP_MODEL_REPLY: "nocolon" }).route("reply")).toThrow();
   });
 
+  test("routes reports phone and the legacy explore alias without exposing keys", async () => {
+    const router = new Router({ LOOP_MODEL_PHONE: "qwen:chosen", LOOP_MODEL_EXPLORE: "qwen:legacy", LOOP_KEY_QWEN: "local-test-key" });
+    const routes = await handlers(router).routes({});
+    expect(routes).toMatchObject({ phone: { model: "chosen", configured: true }, explore: { model: "chosen" }, locate: { model: "chosen" } });
+    expect(JSON.stringify(routes)).not.toContain("apiKey");
+    expect(new Router({ LOOP_MODEL_EXPLORE: "qwen:legacy" }).route("phone").model).toBe("legacy");
+  });
+
+  test("phone consent binds the normalized endpoint, provider, model and protocol before any model call", async () => {
+    const gw = { baseUrl: "https://EXAMPLE.org:443/v1/chat/completions/", apiKey: "k" };
+    const providers = { gw, other: gw };
+    const phone = { provider: "gw", model: "m" };
+    const consent = { providerId: "gw", model: "m", confirmedBaseUrl: "https://example.org/v1", screenshots: false, acknowledgedAt: "2026-12-14" };
+    const settings = { providers, models: { phone }, phoneEngineConsent: { ...consent, protocol: "openai" } };
+    const router = new Router(settings);
+    expect(router.connection("phone").baseURL).toBe("https://example.org/v1");
+    for (const changed of [
+      { ...settings, providers: { gw: { ...gw, baseUrl: "https://example.org/v2" } } },
+      { ...settings, models: { phone: { ...phone, provider: "other" } } },
+      { ...settings, models: { phone: { ...phone, model: "other" } } },
+      { ...settings, models: { phone: { ...phone, protocol: "anthropic" } } },
+      { ...settings, phoneEngineConsent: { ...settings.phoneEngineConsent, acknowledgedAt: "" } },
+      { providers, models: { explore: { ...phone, protocol: "anthropic" } }, phoneEngineManagedModel: consent },
+    ]) {
+      const r = new Router(changed);
+      expect(() => r.connection("phone")).toThrow("重新确认");
+      expect(() => r.model("explore")).toThrow("重新确认");
+      expect(() => r.model("locate")).toThrow("重新确认");
+      expect(() => new Router({ ...changed, models: { ...changed.models, locate: phone } }).model("locate")).not.toThrow();
+    }
+  });
+
+  test("phone consent keeps screenshots out of model requests without disabling text or independent locate", async () => {
+    const sent: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        sent.push(await request.text());
+        const content = JSON.stringify({ found: true, node: 7, x: null, y: null, confidence: 1, verdict: "ok", kind: "done" });
+        return Response.json({ id: "test", model: "m", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] });
+      },
+    });
+    try {
+      const baseUrl = `http://127.0.0.1:${server.port}/v1`;
+      const providers = { gw: { baseUrl, apiKey: "k" } };
+      const phone = { provider: "gw", model: "m", json: "object" };
+      const consent = { providerId: "gw", model: "m", confirmedBaseUrl: baseUrl, screenshots: false, acknowledgedAt: "2026-12-14" };
+      const current = { phoneEngineConsent: { ...consent, protocol: "openai" } };
+      const input = { ...req, goal: "读页面", history: [], app: "test", result: "已读", screenshotB64: "QUJDRA==" };
+      for (const record of [current, { phoneEngineManagedModel: consent }]) {
+        const h = handlers(new Router({ providers, models: { phone }, ...record }));
+        for (const method of ["errand_verify", "errand_progress", "explore_step", "locate"]) {
+          await h[method](input);
+          expect(sent.at(-1)).toContain("首页");
+          expect(sent.at(-1)).not.toContain("image_url");
+          expect(sent.at(-1)).not.toContain(input.screenshotB64);
+        }
+      }
+      const stale = handlers(new Router({ providers, models: { phone: { ...phone, model: "changed" } }, ...current }));
+      for (const method of ["errand_step", "errand_verify", "errand_progress", "explore_step", "locate", "errand_skill", "errand_playbook"]) {
+        await expect(stale[method](input)).rejects.toThrow("重新确认");
+      }
+      expect(sent).toHaveLength(8);
+      for (const settings of [
+        { models: { phone } },
+        { models: { phone, locate: phone }, ...current },
+        { models: { phone }, phoneEngineConsent: { ...current.phoneEngineConsent, screenshots: true } },
+      ]) {
+        await handlers(new Router({ providers, ...settings })).locate(input);
+        expect(sent.at(-1)).toContain(input.screenshotB64);
+      }
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("phone callers report 手机操作 when the selected provider is not configured", async () => {
+    const h = handlers(new Router({ providers: {}, models: { phone: { provider: "gw", model: "m" } } }));
+    expect(await h.locate(req)).toMatchObject({ found: false, reason: expect.stringContaining("手机操作") });
+    for (const method of ["errand_step", "errand_verify", "errand_progress", "errand_skill", "errand_playbook", "explore_step"]) {
+      await expect(h[method]({})).rejects.toThrow("设置 → 用哪个模型 → 手机操作");
+    }
+  });
+
   test("cost counts cached tokens at the cached price", () => {
     const p = { input: 2, cachedInput: 0.5, output: 8 };
     expect(cost(p, { inputTokens: 1_000_000, cachedTokens: 600_000, outputTokens: 100_000 })).toBeCloseTo(0.8 + 0.3 + 0.8);
@@ -195,6 +279,31 @@ test("settings file: per-route protocol/json/price, hot reload, keys hidden", ()
     expect(live.route("reply").model).toBe("deepseek-v4.1-flash-1017");
     write({ providers: { loop: { baseUrl: "https://api.callfansai.com/v1", apiKey: "k" } }, models: { reply: { provider: "loop", model: "glm-5.3", protocol: "openai" } } }, 2000);
     expect(live.route("reply").model).toBe("glm-5.3");
+
+    const providers = { gw: { baseUrl: "http://127.0.0.1/v1", apiKey: "k" } };
+    const explore = { provider: "gw", model: "legacy" };
+    const phone = { provider: "gw", model: "phone-v2", protocol: "anthropic", json: "none", price: { input: 2, cachedInput: 1, output: 4 } } as const;
+    write({ providers, models: { explore } }, 3000);
+    expect(live.route("phone").model).toBe("legacy");
+    expect(live.route("locate").model).toBe("legacy");
+    write({ providers, models: { phone, explore } }, 4000);
+    expect(live.route("phone")).toEqual(phone);
+    expect(live.route("explore")).toEqual(phone);
+    expect(live.route("locate")).toEqual(phone);
+    expect(live.route("triage").model).toBe("qwen-vl-max");
+    expect(live.configured("chat")).toBe(false);
+    write({ providers, models: { phone, locate: { provider: "gw", model: "vision" } } }, 5000);
+    expect(live.route("locate").model).toBe("vision");
+    expect(live.route("triage").model).toBe("vision");
+    expect(live.route("phone")).toEqual(phone);
+    const managed = { providerId: "gw", model: "legacy", confirmedBaseUrl: providers.gw.baseUrl, screenshots: false, acknowledgedAt: "2026-12-14" };
+    write({ providers, models: { explore }, phoneEngineManagedModel: managed }, 6000);
+    expect(live.connection("locate").route.screenshots).toBe(false);
+    const consent = { ...managed, model: phone.model, protocol: phone.protocol, screenshots: true };
+    write({ providers, models: { phone }, phoneEngineManagedModel: managed, phoneEngineConsent: consent }, 7000);
+    expect(live.connection("phone").route.screenshots).toBe(true);
+    write({ providers, models: { phone: explore }, phoneEngineConsent: consent }, 8000);
+    expect(() => live.connection("phone")).toThrow("重新确认");
   } finally {
     delete process.env.LOOP_SETTINGS;
   }
@@ -1205,6 +1314,44 @@ describe("交代一件事 on pi: each step one request with tools", () => {
     screenH: 1280,
     stepsLeft: 27,
     ...extra,
+  });
+
+  test("errand_step uses pi phone tools regardless of the conversation harness", async () => {
+    const requests: { model: string; stream: boolean; tools: { function: { name: string } }[] }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        const body = await request.json();
+        requests.push(body);
+        if (!body.stream) return new Response("expected a streaming tool request", { status: 400 });
+        const call = { index: 0, id: "t1", type: "function", function: { name: "tap", arguments: JSON.stringify({ node: 1, reason: "显示", observation: "设置" }) } };
+        const chunk = { choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: "tool_calls" }] };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+      },
+    });
+    const prev = process.env.LOOP_HARNESS;
+    try {
+      delete process.env.LOOP_HARNESS;
+      for (const harness of ["pi", "ai-sdk"] as const) {
+        const baseUrl = `http://127.0.0.1:${server.port}/v1`;
+        const router = new Router({
+          providers: { gw: { baseUrl, apiKey: "k" } },
+          models: { phone: { provider: "gw", model: "phone-v2" }, explore: { provider: "gw", model: "legacy" } }, harness,
+          phoneEngineConsent: { providerId: "gw", model: "phone-v2", confirmedBaseUrl: baseUrl, protocol: "openai", screenshots: false, acknowledgedAt: "2026-12-14" },
+        });
+        expect(router.harness()).toBe(harness);
+        const result = await handlers(router).errand_step(req({ history: [], screenshotB64: "QUJDRA==" }));
+        expect(JSON.stringify(requests.at(-1))).not.toContain("QUJDRA==");
+        expect(requests.at(-1)?.tools.map((t) => t.function.name)).not.toContain("tap_at");
+        await expect(handlers(router).errand_step(req({ tree: "", screenOnly: true, screenshotB64: "QUJDRA==" }))).rejects.toThrow("截图");
+        expect(result).toMatchObject({ model: "phone-v2", harness: "pi", action: { kind: "tap", node: 1 } });
+      }
+      expect(requests.map((r) => r.model)).toEqual(["phone-v2", "phone-v2"]);
+      for (const r of requests) expect(r.tools.map((t) => t.function.name)).toContain("tap");
+    } finally {
+      if (prev !== undefined) process.env.LOOP_HARNESS = prev;
+      server.stop(true);
+    }
   });
 
   test("the steps so far become tool calls and results; only the newest carries the screen", () => {

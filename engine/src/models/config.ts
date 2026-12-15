@@ -8,9 +8,14 @@ import type { ModelRole } from "./client.ts";
  * 示例见 models.example.json。
  */
 export interface EndpointConfig {
-  /** OpenAI 兼容接口的地址，如 https://dashscope.aliyuncs.com/compatible-mode/v1 */
   baseUrl: string;
   apiKey: string;
+  /** 老配置默认使用 OpenAI Chat Completions。 */
+  protocol?: "openai" | "anthropic";
+  /** OpenAI 默认 bearer，Anthropic 默认 x-api-key。 */
+  auth?: "bearer" | "x-api-key";
+  /** 网关来源标记，对应 X-OneCloud-App。 */
+  appId?: string;
 }
 
 export interface RoleConfig {
@@ -58,7 +63,12 @@ export function parseModelsConfig(raw: unknown): ModelsConfig {
     const baseUrl = str(e["baseUrl"], `endpoints.${name}.baseUrl`);
     if (!/^https?:\/\//.test(baseUrl)) throw new ModelConfigError(`endpoints.${name}.baseUrl 必须是 http(s) 地址`);
     const apiKey = str(e["apiKey"], `endpoints.${name}.apiKey`);
-    endpoints[name] = { baseUrl: normalizeBaseUrl(baseUrl), apiKey };
+    const { protocol = "openai", auth = protocol === "anthropic" ? "x-api-key" : "bearer" } = e;
+    if (protocol !== "openai" && protocol !== "anthropic") throw new ModelConfigError(`endpoints.${name}.protocol 必须是 openai 或 anthropic`);
+    if (auth !== "bearer" && auth !== "x-api-key") throw new ModelConfigError(`endpoints.${name}.auth 必须是 bearer 或 x-api-key`);
+    const appId = e["appId"] === undefined ? undefined : str(e["appId"], `endpoints.${name}.appId`);
+    if (appId && /[^\x20-\x7e]/.test(appId)) throw new ModelConfigError(`endpoints.${name}.appId 必须是可打印的 ASCII 字符串`);
+    endpoints[name] = { baseUrl: normalizeBaseUrl(baseUrl, protocol), apiKey, protocol, auth, ...(appId ? { appId } : {}) };
   }
 
   const roles: ModelsConfig["roles"] = {};
@@ -128,10 +138,11 @@ export function resolveRole(cfg: ModelsConfig, role: ModelRole): { role: RoleCon
   return { role: r, endpoint: cfg.endpoints[r.endpoint]! };
 }
 
-/** 接口地址规范化：合并重复斜杠，去掉末尾斜杠和误填的 /chat/completions（适配层会自己拼）。 */
-export function normalizeBaseUrl(u: string): string {
+/** 两个 SDK 分别自拼 /chat/completions 和 /v1/messages；保留代理的路径前缀。 */
+export function normalizeBaseUrl(u: string, protocol: EndpointConfig["protocol"] = "openai"): string {
   const m = u.match(/^(https?:\/\/)(.*)$/)!;
-  return m[1] + m[2]!.replace(/\/{2,}/g, "/").replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
+  const base = m[2]!.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+  return m[1] + (protocol === "anthropic" ? base.replace(/\/v1(?:\/messages)?$/, "") : base.replace(/\/chat\/completions$/, ""));
 }
 
 function obj(v: unknown, what: string): Record<string, unknown> {

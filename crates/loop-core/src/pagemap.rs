@@ -1,6 +1,6 @@
 //! 界面状态图: the pages a task saw in an app, and which action led from one to the next.
 //!
-//! Exploring ([`crate::errand`] with mode `explore`) builds it as it goes. It does two things: it tells the model when it
+//! Exploring ([`crate::phone_task`] with mode `explore`) builds it as it goes. It does two things: it tells the model when it
 //! walks back into a page it has already seen (a feed that pulls it round and round is the usual way exploring wastes its
 //! steps), and at the end it is what the model writes the playbook from ([`crate::playbook`]): the pages with what is on
 //! them, the actions between, and the buttons that stopped it.

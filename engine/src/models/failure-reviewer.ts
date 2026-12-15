@@ -3,6 +3,7 @@ import type { Attribution, FailureReviewer } from "../evolution/attribution.ts";
 import type { AnyTrajectoryEvent, FailureTag } from "../trajectory/events.ts";
 import type { Part } from "./client.ts";
 import { firstJsonObject } from "./json.ts";
+import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import type { ModelRouter } from "./router.ts";
 
 /**
@@ -43,6 +44,9 @@ export class ModelFailureReviewer implements FailureReviewer {
   }
 
   async review(runId: string, events: readonly AnyTrajectoryEvent[]): Promise<Omit<Attribution, "by"> | { unavailable: string }> {
+    if (events.some((e) => e.type === "ObservationTaken" && isCaptureScreen(e.payload))) {
+      return { unavailable: "运行中出现扫码或相机页，已停止外发归因" };
+    }
     const parts: Part[] = [{ type: "text", text: timeline(events) }];
     const frame = [...events].reverse().find((e) => e.type === "ObservationTaken" && e.payload.frame);
     const png = frame && frame.type === "ObservationTaken" && frame.payload.frame && this.router.canSeeScreens("judging") ? this.blobs(runId)(frame.payload.frame) : null;

@@ -7,7 +7,7 @@
 import { generateText, Output } from "ai";
 import { z } from "zod";
 import { withRetry } from "./retry";
-import { type Router, cost } from "./router";
+import { type Router, cost, requirePhoneModel } from "./router";
 import { jsonCall, withDefaults } from "./lenient";
 
 export interface ExploreStepRequest {
@@ -114,12 +114,12 @@ export function parseAction(text: string): ExploreAction {
 }
 
 export async function exploreStep(router: Router, req: ExploreStepRequest) {
-  if (!router.configured("explore")) throw new Error("探索用的模型还没配置（设置 → 用哪个模型 → 在手机上干活）");
-  const { model, route } = router.model("explore");
+  requirePhoneModel(router);
+  const { model, route } = router.model("phone");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
     { type: "text", text: buildExplorePrompt(req) },
   ];
-  if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
+  if (route.screenshots !== false && req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = route.json;
   // Parse the text ourselves instead of failing hard on schema drift: models often omit
   // nullable fields. Missing fields are filled before validation.

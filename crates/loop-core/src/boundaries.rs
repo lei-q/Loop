@@ -5,7 +5,7 @@
 //! carry, what Loop may promise, what it may remember after reading a page); it lists them itself
 //! (`agent/src/boundaries.ts`) and the command joins the two.
 
-use crate::errand::COMMIT_WORDS;
+use crate::phone_task::COMMIT_WORDS;
 use crate::policy::{AskKind, human_only_words};
 use serde::Serialize;
 

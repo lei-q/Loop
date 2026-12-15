@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CapView, JsonMode, loop, ModelInfo, Price, Protocol, SettingsView } from "../api";
+import { CapView, JsonMode, loop, ModelInfo, PhoneEngineSettingsView, Price, Protocol, SettingsView } from "../api";
 import { Sheet } from "./Sheet";
 import { Dropdown, DropItem } from "./Dropdown";
 
@@ -24,9 +24,12 @@ function slug(name: string, taken: Record<string, unknown>) {
  * Built-in providers can list their models (Loop 官方 with protocol and price per model);
  * picking one fills protocol and price. Anything unreachable is typed in by hand.
  */
-export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
-  cap: CapView; st: SettingsView; onSaved: (v: SettingsView) => void; onClose: () => void; toast: (m: string, bad?: boolean) => void;
+export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
+  cap: CapView; st: SettingsView; engine: PhoneEngineSettingsView | null;
+  onSaved: (v: SettingsView) => void; onClose: () => void; toast: (m: string, bad?: boolean) => void;
 }) {
+  const phone = cap.id === "phone";
+  const fromFile = engine?.enabled && engine.source === "file";
   const r = cap.route;
   const customs = Object.entries(st.providers).filter(([id, p]) => !p.builtin && !st.catalog.some((b) => b.id === id));
   const [pid, setPid] = useState(r?.provider ?? "loop");
@@ -45,6 +48,15 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
   const [filter, setFilter] = useState("");
   const [priceNote, setPriceNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [shareUiTree, setShareUiTree] = useState(false);
+  const [screenshots, setScreenshots] = useState(false);
+  // 同意只针对这一次选择的接收方和模型，不能从历史设置带入。
+  useEffect(() => {
+    setShareUiTree(false);
+    setScreenshots(false);
+  }, [pid, newName, baseUrl, protocol, key, model]);
+  const phoneReady = !!engine && !!baseUrl.trim() && !!model.trim() && (pid !== CUSTOM || !!newName.trim());
+  const canSave = !saving && !!model.trim() && (!phone || (phoneReady && shareUiTree && (!!saved?.keySet || !!key.trim())));
 
   const isCustom = pid === CUSTOM || (!builtin && pid !== CUSTOM);
   const providerItems: DropItem[] = [
@@ -109,11 +121,16 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
     const id = pid === CUSTOM ? slug(newName, st.providers) : pid;
     const name = pid === CUSTOM ? newName.trim() || id : saved?.name || builtin?.name || id;
     if (pid === CUSTOM && !newName.trim()) { toast("给自定义的服务商起个名字", true); return; }
+    if (!canSave || (isCustom && !baseUrl.trim())) return;
+    const route = { provider: id, model: model.trim(), protocol, json, price };
+    const provider = { id, name, baseUrl: baseUrl.trim(), apiKey: key.trim() || null, builtin: builtin?.id ?? "" };
     setSaving(true);
     try {
-      const v = await loop.saveModel(cap.id, { provider: id, model: model.trim(), protocol, json, price }, { id, name, baseUrl: baseUrl.trim(), apiKey: key.trim() || null, builtin: builtin?.id ?? "" });
+      const v = cap.id === "phone"
+        ? await loop.savePhoneModel(route, provider, shareUiTree, screenshots)
+        : await loop.saveModel(cap.id, route, provider);
       onSaved(v);
-      toast(`已保存 · ${cap.label}用 ${name} · ${model.trim()}，下一次调用就生效`);
+      toast(phone ? "已保存并启用新手机引擎，下一次任务生效" : `已保存 · ${cap.label}用 ${name} · ${model.trim()}，下一次调用就生效`);
       onClose();
     } catch (e) {
       toast(String(e), true);
@@ -133,7 +150,7 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
       foot={<>
         <span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
-        <button className="btn pri" disabled={saving || !model.trim() || (isCustom && !baseUrl.trim())} onClick={save}>{saving ? "保存中…" : "保存"}</button>
+        <button className="btn pri" disabled={!canSave || (isCustom && !baseUrl.trim())} onClick={save}>{saving ? "保存中…" : phone ? "保存并启用新引擎" : "保存"}</button>
       </>}>
       <div className="form msheet">
         <div className="mfield">
@@ -206,6 +223,22 @@ export function ModelSheet({ cap, st, onSaved, onClose, toast }: {
           <div className="mrow3">{num("input")}{num("cachedInput")}{num("output")}</div>
           {priceNote && <span className="hint">{priceNote}</span>}
         </div>
+        {phone && <div className="phone-sharing">
+          <div>接收方：<bdi>{newName && pid === CUSTOM ? newName : saved?.name || builtin?.name || "自定义服务商"}</bdi> · <bdi className="mono">{baseUrl.trim() || "请填写接口地址"}</bdi></div>
+          {fromFile && <div>当前 JSON 优先。保存后改用此模型，保留文件路径。</div>}
+          <label className="phone-consent">
+            <input type="checkbox" id="phone-engine-consent" disabled={saving || !phoneReady} checked={shareUiTree} onChange={(e) => setShareUiTree(e.target.checked)} />
+            允许向该服务商发送任务、界面文字（含输入框内容）和整理结果。
+          </label>
+          <label className="phone-consent">
+            <input type="checkbox" id="phone-engine-screenshots" disabled={saving || !phoneReady} checked={screenshots} onChange={(e) => setScreenshots(e.target.checked)} />
+            也允许发送手机截图（可选，模型需支持看图）。
+          </label>
+          <div className="dim">{st.locateOverride ? "脚本找按钮时使用单独设置的看屏幕模型，不受此截图选项控制。" : "脚本找按钮时跟随手机模型，只有勾选后才可发送截图。"}</div>
+          <div className="dim">本次选择适用于这台电脑接下来的手机任务，包括配对端发起的任务，不替换正在执行的任务。任务轨迹保存在本机。</div>
+          {!saved?.keySet && !key.trim() && <div className="down">请先填写 API 密钥或选择已配置的服务商。</div>}
+        </div>}
+        {cap.id === "locate" && <div className="model-note">保存后，脚本找按钮时可向这个单独设置的模型发送截图，不再跟随「手机操作」的截图选项。</div>}
       </div>
     </Sheet>
   );

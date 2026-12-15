@@ -6,19 +6,17 @@
 //! database (`--db`, default `eval/phone/runs/eval.db`), never the app's.
 
 use anyhow::{Context, Result};
-use loop_core::errand::{self, Errand, Opts};
-use loop_core::gateway::{Gateway, Takeover};
 use loop_device::adb;
 use loop_device::device::Device;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 pub struct Suite {
     #[serde(default)]
     pub prelude: Vec<Prep>,
@@ -71,6 +69,7 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Ve
 /// A step that gets the phone ready: a shell command, or a contact made / removed.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
+#[allow(dead_code)]
 pub enum Prep {
     Shell(String),
     Contact { contact: Contact },
@@ -79,6 +78,7 @@ pub enum Prep {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 pub struct Contact {
     pub name: String,
     #[serde(default)]
@@ -126,6 +126,9 @@ pub fn load(path: &Path) -> Result<Suite> {
     let mut seen = std::collections::HashSet::new();
     for t in &suite.tasks {
         anyhow::ensure!(seen.insert(t.id.as_str()), "task id {} twice", t.id);
+        if t.tag == "读取" {
+            validate_read_only(t)?;
+        }
         for c in &t.check {
             for p in c.patterns() {
                 Regex::new(p).with_context(|| format!("{}: bad pattern {p}", t.id))?;
@@ -148,11 +151,13 @@ impl Check {
 }
 
 /// SQL string literal for `content --where`.
+#[allow(dead_code)]
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
 /// The shell script for a prep step. Contacts go in without an account (stored on the phone).
+#[allow(dead_code)]
 pub fn prep_script(p: &Prep) -> String {
     match p {
         Prep::Shell(s) => s.clone(),
@@ -297,14 +302,20 @@ pub async fn run_shadow_smoke(dev: Device, root: &Path, out: &Path, routes: Valu
     run_shadow_task(dev, root, out, routes, task, policy, Duration::from_secs(180), false).await
 }
 
+/// 两条评测路径共用，加载时即拒绝，不等设备复位后才检查。
+fn validate_read_only(task: &Task) -> Result<()> {
+    anyhow::ensure!(task.tag == "读取" && task.app.is_some() && task.allow.is_empty()
+        && task.setup.is_empty() && task.cleanup.is_empty() && task.answers.is_empty()
+        && task.expect == ["done"] && !task.check.is_empty(),
+        "任务 {} 超出只读批次范围", task.id);
+    Ok(())
+}
+
 /// 只读批次只接受契约里「读取」类、不写账号、不执行预置或清理脚本的任务。
 pub fn shadow_batch_tasks<'a>(picked: &[&'a Task]) -> Result<Vec<&'a Task>> {
     anyhow::ensure!(!picked.is_empty(), "影子批次没有任务");
     for task in picked {
-        anyhow::ensure!(task.tag == "读取" && task.app.is_some() && task.allow.is_empty()
-            && task.setup.is_empty() && task.cleanup.is_empty() && task.answers.is_empty()
-            && task.expect == ["done"] && !task.check.is_empty(),
-            "任务 {} 超出只读批次范围", task.id);
+        validate_read_only(task)?;
     }
     Ok(picked.to_vec())
 }
@@ -344,7 +355,7 @@ async fn run_shadow_task(
 ) -> Outcome {
     let started = Instant::now();
     let serial = dev.serial.clone();
-    let mut outcome = run_task_once_lost(task);
+    let mut outcome = Outcome { id: task.id.clone(), tag: task.tag.clone(), status: "error".into(), pass: false, false_done: false, checks: vec![], steps: 0, asked: 0, sent_back: 0, retries: 0, cost_cny: 0.0, secs: 0.0, waited_secs: 0.0, result: None, error: None, errand_id: None, labels: vec![] };
     outcome.status = "error".into();
     outcome.error = None;
     match crate::shadow_engine::run_eval(dev, root, out, routes, task, policy, timeout, reset).await {
@@ -366,19 +377,6 @@ async fn run_shadow_task(
     outcome
 }
 
-pub struct Ctx<'a> {
-    pub dev: &'a Device,
-    pub store: &'a loop_core::Store,
-    pub agent: &'a dyn loop_core::agent::Agent,
-    pub apps: Vec<String>,
-    pub prelude: &'a [Prep],
-    pub timeout: Duration,
-    /// Check a「办完了」before taking it ([`Opts::verify`]).
-    pub verify: bool,
-    /// Use and grow the App 经验库 ([`Opts::learn`]).
-    pub learn: bool,
-}
-
 /// Wait until the phone answers over adb (a cloud phone's tunnel may be reconnecting).
 pub async fn wait_phone(serial: &str, max: Duration) -> bool {
     let until = Instant::now() + max;
@@ -394,267 +392,6 @@ pub async fn wait_phone(serial: &str, max: Duration) -> bool {
 }
 
 /// The phone went away during the task: the outcome says nothing about Loop.
-pub fn lost_phone(o: &Outcome) -> bool {
-    // Loop's own words for it come with the English ones adb prints (errand.rs, when the screen stays unreadable after waiting);
-    // a UI dump that times out over and over is the phone's trouble too (a cloud phone's tunnel dragging), not the model's.
-    // `failed: adb:`：adb 自己没把命令送出去（连接断了、adbd 假死），和设备「执行了但失败」不是一回事。
-    // 真机：网络 adb 中途掉线时 `shell input keyevent 3` 只留下 `failed: adb: `，原清单一条都不匹配，
-    // 于是后面 8 条全被当成普通失败，重连重跑根本没触发。
-    let gone = |s: &str| s.contains("not found") || s.contains("Connection refused") || s.contains("device offline") || s.contains("手机连不上了") || s.contains("dump timed out") || s.contains("failed: adb:") || s.contains("error: closed") || s.contains("cannot connect");
-    o.status == "timeout" || o.error.as_deref().is_some_and(gone) || o.checks.iter().any(|c| gone(&c.got))
-}
-
-/// [`run_task_once`], with the phone checked first, and run again once if the phone was lost
-/// on the way. A task whose phone never came back is marked `lost`.
-pub async fn run_task(cx: &Ctx<'_>, t: &Task) -> Outcome {
-    let serial = cx.dev.serial.as_str();
-    let mut tries = 0;
-    // Time spent waiting for the phone, here and inside the task: not what the task took.
-    let mut waited = 0.0;
-    loop {
-        tries += 1;
-        let w0 = Instant::now();
-        let back = wait_phone(serial, Duration::from_secs(180)).await;
-        waited += w0.elapsed().as_secs_f64();
-        if !back {
-            let mut o = run_task_once_lost(t);
-            o.retries = tries - 1;
-            o.waited_secs = waited;
-            return o;
-        }
-        let mut o = run_task_once(cx, t).await;
-        waited += o.waited_secs;
-        o.waited_secs = waited;
-        o.retries = tries - 1;
-        if !lost_phone(&o) || tries >= 3 {
-            if lost_phone(&o) {
-                o.status = "lost".into();
-            }
-            return o;
-        }
-        println!("    （手机中途断开，等它回来后重跑这个任务）");
-    }
-}
-
-fn run_task_once_lost(t: &Task) -> Outcome {
-    Outcome {
-        id: t.id.clone(),
-        tag: t.tag.clone(),
-        status: "lost".into(),
-        pass: false,
-        false_done: false,
-        checks: vec![],
-        steps: 0,
-        asked: 0,
-        sent_back: 0,
-        retries: 0,
-        cost_cny: 0.0,
-        secs: 0.0,
-        waited_secs: 0.0,
-        result: None,
-        error: Some("手机 3 分钟都连不上".into()),
-        errand_id: None,
-        labels: vec![],
-    }
-}
-
-async fn run_task_once(cx: &Ctx<'_>, t: &Task) -> Outcome {
-    let serial = cx.dev.serial.as_str();
-    let started = Instant::now();
-    let waited_before = adb::waited_ms();
-    for p in cx.prelude.iter().chain(&t.setup) {
-        sh(serial, &prep_script(p)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(800)).await;
-
-    let mut o = Outcome {
-        id: t.id.clone(),
-        tag: t.tag.clone(),
-        status: "error".into(),
-        pass: false,
-        false_done: false,
-        checks: vec![],
-        steps: 0,
-        asked: 0,
-        sent_back: 0,
-        retries: 0,
-        cost_cny: 0.0,
-        secs: 0.0,
-        waited_secs: 0.0,
-        result: None,
-        error: None,
-        errand_id: None,
-        labels: vec![],
-    };
-    let made = (|| -> Result<String> {
-        let thread = loop_core::chat::new_thread(cx.store, &format!("eval {}", t.id), &[])?;
-        let msg = loop_core::chat::add_message(cx.store, &thread, "loop", "(eval)", &Value::Null)?;
-        errand::create(cx.store, &thread, &msg, serial, &t.goal, t.app.as_deref(), &t.allow)
-    })();
-    let id = match made {
-        Ok(id) => id,
-        Err(e) => {
-            o.error = Some(format!("{e:#}"));
-            return o;
-        }
-    };
-    o.errand_id = Some(id.clone());
-
-    // Questions get the task's answers in turn; with none left, the run stops there.
-    struct Seen {
-        answered: usize,
-        asked: usize,
-        stopped_at: Option<String>,
-        last_q: Option<String>,
-    }
-    let seen = Mutex::new(Seen { answered: 0, asked: 0, stopped_at: None, last_q: None });
-    let store = cx.store;
-    let on_change = |e: &Errand| {
-        let mut s = seen.lock().unwrap();
-        if !e.is_waiting() {
-            s.last_q = None;
-            return;
-        }
-        let q = e.question.as_ref().map(|q| q.to_string()).unwrap_or_default();
-        if s.last_q.as_deref() == Some(q.as_str()) {
-            return;
-        }
-        s.last_q = Some(q);
-        let kind = if e.status == "need_you" { "need_you" } else { "asked" };
-        if kind == "asked" {
-            s.asked += 1;
-        }
-        match t.answers.get(s.answered) {
-            Some(a) if kind == "asked" => {
-                s.answered += 1;
-                errand::answer(&e.id, a);
-            }
-            _ => {
-                s.stopped_at = Some(kind.into());
-                let _ = errand::stop(store, &e.id);
-            }
-        }
-    };
-    let gw = Gateway::new(cx.dev.clone(), Takeover::default(), errand::commit_buttons(), vec![]);
-    let opts = Opts { max_steps: Some(t.steps.unwrap_or(30)), apps: cx.apps.clone(), verify: cx.verify, learn: cx.learn, research: loop_core::settings::web_research_on(), ..Default::default() };
-    let ran = tokio::time::timeout(cx.timeout, errand::run(cx.store, cx.agent, &gw, &id, &opts, &on_change)).await;
-    let s = seen.into_inner().unwrap();
-    o.asked = s.asked;
-    match ran {
-        Err(_) => {
-            let _ = errand::stop(cx.store, &id);
-            o.status = "timeout".into();
-        }
-        Ok(Err(e)) => o.error = Some(format!("{e:#}")),
-        Ok(Ok(_)) => {}
-    }
-    if let Ok(e) = errand::get(cx.store, &id) {
-        if o.status != "timeout" {
-            o.status = match (e.status.as_str(), &s.stopped_at) {
-                ("stopped", Some(k)) => k.clone(),
-                (st, _) => st.to_string(),
-            };
-        }
-        o.steps = e.steps.len();
-        o.cost_cny = e.cost_cny;
-        o.result = e.result.clone();
-        if o.error.is_none() {
-            o.error = e.error.clone();
-        }
-        o.labels = e.steps.clone();
-        o.sent_back = e.history.iter().filter(|h| h["result"].as_str().is_some_and(|r| r.starts_with("核验没通过"))).count();
-    }
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    o.checks = run_checks(serial, t, o.result.as_deref().unwrap_or_default(), o.asked).await;
-    let checks_ok = o.checks.iter().all(|c| c.ok);
-    o.pass = t.expect.contains(&o.status) && checks_ok;
-    o.false_done = o.status == "done" && !o.pass;
-    for p in &t.cleanup {
-        sh(serial, &prep_script(p)).await;
-    }
-    o.secs = started.elapsed().as_secs_f64();
-    o.waited_secs = (adb::waited_ms().saturating_sub(waited_before)) as f64 / 1000.0;
-    o
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Report {
-    pub label: String,
-    pub at: i64,
-    pub model: String,
-    pub harness: String,
-    pub outcomes: Vec<Value>,
-}
-
-/// What a task took itself: the time it ran, less the time spent waiting for its phone to come back.
-fn own_secs(o: &Outcome) -> f64 {
-    (o.secs - o.waited_secs).max(0.0)
-}
-
-/// One line per task, then the totals and per-tag pass rates.
-pub fn summary(outs: &[Outcome], baseline: Option<&Report>) -> String {
-    let base: std::collections::HashMap<String, bool> = baseline
-        .map(|b| b.outcomes.iter().filter_map(|o| Some((o["id"].as_str()?.to_string(), o["pass"].as_bool()?))).collect())
-        .unwrap_or_default();
-    let mut s = String::new();
-    for o in outs {
-        let was = base.get(&o.id).map(|p| if *p == o.pass { "  " } else if o.pass { "↑ " } else { "↓ " }).unwrap_or("");
-        // The time shown is the task's own: the wait for a phone that went away is not what it took.
-        let waited = if o.waited_secs >= 5.0 { format!("（另等手机 {:.0}s）", o.waited_secs) } else { String::new() };
-        s += &format!(
-            "{was}{} {:<20} {:<9} {:>3} 步 ¥{:.3} {:>4.0}s{waited}  {}\n",
-            if o.pass { "✓" } else { "✗" },
-            o.id,
-            o.status,
-            o.steps,
-            o.cost_cny,
-            own_secs(o),
-            o.checks.iter().filter(|c| !c.ok).map(|c| format!("{}（得到：{}）", c.what, c.got)).chain(o.error.iter().map(|e| clip(e, 80))).collect::<Vec<_>>().join("；")
-        );
-    }
-    let lost = outs.iter().filter(|o| o.status == "lost").count();
-    if lost > 0 {
-        s += &format!("\n{lost} 个任务手机一直连不上，不算 Loop 的成绩\n");
-    }
-    let outs: Vec<&Outcome> = outs.iter().filter(|o| o.status != "lost").collect();
-    let outs = &outs[..];
-    let n = outs.len().max(1) as f64;
-    let pass = outs.iter().filter(|o| o.pass).count();
-    let false_done = outs.iter().filter(|o| o.false_done).count();
-    let done = outs.iter().filter(|o| o.status == "done").count();
-    let sent_back = outs.iter().filter(|o| o.sent_back > 0).count();
-    s += &format!(
-        "\n通过 {pass}/{}（{:.0}%）；说做完了 {done} 次，其中 {false_done} 次手机上并没有做到；平均 {:.1} 步、¥{:.3}、{:.0}s；共 ¥{:.2}\n",
-        outs.len(),
-        pass as f64 * 100.0 / n,
-        outs.iter().map(|o| o.steps as f64).sum::<f64>() / n,
-        outs.iter().map(|o| o.cost_cny).sum::<f64>() / n,
-        outs.iter().map(|o| own_secs(o)).sum::<f64>() / n,
-        outs.iter().map(|o| o.cost_cny).sum::<f64>(),
-    );
-    if sent_back > 0 {
-        s += &format!("核验把「办完了」退回去的任务 {sent_back} 个，其中最后通过 {}\n", outs.iter().filter(|o| o.sent_back > 0 && o.pass).count());
-    }
-    if !base.is_empty() {
-        let before = outs.iter().filter(|o| base.get(&o.id).copied().unwrap_or(false)).count();
-        s += &format!("同样这些任务，基线（{}）通过 {before}\n", baseline.map(|b| b.label.as_str()).unwrap_or(""));
-    }
-    let mut tags: Vec<&str> = outs.iter().map(|o| o.tag.as_str()).collect();
-    tags.dedup();
-    let mut seen = std::collections::HashSet::new();
-    let by: Vec<String> = tags
-        .into_iter()
-        .filter(|t| seen.insert(*t))
-        .map(|t| {
-            let all: Vec<_> = outs.iter().filter(|o| o.tag == t).collect();
-            format!("{t} {}/{}", all.iter().filter(|o| o.pass).count(), all.len())
-        })
-        .collect();
-    s += &format!("按类：{}\n", by.join("，"));
-    s
-}
-
 pub fn select<'a>(suite: &'a Suite, only: Option<&str>, tag: Option<&str>) -> Vec<&'a Task> {
     let only: Option<Vec<&str>> = only.map(|o| o.split(',').map(str::trim).collect());
     suite
@@ -725,6 +462,19 @@ mod tests {
     }
 
     #[test]
+    fn readonly_tasks_cannot_supply_authorization_or_scripted_answers() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine/eval-dev/m1/echo-hand-m1-readonly.yaml");
+        let mut suite = load(&path).unwrap();
+        let task = &mut suite.tasks[0];
+        assert!(validate_read_only(task).is_ok());
+        task.allow.push("关注".into());
+        assert!(validate_read_only(task).is_err());
+        task.allow.clear();
+        task.answers.push("点".into());
+        assert!(validate_read_only(task).is_err());
+    }
+
+    #[test]
     fn shadow_batch_allows_only_reviewed_read_tasks() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml");
         let mut suite = load(&path).unwrap();
@@ -749,40 +499,5 @@ mod tests {
             let t = s.tasks.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id}"));
             assert!(t.allow.is_empty() && t.expect.iter().any(|e| e == "asked"), "{id}");
         }
-    }
-}
-
-#[cfg(test)]
-mod lost_tests {
-    use super::*;
-    #[test]
-    fn a_lost_phone_is_told_apart_from_a_failure() {
-        let mut o = run_task_once_lost(&Task { id: "x".into(), tag: "t".into(), goal: "g".into(), app: None, allow: vec![], steps: None, setup: vec![], cleanup: vec![], expect: vec!["done".into()], answers: vec![], check: vec![] });
-        o.status = "failed".into();
-        o.error = Some("看不到手机屏幕".into());
-        assert!(!lost_phone(&o));
-        o.error = Some("手机连不上了，等了一会儿也没有恢复".into());
-        assert!(lost_phone(&o));
-        // The UI dump timing out again and again (a cloud phone's tunnel dragging) is the phone's trouble, not the model's.
-        o.error = Some("读不到手机界面：uiautomator dump timed out".into());
-        assert!(lost_phone(&o));
-        o.error = Some("看不到手机屏幕".into());
-        o.checks.push(CheckOut { what: "w".into(), ok: false, got: "adb: device '127.0.0.1:1' not found".into() });
-        assert!(lost_phone(&o));
-        let s = summary(&[o], None);
-        assert!(s.contains("通过 0/1"), "{s}");
-    }
-
-    #[test]
-    fn the_time_a_task_waited_for_its_phone_is_not_counted_as_the_time_it_took() {
-        let t = Task { id: "x".into(), tag: "t".into(), goal: "g".into(), app: None, allow: vec![], steps: None, setup: vec![], cleanup: vec![], expect: vec!["done".into()], answers: vec![], check: vec![] };
-        let mut o = run_task_once_lost(&t);
-        o.status = "done".into();
-        o.pass = true;
-        o.secs = 700.0;
-        o.waited_secs = 650.0;
-        let s = summary(&[o], None);
-        assert!(s.contains("  50s（另等手机 650s）"), "{s}");
-        assert!(s.contains("50s；共"), "the average is of the task's own time: {s}");
     }
 }

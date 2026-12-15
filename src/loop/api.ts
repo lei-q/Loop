@@ -1,4 +1,4 @@
-import { invoke, listen } from "./transport";
+import { getTransport, invoke, listen, tauriTransport } from "./transport";
 
 export interface AccountView {
   id: string; handle: string; platform: string; phoneId: string; personaId: string; personaName: string;
@@ -86,8 +86,8 @@ export interface ChatAction {
 /** One step of a topic's 工作单 (what a bigger job was broken into); `status`: todo | doing | done | failed | skipped. */
 export interface PlanStep { seq: number; text: string; status: "todo" | "doing" | "done" | "failed" | "skipped"; note: string; errandId: string | null }
 
-/** 交代一件事 being done on a phone (loop-core errand.rs). */
-export interface Errand {
+/** 交代一件事 being done on a phone (loop-core phone_task/mod.rs). */
+export interface PhoneTask {
   id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null; allow: string[];
   status: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped";
   steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string } | null;
@@ -163,24 +163,26 @@ export interface Price { input: number; cachedInput: number; output: number }
 export type Protocol = "openai" | "anthropic";
 export type JsonMode = "object" | "schema" | "none";
 export interface RouteCfg { provider: string; model: string; protocol: Protocol; json: JsonMode; price: Price }
-export interface CapView { id: string; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
+export interface ProviderInput { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }
+export interface CapView { id: "chat" | "phone" | "reply" | "caption" | "locate"; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
 export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string; /** Loop 官方: the account whose key this is (not editable). */ managedBy?: string | null }
 export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
 export interface SettingsView {
-  path: string; caps: CapView[]; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
+  path: string; caps: CapView[]; locateOverride: boolean; providers: Record<string, ProviderView>; catalog: BuiltinProvider[];
   vmaos: { configured: boolean; accessKey: string };
   /** Which loop runs the 对话. */
   harness?: "pi" | "ai-sdk";
   /** 自学: a task on the phone may look up how something is done on the web (on unless switched off). */
   webResearch?: boolean;
 }
-interface PhoneEngineModel { providerId: string; model: string; confirmedBaseUrl: string; screenshots: boolean }
-export type PhoneEngineRouteChoice =
-  | ({ source: "settings"; shareUiTree: boolean } & PhoneEngineModel)
-  | { source: "file"; path: string };
 export interface PhoneEngineSettingsView {
-  enabled: boolean; source: PhoneEngineRouteChoice["source"]; model: PhoneEngineModel | null;
-  routesPath: string | null; error: string | null;
+  enabled: boolean; source: "settings" | "file"; routesPath: string | null;
+  screenshots: boolean; error: string | null;
+}
+
+function desktopSetting<T>(command: string, args?: Record<string, unknown>) {
+  if (getTransport() !== tauriTransport) return Promise.reject(new Error("请在电脑上修改手机设置"));
+  return invoke<T>(command, args);
 }
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
 export interface AdbState {
@@ -215,11 +217,15 @@ export const loop = {
   settings: () => invoke<SettingsView>("loop_settings"),
   setHarness: (harness: "pi" | "ai-sdk") => invoke<SettingsView>("loop_set_harness", { harness }),
   setWebResearch: (enabled: boolean) => invoke<SettingsView>("loop_set_web_research", { enabled }),
-  phoneEngineSettings: () => invoke<PhoneEngineSettingsView>("loop_phone_engine_settings"),
-  setPhoneEngine: (enabled: boolean, routes: PhoneEngineRouteChoice | null, acknowledged: boolean) =>
-    invoke<PhoneEngineSettingsView>("loop_set_phone_engine", { enabled, routes, acknowledged }),
-  saveModel: (cap: string, route: RouteCfg, provider: { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }) =>
-    invoke<SettingsView>("loop_save_model", { cap, route, provider }),
+  phoneEngineSettings: () => desktopSetting<PhoneEngineSettingsView>("loop_phone_engine_settings"),
+  setPhoneEngine: (enabled: boolean, routesPath: string | null, acknowledged: boolean) =>
+    desktopSetting<PhoneEngineSettingsView>("loop_set_phone_engine", { enabled, routesPath, acknowledged }),
+  savePhoneModel: (route: RouteCfg, provider: ProviderInput, shareUiTree: boolean, screenshots: boolean) =>
+    desktopSetting<SettingsView>("loop_save_phone_model", { route, provider, shareUiTree, screenshots }),
+  resetLocate: () => desktopSetting<SettingsView>("loop_reset_locate"),
+  saveModel: (cap: Exclude<CapView["id"], "phone">, route: RouteCfg, provider: ProviderInput) =>
+    cap === "locate" ? desktopSetting<SettingsView>("loop_save_model", { cap, route, provider })
+      : invoke<SettingsView>("loop_save_model", { cap, route, provider }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
   adbState: () => invoke<AdbState>("loop_adb_state"),
   adbCheck: () => invoke<AdbState>("loop_adb_check"),
@@ -299,7 +305,7 @@ export const loop = {
   /** What Claude Code has on this computer (only looked at). */
   importScan: () => invoke<ClaudeScan>("loop_import_scan"),
   importCommit: (picks: { kind: ImportKind; id: string }[]) => invoke<{ done: string[]; failed: { kind: string; id: string; error: string }[] }>("loop_import_commit", { picks }),
-  errands: (threadId: string) => invoke<Errand[]>("loop_errands", { threadId }),
+  errands: (threadId: string) => invoke<PhoneTask[]>("loop_errands", { threadId }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
@@ -574,8 +580,8 @@ export function onChatDone(fn: (e: { key: string; threadId: string }) => void): 
   return () => { un.then((u) => u()).catch(() => {}); };
 }
 
-export function onErrand(fn: (e: Errand) => void): () => void {
-  const un = listen<Errand>("loop://errand", (ev) => fn(ev.payload));
+export function onErrand(fn: (e: PhoneTask) => void): () => void {
+  const un = listen<PhoneTask>("loop://errand", (ev) => fn(ev.payload));
   return () => { un.then((u) => u()); };
 }
 

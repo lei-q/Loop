@@ -18,7 +18,8 @@
 //!                # 交代一件事: the model does it on the phone; its questions are answered on stdin
 //!                # (one line each, 好了 after dealing with a login screen); --save keeps the way it
 //!                # was done as a skill in DIR/mine/
-//! loopd eval     <serial> eval/phone/tasks.yaml --agent CMD [--only id,prefix.] [--tag 设置] [--label NAME] [--baseline FILE] [--no-verify] [--no-learn] [--out DIR] [--db PATH]
+//! loopd eval     <serial> eval/phone/tasks.yaml --shadow-batch ENGINE --model-routes JSON [--only id,prefix.] [--tag 设置] [--out DIR]
+//! loopd eval     <serial> eval/phone/tasks.yaml --shadow-engine ENGINE --model-routes JSON [--only id]
 //!                # 交代一件事 on the task set, each checked on the phone with adb; report in DIR (eval/phone/runs)
 //! loopd chat-stats [days] [--db PATH]                        # 对话 traces: tool calls, errors, how often the output had to be repaired
 //! loopd usage    [--db PATH]                                # model spend today / all time
@@ -525,114 +526,66 @@ async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_c
 
 #[allow(clippy::too_many_arguments)]
 async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<String>, steps: Option<u32>, agent_cmd: Option<String>, engine: Option<String>, routes: Option<String>, save: Option<String>, db: Option<String>, from: Option<String>) -> Result<()> {
-    // 引擎路径：宿主把任务交给独立 Node 进程（run.start），结果写回同一条 errand 记录。
-    if let Some(root) = engine {
-        let _ = (&allow, &save, &from);
-        anyhow::ensure!(allow.is_empty(), "引擎路径暂不支持 --allow");
-        anyhow::ensure!(save.is_none() && from.is_none(), "引擎路径暂不支持 --save / --from");
-        return errand_with_engine(dev, goal, app, steps, root, routes, db).await;
-    }
-    use loop_core::agent::sidecar::Sidecar;
-    use loop_core::errand::{self, Errand, Opts};
-    use loop_core::gateway::{Gateway, Takeover};
-    use std::io::Write;
-    use tokio::io::AsyncBufReadExt;
-
-    let cmd = agent_cmd.context("errand needs --agent \"bun agent/src/main.ts\"")?;
-    let mut parts = cmd.split_whitespace().map(String::from);
-    let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
-    let route = agent.call("routes", serde_json::json!({})).await?;
-    println!("model: {}", route.get("explore").map(|r| format!("{}:{}", r["provider"], r["model"])).unwrap_or_default());
-    if let Some(dir) = &save {
-        loop_core::teach::set_user_dir(std::path::PathBuf::from(dir));
-    }
-    let store = loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))?;
-    store.ensure_dev_phone(&dev.serial)?;
-    let id = match &from {
-        // Draft the skill of an errand done before (the goal argument is ignored).
-        Some(id) => id.clone(),
-        None => {
-            let thread = loop_core::chat::new_thread(&store, "loopd errand", &[])?;
-            let msg = loop_core::chat::add_message(&store, &thread, "loop", "(loopd)", &serde_json::Value::Null)?;
-            errand::create(&store, &thread, &msg, &dev.serial, &goal, app.as_deref(), &allow)?
-        }
-    };
-    println!("errand {id}: {}", errand::get(&store, &id)?.goal);
-    let apps = dev.openable_apps().await.unwrap_or_default();
-    // Answers come in on stdin, one line each.
-    let eid = id.clone();
-    tokio::spawn(async move {
-        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(l)) = lines.next_line().await {
-            if !l.trim().is_empty() && !errand::answer(&eid, l.trim()) {
-                println!("(not waiting for an answer)");
-            }
-        }
-    });
-    let shown = std::sync::Mutex::new((0usize, String::new()));
-    let print = |e: &Errand| {
-        let mut s = shown.lock().unwrap();
-        for st in e.steps.iter().skip(s.0) {
-            println!("  {:>2}. {st}", s.0 + 1);
-            s.0 += 1;
-        }
-        let q = e.question.as_ref().map(|q| format!("{} {}", q["text"].as_str().unwrap_or(""), q["options"])).unwrap_or_default();
-        if e.status != s.1 {
-            println!("  [{}] {}", e.status, if e.is_waiting() { q.as_str() } else { "" });
-            if e.is_waiting() {
-                print!("  > answer on stdin: ");
-                let _ = std::io::stdout().flush();
-            }
-            s.1 = e.status.clone();
-        }
-    };
-    let gw = Gateway::new(dev, Takeover::default(), errand::commit_buttons(), vec![]);
-    let started = Instant::now();
-    let e = if from.is_some() { errand::get(&store, &id)? } else { errand::run(&store, agent.as_ref(), &gw, &id, &Opts { max_steps: steps, apps, research: loop_core::settings::web_research_on(), ..Default::default() }, &print).await? };
-    println!("\n{} in {} steps, {:.0}s, ¥{:.4}", e.status, e.steps.len(), started.elapsed().as_secs_f32(), e.cost_cny);
-    if let Some(r) = &e.result {
-        println!("result:\n{r}");
-    }
-    if let Some(err) = &e.error {
-        println!("error: {err}");
-    }
-    if let Some(run) = &e.run_id {
-        println!("trace: loopd trace {run}");
-    }
-    if save.is_some() && e.status == "done" {
-        let t0 = Instant::now();
-        println!("writing the skill…");
-        let skill = errand::draft_skill(&store, agent.as_ref(), &id).await?;
-        let path = loop_core::teach::user_skill_path(&skill.id).context("skill path")?;
-        println!("skill {} 「{}」 saved to {} ({:.0}s)", skill.id, skill.title, path.display(), t0.elapsed().as_secs_f32());
-        println!("{}", std::fs::read_to_string(&path)?);
-    }
-    Ok(())
+    // 只有一条执行内核：新引擎。旧循环不再作为入口。
+    let _ = agent_cmd;
+    anyhow::ensure!(allow.is_empty(), "引擎路径暂不支持 --allow");
+    anyhow::ensure!(save.is_none() && from.is_none(), "引擎路径暂不支持 --save / --from");
+    let root = engine.context("errand 需要 --engine <引擎目录>：旧循环入口已移除")?;
+    errand_with_engine(dev, goal, app, steps, root, routes, db).await
 }
 
 /// 任务入口的引擎路径：用 run.start 驱动独立 Node 进程，结果写回同一条 errand 记录。
 async fn errand_with_engine(dev: Device, goal: String, app: Option<String>, steps: Option<u32>, engine: String, routes: Option<String>, db: Option<String>) -> Result<()> {
-    use loop_core::errand;
+    use loop_core::phone_task;
     let app = app.context("引擎路径需要 --app <包名>")?;
     let routes = routes.context("引擎路径需要 --model-routes JSON 文件")?;
     let store = loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))?;
     store.ensure_dev_phone(&dev.serial)?;
     let thread = loop_core::chat::new_thread(&store, "loopd errand", &[])?;
     let msg = loop_core::chat::add_message(&store, &thread, "loop", "(loopd)", &serde_json::Value::Null)?;
-    let id = errand::create(&store, &thread, &msg, &dev.serial, &goal, Some(&app), &[])?;
+    let id = phone_task::create(&store, &thread, &msg, &dev.serial, &goal, Some(&app), &[])?;
     println!("errand {id}: {goal}（engine）");
     let out = std::env::temp_dir().join(format!("loop-engine-{}-{}", std::process::id(), loop_core::runlog::now_ms()));
     std::fs::create_dir_all(&out)?;
     let routes: serde_json::Value = serde_json::from_slice(&std::fs::read(&routes).with_context(|| format!("read {routes}"))?)?;
     let root = PathBuf::from(engine).canonicalize()?;
-    let policy = crate::shadow_engine::ShadowPolicy::batch(&app);
-    let summary = loop_core::engine_host::run_device_task(dev, loop_core::gateway::Takeover::default(), &root, &out, routes, &goal, &app, steps.unwrap_or(30), "product", policy, Duration::from_secs(15 * 60), false).await?;
+    // 与桌面同一条内核路径：经验按稳定目录保存；答案（含「点 / 不点」）从 stdin 一行一条送进去。
+    let data = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(".loop").join("phone-engine").join("cli");
+    std::fs::create_dir_all(&data)?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let line = line.trim().to_owned();
+            if !line.is_empty() && tx.send(line).is_err() { return; }
+        }
+    });
+    let last = std::sync::Mutex::new(None::<serde_json::Value>);
+    let events = |ev: &serde_json::Value| {
+        match ev["type"].as_str() {
+            Some("ActionRequested") => *last.lock().unwrap() = Some(ev["payload"].clone()),
+            Some("ActionExecuted") => {
+                if let Some(a) = last.lock().unwrap().take() {
+                    if let Some(step) = loop_core::engine_host::action_summary(&a) { println!("  {step}"); }
+                }
+            }
+            Some("AwaitingConfirmation") => println!("  [待确认] 输入「点」或「不点」后回车"),
+            Some("AssistanceRequested") => println!("  [需要你] {}", ev["payload"]["what"].as_str().unwrap_or("")),
+            _ => {}
+        }
+        Ok(())
+    };
+    let summary = loop_core::engine_host::run_phone_task(
+        dev, loop_core::gateway::Takeover::default(), &root, &out, routes, &goal, &app,
+        steps.unwrap_or(30), "product", &data, &events, rx, Duration::from_secs(15 * 60), false,
+    ).await?;
     let status = loop_core::engine_host::engine_status(summary["outcome"].as_str());
     let steps_done: Vec<String> = summary["actionSteps"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let result = summary["acceptedClaims"].as_array().map(|c| c.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty());
     let error = if status == "done" { None } else { summary["result"].as_str().map(str::to_owned) };
     let cost = summary["cost"].as_f64().unwrap_or_default();
-    errand::record_engine_run(&store, &id, &steps_done, status, result.clone(), error.clone(), cost)?;
+    phone_task::record_engine_run(&store, &id, &steps_done, status, result.clone(), error.clone(), cost)?;
     for (i, step) in steps_done.iter().enumerate() { println!("  {:>2}. {step}", i + 1); }
     println!("[{status}] {}", result.or(error).unwrap_or_default());
     println!("报告：{}", out.display());
@@ -640,7 +593,6 @@ async fn errand_with_engine(dev: Device, goal: String, app: Option<String>, step
 }
 
 async fn eval_cmd(dev: Device, tasks: PathBuf, flag: &dyn Fn(&str) -> Option<String>) -> Result<()> {
-    use loop_core::agent::sidecar::Sidecar;
     let suite = eval::load(&tasks)?;
     let picked = eval::select(&suite, flag("--only").as_deref(), flag("--tag").as_deref());
     anyhow::ensure!(!picked.is_empty(), "no task matches");
@@ -699,49 +651,7 @@ async fn eval_cmd(dev: Device, tasks: PathBuf, flag: &dyn Fn(&str) -> Option<Str
         anyhow::ensure!(outcome.pass, "影子冒烟未通过");
         return Ok(());
     }
-    let out = eval::out_dir(flag("--out"));
-    std::fs::create_dir_all(&out)?;
-    let cmd = flag("--agent").context("eval needs --agent \"bun agent/src/main.ts\"")?;
-    let mut parts = cmd.split_whitespace().map(String::from);
-    let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
-    let route = agent.call("routes", serde_json::json!({})).await?;
-    let model = route.get("explore").map(|r| format!("{}:{}", r["provider"].as_str().unwrap_or(""), r["model"].as_str().unwrap_or(""))).unwrap_or_default();
-    let harness = std::env::var("LOOP_HARNESS").ok().or_else(|| loop_core::settings::load(&loop_core::settings::path()).ok().and_then(|s| s.extra.get("harness").and_then(|h| h.as_str()).map(String::from))).unwrap_or_else(|| "pi".into());
-    let label = flag("--label").unwrap_or_else(|| harness.clone());
-    let baseline: Option<eval::Report> = match flag("--baseline") {
-        Some(p) => Some(serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| format!("read {p}"))?)?),
-        None => None,
-    };
-    let store = loop_core::Store::open(&flag("--db").map(PathBuf::from).unwrap_or_else(|| out.join("eval.db")))?;
-    store.ensure_dev_phone(&dev.serial)?;
-    let apps = dev.openable_apps().await.unwrap_or_default();
-    println!("{} 个任务，模型 {model}，引擎 {harness}，核验 {}，手机 {}", picked.len(), if std::env::args().any(|a| a == "--no-verify") { "关" } else { "开" }, dev.serial);
-    let verify = !std::env::args().any(|a| a == "--no-verify");
-    let cx = eval::Ctx { dev: &dev, store: &store, agent: agent.as_ref(), apps, prelude: &suite.prelude, timeout: Duration::from_secs(12 * 60), verify, learn: !std::env::args().any(|a| a == "--no-learn") };
-    let stamp = chrono_stamp();
-    let path = out.join(format!("{stamp}-{label}.json"));
-    let mut outs = vec![];
-    for (i, t) in picked.iter().enumerate() {
-        println!("[{}/{}] {} {}", i + 1, picked.len(), t.id, t.goal);
-        let o = eval::run_task(&cx, t).await;
-        println!("    {} {}，{} 步，¥{:.3}，{:.0}s{}", if o.pass { "✓" } else { "✗" }, o.status, o.steps, o.cost_cny, o.secs, o.checks.iter().filter(|c| !c.ok).map(|c| format!("\n    ✗ {}（得到：{}）", c.what, c.got)).collect::<String>());
-        outs.push(o);
-        // Written after every task: a run cut short still leaves its report.
-        std::fs::write(&path, serde_json::to_string_pretty(&eval::report_json(&label, &model, &harness, verify, &outs))?)?;
-    }
-    let text = eval::summary(&outs, baseline.as_ref());
-    println!("\n{text}");
-    std::fs::write(path.with_extension("txt"), &text)?;
-    println!("报告：{}", path.display());
-    Ok(())
-}
-
-/// Local time as YYYYMMDD-HHMM, for report file names.
-fn chrono_stamp() -> String {
-    let now = loop_core::runlog::now_ms();
-    let local = now + 480 * 60_000;
-    let min = local.div_euclid(60_000).rem_euclid(24 * 60);
-    format!("{}-{:02}{:02}", loop_core::memory::date_text(now, 480).replace('-', ""), min / 60, min % 60)
+    anyhow::bail!("旧执行循环已删除：评测只支持 --shadow-engine 或 --shadow-batch")
 }
 
 fn open_db(db: Option<String>) -> Result<loop_core::Store> {

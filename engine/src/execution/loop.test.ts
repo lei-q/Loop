@@ -170,6 +170,7 @@ function deps(phone: FakePhone, planner: Planner, notices: LeakNotification[] = 
     newId: () => `pa-${++seq}`,
     autonomy: null,
     socialQuotaRemaining: 5,
+    sleep: async (ms) => { clock += ms; },
   };
 }
 
@@ -503,6 +504,78 @@ describe("卡死检测", () => {
     assert.ok(events.filter((e) => e.type === "ActionExecuted").every((e) => e.type === "ActionExecuted" && e.payload.screen_changed === false));
     assertReplayable("stuck-1");
   });
+
+  test("导航动作触发延迟切页：等一下再看，不把加载中的页面当成卡死（真机 dy.search_stop 误判 fail）", async () => {
+    // 搜索点击后页面要约 3 秒才出结果：点击后第一次观察仍是旧屏，稍后才出现「综合」分类。
+    class SlowSearch implements Observer, Executor {
+      taps = 0;
+      observesSinceTap = 0;
+      async observe(): Promise<Observation> {
+        this.observesSinceTap++;
+        const loaded = this.taps > 0 && this.observesSinceTap >= 2;
+        return {
+          package: "com.ss.android.ugc.aweme",
+          activity: loaded ? "SearchResultActivity" : "SearchActivity",
+          fingerprint: loaded ? "fp-results" : "fp-search",
+          texts: loaded ? ["狗狗", "综合", "用户", "视频"] : ["狗狗", "搜索"],
+          inputFocused: false, composerText: null, pageKind: null, elements: [],
+          raw: { treeXml: null, png: new Uint8Array([1]) },
+        } as Observation;
+      }
+      async execute(primitive: string) {
+        if (primitive === "act.tap") { this.taps++; this.observesSinceTap = 0; }
+        return { ok: true, error: null };
+      }
+    }
+    const phone = new SlowSearch();
+    let calls = 0;
+    const planner: Planner = {
+      async next() {
+        calls++;
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("搜索"), targetKey: null, inverse: null } };
+      },
+    };
+    const r = await runTask({ ...deps(phone as unknown as FakePhone, planner), maxAttempts: 1, maxStepsPerAttempt: 10 }, {
+      runId: "slow-1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "execution",
+      taskText: "搜索狗狗停在结果页",
+      subgoals: [{ id: "s", description: "停在结果页", acceptanceRules: [], accept: (o) => o.texts.includes("综合") }],
+    });
+    assert.equal(r.outcome, "success");
+    assert.equal(calls, 1, "第一次搜索点击后等页面加载即验收，不该反复点被判卡死");
+  });
+
+  test("清空输入框、等待加载是准备动作，不凑卡死计数（真机 dy.search_stop 两次清空被算进停滞）", async () => {
+    class DeadPhone implements Observer, Executor {
+      async observe(): Promise<Observation> {
+        return { package: "p", activity: "a", fingerprint: "fp", texts: ["固定"], inputFocused: false, composerText: null, pageKind: null, elements: [], raw: { treeXml: null, png: new Uint8Array([1]) } } as Observation;
+      }
+      async execute() { return { ok: true, error: null }; }
+    }
+    const seq = ["act.clear_input", "act.clear_input", "act.tap", "act.tap", "act.tap"];
+    let i = 0;
+    const planner: Planner = {
+      async next() {
+        const p = seq[Math.min(i, seq.length - 1)]!;
+        i++;
+        return { kind: "act", action: { primitive: p, channel: "L0", args: {}, target: p === "act.tap" ? tap("没反应的按钮") : null, targetKey: null, inverse: null } };
+      },
+    };
+    const r = await runTask({ ...deps(new DeadPhone() as unknown as FakePhone, planner), maxAttempts: 1, maxStepsPerAttempt: 10 }, {
+      runId: "prep-1",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "execution",
+      taskText: "点一个没反应的按钮",
+      subgoals: [{ id: "s", description: "点按钮", acceptanceRules: [], accept: () => false }],
+    });
+    assert.equal(r.outcome, "fail");
+    assert.equal(i, 5, "两次清空不计入卡死，要点满 3 次没反应才停（共 5 步），而不是第 3 步就误判");
+  });
 });
 
 describe("画面签名", () => {
@@ -725,6 +798,31 @@ describe("开关状态要算画面变化（真机：切换成功却被判“没�
 });
 
 describe("宿主底线拦截（P1-13）", () => {
+  test("宿主认出提交、模型却没给标签：转成待确认并带回被拦的词（真机坐标发送）", async () => {
+    const phone = new FakePhone();
+    phone.blockNext = { reason: "commit_denied", word: "发送" };
+    const planner: Planner = {
+      async next() {
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: { bounds: [100, 200, 300, 400] }, targetKey: null, inverse: null, intent: { content: "loop 真机验证", target: "", location: "app" } } };
+      },
+    };
+    const task: TaskSpec = {
+      runId: "host-block-draft",
+      scope: ACC,
+      deviceId: "dev-1",
+      trigger: "user",
+      mode: "learning",
+      taskText: "在评论区发一条评论",
+      subgoals: [{ id: "go", description: "发评论", acceptanceRules: ["x"], accept: () => false }],
+    };
+    const r = await runTask(deps(phone, planner), task);
+    assert.equal(r.outcome, "partial");
+    assert.ok(r.pendingActionId, "应生成待确认动作");
+    assert.equal(r.pendingWord, "发送", "卡片要能说出被拦的是哪个按钮");
+    const events = readRun(root, ACC, "host-block-draft").events;
+    assert.ok(events.some((e) => e.type === "SubgoalAccepted" && e.payload.rule_results["reached_commit_point"] === true));
+  });
+
   test("被宿主拦下：记成一次守卫拦截，且不能换个点法重复点同一个控件", async () => {
     const phone = new FakePhone();
     phone.blockNext = { reason: "commit_denied", word: "确认" };

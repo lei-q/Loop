@@ -26,7 +26,7 @@ import { isTemperatureRejection, learnTemperatureRejected, rejectsTemperatureSet
 /** Loop's app id on the Callfans platform (source of its gateway calls). */
 export const LOOP_APP_ID = "loop";
 
-export type Cap = "locate" | "triage" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "explore";
+export type Cap = "locate" | "triage" | "extract" | "reply" | "caption" | "classify_sensitive" | "summary" | "chat" | "phone" | "explore";
 export type Protocol = "openai" | "anthropic";
 export type JsonMode = "schema" | "object" | "none";
 
@@ -43,6 +43,8 @@ export interface Route {
   price: Price;
   protocol: Protocol;
   json: JsonMode;
+  /** Only set on a connection covered by the phone's sharing consent. */
+  screenshots?: boolean;
   /** What Loop learned about this model's thinking by asking it (thinking.ts): "" = nothing yet. */
   thinking?: string;
 }
@@ -64,14 +66,23 @@ export interface RouteCfg {
   price?: Partial<Price>;
   thinking?: string;
 }
+interface ManagedPhoneModel {
+  providerId: string;
+  model: string;
+  confirmedBaseUrl: string;
+  screenshots: boolean;
+  acknowledgedAt: string;
+}
 export interface ModelSettings {
   providers: Record<string, ProviderCfg>;
   models: Partial<Record<string, RouteCfg>>;
+  phoneEngineConsent?: ManagedPhoneModel & { protocol: string };
+  phoneEngineManagedModel?: ManagedPhoneModel;
   /** Which loop runs the 对话: "pi" (pi-agent-core, harness.ts; the default) or "ai-sdk" (the old one). */
   harness?: string;
 }
 
-const DEFAULT_ROUTES: Record<Cap, string> = {
+const DEFAULT_ROUTES: Record<Exclude<Cap, "explore">, string> = {
   locate: "qwen:qwen-vl-max",
   triage: "qwen:qwen-vl-max",
   extract: "qwen:qwen-vl-max",
@@ -80,7 +91,7 @@ const DEFAULT_ROUTES: Record<Cap, string> = {
   caption: "anthropic:claude-sonnet-5-5",
   summary: "anthropic:claude-sonnet-5-5",
   chat: "anthropic:claude-sonnet-5-5",
-  explore: "anthropic:claude-opus-5-5",
+  phone: "anthropic:claude-opus-5-5",
 };
 
 const DEFAULT_BASE: Record<string, string> = {
@@ -117,7 +128,7 @@ export function fromEnv(env: Env): ModelSettings {
   if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) {
     providers.anthropic = { name: "Claude", baseUrl: env.ANTHROPIC_BASE_URL, apiKey: env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN, auth: env.ANTHROPIC_API_KEY ? undefined : "bearer" };
   }
-  for (const cap of Object.keys(DEFAULT_ROUTES)) {
+  for (const cap of [...Object.keys(DEFAULT_ROUTES), "explore"]) {
     const spec = env[`LOOP_MODEL_${envKey(cap)}`];
     if (!spec) continue;
     const i = spec.indexOf(":");
@@ -161,7 +172,12 @@ function fileSource(path: string, env: Env): () => ModelSettings {
     if (m !== mtime || !cached) {
       try {
         const j = JSON.parse(readFileSync(path, "utf8"));
-        cached = { providers: j.providers ?? {}, models: j.models ?? {}, harness: typeof j.harness === "string" ? j.harness : undefined };
+        cached = {
+          providers: j.providers ?? {}, models: j.models ?? {}, harness: typeof j.harness === "string" ? j.harness : undefined,
+          phoneEngineConsent: j.phoneEngineConsent,
+          // 旧版已关闭的实验配置不是原手机模型的授权，不能阻止原模型继续使用。
+          phoneEngineManagedModel: j.experimentalPhoneEngine === false ? undefined : j.phoneEngineManagedModel,
+        };
         mtime = m;
       } catch (e) {
         console.error(`[loop-agent] cannot read ${path}: ${e instanceof Error ? e.message : e}`);
@@ -215,6 +231,20 @@ function adaptedFetch(route: { provider: string; model: string }, dropAutoToolCh
 
 const isSettings = (x: any): x is ModelSettings => x && typeof x === "object" && ("providers" in x || "models" in x);
 
+/** Match the host's confirmation address, including providers entered as a full chat endpoint. */
+function phoneBaseURL(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname);
+    if (url.protocol !== "https:" && !(local && url.protocol === "http:")) return undefined;
+    if (url.username || url.password || /[?#]/.test(url.href)) return undefined;
+    return url.href.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
 export class Router {
   private src: () => ModelSettings;
 
@@ -223,7 +253,7 @@ export class Router {
     if (src === undefined) this.src = fileSource(settingsPath(), process.env);
     else if (typeof src === "function") this.src = src;
     else if (isSettings(src)) {
-      const s = { providers: src.providers ?? {}, models: src.models ?? {}, harness: src.harness };
+      const s = { ...src, providers: src.providers ?? {}, models: src.models ?? {} };
       this.src = () => s;
     } else {
       const s = fromEnv(src as Env);
@@ -231,9 +261,13 @@ export class Router {
     }
   }
 
-  private cfg(cap: Cap): { r: RouteCfg; p: ProviderCfg | undefined } {
-    const s = this.src();
-    let r = s.models[cap];
+  private cfg(cap: Cap, s = this.src()): { r: RouteCfg; p: ProviderCfg | undefined } {
+    // `explore` is a legacy name, not a second phone model. Keep locate's built-in
+    // default for installations that have never selected a phone model.
+    if (cap === "explore") cap = "phone";
+    const phone = s.models.phone ?? s.models.explore;
+    let r = cap === "phone" ? phone : s.models[cap];
+    if (cap === "locate") r ??= phone;
     // 判断卡住原因 sees the same screens as 看屏幕: use its model unless set on its own.
     if (!r && cap === "triage") r = s.models.locate;
     if (!r) {
@@ -246,7 +280,10 @@ export class Router {
   }
 
   route(cap: Cap): Route {
-    const { r } = this.cfg(cap);
+    return this.routeFor(this.cfg(cap).r);
+  }
+
+  private routeFor(r: RouteCfg): Route {
     const given = r.price && [r.price.input, r.price.cachedInput, r.price.output].some((n) => Number(n) > 0);
     const price: Price = given
       ? { input: Number(r.price!.input) || 0, cachedInput: Number(r.price!.cachedInput) || 0, output: Number(r.price!.output) || 0 }
@@ -301,27 +338,44 @@ export class Router {
    * `loop` (a key typed in by hand).
    */
   headers(cap: Cap): Record<string, string> | undefined {
-    const stamped = sourceHeaders(this.cfg(cap).p);
+    const { r, p } = this.cfg(cap);
+    return this.headersFor(r, p);
+  }
+
+  private headersFor(r: RouteCfg, p?: ProviderCfg): Record<string, string> | undefined {
+    const stamped = sourceHeaders(p);
     if (stamped) return stamped;
-    const r = this.route(cap);
     let host = "";
     try {
-      host = new URL(this.baseURL(cap) ?? "").hostname;
+      host = new URL(p?.baseUrl || DEFAULT_BASE[r.provider] || "").hostname;
     } catch {}
     return r.provider === "loop" || host === "callfansai.com" || host.endsWith(".callfansai.com") ? { "X-OneCloud-App": LOOP_APP_ID } : undefined;
   }
 
   /** Everything a model client needs for this capability (pi-models.ts builds its own from it). */
   connection(cap: Cap): { route: Route; apiKey?: string; auth?: string; baseURL?: string; headers?: Record<string, string> } {
-    const { p } = this.cfg(cap);
-    return { route: this.route(cap), apiKey: p?.apiKey, auth: p?.auth, baseURL: this.baseURL(cap), headers: this.headers(cap) };
+    // Pin target, consent and credentials to one settings read, even during hot reload.
+    const s = this.src();
+    const { r, p } = this.cfg(cap, s);
+    const route = this.routeFor(r);
+    let baseURL = p?.baseUrl || DEFAULT_BASE[r.provider] || undefined;
+    const consent = s.phoneEngineConsent ?? s.phoneEngineManagedModel;
+    const followsPhone = cap === "phone" || cap === "explore" || (cap === "locate" && !s.models.locate);
+    if (followsPhone && consent != null) {
+      const protocol = s.phoneEngineConsent != null ? s.phoneEngineConsent.protocol : "openai";
+      baseURL = phoneBaseURL(baseURL);
+      if (!baseURL || baseURL !== phoneBaseURL(consent.confirmedBaseUrl) || consent.providerId !== route.provider ||
+          consent.model !== route.model || protocol !== route.protocol || (r.protocol && r.protocol !== protocol) ||
+          typeof consent.screenshots !== "boolean" || typeof consent.acknowledgedAt !== "string" || !consent.acknowledgedAt.trim()) {
+        throw new Error("手机操作的模型或接口与授权不符，请在设置中重新确认数据共享选项");
+      }
+      route.screenshots = consent.screenshots;
+    }
+    return { route, apiKey: p?.apiKey, auth: p?.auth, baseURL, headers: this.headersFor(r, p) };
   }
 
   model(cap: Cap): { model: LanguageModel; route: Route } {
-    const route = this.route(cap);
-    const { p } = this.cfg(cap);
-    const baseURL = this.baseURL(cap);
-    const headers = this.headers(cap);
+    const { route, baseURL, headers, ...p } = this.connection(cap);
     if (route.protocol === "anthropic") {
       const bearer = p?.auth === "bearer";
       const a = createAnthropic({
@@ -346,6 +400,10 @@ export class Router {
     });
     return { model: o(route.model), route };
   }
+}
+
+export function requirePhoneModel(router: Router) {
+  if (!router.configured("phone")) throw new Error("手机操作用的模型还没配置（设置 → 用哪个模型 → 手机操作）");
 }
 
 export interface Usage {

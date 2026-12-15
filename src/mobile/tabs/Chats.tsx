@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ago, type Errand, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
+import { ago, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
 import { ask, clearError, pendingIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
 import { Markdown } from "../../loop/ui/Markdown";
 import { ErrandCard } from "../ErrandCard";
@@ -29,7 +29,7 @@ export function Chats({ ctx }: { ctx: MCtx }) {
   const chat = useChat();
   const live = useLive();
   const [threads, setThreads] = useState<ThreadView[] | null>(null);
-  const [errands, setErrands] = useState<Errand[]>([]);
+  const [errands, setErrands] = useState<PhoneTask[]>([]);
   const [composing, setComposing] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);

@@ -5,7 +5,7 @@ mod bus;
 mod commands;
 mod dispatch;
 mod engine;
-mod errand_cmds;
+mod phone_task_cmds;
 mod ext_cmds;
 mod live;
 mod loop_cmds;
@@ -201,13 +201,13 @@ pub fn run() {
             commands::act,
             commands::device_info,
             commands::run_skill,
-            errand_cmds::loop_errand_start,
-            errand_cmds::loop_errands,
-            errand_cmds::loop_thread_plan,
-            errand_cmds::loop_errand_answer,
-            errand_cmds::loop_errand_continue,
-            errand_cmds::loop_errand_stop,
-            errand_cmds::loop_errand_save_skill,
+            phone_task_cmds::loop_errand_start,
+            phone_task_cmds::loop_errands,
+            phone_task_cmds::loop_thread_plan,
+            phone_task_cmds::loop_errand_answer,
+            phone_task_cmds::loop_errand_continue,
+            phone_task_cmds::loop_errand_stop,
+            phone_task_cmds::loop_errand_save_skill,
             loop_cmds::loop_today,
             loop_cmds::loop_phones,
             loop_cmds::loop_accounts,
@@ -265,6 +265,8 @@ pub fn run() {
             settings_cmds::loop_set_web_research,
             settings_cmds::loop_phone_engine_settings,
             settings_cmds::loop_set_phone_engine,
+            settings_cmds::loop_save_phone_model,
+            settings_cmds::loop_reset_locate,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,
             memory_cmds::loop_memory_update,

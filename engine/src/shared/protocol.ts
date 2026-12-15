@@ -285,6 +285,8 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
       steps: { type: N },
       cost: { type: N },
       pendingActionId: { type: S(), optional: true },
+      // 宿主底线认出这是提交、引擎自己没认出来时带上的按钮词（卡片据此问用户）
+      pendingWord: { type: S(), optional: true },
       prelimFailureTag: { type: nullable(S()), optional: true },
     },
   },

@@ -60,7 +60,7 @@ pub fn find(tree: &UiTree, goal: &str) -> Option<Popup> {
         for n in tree.nodes.iter().filter(|n| !n.bounds.is_empty()) {
             let Some(label) = words(n).find(|t| rule.dismiss.contains(t)) else { continue };
             // Never anything that could submit.
-            if crate::errand::COMMIT_WORDS.iter().any(|c| label.contains(c)) {
+            if crate::phone_task::COMMIT_WORDS.iter().any(|c| label.contains(c)) {
                 continue;
             }
             // The button itself, or what holds it when only its label is a node of its own.
@@ -128,6 +128,6 @@ mod tests {
         // Whatever the rules list, a button that is also a submit word is left alone.
         let t = dump(&[("发现新版本", false, [100, 600, 980, 700]), ("稍后提交", true, [580, 1000, 980, 1100])]);
         assert_eq!(find(&t, "搜猫咪"), None, "not in the list, and a submit word");
-        assert!(crate::errand::COMMIT_WORDS.iter().all(|c| RULES.iter().all(|r| !r.dismiss.contains(c))), "no dismiss word is a submit word");
+        assert!(crate::phone_task::COMMIT_WORDS.iter().all(|c| RULES.iter().all(|r| !r.dismiss.contains(c))), "no dismiss word is a submit word");
     }
 }

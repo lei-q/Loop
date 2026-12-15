@@ -30,7 +30,7 @@ export function handlers(router: Router): Record<string, Handler> {
     ping: async () => ({ ok: true, version: "0.1.0" }),
     routes: async () =>
       Object.fromEntries(
-        (["locate", "triage", "extract", "reply", "caption", "classify_sensitive", "summary", "chat", "explore"] as const).map((c) => [
+        (["locate", "triage", "extract", "reply", "caption", "classify_sensitive", "summary", "chat", "phone", "explore"] as const).map((c) => [
           c,
           router.describe(c),
         ]),

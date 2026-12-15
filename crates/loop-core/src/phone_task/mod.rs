@@ -1,0 +1,653 @@
+//! 手机任务记录与生命周期。保留 errand 表和已发布的卡片、事件字段。
+use crate::Store;
+use crate::agent::{Agent, Usage};
+use crate::runlog::{Method, NewRun, RunLog, StepRecord, StepResult, new_id, now_ms, record_call};
+use crate::selector::Selector;
+use crate::skill::Skill;
+use anyhow::{Result, anyhow, bail};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+use tokio::sync::Notify;
+
+mod session;
+pub use session::TaskSession;
+
+/// Buttons that change something for good. Same list as the model side (`agent/src/errand.ts`).
+pub const COMMIT_WORDS: &[&str] = &[
+    "发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买", "立即购买",
+    "确认支付", "退出登录", "注销", "举报", "拉黑", "投诉", "分享", "转发", "提交", "确定删除",
+    "提交订单", "立即支付", "去支付", "确认下单",
+];
+
+/// 无障碍描述常带「按钮」、标点、计数或状态。只匹配动作标签，不能把「关注我们的理由」当作按钮。
+pub fn commit_buttons() -> Vec<(String, Selector)> {
+    let mut buttons: Vec<_> = COMMIT_WORDS.iter().map(|&word| {
+        let prefix = match word {
+            "关注" => r"(?:[+＋]\s*|未|点击|加|立即)?",
+            "点赞" | "收藏" => r"(?:未|点击)?",
+            _ => "",
+        };
+        let pattern = format!(r"^\s*{prefix}{}(?:按钮|按鈕|图标)?(?:[\s,，、:：。]|$)", regex::escape(word));
+        (word.to_owned(), Selector { label_regex: Some(pattern), ..Default::default() })
+    }).collect();
+    // 不能用一次「关注」的许可反向取消关注，也不能因状态变化把第二次点按当成普通导航。
+    // 点赞/收藏同理：「已点赞」再点一下就是取消，必须单独拦。
+    for (kind, pattern) in [
+        ("取消关注", r"^\s*(?:已关注|取消关注|互相关注|已互关)(?:按钮)?(?:[\s,，、:：。]|$)"),
+        ("取消点赞", r"^\s*(?:已点赞|已赞|取消点赞)(?:按钮)?(?:[\s,，、:：。]|$)"),
+        ("取消收藏", r"^\s*(?:已收藏|取消收藏)(?:按钮)?(?:[\s,，、:：。]|$)"),
+    ] {
+        buttons.push((kind.into(), Selector { label_regex: Some(pattern.into()), ..Default::default() }));
+    }
+    buttons
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneTask {
+    pub id: String,
+    pub thread_id: String,
+    pub message_id: String,
+    pub phone_id: String,
+    pub goal: String,
+    pub app: Option<String>,
+    pub allow: Vec<String>,
+    /// `running` / `asking` / `need_you` / `paused` / `done` / `failed` / `stopped`.
+    pub status: String,
+    /// One short label per step taken: 打开 小红书, 点「搜索」, 输入「周末去哪儿」…
+    pub steps: Vec<String>,
+    /// What it waits for: `{kind: ask|commit|need_you, text, options, word?, askId?}`.
+    pub question: Option<Value>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub run_id: Option<String>,
+    pub cost_cny: f64,
+    pub skill_id: Option<String>,
+    pub skill_title: Option<String>,
+    /// The skill is being written right now ([`begin_saving`]): the card keeps saying so wherever
+    /// the user went in the meantime.
+    pub saving: bool,
+    /// The skill it was saved as has been deleted since. The card still says it was saved (and
+    /// offers to save it again), instead of quietly looking as if it never was.
+    pub skill_removed: bool,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+    /// What the model did and saw, as sent to it each step.
+    #[serde(skip)]
+    pub history: Vec<Value>,
+    #[serde(skip)]
+    pub answer: Option<String>,
+    /// `card` (the user pressed 开始 on a task card) or `chat` (the 对话 started it itself, `phone_task`).
+    pub origin: String,
+    /// What the 对话 handed over with a task it started: background, what is known about the user, the skills.
+    #[serde(skip)]
+    pub brief: Option<String>,
+    /// `do` (办事), or `explore` (摸索: only reads, keeps a map of the pages, and writes how it went as a playbook).
+    pub mode: String,
+}
+
+impl PhoneTask {
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.status.as_str(), "asking" | "need_you" | "paused")
+    }
+    pub fn is_over(&self) -> bool {
+        matches!(self.status.as_str(), "done" | "failed" | "stopped")
+    }
+}
+
+const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
+
+fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
+    let j = |i: usize| -> rusqlite::Result<Value> { Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)) };
+    let id: String = r.get(0)?;
+    let skill_id: Option<String> = r.get(16)?;
+    // Only when it can tell (the user's skill folder is known): a file that is no longer there.
+    let skill_removed = skill_id.as_deref().and_then(crate::teach::user_skill_path).is_some_and(|p| !p.is_file());
+    Ok(PhoneTask {
+        saving: is_saving(&id),
+        skill_removed,
+        id,
+        thread_id: r.get(1)?,
+        message_id: r.get(2)?,
+        phone_id: r.get(3)?,
+        goal: r.get(4)?,
+        app: r.get(5)?,
+        allow: serde_json::from_value(j(6)?).unwrap_or_default(),
+        status: r.get(7)?,
+        history: serde_json::from_value(j(8)?).unwrap_or_default(),
+        steps: serde_json::from_value(j(9)?).unwrap_or_default(),
+        question: Some(j(10)?).filter(|v| !v.is_null()),
+        answer: r.get(11)?,
+        result: r.get(12)?,
+        error: r.get(13)?,
+        run_id: r.get(14)?,
+        cost_cny: r.get(15)?,
+        skill_id: r.get(16)?,
+        skill_title: r.get(17)?,
+        created_at: r.get(18)?,
+        ended_at: r.get(19)?,
+        origin: r.get(20)?,
+        brief: r.get(21)?,
+        mode: r.get(22)?,
+    })
+}
+
+// ---- 存成流程 in progress ----
+
+fn saving_now() -> &'static Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+pub fn is_saving(id: &str) -> bool {
+    saving_now().lock().unwrap().contains(id)
+}
+
+/// Held while an errand's skill is being written; one at a time per errand.
+#[derive(Debug)]
+pub struct Saving(String);
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        saving_now().lock().unwrap().remove(&self.0);
+    }
+}
+
+pub fn begin_saving(id: &str) -> Result<Saving> {
+    if !saving_now().lock().unwrap().insert(id.to_string()) {
+        bail!("正在存了，等它写完");
+    }
+    Ok(Saving(id.to_string()))
+}
+
+/// A new errand from a task card. `allow` is kept to [`COMMIT_WORDS`].
+pub fn create(store: &Store, thread_id: &str, message_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String]) -> Result<String> {
+    if goal.trim().is_empty() {
+        bail!("要做的事是空的");
+    }
+    let allow: Vec<&String> = allow.iter().filter(|w| COMMIT_WORDS.contains(&w.as_str())).collect();
+    let id = new_id("err");
+    store.conn().execute(
+        "INSERT INTO errand(id, thread_id, message_id, phone_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, thread_id, message_id, phone_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), serde_json::to_string(&allow)?, now_ms()],
+    )?;
+    Ok(id)
+}
+
+/// A new errand the 对话 started (`phone_task`). It has no card message yet: the reply that
+/// shows it is stored after the turn ([`attach_message`]), and only then does the task start.
+#[allow(clippy::too_many_arguments)]
+pub fn create_from_chat(store: &Store, thread_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String], brief: &str, explore: bool) -> Result<String> {
+    // Exploring only reads: whatever the 对话 allowed is not carried over.
+    let allow: &[String] = if explore { &[] } else { allow };
+    let id = create(store, thread_id, "", phone_id, goal, app, allow)?;
+    store.conn().execute("UPDATE errand SET origin='chat', brief=?2, mode=?3 WHERE id=?1", params![id, Some(brief.trim()).filter(|b| !b.is_empty()), if explore { "explore" } else { "do" }])?;
+    Ok(id)
+}
+
+/// The message that shows an errand the 对话 started.
+pub fn attach_message(store: &Store, id: &str, message_id: &str) -> Result<()> {
+    store.conn().execute("UPDATE errand SET message_id=?2 WHERE id=?1", params![id, message_id])?;
+    Ok(())
+}
+
+/// Whether a task with this very goal already failed since the user last spoke in the thread:
+/// the 对话 may not start the same thing again (it would only fail the same way).
+pub fn failed_since_user_spoke(store: &Store, thread_id: &str, goal: &str, research: bool) -> Result<bool> {
+    // A task told to read up on the web first is another way of doing it: only an earlier failure of that kind stops it.
+    let n: i64 = store.conn().query_row(
+        "SELECT count(*) FROM errand WHERE thread_id=?1 AND goal=?2 AND status='failed'
+           AND created_at > (SELECT coalesce(max(at), 0) FROM message WHERE thread_id=?1 AND role='user')
+           AND (?3 = 0 OR instr(coalesce(brief, ''), ?4) > 0)",
+        params![thread_id, goal.trim(), research, RESEARCH_MARK],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+pub fn get(store: &Store, id: &str) -> Result<PhoneTask> {
+    store
+        .conn()
+        .query_row(&format!("SELECT {COLS} FROM errand WHERE id=?1"), params![id], from_row)
+        .optional()?
+        .ok_or_else(|| anyhow!("没有这件事（{id}）"))
+}
+
+/// The errands of a thread, oldest first.
+pub fn in_thread(store: &Store, thread_id: &str) -> Result<Vec<PhoneTask>> {
+    let c = store.conn();
+    let mut st = c.prepare(&format!("SELECT {COLS} FROM errand WHERE thread_id=?1 ORDER BY created_at, rowid"))?;
+    let rows = st.query_map(params![thread_id], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The errand of a thread waiting for the user's words, if any: it asked a question, or waits for
+/// the user to deal with a screen (then「好了」says it is done). The user's next message in the
+/// thread goes to it.
+pub fn asking_in(store: &Store, thread_id: &str) -> Result<Option<PhoneTask>> {
+    Ok(in_thread(store, thread_id)?.into_iter().rev().find(|e| e.status == "asking" || e.status == "need_you"))
+}
+
+/// 引擎跑完一次任务后把步骤、终态与结果写回。卡片、续做和统计读的是同一份记录，
+/// 与 errand 自己的循环共用状态机，不另造一套。
+pub fn record_engine_run(store: &Store, id: &str, steps: &[String], status: &str, result: Option<String>, error: Option<String>, cost_cny: f64) -> Result<()> {
+    let mut e = get(store, id)?;
+    e.steps = steps.to_vec();
+    e.status = status.to_owned();
+    e.cost_cny = cost_cny;
+    e.result = result;
+    e.error = error;
+    e.question = None;
+    if matches!(status, "done" | "failed" | "stopped") {
+        e.ended_at = Some(crate::runlog::now_ms());
+    }
+    save(store, &e)
+}
+
+fn save(store: &Store, e: &PhoneTask) -> Result<()> {
+    store.conn().execute(
+        "UPDATE errand SET allow=?2, status=?3, history=?4, steps=?5, question=?6, answer=?7, result=?8, error=?9, run_id=?10, cost_cny=?11, skill_id=?12, skill_title=?13, ended_at=?14 WHERE id=?1",
+        params![
+            e.id,
+            serde_json::to_string(&e.allow)?,
+            e.status,
+            serde_json::to_string(&e.history)?,
+            serde_json::to_string(&e.steps)?,
+            e.question.as_ref().map(|q| q.to_string()),
+            e.answer,
+            e.result,
+            e.error,
+            e.run_id,
+            e.cost_cny,
+            e.skill_id,
+            e.skill_title,
+            e.ended_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// After a restart: errands that were going are stopped (the card offers 接着做), and their run
+/// rows closed so the orchestrator does not try to run them as skills.
+pub fn recover(store: &Store) -> Result<usize> {
+    let n = store.conn().execute(
+        "UPDATE errand SET status='stopped', error='Loop 重启了，停在这里', ended_at=?1 WHERE status IN ('running','paused')",
+        params![now_ms()],
+    )?;
+    store.conn().execute(
+        "UPDATE run SET status='failed', error='Loop 重启了', ended_at=?1 WHERE skill_id IN ('errand','explore') AND status='running'",
+        params![now_ms()],
+    )?;
+    Ok(n)
+}
+
+// ---- 和正在做的事说话 ----
+
+#[derive(Default)]
+pub struct Ctl {
+    answer: Mutex<Option<String>>,
+    stop: AtomicBool,
+    notify: Notify,
+}
+
+fn active() -> &'static Mutex<HashMap<String, Arc<Ctl>>> {
+    static A: OnceLock<Mutex<HashMap<String, Arc<Ctl>>>> = OnceLock::new();
+    A.get_or_init(Mutex::default)
+}
+
+/// Is this errand being worked on right now (in this process)?
+pub fn is_active(id: &str) -> bool {
+    active().lock().unwrap().contains_key(id)
+}
+
+/// Hand the user's answer to the errand that is waiting for it. False when it is not running
+/// (it let the phone go after waiting too long): then use [`resume_answer`] and start it again.
+pub fn answer(id: &str, text: &str) -> bool {
+    let Some(c) = active().lock().unwrap().get(id).cloned() else { return false };
+    *c.answer.lock().unwrap() = Some(text.to_string());
+    c.notify.notify_waiters();
+    true
+}
+
+/// Store the answer for an errand that is not running, so it picks it up when started again.
+pub fn resume_answer(store: &Store, id: &str, text: &str) -> Result<()> {
+    store.conn().execute("UPDATE errand SET answer=?2 WHERE id=?1", params![id, text])?;
+    Ok(())
+}
+
+/// Stop a running errand (it stops before its next step, or while waiting). Returns false when
+/// it is not running; then it is marked stopped here.
+pub fn stop(store: &Store, id: &str) -> Result<bool> {
+    if let Some(c) = active().lock().unwrap().get(id).cloned() {
+        c.stop.store(true, Ordering::SeqCst);
+        c.notify.notify_waiters();
+        return Ok(true);
+    }
+    let mut e = get(store, id)?;
+    if !e.is_over() {
+        e.status = "stopped".into();
+        e.question = None;
+        e.ended_at = Some(now_ms());
+        save(store, &e)?;
+        close_asks(store, &e)?;
+    }
+    Ok(false)
+}
+
+/// It could not start (phone busy, unreachable …): mark it failed and say why in the thread.
+pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
+    let mut e = get(store, id)?;
+    e.status = "failed".into();
+    e.error = Some(reason.to_string());
+    e.question = None;
+    e.ended_at = Some(now_ms());
+    save(store, &e)?;
+    say(store, &e, &format!("没开始做：{reason}"), "failed", json!({}))?;
+    Ok(())
+}
+
+/// 执行期间注册，离开作用域即释放。
+struct Active(String);
+impl Active {
+    fn new(id: &str) -> Result<(Active, Arc<Ctl>)> {
+        let mut a = active().lock().unwrap();
+        if a.contains_key(id) {
+            bail!("这件事已经在做了");
+        }
+        let c = Arc::new(Ctl::default());
+        a.insert(id.to_string(), c.clone());
+        Ok((Active(id.to_string()), c))
+    }
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        active().lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Steps an exploring task gets (a task that does something has no limit): it has to find the way, not walk all of it,
+/// and an app's feed will take every step it is given.
+pub const EXPLORE_STEPS: u32 = 30;
+/// Written at the head of the brief of a task told to read up on the web first (`phone_task` with `research`): a task with
+/// the same goal may be started again after one that failed without having done so.
+pub const RESEARCH_MARK: &str = "【先查教程】";
+/// Say something in the errand's thread. `stage`: what the message is about, for its buttons.
+fn say(store: &Store, e: &PhoneTask, text: &str, stage: &str, extra: Value) -> Result<String> {
+    let mut action = json!({ "kind": "errand", "errandId": e.id, "stage": stage, "phoneId": e.phone_id });
+    if let (Value::Object(a), Value::Object(x)) = (&mut action, extra) {
+        a.extend(x);
+    }
+    crate::chat::add_message(store, &e.thread_id, "loop", text, &action)
+}
+
+fn close_asks(store: &Store, e: &PhoneTask) -> Result<()> {
+    if let Some(ask) = e.question.as_ref().and_then(|q| q["askId"].as_str()) {
+        store.conn().execute("UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1 AND status='open'", params![ask, now_ms()])?;
+    }
+    Ok(())
+}
+
+/// What the user calls an app, for the step labels (the package when unknown).
+fn app_name(package: &str) -> &str {
+    match package {
+        "com.xingin.xhs" => "小红书",
+        "com.tencent.mm" => "微信",
+        "com.ss.android.ugc.aweme" => "抖音",
+        "com.zhiliaoapp.musically" => "TikTok",
+        "com.taobao.taobao" => "淘宝",
+        "com.android.settings" => "设置",
+        p => p,
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+/// Characters of what Loop knows about the user that a task is handed at most (what does not fit is counted, and the task is told).
+pub const PREFS_BUDGET: usize = 1200;
+
+/// What a preference takes up in the brief: its text and the line's dash.
+fn pref_cost(m: &crate::memory::Mem) -> usize {
+    m.text.trim().chars().count() + 3
+}
+
+/// What Loop knows about the user that this task is handed: all of it while it fits [`PREFS_BUDGET`], else the ones that fit
+/// the goal best (what they say and the questions they were written to answer, `retrieval::rank`) until the budget is used.
+/// `prefs` comes newest first and the lines keep that order. Returns the lines and how many were left out.
+pub fn prefs_for(goal: &str, prefs: &[crate::memory::Mem], now: i64) -> (Vec<String>, usize) {
+    prefs_within(goal, prefs, PREFS_BUDGET, now)
+}
+
+pub(crate) fn prefs_within(goal: &str, prefs: &[crate::memory::Mem], budget: usize, now: i64) -> (Vec<String>, usize) {
+    let mut chosen = vec![true; prefs.len()];
+    if prefs.iter().map(pref_cost).sum::<usize>() > budget {
+        chosen.fill(false);
+        let mut left = budget;
+        for (i, _) in crate::retrieval::rank(goal, prefs, now) {
+            let cost = pref_cost(&prefs[i]);
+            if cost <= left {
+                chosen[i] = true;
+                left -= cost;
+            }
+        }
+    }
+    let out: Vec<String> = prefs.iter().zip(&chosen).filter(|(_, c)| **c).map(|(m, _)| String::from(m.text.trim())).collect();
+    let left_out = prefs.len() - out.len();
+    (out, left_out)
+}
+
+/// Characters of past examples a task is handed at most.
+const TRACES_BUDGET: usize = 600;
+
+/// What a task the 对话 started is handed to work from: the background from the conversation, what
+/// Loop knows about the user, the 技能 it may read (the ones installed in 设置) and the 流程 (saved,
+/// shown on the phone, the ones that come with Loop). Both are `(id, name, description)`, and both are read with
+/// `use_skill`. Everything in it is fixed when the task starts, so the model's context does not change from
+/// step to step (the provider's prompt cache keeps it). `prefs` is what [`prefs_for`] gave, `left_out` how many it did not.
+/// `traces` are how tasks like this one were done before and worked (`trace::similar`), as an example only.
+pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills: &[(String, String, String)], flows: &[(String, String, String)], traces: &[crate::trace::Trace]) -> String {
+    let mut out: Vec<String> = vec![];
+    let background = clip(background.trim(), 1500);
+    if !background.is_empty() {
+        out.push(format!("对话里的背景：{background}"));
+    }
+    if !prefs.is_empty() {
+        out.push("关于用户（办事时照着来）：".into());
+        out.extend(prefs.iter().map(|p| format!("- {p}")));
+        if left_out > 0 {
+            out.push(format!("（还有 {left_out} 条关于用户的没有带上，和这件事关系不大；拿不准某件事该不该做，问用户。）"));
+        }
+    }
+    if !skills.is_empty() {
+        out.push("可以先读的技能（用 use_skill，参数是 id；和这件事无关的别读）：".into());
+        out.extend(skills.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
+    }
+    if !flows.is_empty() {
+        out.push("可以参考的流程（在手机上办成过的做法；用 use_skill 读它的步骤，参数是 id；元素按文字找，别照抄坐标；和这件事无关的别读）：".into());
+        out.extend(flows.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
+    }
+    if !traces.is_empty() {
+        out.push("以前办成过的类似的事（只供参考：界面可能变了，里面的具体内容属于那一次，别照搬）：".into());
+        let mut left = TRACES_BUDGET;
+        for t in traces {
+            let apps: Vec<&str> = t.apps.iter().map(|a| app_name(a)).collect();
+            let line = clip(&format!("- 「{}」（{}）：{}", t.goal, apps.join("、"), t.steps.join(" → ")), 300);
+            let n = line.chars().count();
+            if n > left {
+                break;
+            }
+            left -= n;
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+/// What the task last knew about the screen, from the notes it made as it went (what each screen was, in a few words),
+/// oldest first. A task that fails after it already found something should not take that with it.
+pub fn last_seen(e: &PhoneTask) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for h in e.history.iter().rev() {
+        let Some(s) = h["screenSummary"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let s = clip(s, 100);
+        if out.last() != Some(&s) {
+            out.push(s);
+        }
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// The goal, short, for reasons and labels.
+pub(crate) fn clip_goal(goal: &str) -> String {
+    clip(goal, 20)
+}
+
+/// Tools of the model process that only read the web: what they bring is information, not something a skill could replay.
+const WEB_TOOLS: [&str; 2] = ["web_search", "fetch_page"];
+
+fn is_web_call(h: &Value) -> bool {
+    h["action"]["kind"] == "mcp_call" && h["action"]["tool"].as_str().is_some_and(|t| WEB_TOOLS.contains(&t))
+}
+
+// ---- 存成流程 ----
+
+/// The app most steps happened in (or the one the task named).
+fn main_app(e: &PhoneTask) -> Option<String> {
+    let mut n: HashMap<String, usize> = HashMap::new();
+    for h in &e.history {
+        if let Some(p) = h["package"].as_str().filter(|p| !crate::teach::is_launcher(p)) {
+            *n.entry(p.to_string()).or_default() += 1;
+        }
+    }
+    n.into_iter().max_by_key(|(_, c)| *c).map(|(p, _)| p).or_else(|| e.app.clone())
+}
+
+/// Give a drafted skill its real id and title, and a first comment line saying what it does
+/// (the skill list shows it).
+pub(crate) fn finish_yaml(yaml: &str, id: &str, title: &str, goal: &str) -> String {
+    let mut out = vec![format!("# {}（在对话里交代、Loop 自己做成后存下的）", clip(goal.lines().next().unwrap_or_default(), 60))];
+    let mut has_id = false;
+    for line in yaml.lines() {
+        if line.starts_with('#') && out.len() == 1 && !has_id {
+            continue;
+        } else if line.starts_with("id:") {
+            out.push(format!("id: {id}"));
+            out.push(format!("title: {}", crate::teach::scalar(title)));
+            has_id = true;
+        } else if line.starts_with("title:") {
+            continue;
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !has_id {
+        out.insert(1, format!("title: {}", crate::teach::scalar(title)));
+        out.insert(1, format!("id: {id}"));
+    }
+    out.join("\n") + "\n"
+}
+
+/// How many drafts (the first and its fixes) a skill gets before giving up.
+const DRAFTS: usize = 3;
+
+/// Write the way a finished errand was done as a skill (`mine.<name>`) and save it with the
+/// user's own skills. The model drafts it from the steps that worked; a draft that does not
+/// parse, or whose params don't hold together ([`check_params`]), goes back to the model with what
+/// is wrong, up to [`DRAFTS`] times. It is not tried on the phone first: that took minutes, held
+/// the phone, and a skill that is off shows it the first time it runs (and says where).
+pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) -> Result<Skill> {
+    let mut e = get(store, id)?;
+    if e.status != "done" {
+        bail!("这件事还没做完，存不了流程");
+    }
+    // Saved before: only again when that skill was deleted since.
+    if let Some(s) = e.skill_id.as_ref().filter(|_| !e.skill_removed) {
+        bail!("已经存成流程了（{s}）");
+    }
+    // A skill replays screen steps; an external tool's call can't be replayed from one.
+    if e.history.iter().any(|h| h["action"]["kind"] == "mcp_call" && !is_web_call(h)) {
+        bail!("这次用到了外部工具（MCP），流程里没法重放它们，存不了流程。想定期做的话，把用到外部工具的那部分去掉再交代一次");
+    }
+    let app = main_app(&e).ok_or_else(|| anyhow!("不知道这件事是在哪个 App 里做的"))?;
+    let skill_id = format!("mine.{}", crate::teach::new_name());
+    let mut previous: Option<(String, String)> = None;
+    for attempt in 0..DRAFTS {
+        let mut req = json!({ "goal": e.goal, "app": app, "history": e.history, "result": e.result.clone().unwrap_or_default() });
+        if let Some((y, err)) = &previous {
+            req["previous"] = json!(y);
+            req["error"] = json!(err);
+        }
+        let t0 = Instant::now();
+        // A draft the model fails to write (cut off, nothing parseable) is one failed draft,
+        // not the end: the next one gets another try.
+        let r = match agent.call("errand_skill", req).await {
+            Ok(r) => r,
+            Err(err) => {
+                log::warn!("errand skill draft {attempt}: {err:#}");
+                let kept = previous.as_ref().map(|(y, _)| y.clone()).unwrap_or_default();
+                previous = Some((kept, format!("上一次没写出来：{err:#}")));
+                continue;
+            }
+        };
+        if let Some(model) = r["model"].as_str() {
+            let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
+            record_call(store, None, e.run_id.as_deref(), None, "errand_skill", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64)?;
+        }
+        let title = r["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| clip(&e.goal, 10));
+        let yaml = finish_yaml(r["yaml"].as_str().unwrap_or_default(), &skill_id, &title, &e.goal);
+        let skill = match Skill::parse(&yaml) {
+            Ok(s) => s,
+            Err(err) => {
+                log::warn!("errand skill draft {attempt} does not parse: {err:#}");
+                previous = Some((yaml, format!("脚本格式不对：{err:#}")));
+                continue;
+            }
+        };
+        if let Err(why) = check_params(&skill, &yaml) {
+            log::warn!("errand skill draft {attempt}: params: {why}");
+            previous = Some((yaml, why));
+            continue;
+        }
+        let skill = crate::teach::save(&yaml)?;
+        e.skill_id = Some(skill.id.clone());
+        e.skill_title = Some(skill.title.clone());
+        save(store, &e)?;
+        return Ok(skill);
+    }
+    bail!("写了 {DRAFTS} 稿都不合格，先不存。最后一次：{}", previous.map(|(_, e)| clip(&e, 200)).unwrap_or_default())
+}
+
+/// A drafted skill's params make sense: each is used in the steps as `{name}`, can be tried
+/// (has an example or a default), and this run's value isn't still written into the steps.
+/// `Err` says what to fix, for the next draft.
+pub(crate) fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(), String> {
+    // The steps part only: the params block itself holds the examples.
+    let steps = yaml.find("\nsteps:").map(|i| &yaml[i..]).unwrap_or(yaml);
+    let mut why = vec![];
+    for p in &skill.params {
+        let used = format!("{{{}}}", p.name);
+        if !steps.contains(&used) {
+            why.push(format!("参数 {} 在步骤里没用到：要用的地方写 {used}，用不到就删掉这个参数", p.name));
+        }
+        if p.example.is_none() && p.default.is_none() {
+            why.push(format!("参数 {} 没写 example：写上这次的值，试跑要用", p.name));
+        }
+        if let Some(x) = p.example.as_deref().filter(|x| x.chars().count() >= 2) {
+            let bare = steps.replace(&used, "");
+            if bare.contains(x) {
+                why.push(format!("步骤里还直接写着这次的值「{x}」：换成 {used}"));
+            }
+        }
+    }
+    if why.is_empty() { Ok(()) } else { Err(why.join("；")) }
+}

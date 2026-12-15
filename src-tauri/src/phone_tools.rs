@@ -1,6 +1,5 @@
-//! The 对话 model's hands on a phone: look at the screen, open an app, hand a whole task to Loop
-//! (`phone_task`) and stop it. They run here because only here are the phones (the model process
-//! never touches one).
+//! 对话 can observe a phone or register a whole task (even just opening an app). It cannot
+//! drive the UI step by step. Media import and publishing are separate host operations.
 //!
 //! `phone_task` does not start the task. It writes it down (`Pending`) and the turn goes on; when
 //! the reply is stored, `loop_cmds::chat_impl` shows the task card on it and only then drives the
@@ -11,10 +10,10 @@ use crate::bus::EventBus;
 use crate::engine::AgentSlot;
 use anyhow::{Result, anyhow, bail};
 use loop_core::Store;
-use loop_core::errand;
+use loop_core::phone_task;
 use loop_core::orchestrator::Orchestrator;
 use loop_core::view::PhoneView;
-use loop_device::device::{Action, Device, ObserveMode};
+use loop_device::device::{Device, ObserveMode};
 use loop_device::scrcpy::SessionManager;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -40,7 +39,7 @@ pub struct PhoneHost {
 }
 
 /// The tool names this module answers.
-pub const TOOLS: &[&str] = &["phone_screen", "phone_launch", "phone_task", "phone_task_stop", "phone_adb", "phone_push_media", "publish_post", "prepare_task", "forget_playbook"];
+pub const TOOLS: &[&str] = &["phone_screen", "phone_task", "phone_task_stop", "phone_adb", "phone_push_media", "publish_post", "prepare_task", "forget_playbook"];
 
 /// The screen, as much as the model gets to read.
 const SCREEN_MAX: usize = 6000;
@@ -82,7 +81,6 @@ pub fn check_phone_in(store: &Store, orch: &Orchestrator<AgentSlot>, phone: &str
 pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
     match name {
         "phone_screen" => screen(h, args).await,
-        "phone_launch" => launch(h, args).await,
         "phone_task" => task(h, args),
         "prepare_task" => prepare(h, args).await,
         "forget_playbook" => forget(h, args),
@@ -123,19 +121,6 @@ async fn screen(h: &PhoneHost, args: &Value) -> Result<Value> {
     }))
 }
 
-async fn launch(h: &PhoneHost, args: &Value) -> Result<Value> {
-    let p = pick_phone(&h.store, args)?;
-    let package = arg(args, "package").ok_or_else(|| anyhow!("package 不能为空：要打开的 App 的包名（get_phone 里能看到装了哪些）"))?;
-    check_phone_in(&h.store, &h.orch, &p.id)?;
-    let phone = h.orch.phone_handle(&p.id)?;
-    // Already what the phone shows: no second start (it would put the app back on its first page).
-    if phone.observe(ObserveMode::Tree).await.is_in_foreground(package) {
-        return Ok(json!({ "ok": true, "alreadyOpen": true, "phone": p.name, "package": package, "note": "这个 App 已经在前台，没有重新打开，直接用。要看现在的屏幕用 phone_screen。" }));
-    }
-    phone.act(&Action::Launch { package: package.to_string() }).await.map_err(|x| anyhow!("打不开 {package}：{x:#}"))?;
-    Ok(json!({ "ok": true, "phone": p.name, "package": package, "note": "已经打开。要看现在的屏幕用 phone_screen。" }))
-}
-
 /// Write a task down; it starts when the turn's reply is stored.
 fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let thread = arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里，不能开始手机任务"))?;
@@ -145,12 +130,12 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let asked_research = args.get("research").and_then(Value::as_bool).unwrap_or(false);
     // Switched off in 设置: the task is not told to read up, and is not let through a second time for it either.
     let research = asked_research && loop_core::settings::web_research_on();
-    if errand::failed_since_user_spoke(&h.store, thread, goal, research)? {
+    if phone_task::failed_since_user_spoke(&h.store, thread, goal, research)? {
         bail!("这件事刚失败过，再做一次也是同样的结果。换个办法，或者把失败的原因告诉用户。");
     }
     let mut pending = h.pending.lock().unwrap();
     let mine = pending.entry(thread.to_string()).or_default();
-    if mine.iter().any(|id| errand::get(&h.store, id).is_ok_and(|e| e.phone_id == p.id)) {
+    if mine.iter().any(|id| phone_task::get(&h.store, id).is_ok_and(|e| e.phone_id == p.id)) {
         bail!("这一轮已经为「{}」登记了一件事：一部手机一次只做一件，等它做完再安排下一件", p.name);
     }
     let allow: Vec<String> = args.get("allow").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -158,9 +143,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false).into_iter().map(|k| (k.id, k.name, k.description)).collect();
     // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
     let flows: Vec<(String, String, String)> = loop_core::spaces::skills(&h.store, &h.skills, "ops").unwrap_or_default().into_iter().map(|k| (k.id, k.title, k.about)).collect();
-    let (prefs, left_out) = errand::prefs_for(goal, &prefs, loop_core::runlog::now_ms());
+    let (prefs, left_out) = phone_task::prefs_for(goal, &prefs, loop_core::runlog::now_ms());
     let traces = loop_core::trace::similar(&h.store, goal, arg(args, "app"), 2).unwrap_or_default();
-    let mut brief = errand::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &skills, &flows, &traces);
+    let mut brief = phone_task::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &skills, &flows, &traces);
     // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
     let step = args.get("step").and_then(Value::as_i64);
     if let Some(seq) = step {
@@ -175,9 +160,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         brief = format!("这是摸索，不是办事：只读，目的是摸清「这类事在这个 App 里怎么走」。能搜索、浏览、进详情、选规格、加入购物车；不付款、不提交订单、不发送、不关注点赞。走到收不回的那一步（提交订单、支付、发送、发布）之前停下，把沿途页面的特点和那一步的位置读出来，然后 done。步数有限，别被推荐流带走。\n{brief}");
     }
     if research {
-        brief = format!("{}这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}", errand::RESEARCH_MARK);
+        brief = format!("{}这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}", phone_task::RESEARCH_MARK);
     }
-    let id = errand::create_from_chat(&h.store, thread, &p.id, goal, arg(args, "app"), &allow, &brief, explore)?;
+    let id = phone_task::create_from_chat(&h.store, thread, &p.id, goal, arg(args, "app"), &allow, &brief, explore)?;
     if let Some(seq) = step {
         loop_core::plan::attach_errand(&h.store, thread, seq, &id)?;
     }
@@ -239,7 +224,7 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
             json!({ "id": p.id, "title": p.title, "app": p.app, "about": p.about, "status": p.status, "verified": p.verified || st.ok > 0, "needs": p.needs, "gates": p.gates, "used": st.ok + st.fail, "worked": st.ok, "failing": st.fail >= 2 && st.ok == 0 })
         })
         .collect();
-    let (prefs, left_out) = errand::prefs_for(goal, &user_prefs(&h.store), loop_core::runlog::now_ms());
+    let (prefs, left_out) = phone_task::prefs_for(goal, &user_prefs(&h.store), loop_core::runlog::now_ms());
 
     let usable = cands.iter().filter(|c| c.installed != Some(false)).count();
     let mut next: Vec<&str> = vec![];
@@ -417,10 +402,10 @@ mod media_tests {
 fn stop(h: &PhoneHost, args: &Value) -> Result<Value> {
     let thread = arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里"))?;
     let id = arg(args, "id").ok_or_else(|| anyhow!("id 不能为空：phone_task 返回的 errandId"))?;
-    let e = errand::get(&h.store, id)?;
+    let e = phone_task::get(&h.store, id)?;
     anyhow::ensure!(e.thread_id == thread, "这件事不在这个话题里");
-    if !errand::stop(&h.store, id)? {
-        if let Ok(x) = errand::get(&h.store, id) {
+    if !phone_task::stop(&h.store, id)? {
+        if let Ok(x) = phone_task::get(&h.store, id) {
             h.bus.emit("errand", &x);
         }
     }
@@ -471,6 +456,13 @@ async fn adb(h: &PhoneHost, args: &Value) -> Result<Value> {
     Ok(json!({ "phone": p.name, "output": text, "truncated": (total > ADB_OUT_MAX).then_some(format!("输出有 {total} 个字，只给了前 {ADB_OUT_MAX} 个：换个更具体的命令")) }))
 }
 
+#[test]
+fn chat_can_register_tasks_but_has_no_direct_ui_commands() {
+    let mut names = TOOLS.to_vec();
+    names.sort_unstable();
+    assert_eq!(names, ["forget_playbook", "phone_adb", "phone_push_media", "phone_screen", "phone_task", "phone_task_stop", "prepare_task", "publish_post"]);
+}
+
 #[cfg(test)]
 mod adb_tests {
     use super::adb_read_only;
@@ -487,7 +479,7 @@ mod adb_tests {
         for c in [
             "", "rm -rf /sdcard", "pm uninstall com.x", "pm list packages; rm -rf /sdcard", "getprop && reboot", "dumpsys battery | cat", "dumpsys battery set level 5", "dumpsys deviceidle force-idle",
             "settings put global x 1", "wm size 100x100", "wm size reset", "getprop $(reboot)", "getprop `reboot`", "dumpsys battery > /sdcard/x", "cmd package install x", "input tap 1 1", "dumpsys",
-            "getprop\nreboot", "cmd activity start x",
+            "getprop\nreboot", "cmd activity start x", "am start -n com.example/.MainActivity", "monkey -p com.example 1", "input swipe 0 0 10 10",
         ] {
             assert!(adb_read_only(c).is_err(), "should refuse: {c:?}");
         }

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ago, AiSkill, ChatAction, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, Errand, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { ago, AiSkill, ChatAction, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, PhoneTask, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
@@ -36,7 +36,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
   const loadThreads = () => loop.threads().then(setThreads).catch(() => {});
   useEffect(() => { loadThreads(); }, [tick]);
   // 交代的事 in this thread: their progress shows on the task cards, live.
-  const [errands, setErrands] = useState<Errand[]>([]);
+  const [errands, setErrands] = useState<PhoneTask[]>([]);
   useEffect(() => {
     if (!sel || sel === TODAY) { setErrands([]); return; }
     loop.errands(sel).then(setErrands).catch(() => setErrands([]));
@@ -723,7 +723,7 @@ function ActionBtn({ a, onClick }: { a: ChatAction; onClick: () => void }) {
   );
 }
 
-const ERRAND_STATUS: Record<Errand["status"], string> = {
+const ERRAND_STATUS: Record<PhoneTask["status"], string> = {
   running: "正在手机上做", asking: "等你回答", need_you: "等你处理", paused: "你接管了手机，交还后接着做",
   done: "做完了", failed: "没办成", stopped: "停下了",
 };
@@ -732,7 +732,7 @@ const ERRAND_STATUS: Record<Errand["status"], string> = {
  * 交代一件事: the task Loop will do on a phone. 开始 starts it; then the card shows what it is
  * doing, step by step, with 停止 / 接着做 and the trace.
  */
-function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageView; errand?: Errand; onChange: () => void; onEdit: () => void }) {
+function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageView; errand?: PhoneTask; onChange: () => void; onEdit: () => void }) {
   const a = m.action!;
   const [busy, setBusy] = useState(false);
   const [all, setAll] = useState(false);
@@ -787,7 +787,7 @@ function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageVi
  * Loop's messages while doing a task: a question (answers to pick, or just type in the box), a
  * screen only you may handle (接管 / 好了，继续), the result (存成流程?).
  */
-function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageView; msgs: MessageView[]; errand?: Errand; onChange: () => void }) {
+function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageView; msgs: MessageView[]; errand?: PhoneTask; onChange: () => void }) {
   const a = m.action!;
   const [busy, setBusy] = useState(false);
   if (!errand) return null;

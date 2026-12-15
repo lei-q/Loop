@@ -124,13 +124,13 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
   if (!req.intent.trim()) throw new Error("locate needs an intent");
   if (router.route("locate").provider === "stub") return stubLocate(req);
   if (!router.configured("locate")) {
-    return { node: null, x: null, y: null, found: false, confidence: 0, reason: "看屏幕的模型还没配置 API Key", costCny: 0 };
+    return { node: null, x: null, y: null, found: false, confidence: 0, reason: "手机操作的定位模型还没配置 API Key", costCny: 0 };
   }
   const { model, route } = router.model("locate");
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [
     { type: "text", text: buildPrompt(req) },
   ];
-  if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
+  if (route.screenshots !== false && req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = route.json;
   let res: any;
   try {

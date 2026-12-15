@@ -16,8 +16,8 @@ pub const CAPS: [(&str, &str, &str, bool); 5] = [
     ("locate", "看屏幕", "脚本找不到按钮时，看截图找位置；要能看图的模型", true),
     ("reply", "写回复", "回评论、判断哪些评论要你来回", false),
     ("caption", "写文案", "发布笔记的标题和正文", false),
-    ("chat", "对话", "在「对话」里回答你、帮你交代事情", false),
-    ("explore", "在手机上干活", "替你在手机上办对话里交代的事，做完写成流程；也用来探索新流程", true),
+    ("chat", "对话与规划", "在「对话」里回答你、帮你交代事情", false),
+    ("phone", "手机操作", "理解手机页面、选择操作和核对结果", true),
 ];
 
 /// CNY per million tokens.
@@ -161,12 +161,11 @@ pub fn ref_price(model: &str) -> Option<Price> {
 }
 
 /// What a fresh install uses: everything through Loop 官方, so one key is enough.
-const DEFAULT_ROUTES: [(&str, &str, &str); 5] = [
-    ("locate", "claude-haiku-5-5", "anthropic"),
+const DEFAULT_ROUTES: [(&str, &str, &str); 4] = [
     ("reply", "deepseek-v4.1-flash-1017", "openai"),
     ("caption", "claude-sonnet-5-5", "anthropic"),
     ("chat", "claude-sonnet-5-5", "anthropic"),
-    ("explore", "claude-opus-5-5", "anthropic"),
+    ("phone", "claude-opus-5-5", "anthropic"),
 ];
 
 pub fn provider_from_builtin(b: &Builtin) -> Provider {
@@ -176,6 +175,26 @@ pub fn provider_from_builtin(b: &Builtin) -> Provider {
 impl Settings {
     /// Fill capabilities that have no route yet with the defaults (and their provider).
     pub fn fill_defaults(&mut self) {
+        // 原先的托管模型只在它确实是当前执行来源时优先。文件路由不导入密钥。
+        let old = self.models.remove("explore");
+        if !self.models.contains_key("phone") {
+            let managed = self.extra.get("phoneEngineManagedModel").filter(|_| self.extra.get("experimentalPhoneEngine").and_then(Value::as_bool) == Some(true));
+            let route = managed.and_then(|m| Some(Route {
+                provider: m["providerId"].as_str()?.into(), model: m["model"].as_str()?.into(),
+                protocol: "openai".into(), json: "object".into(), ..Default::default()
+            })).or(old);
+            if let Some(r) = route { self.models.insert("phone".into(), r); }
+        }
+        // 已启用的旧托管路由迁入统一授权；之后关闭新引擎也不能扩大截图权限。
+        if self.extra.get("experimentalPhoneEngine").and_then(Value::as_bool) == Some(true)
+            && !self.extra.contains_key("phoneEngineConsent")
+            && let Some(mut consent) = self.extra.remove("phoneEngineManagedModel")
+        {
+            if let Some(fields) = consent.as_object_mut() {
+                fields.insert("protocol".into(), Value::String("openai".into()));
+            }
+            self.extra.insert("phoneEngineConsent".into(), consent);
+        }
         for (cap, model, protocol) in DEFAULT_ROUTES {
             if self.models.contains_key(cap) {
                 continue;
@@ -191,9 +210,17 @@ impl Settings {
         }
     }
 
+    /// 定位默认跟随手机模型，旧的显式配置作为覆盖保留。
+    pub fn route(&self, cap: &str) -> Option<&Route> {
+        self.models.get(cap).or_else(|| match cap {
+            "locate" | "explore" => self.models.get("phone"),
+            _ => None,
+        })
+    }
+
     /// A route is usable when its provider has a key and an address.
     pub fn configured(&self, cap: &str) -> bool {
-        let Some(r) = self.models.get(cap) else { return false };
+        let Some(r) = self.route(cap) else { return false };
         let Some(p) = self.providers.get(&r.provider) else { return false };
         !p.api_key.is_empty() && !r.model.is_empty() && (!p.base_url.is_empty() || r.protocol == "anthropic")
     }
@@ -367,7 +394,7 @@ pub fn from_env(env: &[(String, String)]) -> Settings {
             },
         );
     }
-    for cap in ["locate", "extract", "reply", "classify_sensitive", "caption", "summary", "chat", "explore"] {
+    for cap in ["locate", "extract", "reply", "classify_sensitive", "caption", "summary", "chat", "explore", "phone"] {
         let Some(spec) = get(&format!("LOOP_MODEL_{}", env_key(cap))) else { continue };
         let Some((provider, model)) = spec.split_once(':') else { continue };
         let up = env_key(provider);
@@ -483,16 +510,29 @@ mod tests {
     }
 
     #[test]
+    fn phone_route_migrates_once_and_locate_follows_unless_overridden() {
+        let mut s: Settings = serde_json::from_str(r#"{"models":{"explore":{"provider":"custom","model":"old","protocol":"openai"}}}"#).unwrap();
+        s.fill_defaults();
+        assert_eq!(s.models["phone"].model,"old");
+        assert!(!s.models.contains_key("explore"));
+        assert_eq!(s.route("locate"), s.route("phone"));
+        s.models.insert("locate".into(),Route{model:"alternate".into(),..Default::default()});
+        s.fill_defaults();
+        assert_eq!(s.route("locate").unwrap().model,"alternate");
+    }
+
+    #[test]
     fn missing_routes_are_written_back_for_the_model_process() {
         let dir = std::env::temp_dir().join(format!("loop-settings-fill-{}-{}", std::process::id(), rand::random::<u32>()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("settings.json");
         std::fs::write(&p, r#"{"models":{"reply":{"provider":"deepseek","model":"deepseek-chat"}}}"#).unwrap();
         let s = load_or_migrate(&p, &[]).unwrap();
-        assert_eq!(s.models["locate"].provider, "loop");
-        // The file itself now has the locate route, so the model process doesn't fall back to its own.
+        assert_eq!(s.route("locate").unwrap().provider, "loop");
+        // 不把跟随的定位写成独立覆盖。
         let raw: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(raw["models"]["locate"]["provider"], "loop");
+        assert_eq!(raw["models"]["phone"]["provider"], "loop");
+        assert!(raw["models"].get("locate").is_none());
         assert_eq!(raw["models"]["reply"]["provider"], "deepseek");
         std::fs::remove_dir_all(dir).ok();
     }

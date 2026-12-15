@@ -17,6 +17,8 @@ import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
 import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
+import { checkAcceptance } from "../../src/evolution/abstraction.ts";
+import { abstractAll, ProcessedLedger } from "../../src/evolution/evolver.ts";
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
 import { submissionTask } from "../../src/execution/submission.ts";
 import { Perception } from "../../src/device/perception.ts";
@@ -30,12 +32,13 @@ import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { fillTemplate, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
 import { piClient } from "../../src/models/pi-client.ts";
+import { ModelJudge } from "../../src/models/judge.ts";
 import { ModelPlanner } from "../../src/models/planner.ts";
 import { ModelRouter } from "../../src/models/router.ts";
 import { assertMessage } from "../../src/shared/protocol.ts";
 import { RpcEndpoint, RpcError } from "../../src/shared/rpc.ts";
 import type { AssistanceOutcome, HumanChannel } from "../../src/execution/assistance.ts";
-import { listScopes, readRun, TrajectoryWriter } from "../../src/trajectory/writer.ts";
+import { listScopes, readBlob, readRun, TrajectoryWriter } from "../../src/trajectory/writer.ts";
 import type { Payloads, Scope } from "../../src/trajectory/events.ts";
 
 export interface HelloConfig {
@@ -231,15 +234,42 @@ export class Engine {
     const { task, hit } = this.buildTask(req, prep.knowledge);
     const planner = this.buildPlanner(task, prep.knowledge, req, hit);
 
-    const endpoint = this.endpoint;
+    const deps = this.loopDeps(prep, planner, req, signal);
+    let review: Awaited<ReturnType<ModelJudge["review"]>> | undefined;
+    if (req.origin === "chat") {
+      const models = this.models!;
+      // 托管配置只下发 execution_decision；复用同一手机模型，独立上下文，不另找服务。
+      const judging = models.roles.judging ?? models.roles.execution_decision ?? models.roles.default;
+      const router = new ModelRouter({ ...models, roles: { ...models.roles, judging } }, piClient);
+      deps.verifyCompletion = async (record, stopped) => {
+        const { events, corruptLines } = readRun(prep.root, req.scope, req.runId);
+        const rule = checkAcceptance(events);
+        if (corruptLines || !rule.pass) return { pass: false, reason: rule.reasons.join("；") || "轨迹不完整" };
+        if (events.some((e) => e.type === "GuardDecided" && e.payload.matched_rules.includes("host_floor"))) {
+          return { pass: false, reason: "宿主安全底线已拒绝动作" };
+        }
+        const vision = router.canSeeScreens("judging");
+        if (!judging || (!vision && !router.mayShareUiTree)) return { pass: false, reason: "没有获准使用的核验路由或屏幕证据" };
+        const judge = new ModelJudge(router, { allowTreeOnly: true });
+        review = await judge.review(req.runId, events, (ref) => readBlob(prep.root, req.scope, ref), {
+          stopped,
+          record: (res) => record({
+            role: "judging", model: res.model, input_summary: `完成核验；${vision ? "截图" : "仅界面文字"}`,
+            output: res.ok ? res.text : `错误：${res.error}`, tokens: res.tokens, cost: res.cost,
+            latency_ms: res.latencyMs, timed_out: res.timedOut,
+          }),
+        });
+        return review;
+      };
+    }
     let result: Awaited<ReturnType<typeof runTask>> | null = null;
     let failure: string | null = null;
     try {
-      result = await runTask(this.loopDeps(prep, planner, req, signal), task);
+      result = await runTask(deps, task);
     } catch (e) {
       failure = e instanceof Error ? e.message : String(e);
     }
-    this.recordReuse(prep, req.runId, req.scope);
+    if (result && !signal.aborted) await this.recordReuse(prep, req, result, review);
     this.reportFinished(prep, req.runId, req.scope, result, failure);
   }
 
@@ -334,9 +364,30 @@ export class Engine {
           navigator: startNavigatorFrom(knowledge),
           applies: (id) => id.startsWith("task"),
         }) : null;
+    if (follower) {
+      // 入库时去掉了坐标，桌面宿主却需要同帧 bounds。先定位再交守卫；不能唯一命中就交回模型。
+      let deviated = false;
+      return {
+        async next(view) {
+          if (deviated) return inner.next(view);
+          const step = await follower.next(view);
+          if (step.kind !== "act" || step.action.primitive !== "act.tap" || step.action.target?.bounds) return step;
+          const target = step.action.target;
+          const matches = view.observation.elements?.filter((e) =>
+            target && !target.resource_id && (target.text || target.content_desc) &&
+            (!target.text || (!e.labelFromChildren && e.text === target.text)) &&
+            (!target.content_desc || e.desc === target.content_desc));
+          if (matches?.length === 1 && matches[0]!.enabled !== false) {
+            step.action.target = { ...target, bounds: matches[0]!.bounds };
+            return step;
+          }
+          deviated = true;
+          return inner.next({ ...view, feedback: "当前屏幕无法唯一定位经验中的点击目标，请重新判断" });
+        },
+      };
+    }
     return (
       custom ??
-      follower ??
       model ?? {
         async next() {
           throw new Error("没有可用的规划方：既没有命中 playbook，也没有模型路由");
@@ -365,12 +416,13 @@ export class Engine {
       autonomy: null,
       socialQuotaRemaining: 0,
       signal,
+      discardLatePlan: req.origin === "chat",
       pages: prep.knowledge,
       appProfile: prep.knowledge,
       human: prep.human,
       maxStepsPerAttempt: 15,
       maxAttempts: 2,
-      ...(this.hooks.knowledgeHelp === false ? { knowledgeHelp: false } : {}),
+      ...(req.origin === "shadow" || this.hooks.knowledgeHelp === false ? { knowledgeHelp: false } : {}),
       budget: req.budget,
     };
   }
@@ -433,7 +485,7 @@ export class Engine {
     } catch (e) {
       failure = e instanceof Error ? e.message : String(e);
     }
-    this.recordReuse(prep, runId, scope);
+    if (result) await this.recordReuse(prep, req, result);
     this.reportFinished(prep, runId, scope, result, failure, pendingActionId);
   }
 
@@ -500,13 +552,36 @@ export class Engine {
    * 没有这一步，可信流程会一直停在晋升时的分数——成功不加样本、失败不扣分。
    * 同一次运行只记一次（按 runId 去重）；不满足条件的原因也发给宿主，别让「没记」无声无息。
    */
-  private recordReuse(prep: Prepared, runId: string, scope: Scope): void {
+  private async recordReuse(
+    prep: Prepared, req: RunStartRequest, result: Awaited<ReturnType<typeof runTask>>,
+    review?: Awaited<ReturnType<ModelJudge["review"]>>,
+  ): Promise<void> {
+    const { runId, scope } = req;
     const events = readRun(prep.root, scope, runId).events;
-    const fb = recordReuseOutcome({ store: prep.knowledge, events, runId, now: Date.now() });
-    this.endpoint.notify("run.event", {
-      runId,
-      event: { type: "ReuseRecorded", recorded: fb.recorded, playbookId: fb.playbookId, reason: fb.reason },
-    });
+    const started = events.find((e) => e.type === "RunStarted");
+    const playbookId = started?.type === "RunStarted" ? started.payload.playbook_id : null;
+    let feedback: ReturnType<typeof recordReuseOutcome>;
+    try {
+      if (req.origin === "shadow") {
+        feedback = { recorded: false, playbookId, reason: playbookId ? "影子运行不回写" : "影子运行没有命中流程，不回写" };
+      } else if (review?.unavailable) {
+        feedback = { recorded: false, playbookId, reason: "核验不可用，不计入流程成败" };
+      } else {
+        feedback = recordReuseOutcome({ store: prep.knowledge, events, runId, now: Date.now() });
+        // 只消费本轮已经取得的裁判结论。不得从旧轨迹取证或再次调用模型。
+        if (req.origin === "chat" && result.outcome === "success" && review?.pass) {
+          await abstractAll({
+            only: { scope, runId }, trajectoryRoot: prep.root, store: prep.knowledge,
+            ledger: ProcessedLedger.open(join(this.hello!.dataDir, "evolution", "processed.json")),
+            review: { review: async () => review }, now: Date.now(),
+          });
+        }
+      }
+    } catch {
+      // 经验写盘失败不能吞掉终态，更不能因此重做手机动作。
+      feedback = { recorded: false, playbookId, reason: "知识写入失败" };
+    }
+    this.endpoint.notify("run.event", { runId, event: { type: "ReuseRecorded", ...feedback } });
   }
 
   /** 按轨迹里的结束事件回报；没有结束事件就如实说明，不编造成功。 */
@@ -520,7 +595,8 @@ export class Engine {
   ): void {
     const events = readRun(prep.root, scope, runId).events;
     const finished = [...events].reverse().find((e) => e.type === "RunFinished");
-    const fin = finished && finished.type === "RunFinished" ? finished.payload : null;
+    // run.start 重用旧 ID 时 writer 会拒绝，不能把上次的成功当成本次结果。
+    const fin = result && finished?.type === "RunFinished" ? finished.payload : null;
     const pending = pendingActionId ?? result?.pendingActionId ?? null;
     const done = {
       runId,
@@ -531,6 +607,7 @@ export class Engine {
       steps: fin?.steps ?? 0,
       cost: fin?.cost ?? 0,
       ...(pending ? { pendingActionId: pending } : {}),
+      ...(result?.pendingWord ? { pendingWord: result.pendingWord } : {}),
       prelimFailureTag: fin?.prelim_failure_tag ?? null,
     };
     assertMessage("run.finished", done);

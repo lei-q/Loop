@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { loop, type Errand } from "../loop/api";
+import { loop, type PhoneTask } from "../loop/api";
 import { words } from "./Toast";
 
-const STATUS: Record<Errand["status"], string> = {
+const STATUS: Record<PhoneTask["status"], string> = {
   running: "正在手机上做…", asking: "Loop 在问你", need_you: "需要你在手机上处理", paused: "暂停了", done: "做完了", failed: "没做成", stopped: "已停止",
 };
 
 /** 交代的事 in a thread: what it is doing, what it asks, and the buttons that answer it. */
-export function ErrandCard({ e, offline, onChange, toast }: { e: Errand; offline: boolean; onChange: () => void; toast: (m: string, err?: boolean) => void }) {
+export function ErrandCard({ e, offline, onChange, toast }: { e: PhoneTask; offline: boolean; onChange: () => void; toast: (m: string, err?: boolean) => void }) {
   const [busy, setBusy] = useState(false);
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);

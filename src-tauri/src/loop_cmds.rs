@@ -727,11 +727,11 @@ pub async fn chat_impl(
     }
     // Loop asked something while doing a task in this thread: this message is the answer.
     if !thread_id.is_empty() && !text.is_empty() && files.is_empty() {
-        if let Some(x) = loop_core::errand::asking_in(s, &thread_id).map_err(e)? {
+        if let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)? {
             let mid = loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
             // The user spoke: a chain of turns Loop took by itself starts over.
             let _ = loop_core::wake::reset(s, &thread_id);
-            crate::errand_cmds::deliver(engine.clone(), &x, &text)?;
+            crate::phone_task_cmds::deliver(engine.clone(), &x, &text)?;
             return Ok(json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }));
         }
     }
@@ -892,7 +892,7 @@ pub(crate) struct Turned {
 
 /// The card a phone task the 对话 started shows in the thread (the same `do` card the user used
 /// to press 开始 on; with its `errandId` set it shows the progress instead).
-fn task_card(x: &loop_core::errand::Errand) -> Value {
+fn task_card(x: &loop_core::phone_task::PhoneTask) -> Value {
     json!({ "kind": "do", "goal": x.goal, "phoneId": x.phone_id, "app": x.app, "allow": x.allow, "label": "让 Loop 去做", "errandId": x.id })
 }
 
@@ -941,8 +941,8 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
     let mut cards: Vec<(String, Value)> = vec![];
     for id in &registered {
         if failed {
-            let _ = loop_core::errand::stop(s, id);
-        } else if let Ok(x) = loop_core::errand::get(s, id) {
+            let _ = loop_core::phone_task::stop(s, id);
+        } else if let Ok(x) = loop_core::phone_task::get(s, id) {
             cards.push((id.clone(), task_card(&x)));
         }
     }
@@ -976,8 +976,8 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
             let goal = card["goal"].as_str().unwrap_or("");
             loop_core::chat::add_message(s, tid, "loop", &format!("在手机上做：{}", goal.chars().take(40).collect::<String>()), &card).map_err(e)?
         };
-        let _ = loop_core::errand::attach_message(s, &id, &card_mid);
-        crate::errand_cmds::drive(engine.bus.clone(), engine.clone(), id);
+        let _ = loop_core::phone_task::attach_message(s, &id, &card_mid);
+        crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
     }
     // Every 8 messages the topic's summary is brought up to date, in the background.
     if loop_core::chat::needs_summary(s, tid).unwrap_or(false) {

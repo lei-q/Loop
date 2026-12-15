@@ -257,7 +257,7 @@ impl Engine {
         prune_runs(&paths.runs, 14);
         let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: Some(paths.runs.clone()), ..Default::default() };
         // 交代的事 that were going when Loop quit are stopped (their card offers 接着做).
-        if let Err(e) = loop_core::errand::recover(&store) {
+        if let Err(e) = loop_core::phone_task::recover(&store) {
             log::warn!("errand recover: {e:#}");
         }
         // The App 经验库 once counted every failure against every note it was shown: count again from the tasks themselves.

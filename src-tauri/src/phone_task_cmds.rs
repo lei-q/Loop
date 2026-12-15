@@ -4,9 +4,10 @@
 
 use crate::commands::AppState;
 use crate::engine::Engine;
-use loop_core::errand::{self, Errand, Opts};
+use loop_core::phone_task::{self, PhoneTask};
 use loop_core::gateway::Gateway;
-use loop_device::device::{Action, ObserveMode};
+use loop_device::device::{Device, ObserveMode};
+use sha2::{Digest, Sha256};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +39,7 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     let phone = action["phoneId"].as_str().unwrap_or_default().to_string();
     check_phone(&engine, &phone)?;
     let allow: Vec<String> = serde_json::from_value(action["allow"].clone()).unwrap_or_default();
-    let id = errand::create(s, &thread, &message_id, &phone, action["goal"].as_str().unwrap_or_default(), action["app"].as_str(), &allow).map_err(e)?;
+    let id = phone_task::create(s, &thread, &message_id, &phone, action["goal"].as_str().unwrap_or_default(), action["app"].as_str(), &allow).map_err(e)?;
     loop_core::chat::action_set(s, &message_id, "errandId", json!(id)).map_err(e)?;
     drive(engine.bus.clone(), engine, id.clone());
     Ok(id)
@@ -53,89 +54,95 @@ fn check_phone(engine: &Engine, phone: &str) -> R<()> {
 pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
     tauri::async_runtime::spawn(async move {
         let s = &engine.store;
-        let Ok(start) = errand::get(s, &id) else { return };
+        let Ok(start) = phone_task::get(s, &id) else { return };
         let phone = start.phone_id.clone();
-        let notify = |x: &Errand| {
-            bus.emit("errand", x);
-        };
         let gw = match take_phone(&engine, &phone).await {
             Ok(g) => g,
             Err(why) => {
-                let _ = errand::fail(s, &id, &why);
+                let _ = phone_task::fail(s, &id, &why);
                 refresh(&bus, s, &id);
                 // A task that could not even start is still news for the 对话 that started it.
                 return crate::wake_run::errand_over(engine.clone(), id.clone()).await;
             }
         };
-        // 可选的引擎路径（settings extra: engine / engineRoutes）：交给独立 Node 引擎，结果写回同一条 errand。
-        if drive_with_engine(&engine, &gw, &start, &id).await {
+        // 在排队等待设备时用户可能已取消。不要把已取消的任务重新启动。
+        if start.status == "running" && phone_task::get(s, &id).is_ok_and(|x| x.status == "stopped") {
             engine.orch.unreserve(&phone);
-            refresh(&bus, s, &id);
-            return crate::wake_run::errand_over(engine.clone(), id.clone()).await;
+            return;
         }
-        let apps = installed_apps(&engine, &phone).await;
-        let mut opts = Opts { apps, playbooks: loop_core::playbook::Dirs::standard(&engine.paths.skills), research: loop_core::settings::web_research_on(), runs_dir: Some(engine.paths.runs.clone()), ..Default::default() };
-        // Exploring reads: it gets fewer steps, because it has to find the way and not walk all of it.
-        if start.mode == "explore" {
-            opts.max_steps = Some(errand::EXPLORE_STEPS);
-        }
-        if let Err(err) = errand::run(s, engine.agent.as_ref(), &gw, &id, &opts, &notify).await {
-            log::warn!("errand {id}: {err:#}");
-            bus.emit("errand-error", json!({ "id": id, "error": format!("{err:#}") }));
-        }
+        // 只有一条执行内核：新引擎。没配置就在任务里如实说明，不再静默退回旧循环。
+        drive_with_engine(&engine, &gw, &start, &id).await;
         engine.orch.unreserve(&phone);
         refresh(&bus, s, &id);
         crate::wake_run::errand_over(engine.clone(), id.clone()).await;
     });
 }
 
-/// 与桌面设置使用同一套配置；仅在明确未启用时使用旧路径。
-async fn drive_with_engine(engine: &Arc<Engine>, gw: &Gateway<Box<dyn loop_core::phone::Phone>>, start: &Errand, id: &str) -> bool {
+/// 只有一条执行内核：新引擎。没配置就在任务里如实说明，不再静默退回旧循环。
+async fn drive_with_engine(engine: &Arc<Engine>, gw: &Gateway<Box<dyn loop_core::phone::Phone>>, start: &PhoneTask, id: &str) {
     use crate::phone_engine_settings as config;
-    let config::EngineConfig { root, routes } = match config::load(&engine.paths.settings)
-        .and_then(|s| config::resolve(&s, &config::default_root()))
-    {
+    let settings = match config::load(&engine.paths.settings) {
+        Ok(s) => s,
+        Err(why) => { let _ = phone_task::fail(&engine.store, id, &why); return; }
+    };
+    let config::EngineConfig { root, routes } = match config::resolve(&settings, &config::default_root()) {
         Ok(Some(config)) => config,
-        Ok(None) => return false,
-        Err(why) => {
-            let _ = errand::fail(&engine.store, id, &why);
-            return true;
+        Ok(None) => {
+            let _ = phone_task::fail(&engine.store, id, "手机操作用的模型还没配置（设置 → 用哪个模型 → 手机操作）");
+            return;
         }
+        Err(why) => { let _ = phone_task::fail(&engine.store, id, &why); return; }
     };
-    let Some(app) = start.app.clone().filter(|a| !a.is_empty()) else {
-        let _ = errand::fail(&engine.store, id, "引擎路径需要任务指定 app");
-        return true;
-    };
-    // 目标 app 不在前台就先打开；之后引擎从当前页面开始。
-    if let Ok(obs) = gw.observe(ObserveMode::Tree).await {
-        if obs.foreground_package() != Some(app.as_str()) {
-            let _ = gw.act(&Action::Launch { package: app.clone() }).await;
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-        }
-    }
-    let out = engine.paths.runs.join(format!("engine-{id}"));
-    let ran: anyhow::Result<Value> = async {
+    let ran: anyhow::Result<()> = async {
+        let app = match start.app.as_deref().filter(|p| !p.is_empty()) {
+            Some(package) => package.to_owned(),
+            None => {
+                let obs = gw.observe(ObserveMode::Tree).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+                current_app(obs.foreground_package())?.to_owned()
+            }
+        };
+        // 单次审计不复用。经验按手机、应用及宿主关联账号分区，换绑定即换目录。
+        let out = engine.paths.runs.join(format!("engine-{id}")).join(loop_core::runlog::new_id("attempt"));
+        let mut accounts: Vec<_> = loop_core::view::accounts(&engine.store)?.into_iter()
+            .filter(|a| a.phone_id == start.phone_id).map(|a| a.id).collect();
+        accounts.sort();
+        let scope = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&start.phone_id, &app, accounts))?));
+        let data = engine.paths.runs.with_file_name("phone-engine").join(&scope);
         std::fs::create_dir_all(&out)?;
-        let policy = loop_core::engine_host::ShadowPolicy::batch(&app);
-        let steps = if start.mode == "explore" { errand::EXPLORE_STEPS } else { 30 };
-        loop_core::engine_host::run_task(gw.phone_ref(), gw.takeover().clone(), &root, &out, routes, &start.goal, &app, steps, "chat", policy, Duration::from_secs(15 * 60), false).await
-    }
-    .await;
-    match ran {
-        Ok(summary) => {
-            let status = loop_core::engine_host::engine_status(summary["outcome"].as_str());
-            let steps = loop_core::engine_host::action_steps(&summary);
-            let claims = loop_core::engine_host::claims(&summary);
-            let result = (!claims.is_empty()).then_some(claims);
-            let error = if status == "done" { None } else { summary["result"].as_str().map(str::to_owned) };
-            let cost = summary["cost"].as_f64().unwrap_or_default();
-            let _ = errand::record_engine_run(&engine.store, id, &steps, status, result, error, cost);
-        }
-        Err(err) => {
-            let _ = errand::fail(&engine.store, id, &format!("{err:#}"));
-        }
-    }
-    true
+        std::fs::create_dir_all(&data)?;
+        let session = phone_task::TaskSession::begin(&engine.store, id, &app, settings.usd_cny, crate::engine::BUDGET_TZ_MIN)?;
+        refresh(&engine.bus, &engine.store, id);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let control = session.control(tx);
+        let session = std::sync::Mutex::new(session);
+        let events = |ev: &Value| {
+            let changed = session.lock().unwrap().event(ev)?;
+            if changed { refresh(&engine.bus, &engine.store, id); }
+            Ok(())
+        };
+        let steps = if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
+        let device = loop_core::engine_host::single_dispatch(Device::new(gw.serial(), engine.mirrors.clone()));
+        let result = tokio::select! {
+            biased;
+            _ = control => Ok(json!({"outcome":"aborted"})),
+            result = loop_core::engine_host::run_phone_task(device, gw.takeover().clone(), &root, &out, routes,
+                &start.goal, &app, steps, &scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore") => result,
+        };
+        session.into_inner().unwrap().finish(result)
+    }.await;
+    if let Err(err) = ran { let _ = phone_task::fail(&engine.store, id, &format!("{err:#}")); }
+}
+
+fn current_app(package: Option<&str>) -> anyhow::Result<&str> {
+    package.filter(|p| !p.is_empty() && !loop_core::teach::is_launcher(p) && !loop_core::popups::is_system_package(p))
+        .ok_or_else(|| anyhow::anyhow!("请指定要操作的 App，或先在手机上打开它"))
+}
+
+#[test]
+fn implicit_target_is_an_app_not_the_launcher() {
+    assert_eq!(current_app(Some("example.app")).unwrap(), "example.app");
+    assert!(current_app(Some("com.android.launcher3")).is_err());
+    assert!(current_app(None).is_err());
 }
 
 /// Take a phone for an errand: no runs start on it, the one going (if any) steps aside. The
@@ -150,7 +157,7 @@ async fn take_phone(engine: &Engine, phone: &str) -> Result<Gateway<Box<dyn loop
         return Err("手机上正在跑的任务一分钟内没停下来，稍后再试".into());
     }
     match engine.orch.phone_handle(phone) {
-        Ok(h) => Ok(Gateway::new(h, engine.orch.takeover(phone), errand::commit_buttons(), vec![])),
+        Ok(h) => Ok(Gateway::new(h, engine.orch.takeover(phone), phone_task::commit_buttons(), vec![])),
         Err(err) => {
             engine.orch.unreserve(phone);
             Err(format!("{err:#}"))
@@ -159,35 +166,20 @@ async fn take_phone(engine: &Engine, phone: &str) -> Result<Gateway<Box<dyn loop
 }
 
 fn refresh(bus: &EventBus, s: &loop_core::Store, id: &str) {
-    if let Ok(x) = errand::get(s, id) {
+    if let Ok(x) = phone_task::get(s, id) {
         bus.emit("errand", &x);
-    }
-}
-
-/// Packages of the apps that open from the home screen (the user's own first), so the model can
-/// open them by name.
-async fn installed_apps(engine: &Engine, phone: &str) -> Vec<String> {
-    let Some(serial) = loop_core::view::phones(&engine.store).ok().and_then(|v| v.into_iter().find(|p| p.id == phone)).map(|p| p.serial) else {
-        return vec![];
-    };
-    match loop_device::device::Device::new(serial, engine.mirrors.clone()).openable_apps().await {
-        Ok(v) => v,
-        Err(err) => {
-            log::debug!("user apps: {err:#}");
-            vec![]
-        }
     }
 }
 
 /// The errands of a thread (their cards and progress).
 #[tauri::command]
-pub fn loop_errands(state: State<'_, AppState>, thread_id: String) -> R<Vec<Errand>> {
+pub fn loop_errands(state: State<'_, AppState>, thread_id: String) -> R<Vec<PhoneTask>> {
     errands_impl(&state, thread_id)
 }
 
 /// `loop_errands` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn errands_impl(state: &AppState, thread_id: String) -> R<Vec<Errand>> {
-    errand::in_thread(&state.engine.store, &thread_id).map_err(e)
+pub fn errands_impl(state: &AppState, thread_id: String) -> R<Vec<PhoneTask>> {
+    phone_task::in_thread(&state.engine.store, &thread_id).map_err(e)
 }
 
 /// The 工作单 of a thread (what a bigger job was broken into, and how far it is).
@@ -211,20 +203,20 @@ pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String) 
 /// `loop_errand_answer` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn errand_answer_impl(state: &AppState, id: String, text: String) -> R<()> {
     let engine = state.engine.clone();
-    let x = errand::get(&engine.store, &id).map_err(e)?;
+    let x = phone_task::get(&engine.store, &id).map_err(e)?;
     loop_core::chat::add_message(&engine.store, &x.thread_id, "user", text.trim(), &Value::Null).map_err(e)?;
     deliver(engine, &x, text.trim())
 }
 
 /// Hand an answer to the errand, or (when it let the phone go) keep it and start it again.
-pub fn deliver(engine: Arc<Engine>, x: &Errand, text: &str) -> R<()> {
+pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
     if x.is_over() {
         return Err("这件事已经结束了".into());
     }
-    if errand::answer(&x.id, text) {
+    if phone_task::answer(&x.id, text) {
         return Ok(());
     }
-    errand::resume_answer(&engine.store, &x.id, text).map_err(e)?;
+    phone_task::resume_answer(&engine.store, &x.id, text).map_err(e)?;
     check_phone(&engine, &x.phone_id)?;
     drive(engine.bus.clone(), engine, x.id.clone());
     Ok(())
@@ -240,15 +232,15 @@ pub fn loop_errand_continue(state: State<'_, AppState>, id: String) -> R<()> {
 /// `loop_errand_continue` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     let engine = state.engine.clone();
-    let x = errand::get(&engine.store, &id).map_err(e)?;
+    let x = phone_task::get(&engine.store, &id).map_err(e)?;
     if x.status == "done" {
         return Err("这件事已经做完了".into());
     }
-    if errand::answer(&id, "好了") {
+    if phone_task::answer(&id, "好了") {
         return Ok(());
     }
     if x.question.is_some() && x.status != "asking" {
-        errand::resume_answer(&engine.store, &id, "好了").map_err(e)?;
+        phone_task::resume_answer(&engine.store, &id, "好了").map_err(e)?;
     }
     check_phone(&engine, &x.phone_id)?;
     drive(engine.bus.clone(), engine, id);
@@ -263,7 +255,7 @@ pub fn loop_errand_stop(state: State<'_, AppState>, id: String) -> R<()> {
 /// `loop_errand_stop` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn errand_stop_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
-    if !errand::stop(s, &id).map_err(e)? {
+    if !phone_task::stop(s, &id).map_err(e)? {
         refresh(&state.engine.bus, s, &id);
     }
     Ok(())
@@ -282,10 +274,10 @@ pub async fn loop_errand_save_skill(state: State<'_, AppState>, id: String, mess
 pub async fn errand_save_skill_impl(state: &AppState, id: String, message_id: Option<String>) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
-    let thread = errand::get(s, &id).map_err(e)?.thread_id;
-    let saving = errand::begin_saving(&id).map_err(e)?;
+    let thread = phone_task::get(s, &id).map_err(e)?.thread_id;
+    let saving = phone_task::begin_saving(&id).map_err(e)?;
     refresh(&engine.bus, s, &id);
-    let r = errand::draft_skill(s, engine.agent.as_ref(), &id).await;
+    let r = phone_task::draft_skill(s, engine.agent.as_ref(), &id).await;
     drop(saving);
     let skill = match r {
         Ok(k) => k,
@@ -299,7 +291,7 @@ pub async fn errand_save_skill_impl(state: &AppState, id: String, message_id: Op
     if let Some(m) = &message_id {
         let _ = loop_core::chat::action_set(s, m, "done", json!(true));
     }
-    let x = errand::get(s, &id).map_err(e)?;
+    let x = phone_task::get(s, &id).map_err(e)?;
     let account = loop_core::view::accounts(s).map_err(e)?.into_iter().find(|a| a.phone_id == x.phone_id);
     let text = format!("存好了：「{}」。没有在手机上试跑；第一次用的时候哪一步对不上，Loop 会看屏幕去找，实在不行会告诉你卡在哪一步。以后在对话里说一句就能再做；要定时做，交给一个账号就行。在「手机 / 账号 → 交代的事」里能看到、也能删掉它。", skill.title);
     let action = match &account {

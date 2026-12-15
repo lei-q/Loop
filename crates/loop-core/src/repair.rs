@@ -10,7 +10,7 @@
 //! Only for the user's own skills that have never run through, at most [`MAX_REPAIRS`] times.
 
 use crate::agent::{Agent, Usage};
-use crate::errand::{self, Errand};
+use crate::phone_task::{self, PhoneTask};
 use crate::runlog::record_call;
 use crate::skill::Skill;
 use crate::store::Store;
@@ -33,14 +33,14 @@ pub fn wanted(store: &Store, skill: &Skill) -> bool {
 }
 
 /// The errand a skill was saved from (none for a demonstrated one).
-fn source(store: &Store, skill_id: &str) -> Option<Errand> {
+fn source(store: &Store, skill_id: &str) -> Option<PhoneTask> {
     let id: Option<String> = store
         .conn()
         .query_row("SELECT id FROM errand WHERE skill_id=?1 ORDER BY created_at DESC LIMIT 1", params![skill_id], |r| r.get(0))
         .optional()
         .ok()
         .flatten();
-    id.and_then(|id| errand::get(store, &id).ok())
+    id.and_then(|id| phone_task::get(store, &id).ok())
 }
 
 /// `version: N` set to `v` (added after the id when missing).
@@ -101,7 +101,7 @@ pub async fn repair<A: Agent + ?Sized>(store: &Store, agent: &A, skill: &Skill, 
             record_call(store, None, Some(run_id), None, "errand_skill", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64)?;
         }
         // Same id and name as before, the next version.
-        let yaml = with_version(&errand::finish_yaml(r["yaml"].as_str().unwrap_or_default(), &skill.id, &skill.title, &goal), skill.version + 1);
+        let yaml = with_version(&phone_task::finish_yaml(r["yaml"].as_str().unwrap_or_default(), &skill.id, &skill.title, &goal), skill.version + 1);
         let fixed = match Skill::parse(&yaml) {
             Ok(k) => k,
             Err(x) => {
@@ -116,7 +116,7 @@ pub async fn repair<A: Agent + ?Sized>(store: &Store, agent: &A, skill: &Skill, 
             error = format!("params 不能改：原来是「{}」，现在写成了「{}」。按原来的写回去", names.join("、"), now.join("、"));
             continue;
         }
-        if let Err(why) = errand::check_params(&fixed, &yaml) {
+        if let Err(why) = phone_task::check_params(&fixed, &yaml) {
             previous = yaml;
             error = why;
             continue;

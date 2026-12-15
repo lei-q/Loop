@@ -239,7 +239,7 @@ pub fn learn(store: &Store, errand_id: &str, goal: &str, apps: &[String], lesson
             store,
             &NewMemory { scope: Scope::App, subject: Some(&l.app), kind: "lesson", source: "loop", status: "active", text, meta: json!({ "errand": errand_id, "goal": goal, "ok": 0, "fail": 0, "topic": topic, "aliases": aliases }), ..Default::default() },
             "loop",
-            &format!("办「{}」时学到的", crate::errand::clip_goal(goal)),
+            &format!("办「{}」时学到的", crate::phone_task::clip_goal(goal)),
         )?;
         if added.existing.is_some() {
             continue;

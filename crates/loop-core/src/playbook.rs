@@ -130,7 +130,7 @@ fn validate(f: &Front, body: &str) -> Result<()> {
     ensure!(f.keywords.iter().all(|k| k.chars().count() >= 2), "keywords 每个至少两个字");
     ensure!(body.contains(MUST_HAVE), "正文里要有「{MUST_HAVE}」一节");
     for g in &f.gates {
-        ensure!(crate::errand::COMMIT_WORDS.contains(&g.as_str()), "gates 里的「{g}」不是网关拦着的按钮：能写的有 {}", crate::errand::COMMIT_WORDS.join("、"));
+        ensure!(crate::phone_task::COMMIT_WORDS.contains(&g.as_str()), "gates 里的「{g}」不是网关拦着的按钮：能写的有 {}", crate::phone_task::COMMIT_WORDS.join("、"));
     }
     ensure!(["handwritten", "explored", "learned", "taught"].contains(&f.status.as_str()), "status 只能是 handwritten、explored、learned 或 taught");
     ensure!(f.sources.iter().all(|s| (s.starts_with("http://") || s.starts_with("https://")) && s.chars().count() <= 300), "sources 只能是 http/https 网址，每个不超过 300 字");
@@ -351,7 +351,7 @@ pub fn save_generated(dirs: &Dirs, text: &str, origin: Origin, seen: &[String]) 
     let text = text.trim().trim_start_matches("```markdown").trim_start_matches("```md").trim_start_matches("```").trim_end_matches("```");
     let (mut f, body) = split(text)?;
     // The gateway holds the buttons it knows; one the model made up would only look like a safeguard.
-    f.gates.retain(|g| crate::errand::COMMIT_WORDS.contains(&g.as_str()));
+    f.gates.retain(|g| crate::phone_task::COMMIT_WORDS.contains(&g.as_str()));
     f.status = String::from(if origin == Origin::Web { "learned" } else { "explored" });
     f.verified = false;
     f.keywords.retain(|k| k.chars().count() >= 2);

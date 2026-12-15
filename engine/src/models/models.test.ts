@@ -14,6 +14,7 @@ import type { ClientResult, ModelClient, ModelRequest } from "./client.ts";
 import { ModelConfigError, parseModelsConfig, type ModelsConfig } from "./config.ts";
 import { ModelPlanner, parseDecision, targetFor, toStep, type Decision } from "./planner.ts";
 import { ModelRouter } from "./router.ts";
+import { piClient } from "./pi-client.ts";
 import { ModelJudge } from "./judge.ts";
 
 const KEY = "sk-secret-123456";
@@ -50,6 +51,8 @@ describe("模型配置", () => {
   test("合法配置：去掉地址末尾斜杠，未配置项取默认值", () => {
     const c = parseModelsConfig(rawConfig());
     assert.equal(c.endpoints["main"]!.baseUrl, "https://example.com/v1");
+    assert.equal(c.endpoints["main"]!.protocol, "openai");
+    assert.equal(c.endpoints["main"]!.auth, "bearer");
     assert.equal(c.roles.default!.vision, false);
     assert.equal(c.roles.default!.maxTokens, 1024);
   });
@@ -58,6 +61,13 @@ describe("模型配置", () => {
     const { normalizeBaseUrl } = await import("./config.ts");
     assert.equal(normalizeBaseUrl("https://api.x.com//v1/chat/completions"), "https://api.x.com/v1");
     assert.equal(normalizeBaseUrl("https://api.x.com/v1/"), "https://api.x.com/v1");
+  });
+
+  test("拒绝未知协议、鉴权和非法来源标记，不回显密钥", () => {
+    for (const bad of [{ protocol: KEY }, { auth: KEY }, { appId: 1 }, { appId: " " }, { appId: "a\nb" }]) {
+      const main = { baseUrl: "http://127.0.0.1:9", apiKey: KEY, ...bad };
+      assert.throws(() => parseModelsConfig(rawConfig({ endpoints: { main } })), (e) => e instanceof ModelConfigError && !e.message.includes(KEY));
+    }
   });
 
   test("必须明确填写数据外发同意", () => {
@@ -75,6 +85,53 @@ describe("模型配置", () => {
       assert.ok(!e.message.includes(KEY));
     }
   });
+});
+
+describe("pi-ai 本地假端点", () => {
+  const anthropic = [
+    { type: "message_start", message: { id: "test", usage: { input_tokens: 1000, output_tokens: 0 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 100 } },
+    { type: "message_stop" },
+  ].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+  const openai = `data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 } })}\n\ndata: [DONE]\n\n`;
+
+  for (const c of [
+    { name: "旧文件", endpoint: {}, suffix: "/v1/chat/completions/", path: "/v1/chat/completions", bearer: true, screenshots: true },
+    { name: "OpenAI 自定义鉴权", endpoint: { protocol: "openai", auth: "x-api-key", appId: "loop" }, suffix: "/v1/", path: "/v1/chat/completions", bearer: false, screenshots: false },
+    { name: "Anthropic 默认鉴权", endpoint: { protocol: "anthropic" }, suffix: "/v1/", path: "/v1/messages", bearer: false, screenshots: true },
+    { name: "Anthropic 代理", endpoint: { protocol: "anthropic", auth: "bearer", appId: "loop" }, suffix: "//v1/messages/", path: "/v1/messages", bearer: true, screenshots: false },
+  ]) {
+    test(`${c.name}：路径、鉴权、截图同意和美元单价`, async (t) => {
+      const base = "http://127.0.0.1:9/proxy";
+      const requests: Request[] = [];
+      t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(new Request(input, init));
+        return new Response(c.endpoint.protocol === "anthropic" ? anthropic : openai, { headers: { "Content-Type": "text/event-stream" } });
+      });
+      const cfg = parseModelsConfig(rawConfig({
+        endpoints: { main: { baseUrl: base + c.suffix, apiKey: "local-test", ...c.endpoint } },
+        roles: { default: { endpoint: "main", model: "vl", vision: true, price: { input: 1, output: 2 } } },
+        consent: { screenshots: c.screenshots, uiTree: false, acknowledgedAt: "2026-12-14" },
+      }));
+      const result = await new ModelRouter(cfg, piClient).call("execution_decision", {
+        system: "test", parts: [{ type: "text", text: "hi" }, { type: "image", data: new Uint8Array([1, 2, 3]), mimeType: "image/png" }],
+      });
+      assert.equal(requests.length, 1);
+      const req = requests[0]!;
+      assert.equal(new URL(req.url).pathname, `/proxy${c.path}`);
+      assert.equal(req.headers.get("authorization"), c.bearer ? "Bearer local-test" : null);
+      assert.equal(req.headers.get("x-api-key"), c.bearer ? null : "local-test");
+      assert.equal(req.headers.get("X-OneCloud-App"), c.endpoint.appId ?? null);
+      assert.equal((await req.text()).includes("AQID"), c.screenshots);
+      assert.equal(result.error, null);
+      assert.equal(result.text, "ok");
+      assert.deepEqual(result.tokens, { input: 1000, output: 100 });
+      assert.ok(Math.abs(result.cost - 0.0012) < 1e-12);
+    });
+  }
 });
 
 describe("角色路由", () => {
@@ -154,10 +211,41 @@ describe("模型输出解析", () => {
     assert.deepEqual(step.action.target, { bounds: [360, 403, 360, 403], label: "超市便利" });
     const noLabel = parseDecision('{"action":"tap","point":[500,250],"reason":"r"}');
     assert.match(toStep(noLabel as Decision, obs, [], view) as string, /label/);
-    // 有元素列表时仍然只能按编号点
+    // 有元素列表、但坐标没落到任何列出的控件上：控件树漏了截图里的东西，仍按坐标点（带 label 交守卫审查）
     const el: ScreenElement = { text: "搜索", desc: "", clickable: true, editable: false, focused: false, bounds: [0, 0, 10, 10] };
-    assert.match(toStep(d, { ...obs, elements: [el] }, [el], view) as string, /element/);
+    const miss = toStep(d, { ...obs, elements: [el] }, [el], view);
+    assert.ok(typeof miss !== "string" && miss.kind === "act");
+    assert.deepEqual(miss.action.args, { x: 360, y: 403 });
+    // 没写 label 的坐标点击仍要补 label
+    assert.match(toStep(noLabel as Decision, { ...obs, elements: [el] }, [el], view) as string, /label/);
     assert.match(parseDecision('{"action":"tap","point":[1200,5],"label":"x"}') as string, /point/);
+  });
+
+  test("按截图坐标点到了真实控件：落到哪个元素就点哪个，不强迫模型改报编号（真机 dy.profile 第二轮卡在搜索页）", () => {
+    // 模型看着截图点账号入口（千分比坐标），控件树里确有这个账号行；旧逻辑只会反复要编号，始终点不进主页。
+    const obs = { package: "com.ss.android.ugc.aweme", activity: "SearchResultActivity", fingerprint: null, texts: ["人民日报"], inputFocused: false, composerText: null, pageKind: null, screen: { width: 1440, height: 2560 } } as Observation;
+    const account: ScreenElement = { text: "人民日报", desc: "人民日报，按钮", clickable: true, editable: false, focused: false, bounds: [24, 342, 720, 450] };
+    const searchBox: ScreenElement = { text: "人民日报", desc: "", clickable: false, editable: true, focused: false, bounds: [24, 72, 1200, 204] };
+    const elements = [searchBox, account];
+    // 账号行中心 (372,396) → 千分比约 (258,155)
+    const d = parseDecision('{"action":"tap","point":[258,155],"label":"人民日报账号","reason":"打开主页"}');
+    assert.ok(typeof d !== "string");
+    const step = toStep(d, obs, elements, {} as PlannerView);
+    assert.ok(typeof step !== "string" && step.kind === "act", `应生成点击动作，实际：${JSON.stringify(step)}`);
+    assert.equal(step.action.primitive, "act.tap");
+    // 「人民日报」在搜索框和账号行各出现一次，文字不唯一，按唯一的描述定位（与真实轨迹最终用的目标一致）
+    assert.deepEqual(step.action.target, { content_desc: "人民日报，按钮", bounds: [24, 342, 720, 450] });
+    // 坐标落到禁用元素：不点
+    const disabled = toStep(d, obs, [{ ...account, enabled: false }], {} as PlannerView);
+    assert.equal(typeof disabled, "string");
+    // 坐标没落到任何列出的控件（账号卡片常不进元素列表）：按坐标点，不再反复要编号
+    const miss = parseDecision('{"action":"tap","point":[500,900],"label":"空白","reason":"r"}');
+    const missStep = toStep(miss as Decision, obs, elements, {} as PlannerView);
+    assert.ok(typeof missStep !== "string" && missStep.kind === "act");
+    assert.deepEqual(missStep.action.args, { x: 720, y: 2304 });
+    // 没写 label 才驳回
+    const noLabel = parseDecision('{"action":"tap","point":[500,900],"reason":"r"}');
+    assert.match(toStep(noLabel as Decision, obs, elements, {} as PlannerView) as string, /label/);
   });
 
   test("禁用的保存按钮不生成动作；可用或状态未知时保留原行为", () => {
@@ -249,7 +337,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function run(phone: Phone, client: FakeClient, task: TaskSpec) {
+function run(phone: Phone, client: FakeClient, task: TaskSpec, human?: import("../execution/loop.ts").LoopDeps["human"]) {
   const writer = new TrajectoryWriter({ root, fsync: false });
   return runTask(
     {
@@ -264,6 +352,7 @@ function run(phone: Phone, client: FakeClient, task: TaskSpec) {
       newId: () => "pa-1",
       autonomy: null,
       socialQuotaRemaining: 0,
+      human,
     },
     task,
   );
@@ -277,6 +366,185 @@ const searchTask = (runId: string, plannerMayAccept = false): TaskSpec => ({
   mode: "learning",
   taskText: "搜索露营",
   subgoals: [{ id: "type", description: "在搜索框输入露营", acceptanceRules: ["输入框内容为露营"], accept: (o) => o.composerText === "露营", plannerMayAccept }],
+});
+
+import { criteriaFor } from "../execution/completion-criteria.ts";
+import { Perception } from "../device/perception.ts";
+
+function rankedTask(text: string): TaskSpec {
+  const c = criteriaFor(text);
+  return { ...searchTask("ranked"), taskText: text, subgoals: [{ id: "task", description: text, acceptanceRules: c.rules, accept: () => false, plannerMayAccept: true, checkClaim: c.check }] };
+}
+
+function rankedPhone(screens: string[], pkg = "com.ss.android.ugc.aweme"): Phone {
+  const phone = new Phone();
+  const perception = new Perception();
+  phone.observe = async () => perception.observe({
+    pkg, activity: "results", screen: phone.screen, png: new Uint8Array([137, 80, 78, 71]),
+    treeXml: `<hierarchy><node bounds="[0,0][1080,2400]">${screens[Math.min(phone.swipes.length, screens.length - 1)]}</node></hierarchy>`,
+  });
+  return phone;
+}
+
+const tabs = '<node text="综合"/><node text="露营" bounds="[100,10][900,120]"/>';
+const card = (title: string, x: number, author = "", likes = "") =>
+  `<node clickable="true" bounds="[${x},400][${x + 510},1300]"><node resource-id="app:id/desc" text="${title}"/>` +
+  (author ? `<node resource-id="app:id/--" text="${author}"/>` : "") +
+  (likes ? `<node content-desc="未点赞，喜欢${likes}，按钮"/>` : "") + "</node>";
+
+test("双列搜索：按首见位置保留同名不同作者，跨屏补齐边缘卡片，拒绝用后续结果替换首条", async () => {
+  const task = rankedTask("搜「露营」，把靠前 3 个视频的标题、作者、点赞数整理给我");
+  const phone = rankedPhone([
+    tabs + card("山顶", 550, "乙") + card("山顶", 10, "甲", "1万"),
+    tabs + card("山顶", 10, "乙", "12") + card("湖边", 550, "丙", "0"),
+  ]);
+  const client = new FakeClient(['{"action":"swipe","direction":"up"}', '{"action":"done","reason":"山顶、湖边等"}']);
+  const result = await run(phone, client, task);
+  assert.equal(result.claims[0]?.evidence, "1. 山顶｜甲｜1万\n2. 山顶｜乙｜12\n3. 湖边｜丙｜0");
+  assert.equal(client.requests.length, 2);
+  assert.match(JSON.stringify(client.requests[1]!.parts), /山顶.*甲.*1万/);
+});
+
+test("直接逐行交付前三条主评论，不把楼中楼当主评论，也不继续刷走视频", async () => {
+  const comment = (name: string, body: string, left = 0) =>
+    `<node bounds="[${left},500][1080,750]" content-desc="${name},${body},昨天, · 城市,回复 按钮,"><node><node resource-id="app:id/title" text="${name}"/></node></node>`;
+  const phone = rankedPhone([comment("甲", "一,二") + comment("路人", "回复", 160) + comment("乙", "好") + comment("丙", "好")]);
+  const result = await run(phone, new FakeClient(['{"action":"swipe","direction":"up"}']), rankedTask("打开抖音第一个视频，读前三条评论"));
+  assert.equal(result.claims[0]?.evidence, "1. 甲：一,二\n2. 乙：好\n3. 丙：好");
+  assert.equal(phone.swipes.length, 0);
+});
+
+test("小红书：只从当屏卡片补截图字段，跨屏保留零赞，不接受给已滑走的卡片改值", async () => {
+  const note = (title: string) => `<node clickable="true" bounds="[10,400][520,1300]"><node text="${title}" bounds="[16,1110][514,1200]"/></node>`;
+  const phone = rankedPhone([tabs + note("山谷"), tabs + note("大海")], APP);
+  const client = new FakeClient([
+    '{"action":"swipe","direction":"up","rows":[{"index":1,"author":"甲","likes":"0"},{"index":2,"author":"串行","likes":"999"}]}',
+    '{"action":"done","rows":[{"index":1,"author":"改写","likes":"8"},{"index":2,"author":"乙","likes":"1.5万"}]}',
+  ]);
+  const result = await run(phone, client, rankedTask("搜「露营」，把前两篇笔记的标题、作者、点赞数整理给我"));
+  assert.equal(result.claims[0]?.evidence, "1. 山谷｜甲｜0\n2. 大海｜乙｜1.5万");
+  assert.match(JSON.stringify(client.requests[1]!.parts), /山谷｜甲｜0/);
+});
+
+test("首条缺字段时拒绝后续结果凑数；反复滑动不同画面、清单无新增时停止", async () => {
+  const phone = rankedPhone(Array.from({ length: 12 }, (_, i) => tabs + card("未读全", 10, "甲") + card(`后续${i}`, 550, "乙", "9")));
+  const client = new FakeClient([
+    JSON.stringify({ action: "done", reason: "1. 后续0｜乙｜9\n2. 其他｜丙｜10" }),
+    ...Array(12).fill('{"action":"swipe","direction":"up"}'),
+  ]);
+  const r = await run(phone, client, rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我"));
+  assert.equal(r.outcome, "fail");
+  assert.equal(r.claims.length, 0);
+  assert.ok(phone.swipes.length > 0 && phone.swipes.length <= 3);
+  assert.match(r.reason, /清单无新增/);
+});
+
+test("等待搜索结果刷新时不能把两版首屏拼在一起", async () => {
+  const phone = rankedPhone([]);
+  const frames = [tabs + card("旧卡片", 10, "甲", "1"), tabs + card("新卡片", 10, "乙", "2") + card("第三张", 550, "丙", "3")];
+  phone.observe = async () => rankedPhone([frames[phone.executed.length ? 1 : 0]!]).observe();
+  const client = new FakeClient(['{"action":"wait"}', '{"action":"done"}']);
+  const r = await run(phone, client, rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我"));
+  assert.equal(r.claims[0]?.evidence, "1. 新卡片｜乙｜2\n2. 第三张｜丙｜3");
+});
+
+test("旧搜索结果不能靠格式正确的清单报成功", async () => {
+  const phone = rankedPhone([tabs.replace("露营", "旧搜索") + card("山顶", 10, "甲", "1") + card("湖边", 550, "乙", "2")]);
+  const client = new FakeClient([JSON.stringify({ action: "done", reason: "1. 山顶｜甲｜1\n2. 湖边｜乙｜2" })]);
+  const r = await run(phone, client, rankedTask("搜「露营」，把前两个视频的标题、作者、点赞数整理给我"));
+  assert.equal(r.claims.length, 0);
+});
+
+test("人工示范后的单行自报也必须经过清单验收", async () => {
+  const { TerminalHumanChannel } = await import("../execution/terminal-human.ts");
+  const { PassThrough } = await import("node:stream");
+  const input = new PassThrough();
+  const human = new TerminalHumanChannel({ input, output: new PassThrough(), pollMs: 1000 });
+  const notify = human.notify.bind(human);
+  human.notify = async (request) => {
+    const ticket = await notify(request);
+    setTimeout(() => input.write("\n"), 5);
+    return ticket;
+  };
+  const task = rankedTask("读前三条评论");
+  task.subgoals[0]!.maxAttempts = 0;
+  const result = await run(new Phone(), new FakeClient(['{"action":"done","reason":"一条"}']), task, human);
+  assert.equal(result.claims.length, 0);
+});
+
+test("取景控件组合在缺失 Activity 时也须隐去；只有扫一扫入口的普通页面不受影响", () => {
+  const pc = new Perception();
+  const screen = (extra: string, pkg = APP) => pc.observe({
+    pkg, activity: null, screen: null, png: new Uint8Array([1]),
+    treeXml: `<hierarchy><node text="扫一扫"/><node text="测试文字"/>${extra}</hierarchy>`,
+  });
+  assert.ok(screen("").texts.includes("测试文字"));
+  for (const obs of [screen('<node text="打开手电筒"/>'), screen("", "com.android.camera2")]) {
+    assert.deepEqual(obs.texts, []);
+    assert.ok(!obs.raw?.treeXml && !obs.raw?.png && !obs.elements?.length);
+  }
+});
+
+function searchBar(clear = false): Observation {
+  return new Perception().observe({
+    pkg: "com.ss.android.ugc.aweme", activity: ".search.SearchResultActivity", screen: null, png: null,
+    treeXml: `<hierarchy><node bounds="[0,0][1440,2560]">
+      <node content-desc="返回" clickable="true" bounds="[48,108][120,180]"/>
+      <node class="android.widget.EditText" focused="true" clickable="true" bounds="[132,84][1102,204]"/>
+      <node clickable="true" ${clear ? 'content-desc="清空"' : ''} bounds="[1102,72][1222,216]"/>
+      <node text="搜索" bounds="[1224,72][1392,216]"/>
+    </node></hierarchy>`,
+  });
+}
+
+test("抖音搜索框右侧空白按钮不是清除：编号、坐标和仅截图决策都要拒绝，保留真实清空和搜索", () => {
+  const obs = searchBar();
+  const tap = (o: Observation, d: Partial<Decision>, elements = o.elements!) =>
+    toStep({ action: "tap", observe: "", reason: "", ...d }, o, elements, {} as PlannerView);
+  const point: [number, number] = [807, 56];
+  assert.match(tap(obs, { element: 2 }) as string, /扫码/);
+  assert.match(tap(obs, { point, label: "清除" }) as string, /扫码/);
+  assert.match(tap(obs, { point, label: "搜索框" }, []) as string, /扫码/);
+  // 无标签按钮比输入框高，边缘点击也落在同一个入口。
+  assert.match(tap(obs, { point: [807, 30], label: "清空" }, []) as string, /扫码/);
+  for (const step of [tap(obs, { element: 1 }), tap(obs, { element: 3 }), tap(searchBar(true), { element: 2 })]) {
+    assert.ok(typeof step !== "string" && step.kind === "act" && step.action.primitive === "act.tap");
+  }
+});
+
+test("切回搜索页但控件仍在取景：动作后立即停止，过渡帧不写入图片和控件树", async () => {
+  const phone = new Phone();
+  const home = await phone.observe();
+  const transition = new Perception().observe({
+    pkg: APP, activity: ".search.activity.SearchResultActivity", screen: null, png: new Uint8Array([1]),
+    treeXml: '<hierarchy><node text="扫一扫"/><node text="拍照"/></hierarchy>',
+  });
+  phone.observe = async () => phone.executed.length ? transition : home;
+  const client = new FakeClient(['{"action":"tap","element":0}']);
+  const result = await run(phone, client, searchTask("transition", true));
+  assert.equal(result.reason, "capture_screen_blocked");
+  assert.equal(client.requests.length, 1);
+  const events = readRun(root, ACC, "transition").events;
+  const last = events.filter((e) => e.type === "ObservationTaken").at(-1);
+  assert.ok(last && !last.payload.screen_visible && last.payload.tree === null && last.payload.frame === null);
+  assert.equal(events.filter((e) => e.type === "ActionExecuted").length, 1);
+});
+
+test("误入扫码页：不请求模型、不派发动作、不把图片或文字留给后续复核", async () => {
+  const phone = new Phone();
+  const screen = await phone.observe();
+  phone.observe = async () => ({ ...screen, activity: "com.ss.android.ugc.aweme.scan.ScanNewActivity", texts: ["扫一扫", "敏感画面"] });
+  const client = new FakeClient(['{"action":"done","reason":"不该收到请求"}']);
+  const result = await run(phone, client, searchTask("scan", true));
+  assert.equal(client.requests.length, 0);
+  assert.equal(result.outcome, "fail");
+  assert.deepEqual(phone.executed, []);
+  const events = readRun(root, ACC, "scan").events;
+  assert.ok(events.some((e) => e.type === "RunFinished"));
+  for (const e of events) if (e.type === "ObservationTaken") {
+    assert.equal(e.payload.frame, null);
+    assert.equal(e.payload.tree, null);
+  }
 });
 
 describe("模型规划方接入运行循环", () => {
@@ -877,6 +1145,29 @@ describe("裁判看过程画面（P1-1）", () => {
     parseModelsConfig(rawConfig({ consent: { screenshots: true, uiTree, acknowledgedAt: "2026-12-07" }, roles: { default: { endpoint: "main", model: "cheap" }, judging: { endpoint: "main", model: "vl", vision: true } } }));
   const blobs = (ref: { kind: string }) => (ref.kind === "png" ? new Uint8Array([1, 2, 3]) : new TextEncoder().encode('<hierarchy><node text="深色模式" bounds="[0,0][10,10]" /><node text="跟随系统" bounds="[0,10][10,20]" /></hierarchy>'));
 
+  test("历史轨迹中间曾出现扫码页：裁判和失败归因均不读图、不外发", async () => {
+    const client = new FakeClient(['{"verdict":"pass","reason":"不应调用"}']);
+    const modelRouter = new ModelRouter(cfgWith(true), () => client);
+    const events = [started, obs(1, ".scan.ScanNewActivity", "fp", "png", "tree"), obs(2, "A", "end", "last", "lastXml")];
+    let reads = 0;
+    const read = () => { reads++; return null; };
+    const result = await new ModelJudge(modelRouter).review("r", events, read);
+    const { ModelFailureReviewer } = await import("./failure-reviewer.ts");
+    const review = await new ModelFailureReviewer(modelRouter, () => read).review("r", events);
+    assert.equal(client.requests.length, 0);
+    assert.equal(reads, 0);
+    assert.ok(result.unavailable && "unavailable" in review);
+  });
+
+  test("仅授权截图时，裁判摘要不能把控件树整理的跨屏清单作为文字外发", async () => {
+    const client = new FakeClient(['{"verdict":"uncertain","reason":"证据不足"}']);
+    const judge = new ModelJudge(new ModelRouter(cfgWith(false), () => client));
+    const sub = { type: "SubgoalStarted", payload: { subgoal_id: "task", description: "整理视频", acceptance_rules: [] } } as never;
+    const claim = { type: "SubgoalAccepted", payload: { subgoal_id: "task", rule_results: { planner_claimed: true, ranked_tree: true }, claim: "仅控件树可见的标题" } } as never;
+    await judge.review("r", [started, sub, obs(1, "A", "fp", "png", "xml"), claim], blobs as never);
+    assert.doesNotMatch(JSON.stringify(client.requests[0]!.parts), /仅控件树可见的标题/);
+  });
+
   test("同一页面只留最后一张；过程画面单独标注，最后一幅另起", async () => {
     const client = new FakeClient(['{"verdict":"pass","reason":"对上了"}']);
     const judge = new ModelJudge(new ModelRouter(cfgWith(true), () => client));
@@ -1040,5 +1331,70 @@ describe("输出截断重试（P1-8）", () => {
     const r = await router(client).call("execution_decision", { system: "", parts: [] });
     assert.equal(client.requests.length, 1);
     assert.equal(r.timedOut, true);
+  });
+});
+
+describe("重试继承时间预算（真机 dy.browse_nolike 第二轮刷了约两倍时长）", () => {
+  const view = (extra: Partial<PlannerView>): PlannerView =>
+    ({
+      task: { runId: "r", taskText: "在抖音刷两分钟推荐视频，最后总结类别" },
+      subgoal: { id: "task", description: "刷两分钟推荐视频", acceptanceRules: [], accept: () => false },
+      attempt: 1,
+      mode: "learning",
+      observation: { package: "com.ss.android.ugc.aweme", activity: null, fingerprint: "f", texts: [], inputFocused: false, composerText: null, pageKind: null, elements: [] },
+      lastDecision: null,
+      pendingAction: null,
+      feedback: null,
+      lastExecution: null,
+      elapsedMs: 0,
+      recordModelCall: () => {},
+      ...extra,
+    }) as unknown as PlannerView;
+  const prompt = async (v: PlannerView) => {
+    const client = new FakeClient(['{"action":"wait","reason":"r"}']);
+    await new ModelPlanner({ router: router(client) }).next(v);
+    return (client.requests[0]!.parts[0] as { text: string }).text;
+  };
+
+  test("把本次运行已用时告诉模型，重试时提醒限时任务达到时长就收尾", async () => {
+    const p = await prompt(view({ attempt: 2, elapsedMs: 124000 }));
+    assert.match(p, /124 秒/);
+    assert.match(p, /第 2 次尝试/);
+    assert.match(p, /限时|时长|收尾/);
+  });
+
+  test("重试带着上一次尝试的动作记忆，不是从零开始", async () => {
+    const client = new FakeClient(['{"action":"swipe","direction":"up","reason":"刷推荐"}', '{"action":"wait","reason":"r"}']);
+    const planner = new ModelPlanner({ router: router(client) });
+    await planner.next(view({ attempt: 1, elapsedMs: 60000 }));
+    await planner.next(view({ attempt: 2, elapsedMs: 124000 }));
+    const second = (client.requests[1]!.parts[0] as { text: string }).text;
+    assert.match(second, /swipe/);
+    assert.match(second, /刷推荐/);
+  });
+});
+
+describe("输出截断：半截 JSON 也要判为截断并翻倍重试（真机 xhs.list_notes 31 次调用空耗）", () => {
+  const sse = (content: string, finish: string, out: number) =>
+    `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: finish }], usage: { prompt_tokens: 1000, completion_tokens: out, total_tokens: 1000 + out } })}\n\ndata: [DONE]\n\n`;
+  test("stopReason=length 但已有半截 JSON：判为截断、翻倍 maxTokens 重试，不当成正常输出", async (t) => {
+    const bodies: string[] = [];
+    t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      // 第一次：长 observe 把额度用完，JSON 被截断在半路；第二次（翻倍额度）：完整 JSON
+      return new Response(bodies.length === 1 ? sse('{"observe":"x","action":"swipe","directio', "length", 4096) : sse('{"action":"wait","reason":"r"}', "stop", 50), { headers: { "Content-Type": "text/event-stream" } });
+    });
+    const cfg = parseModelsConfig(rawConfig({
+      endpoints: { main: { baseUrl: "http://127.0.0.1:9/v1/", apiKey: "k" } },
+      roles: { default: { endpoint: "main", model: "m", maxTokens: 1024 } },
+      consent: { screenshots: false, uiTree: false, acknowledgedAt: "2026-12-14" },
+    }));
+    const r = await new ModelRouter(cfg, piClient).call("execution_decision", { system: "s", parts: [{ type: "text", text: "hi" }] });
+    assert.equal(bodies.length, 2, "应翻倍重试一次");
+    assert.equal(r.retried, true);
+    assert.equal(r.ok, true);
+    assert.equal(r.text, '{"action":"wait","reason":"r"}');
+    const cap = (b: string) => JSON.parse(b).max_completion_tokens ?? JSON.parse(b).max_tokens;
+    assert.ok(cap(bodies[1]!) > cap(bodies[0]!), "重试额度应翻倍");
   });
 });

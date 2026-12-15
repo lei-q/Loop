@@ -94,7 +94,7 @@ macro_rules! cmd {
 }
 
 use crate::{account_cmds, ext_cmds, memory_cmds, settings_cmds, teach_cmds};
-use crate::errand_cmds as errand;
+use crate::phone_task_cmds as phone_task;
 use crate::loop_cmds as c;
 
 static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
@@ -124,13 +124,13 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         // ---- 对话 and 交代的事 (needs the event bus) ----
         cmd!("loop_chat", Allow, |h, a { thread_id: String, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking).await),
         cmd!("loop_chat_inflight", Allow, |h, a { thread_id: String }| c::chat_inflight_impl(&h, a.thread_id)),
-        cmd!("loop_errands", Allow, |h, a { thread_id: String }| errand::errands_impl(&h, a.thread_id)),
-        cmd!("loop_thread_plan", Allow, |h, a { thread_id: String }| errand::thread_plan_impl(&h, a.thread_id)),
-        cmd!("loop_errand_start", Allow, |h, a { message_id: String }| errand::errand_start_impl(&h, a.message_id)),
-        cmd!("loop_errand_answer", Allow, |h, a { id: String, text: String }| errand::errand_answer_impl(&h, a.id, a.text)),
-        cmd!("loop_errand_continue", Allow, |h, a { id: String }| errand::errand_continue_impl(&h, a.id)),
-        cmd!("loop_errand_stop", Allow, |h, a { id: String }| errand::errand_stop_impl(&h, a.id)),
-        cmd!("loop_errand_save_skill", Allow, |h, a { id: String, message_id: Option<String> }| errand::errand_save_skill_impl(&h, a.id, a.message_id).await),
+        cmd!("loop_errands", Allow, |h, a { thread_id: String }| phone_task::errands_impl(&h, a.thread_id)),
+        cmd!("loop_thread_plan", Allow, |h, a { thread_id: String }| phone_task::thread_plan_impl(&h, a.thread_id)),
+        cmd!("loop_errand_start", Allow, |h, a { message_id: String }| phone_task::errand_start_impl(&h, a.message_id)),
+        cmd!("loop_errand_answer", Allow, |h, a { id: String, text: String }| phone_task::errand_answer_impl(&h, a.id, a.text)),
+        cmd!("loop_errand_continue", Allow, |h, a { id: String }| phone_task::errand_continue_impl(&h, a.id)),
+        cmd!("loop_errand_stop", Allow, |h, a { id: String }| phone_task::errand_stop_impl(&h, a.id)),
+        cmd!("loop_errand_save_skill", Allow, |h, a { id: String, message_id: Option<String> }| phone_task::errand_save_skill_impl(&h, a.id, a.message_id).await),
         // Answering a tool's approval card: 「始终允许」 is saved for good, so a phone confirms first.
         cmd!("loop_ext_approve", Confirm, |h, a { id: String, decision: String }| ext_cmds::ext_approve_impl(&h, a.id, a.decision)),
         // ---- memory_cmds ----

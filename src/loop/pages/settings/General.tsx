@@ -1,22 +1,41 @@
 import { useEffect, useState } from "react";
-import { CapView, loop, SettingsView } from "../../api";
+import { CapView, loop, PhoneEngineSettingsView, SettingsView } from "../../api";
 import { ModelSheet } from "../../ui/ModelSheet";
 import { getTransport, tauriTransport } from "../../transport";
 import { PhoneEngineCard } from "./PhoneEngineCard";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
-/** 模型: which model does what, the chat engine, and the model process. Saved in ~/.loop/settings.json. */
+const primary = ["chat", "phone", "reply", "caption"] as const;
+const labels = { chat: "对话与规划", phone: "手机操作", reply: "写回复", caption: "写文案" };
+
 export function General({ ctx }: { ctx: Ctx }) {
-  const [u, setU] = useState<any>(null);
-  const load = () => loop.usage().then(setU).catch((e) => ctx.toast(String(e), true));
-  useEffect(() => { load(); }, []);
-  const [st, setSt] = useState<SettingsView | null>(null);
-  useEffect(() => { loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true)); }, []);
   const desktop = getTransport() === tauriTransport;
+  const [st, setSt] = useState<SettingsView | null>(null);
+  const [engine, setEngine] = useState<PhoneEngineSettingsView | null>(null);
+  const [engineError, setEngineError] = useState("");
+  const [running, setRunning] = useState(false);
   const [edit, setEdit] = useState<CapView | null>(null);
   const [testing, setTesting] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [vision, setVision] = useState<{ ok: boolean; text: string } | null>(null);
+  const load = () => loop.usage().then((u) => setRunning(u.agentRunning)).catch((e) => ctx.toast(String(e), true));
+  useEffect(() => {
+    loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true));
+    if (desktop) load();
+  }, [desktop]);
+
+  // 其他能力也能修改共用的供应商地址，保存后要重新检查手机授权。
+  useEffect(() => {
+    if (!desktop || !st) return;
+    let current = true;
+    setEngine(null);
+    setEngineError("");
+    loop.phoneEngineSettings().then((v) => { if (current) setEngine(v); })
+      .catch((e) => { if (current) setEngineError(String(e)); });
+    return () => { current = false; };
+  }, [desktop, st?.providers]);
+
   const testVision = async () => {
     setTesting(true);
     setVision(null);
@@ -35,68 +54,104 @@ export function General({ ctx }: { ctx: Ctx }) {
       setTesting(false);
     }
   };
+
+  async function resetLocate() {
+    setResetting(true);
+    try {
+      setSt(await loop.resetLocate());
+      setVision(null);
+      ctx.toast("看屏幕已恢复跟随手机操作模型");
+    } catch (e) { ctx.toast(String(e), true); }
+    finally { setResetting(false); }
+  }
+
+  const fromFile = engine?.enabled && engine.source === "file";
+  function modelRow(id: CapView["id"]) {
+    const phone = id === "phone";
+    if (!desktop && (phone || id === "locate")) return null;
+    const entry = st?.caps.find((c) => c.id === id);
+    if (!entry || !st) return null;
+    const cap = id === "locate" ? entry : { ...entry, label: labels[id] };
+    const r = cap.route;
+    const p = r && st.providers[r.provider];
+    const disabled = (phone && !engine) || resetting || (testing && id === "locate");
+    const status = !phone ? (cap.configured ? "已配置" : p?.keySet === false || !p ? "缺 Key" : "未配置")
+      : !engine ? (engineError ? "读取失败" : "读取中…") : engine.error ? "待修复"
+      : !engine.enabled ? "兼容路径" : fromFile ? "JSON 优先" : "已启用";
+    return (
+      <div key={id} className="cap" onClick={() => { if (!disabled) setEdit(cap); }}>
+        <div><div className="t">{cap.label}</div><div className="d">{cap.hint}</div></div>
+        <div className="m">
+          {phone && fromFile ? <><div>使用路由 JSON</div><div className="d mono">{engine.routesPath}</div></> : <>
+            <div><span>{p?.name || r?.provider || "—"}</span> · <span className="mono">{r?.model || "没选模型"}</span></div>
+            {r && <div className="d mono">{r.protocol} · json {r.json} · ¥{r.price.input} / ¥{r.price.output} 每百万</div>}
+          </>}
+        </div>
+        <span className={!phone ? (cap.configured ? "up" : "down") : engineError || engine?.error ? "down" : engine?.enabled ? "up" : "dim"}>{status}</span>
+        <button className="btn sm" disabled={disabled} onClick={(e) => { e.stopPropagation(); setEdit(cap); }}>编辑</button>
+      </div>
+    );
+  }
+
   return (
     <>
       <SectionHead title="模型" sub="哪件事交给哪个模型，改完下一次调用就生效" />
       <div className="card set-card">
         <h4 className="h4">用哪个模型</h4>
-        <div className="caps">
-          {st?.caps.map((c) => {
-            const r = c.route;
-            const p = r ? st.providers[r.provider] : undefined;
-            return (
-              <div key={c.id} className="cap" onClick={() => setEdit(c)}>
-                <div><div className="t">{c.label}</div><div className="d">{desktop && c.id === "explore" ? "原手机引擎用它办事、探索新流程。实验引擎的模型在下方单独设置。" : c.hint}</div></div>
-                <div className="m">
-                  <div><span>{p?.name || r?.provider || "—"}</span> · <span className="mono">{r?.model || "没选模型"}</span></div>
-                  <div className="d mono">{r ? `${r.protocol} · json ${r.json} · ¥${r.price.input} / ¥${r.price.output} 每百万` : ""}</div>
-                </div>
-                <span className={c.configured ? "up" : "down"}>{c.configured ? "已配置" : p?.keySet === false || !p ? "缺 Key" : "未配置"}</span>
-                <div className="row2" style={{ gap: 6, justifyContent: "flex-end" }}>
-                  {c.id === "locate" && (
-                    <button className="btn sm gh" disabled={testing} title="用一张示例屏幕让模型找「我」，看它能不能用"
-                      onClick={(e) => { e.stopPropagation(); testVision(); }}>{testing ? "测试中…" : "测试"}</button>
-                  )}
-                  <button className="btn sm" onClick={(e) => { e.stopPropagation(); setEdit(c); }}>编辑</button>
-                </div>
-              </div>
-            );
-          })}
-          {!st && <div className="dim">读取中…</div>}
-        </div>
-        {vision && <div className={`vision-test ${vision.ok ? "up" : "down"}`}>{vision.text}</div>}
-        <div className="row2" style={{ marginTop: 10, fontSize: 12 }}>
-          <span className="dim">对话引擎</span>
-          <span className="seg seg-sm">
-            {([["pi", "pi（推荐）"], ["ai-sdk", "旧版"]] as const).map(([k, l]) => (
-              <button key={k} className={(st?.harness ?? "pi") === k ? "on" : ""} onClick={async () => {
-                try { setSt(await loop.setHarness(k)); ctx.toast(k === "pi" ? "对话改用 pi：边写边显示，技能会自己拿来用" : "对话改回旧版引擎"); } catch (e) { ctx.toast(String(e), true); }
-              }}>{l}</button>
-            ))}
-          </span>
-          <span style={{ flex: 1 }} />
-          <span className="dim">模型进程 {u?.agentRunning ? "运行中" : "未启动"}</span>
-          <button className="btn sm gh" onClick={async () => { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重启" : "模型进程没起来", !ok); load(); }}>重启</button>
-        </div>
-        <div className="row2" style={{ marginTop: 6, fontSize: 12 }}>
+        <div className="caps">{st ? primary.map(modelRow) : <div className="dim">读取中…</div>}</div>
+        {desktop && (engineError || engine?.error) && <p className="down" role="alert">手机操作：{engineError || engine?.error}</p>}
+        {desktop && engine && <p className="model-note" role="status">
+          {!engine.enabled ? "当前使用兼容执行器。编辑「手机操作」并确认共享后，后续任务改用新引擎。"
+            : fromFile ? "开发者设置中的 JSON 优先于「手机操作」模型，数据共享按文件配置执行。"
+            : engine.error ? "请重新编辑「手机操作」并确认共享选项。"
+            : `新手机引擎可共享任务和界面文字，${engine.screenshots ? "已允许发送截图" : "不发送截图"}。`}
+          更改不替换正在执行的任务。
+        </p>}
+        {desktop && st && <div className="row2" style={{ marginTop: 6, fontSize: 12 }}>
           <span className="dim">自学</span>
           <span className="seg seg-sm">
             {([[true, "开"], [false, "关"]] as const).map(([on, l]) => (
-              <button key={l} className={(st?.webResearch ?? true) === on ? "on" : ""} onClick={async () => {
+              <button key={l} className={(st.webResearch ?? true) === on ? "on" : ""} onClick={async () => {
                 try { setSt(await loop.setWebResearch(on)); ctx.toast(on ? "自学已开：手机任务不会做时会上网查教程，办成后记成做法" : "自学已关：手机任务不再上网查教程"); } catch (e) { ctx.toast(String(e), true); }
               }}>{l}</button>
             ))}
           </span>
-          <span className="dim">手机任务不会做、或总出错时，上网搜教程，办成后把走通的路记成做法；搜索词只写 App 名和要办的事</span>
-        </div>
+          <span className="dim">仅兼容执行器使用联网教程。新引擎根据已核验的任务在本机积累操作经验。</span>
+        </div>}
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>
-      {desktop && st && <PhoneEngineCard st={st} toast={ctx.toast} />}
-      {edit && st && <ModelSheet cap={edit} st={st} onSaved={(v) => { setSt(v); load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
-      <div className="card set-card">
-        <h4 className="h4">开发者</h4>
+      {desktop && st && <details className="card set-card model-more">
+        <summary>高级设置</summary>
+        <div className="caps">{modelRow("locate")}</div>
+        <div className="row2">
+          <span className="dim">兼容路径的看屏幕模型：{st.locateOverride ? "已单独设置" : "跟随手机操作"}</span>
+          {st.locateOverride && <button className="btn sm" disabled={testing || resetting} onClick={resetLocate}>重置为跟随手机</button>}
+          <button className="btn sm gh" disabled={testing || resetting} title="用一张示例屏幕让模型找「我」，看它能不能用" onClick={testVision}>{testing ? "测试中…" : "测试"}</button>
+        </div>
+        {vision && <div className={`vision-test ${vision.ok ? "up" : "down"}`}>{vision.text}</div>}
+      </details>}
+      {edit && st && <ModelSheet cap={edit} st={st} engine={engine} onSaved={(v) => { setSt(v); setVision(null); if (desktop) load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
+      {desktop && st && <details className="card set-card model-more">
+        <summary>开发者</summary>
+        {engine && <PhoneEngineCard settings={engine} onChange={setEngine} toast={ctx.toast} />}
+        <div className="row2">
+          <span className="dim">对话引擎</span>
+          <span className="seg seg-sm">
+            {([["pi", "pi"], ["ai-sdk", "旧版"]] as const).map(([k, l]) => (
+              <button key={k} className={(st.harness ?? "pi") === k ? "on" : ""} onClick={async () => {
+                try { setSt(await loop.setHarness(k)); ctx.toast(`对话已改用${l}引擎`); } catch (e) { ctx.toast(String(e), true); }
+              }}>{l}</button>
+            ))}
+          </span>
+          <span style={{ flex: 1 }} />
+          <span className="dim">模型进程 {running ? "运行中" : "未启动"}</span>
+          <button className="btn sm gh" onClick={async () => {
+            try { const ok = await loop.restartAgent(); ctx.toast(ok ? "模型进程已重启" : "模型进程没起来", !ok); load(); }
+            catch (e) { ctx.toast(String(e), true); }
+          }}>重启</button>
+        </div>
         <div className="row2"><button className="btn" onClick={() => { localStorage.setItem("loop-dev", "1"); location.reload(); }}>打开群控与调试页</button><span className="dim" style={{ fontSize: 12 }}>旧的网格墙、Observe、批量操作</span></div>
-      </div>
+      </details>}
     </>
   );
 }

@@ -17,7 +17,7 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
     let caps: Vec<Value> = CAPS
         .iter()
         .map(|(id, label, hint, vision)| {
-            json!({ "id": id, "label": label, "hint": hint, "vision": vision, "route": s.models.get(*id), "configured": s.configured(id) })
+            json!({ "id": id, "label": label, "hint": hint, "vision": vision, "route": s.route(id), "configured": s.configured(id) })
         })
         .collect();
     let providers: serde_json::Map<String, Value> = s
@@ -38,6 +38,7 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
     json!({
         "path": path.display().to_string(),
         "caps": caps,
+        "locateOverride": s.models.contains_key("locate"),
         "providers": providers,
         "catalog": catalog,
         "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
@@ -93,10 +94,30 @@ pub(crate) fn loop_phone_engine_settings(state: State<'_, AppState>) -> R<crate:
 
 #[tauri::command]
 pub(crate) fn loop_set_phone_engine(
-    state: State<'_, AppState>, enabled: bool, routes: Option<crate::phone_engine_settings::RouteChoice>, acknowledged: bool,
+    state: State<'_, AppState>, enabled: bool, routes_path: Option<std::path::PathBuf>, acknowledged: bool,
 ) -> R<crate::phone_engine_settings::View> {
     use crate::phone_engine_settings as config;
-    config::save_choice(&state.engine.paths.settings, &config::default_root(), enabled, routes, acknowledged)
+    let root = config::default_root();
+    let s = config::save_choice(&state.engine.paths.settings, &root, enabled, routes_path.map(|path| config::RouteChoice::File { path }), acknowledged)?;
+    Ok(config::view(&s, &root))
+}
+
+#[tauri::command]
+pub(crate) fn loop_save_phone_model(state: State<'_, AppState>, route: Route, provider: ProviderInput, share_ui_tree: bool, screenshots: bool) -> R<Value> {
+    use crate::phone_engine_settings as config;
+    let path = &state.engine.paths.settings;
+    let choice = config::RouteChoice::Settings { route, provider, share_ui_tree, screenshots };
+    let saved = config::save_choice(path, &config::default_root(), true, Some(choice), share_ui_tree)?;
+    Ok(view(&saved, path))
+}
+
+#[tauri::command]
+pub(crate) fn loop_reset_locate(state: State<'_, AppState>) -> R<Value> {
+    let path = &state.engine.paths.settings;
+    let mut s = crate::phone_engine_settings::load(path)?;
+    s.models.remove("locate");
+    settings::save(path, &s).map_err(e)?;
+    Ok(view(&s, path))
 }
 
 #[tauri::command]
@@ -134,6 +155,15 @@ pub fn loop_save_model(state: State<'_, AppState>, cap: String, route: Route, pr
 
 /// `loop_save_model` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn save_model_impl(state: &AppState, cap: String, route: Route, provider: ProviderInput) -> R<Value> {
+    if cap == "phone" || cap == "explore" { return Err("请在桌面端确认手机模型共享选项".into()); }
+    let path = &state.engine.paths.settings;
+    let mut s = crate::phone_engine_settings::load(path)?;
+    apply_model(&mut s, cap, route, provider)?;
+    settings::save(path, &s).map_err(e)?;
+    Ok(view(&s, path))
+}
+
+pub(crate) fn apply_model(s: &mut Settings, cap: String, route: Route, provider: ProviderInput) -> R<()> {
     if !CAPS.iter().any(|(id, ..)| *id == cap) {
         return Err(format!("没有「{cap}」这项"));
     }
@@ -160,9 +190,11 @@ pub fn save_model_impl(state: &AppState, cap: String, route: Route, provider: Pr
     if base.is_empty() && route.protocol != "anthropic" {
         return Err("还没填接口地址（Base URL）".into());
     }
-    let path = state.engine.paths.settings.clone();
-    let mut s = state.engine.settings();
     let old = s.providers.remove(&provider.id).unwrap_or_default();
+    if cap == "phone" && old.base_url.trim_end_matches('/') != base && !old.api_key.is_empty()
+        && (old.extra.contains_key("managedBy") || provider.api_key.as_deref().is_none_or(|v| v.trim().is_empty())) {
+        return Err("接口地址已更改，请重新核对并填写对应的密钥".into());
+    }
     let typed = provider.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
     if let (Some(by), Some(k)) = (old.extra.get("managedBy").and_then(|v| v.as_str()), &typed) {
         if *k != old.api_key {
@@ -187,8 +219,7 @@ pub fn save_model_impl(state: &AppState, cap: String, route: Route, provider: Pr
     let same = s.models.get(&cap).is_some_and(|o| o.provider == route.provider && o.model == route.model.trim() && o.protocol == route.protocol);
     let thinking = if same { s.models.get(&cap).map(|o| o.thinking.clone()).unwrap_or_default() } else { String::new() };
     s.models.insert(cap, Route { model: route.model.trim().into(), thinking, ..route });
-    settings::save(&path, &s).map_err(e)?;
-    Ok(view(&s, &path))
+    Ok(())
 }
 
 #[derive(Serialize)]

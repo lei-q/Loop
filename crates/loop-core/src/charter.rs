@@ -9,7 +9,7 @@
 //! ```
 //!
 //! - `denyButtons`: a task on the phone never taps these, whatever its `allow` says: the answer is refused before the gateway's
-//!   one-shot permission is looked at (`errand.rs`). Only the buttons the gateway knows as submits ([`COMMIT_WORDS`]).
+//!   one-shot permission is looked at (`phone_task/mod.rs`). Only the buttons the gateway knows as submits ([`COMMIT_WORDS`]).
 //! - `denyWords`: a reply or a caption that has one is not sent by itself, it goes to the user (the model process checks after it
 //!   writes, `reply.ts`; the words come with `reply_context`).
 //!
@@ -17,7 +17,7 @@
 //! A 公约 can be written by the user in 设置 → 边界, not by the model: a rule that stops tasks must not come from a guess.
 //! Every change is a version of the memory, so a 公约 that blocks too much can be switched off (archived) and put back.
 
-use crate::errand::COMMIT_WORDS;
+use crate::phone_task::COMMIT_WORDS;
 use crate::memory::{self, Mem, NewMemory, Scope};
 use crate::store::Store;
 use anyhow::{Result, bail, ensure};

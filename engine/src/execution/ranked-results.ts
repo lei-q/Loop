@@ -1,0 +1,142 @@
+import type { RankedRow } from "../device/ranked-screen.ts";
+import type { Observation } from "./loop.ts";
+
+/** 只识别明确要求逐条读取的任务。计数、搜索词、互动指令不是结果清单。 */
+export interface RankedRequest {
+  kind: "视频" | "笔记" | "评论";
+  limit: number;
+  query?: string;
+}
+
+export function rankedRequest(text: string): RankedRequest | null {
+  const plain = text.replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "");
+  const m = plain.match(/前(?:面)?\s*([1-9]\d?|[二两三四五六七八九十])\s*(?:个|条|篇)?\s*(视频|笔记|评论)/);
+  if (!m || /(?:点赞|收藏|删除|回复|发布|跳过|忽略|不要|不读)\s*(?:靠)?$/.test(plain.slice(0, m.index))) return null;
+  if (/点赞(?!数|量)|收藏(?!数|量)|删除|回复|发布|发送|转发|关注(?!数)|一共|多少|几个|总数|总结|概括|翻译|分析/.test(plain)) return null;
+  const limit = Number(m[1]) || "零一二三四五六七八九十".indexOf(m[1]!.replace("两", "二"));
+  if (limit < 2 || limit > 20) return null;
+  if (m[2] !== "评论" && !(/标题/.test(plain) && /作者/.test(plain) && /点赞数|赞数|获赞/.test(plain))) return null;
+  const query = text.match(/搜(?:索)?\s*[「“"]([^」”"]+)[」”"]/u)?.[1];
+  return { kind: m[2] as RankedRequest["kind"], limit, ...(query ? { query } : {}) };
+}
+
+export function rankedRule({ kind, limit }: RankedRequest): string {
+  const fields = kind === "评论" ? "仅原视频主评论，不含楼中楼，不要切换视频" : "每行格式：序号. 标题｜作者｜点赞数（保留万等单位）";
+  return `按首次出现顺序取前 ${limit} 条${kind}，${fields}。每条单独一行；先记录再小幅上滑，缺字段只补原条目，不拿后面的凑数。无法核全时用 fail，不要把缺项或截断当成完成。`;
+}
+
+export function checkRanked(request: RankedRequest, claim: string): string | null {
+  const lines = claim.trim().split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (lines.length !== request.limit) return `请按顺序逐条分行交付 ${request.limit} 条${request.kind}，当前有 ${lines.length} 行`;
+  const keys = new Set<string>();
+  for (const [i, line] of lines.entries()) {
+    const match = line.match(/^(\d+)[.、）)]\s*(.+)$/);
+    if (!match || Number(match[1]) !== i + 1) return `第 ${i + 1} 行请按首见顺序编号`;
+    const body = match[2]!.trim();
+    let key = body;
+    if (request.kind !== "评论") {
+      // 标题可能自带竖线，从右侧取作者和点赞数。
+      const fields = body.split(/[｜|]/).map((s) => s.trim());
+      const likes = fields.pop() ?? "";
+      const author = fields.pop() ?? "";
+      const title = fields.join("｜");
+      if (!completeText(title) || !completeText(author) || !LIKE_COUNT.test(likes)) return `第 ${i + 1} 条缺完整标题、作者或点赞数，请只回查该条`;
+      key = JSON.stringify([title, author]);
+    } else if (!completeText(body) || /[:：]$/.test(body)) return `第 ${i + 1} 条评论内容不完整`;
+    if (keys.has(key)) return `第 ${i + 1} 条重复，请核对原顺序`;
+    keys.add(key);
+  }
+  return null;
+}
+
+const LIKE_COUNT = /^\d+(?:\.\d+)?[万亿wW]?\+?$/;
+const completeText = (s: string) => !!s && !/^(?:未知|不详|未显示|未获取|缺作者|缺点赞数|[-—?？]+)$|…$|\.{3}$|已截断/.test(s);
+
+/** 每个子目标独立持有，重试沿用首见次序。满额后只允许补缺，不置换任何一行。 */
+export class RankedResults {
+  readonly request: RankedRequest;
+  private readonly rows: RankedRow[] = [];
+  private page: string | null = null;
+  private readonly visible = new Set<number>();
+  private sawCards = false;
+
+  get needsEvidence(): boolean {
+    return this.sawCards && !this.evidence;
+  }
+
+  constructor(request: RankedRequest) {
+    this.request = request;
+  }
+
+  observe(obs: Observation, previousPrimitive?: string): void {
+    this.visible.clear();
+    const screen = obs.rankedScreen;
+    if (!screen || screen.kind !== this.request.kind) return;
+    this.sawCards = true;
+    const page = `${obs.package}/${obs.activity ?? ""}`;
+    if (this.page && this.page !== page) return;
+    if (this.request.query && !obs.elements?.some((e) => e.text === this.request.query && e.bounds[1] < (obs.screen?.height ?? 2000) * 0.15)) return;
+    const overlap = screen.rows.some((row) => this.rows.some((r) => r.title === row.title && (!row.author || !r.author || r.author === row.author)));
+    if (this.rows.length && !overlap) {
+      if (screen.kind === "评论") return;
+      // 搜索加载过程中可能先展示缓存结果：首次滑动前原地等待，整屏已换，重建首屏。
+      if (previousPrimitive === "act.wait" && this.lastSwipe === null) this.rows.length = 0;
+    }
+    this.page = page;
+    for (const row of screen.rows) {
+      const matches = this.rows.filter((r) => r.title === row.title && (!row.author || !r.author || r.author === row.author));
+      if (matches.length === 1) {
+        const existing = matches[0]!;
+        existing.author ||= row.author;
+        existing.likes ||= row.likes;
+        this.visible.add(this.rows.indexOf(existing) + 1);
+      } else if (!matches.length && this.rows.length < this.request.limit) {
+        this.rows.push({ ...row });
+        this.visible.add(this.rows.length);
+      }
+    }
+  }
+
+  get visibleIndices(): number[] {
+    return [...this.visible];
+  }
+
+  /** 规划方只可补这张截图中仍在场的卡片，不能创建、改写或重排条目。 */
+  supplement(values: unknown[]): void {
+    if (this.request.kind === "评论") return;
+    for (const value of values.slice(0, this.request.limit)) {
+      if (!value || typeof value !== "object") continue;
+      const { index, author, likes } = value as Record<string, unknown>;
+      if (typeof index !== "number" || !this.visible.has(index)) continue;
+      const row = this.rows[index - 1]!;
+      if (typeof author === "string" && author.length <= 80 && !/[\r\n|｜]/.test(author) && completeText(author.trim())) {
+        if (row.author && row.author !== author.trim()) continue;
+        row.author ||= author.trim();
+      }
+      if ((typeof likes === "string" || typeof likes === "number") && LIKE_COUNT.test(String(likes))) row.likes ||= String(likes);
+    }
+  }
+
+  get progress(): string {
+    if (this.request.kind === "评论") return this.rows.map((r, i) => `${i + 1}. ${r.author}：${r.title}`).join("\n");
+    return this.rows.map((r, i) => `${i + 1}. ${r.title}｜${r.author || "缺作者"}｜${r.likes || "缺点赞数"}`).join("\n");
+  }
+
+  get evidence(): string | null {
+    if (this.rows.length !== this.request.limit || this.rows.some((r) => !r.author || (!r.likes && this.request.kind !== "评论"))) return null;
+    const formatted = this.progress;
+    return checkRanked(this.request, formatted) ? null : formatted;
+  }
+
+  private lastSwipe: string | null = null;
+  private staleSwipes = 0;
+
+  /** 画面变化不代表前 N 条有进展。第 4 次相同清单的滑动不再派发。 */
+  stalled(): boolean {
+    if (!this.rows.length) return false;
+    const current = this.progress;
+    this.staleSwipes = this.lastSwipe === current ? this.staleSwipes + 1 : 0;
+    this.lastSwipe = current;
+    return this.staleSwipes >= 3;
+  }
+}

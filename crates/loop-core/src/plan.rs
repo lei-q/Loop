@@ -88,7 +88,7 @@ pub fn attach_errand(store: &Store, thread_id: &str, seq: i64, errand_id: &str) 
 /// The task for a step ended: the step follows it. Done and failed say how it went (the result, or why not); a task the
 /// user stopped goes back to `todo`, so the next turn sees it is still to do and the user's reason is theirs to give.
 pub fn sync_errand(store: &Store, errand_id: &str) -> Result<()> {
-    let e = crate::errand::get(store, errand_id)?;
+    let e = crate::phone_task::get(store, errand_id)?;
     let (status, note) = match e.status.as_str() {
         "done" => ("done", e.result.clone().unwrap_or_default()),
         "failed" => ("failed", e.error.clone().unwrap_or_default()),
@@ -188,7 +188,7 @@ mod tests {
     fn a_task_for_a_step_moves_it_on_and_its_end_moves_it_again() {
         let (s, t) = store();
         set(&s, &t, &steps(&["读数据", "发布"])).unwrap();
-        let id = crate::errand::create_from_chat(&s, &t, "fake", "读数据", None, &[], "", false).unwrap();
+        let id = crate::phone_task::create_from_chat(&s, &t, "fake", "读数据", None, &[], "", false).unwrap();
         attach_errand(&s, &t, 1, &id).unwrap();
         let doing = get(&s, &t).unwrap();
         assert_eq!((doing[0].status.as_str(), doing[0].errand_id.as_deref()), ("doing", Some(id.as_str())));

@@ -4,7 +4,11 @@ use crate::gateway::{GateError, Gateway, Takeover};
 use crate::phone::{BoxFut, Phone};
 use loop_device::device::{ActResult, Action, Device, Observation, ObserveMode};
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs::{File, OpenOptions}, io::Write, path::Path};
+use std::{collections::{HashMap, HashSet}, fs::{File, OpenOptions}, io::Write, path::Path, time::Duration};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+/// 读屏可以在重连后重试，已派发的动作则无论结果如何都不重发。
+pub fn single_dispatch(device: Device) -> impl Phone { ShadowPhone(device) }
 
 // 影子运行可以恢复只读观察，但不能调用会在掉线时重发动作的 Phone for Device。
 struct ShadowPhone(Device);
@@ -76,7 +80,13 @@ struct ShadowDevice<P: Phone> {
 }
 
 impl<P: Phone> ShadowDevice<P> {
+    #[cfg(test)]
     fn new(phone: P, takeover: Takeover, run_id: String, audit_path: &Path) -> Result<Self> {
+        Self::make(phone, takeover, run_id, audit_path, true)
+    }
+
+    /// `read_only`: 影子评测与探索不允许提交；桌面聊天任务在用户确认后提交。
+    fn make(phone: P, takeover: Takeover, run_id: String, audit_path: &Path, read_only: bool) -> Result<Self> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -88,7 +98,12 @@ impl<P: Phone> ShadowDevice<P> {
         // 动作前还要确保新建文件的目录项已写入磁盘。
         #[cfg(unix)]
         File::open(audit_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
-        Ok(Self { gateway: Gateway::new(phone, takeover, crate::errand::commit_buttons(), vec![]), run_id, last_frame: None, actions: HashMap::new(), audit, halted: false, policy: None })
+        let gateway = if read_only {
+            Gateway::read_only(phone, takeover)
+        } else {
+            Gateway::new(phone, takeover, crate::phone_task::commit_buttons(), vec![])
+        };
+        Ok(Self { gateway, run_id, last_frame: None, actions: HashMap::new(), audit, halted: false, policy: None })
     }
 
     fn record(&mut self, sequence: usize, phase: &str, reason: Option<&str>) -> Result<()> {
@@ -137,7 +152,9 @@ impl<P: Phone> ShadowDevice<P> {
                 Ok(reply)
             }
             "device.act" => {
-                anyhow::ensure!(params["runId"].as_str() == Some(&self.run_id), "动作不属于当前影子运行");
+                // 用户确认后的提交运行是 `<原运行 id>-submit`：只多认这一个确定的运行，别的照旧拒绝。
+                let run_id = params["runId"].as_str().unwrap_or_default();
+                anyhow::ensure!(run_id == self.run_id || run_id == format!("{}-submit", self.run_id), "动作不属于当前影子运行");
                 let id = params["actionId"].as_str().filter(|id| !id.is_empty()).context("缺少 actionId")?;
                 let raw = &params["action"];
                 if let Some((prior, result)) = self.actions.get(id) {
@@ -279,7 +296,7 @@ fn blocked(reason: &str) -> Value {
 }
 
 /// 一步动作的一句话摘要，给任务卡片的步骤列表用；不写入原始页面内容。
-fn action_summary(payload: &Value) -> Option<String> {
+pub fn action_summary(payload: &Value) -> Option<String> {
     let primitive = payload["primitive"].as_str()?;
     let target = payload["target"].as_object();
     let label = |key: &str| target.and_then(|t| t.get(key)).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(|s| s.chars().take(24).collect::<String>());
@@ -464,11 +481,49 @@ pub async fn run_task<P: Phone>(
     goal: &str, package: &str, max_steps: u32, account: &str,
     policy: ShadowPolicy, timeout: std::time::Duration, reset_app: bool,
 ) -> Result<Value> {
+    run_engine(phone, takeover, engine_root, output, routes, goal, package, max_steps, account,
+        policy, timeout, reset_app, None, true).await
+}
+
+struct Desktop<'a> {
+    data_dir: &'a Path,
+    events: &'a (dyn Fn(&Value) -> Result<()> + Sync),
+    control: UnboundedReceiver<String>,
+}
+
+/// 桌面交互任务。真机请传入 `single_dispatch(device)`；调用端丢弃 future 即停止子进程。
+/// output 是本次运行的独立审计目录，data_dir 是已按设备和 App 分区的持久目录。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_phone_task<P: Phone>(
+    phone: P, takeover: Takeover, engine_root: &Path, output: &Path, routes: Value,
+    goal: &str, package: &str, max_steps: u32, account: &str,
+    data_dir: &Path, events: &(dyn Fn(&Value) -> Result<()> + Sync),
+    control: UnboundedReceiver<String>, timeout: Duration, read_only: bool,
+) -> Result<Value> {
+    let desktop = Desktop { data_dir, events, control };
+    run_engine(phone, takeover, engine_root, output, routes, goal, package, max_steps, account,
+        ShadowPolicy::batch(package), timeout, false, Some(desktop), read_only).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_engine<P: Phone>(
+    phone: P, takeover: Takeover, engine_root: &Path, output: &Path, routes: Value,
+    goal: &str, package: &str, max_steps: u32, account: &str,
+    policy: ShadowPolicy, timeout: Duration, reset_app: bool, desktop: Option<Desktop<'_>>, read_only: bool,
+) -> Result<Value> {
     use std::process::Stdio;
     use tokio::{io::BufReader, process::Command};
 
-    let run_id = format!("shadow-{}-{}", std::process::id(), crate::runlog::now_ms());
-    let mut device = ShadowDevice::new(phone, takeover, run_id.clone(), &output.join("host-audit.jsonl"))?;
+    let (origin, data_dir) = match &desktop {
+        Some(chat) => ("chat", chat.data_dir.to_owned()),
+        None => ("shadow", output.join("engine")),
+    };
+    let run_id = if desktop.is_some() {
+        format!("chat-{}-{:016x}", crate::runlog::now_ms(), rand::random::<u64>())
+    } else {
+        format!("shadow-{}-{}", std::process::id(), crate::runlog::now_ms())
+    };
+    let mut device = ShadowDevice::make(phone, takeover, run_id.clone(), &output.join("host-audit.jsonl"), read_only)?;
     device.policy = Some(policy.clone());
     if reset_app {
         // 与任务集的 prelude 等价：回桌面，再停掉那三个 App；只做前台复位，不碰账号内容。
@@ -545,11 +600,11 @@ pub async fn run_task<P: Phone>(
     let serial = device.gateway.serial();
     let hello = json!({
         "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[serial], "primitiveManifest":policy.primitives(),
-        "safetyFloor":{"commitWords":crate::errand::COMMIT_WORDS,"humanOnlyKinds":[],"taintedPolicy":true},
-        "modelRoutes":routes, "dataDir":output.join("engine"),
+        "safetyFloor":{"commitWords":crate::phone_task::COMMIT_WORDS,"humanOnlyKinds":[],"taintedPolicy":true},
+        "modelRoutes":routes, "dataDir":data_dir,
     });
-    let start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":[],"origin":"shadow","budget":{"maxSteps":max_steps}});
-    let result = run_stdio(&mut device, BufReader::new(child.stdout.take().context("缺少引擎 stdout")?), child.stdin.take().context("缺少引擎 stdin")?, hello, start, timeout).await;
+    let start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":[],"origin":origin,"budget":{"maxSteps":max_steps}});
+    let result = run_stdio(&mut device, BufReader::new(child.stdout.take().context("缺少引擎 stdout")?), child.stdin.take().context("缺少引擎 stdin")?, hello, start, timeout, desktop).await;
     let _ = child.kill().await;
     result
 }
@@ -564,9 +619,39 @@ pub async fn run_device_task(
     run_task(ShadowPhone(dev), takeover, engine_root, output, routes, goal, package, max_steps, account, policy, timeout, reset_app).await
 }
 
+// v1 的协助参数没有 requestId：引擎请求和宿主答复各有自己的 JSON-RPC id。
+// 同时只开一个答复窗口，不能把提前、重复或已由规则解决的回答交给引擎排队。
+#[derive(Default)]
+struct Assistance {
+    requests: HashSet<Value>,
+    deadline: Option<tokio::time::Instant>,
+    answer_id: Option<u64>,
+}
+
+impl Assistance {
+    fn request(&mut self, chat: &mut Desktop<'_>, id: &Value, params: &Value, run_id: &str) -> Result<Value> {
+        anyhow::ensure!(params["runId"] == run_id, "协助请求不属于本次运行");
+        anyhow::ensure!(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| !s.is_empty()), "无效的协助请求 id");
+        anyhow::ensure!(self.deadline.is_none() && self.answer_id.is_none() && !self.requests.contains(id), "重复或重叠的协助请求");
+        anyhow::ensure!(matches!(params["kind"].as_str(), Some("security" | "knowledge" | "clarify"))
+            && params["what"].is_string() && params["why"].is_string()
+            && params["completionCondition"].as_str().is_some_and(|s| params["kind"] != "clarify" || !s.trim().is_empty())
+            && params["notifyTargets"].as_array().is_some_and(|a| a.iter().all(Value::is_string)), "协助请求格式无效");
+        let deadline = params["timeoutS"].as_f64().filter(|s| *s > 0.0)
+            .and_then(|s| Duration::try_from_secs_f64(s).ok())
+            .and_then(|d| tokio::time::Instant::now().checked_add(d)).context("协助时限无效")?;
+        while chat.control.try_recv().is_ok() {}
+        self.deadline = Some(deadline);
+        self.requests.insert(id.clone());
+        (chat.events)(&json!({"type":"AssistanceRequested", "payload":params}))?;
+        Ok(json!({"targets":["host"]}))
+    }
+}
+
 // 只接收当前运行的消息，不把引擎通知当成宿主审计。
 async fn run_stdio<P, R, W>(
-    device: &mut ShadowDevice<P>, reader: R, mut writer: W, hello: Value, start: Value, limit: std::time::Duration,
+    device: &mut ShadowDevice<P>, reader: R, mut writer: W, hello: Value, start: Value, limit: Duration,
+    mut desktop: Option<Desktop<'_>>,
 ) -> Result<Value>
 where
     P: Phone,
@@ -590,7 +675,34 @@ where
         let mut accepted = false;
         let mut claims = Vec::new();
         let mut action_steps: Vec<String> = Vec::new();
-        while let Some(line) = lines.next_line().await? {
+        let mut assistance = Assistance::default();
+        // 引擎把提交动作转成待确认后，进程不结束：等用户在卡片上回答，再确认并重放同一个动作。
+        let mut confirming = false;
+        let mut confirm_id: Option<u64> = None;
+        let submit_run = format!("{}-submit", device.run_id);
+        loop {
+            // 协助期间引擎仍会观察，甚至自行判定完成。优先处理已到达的结束事件。
+            let line = if let (Some(chat), Some(deadline)) = (&mut desktop, assistance.deadline) {
+                tokio::select! {
+                    biased;
+                    line = lines.next_line() => line?,
+                    answer = tokio::time::timeout_at(deadline, chat.control.recv()) => {
+                        assistance.deadline = None;
+                        if let Ok(Some(answer)) = answer {
+                            if tokio::time::Instant::now() < deadline {
+                                let id = 2 + assistance.requests.len() as u64;
+                                assistance.answer_id = Some(id);
+                                send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "method":"assistance.answer",
+                                    "params":{"runId":device.run_id, "answer":answer}})).await?;
+                            }
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                lines.next_line().await?
+            };
+            let Some(line) = line else { break };
             let msg: Value = serde_json::from_str(&line).context("引擎 stdout 不是合法 JSON")?;
             anyhow::ensure!(msg["jsonrpc"] == "2.0", "引擎消息不是 JSON-RPC 2.0");
             if let Some(method) = msg["method"].as_str() {
@@ -598,6 +710,12 @@ where
                 if let Some(id) = msg.get("id") {
                     anyhow::ensure!(ready, "握手前收到引擎请求");
                     anyhow::ensure!(accepted || method != "device.act", "引擎接受运行前不得请求设备动作");
+                    if method == "assistance.request" && let Some(chat) = &mut desktop {
+                        anyhow::ensure!(accepted, "引擎接受运行前不得请求协助");
+                        let result = assistance.request(chat, id, params, &device.run_id)?;
+                        send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "result":result})).await?;
+                        continue;
+                    }
                     let response = match device.request(method, params).await {
                         Ok(value) => json!({"jsonrpc":"2.0", "id":id, "result":value}),
                         Err(_) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000, "message":"宿主拒绝影子请求"}}),
@@ -605,13 +723,39 @@ where
                     send(&mut writer, response).await?;
                     anyhow::ensure!(!device.halted, "宿主停止影子运行：动作结果未知或审计写入失败");
                 } else if method == "run.finished" {
-                    anyhow::ensure!(accepted && params["runId"].as_str() == Some(device.run_id.as_str()), "收到不匹配的结束通知");
+                    let rid = params["runId"].as_str().unwrap_or_default();
+                    anyhow::ensure!(accepted && (rid == device.run_id.as_str() || (confirming && rid == submit_run)), "收到不匹配的结束通知");
                     let mut result = params.clone();
                     result["acceptedClaims"] = json!(claims);
                     result["actionSteps"] = json!(action_steps);
+                    if !confirming && let (Some(pa), Some(chat)) = (params["pendingActionId"].as_str(), desktop.as_mut()) {
+                        // 不结束这次运行：问用户点不点，确认后让引擎重放被确认的那个动作。
+                        (chat.events)(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":pa, "word": params["pendingWord"].clone()}}))?;
+                        let answer = chat.control.recv().await;
+                        let rejected = answer.as_deref().is_none_or(|a| a.contains('不') || a.contains('否') || a.contains("取消") || a.contains("算了"));
+                        if rejected {
+                            result["outcome"] = json!("aborted");
+                            result["result"] = json!("用户没有确认这一步");
+                            return Ok(result);
+                        }
+                        device.gateway.grant_any();
+                        confirming = true;
+                        confirm_id = Some(1_000_003);
+                        send(&mut writer, json!({"jsonrpc":"2.0","id":1_000_003,"method":"pending.confirm","params":{"pendingActionId":pa}})).await?;
+                        continue;
+                    }
+                    if confirming { device.gateway.revoke(); }
                     return Ok(result);
-                } else if method == "run.event" && params["runId"].as_str() == Some(device.run_id.as_str()) {
+                } else if method == "run.event" && {
+                    let rid = params["runId"].as_str().unwrap_or_default();
+                    rid == device.run_id.as_str() || (confirming && rid == submit_run)
+                } {
                     let event = &params["event"];
+                    if let Some(chat) = &desktop {
+                        if event.get("run_id").is_some_and(|id| id != &params["runId"]) { continue; }
+                        if event["type"] == "AssistanceResolved" { assistance.deadline = None; }
+                        (chat.events)(event)?;
+                    }
                     if event["type"] == "ActionRequested" {
                         if let Some(step) = action_summary(&event["payload"]) {
                             if action_steps.len() < 200 { action_steps.push(step); }
@@ -624,6 +768,9 @@ where
                         }
                     }
                 }
+            } else if confirm_id.is_some_and(|id| msg["id"] == json!(id)) {
+                anyhow::ensure!(msg.get("error").is_none(), "引擎未接受确认：{}", msg["error"]["message"].as_str().unwrap_or("未知错误"));
+                confirm_id = None;
             } else if msg["id"] == 1 && !ready {
                 anyhow::ensure!(msg["result"]["schemaVersion"] == 1, "引擎握手失败或协议版本不匹配");
                 ready = true;
@@ -631,6 +778,10 @@ where
             } else if msg["id"] == 2 && ready && !accepted {
                 anyhow::ensure!(msg["result"]["accepted"] == true && msg["result"]["runId"].as_str() == Some(device.run_id.as_str()), "引擎未接受当前影子运行");
                 accepted = true;
+            } else if assistance.answer_id.is_some_and(|id| msg["id"] == id) {
+                anyhow::ensure!(msg.get("error").is_none() && msg["result"]["received"] == true
+                    && msg["result"].get("runId").is_none_or(|id| id == &device.run_id), "引擎未接受当前协助答复");
+                assistance.answer_id = None;
             } else {
                 anyhow::bail!("收到不匹配的 JSON-RPC 响应");
             }
@@ -665,6 +816,8 @@ mod tests {
         calls: AtomicUsize,
         disconnect: bool,
         changed: std::sync::atomic::AtomicBool,
+        /// 模拟点击「设置」后真正进入另一个页面。
+        navigate: bool,
         /// 模拟持续刷新的页面：同一控件位置不变，文字变了（抖音的点赞数、时间）。
         text_drift: std::sync::atomic::AtomicBool,
         /// 模拟容器被整体重建：全屏容器的边界变了，里面的小控件没变。
@@ -677,12 +830,13 @@ mod tests {
 
         fn observe(&self, _: ObserveMode) -> BoxFut<'_, Observation> {
             Box::pin(async {
+                let page = if self.navigate && self.changed.load(Ordering::Relaxed) { "账号与安全" } else { "设置" };
                 let activity = if self.changed.load(Ordering::Relaxed) { ".Other" } else { ".Main" };
                 let label = if self.text_drift.load(Ordering::Relaxed) { "发送中" } else { "发送" };
                 let h = if self.container_drift.load(Ordering::Relaxed) { 2410 } else { 2400 };
                 Observation {
                     foreground: Some(format!("com.example/{activity}")),
-                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="设置" package="com.example" clickable="true" bounds="[110,10][200,100]"/><node text="旧词" class="android.widget.EditText" package="com.example" focused="true" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#)).unwrap()),
+                    tree: Some(UiTree::parse(&format!(r#"<hierarchy><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,{h}]"><node text="{label}" package="com.example" clickable="true" bounds="[10,10][100,100]"/><node text="{page}" package="com.example" clickable="true" bounds="[110,10][200,100]"/><node text="旧词" class="android.widget.EditText" package="com.example" focused="true" clickable="true" bounds="[0,2100][1080,2200]"/></node></hierarchy>"#)).unwrap()),
                     screenshot: Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x09\x60".to_vec()),
                     ..Default::default()
                 }
@@ -690,6 +844,7 @@ mod tests {
         }
 
         fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
+            if self.navigate && matches!(action, Action::Tap { x: 155, y: 55 }) { self.changed.store(true, Ordering::Relaxed); }
             self.calls.fetch_add(1, Ordering::Relaxed);
             self.actions.lock().unwrap().push(action.clone());
             Box::pin(async {
@@ -697,6 +852,42 @@ mod tests {
                 Ok(ActResult { ms: 1, via: None })
             })
         }
+    }
+
+    #[tokio::test]
+    async fn profile_follow_is_blocked_on_the_host_even_for_a_coordinate_only_tap() {
+        let dir = TestDir::new();
+        let audit = dir.0.join("audit.jsonl");
+        let phone = crate::gateway::tests::FakePhone::new(&[crate::gateway::tests::screen(&[
+            ("", "关注按钮", [800, 520, 1040, 604], false), ("用户头像", "", [10, 500, 150, 640], true),
+        ])]);
+        phone.focus("com.xingin.xhs");
+        *phone.screenshot.lock().unwrap() = Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
+        let mut bridge = ShadowDevice::new(phone, Takeover::default(), "r1".into(), &audit).unwrap();
+        bridge.policy = Some(ShadowPolicy::batch("com.xingin.xhs"));
+        let observe = json!({"deviceId":"fake", "mode":"both"});
+        bridge.request("device.observe", &observe).await.unwrap();
+        let tap = json!({"deviceId":"fake", "runId":"r1", "actionId":"follow", "action":{"kind":"tap","x":920,"y":562}});
+        let result = bridge.request("device.act", &tap).await.unwrap();
+        assert_eq!(result["blocked"]["reason"], "commit_denied", "{result}");
+        assert!(bridge.gateway.phone_ref().actions.lock().unwrap().is_empty());
+        bridge.request("device.observe", &observe).await.unwrap();
+        let avatar = json!({"deviceId":"fake", "runId":"r1", "actionId":"avatar", "action":{"kind":"tap","x":80,"y":562}});
+        assert_eq!(bridge.request("device.act", &avatar).await.unwrap()["ok"], true);
+        assert_eq!(bridge.gateway.phone_ref().actions.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_submission_run_may_act_on_the_same_device() {
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::make(FakePhone::default(), Takeover::default(), "chat-1".into(), &dir.0.join("audit.jsonl"), false).unwrap();
+        device.request("device.observe", &json!({"deviceId":"fixture","mode":"both"})).await.unwrap();
+        // 用户确认后引擎用 `<原运行 id>-submit` 重放同一个动作：放行。
+        let ok = json!({"deviceId":"fixture","runId":"chat-1-submit","actionId":"a1","action":{"kind":"back"}});
+        assert!(device.request("device.act", &ok).await.is_ok(), "{:?}", device.request("device.act", &ok).await);
+        // 其他运行 id 仍然拒绝。
+        let other = json!({"deviceId":"fixture","runId":"chat-2","actionId":"a2","action":{"kind":"back"}});
+        assert!(device.request("device.act", &other).await.is_err());
     }
 
     #[tokio::test]
@@ -820,9 +1011,115 @@ mod tests {
         let audit_path = dir.0.join("audit.jsonl");
         let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &audit_path).unwrap();
         let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(run_stdio(&mut device, BufReader::new(host_read), host_write, json!({}), json!({}), std::time::Duration::from_secs(5)), exchange)
+            tokio::join!(run_stdio(&mut device, BufReader::new(host_read), host_write, json!({}), json!({}), Duration::from_secs(5), None), exchange)
         }).await.unwrap();
         assert_eq!(result.unwrap()["outcome"], "success");
+    }
+
+    fn help(id: Value) -> Value {
+        json!({"id":id, "method":"assistance.request", "params":{
+            "runId":"r1", "kind":"knowledge", "what":"请示范", "why":"未找到入口",
+            "completionCondition":"示范结束", "timeoutS":30, "notifyTargets":["host"]
+        }})
+    }
+
+    #[tokio::test]
+    async fn chat_stdio_answers_only_the_current_request_and_keeps_servicing_observations() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let (tx, control) = tokio::sync::mpsc::unbounded_channel();
+        tx.send("提前回答".into())?;
+        let seen = std::sync::Mutex::new(Vec::new());
+        let events = |event: &Value| {
+            seen.lock().unwrap().push(event.clone());
+            if event["type"] == "AssistanceResolved" { tx.send("过期回答".into())?; }
+            Ok(())
+        };
+        let chat = Desktop { data_dir: &dir.0, events: &events, control };
+        let (host, engine) = duplex(8192);
+        let (read, write) = split(host);
+        let (input, mut output) = split(engine);
+        let mut lines = BufReader::new(input).lines();
+        let exchange = async {
+            async fn send(out: &mut (impl tokio::io::AsyncWrite + Unpin), mut msg: Value) -> Result<()> {
+                msg["jsonrpc"] = json!("2.0");
+                out.write_all(format!("{msg}\n").as_bytes()).await?;
+                Ok(())
+            }
+            let next = |line: Option<String>| -> Result<Value> { Ok(serde_json::from_str(&line.context("宿主提前结束")?)?) };
+            assert_eq!(next(lines.next_line().await?)?["method"], "engine.hello");
+            send(&mut output, json!({"id":1,"result":{"schemaVersion":1}})).await?;
+            assert_eq!(next(lines.next_line().await?)?["method"], "run.start");
+            send(&mut output, json!({"id":2,"result":{"accepted":true,"runId":"r1"}})).await?;
+            send(&mut output, json!({"method":"run.event","params":{"runId":"other","event":{"type":"ActionRequested"}}})).await?;
+            send(&mut output, help(json!(7))).await?;
+            assert_eq!(next(lines.next_line().await?)?, json!({"jsonrpc":"2.0","id":7,"result":{"targets":["host"]}}));
+            send(&mut output, json!({"id":"look","method":"device.observe","params":{"deviceId":"fixture","mode":"both"}})).await?;
+            assert_eq!(next(lines.next_line().await?)?["result"]["screen"]["width"], 1080);
+            let resolved = json!({"method":"run.event","params":{"runId":"r1","event":{"type":"AssistanceResolved"}}});
+            send(&mut output, resolved.clone()).await?;
+            send(&mut output, help(json!("second"))).await?;
+            assert_eq!(next(lines.next_line().await?)?["id"], "second");
+            tx.send("示范完毕".into())?;
+            tx.send("重复回答".into())?;
+            let answer = next(lines.next_line().await?)?;
+            assert_eq!(answer["method"], "assistance.answer");
+            assert_eq!(answer["params"], json!({"runId":"r1","answer":"示范完毕"}));
+            send(&mut output, json!({"id":answer["id"],"result":{"received":true}})).await?;
+            send(&mut output, resolved).await?;
+            send(&mut output, json!({"method":"run.finished","params":{"runId":"r1","outcome":"success"}})).await?;
+            assert!(lines.next_line().await?.is_none());
+            Ok::<_, anyhow::Error>(())
+        };
+        let limit = Duration::from_secs(5);
+        let (result, ()) = tokio::try_join!(run_stdio(&mut device, BufReader::new(read), write, json!({}), json!({}), limit, Some(chat)), exchange)?;
+        assert_eq!(result["outcome"], "success");
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 4);
+        assert_eq!(seen[0], json!({"type":"AssistanceRequested","payload":help(json!(7))["params"]}));
+        assert_eq!(seen[1], json!({"type":"AssistanceResolved"}));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_rejects_wrong_run_replayed_request_and_mismatched_reply() -> Result<()> {
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::new(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"))?;
+        let (tx, control) = tokio::sync::mpsc::unbounded_channel();
+        let events = |_: &Value| { tx.send("done".into())?; Ok(()) };
+        let mut chat = Desktop { data_dir: &dir.0, events: &events, control };
+        let mut state = Assistance::default();
+        let req = help(json!(7));
+        assert!(state.request(&mut chat, &req["id"], &req["params"], "other").is_err());
+        assert!(state.request(&mut chat, &Value::Null, &req["params"], "r1").is_err());
+        assert!(chat.control.is_empty());
+        state.request(&mut chat, &req["id"], &req["params"], "r1")?;
+        assert!(state.request(&mut chat, &json!(8), &req["params"], "r1").is_err());
+        state.deadline = None;
+        assert!(state.request(&mut chat, &req["id"], &req["params"], "r1").is_err());
+
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+        let (host, engine) = duplex(8192);
+        let (read, write) = tokio::io::split(host);
+        let mut engine = BufReader::new(engine);
+        let exchange = async {
+            for mut msg in [json!({"id":1,"result":{"schemaVersion":1}}), json!({"id":2,"result":{"accepted":true,"runId":"r1"}}), req] {
+                msg["jsonrpc"] = json!("2.0");
+                engine.write_all(format!("{msg}\n").as_bytes()).await?;
+            }
+            let mut line = String::new();
+            for _ in 0..4 { line.clear(); engine.read_line(&mut line).await?; }
+            let answer: Value = serde_json::from_str(&line)?;
+            assert_eq!(answer["method"], "assistance.answer");
+            assert_ne!(answer["id"], 7);
+            engine.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"received\":true}}\n").await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, sent) = tokio::join!(run_stdio(&mut device, BufReader::new(read), write, json!({}), json!({}), Duration::from_secs(5), Some(chat)), exchange);
+        sent?;
+        assert!(format!("{:#}", result.unwrap_err()).contains("不匹配的 JSON-RPC"));
+        Ok(())
     }
 
     // 指定 loop 项目目录时，使用真实 Node 引擎与假设备；不联网、不碰真机。
@@ -865,7 +1162,7 @@ mod tests {
             }, "dataDir": data,
         });
         let start = json!({"runId":"r1","deviceId":"fixture","scope":{"kind":"account","account_id":"fixture"},"taskText":"查看设置","allow":[],"origin":"shadow","budget":{"maxSteps":4}});
-        let result = run_stdio(&mut device, BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap(), hello, start, std::time::Duration::from_secs(30)).await;
+        let result = run_stdio(&mut device, BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap(), hello, start, Duration::from_secs(30), None).await;
         let _ = child.kill().await;
         let result = result?;
         assert_eq!(result["outcome"], "success", "{result}");
@@ -874,6 +1171,233 @@ mod tests {
         let audit = std::fs::read_to_string(audit_path)?;
         let phases: Vec<Value> = audit.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["phase"].clone()).collect();
         assert_eq!(phases, vec!["started", "succeeded"]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn chat_stops_the_child_on_callback_error_or_future_drop() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(&engine, r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
+read -r start
+case "$start" in *'"origin":"chat"'*'"runId":"'*) ;; *) exit 1;; esac
+run=${start#*'"runId":"'}
+run=${run%%'"'*}
+printf '{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"%s"}}\n' "$run"
+printf '{"jsonrpc":"2.0","method":"run.event","params":{"runId":"%s","event":{"type":"Running","pid":%s}}}\n' "$run" "$$"
+exec sleep 15
+"##)?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        for reject in [true, false] {
+            let output = TestDir::new();
+            let (_tx, control) = tokio::sync::mpsc::unbounded_channel();
+            let (started, mut pid) = tokio::sync::mpsc::unbounded_channel();
+            let events = |event: &Value| {
+                started.send(event["pid"].as_u64().context("缺少 pid")?)?;
+                anyhow::ensure!(!reject, "停止测试");
+                Ok(())
+            };
+            let task = run_phone_task(FakePhone::default(), Takeover::default(), &dir.0, &output.0, json!({}),
+                "查看设置", "com.example", 5, "fixture", &dir.0, &events, control, Duration::from_secs(5), false);
+            let child = if reject {
+                assert_eq!(format!("{}", task.await.unwrap_err()), "停止测试");
+                pid.recv().await.unwrap()
+            } else {
+                tokio::select! {
+                    result = task => panic!("任务提前结束：{result:?}"),
+                    child = pid.recv() => child.unwrap(),
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while tokio::process::Command::new("kill").arg("-0").arg(format!("{child}")).output().await?.status.success() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            }).await.context("子进程未退出")??;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_drafted_commit_waits_for_the_card_and_replays_after_a_yes() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(&engine, r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
+read -r start
+run=${start#*'"runId":"'}
+run=${run%%'"'*}
+printf '{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"%s"}}\n' "$run"
+printf '{"jsonrpc":"2.0","method":"run.finished","params":{"runId":"%s","outcome":"partial","result":"awaiting_confirmation","pendingActionId":"pa-1","pendingWord":"发送"}}\n' "$run"
+read -r confirm
+case "$confirm" in *'"method":"pending.confirm"'*'"pendingActionId":"pa-1"'*) ;; *) exit 7;; esac
+printf '{"jsonrpc":"2.0","method":"run.event","params":{"runId":"%s-submit","event":{"type":"SubgoalAccepted","payload":{"subgoal_id":"task#submit","rule_results":{},"claim":"已发送"}}}}\n' "$run"
+printf '{"jsonrpc":"2.0","method":"run.finished","params":{"runId":"%s-submit","outcome":"success","result":"submitted"}}\n' "$run"
+exec sleep 15
+"##)?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        for answer in ["点", "不点"] {
+            let output = TestDir::new();
+            let audit = output.0.join("audit.jsonl");
+            let mut device = ShadowDevice::make(FakePhone::default(), Takeover::default(), "chat-1".into(), &audit, false)?;
+            let (tx, control) = tokio::sync::mpsc::unbounded_channel();
+            let seen = std::sync::Mutex::new(Vec::<String>::new());
+            let words = std::sync::Mutex::new(Vec::<String>::new());
+            let events = |ev: &Value| {
+                seen.lock().unwrap().push(ev["type"].as_str().unwrap_or_default().to_owned());
+                if ev["type"] == "AwaitingConfirmation" {
+                    if let Some(w) = ev["payload"]["word"].as_str() { words.lock().unwrap().push(w.to_owned()); }
+                    tx.send(answer.to_owned())?;
+                }
+                Ok(())
+            };
+            let hello = json!({"protocolVersion":"1","hostVersion":"test","deviceIds":["fixture"],"primitiveManifest":["act.tap"],"safetyFloor":{"commitWords":["发送"],"humanOnlyKinds":[],"taintedPolicy":true},"modelRoutes":{},"dataDir":dir.0});
+            let start = json!({"runId":"chat-1","deviceId":"fixture","scope":{"kind":"account","account_id":"fixture"},"taskText":"发送一条消息","allow":[],"origin":"chat","budget":{"maxSteps":4}});
+            let mut child = tokio::process::Command::new(&engine)
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::inherit())
+                .kill_on_drop(true).spawn()?;
+            let desktop = Desktop { data_dir: &dir.0, events: &events, control };
+            let result = tokio::time::timeout(Duration::from_secs(10), run_stdio(
+                &mut device, tokio::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap(),
+                hello, start, Duration::from_secs(8), Some(desktop),
+            )).await??;
+            let _ = child.kill().await;
+            assert!(seen.lock().unwrap().iter().any(|t| t == "AwaitingConfirmation"), "{answer}");
+            assert_eq!(words.lock().unwrap().as_slice(), ["发送"], "卡片要带回被宿主认出的按钮词");
+            if answer == "点" {
+                assert_eq!(result["outcome"], "success", "{result}");
+                assert_eq!(result["acceptedClaims"], json!(["已发送"]));
+            } else {
+                assert_eq!(result["outcome"], "aborted", "{result}");
+                assert_eq!(result["result"], "用户没有确认这一步");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "需要 LOOP_ENGINE_ROOT 指向本地 loop 项目及 Node ≥22.18"]
+    async fn chat_real_engine_assistance_with_fake_phone() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?).canonicalize()?;
+        let dir = TestDir::new();
+        let output = dir.0.join("audit");
+        let data = dir.0.join("persistent");
+        std::fs::create_dir(&output)?;
+        std::fs::create_dir_all(dir.0.join("scripts/host"))?;
+        let fixture = r#"
+            import { pathToFileURL } from 'node:url';
+            const { createEngine } = await import(pathToFileURL(ENGINE));
+            let asked = false;
+            createEngine(process.stdin, process.stdout, {
+              knowledgeHelp: false,
+              plannerFactory: () => ({async next() {
+                if (asked) return {kind:'claim_done', evidence:'已查看设置'};
+                asked = true;
+                return {kind:'request_assistance', request:{kind:'security',what:'请手动处理',why:'仅限用户',
+                  completionCondition:'回到原页面',timeoutMs:5000,done:()=>false}};
+              }}),
+            });
+        "#;
+        std::fs::write(dir.0.join("scripts/host/engine-main.ts"), fixture.replace("ENGINE", &serde_json::to_string(&root.join("scripts/host/engine.ts"))?))?;
+        let routes = json!({
+            "consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"2026-12-13"},
+            "endpoints":{"local":{"baseUrl":"http://127.0.0.1:9","apiKey":"test"}},
+            "roles":{"default":{"endpoint":"local","model":"test-model"}}
+        });
+        let phone = FakePhone::default();
+        let (tx, control) = tokio::sync::mpsc::unbounded_channel();
+        let resolved = std::sync::atomic::AtomicBool::new(false);
+        let events = |event: &Value| {
+            if event["type"] == "AssistanceRequested" && event["payload"]["runId"].is_string() {
+                tx.send("done".into())?;
+            }
+            if event["type"] == "AssistanceResolved" && event["payload"]["detected_by"] == "user" {
+                resolved.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        let result = run_phone_task(&phone, Takeover::default(), &dir.0, &output, routes, "查看设置", "com.example", 5,
+            "fixture", &data, &events, control, Duration::from_secs(15), false).await?;
+        // 没有给完成核验模型授予读屏权限；此处只验协助实际送达、引擎继续规划并返回声明。
+        assert!(resolved.load(Ordering::Relaxed), "{result}");
+        assert_eq!(result["acceptedClaims"], json!(["已查看设置"]), "{result}");
+        assert_eq!(phone.calls.load(Ordering::Relaxed), 0);
+        assert!(data.join("trajectory").is_dir());
+        assert!(output.join("host-audit.jsonl").is_file());
+        assert!(!output.join("engine").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "需要 LOOP_ENGINE_ROOT 指向本地 engine/ 及 Node ≥22.18，不联网"]
+    async fn desktop_task_verifies_and_reuses_without_crossing_data_dirs() -> Result<()> {
+        use crate::phone_task::{self, TaskSession};
+        let root = std::path::PathBuf::from(std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?).canonicalize()?;
+        let dir = TestDir::new();
+        let store = crate::Store::memory()?;
+        store.ensure_dev_phone("fixture")?;
+        let thread = crate::chat::new_thread(&store, "本地测试", &[])?;
+        let scripts = dir.0.join("scripts/host");
+        std::fs::create_dir_all(&scripts)?;
+        let fixture = r#"
+            import { pathToFileURL } from 'node:url';
+            const { createEngine } = await import(pathToFileURL(ENGINE));
+            globalThis.fetch = async (url, init) => {
+              const body = await new Request(url, init).text();
+              if (body.includes('image_url')) throw new Error('未获截图授权');
+              const content = JSON.stringify(answers.shift() ?? {action:'fail'});
+              const chunk = {choices:[{delta:{content},finish_reason:'stop'}],usage:{prompt_tokens:1000,completion_tokens:100,total_tokens:1100}};
+              return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {headers:{'Content-Type':'text/event-stream'}});
+            };
+            const answers = ANSWERS;
+            createEngine(process.stdin, process.stdout, {knowledgeHelp:false});
+        "#;
+        for (i, scope) in ["first", "first", "other"].iter().enumerate() {
+            let output = dir.0.join(format!("audit-{i}"));
+            std::fs::create_dir(&output)?;
+            let data = dir.0.join(scope);
+            let mut answers = vec![json!({"action":"done","reason":"看到了账号与安全"}), json!({"verdict":"pass","reason":"已进入设置"})];
+            if i != 1 { answers.insert(0, json!({"action":"tap","element":1})); }
+            std::fs::write(scripts.join("engine-main.ts"), fixture
+                .replace("ENGINE", &serde_json::to_string(&root.join("scripts/host/engine.ts"))?)
+                .replace("ANSWERS", &serde_json::to_string(&answers)?))?;
+            let routes = json!({
+                "consent":{"screenshots":false,"uiTree":true,"acknowledgedAt":"2026-12-14"},
+                "endpoints":{"main":{"baseUrl":"http://127.0.0.1:9","apiKey":"fixture","protocol":"openai"}},
+                "roles":{"execution_decision":{"endpoint":"main","model":"test-model","vision":false,"price":{"input":1,"output":0}}}
+            });
+            let id = phone_task::create(&store, &thread, "m1", "fixture", "打开设置", Some("com.example"), &[])?;
+            let session = std::sync::Mutex::new(TaskSession::begin(&store, &id, "com.example", 7., 480)?);
+            let phone = FakePhone { navigate: true, ..Default::default() };
+            let (_tx, control) = tokio::sync::mpsc::unbounded_channel();
+            let events = |event: &Value| {
+                if event["type"] == "ActionRequested" {
+                    assert_eq!(event["payload"]["primitive"], "act.tap");
+                }
+                if event["type"] == "RunStarted" {
+                    assert_eq!(event["payload"]["playbook_id"].is_string(), i == 1);
+                }
+                session.lock().unwrap().event(event)?;
+                Ok(())
+            };
+            let result = run_phone_task(&phone, Takeover::default(), &dir.0, &output, routes, "打开设置", "com.example", 6,
+                scope, &data, &events, control, Duration::from_secs(15), false).await?;
+            assert_eq!(result["outcome"], "success", "第 {i} 次：{result}");
+            session.into_inner().unwrap().finish(Ok(result))?;
+            let task = phone_task::get(&store, &id)?;
+            assert_eq!(task.result.as_deref(), Some("看到了账号与安全"));
+            assert_eq!(task.steps, ["点「设置」"]);
+            assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
+            let expected = if i == 1 { 0.014 } else { 0.021 };
+            assert!((task.cost_cny - expected).abs() < 1e-8, "第 {i} 次：{}", task.cost_cny);
+        }
         Ok(())
     }
 

@@ -10,6 +10,8 @@
 
 import type { Observation } from "../execution/loop.ts";
 import { findPopup } from "./popups.ts";
+import { rankedScreen } from "./ranked-screen.ts";
+import { isCaptureScreen } from "../shared/screen-privacy.ts";
 import { fingerprint, focusedInput, listItems, parseUiTreeSafe, screenElements, screenSize, skeletonSketch, visibleTexts, type UiNode } from "./ui-tree.ts";
 
 /** 一次观察拿到的原始材料；宿主侧由 RPC 送回，本地由 adb 直接抓。 */
@@ -47,6 +49,11 @@ export class Perception {
     const nodes = raw.treeXml ? parseUiTreeSafe(raw.treeXml) : [];
     const pkg = raw.pkg || nodes[0]?.packageName || "";
     const activity = raw.activity;
+    const texts = visibleTexts(nodes);
+    if (isCaptureScreen({ package: pkg, activity, texts })) {
+      this.pendingHint = null;
+      return { package: pkg, activity, captureBlocked: true, fingerprint: null, texts: [], inputFocused: false, composerText: null, pageKind: null };
+    }
     const input = focusedInput(nodes);
     const key = input ? inputKeyOf(pkg, input) : null;
     if (key !== null && this.pendingHint && key === this.pendingHint.key) {
@@ -74,13 +81,14 @@ export class Perception {
       activity,
       fingerprint: nodes.length > 0 ? fingerprint(pkg, activity, nodes) : null,
       ...(nodes.length > 0 ? { sketch: skeletonSketch(nodes) } : {}),
-      texts: visibleTexts(shown),
+      texts: showsHint ? visibleTexts(shown) : texts,
       inputFocused: input !== null,
       composerText: input && !input.password ? (showsHint ? "" : input.text) : null,
       composerShowsHint: showsHint,
       pageKind: null,
       elements: screenElements(shown),
       ...(nodes.length > 0 ? { list: listItems(shown) } : {}),
+      ...(screen ? { rankedScreen: rankedScreen(shown, pkg, screen.width) } : {}),
       ...(environment ? { environment } : {}),
       ...(screen ? { screen } : {}),
       // 读不出控件树但有截图：只有这一屏按截图处理，禁止元素类动作（契约 §2.1）。

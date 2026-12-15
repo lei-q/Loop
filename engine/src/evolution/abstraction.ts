@@ -70,10 +70,16 @@ export function selfReportedSubgoals(events: readonly AnyTrajectoryEvent[]): str
 
 /** 规则验收：运行成功、每个子目标最终都通过、没有人工接管、没有漏拦。 */
 export function judgeByRules(events: readonly AnyTrajectoryEvent[]): Judgment["rule"] {
-  const reasons: string[] = [];
+  const { reasons } = checkAcceptance(events);
   const finished = events.find((e) => e.type === "RunFinished");
   if (!finished || finished.type !== "RunFinished") reasons.push("运行没有结束");
   else if (finished.payload.outcome !== "success") reasons.push(`运行结果为 ${finished.payload.outcome}`);
+  return { pass: reasons.length === 0, reasons };
+}
+
+/** 在线核验在写 RunFinished 之前做；入库时还要重新核对最终的运行结果。 */
+export function checkAcceptance(events: readonly AnyTrajectoryEvent[]): Judgment["rule"] {
+  const reasons: string[] = [];
   const started = new Map<string, string>();
   const accepted = new Set<string>();
   for (const e of events) {

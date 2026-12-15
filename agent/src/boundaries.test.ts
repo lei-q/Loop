@@ -11,7 +11,7 @@ const reply = (text: string) => ({ action: "reply" as const, sensitive: null, te
 
 describe("边界页读的是真正在拦的东西", () => {
   test("the buttons that cannot be taken back are the same list on the gateway side (Rust) and the model side", () => {
-    const rs = readFileSync(join(import.meta.dir, "../../crates/loop-core/src/errand.rs"), "utf8");
+    const rs = readFileSync(join(import.meta.dir, "../../crates/loop-core/src/phone_task/mod.rs"), "utf8");
     const body = rs.match(/pub const COMMIT_WORDS: &\[&str\] = &\[([\s\S]*?)\];/)?.[1] ?? "";
     const rust = [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     expect(rust.length).toBeGreaterThan(10);

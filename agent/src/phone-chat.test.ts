@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { chatPi, type ChatRequest } from "./chat";
+import { CHAT_SYSTEM, CHAT_SYSTEM_PI, chatPi, type ChatRequest } from "./chat";
 
 const faux = () => {
   const core = createFauxCore({});
@@ -20,6 +20,48 @@ const base: ChatRequest = {
 };
 
 describe("对话级：一句话交代手机上的事", () => {
+  test("opening an app is a pending task, not a direct command, in both chat prompts", async () => {
+    for (const prompt of [CHAT_SYSTEM, CHAT_SYSTEM_PI]) {
+      expect(prompt).not.toContain("phone_launch");
+      expect(prompt).toContain("只打开一个 App 也用 phone_task");
+    }
+    const { core, route } = faux();
+    const goal = "只打开小红书，停在当前页面";
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("phone_task", { goal, app: "com.xingin.xhs", phone: "P1", allow: ["发布"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("我去打开，做完告诉你。"),
+    ]);
+    const calls: [string, unknown][] = [];
+    const r = await chatPi({} as never, { ...base, messages: [{ role: "user", text: "只打开小红书" }] }, "chat", async (n, a) => {
+      calls.push([n, a]);
+      return { ok: true, errandId: "open1" };
+    }, undefined, route);
+    expect(calls).toEqual([["phone_task", { goal, app: "com.xingin.xhs", phone: "P1", allow: [], _thread: "T1" }]]);
+    expect(r.action).toBeNull();
+    expect(r.toolLog[0].result).toContain("open1");
+  });
+
+  test("screen and adb are host queries; a task on the current page needs no app", async () => {
+    const { core, route } = faux();
+    const goal = "在当前页面向下翻一页";
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("phone_screen", { phone: "P1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("adb_shell", { phone: "P1", command: "dumpsys battery" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("phone_task", { goal, phone: "P1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("我去翻一页。"),
+    ]);
+    const calls: [string, unknown][] = [];
+    await chatPi({} as never, { ...base, messages: [{ role: "user", text: "看下当前页面和电量，再翻一页" }] }, "chat", async (n, a) => {
+      calls.push([n, a]);
+      return n === "phone_task" ? { ok: true, errandId: "e3" } : { phone: "铭铭" };
+    }, undefined, route);
+    expect(calls).toEqual([
+      ["phone_screen", { phone: "P1" }],
+      ["phone_adb", { phone: "P1", command: "dumpsys battery" }],
+      ["phone_task", { goal, phone: "P1", allow: [], _thread: "T1" }],
+    ]);
+  });
+
   test("S1 the model hands the task over itself: no button, the promise to tell is kept, the lookup is kept for later", async () => {
     const { core, route } = faux();
     core.setResponses([
@@ -76,6 +118,8 @@ describe("对话级：一句话交代手机上的事", () => {
     await chatPi({} as never, req, "chat", async () => ({ ok: true }), undefined, route);
     expect(seen).not.toContain('"name":"phone_task"');
     expect(seen).not.toContain('"name":"run_skill"');
+    expect(seen).not.toContain('"name":"phone_launch"');
+    expect(seen).not.toContain('"name":"publish_post"');
     // Looking is still allowed: only starting more work is taken away.
     expect(seen).toContain('"name":"phone_screen"');
     expect(seen).toContain('"name":"get_phone"');
@@ -87,7 +131,10 @@ describe("对话级：一句话交代手机上的事", () => {
     core.setResponses([(ctx: unknown) => { seen = JSON.stringify(ctx); return fauxAssistantMessage("好"); }]);
     await chatPi({} as never, { ...base, wake: null }, "chat", async () => ({ ok: true }), undefined, route);
     expect(seen).toContain('"name":"phone_task"');
-    expect(seen).toContain('"name":"run_skill"');
+    expect(seen).not.toContain('"name":"phone_launch"');
+    for (const name of ["phone_screen", "adb_shell", "run_skill", "phone_push_media", "publish_post"]) {
+      expect(seen).toContain(`"name":"${name}"`);
+    }
   });
 
   test("S6 woken by a task that already told the user its result, the model may add nothing: no text comes back", async () => {

@@ -6,11 +6,11 @@
 //!   was running picks it up when it is done (`settle`). Tasks that ended meanwhile are woken for
 //!   together, in one turn.
 //! - After a restart nothing is woken: the queue lives in memory only, and the tasks that were
-//!   going are stopped by `errand::recover`. Nobody is woken for what happened before they opened
+//!   going are stopped by `phone_task::recover`. Nobody is woken for what happened before they opened
 //!   the app.
 
 use crate::engine::Engine;
-use loop_core::errand;
+use loop_core::phone_task;
 use loop_core::wake::{self, Ended, Policy, Verdict};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -40,10 +40,10 @@ impl Drop for TurnGuard {
     }
 }
 
-/// A task ended (`errand_cmds::drive`). One the 对话 started, that finished or failed (not one the
+/// A task ended (`phone_task_cmds::drive`). One the 对话 started, that finished or failed (not one the
 /// user stopped), is queued for its thread and may wake the 对话.
 pub async fn errand_over(engine: Arc<Engine>, id: String) {
-    let Ok(x) = errand::get(&engine.store, &id) else { return };
+    let Ok(x) = phone_task::get(&engine.store, &id) else { return };
     // The step this task was for moves on with it, whether or not anyone is woken (a task the user stopped too).
     if let Err(err) = loop_core::plan::sync_errand(&engine.store, &id) {
         log::warn!("plan step for errand {id}: {err:#}");
@@ -53,7 +53,7 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     }
     // The task's own money counts against the chain, woken or not.
     let _ = wake::add_cost(&engine.store, &x.thread_id, x.cost_cny);
-    engine.wake_queue.push(&x.thread_id, Ended::Errand(id));
+    engine.wake_queue.push(&x.thread_id, Ended::PhoneTask(id));
     settle(engine, x.thread_id).await;
 }
 
@@ -115,7 +115,7 @@ async fn turn(engine: &Arc<Engine>, tid: &str, ids: &[Ended], last: bool, depth:
     let notes: Vec<Value> = ids
         .iter()
         .filter_map(|x| match x {
-            Ended::Errand(id) => errand::get(s, id).ok().map(|e| wake::note(&e)),
+            Ended::PhoneTask(id) => phone_task::get(s, id).ok().map(|e| wake::note(&e)),
             Ended::Run(id) => wake::run_end(s, id).ok().flatten().map(|r| r.note),
         })
         .collect();

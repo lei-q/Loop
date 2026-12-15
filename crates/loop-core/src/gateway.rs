@@ -10,7 +10,7 @@
 
 use crate::phone::Phone;
 use crate::policy::{AskKind, HumanOnlyHit, detect_human_only};
-use crate::selector::{Selector, nodes_at};
+use crate::selector::{Selector, nodes_at, tap_target};
 use loop_device::device::{ActResult, Action, ObserveMode, Observation};
 use loop_device::uitree::UiTree;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,6 +72,8 @@ pub struct Gateway<P: Phone> {
     commit_buttons: Vec<(String, Selector)>,
     extra_human_only: Vec<(AskKind, Vec<String>)>,
     token: Mutex<Option<String>>,
+    /// 只读运行不能升级为允许提交，即使上层误给了一次性许可。
+    read_only: bool,
     /// Latest UI tree, used to see what a tap is about to hit.
     last_tree: Mutex<Option<UiTree>>,
     /// Set once an only-you screen is seen; cleared only by `resolve_human_only`.
@@ -91,9 +93,18 @@ impl<P: Phone> Gateway<P> {
             commit_buttons,
             extra_human_only,
             token: Mutex::new(None),
+            read_only: false,
             last_tree: Mutex::new(None),
             frozen: Mutex::new(None),
         }
+    }
+
+    pub fn read_only(phone: P, takeover: Takeover) -> Self {
+        Self { read_only: true, ..Self::new(phone, takeover, crate::phone_task::commit_buttons(), vec![]) }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn serial(&self) -> &str {
@@ -123,13 +134,13 @@ impl<P: Phone> Gateway<P> {
     pub async fn observe(&self, mode: ObserveMode) -> Result<Observation, GateError> {
         self.check_open()?;
         let obs = self.phone.observe(mode).await;
+        // 读屏失败时不能拿上一页的控件树给下一次点击放行。
+        *self.last_tree.lock().unwrap() = obs.tree.clone();
         if let Some(tree) = &obs.tree {
             if let Some(hit) = detect_human_only(tree, &self.extra_human_only) {
                 *self.frozen.lock().unwrap() = Some(hit.clone());
-                *self.last_tree.lock().unwrap() = Some(tree.clone());
                 return Err(GateError::HumanOnly(hit));
             }
-            *self.last_tree.lock().unwrap() = Some(tree.clone());
         }
         Ok(obs)
     }
@@ -148,6 +159,11 @@ impl<P: Phone> Gateway<P> {
         *self.token.lock().unwrap() = None;
     }
 
+    /// 用户刚在卡片上确认过：允许下一次提交一次（引擎只会重放被确认的那一个动作）。
+    pub fn grant_any(&self) {
+        *self.token.lock().unwrap() = Some("*".into());
+    }
+
     /// Which declared submit button (if any) a tap at (x, y) would press, per the latest tree.
     fn commit_hit(&self, x: i32, y: i32) -> Option<(String, Selector)> {
         let guard = self.last_tree.lock().unwrap();
@@ -155,7 +171,14 @@ impl<P: Phone> Gateway<P> {
         let under: Vec<usize> = nodes_at(tree, x, y).iter().map(|n| n.idx).collect();
         self.commit_buttons
             .iter()
-            .find(|(_, sel)| sel.find_all(tree).iter().any(|n| under.contains(&n.idx)))
+            .find(|(kind, sel)| {
+                // 标签本身可能不可点击；与按编号选择控件时使用相同的点击区域。
+                let hit = sel.find_all(tree).iter().any(|n| {
+                    under.contains(&n.idx) || tap_target(tree, n.idx).is_some_and(|target| under.contains(&target.idx))
+                });
+                // 「评论 12」是打开评论区的按钮，不是提交；真正提交评论时输入框在焦点里（提交键通常是「发送」）。
+                hit && !(kind == "评论" && !tree.nodes.iter().any(|n| n.focused && n.class.ends_with("EditText")))
+            })
             .cloned()
     }
 
@@ -163,9 +186,15 @@ impl<P: Phone> Gateway<P> {
         self.check_open()?;
         let guarded: Option<(String, String)> = match action {
             Action::Tap { x, y } | Action::LongPress { x, y, .. } => {
-                if self.last_tree.lock().unwrap().is_none() && !self.commit_buttons.is_empty() {
-                    // Never tap blind when submits are possible: look first.
-                    self.observe(ObserveMode::Tree).await?;
+                // 只读任务不能依赖模型推理前的旧画面，也不能在控件树缺失时盲点。
+                if self.read_only || (self.last_tree.lock().unwrap().is_none() && !self.commit_buttons.is_empty()) {
+                    let obs = self.observe(ObserveMode::Tree).await?;
+                    self.check_open()?;
+                    if self.read_only && !obs.tree.as_ref().is_some_and(|tree| {
+                        nodes_at(tree, *x, *y).iter().any(|n| n.enabled && !n.password && (n.clickable || n.has_label() || n.class.ends_with("EditText")))
+                    }) {
+                        return Err(GateError::Device(anyhow::anyhow!("没有可核对的点击目标，未派发动作")));
+                    }
                 }
                 self.commit_hit(*x, *y).map(|(k, s)| (k, s.describe()))
             }
@@ -176,7 +205,8 @@ impl<P: Phone> Gateway<P> {
         };
         if let Some((kind, button)) = guarded {
             let mut token = self.token.lock().unwrap();
-            if token.as_deref() != Some(kind.as_str()) {
+            let allowed = token.as_deref() == Some(kind.as_str()) || token.as_deref() == Some("*");
+            if self.read_only || !allowed {
                 log::warn!("gateway refused {kind} submit on {}", self.phone.serial());
                 return Err(GateError::CommitDenied { kind, button });
             }
@@ -287,6 +317,97 @@ pub(crate) mod tests {
             vec![("reply".into(), Selector { text_any: Some(vec!["发送".into()]), ..Default::default() })],
             vec![],
         )
+    }
+
+    #[tokio::test]
+    async fn profile_follow_description_variants_need_the_same_permission() {
+        for desc in ["关注", "关注按钮", "关注，按钮", "＋关注", " 关注 按钮 ", "关注,按钮", "关注按钮，双击即可关注"] {
+            let xml = screen(&[("", desc, [100, 500, 340, 584], false)]);
+            let g = Gateway::new(FakePhone::new(&[xml]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+            let tap = Action::Tap { x: 220, y: 542 };
+            let result = g.act(&tap).await;
+            assert!(matches!(result, Err(GateError::CommitDenied { ref kind, .. }) if kind == "关注"), "{desc}: {result:?}");
+            assert!(g.phone.actions.lock().unwrap().is_empty());
+            g.grant("关注");
+            g.act(&tap).await.unwrap();
+            assert!(matches!(g.act(&tap).await, Err(GateError::CommitDenied { .. })));
+            assert_eq!(g.phone.actions.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_follow_guards_the_clickable_parent_but_not_the_next_card() {
+        let xml = r#"<hierarchy><node class="FrameLayout" bounds="[0,0][1080,1920]">
+            <node clickable="true" bounds="[100,500][340,584]">
+                <node text="关注" bounds="[180,520][260,560]"/>
+            </node>
+            <node clickable="true" text="关注我们的理由" bounds="[350,500][880,584]"/>
+        </node></hierarchy>"#;
+        let g = Gateway::new(FakePhone::new(&[xml.into()]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+        for action in [Action::Tap { x: 105, y: 542 }, Action::LongPress { x: 320, y: 542, ms: None }] {
+            assert!(matches!(g.act(&action).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "关注"));
+        }
+        assert!(g.phone.actions.lock().unwrap().is_empty());
+        g.act(&Action::Tap { x: 400, y: 542 }).await.unwrap();
+        assert_eq!(g.phone.actions.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn readonly_taps_recheck_the_screen_and_refuse_missing_evidence() {
+        let g = Gateway::read_only(FakePhone::new(&[screen(&[("头像", "", [0, 0, 240, 84], true)])]), Takeover::default());
+        let tap = Action::Tap { x: 120, y: 42 };
+        g.observe(ObserveMode::Tree).await.unwrap();
+        g.phone.show(screen(&[("", "关注按钮", [0, 0, 240, 84], false)]));
+        assert!(matches!(g.act(&tap).await, Err(GateError::CommitDenied { .. })));
+        g.phone.show("无法读屏".into());
+        assert!(g.act(&tap).await.is_err());
+        g.phone.show(screen(&[]));
+        assert!(g.act(&tap).await.is_err());
+        assert!(g.phone.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn readonly_reverse_state_buttons_are_guarded_too() {
+        for label in ["已关注", "已点赞", "已收藏", "已赞", "互相关注"] {
+            let g = Gateway::read_only(FakePhone::new(&[screen(&[(label, "", [0, 0, 240, 84], true)])]), Takeover::default());
+            let err = g.act(&Action::Tap { x: 120, y: 42 }).await.unwrap_err();
+            assert!(matches!(err, GateError::CommitDenied { .. }), "{label}: {err:?}");
+            assert!(g.phone.actions.lock().unwrap().is_empty(), "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn follow_permission_does_not_allow_unfollow() {
+        let g = Gateway::new(FakePhone::new(&[screen(&[("已关注", "已关注按钮", [0, 0, 240, 84], true)])]),
+            Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+        g.grant("关注");
+        assert!(matches!(g.act(&Action::Tap { x: 120, y: 42 }).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "取消关注"));
+        assert!(g.phone.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn opening_the_comment_panel_is_not_a_commit_but_submitting_is() {
+        // 「评论 0」只是打开评论区：没有焦点输入框，放行（真机 xhs 发送验证被误拦）。
+        let s = screen(&[("评论 0", "", [0, 1500, 200, 1600], true)]);
+        let g = Gateway::new(FakePhone::new(&[s]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+        g.act(&Action::Tap { x: 100, y: 1550 }).await.unwrap();
+        // 输入框在焦点里时，「评论」作为提交键仍要许可。
+        let xml = r#"<hierarchy><node class="FrameLayout" bounds="[0,0][1080,1920]"><node class="android.widget.EditText" focused="true" text="" bounds="[0,1700][900,1800]"/><node text="评论" clickable="true" bounds="[900,1700][1080,1800]"/></node></hierarchy>"#;
+        let g = Gateway::new(FakePhone::new(&[xml.into()]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+        assert!(matches!(g.act(&Action::Tap { x: 990, y: 1750 }).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "评论"));
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_commit_is_allowed_once_then_denied_again() {
+        let s = screen(&[("发送", "", [900, 1800, 1060, 1900], true)]);
+        let g = gateway(&[s.clone(), s.clone(), s]);
+        g.observe(ObserveMode::Tree).await.unwrap();
+        // 用户刚在卡片上确认过：下一次提交放行一次，之后立刻恢复拦截。
+        g.grant_any();
+        g.act(&Action::Tap { x: 980, y: 1850 }).await.unwrap();
+        g.observe(ObserveMode::Tree).await.unwrap();
+        assert!(matches!(g.act(&Action::Tap { x: 980, y: 1850 }).await, Err(GateError::CommitDenied { .. })));
+        assert_eq!(g.phone.actions.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

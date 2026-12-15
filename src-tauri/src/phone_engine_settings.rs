@@ -16,11 +16,12 @@ pub(crate) struct EngineConfig {
     pub routes: Value,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "source", rename_all = "lowercase", rename_all_fields = "camelCase")]
+const CONSENT: &str = "phoneEngineConsent";
+const SOURCE: &str = "phoneEngineSource";
+
 pub(crate) enum RouteChoice {
     File { path: PathBuf },
-    Settings { provider_id: String, model: String, confirmed_base_url: String, screenshots: bool, share_ui_tree: bool },
+    Settings { route: settings::Route, provider: crate::settings_cmds::ProviderInput, share_ui_tree: bool, screenshots: bool },
 }
 
 /// 只保存选择和同意记录，不复制供应商密钥。
@@ -29,6 +30,8 @@ pub(crate) enum RouteChoice {
 struct ManagedModel {
     provider_id: String,
     model: String,
+    #[serde(default = "openai")]
+    protocol: String,
     confirmed_base_url: String,
     screenshots: bool,
     acknowledged_at: String,
@@ -39,10 +42,12 @@ struct ManagedModel {
 pub(crate) struct View {
     enabled: bool,
     source: &'static str,
-    model: Option<ManagedModel>,
+    screenshots: bool,
     routes_path: Option<PathBuf>,
     error: Option<String>,
 }
+
+fn openai() -> String { "openai".into() }
 
 fn nonempty(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.trim().is_empty())
@@ -93,25 +98,39 @@ fn base_url(raw: &str) -> Result<String> {
     Ok(base.strip_suffix("/chat/completions").unwrap_or(base).trim_end_matches('/').into())
 }
 
-fn managed_routes(s: &Settings, model: ManagedModel) -> Result<Value> {
-    let provider = s.providers.get(&model.provider_id).ok_or("找不到已选供应商，请重新选择")?;
-    if [&model.provider_id, &provider.builtin].iter().any(|id| settings::builtin(id).is_some_and(|b| b.protocol == "anthropic")) {
-        return Err("手机引擎仅支持 OpenAI Chat Completions 兼容接口".into());
+/// 模型只从 phone 路由读取；同意记录限定允许发送的目的地。
+fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
+    let route = s.route("phone").ok_or("请配置手机操作模型")?;
+    if route.provider != consent.provider_id || route.model != consent.model || route.protocol != consent.protocol {
+        return Err("手机模型已更改，请重新确认共享选项".into());
     }
-    if provider.api_key.trim().is_empty() || provider.base_url.trim().is_empty() {
-        return Err("请先在「用哪个模型」中填写供应商的接口地址和 API Key".into());
+    let provider = s.providers.get(&route.provider).ok_or("找不到已选供应商，请重新选择")?;
+    let anthropic = route.protocol == "anthropic";
+    if !anthropic && (route.protocol != "openai" || provider.builtin == "anthropic" || route.provider == "anthropic") {
+        return Err("请核对手机模型的接口协议".into());
     }
-    if model.model.trim().is_empty() || model.acknowledged_at.trim().is_empty() {
-        return Err("请填写执行模型并确认数据共享选项".into());
+    if provider.api_key.trim().is_empty() || route.model.trim().is_empty() || consent.acknowledged_at.trim().is_empty() {
+        return Err("请填写手机操作模型、API Key 并确认共享选项".into());
     }
     let url = base_url(&provider.base_url)?;
-    if url != model.confirmed_base_url {
+    if url != consent.confirmed_base_url {
         return Err("供应商接口地址已变更，请重新确认数据共享选项".into());
     }
+    let mut endpoint = serde_json::json!({
+        "baseUrl": url, "apiKey": provider.api_key.trim(), "protocol": route.protocol,
+        "auth": if anthropic && provider.auth != "bearer" { "x-api-key" } else { "bearer" }
+    });
+    if route.provider == "loop" {
+        endpoint["appId"] = serde_json::json!(provider.extra.get("appId").and_then(nonempty).unwrap_or("loop"));
+    }
+    let mut role = serde_json::json!({ "endpoint": "main", "model": route.model.trim(), "vision": consent.screenshots });
+    if route.price.input > 0.0 || route.price.output > 0.0 {
+        role["price"] = serde_json::json!({ "input": route.price.input / s.usd_cny, "output": route.price.output / s.usd_cny });
+    }
     Ok(serde_json::json!({
-        "consent": { "uiTree": true, "screenshots": model.screenshots, "acknowledgedAt": model.acknowledged_at },
-        "endpoints": { "main": { "baseUrl": url, "apiKey": provider.api_key.trim() } },
-        "roles": { "execution_decision": { "endpoint": "main", "model": model.model.trim(), "vision": model.screenshots } }
+        "consent": { "uiTree": true, "screenshots": consent.screenshots, "acknowledgedAt": consent.acknowledged_at },
+        "endpoints": { "main": endpoint },
+        "roles": { "execution_decision": role }
     }))
 }
 
@@ -143,17 +162,23 @@ fn file_routes(s: &Settings) -> Result<Value> {
 }
 
 fn saved_model(s: &Settings) -> Result<Option<ManagedModel>> {
-    s.extra.get(MANAGED).map(|value| serde_json::from_value(value.clone())
+    s.extra.get(CONSENT).or_else(|| s.extra.get(MANAGED)).map(|value| serde_json::from_value(value.clone())
         .map_err(|_| "手机执行模型配置损坏，请重新选择".to_owned())).transpose()
+}
+
+fn use_file(s: &Settings) -> bool {
+    match s.extra.get(SOURCE) {
+        Some(value) => value == "file",
+        None => !s.extra.contains_key(MANAGED) && !s.extra.contains_key(CONSENT) && path_value(s, ROUTES).is_some(),
+    }
 }
 
 pub(crate) fn resolve(s: &Settings, default_root: &Path) -> Result<Option<EngineConfig>> {
     if !enabled(s) {
         return Ok(None);
     }
-    let routes = match saved_model(s)? {
-        Some(model) => managed_routes(s, model)?,
-        None => file_routes(s)?,
+    let routes = if use_file(s) { file_routes(s)? } else {
+        managed_routes(s, saved_model(s)?.ok_or(PICK_ROUTES)?)?
     };
     let root = path_value(s, "engine").unwrap_or_else(|| default_root.to_path_buf());
     let root = root.canonicalize().ok().filter(|root| has_entry(root))
@@ -165,8 +190,8 @@ pub(crate) fn view(s: &Settings, default_root: &Path) -> View {
     let routes_path = path_value(s, ROUTES);
     View {
         enabled: enabled(s),
-        source: if !s.extra.contains_key(MANAGED) && routes_path.is_some() { "file" } else { "settings" },
-        model: saved_model(s).ok().flatten(),
+        source: if use_file(s) { "file" } else { "settings" },
+        screenshots: saved_model(s).ok().flatten().is_some_and(|c| c.screenshots),
         routes_path,
         error: resolve(s, default_root).err(),
     }
@@ -174,7 +199,7 @@ pub(crate) fn view(s: &Settings, default_root: &Path) -> View {
 
 pub(crate) fn save_choice(
     path: &Path, default_root: &Path, enable: bool, routes: Option<RouteChoice>, acknowledged: bool,
-) -> Result<View> {
+) -> Result<Settings> {
     let mut s = load(path)?;
     s.extra.insert(SWITCH.into(), Value::Bool(enable));
     if enable {
@@ -186,27 +211,27 @@ pub(crate) fn save_choice(
                 if !path.is_absolute() {
                     return Err("请选择模型路由 JSON 文件，或填写绝对路径".into());
                 }
-                s.extra.remove(MANAGED);
+                s.extra.insert(SOURCE.into(), Value::String("file".into()));
                 s.extra.insert(ROUTES.into(), serde_json::json!(path));
             }
-            RouteChoice::Settings { provider_id, model, confirmed_base_url, screenshots, share_ui_tree } => {
-                if !share_ui_tree {
-                    return Err("请先确认允许向所选供应商发送任务和界面文字".into());
-                }
-                let choice = ManagedModel {
-                    provider_id,
-                    model: model.trim().into(),
-                    confirmed_base_url: base_url(&confirmed_base_url)?,
-                    screenshots,
+            RouteChoice::Settings { route, provider, screenshots, share_ui_tree } => {
+                if !share_ui_tree { return Err("请先确认允许共享界面文字".into()); }
+                crate::settings_cmds::apply_model(&mut s, "phone".into(), route, provider)?;
+                let r = &s.models["phone"];
+                let consent = ManagedModel {
+                    provider_id: r.provider.clone(), model: r.model.clone(), protocol: r.protocol.clone(),
+                    confirmed_base_url: base_url(&s.providers[&r.provider].base_url)?, screenshots,
                     acknowledged_at: chrono::Utc::now().to_rfc3339(),
                 };
-                s.extra.insert(MANAGED.into(), serde_json::json!(choice));
+                s.extra.insert(CONSENT.into(), serde_json::json!(consent));
+                s.extra.remove(MANAGED);
+                s.extra.insert(SOURCE.into(), Value::String("settings".into()));
             }
         }
         resolve(&s, default_root)?;
     }
     settings::save(path, &s).map_err(|_| "无法保存 Loop 设置，请检查文件写入权限")?;
-    Ok(view(&s, default_root))
+    Ok(s)
 }
 
 #[cfg(test)]
@@ -270,10 +295,11 @@ mod tests {
     }
 
     fn choice(url: &str, share: bool) -> Option<RouteChoice> {
-        Some(serde_json::from_value(json!({
-            "source": "settings", "providerId": "demo", "model": " test-model ",
-            "confirmedBaseUrl": url, "screenshots": true, "shareUiTree": share
-        })).unwrap())
+        Some(RouteChoice::Settings {
+            route: settings::Route { provider: "demo".into(), model: " test-model ".into(), protocol: "openai".into(), json: "object".into(), ..Default::default() },
+            provider: serde_json::from_value(json!({"id":"demo", "name":"Demo", "baseUrl":url, "apiKey":null})).unwrap(),
+            screenshots: true, share_ui_tree: share,
+        })
     }
 
     #[test]
@@ -294,7 +320,7 @@ mod tests {
         s.extra.insert(ROUTES.into(), json!(file));
         s.extra.insert("harness".into(), json!("ai-sdk"));
         s.providers.insert("demo".into(), settings::Provider {
-            base_url: format!("{url}/chat/completions/"), api_key: "fixture-key".into(), ..Default::default()
+            base_url: url.into(), api_key: "fixture-key".into(), ..Default::default()
         });
         settings::save(&path, &s).unwrap();
         assert_eq!(view(&s, dir).source, "file");
@@ -305,15 +331,15 @@ mod tests {
             assert!(save_choice(&path, dir, true, routes, ack).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
         }
-        let v = save_choice(&path, dir, true, choice(url, true), true).unwrap();
+        let v = view(&save_choice(&path, dir, true, choice(url, true), true).unwrap(), &dir);
         assert!(v.enabled && v.error.is_none());
         assert_eq!(v.source, "settings");
         assert_eq!(v.routes_path.as_ref(), Some(&file));
         assert!(!serde_json::to_string(&v).unwrap().contains("fixture-key"));
         let mut saved = load(&path).unwrap();
         assert_eq!(saved.extra["harness"], "ai-sdk");
-        assert_eq!(saved.models, s.models);
-        assert!(!serde_json::to_string(&saved.extra[MANAGED]).unwrap().contains("fixture-key"));
+        for cap in ["chat", "reply", "caption"] { assert_eq!(saved.models[cap], s.models[cap]); }
+        assert!(!serde_json::to_string(&saved.extra[CONSENT]).unwrap().contains("fixture-key"));
         let config = resolve(&saved, dir).unwrap().unwrap();
         assert_eq!(config.routes["consent"]["screenshots"], true);
         assert_eq!(config.routes["roles"]["execution_decision"]["vision"], true);
@@ -321,13 +347,42 @@ mod tests {
         assert!(nonempty(&config.routes["consent"]["acknowledgedAt"]).is_some());
         saved.providers.get_mut("demo").unwrap().base_url = "https://other.invalid/v1".into();
         assert!(resolve(&saved, dir).is_err());
-        saved.extra.insert(MANAGED.into(), Value::Null);
+        saved.extra.insert(CONSENT.into(), Value::Null);
         assert!(resolve(&saved, dir).is_err());
-        let off = save_choice(&path, dir, false, None, false).unwrap();
-        assert!(!off.enabled && off.model.is_some());
-        let v = save_choice(&path, dir, true, Some(RouteChoice::File { path: file }), true).unwrap();
+        let off = view(&save_choice(&path, dir, false, None, false).unwrap(), &dir);
+        assert!(!off.enabled && off.screenshots);
+        let v = view(&save_choice(&path, dir, true, Some(RouteChoice::File { path: file }), true).unwrap(), &dir);
         assert_eq!(v.source, "file");
         assert_eq!(resolve(&load(&path).unwrap(), dir).unwrap().unwrap().routes, original);
+    }
+
+    #[test]
+    fn unified_anthropic_route_respects_protocol_consent_and_price_units() {
+        let TestDir(ref dir) = fixture();
+        let path = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.usd_cny = 7.;
+        s.providers.insert("demo".into(), settings::Provider {
+            name: "Demo".into(), base_url: "https://example.invalid/v1".into(), auth: "bearer".into(),
+            api_key: "fixture".into(), ..Default::default()
+        });
+        settings::save(&path, &s).unwrap();
+        let mut input = choice("https://example.invalid/v1", true);
+        if let Some(RouteChoice::Settings { route, screenshots, .. }) = &mut input {
+            route.protocol = "anthropic".into();
+            route.price.input = 14.;
+            route.price.output = 42.;
+            *screenshots = false;
+        }
+        save_choice(&path, dir, true, input, true).unwrap();
+        let mut saved = load(&path).unwrap();
+        let routes = resolve(&saved, dir).unwrap().unwrap().routes;
+        assert_eq!(routes["endpoints"]["main"]["protocol"], "anthropic");
+        assert_eq!(routes["endpoints"]["main"]["auth"], "bearer");
+        assert_eq!(routes["roles"]["execution_decision"]["price"], json!({"input": 2., "output": 6.}));
+        assert_eq!(routes["consent"]["screenshots"], false);
+        saved.models.get_mut("phone").unwrap().model = "changed".into();
+        assert!(resolve(&saved, dir).is_err());
     }
 
     #[test]
@@ -343,7 +398,11 @@ mod tests {
                 "baseUrl": base, "apiKey": key, "builtin": builtin
             }}})).unwrap();
             fs::write(&path, &before).unwrap();
-            assert!(save_choice(&path, dir, true, choice(base, true), true).is_err());
+            let mut input = choice(base, true);
+            if let Some(RouteChoice::Settings { provider, .. }) = &mut input {
+                *provider = serde_json::from_value(json!({"id":"demo", "name":"Demo", "baseUrl":base, "builtin":builtin})).unwrap();
+            }
+            assert!(save_choice(&path, dir, true, input, true).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
         }
         let local = "http://127.0.0.1:8080/v1";
@@ -351,7 +410,7 @@ mod tests {
             "baseUrl": local, "apiKey": "test"
         }}})).unwrap()).unwrap();
         let mut empty = choice(local, true);
-        if let Some(RouteChoice::Settings { model, .. }) = &mut empty { model.clear(); }
+        if let Some(RouteChoice::Settings { route, .. }) = &mut empty { route.model.clear(); }
         assert!(save_choice(&path, dir, true, empty, true).is_err());
         save_choice(&path, dir, true, choice(local, true), true).unwrap();
         let mut s = load(&path).unwrap();
@@ -377,14 +436,14 @@ mod tests {
         }"#).unwrap();
         assert!(save_choice(&path, &dir, true, Some(RouteChoice::File { path: routes.clone() }), false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        assert!(save_choice(&path, &dir, true, Some(RouteChoice::File { path: routes.clone() }), true).unwrap().enabled);
+        assert!(enabled(&save_choice(&path, &dir, true, Some(RouteChoice::File { path: routes.clone() }), true).unwrap()));
         let s = load(&path).unwrap();
         let config = resolve(&s, &dir).unwrap().unwrap();
         assert_eq!(config.root, dir.canonicalize().unwrap());
         assert_eq!(config.routes["roles"]["default"]["model"], "fixture");
         fs::remove_file(&routes).unwrap();
         assert!(resolve(&s, &dir).is_err());
-        let off = save_choice(&path, &dir, false, None, false).unwrap();
+        let off = view(&save_choice(&path, &dir, false, None, false).unwrap(), &dir);
         assert!(!off.enabled);
         assert_eq!(off.routes_path.as_deref(), Some(routes.as_path()));
         let s = load(&path).unwrap();

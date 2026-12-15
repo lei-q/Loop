@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { signConstitution, type SignedConstitutionOptions } from "../../src/governance/constitution.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { PassThrough } from "node:stream";
 import type { Planner } from "../../src/execution/loop.ts";
 import { assertMessage, PROTOCOL_VERSION, validate, message } from "../../src/shared/protocol.ts";
@@ -12,6 +12,7 @@ import { RpcEndpoint } from "../../src/shared/rpc.ts";
 import { TrajectoryWriter } from "../../src/trajectory/writer.ts";
 import type { Scope } from "../../src/trajectory/events.ts";
 import { FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
+import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { Engine } from "./engine.ts";
 
 /**
@@ -76,6 +77,8 @@ const MODEL_ROUTES = {
 };
 
 interface HarnessOptions {
+  dataDir?: string;
+  useModel?: boolean;
   modelRoutes?: Record<string, unknown>;
   constitution?: SignedConstitutionOptions;
   floor?: HostFloor;
@@ -120,12 +123,12 @@ interface Conn {
 
 /** 只搭连接与握手，不启动运行：续跑、待确认这些测试要自己决定什么时候发什么。 */
 async function connect(opts: HarnessOptions = {}): Promise<Conn> {
-  const dataDir = mkdtempSync(join(tmpdir(), "loop-host-"));
+  const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), "loop-host-"));
   const engineToHost = new PassThrough();
   const hostToEngine = new PassThrough();
   const engineEndpoint = new RpcEndpoint(hostToEngine, engineToHost, { timeoutMs: 5000 });
   new Engine(engineEndpoint, {
-    plannerFactory: () => opts.planner ?? scriptedPlanner(),
+    plannerFactory: () => opts.useModel ? null : opts.planner ?? scriptedPlanner(),
     rpcTimeoutMs: 5000,
     constitution: opts.constitution,
     // 测试里不请人示范：默认行为会在重试用尽后等 30 分钟
@@ -334,7 +337,7 @@ describe("假宿主 × 引擎：人工通道（assistance）", () => {
 });
 
 /** 一键到提交点：假设备上有一个「发布」按钮，规划方点它，守卫把它转成待确认动作。 */
-async function publishFlow(): Promise<Conn & { pendingActionId: string }> {
+async function publishFlow(origin = "shadow"): Promise<Conn & { pendingActionId: string }> {
   // 发布页：一个已填好的正文输入框 + 一个「发布」按钮；提交前引擎会核对输入框内容
   const publishXml = `<hierarchy rotation="0"><node index="0" class="android.widget.FrameLayout" package="com.demo.app" text="" resource-id="" clickable="false" enabled="true" focused="false" bounds="[0,0][1080,2400]"><node index="1" class="android.widget.EditText" package="com.demo.app" text="正文内容" resource-id="com.demo.app:id/body" clickable="true" enabled="true" focused="true" bounds="[40,200,1040,380]" /><node index="2" class="android.widget.TextView" package="com.demo.app" text="发布" resource-id="com.demo.app:id/publish" clickable="true" enabled="true" focused="false" bounds="[100,400][300,480]" /></node></hierarchy>`;
   const backend = new FakeBackend({
@@ -363,7 +366,7 @@ async function publishFlow(): Promise<Conn & { pendingActionId: string }> {
     scope: { kind: "account", account_id: "fake" },
     taskText: "发布一条笔记",
     allow: [],
-    origin: "shadow",
+    origin,
     budget: { maxSteps: 4 },
   });
   const fin = await conn.nextFinished();
@@ -421,7 +424,7 @@ describe("假宿主 × 引擎：续跑与待确认", () => {
 
     await conn.host.request("run.resume", { runId });
     const again = await conn.nextFinished();
-    // 回报的是那次运行原来的结果，但要说清楚「没有续做」
+    assert.equal(again["outcome"], "fail");
     assert.match(String(again["result"]), /已经结束/);
   });
 
@@ -462,5 +465,192 @@ describe("假宿主 × 引擎：宿主底线", () => {
     // 同一个动作没有被反复重发：拦截之后引擎得换做法
     assert.ok(actRequests.length <= 2, `被拦的动作只应请求一次，实际 ${actRequests.length} 次`);
     assert.notEqual(fin["outcome"], "success", "被底线拦下不能算成功");
+  });
+});
+
+// 真实 RPC、决策与 pi 适配器；在 fetch 边界截获全部请求，不启动服务。
+function desktop(t: TestContext) {
+  const dataDir = mkdtempSync(join(tmpdir(), "loop-chat-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const requests: string[] = [];
+  const answers: object[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(await new Request(input, init).text());
+    const content = JSON.stringify(answers.shift() ?? { action: "fail" });
+    const chunk = { choices: [{ delta: { content }, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 } };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+  });
+  const modelRoutes = {
+    ...MODEL_ROUTES,
+    consent: { ...MODEL_ROUTES.consent, uiTree: true },
+    roles: { execution_decision: { endpoint: "local", model: "test-model", vision: true, price: { input: 1, output: 0 } } },
+  };
+  const frame = Buffer.from("fake-private-frame").toString("base64");
+  class Phone extends FakeBackend {
+    override async observe(id: string) {
+      return { ...await super.observe(id), pngB64: frame };
+    }
+  }
+  async function run(runId: string, origin = "chat", budget: { maxSteps?: number; maxCostCny?: number } = { maxSteps: 6 }, backend: DeviceBackend = new Phone()) {
+    const conn = await connect({ dataDir, modelRoutes, backend, useModel: true });
+    await conn.host.request("run.start", {
+      runId, deviceId: "fake-device", scope: { kind: "account", account_id: "fake" }, taskText: "打开设置", allow: [], origin, budget,
+    });
+    const fin = await conn.nextFinished();
+    assertMessage("run.finished", fin);
+    return { ...conn, fin };
+  }
+  return { run, dataDir, frame, requests, answers, modelRoutes, knowledge: () => KnowledgeStore.open(join(dataDir, "knowledge")) };
+}
+
+const tap = { action: "tap", element: 0 };
+const done = { action: "done", reason: "看到了账号与安全" };
+const pass = { verdict: "pass", reason: "已进入设置" };
+
+describe("桌面对话：核验与学习", () => {
+  test("只有执行路由、只授权文字：核验后才报成功，裁判计费，所有请求均不发截图", async (t) => {
+    const d = desktop(t);
+    d.answers.push(tap, done, pass);
+    const { fin, events } = await d.run("learn");
+    assert.equal(fin["outcome"], "success", String(fin["result"]));
+    assert.equal(d.requests.length, 3);
+    assert.ok(d.requests.every((r) => !r.includes(d.frame) && !r.includes("image_url")));
+    assert.match(d.requests[2]!, /账号与安全/);
+    assert.equal(fin["result"], done.reason);
+    assert.equal(fin["cost"], 0.003);
+    assert.deepEqual(events.filter((e) => e.type === "ModelCalled").map((e) => e.payload["role"]), ["execution_decision", "execution_decision", "judging"]);
+    assert.equal(d.knowledge().allPlaybooks().length, 1);
+  });
+
+  test("重启后按经验从当前帧重新定位，晋升后一次只计一票，shadow 不学习", async (t) => {
+    const d = desktop(t);
+    d.answers.push(tap, done, pass);
+    await d.run("first");
+    const pb = d.knowledge().allPlaybooks()[0]!;
+    for (const id of ["second", "third", "trusted"]) {
+      d.answers.push(done, pass);
+      const { events, actRequests, fin } = await d.run(id);
+      assert.equal(fin["outcome"], "success", String(fin["result"]));
+      assert.equal(events[0]!.payload["playbook_id"], pb.id);
+      assert.equal(events.filter((e) => e.type === "ModelCalled").length, 2);
+      assert.equal(actRequests.length, 1);
+      assert.deepEqual(actRequests[0]!.action, { kind: "tap", target: { text: "设置", bounds: [100, 200, 500, 300] } });
+    }
+    const before = d.knowledge().playbook(pb.id)!;
+    assert.equal(before.outcomes.length, 4);
+    d.answers.push(done);
+    const shadow = await d.run("eval", "shadow");
+    assert.equal(shadow.events[0]!.payload["mode"], "execution");
+    assert.equal(shadow.fin["outcome"], "success");
+    assert.deepEqual(d.knowledge().playbook(pb.id), before);
+    d.answers.push(done, pass);
+    await d.run("after");
+    assert.equal(d.knowledge().playbook(pb.id)!.outcomes.length, 5);
+  });
+
+  test("裁判否定、拿不准或不可用：自报与运行终态区分，不产生经验", async (t) => {
+    const d = desktop(t);
+    for (const verdict of ["fail", "uncertain", "broken"]) {
+      d.answers.push(tap, done, { verdict, reason: "证据不足" });
+      const { fin, events } = await d.run(verdict);
+      assert.equal(fin["selfReported"], "success");
+      assert.equal(fin["outcome"], "fail");
+      assert.equal(events.find((e) => e.type === "RunFinished")!.payload["outcome"], "fail");
+      assert.match(String(fin["result"]), /核验未通过/);
+      assert.equal(d.knowledge().allPlaybooks().length, 0);
+    }
+  });
+
+  test("模型能看图且同意时可核验截图，不以过程图冒充终点", async (t) => {
+    const d = desktop(t);
+    d.modelRoutes.consent.screenshots = true;
+    d.answers.push(tap, done);
+    class Missing extends FakeBackend {
+      override async observe(id: string) {
+        const obs = await super.observe(id);
+        return { ...obs, pngB64: obs.activity.endsWith("Main") ? d.frame : null };
+      }
+    }
+    const { fin } = await d.run("missing", "chat", {}, new Missing());
+    assert.equal(fin["outcome"], "fail");
+    assert.equal(d.requests.length, 2);
+    assert.equal(d.knowledge().allPlaybooks().length, 0);
+    d.answers.push(tap, done, pass);
+    assert.equal((await d.run("vision")).fin["outcome"], "success");
+    assert.ok(d.requests.at(-1)!.includes(d.frame));
+  });
+
+  test("预算耗尽后不能再请求核验或把自报当成功", async (t) => {
+    const d = desktop(t);
+    d.answers.push(tap, done);
+    const { fin } = await d.run("over", "chat", { maxCostCny: 0.002 });
+    assert.equal(fin["outcome"], "aborted");
+    assert.equal(d.requests.length, 2);
+    assert.equal(d.knowledge().allPlaybooks().length, 0);
+  });
+
+  test("重复 runId 不能回报上次成功或再次学习", async (t) => {
+    const d = desktop(t);
+    d.answers.push(tap, done, pass);
+    await d.run("duplicate");
+    const { fin, actRequests } = await d.run("duplicate");
+    assert.equal(fin["outcome"], "fail");
+    assert.equal(actRequests.length, 0);
+    assert.equal(d.knowledge().allPlaybooks()[0]!.outcomes.length, 1);
+  });
+
+  test("宿主底线拦截的提交转成待确认，不核验放行、不产生经验", async (t) => {
+    const d = desktop(t);
+    d.answers.push(tap, done, pass);
+    const phone = new FakeBackend({ floor: new HostFloor(["设置"]) });
+    const { fin, actRequests } = await d.run("blocked", "chat", {}, phone);
+    assert.equal(actRequests.length, 1);
+    // 宿主认出这是提交：交回卡片让用户点/不点，而不是直接判失败。
+    assert.equal(fin["outcome"], "partial");
+    assert.ok(fin["pendingActionId"], "应生成待确认动作");
+    assert.equal(fin["pendingWord"], "设置");
+    assert.equal(d.requests.length, 1, "待确认后不再请核验模型");
+    assert.equal(d.knowledge().allPlaybooks().length, 0);
+  });
+
+  test("规划期间收到停止，不再执行设备动作、复核或学习", async (t) => {
+    const d = desktop(t);
+    let conn: Conn;
+    const planner: Planner = {
+      async next(view) {
+        await conn.host.request("run.stop", { runId: view.task.runId, reason: "user" });
+        return scriptedPlanner().next(view);
+      },
+    };
+    conn = await connect({ planner, modelRoutes: d.modelRoutes });
+    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
+    await conn.host.request("run.start", {
+      runId: "stop", deviceId: "fake-device", scope: { kind: "account", account_id: "fake" }, taskText: "打开设置", allow: [], origin: "chat", budget: { maxSteps: 6 },
+    });
+    const fin = await conn.nextFinished();
+    assert.equal(fin["outcome"], "aborted");
+    assert.equal(conn.actRequests.length, 0);
+    assert.equal(d.requests.length, 0);
+  });
+
+  test("知识写盘失败仍如实结束，不因学习失败重做动作", async (t) => {
+    const d = desktop(t);
+    writeFileSync(join(d.dataDir, "evolution"), "not a directory");
+    d.answers.push(tap, done, pass);
+    const { events, fin, actRequests } = await d.run("storage");
+    assert.equal(fin["outcome"], "success");
+    assert.equal(actRequests.length, 1);
+    const feedback = events.filter((e) => e.type === "ReuseRecorded");
+    assert.equal(feedback.length, 1);
+    assert.match(JSON.stringify(feedback), /知识写入失败/);
+  });
+
+  test("对话到达提交点仍须人工确认，不能作为已完成流程入库", async (t) => {
+    const conn = await publishFlow("chat");
+    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
+    assert.equal(conn.actRequests.length, 0);
+    assert.equal(conn.events.find((e) => e.type === "RunFinished")!.payload["outcome"], "partial");
+    assert.ok(!conn.events.some((e) => e.type === "ModelCalled"));
+    assert.equal(KnowledgeStore.open(join(conn.dataDir, "knowledge")).allPlaybooks().length, 0);
   });
 });

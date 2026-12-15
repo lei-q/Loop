@@ -7,6 +7,8 @@
  * 只做“能用轨迹核对”的最低要求，核对通过不等于真的完成，运行后仍由裁判核实。
  */
 
+import { checkRanked, rankedRequest, rankedRule } from "./ranked-results.ts";
+
 /** 子目标里执行过的一个动作（自报核对用）。 */
 export interface TrailStep {
   primitive: string;
@@ -30,7 +32,7 @@ export interface ClaimContext {
   topTexts?: readonly string[];
 }
 
-export type TaskKind = "count" | "amount" | "add_then_remove" | "open_entry";
+export type TaskKind = "count" | "amount" | "add_then_remove" | "open_entry" | "open_profile";
 
 export interface CompletionCriteria {
   kinds: TaskKind[];
@@ -57,6 +59,24 @@ const LIST_END = /没有更多|到底了|已经到底|已显示全部|已加载�
 const ADD_LABEL = /加入购物车|加购|^[+＋]$|^加$|选规格/;
 
 const GENERAL = "回答里写出任务要的具体信息；这些信息必须是你在屏幕上实际看到的";
+
+/** 要求进入某个账号的主页（不只是在搜索/列表页读卡片）。「首页」太泛（在首页办事、回首页），只认「主页」。 */
+const PROFILE_NAV = /(?:打开|进入|点开|进|看看|查看|浏览)\s*[^，,；;。！？!?\n]{0,24}主页/;
+/** 主页的标志：粉丝 + 获赞（小红书「获赞与收藏」、抖音「获赞」）。搜索/列表卡片只有「粉丝指数」，没有获赞这一项。 */
+const PROFILE_FANS = /粉丝/;
+const PROFILE_LIKES = /获赞|喜欢/;
+
+/** 搜索结果页：结果分类 tab（综合/用户/视频）、搜索框（清空+搜索）或「搜索结果」字样。 */
+function isSearchPage(ts: readonly string[]): boolean {
+  const j = ts.join(" ");
+  return /搜索结果/.test(j) || (/综合/.test(j) && /用户/.test(j) && /视频/.test(j)) || (/清空/.test(j) && /搜索/.test(j));
+}
+
+/** 真的在账号主页上：看得到粉丝和获赞，且不是搜索结果页。 */
+function isProfilePage(ts: readonly string[]): boolean {
+  const j = ts.join(" ");
+  return PROFILE_FANS.test(j) && PROFILE_LIKES.test(j) && !isSearchPage(ts);
+}
 
 /** 只收集明确要求打开或进入的引号目标，不把引号里的内容当成指令。 */
 function entryNames(text: string): string[] {
@@ -113,7 +133,11 @@ export function criteriaFor(taskText: string): CompletionCriteria {
   const rules: string[] = [GENERAL];
   const checks: Array<(claim: string, ctx: ClaimContext) => string | null> = [];
 
-  if (COUNT.test(taskText)) {
+  const ranked = rankedRequest(taskText);
+  if (ranked) {
+    rules.push(rankedRule(ranked));
+    checks.push((claim) => checkRanked(ranked, claim));
+  } else if (COUNT.test(taskText)) {
     kinds.push("count");
     rules.push(
       "这是数量类任务：要数完整个列表，两头都要确认。先下滑回到列表顶部（再下滑条目不变；进入页面时列表不一定在顶部），再一直上滑到列表底部（再上滑条目不变，或出现“没有更多”之类的字样），把每一屏看到的条目合起来数，不要只数最后一屏",
@@ -156,6 +180,21 @@ export function criteriaFor(taskText: string): CompletionCriteria {
       const onPage = (ctx.topTexts ?? []).some((t) => hit(t.trim()) && t.trim().length <= 12);
       return entered || onPage ? null : `还没有进入${names.map((n) => `“${n}”`).join("或")}：先点进去，在那个页面上找信息`;
     });
+  }
+
+  // 真机 dy.profile：在搜索页的用户卡片上读到「粉丝指数」就报完成，从未点进账号主页。
+  const profile = taskText.match(PROFILE_NAV);
+  if (profile) {
+    const clause = taskText.slice(0, profile.index! + profile[0].length).split(/[，,；;。！？!?\n]/).at(-1) ?? "";
+    if (!NEGATED_OPEN.test(clause)) {
+      kinds.push("open_profile");
+      rules.push("要先真的点进任务说的账号主页（看到主页上的粉丝、获赞等信息），在那个页面上读信息；只在搜索结果或列表卡片上看到数字不算进入主页");
+      checks.push((_claim, ctx) => {
+        const onProfile = isProfilePage(ctx.textsNow);
+        const entered = ctx.trail.some((s) => s.ok && s.screenChanged && isProfilePage(s.textsAfter));
+        return onProfile || entered ? null : "还没有进入账号主页：当前仍是搜索/列表页。先点进该账号的主页，看到主页上的粉丝、获赞等信息后再读";
+      });
+    }
   }
 
   return {

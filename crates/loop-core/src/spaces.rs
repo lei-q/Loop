@@ -194,7 +194,7 @@ pub struct Deleted {
 /// Delete a skill the user saved or demonstrated (`mine.*`; the bundled ones can't be). Its 日常
 /// and waiting runs go with it; runs already done keep their history, and the name. The file is
 /// kept aside (see [`crate::teach::remove`]). The task card it was saved from keeps saying it was
-/// saved, now with 已删除 (see [`crate::errand::Errand::skill_removed`]).
+/// saved, now with 已删除 (see [`crate::phone_task::PhoneTask::skill_removed`]).
 pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
     anyhow::ensure!(id.starts_with("mine."), "只有自己存的、示范的流程能删，自带的不行");
     // A skill that is not there (deleted already, a wrong id): nothing changes.
@@ -613,7 +613,7 @@ mod delete_tests {
         assert_eq!(crate::view::skill_title("mine.tdelone"), "抖音搜视频");
         assert!(crate::teach::all_titles().iter().any(|(id, t, removed)| id == "mine.tdelone" && t == "抖音搜视频" && *removed));
         // The card it came from still says it was saved, now as deleted (and may be saved again).
-        let e = crate::errand::get(&s, "e1").unwrap();
+        let e = crate::phone_task::get(&s, "e1").unwrap();
         assert_eq!((e.skill_id.as_deref(), e.skill_title.as_deref(), e.skill_removed), (Some("mine.tdelone"), Some("抖音搜视频"), true));
         let m = crate::chat::messages(&s, &thread).unwrap().into_iter().next().unwrap();
         assert_eq!(m.action["done"], json!(true), "the card is not reset");

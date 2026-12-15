@@ -8,7 +8,7 @@
 //! - 同义说法（目标换了说法、字面对不上）这里不管：那要靠语义向量，等检索评测说明值得再加。
 
 use crate::Store;
-use crate::errand::Errand;
+use crate::phone_task::PhoneTask;
 use crate::retrieval;
 use anyhow::Result;
 use rusqlite::params;
@@ -50,7 +50,7 @@ fn kept_steps(steps: &[String]) -> Vec<String> {
 
 /// Keep how `e` was done, for an errand that worked, in `apps`. False when there is nothing worth keeping (it never got into
 /// an app, or took fewer than two steps).
-pub fn record(store: &Store, e: &Errand, apps: &[String]) -> Result<bool> {
+pub fn record(store: &Store, e: &PhoneTask, apps: &[String]) -> Result<bool> {
     let steps = kept_steps(&e.steps);
     if apps.is_empty() || steps.len() < 2 {
         return Ok(false);

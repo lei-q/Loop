@@ -12,7 +12,7 @@ const router = new Router();
 const info = router.describe("locate");
 console.log("route:", JSON.stringify({ provider: info.provider, model: info.model, protocol: info.protocol, json: info.json, baseURL: info.baseURL, configured: info.configured }));
 if (!info.configured) {
-  console.error("看屏幕的模型还没配置好：在 Loop 的 设置 → 用哪个模型 → 看屏幕 里填 Provider、API Key 和模型");
+  console.error("手机操作的定位模型还没配置好：请检查 设置 → 用哪个模型 → 手机操作，或单独配置的 locate 模型");
   process.exit(1);
 }
 const tree = [

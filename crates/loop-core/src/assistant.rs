@@ -273,7 +273,7 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
     let models: Vec<Value> = crate::settings::CAPS
         .iter()
         .map(|(cap, label, used_for, _)| {
-            let r = settings.models.get(*cap);
+            let r = settings.route(cap);
             let provider = r.and_then(|r| settings.providers.get(&r.provider)).map(|p| p.name.clone()).unwrap_or_default();
             json!({
                 "for": label, "usedFor": used_for,
@@ -1059,7 +1059,7 @@ mod tests {
         let v = about(&s, &st, "0.1.0").unwrap();
         let text = v.to_string();
         assert!(!text.contains("sk-secret-123"));
-        let chat = v["models"].as_array().unwrap().iter().find(|m| m["for"] == "对话").unwrap();
+        let chat = v["models"].as_array().unwrap().iter().find(|m| m["for"] == "对话与规划").unwrap();
         assert_eq!(chat["configured"], true);
         assert_eq!((chat["model"].clone(), chat["provider"].clone()), (json!("claude-sonnet-5-5"), json!("Claude")));
         let reply = v["models"].as_array().unwrap().iter().find(|m| m["for"] == "写回复").unwrap();

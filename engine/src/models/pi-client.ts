@@ -5,14 +5,21 @@ import { redact } from "./router.ts";
 
 /**
  * pi-ai 适配层：内核里唯一使用 pi 的地方（方案第 9 节，依赖规则 kernel-no-pi）。
- * 目前只接 OpenAI 兼容接口（用户选择）；其他协议以后在这里加。
  */
 export function piClient(endpoint: EndpointConfig, role: RoleConfig): ModelClient {
-  const model: Model<"openai-completions"> = {
+  const anthropic = endpoint.protocol === "anthropic";
+  const auth = endpoint.auth ?? (anthropic ? "x-api-key" : "bearer");
+  // 两个 SDK 都用 null 删除自动添加的鉴权头（含环境变量）；pi 透传但类型只声明了 string。
+  const headers: Record<string, string | null> = {
+    Authorization: auth === "bearer" ? `Bearer ${endpoint.apiKey}` : null,
+    "x-api-key": auth === "x-api-key" ? endpoint.apiKey : null,
+  };
+  if (endpoint.appId) headers["X-OneCloud-App"] = endpoint.appId;
+  const model: Model<"openai-completions" | "anthropic-messages"> = {
     id: role.model,
     name: role.model,
-    api: "openai-completions",
-    provider: "openai-compatible",
+    api: anthropic ? "anthropic-messages" : "openai-completions",
+    provider: anthropic ? "anthropic" : "openai-compatible",
     baseUrl: endpoint.baseUrl,
     reasoning: false,
     input: role.vision ? ["text", "image"] : ["text"],
@@ -32,17 +39,23 @@ export function piClient(endpoint: EndpointConfig, role: RoleConfig): ModelClien
           },
         ],
       };
-      const msg = await complete(model, context, { apiKey: endpoint.apiKey, signal, ...(req.maxTokens ? { maxTokens: req.maxTokens } : {}) });
+      const msg = await complete(model, context, {
+        apiKey: endpoint.apiKey,
+        headers: headers as Record<string, string>,
+        signal,
+        ...(req.maxTokens ? { maxTokens: req.maxTokens } : {}),
+      });
       const text = msg.content
         .filter((b): b is { type: "text"; text: string } => b.type === "text")
         .map((b) => b.text)
         .join("");
       const failed = msg.stopReason === "error" || msg.stopReason === "aborted";
-      // 会先“思考”的模型，思考也占 maxTokens；思考太长时正文还没输出就被截断（真机裁判发现）
-      const truncated = msg.stopReason === "length" && text.trim() === "";
+      // stopReason=length 就是被截断：可能是思考把额度用完（正文为空），也可能是正文太长写了半截 JSON
+      // （真机 xhs.list_notes：半截 JSON 被当成正常输出，解析失败后反复重问、31 次调用空耗）。两种都要交给路由翻倍重试。
+      const truncated = msg.stopReason === "length";
       return {
         text,
-        error: failed ? redact(msg.errorMessage ?? msg.stopReason, endpoint.apiKey) : truncated ? `输出被截断（maxTokens=${role.maxTokens} 不够，可能被思考过程用完），请调大该角色的 maxTokens` : null,
+        error: failed ? redact(msg.errorMessage ?? msg.stopReason, endpoint.apiKey) : truncated ? `输出被截断（maxTokens=${role.maxTokens} 不够：思考或正文过长），请调大该角色的 maxTokens` : null,
         tokens: { input: msg.usage.input, output: msg.usage.output },
         cost: msg.usage.cost.total,
       };

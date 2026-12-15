@@ -191,14 +191,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       },
     }),
     phone_screen: tool({
-      description: "看一眼手机现在的界面：前台是哪个 App，屏幕上有什么。只是看，不动手。用户问「手机现在什么样」，或者你要确认登录了没有、停在哪个页面时用。登录、验证码、付款这类只有用户本人能处理的页面不会给你看内容。",
+      description: "只读一次当前界面：前台是哪个 App，屏幕上有什么。不打开 App、不操作、不轮询。需要操作时把整件事交给 phone_task。登录、验证码、付款这类只有用户本人能处理的页面不会给你看内容。",
       inputSchema: z.object({ phone: z.string().optional().describe("手机名或 id；只有一部时可不填") }),
       execute: (args) => run("phone_screen", args, "看一眼手机屏幕"),
-    }),
-    phone_launch: tool({
-      description: "在手机上打开一个 App（只是打开，不做别的）。package 是包名（get_phone 里能看到装了哪些）。要办一件完整的事用 phone_task。",
-      inputSchema: z.object({ package: z.string().describe("App 的包名"), phone: z.string().optional().describe("手机名或 id；只有一部时可不填") }),
-      execute: (args) => run("phone_launch", args, `打开 ${args.package}`),
     }),
     prepare_task: tool({
       description:
@@ -212,12 +207,12 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     phone_task: tool({
       description:
-        "把一件要在手机上办的事整个交给 Loop 去做（搜点东西整理给用户、在某个 App 里改设置、发一条用户写好的内容……）。不需要用户点按钮：登记后你的回复一发出，Loop 就在手机上开始做，做的过程中遇到只有用户能决定的事会在话题里问他，做完会把结果带回这个话题，并通知你接着往下办。" +
+        "把手机操作作为一个完整目标交给 Loop。只打开一个 App 也用 phone_task，goal 写「只打开某 App，不做其他操作」；打开后还要办事就合成一个任务，不要拆成点击、滑动等单步指令。登记不代表已完成：你的回复发出后才开始做，遇到只有用户能决定的事会在话题里问他，做完会把结果带回这个话题。" +
         "手机上干活的那个助手看不到这段对话，只能看到 goal 和 brief，所以要写全。一部手机一次只做一件事。同一件事刚失败过就不会让你再启动一次。",
       inputSchema: z.object({
         goal: z.string().describe("整件事，一两句中文，带上用户给的关键词、数量、原文"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
-        app: z.string().optional().describe("从哪个 App 开始（包名，小红书是 com.xingin.xhs），不确定就不填"),
+        app: z.string().optional().describe("起始 App 的包名（可用 get_phone 查，例如 com.xingin.xhs）；从当前界面继续或不确定时不填"),
         allow: z.array(z.string()).optional().describe("用户原话里明确要它点的收不回的按钮（发布、发送、关注、点赞……）。用户没明说的不要放：放了就等于替用户决定"),
         brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),
         step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机上的助手会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),

@@ -348,7 +348,7 @@ fn eval_prefs() -> BTreeMap<&'static str, Metrics> {
     let key_of: HashMap<&str, Option<&str>> = specs.iter().map(|(t, _, k)| (*t, *k)).collect();
     let mut rows = vec![];
     for (cat, goal, want) in PREF_CASES {
-        let (got, _) = crate::errand::prefs_within(goal, &prefs, PREFS_BUDGET, crate::runlog::now_ms());
+        let (got, _) = crate::phone_task::prefs_within(goal, &prefs, PREFS_BUDGET, crate::runlog::now_ms());
         // What is handed over keeps its own order, so only whether it is there counts.
         let found: Vec<String> = got.iter().filter_map(|t| key_of[t.as_str()]).map(String::from).collect();
         let want: Vec<String> = want.iter().map(|k| String::from(*k)).collect();

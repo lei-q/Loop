@@ -6,7 +6,7 @@
 //! `thread.wake_cost` yuan (tasks and turns together). Any message from the user starts it over.
 
 use crate::Store;
-use crate::errand::Errand;
+use crate::phone_task::PhoneTask;
 use crate::settings::Settings;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -146,7 +146,7 @@ impl Turns {
 /// Something the 对话 started that ended: a phone task, or a skill it ran with `run_skill`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ended {
-    Errand(String),
+    PhoneTask(String),
     Run(String),
 }
 
@@ -178,7 +178,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// What the 对话 is told when a task it started ends (data for the model, not words of the user).
-pub fn note(e: &Errand) -> Value {
+pub fn note(e: &PhoneTask) -> Value {
     let steps: Vec<&String> = e.steps.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
     json!({
         "errandId": e.id,
@@ -187,7 +187,7 @@ pub fn note(e: &Errand) -> Value {
         "result": e.result.as_deref().map(|r| clip(r, 4000)),
         "error": e.error,
         // What it last knew about the screen: a task that failed may still have found what was asked (use it before looking again).
-        "lastSeen": if e.status == "done" { Vec::new() } else { crate::errand::last_seen(e) },
+        "lastSeen": if e.status == "done" { Vec::new() } else { crate::phone_task::last_seen(e) },
         "steps": steps,
         "costCny": e.cost_cny,
     })
@@ -330,7 +330,7 @@ mod turn_tests {
 
     #[test]
     fn tasks_and_runs_that_ended_meanwhile_are_woken_for_together_in_the_order_they_ended() {
-        let (e1, e2, r1) = (Ended::Errand("e1".into()), Ended::Errand("e2".into()), Ended::Run("r1".into()));
+        let (e1, e2, r1) = (Ended::PhoneTask("e1".into()), Ended::PhoneTask("e2".into()), Ended::Run("r1".into()));
         let q = Queue::default();
         q.push("a", e1.clone());
         q.push("a", r1.clone());
