@@ -34,7 +34,7 @@ pub fn loop_me(state: State<'_, AppState>) -> R<Value> {
 
 /// `loop_me` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn me_impl(state: &AppState) -> R<Value> {
-    Ok(state_json(&state))
+    Ok(state_json(state))
 }
 
 #[tauri::command]
@@ -66,28 +66,15 @@ pub async fn loop_register_start(
 pub async fn loop_register_complete(
     app: AppHandle,
     state: State<'_, AppState>,
-    challenge_id: String,
-    identifier: String,
-    code: String,
-    password: String,
-    display_name: Option<String>,
-    marketing: Option<bool>,
-    accepted: bool,
+    request: tauri::ipc::Request<'_>,
 ) -> R<Value> {
-    let r = state
-        .account
-        .register_complete(
-            &challenge_id,
-            &identifier,
-            &code,
-            &password,
-            display_name.as_deref().unwrap_or(""),
-            marketing.unwrap_or(false),
-            accepted,
-        )
-        .await
-        .map_err(e)?;
-    finish_login(&app, &state.account, r, &identifier)
+    let tauri::ipc::InvokeBody::Json(body @ Value::Object(_)) = request.body() else {
+        return Err("注册参数必须是 JSON 对象".into());
+    };
+    let form: crate::account::Registration =
+        serde::Deserialize::deserialize(body).map_err(|_| "注册参数缺失或格式错误")?;
+    let r = state.account.register_complete(&form).await.map_err(e)?;
+    finish_login(&app, &state.account, r, &form.identifier)
 }
 
 #[tauri::command]

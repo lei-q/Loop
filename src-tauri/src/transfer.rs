@@ -34,19 +34,19 @@ pub const PHONE_DIR: &str = "/sdcard/Download/Loop";
 
 pub fn init(app: AppHandle, store: &Store) {
     let _ = APP.set(app);
-    if let Ok(n) = tr::interrupt_stale(store) {
-        if n > 0 {
-            log::info!("transfer: {n} unfinished from the last run marked failed");
-        }
+    if let Ok(n) = tr::interrupt_stale(store)
+        && n > 0
+    {
+        log::info!("transfer: {n} unfinished from the last run marked failed");
     }
 }
 
 /// With the live byte count of a running one.
 fn with_live(mut t: Transfer) -> Transfer {
-    if t.status == "running" {
-        if let Some(l) = live().lock().unwrap().get(&t.id) {
-            t.done = l.done.min(t.size.max(l.done));
-        }
+    if t.status == "running"
+        && let Some(l) = live().lock().unwrap().get(&t.id)
+    {
+        t.done = l.done.min(t.size.max(l.done));
     }
     t
 }

@@ -316,10 +316,10 @@ pub fn relay_save(state: AppState, url: &str, token: &str, account: &str) -> Res
         return Err("中继由环境变量（LOOP_RELAY_*）设置，改环境变量后重启 Loop".into());
     }
     let (url, token, account) = (non_blank(url), non_blank(token), non_blank(account));
-    if let Some(u) = &url {
-        if !(u.starts_with("ws://") || u.starts_with("wss://")) {
-            return Err("中继地址要以 ws:// 或 wss:// 开头".into());
-        }
+    if let Some(u) = &url
+        && !(u.starts_with("ws://") || u.starts_with("wss://"))
+    {
+        return Err("中继地址要以 ws:// 或 wss:// 开头".into());
     }
     for (what, v) in [("中继地址", &url), ("口令", &token), ("账号", &account)] {
         if v.as_ref()

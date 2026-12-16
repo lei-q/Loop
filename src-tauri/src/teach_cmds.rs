@@ -83,7 +83,7 @@ pub async fn loop_teach_start(state: State<'_, AppState>, phone_id: String) -> R
 
 /// `loop_teach_start` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn teach_start_impl(state: &AppState, phone_id: String) -> R<TeachState> {
-    let (serial, cloud) = serial_of(&state, &phone_id)?;
+    let (serial, cloud) = serial_of(state, &phone_id)?;
     if cloud {
         return Err("云手机暂时不能示范：这一版只支持 USB / 无线连接的手机".into());
     }

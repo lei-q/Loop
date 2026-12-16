@@ -24,7 +24,7 @@ pub(crate) enum RouteChoice {
         path: PathBuf,
     },
     Settings {
-        route: settings::Route,
+        route: Box<settings::Route>,
         provider: crate::settings_cmds::ProviderInput,
         share_ui_tree: bool,
         screenshots: bool,
@@ -293,7 +293,7 @@ pub(crate) fn save_choice(
                 if !share_ui_tree {
                     return Err("请先确认允许共享界面文字".into());
                 }
-                crate::settings_cmds::apply_model(&mut s, "phone".into(), route, provider)?;
+                crate::settings_cmds::apply_model(&mut s, "phone".into(), *route, provider)?;
                 let r = &s.models["phone"];
                 let consent = ManagedModel {
                     provider_id: r.provider.clone(),
@@ -399,13 +399,13 @@ mod tests {
 
     fn choice(url: &str, share: bool) -> Option<RouteChoice> {
         Some(RouteChoice::Settings {
-            route: settings::Route {
+            route: Box::new(settings::Route {
                 provider: "demo".into(),
                 model: " test-model ".into(),
                 protocol: "openai".into(),
                 json: "object".into(),
                 ..Default::default()
-            },
+            }),
             provider: serde_json::from_value(
                 json!({"id":"demo", "name":"Demo", "baseUrl":url, "apiKey":null}),
             )
@@ -455,7 +455,7 @@ mod tests {
         }
         let v = view(
             &save_choice(&path, dir, true, choice(url, true), true).unwrap(),
-            &dir,
+            dir,
         );
         assert!(v.enabled && v.error.is_none());
         assert_eq!(v.source, "settings");
@@ -483,7 +483,7 @@ mod tests {
         assert!(resolve(&saved, dir).is_err());
         saved.extra.insert(CONSENT.into(), Value::Null);
         assert!(resolve(&saved, dir).is_err());
-        let off = view(&save_choice(&path, dir, false, None, false).unwrap(), &dir);
+        let off = view(&save_choice(&path, dir, false, None, false).unwrap(), dir);
         assert!(!off.enabled && off.screenshots);
         let v = view(
             &save_choice(
@@ -494,7 +494,7 @@ mod tests {
                 true,
             )
             .unwrap(),
-            &dir,
+            dir,
         );
         assert_eq!(v.source, "file");
         assert_eq!(
@@ -507,8 +507,10 @@ mod tests {
     fn unified_anthropic_route_respects_protocol_consent_and_price_units() {
         let TestDir(ref dir) = fixture();
         let path = dir.join("settings.json");
-        let mut s = Settings::default();
-        s.usd_cny = 7.;
+        let mut s = Settings {
+            usd_cny: 7.,
+            ..Default::default()
+        };
         s.providers.insert(
             "demo".into(),
             settings::Provider {

@@ -135,12 +135,11 @@ impl Agent for AgentSlot {
         method: &'a str,
         params: serde_json::Value,
     ) -> BoxFut<'a, anyhow::Result<serde_json::Value>> {
-        if SPENDING.contains(&method) {
-            if let Err(e) =
+        if SPENDING.contains(&method)
+            && let Err(e) =
                 loop_core::billing::check(&self.store, params["accountId"].as_str(), BUDGET_TZ_MIN)
-            {
-                return Box::pin(async move { Err(e) });
-            }
+        {
+            return Box::pin(async move { Err(e) });
         }
         Box::pin(async move {
             match self.ready().await {
@@ -750,10 +749,10 @@ async fn ask_user(
     } else {
         "once".to_string()
     };
-    if decision == "always" {
-        if let Err(e) = loop_core::ext_mcp::add_always(settings, &server, &tool) {
-            log::warn!("remember always: {e:#}");
-        }
+    if decision == "always"
+        && let Err(e) = loop_core::ext_mcp::add_always(settings, &server, &tool)
+    {
+        log::warn!("remember always: {e:#}");
     }
     Ok(json!({ "decision": decision }))
 }

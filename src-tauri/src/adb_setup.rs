@@ -462,10 +462,10 @@ async fn download(url: &str, to: &Path) -> Result<(), String> {
         }
     }
     f.flush().await.map_err(|e| e.to_string())?;
-    if let Some(t) = total {
-        if got != t {
-            return Err(format!("只下载了 {got} / {t} 字节"));
-        }
+    if let Some(t) = total
+        && got != t
+    {
+        return Err(format!("只下载了 {got} / {t} 字节"));
     }
     if got < 1_000_000 {
         return Err("下载的文件不完整".into());
@@ -481,7 +481,7 @@ fn chain(e: &dyn std::error::Error) -> String {
     while let Some(c) = cur {
         let t = c.to_string();
         if !s.contains(&t) {
-            s.push_str("：");
+            s.push('：');
             s.push_str(&t);
         }
         cur = c.source();

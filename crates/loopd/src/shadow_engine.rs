@@ -2,6 +2,12 @@
 
 pub(crate) use loop_core::engine_host::ShadowPolicy;
 
+pub(crate) struct EvalOptions {
+    pub policy: ShadowPolicy,
+    pub timeout: std::time::Duration,
+    pub reset_app: bool,
+}
+
 /// 启动独立引擎跑一条评测任务；冒烟只操作已经打开的目标应用。
 pub(crate) async fn run_eval(
     dev: loop_device::device::Device,
@@ -9,9 +15,7 @@ pub(crate) async fn run_eval(
     output: &std::path::Path,
     routes: serde_json::Value,
     task: &crate::eval::Task,
-    policy: ShadowPolicy,
-    timeout: std::time::Duration,
-    reset_app: bool,
+    options: EvalOptions,
 ) -> anyhow::Result<serde_json::Value> {
     let package = task
         .app
@@ -27,9 +31,9 @@ pub(crate) async fn run_eval(
         package,
         task.steps.unwrap_or(30),
         "shadow-eval",
-        policy,
-        timeout,
-        reset_app,
+        options.policy,
+        options.timeout,
+        options.reset_app,
     )
     .await
 }

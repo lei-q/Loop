@@ -251,18 +251,18 @@ pub fn parse_login_page(html: &str) -> LoginPage {
         "kc-feedback-text",
         "alert-error",
     ] {
-        if let Some(i) = html.find(marker) {
-            if let Some(gt) = html[i..].find('>') {
-                let from = i + gt + 1;
-                let end = html[from..]
-                    .find("</")
-                    .map(|e| from + e)
-                    .unwrap_or(html.len());
-                let t = strip_tags(&html[from..end]);
-                if !t.is_empty() {
-                    error = Some(t);
-                    break;
-                }
+        if let Some(i) = html.find(marker)
+            && let Some(gt) = html[i..].find('>')
+        {
+            let from = i + gt + 1;
+            let end = html[from..]
+                .find("</")
+                .map(|e| from + e)
+                .unwrap_or(html.len());
+            let t = strip_tags(&html[from..end]);
+            if !t.is_empty() {
+                error = Some(t);
+                break;
             }
         }
     }
@@ -295,6 +295,18 @@ pub enum Login {
     Done,
     /// Keycloak wants something the form can't do: open the login window.
     Window,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Registration {
+    challenge_id: String,
+    pub identifier: String,
+    code: String,
+    password: String,
+    display_name: Option<String>,
+    marketing: Option<bool>,
+    accepted: bool,
 }
 
 /// A login started in the in-app window: the PKCE values to finish it with.
@@ -429,17 +441,9 @@ impl Account {
     }
 
     /// 注册第二步: code + password → the account; then log in with it.
-    pub async fn register_complete(
-        &self,
-        challenge_id: &str,
-        identifier: &str,
-        code: &str,
-        password: &str,
-        display_name: &str,
-        marketing: bool,
-        accepted: bool,
-    ) -> Result<Login> {
-        anyhow::ensure!(accepted, "先勾选《用户协议》和《隐私政策》");
+    pub async fn register_complete(&self, form: &Registration) -> Result<Login> {
+        anyhow::ensure!(form.accepted, "先勾选《用户协议》和《隐私政策》");
+        let display_name = form.display_name.as_deref().unwrap_or_default().trim();
         let docs = self.documents().await?;
         let device = self.saved.lock().unwrap().device_id.clone();
         let r = self
@@ -447,15 +451,15 @@ impl Account {
                 reqwest::Method::POST,
                 "/public/consumer/registrations/complete",
                 Some(json!({
-                    "challengeId": challenge_id, "identifier": identifier.trim(), "code": code.trim(), "password": password,
-                    "displayName": if display_name.trim().is_empty() { Value::Null } else { json!(display_name.trim()) },
-                    "consents": { "accepted": true, "termsVersion": docs["termsVersion"], "privacyVersion": docs["privacyVersion"], "marketing": marketing },
+                    "challengeId": form.challenge_id, "identifier": form.identifier.trim(), "code": form.code.trim(), "password": form.password,
+                    "displayName": (!display_name.is_empty()).then_some(display_name),
+                    "consents": { "accepted": true, "termsVersion": docs["termsVersion"], "privacyVersion": docs["privacyVersion"], "marketing": form.marketing.unwrap_or(false) },
                     "deviceFingerprint": device,
                 })),
             )
             .await?;
-        let username = r["username"].as_str().unwrap_or(identifier).to_string();
-        self.login(&username, password, true).await
+        let username = r["username"].as_str().unwrap_or(&form.identifier);
+        self.login(username, &form.password, true).await
     }
 
     pub async fn forgot_start(&self, identifier: &str) -> Result<Value> {
@@ -646,10 +650,10 @@ impl Account {
     /// A valid access token (refreshed when it is about to expire).
     async fn token(&self) -> Result<String> {
         let mut g = self.access.lock().await;
-        if let Some(a) = g.as_ref() {
-            if a.expires_at - now_ms() > 30_000 {
-                return Ok(a.token.clone());
-            }
+        if let Some(a) = g.as_ref()
+            && a.expires_at - now_ms() > 30_000
+        {
+            return Ok(a.token.clone());
         }
         let refresh = self.saved.lock().unwrap().refresh_token.clone();
         if refresh.is_empty() {
@@ -765,14 +769,13 @@ impl Account {
                 .ok()
                 .and_then(|s| s.providers.get("loop").cloned())
         };
-        if let Some(p) = &have {
-            if p.extra.get("managedBy").and_then(|v| v.as_str()) == Some(user.as_str())
-                && !p.api_key.is_empty()
-            {
-                self.stamp_app(&app);
-                *self.key_state.lock().unwrap() = ("ok".into(), None);
-                return;
-            }
+        if let Some(p) = &have
+            && p.extra.get("managedBy").and_then(|v| v.as_str()) == Some(user.as_str())
+            && !p.api_key.is_empty()
+        {
+            self.stamp_app(&app);
+            *self.key_state.lock().unwrap() = ("ok".into(), None);
+            return;
         }
         *self.key_state.lock().unwrap() = ("pending".into(), None);
         match self
@@ -812,13 +815,12 @@ impl Account {
 
     /// Keep the app id next to a key that is already installed (older installs have none).
     fn stamp_app(&self, app: &str) {
-        if let Ok(mut s) = loop_core::settings::load(&self.settings) {
-            if let Some(p) = s.providers.get_mut("loop") {
-                if p.extra.get("appId").and_then(|v| v.as_str()) != Some(app) {
-                    p.extra.insert("appId".into(), json!(app));
-                    let _ = loop_core::settings::save(&self.settings, &s);
-                }
-            }
+        if let Ok(mut s) = loop_core::settings::load(&self.settings)
+            && let Some(p) = s.providers.get_mut("loop")
+            && p.extra.get("appId").and_then(|v| v.as_str()) != Some(app)
+        {
+            p.extra.insert("appId".into(), json!(app));
+            let _ = loop_core::settings::save(&self.settings, &s);
         }
     }
 
@@ -876,14 +878,13 @@ impl Account {
             manual
         };
         let _ = self.save();
-        if let Ok(mut s) = loop_core::settings::load(&self.settings) {
-            if let Some(p) = s.providers.get_mut("loop") {
-                if p.extra.remove("managedBy").is_some() {
-                    p.extra.remove("appId");
-                    p.api_key = manual;
-                    let _ = loop_core::settings::save(&self.settings, &s);
-                }
-            }
+        if let Ok(mut s) = loop_core::settings::load(&self.settings)
+            && let Some(p) = s.providers.get_mut("loop")
+            && p.extra.remove("managedBy").is_some()
+        {
+            p.extra.remove("appId");
+            p.api_key = manual;
+            let _ = loop_core::settings::save(&self.settings, &s);
         }
         *self.me.lock().unwrap() = None;
         *self.app_id.lock().unwrap() = String::new();
@@ -1058,6 +1059,25 @@ pub fn is_out_of_credits(err: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_accepts_flat_fields_and_requires_explicit_consent() {
+        let mut body = json!({
+            "challengeId": "c", "identifier": "user", "code": "0012", "password": " test "
+        });
+        assert!(Registration::deserialize(&body).is_err());
+        body["accepted"] = json!(false);
+        let form = Registration::deserialize(&body).unwrap();
+        assert!(!form.accepted);
+        assert_eq!(form.code, "0012");
+        assert_eq!(form.password, " test ");
+        assert!(form.display_name.is_none() && form.marketing.is_none());
+        body["displayName"] = json!("昵称");
+        body["marketing"] = json!(true);
+        let form = Registration::deserialize(&body).unwrap();
+        assert_eq!(form.display_name.as_deref(), Some("昵称"));
+        assert_eq!(form.marketing, Some(true));
+    }
 
     #[test]
     fn a_refused_key_is_told_apart_from_running_out_of_credits() {

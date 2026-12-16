@@ -80,13 +80,12 @@ async fn in_china() -> bool {
             ("https://ipinfo.io/json", "country"),
             ("https://api.ip.sb/geoip", "country_code"),
         ] {
-            if let Ok(r) = c.get(url).header("User-Agent", "Loop").send().await {
-                if let Ok(v) = r.json::<serde_json::Value>().await {
-                    if let Some(cc) = v[key].as_str() {
-                        log::info!("update source by IP country {cc}");
-                        return cc.eq_ignore_ascii_case("CN");
-                    }
-                }
+            if let Ok(r) = c.get(url).header("User-Agent", "Loop").send().await
+                && let Ok(v) = r.json::<serde_json::Value>().await
+                && let Some(cc) = v[key].as_str()
+            {
+                log::info!("update source by IP country {cc}");
+                return cc.eq_ignore_ascii_case("CN");
             }
         }
     }
@@ -98,10 +97,10 @@ async fn in_china() -> bool {
 
 fn endpoints(china: bool) -> Vec<(&'static str, Url)> {
     // `LOOP_UPDATE_URL` overrides both (testing a release build against a local manifest).
-    if let Ok(u) = std::env::var("LOOP_UPDATE_URL") {
-        if let Ok(u) = Url::parse(&u) {
-            return vec![("test", u)];
-        }
+    if let Ok(u) = std::env::var("LOOP_UPDATE_URL")
+        && let Ok(u) = Url::parse(&u)
+    {
+        return vec![("test", u)];
     }
     let g = ("gitee", Url::parse(GITEE).unwrap());
     let h = ("github", Url::parse(GITHUB).unwrap());

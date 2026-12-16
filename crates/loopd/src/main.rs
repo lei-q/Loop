@@ -690,34 +690,34 @@ async fn run_skill(
         }
     };
     // Read-stats style results: show「比平时」for each post.
-    if let loop_core::runtime::Outcome::Done { result } = &outcome {
-        if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
-            let posts: Vec<loop_core::stats::PostStat> = posts
-                .iter()
-                .filter_map(|p| serde_json::from_value(p.clone()).ok())
-                .collect();
-            if let Some(acc) = &account {
-                let followers = result.get("followers").and_then(|f| f.as_i64());
-                match loop_core::stats::save_snapshot(&store, acc, followers, &posts) {
-                    Ok(at) => println!("snapshot saved for {acc} at {at}"),
-                    Err(e) => println!("snapshot not saved: {e:#}"),
-                }
+    if let loop_core::runtime::Outcome::Done { result } = &outcome
+        && let Some(posts) = result.get("posts").and_then(|p| p.as_array())
+    {
+        let posts: Vec<loop_core::stats::PostStat> = posts
+            .iter()
+            .filter_map(|p| serde_json::from_value(p.clone()).ok())
+            .collect();
+        if let Some(acc) = &account {
+            let followers = result.get("followers").and_then(|f| f.as_i64());
+            match loop_core::stats::save_snapshot(&store, acc, followers, &posts) {
+                Ok(at) => println!("snapshot saved for {acc} at {at}"),
+                Err(e) => println!("snapshot not saved: {e:#}"),
             }
-            println!("比平时（互动 = 赞 + 评 + 藏，对比其余笔记的中位数）：");
-            for v in loop_core::stats::vs_usual(&posts) {
-                let ratio = v
-                    .ratio
-                    .map(|r| format!("×{r}"))
-                    .unwrap_or_else(|| "—".into());
-                println!(
-                    "  {:<6} {:>6}  {}",
-                    ratio,
-                    v.engagement
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "?".into()),
-                    v.title
-                );
-            }
+        }
+        println!("比平时（互动 = 赞 + 评 + 藏，对比其余笔记的中位数）：");
+        for v in loop_core::stats::vs_usual(&posts) {
+            let ratio = v
+                .ratio
+                .map(|r| format!("×{r}"))
+                .unwrap_or_else(|| "—".into());
+            println!(
+                "  {:<6} {:>6}  {}",
+                ratio,
+                v.engagement
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "?".into()),
+                v.title
+            );
         }
     }
     Ok(())
@@ -889,10 +889,10 @@ async fn errand_with_engine(
         match ev["type"].as_str() {
             Some("ActionRequested") => *last.lock().unwrap() = Some(ev["payload"].clone()),
             Some("ActionExecuted") => {
-                if let Some(a) = last.lock().unwrap().take() {
-                    if let Some(step) = loop_core::engine_host::action_summary(&a) {
-                        println!("  {step}");
-                    }
+                if let Some(a) = last.lock().unwrap().take()
+                    && let Some(step) = loop_core::engine_host::action_summary(&a)
+                {
+                    println!("  {step}");
                 }
             }
             Some("AwaitingConfirmation") => println!("  [待确认] 输入「点」或「不点」后回车"),

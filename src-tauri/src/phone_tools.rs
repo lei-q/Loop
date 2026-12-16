@@ -299,11 +299,10 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
             }
             Err(x) => {
                 log::debug!("prepare_task apps: {x:#}");
-                if let Ok(Some(st)) = loop_core::devinfo::latest(&h.store, &p.id) {
-                    if st.apps_at.is_some() {
-                        installed =
-                            Some(st.apps.into_iter().map(|a| (a.package, a.name)).collect());
-                    }
+                if let Ok(Some(st)) = loop_core::devinfo::latest(&h.store, &p.id)
+                    && st.apps_at.is_some()
+                {
+                    installed = Some(st.apps.into_iter().map(|a| (a.package, a.name)).collect());
                 }
             }
         }
@@ -600,10 +599,10 @@ fn stop(h: &PhoneHost, args: &Value) -> Result<Value> {
     let id = arg(args, "id").ok_or_else(|| anyhow!("id 不能为空：phone_task 返回的 errandId"))?;
     let e = phone_task::get(&h.store, id)?;
     anyhow::ensure!(e.thread_id == thread, "这件事不在这个话题里");
-    if !phone_task::stop(&h.store, id)? {
-        if let Ok(x) = phone_task::get(&h.store, id) {
-            h.bus.emit("errand", &x);
-        }
+    if !phone_task::stop(&h.store, id)?
+        && let Ok(x) = phone_task::get(&h.store, id)
+    {
+        h.bus.emit("errand", &x);
     }
     Ok(json!({ "ok": true, "note": "已经让它停下。" }))
 }

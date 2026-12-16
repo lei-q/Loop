@@ -371,9 +371,11 @@ pub async fn run_shadow_smoke(
         out,
         routes,
         task,
-        policy,
-        Duration::from_secs(180),
-        false,
+        crate::shadow_engine::EvalOptions {
+            policy,
+            timeout: Duration::from_secs(180),
+            reset_app: false,
+        },
     )
     .await
 }
@@ -437,9 +439,11 @@ pub async fn run_shadow_batch(
             &dir,
             routes.clone(),
             task,
-            policy,
-            Duration::from_secs(12 * 60),
-            true,
+            crate::shadow_engine::EvalOptions {
+                policy,
+                timeout: Duration::from_secs(12 * 60),
+                reset_app: true,
+            },
         )
         .await;
         // 设备没复位到目标 App 时后续任务没有意义：停下来让人处理，不把后续记成失败。
@@ -470,9 +474,7 @@ async fn run_shadow_task(
     out: &Path,
     routes: Value,
     task: &Task,
-    policy: crate::shadow_engine::ShadowPolicy,
-    timeout: Duration,
-    reset: bool,
+    options: crate::shadow_engine::EvalOptions,
 ) -> Outcome {
     let started = Instant::now();
     let serial = dev.serial.clone();
@@ -497,8 +499,7 @@ async fn run_shadow_task(
     };
     outcome.status = "error".into();
     outcome.error = None;
-    match crate::shadow_engine::run_eval(dev, root, out, routes, task, policy, timeout, reset).await
-    {
+    match crate::shadow_engine::run_eval(dev, root, out, routes, task, options).await {
         Ok(result) => {
             outcome.status = match result["outcome"].as_str() {
                 Some("success") => "done",

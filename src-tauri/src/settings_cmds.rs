@@ -124,7 +124,7 @@ pub(crate) fn loop_save_phone_model(
     use crate::phone_engine_settings as config;
     let path = &state.engine.paths.settings;
     let choice = config::RouteChoice::Settings {
-        route,
+        route: Box::new(route),
         provider,
         share_ui_tree,
         screenshots,
@@ -258,14 +258,14 @@ pub(crate) fn apply_model(
         .api_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty());
-    if let (Some(by), Some(k)) = (old.extra.get("managedBy").and_then(|v| v.as_str()), &typed) {
-        if *k != old.api_key {
-            // The balance, the 积分不足 prompt and the bills all follow this account's pool:
-            // another key would spend somewhere else, unseen.
-            return Err(format!(
-                "已登录 Loop 账号（{by}），Loop 官方的密钥由账号自动提供、按账号积分扣费，不能手动改。要用别的密钥，先在「账单与用量」里退出登录"
-            ));
-        }
+    if let (Some(by), Some(k)) = (old.extra.get("managedBy").and_then(|v| v.as_str()), &typed)
+        && *k != old.api_key
+    {
+        // The balance, the 积分不足 prompt and the bills all follow this account's pool:
+        // another key would spend somewhere else, unseen.
+        return Err(format!(
+            "已登录 Loop 账号（{by}），Loop 官方的密钥由账号自动提供、按账号积分扣费，不能手动改。要用别的密钥，先在「账单与用量」里退出登录"
+        ));
     }
     let base = if old.extra.get("managedBy").is_some() && provider.id == "loop" {
         old.base_url.clone()
@@ -543,17 +543,17 @@ pub async fn refresh_loop_prices(path: &std::path::Path) -> anyhow::Result<Vec<S
     let mut s = settings::load(path)?;
     let mut changed = vec![];
     for (cap, r) in s.models.iter_mut().filter(|(_, r)| r.provider == "loop") {
-        if let Some(p) = list.iter().find(|m| m.id == r.model).and_then(|m| m.price) {
-            if p != r.price {
-                log::info!(
-                    "Loop 官方 price for {cap} ({}): {:?} → {:?}",
-                    r.model,
-                    r.price,
-                    p
-                );
-                r.price = p;
-                changed.push(cap.clone());
-            }
+        if let Some(p) = list.iter().find(|m| m.id == r.model).and_then(|m| m.price)
+            && p != r.price
+        {
+            log::info!(
+                "Loop 官方 price for {cap} ({}): {:?} → {:?}",
+                r.model,
+                r.price,
+                p
+            );
+            r.price = p;
+            changed.push(cap.clone());
         }
     }
     if !changed.is_empty() {

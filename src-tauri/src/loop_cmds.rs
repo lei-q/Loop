@@ -933,13 +933,9 @@ pub struct Mention {
     id: String,
 }
 
-/// Send a message: stores it, asks the model with the app's state, stores and returns the answer.
-/// `thread_id` empty = start a new thread (titled by the model). `mentions` are the phones and
-/// accounts the user「@」ed, `skills` the chat skills picked with「/」, `files` local files
-/// handed to the model with this message.
-#[tauri::command]
-pub async fn loop_chat(
-    state: State<'_, AppState>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatInput {
     thread_id: String,
     text: String,
     mentions: Option<Vec<Mention>>,
@@ -947,9 +943,44 @@ pub async fn loop_chat(
     files: Option<Vec<String>>,
     stream_key: Option<String>,
     thinking: Option<String>,
-) -> R<Value> {
+}
+
+#[test]
+fn chat_input_preserves_flat_command_fields() {
+    let mut body = json!({"text": "你好"});
+    assert!(serde_json::from_value::<ChatInput>(body.clone()).is_err());
+    body["threadId"] = json!("");
+    let first: ChatInput = serde::Deserialize::deserialize(&body).unwrap();
+    assert!(first.thread_id.is_empty() && first.stream_key.is_none());
+    body["streamKey"] = json!("s");
+    body["mentions"] = json!([{"kind": "phone", "id": "p"}]);
+    body["files"] = Value::Null;
+    let next: ChatInput = serde::Deserialize::deserialize(&body).unwrap();
+    assert_eq!(next.stream_key.as_deref(), Some("s"));
+    assert_eq!(next.mentions.unwrap()[0].id, "p");
+    assert!(next.files.is_none());
+}
+
+/// Send a message: stores it, asks the model with the app's state, stores and returns the answer.
+/// `thread_id` empty = start a new thread (titled by the model). `mentions` are the phones and
+/// accounts the user「@」ed, `skills` the chat skills picked with「/」, `files` local files
+/// handed to the model with this message.
+#[tauri::command]
+pub async fn loop_chat(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> R<Value> {
+    let tauri::ipc::InvokeBody::Json(body @ Value::Object(_)) = request.body() else {
+        return Err("聊天参数必须是 JSON 对象".into());
+    };
+    let input: ChatInput =
+        serde::Deserialize::deserialize(body).map_err(|_| "聊天参数缺失或格式错误")?;
     chat_impl(
-        &state, thread_id, text, mentions, skills, files, stream_key, thinking,
+        &state,
+        input.thread_id,
+        input.text,
+        input.mentions,
+        input.skills,
+        input.files,
+        input.stream_key,
+        input.thinking,
     )
     .await
 }
@@ -976,17 +1007,19 @@ pub async fn chat_impl(
         return Err("说点什么".into());
     }
     // Loop asked something while doing a task in this thread: this message is the answer.
-    if !thread_id.is_empty() && !text.is_empty() && files.is_empty() {
-        if let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)? {
-            let mid = loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null)
-                .map_err(e)?;
-            // The user spoke: a chain of turns Loop took by itself starts over.
-            let _ = loop_core::wake::reset(s, &thread_id);
-            crate::phone_task_cmds::deliver(engine.clone(), &x, &text)?;
-            return Ok(
-                json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }),
-            );
-        }
+    if !thread_id.is_empty()
+        && !text.is_empty()
+        && files.is_empty()
+        && let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)?
+    {
+        let mid =
+            loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
+        // The user spoke: a chain of turns Loop took by itself starts over.
+        let _ = loop_core::wake::reset(s, &thread_id);
+        crate::phone_task_cmds::deliver(engine.clone(), &x, &text)?;
+        return Ok(
+            json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }),
+        );
     }
     // Read attachments first: a file that can't go to the model fails before anything is stored.
     // Videos are cut into frames (ffmpeg, which takes a moment): off the async threads.
@@ -1272,10 +1305,8 @@ pub(crate) async fn run_turn(
                     t0.elapsed().as_millis() as u64,
                 );
             }
-            if fresh {
-                if let Some(t) = r["title"].as_str().filter(|t| !t.trim().is_empty()) {
-                    loop_core::chat::rename(s, tid, t.trim()).map_err(e)?;
-                }
+            if fresh && let Some(t) = r["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                loop_core::chat::rename(s, tid, t.trim()).map_err(e)?;
             }
             // What the model changed with its tools (already in the store) and looked up.
             let changes: Vec<loop_core::assistant::Change> =
@@ -1339,12 +1370,11 @@ pub(crate) async fn run_turn(
     };
     // A turn Loop took by itself (a task ended) may have nothing to add: the task told the user its result. Nothing is stored, only what it cost.
     if reply.trim().is_empty() && action.is_null() && changes.is_empty() {
-        if !trace.0.is_null() {
-            if let Err(err) =
+        if !trace.0.is_null()
+            && let Err(err) =
                 loop_core::runlog::record_chat_trace(s, tid, "", &trace.1, trace.2, &trace.0)
-            {
-                log::warn!("chat trace (quiet turn): {err:#}");
-            }
+        {
+            log::warn!("chat trace (quiet turn): {err:#}");
         }
         return Ok(Turned {
             mid: String::new(),
@@ -1365,12 +1395,11 @@ pub(crate) async fn run_turn(
     )
     .map_err(e)?;
     let _ = loop_core::chat::set_tools(s, &mid, &tool_log);
-    if !trace.0.is_null() {
-        if let Err(err) =
+    if !trace.0.is_null()
+        && let Err(err) =
             loop_core::runlog::record_chat_trace(s, tid, &mid, &trace.1, trace.2, &trace.0)
-        {
-            log::warn!("chat trace {mid}: {err:#}");
-        }
+    {
+        log::warn!("chat trace {mid}: {err:#}");
     }
     // Only now do the tasks start: their questions and results come after the reply that announces them.
     for (id, card) in cards {
@@ -1657,13 +1686,12 @@ pub fn set_quality_impl(state: &AppState, phone_id: String, quality: String) -> 
         .map_err(e)?
         .into_iter()
         .find(|p| p.id == phone_id)
+        && p.cloud.is_none()
     {
-        if p.cloud.is_none() {
-            state.mgr.set_device_options(
-                &p.serial,
-                loop_device::scrcpy::MirrorOptions::quality(&quality),
-            );
-        }
+        state.mgr.set_device_options(
+            &p.serial,
+            loop_device::scrcpy::MirrorOptions::quality(&quality),
+        );
     }
     Ok(())
 }
@@ -1782,7 +1810,7 @@ pub fn transfer_send_impl(
     phone_id: String,
     files: Vec<String>,
 ) -> R<Vec<loop_core::transfer::Transfer>> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     crate::transfer::send(
         state.engine.store.clone(),
         &p.id,
@@ -1819,7 +1847,7 @@ pub async fn phone_ls_impl(
     phone_id: String,
     path: String,
 ) -> R<Vec<loop_device::device::PhoneEntry>> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     d.list_dir(&path).await.map_err(e)
 }
@@ -1916,7 +1944,7 @@ pub async fn phone_info_impl(
     state: &AppState,
     phone_id: String,
 ) -> R<loop_core::devinfo::DeviceInfo> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     // Also kept for the 对话 model (phone_state).
     state
         .engine
@@ -1933,7 +1961,7 @@ pub async fn loop_phone_apps(state: State<'_, AppState>, phone_id: String) -> R<
 
 /// `loop_phone_apps` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn phone_apps_impl(state: &AppState, phone_id: String) -> R<Vec<Value>> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     let apps = d
         .user_apps()
@@ -1954,7 +1982,7 @@ pub async fn loop_install_apk(
 
 /// `loop_install_apk` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn install_apk_impl(state: &AppState, phone_id: String, path: String) -> R<String> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     d.install_apk(std::path::Path::new(&path)).await.map_err(e)
 }
@@ -1970,7 +1998,7 @@ pub async fn loop_uninstall_app(
 
 /// `loop_uninstall_app` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn uninstall_app_impl(state: &AppState, phone_id: String, package: String) -> R<()> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     d.uninstall(&package).await.map_err(e)
 }
@@ -1993,7 +2021,7 @@ pub async fn set_phone_proxy_impl(
     host: Option<String>,
     port: Option<u16>,
 ) -> R<String> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial.clone(), state.mgr.clone());
     let want = match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
         Some(h) => Some(loop_core::devinfo::check_proxy(h, port.unwrap_or(0)).map_err(e)?),
@@ -2210,7 +2238,7 @@ pub async fn loop_reboot_phone(state: State<'_, AppState>, phone_id: String) -> 
 
 /// `loop_reboot_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn reboot_phone_impl(state: &AppState, phone_id: String) -> R<()> {
-    let p = phone_of(&state, &phone_id)?;
+    let p = phone_of(state, &phone_id)?;
     if loop_core::manage::phone_footprint(&state.engine.store, &p.id)
         .map(|f| f.busy)
         .unwrap_or(false)
