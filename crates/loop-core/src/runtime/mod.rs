@@ -86,6 +86,29 @@ enum Flow {
     Stop(Outcome),
 }
 
+fn step_record(
+    path: &str,
+    intent: &str,
+    method: Method,
+    action: Value,
+    result: StepResult,
+    reason: &str,
+    ms: u64,
+) -> StepRecord {
+    StepRecord {
+        step_path: path.into(),
+        intent: intent.into(),
+        method,
+        action,
+        result,
+        reason: reason.into(),
+        confidence: None,
+        screenshot: None,
+        ms,
+        cost_cny: 0.0,
+    }
+}
+
 pub struct Runtime<'a, P: Phone, A: Agent> {
     gw: &'a Gateway<P>,
     agent: &'a A,
@@ -256,7 +279,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     async fn on_gate_error(&mut self, e: StepError, path: &str) -> Flow {
         match e {
             StepError::Gate(GateError::TakenOver) => {
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Human,
@@ -264,7 +287,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Blocked,
                     "user took over",
                     0,
-                );
+                ));
                 Flow::Stop(Outcome::Interrupted)
             }
             StepError::Gate(GateError::HumanOnly(hit)) => {
@@ -272,7 +295,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 // The gateway is frozen now; take the evidence straight from the phone.
                 self.obs = Some(self.gw.phone_ref().observe(ObserveMode::Both).await);
                 self.shot_next = true;
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -280,7 +303,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Blocked,
                     &reason,
                     0,
-                );
+                ));
                 let title = match hit.kind {
                     AskKind::Verify => "需要你完成验证",
                     AskKind::Pay => "需要你付款",
@@ -308,7 +331,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             StepError::Gate(GateError::CommitDenied { kind, button }) => {
                 let reason = format!("网关拒绝了未获放行的「{kind}」提交（{button}）");
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -316,7 +339,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Blocked,
                     &reason,
                     0,
-                );
+                ));
                 Flow::Stop(Outcome::Failed {
                     step: path.into(),
                     reason,
@@ -331,7 +354,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     self.obs = Some(obs);
                     self.shot_next = true;
                 }
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -339,7 +362,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Fail,
                     &reason,
                     0,
-                );
+                ));
                 Flow::Stop(Outcome::Failed {
                     step: path.into(),
                     reason,
@@ -348,53 +371,15 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         }
     }
 
-    fn record(
-        &mut self,
-        path: &str,
-        intent: &str,
-        method: Method,
-        action: Value,
-        result: StepResult,
-        reason: &str,
-        ms: u64,
-    ) {
-        self.record_full(path, intent, method, action, result, reason, ms, None, 0.0);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn record_full(
-        &mut self,
-        path: &str,
-        intent: &str,
-        method: Method,
-        action: Value,
-        result: StepResult,
-        reason: &str,
-        ms: u64,
-        confidence: Option<f64>,
-        cost: f64,
-    ) {
+    fn record(&mut self, mut rec: StepRecord) {
         let want_shot = std::mem::take(&mut self.shot_next);
-        let screenshot = if self.opts.screenshots || want_shot {
-            self.obs
+        if self.opts.screenshots || want_shot {
+            rec.screenshot = self
+                .obs
                 .as_ref()
                 .and_then(|o| o.screenshot.as_deref())
-                .and_then(|png| self.log.save_screenshot(png))
-        } else {
-            None
-        };
-        let rec = StepRecord {
-            step_path: path.into(),
-            intent: intent.into(),
-            method,
-            action,
-            result,
-            reason: reason.into(),
-            confidence,
-            screenshot,
-            ms,
-            cost_cny: cost,
-        };
+                .and_then(|png| self.log.save_screenshot(png));
+        }
         if let Err(e) = self.log.step(&rec) {
             log::error!("run log write failed: {e:#}");
         }
@@ -455,10 +440,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     async fn wait_gone(&mut self, sel: &Selector, timeout: Duration) -> Result<bool, StepError> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Ok(tree) = self.look().await {
-                if sel.find(tree).is_none() {
-                    return Ok(true);
-                }
+            if let Ok(tree) = self.look().await
+                && sel.find(tree).is_none()
+            {
+                return Ok(true);
             }
             if Instant::now() >= deadline {
                 return Ok(false);
@@ -474,10 +459,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         };
         let mut out = vec![];
         for (old, new) in list {
-            if let Some(i) = sels.iter().position(|s| *s == old) {
-                if !sels.contains(&new) && !out.iter().any(|(_, n)| n == new) {
-                    out.push((i, new.clone()));
-                }
+            if let Some(i) = sels.iter().position(|s| *s == old)
+                && !sels.contains(&new)
+                && !out.iter().any(|(_, n)| n == new)
+            {
+                out.push((i, new.clone()));
             }
         }
         out
@@ -513,14 +499,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         self.recover_used += 1;
         let t0 = Instant::now();
         // Evidence for the trace: what covered the screen.
-        if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some()) {
-            if let Ok(o) = self.gw.observe(ObserveMode::Both).await {
-                self.obs = Some(o);
-            }
-        }
+        self.ensure_screenshot().await;
         let ms = self.act(&Action::Tap { x: hit.x, y: hit.y }).await?;
         self.shot_next = true;
-        self.record(
+        self.record(step_record(
             &format!("{path}.recover"),
             "",
             Method::Auto,
@@ -528,7 +510,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             StepResult::Ok,
             &format!("自愈：{}，点了「{}」", hit.why, hit.button),
             (t0.elapsed().as_millis() as u64).max(ms),
-        );
+        ));
         tokio::time::sleep(Duration::from_millis(800)).await;
         Ok(true)
     }
@@ -580,11 +562,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             "relaunch",
                         )
                     };
-                    if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some()) {
-                        if let Ok(o) = self.gw.observe(ObserveMode::Both).await {
-                            self.obs = Some(o);
-                        }
-                    }
+                    self.ensure_screenshot().await;
                     self.act(&action).await?;
                     self.shot_next = true;
                     let what = if how == "back" {
@@ -596,7 +574,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         "自愈：手机停在 {}，不是 {app}，{what}",
                         pkg.unwrap_or_default()
                     );
-                    self.record(
+                    self.record(step_record(
                         &format!("{path}.recover"),
                         "",
                         Method::Auto,
@@ -604,7 +582,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Ok,
                         &reason,
                         t0.elapsed().as_millis() as u64,
-                    );
+                    ));
                     if how == "relaunch" {
                         tokio::time::sleep(Duration::from_secs(3)).await;
                         let skill = self.skill;
@@ -695,7 +673,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let ms = start.elapsed().as_millis() as u64;
                 self.log.ai_failed(ms);
                 self.shot_next = true;
-                self.record(
+                self.record(step_record(
                     &rpath,
                     &req.goal,
                     Method::Vision,
@@ -703,7 +681,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Fail,
                     &clip(&format!("看屏幕不可用：{e:#}"), 160),
                     ms,
-                );
+                ));
                 return Ok(false);
             }
         };
@@ -753,17 +731,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 why.push_str("；等了 2 秒");
                 self.shot_next = true;
-                self.record_full(
-                    &rpath,
-                    &req.goal,
-                    Method::Vision,
-                    json!({ "type": "triage", "state": res.state, "action": "wait" }),
-                    StepResult::Ok,
-                    &why,
-                    ms,
-                    Some(res.confidence),
-                    res.cost_cny,
-                );
+                self.record(StepRecord {
+                    confidence: Some(res.confidence),
+                    cost_cny: res.cost_cny,
+                    ..step_record(
+                        &rpath,
+                        &req.goal,
+                        Method::Vision,
+                        json!({ "type": "triage", "state": res.state, "action": "wait" }),
+                        StepResult::Ok,
+                        &why,
+                        ms,
+                    )
+                });
                 self.recover_used += 1;
                 return Ok(true);
             }
@@ -771,30 +751,34 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         };
         self.shot_next = true;
         let Some(action) = action else {
-            self.record_full(
+            self.record(StepRecord {
+                confidence: Some(res.confidence),
+                cost_cny: res.cost_cny,
+                ..step_record(
+                    &rpath,
+                    &req.goal,
+                    Method::Vision,
+                    json!({ "type": "triage", "state": res.state, "action": res.action }),
+                    StepResult::Skip,
+                    &why,
+                    ms,
+                )
+            });
+            return Ok(false);
+        };
+        self.record(StepRecord {
+            confidence: Some(res.confidence),
+            cost_cny: res.cost_cny,
+            ..step_record(
                 &rpath,
                 &req.goal,
                 Method::Vision,
-                json!({ "type": "triage", "state": res.state, "action": res.action }),
-                StepResult::Skip,
+                json!({ "type": "triage", "state": res.state, "do": action }),
+                StepResult::Ok,
                 &why,
                 ms,
-                Some(res.confidence),
-                res.cost_cny,
-            );
-            return Ok(false);
-        };
-        self.record_full(
-            &rpath,
-            &req.goal,
-            Method::Vision,
-            json!({ "type": "triage", "state": res.state, "do": action }),
-            StepResult::Ok,
-            &why,
-            ms,
-            Some(res.confidence),
-            res.cost_cny,
-        );
+            )
+        });
         self.recover_used += 1;
         self.act(&action).await?;
         tokio::time::sleep(Duration::from_millis(800)).await;
@@ -840,7 +824,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 "看屏幕不可用：这次运行的看屏幕次数（{}）已用完",
                 self.skill.budget.vision_calls
             );
-            self.record(
+            self.record(step_record(
                 path,
                 intent,
                 Method::Vision,
@@ -848,7 +832,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 StepResult::Skip,
                 &reason,
                 0,
-            );
+            ));
             return Ok(None);
         }
         let obs = self.gw.observe(ObserveMode::Both).await?;
@@ -908,7 +892,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 Err(e) => {
                     let ms = start.elapsed().as_millis() as u64;
                     self.log.ai_failed(ms);
-                    self.record(
+                    self.record(step_record(
                         path,
                         intent,
                         Method::Vision,
@@ -916,7 +900,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Fail,
                         &format!("看屏幕失败：{e:#}"),
                         ms,
-                    );
+                    ));
                     continue;
                 }
             };
@@ -936,7 +920,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         // No model answered (none configured, no key, budget used up): say so
                         // instead of passing it off as "not found", and don't spend another try.
                         self.shot_next = true;
-                        self.record(
+                        self.record(step_record(
                             path,
                             intent,
                             Method::Vision,
@@ -944,7 +928,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Fail,
                             &format!("看屏幕不可用：{}", res.reason),
                             ms,
-                        );
+                        ));
                         break;
                     }
                 }
@@ -972,26 +956,33 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 "看屏幕（{how}）：{}（置信度 {:.2}）",
                 res.reason, res.confidence
             );
-            self.record_full(
-                path,
-                intent,
-                Method::Vision,
-                json!({ "image": with_image, "node": res.node, "x": point.map(|p| p.0), "y": point.map(|p| p.1) }),
-                if ok { StepResult::Ok } else { StepResult::Fail },
-                &reason,
-                ms,
-                Some(res.confidence),
-                res.cost_cny,
-            );
+            self.record(StepRecord {
+                confidence: Some(res.confidence),
+                cost_cny: res.cost_cny,
+                ..step_record(
+                    path,
+                    intent,
+                    Method::Vision,
+                    json!({
+                        "image": with_image,
+                        "node": res.node,
+                        "x": point.map(|p| p.0),
+                        "y": point.map(|p| p.1)
+                    }),
+                    if ok { StepResult::Ok } else { StepResult::Fail },
+                    &reason,
+                    ms,
+                )
+            });
             if !ok {
                 continue;
             }
-            if let (Some(n), Some(old)) = (node, failed_sel) {
-                if let Some(new_sel) = Selector::suggest_in(&tree, n) {
-                    let patch = json!({ "old": old, "new": new_sel, "intent": intent });
-                    if let Err(e) = self.log.patch(self.skill.version, path, &patch) {
-                        log::warn!("could not record patch: {e:#}");
-                    }
+            if let (Some(n), Some(old)) = (node, failed_sel)
+                && let Some(new_sel) = Selector::suggest_in(&tree, n)
+            {
+                let patch = json!({ "old": old, "new": new_sel, "intent": intent });
+                if let Err(e) = self.log.patch(self.skill.version, path, &patch) {
+                    log::warn!("could not record patch: {e:#}");
                 }
             }
             return Ok(point);
@@ -1049,7 +1040,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     }
                     if self.obs.as_ref().and_then(|o| o.foreground_package()) == Some(pkg.as_str())
                     {
-                        self.record(
+                        self.record(step_record(
                             path,
                             "",
                             Method::Auto,
@@ -1057,7 +1048,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Ok,
                             "",
                             el(t0),
-                        );
+                        ));
                         return Ok(Flow::Next);
                     }
                 }
@@ -1074,7 +1065,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     .await?;
                 }
                 let verb = if is_launch { "launch" } else { "stop" };
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1082,7 +1073,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     "",
                     el(t0),
-                );
+                ));
             }
             Step::Tap(t) => {
                 let sel = self.render_sel(&t.sel);
@@ -1109,7 +1100,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         };
                         let ms = self.act(&action).await?;
                         let how = self.last_how.take().unwrap_or_else(|| sel.describe());
-                        self.record(
+                        self.record(step_record(
                             path,
                             &t.intent,
                             method,
@@ -1117,10 +1108,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Ok,
                             &how,
                             el(t0).max(ms),
-                        );
+                        ));
                     }
                     None if t.optional => {
-                        self.record(
+                        self.record(step_record(
                             path,
                             &t.intent,
                             Method::Auto,
@@ -1128,7 +1119,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Skip,
                             "optional element not present",
                             el(t0),
-                        );
+                        ));
                     }
                     None => {
                         return Ok(self
@@ -1156,7 +1147,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             )
                             .await);
                     }
-                    self.record(
+                    self.record(step_record(
                         path,
                         &w.intent,
                         Method::Auto,
@@ -1164,7 +1155,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Ok,
                         "gone",
                         el(t0),
-                    );
+                    ));
                 } else {
                     let sels: Vec<Selector> = w
                         .sel
@@ -1210,7 +1201,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                                 (Some(i), None) => format!("matched {}", sels[i].describe()),
                                 (None, None) => "看屏幕确认已到".into(),
                             };
-                            self.record(
+                            self.record(step_record(
                                 path,
                                 &w.intent,
                                 method,
@@ -1218,11 +1209,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                                 StepResult::Ok,
                                 &how,
                                 el(t0),
-                            );
+                            ));
                         }
                         None if w.optional => {
                             self.vars.insert("_matched".into(), Value::Null);
-                            self.record(
+                            self.record(step_record(
                                 path,
                                 &w.intent,
                                 Method::Auto,
@@ -1230,7 +1221,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                                 StepResult::Skip,
                                 "没等到，继续",
                                 el(t0),
-                            );
+                            ));
                         }
                         None => {
                             let list: Vec<String> = sels.iter().map(|s| s.describe()).collect();
@@ -1287,7 +1278,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             .await);
                     }
                 }
-                self.record(
+                self.record(step_record(
                     path,
                     &s.intent,
                     Method::Auto,
@@ -1295,7 +1286,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     "",
                     el(t0),
-                );
+                ));
             }
             Step::Swipe(s) => self.swipe(s.dir, s.ratio, s.duration, path).await?,
             Step::Back | Step::Home => {
@@ -1305,7 +1296,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     Action::Home
                 };
                 self.act(&action).await?;
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1313,7 +1304,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     "",
                     el(t0),
-                );
+                ));
             }
             Step::Sleep(s) => {
                 let extra = s
@@ -1322,7 +1313,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     .unwrap_or(0.0);
                 let d = s.time + Duration::from_millis(extra as u64);
                 tokio::time::sleep(d).await;
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1330,7 +1321,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     "",
                     el(t0),
-                );
+                ));
             }
             Step::Read(r) => {
                 let tree = self.look_retry().await?;
@@ -1348,22 +1339,21 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         }
                         _ => None,
                     };
-                    if let Some(probe) = probe {
-                        if self
+                    if let Some(probe) = probe
+                        && self
                             .recover(path, &r.intent, &[&probe], !r.optional)
                             .await?
                             .is_some()
-                        {
-                            let tree = self.look_retry().await?;
-                            value = self.read_value(r, &tree);
-                        }
+                    {
+                        let tree = self.look_retry().await?;
+                        value = self.read_value(r, &tree);
                     }
                 }
                 match value {
                     Some(v) => {
                         let reason = format!("{} = {v}", r.into);
                         self.vars.insert(r.into.clone(), v);
-                        self.record(
+                        self.record(step_record(
                             path,
                             &r.intent,
                             Method::Auto,
@@ -1371,11 +1361,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Ok,
                             &reason,
                             el(t0),
-                        );
+                        ));
                     }
                     None if r.optional => {
                         self.vars.insert(r.into.clone(), Value::Null);
-                        self.record(
+                        self.record(step_record(
                             path,
                             &r.intent,
                             Method::Auto,
@@ -1383,7 +1373,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Skip,
                             &format!("{} 读不到", r.into),
                             el(t0),
-                        );
+                        ));
                     }
                     None => {
                         return Ok(self
@@ -1419,7 +1409,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         _ => false,
                     }
                 };
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1427,7 +1417,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     if hit { "then" } else { "else" },
                     el(t0),
-                );
+                ));
                 let (branch, sub) = if hit {
                     (&s.then, format!("{path}.then"))
                 } else {
@@ -1456,7 +1446,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     Action::Tap { x, y }
                 };
                 self.act(&action).await?;
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1464,7 +1454,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     &clip(&item_label(&item), 40),
                     el(t0),
-                );
+                ));
             }
             Step::Parse(ps) => {
                 let from = self.render(&ps.from);
@@ -1485,7 +1475,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         }
                         let reason = format!("{} = {}", ps.into, Value::Object(obj.clone()));
                         self.vars.insert(ps.into.clone(), Value::Object(obj));
-                        self.record(
+                        self.record(step_record(
                             path,
                             "",
                             Method::Auto,
@@ -1493,11 +1483,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Ok,
                             &clip(&reason, 120),
                             el(t0),
-                        );
+                        ));
                     }
                     None if ps.optional => {
                         self.vars.insert(ps.into.clone(), Value::Null);
-                        self.record(
+                        self.record(step_record(
                             path,
                             "",
                             Method::Auto,
@@ -1505,7 +1495,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Skip,
                             &format!("{} 解析不到：{}", ps.into, clip(&from, 40)),
                             el(t0),
-                        );
+                        ));
                     }
                     None => {
                         return Ok(self
@@ -1529,7 +1519,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             .await);
                     }
                 }
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1537,7 +1527,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     "emit",
                     el(t0),
-                );
+                ));
             }
             Step::Ask(a) => {
                 let title = self.render(&a.title);
@@ -1548,7 +1538,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     .ask(&self.opts.phone_id, a.kind, &title, &body, shot.as_deref())
                     .map_err(StepError::Other)?;
                 if a.keep_going && !a.kind.is_human_only() {
-                    self.record(
+                    self.record(step_record(
                         path,
                         "",
                         Method::Auto,
@@ -1556,10 +1546,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Skip,
                         &format!("需要你：{title}"),
                         el(t0),
-                    );
+                    ));
                     return Ok(Flow::Next);
                 }
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1567,7 +1557,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Blocked,
                     &title,
                     el(t0),
-                );
+                ));
                 return Ok(Flow::Stop(Outcome::Waiting {
                     ask_id: id,
                     kind: a.kind,
@@ -1578,7 +1568,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Step::Pick(pk) => {
                 let i = (rand::random::<f64>() * pk.from.len() as f64) as usize;
                 let v = self.render_value(&pk.from[i.min(pk.from.len() - 1)]);
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1586,14 +1576,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     &format!("{} = {}", pk.into, clip(&v.to_string(), 40)),
                     el(t0),
-                );
+                ));
                 self.vars.insert(pk.into.clone(), v);
             }
             Step::Keyboard(k) => {
                 let action = Action::Keyboard { ime: k.clone() };
                 self.act(&action).await?;
                 self.keyboard_switched = k == "adb";
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1601,10 +1591,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     "",
                     el(t0),
-                );
+                ));
             }
             Step::Next => {
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1612,7 +1602,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Skip,
                     "跳过这一条",
                     el(t0),
-                );
+                ));
                 return Ok(Flow::SkipItem);
             }
             Step::Llm(l) => {
@@ -1624,7 +1614,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         l.into.clone(),
                         json!({ "action": "reply", "text": send, "confirmed": true }),
                     );
-                    self.record(
+                    self.record(step_record(
                         path,
                         "",
                         Method::Auto,
@@ -1632,7 +1622,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Ok,
                         "用你确认过的文字",
                         el(t0),
-                    );
+                    ));
                     return Ok(Flow::Next);
                 }
                 // A send run only handles the item the user confirmed; leave the rest alone.
@@ -1646,7 +1636,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         l.into.clone(),
                         json!({ "action": "skip", "reason": "发送任务只处理你确认的那条" }),
                     );
-                    self.record(
+                    self.record(step_record(
                         path,
                         "",
                         Method::Auto,
@@ -1654,7 +1644,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Skip,
                         "不是这次要发的那条",
                         el(t0),
-                    );
+                    ));
                     return Ok(Flow::Next);
                 }
                 if !target.is_empty()
@@ -1665,7 +1655,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         l.into.clone(),
                         json!({ "action": "skip", "reason": "已处理过" }),
                     );
-                    self.record(
+                    self.record(step_record(
                         path,
                         "",
                         Method::Auto,
@@ -1673,7 +1663,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Skip,
                         &format!("{target} 已处理过"),
                         el(t0),
-                    );
+                    ));
                     return Ok(Flow::Next);
                 }
                 let params = match l.cap.as_str() {
@@ -1709,7 +1699,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         // Still an AI step in the trace: the call, how long it waited, why it failed.
                         let reason = format!("{e:#}");
                         self.log.ai_failed(t_ai.elapsed().as_millis() as u64);
-                        self.record(
+                        self.record(step_record(
                             path,
                             "",
                             Method::Ai,
@@ -1717,7 +1707,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Fail,
                             &clip(&format!("模型没有回答：{reason}"), 120),
                             el(t0),
-                        );
+                        ));
                         return Ok(Flow::Stop(Outcome::Failed {
                             step: path.into(),
                             reason,
@@ -1744,21 +1734,23 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         .unwrap_or_default()
                 );
                 self.vars.insert(l.into.clone(), res);
-                self.record_full(
-                    path,
-                    "",
-                    Method::Ai,
-                    json!({ "cap": l.cap }),
-                    StepResult::Ok,
-                    &clip(&summary, 80),
-                    el(t0),
-                    None,
-                    cost,
-                );
+                self.record(StepRecord {
+                    confidence: None,
+                    cost_cny: cost,
+                    ..step_record(
+                        path,
+                        "",
+                        Method::Ai,
+                        json!({ "cap": l.cap }),
+                        StepResult::Ok,
+                        &clip(&summary, 80),
+                        el(t0),
+                    )
+                });
             }
             Step::Finish(f) => {
                 let result = self.render_value(&f.result);
-                self.record(
+                self.record(step_record(
                     path,
                     "",
                     Method::Auto,
@@ -1766,7 +1758,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     "finish",
                     el(t0),
-                );
+                ));
                 return Ok(Flow::Stop(Outcome::Done { result }));
             }
             Step::Fail(f) => {
@@ -1877,7 +1869,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let ms = duration.map(|d| d.as_millis() as u32);
         let action = Action::Swipe { x1, y1, x2, y2, ms };
         self.act(&action).await?;
-        self.record(
+        self.record(step_record(
             path,
             "",
             Method::Auto,
@@ -1885,7 +1877,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             StepResult::Ok,
             "",
             t0.elapsed().as_millis() as u64,
-        );
+        ));
         Ok(())
     }
 
@@ -1933,7 +1925,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let result: Result<Option<Outcome>, StepError> = async {
             'outer: loop {
                 if self.out_of_time() {
-                    self.record(
+                    self.record(step_record(
                         path,
                         &f.intent,
                         Method::Auto,
@@ -1941,7 +1933,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         StepResult::Skip,
                         &format!("到时间了（已处理 {done} 个）"),
                         0,
-                    );
+                    ));
                     break 'outer;
                 }
                 self.dismiss_popup(path, false).await?;
@@ -1986,7 +1978,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 self.item_above = above;
                 self.item_author = author;
                 self.item_inner = inner;
-                self.record(
+                self.record(step_record(
                     &format!("{path}#{done}"),
                     &f.intent,
                     Method::Auto,
@@ -1994,7 +1986,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     &clip(&item_label(&node), 60),
                     0,
-                );
+                ));
                 let body_path = format!("{path}.do#{done}");
                 match self
                     .run_steps(&f.body, &body_path)
@@ -2026,7 +2018,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             .as_ref()
                             .is_some_and(|y| y.load(std::sync::atomic::Ordering::SeqCst))
                     {
-                        self.record(
+                        self.record(step_record(
                             path,
                             &f.intent,
                             Method::Auto,
@@ -2034,7 +2026,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             StepResult::Skip,
                             &format!("让出手机（已处理 {done} 个）"),
                             0,
-                        );
+                        ));
                         return Ok(Some(Outcome::Yielded { checkpoint: cp }));
                     }
                 }
@@ -2068,7 +2060,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 if let (Some(name), Some(list)) = (&f.into, collected) {
                     self.vars.insert(name.clone(), Value::Array(list));
                 }
-                self.record(
+                self.record(step_record(
                     path,
                     &f.intent,
                     Method::Auto,
@@ -2076,7 +2068,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     StepResult::Ok,
                     &format!("处理了 {done} 个"),
                     t0.elapsed().as_millis() as u64,
-                );
+                ));
                 Ok(Flow::Next)
             }
         }
@@ -2087,7 +2079,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let payload = self.render_value(&c.payload);
         let el = || t0.elapsed().as_millis() as u64;
         if !target.is_empty() && self.log.is_done(&target).map_err(StepError::Other)? {
-            self.record(
+            self.record(step_record(
                 path,
                 &c.intent,
                 Method::Auto,
@@ -2095,7 +2087,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 StepResult::Skip,
                 &format!("{target} 已处理过"),
                 el(),
-            );
+            ));
             return Ok(Flow::Next);
         }
         let confirmed = !target.is_empty()
@@ -2109,7 +2101,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             // Small social actions (like / follow) are not worth a confirmation: when the trust
             // level doesn't allow them, they just don't happen.
             let _ = self.log.commit_status(&commit_id, "dropped");
-            self.record(
+            self.record(step_record(
                 path,
                 &c.intent,
                 Method::Auto,
@@ -2117,14 +2109,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 StepResult::Skip,
                 "没有放行，跳过",
                 el(),
-            );
+            ));
             return Ok(Flow::Next);
         }
         if !decision.allowed() {
             self.log
                 .draft(&commit_id, &c.kind, &payload)
                 .map_err(StepError::Other)?;
-            self.record(
+            self.record(step_record(
                 path,
                 &c.intent,
                 Method::Auto,
@@ -2132,7 +2124,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 StepResult::Skip,
                 "等你确认",
                 el(),
-            );
+            ));
             return Ok(Flow::Next);
         }
         // Set the submit up (open the box, type) only now that it is allowed.
@@ -2203,7 +2195,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 .mark_done(&target, &payload)
                 .map_err(StepError::Other)?;
         }
-        self.record(
+        self.record(step_record(
             path,
             &c.intent,
             method,
@@ -2211,7 +2203,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             StepResult::Ok,
             "submitted",
             el(),
-        );
+        ));
         // A send run is finished once its one confirmed item is sent.
         if self.confirmed_send(&target).is_some() {
             let key = if c.kind == "publish" {
@@ -2229,10 +2221,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     /// Current UI tree: the last observation if nothing was done since, otherwise a new one
     /// (retrying a failed UI dump a couple of times).
     async fn look_retry(&mut self) -> Result<UiTree, StepError> {
-        if self.fresh {
-            if let Some(t) = self.obs.as_ref().and_then(|o| o.tree.clone()) {
-                return Ok(t);
-            }
+        if self.fresh
+            && let Some(t) = self.obs.as_ref().and_then(|o| o.tree.clone())
+        {
+            return Ok(t);
         }
         let mut last = None;
         for _ in 0..3 {
@@ -2251,10 +2243,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     }
 
     async fn screen_size(&mut self) -> Result<(i32, i32), StepError> {
-        if let Some(png) = self.obs.as_ref().and_then(|o| o.screenshot.as_deref()) {
-            if let Some((w, h)) = png_size(Some(png)) {
-                return Ok((w as i32, h as i32));
-            }
+        if let Some((w, h)) = png_size(self.obs.as_ref().and_then(|o| o.screenshot.as_deref())) {
+            return Ok((w as i32, h as i32));
         }
         let tree = self.look_retry().await?;
         // The largest node approximates the screen (the root can be a dialog).
@@ -2267,15 +2257,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         Ok((b.right.max(720), b.bottom.max(1280)))
     }
 
+    async fn ensure_screenshot(&mut self) {
+        if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some())
+            && let Ok(o) = self.gw.observe(ObserveMode::Both).await
+        {
+            self.obs = Some(o);
+        }
+    }
+
     async fn fail(&mut self, path: &str, intent: &str, reason: &str, ms: u64) -> Flow {
         // Keep what the screen looked like: that is what the user needs to see why it stopped.
-        if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some()) {
-            if let Ok(o) = self.gw.observe(ObserveMode::Both).await {
-                self.obs = Some(o);
-            }
-        }
+        self.ensure_screenshot().await;
         self.shot_next = true;
-        self.record(
+        self.record(step_record(
             path,
             intent,
             Method::Auto,
@@ -2283,7 +2277,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             StepResult::Fail,
             reason,
             ms,
-        );
+        ));
         Flow::Stop(Outcome::Failed {
             step: path.into(),
             reason: reason.into(),

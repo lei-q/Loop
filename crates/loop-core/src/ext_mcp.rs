@@ -507,7 +507,7 @@ pub fn parse_paste(text: &str) -> Result<Vec<(String, McpServer)>> {
     ensure!(!words.is_empty(), "看不出这是什么命令");
     // `claude mcp add` style: `name -- command args`.
     let (name, words) = match words.iter().position(|w| w == "--") {
-        Some(i) if i == 1 => (Some(words[0].clone()), words[2..].to_vec()),
+        Some(1) => (Some(words[0].clone()), words[2..].to_vec()),
         _ => (None, words),
     };
     ensure!(!words.is_empty(), "看不出这是什么命令");

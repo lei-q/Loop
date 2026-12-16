@@ -373,7 +373,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Jobs whose `next_at` has passed get a queued run (unless one is already pending), and
     /// their `next_at` moves forward. Jobs without `next_at` are initialised from the schedule.
     pub fn schedule_due(&self, now: i64) -> Result<()> {
-        let jobs: Vec<(
+        type ScheduledJob = (
             String,
             String,
             String,
@@ -382,7 +382,8 @@ impl<A: Agent + 'static> Orchestrator<A> {
             Option<i64>,
             String,
             String,
-        )> = {
+        );
+        let jobs: Vec<ScheduledJob> = {
             let c = self.store.conn();
             let mut stmt = c.prepare(
                 "SELECT j.id, j.account_id, j.skill_id, j.schedule, j.priority, j.next_at, a.phone_id, p.timezone
@@ -538,18 +539,20 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 }
                 continue;
             }
-            if let Some(until) = quiet_until(now, phone.tz, phone.quiet.0, phone.quiet.1) {
-                if next.priority > PRIO_HUMAN && !next.manual {
-                    self.defer_phone(&phone.id, until)?;
-                    continue;
-                }
+            if let Some(until) = quiet_until(now, phone.tz, phone.quiet.0, phone.quiet.1)
+                && next.priority > PRIO_HUMAN
+                && !next.manual
+            {
+                self.defer_phone(&phone.id, until)?;
+                continue;
             }
             if let Some((until, last_account)) =
                 self.gap_until.lock().unwrap().get(&phone.id).cloned()
+                && now < until
+                && last_account.is_some()
+                && last_account != next.account_id
             {
-                if now < until && last_account.is_some() && last_account != next.account_id {
-                    continue;
-                }
+                continue;
             }
             self.start(phone, next);
         }
@@ -670,50 +673,50 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .await;
         // A skill of the user's that never ran through: rewrite it from the screen it failed on,
         // and run it again (it still holds the phone, so the screen is the one it failed on).
-        if let Outcome::Failed { step, reason } = &outcome {
-            if crate::repair::wanted(&self.store, &skill) {
-                let screen = match gw.observe(loop_device::device::ObserveMode::Tree).await {
-                    Ok(o) => o
-                        .tree
-                        .map(|t| t.to_lines().chars().take(6000).collect::<String>())
-                        .unwrap_or_else(|| "（界面结构读不到）".into()),
-                    Err(x) => format!("（看不到屏幕：{x}）"),
-                };
-                self.emit("repairing", Some(&run.id), &phone.id, &run.skill_id);
-                match crate::repair::repair(
-                    &self.store,
-                    self.agent.as_ref(),
-                    &skill,
-                    &run.id,
-                    step,
-                    reason,
-                    &screen,
-                )
-                .await
-                {
-                    Ok(fixed) => {
-                        self.forget_skill(&skill.id);
-                        let again = self.run_again(run, fixed.version)?;
-                        self.tell_repaired(run, &skill, &fixed, step, reason, &again);
-                        self.emit(
-                            "repaired",
-                            Some(&again),
-                            &phone.id,
-                            format!("{} v{}", skill.id, fixed.version),
-                        );
-                        return self.after(run, &outcome, false);
-                    }
-                    Err(x) => {
-                        log::warn!("repair {}: {x:#}", skill.id);
-                        let told = Outcome::Failed {
-                            step: step.clone(),
-                            reason: format!(
-                                "{reason}（Loop 试着照失败时的屏幕改这条流程，没改成：{x:#}）"
-                            ),
-                        };
-                        self.tell_thread(run, &skill, &told);
-                        return self.after(run, &outcome, true);
-                    }
+        if let Outcome::Failed { step, reason } = &outcome
+            && crate::repair::wanted(&self.store, &skill)
+        {
+            let screen = match gw.observe(loop_device::device::ObserveMode::Tree).await {
+                Ok(o) => o
+                    .tree
+                    .map(|t| t.to_lines().chars().take(6000).collect::<String>())
+                    .unwrap_or_else(|| "（界面结构读不到）".into()),
+                Err(x) => format!("（看不到屏幕：{x}）"),
+            };
+            self.emit("repairing", Some(&run.id), &phone.id, &run.skill_id);
+            match crate::repair::repair(
+                &self.store,
+                self.agent.as_ref(),
+                &skill,
+                &run.id,
+                step,
+                reason,
+                &screen,
+            )
+            .await
+            {
+                Ok(fixed) => {
+                    self.forget_skill(&skill.id);
+                    let again = self.run_again(run, fixed.version)?;
+                    self.tell_repaired(run, &skill, &fixed, step, reason, &again);
+                    self.emit(
+                        "repaired",
+                        Some(&again),
+                        &phone.id,
+                        format!("{} v{}", skill.id, fixed.version),
+                    );
+                    return self.after(run, &outcome, false);
+                }
+                Err(x) => {
+                    log::warn!("repair {}: {x:#}", skill.id);
+                    let told = Outcome::Failed {
+                        step: step.clone(),
+                        reason: format!(
+                            "{reason}（Loop 试着照失败时的屏幕改这条流程，没改成：{x:#}）"
+                        ),
+                    };
+                    self.tell_thread(run, &skill, &told);
+                    return self.after(run, &outcome, true);
                 }
             }
         }

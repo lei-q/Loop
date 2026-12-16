@@ -23,9 +23,9 @@ const SCRIPT_EXT: &[&str] = &[
 ];
 
 pub fn staging_root() -> Result<PathBuf> {
-    Ok(user_ai_dir()
+    user_ai_dir()
         .and_then(|d| d.parent().map(|p| p.join("staging")))
-        .context("找不到 ~/.loop")?)
+        .context("找不到 ~/.loop")
 }
 
 /// A new empty staging folder and its token (letters and digits only: it comes back from the UI).
@@ -454,7 +454,7 @@ pub fn reserved_name(name: &str) -> Option<&'static str> {
 
 /// The plugin in a staged folder (the first, shallowest), and where it is below the staged root.
 pub fn find_plugin(token: &str) -> Result<Option<(PathBuf, crate::ext_plugin::Plugin)>> {
-    fn go(root: &Path, dir: &Path, depth: usize) -> Option<PathBuf> {
+    fn go(dir: &Path, depth: usize) -> Option<PathBuf> {
         if crate::ext_plugin::is_plugin_dir(dir) {
             return Some(dir.to_path_buf());
         }
@@ -473,10 +473,10 @@ pub fn find_plugin(token: &str) -> Result<Option<(PathBuf, crate::ext_plugin::Pl
             })
             .collect();
         subs.sort();
-        subs.iter().find_map(|p| go(root, p, depth + 1))
+        subs.iter().find_map(|p| go(p, depth + 1))
     }
     let root = stage_dir(token)?;
-    Ok(go(&root, &root, 0).and_then(|d| {
+    Ok(go(&root, 0).and_then(|d| {
         crate::ext_plugin::read_plugin(&d).map(|p| {
             (
                 d.strip_prefix(&root).unwrap_or(Path::new("")).to_path_buf(),
@@ -803,7 +803,7 @@ mod tests {
         let id = pv.skills[0].id.clone();
         assert!(!pv.skills[0].exists);
 
-        let done = commit_skills(&token, &[id.clone()], false).unwrap();
+        let done = commit_skills(&token, std::slice::from_ref(&id), false).unwrap();
         assert_eq!(done, vec![format!("user:{id}")]);
         assert!(
             stage_dir(&token).is_err(),
@@ -816,8 +816,8 @@ mod tests {
         // Same skill again: refused unless overwrite is said.
         let t2 = stage_text(text).unwrap();
         assert!(preview(t2.clone()).unwrap().skills[0].exists);
-        assert!(commit_skills(&t2, &[id.clone()], false).is_err());
-        assert!(commit_skills(&t2, &[id.clone()], true).is_ok());
+        assert!(commit_skills(&t2, std::slice::from_ref(&id), false).is_err());
+        assert!(commit_skills(&t2, std::slice::from_ref(&id), true).is_ok());
 
         // Off: gone from what the model and the picker see, still in the settings list.
         crate::chat::set_skill_enabled(&format!("user:{id}"), false).unwrap();
@@ -844,6 +844,15 @@ mod tests {
         unsafe { std::env::set_var("LOOP_SETTINGS", home.join("settings.json")) };
         let bundled = home.join("bundled");
         std::fs::create_dir_all(&bundled).unwrap();
+        let (nested_token, staged) = new_stage().unwrap();
+        let manifest = staged.join("repo/kit/.claude-plugin");
+        std::fs::create_dir_all(&manifest).unwrap();
+        std::fs::write(manifest.join("plugin.json"), r#"{"name":"nested"}"#).unwrap();
+        let (relative, plugin) = find_plugin(&nested_token).unwrap().unwrap();
+        assert_eq!(relative, Path::new("repo/kit"));
+        assert_eq!(plugin.name, "nested");
+        discard(&nested_token);
+
         let src = home.join("kit-src");
         for (f, t) in [
             (

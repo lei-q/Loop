@@ -107,7 +107,7 @@ impl ParamKind {
         Ok(match self {
             ParamKind::Text => {
                 let t = text(v);
-                (!t.is_empty()).then(|| Value::String(t))
+                (!t.is_empty()).then_some(Value::String(t))
             }
             ParamKind::List => {
                 let items: Vec<Value> = match v {
@@ -124,7 +124,7 @@ impl ParamKind {
                         .map(|x| Value::String(x.to_string()))
                         .collect(),
                 };
-                (!items.is_empty()).then(|| Value::Array(items))
+                (!items.is_empty()).then_some(Value::Array(items))
             }
             ParamKind::Bool => match v {
                 Value::Bool(b) => Some(Value::Bool(*b)),
@@ -868,10 +868,8 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
                     }
                 }
             }
-            Step::Swipe(s) => {
-                if s.ratio.is_some_and(|r| !(0.05..=0.95).contains(&r)) {
-                    bail!("{p}: swipe ratio must be within 0.05..0.95");
-                }
+            Step::Swipe(s) if s.ratio.is_some_and(|r| !(0.05..=0.95).contains(&r)) => {
+                bail!("{p}: swipe ratio must be within 0.05..0.95");
             }
             _ => {}
         }

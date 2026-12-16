@@ -328,8 +328,7 @@ pub fn labels_above<'t>(tree: &'t UiTree, item: &Node, max_dy: i32) -> Vec<&'t N
 pub fn author_above<'t>(tree: &'t UiTree, item: &Node, max_dy: i32) -> Option<&'t Node> {
     labels_above(tree, item, max_dy)
         .into_iter()
-        .filter(|n| n.clickable)
-        .last()
+        .rfind(|n| n.clickable)
 }
 
 /// Deepest visible node containing the point, preferring clickable ones. Used by the gateway to
@@ -705,6 +704,23 @@ mod tests {
 #[cfg(test)]
 mod xhs_comments {
     use super::*;
+
+    #[test]
+    fn author_is_the_farthest_clickable_label_in_range() {
+        let tree = UiTree::parse(
+            r#"<hierarchy>
+            <node text="标签" bounds="[0,0][20,10]"/>
+            <node text="作者" clickable="true" bounds="[0,20][20,30]"/>
+            <node text="链接" clickable="true" bounds="[0,40][20,50]"/>
+            <node text="回复" bounds="[0,60][20,70]"/>
+        </hierarchy>"#,
+        )
+        .unwrap();
+        let item = &tree.nodes[3];
+        assert_eq!(author_above(&tree, item, 60).unwrap().text, "作者");
+        assert_eq!(author_above(&tree, item, 20).unwrap().text, "链接");
+        assert!(author_above(&tree, item, 19).is_none());
+    }
 
     /// Shape of Xiaohongshu's「收到的评论和@」card, from the real dump (2026-11-17).
     #[test]

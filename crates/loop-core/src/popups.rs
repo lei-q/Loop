@@ -227,15 +227,15 @@ pub fn find(
     if let Some(pkg) = pkg {
         for word in SYSTEM_ALLOW {
             // Only buttons that belong to the system window.
-            if let Some((n, (x, y))) = button(tree, word, screen, true, commits) {
-                if is_system_package(&n.package) || foreground == Some(pkg) {
-                    return Some(PopupHit {
-                        x,
-                        y,
-                        button: (*word).into(),
-                        why: format!("系统弹窗（{pkg}）"),
-                    });
-                }
+            if let Some((n, (x, y))) = button(tree, word, screen, true, commits)
+                && (is_system_package(&n.package) || foreground == Some(pkg))
+            {
+                return Some(PopupHit {
+                    x,
+                    y,
+                    button: (*word).into(),
+                    why: format!("系统弹窗（{pkg}）"),
+                });
             }
         }
     }

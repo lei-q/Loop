@@ -525,7 +525,7 @@ pub mod sidecar {
         fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
             Box::pin(async move {
                 let v = Sidecar::call(self, "locate", serde_json::to_value(req)?).await?;
-                Ok(serde_json::from_value(v).context("bad locate result")?)
+                serde_json::from_value(v).context("bad locate result")
             })
         }
         fn call<'a>(

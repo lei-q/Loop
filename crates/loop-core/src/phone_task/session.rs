@@ -69,10 +69,10 @@ impl<'a> TaskSession<'a> {
                 if ctl.stop.load(Ordering::SeqCst) {
                     return;
                 }
-                if let Some(answer) = ctl.answer.lock().unwrap().take() {
-                    if tx.send(answer).is_err() {
-                        return;
-                    }
+                if let Some(answer) = ctl.answer.lock().unwrap().take()
+                    && tx.send(answer).is_err()
+                {
+                    return;
                 }
                 notified.await;
             }

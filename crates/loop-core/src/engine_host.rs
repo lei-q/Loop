@@ -865,7 +865,7 @@ fn shadow_action(
             let fg = frame.foreground_package();
             // 系统权限框 / 无响应框会盖在目标 app 上面（前台包变成权限控制器）。这类框只放行它自己的按钮，
             // 其余越界点按照旧拒绝；引擎侧的弹窗规则和这里认的是同一套判定。
-            let on_dialog = fg.is_some_and(|p| crate::popups::is_system_package(p))
+            let on_dialog = fg.is_some_and(crate::popups::is_system_package)
                 && crate::popups::find(tree, fg, &[], &[], false)
                     .is_some_and(|hit| (hit.x - x).abs() <= 40 && (hit.y - y).abs() <= 40);
             // 批次只在本 App 前台时点按；桌面或其他 App 上的点按一律不放行。
@@ -1339,13 +1339,13 @@ where
                     line = lines.next_line() => line?,
                     answer = tokio::time::timeout_at(deadline, chat.control.recv()) => {
                         assistance.deadline = None;
-                        if let Ok(Some(answer)) = answer {
-                            if tokio::time::Instant::now() < deadline {
-                                let id = 2 + assistance.requests.len() as u64;
-                                assistance.answer_id = Some(id);
-                                send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "method":"assistance.answer",
-                                    "params":{"runId":device.run_id, "answer":answer}})).await?;
-                            }
+                        if let Ok(Some(answer)) = answer
+                            && tokio::time::Instant::now() < deadline
+                        {
+                            let id = 2 + assistance.requests.len() as u64;
+                            assistance.answer_id = Some(id);
+                            send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "method":"assistance.answer",
+                                "params":{"runId":device.run_id, "answer":answer}})).await?;
                         }
                         continue;
                     }
@@ -1407,16 +1407,17 @@ where
                         if event["type"] == "AssistanceResolved" { assistance.deadline = None; }
                         (chat.events)(event)?;
                     }
-                    if event["type"] == "ActionRequested" {
-                        if let Some(step) = action_summary(&event["payload"]) {
-                            if action_steps.len() < 200 { action_steps.push(step); }
-                        }
+                    if event["type"] == "ActionRequested"
+                        && let Some(step) = action_summary(&event["payload"])
+                        && action_steps.len() < 200
+                    {
+                        action_steps.push(step);
                     }
-                    if event["type"] == "SubgoalAccepted" {
-                        if let Some(claim) = event["payload"]["claim"].as_str() {
-                            anyhow::ensure!(claims.len() < 64 && claim.len() <= 16_384, "完成证据超出宿主限制");
-                            claims.push(claim.to_owned());
-                        }
+                    if event["type"] == "SubgoalAccepted"
+                        && let Some(claim) = event["payload"]["claim"].as_str()
+                    {
+                        anyhow::ensure!(claims.len() < 64 && claim.len() <= 16_384, "完成证据超出宿主限制");
+                        claims.push(claim.to_owned());
                     }
                 }
             } else if confirm_id.is_some_and(|id| msg["id"] == json!(id)) {

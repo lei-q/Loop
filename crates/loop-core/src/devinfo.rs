@@ -282,7 +282,7 @@ fn app_info(pkg: &str, version: &str, skills: &[Skill]) -> AppInfo {
 
 fn nums(v: &str) -> Vec<u64> {
     v.trim()
-        .split(|c: char| c == '.' || c == '-' || c == '_')
+        .split(['.', '-', '_'])
         .map_while(|p| {
             p.chars()
                 .take_while(char::is_ascii_digit)

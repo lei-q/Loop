@@ -450,79 +450,6 @@ pub fn next_task_at(store: &Store) -> Result<Option<i64>> {
     Ok(t)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn views_read_from_the_store() {
-        let s = Store::memory().unwrap();
-        let now = now_ms();
-        s.conn()
-            .execute_batch(&format!(
-                "INSERT INTO persona(id, name) VALUES ('p', '树语');
-                 INSERT INTO phone(id, name, region, endpoint, persona_id) VALUES ('B', '树语', 'cn', 'adb:1.2.3.4:5555', 'p');
-                 INSERT INTO account(id, phone_id, persona_id, platform, handle, status) VALUES ('a1', 'B', 'p', 'xhs', '@树语', 'ok');
-                 INSERT INTO account(id, phone_id, persona_id, platform, handle, status, status_note) VALUES ('a2', 'B', 'p', 'xhs', '@小号', 'hot', '爆了');
-                 INSERT INTO snapshot(account_id, at, followers) VALUES ('a1', {d1}, 8), ('a1', {d0}, 11);
-                 INSERT INTO ask(id, kind, account_id, phone_id, title) VALUES ('k1', 'decide', 'a1', 'B', '看一下'), ('k2', 'verify', 'a1', 'B', '验证码');
-                 INSERT INTO skill(id, app) VALUES ('xhs.reply_comments', 'x');
-                 INSERT INTO job(id, account_id, skill_id, schedule, priority) VALUES ('j', 'a1', 'xhs.reply_comments', 'every 2h', 20);
-                 INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, started_at) VALUES ('r', 'j', 'a1', 'B', 'xhs.reply_comments', 1, 20, 'running', {d0});",
-                d1 = now - 30 * 3_600_000,
-                d0 = now - 60_000
-            ))
-            .unwrap();
-        let ph = phones(&s).unwrap();
-        assert_eq!(ph[0].serial, "1.2.3.4:5555");
-        assert_eq!(ph[0].running.as_deref(), Some("回评论"));
-        assert_eq!(ph[0].needs_you, 2);
-        let acc = accounts(&s).unwrap();
-        assert_eq!(acc[0].handle, "@小号", "hot first");
-        let a1 = acc.iter().find(|a| a.id == "a1").unwrap();
-        assert_eq!(
-            (a1.followers, a1.delta, a1.needs_you),
-            (Some(11), Some(3), Some(2).unwrap())
-        );
-        assert_eq!(a1.trend.len(), 7);
-        assert_eq!(*a1.trend.last().unwrap(), Some(11));
-        assert_eq!(a1.reply_trust.as_deref(), Some("confirm"));
-        let k = asks(&s).unwrap();
-        assert_eq!(k[0].kind, "verify", "only-you asks first");
-        assert_eq!(jobs(&s, "a1").unwrap()[0].skill_id, "xhs.reply_comments");
-        assert_eq!(runs(&s, Some("B"), None, 0).unwrap().len(), 1);
-        close_ask(&s, "k1", false).unwrap();
-        assert_eq!(asks(&s).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn the_next_task_is_the_soonest_enabled_job_or_a_queued_run() {
-        let s = Store::memory().unwrap();
-        assert_eq!(next_task_at(&s).unwrap(), None, "nothing planned");
-        s.conn()
-            .execute_batch(
-                "INSERT INTO persona(id, name) VALUES ('p', '树语');
-                 INSERT INTO phone(id, name, region, endpoint, persona_id) VALUES ('B', '树语', 'cn', 'adb:1.2.3.4:5555', 'p');
-                 INSERT INTO account(id, phone_id, persona_id, platform, handle, status) VALUES ('a1', 'B', 'p', 'xhs', '@树语', 'ok');
-                 INSERT INTO skill(id, app) VALUES ('s', 'x');
-                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('j1', 'a1', 's', 'every 2h', 20, 1, 5000);
-                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('j2', 'a1', 's', 'every 2h', 20, 1, 9000);
-                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('off', 'a1', 's', 'every 2h', 20, 0, 1000);",
-            )
-            .unwrap();
-        assert_eq!(
-            next_task_at(&s).unwrap(),
-            Some(5000),
-            "a paused job does not count"
-        );
-        // A run already waiting is due now: sooner than any job in the future.
-        s.conn()
-            .execute_batch("INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at) VALUES ('r', 'j1', 'a1', 'B', 's', 1, 20, 'queued', 100);")
-            .unwrap();
-        assert_eq!(next_task_at(&s).unwrap(), Some(100));
-    }
-}
-
 /// A cloud phone: its row id, provider phone code, and current adb serial (`127.0.0.1:<port>`
 /// once a tunnel was up; none while it is still `cloud:vmaos:<code>`).
 pub struct CloudPhone {
@@ -600,4 +527,77 @@ pub fn set_phone_quality(store: &Store, phone_id: &str, quality: &str) -> Result
         params![phone_id, v.to_string()],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn views_read_from_the_store() {
+        let s = Store::memory().unwrap();
+        let now = now_ms();
+        s.conn()
+            .execute_batch(&format!(
+                "INSERT INTO persona(id, name) VALUES ('p', '树语');
+                 INSERT INTO phone(id, name, region, endpoint, persona_id) VALUES ('B', '树语', 'cn', 'adb:1.2.3.4:5555', 'p');
+                 INSERT INTO account(id, phone_id, persona_id, platform, handle, status) VALUES ('a1', 'B', 'p', 'xhs', '@树语', 'ok');
+                 INSERT INTO account(id, phone_id, persona_id, platform, handle, status, status_note) VALUES ('a2', 'B', 'p', 'xhs', '@小号', 'hot', '爆了');
+                 INSERT INTO snapshot(account_id, at, followers) VALUES ('a1', {d1}, 8), ('a1', {d0}, 11);
+                 INSERT INTO ask(id, kind, account_id, phone_id, title) VALUES ('k1', 'decide', 'a1', 'B', '看一下'), ('k2', 'verify', 'a1', 'B', '验证码');
+                 INSERT INTO skill(id, app) VALUES ('xhs.reply_comments', 'x');
+                 INSERT INTO job(id, account_id, skill_id, schedule, priority) VALUES ('j', 'a1', 'xhs.reply_comments', 'every 2h', 20);
+                 INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, started_at) VALUES ('r', 'j', 'a1', 'B', 'xhs.reply_comments', 1, 20, 'running', {d0});",
+                d1 = now - 30 * 3_600_000,
+                d0 = now - 60_000
+            ))
+            .unwrap();
+        let ph = phones(&s).unwrap();
+        assert_eq!(ph[0].serial, "1.2.3.4:5555");
+        assert_eq!(ph[0].running.as_deref(), Some("回评论"));
+        assert_eq!(ph[0].needs_you, 2);
+        let acc = accounts(&s).unwrap();
+        assert_eq!(acc[0].handle, "@小号", "hot first");
+        let a1 = acc.iter().find(|a| a.id == "a1").unwrap();
+        assert_eq!(
+            (a1.followers, a1.delta, a1.needs_you),
+            (Some(11), Some(3), 2)
+        );
+        assert_eq!(a1.trend.len(), 7);
+        assert_eq!(*a1.trend.last().unwrap(), Some(11));
+        assert_eq!(a1.reply_trust.as_deref(), Some("confirm"));
+        let k = asks(&s).unwrap();
+        assert_eq!(k[0].kind, "verify", "only-you asks first");
+        assert_eq!(jobs(&s, "a1").unwrap()[0].skill_id, "xhs.reply_comments");
+        assert_eq!(runs(&s, Some("B"), None, 0).unwrap().len(), 1);
+        close_ask(&s, "k1", false).unwrap();
+        assert_eq!(asks(&s).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_next_task_is_the_soonest_enabled_job_or_a_queued_run() {
+        let s = Store::memory().unwrap();
+        assert_eq!(next_task_at(&s).unwrap(), None, "nothing planned");
+        s.conn()
+            .execute_batch(
+                "INSERT INTO persona(id, name) VALUES ('p', '树语');
+                 INSERT INTO phone(id, name, region, endpoint, persona_id) VALUES ('B', '树语', 'cn', 'adb:1.2.3.4:5555', 'p');
+                 INSERT INTO account(id, phone_id, persona_id, platform, handle, status) VALUES ('a1', 'B', 'p', 'xhs', '@树语', 'ok');
+                 INSERT INTO skill(id, app) VALUES ('s', 'x');
+                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('j1', 'a1', 's', 'every 2h', 20, 1, 5000);
+                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('j2', 'a1', 's', 'every 2h', 20, 1, 9000);
+                 INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('off', 'a1', 's', 'every 2h', 20, 0, 1000);",
+            )
+            .unwrap();
+        assert_eq!(
+            next_task_at(&s).unwrap(),
+            Some(5000),
+            "a paused job does not count"
+        );
+        // A run already waiting is due now: sooner than any job in the future.
+        s.conn()
+            .execute_batch("INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at) VALUES ('r', 'j1', 'a1', 'B', 's', 1, 20, 'queued', 100);")
+            .unwrap();
+        assert_eq!(next_task_at(&s).unwrap(), Some(100));
+    }
 }

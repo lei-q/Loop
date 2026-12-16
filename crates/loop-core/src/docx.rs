@@ -59,9 +59,10 @@ pub fn blocks(md: &str) -> Vec<Block> {
     let mut in_code = false;
     let mut code = String::new();
     // Table being read.
-    let mut table: Option<(Vec<Vec<Span>>, Vec<Vec<Vec<Span>>>)> = None;
+    type Row = Vec<Vec<Span>>;
+    let mut table: Option<(Row, Vec<Row>)> = None;
     let mut in_head = false;
-    let mut row: Vec<Vec<Span>> = vec![];
+    let mut row = Row::new();
     let mut link: Option<String> = None;
 
     let flush = |out: &mut Vec<Block>,
@@ -173,13 +174,13 @@ pub fn blocks(md: &str) -> Vec<Block> {
             Event::Start(Tag::Link { dest_url, .. }) => link = Some(dest_url.to_string()),
             Event::End(TagEnd::Link) => {
                 // The address after the text, so it survives on paper (unless the text is the address).
-                if let Some(u) = link.take() {
-                    if spans.last().is_some_and(|s| s.text != u) {
-                        spans.push(Span {
-                            text: format!(" ({u})"),
-                            ..Default::default()
-                        });
-                    }
+                if let Some(u) = link.take()
+                    && spans.last().is_some_and(|s| s.text != u)
+                {
+                    spans.push(Span {
+                        text: format!(" ({u})"),
+                        ..Default::default()
+                    });
                 }
             }
             Event::Start(Tag::Table(_)) => table = Some((vec![], vec![])),
@@ -197,10 +198,8 @@ pub fn blocks(md: &str) -> Vec<Block> {
             }
             Event::Start(Tag::TableRow) => row.clear(),
             Event::End(TagEnd::TableRow) => {
-                if !in_head {
-                    if let Some(t) = table.as_mut() {
-                        t.1.push(std::mem::take(&mut row));
-                    }
+                if !in_head && let Some((_, rows)) = table.as_mut() {
+                    rows.push(std::mem::take(&mut row));
                 }
             }
             Event::Start(Tag::TableCell) => spans.clear(),

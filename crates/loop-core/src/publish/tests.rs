@@ -244,7 +244,15 @@ fn set_device_media_updates_the_queued_run_without_deadlock() {
 fn a_post_from_chat_is_a_draft_that_waits_and_its_limits_are_checked_before_anything_is_stored() {
     let (s, f) = store();
     let count = |sql: &str| -> i64 { s.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
-    let post = post_from_chat(&s, "a1", &[f.clone()], "周末", "周末去公园", "阳光很好").unwrap();
+    let post = post_from_chat(
+        &s,
+        "a1",
+        std::slice::from_ref(&f),
+        "周末",
+        "周末去公园",
+        "阳光很好",
+    )
+    .unwrap();
     assert_eq!(get(&s, &post.content_id).unwrap().status, "draft");
     assert_eq!(
         count("SELECT count(*) FROM draft WHERE status='pending' AND kind='caption'"),
@@ -276,7 +284,7 @@ fn a_post_from_chat_is_a_draft_that_waits_and_its_limits_are_checked_before_anyt
         ("标题", long_body.as_str()),
     ] {
         assert!(
-            post_from_chat(&s, "a1", &[f.clone()], "x", t, b).is_err(),
+            post_from_chat(&s, "a1", std::slice::from_ref(&f), "x", t, b).is_err(),
             "{t:?} {}",
             b.len()
         );

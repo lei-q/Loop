@@ -1502,8 +1502,9 @@ pub fn recall(
     )?;
     let mut seen = std::collections::HashSet::new();
     let mut out = vec![];
+    type ThreadHit = (String, String, Option<String>, i64, Option<String>);
     for w in &words {
-        let rows: Vec<(String, String, Option<String>, i64, Option<String>)> = st
+        let rows: Vec<ThreadHit> = st
             .query_map(params![w, except, limit as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?

@@ -70,10 +70,10 @@ fn on_off(b: bool) -> &'static str {
 /// What changed from `before` to `after`, or `None` when nothing a user would notice did.
 pub fn effect(before: &UiTree, after: &UiTree) -> Option<String> {
     let mut out: Vec<String> = vec![];
-    if let (Some(a), Some(b)) = (before.package(), after.package()) {
-        if a != b {
-            out.push(format!("换到了 {b}"));
-        }
+    if let (Some(a), Some(b)) = (before.package(), after.package())
+        && a != b
+    {
+        out.push(format!("换到了 {b}"));
     }
     let old: std::collections::HashMap<_, &Node> = before
         .nodes
@@ -103,10 +103,11 @@ pub fn effect(before: &UiTree, after: &UiTree) -> Option<String> {
                 out.push(format!("输入框{who}现在是「{}」", clip(&n.text, 30)));
             }
         }
-        if o.selected != n.selected && n.selected {
-            if let Some(s) = name(after, n) {
-                out.push(format!("选中了「{s}」"));
-            }
+        if !o.selected
+            && n.selected
+            && let Some(s) = name(after, n)
+        {
+            out.push(format!("选中了「{s}」"));
         }
     }
     let (a, b) = (labels(before), labels(after));

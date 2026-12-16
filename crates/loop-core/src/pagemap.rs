@@ -176,19 +176,20 @@ impl PageMap {
     /// What the model said the page it just acted on was (the first thing said counts: later words describe what it did).
     pub fn describe_current(&mut self, title: &str) {
         let title = title.trim();
-        if let Some(p) = self.at.and_then(|i| self.pages.get_mut(i)) {
-            if p.title.is_empty() && !title.is_empty() {
-                p.title = String::from(title);
-            }
+        if let Some(p) = self.at.and_then(|i| self.pages.get_mut(i))
+            && p.title.is_empty()
+            && !title.is_empty()
+        {
+            p.title = String::from(title);
         }
     }
 
     /// A button that cannot be taken back was met on the current page and not pressed.
     pub fn gate(&mut self, word: &str) {
-        if let Some(i) = self.at {
-            if !self.gates.iter().any(|(p, w)| *p == i && w == word) {
-                self.gates.push((i, String::from(word)));
-            }
+        if let Some(i) = self.at
+            && !self.gates.iter().any(|(p, w)| *p == i && w == word)
+        {
+            self.gates.push((i, String::from(word)));
         }
     }
 

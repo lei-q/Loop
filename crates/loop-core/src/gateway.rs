@@ -141,11 +141,11 @@ impl<P: Phone> Gateway<P> {
         let obs = self.phone.observe(mode).await;
         // 读屏失败时不能拿上一页的控件树给下一次点击放行。
         *self.last_tree.lock().unwrap() = obs.tree.clone();
-        if let Some(tree) = &obs.tree {
-            if let Some(hit) = detect_human_only(tree, &self.extra_human_only) {
-                *self.frozen.lock().unwrap() = Some(hit.clone());
-                return Err(GateError::HumanOnly(hit));
-            }
+        if let Some(tree) = &obs.tree
+            && let Some(hit) = detect_human_only(tree, &self.extra_human_only)
+        {
+            *self.frozen.lock().unwrap() = Some(hit.clone());
+            return Err(GateError::HumanOnly(hit));
         }
         Ok(obs)
     }
@@ -359,6 +359,21 @@ pub(crate) mod tests {
             )],
             vec![],
         )
+    }
+
+    #[tokio::test]
+    async fn failed_tree_dump_keeps_the_screenshot_and_does_not_hide_the_next_gate() {
+        let g = gateway(&[String::new()]);
+        g.phone_ref().show_screenshot();
+        let obs = g.observe(ObserveMode::Both).await.unwrap();
+        assert!(obs.tree.is_none() && obs.tree_error.is_some());
+        assert_eq!(obs.screenshot.as_deref(), Some(&b"\x89PNG"[..]));
+        g.phone_ref()
+            .show(screen(&[("验证码", "", [0, 0, 80, 40], false)]));
+        assert!(matches!(
+            g.observe(ObserveMode::Both).await,
+            Err(GateError::HumanOnly(_))
+        ));
     }
 
     #[tokio::test]

@@ -198,6 +198,12 @@ async fn morning_check_reads_followers() {
     assert!(matches!(actions[1], Action::Tap { x: 980, y: 1850 }));
     let steps = trace(&store, &run).unwrap();
     assert!(steps.iter().all(|s| s.method == "auto"));
+    let last = steps.last().unwrap();
+    assert_eq!(
+        (last.result.as_str(), last.reason.as_str()),
+        ("ok", "finish")
+    );
+    assert_eq!((last.confidence, last.cost_cny), (None, 0.0));
     let status: String = store
         .conn()
         .query_row("SELECT status FROM run WHERE id=?1", [&run], |r| r.get(0))
@@ -715,7 +721,7 @@ async fn foreach_yields_at_safe_point_and_resumes() {
         yield_flag: Some(flag.clone()),
         ..Default::default()
     };
-    let (out, _, _, _) = run_skill(&skill, &[page.clone()], &NoAgent, opts).await;
+    let (out, _, _, _) = run_skill(&skill, std::slice::from_ref(&page), &NoAgent, opts).await;
     let Outcome::Yielded { checkpoint } = out else {
         panic!("{out:?}")
     };

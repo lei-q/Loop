@@ -591,16 +591,16 @@ pub fn add_new(store: &Store, m: &NewMemory, by: &str, reason: &str) -> Result<A
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect::<Result<_, _>>()?;
-        if !n.is_empty() {
-            if let Some((id, status, _)) = rows.into_iter().find(|(_, _, t)| {
+        if !n.is_empty()
+            && let Some((id, status, _)) = rows.into_iter().find(|(_, _, t)| {
                 let o = norm(t);
                 !o.is_empty() && (o == n || o.contains(&n) || n.contains(&o))
-            }) {
-                return Ok(Added {
-                    id,
-                    existing: Some(status),
-                });
-            }
+            })
+        {
+            return Ok(Added {
+                id,
+                existing: Some(status),
+            });
         }
     }
     let id = new_id("mem");
@@ -964,10 +964,10 @@ fn close_asks_about(store: &Store, memory_id: &str, status: &str) -> Result<()> 
 pub fn confirm_pending(store: &Store, memory_id: &str) -> Result<Mem> {
     let m = get(store, memory_id)?.ok_or_else(|| anyhow::anyhow!("没有这条记忆：{memory_id}"))?;
     set_status(store, memory_id, "active", "you", "你确认了", None)?;
-    if let Some(old) = m.meta.get("replaces").and_then(|v| v.as_str()) {
-        if get(store, old)?.is_some() {
-            set_status(store, old, "archived", "you", "被新的一条替换", None)?;
-        }
+    if let Some(old) = m.meta.get("replaces").and_then(|v| v.as_str())
+        && get(store, old)?.is_some()
+    {
+        set_status(store, old, "archived", "you", "被新的一条替换", None)?;
     }
     close_asks_about(store, memory_id, "done")?;
     Ok(get(store, memory_id)?.unwrap_or(m))

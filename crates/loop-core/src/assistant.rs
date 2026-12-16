@@ -145,10 +145,10 @@ pub fn resolve_phone(store: &Store, which: &str) -> Result<crate::view::PhoneVie
     if part.len() == 1 {
         return Ok(part[0].clone());
     }
-    if let Ok(a) = resolve_account(store, which) {
-        if let Some(p) = all.iter().find(|p| p.id == a.phone_id) {
-            return Ok(p.clone());
-        }
+    if let Ok(a) = resolve_account(store, which)
+        && let Some(p) = all.iter().find(|p| p.id == a.phone_id)
+    {
+        return Ok(p.clone());
     }
     bail!(
         "没有叫「{which}」的手机（现有：{}）",
@@ -909,10 +909,6 @@ pub(crate) const CN_TZ: i64 = 480;
 /// At most this many guesses wait for the user at once; more would be nagging.
 pub const PENDING_MAX: usize = 3;
 
-/// `remember_about_user`: something about the person using Loop.
-/// - stated (they said it in this message): remembered now, undoable from the chat.
-/// - guessed: waits for the user (an ask on 今天), used only once they say yes.
-/// - `replaces`: the memory this one takes the place of (a preference that changed).
 /// 跑一次 a skill now, from 对话, with values for its params; the result is told in the topic
 /// (`_thread`) when the run ends. Runs that need an account (the platform skills) say so.
 fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Result<Value> {
@@ -989,6 +985,10 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
     }))
 }
 
+/// `remember_about_user`: something about the person using Loop.
+/// - stated (they said it in this message): remembered now, undoable from the chat.
+/// - guessed: waits for the user (an ask on 今天), used only once they say yes.
+/// - `replaces`: the memory this one takes the place of (a preference that changed).
 fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     let text = s(args, "text").ok_or_else(|| anyhow!("text 不能为空"))?;
     let kind = s(args, "kind").unwrap_or("preference");

@@ -256,7 +256,7 @@ pub fn refuses_button(
     .into_iter()
     .find(|(_, c)| c.deny_buttons.iter().any(|b| b == button));
     let Some((id, c)) = hit else { return Ok(None) };
-    memory::touch(store, &[id.clone()])?;
+    memory::touch(store, std::slice::from_ref(&id))?;
     Ok(Some((id, describe(&c, &|a| a.to_string()))))
 }
 

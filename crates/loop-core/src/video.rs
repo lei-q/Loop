@@ -44,7 +44,7 @@ fn find(name: &str) -> Option<PathBuf> {
 /// When in the video the frames are taken: the middle of equal parts, so the first and last
 /// frame are not the black ones at the very start and end. A video of unknown length gets one.
 pub fn frame_times(duration: f64) -> Vec<f64> {
-    if !(duration > 0.0) {
+    if duration.is_nan() || duration <= 0.0 {
         return vec![0.0];
     }
     let n = ((duration / SECONDS_PER_FRAME).ceil() as usize).clamp(MIN_FRAMES, MAX_FRAMES);
@@ -151,10 +151,10 @@ pub fn extract(file: &Path) -> Result<Option<Frames>> {
     let mut frames = vec![];
     for at in frame_times(duration) {
         // A frame that cannot be had (a seek past what the file really holds) is left out.
-        if let Ok(jpeg) = frame_at(&ffmpeg, file, at) {
-            if jpeg.starts_with(&[0xFF, 0xD8]) {
-                frames.push(Frame { at, jpeg });
-            }
+        if let Ok(jpeg) = frame_at(&ffmpeg, file, at)
+            && jpeg.starts_with(&[0xFF, 0xD8])
+        {
+            frames.push(Frame { at, jpeg });
         }
     }
     ensure!(
@@ -172,6 +172,9 @@ mod tests {
     fn frames_are_spread_over_the_video_and_bounded() {
         assert_eq!(frame_times(0.0), vec![0.0]);
         assert_eq!(frame_times(f64::NAN), vec![0.0]);
+        assert_eq!(frame_times(-1.0), vec![0.0]);
+        assert_eq!(frame_times(f64::NEG_INFINITY), vec![0.0]);
+        assert_eq!(frame_times(f64::INFINITY), vec![f64::INFINITY; MAX_FRAMES]);
         // A short video still gets the minimum, in the middle of equal parts.
         let t = frame_times(10.0);
         assert_eq!(t.len(), MIN_FRAMES);

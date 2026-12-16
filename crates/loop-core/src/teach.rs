@@ -351,15 +351,16 @@ impl Recording {
                         .as_deref()
                         .is_some_and(crate::popups::is_system_package)
                         && s.package.as_deref() != Some(app.as_str());
-                    if s.kind == "tap" && (system || crate::popups::is_popup_button(&label)) {
-                        if let Some(sel) = &s.sel {
-                            lines(format!(
-                                "  - tap: {{ sel: {}, intent: {}, optional: true, timeout: 3s }}  # 示范时出现的弹窗：有就点，没有就跳过",
-                                flow(&json!(sel)),
-                                scalar(&s.intent)
-                            ));
-                            continue;
-                        }
+                    if s.kind == "tap"
+                        && (system || crate::popups::is_popup_button(&label))
+                        && let Some(sel) = &s.sel
+                    {
+                        lines(format!(
+                            "  - tap: {{ sel: {}, intent: {}, optional: true, timeout: 3s }}  # 示范时出现的弹窗：有就点，没有就跳过",
+                            flow(&json!(sel)),
+                            scalar(&s.intent)
+                        ));
+                        continue;
                     }
                     match &s.sel {
                         Some(sel) => lines(format!(

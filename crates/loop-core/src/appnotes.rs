@@ -203,10 +203,8 @@ pub fn recount(store: &Store) -> Result<(usize, usize)> {
         let mut st = c.prepare(
             "SELECT status, error, history FROM errand WHERE status IN ('done', 'failed')",
         )?;
-        let v = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        v
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?
     };
     let mut counts: HashMap<String, (i64, i64)> = HashMap::new();
     for (status, error, history) in rows {
@@ -348,21 +346,19 @@ pub fn learn(
             .replaces
             .as_deref()
             .and_then(|r| memory::get(store, r).ok().flatten())
+            && old.scope == "app"
+            && old.subject.as_deref() == Some(l.app.as_str())
+            && old.status == "active"
+            && old.id != added.id
         {
-            if old.scope == "app"
-                && old.subject.as_deref() == Some(l.app.as_str())
-                && old.status == "active"
-                && old.id != added.id
-            {
-                memory::set_status(
-                    store,
-                    &old.id,
-                    "archived",
-                    "loop",
-                    &format!("换成了新的经验：{text}"),
-                    None,
-                )?;
-            }
+            memory::set_status(
+                store,
+                &old.id,
+                "archived",
+                "loop",
+                &format!("换成了新的经验：{text}"),
+                None,
+            )?;
         }
         out.push(added.id);
     }
@@ -517,14 +513,14 @@ mod tests {
         let s = Store::memory().unwrap();
         let good = note(&s, "p", "好经验");
         let bad = note(&s, "p", "坏经验");
-        record_outcome(&s, &[good.clone()], true).unwrap();
+        record_outcome(&s, std::slice::from_ref(&good), true).unwrap();
         assert_eq!(
             for_app(&s, "p").unwrap()[0].id,
             good,
             "the one that worked comes first"
         );
         assert!(
-            record_outcome(&s, &[bad.clone()], false)
+            record_outcome(&s, std::slice::from_ref(&bad), false)
                 .unwrap()
                 .is_empty(),
             "one failure is not enough"
@@ -594,7 +590,7 @@ mod tests {
         .iter()
         .map(|t| {
             let id = note(&s, "p", t);
-            record_outcome(&s, &[id.clone()], true).unwrap();
+            record_outcome(&s, std::slice::from_ref(&id), true).unwrap();
             id
         })
         .collect();
