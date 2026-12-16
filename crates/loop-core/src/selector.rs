@@ -110,55 +110,57 @@ impl Selector {
         if n.bounds.is_empty() {
             return false;
         }
-        if let Some(id) = &self.id {
-            if n.id != *id && n.short_id() != id {
-                return false;
-            }
+        if let Some(id) = &self.id
+            && n.id != *id
+            && n.short_id() != id
+        {
+            return false;
         }
-        if let Some(t) = &self.text {
-            if n.text.trim() != t {
-                return false;
-            }
+        if let Some(t) = &self.text
+            && n.text.trim() != t
+        {
+            return false;
         }
-        if let Some(t) = &self.text_contains {
-            if !n.text.contains(t.as_str()) {
-                return false;
-            }
+        if let Some(t) = &self.text_contains
+            && !n.text.contains(t.as_str())
+        {
+            return false;
         }
-        if let Some(list) = &self.text_any {
-            if !list.iter().any(|t| n.text.trim() == t) {
-                return false;
-            }
+        if let Some(list) = &self.text_any
+            && !list.iter().any(|t| n.text.trim() == t)
+        {
+            return false;
         }
-        if let Some(re) = re {
-            if !re.is_match(&n.text) {
-                return false;
-            }
+        if let Some(re) = re
+            && !re.is_match(&n.text)
+        {
+            return false;
         }
-        if let Some(d) = &self.desc {
-            if n.desc.trim() != d {
-                return false;
-            }
+        if let Some(d) = &self.desc
+            && n.desc.trim() != d
+        {
+            return false;
         }
-        if let Some(d) = &self.desc_contains {
-            if !n.desc.contains(d.as_str()) {
-                return false;
-            }
+        if let Some(d) = &self.desc_contains
+            && !n.desc.contains(d.as_str())
+        {
+            return false;
         }
-        if let Some(re) = dre {
-            if !re.is_match(&n.desc) {
-                return false;
-            }
+        if let Some(re) = dre
+            && !re.is_match(&n.desc)
+        {
+            return false;
         }
-        if let Some(re) = lre {
-            if !(re.is_match(&n.text) || re.is_match(&n.desc)) {
-                return false;
-            }
+        if let Some(re) = lre
+            && !(re.is_match(&n.text) || re.is_match(&n.desc))
+        {
+            return false;
         }
-        if let Some(c) = &self.class {
-            if n.class != *c && n.short_class() != c {
-                return false;
-            }
+        if let Some(c) = &self.class
+            && n.class != *c
+            && n.short_class() != c
+        {
+            return false;
         }
         if self.clickable.is_some_and(|c| c != n.clickable) {
             return false;
@@ -502,6 +504,87 @@ mod tests {
             node(9, Some(8), "我", (1200, 2420, 1400, 2540), false),
         );
         UiTree::parse(&xml).unwrap()
+    }
+
+    fn matched_indices(tree: &UiTree, selector: &Selector) -> Vec<usize> {
+        selector.find_all(tree).iter().map(|n| n.idx).collect()
+    }
+
+    #[test]
+    fn matches_full_and_short_names() {
+        let tree = UiTree::parse(
+            r#"<hierarchy>
+                <node resource-id="app:id/send" class="android.widget.Button" bounds="[0,0][1,1]"/>
+                <node resource-id="app:id/edit" class="android.widget.Button" bounds="[0,0][1,1]"/>
+                <node resource-id="app:id/send" class="android.widget.TextView" bounds="[0,0][1,1]"/>
+                <node resource-id="app:id/send" class="android.widget.Button" bounds="[0,0][0,0]"/>
+            </hierarchy>"#,
+        )
+        .unwrap();
+        assert_eq!(matched_indices(&tree, &Selector::default()), [0, 1, 2]);
+        for (id, class) in [("app:id/send", "android.widget.Button"), ("send", "Button")] {
+            let selector = Selector {
+                id: Some(id.into()),
+                class: Some(class.into()),
+                ..Default::default()
+            };
+            assert_eq!(matched_indices(&tree, &selector), [0]);
+        }
+    }
+
+    #[test]
+    fn combines_text_and_description_filters() {
+        let tree = UiTree::parse(
+            r#"<hierarchy><node text=" 发送 " content-desc=" 提交 " bounds="[0,0][1,1]"/></hierarchy>"#,
+        )
+        .unwrap();
+        let selector = Selector {
+            text: Some("发送".into()),
+            text_contains: Some(" 发".into()),
+            text_any: Some(vec!["取消".into(), "发送".into()]),
+            text_regex: Some("^ 发送 $".into()),
+            desc: Some("提交".into()),
+            desc_contains: Some("交 ".into()),
+            desc_regex: Some("^ 提交 $".into()),
+            ..Default::default()
+        };
+        assert_eq!(matched_indices(&tree, &selector), [0]);
+
+        let mismatches: [fn(&mut Selector); 8] = [
+            |s| s.text = Some("取消".into()),
+            |s| s.text_contains = Some("撤".into()),
+            |s| s.text_any = Some(vec!["取消".into()]),
+            |s| s.text_any = Some(vec![]),
+            |s| s.text_regex = Some("^发送$".into()),
+            |s| s.desc = Some("取消".into()),
+            |s| s.desc_contains = Some("撤".into()),
+            |s| s.desc_regex = Some("^提交$".into()),
+        ];
+        for mismatch in mismatches {
+            let mut changed = selector.clone();
+            mismatch(&mut changed);
+            assert!(matched_indices(&tree, &changed).is_empty(), "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn matches_label_on_either_field() {
+        let tree = UiTree::parse(
+            r#"<hierarchy>
+                <node text="提交" bounds="[0,0][1,1]"/>
+                <node content-desc="提交" bounds="[0,0][1,1]"/>
+                <node text="取消" bounds="[0,0][1,1]"/>
+                <node text="提交" content-desc="提交" bounds="[0,0][1,1]"/>
+            </hierarchy>"#,
+        )
+        .unwrap();
+        let mut selector = Selector {
+            label_regex: Some("^提交$".into()),
+            ..Default::default()
+        };
+        assert_eq!(matched_indices(&tree, &selector), [0, 1, 3]);
+        selector.text = Some("提交".into());
+        assert_eq!(matched_indices(&tree, &selector), [0, 3]);
     }
 
     #[test]
