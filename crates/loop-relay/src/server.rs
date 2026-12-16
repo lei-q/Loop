@@ -24,7 +24,14 @@ pub trait Notifier: Send + Sync {
 pub struct LogNotifier;
 impl Notifier for LogNotifier {
     fn notify(&self, a: &Alert) {
-        log::warn!("alert: {} ({}) of account {} is offline since {}; next work at {:?}", a.host.name, a.host.id, a.account, a.since, a.next_task_at);
+        log::warn!(
+            "alert: {} ({}) of account {} is offline since {}; next work at {:?}",
+            a.host.name,
+            a.host.id,
+            a.account,
+            a.since,
+            a.next_task_at
+        );
     }
 }
 
@@ -58,12 +65,20 @@ impl Config {
     }
 
     fn with(auth: Auth) -> Config {
-        Config { auth, policy: AlertPolicy::default(), tick: Duration::from_secs(30), notifier: Arc::new(LogNotifier) }
+        Config {
+            auth,
+            policy: AlertPolicy::default(),
+            tick: Duration::from_secs(30),
+            notifier: Arc::new(LogNotifier),
+        }
     }
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Longest a client may stay silent. The relay pings often; any live peer answers.
@@ -108,8 +123,15 @@ fn clean(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
 
-async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, accounts: Arc<Mutex<Accounts>>, cfg: Config) -> Result<()> {
-    let ws_cfg = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
+async fn connection(
+    stream: TcpStream,
+    router: Arc<Mutex<Router>>,
+    accounts: Arc<Mutex<Accounts>>,
+    cfg: Config,
+) -> Result<()> {
+    let ws_cfg = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME))
+        .max_frame_size(Some(MAX_FRAME));
     let ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_cfg)).await?;
     let (mut sink, mut stream) = ws.split();
 
@@ -128,16 +150,36 @@ async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, accounts: Arc
         _ => bail!("no hello"),
     };
     let reject = |why: &str| serde_json::to_string(&Frame::error(why)).unwrap();
-    let Frame::Hello { v, role, account, id, name, token } = hello else {
-        sink.send(Message::text(reject("first frame must be hello"))).await.ok();
+    let Frame::Hello {
+        v,
+        role,
+        account,
+        id,
+        name,
+        token,
+    } = hello
+    else {
+        sink.send(Message::text(reject("first frame must be hello")))
+            .await
+            .ok();
         bail!("first frame was not hello");
     };
     if v != PROTO_VERSION {
-        sink.send(Message::text(reject(&format!("protocol {v} is not supported (this relay speaks {PROTO_VERSION})")))).await.ok();
+        sink.send(Message::text(reject(&format!(
+            "protocol {v} is not supported (this relay speaks {PROTO_VERSION})"
+        ))))
+        .await
+        .ok();
         bail!("protocol mismatch");
     }
-    if !clean(&account, 128) || !clean(&id, 128) || name.len() > 128 || name.chars().any(char::is_control) {
-        sink.send(Message::text(reject("bad account, id or name"))).await.ok();
+    if !clean(&account, 128)
+        || !clean(&id, 128)
+        || name.len() > 128
+        || name.chars().any(char::is_control)
+    {
+        sink.send(Message::text(reject("bad account, id or name")))
+            .await
+            .ok();
         bail!("bad hello fields");
     }
     let allowed = match &cfg.auth {
@@ -153,13 +195,27 @@ async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, accounts: Arc
     let (tx, mut rx) = mpsc::channel::<Frame>(QUEUE);
     let (session, hosts): (Session, Vec<Peer>) = {
         let mut r = router.lock().unwrap();
-        let s = r.join(&account, role, Peer { id: id.clone(), name }, tx);
+        let s = r.join(
+            &account,
+            role,
+            Peer {
+                id: id.clone(),
+                name,
+            },
+            tx,
+        );
         (s, r.hosts(&account))
     };
     // Queue the welcome behind nothing: it is the first frame this connection gets.
     let welcome = Frame::Welcome { hosts };
-    sink.send(Message::text(serde_json::to_string(&welcome)?)).await?;
-    log::info!("{:?} {} joined account {}", session.role, session.id, session.account);
+    sink.send(Message::text(serde_json::to_string(&welcome)?))
+        .await?;
+    log::info!(
+        "{:?} {} joined account {}",
+        session.role,
+        session.id,
+        session.account
+    );
 
     // One task writes (queued frames and pings), this one reads.
     let writer = tokio::spawn(async move {
@@ -189,7 +245,9 @@ async fn connection(stream: TcpStream, router: Arc<Mutex<Router>>, accounts: Arc
                 Err(_) => bail!("idle too long"),
             };
             let Message::Text(t) = m else {
-                if matches!(m, Message::Close(_)) { break }
+                if matches!(m, Message::Close(_)) {
+                    break;
+                }
                 continue;
             };
             let frame: Frame = match serde_json::from_str(t.as_str()) {

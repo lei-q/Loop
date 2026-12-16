@@ -169,7 +169,10 @@ pub fn parse_device_msg(buf: &[u8]) -> Option<(DeviceMsg, usize)> {
         0 => {
             let len = u32::from_be_bytes(buf.get(1..5)?.try_into().ok()?) as usize;
             let text = buf.get(5..5 + len)?;
-            Some((DeviceMsg::Clipboard(String::from_utf8_lossy(text).into_owned()), 5 + len))
+            Some((
+                DeviceMsg::Clipboard(String::from_utf8_lossy(text).into_owned()),
+                5 + len,
+            ))
         }
         1 => {
             let seq = u64::from_be_bytes(buf.get(1..9)?.try_into().ok()?);
@@ -195,7 +198,10 @@ mod device_msg_tests {
         b.extend_from_slice(&6u32.to_be_bytes());
         b.extend_from_slice("你好".as_bytes());
         b.push(1);
-        assert_eq!(parse_device_msg(&b), Some((DeviceMsg::Clipboard("你好".into()), 11)));
+        assert_eq!(
+            parse_device_msg(&b),
+            Some((DeviceMsg::Clipboard("你好".into()), 11))
+        );
         assert_eq!(parse_device_msg(&b[..7]), None, "incomplete");
         let mut a = vec![1u8];
         a.extend_from_slice(&7u64.to_be_bytes());

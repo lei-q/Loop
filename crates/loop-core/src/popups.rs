@@ -62,15 +62,45 @@ pub const SYSTEM_PACKAGES: &[&str] = &[
 /// Buttons on a system dialog, most permissive first. 「等待」 keeps an "app isn't responding"
 /// dialog from killing the app.
 const SYSTEM_ALLOW: &[&str] = &[
-    "始终允许", "允许", "仅在使用中允许", "仅在使用该应用时允许", "使用应用时允许", "使用时允许",
+    "始终允许",
+    "允许",
+    "仅在使用中允许",
+    "仅在使用该应用时允许",
+    "使用应用时允许",
+    "使用时允许",
     // 一次性授权排最后：下次还会再弹，能持久就持久（真机 Android 15 录音框的文案是「仅在使用该应用时允许」）
-    "仅限这一次", "本次运行允许", "等待", "确定",
-    "Allow", "While using the app", "Only this time", "Wait", "OK",
+    "仅限这一次",
+    "本次运行允许",
+    "等待",
+    "确定",
+    "Allow",
+    "While using the app",
+    "Only this time",
+    "Wait",
+    "OK",
 ];
 
 /// Buttons that close an ad / update prompt / guide inside an app.
 const DISMISS: &[&str] = &[
-    "跳过", "跳过广告", "关闭", "以后再说", "下次再说", "稍后再说", "稍后", "暂不更新", "暂不", "暂不开启", "我知道了", "知道了", "不再提醒", "残忍拒绝", "取消更新", "Skip", "Close", "Not now", "Later",
+    "跳过",
+    "跳过广告",
+    "关闭",
+    "以后再说",
+    "下次再说",
+    "稍后再说",
+    "稍后",
+    "暂不更新",
+    "暂不",
+    "暂不开启",
+    "我知道了",
+    "知道了",
+    "不再提醒",
+    "残忍拒绝",
+    "取消更新",
+    "Skip",
+    "Close",
+    "Not now",
+    "Later",
 ];
 
 pub fn is_system_package(pkg: &str) -> bool {
@@ -80,7 +110,9 @@ pub fn is_system_package(pkg: &str) -> bool {
 /// A button that closes a popup or allows a permission (「跳过」「我知道了」「允许」…).
 pub fn is_popup_button(label: &str) -> bool {
     let l = label.trim();
-    DISMISS.contains(&l) || SYSTEM_ALLOW.contains(&l) || (l.starts_with("跳过") && l.chars().count() <= 8)
+    DISMISS.contains(&l)
+        || SYSTEM_ALLOW.contains(&l)
+        || (l.starts_with("跳过") && l.chars().count() <= 8)
 }
 
 fn label(n: &Node) -> (&str, &str) {
@@ -88,7 +120,11 @@ fn label(n: &Node) -> (&str, &str) {
 }
 
 fn screen_area(tree: &UiTree) -> i64 {
-    tree.nodes.iter().map(|n| n.bounds.width() as i64 * n.bounds.height() as i64).max().unwrap_or(0)
+    tree.nodes
+        .iter()
+        .map(|n| n.bounds.width() as i64 * n.bounds.height() as i64)
+        .max()
+        .unwrap_or(0)
 }
 
 fn small(n: &Node, screen: i64) -> bool {
@@ -98,18 +134,35 @@ fn small(n: &Node, screen: i64) -> bool {
 
 /// The first node whose text or desc is exactly `word`, or (for an ad countdown like「跳过 5」)
 /// starts with it. Returns the point to tap.
-fn button<'t>(tree: &'t UiTree, word: &str, screen: i64, exact_only: bool, commits: &[Selector]) -> Option<(&'t Node, (i32, i32))> {
+fn button<'t>(
+    tree: &'t UiTree,
+    word: &str,
+    screen: i64,
+    exact_only: bool,
+    commits: &[Selector],
+) -> Option<(&'t Node, (i32, i32))> {
     let hit = |n: &&Node| {
         let (t, d) = label(n);
         let exact = t == word || d == word;
-        let countdown = !exact_only && word.starts_with("跳过") && (t.starts_with(word) || d.starts_with(word)) && t.chars().count().max(d.chars().count()) <= 8;
+        let countdown = !exact_only
+            && word.starts_with("跳过")
+            && (t.starts_with(word) || d.starts_with(word))
+            && t.chars().count().max(d.chars().count()) <= 8;
         exact || countdown
     };
-    let node = tree.nodes.iter().filter(|n| n.enabled && small(n, screen)).find(hit)?;
+    let node = tree
+        .nodes
+        .iter()
+        .filter(|n| n.enabled && small(n, screen))
+        .find(hit)?;
     let target = tap_target(tree, node.idx).unwrap_or(node);
     let p = target.bounds.center();
     // Never let a popup rule press a submit: the gateway would refuse it anyway.
-    let is_commit = commits.iter().any(|s| s.find_all(tree).iter().any(|c| c.bounds == target.bounds || c.bounds == node.bounds));
+    let is_commit = commits.iter().any(|s| {
+        s.find_all(tree)
+            .iter()
+            .any(|c| c.bounds == target.bounds || c.bounds == node.bounds)
+    });
     (!is_commit).then_some((node, p))
 }
 
@@ -117,36 +170,71 @@ fn button<'t>(tree: &'t UiTree, word: &str, screen: i64, exact_only: bool, commi
 /// `foreground` is the focused window's package (may be unknown). `generic: false` checks only
 /// the skill's rules and system dialogs (safe to run any time); `true` also closes ads / update
 /// prompts / guides by their buttons (run once a step could not find what it expected).
-pub fn find(tree: &UiTree, foreground: Option<&str>, extra: &[PopupRule], commits: &[Selector], generic: bool) -> Option<PopupHit> {
+pub fn find(
+    tree: &UiTree,
+    foreground: Option<&str>,
+    extra: &[PopupRule],
+    commits: &[Selector],
+    generic: bool,
+) -> Option<PopupHit> {
     let screen = screen_area(tree);
     // 1. The skill's own rules: it knows its app best.
     for r in extra {
         let present = r.when.is_empty()
-            || r.when.iter().any(|w| tree.nodes.iter().any(|n| !n.bounds.is_empty() && (n.text.contains(w.as_str()) || n.desc.contains(w.as_str()))));
+            || r.when.iter().any(|w| {
+                tree.nodes.iter().any(|n| {
+                    !n.bounds.is_empty()
+                        && (n.text.contains(w.as_str()) || n.desc.contains(w.as_str()))
+                })
+            });
         if !present {
             continue;
         }
         for word in &r.tap {
             let found = button(tree, word, screen, true, commits).or_else(|| {
                 // Prefix, not substring:「同意」must not match「不同意」.
-                let n = tree.nodes.iter().find(|n| n.enabled && small(n, screen) && (n.text.trim().starts_with(word.as_str()) || n.desc.trim().starts_with(word.as_str())))?;
+                let n = tree.nodes.iter().find(|n| {
+                    n.enabled
+                        && small(n, screen)
+                        && (n.text.trim().starts_with(word.as_str())
+                            || n.desc.trim().starts_with(word.as_str()))
+                })?;
                 let t = tap_target(tree, n.idx).unwrap_or(n);
                 Some((n, t.bounds.center()))
             });
             if let Some((_, (x, y))) = found {
-                let name = if r.name.is_empty() { r.when.first().cloned().unwrap_or_default() } else { r.name.clone() };
-                return Some(PopupHit { x, y, button: word.clone(), why: format!("流程规则「{name}」") });
+                let name = if r.name.is_empty() {
+                    r.when.first().cloned().unwrap_or_default()
+                } else {
+                    r.name.clone()
+                };
+                return Some(PopupHit {
+                    x,
+                    y,
+                    button: word.clone(),
+                    why: format!("流程规则「{name}」"),
+                });
             }
         }
     }
     // 2. System dialogs: allow.
-    let pkg = foreground.filter(|p| is_system_package(p)).or_else(|| tree.nodes.iter().map(|n| n.package.as_str()).find(|p| is_system_package(p)));
+    let pkg = foreground.filter(|p| is_system_package(p)).or_else(|| {
+        tree.nodes
+            .iter()
+            .map(|n| n.package.as_str())
+            .find(|p| is_system_package(p))
+    });
     if let Some(pkg) = pkg {
         for word in SYSTEM_ALLOW {
             // Only buttons that belong to the system window.
             if let Some((n, (x, y))) = button(tree, word, screen, true, commits) {
                 if is_system_package(&n.package) || foreground == Some(pkg) {
-                    return Some(PopupHit { x, y, button: (*word).into(), why: format!("系统弹窗（{pkg}）") });
+                    return Some(PopupHit {
+                        x,
+                        y,
+                        button: (*word).into(),
+                        why: format!("系统弹窗（{pkg}）"),
+                    });
                 }
             }
         }
@@ -157,7 +245,12 @@ pub fn find(tree: &UiTree, foreground: Option<&str>, extra: &[PopupRule], commit
     }
     for word in DISMISS {
         if let Some((_, (x, y))) = button(tree, word, screen, false, commits) {
-            return Some(PopupHit { x, y, button: (*word).into(), why: "弹窗 / 广告".into() });
+            return Some(PopupHit {
+                x,
+                y,
+                button: (*word).into(),
+                why: "弹窗 / 广告".into(),
+            });
         }
     }
     None
@@ -168,7 +261,9 @@ mod tests {
     use super::*;
 
     fn dump(pkg: &str, nodes: &[(&str, &str, [i32; 4], bool)]) -> UiTree {
-        let mut s = format!(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="{pkg}" content-desc="" bounds="[0,0][1080,1920]">"#);
+        let mut s = format!(
+            r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="{pkg}" content-desc="" bounds="[0,0][1080,1920]">"#
+        );
         for (text, desc, b, click) in nodes {
             s.push_str(&format!(
                 r#"<node text="{text}" class="android.widget.Button" package="{pkg}" content-desc="{desc}" clickable="{click}" enabled="true" bounds="[{},{}][{},{}]" />"#,
@@ -183,7 +278,11 @@ mod tests {
     fn allows_system_permission_dialog() {
         let t = dump(
             "com.google.android.permissioncontroller",
-            &[("允许“小红书”发送通知吗？", "", [100, 800, 980, 900], false), ("允许", "", [100, 1000, 980, 1100], true), ("不允许", "", [100, 1120, 980, 1220], true)],
+            &[
+                ("允许“小红书”发送通知吗？", "", [100, 800, 980, 900], false),
+                ("允许", "", [100, 1000, 980, 1100], true),
+                ("不允许", "", [100, 1120, 980, 1220], true),
+            ],
         );
         let hit = find(&t, None, &[], &[], true).unwrap();
         assert_eq!(hit.button, "允许");
@@ -192,15 +291,36 @@ mod tests {
 
     #[test]
     fn prefers_while_using_over_deny() {
-        let t = dump("com.android.permissioncontroller", &[("仅在使用中允许", "", [100, 1000, 980, 1100], true), ("拒绝", "", [100, 1120, 980, 1220], true)]);
-        assert_eq!(find(&t, Some("com.android.permissioncontroller"), &[], &[], true).unwrap().button, "仅在使用中允许");
+        let t = dump(
+            "com.android.permissioncontroller",
+            &[
+                ("仅在使用中允许", "", [100, 1000, 980, 1100], true),
+                ("拒绝", "", [100, 1120, 980, 1220], true),
+            ],
+        );
+        assert_eq!(
+            find(&t, Some("com.android.permissioncontroller"), &[], &[], true)
+                .unwrap()
+                .button,
+            "仅在使用中允许"
+        );
     }
 
     #[test]
     fn skips_ad_countdown_and_closes_update_prompt() {
-        let ad = dump("com.xingin.xhs", &[("跳过 3", "", [900, 80, 1040, 140], true)]);
+        let ad = dump(
+            "com.xingin.xhs",
+            &[("跳过 3", "", [900, 80, 1040, 140], true)],
+        );
         assert_eq!(find(&ad, None, &[], &[], true).unwrap().button, "跳过");
-        let upd = dump("com.xingin.xhs", &[("发现新版本", "", [100, 700, 980, 800], false), ("立即更新", "", [560, 1100, 980, 1200], true), ("以后再说", "", [100, 1100, 520, 1200], true)]);
+        let upd = dump(
+            "com.xingin.xhs",
+            &[
+                ("发现新版本", "", [100, 700, 980, 800], false),
+                ("立即更新", "", [560, 1100, 980, 1200], true),
+                ("以后再说", "", [100, 1100, 520, 1200], true),
+            ],
+        );
         assert_eq!(find(&upd, None, &[], &[], true).unwrap().button, "以后再说");
         // Generic dismiss words only once a step is stuck.
         assert_eq!(find(&upd, None, &[], &[], false), None);
@@ -209,23 +329,59 @@ mod tests {
     #[test]
     fn ignores_words_inside_feed_text_and_big_nodes() {
         // A note title containing 关闭 is not a close button.
-        let feed = dump("com.xingin.xhs", &[("如何关闭推送通知", "", [0, 400, 540, 700], true), ("首页", "", [0, 1800, 200, 1900], true)]);
+        let feed = dump(
+            "com.xingin.xhs",
+            &[
+                ("如何关闭推送通知", "", [0, 400, 540, 700], true),
+                ("首页", "", [0, 1800, 200, 1900], true),
+            ],
+        );
         assert_eq!(find(&feed, None, &[], &[], true), None);
         // Allow-buttons outside a system window are not pressed.
-        let inapp = dump("com.xingin.xhs", &[("允许", "", [100, 1000, 980, 1100], true)]);
+        let inapp = dump(
+            "com.xingin.xhs",
+            &[("允许", "", [100, 1000, 980, 1100], true)],
+        );
         assert_eq!(find(&inapp, None, &[], &[], true), None);
     }
 
     #[test]
     fn skill_rules_first_and_never_a_commit_button() {
-        let t = dump("com.xingin.xhs", &[("青少年模式", "", [100, 700, 980, 800], false), ("我知道了", "", [100, 1100, 980, 1200], true)]);
-        let rule = PopupRule { when: vec!["青少年模式".into()], tap: vec!["我知道了".into()], name: "青少年模式".into() };
+        let t = dump(
+            "com.xingin.xhs",
+            &[
+                ("青少年模式", "", [100, 700, 980, 800], false),
+                ("我知道了", "", [100, 1100, 980, 1200], true),
+            ],
+        );
+        let rule = PopupRule {
+            when: vec!["青少年模式".into()],
+            tap: vec!["我知道了".into()],
+            name: "青少年模式".into(),
+        };
         let hit = find(&t, None, &[rule], &[], true).unwrap();
         assert!(hit.why.contains("青少年模式"));
-        let privacy = dump("com.xingin.xhs", &[("个人信息保护指引", "", [100, 700, 980, 800], false), ("不同意", "", [100, 1100, 520, 1200], true), ("同意并继续", "", [560, 1100, 980, 1200], true)]);
-        let rule = PopupRule { when: vec!["个人信息保护".into()], tap: vec!["同意".into()], name: String::new() };
-        assert_eq!(find(&privacy, None, &[rule], &[], false).map(|h| (h.x, h.y)), Some((770, 1150)));
-        let commit = Selector { text: Some("我知道了".into()), ..Default::default() };
+        let privacy = dump(
+            "com.xingin.xhs",
+            &[
+                ("个人信息保护指引", "", [100, 700, 980, 800], false),
+                ("不同意", "", [100, 1100, 520, 1200], true),
+                ("同意并继续", "", [560, 1100, 980, 1200], true),
+            ],
+        );
+        let rule = PopupRule {
+            when: vec!["个人信息保护".into()],
+            tap: vec!["同意".into()],
+            name: String::new(),
+        };
+        assert_eq!(
+            find(&privacy, None, &[rule], &[], false).map(|h| (h.x, h.y)),
+            Some((770, 1150))
+        );
+        let commit = Selector {
+            text: Some("我知道了".into()),
+            ..Default::default()
+        };
         assert_eq!(find(&t, None, &[], &[commit], true), None);
     }
 }

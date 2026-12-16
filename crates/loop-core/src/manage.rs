@@ -27,7 +27,10 @@ fn clean_name(s: &str, what: &str) -> Result<String> {
 
 pub fn rename_phone(store: &Store, phone_id: &str, name: &str) -> Result<()> {
     let name = clean_name(name, "手机名称")?;
-    let n = store.conn().execute("UPDATE phone SET name=?2 WHERE id=?1 AND removed_at IS NULL", params![phone_id, name])?;
+    let n = store.conn().execute(
+        "UPDATE phone SET name=?2 WHERE id=?1 AND removed_at IS NULL",
+        params![phone_id, name],
+    )?;
     ensure!(n == 1, "找不到这部手机");
     Ok(())
 }
@@ -35,15 +38,26 @@ pub fn rename_phone(store: &Store, phone_id: &str, name: &str) -> Result<()> {
 pub fn rename_account(store: &Store, account_id: &str, handle: &str) -> Result<()> {
     let handle = clean_name(handle, "账号名")?;
     let c = store.conn();
-    let phone: Option<String> = c.query_row("SELECT phone_id FROM account WHERE id=?1 AND removed_at IS NULL", params![account_id], |r| r.get(0)).optional()?;
-    let Some(phone) = phone else { bail!("找不到这个账号") };
+    let phone: Option<String> = c
+        .query_row(
+            "SELECT phone_id FROM account WHERE id=?1 AND removed_at IS NULL",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(phone) = phone else {
+        bail!("找不到这个账号")
+    };
     let taken: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM account WHERE phone_id=?1 AND handle=?2 AND id != ?3 AND removed_at IS NULL)",
         params![phone, handle, account_id],
         |r| r.get(0),
     )?;
     ensure!(!taken, "这部手机上已经有叫「{handle}」的账号了");
-    c.execute("UPDATE account SET handle=?2 WHERE id=?1", params![account_id, handle])?;
+    c.execute(
+        "UPDATE account SET handle=?2 WHERE id=?1",
+        params![account_id, handle],
+    )?;
     Ok(())
 }
 
@@ -72,30 +86,50 @@ pub fn phone_footprint(store: &Store, phone_id: &str) -> Result<Footprint> {
         f.contents += a.contents;
     }
     let c = store.conn();
-    f.runs = c.query_row("SELECT count(*) FROM run WHERE phone_id=?1", params![phone_id], |r| r.get(0))?;
-    f.busy = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE phone_id=?1 AND status='running')", params![phone_id], |r| r.get(0))?;
+    f.runs = c.query_row(
+        "SELECT count(*) FROM run WHERE phone_id=?1",
+        params![phone_id],
+        |r| r.get(0),
+    )?;
+    f.busy = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM run WHERE phone_id=?1 AND status='running')",
+        params![phone_id],
+        |r| r.get(0),
+    )?;
     Ok(f)
 }
 
 pub fn account_footprint(store: &Store, account_id: &str) -> Result<Footprint> {
     let c = store.conn();
-    let handle: String = c.query_row("SELECT handle FROM account WHERE id=?1", params![account_id], |r| r.get(0))?;
-    let count = |sql: &str| -> Result<i64> { Ok(c.query_row(sql, params![account_id], |r| r.get(0))?) };
+    let handle: String = c.query_row(
+        "SELECT handle FROM account WHERE id=?1",
+        params![account_id],
+        |r| r.get(0),
+    )?;
+    let count =
+        |sql: &str| -> Result<i64> { Ok(c.query_row(sql, params![account_id], |r| r.get(0))?) };
     Ok(Footprint {
         accounts: vec![handle],
         runs: count("SELECT count(*) FROM run WHERE account_id=?1")?,
         snapshots: count("SELECT count(*) FROM snapshot WHERE account_id=?1")?,
         memories: count("SELECT count(*) FROM memory WHERE account_id=?1")?,
         contents: count("SELECT count(*) FROM content WHERE account_id=?1")?,
-        busy: count("SELECT EXISTS(SELECT 1 FROM run WHERE account_id=?1 AND status='running')")? == 1,
+        busy: count("SELECT EXISTS(SELECT 1 FROM run WHERE account_id=?1 AND status='running')")?
+            == 1,
     })
 }
 
 fn phone_accounts(store: &Store, phone_id: &str, include_removed: bool) -> Result<Vec<String>> {
     let c = store.conn();
-    let sql = if include_removed { "SELECT id FROM account WHERE phone_id=?1" } else { "SELECT id FROM account WHERE phone_id=?1 AND removed_at IS NULL" };
+    let sql = if include_removed {
+        "SELECT id FROM account WHERE phone_id=?1"
+    } else {
+        "SELECT id FROM account WHERE phone_id=?1 AND removed_at IS NULL"
+    };
     let mut st = c.prepare(sql)?;
-    Ok(st.query_map(params![phone_id], |r| r.get(0))?.collect::<Result<_, _>>()?)
+    Ok(st
+        .query_map(params![phone_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 /// Stop everything an account has going: jobs off, queued runs cancelled, asks closed, drafts
@@ -103,13 +137,22 @@ fn phone_accounts(store: &Store, phone_id: &str, include_removed: bool) -> Resul
 fn stop_account(store: &Store, account_id: &str) -> Result<()> {
     let now = now_ms();
     let c = store.conn();
-    c.execute("UPDATE job SET enabled=0 WHERE account_id=?1", params![account_id])?;
+    c.execute(
+        "UPDATE job SET enabled=0 WHERE account_id=?1",
+        params![account_id],
+    )?;
     c.execute(
         "UPDATE run SET status='cancelled', ended_at=?2, error='账号已移除' WHERE account_id=?1 AND status IN ('queued','yielded','waiting')",
         params![account_id, now],
     )?;
-    c.execute("UPDATE ask SET status='dismissed', resolved_at=?2 WHERE account_id=?1 AND status='open'", params![account_id, now])?;
-    c.execute("UPDATE draft SET status='dropped' WHERE account_id=?1 AND status='pending'", params![account_id])?;
+    c.execute(
+        "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE account_id=?1 AND status='open'",
+        params![account_id, now],
+    )?;
+    c.execute(
+        "UPDATE draft SET status='dropped' WHERE account_id=?1 AND status='pending'",
+        params![account_id],
+    )?;
     c.execute("UPDATE content SET status='draft', planned_at=NULL WHERE account_id=?1 AND status='scheduled'", params![account_id])?;
     Ok(())
 }
@@ -118,7 +161,9 @@ fn stop_account(store: &Store, account_id: &str) -> Result<()> {
 fn screenshots(store: &Store, where_sql: &str, id: &str) -> Result<Vec<String>> {
     let c = store.conn();
     let mut st = c.prepare(&format!("SELECT s.screenshot FROM run_step s JOIN run r ON r.id = s.run_id WHERE {where_sql} AND s.screenshot IS NOT NULL"))?;
-    Ok(st.query_map(params![id], |r| r.get(0))?.collect::<Result<_, _>>()?)
+    Ok(st
+        .query_map(params![id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 fn delete_files(paths: &[String]) {
@@ -139,30 +184,54 @@ fn delete_files(paths: &[String]) {
 fn delete_runs(store: &Store, where_sql: &str, id: &str) -> Result<()> {
     let c = store.conn();
     c.execute(&format!("UPDATE skill_patch SET evidence_run=NULL WHERE evidence_run IN (SELECT r.id FROM run r WHERE {where_sql})"), params![id])?;
-    c.execute(&format!("DELETE FROM run WHERE id IN (SELECT r.id FROM run r WHERE {where_sql})"), params![id])?;
+    c.execute(
+        &format!("DELETE FROM run WHERE id IN (SELECT r.id FROM run r WHERE {where_sql})"),
+        params![id],
+    )?;
     Ok(())
 }
 
 pub fn remove_account(store: &Store, account_id: &str, purge: bool) -> Result<()> {
-    let exists: bool = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)", params![account_id], |r| r.get(0))?;
+    let exists: bool = store.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
+        params![account_id],
+        |r| r.get(0),
+    )?;
     ensure!(exists, "找不到这个账号");
     if purge {
-        let busy: bool = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM run WHERE account_id=?1 AND status='running')", params![account_id], |r| r.get(0))?;
-        ensure!(!busy, "这个账号正在做事，等它做完（或先接管手机）再删除数据");
+        let busy: bool = store.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM run WHERE account_id=?1 AND status='running')",
+            params![account_id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            !busy,
+            "这个账号正在做事，等它做完（或先接管手机）再删除数据"
+        );
     }
     stop_account(store, account_id)?;
     if !purge {
-        store.conn().execute("UPDATE account SET removed_at=?2 WHERE id=?1", params![account_id, now_ms()])?;
+        store.conn().execute(
+            "UPDATE account SET removed_at=?2 WHERE id=?1",
+            params![account_id, now_ms()],
+        )?;
         return Ok(());
     }
     let shots = screenshots(store, "r.account_id = ?1", account_id)?;
-    let persona: String = store.conn().query_row("SELECT persona_id FROM account WHERE id=?1", params![account_id], |r| r.get(0))?;
+    let persona: String = store.conn().query_row(
+        "SELECT persona_id FROM account WHERE id=?1",
+        params![account_id],
+        |r| r.get(0),
+    )?;
     {
         let mut c = store.conn();
         let tx = c.transaction()?;
         tx.execute("UPDATE skill_patch SET evidence_run=NULL WHERE evidence_run IN (SELECT id FROM run WHERE account_id=?1)", params![account_id])?;
         tx.execute("DELETE FROM run WHERE account_id=?1", params![account_id])?;
-        tx.execute("DELETE FROM ledger WHERE account_id=?1", params![account_id])?;
+        tx.execute(
+            "DELETE FROM ledger WHERE account_id=?1",
+            params![account_id],
+        )?;
         // Drafts point at commit_log without a cascade: drop them before the account cascade.
         tx.execute("DELETE FROM draft WHERE account_id=?1", params![account_id])?;
         tx.execute("DELETE FROM account WHERE id=?1", params![account_id])?;
@@ -179,10 +248,18 @@ pub fn remove_account(store: &Store, account_id: &str, purge: bool) -> Result<()
 }
 
 pub fn remove_phone(store: &Store, phone_id: &str, purge: bool) -> Result<()> {
-    let exists: bool = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM phone WHERE id=?1)", params![phone_id], |r| r.get(0))?;
+    let exists: bool = store.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM phone WHERE id=?1)",
+        params![phone_id],
+        |r| r.get(0),
+    )?;
     ensure!(exists, "找不到这部手机");
     if purge {
-        let busy: bool = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM run WHERE phone_id=?1 AND status='running')", params![phone_id], |r| r.get(0))?;
+        let busy: bool = store.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM run WHERE phone_id=?1 AND status='running')",
+            params![phone_id],
+            |r| r.get(0),
+        )?;
         ensure!(!busy, "这部手机正在做事，等它做完（或先接管）再删除数据");
     }
     for a in phone_accounts(store, phone_id, purge)? {
@@ -195,10 +272,16 @@ pub fn remove_phone(store: &Store, phone_id: &str, purge: bool) -> Result<()> {
             "UPDATE run SET status='cancelled', ended_at=?2, error='手机已移除' WHERE phone_id=?1 AND status IN ('queued','yielded','waiting')",
             params![phone_id, now],
         )?;
-        c.execute("UPDATE ask SET status='dismissed', resolved_at=?2 WHERE phone_id=?1 AND status='open'", params![phone_id, now])?;
+        c.execute(
+            "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE phone_id=?1 AND status='open'",
+            params![phone_id, now],
+        )?;
     }
     if !purge {
-        store.conn().execute("UPDATE phone SET removed_at=?2 WHERE id=?1", params![phone_id, now])?;
+        store.conn().execute(
+            "UPDATE phone SET removed_at=?2 WHERE id=?1",
+            params![phone_id, now],
+        )?;
         return Ok(());
     }
     let shots = screenshots(store, "r.phone_id = ?1", phone_id)?;
@@ -215,7 +298,11 @@ pub fn remove_phone(store: &Store, phone_id: &str, purge: bool) -> Result<()> {
 /// Adding a phone that was removed with its data kept: bring the row back. Returns whether it
 /// did (false = no such removed phone).
 pub fn revive_phone(store: &Store, phone_id: &str, name: &str, region: &str) -> Result<bool> {
-    let tz = if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" };
+    let tz = if region == "cn" {
+        "Asia/Shanghai"
+    } else {
+        "America/Los_Angeles"
+    };
     let n = store.conn().execute(
         "UPDATE phone SET removed_at=NULL, region=?3, timezone=?4, name=CASE WHEN ?2 = '' THEN name ELSE ?2 END
          WHERE id=?1 AND removed_at IS NOT NULL",
@@ -236,8 +323,14 @@ pub fn revive_account(store: &Store, phone_id: &str, handle: &str) -> Result<Opt
         )
         .optional()?;
     if let Some(id) = &id {
-        c.execute("UPDATE account SET removed_at=NULL WHERE id=?1", params![id])?;
-        c.execute("UPDATE job SET enabled=1, next_at=NULL WHERE account_id=?1", params![id])?;
+        c.execute(
+            "UPDATE account SET removed_at=NULL WHERE id=?1",
+            params![id],
+        )?;
+        c.execute(
+            "UPDATE job SET enabled=1, next_at=NULL WHERE account_id=?1",
+            params![id],
+        )?;
     }
     Ok(id)
 }
@@ -253,7 +346,9 @@ mod tests {
     }
 
     fn acct(s: &Store) -> String {
-        s.conn().query_row("SELECT id FROM account LIMIT 1", [], |r| r.get(0)).unwrap()
+        s.conn()
+            .query_row("SELECT id FROM account LIMIT 1", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn seed(s: &Store, a: &str, shot: &std::path::Path) {
@@ -264,7 +359,11 @@ mod tests {
             params![shot.to_string_lossy()],
         )
         .unwrap();
-        c.execute("INSERT INTO snapshot(account_id, at, followers) VALUES (?1, 1, 10)", params![a]).unwrap();
+        c.execute(
+            "INSERT INTO snapshot(account_id, at, followers) VALUES (?1, 1, 10)",
+            params![a],
+        )
+        .unwrap();
         c.execute("INSERT INTO memory(id, account_id, kind, source, text) VALUES ('m1', ?1, 'rule', 'you', '不露脸')", params![a]).unwrap();
         c.execute("INSERT INTO ask(id, kind, account_id, phone_id, title) VALUES ('k1', 'decide', ?1, 'P1', '看一下')", params![a]).unwrap();
     }
@@ -277,7 +376,10 @@ mod tests {
         assert!(rename_phone(&s, "P1", "  ").is_err());
         rename_account(&s, &a, "@树语日常").unwrap();
         s.add_phone_account("P1", "cn", "@另一个").unwrap();
-        assert!(rename_account(&s, &a, "@另一个").is_err(), "same phone, same name");
+        assert!(
+            rename_account(&s, &a, "@另一个").is_err(),
+            "same phone, same name"
+        );
         let (pn, h): (String, String) = s.conn().query_row("SELECT p.name, a.handle FROM phone p JOIN account a ON a.phone_id=p.id WHERE a.id=?1", params![a], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((pn.as_str(), h.as_str()), ("生活机", "@树语日常"));
     }
@@ -294,11 +396,20 @@ mod tests {
         assert_eq!(account_footprint(&s, &a).unwrap().runs, 1);
         remove_account(&s, &a, false).unwrap();
         assert!(crate::view::accounts(&s).unwrap().is_empty());
-        assert!(crate::view::asks(&s).unwrap().is_empty(), "its asks are closed");
+        assert!(
+            crate::view::asks(&s).unwrap().is_empty(),
+            "its asks are closed"
+        );
         assert!(shot.exists(), "history kept");
-        let snaps: i64 = s.conn().query_row("SELECT count(*) FROM snapshot", [], |r| r.get(0)).unwrap();
+        let snaps: i64 = s
+            .conn()
+            .query_row("SELECT count(*) FROM snapshot", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(snaps, 1);
-        assert_eq!(revive_account(&s, "P1", "@树语").unwrap().as_deref(), Some(a.as_str()));
+        assert_eq!(
+            revive_account(&s, "P1", "@树语").unwrap().as_deref(),
+            Some(a.as_str())
+        );
         assert_eq!(crate::view::accounts(&s).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -316,8 +427,12 @@ mod tests {
         assert_eq!((f.accounts.len(), f.runs, f.memories), (1, 1, 1));
         remove_phone(&s, "P1", true).unwrap();
         let c = s.conn();
-        for t in ["phone", "account", "run", "run_step", "snapshot", "memory", "ask"] {
-            let n: i64 = c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).unwrap();
+        for t in [
+            "phone", "account", "run", "run_step", "snapshot", "memory", "ask",
+        ] {
+            let n: i64 = c
+                .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap();
             assert_eq!(n, 0, "{t} should be empty");
         }
         assert!(!shot.exists(), "screenshot deleted");
@@ -333,7 +448,10 @@ mod tests {
         crate::spaces::add_phone(&s, "P1", "cn", "回来了", None).unwrap();
         let p = crate::view::phones(&s).unwrap();
         assert_eq!((p.len(), p[0].name.as_str()), (1, "回来了"));
-        assert!(p[0].accounts.is_empty(), "accounts come back one by one, when added again");
+        assert!(
+            p[0].accounts.is_empty(),
+            "accounts come back one by one, when added again"
+        );
     }
 
     #[test]

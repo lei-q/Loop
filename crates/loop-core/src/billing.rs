@@ -26,12 +26,25 @@ pub struct Budget {
 }
 
 pub fn budget(store: &Store) -> Result<Budget> {
-    let v: Option<String> = store.conn().query_row("SELECT value FROM setting WHERE key='budget'", [], |r| r.get(0)).optional()?;
-    Ok(v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Budget { monthly_cny: 0.0, account_daily_cny: 0.0, alert_ratio: 1.5 }))
+    let v: Option<String> = store
+        .conn()
+        .query_row("SELECT value FROM setting WHERE key='budget'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(v.and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Budget {
+            monthly_cny: 0.0,
+            account_daily_cny: 0.0,
+            alert_ratio: 1.5,
+        }))
 }
 
 pub fn set_budget(store: &Store, b: &Budget) -> Result<()> {
-    anyhow::ensure!(b.monthly_cny >= 0.0 && b.account_daily_cny >= 0.0 && b.alert_ratio >= 0.0, "预算不能是负数");
+    anyhow::ensure!(
+        b.monthly_cny >= 0.0 && b.account_daily_cny >= 0.0 && b.alert_ratio >= 0.0,
+        "预算不能是负数"
+    );
     store.conn().execute(
         "INSERT INTO setting(key, value) VALUES ('budget', ?1) ON CONFLICT(key) DO UPDATE SET value=?1",
         params![serde_json::to_string(b)?],
@@ -158,7 +171,15 @@ fn grouped(store: &Store, col: &str, since: i64) -> Result<Vec<Row>> {
          FROM ledger WHERE at >= ?1 GROUP BY 1 ORDER BY 5 DESC, 2 DESC"
     ))?;
     let rows = st.query_map(params![since], |r| {
-        Ok(Row { key: r.get(0)?, label: String::new(), calls: r.get(1)?, tokens_in: r.get(2)?, tokens_out: r.get(3)?, cost_cny: r.get(4)?, ms: r.get(5)? })
+        Ok(Row {
+            key: r.get(0)?,
+            label: String::new(),
+            calls: r.get(1)?,
+            tokens_in: r.get(2)?,
+            tokens_out: r.get(3)?,
+            cost_cny: r.get(4)?,
+            ms: r.get(5)?,
+        })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -166,7 +187,11 @@ fn grouped(store: &Store, col: &str, since: i64) -> Result<Vec<Row>> {
 /// Spend of one account today (for its daily cap).
 pub fn account_today(store: &Store, account_id: &str, offset_min: i64) -> Result<f64> {
     let since = day_start(now_ms(), offset_min);
-    Ok(store.conn().query_row("SELECT coalesce(sum(cost_cny),0) FROM ledger WHERE account_id=?1 AND at >= ?2", params![account_id, since], |r| r.get(0))?)
+    Ok(store.conn().query_row(
+        "SELECT coalesce(sum(cost_cny),0) FROM ledger WHERE account_id=?1 AND at >= ?2",
+        params![account_id, since],
+        |r| r.get(0),
+    )?)
 }
 
 pub fn view(store: &Store, offset_min: i64) -> Result<BillingView> {
@@ -181,11 +206,20 @@ pub fn view(store: &Store, offset_min: i64) -> Result<BillingView> {
     for r in &mut by_cap {
         r.label = cap_label(&r.key).to_string();
     }
-    let handles: std::collections::HashMap<String, String> =
-        crate::view::accounts(store)?.into_iter().map(|a| (a.id, a.handle)).collect();
+    let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?
+        .into_iter()
+        .map(|a| (a.id, a.handle))
+        .collect();
     let mut by_account = grouped(store, "account_id", ms)?;
     for r in &mut by_account {
-        r.label = if r.key.is_empty() { "对话和其他（不属于某个号）".into() } else { handles.get(&r.key).cloned().unwrap_or_else(|| "已移除的号".into()) };
+        r.label = if r.key.is_empty() {
+            "对话和其他（不属于某个号）".into()
+        } else {
+            handles
+                .get(&r.key)
+                .cloned()
+                .unwrap_or_else(|| "已移除的号".into())
+        };
     }
     let mut by_model = grouped(store, "model", ms)?;
     for r in &mut by_model {
@@ -195,16 +229,26 @@ pub fn view(store: &Store, offset_min: i64) -> Result<BillingView> {
     for i in (0..30).rev() {
         let start = today0 - i * 86_400_000;
         let r = sum(store, start, start + 86_400_000)?;
-        daily.push(Day { start, cost_cny: r.cost_cny, calls: r.calls });
+        daily.push(Day {
+            start,
+            cost_cny: r.cost_cny,
+            calls: r.calls,
+        });
     }
     let budget = budget(store)?;
     let before: f64 = daily[22..29].iter().map(|d| d.cost_cny).sum::<f64>() / 7.0;
     let today_cost = daily[29].cost_cny;
-    let anomaly = (budget.alert_ratio > 0.0 && before > 0.0 && today_cost > before * budget.alert_ratio).then(|| (today_cost / before * 10.0).round() / 10.0);
+    let anomaly =
+        (budget.alert_ratio > 0.0 && before > 0.0 && today_cost > before * budget.alert_ratio)
+            .then(|| (today_cost / before * 10.0).round() / 10.0);
     let capped_accounts = if budget.account_daily_cny > 0.0 {
         handles
             .iter()
-            .filter(|(id, _)| account_today(store, id, offset_min).map(|c| c >= budget.account_daily_cny).unwrap_or(false))
+            .filter(|(id, _)| {
+                account_today(store, id, offset_min)
+                    .map(|c| c >= budget.account_daily_cny)
+                    .unwrap_or(false)
+            })
             .map(|(_, h)| h.clone())
             .collect()
     } else {
@@ -232,11 +276,19 @@ pub fn check(store: &Store, account_id: Option<&str>, offset_min: i64) -> Result
     let b = budget(store)?;
     if b.monthly_cny > 0.0 {
         let spent = sum(store, month_start(now_ms(), offset_min), i64::MAX)?.cost_cny;
-        anyhow::ensure!(spent < b.monthly_cny, "本月模型预算 ¥{:.2} 已用完（已花 ¥{spent:.2}）：不用模型的步骤照常做；要继续，在「账单与用量」里调高预算", b.monthly_cny);
+        anyhow::ensure!(
+            spent < b.monthly_cny,
+            "本月模型预算 ¥{:.2} 已用完（已花 ¥{spent:.2}）：不用模型的步骤照常做；要继续，在「账单与用量」里调高预算",
+            b.monthly_cny
+        );
     }
     if let (Some(acc), true) = (account_id, b.account_daily_cny > 0.0) {
         let spent = account_today(store, acc, offset_min)?;
-        anyhow::ensure!(spent < b.account_daily_cny, "这个号今天的模型预算 ¥{:.2} 已用完：明天自动恢复，或在「账单与用量」里调高", b.account_daily_cny);
+        anyhow::ensure!(
+            spent < b.account_daily_cny,
+            "这个号今天的模型预算 ¥{:.2} 已用完：明天自动恢复，或在「账单与用量」里调高",
+            b.account_daily_cny
+        );
     }
     Ok(())
 }
@@ -270,24 +322,91 @@ mod tests {
                  INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES ('a1', 'B', 'p', 'xhs', '@树语');",
             )
             .unwrap();
-        record_call(&s, Some("a1"), Some("r1"), Some(1), "locate", "qwen-vl", None, 0.02, 1500).unwrap();
-        record_call(&s, Some("a1"), Some("r1"), Some(2), "reply", "deepseek", None, 0.01, 800).unwrap();
+        record_call(
+            &s,
+            Some("a1"),
+            Some("r1"),
+            Some(1),
+            "locate",
+            "qwen-vl",
+            None,
+            0.02,
+            1500,
+        )
+        .unwrap();
+        record_call(
+            &s,
+            Some("a1"),
+            Some("r1"),
+            Some(2),
+            "reply",
+            "deepseek",
+            None,
+            0.01,
+            800,
+        )
+        .unwrap();
         record_call(&s, None, None, None, "chat", "claude", None, 0.30, 9000).unwrap();
         let v = view(&s, 480).unwrap();
         assert!((v.month.cost_cny - 0.33).abs() < 1e-9 && v.month.calls == 3);
         assert_eq!(v.by_cap[0].key, "chat");
         assert_eq!(v.by_cap[0].label, "对话");
-        assert_eq!(v.by_account.iter().find(|r| r.key == "a1").unwrap().label, "@树语");
-        assert_eq!(v.by_account.iter().find(|r| r.key.is_empty()).unwrap().calls, 1);
+        assert_eq!(
+            v.by_account.iter().find(|r| r.key == "a1").unwrap().label,
+            "@树语"
+        );
+        assert_eq!(
+            v.by_account
+                .iter()
+                .find(|r| r.key.is_empty())
+                .unwrap()
+                .calls,
+            1
+        );
         assert_eq!(v.daily.len(), 30);
         assert!((v.daily[29].cost_cny - 0.33).abs() < 1e-9);
         assert!(check(&s, Some("a1"), 480).is_ok(), "no budget = no limit");
-        set_budget(&s, &Budget { monthly_cny: 1.0, account_daily_cny: 0.03, alert_ratio: 1.5 }).unwrap();
+        set_budget(
+            &s,
+            &Budget {
+                monthly_cny: 1.0,
+                account_daily_cny: 0.03,
+                alert_ratio: 1.5,
+            },
+        )
+        .unwrap();
         assert!(check(&s, None, 480).is_ok());
-        assert!(check(&s, Some("a1"), 480).unwrap_err().to_string().contains("今天的模型预算"));
+        assert!(
+            check(&s, Some("a1"), 480)
+                .unwrap_err()
+                .to_string()
+                .contains("今天的模型预算")
+        );
         assert_eq!(view(&s, 480).unwrap().capped_accounts, vec!["@树语"]);
-        set_budget(&s, &Budget { monthly_cny: 0.3, account_daily_cny: 0.0, alert_ratio: 0.0 }).unwrap();
-        assert!(check(&s, None, 480).unwrap_err().to_string().contains("本月模型预算"));
-        assert!(set_budget(&s, &Budget { monthly_cny: -1.0, ..Default::default() }).is_err());
+        set_budget(
+            &s,
+            &Budget {
+                monthly_cny: 0.3,
+                account_daily_cny: 0.0,
+                alert_ratio: 0.0,
+            },
+        )
+        .unwrap();
+        assert!(
+            check(&s, None, 480)
+                .unwrap_err()
+                .to_string()
+                .contains("本月模型预算")
+        );
+        assert!(
+            set_budget(
+                &s,
+                &Budget {
+                    monthly_cny: -1.0,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
     }
 }

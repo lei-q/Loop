@@ -18,7 +18,11 @@ fn scope_of(s: &str) -> R<Scope> {
 
 /// Memories of some scopes (user / loop / phone / app) with some statuses; empty = all.
 #[tauri::command]
-pub fn loop_memories(state: State<'_, AppState>, scopes: Vec<String>, statuses: Vec<String>) -> R<Vec<Mem>> {
+pub fn loop_memories(
+    state: State<'_, AppState>,
+    scopes: Vec<String>,
+    statuses: Vec<String>,
+) -> R<Vec<Mem>> {
     memories_impl(&state, scopes, statuses)
 }
 
@@ -35,20 +39,48 @@ pub fn memories_impl(state: &AppState, scopes: Vec<String>, statuses: Vec<String
 
 /// The user writes one down themself (active, theirs). `valid_until`: YYYY-MM-DD.
 #[tauri::command]
-pub fn loop_memory_add(state: State<'_, AppState>, scope: String, kind: String, text: String, valid_until: Option<String>) -> R<String> {
+pub fn loop_memory_add(
+    state: State<'_, AppState>,
+    scope: String,
+    kind: String,
+    text: String,
+    valid_until: Option<String>,
+) -> R<String> {
     memory_add_impl(&state, scope, kind, text, valid_until)
 }
 
 /// `loop_memory_add` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn memory_add_impl(state: &AppState, scope: String, kind: String, text: String, valid_until: Option<String>) -> R<String> {
+pub fn memory_add_impl(
+    state: &AppState,
+    scope: String,
+    kind: String,
+    text: String,
+    valid_until: Option<String>,
+) -> R<String> {
     let until = match valid_until.filter(|d| !d.trim().is_empty()) {
         Some(d) => Some(memory::date_end(&d, 480).ok_or("日期要写成 YYYY-MM-DD")?),
         None => None,
     };
-    let m = NewMemory { scope: scope_of(&scope)?, kind: &kind, source: "you", text: &text, meta: json!({ "via": "app" }), valid_until: until, ..Default::default() };
+    let m = NewMemory {
+        scope: scope_of(&scope)?,
+        kind: &kind,
+        source: "you",
+        text: &text,
+        meta: json!({ "via": "app" }),
+        valid_until: until,
+        ..Default::default()
+    };
     let a = memory::add_new(&state.engine.store, &m, "you", "").map_err(e)?;
     if a.existing.as_deref().is_some_and(|s| s != "active") {
-        memory::set_status(&state.engine.store, &a.id, "active", "you", "你又写了一遍", None).map_err(e)?;
+        memory::set_status(
+            &state.engine.store,
+            &a.id,
+            "active",
+            "you",
+            "你又写了一遍",
+            None,
+        )
+        .map_err(e)?;
     }
     Ok(a.id)
 }
@@ -60,10 +92,18 @@ pub fn loop_memory_update(state: State<'_, AppState>, id: String, text: String) 
 
 /// `loop_memory_update` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn memory_update_impl(state: &AppState, id: String, text: String) -> R<()> {
-    if memory::get(&state.engine.store, &id).map_err(e)?.is_some_and(|m| loop_core::charter::is_charter(&m)) {
-        return Err("这是一条公约：它的字和实际拦的是一回事，要改请在「设置 → 边界」里停用后重新写一条".into());
+    if memory::get(&state.engine.store, &id)
+        .map_err(e)?
+        .is_some_and(|m| loop_core::charter::is_charter(&m))
+    {
+        return Err(
+            "这是一条公约：它的字和实际拦的是一回事，要改请在「设置 → 边界」里停用后重新写一条"
+                .into(),
+        );
     }
-    memory::update_text(&state.engine.store, &id, &text, None, "you", "你改的", None).map(|_| ()).map_err(e)
+    memory::update_text(&state.engine.store, &id, &text, None, "you", "你改的", None)
+        .map(|_| ())
+        .map_err(e)
 }
 
 /// Yes: a guess becomes used; a proposed change to what the user said is made.
@@ -75,7 +115,9 @@ pub fn loop_memory_confirm(state: State<'_, AppState>, id: String) -> R<()> {
 /// `loop_memory_confirm` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn memory_confirm_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
-    let m = memory::get(s, &id).map_err(e)?.ok_or("这条记忆已经不在了")?;
+    let m = memory::get(s, &id)
+        .map_err(e)?
+        .ok_or("这条记忆已经不在了")?;
     if m.status == "pending" {
         memory::confirm_pending(s, &id).map(|_| ()).map_err(e)
     } else {
@@ -92,7 +134,9 @@ pub fn loop_memory_reject(state: State<'_, AppState>, id: String) -> R<()> {
 /// `loop_memory_reject` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn memory_reject_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
-    let m = memory::get(s, &id).map_err(e)?.ok_or("这条记忆已经不在了")?;
+    let m = memory::get(s, &id)
+        .map_err(e)?
+        .ok_or("这条记忆已经不在了")?;
     if m.status == "pending" {
         return memory::reject_pending(s, &id).map_err(e);
     }
@@ -148,7 +192,9 @@ pub async fn loop_dream_now(state: State<'_, AppState>) -> R<Value> {
 /// `loop_dream_now` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn dream_now_impl(state: &AppState) -> R<Value> {
     let engine = state.engine.clone();
-    let (id, st) = loop_core::dream::run(&engine.store, engine.agent.as_ref()).await.map_err(e)?;
+    let (id, st) = loop_core::dream::run(&engine.store, engine.agent.as_ref())
+        .await
+        .map_err(e)?;
     Ok(json!({ "id": id, "stats": st }))
 }
 
@@ -162,7 +208,10 @@ pub async fn loop_boundaries(state: State<'_, AppState>) -> R<Value> {
 /// `loop_boundaries` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn boundaries_impl(state: &AppState) -> R<Value> {
     let engine = state.engine.clone();
-    let mut groups = loop_core::boundaries::groups().into_iter().map(|g| serde_json::to_value(g).map_err(|x| x.to_string())).collect::<R<Vec<Value>>>()?;
+    let mut groups = loop_core::boundaries::groups()
+        .into_iter()
+        .map(|g| serde_json::to_value(g).map_err(|x| x.to_string()))
+        .collect::<R<Vec<Value>>>()?;
     let model = match engine.agent.call("boundaries", json!({})).await {
         Ok(v) => v["groups"].as_array().cloned(),
         Err(x) => {
@@ -185,13 +234,22 @@ pub fn loop_charters(state: State<'_, AppState>) -> R<Value> {
 /// `loop_charters` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn charters_impl(state: &AppState) -> R<Value> {
     let s = &state.engine.store;
-    let accounts: Vec<Value> = loop_core::view::accounts(s).map_err(e)?.into_iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
-    Ok(json!({ "list": loop_core::charter::views(s).map_err(e)?, "choices": loop_core::charter::choices(), "accounts": accounts }))
+    let accounts: Vec<Value> = loop_core::view::accounts(s)
+        .map_err(e)?
+        .into_iter()
+        .map(|a| json!({ "id": a.id, "handle": a.handle }))
+        .collect();
+    Ok(
+        json!({ "list": loop_core::charter::views(s).map_err(e)?, "choices": loop_core::charter::choices(), "accounts": accounts }),
+    )
 }
 
 /// Write one (the user's own, from the page). Returns its id.
 #[tauri::command]
-pub fn loop_charter_add(state: State<'_, AppState>, charter: loop_core::charter::Charter) -> R<String> {
+pub fn loop_charter_add(
+    state: State<'_, AppState>,
+    charter: loop_core::charter::Charter,
+) -> R<String> {
     charter_add_impl(&state, charter)
 }
 

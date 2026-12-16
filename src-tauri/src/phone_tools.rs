@@ -10,8 +10,8 @@ use crate::bus::EventBus;
 use crate::engine::AgentSlot;
 use anyhow::{Result, anyhow, bail};
 use loop_core::Store;
-use loop_core::phone_task;
 use loop_core::orchestrator::Orchestrator;
+use loop_core::phone_task;
 use loop_core::view::PhoneView;
 use loop_device::device::{Device, ObserveMode};
 use loop_device::scrcpy::SessionManager;
@@ -39,13 +39,25 @@ pub struct PhoneHost {
 }
 
 /// The tool names this module answers.
-pub const TOOLS: &[&str] = &["phone_screen", "phone_task", "phone_task_stop", "phone_adb", "phone_push_media", "publish_post", "prepare_task", "forget_playbook"];
+pub const TOOLS: &[&str] = &[
+    "phone_screen",
+    "phone_task",
+    "phone_task_stop",
+    "phone_adb",
+    "phone_push_media",
+    "publish_post",
+    "prepare_task",
+    "forget_playbook",
+];
 
 /// The screen, as much as the model gets to read.
 const SCREEN_MAX: usize = 6000;
 
 fn arg<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
-    args.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
+    args.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
 }
 
 /// The phone the model meant: named, or the only one there is.
@@ -57,7 +69,13 @@ fn pick_phone(store: &Store, args: &Value) -> Result<PhoneView> {
     match all.len() {
         0 => bail!("还没有手机"),
         1 => Ok(all[0].clone()),
-        _ => bail!("在哪部手机上？（现有：{}）", all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、")),
+        _ => bail!(
+            "在哪部手机上？（现有：{}）",
+            all.iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        ),
     }
 }
 
@@ -66,7 +84,10 @@ const TAKEN_OVER: &str = "用户正在接管这部手机，Loop 现在动不了�
 
 /// Can something be done on this phone now? One task at a time; never while the user holds it.
 pub fn check_phone_in(store: &Store, orch: &Orchestrator<AgentSlot>, phone: &str) -> Result<()> {
-    if !loop_core::view::phones(store)?.iter().any(|p| p.id == phone) {
+    if !loop_core::view::phones(store)?
+        .iter()
+        .any(|p| p.id == phone)
+    {
         bail!("没有这部手机");
     }
     if orch.is_reserved(phone) {
@@ -102,14 +123,23 @@ async fn screen(h: &PhoneHost, args: &Value) -> Result<Value> {
     let phone = h.orch.phone_handle(&p.id)?;
     let obs = phone.observe(ObserveMode::Tree).await;
     let Some(tree) = obs.tree else {
-        bail!("读不到「{}」的界面：{}", p.name, obs.tree_error.as_deref().unwrap_or("没有返回"));
+        bail!(
+            "读不到「{}」的界面：{}",
+            p.name,
+            obs.tree_error.as_deref().unwrap_or("没有返回")
+        );
     };
     if let Some(hit) = loop_core::policy::detect_human_only(&tree, &[]) {
-        return Ok(json!({ "phone": p.name, "humanOnly": hit.word, "note": format!("手机上是「{}」，只有用户本人能处理，内容不给你看。告诉用户去处理。", hit.word) }));
+        return Ok(
+            json!({ "phone": p.name, "humanOnly": hit.word, "note": format!("手机上是「{}」，只有用户本人能处理，内容不给你看。告诉用户去处理。", hit.word) }),
+        );
     }
     let mut lines = tree.to_lines();
     if lines.chars().count() > SCREEN_MAX {
-        lines = format!("{}\n…（后面的省略了）", lines.chars().take(SCREEN_MAX).collect::<String>());
+        lines = format!(
+            "{}\n…（后面的省略了）",
+            lines.chars().take(SCREEN_MAX).collect::<String>()
+        );
     }
     let busy = h.orch.is_reserved(&p.id);
     Ok(json!({
@@ -123,11 +153,16 @@ async fn screen(h: &PhoneHost, args: &Value) -> Result<Value> {
 
 /// Write a task down; it starts when the turn's reply is stored.
 fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
-    let thread = arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里，不能开始手机任务"))?;
-    let goal = arg(args, "goal").ok_or_else(|| anyhow!("goal 不能为空：整件事，带上用户给的关键词、数量、原文"))?;
+    let thread =
+        arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里，不能开始手机任务"))?;
+    let goal = arg(args, "goal")
+        .ok_or_else(|| anyhow!("goal 不能为空：整件事，带上用户给的关键词、数量、原文"))?;
     let p = pick_phone(&h.store, args)?;
     check_phone_in(&h.store, &h.orch, &p.id)?;
-    let asked_research = args.get("research").and_then(Value::as_bool).unwrap_or(false);
+    let asked_research = args
+        .get("research")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // Switched off in 设置: the task is not told to read up, and is not let through a second time for it either.
     let research = asked_research && loop_core::settings::web_research_on();
     if phone_task::failed_since_user_spoke(&h.store, thread, goal, research)? {
@@ -135,17 +170,46 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     }
     let mut pending = h.pending.lock().unwrap();
     let mine = pending.entry(thread.to_string()).or_default();
-    if mine.iter().any(|id| phone_task::get(&h.store, id).is_ok_and(|e| e.phone_id == p.id)) {
-        bail!("这一轮已经为「{}」登记了一件事：一部手机一次只做一件，等它做完再安排下一件", p.name);
+    if mine
+        .iter()
+        .any(|id| phone_task::get(&h.store, id).is_ok_and(|e| e.phone_id == p.id))
+    {
+        bail!(
+            "这一轮已经为「{}」登记了一件事：一部手机一次只做一件，等它做完再安排下一件",
+            p.name
+        );
     }
-    let allow: Vec<String> = args.get("allow").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let allow: Vec<String> = args
+        .get("allow")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
     let prefs = user_prefs(&h.store);
-    let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false).into_iter().map(|k| (k.id, k.name, k.description)).collect();
+    let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false)
+        .into_iter()
+        .map(|k| (k.id, k.name, k.description))
+        .collect();
     // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
-    let flows: Vec<(String, String, String)> = loop_core::spaces::skills(&h.store, &h.skills, "ops").unwrap_or_default().into_iter().map(|k| (k.id, k.title, k.about)).collect();
+    let flows: Vec<(String, String, String)> =
+        loop_core::spaces::skills(&h.store, &h.skills, "ops")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| (k.id, k.title, k.about))
+            .collect();
     let (prefs, left_out) = phone_task::prefs_for(goal, &prefs, loop_core::runlog::now_ms());
     let traces = loop_core::trace::similar(&h.store, goal, arg(args, "app"), 2).unwrap_or_default();
-    let mut brief = phone_task::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &skills, &flows, &traces);
+    let mut brief = phone_task::compose_brief(
+        arg(args, "brief").unwrap_or(""),
+        &prefs,
+        left_out,
+        &skills,
+        &flows,
+        &traces,
+    );
     // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
     let step = args.get("step").and_then(Value::as_i64);
     if let Some(seq) = step {
@@ -155,14 +219,31 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         }
         brief = format!("{extra}\n{brief}");
     }
-    let explore = args.get("explore").and_then(Value::as_bool).unwrap_or(false);
+    let explore = args
+        .get("explore")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if explore {
-        brief = format!("这是摸索，不是办事：只读，目的是摸清「这类事在这个 App 里怎么走」。能搜索、浏览、进详情、选规格、加入购物车；不付款、不提交订单、不发送、不关注点赞。走到收不回的那一步（提交订单、支付、发送、发布）之前停下，把沿途页面的特点和那一步的位置读出来，然后 done。步数有限，别被推荐流带走。\n{brief}");
+        brief = format!(
+            "这是摸索，不是办事：只读，目的是摸清「这类事在这个 App 里怎么走」。能搜索、浏览、进详情、选规格、加入购物车；不付款、不提交订单、不发送、不关注点赞。走到收不回的那一步（提交订单、支付、发送、发布）之前停下，把沿途页面的特点和那一步的位置读出来，然后 done。步数有限，别被推荐流带走。\n{brief}"
+        );
     }
     if research {
-        brief = format!("{}这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}", phone_task::RESEARCH_MARK);
+        brief = format!(
+            "{}这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}",
+            phone_task::RESEARCH_MARK
+        );
     }
-    let id = phone_task::create_from_chat(&h.store, thread, &p.id, goal, arg(args, "app"), &allow, &brief, explore)?;
+    let id = phone_task::create_from_chat(
+        &h.store,
+        thread,
+        &p.id,
+        goal,
+        arg(args, "app"),
+        &allow,
+        &brief,
+        explore,
+    )?;
     if let Some(seq) = step {
         loop_core::plan::attach_errand(&h.store, thread, seq, &id)?;
     }
@@ -185,35 +266,62 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
 /// What the user said about themselves that is still true: preferences and facts, not the ones that ran out.
 fn user_prefs(store: &Store) -> Vec<loop_core::memory::Mem> {
     let now = loop_core::runlog::now_ms();
-    loop_core::memory::list(store, loop_core::memory::Scope::User, &["active"]).unwrap_or_default().into_iter().filter(|m| m.valid_until.is_none_or(|t| t > now)).collect()
+    loop_core::memory::list(store, loop_core::memory::Scope::User, &["active"])
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.valid_until.is_none_or(|t| t > now))
+        .collect()
 }
 
 /// What the 对话 needs to know before it hands a task to a phone (`prepare_task`): which apps could do it and are on the
 /// phone, which playbooks exist for it (what the user has to decide, which buttons stop it), and what the user has said
 /// that bears on it. Facts only: what to ask, what to assume and what to tell the user is for the 对话 to decide.
 async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
-    let goal = arg(args, "goal").ok_or_else(|| anyhow!("goal 不能为空：用户要办的事，用他的原话"))?;
+    let goal =
+        arg(args, "goal").ok_or_else(|| anyhow!("goal 不能为空：用户要办的事，用他的原话"))?;
     let phone = pick_phone(&h.store, args).ok();
     // The apps that are there: asked of the phone itself (what a task would see), else what the last check found.
     let mut installed: Option<Vec<(String, String)>> = None;
     if let Some(p) = &phone {
-        match Device::new(p.serial.clone(), h.mirrors.clone()).openable_apps().await {
-            Ok(v) => installed = Some(v.into_iter().map(|pkg| { let n = loop_core::devinfo::app_name(&pkg); (pkg, n) }).collect()),
+        match Device::new(p.serial.clone(), h.mirrors.clone())
+            .openable_apps()
+            .await
+        {
+            Ok(v) => {
+                installed = Some(
+                    v.into_iter()
+                        .map(|pkg| {
+                            let n = loop_core::devinfo::app_name(&pkg);
+                            (pkg, n)
+                        })
+                        .collect(),
+                )
+            }
             Err(x) => {
                 log::debug!("prepare_task apps: {x:#}");
                 if let Ok(Some(st)) = loop_core::devinfo::latest(&h.store, &p.id) {
                     if st.apps_at.is_some() {
-                        installed = Some(st.apps.into_iter().map(|a| (a.package, a.name)).collect());
+                        installed =
+                            Some(st.apps.into_iter().map(|a| (a.package, a.name)).collect());
                     }
                 }
             }
         }
     }
-    let list: Option<Vec<loop_core::catalog::Installed>> = installed.as_ref().map(|v| v.iter().map(|(p, n)| loop_core::catalog::Installed { package: p, name: n }).collect());
+    let list: Option<Vec<loop_core::catalog::Installed>> = installed.as_ref().map(|v| {
+        v.iter()
+            .map(|(p, n)| loop_core::catalog::Installed {
+                package: p,
+                name: n,
+            })
+            .collect()
+    });
     let cands = loop_core::catalog::candidates(goal, list.as_deref());
     let dirs = loop_core::playbook::Dirs::standard(&h.skills);
     let all = loop_core::playbook::all(&dirs);
-    let pkgs: Option<Vec<&str>> = installed.as_ref().map(|v| v.iter().map(|(p, _)| p.as_str()).collect());
+    let pkgs: Option<Vec<&str>> = installed
+        .as_ref()
+        .map(|v| v.iter().map(|(p, _)| p.as_str()).collect());
     let hits = loop_core::playbook::find(&all, goal, None, pkgs.as_deref());
     let playbooks: Vec<Value> = hits
         .iter()
@@ -224,7 +332,8 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
             json!({ "id": p.id, "title": p.title, "app": p.app, "about": p.about, "status": p.status, "verified": p.verified || st.ok > 0, "needs": p.needs, "gates": p.gates, "used": st.ok + st.fail, "worked": st.ok, "failing": st.fail >= 2 && st.ok == 0 })
         })
         .collect();
-    let (prefs, left_out) = phone_task::prefs_for(goal, &user_prefs(&h.store), loop_core::runlog::now_ms());
+    let (prefs, left_out) =
+        phone_task::prefs_for(goal, &user_prefs(&h.store), loop_core::runlog::now_ms());
 
     let usable = cands.iter().filter(|c| c.installed != Some(false)).count();
     let mut next: Vec<&str> = vec![];
@@ -250,7 +359,10 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
     if web && playbooks.iter().any(|p| p["failing"] == true) {
         next.push("有做法已经失败好几次、一次也没办成过（failing）：别照着它办，phone_task 加 research=true，先查教程再做。");
     }
-    if playbooks.iter().any(|p| p["gates"].as_array().is_some_and(|g| !g.is_empty())) {
+    if playbooks
+        .iter()
+        .any(|p| p["gates"].as_array().is_some_and(|g| !g.is_empty()))
+    {
         next.push("做法里有 gates（收不回的一步）：到那一步手机会停下，把订单或内容的摘要发到话题里等用户点头。开始前就跟用户说清楚。");
     }
     Ok(json!({
@@ -267,7 +379,8 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
 
 /// Forget one of the user's own playbooks (what Loop explored or learned for them), not the ones that come with Loop.
 fn forget(h: &PhoneHost, args: &Value) -> Result<Value> {
-    let id = arg(args, "id").ok_or_else(|| anyhow!("id 不能为空：做法的 id（prepare_task 的 playbooks 里有）"))?;
+    let id = arg(args, "id")
+        .ok_or_else(|| anyhow!("id 不能为空：做法的 id（prepare_task 的 playbooks 里有）"))?;
     let title = loop_core::playbook::remove(&loop_core::playbook::Dirs::standard(&h.skills), id)?;
     Ok(json!({ "ok": true, "forgotten": title }))
 }
@@ -292,8 +405,14 @@ pub fn remember_files(files: &ThreadFiles, thread: &str, paths: &[String]) {
 }
 
 fn is_media(path: &Path) -> bool {
-    let ext = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-    ["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "m4v", "webm", "3gp"].contains(&ext.as_str())
+    let ext = path
+        .extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    [
+        "png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "m4v", "webm", "3gp",
+    ]
+    .contains(&ext.as_str())
 }
 
 /// The pictures and videos the model meant, from what was attached: by name, or (no names) all of them.
@@ -308,15 +427,42 @@ pub fn pick_media(attached: &[(String, PathBuf)], names: &[String]) -> Result<Ve
     names
         .iter()
         .map(|n| {
-            media.iter().find(|(name, _)| name == n).map(|(_, p)| p.clone()).ok_or_else(|| anyhow!("没有叫「{n}」的图片或视频（附过的有：{}）", media.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("、")))
+            media
+                .iter()
+                .find(|(name, _)| name == n)
+                .map(|(_, p)| p.clone())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "没有叫「{n}」的图片或视频（附过的有：{}）",
+                        media
+                            .iter()
+                            .map(|(n, _)| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    )
+                })
         })
         .collect()
 }
 
 fn files_of(h: &PhoneHost, args: &Value) -> Result<Vec<PathBuf>> {
     let thread = arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里"))?;
-    let names: Vec<String> = args.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    let attached = h.files.lock().unwrap().get(thread).cloned().unwrap_or_default();
+    let names: Vec<String> = args
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let attached = h
+        .files
+        .lock()
+        .unwrap()
+        .get(thread)
+        .cloned()
+        .unwrap_or_default();
     pick_media(&attached, &names)
 }
 
@@ -324,7 +470,10 @@ fn files_of(h: &PhoneHost, args: &Value) -> Result<Vec<PathBuf>> {
 async fn push_media(h: &PhoneHost, args: &Value) -> Result<Value> {
     let p = pick_phone(&h.store, args)?;
     let files = files_of(h, args)?;
-    let paths = Device::new(p.serial.clone(), h.mirrors.clone()).push_media(CHAT_MEDIA_DIR, &files).await.map_err(|x| anyhow!("推不到「{}」：{x:#}", p.name))?;
+    let paths = Device::new(p.serial.clone(), h.mirrors.clone())
+        .push_media(CHAT_MEDIA_DIR, &files)
+        .await
+        .map_err(|x| anyhow!("推不到「{}」：{x:#}", p.name))?;
     Ok(json!({
         "ok": true, "phone": p.name, "count": paths.len(),
         "note": format!("已经推到手机相册的「LoopChat」文件夹（按顺序，{} 个）。接着用 phone_task，goal 里说「从相册的 LoopChat 文件夹里选刚放进去的」那几张图或那个视频。每推一次，这个文件夹里原来的就换掉了。", paths.len()),
@@ -334,13 +483,29 @@ async fn push_media(h: &PhoneHost, args: &Value) -> Result<Value> {
 /// Write a post for an account: a draft for the user's yes, or (`confirm_now`, which the model process gives only when the
 /// user's words asked to publish) scheduled at once with the media on the phone.
 async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
-    let account = loop_core::assistant::resolve_account(&h.store, arg(args, "account").unwrap_or(""))?;
-    let title = arg(args, "title").ok_or_else(|| anyhow!("title 不能为空：笔记标题，最多 20 个字"))?;
-    let body = arg(args, "body").ok_or_else(|| anyhow!("body 不能为空：笔记正文，最多 1000 个字"))?;
+    let account =
+        loop_core::assistant::resolve_account(&h.store, arg(args, "account").unwrap_or(""))?;
+    let title =
+        arg(args, "title").ok_or_else(|| anyhow!("title 不能为空：笔记标题，最多 20 个字"))?;
+    let body =
+        arg(args, "body").ok_or_else(|| anyhow!("body 不能为空：笔记正文，最多 1000 个字"))?;
     let files = files_of(h, args)?;
-    let media: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
-    let confirm_now = args.get("confirm_now").and_then(Value::as_bool).unwrap_or(false);
-    let post = loop_core::publish::post_from_chat(&h.store, &account.id, &media, arg(args, "brief").unwrap_or(title), title, body)?;
+    let media: Vec<String> = files
+        .iter()
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect();
+    let confirm_now = args
+        .get("confirm_now")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let post = loop_core::publish::post_from_chat(
+        &h.store,
+        &account.id,
+        &media,
+        arg(args, "brief").unwrap_or(title),
+        title,
+        body,
+    )?;
     if !confirm_now {
         return Ok(json!({
             "ok": true, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
@@ -353,7 +518,9 @@ async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
     let paths = Device::new(serial, h.mirrors.clone())
         .push_media(loop_core::publish::DEVICE_DIR, &files)
         .await
-        .map_err(|x| anyhow!("素材推不到手机，笔记没有排上（草稿还在「今天」里，等用户确认）：{x:#}"))?;
+        .map_err(|x| {
+            anyhow!("素材推不到手机，笔记没有排上（草稿还在「今天」里，等用户确认）：{x:#}")
+        })?;
     let sch = loop_core::publish::confirm(&h.store, &post.draft_id, None, None, None)?;
     loop_core::publish::set_device_media(&h.store, &post.content_id, &paths)?;
     Ok(json!({
@@ -367,23 +534,45 @@ mod media_tests {
     use super::*;
 
     fn attached() -> Vec<(String, PathBuf)> {
-        ["a.png", "clip.mp4", "notes.md"].iter().map(|n| (n.to_string(), PathBuf::from(format!("/Users/me/{n}")))).collect()
+        ["a.png", "clip.mp4", "notes.md"]
+            .iter()
+            .map(|n| (n.to_string(), PathBuf::from(format!("/Users/me/{n}"))))
+            .collect()
     }
 
     #[test]
     fn no_names_means_every_picture_and_video_but_not_text() {
         let got = pick_media(&attached(), &[]).unwrap();
-        assert_eq!(got, vec![PathBuf::from("/Users/me/a.png"), PathBuf::from("/Users/me/clip.mp4")]);
+        assert_eq!(
+            got,
+            vec![
+                PathBuf::from("/Users/me/a.png"),
+                PathBuf::from("/Users/me/clip.mp4")
+            ]
+        );
     }
 
     #[test]
     fn a_name_is_looked_up_and_a_wrong_one_says_what_there_is() {
-        assert_eq!(pick_media(&attached(), &["clip.mp4".into()]).unwrap(), vec![PathBuf::from("/Users/me/clip.mp4")]);
-        let e = pick_media(&attached(), &["nope.png".into()]).unwrap_err().to_string();
-        assert!(e.contains("nope.png") && e.contains("a.png、clip.mp4") && !e.contains("notes.md"), "{e}");
+        assert_eq!(
+            pick_media(&attached(), &["clip.mp4".into()]).unwrap(),
+            vec![PathBuf::from("/Users/me/clip.mp4")]
+        );
+        let e = pick_media(&attached(), &["nope.png".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("nope.png") && e.contains("a.png、clip.mp4") && !e.contains("notes.md"),
+            "{e}"
+        );
         // A text file is not media, even when asked for by name.
         assert!(pick_media(&attached(), &["notes.md".into()]).is_err());
-        assert!(pick_media(&[], &[]).unwrap_err().to_string().contains("没有附过"));
+        assert!(
+            pick_media(&[], &[])
+                .unwrap_err()
+                .to_string()
+                .contains("没有附过")
+        );
     }
 
     #[test]
@@ -391,9 +580,16 @@ mod media_tests {
         let files: ThreadFiles = Arc::default();
         remember_files(&files, "t1", &["/x/a.png".into(), "/x/b.png".into()]);
         remember_files(&files, "t1", &[]);
-        assert_eq!(files.lock().unwrap()["t1"].len(), 2, "no new files: what was attached stays");
+        assert_eq!(
+            files.lock().unwrap()["t1"].len(),
+            2,
+            "no new files: what was attached stays"
+        );
         remember_files(&files, "t1", &["/x/c.mp4".into()]);
-        assert_eq!(files.lock().unwrap()["t1"], vec![("c.mp4".to_string(), PathBuf::from("/x/c.mp4"))]);
+        assert_eq!(
+            files.lock().unwrap()["t1"],
+            vec![("c.mp4".to_string(), PathBuf::from("/x/c.mp4"))]
+        );
         assert!(files.lock().unwrap().get("t2").is_none());
     }
 }
@@ -416,7 +612,23 @@ fn stop(h: &PhoneHost, args: &Value) -> Result<Value> {
 const ADB_OUT_MAX: usize = 12_000;
 
 /// Words that turn a `dumpsys <service>` into a change (`dumpsys battery set …`, `deviceidle force-idle`).
-const DUMPSYS_CHANGES: &[&str] = &["set", "reset", "unplug", "enable", "disable", "force-idle", "unforce", "step", "whitelist", "clear", "kill", "stop", "start", "add", "remove"];
+const DUMPSYS_CHANGES: &[&str] = &[
+    "set",
+    "reset",
+    "unplug",
+    "enable",
+    "disable",
+    "force-idle",
+    "unforce",
+    "step",
+    "whitelist",
+    "clear",
+    "kill",
+    "stop",
+    "start",
+    "add",
+    "remove",
+];
 
 /// The commands `adb_shell` runs: only ones that read. This is the check that makes the tool read-level, so
 /// it lets through what is listed and refuses everything else (no `;` `&` `|` `<` `>` `$` `` ` ``, no `\`, no brackets, no new lines).
@@ -426,12 +638,17 @@ pub fn adb_read_only(cmd: &str) -> Result<()> {
         bail!("command 不能为空");
     }
     if let Some(c) = cmd.chars().find(|c| ";&|<>$`\\()\n\r".contains(*c)) {
-        bail!("命令里不能有「{}」：一次只执行一条简单的只读命令，不能拼接、重定向或嵌套", c.escape_default());
+        bail!(
+            "命令里不能有「{}」：一次只执行一条简单的只读命令，不能拼接、重定向或嵌套",
+            c.escape_default()
+        );
     }
     let t: Vec<&str> = cmd.split_whitespace().collect();
     let ok = match t[0] {
         "getprop" => t.len() <= 2,
-        "settings" => matches!(t.get(1), Some(&"get") | Some(&"list")) && (3..=4).contains(&t.len()),
+        "settings" => {
+            matches!(t.get(1), Some(&"get") | Some(&"list")) && (3..=4).contains(&t.len())
+        }
         "wm" => matches!(t.as_slice(), ["wm", "size"] | ["wm", "density"]),
         "pm" => t.get(1) == Some(&"list"),
         "cmd" => t.get(1) == Some(&"package") && t.get(2) == Some(&"query-activities"),
@@ -439,28 +656,47 @@ pub fn adb_read_only(cmd: &str) -> Result<()> {
         _ => false,
     };
     if !ok {
-        bail!("adb_shell 只能执行这些只读命令：dumpsys <服务>、pm list …、settings get <表> <键>、getprop [键]、wm size、wm density、cmd package query-activities …。「{cmd}」不在里面");
+        bail!(
+            "adb_shell 只能执行这些只读命令：dumpsys <服务>、pm list …、settings get <表> <键>、getprop [键]、wm size、wm density、cmd package query-activities …。「{cmd}」不在里面"
+        );
     }
     Ok(())
 }
 
 /// A read-only question to a phone (`adb shell <command>`).
 async fn adb(h: &PhoneHost, args: &Value) -> Result<Value> {
-    let command = arg(args, "command").ok_or_else(|| anyhow!("command 不能为空：例如 dumpsys battery"))?;
+    let command =
+        arg(args, "command").ok_or_else(|| anyhow!("command 不能为空：例如 dumpsys battery"))?;
     adb_read_only(command)?;
     let p = pick_phone(&h.store, args)?;
     let phone = h.orch.phone_handle(&p.id)?;
-    let out = loop_device::adb::run_serial(phone.serial(), &["shell", command]).await.map_err(|e| anyhow!("在「{}」上执行失败：{e:#}", p.name))?;
+    let out = loop_device::adb::run_serial(phone.serial(), &["shell", command])
+        .await
+        .map_err(|e| anyhow!("在「{}」上执行失败：{e:#}", p.name))?;
     let total = out.chars().count();
     let text: String = out.chars().take(ADB_OUT_MAX).collect();
-    Ok(json!({ "phone": p.name, "output": text, "truncated": (total > ADB_OUT_MAX).then_some(format!("输出有 {total} 个字，只给了前 {ADB_OUT_MAX} 个：换个更具体的命令")) }))
+    Ok(
+        json!({ "phone": p.name, "output": text, "truncated": (total > ADB_OUT_MAX).then_some(format!("输出有 {total} 个字，只给了前 {ADB_OUT_MAX} 个：换个更具体的命令")) }),
+    )
 }
 
 #[test]
 fn chat_can_register_tasks_but_has_no_direct_ui_commands() {
     let mut names = TOOLS.to_vec();
     names.sort_unstable();
-    assert_eq!(names, ["forget_playbook", "phone_adb", "phone_push_media", "phone_screen", "phone_task", "phone_task_stop", "prepare_task", "publish_post"]);
+    assert_eq!(
+        names,
+        [
+            "forget_playbook",
+            "phone_adb",
+            "phone_push_media",
+            "phone_screen",
+            "phone_task",
+            "phone_task_stop",
+            "prepare_task",
+            "publish_post"
+        ]
+    );
 }
 
 #[cfg(test)]
@@ -469,7 +705,17 @@ mod adb_tests {
 
     #[test]
     fn reads_pass() {
-        for c in ["dumpsys battery", "dumpsys window displays", "pm list packages -3", "settings get secure android_id", "getprop", "getprop ro.build.version.release", "wm size", "wm density", "cmd package query-activities --brief -a android.intent.action.VIEW"] {
+        for c in [
+            "dumpsys battery",
+            "dumpsys window displays",
+            "pm list packages -3",
+            "settings get secure android_id",
+            "getprop",
+            "getprop ro.build.version.release",
+            "wm size",
+            "wm density",
+            "cmd package query-activities --brief -a android.intent.action.VIEW",
+        ] {
             assert!(adb_read_only(c).is_ok(), "{c}");
         }
     }
@@ -477,9 +723,28 @@ mod adb_tests {
     #[test]
     fn changes_and_chaining_are_refused() {
         for c in [
-            "", "rm -rf /sdcard", "pm uninstall com.x", "pm list packages; rm -rf /sdcard", "getprop && reboot", "dumpsys battery | cat", "dumpsys battery set level 5", "dumpsys deviceidle force-idle",
-            "settings put global x 1", "wm size 100x100", "wm size reset", "getprop $(reboot)", "getprop `reboot`", "dumpsys battery > /sdcard/x", "cmd package install x", "input tap 1 1", "dumpsys",
-            "getprop\nreboot", "cmd activity start x", "am start -n com.example/.MainActivity", "monkey -p com.example 1", "input swipe 0 0 10 10",
+            "",
+            "rm -rf /sdcard",
+            "pm uninstall com.x",
+            "pm list packages; rm -rf /sdcard",
+            "getprop && reboot",
+            "dumpsys battery | cat",
+            "dumpsys battery set level 5",
+            "dumpsys deviceidle force-idle",
+            "settings put global x 1",
+            "wm size 100x100",
+            "wm size reset",
+            "getprop $(reboot)",
+            "getprop `reboot`",
+            "dumpsys battery > /sdcard/x",
+            "cmd package install x",
+            "input tap 1 1",
+            "dumpsys",
+            "getprop\nreboot",
+            "cmd activity start x",
+            "am start -n com.example/.MainActivity",
+            "monkey -p com.example 1",
+            "input swipe 0 0 10 10",
         ] {
             assert!(adb_read_only(c).is_err(), "should refuse: {c:?}");
         }

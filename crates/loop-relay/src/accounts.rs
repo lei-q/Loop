@@ -17,7 +17,10 @@ pub const MIN_ACCOUNT_LEN: usize = 24;
 pub const MIN_TOKEN_LEN: usize = 32;
 
 fn digest(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub struct Accounts {
@@ -40,7 +43,12 @@ impl Accounts {
     }
 
     /// May this peer join `account`? A computer with an unknown account makes it.
-    pub fn authorize(&mut self, role: Role, account: &str, token: &str) -> Result<(), &'static str> {
+    pub fn authorize(
+        &mut self,
+        role: Role,
+        account: &str,
+        token: &str,
+    ) -> Result<(), &'static str> {
         match (role, self.hosts.get(account)) {
             (Role::Host, Some(known)) if *known == digest(token) => Ok(()),
             (Role::Host, Some(_)) => Err("bad token"),
@@ -67,7 +75,8 @@ impl Accounts {
     fn save(&self) {
         let Some(path) = &self.path else { return };
         let tmp = path.with_extension("tmp");
-        let written = std::fs::write(&tmp, serde_json::to_vec(&self.hosts).unwrap()).and_then(|_| std::fs::rename(&tmp, path));
+        let written = std::fs::write(&tmp, serde_json::to_vec(&self.hosts).unwrap())
+            .and_then(|_| std::fs::rename(&tmp, path));
         if let Err(e) = written {
             log::warn!("cannot save accounts to {}: {e}", path.display());
         }
@@ -85,25 +94,46 @@ mod tests {
     fn the_first_computer_to_show_up_owns_the_account() {
         let mut a = Accounts::load(None);
         assert_eq!(a.authorize(Role::Host, ACCT, TOKEN), Ok(()));
-        assert_eq!(a.authorize(Role::Host, ACCT, TOKEN), Ok(()), "it may come back");
-        assert_eq!(a.authorize(Role::Host, ACCT, "another-token-another-token-another"), Err("bad token"));
+        assert_eq!(
+            a.authorize(Role::Host, ACCT, TOKEN),
+            Ok(()),
+            "it may come back"
+        );
+        assert_eq!(
+            a.authorize(Role::Host, ACCT, "another-token-another-token-another"),
+            Err("bad token")
+        );
     }
 
     #[test]
     fn a_phone_needs_an_account_that_exists_and_no_token() {
         let mut a = Accounts::load(None);
-        assert_eq!(a.authorize(Role::Device, ACCT, ""), Err("unknown account"), "phones do not make accounts");
+        assert_eq!(
+            a.authorize(Role::Device, ACCT, ""),
+            Err("unknown account"),
+            "phones do not make accounts"
+        );
         a.authorize(Role::Host, ACCT, TOKEN).unwrap();
         assert_eq!(a.authorize(Role::Device, ACCT, ""), Ok(()));
-        assert_eq!(a.authorize(Role::Device, "acct-someone-else-0000000000", ""), Err("unknown account"));
+        assert_eq!(
+            a.authorize(Role::Device, "acct-someone-else-0000000000", ""),
+            Err("unknown account")
+        );
     }
 
     #[test]
     fn guessable_names_and_tokens_cannot_make_an_account() {
         let mut a = Accounts::load(None);
-        assert_eq!(a.authorize(Role::Host, "me", TOKEN), Err("account name too short"));
+        assert_eq!(
+            a.authorize(Role::Host, "me", TOKEN),
+            Err("account name too short")
+        );
         assert_eq!(a.authorize(Role::Host, ACCT, "t"), Err("token too short"));
-        assert_eq!(a.authorize(Role::Device, ACCT, ""), Err("unknown account"), "refused ones leave nothing behind");
+        assert_eq!(
+            a.authorize(Role::Device, ACCT, ""),
+            Err("unknown account"),
+            "refused ones leave nothing behind"
+        );
     }
 
     #[test]
@@ -112,10 +142,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("accounts.json");
-        Accounts::load(Some(file.clone())).authorize(Role::Host, ACCT, TOKEN).unwrap();
+        Accounts::load(Some(file.clone()))
+            .authorize(Role::Host, ACCT, TOKEN)
+            .unwrap();
         assert!(!std::fs::read_to_string(&file).unwrap().contains(TOKEN));
         let mut again = Accounts::load(Some(file.clone()));
-        assert_eq!(again.authorize(Role::Host, ACCT, "another-token-another-token-another"), Err("bad token"));
+        assert_eq!(
+            again.authorize(Role::Host, ACCT, "another-token-another-token-another"),
+            Err("bad token")
+        );
         assert_eq!(again.authorize(Role::Host, ACCT, TOKEN), Ok(()));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -36,10 +36,16 @@ impl Schedule {
             if period_ms <= 0 {
                 bail!("schedule period must be positive: {s:?}");
             }
-            return Ok(Schedule::Every { period_ms, jitter_ms });
+            return Ok(Schedule::Every {
+                period_ms,
+                jitter_ms,
+            });
         }
         if let Some(rest) = main.strip_prefix("at ") {
-            let mut minutes = rest.split(',').map(|t| parse_hhmm(t.trim())).collect::<Result<Vec<_>>>()?;
+            let mut minutes = rest
+                .split(',')
+                .map(|t| parse_hhmm(t.trim()))
+                .collect::<Result<Vec<_>>>()?;
             if minutes.is_empty() {
                 bail!("schedule needs at least one time: {s:?}");
             }
@@ -47,7 +53,9 @@ impl Schedule {
             minutes.dedup();
             return Ok(Schedule::At { minutes, jitter_ms });
         }
-        bail!("bad schedule {s:?} (use `manual`, `every 2h`, `at 07:30,19:30`, optionally `jitter 5m`)")
+        bail!(
+            "bad schedule {s:?} (use `manual`, `every 2h`, `at 07:30,19:30`, optionally `jitter 5m`)"
+        )
     }
 
     /// Next run time strictly after `now_ms`. `roll` in [0, 1) picks the jitter.
@@ -55,7 +63,10 @@ impl Schedule {
         let jitter = |j: i64| (roll.clamp(0.0, 0.999_999) * j as f64) as i64;
         match self {
             Schedule::Manual => None,
-            Schedule::Every { period_ms, jitter_ms } => Some(now_ms + period_ms + jitter(*jitter_ms)),
+            Schedule::Every {
+                period_ms,
+                jitter_ms,
+            } => Some(now_ms + period_ms + jitter(*jitter_ms)),
             Schedule::At { minutes, jitter_ms } => {
                 let off = tz_offset_min as i64 * MIN_MS;
                 let local = now_ms + off;
@@ -75,7 +86,9 @@ impl Schedule {
 }
 
 pub fn parse_hhmm(s: &str) -> Result<u32> {
-    let (h, m) = s.split_once(':').ok_or_else(|| anyhow::anyhow!("bad time {s:?} (want HH:MM)"))?;
+    let (h, m) = s
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("bad time {s:?} (want HH:MM)"))?;
     let (h, m): (u32, u32) = (h.trim().parse()?, m.trim().parse()?);
     if h > 23 || m > 59 {
         bail!("bad time {s:?}");
@@ -92,7 +105,11 @@ pub fn quiet_until(now_ms: i64, tz_offset_min: i32, from: u32, to: u32) -> Optio
     let off = tz_offset_min as i64 * MIN_MS;
     let local = now_ms + off;
     let m = (local.rem_euclid(DAY_MS) / MIN_MS) as u32;
-    let inside = if from < to { m >= from && m < to } else { m >= from || m < to };
+    let inside = if from < to {
+        m >= from && m < to
+    } else {
+        m >= from || m < to
+    };
     if !inside {
         return None;
     }
@@ -107,8 +124,8 @@ pub fn quiet_until(now_ms: i64, tz_offset_min: i32, from: u32, to: u32) -> Optio
 pub fn tz_offset_min(tz: &str) -> i32 {
     let t = tz.trim();
     let named = match t {
-        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Hong_Kong" | "Asia/Macau" | "Asia/Taipei" | "Asia/Singapore"
-        | "Asia/Kuala_Lumpur" | "Asia/Manila" | "PRC" => Some(480),
+        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Hong_Kong" | "Asia/Macau" | "Asia/Taipei"
+        | "Asia/Singapore" | "Asia/Kuala_Lumpur" | "Asia/Manila" | "PRC" => Some(480),
         "Asia/Tokyo" | "Asia/Seoul" => Some(540),
         "Asia/Bangkok" | "Asia/Jakarta" | "Asia/Ho_Chi_Minh" => Some(420),
         "Asia/Dubai" => Some(240),
@@ -155,9 +172,27 @@ mod tests {
     #[test]
     fn parses_schedules() {
         assert_eq!(Schedule::parse("manual").unwrap(), Schedule::Manual);
-        assert_eq!(Schedule::parse("every 2h").unwrap(), Schedule::Every { period_ms: 7_200_000, jitter_ms: 0 });
-        assert_eq!(Schedule::parse("every 30m jitter 5m").unwrap(), Schedule::Every { period_ms: 1_800_000, jitter_ms: 300_000 });
-        assert_eq!(Schedule::parse("at 19:30,07:30").unwrap(), Schedule::At { minutes: vec![450, 1170], jitter_ms: 0 });
+        assert_eq!(
+            Schedule::parse("every 2h").unwrap(),
+            Schedule::Every {
+                period_ms: 7_200_000,
+                jitter_ms: 0
+            }
+        );
+        assert_eq!(
+            Schedule::parse("every 30m jitter 5m").unwrap(),
+            Schedule::Every {
+                period_ms: 1_800_000,
+                jitter_ms: 300_000
+            }
+        );
+        assert_eq!(
+            Schedule::parse("at 19:30,07:30").unwrap(),
+            Schedule::At {
+                minutes: vec![450, 1170],
+                jitter_ms: 0
+            }
+        );
         assert!(Schedule::parse("at 25:00").is_err());
         assert!(Schedule::parse("sometimes").is_err());
     }

@@ -26,7 +26,11 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy { enabled: true, max_depth: DEFAULT_MAX_DEPTH, max_cost_cny: DEFAULT_MAX_COST_CNY }
+        Policy {
+            enabled: true,
+            max_depth: DEFAULT_MAX_DEPTH,
+            max_cost_cny: DEFAULT_MAX_COST_CNY,
+        }
     }
 }
 
@@ -35,11 +39,25 @@ impl Policy {
     /// out of range takes the default: a typo must not switch the limits off.
     pub fn from_settings(s: &Settings) -> Policy {
         let d = Policy::default();
-        let Some(w) = s.extra.get("chat").and_then(|c| c.get("autoWake")) else { return d };
+        let Some(w) = s.extra.get("chat").and_then(|c| c.get("autoWake")) else {
+            return d;
+        };
         Policy {
-            enabled: w.get("enabled").and_then(Value::as_bool).unwrap_or(d.enabled),
-            max_depth: w.get("maxDepth").and_then(Value::as_u64).filter(|n| (1..=10).contains(n)).map(|n| n as u32).unwrap_or(d.max_depth),
-            max_cost_cny: w.get("maxCostCny").and_then(Value::as_f64).filter(|c| *c > 0.0 && c.is_finite()).unwrap_or(d.max_cost_cny),
+            enabled: w
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.enabled),
+            max_depth: w
+                .get("maxDepth")
+                .and_then(Value::as_u64)
+                .filter(|n| (1..=10).contains(n))
+                .map(|n| n as u32)
+                .unwrap_or(d.max_depth),
+            max_cost_cny: w
+                .get("maxCostCny")
+                .and_then(Value::as_f64)
+                .filter(|c| *c > 0.0 && c.is_finite())
+                .unwrap_or(d.max_cost_cny),
         }
     }
 }
@@ -66,15 +84,21 @@ pub fn decide(p: &Policy, depth: u32, cost_cny: f64) -> Verdict {
     } else if cost_cny >= p.max_cost_cny {
         Verdict::Cost
     } else {
-        Verdict::Wake { last: depth + 1 >= p.max_depth }
+        Verdict::Wake {
+            last: depth + 1 >= p.max_depth,
+        }
     }
 }
 
 /// What to tell the user when the chain stops by itself (nothing when it was switched off).
 pub fn stopped_text(v: Verdict, depth: u32, cost_cny: f64) -> Option<String> {
     match v {
-        Verdict::Depth => Some(format!("我已经连续自己处理了 {depth} 轮（累计 ¥{cost_cny:.2}），先停在这里。要接着做，跟我说一声。")),
-        Verdict::Cost => Some(format!("这一串事已经花了 ¥{cost_cny:.2}，到上限了，先停在这里。要接着做，跟我说一声。")),
+        Verdict::Depth => Some(format!(
+            "我已经连续自己处理了 {depth} 轮（累计 ¥{cost_cny:.2}），先停在这里。要接着做，跟我说一声。"
+        )),
+        Verdict::Cost => Some(format!(
+            "这一串事已经花了 ¥{cost_cny:.2}，到上限了，先停在这里。要接着做，跟我说一声。"
+        )),
         _ => None,
     }
 }
@@ -83,25 +107,38 @@ pub fn stopped_text(v: Verdict, depth: u32, cost_cny: f64) -> Option<String> {
 pub fn state(store: &Store, thread_id: &str) -> Result<(u32, f64)> {
     Ok(store
         .conn()
-        .query_row("SELECT wake_depth, wake_cost FROM thread WHERE id=?1", params![thread_id], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, f64>(1)?)))
+        .query_row(
+            "SELECT wake_depth, wake_cost FROM thread WHERE id=?1",
+            params![thread_id],
+            |r| Ok((r.get::<_, u32>(0)?, r.get::<_, f64>(1)?)),
+        )
         .unwrap_or((0, 0.0)))
 }
 
 /// A turn was taken by itself: one more in the chain, and what it cost.
 pub fn bump(store: &Store, thread_id: &str, cost_cny: f64) -> Result<()> {
-    store.conn().execute("UPDATE thread SET wake_depth = wake_depth + 1, wake_cost = wake_cost + ?2 WHERE id=?1", params![thread_id, cost_cny])?;
+    store.conn().execute(
+        "UPDATE thread SET wake_depth = wake_depth + 1, wake_cost = wake_cost + ?2 WHERE id=?1",
+        params![thread_id, cost_cny],
+    )?;
     Ok(())
 }
 
 /// Money spent in the chain that was not a turn (a phone task).
 pub fn add_cost(store: &Store, thread_id: &str, cost_cny: f64) -> Result<()> {
-    store.conn().execute("UPDATE thread SET wake_cost = wake_cost + ?2 WHERE id=?1", params![thread_id, cost_cny])?;
+    store.conn().execute(
+        "UPDATE thread SET wake_cost = wake_cost + ?2 WHERE id=?1",
+        params![thread_id, cost_cny],
+    )?;
     Ok(())
 }
 
 /// The user spoke: the chain starts over.
 pub fn reset(store: &Store, thread_id: &str) -> Result<()> {
-    store.conn().execute("UPDATE thread SET wake_depth = 0, wake_cost = 0 WHERE id=?1", params![thread_id])?;
+    store.conn().execute(
+        "UPDATE thread SET wake_depth = 0, wake_cost = 0 WHERE id=?1",
+        params![thread_id],
+    )?;
     Ok(())
 }
 
@@ -156,7 +193,12 @@ pub struct Queue(std::sync::Mutex<std::collections::HashMap<String, Vec<Ended>>>
 
 impl Queue {
     pub fn push(&self, tid: &str, ended: Ended) {
-        self.0.lock().unwrap().entry(tid.to_string()).or_default().push(ended);
+        self.0
+            .lock()
+            .unwrap()
+            .entry(tid.to_string())
+            .or_default()
+            .push(ended);
     }
 
     /// Everything waiting in the thread, emptied.
@@ -174,12 +216,24 @@ impl Queue {
 }
 
 fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
 }
 
 /// What the 对话 is told when a task it started ends (data for the model, not words of the user).
 pub fn note(e: &PhoneTask) -> Value {
-    let steps: Vec<&String> = e.steps.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
+    let steps: Vec<&String> = e
+        .steps
+        .iter()
+        .rev()
+        .take(12)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     json!({
         "errandId": e.id,
         "status": e.status,
@@ -215,7 +269,9 @@ pub fn run_end(store: &Store, run_id: &str) -> Result<Option<RunEnd>> {
             |x| Ok((x.get::<_, Option<String>>(0)?, x.get::<_, String>(1)?, x.get::<_, String>(2)?, x.get::<_, Option<String>>(3)?, x.get::<_, String>(4)?, x.get::<_, String>(5)?, x.get::<_, f64>(6)?)),
         )
         .optional()?;
-    let Some((Some(thread_id), skill_id, status, error, phone_id, phone, cost_cny)) = row else { return Ok(None) };
+    let Some((Some(thread_id), skill_id, status, error, phone_id, phone, cost_cny)) = row else {
+        return Ok(None);
+    };
     if status != "done" && status != "failed" {
         return Ok(None);
     }
@@ -232,7 +288,11 @@ pub fn run_end(store: &Store, run_id: &str) -> Result<Option<RunEnd>> {
         "toldUser": told.map(|t| clip(&t, 2000)),
         "error": error,
     });
-    Ok(Some(RunEnd { thread_id, cost_cny, note }))
+    Ok(Some(RunEnd {
+        thread_id,
+        cost_cny,
+        note,
+    }))
 }
 
 #[cfg(test)]
@@ -241,7 +301,8 @@ mod tests {
 
     fn settings(autowake: Value) -> Settings {
         let mut s = Settings::default();
-        s.extra.insert("chat".into(), json!({ "autoWake": autowake }));
+        s.extra
+            .insert("chat".into(), json!({ "autoWake": autowake }));
         s
     }
 
@@ -253,19 +314,49 @@ mod tests {
         assert_eq!(decide(&p, 2, 0.5), Verdict::Wake { last: true });
         assert_eq!(decide(&p, 3, 0.5), Verdict::Depth);
         assert_eq!(decide(&p, 1, 2.0), Verdict::Cost);
-        assert_eq!(decide(&Policy { enabled: false, ..p.clone() }, 0, 0.0), Verdict::Off);
+        assert_eq!(
+            decide(
+                &Policy {
+                    enabled: false,
+                    ..p.clone()
+                },
+                0,
+                0.0
+            ),
+            Verdict::Off
+        );
         // A limit of one turn: the only turn is the last.
-        assert_eq!(decide(&Policy { max_depth: 1, ..p }, 0, 0.0), Verdict::Wake { last: true });
+        assert_eq!(
+            decide(&Policy { max_depth: 1, ..p }, 0, 0.0),
+            Verdict::Wake { last: true }
+        );
     }
 
     #[test]
     fn a_setting_out_of_range_does_not_switch_the_limits_off() {
-        assert_eq!(Policy::from_settings(&Settings::default()), Policy::default());
-        let p = Policy::from_settings(&settings(json!({ "maxDepth": 0, "maxCostCny": -1, "enabled": "yes" })));
+        assert_eq!(
+            Policy::from_settings(&Settings::default()),
+            Policy::default()
+        );
+        let p = Policy::from_settings(&settings(
+            json!({ "maxDepth": 0, "maxCostCny": -1, "enabled": "yes" }),
+        ));
         assert_eq!(p, Policy::default());
-        let p = Policy::from_settings(&settings(json!({ "maxDepth": 5, "maxCostCny": 0.5, "enabled": false })));
-        assert_eq!(p, Policy { enabled: false, max_depth: 5, max_cost_cny: 0.5 });
-        assert_eq!(Policy::from_settings(&settings(json!({ "maxDepth": 99 }))).max_depth, DEFAULT_MAX_DEPTH);
+        let p = Policy::from_settings(&settings(
+            json!({ "maxDepth": 5, "maxCostCny": 0.5, "enabled": false }),
+        ));
+        assert_eq!(
+            p,
+            Policy {
+                enabled: false,
+                max_depth: 5,
+                max_cost_cny: 0.5
+            }
+        );
+        assert_eq!(
+            Policy::from_settings(&settings(json!({ "maxDepth": 99 }))).max_depth,
+            DEFAULT_MAX_DEPTH
+        );
     }
 
     #[test]
@@ -287,8 +378,16 @@ mod tests {
 
     #[test]
     fn what_the_chain_says_when_it_stops() {
-        assert!(stopped_text(Verdict::Depth, 3, 0.4).unwrap().contains("3 轮"));
-        assert!(stopped_text(Verdict::Cost, 1, 2.1).unwrap().contains("¥2.10"));
+        assert!(
+            stopped_text(Verdict::Depth, 3, 0.4)
+                .unwrap()
+                .contains("3 轮")
+        );
+        assert!(
+            stopped_text(Verdict::Cost, 1, 2.1)
+                .unwrap()
+                .contains("¥2.10")
+        );
         assert_eq!(stopped_text(Verdict::Off, 0, 0.0), None);
         assert_eq!(stopped_text(Verdict::Wake { last: false }, 0, 0.0), None);
     }
@@ -330,7 +429,11 @@ mod turn_tests {
 
     #[test]
     fn tasks_and_runs_that_ended_meanwhile_are_woken_for_together_in_the_order_they_ended() {
-        let (e1, e2, r1) = (Ended::PhoneTask("e1".into()), Ended::PhoneTask("e2".into()), Ended::Run("r1".into()));
+        let (e1, e2, r1) = (
+            Ended::PhoneTask("e1".into()),
+            Ended::PhoneTask("e2".into()),
+            Ended::Run("r1".into()),
+        );
         let q = Queue::default();
         q.push("a", e1.clone());
         q.push("a", r1.clone());
@@ -365,16 +468,37 @@ mod turn_tests {
     fn a_skill_run_that_ended_carries_what_the_user_was_told() {
         let (s, t) = run_env();
         insert_run(&s, "run1", "done", Some(&t));
-        crate::chat::add_message(&s, &t, "loop", "「搜一下」跑完了：每一步都执行完了，但这条流程没有读取任何结果", &json!({ "kind": "skill_run", "runId": "run1" })).unwrap();
+        crate::chat::add_message(
+            &s,
+            &t,
+            "loop",
+            "「搜一下」跑完了：每一步都执行完了，但这条流程没有读取任何结果",
+            &json!({ "kind": "skill_run", "runId": "run1" }),
+        )
+        .unwrap();
         // Another run's message in the same thread is not this one's.
-        crate::chat::add_message(&s, &t, "loop", "别的运行说的话", &json!({ "kind": "skill_run", "runId": "run0" })).unwrap();
+        crate::chat::add_message(
+            &s,
+            &t,
+            "loop",
+            "别的运行说的话",
+            &json!({ "kind": "skill_run", "runId": "run0" }),
+        )
+        .unwrap();
         let end = run_end(&s, "run1").unwrap().unwrap();
         assert_eq!(end.thread_id, t);
         assert!((end.cost_cny - 0.02).abs() < 1e-9);
         assert_eq!(end.note["kind"], "skill_run");
         assert_eq!(end.note["status"], "done");
         assert_eq!(end.note["phoneId"], "B");
-        assert!(end.note["toldUser"].as_str().unwrap().contains("没有读取任何结果"), "{}", end.note);
+        assert!(
+            end.note["toldUser"]
+                .as_str()
+                .unwrap()
+                .contains("没有读取任何结果"),
+            "{}",
+            end.note
+        );
     }
 
     #[test]
@@ -382,8 +506,14 @@ mod turn_tests {
         let (s, t) = run_env();
         insert_run(&s, "bad", "failed", Some(&t));
         let end = run_end(&s, "bad").unwrap().unwrap();
-        assert_eq!((end.note["status"].as_str(), end.note["error"].as_str()), (Some("failed"), Some("steps[2]: 没找到搜索框")));
-        assert!(end.note["toldUser"].is_null(), "nothing was said in the thread");
+        assert_eq!(
+            (end.note["status"].as_str(), end.note["error"].as_str()),
+            (Some("failed"), Some("steps[2]: 没找到搜索框"))
+        );
+        assert!(
+            end.note["toldUser"].is_null(),
+            "nothing was said in the thread"
+        );
         // Scheduled work has no thread; a run that is going, or that does not exist, is not over.
         insert_run(&s, "sched", "done", None);
         insert_run(&s, "going", "running", Some(&t));

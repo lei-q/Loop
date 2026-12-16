@@ -84,26 +84,44 @@ pub fn create(store: &Store, account_id: &str, media: &[String], brief: &str) ->
 
 fn is_video(p: &str) -> bool {
     let l = p.to_lowercase();
-    [".mp4", ".mov", ".m4v", ".3gp", ".webm"].iter().any(|e| l.ends_with(e))
+    [".mp4", ".mov", ".m4v", ".3gp", ".webm"]
+        .iter()
+        .any(|e| l.ends_with(e))
 }
 
 /// Put the model's caption up for confirmation (a `caption` draft in the confirm stream).
 pub fn propose_caption(store: &Store, content_id: &str, title: &str, body: &str) -> Result<String> {
     let c = get(store, content_id)?;
-    ensure!(c.status == "draft", "content {content_id} is {}, not draft", c.status);
+    ensure!(
+        c.status == "draft",
+        "content {content_id} is {}, not draft",
+        c.status
+    );
     let title: String = title.trim().chars().take(20).collect();
-    store.conn().execute("UPDATE content SET title=?2, body=?3 WHERE id=?1", params![content_id, title, body.trim()])?;
+    store.conn().execute(
+        "UPDATE content SET title=?2, body=?3 WHERE id=?1",
+        params![content_id, title, body.trim()],
+    )?;
     let id = new_id("dr");
     store.conn().execute(
         "INSERT INTO draft(id, account_id, kind, context, text) VALUES (?1, ?2, 'caption', ?3, ?4)",
-        params![id, c.account_id, json!({ "content_id": content_id, "title": title, "brief": c.brief }).to_string(), body.trim()],
+        params![
+            id,
+            c.account_id,
+            json!({ "content_id": content_id, "title": title, "brief": c.brief }).to_string(),
+            body.trim()
+        ],
     )?;
     Ok(id)
 }
 
 /// The phone an account lives on, with its time zone offset.
 fn phone_of(store: &Store, account_id: &str) -> Result<String> {
-    Ok(store.conn().query_row("SELECT phone_id FROM account WHERE id=?1", params![account_id], |r| r.get(0))?)
+    Ok(store.conn().query_row(
+        "SELECT phone_id FROM account WHERE id=?1",
+        params![account_id],
+        |r| r.get(0),
+    )?)
 }
 
 /// Earliest slot ≥ `want` that keeps MIN_GAP from every other scheduled / published post on
@@ -115,7 +133,8 @@ pub fn slot(store: &Store, phone_id: &str, want: i64, exclude: &str) -> Result<i
             "SELECT coalesce(ct.published_at, ct.planned_at) FROM content ct JOIN account a ON a.id = ct.account_id
              WHERE a.phone_id = ?1 AND ct.id != ?2 AND ct.status IN ('scheduled','published') AND coalesce(ct.published_at, ct.planned_at) IS NOT NULL",
         )?;
-        st.query_map(params![phone_id, exclude], |r| r.get(0))?.collect::<Result<_, _>>()?
+        st.query_map(params![phone_id, exclude], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
     };
     let mut t = want;
     // Move forward past any post within the gap; repeat until clear.
@@ -141,7 +160,13 @@ pub struct Scheduled {
 
 /// Confirm the caption (optionally edited) and schedule the post. `body_edit` / `title_edit`
 /// replace the model's text; the difference is kept as an example like for replies.
-pub fn confirm(store: &Store, draft_id: &str, title_edit: Option<&str>, body_edit: Option<&str>, want_at: Option<i64>) -> Result<Scheduled> {
+pub fn confirm(
+    store: &Store,
+    draft_id: &str,
+    title_edit: Option<&str>,
+    body_edit: Option<&str>,
+    want_at: Option<i64>,
+) -> Result<Scheduled> {
     let (account_id, context, text): (String, String, String) = store
         .conn()
         .query_row(
@@ -152,9 +177,20 @@ pub fn confirm(store: &Store, draft_id: &str, title_edit: Option<&str>, body_edi
         .optional()?
         .with_context(|| format!("caption draft {draft_id} not found or already handled"))?;
     let ctx: Value = serde_json::from_str(&context)?;
-    let content_id = ctx["content_id"].as_str().context("draft without content_id")?.to_string();
-    let title = title_edit.map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| ctx["title"].as_str().unwrap_or_default().to_string());
-    let body = body_edit.map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or(text.clone());
+    let content_id = ctx["content_id"]
+        .as_str()
+        .context("draft without content_id")?
+        .to_string();
+    let title = title_edit
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| ctx["title"].as_str().unwrap_or_default().to_string());
+    let body = body_edit
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .unwrap_or(text.clone());
     ensure!(title.chars().count() <= 20, "标题最多 20 个字");
     ensure!(body.chars().count() <= 1000, "正文最多 1000 个字");
     let changed = body != text || title != ctx["title"].as_str().unwrap_or_default();
@@ -164,7 +200,14 @@ pub fn confirm(store: &Store, draft_id: &str, title_edit: Option<&str>, body_edi
     )?;
     if changed {
         let ex = json!({ "comment": format!("（文案）{}", ctx["brief"].as_str().unwrap_or_default()), "draft": text, "finalText": body });
-        crate::memory::add(store, &account_id, "example", "you", &format!("文案：{title}"), ex)?;
+        crate::memory::add(
+            store,
+            &account_id,
+            "example",
+            "you",
+            &format!("文案：{title}"),
+            ex,
+        )?;
     }
     let phone = phone_of(store, &account_id)?;
     let want = want_at.unwrap_or_else(now_ms);
@@ -196,10 +239,22 @@ pub fn confirm(store: &Store, draft_id: &str, title_edit: Option<&str>, body_edi
     } else {
         None
     };
-    Ok(Scheduled { content_id, planned_at: at, slipped_ms: slipped, run_id, notice })
+    Ok(Scheduled {
+        content_id,
+        planned_at: at,
+        slipped_ms: slipped,
+        run_id,
+        notice,
+    })
 }
 
-fn queue_publish(store: &Store, content_id: &str, account_id: &str, phone_id: &str, at: i64) -> Result<String> {
+fn queue_publish(
+    store: &Store,
+    content_id: &str,
+    account_id: &str,
+    phone_id: &str,
+    at: i64,
+) -> Result<String> {
     let c = get(store, content_id)?;
     let id = new_id("run");
     // The publish run reads its post from the checkpoint (like a confirmed reply).
@@ -211,17 +266,27 @@ fn queue_publish(store: &Store, content_id: &str, account_id: &str, phone_id: &s
          VALUES (?1, ?2, ?3, 'xhs.publish', 0, ?4, 'queued', ?5, ?6)",
         params![id, account_id, phone_id, PRIO_PUBLISH, at, send.to_string()],
     )?;
-    store.conn().execute("UPDATE content SET run_id=?2 WHERE id=?1", params![content_id, id])?;
+    store.conn().execute(
+        "UPDATE content SET run_id=?2 WHERE id=?1",
+        params![content_id, id],
+    )?;
     Ok(id)
 }
 
 /// Device paths after pushing media (set by whoever pushes; see `loopd`).
 pub fn set_device_media(store: &Store, content_id: &str, paths: &[String]) -> Result<()> {
-    store.conn().execute("UPDATE content SET device_media=?2 WHERE id=?1", params![content_id, serde_json::to_string(paths)?])?;
+    store.conn().execute(
+        "UPDATE content SET device_media=?2 WHERE id=?1",
+        params![content_id, serde_json::to_string(paths)?],
+    )?;
     // Keep the queued run's copy in sync.
     // Bind first: a `store.conn()` guard inside an `if let` scrutinee lives until the end of the
     // block, and the inner `store.conn()` would wait on it forever.
-    let run: Option<String> = store.conn().query_row("SELECT run_id FROM content WHERE id=?1", params![content_id], |r| r.get(0))?;
+    let run: Option<String> = store.conn().query_row(
+        "SELECT run_id FROM content WHERE id=?1",
+        params![content_id],
+        |r| r.get(0),
+    )?;
     if let Some(run) = run {
         store.conn().execute(
             "UPDATE run SET checkpoint = json_set(checkpoint, '$.send.content.device_media', json(?2)) WHERE id=?1 AND status IN ('queued','yielded')",
@@ -243,7 +308,14 @@ pub fn published(store: &Store, content_id: &str) -> Result<()> {
         params![content_id, now, now + WATCH_MS],
     )?;
     // Watch: read stats every 10 minutes for 2 hours (a dedicated job, removed afterwards).
-    let job = crate::orchestrator::ensure_job(store, &c.account_id, "xhs.read_stats", WATCH_EVERY, crate::orchestrator::PRIO_READ - 5, crate::policy::Trust::Auto);
+    let job = crate::orchestrator::ensure_job(
+        store,
+        &c.account_id,
+        "xhs.read_stats",
+        WATCH_EVERY,
+        crate::orchestrator::PRIO_READ - 5,
+        crate::policy::Trust::Auto,
+    );
     match job {
         Ok(_) => {}
         Err(e) => log::warn!("could not start the after-publish watch: {e:#}"),
@@ -264,36 +336,68 @@ pub fn check_hot(store: &Store, account_id: &str) -> Result<Option<f64>> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((content_id, title, published_at, until)) = watching else { return Ok(None) };
+    let Some((content_id, title, published_at, until)) = watching else {
+        return Ok(None);
+    };
     if now > until {
-        store.conn().execute("UPDATE content SET watch_until=NULL WHERE id=?1", params![content_id])?;
+        store.conn().execute(
+            "UPDATE content SET watch_until=NULL WHERE id=?1",
+            params![content_id],
+        )?;
         // Back to the normal schedule.
         store.conn().execute(
             "UPDATE job SET schedule='at 07:30,19:30 jitter 10m', priority=?2, next_at=NULL WHERE account_id=?1 AND skill_id='xhs.read_stats' AND schedule=?3",
             params![account_id, crate::orchestrator::PRIO_READ, WATCH_EVERY],
         )?;
-        let st: String = store.conn().query_row("SELECT status FROM account WHERE id=?1", params![account_id], |r| r.get(0))?;
+        let st: String = store.conn().query_row(
+            "SELECT status FROM account WHERE id=?1",
+            params![account_id],
+            |r| r.get(0),
+        )?;
         if st == "hot" {
-            store.conn().execute("UPDATE account SET status='ok', status_note='' WHERE id=?1", params![account_id])?;
+            store.conn().execute(
+                "UPDATE account SET status='ok', status_note='' WHERE id=?1",
+                params![account_id],
+            )?;
             set_reply_pace(store, account_id, false)?;
         }
         return Ok(None);
     }
-    let Some(snap) = crate::stats::latest(store, account_id)? else { return Ok(None) };
-    let Some(post) = snap.posts.iter().find(|p| p.title.trim() == title.trim()) else { return Ok(None) };
-    let Some(e) = post.engagement() else { return Ok(None) };
-    let others: Vec<i64> = snap.posts.iter().filter(|p| p.title.trim() != title.trim()).filter_map(|p| p.engagement()).collect();
-    let Some(base) = crate::stats::median(others) else { return Ok(None) };
+    let Some(snap) = crate::stats::latest(store, account_id)? else {
+        return Ok(None);
+    };
+    let Some(post) = snap.posts.iter().find(|p| p.title.trim() == title.trim()) else {
+        return Ok(None);
+    };
+    let Some(e) = post.engagement() else {
+        return Ok(None);
+    };
+    let others: Vec<i64> = snap
+        .posts
+        .iter()
+        .filter(|p| p.title.trim() != title.trim())
+        .filter_map(|p| p.engagement())
+        .collect();
+    let Some(base) = crate::stats::median(others) else {
+        return Ok(None);
+    };
     // Pace: engagement per hour so far vs. the usual post's total spread over its first day.
     let hours = ((now - published_at) as f64 / 3_600_000.0).max(0.25);
     let usual_per_hour = (base / 24.0).max(1.0 / 24.0);
     let ratio = (e as f64 / hours) / usual_per_hour;
     if ratio >= HOT_RATIO {
-        let st: String = store.conn().query_row("SELECT status FROM account WHERE id=?1", params![account_id], |r| r.get(0))?;
+        let st: String = store.conn().query_row(
+            "SELECT status FROM account WHERE id=?1",
+            params![account_id],
+            |r| r.get(0),
+        )?;
         if st != "hot" {
             store.conn().execute(
                 "UPDATE account SET status='hot', status_note=?2 WHERE id=?1",
-                params![account_id, format!("「{title}」互动是平时的 {:.1} 倍 · 接管中", ratio)],
+                params![
+                    account_id,
+                    format!("「{title}」互动是平时的 {:.1} 倍 · 接管中", ratio)
+                ],
             )?;
             set_reply_pace(store, account_id, true)?;
         }
@@ -303,7 +407,11 @@ pub fn check_hot(store: &Store, account_id: &str) -> Result<Option<f64>> {
 
 /// 爆了: replies every 10 minutes, ahead of reads; otherwise every 2 hours.
 fn set_reply_pace(store: &Store, account_id: &str, hot: bool) -> Result<()> {
-    let (sched, prio) = if hot { ("every 10m", crate::orchestrator::PRIO_REPLY - 5) } else { ("every 2h", crate::orchestrator::PRIO_REPLY) };
+    let (sched, prio) = if hot {
+        ("every 10m", crate::orchestrator::PRIO_REPLY - 5)
+    } else {
+        ("every 2h", crate::orchestrator::PRIO_REPLY)
+    };
     store.conn().execute(
         "UPDATE job SET schedule=?2, priority=?3, next_at=CASE WHEN ?4 THEN ?5 ELSE NULL END WHERE account_id=?1 AND skill_id LIKE '%reply_comments'",
         params![account_id, sched, prio, hot, now_ms()],
@@ -315,7 +423,8 @@ pub fn list(store: &Store, account_id: Option<&str>) -> Result<Vec<Content>> {
     let ids: Vec<String> = {
         let c = store.conn();
         let mut st = c.prepare("SELECT id FROM content WHERE (?1 IS NULL OR account_id=?1) ORDER BY coalesce(planned_at, created_at)")?;
-        st.query_map(params![account_id], |r| r.get(0))?.collect::<Result<_, _>>()?
+        st.query_map(params![account_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
     };
     ids.iter().map(|i| get(store, i)).collect()
 }
@@ -325,7 +434,10 @@ pub fn cancel(store: &Store, content_id: &str) -> Result<()> {
     if c.status == "published" {
         bail!("已经发布，不能取消（请在小红书里删除）");
     }
-    store.conn().execute("UPDATE content SET status='draft', planned_at=NULL WHERE id=?1", params![content_id])?;
+    store.conn().execute(
+        "UPDATE content SET status='draft', planned_at=NULL WHERE id=?1",
+        params![content_id],
+    )?;
     store.conn().execute("UPDATE run SET status='cancelled' WHERE id=(SELECT run_id FROM content WHERE id=?1) AND status IN ('queued','yielded')", params![content_id])?;
     Ok(())
 }
@@ -340,15 +452,33 @@ pub struct ChatPost {
 /// A post the 对话 wrote itself: the title and body are the model's, the media what the user attached. It waits as a
 /// caption draft for the user's yes (`confirm`, from the 「今天」 page, or from the 对话 when the user's own words asked to
 /// publish). The limits are checked before anything is stored.
-pub fn post_from_chat(store: &Store, account_id: &str, media: &[String], brief: &str, title: &str, body: &str) -> Result<ChatPost> {
+pub fn post_from_chat(
+    store: &Store,
+    account_id: &str,
+    media: &[String],
+    brief: &str,
+    title: &str,
+    body: &str,
+) -> Result<ChatPost> {
     let (title, body) = (title.trim(), body.trim());
     ensure!(!title.is_empty(), "标题不能为空");
-    ensure!(title.chars().count() <= 20, "标题最多 20 个字（现在 {} 个）", title.chars().count());
+    ensure!(
+        title.chars().count() <= 20,
+        "标题最多 20 个字（现在 {} 个）",
+        title.chars().count()
+    );
     ensure!(!body.is_empty(), "正文不能为空");
-    ensure!(body.chars().count() <= 1000, "正文最多 1000 个字（现在 {} 个）", body.chars().count());
+    ensure!(
+        body.chars().count() <= 1000,
+        "正文最多 1000 个字（现在 {} 个）",
+        body.chars().count()
+    );
     let content_id = create(store, account_id, media, brief)?;
     let draft_id = propose_caption(store, &content_id, title, body)?;
-    Ok(ChatPost { content_id, draft_id })
+    Ok(ChatPost {
+        content_id,
+        draft_id,
+    })
 }
 
 #[cfg(test)]

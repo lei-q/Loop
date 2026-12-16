@@ -59,10 +59,18 @@ struct Effective {
 
 /// The first non-blank of: the environment, what was saved, what the installer brought.
 fn pick(env: Option<String>, saved: &Option<String>, built_in: Option<&str>) -> Option<String> {
-    [env, saved.clone(), built_in.map(String::from)].into_iter().flatten().map(|s| String::from(s.trim())).find(|s| !s.is_empty())
+    [env, saved.clone(), built_in.map(String::from)]
+        .into_iter()
+        .flatten()
+        .map(|s| String::from(s.trim()))
+        .find(|s| !s.is_empty())
 }
 
-fn effective(get: &impl Fn(&str) -> Option<String>, saved: &Saved, default_url: Option<&str>) -> Effective {
+fn effective(
+    get: &impl Fn(&str) -> Option<String>,
+    saved: &Saved,
+    default_url: Option<&str>,
+) -> Effective {
     Effective {
         url: pick(get("LOOP_RELAY_URL"), &saved.url, default_url),
         token: pick(get("LOOP_RELAY_TOKEN"), &saved.token, None),
@@ -72,16 +80,36 @@ fn effective(get: &impl Fn(&str) -> Option<String>, saved: &Saved, default_url: 
 
 impl Config {
     /// `None` = not configured (no address) or incomplete (no token / account).
-    fn resolve(get: impl Fn(&str) -> Option<String>, saved: &Saved, default_url: Option<&str>) -> Option<Config> {
+    fn resolve(
+        get: impl Fn(&str) -> Option<String>,
+        saved: &Saved,
+        default_url: Option<&str>,
+    ) -> Option<Config> {
         let e = effective(&get, saved, default_url);
         let url = e.url?;
         let (Some(token), Some(account)) = (e.token, e.account) else {
-            log::warn!("relay: {url} is set but there is no token / account for it: not connecting");
+            log::warn!(
+                "relay: {url} is set but there is no token / account for it: not connecting"
+            );
             return None;
         };
-        let host_id = get("LOOP_RELAY_HOST_ID").unwrap_or_else(|| format!("host-{}", get("HOSTNAME").or_else(|| get("COMPUTERNAME")).or_else(|| get("HOST")).unwrap_or_else(|| "computer".into())));
+        let host_id = get("LOOP_RELAY_HOST_ID").unwrap_or_else(|| {
+            format!(
+                "host-{}",
+                get("HOSTNAME")
+                    .or_else(|| get("COMPUTERNAME"))
+                    .or_else(|| get("HOST"))
+                    .unwrap_or_else(|| "computer".into())
+            )
+        });
         let name = get("LOOP_RELAY_NAME").unwrap_or_else(|| "电脑".into());
-        Some(Config { url, token, account, host_id, name })
+        Some(Config {
+            url,
+            token,
+            account,
+            host_id,
+            name,
+        })
     }
 }
 
@@ -98,7 +126,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         #[cfg(unix)]
         let mut f = {
             use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?
         };
         #[cfg(not(unix))]
         let mut f = std::fs::File::create(&tmp)?;
@@ -109,18 +142,26 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// This computer's key: made once, kept.
 fn load_or_create_keys(path: &Path) -> KeyPair {
-    if let Some(k) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<KeyPair>(&b).ok()) {
+    if let Some(k) = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<KeyPair>(&b).ok())
+    {
         return k;
     }
     let k = KeyPair::generate();
     if let Err(e) = write_private(path, &serde_json::to_vec(&k).unwrap()) {
-        log::warn!("relay: cannot save this computer's key ({e}); phones will have to pair again after a restart");
+        log::warn!(
+            "relay: cannot save this computer's key ({e}); phones will have to pair again after a restart"
+        );
     }
     k
 }
 
 fn load_registry(path: &Path) -> Registry {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn save_registry(path: &Path, r: &Registry) {
@@ -130,11 +171,15 @@ fn save_registry(path: &Path, r: &Registry) {
 }
 
 fn load_saved(path: &Path) -> Saved {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn save_saved(path: &Path, s: &Saved) -> Result<(), String> {
-    write_private(path, &serde_json::to_vec_pretty(s).unwrap()).map_err(|e| format!("存不下中继设置：{e}"))
+    write_private(path, &serde_json::to_vec_pretty(s).unwrap())
+        .map_err(|e| format!("存不下中继设置：{e}"))
 }
 
 /// The account name for this computer and its phones: 128 random bits, made once. A relay without a
@@ -146,7 +191,9 @@ fn new_account() -> String {
 /// This computer's relay token. The relay remembers it the first time it sees the account and from
 /// then on only this computer can speak for it.
 fn new_token() -> String {
-    (0..24).map(|_| format!("{:02x}", rand::random::<u8>())).collect()
+    (0..24)
+        .map(|_| format!("{:02x}", rand::random::<u8>()))
+        .collect()
 }
 
 fn now() -> i64 {
@@ -178,7 +225,10 @@ fn current() -> Option<Arc<RelayHandle>> {
 
 /// Stay awake exactly while a paired phone could need this computer.
 fn refresh_keep_awake(d: &HostDriver) {
-    crate::keep_awake::set(crate::keep_awake::wanted(true, d.host.registry().devices.len()));
+    crate::keep_awake::set(crate::keep_awake::wanted(
+        true,
+        d.host.registry().devices.len(),
+    ));
 }
 
 #[derive(serde::Serialize)]
@@ -194,10 +244,19 @@ pub struct MobileStatus {
 
 pub fn status() -> MobileStatus {
     let (configured, online, devices) = match current() {
-        Some(h) => (true, h.online.load(Ordering::SeqCst), h.driver.lock().unwrap().host.registry().devices.len()),
+        Some(h) => (
+            true,
+            h.online.load(Ordering::SeqCst),
+            h.driver.lock().unwrap().host.registry().devices.len(),
+        ),
         None => (false, false, 0),
     };
-    MobileStatus { configured, online, devices, keep_awake: crate::keep_awake::state() }
+    MobileStatus {
+        configured,
+        online,
+        devices,
+        keep_awake: crate::keep_awake::state(),
+    }
 }
 
 fn handle() -> Result<Arc<RelayHandle>, String> {
@@ -205,7 +264,10 @@ fn handle() -> Result<Arc<RelayHandle>, String> {
 }
 
 fn dir() -> PathBuf {
-    loop_core::settings::path().parent().map(Path::to_path_buf).unwrap_or_default()
+    loop_core::settings::path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 
 fn saved_path() -> PathBuf {
@@ -224,12 +286,23 @@ pub struct RelayView {
 }
 
 fn from_env_set() -> bool {
-    ["LOOP_RELAY_URL", "LOOP_RELAY_TOKEN", "LOOP_RELAY_ACCOUNT"].iter().any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
+    ["LOOP_RELAY_URL", "LOOP_RELAY_TOKEN", "LOOP_RELAY_ACCOUNT"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
 }
 
 pub fn relay_view() -> RelayView {
-    let e = effective(&|k| std::env::var(k).ok(), &load_saved(&saved_path()), DEFAULT_URL);
-    RelayView { url: e.url.unwrap_or_default(), token: e.token.unwrap_or_default(), account: e.account.unwrap_or_default(), from_env: from_env_set() }
+    let e = effective(
+        &|k| std::env::var(k).ok(),
+        &load_saved(&saved_path()),
+        DEFAULT_URL,
+    );
+    RelayView {
+        url: e.url.unwrap_or_default(),
+        token: e.token.unwrap_or_default(),
+        account: e.account.unwrap_or_default(),
+        from_env: from_env_set(),
+    }
 }
 
 fn non_blank(s: &str) -> Option<String> {
@@ -249,12 +322,21 @@ pub fn relay_save(state: AppState, url: &str, token: &str, account: &str) -> Res
         }
     }
     for (what, v) in [("中继地址", &url), ("口令", &token), ("账号", &account)] {
-        if v.as_ref().is_some_and(|v| v.len() > 128 || v.chars().any(char::is_control)) {
+        if v.as_ref()
+            .is_some_and(|v| v.len() > 128 || v.chars().any(char::is_control))
+        {
             return Err(format!("{what}太长或含有控制字符"));
         }
     }
     let path = saved_path();
-    save_saved(&path, &Saved { url, token, account })?;
+    save_saved(
+        &path,
+        &Saved {
+            url,
+            token,
+            account,
+        },
+    )?;
     start(state);
     Ok(())
 }
@@ -291,9 +373,21 @@ pub fn pair_start() -> Result<PairOffer, String> {
     let mut d = h.driver.lock().unwrap();
     let t = now();
     let code = d.host.offer(t);
-    let link = PairingLink { relay: h.cfg.url.clone(), account: h.cfg.account.clone(), host: h.cfg.host_id.clone(), name: h.cfg.name.clone(), key: b64(&d.host.public_key()), code: b64(&code) }.encode();
+    let link = PairingLink {
+        relay: h.cfg.url.clone(),
+        account: h.cfg.account.clone(),
+        host: h.cfg.host_id.clone(),
+        name: h.cfg.name.clone(),
+        key: b64(&d.host.public_key()),
+        code: b64(&code),
+    }
+    .encode();
     let svg = crate::account::qr_svg(&link).map_err(|e| format!("{e:#}"))?;
-    Ok(PairOffer { link, svg, expires_at: t + loop_e2e::host::OFFER_MS })
+    Ok(PairOffer {
+        link,
+        svg,
+        expires_at: t + loop_e2e::host::OFFER_MS,
+    })
 }
 
 pub fn pair_cancel() -> Result<(), String> {
@@ -322,7 +416,9 @@ pub fn pair_answer(from: &str, approve: bool) -> Result<Option<PairedDevice>, St
             (d.reject(from).map_err(|e| e.to_string())?, None)
         }
     };
-    h.out.try_send(frame).map_err(|_| "连不上中继，手机收不到答复".to_string())?;
+    h.out
+        .try_send(frame)
+        .map_err(|_| "连不上中继，手机收不到答复".to_string())?;
     Ok(dev)
 }
 
@@ -376,13 +472,28 @@ pub fn start(state: AppState) {
     };
     let keys = load_or_create_keys(&dir.join("host_key.json"));
     let registry_path = dir.join("paired.json");
-    let driver = Arc::new(Mutex::new(HostDriver::new(Host::new(keys, cfg.name.clone(), load_registry(&registry_path)), cfg.host_id.clone())));
+    let driver = Arc::new(Mutex::new(HostDriver::new(
+        Host::new(keys, cfg.name.clone(), load_registry(&registry_path)),
+        cfg.host_id.clone(),
+    )));
     let (out, out_rx) = mpsc::channel::<Frame>(64);
     let (stop_tx, mut stop) = watch::channel(false);
     let online = Arc::new(AtomicBool::new(false));
-    *HANDLE.lock().unwrap() = Some(Arc::new(RelayHandle { cfg: cfg.clone(), driver: driver.clone(), registry_path, out, stop: stop_tx, online: online.clone() }));
+    *HANDLE.lock().unwrap() = Some(Arc::new(RelayHandle {
+        cfg: cfg.clone(),
+        driver: driver.clone(),
+        registry_path,
+        out,
+        stop: stop_tx,
+        online: online.clone(),
+    }));
     refresh_keep_awake(&driver.lock().unwrap());
-    log::info!("relay: connecting to {} as {} ({})", cfg.url, cfg.host_id, cfg.account);
+    log::info!(
+        "relay: connecting to {} as {} ({})",
+        cfg.url,
+        cfg.host_id,
+        cfg.account
+    );
     tauri::async_runtime::spawn(async move {
         let mut out_rx = out_rx;
         let mut wait = Duration::from_secs(1);
@@ -420,8 +531,21 @@ impl Drop for OnOffline {
     }
 }
 
-async fn session(state: &AppState, cfg: &Config, driver: &Arc<Mutex<HostDriver>>, out_rx: &mut mpsc::Receiver<Frame>, stop: &mut watch::Receiver<bool>, online: &Arc<AtomicBool>) -> anyhow::Result<()> {
-    let hello = Hello { role: Role::Host, account: cfg.account.clone(), id: cfg.host_id.clone(), name: cfg.name.clone(), token: cfg.token.clone() };
+async fn session(
+    state: &AppState,
+    cfg: &Config,
+    driver: &Arc<Mutex<HostDriver>>,
+    out_rx: &mut mpsc::Receiver<Frame>,
+    stop: &mut watch::Receiver<bool>,
+    online: &Arc<AtomicBool>,
+) -> anyhow::Result<()> {
+    let hello = Hello {
+        role: Role::Host,
+        account: cfg.account.clone(),
+        id: cfg.host_id.clone(),
+        name: cfg.name.clone(),
+        token: cfg.token.clone(),
+    };
     // Not while connecting either: a link the settings replaced must not take the new one's place on the relay.
     let (mut link, _) = tokio::select! {
         r = Link::connect(&cfg.url, hello) => r?,
@@ -499,7 +623,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |k| m.get(k).cloned()
     }
 
@@ -508,7 +635,11 @@ mod tests {
     }
 
     fn made(url: Option<&str>) -> Saved {
-        Saved { url: url.map(Into::into), token: Some("tok".into()), account: Some("acct".into()) }
+        Saved {
+            url: url.map(Into::into),
+            token: Some("tok".into()),
+            account: Some("acct".into()),
+        }
     }
 
     #[test]
@@ -519,31 +650,87 @@ mod tests {
 
     #[test]
     fn a_url_without_a_token_or_account_is_not_enough() {
-        assert_eq!(resolve(&[("LOOP_RELAY_URL", "ws://r:1")], &Saved { token: Some("t".into()), ..Default::default() }, None), None);
-        assert_eq!(resolve(&[("LOOP_RELAY_URL", "ws://r:1")], &Saved { account: Some("a".into()), ..Default::default() }, None), None);
+        assert_eq!(
+            resolve(
+                &[("LOOP_RELAY_URL", "ws://r:1")],
+                &Saved {
+                    token: Some("t".into()),
+                    ..Default::default()
+                },
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            resolve(
+                &[("LOOP_RELAY_URL", "ws://r:1")],
+                &Saved {
+                    account: Some("a".into()),
+                    ..Default::default()
+                },
+                None
+            ),
+            None
+        );
     }
 
     #[test]
     fn defaults_for_the_id_and_the_name() {
-        let c = resolve(&[("LOOP_RELAY_URL", "ws://r:1"), ("HOSTNAME", "mbp")], &made(None), None).unwrap();
+        let c = resolve(
+            &[("LOOP_RELAY_URL", "ws://r:1"), ("HOSTNAME", "mbp")],
+            &made(None),
+            None,
+        )
+        .unwrap();
         assert_eq!((c.host_id.as_str(), c.name.as_str()), ("host-mbp", "电脑"));
-        let c = resolve(&[("LOOP_RELAY_URL", "ws://r:1"), ("COMPUTERNAME", "DESKTOP-1")], &made(None), None).unwrap();
+        let c = resolve(
+            &[
+                ("LOOP_RELAY_URL", "ws://r:1"),
+                ("COMPUTERNAME", "DESKTOP-1"),
+            ],
+            &made(None),
+            None,
+        )
+        .unwrap();
         assert_eq!(c.host_id, "host-DESKTOP-1", "Windows has no HOSTNAME");
-        let c = resolve(&[("LOOP_RELAY_URL", "ws://r:1"), ("LOOP_RELAY_HOST_ID", "home"), ("LOOP_RELAY_NAME", "家里")], &made(None), None).unwrap();
+        let c = resolve(
+            &[
+                ("LOOP_RELAY_URL", "ws://r:1"),
+                ("LOOP_RELAY_HOST_ID", "home"),
+                ("LOOP_RELAY_NAME", "家里"),
+            ],
+            &made(None),
+            None,
+        )
+        .unwrap();
         assert_eq!((c.host_id.as_str(), c.name.as_str()), ("home", "家里"));
     }
 
     #[test]
     fn a_fresh_install_connects_to_the_built_in_address_with_its_own_account_and_token() {
         let c = resolve(&[], &made(None), Some("wss://built:7878")).unwrap();
-        assert_eq!((c.url.as_str(), c.token.as_str(), c.account.as_str()), ("wss://built:7878", "tok", "acct"));
+        assert_eq!(
+            (c.url.as_str(), c.token.as_str(), c.account.as_str()),
+            ("wss://built:7878", "tok", "acct")
+        );
     }
 
     #[test]
     fn the_environment_beats_what_was_saved_and_that_beats_what_the_installer_brought() {
         let saved = made(Some("wss://saved"));
-        let c = resolve(&[("LOOP_RELAY_URL", "wss://env"), ("LOOP_RELAY_TOKEN", "from-env")], &saved, Some("wss://built")).unwrap();
-        assert_eq!((c.url.as_str(), c.token.as_str()), ("wss://env", "from-env"));
+        let c = resolve(
+            &[
+                ("LOOP_RELAY_URL", "wss://env"),
+                ("LOOP_RELAY_TOKEN", "from-env"),
+            ],
+            &saved,
+            Some("wss://built"),
+        )
+        .unwrap();
+        assert_eq!(
+            (c.url.as_str(), c.token.as_str()),
+            ("wss://env", "from-env")
+        );
         let c = resolve(&[("LOOP_RELAY_URL", "  ")], &saved, Some("wss://built")).unwrap();
         assert_eq!(c.url, "wss://saved", "a blank variable is not a setting");
         let c = resolve(&[], &made(Some(" ")), Some("wss://built")).unwrap();
@@ -555,7 +742,11 @@ mod tests {
         let dir = scratch("saved");
         let path = dir.join("relay.json");
         assert_eq!(load_saved(&path), Saved::default());
-        let s = Saved { url: Some("wss://r".into()), token: Some("t".into()), account: Some("a".into()) };
+        let s = Saved {
+            url: Some("wss://r".into()),
+            token: Some("t".into()),
+            account: Some("a".into()),
+        };
         save_saved(&path, &s).unwrap();
         assert_eq!(load_saved(&path), s);
         std::fs::write(&path, "not json").unwrap();
@@ -587,7 +778,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -597,8 +791,19 @@ mod tests {
         let dir = scratch("paired");
         let path = dir.join("paired.json");
         assert!(load_registry(&path).devices.is_empty());
-        let dev = PairedDevice { id: "ab".into(), name: "小林的 iPhone".into(), static_pub: "AA==".into(), confirm_pub: "BB==".into(), paired_at: 1 };
-        save_registry(&path, &Registry { devices: vec![dev.clone()] });
+        let dev = PairedDevice {
+            id: "ab".into(),
+            name: "小林的 iPhone".into(),
+            static_pub: "AA==".into(),
+            confirm_pub: "BB==".into(),
+            paired_at: 1,
+        };
+        save_registry(
+            &path,
+            &Registry {
+                devices: vec![dev.clone()],
+            },
+        );
         assert_eq!(load_registry(&path).devices, vec![dev]);
         std::fs::write(&path, "not json").unwrap();
         assert!(load_registry(&path).devices.is_empty());

@@ -3,26 +3,26 @@ mod account_cmds;
 mod adb_setup;
 mod bus;
 mod commands;
+mod diagnose;
 mod dispatch;
 mod engine;
-mod phone_task_cmds;
 mod ext_cmds;
+mod keep_awake;
 mod live;
 mod loop_cmds;
 mod memory_cmds;
-mod phone_engine_settings;
-mod settings_cmds;
-mod teach_cmds;
-mod phone_tools;
-mod wake_run;
-mod transfer;
-mod diagnose;
-mod keep_awake;
 mod pair_cmds;
+mod phone_engine_settings;
+mod phone_task_cmds;
+mod phone_tools;
 mod relay_link;
+mod settings_cmds;
 mod takeover;
+mod teach_cmds;
+mod transfer;
 mod tray;
 mod updates;
+mod wake_run;
 
 use commands::AppState;
 use loop_core::Store;
@@ -32,7 +32,9 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Logs go to the terminal and to ~/.loop/logs/loop.log (the 连接排查 guide points there).
-    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,tungstenite=warn"));
+    let mut logger = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,tungstenite=warn"),
+    );
     if let Some(f) = log_file() {
         logger.target(env_logger::Target::Pipe(Box::new(Tee(f))));
     }
@@ -45,15 +47,18 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
-            let jar = app
-                .path()
-                .resolve("resources/scrcpy-server", tauri::path::BaseDirectory::Resource)?;
+            let jar = app.path().resolve(
+                "resources/scrcpy-server",
+                tauri::path::BaseDirectory::Resource,
+            )?;
             let audio = loop_device::audio::AudioPlayer::new(jar.clone());
             let mgr = SessionManager::new(jar);
             // One stream per phone, shared by the dock, picture-in-picture and every page.
             // Default 高清; each phone can be set to 标清 / 流畅 (手机 · 设备).
             *mgr.options.lock().unwrap() = loop_device::scrcpy::MirrorOptions::quality("hd");
-            let db = std::env::var("LOOP_DB").map(std::path::PathBuf::from).unwrap_or(app.path().app_data_dir()?.join("loop.db"));
+            let db = std::env::var("LOOP_DB")
+                .map(std::path::PathBuf::from)
+                .unwrap_or(app.path().app_data_dir()?.join("loop.db"));
             log::info!("database {}", db.display());
             let store = std::sync::Arc::new(Store::open(&db)?);
 
@@ -77,14 +82,18 @@ pub fn run() {
                 }
             });
 
-            let engine = tauri::async_runtime::block_on(async { engine::Engine::start(store.clone(), mgr.clone(), paths) });
+            let engine = tauri::async_runtime::block_on(async {
+                engine::Engine::start(store.clone(), mgr.clone(), paths)
+            });
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
                 let path = engine.paths.settings.clone();
                 tauri::async_runtime::spawn(async move {
                     loop {
                         match settings_cmds::refresh_loop_prices(&path).await {
-                            Ok(c) if !c.is_empty() => log::info!("Loop 官方 prices updated for {}", c.join(", ")),
+                            Ok(c) if !c.is_empty() => {
+                                log::info!("Loop 官方 prices updated for {}", c.join(", "))
+                            }
                             Ok(_) => {}
                             Err(e) => log::warn!("Loop 官方 prices: {e:#}"),
                         }
@@ -105,7 +114,11 @@ pub fn run() {
                     loop {
                         let events = orch.drain_events();
                         // A skill the 对话 ran is over: the 对话 may take a turn to check what it left on the phone.
-                        for run_id in events.iter().filter(|ev| ev.kind == "run_over").filter_map(|ev| ev.run_id.clone()) {
+                        for run_id in events
+                            .iter()
+                            .filter(|ev| ev.kind == "run_over")
+                            .filter_map(|ev| ev.run_id.clone())
+                        {
                             tauri::async_runtime::spawn(wake_run::run_over(engine.clone(), run_id));
                         }
                         let now = loop_device::adb::waiting_serials();
@@ -139,14 +152,31 @@ pub fn run() {
             // 投屏清晰度 per phone (default 高清).
             for p in loop_core::view::phones(&store).unwrap_or_default() {
                 if p.cloud.is_none() {
-                    mgr.set_device_options(&p.serial, loop_device::scrcpy::MirrorOptions::quality(&p.quality));
+                    mgr.set_device_options(
+                        &p.serial,
+                        loop_device::scrcpy::MirrorOptions::quality(&p.quality),
+                    );
                 }
             }
             tray::install(app.handle(), engine.clone())?;
             updates::start(app.handle().clone(), engine.clone());
-            let home = engine.paths.settings.parent().map(std::path::PathBuf::from).unwrap_or_default();
-            let account = std::sync::Arc::new(account::Account::new(home, engine.paths.settings.clone()));
-            let state = AppState { mgr, store, engine, ws_port: info.port, ws_token: info.token, audio, account };
+            let home = engine
+                .paths
+                .settings
+                .parent()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_default();
+            let account =
+                std::sync::Arc::new(account::Account::new(home, engine.paths.settings.clone()));
+            let state = AppState {
+                mgr,
+                store,
+                engine,
+                ws_port: info.port,
+                ws_token: info.token,
+                audio,
+                account,
+            };
             // Phones reach this computer through the relay, when one is configured (relay_link.rs).
             relay_link::start(state.clone());
             app.manage(state);
@@ -162,7 +192,9 @@ pub fn run() {
             }
             if let tauri::WindowEvent::Destroyed = event {
                 let st = window.state::<AppState>();
-                st.engine.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                st.engine
+                    .stop
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 st.mgr.stop_all();
                 st.audio.stop();
             }
@@ -404,17 +436,26 @@ pub fn run() {
 
 /// ~/.loop/logs/loop.log, started fresh when it passes 5 MB (the previous one kept as loop.1.log).
 pub fn log_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| std::path::PathBuf::from(h).join(".loop").join("logs"))
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| std::path::PathBuf::from(h).join(".loop").join("logs"))
 }
 
 fn log_file() -> Option<std::fs::File> {
     let dir = log_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("loop.log");
-    if std::fs::metadata(&path).map(|m| m.len() > 5 << 20).unwrap_or(false) {
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > 5 << 20)
+        .unwrap_or(false)
+    {
         let _ = std::fs::rename(&path, dir.join("loop.1.log"));
     }
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
 }
 
 /// Every log line to stderr and to the log file.

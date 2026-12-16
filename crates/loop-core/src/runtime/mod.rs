@@ -13,7 +13,7 @@ use crate::selector::{Near, Selector, parse_count};
 use crate::skill::*;
 use anyhow::{Result, anyhow};
 use base64::Engine;
-use loop_device::device::{Action, ObserveMode, Observation};
+use loop_device::device::{Action, Observation, ObserveMode};
 use loop_device::uitree::{Node, UiTree};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -28,14 +28,25 @@ const MIN_CONFIDENCE: f64 = 0.6;
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
-    Done { result: Value },
+    Done {
+        result: Value,
+    },
     /// Stopped for the user ("需要你").
-    Waiting { ask_id: String, kind: AskKind, reason: String },
+    Waiting {
+        ask_id: String,
+        kind: AskKind,
+        reason: String,
+    },
     /// The user took the phone over.
     Interrupted,
     /// Gave the phone to higher-priority work at a safe point; resume later.
-    Yielded { checkpoint: Value },
-    Failed { step: String, reason: String },
+    Yielded {
+        checkpoint: Value,
+    },
+    Failed {
+        step: String,
+        reason: String,
+    },
 }
 
 pub struct RunOptions {
@@ -114,17 +125,52 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
 }
 
 impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
-    pub fn new(gw: &'a Gateway<P>, agent: &'a A, log: RunLog<'a>, skill: &'a Skill, opts: RunOptions) -> Self {
+    pub fn new(
+        gw: &'a Gateway<P>,
+        agent: &'a A,
+        log: RunLog<'a>,
+        skill: &'a Skill,
+        opts: RunOptions,
+    ) -> Self {
         let mut vars = opts.vars.clone();
         // A publish run's post (title, body, media count) as `{post.*}`.
-        if let Some(content) = opts.resume.as_ref().and_then(|r| r.get("send")).and_then(|s| s.get("content")) {
+        if let Some(content) = opts
+            .resume
+            .as_ref()
+            .and_then(|r| r.get("send"))
+            .and_then(|s| s.get("content"))
+        {
             vars.insert("post".into(), content.clone());
         }
-        let learned = crate::runlog::learned_selectors(log.store(), &skill.id, skill.version).unwrap_or_else(|e| {
-            log::warn!("learned selectors: {e:#}");
-            Default::default()
-        });
-        Self { learned, last_how: None, gw, agent, log, skill, opts, vars, vision_used: 0, obs: None, item: None, item_above: vec![], item_inner: None, item_author: None, emits: vec![], keyboard_switched: false, started: Instant::now(), fresh: false, recover_used: 0, triage_used: 0, recovering: false, shot_next: false }
+        let learned = crate::runlog::learned_selectors(log.store(), &skill.id, skill.version)
+            .unwrap_or_else(|e| {
+                log::warn!("learned selectors: {e:#}");
+                Default::default()
+            });
+        Self {
+            learned,
+            last_how: None,
+            gw,
+            agent,
+            log,
+            skill,
+            opts,
+            vars,
+            vision_used: 0,
+            obs: None,
+            item: None,
+            item_above: vec![],
+            item_inner: None,
+            item_author: None,
+            emits: vec![],
+            keyboard_switched: false,
+            started: Instant::now(),
+            fresh: false,
+            recover_used: 0,
+            triage_used: 0,
+            recovering: false,
+            shot_next: false,
+        }
     }
 
     pub fn run_id(&self) -> &str {
@@ -134,13 +180,25 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     pub async fn run(mut self) -> Outcome {
         let steps = self.skill.steps.clone();
         let outcome = match self.run_steps(&steps, "steps").await {
-            Ok(Flow::Next | Flow::SkipItem) => Outcome::Done { result: Value::Null },
+            Ok(Flow::Next | Flow::SkipItem) => Outcome::Done {
+                result: Value::Null,
+            },
             Ok(Flow::Stop(o)) => o,
-            Err(e) => Outcome::Failed { step: "?".into(), reason: format!("{e:#}") },
+            Err(e) => Outcome::Failed {
+                step: "?".into(),
+                reason: format!("{e:#}"),
+            },
         };
         if self.keyboard_switched {
             // Bypass the takeover check: giving the user their keyboard back is always fine.
-            if let Err(e) = self.gw.phone_ref().act(&Action::Keyboard { ime: "restore".into() }).await {
+            if let Err(e) = self
+                .gw
+                .phone_ref()
+                .act(&Action::Keyboard {
+                    ime: "restore".into(),
+                })
+                .await
+            {
                 log::warn!("could not restore keyboard: {e:#}");
             }
         }
@@ -157,7 +215,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         outcome
     }
 
-    fn run_steps<'s>(&'s mut self, steps: &'s [Step], path: &'s str) -> crate::phone::BoxFut<'s, Result<Flow>>
+    fn run_steps<'s>(
+        &'s mut self,
+        steps: &'s [Step],
+        path: &'s str,
+    ) -> crate::phone::BoxFut<'s, Result<Flow>>
     where
         P: 's,
         A: 's,
@@ -166,12 +228,17 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             for (i, step) in steps.iter().enumerate() {
                 let p = format!("{path}[{i}]");
                 if self.log.steps_logged() >= self.skill.budget.steps {
-                    return Ok(Flow::Stop(Outcome::Failed { step: p, reason: "step budget exhausted".into() }));
+                    return Ok(Flow::Stop(Outcome::Failed {
+                        step: p,
+                        reason: "step budget exhausted".into(),
+                    }));
                 }
                 // Steps that don't touch the phone (sleep, reads from the last screen) never reach
                 // the gateway, so check the takeover here too: the user must get the phone at once.
                 if self.gw.takeover().is_held() {
-                    return Ok(self.on_gate_error(StepError::Gate(GateError::TakenOver), &p).await);
+                    return Ok(self
+                        .on_gate_error(StepError::Gate(GateError::TakenOver), &p)
+                        .await);
                 }
                 let flow = match self.step(step, &p).await {
                     Ok(f) => f,
@@ -189,7 +256,15 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     async fn on_gate_error(&mut self, e: StepError, path: &str) -> Flow {
         match e {
             StepError::Gate(GateError::TakenOver) => {
-                self.record(path, "", Method::Human, json!(null), StepResult::Blocked, "user took over", 0);
+                self.record(
+                    path,
+                    "",
+                    Method::Human,
+                    json!(null),
+                    StepResult::Blocked,
+                    "user took over",
+                    0,
+                );
                 Flow::Stop(Outcome::Interrupted)
             }
             StepError::Gate(GateError::HumanOnly(hit)) => {
@@ -197,7 +272,15 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 // The gateway is frozen now; take the evidence straight from the phone.
                 self.obs = Some(self.gw.phone_ref().observe(ObserveMode::Both).await);
                 self.shot_next = true;
-                self.record(path, "", Method::Auto, json!(null), StepResult::Blocked, &reason, 0);
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Blocked,
+                    &reason,
+                    0,
+                );
                 let title = match hit.kind {
                     AskKind::Verify => "需要你完成验证",
                     AskKind::Pay => "需要你付款",
@@ -205,15 +288,39 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     _ => "需要你重新登录",
                 };
                 let shot = self.obs.as_ref().and_then(|o| o.screenshot.clone());
-                match self.log.ask(&self.opts.phone_id, hit.kind, title, &reason, shot.as_deref()) {
-                    Ok(id) => Flow::Stop(Outcome::Waiting { ask_id: id, kind: hit.kind, reason }),
-                    Err(e) => Flow::Stop(Outcome::Failed { step: path.into(), reason: format!("{e:#}") }),
+                match self.log.ask(
+                    &self.opts.phone_id,
+                    hit.kind,
+                    title,
+                    &reason,
+                    shot.as_deref(),
+                ) {
+                    Ok(id) => Flow::Stop(Outcome::Waiting {
+                        ask_id: id,
+                        kind: hit.kind,
+                        reason,
+                    }),
+                    Err(e) => Flow::Stop(Outcome::Failed {
+                        step: path.into(),
+                        reason: format!("{e:#}"),
+                    }),
                 }
             }
             StepError::Gate(GateError::CommitDenied { kind, button }) => {
                 let reason = format!("网关拒绝了未获放行的「{kind}」提交（{button}）");
-                self.record(path, "", Method::Auto, json!(null), StepResult::Blocked, &reason, 0);
-                Flow::Stop(Outcome::Failed { step: path.into(), reason })
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Blocked,
+                    &reason,
+                    0,
+                );
+                Flow::Stop(Outcome::Failed {
+                    step: path.into(),
+                    reason,
+                })
             }
             StepError::Gate(GateError::Device(e)) | StepError::Other(e) => {
                 let reason = format!("{e:#}");
@@ -224,21 +331,55 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     self.obs = Some(obs);
                     self.shot_next = true;
                 }
-                self.record(path, "", Method::Auto, json!(null), StepResult::Fail, &reason, 0);
-                Flow::Stop(Outcome::Failed { step: path.into(), reason })
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Fail,
+                    &reason,
+                    0,
+                );
+                Flow::Stop(Outcome::Failed {
+                    step: path.into(),
+                    reason,
+                })
             }
         }
     }
 
-    fn record(&mut self, path: &str, intent: &str, method: Method, action: Value, result: StepResult, reason: &str, ms: u64) {
+    fn record(
+        &mut self,
+        path: &str,
+        intent: &str,
+        method: Method,
+        action: Value,
+        result: StepResult,
+        reason: &str,
+        ms: u64,
+    ) {
         self.record_full(path, intent, method, action, result, reason, ms, None, 0.0);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_full(&mut self, path: &str, intent: &str, method: Method, action: Value, result: StepResult, reason: &str, ms: u64, confidence: Option<f64>, cost: f64) {
+    fn record_full(
+        &mut self,
+        path: &str,
+        intent: &str,
+        method: Method,
+        action: Value,
+        result: StepResult,
+        reason: &str,
+        ms: u64,
+        confidence: Option<f64>,
+        cost: f64,
+    ) {
         let want_shot = std::mem::take(&mut self.shot_next);
         let screenshot = if self.opts.screenshots || want_shot {
-            self.obs.as_ref().and_then(|o| o.screenshot.as_deref()).and_then(|png| self.log.save_screenshot(png))
+            self.obs
+                .as_ref()
+                .and_then(|o| o.screenshot.as_deref())
+                .and_then(|png| self.log.save_screenshot(png))
         } else {
             None
         };
@@ -260,7 +401,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     }
 
     async fn look(&mut self) -> Result<&UiTree, StepError> {
-        let mode = if self.opts.screenshots { ObserveMode::Both } else { ObserveMode::Tree };
+        let mode = if self.opts.screenshots {
+            ObserveMode::Both
+        } else {
+            ObserveMode::Tree
+        };
         let obs = self.gw.observe(mode).await?;
         if obs.tree.is_none() {
             let err = obs.tree_error.clone().unwrap_or_default();
@@ -276,10 +421,17 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     /// A failed UI dump while polling just retries.
     /// The skill's `max_minutes` has passed: loops wind down.
     fn out_of_time(&self) -> bool {
-        self.skill.budget.max_minutes.is_some_and(|m| self.started.elapsed().as_secs_f64() >= m * 60.0)
+        self.skill
+            .budget
+            .max_minutes
+            .is_some_and(|m| self.started.elapsed().as_secs_f64() >= m * 60.0)
     }
 
-    async fn wait_for(&mut self, sels: &[&Selector], timeout: Duration) -> Result<Option<(usize, Node)>, StepError> {
+    async fn wait_for(
+        &mut self,
+        sels: &[&Selector],
+        timeout: Duration,
+    ) -> Result<Option<(usize, Node)>, StepError> {
         let deadline = Instant::now() + timeout;
         loop {
             match self.look().await {
@@ -317,7 +469,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     /// Learned replacements for `sels` at this step: (index of the selector replaced, new one).
     fn learned_for(&self, path: &str, sels: &[&Selector]) -> Vec<(usize, Selector)> {
-        let Some(list) = self.learned.get(&crate::runlog::normalize_path(path)) else { return vec![] };
+        let Some(list) = self.learned.get(&crate::runlog::normalize_path(path)) else {
+            return vec![];
+        };
         let mut out = vec![];
         for (old, new) in list {
             if let Some(i) = sels.iter().position(|s| *s == old) {
@@ -341,9 +495,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Err(StepError::Other(_)) => return Ok(false),
             Err(e) => return Err(e),
         };
-        let fg = self.obs.as_ref().and_then(|o| o.foreground_package().map(String::from));
-        let commits: Vec<Selector> = self.skill.commit_buttons().into_iter().map(|(_, s)| s).collect();
-        let Some(hit) = crate::popups::find(&tree, fg.as_deref(), &self.skill.popups, &commits, generic) else {
+        let fg = self
+            .obs
+            .as_ref()
+            .and_then(|o| o.foreground_package().map(String::from));
+        let commits: Vec<Selector> = self
+            .skill
+            .commit_buttons()
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        let Some(hit) =
+            crate::popups::find(&tree, fg.as_deref(), &self.skill.popups, &commits, generic)
+        else {
             return Ok(false);
         };
         self.recover_used += 1;
@@ -373,7 +537,13 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     /// close a popup; with `deep`, also get back into the app when the phone is somewhere else
     /// (back once, then relaunch and run the skill's `recover` steps). `deep: false` is for
     /// optional steps, where the element may simply not exist.
-    async fn recover(&mut self, path: &str, intent: &str, sels: &[&Selector], deep: bool) -> Result<Option<(usize, Node)>, StepError> {
+    async fn recover(
+        &mut self,
+        path: &str,
+        intent: &str,
+        sels: &[&Selector],
+        deep: bool,
+    ) -> Result<Option<(usize, Node)>, StepError> {
         if self.recovering || sels.is_empty() {
             return Ok(None);
         }
@@ -386,11 +556,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             // 「关闭」/「跳过」; only the skill's rules and system dialogs.
             let mut acted = self.dismiss_popup(path, deep).await?;
             if !acted && deep {
-                let pkg = self
-                    .obs
-                    .as_ref()
-                    .and_then(|o| o.foreground_package().map(String::from).or_else(|| o.tree.as_ref().and_then(|t| t.package().map(String::from))));
-                let off = pkg.as_deref().is_some_and(|p| p != self.skill.app && !crate::popups::is_system_package(p));
+                let pkg = self.obs.as_ref().and_then(|o| {
+                    o.foreground_package()
+                        .map(String::from)
+                        .or_else(|| o.tree.as_ref().and_then(|t| t.package().map(String::from)))
+                });
+                let off = pkg
+                    .as_deref()
+                    .is_some_and(|p| p != self.skill.app && !crate::popups::is_system_package(p));
                 if off && !(backed && relaunched) {
                     self.recover_used += 1;
                     let t0 = Instant::now();
@@ -400,7 +573,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         (Action::Back, "back")
                     } else {
                         relaunched = true;
-                        (Action::Launch { package: app.clone() }, "relaunch")
+                        (
+                            Action::Launch {
+                                package: app.clone(),
+                            },
+                            "relaunch",
+                        )
                     };
                     if !self.obs.as_ref().is_some_and(|o| o.screenshot.is_some()) {
                         if let Ok(o) = self.gw.observe(ObserveMode::Both).await {
@@ -409,9 +587,24 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     }
                     self.act(&action).await?;
                     self.shot_next = true;
-                    let what = if how == "back" { "按了返回" } else { "重新打开了 App" };
-                    let reason = format!("自愈：手机停在 {}，不是 {app}，{what}", pkg.unwrap_or_default());
-                    self.record(&format!("{path}.recover"), "", Method::Auto, json!({ "type": "recover", "how": how }), StepResult::Ok, &reason, t0.elapsed().as_millis() as u64);
+                    let what = if how == "back" {
+                        "按了返回"
+                    } else {
+                        "重新打开了 App"
+                    };
+                    let reason = format!(
+                        "自愈：手机停在 {}，不是 {app}，{what}",
+                        pkg.unwrap_or_default()
+                    );
+                    self.record(
+                        &format!("{path}.recover"),
+                        "",
+                        Method::Auto,
+                        json!({ "type": "recover", "how": how }),
+                        StepResult::Ok,
+                        &reason,
+                        t0.elapsed().as_millis() as u64,
+                    );
                     if how == "relaunch" {
                         tokio::time::sleep(Duration::from_secs(3)).await;
                         let skill = self.skill;
@@ -445,8 +638,15 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     /// Last resort while healing: ask the model what is in the way and do the one action it
     /// suggests (tap / back / wait). Never taps a commit button or anything on the never-tap
     /// list. Returns true when it did something.
-    async fn triage(&mut self, path: &str, intent: &str, sels: &[&Selector]) -> Result<bool, StepError> {
-        if self.triage_used >= self.skill.budget.triage_calls || self.recover_used >= self.skill.budget.recover_rounds {
+    async fn triage(
+        &mut self,
+        path: &str,
+        intent: &str,
+        sels: &[&Selector],
+    ) -> Result<bool, StepError> {
+        if self.triage_used >= self.skill.budget.triage_calls
+            || self.recover_used >= self.skill.budget.recover_rounds
+        {
             return Ok(false);
         }
         let obs = self.gw.observe(ObserveMode::Both).await?;
@@ -454,8 +654,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if obs.tree.is_none() && obs.screenshot.is_none() {
             return Ok(false);
         }
-        let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((tree.root_bounds().right.max(0) as u32, tree.root_bounds().bottom.max(0) as u32));
-        let image = obs.screenshot.as_deref().and_then(|png| crate::agent::model_image(png).ok());
+        let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((
+            tree.root_bounds().right.max(0) as u32,
+            tree.root_bounds().bottom.max(0) as u32,
+        ));
+        let image = obs
+            .screenshot
+            .as_deref()
+            .and_then(|png| crate::agent::model_image(png).ok());
         let scale = image.as_ref().map(|(_, s)| *s).unwrap_or(1.0);
         let foreground = obs.foreground_package().map(String::from);
         self.obs = Some(obs);
@@ -463,11 +669,17 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let goal = intent.to_string();
         let req = crate::agent::TriageRequest {
             goal,
-            expect: sels.iter().map(|s| s.describe()).collect::<Vec<_>>().join(" | "),
+            expect: sels
+                .iter()
+                .map(|s| s.describe())
+                .collect::<Vec<_>>()
+                .join(" | "),
             app: self.skill.app.clone(),
             foreground,
             tree: tree.to_lines(),
-            screenshot_b64: image.as_ref().map(|(jpg, _)| base64::engine::general_purpose::STANDARD.encode(jpg)),
+            screenshot_b64: image
+                .as_ref()
+                .map(|(jpg, _)| base64::engine::general_purpose::STANDARD.encode(jpg)),
             screenshot_mime: image.as_ref().map(|_| "image/jpeg".to_string()),
             screen_w: (w as f64 / scale).round() as u32,
             screen_h: (h as f64 / scale).round() as u32,
@@ -483,29 +695,50 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let ms = start.elapsed().as_millis() as u64;
                 self.log.ai_failed(ms);
                 self.shot_next = true;
-                self.record(&rpath, &req.goal, Method::Vision, json!({ "type": "triage" }), StepResult::Fail, &clip(&format!("看屏幕不可用：{e:#}"), 160), ms);
+                self.record(
+                    &rpath,
+                    &req.goal,
+                    Method::Vision,
+                    json!({ "type": "triage" }),
+                    StepResult::Fail,
+                    &clip(&format!("看屏幕不可用：{e:#}"), 160),
+                    ms,
+                );
                 return Ok(false);
             }
         };
         let ms = start.elapsed().as_millis() as u64;
         match &res.model {
             Some(model) => {
-                if let Err(e) = self.log.ledger("triage", model, res.usage.as_ref(), res.cost_cny, ms) {
+                if let Err(e) =
+                    self.log
+                        .ledger("triage", model, res.usage.as_ref(), res.cost_cny, ms)
+                {
                     log::warn!("ledger write failed: {e:#}");
                 }
             }
             None => self.log.ai_failed(ms),
         }
-        let point = match (res.node.and_then(|i| crate::selector::tap_target(&tree, i)), res.x, res.y) {
+        let point = match (
+            res.node.and_then(|i| crate::selector::tap_target(&tree, i)),
+            res.x,
+            res.y,
+        ) {
             (Some(n), _, _) => Some(n.bounds.center()),
             (None, Some(x), Some(y)) => {
-                let (dx, dy) = ((x as f64 * scale).round() as i32, (y as f64 * scale).round() as i32);
+                let (dx, dy) = (
+                    (x as f64 * scale).round() as i32,
+                    (y as f64 * scale).round() as i32,
+                );
                 (dx >= 0 && dy >= 0 && (dx as u32) < w && (dy as u32) < h).then_some((dx, dy))
             }
             _ => None,
         };
         let sure = res.confidence >= MIN_CONFIDENCE;
-        let mut why = format!("判断卡住原因：{}（{}，置信度 {:.2}）", res.reason, res.state, res.confidence);
+        let mut why = format!(
+            "判断卡住原因：{}（{}，置信度 {:.2}）",
+            res.reason, res.state, res.confidence
+        );
         let action = match (res.action.as_str(), point) {
             _ if !sure => None,
             ("tap", Some((x, y))) => match self.forbidden_at(&tree, x, y) {
@@ -520,7 +753,17 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 why.push_str("；等了 2 秒");
                 self.shot_next = true;
-                self.record_full(&rpath, &req.goal, Method::Vision, json!({ "type": "triage", "state": res.state, "action": "wait" }), StepResult::Ok, &why, ms, Some(res.confidence), res.cost_cny);
+                self.record_full(
+                    &rpath,
+                    &req.goal,
+                    Method::Vision,
+                    json!({ "type": "triage", "state": res.state, "action": "wait" }),
+                    StepResult::Ok,
+                    &why,
+                    ms,
+                    Some(res.confidence),
+                    res.cost_cny,
+                );
                 self.recover_used += 1;
                 return Ok(true);
             }
@@ -528,10 +771,30 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         };
         self.shot_next = true;
         let Some(action) = action else {
-            self.record_full(&rpath, &req.goal, Method::Vision, json!({ "type": "triage", "state": res.state, "action": res.action }), StepResult::Skip, &why, ms, Some(res.confidence), res.cost_cny);
+            self.record_full(
+                &rpath,
+                &req.goal,
+                Method::Vision,
+                json!({ "type": "triage", "state": res.state, "action": res.action }),
+                StepResult::Skip,
+                &why,
+                ms,
+                Some(res.confidence),
+                res.cost_cny,
+            );
             return Ok(false);
         };
-        self.record_full(&rpath, &req.goal, Method::Vision, json!({ "type": "triage", "state": res.state, "do": action }), StepResult::Ok, &why, ms, Some(res.confidence), res.cost_cny);
+        self.record_full(
+            &rpath,
+            &req.goal,
+            Method::Vision,
+            json!({ "type": "triage", "state": res.state, "do": action }),
+            StepResult::Ok,
+            &why,
+            ms,
+            Some(res.confidence),
+            res.cost_cny,
+        );
         self.recover_used += 1;
         self.act(&action).await?;
         tokio::time::sleep(Duration::from_millis(800)).await;
@@ -540,11 +803,21 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     /// Label of a commit / never-tap button under (x, y), if any.
     fn forbidden_at(&self, tree: &UiTree, x: i32, y: i32) -> Option<String> {
-        let inside = |n: &Node| n.bounds.left <= x && x < n.bounds.right && n.bounds.top <= y && y < n.bounds.bottom;
-        let guards = self.skill.commit_buttons().into_iter().chain(crate::explore::never_tap_buttons());
+        let inside = |n: &Node| {
+            n.bounds.left <= x && x < n.bounds.right && n.bounds.top <= y && y < n.bounds.bottom
+        };
+        let guards = self
+            .skill
+            .commit_buttons()
+            .into_iter()
+            .chain(crate::explore::never_tap_buttons());
         for (_, sel) in guards {
             if let Some(n) = sel.find_all(tree).into_iter().find(|n| inside(n)) {
-                return Some(if n.text.trim().is_empty() { n.desc.clone() } else { n.text.clone() });
+                return Some(if n.text.trim().is_empty() {
+                    n.desc.clone()
+                } else {
+                    n.text.clone()
+                });
             }
         }
         None
@@ -553,13 +826,29 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     /// Ask the model where `intent` is on the current screen: first from the UI tree text only
     /// (cheap, ~800 tokens), then with a downscaled screenshot if that fails. Each model call
     /// counts against the skill's vision budget. Records a selector patch on success.
-    async fn vision_locate(&mut self, intent: &str, path: &str, failed_sel: Option<&Selector>) -> Result<Option<(i32, i32)>, StepError> {
+    async fn vision_locate(
+        &mut self,
+        intent: &str,
+        path: &str,
+        failed_sel: Option<&Selector>,
+    ) -> Result<Option<(i32, i32)>, StepError> {
         if intent.is_empty() {
             return Ok(None);
         }
         if self.vision_used >= self.skill.budget.vision_calls {
-            let reason = format!("看屏幕不可用：这次运行的看屏幕次数（{}）已用完", self.skill.budget.vision_calls);
-            self.record(path, intent, Method::Vision, json!(null), StepResult::Skip, &reason, 0);
+            let reason = format!(
+                "看屏幕不可用：这次运行的看屏幕次数（{}）已用完",
+                self.skill.budget.vision_calls
+            );
+            self.record(
+                path,
+                intent,
+                Method::Vision,
+                json!(null),
+                StepResult::Skip,
+                &reason,
+                0,
+            );
             return Ok(None);
         }
         let obs = self.gw.observe(ObserveMode::Both).await?;
@@ -569,7 +858,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if !has_tree && obs.screenshot.is_none() {
             return Ok(None);
         }
-        let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((tree.root_bounds().right.max(0) as u32, tree.root_bounds().bottom.max(0) as u32));
+        let (w, h) = png_size(obs.screenshot.as_deref()).unwrap_or((
+            tree.root_bounds().right.max(0) as u32,
+            tree.root_bounds().bottom.max(0) as u32,
+        ));
         let png = obs.screenshot.clone();
         self.obs = Some(obs);
 
@@ -597,7 +889,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let req = LocateRequest {
                 intent: intent.into(),
                 tree: tree.to_lines(),
-                screenshot_b64: image.as_ref().map(|(jpg, _)| base64::engine::general_purpose::STANDARD.encode(jpg)),
+                screenshot_b64: image
+                    .as_ref()
+                    .map(|(jpg, _)| base64::engine::general_purpose::STANDARD.encode(jpg)),
                 screenshot_mime: image.as_ref().map(|_| "image/jpeg".to_string()),
                 screen_w: (w as f64 / scale).round() as u32,
                 screen_h: (h as f64 / scale).round() as u32,
@@ -614,14 +908,25 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 Err(e) => {
                     let ms = start.elapsed().as_millis() as u64;
                     self.log.ai_failed(ms);
-                    self.record(path, intent, Method::Vision, json!({ "image": with_image }), StepResult::Fail, &format!("看屏幕失败：{e:#}"), ms);
+                    self.record(
+                        path,
+                        intent,
+                        Method::Vision,
+                        json!({ "image": with_image }),
+                        StepResult::Fail,
+                        &format!("看屏幕失败：{e:#}"),
+                        ms,
+                    );
                     continue;
                 }
             };
             let ms = start.elapsed().as_millis() as u64;
             match &res.model {
                 Some(model) => {
-                    if let Err(e) = self.log.ledger("locate", model, res.usage.as_ref(), res.cost_cny, ms) {
+                    if let Err(e) =
+                        self.log
+                            .ledger("locate", model, res.usage.as_ref(), res.cost_cny, ms)
+                    {
                         log::warn!("ledger write failed: {e:#}");
                     }
                 }
@@ -631,17 +936,31 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         // No model answered (none configured, no key, budget used up): say so
                         // instead of passing it off as "not found", and don't spend another try.
                         self.shot_next = true;
-                        self.record(path, intent, Method::Vision, json!({ "image": with_image }), StepResult::Fail, &format!("看屏幕不可用：{}", res.reason), ms);
+                        self.record(
+                            path,
+                            intent,
+                            Method::Vision,
+                            json!({ "image": with_image }),
+                            StepResult::Fail,
+                            &format!("看屏幕不可用：{}", res.reason),
+                            ms,
+                        );
                         break;
                     }
                 }
             }
-            let node = res.node.and_then(|i| tree.nodes.get(i)).filter(|n| !n.bounds.is_empty());
+            let node = res
+                .node
+                .and_then(|i| tree.nodes.get(i))
+                .filter(|n| !n.bounds.is_empty());
             let target = res.node.and_then(|i| crate::selector::tap_target(&tree, i));
             let point = match (target, res.x, res.y) {
                 (Some(n), _, _) => Some(n.bounds.center()),
                 (None, Some(x), Some(y)) => {
-                    let (dx, dy) = ((x as f64 * scale).round() as i32, (y as f64 * scale).round() as i32);
+                    let (dx, dy) = (
+                        (x as f64 * scale).round() as i32,
+                        (y as f64 * scale).round() as i32,
+                    );
                     (dx >= 0 && dy >= 0 && (dx as u32) < w && (dy as u32) < h).then_some((dx, dy))
                 }
                 _ => None,
@@ -649,7 +968,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let ok = res.found && res.confidence >= MIN_CONFIDENCE && point.is_some();
             let how = if with_image { "截图" } else { "界面结构" };
             self.shot_next = true;
-            let reason = format!("看屏幕（{how}）：{}（置信度 {:.2}）", res.reason, res.confidence);
+            let reason = format!(
+                "看屏幕（{how}）：{}（置信度 {:.2}）",
+                res.reason, res.confidence
+            );
             self.record_full(
                 path,
                 intent,
@@ -678,7 +1000,13 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     }
 
     /// Find `sel` (waiting up to `timeout`), falling back to vision. Returns the tap point.
-    async fn locate(&mut self, sel: &Selector, intent: &str, timeout: Duration, path: &str) -> Result<Option<(i32, i32, Method)>, StepError> {
+    async fn locate(
+        &mut self,
+        sel: &Selector,
+        intent: &str,
+        timeout: Duration,
+        path: &str,
+    ) -> Result<Option<(i32, i32, Method)>, StepError> {
         self.last_how = None;
         let extra = self.learned_for(path, &[sel]);
         let mut all: Vec<&Selector> = vec![sel];
@@ -694,7 +1022,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             let (x, y) = n.bounds.center();
             return Ok(Some((x, y, Method::Auto)));
         }
-        Ok(self.vision_locate(intent, path, Some(sel)).await?.map(|(x, y)| (x, y, Method::Vision)))
+        Ok(self
+            .vision_locate(intent, path, Some(sel))
+            .await?
+            .map(|(x, y)| (x, y, Method::Vision)))
     }
 
     async fn act(&mut self, a: &Action) -> Result<u64, StepError> {
@@ -716,19 +1047,42 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     if self.obs.is_none() {
                         self.obs = Some(self.gw.observe(ObserveMode::Tree).await?);
                     }
-                    if self.obs.as_ref().and_then(|o| o.foreground_package()) == Some(pkg.as_str()) {
-                        self.record(path, "", Method::Auto, json!({ "type": "launch", "package": pkg, "skipped": "already_open" }), StepResult::Ok, "", el(t0));
+                    if self.obs.as_ref().and_then(|o| o.foreground_package()) == Some(pkg.as_str())
+                    {
+                        self.record(
+                            path,
+                            "",
+                            Method::Auto,
+                            json!({ "type": "launch", "package": pkg, "skipped": "already_open" }),
+                            StepResult::Ok,
+                            "",
+                            el(t0),
+                        );
                         return Ok(Flow::Next);
                     }
                 }
                 if l.fresh || !is_launch {
-                    self.act(&Action::Stop { package: pkg.clone() }).await?;
+                    self.act(&Action::Stop {
+                        package: pkg.clone(),
+                    })
+                    .await?;
                 }
                 if is_launch {
-                    self.act(&Action::Launch { package: pkg.clone() }).await?;
+                    self.act(&Action::Launch {
+                        package: pkg.clone(),
+                    })
+                    .await?;
                 }
                 let verb = if is_launch { "launch" } else { "stop" };
-                self.record(path, "", Method::Auto, json!({ "type": verb, "package": pkg }), StepResult::Ok, "", el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!({ "type": verb, "package": pkg }),
+                    StepResult::Ok,
+                    "",
+                    el(t0),
+                );
             }
             Step::Tap(t) => {
                 let sel = self.render_sel(&t.sel);
@@ -748,15 +1102,44 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 };
                 match found {
                     Some((x, y, method)) => {
-                        let action = if t.long { Action::LongPress { x, y, ms: None } } else { Action::Tap { x, y } };
+                        let action = if t.long {
+                            Action::LongPress { x, y, ms: None }
+                        } else {
+                            Action::Tap { x, y }
+                        };
                         let ms = self.act(&action).await?;
                         let how = self.last_how.take().unwrap_or_else(|| sel.describe());
-                        self.record(path, &t.intent, method, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, &how, el(t0).max(ms));
+                        self.record(
+                            path,
+                            &t.intent,
+                            method,
+                            serde_json::to_value(&action).unwrap_or_default(),
+                            StepResult::Ok,
+                            &how,
+                            el(t0).max(ms),
+                        );
                     }
                     None if t.optional => {
-                        self.record(path, &t.intent, Method::Auto, json!(null), StepResult::Skip, "optional element not present", el(t0));
+                        self.record(
+                            path,
+                            &t.intent,
+                            Method::Auto,
+                            json!(null),
+                            StepResult::Skip,
+                            "optional element not present",
+                            el(t0),
+                        );
                     }
-                    None => return Ok(self.fail(path, &t.intent, &format!("找不到 {}", sel.describe()), el(t0)).await),
+                    None => {
+                        return Ok(self
+                            .fail(
+                                path,
+                                &t.intent,
+                                &format!("找不到 {}", sel.describe()),
+                                el(t0),
+                            )
+                            .await);
+                    }
                 }
             }
             Step::Wait(w) => {
@@ -764,11 +1147,31 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 if let Some(gone) = &w.gone {
                     let gone = self.render_sel(gone);
                     if !self.wait_gone(&gone, timeout).await? {
-                        return Ok(self.fail(path, &w.intent, &format!("{} 一直没消失", gone.describe()), el(t0)).await);
+                        return Ok(self
+                            .fail(
+                                path,
+                                &w.intent,
+                                &format!("{} 一直没消失", gone.describe()),
+                                el(t0),
+                            )
+                            .await);
                     }
-                    self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Ok, "gone", el(t0));
+                    self.record(
+                        path,
+                        &w.intent,
+                        Method::Auto,
+                        json!(null),
+                        StepResult::Ok,
+                        "gone",
+                        el(t0),
+                    );
                 } else {
-                    let sels: Vec<Selector> = w.sel.iter().chain(w.any.iter().flatten()).map(|s| self.render_sel(s)).collect();
+                    let sels: Vec<Selector> = w
+                        .sel
+                        .iter()
+                        .chain(w.any.iter().flatten())
+                        .map(|s| self.render_sel(s))
+                        .collect();
                     let refs: Vec<&Selector> = sels.iter().collect();
                     // Learned alternatives count as the selector they replace.
                     let extra = self.learned_for(path, &refs);
@@ -784,7 +1187,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         }
                     });
                     if found.is_none() {
-                        found = self.recover(path, &w.intent, &refs, !w.optional).await?.map(|(i, _)| (Some(i), Method::Auto));
+                        found = self
+                            .recover(path, &w.intent, &refs, !w.optional)
+                            .await?
+                            .map(|(i, _)| (Some(i), Method::Auto));
                     }
                     if found.is_none() && !w.optional {
                         // Maybe the page is there but looks different (app update): ask the model.
@@ -795,21 +1201,47 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     }
                     match found {
                         Some((i, method)) => {
-                            self.vars.insert("_matched".into(), i.map(|i| json!(i)).unwrap_or(Value::Null));
+                            self.vars.insert(
+                                "_matched".into(),
+                                i.map(|i| json!(i)).unwrap_or(Value::Null),
+                            );
                             let how = match (i, learned_hit) {
                                 (_, Some(l)) => format!("matched {l}（上次看屏幕学到的）"),
                                 (Some(i), None) => format!("matched {}", sels[i].describe()),
                                 (None, None) => "看屏幕确认已到".into(),
                             };
-                            self.record(path, &w.intent, method, json!(null), StepResult::Ok, &how, el(t0));
+                            self.record(
+                                path,
+                                &w.intent,
+                                method,
+                                json!(null),
+                                StepResult::Ok,
+                                &how,
+                                el(t0),
+                            );
                         }
                         None if w.optional => {
                             self.vars.insert("_matched".into(), Value::Null);
-                            self.record(path, &w.intent, Method::Auto, json!(null), StepResult::Skip, "没等到，继续", el(t0));
+                            self.record(
+                                path,
+                                &w.intent,
+                                Method::Auto,
+                                json!(null),
+                                StepResult::Skip,
+                                "没等到，继续",
+                                el(t0),
+                            );
                         }
                         None => {
                             let list: Vec<String> = sels.iter().map(|s| s.describe()).collect();
-                            return Ok(self.fail(path, &w.intent, &format!("等待超时：{}", list.join(" | ")), el(t0)).await);
+                            return Ok(self
+                                .fail(
+                                    path,
+                                    &w.intent,
+                                    &format!("等待超时：{}", list.join(" | ")),
+                                    el(t0),
+                                )
+                                .await);
                         }
                     }
                 }
@@ -818,8 +1250,17 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let text = self.render(&s.text);
                 if let Some(sel) = &s.sel {
                     let sel = self.render_sel(sel);
-                    let Some((x, y, _)) = self.locate(&sel, &s.intent, DEFAULT_TIMEOUT, path).await? else {
-                        return Ok(self.fail(path, &s.intent, &format!("找不到输入框 {}", sel.describe()), el(t0)).await);
+                    let Some((x, y, _)) =
+                        self.locate(&sel, &s.intent, DEFAULT_TIMEOUT, path).await?
+                    else {
+                        return Ok(self
+                            .fail(
+                                path,
+                                &s.intent,
+                                &format!("找不到输入框 {}", sel.describe()),
+                                el(t0),
+                            )
+                            .await);
                     };
                     self.act(&Action::Tap { x, y }).await?;
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -827,24 +1268,69 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 self.act(&Action::Text { text: text.clone() }).await?;
                 if s.verify {
                     let probe: String = text.chars().take(8).collect();
-                    let want = Selector { text_contains: Some(probe.clone()), ..Default::default() };
-                    if self.wait_for(&[&want], Duration::from_secs(3)).await?.is_none() {
-                        return Ok(self.fail(path, &s.intent, &format!("输入后屏幕上看不到「{probe}」"), el(t0)).await);
+                    let want = Selector {
+                        text_contains: Some(probe.clone()),
+                        ..Default::default()
+                    };
+                    if self
+                        .wait_for(&[&want], Duration::from_secs(3))
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(self
+                            .fail(
+                                path,
+                                &s.intent,
+                                &format!("输入后屏幕上看不到「{probe}」"),
+                                el(t0),
+                            )
+                            .await);
                     }
                 }
-                self.record(path, &s.intent, Method::Auto, json!({ "type": "text", "chars": text.chars().count() }), StepResult::Ok, "", el(t0));
+                self.record(
+                    path,
+                    &s.intent,
+                    Method::Auto,
+                    json!({ "type": "text", "chars": text.chars().count() }),
+                    StepResult::Ok,
+                    "",
+                    el(t0),
+                );
             }
             Step::Swipe(s) => self.swipe(s.dir, s.ratio, s.duration, path).await?,
             Step::Back | Step::Home => {
-                let action = if matches!(step, Step::Back) { Action::Back } else { Action::Home };
+                let action = if matches!(step, Step::Back) {
+                    Action::Back
+                } else {
+                    Action::Home
+                };
                 self.act(&action).await?;
-                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    serde_json::to_value(&action).unwrap_or_default(),
+                    StepResult::Ok,
+                    "",
+                    el(t0),
+                );
             }
             Step::Sleep(s) => {
-                let extra = s.jitter.map(|j| rand::random::<f64>() * j.as_millis() as f64).unwrap_or(0.0);
+                let extra = s
+                    .jitter
+                    .map(|j| rand::random::<f64>() * j.as_millis() as f64)
+                    .unwrap_or(0.0);
                 let d = s.time + Duration::from_millis(extra as u64);
                 tokio::time::sleep(d).await;
-                self.record(path, "", Method::Auto, json!({ "type": "sleep", "ms": d.as_millis() as u64 }), StepResult::Ok, "", el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!({ "type": "sleep", "ms": d.as_millis() as u64 }),
+                    StepResult::Ok,
+                    "",
+                    el(t0),
+                );
             }
             Step::Read(r) => {
                 let tree = self.look_retry().await?;
@@ -855,12 +1341,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         (Some(sel), _) => Some(self.render_sel(sel)),
                         (None, Some(near)) => {
                             let label = regex::escape(&self.render(&near.label));
-                            Some(Selector { label_regex: Some(format!("^\\s*{label}\\s*$")), ..Default::default() })
+                            Some(Selector {
+                                label_regex: Some(format!("^\\s*{label}\\s*$")),
+                                ..Default::default()
+                            })
                         }
                         _ => None,
                     };
                     if let Some(probe) = probe {
-                        if self.recover(path, &r.intent, &[&probe], !r.optional).await?.is_some() {
+                        if self
+                            .recover(path, &r.intent, &[&probe], !r.optional)
+                            .await?
+                            .is_some()
+                        {
                             let tree = self.look_retry().await?;
                             value = self.read_value(r, &tree);
                         }
@@ -870,13 +1363,33 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     Some(v) => {
                         let reason = format!("{} = {v}", r.into);
                         self.vars.insert(r.into.clone(), v);
-                        self.record(path, &r.intent, Method::Auto, json!(null), StepResult::Ok, &reason, el(t0));
+                        self.record(
+                            path,
+                            &r.intent,
+                            Method::Auto,
+                            json!(null),
+                            StepResult::Ok,
+                            &reason,
+                            el(t0),
+                        );
                     }
                     None if r.optional => {
                         self.vars.insert(r.into.clone(), Value::Null);
-                        self.record(path, &r.intent, Method::Auto, json!(null), StepResult::Skip, &format!("{} 读不到", r.into), el(t0));
+                        self.record(
+                            path,
+                            &r.intent,
+                            Method::Auto,
+                            json!(null),
+                            StepResult::Skip,
+                            &format!("{} 读不到", r.into),
+                            el(t0),
+                        );
                     }
-                    None => return Ok(self.fail(path, &r.intent, &format!("读不到 {}", r.into), el(t0)).await),
+                    None => {
+                        return Ok(self
+                            .fail(path, &r.intent, &format!("读不到 {}", r.into), el(t0))
+                            .await);
+                    }
                 }
             }
             Step::If(s) => {
@@ -885,7 +1398,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 } else if let Some(var) = &s.var {
                     let v = self.render_value(&Value::String(format!("{{{var}}}")));
                     match (&s.equals, s.set) {
-                        (Some(want), _) => &v == want || v.as_str().is_some_and(|x| Some(x) == want.as_str()),
+                        (Some(want), _) => {
+                            &v == want || v.as_str().is_some_and(|x| Some(x) == want.as_str())
+                        }
                         (None, Some(want)) => {
                             let is_set = !(v.is_null() || v.as_str().is_some_and(str::is_empty));
                             is_set == want
@@ -898,13 +1413,31 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     let tree = self.look_retry().await?;
                     match (&s.exists, &s.any) {
                         (Some(sel), _) => self.render_sel(sel).find(&tree).is_some(),
-                        (None, Some(list)) => list.iter().any(|sel| self.render_sel(sel).find(&tree).is_some()),
+                        (None, Some(list)) => list
+                            .iter()
+                            .any(|sel| self.render_sel(sel).find(&tree).is_some()),
                         _ => false,
                     }
                 };
-                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, if hit { "then" } else { "else" }, el(t0));
-                let (branch, sub) = if hit { (&s.then, format!("{path}.then")) } else { (&s.otherwise, format!("{path}.else")) };
-                match self.run_steps(branch, &sub).await.map_err(StepError::Other)? {
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Ok,
+                    if hit { "then" } else { "else" },
+                    el(t0),
+                );
+                let (branch, sub) = if hit {
+                    (&s.then, format!("{path}.then"))
+                } else {
+                    (&s.otherwise, format!("{path}.else"))
+                };
+                match self
+                    .run_steps(branch, &sub)
+                    .await
+                    .map_err(StepError::Other)?
+                {
                     Flow::Next => {}
                     other => return Ok(other),
                 }
@@ -912,12 +1445,26 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Step::Foreach(f) => return self.foreach(f, path).await,
             Step::TapItem(t) => {
                 let Some(item) = self.item.clone() else {
-                    return Ok(self.fail(path, "", "tap_item 只能用在 foreach 里", el(t0)).await);
+                    return Ok(self
+                        .fail(path, "", "tap_item 只能用在 foreach 里", el(t0))
+                        .await);
                 };
                 let (x, y) = item.bounds.center();
-                let action = if t.long { Action::LongPress { x, y, ms: None } } else { Action::Tap { x, y } };
+                let action = if t.long {
+                    Action::LongPress { x, y, ms: None }
+                } else {
+                    Action::Tap { x, y }
+                };
                 self.act(&action).await?;
-                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, &clip(&item_label(&item), 40), el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    serde_json::to_value(&action).unwrap_or_default(),
+                    StepResult::Ok,
+                    &clip(&item_label(&item), 40),
+                    el(t0),
+                );
             }
             Step::Parse(ps) => {
                 let from = self.render(&ps.from);
@@ -928,7 +1475,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         for name in re.capture_names().flatten() {
                             let v = caps.name(name).map(|m| m.as_str().trim().to_string());
                             let v = match v {
-                                Some(t) if ps.counts.iter().any(|c| c == name) => parse_count(&t).map(|n| json!(n)).unwrap_or(Value::Null),
+                                Some(t) if ps.counts.iter().any(|c| c == name) => {
+                                    parse_count(&t).map(|n| json!(n)).unwrap_or(Value::Null)
+                                }
                                 Some(t) => json!(t),
                                 None => Value::Null,
                             };
@@ -936,50 +1485,134 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         }
                         let reason = format!("{} = {}", ps.into, Value::Object(obj.clone()));
                         self.vars.insert(ps.into.clone(), Value::Object(obj));
-                        self.record(path, "", Method::Auto, json!(null), StepResult::Ok, &clip(&reason, 120), el(t0));
+                        self.record(
+                            path,
+                            "",
+                            Method::Auto,
+                            json!(null),
+                            StepResult::Ok,
+                            &clip(&reason, 120),
+                            el(t0),
+                        );
                     }
                     None if ps.optional => {
                         self.vars.insert(ps.into.clone(), Value::Null);
-                        self.record(path, "", Method::Auto, json!(null), StepResult::Skip, &format!("{} 解析不到：{}", ps.into, clip(&from, 40)), el(t0));
+                        self.record(
+                            path,
+                            "",
+                            Method::Auto,
+                            json!(null),
+                            StepResult::Skip,
+                            &format!("{} 解析不到：{}", ps.into, clip(&from, 40)),
+                            el(t0),
+                        );
                     }
-                    None => return Ok(self.fail(path, "", &format!("{} 解析不到：{}", ps.into, clip(&from, 60)), el(t0)).await),
+                    None => {
+                        return Ok(self
+                            .fail(
+                                path,
+                                "",
+                                &format!("{} 解析不到：{}", ps.into, clip(&from, 60)),
+                                el(t0),
+                            )
+                            .await);
+                    }
                 }
             }
             Step::Emit(v) => {
                 let v = self.render_value(v);
                 match self.emits.last_mut() {
                     Some(list) => list.push(v),
-                    None => return Ok(self.fail(path, "", "emit 只能用在带 into 的 foreach 里", el(t0)).await),
+                    None => {
+                        return Ok(self
+                            .fail(path, "", "emit 只能用在带 into 的 foreach 里", el(t0))
+                            .await);
+                    }
                 }
-                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "emit", el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Ok,
+                    "emit",
+                    el(t0),
+                );
             }
             Step::Ask(a) => {
                 let title = self.render(&a.title);
                 let body = self.render(&a.body);
                 let shot = self.obs.as_ref().and_then(|o| o.screenshot.clone());
-                let id = self.log.ask(&self.opts.phone_id, a.kind, &title, &body, shot.as_deref()).map_err(StepError::Other)?;
+                let id = self
+                    .log
+                    .ask(&self.opts.phone_id, a.kind, &title, &body, shot.as_deref())
+                    .map_err(StepError::Other)?;
                 if a.keep_going && !a.kind.is_human_only() {
-                    self.record(path, "", Method::Auto, json!({ "type": "ask", "kind": a.kind }), StepResult::Skip, &format!("需要你：{title}"), el(t0));
+                    self.record(
+                        path,
+                        "",
+                        Method::Auto,
+                        json!({ "type": "ask", "kind": a.kind }),
+                        StepResult::Skip,
+                        &format!("需要你：{title}"),
+                        el(t0),
+                    );
                     return Ok(Flow::Next);
                 }
-                self.record(path, "", Method::Auto, json!({ "type": "ask", "kind": a.kind }), StepResult::Blocked, &title, el(t0));
-                return Ok(Flow::Stop(Outcome::Waiting { ask_id: id, kind: a.kind, reason: title }));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!({ "type": "ask", "kind": a.kind }),
+                    StepResult::Blocked,
+                    &title,
+                    el(t0),
+                );
+                return Ok(Flow::Stop(Outcome::Waiting {
+                    ask_id: id,
+                    kind: a.kind,
+                    reason: title,
+                }));
             }
             Step::Commit(c) => return self.commit(c, path, t0).await,
             Step::Pick(pk) => {
                 let i = (rand::random::<f64>() * pk.from.len() as f64) as usize;
                 let v = self.render_value(&pk.from[i.min(pk.from.len() - 1)]);
-                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, &format!("{} = {}", pk.into, clip(&v.to_string(), 40)), el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Ok,
+                    &format!("{} = {}", pk.into, clip(&v.to_string(), 40)),
+                    el(t0),
+                );
                 self.vars.insert(pk.into.clone(), v);
             }
             Step::Keyboard(k) => {
                 let action = Action::Keyboard { ime: k.clone() };
                 self.act(&action).await?;
                 self.keyboard_switched = k == "adb";
-                self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    serde_json::to_value(&action).unwrap_or_default(),
+                    StepResult::Ok,
+                    "",
+                    el(t0),
+                );
             }
             Step::Next => {
-                self.record(path, "", Method::Auto, json!(null), StepResult::Skip, "跳过这一条", el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Skip,
+                    "跳过这一条",
+                    el(t0),
+                );
                 return Ok(Flow::SkipItem);
             }
             Step::Llm(l) => {
@@ -987,26 +1620,75 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let target = self.render(&l.target);
                 // A send run after the user confirmed: use exactly what the user approved.
                 if let Some(send) = self.confirmed_send(&target) {
-                    self.vars.insert(l.into.clone(), json!({ "action": "reply", "text": send, "confirmed": true }));
-                    self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "用你确认过的文字", el(t0));
+                    self.vars.insert(
+                        l.into.clone(),
+                        json!({ "action": "reply", "text": send, "confirmed": true }),
+                    );
+                    self.record(
+                        path,
+                        "",
+                        Method::Auto,
+                        json!(null),
+                        StepResult::Ok,
+                        "用你确认过的文字",
+                        el(t0),
+                    );
                     return Ok(Flow::Next);
                 }
                 // A send run only handles the item the user confirmed; leave the rest alone.
-                if self.opts.resume.as_ref().is_some_and(|r| r.get("send").is_some()) {
-                    self.vars.insert(l.into.clone(), json!({ "action": "skip", "reason": "发送任务只处理你确认的那条" }));
-                    self.record(path, "", Method::Auto, json!(null), StepResult::Skip, "不是这次要发的那条", el(t0));
+                if self
+                    .opts
+                    .resume
+                    .as_ref()
+                    .is_some_and(|r| r.get("send").is_some())
+                {
+                    self.vars.insert(
+                        l.into.clone(),
+                        json!({ "action": "skip", "reason": "发送任务只处理你确认的那条" }),
+                    );
+                    self.record(
+                        path,
+                        "",
+                        Method::Auto,
+                        json!(null),
+                        StepResult::Skip,
+                        "不是这次要发的那条",
+                        el(t0),
+                    );
                     return Ok(Flow::Next);
                 }
-                if !target.is_empty() && (self.log.is_done(&target).map_err(StepError::Other)? || self.log.is_pending(&target).map_err(StepError::Other)?) {
-                    self.vars.insert(l.into.clone(), json!({ "action": "skip", "reason": "已处理过" }));
-                    self.record(path, "", Method::Auto, json!(null), StepResult::Skip, &format!("{target} 已处理过"), el(t0));
+                if !target.is_empty()
+                    && (self.log.is_done(&target).map_err(StepError::Other)?
+                        || self.log.is_pending(&target).map_err(StepError::Other)?)
+                {
+                    self.vars.insert(
+                        l.into.clone(),
+                        json!({ "action": "skip", "reason": "已处理过" }),
+                    );
+                    self.record(
+                        path,
+                        "",
+                        Method::Auto,
+                        json!(null),
+                        StepResult::Skip,
+                        &format!("{target} 已处理过"),
+                        el(t0),
+                    );
                     return Ok(Flow::Next);
                 }
                 let params = match l.cap.as_str() {
                     "reply" => {
-                        let acc = self.log.account_id.clone().ok_or_else(|| StepError::Other(anyhow!("reply needs an account")))?;
-                        let comment = input.get("text").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                        let ctx = crate::memory::reply_context(self.log.store(), &acc, &comment).map_err(StepError::Other)?;
+                        let acc =
+                            self.log.account_id.clone().ok_or_else(|| {
+                                StepError::Other(anyhow!("reply needs an account"))
+                            })?;
+                        let comment = input
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let ctx = crate::memory::reply_context(self.log.store(), &acc, &comment)
+                            .map_err(StepError::Other)?;
                         json!({
                             "persona": ctx.persona,
                             "account": { "handle": ctx.handle, "goal": ctx.goal },
@@ -1027,15 +1709,28 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         // Still an AI step in the trace: the call, how long it waited, why it failed.
                         let reason = format!("{e:#}");
                         self.log.ai_failed(t_ai.elapsed().as_millis() as u64);
-                        self.record(path, "", Method::Ai, json!({ "cap": l.cap }), StepResult::Fail, &clip(&format!("模型没有回答：{reason}"), 120), el(t0));
-                        return Ok(Flow::Stop(Outcome::Failed { step: path.into(), reason }));
+                        self.record(
+                            path,
+                            "",
+                            Method::Ai,
+                            json!({ "cap": l.cap }),
+                            StepResult::Fail,
+                            &clip(&format!("模型没有回答：{reason}"), 120),
+                            el(t0),
+                        );
+                        return Ok(Flow::Stop(Outcome::Failed {
+                            step: path.into(),
+                            reason,
+                        }));
                     }
                 };
                 let ai_ms = t_ai.elapsed().as_millis() as u64;
                 let cost = res.get("costCny").and_then(|c| c.as_f64()).unwrap_or(0.0);
                 match res.get("model").and_then(|m| m.as_str()) {
                     Some(model) => {
-                        let usage: Option<crate::agent::Usage> = res.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok());
+                        let usage: Option<crate::agent::Usage> = res
+                            .get("usage")
+                            .and_then(|u| serde_json::from_value(u.clone()).ok());
                         let _ = self.log.ledger(&l.cap, model, usage.as_ref(), cost, ai_ms);
                     }
                     None => self.log.ai_failed(ai_ms),
@@ -1043,14 +1738,35 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let summary = format!(
                     "{}：{}",
                     res.get("action").and_then(|a| a.as_str()).unwrap_or("?"),
-                    res.get("text").and_then(|t| t.as_str()).or_else(|| res.get("reason").and_then(|t| t.as_str())).unwrap_or_default()
+                    res.get("text")
+                        .and_then(|t| t.as_str())
+                        .or_else(|| res.get("reason").and_then(|t| t.as_str()))
+                        .unwrap_or_default()
                 );
                 self.vars.insert(l.into.clone(), res);
-                self.record_full(path, "", Method::Ai, json!({ "cap": l.cap }), StepResult::Ok, &clip(&summary, 80), el(t0), None, cost);
+                self.record_full(
+                    path,
+                    "",
+                    Method::Ai,
+                    json!({ "cap": l.cap }),
+                    StepResult::Ok,
+                    &clip(&summary, 80),
+                    el(t0),
+                    None,
+                    cost,
+                );
             }
             Step::Finish(f) => {
                 let result = self.render_value(&f.result);
-                self.record(path, "", Method::Auto, json!(null), StepResult::Ok, "finish", el(t0));
+                self.record(
+                    path,
+                    "",
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Ok,
+                    "finish",
+                    el(t0),
+                );
                 return Ok(Flow::Stop(Outcome::Done { result }));
             }
             Step::Fail(f) => {
@@ -1065,22 +1781,47 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     fn read_value(&self, r: &ReadStep, tree: &UiTree) -> Option<Value> {
         let node = match (&r.sel, &r.near, r.above_item) {
             (Some(sel), _, _) => self.render_sel(sel).find(tree).cloned(),
-            (None, Some(near), _) => Near { label: self.render(&near.label), dir: near.dir }.find(tree).cloned(),
-            (None, None, Some(n)) => match self.item.as_ref().and_then(|it| tree.nodes.iter().find(|x| x.bounds == it.bounds)) {
-                Some(it) => crate::selector::labels_above(tree, it, r.max_dy.unwrap_or(300)).into_iter().nth(n.saturating_sub(1) as usize).cloned(),
+            (None, Some(near), _) => Near {
+                label: self.render(&near.label),
+                dir: near.dir,
+            }
+            .find(tree)
+            .cloned(),
+            (None, None, Some(n)) => match self
+                .item
+                .as_ref()
+                .and_then(|it| tree.nodes.iter().find(|x| x.bounds == it.bounds))
+            {
+                Some(it) => crate::selector::labels_above(tree, it, r.max_dy.unwrap_or(300))
+                    .into_iter()
+                    .nth(n.saturating_sub(1) as usize)
+                    .cloned(),
                 None => None,
             },
             _ => None,
         };
-        let mut text = node.map(|n| if n.text.trim().is_empty() { n.desc } else { n.text });
+        let mut text = node.map(|n| {
+            if n.text.trim().is_empty() {
+                n.desc
+            } else {
+                n.text
+            }
+        });
         if let (Some(t), Some(re)) = (&text, &r.regex) {
-            text = regex::Regex::new(re)
-                .ok()
-                .and_then(|re| re.captures(t).map(|c| c.get(1).or_else(|| c.get(0)).map(|m| m.as_str().to_string()).unwrap_or_default()));
+            text = regex::Regex::new(re).ok().and_then(|re| {
+                re.captures(t).map(|c| {
+                    c.get(1)
+                        .or_else(|| c.get(0))
+                        .map(|m| m.as_str().to_string())
+                        .unwrap_or_default()
+                })
+            });
         }
         match (text, r.read_as) {
             (Some(t), ReadAs::Text) => Some(json!(t.trim())),
-            (Some(t), ReadAs::Count) => parse_count(&t).or_else(|| crate::selector::count_in(&t)).map(|v| json!(v)),
+            (Some(t), ReadAs::Count) => parse_count(&t)
+                .or_else(|| crate::selector::count_in(&t))
+                .map(|v| json!(v)),
             (None, _) => None,
         }
     }
@@ -1109,10 +1850,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         if target.is_empty() || send.get("target")?.as_str()? != target {
             return None;
         }
-        send.get("text").and_then(|t| t.as_str()).or_else(|| send.get("content")?.get("title")?.as_str()).map(String::from)
+        send.get("text")
+            .and_then(|t| t.as_str())
+            .or_else(|| send.get("content")?.get("title")?.as_str())
+            .map(String::from)
     }
 
-    async fn swipe(&mut self, dir: SwipeDir, ratio: Option<f32>, duration: Option<Duration>, path: &str) -> Result<(), StepError> {
+    async fn swipe(
+        &mut self,
+        dir: SwipeDir,
+        ratio: Option<f32>,
+        duration: Option<Duration>,
+        path: &str,
+    ) -> Result<(), StepError> {
         let t0 = Instant::now();
         let (w, h) = self.screen_size().await?;
         let r = ratio.unwrap_or(0.5);
@@ -1127,7 +1877,15 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let ms = duration.map(|d| d.as_millis() as u32);
         let action = Action::Swipe { x1, y1, x2, y2, ms };
         self.act(&action).await?;
-        self.record(path, "", Method::Auto, serde_json::to_value(&action).unwrap_or_default(), StepResult::Ok, "", t0.elapsed().as_millis() as u64);
+        self.record(
+            path,
+            "",
+            Method::Auto,
+            serde_json::to_value(&action).unwrap_or_default(),
+            StepResult::Ok,
+            "",
+            t0.elapsed().as_millis() as u64,
+        );
         Ok(())
     }
 
@@ -1137,7 +1895,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     async fn foreach(&mut self, f: &ForeachStep, path: &str) -> Result<Flow, StepError> {
         let t0 = Instant::now();
         let items_sel = self.render_sel(&f.items);
-        let max = f.count.as_ref().and_then(|c| self.render(c).trim().parse::<u32>().ok()).filter(|n| *n > 0).unwrap_or(f.max);
+        let max = f
+            .count
+            .as_ref()
+            .and_then(|c| self.render(c).trim().parse::<u32>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(f.max);
         let mut seen: std::collections::HashSet<String> = Default::default();
         // Keys finished by a previous (yielded) run of this foreach.
         let mut done_keys: Vec<String> = self
@@ -1146,7 +1909,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             .as_ref()
             .and_then(|r| r.get("foreach").and_then(|f| f.get(path)))
             .and_then(|k| k.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         seen.extend(done_keys.iter().cloned());
         // Values `emit`ted by earlier attempts, so the final list is complete.
@@ -1166,15 +1933,27 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let result: Result<Option<Outcome>, StepError> = async {
             'outer: loop {
                 if self.out_of_time() {
-                    self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Skip, &format!("到时间了（已处理 {done} 个）"), 0);
+                    self.record(
+                        path,
+                        &f.intent,
+                        Method::Auto,
+                        json!(null),
+                        StepResult::Skip,
+                        &format!("到时间了（已处理 {done} 个）"),
+                        0,
+                    );
                     break 'outer;
                 }
                 self.dismiss_popup(path, false).await?;
                 let tree = self.look_retry().await?;
                 let mut next = None;
                 for n in items_sel.find_all(&tree) {
-                    let above: Vec<String> = crate::selector::labels_above(&tree, n, 300).iter().map(|x| x.text.trim().to_string()).collect();
-                    let author = crate::selector::author_above(&tree, n, 300).map(|x| x.text.trim().to_string());
+                    let above: Vec<String> = crate::selector::labels_above(&tree, n, 300)
+                        .iter()
+                        .map(|x| x.text.trim().to_string())
+                        .collect();
+                    let author = crate::selector::author_above(&tree, n, 300)
+                        .map(|x| x.text.trim().to_string());
                     let inner = crate::selector::inner_text(&tree, n);
                     let prev = self.item.replace(n.clone());
                     let prev_above = std::mem::replace(&mut self.item_above, above.clone());
@@ -1196,7 +1975,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         break;
                     }
                     swipes += 1;
-                    self.swipe(scroll.dir, scroll.ratio, None, &format!("{path}.scroll")).await?;
+                    self.swipe(scroll.dir, scroll.ratio, None, &format!("{path}.scroll"))
+                        .await?;
                     tokio::time::sleep(Duration::from_millis(600)).await;
                     continue;
                 };
@@ -1206,24 +1986,55 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 self.item_above = above;
                 self.item_author = author;
                 self.item_inner = inner;
-                self.record(&format!("{path}#{done}"), &f.intent, Method::Auto, json!(null), StepResult::Ok, &clip(&item_label(&node), 60), 0);
+                self.record(
+                    &format!("{path}#{done}"),
+                    &f.intent,
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Ok,
+                    &clip(&item_label(&node), 60),
+                    0,
+                );
                 let body_path = format!("{path}.do#{done}");
-                match self.run_steps(&f.body, &body_path).await.map_err(StepError::Other)? {
+                match self
+                    .run_steps(&f.body, &body_path)
+                    .await
+                    .map_err(StepError::Other)?
+                {
                     Flow::Next | Flow::SkipItem => {}
                     Flow::Stop(o) => return Ok(Some(o)),
                 }
                 done += 1;
                 done_keys.push(key.clone());
                 if f.checkpoint {
-                    let emitted = if f.into.is_some() { self.emits.last().cloned().unwrap_or_default() } else { vec![] };
-                    let mut cp = json!({ "foreach": { path: done_keys }, "emits": { path: emitted } });
+                    let emitted = if f.into.is_some() {
+                        self.emits.last().cloned().unwrap_or_default()
+                    } else {
+                        vec![]
+                    };
+                    let mut cp =
+                        json!({ "foreach": { path: done_keys }, "emits": { path: emitted } });
                     // Keep the send instruction of a send run across yields.
                     if let Some(send) = self.opts.resume.as_ref().and_then(|r| r.get("send")) {
                         cp["send"] = send.clone();
                     }
                     let _ = self.log.checkpoint(&cp);
-                    if done < max && self.opts.yield_flag.as_ref().is_some_and(|y| y.load(std::sync::atomic::Ordering::SeqCst)) {
-                        self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Skip, &format!("让出手机（已处理 {done} 个）"), 0);
+                    if done < max
+                        && self
+                            .opts
+                            .yield_flag
+                            .as_ref()
+                            .is_some_and(|y| y.load(std::sync::atomic::Ordering::SeqCst))
+                    {
+                        self.record(
+                            path,
+                            &f.intent,
+                            Method::Auto,
+                            json!(null),
+                            StepResult::Skip,
+                            &format!("让出手机（已处理 {done} 个）"),
+                            0,
+                        );
                         return Ok(Some(Outcome::Yielded { checkpoint: cp }));
                     }
                 }
@@ -1235,15 +2046,37 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         }
         .await;
         self.item = outer_item;
-        let collected = if f.into.is_some() { self.emits.pop() } else { None };
+        let collected = if f.into.is_some() {
+            self.emits.pop()
+        } else {
+            None
+        };
         match result? {
             Some(o) => Ok(Flow::Stop(o)),
-            None if done < f.min => Ok(self.fail(path, &f.intent, &format!("只找到 {done} 个，至少要 {} 个：列表里的元素没认出来", f.min), t0.elapsed().as_millis() as u64).await),
+            None if done < f.min => Ok(self
+                .fail(
+                    path,
+                    &f.intent,
+                    &format!(
+                        "只找到 {done} 个，至少要 {} 个：列表里的元素没认出来",
+                        f.min
+                    ),
+                    t0.elapsed().as_millis() as u64,
+                )
+                .await),
             None => {
                 if let (Some(name), Some(list)) = (&f.into, collected) {
                     self.vars.insert(name.clone(), Value::Array(list));
                 }
-                self.record(path, &f.intent, Method::Auto, json!(null), StepResult::Ok, &format!("处理了 {done} 个"), t0.elapsed().as_millis() as u64);
+                self.record(
+                    path,
+                    &f.intent,
+                    Method::Auto,
+                    json!(null),
+                    StepResult::Ok,
+                    &format!("处理了 {done} 个"),
+                    t0.elapsed().as_millis() as u64,
+                );
                 Ok(Flow::Next)
             }
         }
@@ -1254,26 +2087,60 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         let payload = self.render_value(&c.payload);
         let el = || t0.elapsed().as_millis() as u64;
         if !target.is_empty() && self.log.is_done(&target).map_err(StepError::Other)? {
-            self.record(path, &c.intent, Method::Auto, json!(null), StepResult::Skip, &format!("{target} 已处理过"), el());
+            self.record(
+                path,
+                &c.intent,
+                Method::Auto,
+                json!(null),
+                StepResult::Skip,
+                &format!("{target} 已处理过"),
+                el(),
+            );
             return Ok(Flow::Next);
         }
-        let confirmed = !target.is_empty() && (self.opts.confirmed.contains(&target) || self.confirmed_send(&target).is_some());
+        let confirmed = !target.is_empty()
+            && (self.opts.confirmed.contains(&target) || self.confirmed_send(&target).is_some());
         let decision = decide_commit(self.opts.trust, confirmed, rand::random::<f64>());
-        let commit_id = self.log.commit(&c.kind, &target, &payload, decision.as_str()).map_err(StepError::Other)?;
+        let commit_id = self
+            .log
+            .commit(&c.kind, &target, &payload, decision.as_str())
+            .map_err(StepError::Other)?;
         if !decision.allowed() && !c.confirmable {
             // Small social actions (like / follow) are not worth a confirmation: when the trust
             // level doesn't allow them, they just don't happen.
             let _ = self.log.commit_status(&commit_id, "dropped");
-            self.record(path, &c.intent, Method::Auto, json!({ "commit": c.kind, "decision": decision.as_str() }), StepResult::Skip, "没有放行，跳过", el());
+            self.record(
+                path,
+                &c.intent,
+                Method::Auto,
+                json!({ "commit": c.kind, "decision": decision.as_str() }),
+                StepResult::Skip,
+                "没有放行，跳过",
+                el(),
+            );
             return Ok(Flow::Next);
         }
         if !decision.allowed() {
-            self.log.draft(&commit_id, &c.kind, &payload).map_err(StepError::Other)?;
-            self.record(path, &c.intent, Method::Auto, json!({ "commit": c.kind, "decision": decision.as_str() }), StepResult::Skip, "等你确认", el());
+            self.log
+                .draft(&commit_id, &c.kind, &payload)
+                .map_err(StepError::Other)?;
+            self.record(
+                path,
+                &c.intent,
+                Method::Auto,
+                json!({ "commit": c.kind, "decision": decision.as_str() }),
+                StepResult::Skip,
+                "等你确认",
+                el(),
+            );
             return Ok(Flow::Next);
         }
         // Set the submit up (open the box, type) only now that it is allowed.
-        match self.run_steps(&c.prepare, &format!("{path}.prepare")).await.map_err(StepError::Other)? {
+        match self
+            .run_steps(&c.prepare, &format!("{path}.prepare"))
+            .await
+            .map_err(StepError::Other)?
+        {
             Flow::Next => {}
             Flow::SkipItem => {
                 let _ = self.log.commit_status(&commit_id, "dropped");
@@ -1285,9 +2152,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
         }
         let button = self.skill.commits[&c.kind].button.clone();
-        let Some((x, y, method)) = self.locate(&button, &c.intent, DEFAULT_TIMEOUT, path).await? else {
+        let Some((x, y, method)) = self
+            .locate(&button, &c.intent, DEFAULT_TIMEOUT, path)
+            .await?
+        else {
             let _ = self.log.commit_status(&commit_id, "failed");
-            return Ok(self.fail(path, &c.intent, &format!("找不到提交按钮 {}", button.describe()), el()).await);
+            return Ok(self
+                .fail(
+                    path,
+                    &c.intent,
+                    &format!("找不到提交按钮 {}", button.describe()),
+                    el(),
+                )
+                .await);
         };
         // Re-observe right before tapping so the gateway judges the tap against fresh state,
         // then grant exactly one submit of this kind.
@@ -1298,29 +2175,53 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         self.gw.revoke();
         tapped?;
         if let Some(assert) = &c.assert {
-            let sels: Vec<Selector> = assert.sel.iter().chain(assert.any.iter().flatten()).map(|s| self.render_sel(s)).collect();
+            let sels: Vec<Selector> = assert
+                .sel
+                .iter()
+                .chain(assert.any.iter().flatten())
+                .map(|s| self.render_sel(s))
+                .collect();
             let refs: Vec<&Selector> = sels.iter().collect();
             let timeout = assert.timeout.unwrap_or(DEFAULT_TIMEOUT);
             let ok = if let Some(gone) = &assert.gone {
                 let gone = self.render_sel(gone);
                 self.wait_gone(&gone, timeout).await?
             } else {
-                self.wait_for(&refs, timeout).await?.is_some() || self.recover(path, &c.intent, &refs, false).await?.is_some()
+                self.wait_for(&refs, timeout).await?.is_some()
+                    || self.recover(path, &c.intent, &refs, false).await?.is_some()
             };
             if !ok {
                 let _ = self.log.commit_status(&commit_id, "failed");
-                return Ok(self.fail(path, &c.intent, "提交后没看到成功标志", el()).await);
+                return Ok(self
+                    .fail(path, &c.intent, "提交后没看到成功标志", el())
+                    .await);
             }
         }
         let _ = self.log.commit_status(&commit_id, "done");
         if !target.is_empty() {
-            self.log.mark_done(&target, &payload).map_err(StepError::Other)?;
+            self.log
+                .mark_done(&target, &payload)
+                .map_err(StepError::Other)?;
         }
-        self.record(path, &c.intent, method, json!({ "type": "tap", "x": x, "y": y, "commit": c.kind }), StepResult::Ok, "submitted", el());
+        self.record(
+            path,
+            &c.intent,
+            method,
+            json!({ "type": "tap", "x": x, "y": y, "commit": c.kind }),
+            StepResult::Ok,
+            "submitted",
+            el(),
+        );
         // A send run is finished once its one confirmed item is sent.
         if self.confirmed_send(&target).is_some() {
-            let key = if c.kind == "publish" { "published" } else { "sent" };
-            return Ok(Flow::Stop(Outcome::Done { result: json!({ key: target }) }));
+            let key = if c.kind == "publish" {
+                "published"
+            } else {
+                "sent"
+            };
+            return Ok(Flow::Stop(Outcome::Done {
+                result: json!({ key: target }),
+            }));
         }
         Ok(Flow::Next)
     }
@@ -1344,7 +2245,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 Err(e) => return Err(e),
             }
         }
-        Err(StepError::Other(last.unwrap_or_else(|| anyhow!("ui dump failed"))))
+        Err(StepError::Other(
+            last.unwrap_or_else(|| anyhow!("ui dump failed")),
+        ))
     }
 
     async fn screen_size(&mut self) -> Result<(i32, i32), StepError> {
@@ -1355,7 +2258,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         }
         let tree = self.look_retry().await?;
         // The largest node approximates the screen (the root can be a dialog).
-        let b = tree.nodes.iter().map(|n| n.bounds).max_by_key(|b| b.width() * b.height()).unwrap_or_default();
+        let b = tree
+            .nodes
+            .iter()
+            .map(|n| n.bounds)
+            .max_by_key(|b| b.width() * b.height())
+            .unwrap_or_default();
         Ok((b.right.max(720), b.bottom.max(1280)))
     }
 
@@ -1367,8 +2275,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
         }
         self.shot_next = true;
-        self.record(path, intent, Method::Auto, json!(null), StepResult::Fail, reason, ms);
-        Flow::Stop(Outcome::Failed { step: path.into(), reason: reason.into() })
+        self.record(
+            path,
+            intent,
+            Method::Auto,
+            json!(null),
+            StepResult::Fail,
+            reason,
+            ms,
+        );
+        Flow::Stop(Outcome::Failed {
+            step: path.into(),
+            reason: reason.into(),
+        })
     }
 
     // ---- templates: "{var}", "{a.b}", "{var|head:8}" ------------------------------------
@@ -1425,7 +2344,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         match v {
             Value::String(s) => {
                 let t = s.trim();
-                if t.starts_with('{') && t.ends_with('}') && t.matches('{').count() == 1 && !t.contains('|') {
+                if t.starts_with('{')
+                    && t.ends_with('}')
+                    && t.matches('{').count() == 1
+                    && !t.contains('|')
+                {
                     let name = &t[1..t.len() - 1];
                     let mut parts = name.split('.');
                     let mut cur = match parts.next() {
@@ -1445,7 +2368,11 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 }
             }
             Value::Array(a) => Value::Array(a.iter().map(|x| self.render_value(x)).collect()),
-            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), self.render_value(x))).collect()),
+            Value::Object(m) => Value::Object(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), self.render_value(x)))
+                    .collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -1456,7 +2383,10 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             id: r(&s.id),
             text: r(&s.text),
             text_contains: r(&s.text_contains),
-            text_any: s.text_any.as_ref().map(|l| l.iter().map(|x| self.render(x)).collect()),
+            text_any: s
+                .text_any
+                .as_ref()
+                .map(|l| l.iter().map(|x| self.render(x)).collect()),
             text_regex: s.text_regex.clone(),
             desc: r(&s.desc),
             desc_contains: r(&s.desc_contains),
@@ -1501,14 +2431,26 @@ fn apply_filter(s: String, filter: Option<&str>) -> String {
     let Some(f) = filter else { return s };
     // `{c.user|default:有位用户}`: what to say when the value is empty (an unread nickname, a missing field).
     if let Some(x) = f.strip_prefix("default:") {
-        return if s.trim().is_empty() { x.to_string() } else { s };
+        return if s.trim().is_empty() {
+            x.to_string()
+        } else {
+            s
+        };
     }
-    if let Some(n) = f.strip_prefix("head:").and_then(|n| n.parse::<usize>().ok()) {
+    if let Some(n) = f
+        .strip_prefix("head:")
+        .and_then(|n| n.parse::<usize>().ok())
+    {
         return s.chars().take(n).collect();
     }
     if let Some(x) = f.strip_prefix("before:") {
         return match s.find(x) {
-            Some(i) => s[..i].trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '万' | 'w' | 'W' | 'k' | 'K' | ',' | '，')).to_string(),
+            Some(i) => s[..i]
+                .trim_end_matches(|c: char| {
+                    c.is_ascii_digit()
+                        || matches!(c, '.' | '万' | 'w' | 'W' | 'k' | 'K' | ',' | '，')
+                })
+                .to_string(),
             None => s,
         };
     }
@@ -1527,11 +2469,19 @@ fn item_value(n: &Node) -> Value {
 }
 
 fn item_label(n: &Node) -> String {
-    if n.text.trim().is_empty() { n.desc.clone() } else { n.text.clone() }
+    if n.text.trim().is_empty() {
+        n.desc.clone()
+    } else {
+        n.text.clone()
+    }
 }
 
 fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
 }
 
 /// Width and height from a PNG header.
@@ -1540,12 +2490,19 @@ pub fn png_size(png: Option<&[u8]>) -> Option<(u32, u32)> {
     if p.len() < 24 || !p.starts_with(b"\x89PNG") {
         return None;
     }
-    Some((u32::from_be_bytes(p[16..20].try_into().ok()?), u32::from_be_bytes(p[20..24].try_into().ok()?)))
+    Some((
+        u32::from_be_bytes(p[16..20].try_into().ok()?),
+        u32::from_be_bytes(p[20..24].try_into().ok()?),
+    ))
 }
 
 /// Convenience: build gateway inputs from a skill.
 pub fn extra_human_only(skill: &Skill) -> Vec<(AskKind, Vec<String>)> {
-    skill.human_only.iter().map(|r| (r.kind, r.text_any.clone())).collect()
+    skill
+        .human_only
+        .iter()
+        .map(|r| (r.kind, r.text_any.clone()))
+        .collect()
 }
 
 #[cfg(test)]

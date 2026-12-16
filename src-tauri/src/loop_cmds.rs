@@ -35,7 +35,11 @@ pub fn today_impl(state: &AppState) -> R<TodayView> {
     let s = &state.engine.store;
     let facts = loop_core::summary::facts(s, 24).map_err(e)?;
     let since = loop_core::runlog::now_ms() - 24 * 3_600_000;
-    let mut recent: Vec<view::RunView> = view::runs(s, None, None, since).map_err(e)?.into_iter().filter(|r| r.status == "done").collect();
+    let mut recent: Vec<view::RunView> = view::runs(s, None, None, since)
+        .map_err(e)?
+        .into_iter()
+        .filter(|r| r.status == "done")
+        .collect();
     recent.reverse();
     recent.truncate(8);
     Ok(TodayView {
@@ -89,10 +93,16 @@ pub fn loop_account(state: State<'_, AppState>, id: String) -> R<AccountDetail> 
 /// `loop_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn account_impl(state: &AppState, id: String) -> R<AccountDetail> {
     let s = &state.engine.store;
-    let account = view::accounts(s).map_err(e)?.into_iter().find(|a| a.id == id);
+    let account = view::accounts(s)
+        .map_err(e)?
+        .into_iter()
+        .find(|a| a.id == id);
     let since = loop_core::runlog::now_ms() - 7 * 86_400_000;
     let snapshot = loop_core::stats::latest(s, &id).map_err(e)?;
-    let vs = snapshot.as_ref().map(|sn| loop_core::stats::vs_usual(&sn.posts)).unwrap_or_default();
+    let vs = snapshot
+        .as_ref()
+        .map(|sn| loop_core::stats::vs_usual(&sn.posts))
+        .unwrap_or_default();
     let persona = match &account {
         Some(a) => {
             let mut p = s.persona_json(&a.persona_id).map_err(e)?;
@@ -114,17 +124,28 @@ pub fn account_impl(state: &AppState, id: String) -> R<AccountDetail> {
 }
 
 #[tauri::command]
-pub fn loop_phone_runs(state: State<'_, AppState>, phone_id: Option<String>, since: i64) -> R<Vec<view::RunView>> {
+pub fn loop_phone_runs(
+    state: State<'_, AppState>,
+    phone_id: Option<String>,
+    since: i64,
+) -> R<Vec<view::RunView>> {
     phone_runs_impl(&state, phone_id, since)
 }
 
 /// `loop_phone_runs` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn phone_runs_impl(state: &AppState, phone_id: Option<String>, since: i64) -> R<Vec<view::RunView>> {
+pub fn phone_runs_impl(
+    state: &AppState,
+    phone_id: Option<String>,
+    since: i64,
+) -> R<Vec<view::RunView>> {
     view::runs(&state.engine.store, phone_id.as_deref(), None, since).map_err(e)
 }
 
 #[tauri::command]
-pub fn loop_trace(state: State<'_, AppState>, run_id: String) -> R<Vec<loop_core::runlog::TraceStep>> {
+pub fn loop_trace(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> R<Vec<loop_core::runlog::TraceStep>> {
     trace_impl(&state, run_id)
 }
 
@@ -159,7 +180,10 @@ pub fn step_shot_impl(state: &AppState, path: String) -> R<String> {
     }
     let bytes = std::fs::read(&file).map_err(|x| x.to_string())?;
     use base64::Engine as _;
-    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 // ---- actions ----
@@ -187,7 +211,9 @@ pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<St
 
 /// `loop_drop_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn drop_draft_impl(state: &AppState, id: String, reason: Option<String>) -> R<()> {
-    loop_core::memory::drop_draft(&state.engine.store, &id, reason.as_deref()).map(|_| ()).map_err(e)
+    loop_core::memory::drop_draft(&state.engine.store, &id, reason.as_deref())
+        .map(|_| ())
+        .map_err(e)
 }
 
 #[tauri::command]
@@ -230,7 +256,13 @@ pub fn loop_takeover_holders(state: State<'_, AppState>) -> R<Vec<Value>> {
 }
 
 pub fn takeover_holders_impl(state: &AppState) -> R<Vec<Value>> {
-    Ok(state.engine.holders.all().into_iter().map(|(phone, h)| json!({ "phoneId": phone, "client": h.client, "since": h.since })).collect())
+    Ok(state
+        .engine
+        .holders
+        .all()
+        .into_iter()
+        .map(|(phone, h)| json!({ "phoneId": phone, "client": h.client, "since": h.since }))
+        .collect())
 }
 
 #[tauri::command]
@@ -241,7 +273,12 @@ pub fn loop_takeover_state(state: State<'_, AppState>) -> R<Vec<String>> {
 /// `loop_takeover_state` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn takeover_state_impl(state: &AppState) -> R<Vec<String>> {
     let s = &state.engine.store;
-    Ok(view::phones(s).map_err(e)?.into_iter().filter(|p| state.engine.orch.takeover(&p.id).is_held()).map(|p| p.id).collect())
+    Ok(view::phones(s)
+        .map_err(e)?
+        .into_iter()
+        .filter(|p| state.engine.orch.takeover(&p.id).is_held())
+        .map(|p| p.id)
+        .collect())
 }
 
 #[tauri::command]
@@ -271,41 +308,93 @@ pub fn loop_delete_memory(state: State<'_, AppState>, id: String) -> R<()> {
 
 /// `loop_delete_memory` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn delete_memory_impl(state: &AppState, id: String) -> R<()> {
-    if loop_core::memory::get(&state.engine.store, &id).map_err(e)?.is_some_and(|m| loop_core::charter::is_charter(&m)) {
+    if loop_core::memory::get(&state.engine.store, &id)
+        .map_err(e)?
+        .is_some_and(|m| loop_core::charter::is_charter(&m))
+    {
         return Err("这是一条公约：要在「设置 → 边界」里停用或删除".into());
     }
     loop_core::memory::delete(&state.engine.store, &id).map_err(e)
 }
 
 #[tauri::command]
-pub fn loop_add_memory(state: State<'_, AppState>, account_id: String, kind: String, text: String) -> R<String> {
+pub fn loop_add_memory(
+    state: State<'_, AppState>,
+    account_id: String,
+    kind: String,
+    text: String,
+) -> R<String> {
     add_memory_impl(&state, account_id, kind, text)
 }
 
 /// `loop_add_memory` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn add_memory_impl(state: &AppState, account_id: String, kind: String, text: String) -> R<String> {
-    loop_core::memory::add(&state.engine.store, &account_id, &kind, "you", &text, json!({})).map_err(e)
+pub fn add_memory_impl(
+    state: &AppState,
+    account_id: String,
+    kind: String,
+    text: String,
+) -> R<String> {
+    loop_core::memory::add(
+        &state.engine.store,
+        &account_id,
+        &kind,
+        "you",
+        &text,
+        json!({}),
+    )
+    .map_err(e)
 }
 
 #[tauri::command]
-pub fn loop_flag_step(state: State<'_, AppState>, run_id: String, seq: u32, reason: String, note: String) -> R<Value> {
+pub fn loop_flag_step(
+    state: State<'_, AppState>,
+    run_id: String,
+    seq: u32,
+    reason: String,
+    note: String,
+) -> R<Value> {
     flag_step_impl(&state, run_id, seq, reason, note)
 }
 
 /// `loop_flag_step` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn flag_step_impl(state: &AppState, run_id: String, seq: u32, reason: String, note: String) -> R<Value> {
-    loop_core::feedback::flag_step(&state.engine.store, &run_id, seq, &reason, &note).map(|r| json!(r)).map_err(e)
+pub fn flag_step_impl(
+    state: &AppState,
+    run_id: String,
+    seq: u32,
+    reason: String,
+    note: String,
+) -> R<Value> {
+    loop_core::feedback::flag_step(&state.engine.store, &run_id, seq, &reason, &note)
+        .map(|r| json!(r))
+        .map_err(e)
 }
 
 #[tauri::command]
-pub fn loop_set_persona(state: State<'_, AppState>, account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String>) -> R<()> {
+pub fn loop_set_persona(
+    state: State<'_, AppState>,
+    account_id: String,
+    name: String,
+    voice: String,
+    rules: Vec<String>,
+    bio: Option<String>,
+    goal: Option<String>,
+) -> R<()> {
     set_persona_impl(&state, account_id, name, voice, rules, bio, goal)
 }
 
 /// `loop_set_persona` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn set_persona_impl(state: &AppState, account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String>) -> R<()> {
+pub fn set_persona_impl(
+    state: &AppState,
+    account_id: String,
+    name: String,
+    voice: String,
+    rules: Vec<String>,
+    bio: Option<String>,
+    goal: Option<String>,
+) -> R<()> {
     let s = &state.engine.store;
-    s.set_persona(&account_id, &name, &voice, &rules, bio.as_deref()).map_err(e)?;
+    s.set_persona(&account_id, &name, &voice, &rules, bio.as_deref())
+        .map_err(e)?;
     if let Some(g) = goal {
         loop_core::assistant::set_goal(s, &account_id, &g).map_err(e)?;
     }
@@ -314,31 +403,82 @@ pub fn set_persona_impl(state: &AppState, account_id: String, name: String, voic
 
 /// 添加手机 + 第一个号 (首次使用). The phone id is the adb serial.
 #[tauri::command]
-pub fn loop_add_account(state: State<'_, AppState>, serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>) -> R<String> {
+pub fn loop_add_account(
+    state: State<'_, AppState>,
+    serial: String,
+    region: String,
+    handle: String,
+    persona: String,
+    voice: String,
+    rules: Vec<String>,
+) -> R<String> {
     add_account_impl(&state, serial, region, handle, persona, voice, rules)
 }
 
 /// `loop_add_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn add_account_impl(state: &AppState, serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>) -> R<String> {
+pub fn add_account_impl(
+    state: &AppState,
+    serial: String,
+    region: String,
+    handle: String,
+    persona: String,
+    voice: String,
+    rules: Vec<String>,
+) -> R<String> {
     let s = &state.engine.store;
     let id = s.add_phone_account(&serial, &region, &handle).map_err(e)?;
-    s.set_persona(&id, &persona, &voice, &rules, None).map_err(e)?;
+    s.set_persona(&id, &persona, &voice, &rules, None)
+        .map_err(e)?;
     // Default jobs (MVP): morning check, reads twice a day, replies every 2 hours (先给我看).
     use loop_core::orchestrator::{PRIO_READ, PRIO_REPLY, ensure_job};
     use loop_core::policy::Trust;
-    ensure_job(s, &id, "xhs.morning_check", "at 07:20 jitter 10m", PRIO_READ, Trust::Auto).map_err(e)?;
-    ensure_job(s, &id, "xhs.read_stats", "at 07:30,19:30 jitter 10m", PRIO_READ, Trust::Auto).map_err(e)?;
-    ensure_job(s, &id, "xhs.reply_comments", "every 2h jitter 15m", PRIO_REPLY, Trust::Confirm).map_err(e)?;
+    ensure_job(
+        s,
+        &id,
+        "xhs.morning_check",
+        "at 07:20 jitter 10m",
+        PRIO_READ,
+        Trust::Auto,
+    )
+    .map_err(e)?;
+    ensure_job(
+        s,
+        &id,
+        "xhs.read_stats",
+        "at 07:30,19:30 jitter 10m",
+        PRIO_READ,
+        Trust::Auto,
+    )
+    .map_err(e)?;
+    ensure_job(
+        s,
+        &id,
+        "xhs.reply_comments",
+        "every 2h jitter 15m",
+        PRIO_REPLY,
+        Trust::Confirm,
+    )
+    .map_err(e)?;
     Ok(id)
 }
 
 #[tauri::command]
-pub async fn loop_new_post(state: State<'_, AppState>, account_id: String, brief: String, files: Vec<String>) -> R<Value> {
+pub async fn loop_new_post(
+    state: State<'_, AppState>,
+    account_id: String,
+    brief: String,
+    files: Vec<String>,
+) -> R<Value> {
     new_post_impl(&state, account_id, brief, files).await
 }
 
 /// `loop_new_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn new_post_impl(state: &AppState, account_id: String, brief: String, files: Vec<String>) -> R<Value> {
+pub async fn new_post_impl(
+    state: &AppState,
+    account_id: String,
+    brief: String,
+    files: Vec<String>,
+) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let content_id = loop_core::publish::create(s, &account_id, &files, &brief).map_err(e)?;
@@ -363,28 +503,63 @@ pub async fn new_post_impl(state: &AppState, account_id: String, brief: String, 
     let t0 = std::time::Instant::now();
     let res = engine.agent.call("caption", req).await.map_err(e)?;
     if let Some(model) = res["model"].as_str() {
-        let usage: Option<loop_core::agent::Usage> = serde_json::from_value(res["usage"].clone()).ok();
-        let _ = loop_core::runlog::record_call(s, Some(&account_id), None, None, "caption", model, usage.as_ref(), res["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64);
+        let usage: Option<loop_core::agent::Usage> =
+            serde_json::from_value(res["usage"].clone()).ok();
+        let _ = loop_core::runlog::record_call(
+            s,
+            Some(&account_id),
+            None,
+            None,
+            "caption",
+            model,
+            usage.as_ref(),
+            res["costCny"].as_f64().unwrap_or(0.0),
+            t0.elapsed().as_millis() as u64,
+        );
     }
-    let draft = loop_core::publish::propose_caption(s, &content_id, res["title"].as_str().unwrap_or_default(), res["body"].as_str().unwrap_or_default()).map_err(e)?;
-    Ok(json!({ "contentId": content_id, "draftId": draft, "title": res["title"], "body": res["body"], "flags": res["flags"], "costCny": res["costCny"] }))
+    let draft = loop_core::publish::propose_caption(
+        s,
+        &content_id,
+        res["title"].as_str().unwrap_or_default(),
+        res["body"].as_str().unwrap_or_default(),
+    )
+    .map_err(e)?;
+    Ok(
+        json!({ "contentId": content_id, "draftId": draft, "title": res["title"], "body": res["body"], "flags": res["flags"], "costCny": res["costCny"] }),
+    )
 }
 
 #[tauri::command]
-pub async fn loop_confirm_post(state: State<'_, AppState>, draft_id: String, title: Option<String>, body: Option<String>, at: Option<i64>) -> R<Value> {
+pub async fn loop_confirm_post(
+    state: State<'_, AppState>,
+    draft_id: String,
+    title: Option<String>,
+    body: Option<String>,
+    at: Option<i64>,
+) -> R<Value> {
     confirm_post_impl(&state, draft_id, title, body, at).await
 }
 
 /// `loop_confirm_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn confirm_post_impl(state: &AppState, draft_id: String, title: Option<String>, body: Option<String>, at: Option<i64>) -> R<Value> {
+pub async fn confirm_post_impl(
+    state: &AppState,
+    draft_id: String,
+    title: Option<String>,
+    body: Option<String>,
+    at: Option<i64>,
+) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
-    let sch = loop_core::publish::confirm(s, &draft_id, title.as_deref(), body.as_deref(), at).map_err(e)?;
+    let sch = loop_core::publish::confirm(s, &draft_id, title.as_deref(), body.as_deref(), at)
+        .map_err(e)?;
     let c = loop_core::publish::get(s, &sch.content_id).map_err(e)?;
     let serial = s.phone_serial_of(&c.account_id).map_err(e)?;
     let dev = loop_device::device::Device::new(serial, state.mgr.clone());
     let files: Vec<std::path::PathBuf> = c.media.iter().map(Into::into).collect();
-    let paths = dev.push_media(loop_core::publish::DEVICE_DIR, &files).await.map_err(e)?;
+    let paths = dev
+        .push_media(loop_core::publish::DEVICE_DIR, &files)
+        .await
+        .map_err(e)?;
     loop_core::publish::set_device_media(s, &sch.content_id, &paths).map_err(e)?;
     Ok(json!(sch))
 }
@@ -449,7 +624,17 @@ pub async fn test_vision_impl(state: &AppState) -> R<Value> {
     let r = engine.agent.locate(&req).await.map_err(e)?;
     let ms = t0.elapsed().as_millis() as u64;
     if let Some(model) = &r.model {
-        let _ = loop_core::runlog::record_call(&engine.store, None, None, None, "locate", model, r.usage.as_ref(), r.cost_cny, ms);
+        let _ = loop_core::runlog::record_call(
+            &engine.store,
+            None,
+            None,
+            None,
+            "locate",
+            model,
+            r.usage.as_ref(),
+            r.cost_cny,
+            ms,
+        );
     }
     Ok(json!({
         "answered": r.model.is_some(),
@@ -501,7 +686,10 @@ pub fn loop_spaces(state: State<'_, AppState>) -> R<Spaces> {
 
 /// `loop_spaces` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn spaces_impl(state: &AppState) -> R<Spaces> {
-    Ok(Spaces { catalog: loop_core::spaces::CATALOG, installed: loop_core::spaces::installed(&state.engine.store).map_err(e)? })
+    Ok(Spaces {
+        catalog: loop_core::spaces::CATALOG,
+        installed: loop_core::spaces::installed(&state.engine.store).map_err(e)?,
+    })
 }
 
 #[tauri::command]
@@ -515,7 +703,10 @@ pub fn set_space_impl(state: &AppState, id: String, on: bool) -> R<Vec<String>> 
 }
 
 #[tauri::command]
-pub fn loop_skills(state: State<'_, AppState>, space: String) -> R<Vec<loop_core::spaces::SkillCard>> {
+pub fn loop_skills(
+    state: State<'_, AppState>,
+    space: String,
+) -> R<Vec<loop_core::spaces::SkillCard>> {
     skills_impl(&state, space)
 }
 
@@ -526,19 +717,43 @@ pub fn skills_impl(state: &AppState, space: String) -> R<Vec<loop_core::spaces::
 
 /// 交代一件事: hand a skill to an account (creates or updates its job). `now` also queues a run.
 #[tauri::command]
-pub fn loop_assign(state: State<'_, AppState>, account_id: String, skill_id: String, schedule: String, trust: Option<String>, params: Value, now: bool) -> R<String> {
+pub fn loop_assign(
+    state: State<'_, AppState>,
+    account_id: String,
+    skill_id: String,
+    schedule: String,
+    trust: Option<String>,
+    params: Value,
+    now: bool,
+) -> R<String> {
     assign_impl(&state, account_id, skill_id, schedule, trust, params, now)
 }
 
 /// `loop_assign` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn assign_impl(state: &AppState, account_id: String, skill_id: String, schedule: String, trust: Option<String>, params: Value, now: bool) -> R<String> {
+pub fn assign_impl(
+    state: &AppState,
+    account_id: String,
+    skill_id: String,
+    schedule: String,
+    trust: Option<String>,
+    params: Value,
+    now: bool,
+) -> R<String> {
     let trust = match trust.as_deref() {
         Some("confirm") => Some(loop_core::policy::Trust::Confirm),
         Some("sample") => Some(loop_core::policy::Trust::Sample),
         Some("auto") => Some(loop_core::policy::Trust::Auto),
         _ => None,
     };
-    let job = loop_core::spaces::assign(&state.engine.store, &account_id, &skill_id, &schedule, trust, params).map_err(e)?;
+    let job = loop_core::spaces::assign(
+        &state.engine.store,
+        &account_id,
+        &skill_id,
+        &schedule,
+        trust,
+        params,
+    )
+    .map_err(e)?;
     if now {
         state.engine.orch.trigger(&job).map_err(e)?;
     }
@@ -547,27 +762,53 @@ pub fn assign_impl(state: &AppState, account_id: String, skill_id: String, sched
 
 /// 添加手机: USB / WiFi phones already seen by adb, or a network / cloud-phone address.
 #[tauri::command]
-pub async fn loop_add_phone(state: State<'_, AppState>, serial: String, region: String, name: String) -> R<String> {
+pub async fn loop_add_phone(
+    state: State<'_, AppState>,
+    serial: String,
+    region: String,
+    name: String,
+) -> R<String> {
     add_phone_impl(&state, serial, region, name).await
 }
 
 /// `loop_add_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn add_phone_impl(state: &AppState, serial: String, region: String, name: String) -> R<String> {
+pub async fn add_phone_impl(
+    state: &AppState,
+    serial: String,
+    region: String,
+    name: String,
+) -> R<String> {
     let mut serial = serial.trim().to_string();
-    let online = |s: &str, l: &[loop_device::adb::AdbDevice]| l.iter().any(|d| d.serial == s && d.state == "device");
+    let online = |s: &str, l: &[loop_device::adb::AdbDevice]| {
+        l.iter().any(|d| d.serial == s && d.state == "device")
+    };
     let list = loop_device::adb::list_devices().await.map_err(e)?;
     if !online(&serial, &list) && (serial.contains('.') || serial.contains(':')) {
         if !serial.contains(':') {
             serial = format!("{serial}:5555");
         }
-        loop_device::adb::connect(&serial).await.map_err(|x| format!("连不上 {serial}：{x:#}"))?;
+        loop_device::adb::connect(&serial)
+            .await
+            .map_err(|x| format!("连不上 {serial}：{x:#}"))?;
     }
     let list = loop_device::adb::list_devices().await.map_err(e)?;
-    let model = list.iter().find(|d| d.serial == serial).and_then(|d| d.model.clone());
+    let model = list
+        .iter()
+        .find(|d| d.serial == serial)
+        .and_then(|d| d.model.clone());
     if !online(&serial, &list) {
-        return Err(format!("{serial} 不在线：USB 连好并在手机上允许调试，或填写手机的 IP 地址"));
+        return Err(format!(
+            "{serial} 不在线：USB 连好并在手机上允许调试，或填写手机的 IP 地址"
+        ));
     }
-    loop_core::spaces::add_phone(&state.engine.store, &serial, &region, &name, model.as_deref()).map_err(e)?;
+    loop_core::spaces::add_phone(
+        &state.engine.store,
+        &serial,
+        &region,
+        &name,
+        model.as_deref(),
+    )
+    .map_err(e)?;
     Ok(serial)
 }
 
@@ -616,7 +857,10 @@ pub fn threads_impl(state: &AppState) -> R<Vec<loop_core::chat::ThreadView>> {
 }
 
 #[tauri::command]
-pub fn loop_messages(state: State<'_, AppState>, thread_id: String) -> R<Vec<loop_core::chat::MessageView>> {
+pub fn loop_messages(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> R<Vec<loop_core::chat::MessageView>> {
     messages_impl(&state, thread_id)
 }
 
@@ -663,7 +907,10 @@ pub fn loop_chat_skills(state: State<'_, AppState>) -> R<Vec<loop_core::chat::Ai
 
 /// `loop_chat_skills` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn chat_skills_impl(state: &AppState) -> R<Vec<loop_core::chat::AiSkill>> {
-    Ok(loop_core::chat::ai_skills(&state.engine.paths.skills, false))
+    Ok(loop_core::chat::ai_skills(
+        &state.engine.paths.skills,
+        false,
+    ))
 }
 
 /// The answer being written in a thread right now (`{key, threadId, text, timeline, seq}`), or
@@ -701,7 +948,10 @@ pub async fn loop_chat(
     stream_key: Option<String>,
     thinking: Option<String>,
 ) -> R<Value> {
-    chat_impl(&state, thread_id, text, mentions, skills, files, stream_key, thinking).await
+    chat_impl(
+        &state, thread_id, text, mentions, skills, files, stream_key, thinking,
+    )
+    .await
 }
 
 /// `loop_chat` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
@@ -728,11 +978,14 @@ pub async fn chat_impl(
     // Loop asked something while doing a task in this thread: this message is the answer.
     if !thread_id.is_empty() && !text.is_empty() && files.is_empty() {
         if let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)? {
-            let mid = loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
+            let mid = loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null)
+                .map_err(e)?;
             // The user spoke: a chain of turns Loop took by itself starts over.
             let _ = loop_core::wake::reset(s, &thread_id);
             crate::phone_task_cmds::deliver(engine.clone(), &x, &text)?;
-            return Ok(json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }));
+            return Ok(
+                json!({ "threadId": thread_id, "messageId": mid, "text": "", "action": null, "changes": [], "steps": [], "toErrand": x.id }),
+            );
         }
     }
     // Read attachments first: a file that can't go to the model fails before anything is stored.
@@ -752,7 +1005,10 @@ pub async fn chat_impl(
     };
     let picked: Vec<loop_core::chat::AiSkill> = {
         let want = skills.unwrap_or_default();
-        loop_core::chat::ai_skills(&engine.paths.skills, true).into_iter().filter(|k| want.contains(&k.id)).collect()
+        loop_core::chat::ai_skills(&engine.paths.skills, true)
+            .into_iter()
+            .filter(|k| want.contains(&k.id))
+            .collect()
     };
     let phones = view::phones(s).map_err(e)?;
     let accounts_v = view::accounts(s).map_err(e)?;
@@ -761,19 +1017,41 @@ pub async fn chat_impl(
         .iter()
         .filter_map(|m| match m.kind.as_str() {
             "phone" => phones.iter().find(|p| p.id == m.id).map(|p| {
-                let accs: Vec<Value> = accounts_v.iter().filter(|a| a.phone_id == p.id).map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
+                let accs: Vec<Value> = accounts_v
+                    .iter()
+                    .filter(|a| a.phone_id == p.id)
+                    .map(|a| json!({ "id": a.id, "handle": a.handle }))
+                    .collect();
                 json!({ "kind": "phone", "id": p.id, "label": p.name, "accounts": accs })
             }),
-            _ => accounts_v.iter().find(|a| a.id == m.id).map(|a| json!({ "kind": "account", "id": a.id, "label": a.handle })),
+            _ => accounts_v
+                .iter()
+                .find(|a| a.id == m.id)
+                .map(|a| json!({ "kind": "account", "id": a.id, "label": a.handle })),
         })
         .collect();
     let fresh = thread_id.is_empty();
-    let title_src = if text.is_empty() { attachments.first().and_then(|a| a["name"].as_str()).unwrap_or("附件").to_string() } else { text.clone() };
-    let tid = if fresh { loop_core::chat::new_thread(s, &title_src.chars().take(12).collect::<String>(), &[]).map_err(e)? } else { thread_id };
+    let title_src = if text.is_empty() {
+        attachments
+            .first()
+            .and_then(|a| a["name"].as_str())
+            .unwrap_or("附件")
+            .to_string()
+    } else {
+        text.clone()
+    };
+    let tid = if fresh {
+        loop_core::chat::new_thread(s, &title_src.chars().take(12).collect::<String>(), &[])
+            .map_err(e)?
+    } else {
+        thread_id
+    };
     // The files of this message, for the tools that put them on a phone (the model names them, only here are the paths).
     crate::phone_tools::remember_files(&engine.thread_files, &tid, &files);
     // While the answer is being written, any client can ask for it (`loop_chat_inflight`); gone when this returns.
-    let _inflight = stream_key.as_deref().map(|k| engine.chats.begin_notify(k, &tid, &engine.bus));
+    let _inflight = stream_key
+        .as_deref()
+        .map(|k| engine.chats.begin_notify(k, &tid, &engine.bus));
     let meta = json!({ "meta": {
         "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
         // The frames of one video are listed once, under the video's name.
@@ -781,39 +1059,91 @@ pub async fn chat_impl(
         "mentions": mentioned.iter().map(|m| m["label"].clone()).collect::<Vec<_>>(),
     }});
     let has_meta = !picked.is_empty() || !attachments.is_empty() || !mentioned.is_empty();
-    loop_core::chat::add_message(s, &tid, "user", &text, if has_meta { &meta } else { &Value::Null }).map_err(e)?;
+    loop_core::chat::add_message(
+        s,
+        &tid,
+        "user",
+        &text,
+        if has_meta { &meta } else { &Value::Null },
+    )
+    .map_err(e)?;
     // The user spoke: a chain of turns Loop took by itself starts over. And while this turn goes on,
     // a task that ends in this thread waits for it (see `wake_run`).
     loop_core::wake::reset(s, &tid).map_err(e)?;
     let turn_guard = crate::wake_run::TurnGuard::begin(&engine, &tid);
     // Another screen looking at this thread: the question is stored and the answer is on its way (`chat-delta`s).
     if let Some(k) = stream_key.as_deref() {
-        engine.bus.emit("chat-start", json!({ "key": k, "threadId": tid }));
+        engine
+            .bus
+            .emit("chat-start", json!({ "key": k, "threadId": tid }));
     }
     let history = chat_history(s, &tid).map_err(e)?;
-    let req = chat_request(&engine, &tid, &history, &mentioned, &picked, &attachments, stream_key.as_deref(), thinking.as_deref(), None).map_err(e)?;
+    let req = chat_request(
+        &engine,
+        &tid,
+        &history,
+        &mentioned,
+        &picked,
+        &attachments,
+        stream_key.as_deref(),
+        thinking.as_deref(),
+        None,
+    )
+    .map_err(e)?;
     let t = run_turn(&engine, &tid, fresh, req).await;
     drop(turn_guard);
     // Tasks that ended while this turn went on are woken for now; the answer does not wait for that.
     tauri::async_runtime::spawn(crate::wake_run::settle(engine.clone(), tid.clone()));
     let t = t?;
     let _ = loop_core::wake::add_cost(s, &tid, t.cost);
-    Ok(json!({ "threadId": tid, "messageId": t.mid, "text": t.reply, "action": t.action, "changes": t.changes, "steps": t.steps, "thinking": t.thought }))
+    Ok(
+        json!({ "threadId": tid, "messageId": t.mid, "text": t.reply, "action": t.action, "changes": t.changes, "steps": t.steps, "thinking": t.thought }),
+    )
 }
 
 /// The thread as text for the model; earlier attachments are named so later turns know they existed.
 pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Vec<Value>> {
     let msgs = loop_core::chat::messages(s, tid)?;
     // What Loop looked up goes back as tool calls and results for its latest few answers only: older ones would just crowd the context.
-    let recent: std::collections::HashSet<String> =
-        msgs.iter().rev().filter(|m| m.role == "loop" && m.tools.as_array().is_some_and(|a| !a.is_empty())).take(3).map(|m| m.id.clone()).collect();
+    let recent: std::collections::HashSet<String> = msgs
+        .iter()
+        .rev()
+        .filter(|m| m.role == "loop" && m.tools.as_array().is_some_and(|a| !a.is_empty()))
+        .take(3)
+        .map(|m| m.id.clone())
+        .collect();
     Ok(msgs
         .into_iter()
         .map(|m| {
-            let files: Vec<&str> = m.meta["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-            let mut text = if files.is_empty() { m.text } else { format!("{}\n（附件：{}）", m.text, files.join("、")) };
+            let files: Vec<&str> = m.meta["files"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            let mut text = if files.is_empty() {
+                m.text
+            } else {
+                format!("{}\n（附件：{}）", m.text, files.join("、"))
+            };
             // What Loop changed back then (and whether the user undid it).
-            let done: Vec<String> = m.changes.as_array().map(|a| a.iter().map(|c| format!("{}{}", c["label"].as_str().unwrap_or(""), if c["undone"] == true { "（用户撤销了）" } else { "" })).collect()).unwrap_or_default();
+            let done: Vec<String> = m
+                .changes
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|c| {
+                            format!(
+                                "{}{}",
+                                c["label"].as_str().unwrap_or(""),
+                                if c["undone"] == true {
+                                    "（用户撤销了）"
+                                } else {
+                                    ""
+                                }
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             if !done.is_empty() {
                 text = format!("{text}\n（当时的改动：{}）", done.join("；"));
             }
@@ -848,8 +1178,14 @@ pub(crate) fn chat_request(
         .filter(|k| !k.id.ends_with(".publish"))
         .map(|k| json!({ "id": k.id, "title": k.title, "params": k.params, "mine": k.id.starts_with("mine.") }))
         .collect();
-    let accounts: Vec<Value> = accounts_v.iter().map(|a| json!({ "id": a.id, "handle": a.handle })).collect();
-    let phone_list: Vec<Value> = phones.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect();
+    let accounts: Vec<Value> = accounts_v
+        .iter()
+        .map(|a| json!({ "id": a.id, "handle": a.handle }))
+        .collect();
+    let phone_list: Vec<Value> = phones
+        .iter()
+        .map(|p| json!({ "id": p.id, "name": p.name }))
+        .collect();
     let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
     Ok(json!({
         "messages": history, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
@@ -898,7 +1234,12 @@ fn task_card(x: &loop_core::phone_task::PhoneTask) -> Value {
 
 /// Ask the model process, store what it said, and start the phone tasks it registered. Used for
 /// the user's turn and for the turn Loop takes by itself when a task ended (`wake_run`).
-pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid: &str, fresh: bool, req: Value) -> R<Turned> {
+pub(crate) async fn run_turn(
+    engine: &std::sync::Arc<crate::engine::Engine>,
+    tid: &str,
+    fresh: bool,
+    req: Value,
+) -> R<Turned> {
     use loop_core::agent::Agent as _;
     let s = &engine.store;
     let t0 = std::time::Instant::now();
@@ -910,11 +1251,26 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
     let (reply, mut action, changes, steps, thought) = match engine.agent.call("chat", req).await {
         Ok(r) => {
             tool_log = r["toolLog"].clone();
-            trace = (r["trace"].clone(), r["model"].as_str().unwrap_or("").to_string(), r["costCny"].as_f64().unwrap_or(0.0));
+            trace = (
+                r["trace"].clone(),
+                r["model"].as_str().unwrap_or("").to_string(),
+                r["costCny"].as_f64().unwrap_or(0.0),
+            );
             // 对话 spends too: it goes on the 账单与用量 page like any other model call.
             if let Some(model) = r["model"].as_str() {
-                let usage: Option<loop_core::agent::Usage> = serde_json::from_value(r["usage"].clone()).ok();
-                let _ = loop_core::runlog::record_call(s, None, None, None, "chat", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64);
+                let usage: Option<loop_core::agent::Usage> =
+                    serde_json::from_value(r["usage"].clone()).ok();
+                let _ = loop_core::runlog::record_call(
+                    s,
+                    None,
+                    None,
+                    None,
+                    "chat",
+                    model,
+                    usage.as_ref(),
+                    r["costCny"].as_f64().unwrap_or(0.0),
+                    t0.elapsed().as_millis() as u64,
+                );
             }
             if fresh {
                 if let Some(t) = r["title"].as_str().filter(|t| !t.trim().is_empty()) {
@@ -922,22 +1278,44 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
                 }
             }
             // What the model changed with its tools (already in the store) and looked up.
-            let changes: Vec<loop_core::assistant::Change> = serde_json::from_value(r["changes"].clone()).unwrap_or_default();
+            let changes: Vec<loop_core::assistant::Change> =
+                serde_json::from_value(r["changes"].clone()).unwrap_or_default();
             let steps: Vec<String> = serde_json::from_value(r["steps"].clone()).unwrap_or_default();
             // What asking taught about this model's thinking: kept with its route in the settings.
-            if let (Some(learned), Some(cap), Some(model)) = (r["learned"]["thinking"].as_str(), r["cap"].as_str(), r["model"].as_str()) {
+            if let (Some(learned), Some(cap), Some(model)) = (
+                r["learned"]["thinking"].as_str(),
+                r["cap"].as_str(),
+                r["model"].as_str(),
+            ) {
                 remember_thinking(engine, cap, model, learned);
             }
-            (r["text"].as_str().unwrap_or("").to_string(), r["action"].clone(), changes, steps, r["thinking"].clone())
+            (
+                r["text"].as_str().unwrap_or("").to_string(),
+                r["action"].clone(),
+                changes,
+                steps,
+                r["thinking"].clone(),
+            )
         }
         Err(err) => {
             failed = true;
-            (chat_failure(&format!("{err:#}")), Value::Null, vec![], vec![], Value::Null)
+            (
+                chat_failure(&format!("{err:#}")),
+                Value::Null,
+                vec![],
+                vec![],
+                Value::Null,
+            )
         }
     };
     // Tasks the model registered in this turn (`phone_task`). When the turn failed the user got no
     // reply that says so: they are not started.
-    let registered: Vec<String> = engine.pending_errands.lock().unwrap().remove(tid).unwrap_or_default();
+    let registered: Vec<String> = engine
+        .pending_errands
+        .lock()
+        .unwrap()
+        .remove(tid)
+        .unwrap_or_default();
     let mut cards: Vec<(String, Value)> = vec![];
     for id in &registered {
         if failed {
@@ -951,20 +1329,46 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
     if reply.trim().is_empty() && !cards.is_empty() {
         reply = "接着去做下一步。".into();
     }
-    let on_reply = if action.is_null() { cards.first().map(|(id, card)| { action = card.clone(); id.clone() }) } else { None };
+    let on_reply = if action.is_null() {
+        cards.first().map(|(id, card)| {
+            action = card.clone();
+            id.clone()
+        })
+    } else {
+        None
+    };
     // A turn Loop took by itself (a task ended) may have nothing to add: the task told the user its result. Nothing is stored, only what it cost.
     if reply.trim().is_empty() && action.is_null() && changes.is_empty() {
         if !trace.0.is_null() {
-            if let Err(err) = loop_core::runlog::record_chat_trace(s, tid, "", &trace.1, trace.2, &trace.0) {
+            if let Err(err) =
+                loop_core::runlog::record_chat_trace(s, tid, "", &trace.1, trace.2, &trace.0)
+            {
                 log::warn!("chat trace (quiet turn): {err:#}");
             }
         }
-        return Ok(Turned { mid: String::new(), reply, action, changes, steps, thought, cost: trace.2 });
+        return Ok(Turned {
+            mid: String::new(),
+            reply,
+            action,
+            changes,
+            steps,
+            thought,
+            cost: trace.2,
+        });
     }
-    let mid = loop_core::chat::add_message(s, tid, "loop", &reply, &loop_core::chat::loop_refs(&action, &changes, &steps, &thought)).map_err(e)?;
+    let mid = loop_core::chat::add_message(
+        s,
+        tid,
+        "loop",
+        &reply,
+        &loop_core::chat::loop_refs(&action, &changes, &steps, &thought),
+    )
+    .map_err(e)?;
     let _ = loop_core::chat::set_tools(s, &mid, &tool_log);
     if !trace.0.is_null() {
-        if let Err(err) = loop_core::runlog::record_chat_trace(s, tid, &mid, &trace.1, trace.2, &trace.0) {
+        if let Err(err) =
+            loop_core::runlog::record_chat_trace(s, tid, &mid, &trace.1, trace.2, &trace.0)
+        {
             log::warn!("chat trace {mid}: {err:#}");
         }
     }
@@ -974,7 +1378,14 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
             mid.clone()
         } else {
             let goal = card["goal"].as_str().unwrap_or("");
-            loop_core::chat::add_message(s, tid, "loop", &format!("在手机上做：{}", goal.chars().take(40).collect::<String>()), &card).map_err(e)?
+            loop_core::chat::add_message(
+                s,
+                tid,
+                "loop",
+                &format!("在手机上做：{}", goal.chars().take(40).collect::<String>()),
+                &card,
+            )
+            .map_err(e)?
         };
         let _ = loop_core::phone_task::attach_message(s, &id, &card_mid);
         crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
@@ -983,12 +1394,22 @@ pub(crate) async fn run_turn(engine: &std::sync::Arc<crate::engine::Engine>, tid
     if loop_core::chat::needs_summary(s, tid).unwrap_or(false) {
         let (engine, tid) = (engine.clone(), tid.to_string());
         tauri::async_runtime::spawn(async move {
-            if let Err(err) = loop_core::chat::summarize(&engine.store, engine.agent.as_ref(), &tid).await {
+            if let Err(err) =
+                loop_core::chat::summarize(&engine.store, engine.agent.as_ref(), &tid).await
+            {
                 log::warn!("topic summary {tid}: {err:#}");
             }
         });
     }
-    Ok(Turned { mid, reply, action, changes, steps, thought, cost: trace.2 })
+    Ok(Turned {
+        mid,
+        reply,
+        action,
+        changes,
+        steps,
+        thought,
+        cost: trace.2,
+    })
 }
 
 fn remember_thinking(engine: &crate::engine::Engine, cap: &str, model: &str, learned: &str) {
@@ -1011,7 +1432,12 @@ pub async fn loop_chat_thinking(state: State<'_, AppState>) -> R<Value> {
 /// `loop_chat_thinking` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn chat_thinking_impl(state: &AppState) -> R<Value> {
     use loop_core::agent::Agent as _;
-    state.engine.agent.call("thinking_caps", json!({})).await.map_err(e)
+    state
+        .engine
+        .agent
+        .call("thinking_caps", json!({}))
+        .await
+        .map_err(e)
 }
 
 /// Open the user's chat skills folder (made with a README and an example the first time).
@@ -1019,7 +1445,9 @@ pub async fn chat_thinking_impl(state: &AppState) -> R<Value> {
 pub fn loop_open_skills_dir(app: tauri::AppHandle) -> R<String> {
     use tauri_plugin_opener::OpenerExt;
     let dir = loop_core::chat::ensure_user_ai_dir().map_err(e)?;
-    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|x| format!("打不开文件夹：{x}"))?;
+    app.opener()
+        .open_path(dir.display().to_string(), None::<&str>)
+        .map_err(|x| format!("打不开文件夹：{x}"))?;
     Ok(dir.display().to_string())
 }
 
@@ -1031,7 +1459,9 @@ pub fn loop_chat_undo(state: State<'_, AppState>, message_id: String, index: usi
 
 /// `loop_chat_undo` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn chat_undo_impl(state: &AppState, message_id: String, index: usize) -> R<String> {
-    loop_core::chat::undo_change(&state.engine.store, &message_id, index).map(|c| c.label).map_err(e)
+    loop_core::chat::undo_change(&state.engine.store, &message_id, index)
+        .map(|c| c.label)
+        .map_err(e)
 }
 
 // ---- 电脑 ↔ 手机 拷贝粘贴 ----
@@ -1039,25 +1469,48 @@ pub fn chat_undo_impl(state: &AppState, message_id: String, index: usize) -> R<S
 /// Computer → phone: put text on the phone's clipboard; `paste` also pastes it into the
 /// focused field on the phone.
 #[tauri::command]
-pub async fn loop_clip_to_phone(state: State<'_, AppState>, serial: String, text: String, paste: bool) -> R<()> {
+pub async fn loop_clip_to_phone(
+    state: State<'_, AppState>,
+    serial: String,
+    text: String,
+    paste: bool,
+) -> R<()> {
     clip_to_phone_impl(&state, serial, text, paste).await
 }
 
 /// `loop_clip_to_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn clip_to_phone_impl(state: &AppState, serial: String, text: String, paste: bool) -> R<()> {
+pub async fn clip_to_phone_impl(
+    state: &AppState,
+    serial: String,
+    text: String,
+    paste: bool,
+) -> R<()> {
     let s = state.mgr.ensure(&serial).await.map_err(e)?;
-    if paste { s.paste_text(&text).await } else { s.set_clipboard(&text).await }.map_err(e)
+    if paste {
+        s.paste_text(&text).await
+    } else {
+        s.set_clipboard(&text).await
+    }
+    .map_err(e)
 }
 
 /// Phone → computer: the phone's clipboard text. `press_copy` first copies the phone's current
 /// selection (like pressing 复制 there). Returns None if the phone has no text on its clipboard.
 #[tauri::command]
-pub async fn loop_clip_from_phone(state: State<'_, AppState>, serial: String, press_copy: bool) -> R<Option<String>> {
+pub async fn loop_clip_from_phone(
+    state: State<'_, AppState>,
+    serial: String,
+    press_copy: bool,
+) -> R<Option<String>> {
     clip_from_phone_impl(&state, serial, press_copy).await
 }
 
 /// `loop_clip_from_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn clip_from_phone_impl(state: &AppState, serial: String, press_copy: bool) -> R<Option<String>> {
+pub async fn clip_from_phone_impl(
+    state: &AppState,
+    serial: String,
+    press_copy: bool,
+) -> R<Option<String>> {
     let s = state.mgr.ensure(&serial).await.map_err(e)?;
     let mut rx = s.clipboard_changes();
     s.request_clipboard(press_copy).await.map_err(e)?;
@@ -1070,12 +1523,20 @@ pub async fn clip_from_phone_impl(state: &AppState, serial: String, press_copy: 
 /// Computer → phone files (images, documents): into /sdcard/Download/Loop, indexed for the
 /// gallery and file pickers.
 #[tauri::command]
-pub async fn loop_files_to_phone(state: State<'_, AppState>, serial: String, files: Vec<String>) -> R<Vec<String>> {
+pub async fn loop_files_to_phone(
+    state: State<'_, AppState>,
+    serial: String,
+    files: Vec<String>,
+) -> R<Vec<String>> {
     files_to_phone_impl(&state, serial, files).await
 }
 
 /// `loop_files_to_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn files_to_phone_impl(state: &AppState, serial: String, files: Vec<String>) -> R<Vec<String>> {
+pub async fn files_to_phone_impl(
+    state: &AppState,
+    serial: String,
+    files: Vec<String>,
+) -> R<Vec<String>> {
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
     let files: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
     d.send_files(&files).await.map_err(e)
@@ -1083,20 +1544,38 @@ pub async fn files_to_phone_impl(state: &AppState, serial: String, files: Vec<St
 
 /// Recent photos, screenshots and downloads on the phone (last 30 days, newest first).
 #[tauri::command]
-pub async fn loop_phone_files(state: State<'_, AppState>, serial: String) -> R<Vec<loop_device::device::PhoneFile>> {
+pub async fn loop_phone_files(
+    state: State<'_, AppState>,
+    serial: String,
+) -> R<Vec<loop_device::device::PhoneFile>> {
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
     d.recent_files(60).await.map_err(e)
 }
 
 /// Phone → computer files: into ~/Downloads/Loop; returns the local paths.
 #[tauri::command]
-pub async fn loop_files_from_phone(app: tauri::AppHandle, state: State<'_, AppState>, serial: String, paths: Vec<String>) -> R<Vec<String>> {
+pub async fn loop_files_from_phone(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    paths: Vec<String>,
+) -> R<Vec<String>> {
     use tauri::Manager;
-    let dest = app.path().download_dir().map_err(|x| x.to_string())?.join("Loop");
+    let dest = app
+        .path()
+        .download_dir()
+        .map_err(|x| x.to_string())?
+        .join("Loop");
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
     let mut out = vec![];
     for p in paths {
-        out.push(d.pull_file(&p, &dest).await.map_err(e)?.to_string_lossy().into_owned());
+        out.push(
+            d.pull_file(&p, &dest)
+                .await
+                .map_err(e)?
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     Ok(out)
 }
@@ -1105,17 +1584,32 @@ pub async fn loop_files_from_phone(app: tauri::AppHandle, state: State<'_, AppSt
 
 /// 添加云机: register it, open its ADB session + SSH tunnel and adb-connect. Returns the phone id.
 #[tauri::command]
-pub async fn loop_add_cloud_phone(state: State<'_, AppState>, phone_code: String, region: String, name: String) -> R<String> {
+pub async fn loop_add_cloud_phone(
+    state: State<'_, AppState>,
+    phone_code: String,
+    region: String,
+    name: String,
+) -> R<String> {
     add_cloud_phone_impl(&state, phone_code, region, name).await
 }
 
 /// `loop_add_cloud_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn add_cloud_phone_impl(state: &AppState, phone_code: String, region: String, name: String) -> R<String> {
+pub async fn add_cloud_phone_impl(
+    state: &AppState,
+    phone_code: String,
+    region: String,
+    name: String,
+) -> R<String> {
     let engine = state.engine.clone();
     let client = engine.vmaos().map_err(e)?;
     // Check the code and credentials before saving anything.
-    let serial = engine.tunnels.ensure(&client, phone_code.trim(), None).await.map_err(e)?;
-    let id = loop_core::spaces::add_cloud_phone(&engine.store, &phone_code, &region, &name).map_err(e)?;
+    let serial = engine
+        .tunnels
+        .ensure(&client, phone_code.trim(), None)
+        .await
+        .map_err(e)?;
+    let id = loop_core::spaces::add_cloud_phone(&engine.store, &phone_code, &region, &name)
+        .map_err(e)?;
     view::set_phone_serial(&engine.store, &id, &serial).map_err(e)?;
     Ok(id)
 }
@@ -1141,7 +1635,11 @@ pub async fn loop_close_cloud_phone(state: State<'_, AppState>, phone_code: Stri
 /// `loop_close_cloud_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn close_cloud_phone_impl(state: &AppState, phone_code: String) -> R<()> {
     let client = state.engine.vmaos().ok();
-    state.engine.tunnels.close(client.as_ref(), &phone_code).await;
+    state
+        .engine
+        .tunnels
+        .close(client.as_ref(), &phone_code)
+        .await;
     Ok(())
 }
 
@@ -1155,9 +1653,16 @@ pub fn loop_set_quality(state: State<'_, AppState>, phone_id: String, quality: S
 pub fn set_quality_impl(state: &AppState, phone_id: String, quality: String) -> R<()> {
     let s = &state.engine.store;
     view::set_phone_quality(s, &phone_id, &quality).map_err(e)?;
-    if let Some(p) = view::phones(s).map_err(e)?.into_iter().find(|p| p.id == phone_id) {
+    if let Some(p) = view::phones(s)
+        .map_err(e)?
+        .into_iter()
+        .find(|p| p.id == phone_id)
+    {
         if p.cloud.is_none() {
-            state.mgr.set_device_options(&p.serial, loop_device::scrcpy::MirrorOptions::quality(&quality));
+            state.mgr.set_device_options(
+                &p.serial,
+                loop_device::scrcpy::MirrorOptions::quality(&quality),
+            );
         }
     }
     Ok(())
@@ -1176,7 +1681,11 @@ pub fn rename_phone_impl(state: &AppState, phone_id: String, name: String) -> R<
 }
 
 #[tauri::command]
-pub fn loop_rename_account(state: State<'_, AppState>, account_id: String, handle: String) -> R<()> {
+pub fn loop_rename_account(
+    state: State<'_, AppState>,
+    account_id: String,
+    handle: String,
+) -> R<()> {
     rename_account_impl(&state, account_id, handle)
 }
 
@@ -1187,12 +1696,20 @@ pub fn rename_account_impl(state: &AppState, account_id: String, handle: String)
 
 /// What removing a phone (`kind` = "phone") or an account would touch, for the dialog.
 #[tauri::command]
-pub fn loop_footprint(state: State<'_, AppState>, kind: String, id: String) -> R<loop_core::manage::Footprint> {
+pub fn loop_footprint(
+    state: State<'_, AppState>,
+    kind: String,
+    id: String,
+) -> R<loop_core::manage::Footprint> {
     footprint_impl(&state, kind, id)
 }
 
 /// `loop_footprint` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn footprint_impl(state: &AppState, kind: String, id: String) -> R<loop_core::manage::Footprint> {
+pub fn footprint_impl(
+    state: &AppState,
+    kind: String,
+    id: String,
+) -> R<loop_core::manage::Footprint> {
     let s = &state.engine.store;
     match kind.as_str() {
         "phone" => loop_core::manage::phone_footprint(s, &id),
@@ -1222,7 +1739,10 @@ pub async fn loop_remove_phone(state: State<'_, AppState>, phone_id: String, pur
 /// `loop_remove_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn remove_phone_impl(state: &AppState, phone_id: String, purge: bool) -> R<()> {
     let engine = state.engine.clone();
-    let p = view::phones(&engine.store).map_err(e)?.into_iter().find(|p| p.id == phone_id);
+    let p = view::phones(&engine.store)
+        .map_err(e)?
+        .into_iter()
+        .find(|p| p.id == phone_id);
     loop_core::manage::remove_phone(&engine.store, &phone_id, purge).map_err(e)?;
     if let Some(p) = p {
         state.mgr.stop(&p.serial);
@@ -1239,19 +1759,38 @@ pub async fn remove_phone_impl(state: &AppState, phone_id: String, purge: bool) 
 // ---- 互传文件：进度、取消、记录 ----
 
 fn phone_of(state: &AppState, phone_id: &str) -> R<view::PhoneView> {
-    view::phones(&state.engine.store).map_err(e)?.into_iter().find(|p| p.id == phone_id).ok_or_else(|| "找不到这部手机".to_string())
+    view::phones(&state.engine.store)
+        .map_err(e)?
+        .into_iter()
+        .find(|p| p.id == phone_id)
+        .ok_or_else(|| "找不到这部手机".to_string())
 }
 
 /// Computer → phone (into 下载/Loop). Returns the queued files; progress comes as `loop://transfer`.
 #[tauri::command]
-pub fn loop_transfer_send(state: State<'_, AppState>, phone_id: String, files: Vec<String>) -> R<Vec<loop_core::transfer::Transfer>> {
+pub fn loop_transfer_send(
+    state: State<'_, AppState>,
+    phone_id: String,
+    files: Vec<String>,
+) -> R<Vec<loop_core::transfer::Transfer>> {
     transfer_send_impl(&state, phone_id, files)
 }
 
 /// `loop_transfer_send` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn transfer_send_impl(state: &AppState, phone_id: String, files: Vec<String>) -> R<Vec<loop_core::transfer::Transfer>> {
+pub fn transfer_send_impl(
+    state: &AppState,
+    phone_id: String,
+    files: Vec<String>,
+) -> R<Vec<loop_core::transfer::Transfer>> {
     let p = phone_of(&state, &phone_id)?;
-    crate::transfer::send(state.engine.store.clone(), &p.id, &p.name, &p.serial, &files).map_err(e)
+    crate::transfer::send(
+        state.engine.store.clone(),
+        &p.id,
+        &p.name,
+        &p.serial,
+        &files,
+    )
+    .map_err(e)
 }
 
 #[derive(serde::Deserialize)]
@@ -1266,12 +1805,20 @@ pub struct PullFile {
 
 /// What is in a folder on the phone (the 手机 → 电脑 browser).
 #[tauri::command]
-pub async fn loop_phone_ls(state: State<'_, AppState>, phone_id: String, path: String) -> R<Vec<loop_device::device::PhoneEntry>> {
+pub async fn loop_phone_ls(
+    state: State<'_, AppState>,
+    phone_id: String,
+    path: String,
+) -> R<Vec<loop_device::device::PhoneEntry>> {
     phone_ls_impl(&state, phone_id, path).await
 }
 
 /// `loop_phone_ls` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn phone_ls_impl(state: &AppState, phone_id: String, path: String) -> R<Vec<loop_device::device::PhoneEntry>> {
+pub async fn phone_ls_impl(
+    state: &AppState,
+    phone_id: String,
+    path: String,
+) -> R<Vec<loop_device::device::PhoneEntry>> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
     d.list_dir(&path).await.map_err(e)
@@ -1279,24 +1826,55 @@ pub async fn phone_ls_impl(state: &AppState, phone_id: String, path: String) -> 
 
 /// Phone → computer (into ~/Downloads/Loop).
 #[tauri::command]
-pub fn loop_transfer_pull(app: tauri::AppHandle, state: State<'_, AppState>, phone_id: String, files: Vec<PullFile>) -> R<Vec<loop_core::transfer::Transfer>> {
+pub fn loop_transfer_pull(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    phone_id: String,
+    files: Vec<PullFile>,
+) -> R<Vec<loop_core::transfer::Transfer>> {
     use tauri::Manager;
     let p = phone_of(&state, &phone_id)?;
-    let dest = app.path().download_dir().map_err(|x| x.to_string())?.join("Loop");
-    let files: Vec<(String, u64, bool)> = files.into_iter().map(|f| (f.path, f.size, f.dir)).collect();
-    crate::transfer::pull(state.engine.store.clone(), &p.id, &p.name, &p.serial, &files, &dest).map_err(e)
+    let dest = app
+        .path()
+        .download_dir()
+        .map_err(|x| x.to_string())?
+        .join("Loop");
+    let files: Vec<(String, u64, bool)> =
+        files.into_iter().map(|f| (f.path, f.size, f.dir)).collect();
+    crate::transfer::pull(
+        state.engine.store.clone(),
+        &p.id,
+        &p.name,
+        &p.serial,
+        &files,
+        &dest,
+    )
+    .map_err(e)
 }
 
 /// 互传记录, newest first (what is still going first), with live progress; one phone's when
 /// `phone_id` is given.
 #[tauri::command]
-pub fn loop_transfers(state: State<'_, AppState>, phone_id: Option<String>, limit: Option<usize>) -> R<Vec<loop_core::transfer::Transfer>> {
+pub fn loop_transfers(
+    state: State<'_, AppState>,
+    phone_id: Option<String>,
+    limit: Option<usize>,
+) -> R<Vec<loop_core::transfer::Transfer>> {
     transfers_impl(&state, phone_id, limit)
 }
 
 /// `loop_transfers` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn transfers_impl(state: &AppState, phone_id: Option<String>, limit: Option<usize>) -> R<Vec<loop_core::transfer::Transfer>> {
-    crate::transfer::list(&state.engine.store, phone_id.as_deref(), limit.unwrap_or(200)).map_err(e)
+pub fn transfers_impl(
+    state: &AppState,
+    phone_id: Option<String>,
+    limit: Option<usize>,
+) -> R<Vec<loop_core::transfer::Transfer>> {
+    crate::transfer::list(
+        &state.engine.store,
+        phone_id.as_deref(),
+        limit.unwrap_or(200),
+    )
+    .map_err(e)
 }
 
 /// Cancel one file, or a whole batch (by its batch id).
@@ -1326,15 +1904,25 @@ pub fn transfer_clear_impl(state: &AppState, phone_id: Option<String>) -> R<usiz
 /// System, language, carrier, battery, storage, network and app versions (checked against the
 /// versions the skills were verified on).
 #[tauri::command]
-pub async fn loop_phone_info(state: State<'_, AppState>, phone_id: String) -> R<loop_core::devinfo::DeviceInfo> {
+pub async fn loop_phone_info(
+    state: State<'_, AppState>,
+    phone_id: String,
+) -> R<loop_core::devinfo::DeviceInfo> {
     phone_info_impl(&state, phone_id).await
 }
 
 /// `loop_phone_info` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn phone_info_impl(state: &AppState, phone_id: String) -> R<loop_core::devinfo::DeviceInfo> {
+pub async fn phone_info_impl(
+    state: &AppState,
+    phone_id: String,
+) -> R<loop_core::devinfo::DeviceInfo> {
     let p = phone_of(&state, &phone_id)?;
     // Also kept for the 对话 model (phone_state).
-    state.engine.check_phone(&p.id, &p.serial).await.map_err(|x| format!("读不到手机信息：{x:#}"))
+    state
+        .engine
+        .check_phone(&p.id, &p.serial)
+        .await
+        .map_err(|x| format!("读不到手机信息：{x:#}"))
 }
 
 /// Apps the user installed on the phone, with a friendly name when Loop knows the package.
@@ -1347,13 +1935,20 @@ pub async fn loop_phone_apps(state: State<'_, AppState>, phone_id: String) -> R<
 pub async fn phone_apps_impl(state: &AppState, phone_id: String) -> R<Vec<Value>> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial, state.mgr.clone());
-    let apps = d.user_apps().await.map_err(|x| format!("读不到手机上的 App：{x:#}"))?;
+    let apps = d
+        .user_apps()
+        .await
+        .map_err(|x| format!("读不到手机上的 App：{x:#}"))?;
     Ok(apps.into_iter().map(|a| json!({ "package": a.package, "name": loop_core::devinfo::app_name(&a.package), "version": a.version })).collect())
 }
 
 /// Install an APK from this computer on the phone. Returns adb's answer.
 #[tauri::command]
-pub async fn loop_install_apk(state: State<'_, AppState>, phone_id: String, path: String) -> R<String> {
+pub async fn loop_install_apk(
+    state: State<'_, AppState>,
+    phone_id: String,
+    path: String,
+) -> R<String> {
     install_apk_impl(&state, phone_id, path).await
 }
 
@@ -1365,7 +1960,11 @@ pub async fn install_apk_impl(state: &AppState, phone_id: String, path: String) 
 }
 
 #[tauri::command]
-pub async fn loop_uninstall_app(state: State<'_, AppState>, phone_id: String, package: String) -> R<()> {
+pub async fn loop_uninstall_app(
+    state: State<'_, AppState>,
+    phone_id: String,
+    package: String,
+) -> R<()> {
     uninstall_app_impl(&state, phone_id, package).await
 }
 
@@ -1378,12 +1977,22 @@ pub async fn uninstall_app_impl(state: &AppState, phone_id: String, package: Str
 
 /// The phone's HTTP proxy: host + port sets it, no host turns it off. Returns what it is now.
 #[tauri::command]
-pub async fn loop_set_phone_proxy(state: State<'_, AppState>, phone_id: String, host: Option<String>, port: Option<u16>) -> R<String> {
+pub async fn loop_set_phone_proxy(
+    state: State<'_, AppState>,
+    phone_id: String,
+    host: Option<String>,
+    port: Option<u16>,
+) -> R<String> {
     set_phone_proxy_impl(&state, phone_id, host, port).await
 }
 
 /// `loop_set_phone_proxy` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn set_phone_proxy_impl(state: &AppState, phone_id: String, host: Option<String>, port: Option<u16>) -> R<String> {
+pub async fn set_phone_proxy_impl(
+    state: &AppState,
+    phone_id: String,
+    host: Option<String>,
+    port: Option<u16>,
+) -> R<String> {
     let p = phone_of(&state, &phone_id)?;
     let d = loop_device::device::Device::new(p.serial.clone(), state.mgr.clone());
     let want = match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
@@ -1391,13 +2000,19 @@ pub async fn set_phone_proxy_impl(state: &AppState, phone_id: String, host: Opti
         None => None,
     };
     d.set_proxy(want.as_deref()).await.map_err(e)?;
-    let now = loop_device::adb::run_serial(&p.serial, &["shell", "settings get global http_proxy"]).await.unwrap_or_default();
+    let now = loop_device::adb::run_serial(&p.serial, &["shell", "settings get global http_proxy"])
+        .await
+        .unwrap_or_default();
     Ok(loop_core::devinfo::proxy_value(&now))
 }
 
 /// 电源键 (`long`: hold it, for the power menu). By adb serial, like the other takeover keys.
 #[tauri::command]
-pub async fn loop_phone_power(state: State<'_, AppState>, serial: String, long: Option<bool>) -> R<()> {
+pub async fn loop_phone_power(
+    state: State<'_, AppState>,
+    serial: String,
+    long: Option<bool>,
+) -> R<()> {
     phone_power_impl(&state, serial, long).await
 }
 
@@ -1411,7 +2026,9 @@ pub async fn phone_power_impl(state: &AppState, serial: String, long: Option<boo
 /// a model process that is down has nothing to do with how the models are set up.
 fn chat_failure(err: &str) -> String {
     if err.contains("模型进程没有在运行") || err.contains("agent process") {
-        format!("我现在答不上来：{err}\n这不是模型配置的问题，是 Loop 自己的模型进程没起来。重启 Loop 试试；还不行的话，把用户目录下 .loop/logs 里的 loop.log 发给我们。")
+        format!(
+            "我现在答不上来：{err}\n这不是模型配置的问题，是 Loop 自己的模型进程没起来。重启 Loop 试试；还不行的话，把用户目录下 .loop/logs 里的 loop.log 发给我们。"
+        )
     } else {
         format!("我现在答不上来：{err}\n可以在「设置」里检查模型配置，或者稍后再问。")
     }
@@ -1430,7 +2047,12 @@ pub fn loop_save_text(path: String, text: String) -> R<String> {
 #[tauri::command]
 pub fn loop_save_docx(path: String, markdown: String) -> R<String> {
     let p = checked_doc_path(&path).map_err(e)?;
-    if p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref() != Some("docx") {
+    if p.extension()
+        .and_then(|x| x.to_str())
+        .map(|x| x.to_ascii_lowercase())
+        .as_deref()
+        != Some("docx")
+    {
         return Err("Word 文档要存成 .docx".into());
     }
     let bytes = loop_core::docx::markdown_to_docx(&markdown).map_err(e)?;
@@ -1443,7 +2065,11 @@ fn checked_doc_path(path: &str) -> anyhow::Result<std::path::PathBuf> {
     if !p.is_absolute() {
         anyhow::bail!("保存路径不对：要选一个完整的位置");
     }
-    let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = p
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if !matches!(ext.as_str(), "md" | "txt" | "csv" | "docx") {
         anyhow::bail!("只能保存成 .md / .txt / .csv / .docx 文件");
     }
@@ -1459,8 +2085,12 @@ mod save_text_tests {
 
     #[test]
     fn a_dead_model_process_is_not_sent_to_the_model_settings() {
-        let dead = chat_failure("模型进程没有在运行（它启动后就退出了：error: Cannot find module 'x'）");
-        assert!(dead.contains("不是模型配置的问题") && dead.contains("Cannot find module"), "{dead}");
+        let dead =
+            chat_failure("模型进程没有在运行（它启动后就退出了：error: Cannot find module 'x'）");
+        assert!(
+            dead.contains("不是模型配置的问题") && dead.contains("Cannot find module"),
+            "{dead}"
+        );
         assert!(!dead.contains("检查模型配置"));
         assert!(chat_failure("agent error: 401 unauthorized").contains("检查模型配置"));
     }
@@ -1471,10 +2101,19 @@ mod save_text_tests {
         assert!(checked_doc_path(dir.join("a.md").to_str().unwrap()).is_ok());
         assert!(checked_doc_path(dir.join("a.TXT").to_str().unwrap()).is_ok());
         assert!(checked_doc_path("a.md").is_err(), "relative");
-        assert!(checked_doc_path(dir.join("a.sh").to_str().unwrap()).is_err(), "not a document");
-        assert!(checked_doc_path(dir.join("nope-dir-x").join("a.md").to_str().unwrap()).is_err(), "no such folder");
+        assert!(
+            checked_doc_path(dir.join("a.sh").to_str().unwrap()).is_err(),
+            "not a document"
+        );
+        assert!(
+            checked_doc_path(dir.join("nope-dir-x").join("a.md").to_str().unwrap()).is_err(),
+            "no such folder"
+        );
         let f = dir.join(format!("loop-save-{}.md", std::process::id()));
-        assert_eq!(loop_save_text(f.to_str().unwrap().into(), "# 标题\n正文".into()).unwrap(), f.to_string_lossy());
+        assert_eq!(
+            loop_save_text(f.to_str().unwrap().into(), "# 标题\n正文".into()).unwrap(),
+            f.to_string_lossy()
+        );
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "# 标题\n正文");
         let _ = std::fs::remove_file(f);
         // Word: only to a .docx, and what is written is a zip.
@@ -1551,7 +2190,10 @@ pub fn audio_state_impl(state: &AppState) -> R<Value> {
 
 /// 连接排查 for a phone (by adb serial: it may not be in Loop yet).
 #[tauri::command]
-pub async fn loop_diagnose(state: State<'_, AppState>, serial: String) -> R<Vec<crate::diagnose::Check>> {
+pub async fn loop_diagnose(
+    state: State<'_, AppState>,
+    serial: String,
+) -> R<Vec<crate::diagnose::Check>> {
     diagnose_impl(&state, serial).await
 }
 
@@ -1569,11 +2211,16 @@ pub async fn loop_reboot_phone(state: State<'_, AppState>, phone_id: String) -> 
 /// `loop_reboot_phone` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn reboot_phone_impl(state: &AppState, phone_id: String) -> R<()> {
     let p = phone_of(&state, &phone_id)?;
-    if loop_core::manage::phone_footprint(&state.engine.store, &p.id).map(|f| f.busy).unwrap_or(false) {
+    if loop_core::manage::phone_footprint(&state.engine.store, &p.id)
+        .map(|f| f.busy)
+        .unwrap_or(false)
+    {
         return Err("手机正在执行任务，等它做完再重启".into());
     }
     state.mgr.stop(&p.serial);
-    loop_device::adb::run_serial(&p.serial, &["reboot"]).await.map_err(e)?;
+    loop_device::adb::run_serial(&p.serial, &["reboot"])
+        .await
+        .map_err(e)?;
     Ok(())
 }
 
@@ -1594,12 +2241,22 @@ pub fn loop_open_logs() -> R<String> {
 #[tauri::command]
 pub async fn loop_usb_to_wifi(serial: String) -> R<String> {
     use loop_device::adb;
-    let out = adb::run_serial(&serial, &["shell", "ip -f inet addr show wlan0 2>/dev/null | grep -m1 -o 'inet [0-9.]*'"]).await.map_err(e)?;
+    let out = adb::run_serial(
+        &serial,
+        &[
+            "shell",
+            "ip -f inet addr show wlan0 2>/dev/null | grep -m1 -o 'inet [0-9.]*'",
+        ],
+    )
+    .await
+    .map_err(e)?;
     let ip = out.trim().trim_start_matches("inet").trim().to_string();
     if ip.split('.').count() != 4 {
         return Err("这部手机没有连 Wi‑Fi：先让它连上和电脑同一个 Wi‑Fi".into());
     }
-    adb::run_serial(&serial, &["tcpip", "5555"]).await.map_err(|x| format!("开启无线调试失败：{x:#}"))?;
+    adb::run_serial(&serial, &["tcpip", "5555"])
+        .await
+        .map_err(|x| format!("开启无线调试失败：{x:#}"))?;
     let addr = format!("{ip}:5555");
     // adbd restarts on the phone: give it a moment, then connect (a few tries).
     let mut last = String::new();
@@ -1607,7 +2264,11 @@ pub async fn loop_usb_to_wifi(serial: String) -> R<String> {
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         match adb::connect(&addr).await {
             Ok(o) if !o.contains("failed") && !o.contains("cannot") => {
-                if adb::list_devices().await.map(|l| l.iter().any(|d| d.serial == addr && d.state == "device")).unwrap_or(false) {
+                if adb::list_devices()
+                    .await
+                    .map(|l| l.iter().any(|d| d.serial == addr && d.state == "device"))
+                    .unwrap_or(false)
+                {
                     return Ok(addr);
                 }
                 last = o;
@@ -1616,20 +2277,36 @@ pub async fn loop_usb_to_wifi(serial: String) -> R<String> {
             Err(x) => last = format!("{x:#}"),
         }
     }
-    Err(format!("连不上 {addr}：{}。确认手机和电脑在同一个 Wi‑Fi（公司网络常隔离设备，可用手机热点试试）", last.trim()))
+    Err(format!(
+        "连不上 {addr}：{}。确认手机和电脑在同一个 Wi‑Fi（公司网络常隔离设备，可用手机热点试试）",
+        last.trim()
+    ))
 }
 
 // ---- 交代给它的事：日常与接下来要做的 ----
 
 /// 日常 and waiting runs of one account, or of every account on a phone.
 #[tauri::command]
-pub fn loop_assigned(state: State<'_, AppState>, account_id: Option<String>, phone_id: Option<String>) -> R<loop_core::tasks::Assigned> {
+pub fn loop_assigned(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    phone_id: Option<String>,
+) -> R<loop_core::tasks::Assigned> {
     assigned_impl(&state, account_id, phone_id)
 }
 
 /// `loop_assigned` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn assigned_impl(state: &AppState, account_id: Option<String>, phone_id: Option<String>) -> R<loop_core::tasks::Assigned> {
-    loop_core::tasks::assigned(&state.engine.store, account_id.as_deref(), phone_id.as_deref()).map_err(e)
+pub fn assigned_impl(
+    state: &AppState,
+    account_id: Option<String>,
+    phone_id: Option<String>,
+) -> R<loop_core::tasks::Assigned> {
+    loop_core::tasks::assigned(
+        &state.engine.store,
+        account_id.as_deref(),
+        phone_id.as_deref(),
+    )
+    .map_err(e)
 }
 
 /// 暂停 / 继续 one waiting run.
@@ -1666,13 +2343,22 @@ pub fn delay_run_impl(state: &AppState, run_id: String, at: i64) -> R<()> {
 
 /// 排一次: run a skill for an account at `at` (unix ms; now or later).
 #[tauri::command]
-pub fn loop_plan_run(state: State<'_, AppState>, account_id: String, skill_id: String, at: i64) -> R<String> {
+pub fn loop_plan_run(
+    state: State<'_, AppState>,
+    account_id: String,
+    skill_id: String,
+    at: i64,
+) -> R<String> {
     plan_run_impl(&state, account_id, skill_id, at)
 }
 
 /// `loop_plan_run` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn plan_run_impl(state: &AppState, account_id: String, skill_id: String, at: i64) -> R<String> {
-    state.engine.orch.plan(&account_id, &skill_id, at).map_err(e)
+    state
+        .engine
+        .orch
+        .plan(&account_id, &skill_id, at)
+        .map_err(e)
 }
 
 #[tauri::command]
@@ -1686,7 +2372,11 @@ pub fn set_job_enabled_impl(state: &AppState, job_id: String, enabled: bool) -> 
 }
 
 #[tauri::command]
-pub fn loop_set_job_schedule(state: State<'_, AppState>, job_id: String, schedule: String) -> R<()> {
+pub fn loop_set_job_schedule(
+    state: State<'_, AppState>,
+    job_id: String,
+    schedule: String,
+) -> R<()> {
     set_job_schedule_impl(&state, job_id, schedule)
 }
 
@@ -1714,12 +2404,18 @@ pub fn loop_skill_titles() -> Vec<Value> {
 
 /// `loop_skill_titles` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn skill_titles_impl() -> Vec<Value> {
-    loop_core::teach::all_titles().into_iter().map(|(id, title, removed)| json!({ "id": id, "title": title, "removed": removed })).collect()
+    loop_core::teach::all_titles()
+        .into_iter()
+        .map(|(id, title, removed)| json!({ "id": id, "title": title, "removed": removed }))
+        .collect()
 }
 
 /// Delete a skill the user saved or demonstrated, with its 日常 and waiting runs.
 #[tauri::command]
-pub fn loop_delete_skill(state: State<'_, AppState>, skill_id: String) -> R<loop_core::spaces::Deleted> {
+pub fn loop_delete_skill(
+    state: State<'_, AppState>,
+    skill_id: String,
+) -> R<loop_core::spaces::Deleted> {
     delete_skill_impl(&state, skill_id)
 }
 
@@ -1733,15 +2429,39 @@ pub fn delete_skill_impl(state: &AppState, skill_id: String) -> R<loop_core::spa
 /// 跑一次 a saved skill now, on a phone (and for an account when it is one the account does), with
 /// values for its params. Nothing comes back to a chat: the run shows under 交代的事.
 #[tauri::command]
-pub fn loop_run_skill_now(state: State<'_, AppState>, skill_id: String, phone_id: String, account_id: Option<String>, params: Option<Value>) -> R<String> {
+pub fn loop_run_skill_now(
+    state: State<'_, AppState>,
+    skill_id: String,
+    phone_id: String,
+    account_id: Option<String>,
+    params: Option<Value>,
+) -> R<String> {
     run_skill_now_impl(&state, skill_id, phone_id, account_id, params)
 }
 
 /// `loop_run_skill_now` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn run_skill_now_impl(state: &AppState, skill_id: String, phone_id: String, account_id: Option<String>, params: Option<Value>) -> R<String> {
+pub fn run_skill_now_impl(
+    state: &AppState,
+    skill_id: String,
+    phone_id: String,
+    account_id: Option<String>,
+    params: Option<Value>,
+) -> R<String> {
     let engine = &state.engine;
-    let skill = loop_core::skill::Skill::load(&loop_core::orchestrator::skill_path(&engine.paths.skills, &skill_id)).map_err(|x| format!("没有这个流程：{skill_id}（{x:#}）"))?;
-    let run = loop_core::orchestrator::queue_once(&engine.store, &skill, &phone_id, account_id.as_deref(), &params.unwrap_or_else(|| json!({})), None).map_err(e)?;
+    let skill = loop_core::skill::Skill::load(&loop_core::orchestrator::skill_path(
+        &engine.paths.skills,
+        &skill_id,
+    ))
+    .map_err(|x| format!("没有这个流程：{skill_id}（{x:#}）"))?;
+    let run = loop_core::orchestrator::queue_once(
+        &engine.store,
+        &skill,
+        &phone_id,
+        account_id.as_deref(),
+        &params.unwrap_or_else(|| json!({})),
+        None,
+    )
+    .map_err(e)?;
     Ok(run)
 }
 

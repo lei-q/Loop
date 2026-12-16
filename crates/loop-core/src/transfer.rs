@@ -54,7 +54,11 @@ fn row(r: &Row) -> rusqlite::Result<Transfer> {
         local_path: r.get(6)?,
         remote_path: r.get(7)?,
         size: size.max(0) as u64,
-        done: if status == "done" { size.max(0) as u64 } else { 0 },
+        done: if status == "done" {
+            size.max(0) as u64
+        } else {
+            0
+        },
         status,
         error: r.get(10)?,
         created_at: r.get(11)?,
@@ -75,7 +79,13 @@ pub struct NewFile {
 }
 
 /// Queue a batch; returns its rows in order.
-pub fn queue(store: &Store, phone_id: &str, phone_name: &str, direction: &str, files: &[NewFile]) -> Result<Vec<Transfer>> {
+pub fn queue(
+    store: &Store,
+    phone_id: &str,
+    phone_name: &str,
+    direction: &str,
+    files: &[NewFile],
+) -> Result<Vec<Transfer>> {
     anyhow::ensure!(direction == "up" || direction == "down", "bad direction");
     let batch = new_id("tb");
     let now = now_ms();
@@ -93,7 +103,11 @@ pub fn queue(store: &Store, phone_id: &str, phone_name: &str, direction: &str, f
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Transfer> {
-    Ok(store.conn().query_row(&format!("SELECT {COLS} FROM transfer WHERE id=?1"), params![id], row)?)
+    Ok(store.conn().query_row(
+        &format!("SELECT {COLS} FROM transfer WHERE id=?1"),
+        params![id],
+        row,
+    )?)
 }
 
 /// Newest first, what is still going first; only one phone's when `phone_id` is given.
@@ -103,23 +117,38 @@ pub fn list(store: &Store, phone_id: Option<&str>, limit: usize) -> Result<Vec<T
         "SELECT {COLS} FROM transfer WHERE (?2 IS NULL OR phone_id = ?2)
          ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT ?1"
     ))?;
-    Ok(st.query_map(params![limit as i64, phone_id], row)?.collect::<Result<_, _>>()?)
+    Ok(st
+        .query_map(params![limit as i64, phone_id], row)?
+        .collect::<Result<_, _>>()?)
 }
 
 /// Queued and running ones (any phone).
 pub fn unfinished(store: &Store) -> Result<Vec<Transfer>> {
     let c = store.conn();
-    let mut st = c.prepare(&format!("SELECT {COLS} FROM transfer WHERE status IN ('queued','running')"))?;
+    let mut st = c.prepare(&format!(
+        "SELECT {COLS} FROM transfer WHERE status IN ('queued','running')"
+    ))?;
     Ok(st.query_map([], row)?.collect::<Result<_, _>>()?)
 }
 
 pub fn start(store: &Store, id: &str) -> Result<()> {
-    store.conn().execute("UPDATE transfer SET status='running', started_at=?2 WHERE id=?1 AND status='queued'", params![id, now_ms()])?;
+    store.conn().execute(
+        "UPDATE transfer SET status='running', started_at=?2 WHERE id=?1 AND status='queued'",
+        params![id, now_ms()],
+    )?;
     Ok(())
 }
 
 /// Record where the file really went (a name taken on the phone / computer gets a suffix).
-pub fn set_paths(store: &Store, id: &str, name: &str, local: &str, remote: &str, size: u64, files: u32) -> Result<()> {
+pub fn set_paths(
+    store: &Store,
+    id: &str,
+    name: &str,
+    local: &str,
+    remote: &str,
+    size: u64,
+    files: u32,
+) -> Result<()> {
     store.conn().execute(
         "UPDATE transfer SET name=?2, local_path=?3, remote_path=?4, size=?5, files=?6 WHERE id=?1",
         params![id, name, local, remote, size as i64, files as i64],
@@ -128,7 +157,10 @@ pub fn set_paths(store: &Store, id: &str, name: &str, local: &str, remote: &str,
 }
 
 pub fn finish(store: &Store, id: &str, status: &str, error: &str) -> Result<()> {
-    anyhow::ensure!(matches!(status, "done" | "failed" | "cancelled"), "bad status {status}");
+    anyhow::ensure!(
+        matches!(status, "done" | "failed" | "cancelled"),
+        "bad status {status}"
+    );
     store.conn().execute(
         "UPDATE transfer SET status=?2, error=?3, ended_at=?4 WHERE id=?1 AND status IN ('queued','running')",
         params![id, status, error, now_ms()],
@@ -154,7 +186,13 @@ mod tests {
     use super::*;
 
     fn f(name: &str, size: u64) -> NewFile {
-        NewFile { name: name.into(), local: format!("/tmp/{name}"), remote: format!("/sdcard/Download/Loop/{name}"), size, folder: false }
+        NewFile {
+            name: name.into(),
+            local: format!("/tmp/{name}"),
+            remote: format!("/sdcard/Download/Loop/{name}"),
+            size,
+            folder: false,
+        }
     }
 
     #[test]
@@ -169,20 +207,36 @@ mod tests {
         let l = list(&s, None, 10).unwrap();
         assert_eq!(l[0].id, b[1].id, "queued ones first");
         let a = l.iter().find(|t| t.id == b[0].id).unwrap();
-        assert_eq!((a.status.as_str(), a.done, a.error.as_str()), ("done", 10, ""));
+        assert_eq!(
+            (a.status.as_str(), a.done, a.error.as_str()),
+            ("done", 10, "")
+        );
         // Another phone's record: not touched by clearing P1's.
         let other = queue(&s, "P2", "工作机", "up", &[f("z.png", 1)]).unwrap();
         finish(&s, &other[0].id, "done", "").unwrap();
         assert_eq!(list(&s, Some("P2"), 10).unwrap().len(), 1);
         assert_eq!(list(&s, Some("P1"), 10).unwrap().len(), 2);
-        assert_eq!(clear(&s, Some("P1")).unwrap(), 1, "only P1's finished ones are cleared");
+        assert_eq!(
+            clear(&s, Some("P1")).unwrap(),
+            1,
+            "only P1's finished ones are cleared"
+        );
         assert_eq!(list(&s, Some("P2"), 10).unwrap().len(), 1);
         assert_eq!(unfinished(&s).unwrap().len(), 1);
         assert_eq!(interrupt_stale(&s).unwrap(), 1);
         assert_eq!(get(&s, &b[1].id).unwrap().status, "failed");
         assert!(finish(&s, &b[1].id, "weird", "").is_err());
         let fresh = queue(&s, "P1", "生活机", "down", &[f("c.jpg", 1), f("d.jpg", 1)]).unwrap();
-        let order: Vec<_> = list(&s, None, 10).unwrap().into_iter().filter(|t| t.batch == fresh[0].batch).map(|t| t.name).collect();
-        assert_eq!(order, ["c.jpg", "d.jpg"], "a batch reads in the order it was picked");
+        let order: Vec<_> = list(&s, None, 10)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.batch == fresh[0].batch)
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(
+            order,
+            ["c.jpg", "d.jpg"],
+            "a batch reads in the order it was picked"
+        );
     }
 }

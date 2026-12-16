@@ -66,8 +66,13 @@ pub fn record(store: &Store, e: &PhoneTask, apps: &[String]) -> Result<bool> {
 /// those done in that app.
 pub fn similar(store: &Store, goal: &str, app: Option<&str>, limit: usize) -> Result<Vec<Trace>> {
     let c = store.conn();
-    let mut st = c.prepare("SELECT goal, apps, steps FROM errand_trace ORDER BY created_at DESC LIMIT ?1")?;
-    let rows: Vec<(String, String, String)> = st.query_map(params![LOOKED_AT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let mut st =
+        c.prepare("SELECT goal, apps, steps FROM errand_trace ORDER BY created_at DESC LIMIT ?1")?;
+    let rows: Vec<(String, String, String)> = st
+        .query_map(params![LOOKED_AT], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
     let mut alike: Vec<(f64, Trace)> = rows
         .into_iter()
         .filter_map(|(g, apps, steps)| {
@@ -76,7 +81,16 @@ pub fn similar(store: &Store, goal: &str, app: Option<&str>, limit: usize) -> Re
                 return None;
             }
             let sim = retrieval::similarity(goal, &g);
-            (sim >= MIN_SIMILARITY).then(|| (sim, Trace { goal: g, apps, steps: serde_json::from_str(&steps).unwrap_or_default() }))
+            (sim >= MIN_SIMILARITY).then(|| {
+                (
+                    sim,
+                    Trace {
+                        goal: g,
+                        apps,
+                        steps: serde_json::from_str(&steps).unwrap_or_default(),
+                    },
+                )
+            })
         })
         .collect();
     // Stable: among equals the newest stays first.
@@ -104,13 +118,30 @@ mod tests {
     #[test]
     fn steps_are_kept_short_without_repeats_and_with_their_beginning_and_end_when_there_are_many() {
         let long = format!("点「{}」", "很长".repeat(20));
-        let v = kept_steps(&[" 打开小红书 ".into(), "".into(), "打开小红书".into(), long, "点「搜索」".into()]);
+        let v = kept_steps(&[
+            " 打开小红书 ".into(),
+            "".into(),
+            "打开小红书".into(),
+            long,
+            "点「搜索」".into(),
+        ]);
         assert_eq!(v.len(), 3, "{v:?}");
         assert_eq!(v[0], "打开小红书");
         assert_eq!(v[1].chars().count(), LABEL_MAX);
         let many = kept_steps(&labels(30));
         assert_eq!(many.len(), MAX_STEPS + 1);
-        assert_eq!((many[0].as_str(), many[MAX_STEPS / 2].as_str(), many[MAX_STEPS].as_str()), ("第1步", "…", "第30步"));
-        assert_eq!(kept_steps(&labels(MAX_STEPS)).len(), MAX_STEPS, "exactly as many as fit: nothing cut");
+        assert_eq!(
+            (
+                many[0].as_str(),
+                many[MAX_STEPS / 2].as_str(),
+                many[MAX_STEPS].as_str()
+            ),
+            ("第1步", "…", "第30步")
+        );
+        assert_eq!(
+            kept_steps(&labels(MAX_STEPS)).len(),
+            MAX_STEPS,
+            "exactly as many as fit: nothing cut"
+        );
     }
 }

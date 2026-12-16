@@ -11,9 +11,9 @@ use serde::Deserialize;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
-use tokio_tungstenite::tungstenite::Message;
 
 pub struct ServerInfo {
     pub port: u16,
@@ -49,11 +49,19 @@ fn query_param(uri: &str, key: &str) -> Option<String> {
     let q = uri.split_once('?')?.1;
     q.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
-        (k == key).then(|| urlencoding::decode(v).map(|s| s.into_owned()).unwrap_or_default())
+        (k == key).then(|| {
+            urlencoding::decode(v)
+                .map(|s| s.into_owned())
+                .unwrap_or_default()
+        })
     })
 }
 
-async fn handle(stream: tokio::net::TcpStream, mgr: Arc<SessionManager>, token: String) -> Result<()> {
+async fn handle(
+    stream: tokio::net::TcpStream,
+    mgr: Arc<SessionManager>,
+    token: String,
+) -> Result<()> {
     let mut path = String::new();
     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
         let uri = req.uri().to_string();
@@ -121,7 +129,9 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
             },
         }
     }
-    tx.send(Message::Text(r#"{"type":"ended"}"#.into())).await.ok();
+    tx.send(Message::Text(r#"{"type":"ended"}"#.into()))
+        .await
+        .ok();
     Ok(())
 }
 
@@ -129,11 +139,31 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
 #[serde(tag = "t", rename_all = "camelCase")]
 enum ControlMsg {
     /// a: 0 down / 1 up / 2 move; x, y normalised 0..1
-    Touch { targets: Vec<String>, a: u8, x: f32, y: f32 },
-    Scroll { targets: Vec<String>, x: f32, y: f32, dx: f32, dy: f32 },
-    Key { targets: Vec<String>, code: i32, a: Option<u8> },
-    Back { targets: Vec<String> },
-    Text { targets: Vec<String>, text: String },
+    Touch {
+        targets: Vec<String>,
+        a: u8,
+        x: f32,
+        y: f32,
+    },
+    Scroll {
+        targets: Vec<String>,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    },
+    Key {
+        targets: Vec<String>,
+        code: i32,
+        a: Option<u8>,
+    },
+    Back {
+        targets: Vec<String>,
+    },
+    Text {
+        targets: Vec<String>,
+        text: String,
+    },
 }
 
 async fn control_loop(mut ws: Ws, mgr: Arc<SessionManager>) -> Result<()> {
@@ -171,4 +201,3 @@ async fn control_loop(mut ws: Ws, mgr: Arc<SessionManager>) -> Result<()> {
     }
     Ok(())
 }
-

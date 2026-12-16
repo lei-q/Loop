@@ -6,7 +6,9 @@
 use anyhow::{Result, bail};
 
 fn arg(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
 }
 
 #[tokio::main]
@@ -17,7 +19,9 @@ async fn main() -> Result<()> {
         bail!("usage: loop-relay serve [--listen addr] [--token t | --accounts file]");
     }
     let listen = arg(&args, "--listen").unwrap_or_else(|| "127.0.0.1:7878".into());
-    let token = arg(&args, "--token").or_else(|| std::env::var("LOOP_RELAY_TOKEN").ok()).filter(|t| !t.trim().is_empty());
+    let token = arg(&args, "--token")
+        .or_else(|| std::env::var("LOOP_RELAY_TOKEN").ok())
+        .filter(|t| !t.trim().is_empty());
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     log::info!("relay listening on {listen}");
     let mut cfg = match token {

@@ -118,20 +118,26 @@ pub const MODEL_IMAGE_LONG_SIDE: u32 = 1280;
 /// Downscale a PNG screenshot to a JPEG for a model. Returns (jpeg bytes, scale) where
 /// `scale` maps model pixel coordinates back to the device (device = model × scale).
 pub fn model_image(png: &[u8]) -> Result<(Vec<u8>, f64)> {
-    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).context("decode screenshot")?;
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .context("decode screenshot")?;
     let (w, h) = (img.width(), img.height());
     let long = w.max(h);
     let (img, scale) = if long > MODEL_IMAGE_LONG_SIDE {
         let s = MODEL_IMAGE_LONG_SIDE as f64 / long as f64;
         let nw = ((w as f64) * s).round().max(1.0) as u32;
         let nh = ((h as f64) * s).round().max(1.0) as u32;
-        (img.resize_exact(nw, nh, image::imageops::FilterType::Triangle), long as f64 / MODEL_IMAGE_LONG_SIDE as f64)
+        (
+            img.resize_exact(nw, nh, image::imageops::FilterType::Triangle),
+            long as f64 / MODEL_IMAGE_LONG_SIDE as f64,
+        )
     } else {
         (img, 1.0)
     };
     let mut out = Vec::new();
     let rgb = img.to_rgb8();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&rgb).context("encode jpeg")?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&rgb)
+        .context("encode jpeg")?;
     Ok((out, scale))
 }
 
@@ -148,7 +154,9 @@ pub fn model_image_any(bytes: &[u8]) -> Result<Vec<u8>> {
 pub fn vision_probe() -> Result<(LocateRequest, usize)> {
     let (w, h) = (540u32, 960u32);
     let tabs = ["首页", "发现", "+", "消息", "我"];
-    let mut xml = format!(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][{w},{h}]"><node class="android.widget.TextView" package="com.example" text="周末去哪儿" bounds="[20,120][520,180]"/>"#);
+    let mut xml = format!(
+        r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.example" bounds="[0,0][{w},{h}]"><node class="android.widget.TextView" package="com.example" text="周末去哪儿" bounds="[20,120][520,180]"/>"#
+    );
     let tab_w = w / tabs.len() as u32;
     for (i, t) in tabs.iter().enumerate() {
         let l = i as u32 * tab_w;
@@ -156,18 +164,28 @@ pub fn vision_probe() -> Result<(LocateRequest, usize)> {
     }
     xml.push_str("</node></hierarchy>");
     let tree = loop_device::uitree::UiTree::parse(&xml)?;
-    let want = tree.nodes.iter().find(|n| n.text == "我").map(|n| n.idx).context("probe tree")?;
+    let want = tree
+        .nodes
+        .iter()
+        .find(|n| n.text == "我")
+        .map(|n| n.idx)
+        .context("probe tree")?;
     // Screenshot: white page, grey tab bar, one darker block per tab.
     let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([250, 250, 250]));
     for (x, y, px) in img.enumerate_pixels_mut() {
         if y >= h - 80 {
             let i = x / tab_w;
             let inner = x % tab_w > 20 && x % tab_w < tab_w - 20 && y > h - 60 && y < h - 20;
-            *px = if inner { image::Rgb([90 + 30 * i as u8, 90, 90]) } else { image::Rgb([225, 225, 225]) };
+            *px = if inner {
+                image::Rgb([90 + 30 * i as u8, 90, 90])
+            } else {
+                image::Rgb([225, 225, 225])
+            };
         }
     }
     let mut png = Vec::new();
-    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
     let (jpg, _) = model_image(&png)?;
     use base64::Engine as _;
     let req = LocateRequest {
@@ -186,8 +204,16 @@ pub fn vision_probe() -> Result<(LocateRequest, usize)> {
 pub trait Agent: Send + Sync {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>>;
     /// Any other capability (`reply`, `caption`, ...): JSON in, JSON out.
-    fn call<'a>(&'a self, method: &'a str, _params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
-        Box::pin(async move { Err(anyhow!("model capability `{method}` is not available (agent wrapper does not forward it)")) })
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        _params: serde_json::Value,
+    ) -> BoxFut<'a, Result<serde_json::Value>> {
+        Box::pin(async move {
+            Err(anyhow!(
+                "model capability `{method}` is not available (agent wrapper does not forward it)"
+            ))
+        })
     }
     /// Why is this step stuck, and what to do (see [`TriageRequest`]). Goes through `call`.
     fn triage<'a>(&'a self, req: &'a TriageRequest) -> BoxFut<'a, Result<TriageResult>> {
@@ -205,7 +231,11 @@ impl<T: Agent + ?Sized> Agent for &T {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
         (**self).locate(req)
     }
-    fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        params: serde_json::Value,
+    ) -> BoxFut<'a, Result<serde_json::Value>> {
         (**self).call(method, params)
     }
 }
@@ -214,14 +244,30 @@ impl<T: Agent + ?Sized> Agent for Box<T> {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
         (**self).locate(req)
     }
-    fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        params: serde_json::Value,
+    ) -> BoxFut<'a, Result<serde_json::Value>> {
         (**self).call(method, params)
     }
 }
 
 impl Agent for NoAgent {
     fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
-        Box::pin(async { Ok(LocateResult { node: None, x: None, y: None, found: false, confidence: 0.0, reason: "no model configured".into(), cost_cny: 0.0, model: None, usage: None }) })
+        Box::pin(async {
+            Ok(LocateResult {
+                node: None,
+                x: None,
+                y: None,
+                found: false,
+                confidence: 0.0,
+                reason: "no model configured".into(),
+                cost_cny: 0.0,
+                model: None,
+                usage: None,
+            })
+        })
     }
 }
 
@@ -232,7 +278,11 @@ mod tests {
     #[test]
     fn vision_probe_is_answerable() {
         let (req, want) = vision_probe().unwrap();
-        assert!(req.tree.contains(&format!("[{want}]")) && req.tree.contains("\"我\""), "{}", req.tree);
+        assert!(
+            req.tree.contains(&format!("[{want}]")) && req.tree.contains("\"我\""),
+            "{}",
+            req.tree
+        );
         assert!(req.screenshot_b64.as_deref().is_some_and(|b| b.len() > 100));
     }
 
@@ -240,7 +290,9 @@ mod tests {
     fn downscales_png_to_jpeg_and_reports_scale() {
         let img = image::RgbImage::from_pixel(1440, 2560, image::Rgb([240, 240, 240]));
         let mut png = Vec::new();
-        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
         let (jpg, scale) = model_image(&png).unwrap();
         assert!(jpg.starts_with(&[0xFF, 0xD8]));
         assert!((scale - 2.0).abs() < 1e-9);
@@ -261,7 +313,11 @@ pub mod sidecar {
     type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<serde_json::Value>>>>>;
 
     /// Answers the model process's own requests: (method, params) → result.
-    pub type Host = Arc<dyn Fn(String, serde_json::Value) -> BoxFut<'static, Result<serde_json::Value>> + Send + Sync>;
+    pub type Host = Arc<
+        dyn Fn(String, serde_json::Value) -> BoxFut<'static, Result<serde_json::Value>>
+            + Send
+            + Sync,
+    >;
 
     pub struct Sidecar {
         stdin: Arc<Mutex<ChildStdin>>,
@@ -276,18 +332,31 @@ pub mod sidecar {
 
     /// The line of a dead process's stderr that says why: the last error line, else the last line.
     pub fn exit_reason(tail: &[String]) -> Option<String> {
-        let line = tail.iter().rev().find(|l| l.to_lowercase().contains("error")).or_else(|| tail.iter().rev().find(|l| !l.trim().is_empty()))?;
+        let line = tail
+            .iter()
+            .rev()
+            .find(|l| l.to_lowercase().contains("error"))
+            .or_else(|| tail.iter().rev().find(|l| !l.trim().is_empty()))?;
         Some(line.trim().chars().take(300).collect())
     }
 
     impl Sidecar {
         /// `program` + `args`, e.g. `bun agent/src/main.ts` in development or the compiled binary.
-        pub async fn spawn(program: PathBuf, args: Vec<String>, envs: Vec<(String, String)>) -> Result<Arc<Sidecar>> {
+        pub async fn spawn(
+            program: PathBuf,
+            args: Vec<String>,
+            envs: Vec<(String, String)>,
+        ) -> Result<Arc<Sidecar>> {
             Self::spawn_with_host(program, args, envs, None).await
         }
 
         /// Like [`Sidecar::spawn`], answering the process's requests with `host`.
-        pub async fn spawn_with_host(program: PathBuf, args: Vec<String>, envs: Vec<(String, String)>, host: Option<Host>) -> Result<Arc<Sidecar>> {
+        pub async fn spawn_with_host(
+            program: PathBuf,
+            args: Vec<String>,
+            envs: Vec<(String, String)>,
+            host: Option<Host>,
+        ) -> Result<Arc<Sidecar>> {
             #[allow(unused_mut)]
             let mut cmd = Command::new(&program);
             #[cfg(windows)]
@@ -306,7 +375,8 @@ pub mod sidecar {
             let stdin = Arc::new(Mutex::new(child.stdin.take().context("agent stdin")?));
             let stdout = child.stdout.take().context("agent stdout")?;
             // stderr into Loop's log (it used to go to a terminal nobody sees), the last lines kept.
-            let stderr_tail: Arc<std::sync::Mutex<std::collections::VecDeque<String>>> = Arc::default();
+            let stderr_tail: Arc<std::sync::Mutex<std::collections::VecDeque<String>>> =
+                Arc::default();
             if let Some(err) = child.stderr.take() {
                 let tail = stderr_tail.clone();
                 tokio::spawn(async move {
@@ -341,7 +411,12 @@ pub mod sidecar {
                     if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
                         if msg.get("id").is_none() {
                             if let Some(h) = host.clone() {
-                                let (method, params) = (method.to_string(), msg.get("params").cloned().unwrap_or(serde_json::Value::Null));
+                                let (method, params) = (
+                                    method.to_string(),
+                                    msg.get("params")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Null),
+                                );
                                 tokio::spawn(async move {
                                     let _ = h(method, params).await;
                                 });
@@ -349,7 +424,10 @@ pub mod sidecar {
                             continue;
                         }
                         let id = msg.get("id").cloned().unwrap_or(serde_json::Value::Null);
-                        let params = msg.get("params").cloned().unwrap_or(serde_json::Value::Null);
+                        let params = msg
+                            .get("params")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
                         let (host, w, method) = (host.clone(), writer.clone(), method.to_string());
                         tokio::spawn(async move {
                             let res = match host {
@@ -357,8 +435,12 @@ pub mod sidecar {
                                 None => Err(anyhow!("Loop 没有提供 {method}")),
                             };
                             let out = match res {
-                                Ok(r) => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": r }),
-                                Err(e) => serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": format!("{e:#}") } }),
+                                Ok(r) => {
+                                    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": r })
+                                }
+                                Err(e) => {
+                                    serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": format!("{e:#}") } })
+                                }
                             };
                             let mut w = w.lock().await;
                             let _ = w.write_all(format!("{out}\n").as_bytes()).await;
@@ -366,10 +448,18 @@ pub mod sidecar {
                         });
                         continue;
                     }
-                    let Some(id) = msg.get("id").and_then(|v| v.as_u64()) else { continue };
+                    let Some(id) = msg.get("id").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
                     let res = match msg.get("error") {
-                        Some(e) => Err(anyhow!("agent error: {}", e.get("message").and_then(|m| m.as_str()).unwrap_or("?"))),
-                        None => Ok(msg.get("result").cloned().unwrap_or(serde_json::Value::Null)),
+                        Some(e) => Err(anyhow!(
+                            "agent error: {}",
+                            e.get("message").and_then(|m| m.as_str()).unwrap_or("?")
+                        )),
+                        None => Ok(msg
+                            .get("result")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null)),
                     };
                     if let Some(tx) = p.lock().await.remove(&id) {
                         let _ = tx.send(res);
@@ -382,14 +472,25 @@ pub mod sidecar {
                     let _ = tx.send(Err(anyhow!("agent process exited")));
                 }
             });
-            Ok(Arc::new(Sidecar { stdin, pending, next: AtomicU64::new(1), dead, stderr_tail, _child: child }))
+            Ok(Arc::new(Sidecar {
+                stdin,
+                pending,
+                next: AtomicU64::new(1),
+                dead,
+                stderr_tail,
+                _child: child,
+            }))
         }
 
         pub fn is_dead(&self) -> bool {
             self.dead.load(Ordering::SeqCst)
         }
 
-        pub async fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+        pub async fn call(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value> {
             if self.is_dead() {
                 let tail: Vec<String> = self.stderr_tail.lock().unwrap().iter().cloned().collect();
                 match exit_reason(&tail) {
@@ -427,7 +528,11 @@ pub mod sidecar {
                 Ok(serde_json::from_value(v).context("bad locate result")?)
             })
         }
-        fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+        fn call<'a>(
+            &'a self,
+            method: &'a str,
+            params: serde_json::Value,
+        ) -> BoxFut<'a, Result<serde_json::Value>> {
             Box::pin(Sidecar::call(self, method, params))
         }
     }
@@ -436,7 +541,11 @@ pub mod sidecar {
         fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, Result<LocateResult>> {
             Agent::locate(&**self, req)
         }
-        fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, Result<serde_json::Value>> {
+        fn call<'a>(
+            &'a self,
+            method: &'a str,
+            params: serde_json::Value,
+        ) -> BoxFut<'a, Result<serde_json::Value>> {
             Agent::call(&**self, method, params)
         }
     }
@@ -465,12 +574,22 @@ echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"answered\":$r}}"
             g.lock().unwrap().push((m, p));
             Box::pin(async { Ok(serde_json::Value::Null) })
         });
-        let s = Sidecar::spawn_with_host("bash".into(), vec!["-c".into(), script.into()], vec![], Some(host)).await.unwrap();
+        let s = Sidecar::spawn_with_host(
+            "bash".into(),
+            vec!["-c".into(), script.into()],
+            vec![],
+            Some(host),
+        )
+        .await
+        .unwrap();
         let r = s.call("chat", serde_json::json!({})).await.unwrap();
         assert_eq!(r["answered"], false, "a notification gets no answer");
         let got = got.lock().unwrap();
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].0.as_str(), got[0].1["delta"].as_str()), ("chat_delta", Some("你好")));
+        assert_eq!(
+            (got[0].0.as_str(), got[0].1["delta"].as_str()),
+            ("chat_delta", Some("你好"))
+        );
     }
 
     // A model process that dies at start (a missing package, say): the next call says why, from
@@ -479,7 +598,9 @@ echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"answered\":$r}}"
     #[tokio::test]
     async fn a_process_that_dies_says_why() {
         let script = r#"echo "loading..." >&2; echo "error: Cannot find module '@x/y' from 'harness.ts'" >&2; echo "Bun v1.4" >&2; exit 1"#;
-        let s = Sidecar::spawn("bash".into(), vec!["-c".into(), script.into()], vec![]).await.unwrap();
+        let s = Sidecar::spawn("bash".into(), vec!["-c".into(), script.into()], vec![])
+            .await
+            .unwrap();
         for _ in 0..50 {
             if s.is_dead() {
                 break;
@@ -487,16 +608,29 @@ echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"answered\":$r}}"
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let e = s.call("chat", serde_json::json!({})).await.unwrap_err().to_string();
-        assert!(e.contains("模型进程没有在运行") && e.contains("Cannot find module '@x/y'"), "{e}");
+        let e = s
+            .call("chat", serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("模型进程没有在运行") && e.contains("Cannot find module '@x/y'"),
+            "{e}"
+        );
     }
 
     #[test]
     fn the_reason_is_the_last_error_line() {
         use super::sidecar::exit_reason;
         let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(exit_reason(&l(&["a", "error: boom", "Bun v1"])).as_deref(), Some("error: boom"));
-        assert_eq!(exit_reason(&l(&["a", "last words", ""])).as_deref(), Some("last words"));
+        assert_eq!(
+            exit_reason(&l(&["a", "error: boom", "Bun v1"])).as_deref(),
+            Some("error: boom")
+        );
+        assert_eq!(
+            exit_reason(&l(&["a", "last words", ""])).as_deref(),
+            Some("last words")
+        );
         assert_eq!(exit_reason(&[]), None);
     }
 }

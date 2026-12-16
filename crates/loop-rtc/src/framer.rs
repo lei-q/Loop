@@ -31,7 +31,11 @@ const MAX_FRAME: Duration = Duration::from_millis(250);
 
 impl Default for Framer {
     fn default() -> Self {
-        Framer { config: None, need_key: true, last_pts: None }
+        Framer {
+            config: None,
+            need_key: true,
+            last_pts: None,
+        }
     }
 }
 
@@ -66,7 +70,9 @@ impl Framer {
         }
         let key = flags & FLAG_KEY != 0;
         let duration = match self.last_pts {
-            Some(prev) if pts > prev => Duration::from_micros(pts - prev).clamp(MIN_FRAME, MAX_FRAME),
+            Some(prev) if pts > prev => {
+                Duration::from_micros(pts - prev).clamp(MIN_FRAME, MAX_FRAME)
+            }
             _ => DEFAULT_FRAME,
         };
         self.last_pts = Some(pts);
@@ -76,12 +82,20 @@ impl Framer {
             let mut v = Vec::with_capacity(config.len() + data.len());
             v.extend_from_slice(config);
             v.extend_from_slice(data);
-            return Some(Unit { data: v.into(), duration, key: true });
+            return Some(Unit {
+                data: v.into(),
+                duration,
+                key: true,
+            });
         }
         if self.need_key {
             return None;
         }
-        Some(Unit { data: Bytes::copy_from_slice(data), duration, key: false })
+        Some(Unit {
+            data: Bytes::copy_from_slice(data),
+            duration,
+            key: false,
+        })
     }
 }
 
@@ -103,11 +117,18 @@ mod tests {
     fn a_keyframe_carries_the_config_and_p_frames_wait_for_it() {
         let mut f = Framer::default();
         assert_eq!(f.push(&pkt(0, 0, P)), None, "no keyframe yet");
-        assert_eq!(f.push(&pkt(FLAG_CONFIG, 0, SPS)), None, "a config is not a picture");
+        assert_eq!(
+            f.push(&pkt(FLAG_CONFIG, 0, SPS)),
+            None,
+            "a config is not a picture"
+        );
         let key = f.push(&pkt(FLAG_KEY, 1_000, IDR)).unwrap();
         assert!(key.key);
         assert_eq!(&key.data[..], [SPS, IDR].concat());
-        assert_eq!(f.push(&pkt(0, 34_000, P)).unwrap().data, Bytes::from_static(P));
+        assert_eq!(
+            f.push(&pkt(0, 34_000, P)).unwrap().data,
+            Bytes::from_static(P)
+        );
     }
 
     #[test]
@@ -137,17 +158,36 @@ mod tests {
         f.push(&pkt(FLAG_CONFIG, 10, &[0, 0, 0, 1, 0x67, 9]));
         assert_eq!(f.push(&pkt(0, 20_000, P)), None);
         let key = f.push(&pkt(FLAG_KEY, 30_000, IDR)).unwrap();
-        assert_eq!(&key.data[..6], [0, 0, 0, 1, 0x67, 9], "the new config, not the old one");
+        assert_eq!(
+            &key.data[..6],
+            [0, 0, 0, 1, 0x67, 9],
+            "the new config, not the old one"
+        );
     }
 
     #[test]
     fn durations_follow_the_timestamps_within_limits() {
         let mut f = Framer::default();
         f.push(&pkt(FLAG_CONFIG, 0, SPS));
-        assert_eq!(f.push(&pkt(FLAG_KEY, 1_000_000, IDR)).unwrap().duration, DEFAULT_FRAME, "the first has nothing to compare with");
-        assert_eq!(f.push(&pkt(0, 1_016_000, P)).unwrap().duration, Duration::from_millis(16));
-        assert_eq!(f.push(&pkt(0, 6_016_000, P)).unwrap().duration, MAX_FRAME, "a still screen's gap is capped");
-        assert_eq!(f.push(&pkt(0, 6_016_000, P)).unwrap().duration, DEFAULT_FRAME, "a repeated timestamp is no length");
+        assert_eq!(
+            f.push(&pkt(FLAG_KEY, 1_000_000, IDR)).unwrap().duration,
+            DEFAULT_FRAME,
+            "the first has nothing to compare with"
+        );
+        assert_eq!(
+            f.push(&pkt(0, 1_016_000, P)).unwrap().duration,
+            Duration::from_millis(16)
+        );
+        assert_eq!(
+            f.push(&pkt(0, 6_016_000, P)).unwrap().duration,
+            MAX_FRAME,
+            "a still screen's gap is capped"
+        );
+        assert_eq!(
+            f.push(&pkt(0, 6_016_000, P)).unwrap().duration,
+            DEFAULT_FRAME,
+            "a repeated timestamp is no length"
+        );
     }
 
     #[test]

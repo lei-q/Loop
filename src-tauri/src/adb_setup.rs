@@ -49,7 +49,13 @@ struct Setup {
 static SETUP: LazyLock<Setup> = LazyLock::new(|| {
     let dir = loop_device::adb::loop_platform_tools().unwrap_or_default();
     Setup {
-        state: Mutex::new(AdbState { phase: "idle".into(), install_dir: dir.display().to_string(), urls: urls(), os: os(), ..Default::default() }),
+        state: Mutex::new(AdbState {
+            phase: "idle".into(),
+            install_dir: dir.display().to_string(),
+            urls: urls(),
+            os: os(),
+            ..Default::default()
+        }),
         cancel: AtomicBool::new(false),
         busy: AtomicBool::new(false),
     }
@@ -68,7 +74,10 @@ fn os() -> &'static str {
 /// platform-tools-latest = Google's current stable release of adb.
 fn urls() -> Vec<String> {
     let f = format!("platform-tools-latest-{}.zip", os());
-    vec![format!("https://dl.google.com/android/repository/{f}"), format!("https://mirrors.cloud.tencent.com/AndroidSDK/{f}")]
+    vec![
+        format!("https://dl.google.com/android/repository/{f}"),
+        format!("https://mirrors.cloud.tencent.com/AndroidSDK/{f}"),
+    ]
 }
 
 /// The app, once a command has run (events go to its window); None in tests.
@@ -93,18 +102,29 @@ fn update(f: impl FnOnce(&mut AdbState)) -> AdbState {
 /// `adb version` → "1.0.41 (35.0.2-12147458)". None if it doesn't run.
 async fn adb_version(p: &Path) -> Option<String> {
     let mut c = tokio::process::Command::new(p);
-    c.arg("version").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    c.arg("version")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
         c.creation_flags(0x0800_0000);
     }
-    let out = tokio::time::timeout(Duration::from_secs(15), c.output()).await.ok()?.ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(15), c.output())
+        .await
+        .ok()?
+        .ok()?;
     if !out.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let bridge = text.lines().find_map(|l| l.strip_prefix("Android Debug Bridge version ")).map(|s| s.trim().to_string());
-    let tools = text.lines().find_map(|l| l.strip_prefix("Version ")).map(|s| s.trim().to_string());
+    let bridge = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Android Debug Bridge version "))
+        .map(|s| s.trim().to_string());
+    let tools = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Version "))
+        .map(|s| s.trim().to_string());
     Some(match (bridge, tools) {
         (Some(b), Some(t)) => format!("{b} ({t})"),
         (Some(b), None) => b,
@@ -113,7 +133,10 @@ async fn adb_version(p: &Path) -> Option<String> {
 }
 
 fn source_of(p: &Path, chosen: &str) -> &'static str {
-    if loop_device::adb::loop_platform_tools().map(|d| p.starts_with(d)).unwrap_or(false) {
+    if loop_device::adb::loop_platform_tools()
+        .map(|d| p.starts_with(d))
+        .unwrap_or(false)
+    {
         "loop"
     } else if !chosen.is_empty() && Path::new(chosen) == p {
         "custom"
@@ -197,7 +220,11 @@ pub fn loop_adb_install(app: AppHandle, state: State<'_, AppState>) -> R<()> {
             Err((step, msg)) => {
                 log::warn!("adb install ({step}): {msg}");
                 update(|s| {
-                    s.phase = if msg == "cancelled" { "missing".into() } else { "error".into() };
+                    s.phase = if msg == "cancelled" {
+                        "missing".into()
+                    } else {
+                        "error".into()
+                    };
                     s.error = (msg != "cancelled").then_some(msg);
                     s.failed_step = Some(step.into());
                     s.downloaded = None;
@@ -222,7 +249,11 @@ pub async fn loop_adb_use(app: AppHandle, state: State<'_, AppState>, path: Stri
     // A folder (platform-tools) works too.
     if p.is_dir() {
         let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
-        p = if p.join(exe).is_file() { p.join(exe) } else { p.join("platform-tools").join(exe) };
+        p = if p.join(exe).is_file() {
+            p.join(exe)
+        } else {
+            p.join("platform-tools").join(exe)
+        };
     }
     if !p.is_file() {
         return Err(format!("{} 不是 adb 文件", p.display()));
@@ -262,9 +293,13 @@ pub fn loop_adb_dismiss(app: AppHandle, state: State<'_, AppState>, dismissed: b
 #[tauri::command]
 pub fn loop_adb_open_dir(app: AppHandle) -> R<()> {
     use tauri_plugin_opener::OpenerExt;
-    let dir = loop_device::adb::loop_platform_tools().and_then(|d| d.parent().map(PathBuf::from)).ok_or("找不到用户目录")?;
+    let dir = loop_device::adb::loop_platform_tools()
+        .and_then(|d| d.parent().map(PathBuf::from))
+        .ok_or("找不到用户目录")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+    app.opener()
+        .open_path(dir.display().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 /// chmod +x and (macOS) drop the quarantine flag so a downloaded adb can run.
@@ -283,16 +318,22 @@ async fn prepare(adb: &Path) {
     }
     #[cfg(target_os = "macos")]
     if let Some(dir) = adb.parent() {
-        let _ = tokio::process::Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(dir).output().await;
+        let _ = tokio::process::Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(dir)
+            .output()
+            .await;
     }
 }
 
 type Step = (&'static str, String);
 
 async fn install() -> Result<PathBuf, Step> {
-    let target = loop_device::adb::loop_platform_tools().ok_or(("download", "找不到用户目录".to_string()))?;
+    let target = loop_device::adb::loop_platform_tools()
+        .ok_or(("download", "找不到用户目录".to_string()))?;
     let home = target.parent().unwrap().to_path_buf();
-    std::fs::create_dir_all(&home).map_err(|e| ("download", format!("建不了 {}：{e}", home.display())))?;
+    std::fs::create_dir_all(&home)
+        .map_err(|e| ("download", format!("建不了 {}：{e}", home.display())))?;
     let zip = home.join("platform-tools.zip.part");
 
     // 1. Download (Google first, then the mirror; a second round if the network hiccups).
@@ -349,10 +390,14 @@ async fn install() -> Result<PathBuf, Step> {
         let _ = loop_device::adb::run(&["kill-server"]).await;
         if let Err(e) = std::fs::remove_dir_all(&target) {
             let _ = std::fs::remove_dir_all(&tmp);
-            return Err(("extract", format!("替换旧的 {} 失败：{e}", target.display())));
+            return Err((
+                "extract",
+                format!("替换旧的 {} 失败：{e}", target.display()),
+            ));
         }
     }
-    std::fs::rename(&unpacked, &target).map_err(|e| ("extract", format!("放到 {} 失败：{e}", target.display())))?;
+    std::fs::rename(&unpacked, &target)
+        .map_err(|e| ("extract", format!("放到 {} 失败：{e}", target.display())))?;
     let _ = std::fs::remove_dir_all(&tmp);
 
     // 3. It must run.
@@ -370,14 +415,31 @@ async fn download(url: &str, to: &Path) -> Result<(), String> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
-    let res = client.get(url).header("User-Agent", "Loop").send().await.map_err(|e| if e.is_timeout() { "连接超时".into() } else { chain(&e) })?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let res = client
+        .get(url)
+        .header("User-Agent", "Loop")
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "连接超时".into()
+            } else {
+                chain(&e)
+            }
+        })?;
     if !res.status().is_success() {
         return Err(format!("HTTP {}", res.status().as_u16()));
     }
     let total = res.content_length();
     update(|s| s.total = total);
-    let mut f = tokio::fs::File::create(to).await.map_err(|e| e.to_string())?;
+    let mut f = tokio::fs::File::create(to)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut got: u64 = 0;
     let mut last_emit = std::time::Instant::now();
     let mut body = res.bytes_stream();
@@ -385,7 +447,13 @@ async fn download(url: &str, to: &Path) -> Result<(), String> {
         if SETUP.cancel.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        let chunk = chunk.map_err(|e| if e.is_timeout() { "下载中断（超时）".into() } else { format!("下载中断：{}", chain(&e)) })?;
+        let chunk = chunk.map_err(|e| {
+            if e.is_timeout() {
+                "下载中断（超时）".into()
+            } else {
+                format!("下载中断：{}", chain(&e))
+            }
+        })?;
         f.write_all(&chunk).await.map_err(|e| e.to_string())?;
         got += chunk.len() as u64;
         if last_emit.elapsed() > Duration::from_millis(200) {
@@ -427,19 +495,37 @@ async fn unzip(zip: &Path, dest: &Path) -> Result<(), String> {
     let z = zip.display().to_string();
     let d = dest.display().to_string();
     if cfg!(target_os = "macos") {
-        tries.push(("/usr/bin/ditto".into(), vec!["-x".into(), "-k".into(), z.clone(), d.clone()]));
+        tries.push((
+            "/usr/bin/ditto".into(),
+            vec!["-x".into(), "-k".into(), z.clone(), d.clone()],
+        ));
     }
     if cfg!(windows) {
         let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-        tries.push((format!("{sys}\\System32\\tar.exe"), vec!["-xf".into(), z.clone(), "-C".into(), d.clone()]));
-        tries.push(("powershell".into(), vec!["-NoProfile".into(), "-Command".into(), format!("Expand-Archive -LiteralPath '{z}' -DestinationPath '{d}' -Force")]));
+        tries.push((
+            format!("{sys}\\System32\\tar.exe"),
+            vec!["-xf".into(), z.clone(), "-C".into(), d.clone()],
+        ));
+        tries.push((
+            "powershell".into(),
+            vec![
+                "-NoProfile".into(),
+                "-Command".into(),
+                format!("Expand-Archive -LiteralPath '{z}' -DestinationPath '{d}' -Force"),
+            ],
+        ));
     } else {
-        tries.push(("unzip".into(), vec!["-q".into(), "-o".into(), z.clone(), "-d".into(), d.clone()]));
+        tries.push((
+            "unzip".into(),
+            vec!["-q".into(), "-o".into(), z.clone(), "-d".into(), d.clone()],
+        ));
     }
     let mut last = String::new();
     for (prog, args) in tries {
         let mut c = tokio::process::Command::new(&prog);
-        c.args(&args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        c.args(&args)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
         #[cfg(windows)]
         {
             c.creation_flags(0x0800_0000);
@@ -470,7 +556,11 @@ mod tests {
             std::env::set_var("USERPROFILE", &home);
         }
         let adb = install().await.expect("install");
-        assert!(adb.starts_with(home.join(".loop/platform-tools")), "{}", adb.display());
+        assert!(
+            adb.starts_with(home.join(".loop/platform-tools")),
+            "{}",
+            adb.display()
+        );
         let v = adb_version(&adb).await.expect("adb runs");
         println!("installed adb {v} at {}", adb.display());
         // Installing again replaces it in place.

@@ -52,19 +52,26 @@ pub struct AudioPlayer {
 
 impl AudioPlayer {
     pub fn new(server_jar: PathBuf) -> Arc<AudioPlayer> {
-        Arc::new(AudioPlayer { server_jar, cur: Mutex::new(None) })
+        Arc::new(AudioPlayer {
+            server_jar,
+            cur: Mutex::new(None),
+        })
     }
 
     /// The phone being listened to, if its stream is still going.
     pub fn current(&self) -> Option<String> {
         let g = self.cur.lock().unwrap();
-        g.as_ref().filter(|p| !p.cancel.is_cancelled()).map(|p| p.serial.clone())
+        g.as_ref()
+            .filter(|p| !p.cancel.is_cancelled())
+            .map(|p| p.serial.clone())
     }
 
     /// Why the last stream stopped by itself (shown once in the UI).
     pub fn take_error(&self) -> Option<String> {
         let g = self.cur.lock().unwrap();
-        g.as_ref().filter(|p| p.cancel.is_cancelled()).and_then(|p| p.ended.lock().unwrap().take())
+        g.as_ref()
+            .filter(|p| p.cancel.is_cancelled())
+            .and_then(|p| p.ended.lock().unwrap().take())
     }
 
     pub fn stop(&self) {
@@ -80,8 +87,16 @@ impl AudioPlayer {
         let cancel = CancellationToken::new();
         let ended = Arc::new(Mutex::new(None));
         let stats = Arc::new(Stats::default());
-        *self.cur.lock().unwrap() = Some(Playing { serial: serial.to_string(), cancel: cancel.clone(), ended: ended.clone(), stats: stats.clone() });
-        match self.open(serial, cancel.clone(), ended.clone(), stats).await {
+        *self.cur.lock().unwrap() = Some(Playing {
+            serial: serial.to_string(),
+            cancel: cancel.clone(),
+            ended: ended.clone(),
+            stats: stats.clone(),
+        });
+        match self
+            .open(serial, cancel.clone(), ended.clone(), stats)
+            .await
+        {
             Ok(()) => Ok(()),
             Err(e) => {
                 cancel.cancel();
@@ -94,24 +109,65 @@ impl AudioPlayer {
     /// (bytes received, samples above the noise floor) of the current stream.
     pub fn stats(&self) -> (u64, u64) {
         let g = self.cur.lock().unwrap();
-        g.as_ref().map(|p| (p.stats.bytes.load(Ordering::Relaxed), p.stats.loud_samples.load(Ordering::Relaxed))).unwrap_or((0, 0))
+        g.as_ref()
+            .map(|p| {
+                (
+                    p.stats.bytes.load(Ordering::Relaxed),
+                    p.stats.loud_samples.load(Ordering::Relaxed),
+                )
+            })
+            .unwrap_or((0, 0))
     }
 
-    async fn open(&self, serial: &str, cancel: CancellationToken, ended: Arc<Mutex<Option<String>>>, stats: Arc<Stats>) -> Result<()> {
-        let sdk: u32 = adb::run_serial(serial, &["shell", "getprop ro.build.version.sdk"]).await?.trim().parse().unwrap_or(0);
+    async fn open(
+        &self,
+        serial: &str,
+        cancel: CancellationToken,
+        ended: Arc<Mutex<Option<String>>>,
+        stats: Arc<Stats>,
+    ) -> Result<()> {
+        let sdk: u32 = adb::run_serial(serial, &["shell", "getprop ro.build.version.sdk"])
+            .await?
+            .trim()
+            .parse()
+            .unwrap_or(0);
         if sdk > 0 && sdk < 30 {
-            bail!("这部手机是 Android {}，要 Android 11 及以上才能把声音传到电脑", android_of(sdk));
+            bail!(
+                "这部手机是 Android {}，要 Android 11 及以上才能把声音传到电脑",
+                android_of(sdk)
+            );
         }
-        adb::run_serial(serial, &["push", &self.server_jar.to_string_lossy(), crate::scrcpy::DEVICE_SERVER_PATH]).await.context("push scrcpy-server")?;
+        adb::run_serial(
+            serial,
+            &[
+                "push",
+                &self.server_jar.to_string_lossy(),
+                crate::scrcpy::DEVICE_SERVER_PATH,
+            ],
+        )
+        .await
+        .context("push scrcpy-server")?;
         let scid: u32 = rand::random::<u32>() & 0x7fff_ffff;
         let socket = format!("localabstract:scrcpy_{scid:08x}");
-        let port: u16 = adb::run_serial(serial, &["forward", "tcp:0", &socket]).await?.trim().parse().context("parse forwarded port")?;
+        let port: u16 = adb::run_serial(serial, &["forward", "tcp:0", &socket])
+            .await?
+            .trim()
+            .parse()
+            .context("parse forwarded port")?;
         let res = self.connect(serial, scid, port, cancel, ended, stats).await;
         let _ = adb::run_serial(serial, &["forward", "--remove", &format!("tcp:{port}")]).await;
         res
     }
 
-    async fn connect(&self, serial: &str, scid: u32, port: u16, cancel: CancellationToken, ended: Arc<Mutex<Option<String>>>, stats: Arc<Stats>) -> Result<()> {
+    async fn connect(
+        &self,
+        serial: &str,
+        scid: u32,
+        port: u16,
+        cancel: CancellationToken,
+        ended: Arc<Mutex<Option<String>>>,
+        stats: Arc<Stats>,
+    ) -> Result<()> {
         let server: Vec<String> = vec![
             format!("CLASSPATH={}", crate::scrcpy::DEVICE_SERVER_PATH),
             "app_process".into(),
@@ -130,14 +186,35 @@ impl AudioPlayer {
         let as_shell = crate::scrcpy::adbd_is_root(serial).await;
         let mut args: Vec<String> = vec!["-s".into(), serial.into(), "shell".into()];
         if as_shell {
-            args.extend(["su".into(), "shell".into(), "sh".into(), "-c".into(), format!("'{}'", server.join(" "))]);
+            args.extend([
+                "su".into(),
+                "shell".into(),
+                "sh".into(),
+                "-c".into(),
+                format!("'{}'", server.join(" ")),
+            ]);
         } else {
             args.extend(server);
         }
-        let mut child = adb::adb_cmd().args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().context("spawn scrcpy-server (audio)")?;
+        let mut child = adb::adb_cmd()
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("spawn scrcpy-server (audio)")?;
         // Its log says why capture failed ("audio capture … not supported").
         let log_tail = Arc::new(Mutex::new(Vec::<String>::new()));
-        for out in [child.stdout.take().map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), child.stderr.take().map(|e| Box::new(e) as Box<_>)].into_iter().flatten() {
+        for out in [
+            child
+                .stdout
+                .take()
+                .map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            child.stderr.take().map(|e| Box::new(e) as Box<_>),
+        ]
+        .into_iter()
+        .flatten()
+        {
             let (tag, tail) = (serial.to_string(), log_tail.clone());
             tokio::spawn(async move {
                 let mut lines = BufReader::new(out).lines();
@@ -154,11 +231,16 @@ impl AudioPlayer {
         let mut sock = None;
         for _ in 0..100 {
             if let Ok(Some(_)) = child.try_wait() {
-                bail!("手机上的声音服务没有启动：{}", log_tail.lock().unwrap().join(" / "));
+                bail!(
+                    "手机上的声音服务没有启动：{}",
+                    log_tail.lock().unwrap().join(" / ")
+                );
             }
             if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)).await {
                 let mut b = [0u8; 1];
-                if let Ok(Ok(1)) = tokio::time::timeout(Duration::from_millis(500), s.read(&mut b)).await {
+                if let Ok(Ok(1)) =
+                    tokio::time::timeout(Duration::from_millis(500), s.read(&mut b)).await
+                {
                     sock = Some(s);
                     break;
                 }
@@ -167,13 +249,20 @@ impl AudioPlayer {
         }
         let mut sock = sock.ok_or_else(|| anyhow!("连不上手机上的声音服务"))?;
         let mut name = [0u8; 64];
-        sock.read_exact(&mut name).await.context("read device meta")?;
+        sock.read_exact(&mut name)
+            .await
+            .context("read device meta")?;
         let mut codec = [0u8; 4];
-        sock.read_exact(&mut codec).await.context("read audio codec")?;
+        sock.read_exact(&mut codec)
+            .await
+            .context("read audio codec")?;
         match u32::from_be_bytes(codec) {
             CODEC_RAW => {}
             0 => bail!("这部手机不让录制系统声音（需要 Android 11+，有的品牌还关掉了这个能力）"),
-            1 => bail!("手机上的声音采集出错了：{}", log_tail.lock().unwrap().join(" / ")),
+            1 => bail!(
+                "手机上的声音采集出错了：{}",
+                log_tail.lock().unwrap().join(" / ")
+            ),
             c => bail!("不认识的声音格式 {c:#x}"),
         }
 
@@ -265,8 +354,12 @@ impl Output {
             .spawn(move || {
                 let built = (|| -> Result<cpal::Stream> {
                     let host = cpal::default_host();
-                    let dev = host.default_output_device().ok_or_else(|| anyhow!("这台电脑没有可用的扬声器或耳机"))?;
-                    let cfg = dev.default_output_config().context("读不到电脑的声音输出设置")?;
+                    let dev = host
+                        .default_output_device()
+                        .ok_or_else(|| anyhow!("这台电脑没有可用的扬声器或耳机"))?;
+                    let cfg = dev
+                        .default_output_config()
+                        .context("读不到电脑的声音输出设置")?;
                     let rate = cfg.sample_rate().0 as f64;
                     let ch = cfg.channels() as usize;
                     let step = RATE as f64 / rate;
@@ -290,7 +383,13 @@ impl Output {
                             };
                             last = s;
                             for (i, o) in frame.iter_mut().enumerate() {
-                                *o = if ch == 1 { (s[0] + s[1]) * 0.5 } else if i < 2 { s[i] } else { 0.0 };
+                                *o = if ch == 1 {
+                                    (s[0] + s[1]) * 0.5
+                                } else if i < 2 {
+                                    s[i]
+                                } else {
+                                    0.0
+                                };
                             }
                             if whole + 1 < avail {
                                 pos += step;
@@ -302,7 +401,12 @@ impl Output {
                     };
                     let err = |e| log::warn!("audio output: {e}");
                     let stream = match cfg.sample_format() {
-                        cpal::SampleFormat::F32 => dev.build_output_stream(&stream_cfg, move |o: &mut [f32], _| fill(o), err, None)?,
+                        cpal::SampleFormat::F32 => dev.build_output_stream(
+                            &stream_cfg,
+                            move |o: &mut [f32], _| fill(o),
+                            err,
+                            None,
+                        )?,
                         cpal::SampleFormat::I16 => {
                             let mut f = fill;
                             let mut tmp = vec![];
@@ -338,7 +442,8 @@ impl Output {
                 }
             })
             .context("start audio thread")?;
-        rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow!("打开电脑的声音输出超时"))??;
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| anyhow!("打开电脑的声音输出超时"))??;
         Ok(Output { stop })
     }
 }
@@ -352,8 +457,13 @@ mod tests {
         let q: Queue = Arc::default();
         let frame = |l: i16, r: i16| [l.to_le_bytes(), r.to_le_bytes()].concat();
         push_pcm(&q, &[frame(16384, -16384), frame(0, 32767)].concat());
-        assert_eq!(q.lock().unwrap().iter().copied().collect::<Vec<_>>(), vec![0.5, -0.5, 0.0, 32767.0 / 32768.0]);
-        let big: Vec<u8> = (0..MAX_QUEUE + 3).flat_map(|i| frame(i as i16, 0)).collect();
+        assert_eq!(
+            q.lock().unwrap().iter().copied().collect::<Vec<_>>(),
+            vec![0.5, -0.5, 0.0, 32767.0 / 32768.0]
+        );
+        let big: Vec<u8> = (0..MAX_QUEUE + 3)
+            .flat_map(|i| frame(i as i16, 0))
+            .collect();
         push_pcm(&q, &big);
         let g = q.lock().unwrap();
         assert!(g.len() <= MAX_QUEUE && g.len() % CHANNELS == 0);

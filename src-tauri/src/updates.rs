@@ -71,10 +71,15 @@ impl Updates {
 
 /// True when this computer appears to be in mainland China.
 async fn in_china() -> bool {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build();
     if let Ok(c) = client {
         // Two independent lookups; first answer wins.
-        for (url, key) in [("https://ipinfo.io/json", "country"), ("https://api.ip.sb/geoip", "country_code")] {
+        for (url, key) in [
+            ("https://ipinfo.io/json", "country"),
+            ("https://api.ip.sb/geoip", "country_code"),
+        ] {
             if let Ok(r) = c.get(url).header("User-Agent", "Loop").send().await {
                 if let Ok(v) = r.json::<serde_json::Value>().await {
                     if let Some(cc) = v[key].as_str() {
@@ -106,7 +111,10 @@ fn endpoints(china: bool) -> Vec<(&'static str, Url)> {
 /// Check now. Emits `loop://update` with the new state; the UI shows the dialog.
 pub async fn check(app: &AppHandle) -> UpdateState {
     let up = app.state::<Arc<Updates>>().inner().clone();
-    if matches!(up.state().phase.as_str(), "downloading" | "ready" | "installing") {
+    if matches!(
+        up.state().phase.as_str(),
+        "downloading" | "ready" | "installing"
+    ) {
         return up.state();
     }
     up.set(app, |s| {
@@ -164,8 +172,11 @@ pub async fn check(app: &AppHandle) -> UpdateState {
 /// The user said yes: download now, install when idle.
 pub async fn confirm(app: AppHandle) -> Result<(), String> {
     let up = app.state::<Arc<Updates>>().inner().clone();
-    let Some(u) = up.pending.lock().unwrap().clone() else { return Err("没有待安装的新版本".into()) };
-    up.confirmed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let Some(u) = up.pending.lock().unwrap().clone() else {
+        return Err("没有待安装的新版本".into());
+    };
+    up.confirmed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     if up.bytes.lock().unwrap().is_some() {
         return Ok(());
     }
@@ -227,7 +238,8 @@ pub async fn confirm(app: AppHandle) -> Result<(), String> {
             Ok(())
         }
         Err(e) => {
-            up.confirmed.store(false, std::sync::atomic::Ordering::SeqCst);
+            up.confirmed
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             up.set(&app, |s| {
                 s.phase = "available".into();
                 s.error = Some(format!("下载失败：{e}"));
@@ -254,12 +266,19 @@ fn busy(engine: &Engine) -> Option<String> {
 
 fn install(app: &AppHandle) {
     let up = app.state::<Arc<Updates>>().inner().clone();
-    let (Some(u), Some(bytes)) = (up.pending.lock().unwrap().clone(), up.bytes.lock().unwrap().take()) else { return };
+    let (Some(u), Some(bytes)) = (
+        up.pending.lock().unwrap().clone(),
+        up.bytes.lock().unwrap().take(),
+    ) else {
+        return;
+    };
     up.set(app, |s| s.phase = "installing".into());
     log::info!("installing update {}", u.version);
     // Stop the phones' work cleanly first (runs left mid-way are resumed after restart).
     if let Some(st) = app.try_state::<crate::commands::AppState>() {
-        st.engine.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        st.engine
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         st.mgr.stop_all();
     }
     // Windows: the installer runs quietly and restarts Loop itself.
@@ -282,7 +301,10 @@ fn relaunch(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     use std::os::unix::process::CommandExt;
     #[cfg(target_os = "macos")]
-    if let Some(bundle) = std::env::current_exe().ok().and_then(|p| p.ancestors().nth(3).map(|b| b.to_path_buf())) {
+    if let Some(bundle) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.ancestors().nth(3).map(|b| b.to_path_buf()))
+    {
         // A detached shell (own session, so it outlives this process) waits for Loop to exit,
         // then opens the updated bundle.
         log::info!("relaunching {}", bundle.display());
@@ -314,7 +336,10 @@ pub fn start(app: AppHandle, engine: Arc<Engine>) {
     if cfg!(debug_assertions) {
         return; // development builds are never replaced
     }
-    let first = std::env::var("LOOP_UPDATE_FIRST_CHECK_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let first = std::env::var("LOOP_UPDATE_FIRST_CHECK_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(60);
     let a = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(first)).await;
@@ -323,12 +348,17 @@ pub fn start(app: AppHandle, engine: Arc<Engine>) {
             if std::time::Instant::now() >= next {
                 let st = check(&a).await;
                 // Test hook (with LOOP_UPDATE_URL only): accept the update without the dialog.
-                if st.phase == "available" && std::env::var("LOOP_UPDATE_AUTOCONFIRM").is_ok() && std::env::var("LOOP_UPDATE_URL").is_ok() {
+                if st.phase == "available"
+                    && std::env::var("LOOP_UPDATE_AUTOCONFIRM").is_ok()
+                    && std::env::var("LOOP_UPDATE_URL").is_ok()
+                {
                     let _ = confirm(a.clone()).await;
                 }
                 next = std::time::Instant::now() + CHECK_EVERY;
             }
-            if up.confirmed.load(std::sync::atomic::Ordering::SeqCst) && up.bytes.lock().unwrap().is_some() {
+            if up.confirmed.load(std::sync::atomic::Ordering::SeqCst)
+                && up.bytes.lock().unwrap().is_some()
+            {
                 // Wait for a quiet moment (checked every 30 s), saying what it waits for.
                 match busy(&engine) {
                     None => install(&a),
@@ -359,7 +389,8 @@ pub async fn loop_update_confirm(app: AppHandle) -> Result<(), String> {
 pub fn loop_update_cancel(app: AppHandle) {
     let up = app.state::<Arc<Updates>>().inner().clone();
     up.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    up.confirmed.store(false, std::sync::atomic::Ordering::SeqCst);
+    up.confirmed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     if up.bytes.lock().unwrap().take().is_some() {
         up.set(&app, |s| {
             s.phase = "available".into();
@@ -378,7 +409,8 @@ pub fn loop_update_now(app: AppHandle) -> Result<(), String> {
     if up.bytes.lock().unwrap().is_none() {
         return Err("新版本还没下载完".into());
     }
-    up.confirmed.store(true, std::sync::atomic::Ordering::SeqCst);
+    up.confirmed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     install(&app);
     Ok(())
 }

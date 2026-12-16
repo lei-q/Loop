@@ -62,7 +62,10 @@ pub struct Selector {
 
 impl Selector {
     pub fn text(t: &str) -> Self {
-        Selector { text: Some(t.into()), ..Default::default() }
+        Selector {
+            text: Some(t.into()),
+            ..Default::default()
+        }
     }
 
     /// Reject selectors that would match everything, and bad regexes.
@@ -79,9 +82,16 @@ impl Selector {
             || self.class.is_some()
             || self.clickable.is_some();
         if !has_criterion {
-            bail!("selector needs at least one of id/text/text_contains/text_any/text_regex/desc/desc_contains/class");
+            bail!(
+                "selector needs at least one of id/text/text_contains/text_any/text_regex/desc/desc_contains/class"
+            );
         }
-        for r in self.text_regex.iter().chain(self.desc_regex.iter()).chain(self.label_regex.iter()) {
+        for r in self
+            .text_regex
+            .iter()
+            .chain(self.desc_regex.iter())
+            .chain(self.label_regex.iter())
+        {
             Regex::new(r)?;
         }
         if let Some(w) = &self.within {
@@ -90,7 +100,13 @@ impl Selector {
         Ok(())
     }
 
-    fn matches_node(&self, n: &Node, re: Option<&Regex>, dre: Option<&Regex>, lre: Option<&Regex>) -> bool {
+    fn matches_node(
+        &self,
+        n: &Node,
+        re: Option<&Regex>,
+        dre: Option<&Regex>,
+        lre: Option<&Regex>,
+    ) -> bool {
         if n.bounds.is_empty() {
             return false;
         }
@@ -150,10 +166,14 @@ impl Selector {
         if self.scrollable.is_some_and(|s| s != n.scrollable) {
             return false;
         }
-        if self.max_w.is_some_and(|w| n.bounds.width() > w) || self.max_h.is_some_and(|h| n.bounds.height() > h) {
+        if self.max_w.is_some_and(|w| n.bounds.width() > w)
+            || self.max_h.is_some_and(|h| n.bounds.height() > h)
+        {
             return false;
         }
-        if self.min_w.is_some_and(|w| n.bounds.width() < w) || self.min_h.is_some_and(|h| n.bounds.height() < h) {
+        if self.min_w.is_some_and(|w| n.bounds.width() < w)
+            || self.min_h.is_some_and(|h| n.bounds.height() < h)
+        {
             return false;
         }
         if self.min_y.is_some_and(|y| n.bounds.top < y) {
@@ -204,10 +224,16 @@ impl Selector {
         }
         let desc = node.desc.trim();
         if !desc.is_empty() && desc.chars().count() <= 30 {
-            return Some(Selector { desc: Some(desc.into()), ..Default::default() });
+            return Some(Selector {
+                desc: Some(desc.into()),
+                ..Default::default()
+            });
         }
         if !node.id.is_empty() && !node.id.contains("obfuscated") {
-            return Some(Selector { id: Some(node.short_id().into()), ..Default::default() });
+            return Some(Selector {
+                id: Some(node.short_id().into()),
+                ..Default::default()
+            });
         }
         None
     }
@@ -249,20 +275,29 @@ pub fn suggest_like(tree: &UiTree, node: &Node) -> Option<(Selector, usize)> {
         ..Default::default()
     };
     let all = sel.find_all(tree);
-    all.iter().any(|n| n.idx == node.idx).then_some((sel, all.len()))
+    all.iter()
+        .any(|n| n.idx == node.idx)
+        .then_some((sel, all.len()))
 }
 
 pub fn tap_target(tree: &UiTree, idx: usize) -> Option<&Node> {
     let mut cur = tree.nodes.get(idx)?;
     let start = cur;
-    let screen = tree.nodes.iter().map(|n| n.bounds.width() as i64 * n.bounds.height() as i64).max().unwrap_or(0);
+    let screen = tree
+        .nodes
+        .iter()
+        .map(|n| n.bounds.width() as i64 * n.bounds.height() as i64)
+        .max()
+        .unwrap_or(0);
     loop {
         if cur.clickable && !cur.bounds.is_empty() {
             return Some(cur);
         }
         match cur.parent.and_then(|p| tree.nodes.get(p)) {
             // Don't climb to a near-full-screen container: that tap would hit something random.
-            Some(p) if (p.bounds.width() as i64 * p.bounds.height() as i64) * 10 < screen * 6 => cur = p,
+            Some(p) if (p.bounds.width() as i64 * p.bounds.height() as i64) * 10 < screen * 6 => {
+                cur = p
+            }
             _ => return (!start.bounds.is_empty()).then_some(start),
         }
     }
@@ -275,7 +310,12 @@ pub fn labels_above<'t>(tree: &'t UiTree, item: &Node, max_dy: i32) -> Vec<&'t N
     let mut v: Vec<&Node> = tree
         .nodes
         .iter()
-        .filter(|n| !n.bounds.is_empty() && !n.text.trim().is_empty() && n.bounds.bottom <= top + 4 && top - n.bounds.top <= max_dy)
+        .filter(|n| {
+            !n.bounds.is_empty()
+                && !n.text.trim().is_empty()
+                && n.bounds.bottom <= top + 4
+                && top - n.bounds.top <= max_dy
+        })
         .collect();
     v.sort_by_key(|n| (top - n.bounds.bottom, n.bounds.left));
     v
@@ -284,7 +324,10 @@ pub fn labels_above<'t>(tree: &'t UiTree, item: &Node, max_dy: i32) -> Vec<&'t N
 /// The clickable label farthest above `item` within the card: on comment / notification
 /// cards that is the author's nickname (tags like「你的粉丝」on the same line are not clickable).
 pub fn author_above<'t>(tree: &'t UiTree, item: &Node, max_dy: i32) -> Option<&'t Node> {
-    labels_above(tree, item, max_dy).into_iter().filter(|n| n.clickable).last()
+    labels_above(tree, item, max_dy)
+        .into_iter()
+        .filter(|n| n.clickable)
+        .last()
 }
 
 /// Deepest visible node containing the point, preferring clickable ones. Used by the gateway to
@@ -298,7 +341,11 @@ pub fn node_at(tree: &UiTree, x: i32, y: i32) -> Option<&Node> {
             !b.is_empty() && x >= b.left && x < b.right && y >= b.top && y < b.bottom
         })
         .collect();
-    hits.iter().rev().find(|n| n.clickable).or(hits.last()).copied()
+    hits.iter()
+        .rev()
+        .find(|n| n.clickable)
+        .or(hits.last())
+        .copied()
 }
 
 /// All nodes under the point (outermost first). A tap lands on the deepest one, but a submit
@@ -339,15 +386,16 @@ impl Near {
     /// The closest node in `dir` from the label whose text parses as a count and which
     /// overlaps the label on the cross axis.
     pub fn find<'t>(&self, tree: &'t UiTree) -> Option<&'t Node> {
-        let label = tree
-            .nodes
-            .iter()
-            .find(|n| !n.bounds.is_empty() && (n.text.trim() == self.label || n.desc.trim() == self.label))?;
+        let label = tree.nodes.iter().find(|n| {
+            !n.bounds.is_empty() && (n.text.trim() == self.label || n.desc.trim() == self.label)
+        })?;
         let lb = label.bounds;
         let (lx, ly) = lb.center();
         tree.nodes
             .iter()
-            .filter(|n| n.idx != label.idx && !n.bounds.is_empty() && parse_count(&n.text).is_some())
+            .filter(|n| {
+                n.idx != label.idx && !n.bounds.is_empty() && parse_count(&n.text).is_some()
+            })
             .filter(|n| {
                 let b = n.bounds;
                 let (x, y) = b.center();
@@ -369,7 +417,11 @@ impl Near {
 
 /// Parse counts as apps display them: `9,820`, `1.2万`, `3.4w`, `1.1k`, `10万+`, `999+`.
 pub fn parse_count(s: &str) -> Option<i64> {
-    let t: String = s.trim().chars().filter(|c| !matches!(c, ',' | ' ' | '+')).collect();
+    let t: String = s
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ',' | ' ' | '+'))
+        .collect();
     if t.is_empty() {
         return None;
     }
@@ -382,7 +434,10 @@ pub fn parse_count(s: &str) -> Option<i64> {
     } else {
         (t.as_str(), 1.0)
     };
-    if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit() || c == '.') || num.matches('.').count() > 1 {
+    if num.is_empty()
+        || !num.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || num.matches('.').count() > 1
+    {
         return None;
     }
     let v: f64 = num.parse().ok()?;
@@ -419,7 +474,13 @@ mod tests {
         assert_eq!(count_in("点赞"), None);
     }
 
-    fn node(idx: usize, parent: Option<usize>, text: &str, b: (i32, i32, i32, i32), clickable: bool) -> String {
+    fn node(
+        idx: usize,
+        parent: Option<usize>,
+        text: &str,
+        b: (i32, i32, i32, i32),
+        clickable: bool,
+    ) -> String {
         let _ = (idx, parent);
         format!(
             r#"<node text="{text}" resource-id="com.xingin.xhs:id/0_resource_name_obfuscated" class="android.widget.TextView" package="com.xingin.xhs" content-desc="" clickable="{clickable}" enabled="true" bounds="[{},{}][{},{}]""#,
@@ -447,22 +508,46 @@ mod tests {
     fn finds_by_text_and_index_and_within() {
         let t = profile();
         assert_eq!(Selector::text("粉丝").find(&t).unwrap().text, "粉丝");
-        let any = Selector { text_any: Some(vec!["关注".into(), "粉丝".into()]), index: Some(1), ..Default::default() };
+        let any = Selector {
+            text_any: Some(vec!["关注".into(), "粉丝".into()]),
+            index: Some(1),
+            ..Default::default()
+        };
         assert_eq!(any.find(&t).unwrap().text, "粉丝");
-        let tab = Selector { desc: Some("我".into()), ..Default::default() };
-        let me = Selector { text: Some("我".into()), within: Some(Box::new(tab)), ..Default::default() };
+        let tab = Selector {
+            desc: Some("我".into()),
+            ..Default::default()
+        };
+        let me = Selector {
+            text: Some("我".into()),
+            within: Some(Box::new(tab)),
+            ..Default::default()
+        };
         assert_eq!(me.find(&t).unwrap().text, "我");
-        let id = Selector { id: Some("0_resource_name_obfuscated".into()), ..Default::default() };
+        let id = Selector {
+            id: Some("0_resource_name_obfuscated".into()),
+            ..Default::default()
+        };
         assert_eq!(id.find_all(&t).len(), 8);
         assert!(Selector::text("不存在").find(&t).is_none());
-        let re = Selector { text_regex: Some(r"^\d+$".into()), ..Default::default() };
+        let re = Selector {
+            text_regex: Some(r"^\d+$".into()),
+            ..Default::default()
+        };
         assert_eq!(re.find(&t).unwrap().text, "128");
     }
 
     #[test]
     fn reads_count_next_to_label() {
         let t = profile();
-        let near = |label: &str| Near { label: label.into(), dir: Dir::Above }.find(&t).map(|n| n.text.clone());
+        let near = |label: &str| {
+            Near {
+                label: label.into(),
+                dir: Dir::Above,
+            }
+            .find(&t)
+            .map(|n| n.text.clone())
+        };
         assert_eq!(near("粉丝").as_deref(), Some("1.2万"));
         assert_eq!(near("关注").as_deref(), Some("128"));
         assert_eq!(near("获赞与收藏").as_deref(), Some("3,456"));
@@ -505,16 +590,32 @@ mod tests {
     #[test]
     fn validates_and_suggests() {
         assert!(Selector::default().validate().is_err());
-        assert!(Selector { text_regex: Some("(".into()), ..Default::default() }.validate().is_err());
+        assert!(
+            Selector {
+                text_regex: Some("(".into()),
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
         let t = profile();
         assert_eq!(Selector::suggest(&t.nodes[4]), Some(Selector::text("粉丝")));
         // obfuscated id and no label -> nothing to suggest
         assert_eq!(Selector::suggest(&t.nodes[0]), None);
         // the "我" tab container has desc; a labelless container falls back to its child
-        assert_eq!(Selector::suggest_in(&t, &t.nodes[8]), Some(Selector { desc: Some("我".into()), ..Default::default() }));
+        assert_eq!(
+            Selector::suggest_in(&t, &t.nodes[8]),
+            Some(Selector {
+                desc: Some("我".into()),
+                ..Default::default()
+            })
+        );
         let row = UiTree::parse(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.LinearLayout" package="p" content-desc="" clickable="true" bounds="[0,1400][1080,1550]"><node text="应用" class="android.widget.TextView" package="p" content-desc="" bounds="[200,1420][500,1480]" /></node></hierarchy>"#).unwrap();
         assert_eq!(Selector::suggest(&row.nodes[0]), None);
-        assert_eq!(Selector::suggest_in(&row, &row.nodes[0]), Some(Selector::text("应用")));
+        assert_eq!(
+            Selector::suggest_in(&row, &row.nodes[0]),
+            Some(Selector::text("应用"))
+        );
     }
 }
 
@@ -536,7 +637,10 @@ mod xhs_comments {
 </node></hierarchy>"#;
         let t = UiTree::parse(xml).unwrap();
         let reply = Selector::text("回复").find(&t).unwrap();
-        let above: Vec<&str> = labels_above(&t, reply, 300).iter().map(|n| n.text.as_str()).collect();
+        let above: Vec<&str> = labels_above(&t, reply, 300)
+            .iter()
+            .map(|n| n.text.as_str())
+            .collect();
         assert_eq!(above[0], "这么近那么美");
         assert_eq!(&above[1..3], &["评论了你的笔记", "4分钟前"]);
         assert!(above.contains(&"薯条🍟"));

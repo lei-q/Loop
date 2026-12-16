@@ -39,7 +39,12 @@ impl Rect {
             .map(|p| p.parse().ok())
             .collect::<Option<_>>()?;
         match nums.as_slice() {
-            [l, t, r, b] => Some(Rect { left: *l, top: *t, right: *r, bottom: *b }),
+            [l, t, r, b] => Some(Rect {
+                left: *l,
+                top: *t,
+                right: *r,
+                bottom: *b,
+            }),
             _ => None,
         }
     }
@@ -78,7 +83,10 @@ impl Node {
     }
     /// Resource id without the package prefix (`com.x:id/tab_msg` -> `tab_msg`).
     pub fn short_id(&self) -> &str {
-        self.id.rsplit_once(":id/").map(|(_, s)| s).unwrap_or(&self.id)
+        self.id
+            .rsplit_once(":id/")
+            .map(|(_, s)| s)
+            .unwrap_or(&self.id)
     }
     pub fn has_label(&self) -> bool {
         !self.text.is_empty() || !self.desc.is_empty()
@@ -145,7 +153,13 @@ impl UiTree {
 
     fn push(&mut self, e: &BytesStart, parent: Option<usize>, depth: usize) -> Result<usize> {
         let idx = self.nodes.len();
-        let mut n = Node { idx, parent, depth: depth as u16, enabled: true, ..Default::default() };
+        let mut n = Node {
+            idx,
+            parent,
+            depth: depth as u16,
+            enabled: true,
+            ..Default::default()
+        };
         for a in e.attributes() {
             let a = a?;
             let v = a.normalized_value(XmlVersion::Implicit1_0)?;
@@ -175,7 +189,10 @@ impl UiTree {
 
     /// Package of the outermost node, i.e. the app owning the window that was dumped.
     pub fn package(&self) -> Option<&str> {
-        self.nodes.iter().map(|n| n.package.as_str()).find(|p| !p.is_empty())
+        self.nodes
+            .iter()
+            .map(|n| n.package.as_str())
+            .find(|p| !p.is_empty())
     }
 
     /// Bounds of the dumped window's root. This is the full screen for normal activities but only
@@ -187,7 +204,8 @@ impl UiTree {
     /// Nodes worth showing to a model or a human: labelled, interactive or identified, and visible.
     pub fn interesting(&self) -> impl Iterator<Item = &Node> {
         self.nodes.iter().filter(|n| {
-            !n.bounds.is_empty() && (n.has_label() || n.clickable || n.scrollable || n.focused || !n.id.is_empty())
+            !n.bounds.is_empty()
+                && (n.has_label() || n.clickable || n.scrollable || n.focused || !n.id.is_empty())
         })
     }
 
@@ -233,7 +251,9 @@ fn attr(e: &BytesStart, key: &str) -> Result<Option<String>> {
     for a in e.attributes() {
         let a = a?;
         if a.key.as_ref() == key {
-            return Ok(Some(a.normalized_value(XmlVersion::Implicit1_0)?.into_owned()));
+            return Ok(Some(
+                a.normalized_value(XmlVersion::Implicit1_0)?.into_owned(),
+            ));
         }
     }
     Ok(None)
@@ -259,7 +279,15 @@ mod tests {
         let t = UiTree::parse(XML).unwrap();
         assert_eq!(t.nodes.len(), 5);
         assert_eq!(t.package(), Some("com.xingin.xhs"));
-        assert_eq!(t.root_bounds(), Rect { left: 0, top: 0, right: 1080, bottom: 2400 });
+        assert_eq!(
+            t.root_bounds(),
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1080,
+                bottom: 2400
+            }
+        );
         let tab = &t.nodes[1];
         assert_eq!(tab.short_id(), "tab_msg");
         assert_eq!(tab.text, "消息");
@@ -280,14 +308,25 @@ mod tests {
         assert!(lines.contains("[1] TextView #tab_msg \"消息\" (756,2325) click selected"));
         assert!(lines.contains("desc=\"评论列表\""));
         assert!(lines.contains("\"好看！&想学 第二行\""));
-        assert!(!lines.contains("secret"), "zero-size password field must not leak");
+        assert!(
+            !lines.contains("secret"),
+            "zero-size password field must not leak"
+        );
         assert!(!lines.contains("FrameLayout"));
     }
 
     #[test]
     fn rejects_garbage() {
         assert!(UiTree::parse("ERROR: could not get idle state.").is_err());
-        assert_eq!(Rect::parse("[1,2][3,4]"), Some(Rect { left: 1, top: 2, right: 3, bottom: 4 }));
+        assert_eq!(
+            Rect::parse("[1,2][3,4]"),
+            Some(Rect {
+                left: 1,
+                top: 2,
+                right: 3,
+                bottom: 4
+            })
+        );
         assert_eq!(Rect::parse("[1,2]"), None);
     }
 }

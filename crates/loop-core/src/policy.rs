@@ -33,16 +33,51 @@ impl AskKind {
 
     /// Kinds that only a human may resolve; automation must stop.
     pub fn is_human_only(&self) -> bool {
-        matches!(self, AskKind::Verify | AskKind::Pay | AskKind::Face | AskKind::Login)
+        matches!(
+            self,
+            AskKind::Verify | AskKind::Pay | AskKind::Face | AskKind::Login
+        )
     }
 }
 
 /// Built-in "only you" screens. Matched against visible text and content-desc.
 const HUMAN_ONLY: &[(AskKind, &[&str])] = &[
-    (AskKind::Verify, &["验证码", "滑块", "拖动滑块", "安全验证", "人机验证", "请完成验证", "向右滑动", "点击按顺序"]),
-    (AskKind::Pay, &["支付密码", "确认支付", "立即支付", "收银台", "输入密码完成支付"]),
+    (
+        AskKind::Verify,
+        &[
+            "验证码",
+            "滑块",
+            "拖动滑块",
+            "安全验证",
+            "人机验证",
+            "请完成验证",
+            "向右滑动",
+            "点击按顺序",
+        ],
+    ),
+    (
+        AskKind::Pay,
+        &[
+            "支付密码",
+            "确认支付",
+            "立即支付",
+            "收银台",
+            "输入密码完成支付",
+        ],
+    ),
     (AskKind::Face, &["人脸识别", "人脸验证", "刷脸", "活体检测"]),
-    (AskKind::Login, &["重新登录", "登录已失效", "登录过期", "账号已在其他设备登录", "账号下线通知", "在线设备数量已达上限", "自动退出登录"]),
+    (
+        AskKind::Login,
+        &[
+            "重新登录",
+            "登录已失效",
+            "登录过期",
+            "账号已在其他设备登录",
+            "账号下线通知",
+            "在线设备数量已达上限",
+            "自动退出登录",
+        ],
+    ),
 ];
 
 /// The built-in "only you" words by kind, for the page that lists what Loop never does (`boundaries.rs`).
@@ -69,7 +104,11 @@ pub fn detect_human_only(tree: &UiTree, extra: &[(AskKind, Vec<String>)]) -> Opt
     let visible = || tree.nodes.iter().filter(|n| !n.bounds.is_empty());
     let input_on_screen = visible().any(|n| n.password || n.class.ends_with("EditText"));
     let mut feeds: std::collections::HashMap<usize, bool> = Default::default();
-    let mut is_feed = |idx: usize| *feeds.entry(idx).or_insert_with(|| looks_like_feed(tree, idx));
+    let mut is_feed = |idx: usize| {
+        *feeds
+            .entry(idx)
+            .or_insert_with(|| looks_like_feed(tree, idx))
+    };
     let mut has = |w: &str| {
         visible().any(|n| {
             let hit_text = [&n.text, &n.desc].into_iter().find(|t| t.contains(w));
@@ -78,21 +117,32 @@ pub fn detect_human_only(tree: &UiTree, extra: &[(AskKind, Vec<String>)]) -> Opt
             if input_on_screen || !long {
                 return true;
             }
-            !scrollable_ancestors(tree, n.idx).into_iter().any(&mut is_feed)
+            !scrollable_ancestors(tree, n.idx)
+                .into_iter()
+                .any(&mut is_feed)
         })
     };
     for (kind, words) in HUMAN_ONLY {
         if let Some(w) = words.iter().find(|w| has(w)) {
-            return Some(HumanOnlyHit { kind: *kind, word: (*w).into() });
+            return Some(HumanOnlyHit {
+                kind: *kind,
+                word: (*w).into(),
+            });
         }
     }
     for (kind, words) in extra {
         if let Some(w) = words.iter().find(|w| has(w)) {
-            return Some(HumanOnlyHit { kind: *kind, word: w.clone() });
+            return Some(HumanOnlyHit {
+                kind: *kind,
+                word: w.clone(),
+            });
         }
     }
     if visible().any(|n| n.password) {
-        return Some(HumanOnlyHit { kind: AskKind::Login, word: "<password field>".into() });
+        return Some(HumanOnlyHit {
+            kind: AskKind::Login,
+            word: "<password field>".into(),
+        });
     }
     None
 }
@@ -119,7 +169,12 @@ fn looks_like_feed(tree: &UiTree, list: usize) -> bool {
             None => return false,
         }
     };
-    tree.nodes.iter().filter(|n| !n.bounds.is_empty() && n.has_label() && under(n.idx)).take(6).count() >= 6
+    tree.nodes
+        .iter()
+        .filter(|n| !n.bounds.is_empty() && n.has_label() && under(n.idx))
+        .take(6)
+        .count()
+        >= 6
 }
 
 /// 交给它到什么程度.
@@ -186,7 +241,9 @@ mod tests {
 
     /// A scrolling list holding `items` text nodes, optionally with an input box on screen.
     fn feed(items: &[&str], input: bool) -> UiTree {
-        let mut s = String::from(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node class="android.widget.FrameLayout" package="p" bounds="[0,0][1080,1920]"><node class="androidx.recyclerview.widget.RecyclerView" scrollable="true" package="p" bounds="[0,200][1080,1700]">"#);
+        let mut s = String::from(
+            r#"<?xml version='1.0' ?><hierarchy rotation="0"><node class="android.widget.FrameLayout" package="p" bounds="[0,0][1080,1920]"><node class="androidx.recyclerview.widget.RecyclerView" scrollable="true" package="p" bounds="[0,200][1080,1700]">"#,
+        );
         for (i, t) in items.iter().enumerate() {
             let top = 200 + i as i32 * 100;
             s.push_str(&format!(r#"<node text="{t}" class="android.widget.TextView" package="p" bounds="[0,{top}][1080,{}]" />"#, top + 90));
@@ -202,46 +259,127 @@ mod tests {
     #[test]
     fn being_signed_out_by_another_device_is_a_login_screen() {
         // 小红书's kicked-offline dialog: a run must stop here, not carry on and report 完成.
-        let t = tree("账号下线通知 你的小红书账号于2026-11-24 01:16:17在其他设备登录，该账号的在线设备数量已达上限，本设备将自动退出登录", false);
+        let t = tree(
+            "账号下线通知 你的小红书账号于2026-11-24 01:16:17在其他设备登录，该账号的在线设备数量已达上限，本设备将自动退出登录",
+            false,
+        );
         assert_eq!(detect_human_only(&t, &[]).unwrap().kind, AskKind::Login);
-        assert_eq!(detect_human_only(&tree("账号下线通知", false), &[]).unwrap().kind, AskKind::Login);
+        assert_eq!(
+            detect_human_only(&tree("账号下线通知", false), &[])
+                .unwrap()
+                .kind,
+            AskKind::Login
+        );
     }
 
     #[test]
     fn feed_content_mentioning_a_word_does_not_freeze() {
-        let posts = ["验证码收不到怎么办？教你三招搞定", "周末去哪儿", "夏天穿搭", "咖啡店推荐", "猫咪日常", "读书笔记"];
+        let posts = [
+            "验证码收不到怎么办？教你三招搞定",
+            "周末去哪儿",
+            "夏天穿搭",
+            "咖啡店推荐",
+            "猫咪日常",
+            "读书笔记",
+        ];
         assert_eq!(detect_human_only(&feed(&posts, false), &[]), None);
         // An input box on screen: could be a code prompt after all.
-        assert_eq!(detect_human_only(&feed(&posts, true), &[]).unwrap().kind, AskKind::Verify);
+        assert_eq!(
+            detect_human_only(&feed(&posts, true), &[]).unwrap().kind,
+            AskKind::Verify
+        );
         // Short text in the list: treat as a real prompt.
-        let short = ["请输入验证码", "周末去哪儿", "夏天穿搭", "咖啡店推荐", "猫咪日常", "读书笔记"];
-        assert_eq!(detect_human_only(&feed(&short, false), &[]).unwrap().kind, AskKind::Verify);
+        let short = [
+            "请输入验证码",
+            "周末去哪儿",
+            "夏天穿搭",
+            "咖啡店推荐",
+            "猫咪日常",
+            "读书笔记",
+        ];
+        assert_eq!(
+            detect_human_only(&feed(&short, false), &[]).unwrap().kind,
+            AskKind::Verify
+        );
         // A dialog's scroll box with few items is not a feed.
-        assert_eq!(detect_human_only(&feed(&["为了账号安全，请完成下方的安全验证后继续"], false), &[]).unwrap().kind, AskKind::Verify);
+        assert_eq!(
+            detect_human_only(
+                &feed(&["为了账号安全，请完成下方的安全验证后继续"], false),
+                &[]
+            )
+            .unwrap()
+            .kind,
+            AskKind::Verify
+        );
         // Skill words follow the same rule.
         let extra = vec![(AskKind::Verify, vec!["操作频繁".to_string()])];
-        let titles = ["操作频繁被限流了？分享我的恢复经验", "周末去哪儿", "夏天穿搭", "咖啡店推荐", "猫咪日常", "读书笔记"];
+        let titles = [
+            "操作频繁被限流了？分享我的恢复经验",
+            "周末去哪儿",
+            "夏天穿搭",
+            "咖啡店推荐",
+            "猫咪日常",
+            "读书笔记",
+        ];
         assert_eq!(detect_human_only(&feed(&titles, false), &extra), None);
     }
 
     #[test]
     fn detects_builtin_and_extra_rules() {
-        assert_eq!(detect_human_only(&tree("请输入验证码", false), &[]).unwrap().kind, AskKind::Verify);
-        assert_eq!(detect_human_only(&tree("确认支付 ¥12", false), &[]).unwrap().kind, AskKind::Pay);
-        assert_eq!(detect_human_only(&tree("登录已失效，请重新登录", false), &[]).unwrap().kind, AskKind::Login);
-        assert_eq!(detect_human_only(&tree("", true), &[]).unwrap().kind, AskKind::Login);
+        assert_eq!(
+            detect_human_only(&tree("请输入验证码", false), &[])
+                .unwrap()
+                .kind,
+            AskKind::Verify
+        );
+        assert_eq!(
+            detect_human_only(&tree("确认支付 ¥12", false), &[])
+                .unwrap()
+                .kind,
+            AskKind::Pay
+        );
+        assert_eq!(
+            detect_human_only(&tree("登录已失效，请重新登录", false), &[])
+                .unwrap()
+                .kind,
+            AskKind::Login
+        );
+        assert_eq!(
+            detect_human_only(&tree("", true), &[]).unwrap().kind,
+            AskKind::Login
+        );
         assert!(detect_human_only(&tree("首页", false), &[]).is_none());
         let extra = vec![(AskKind::Verify, vec!["账号异常".to_string()])];
-        assert_eq!(detect_human_only(&tree("账号异常", false), &extra).unwrap().word, "账号异常");
+        assert_eq!(
+            detect_human_only(&tree("账号异常", false), &extra)
+                .unwrap()
+                .word,
+            "账号异常"
+        );
     }
 
     #[test]
     fn commit_decisions_follow_trust() {
-        assert_eq!(decide_commit(Trust::Confirm, false, 0.99), CommitDecision::QueuedConfirm);
-        assert_eq!(decide_commit(Trust::Confirm, true, 0.0), CommitDecision::Allowed);
-        assert_eq!(decide_commit(Trust::Sample, false, 0.1), CommitDecision::Sampled);
-        assert_eq!(decide_commit(Trust::Sample, false, 0.5), CommitDecision::Allowed);
-        assert_eq!(decide_commit(Trust::Auto, false, 0.0), CommitDecision::Allowed);
+        assert_eq!(
+            decide_commit(Trust::Confirm, false, 0.99),
+            CommitDecision::QueuedConfirm
+        );
+        assert_eq!(
+            decide_commit(Trust::Confirm, true, 0.0),
+            CommitDecision::Allowed
+        );
+        assert_eq!(
+            decide_commit(Trust::Sample, false, 0.1),
+            CommitDecision::Sampled
+        );
+        assert_eq!(
+            decide_commit(Trust::Sample, false, 0.5),
+            CommitDecision::Allowed
+        );
+        assert_eq!(
+            decide_commit(Trust::Auto, false, 0.0),
+            CommitDecision::Allowed
+        );
         assert!(AskKind::Pay.is_human_only() && !AskKind::Decide.is_human_only());
     }
 }

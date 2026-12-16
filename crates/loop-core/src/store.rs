@@ -11,26 +11,74 @@ use std::sync::{Mutex, MutexGuard};
 /// Ordered migrations. Index + 1 is the schema version after applying it.
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_devices", include_str!("migrations/0001_devices.sql")),
-    ("0002_loop_schema", include_str!("migrations/0002_loop_schema.sql")),
-    ("0003_orchestrator", include_str!("migrations/0003_orchestrator.sql")),
+    (
+        "0002_loop_schema",
+        include_str!("migrations/0002_loop_schema.sql"),
+    ),
+    (
+        "0003_orchestrator",
+        include_str!("migrations/0003_orchestrator.sql"),
+    ),
     ("0004_publish", include_str!("migrations/0004_publish.sql")),
-    ("0005_manual_runs", include_str!("migrations/0005_manual_runs.sql")),
+    (
+        "0005_manual_runs",
+        include_str!("migrations/0005_manual_runs.sql"),
+    ),
     ("0006_removed", include_str!("migrations/0006_removed.sql")),
-    ("0007_transfer", include_str!("migrations/0007_transfer.sql")),
-    ("0008_held_runs", include_str!("migrations/0008_held_runs.sql")),
-    ("0009_transfer_folders", include_str!("migrations/0009_transfer_folders.sql")),
-    ("0010_persona_bio", include_str!("migrations/0010_persona_bio.sql")),
+    (
+        "0007_transfer",
+        include_str!("migrations/0007_transfer.sql"),
+    ),
+    (
+        "0008_held_runs",
+        include_str!("migrations/0008_held_runs.sql"),
+    ),
+    (
+        "0009_transfer_folders",
+        include_str!("migrations/0009_transfer_folders.sql"),
+    ),
+    (
+        "0010_persona_bio",
+        include_str!("migrations/0010_persona_bio.sql"),
+    ),
     ("0011_step_ai", include_str!("migrations/0011_step_ai.sql")),
-    ("0012_step_ai_backfill", include_str!("migrations/0012_step_ai_backfill.sql")),
+    (
+        "0012_step_ai_backfill",
+        include_str!("migrations/0012_step_ai_backfill.sql"),
+    ),
     ("0013_errand", include_str!("migrations/0013_errand.sql")),
-    ("0014_phone_state", include_str!("migrations/0014_phone_state.sql")),
-    ("0015_memory_scope", include_str!("migrations/0015_memory_scope.sql")),
-    ("0016_run_params", include_str!("migrations/0016_run_params.sql")),
-    ("0017_chat_trace", include_str!("migrations/0017_chat_trace.sql")),
-    ("0018_chat_errand", include_str!("migrations/0018_chat_errand.sql")),
-    ("0019_thread_plan", include_str!("migrations/0019_thread_plan.sql")),
-    ("0020_errand_mode", include_str!("migrations/0020_errand_mode.sql")),
-    ("0021_retrieval", include_str!("migrations/0021_retrieval.sql")),
+    (
+        "0014_phone_state",
+        include_str!("migrations/0014_phone_state.sql"),
+    ),
+    (
+        "0015_memory_scope",
+        include_str!("migrations/0015_memory_scope.sql"),
+    ),
+    (
+        "0016_run_params",
+        include_str!("migrations/0016_run_params.sql"),
+    ),
+    (
+        "0017_chat_trace",
+        include_str!("migrations/0017_chat_trace.sql"),
+    ),
+    (
+        "0018_chat_errand",
+        include_str!("migrations/0018_chat_errand.sql"),
+    ),
+    (
+        "0019_thread_plan",
+        include_str!("migrations/0019_thread_plan.sql"),
+    ),
+    (
+        "0020_errand_mode",
+        include_str!("migrations/0020_errand_mode.sql"),
+    ),
+    (
+        "0021_retrieval",
+        include_str!("migrations/0021_retrieval.sql"),
+    ),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -56,7 +104,9 @@ impl Store {
     fn init(mut conn: Connection) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
         migrate(&mut conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -64,7 +114,9 @@ impl Store {
     }
 
     pub fn schema_version(&self) -> Result<u32> {
-        Ok(self.conn().query_row("PRAGMA user_version", [], |r| r.get(0))?)
+        Ok(self
+            .conn()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
 }
 
@@ -73,7 +125,8 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = i as u32 + 1;
         let tx = conn.transaction()?;
-        tx.execute_batch(sql).with_context(|| format!("migration {name}"))?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("migration {name}"))?;
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
         log::info!("store migrated to v{version} ({name})");
@@ -97,10 +150,30 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        for t in ["devices", "phone", "persona", "account", "memory", "errand_trace", "skill", "skill_version",
-            "skill_patch", "job", "run", "run_step", "progress", "commit_log", "ask", "draft", "content",
-            "snapshot", "thread", "message", "ledger", "setting"]
-        {
+        for t in [
+            "devices",
+            "phone",
+            "persona",
+            "account",
+            "memory",
+            "errand_trace",
+            "skill",
+            "skill_version",
+            "skill_patch",
+            "job",
+            "run",
+            "run_step",
+            "progress",
+            "commit_log",
+            "ask",
+            "draft",
+            "content",
+            "snapshot",
+            "thread",
+            "message",
+            "ledger",
+            "setting",
+        ] {
             assert!(tables.iter().any(|x| x == t), "missing table {t}");
         }
     }
@@ -111,11 +184,21 @@ mod tests {
         let path = dir.join("t.db");
         {
             let s = Store::open(&path).unwrap();
-            s.conn().execute("INSERT INTO setting(key, value) VALUES ('theme', '\"dark\"')", []).unwrap();
+            s.conn()
+                .execute(
+                    "INSERT INTO setting(key, value) VALUES ('theme', '\"dark\"')",
+                    [],
+                )
+                .unwrap();
         }
         let s = Store::open(&path).unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
-        let v: String = s.conn().query_row("SELECT value FROM setting WHERE key='theme'", [], |r| r.get(0)).unwrap();
+        let v: String = s
+            .conn()
+            .query_row("SELECT value FROM setting WHERE key='theme'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert_eq!(v, "\"dark\"");
         drop(s);
         std::fs::remove_dir_all(dir).ok();

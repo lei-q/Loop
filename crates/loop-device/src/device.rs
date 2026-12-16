@@ -66,7 +66,9 @@ pub struct Observation {
 
 impl Observation {
     pub fn foreground_package(&self) -> Option<&str> {
-        self.foreground.as_deref().map(|f| f.split('/').next().unwrap_or(f))
+        self.foreground
+            .as_deref()
+            .map(|f| f.split('/').next().unwrap_or(f))
     }
 
     /// Is this app what the phone shows right now? Only the focused window says so: a UI tree
@@ -79,21 +81,44 @@ impl Observation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
-    Tap { x: i32, y: i32 },
-    LongPress { x: i32, y: i32, ms: Option<u32> },
-    Swipe { x1: i32, y1: i32, x2: i32, y2: i32, ms: Option<u32> },
-    Text { text: String },
-    Key { code: i32 },
+    Tap {
+        x: i32,
+        y: i32,
+    },
+    LongPress {
+        x: i32,
+        y: i32,
+        ms: Option<u32>,
+    },
+    Swipe {
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        ms: Option<u32>,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        code: i32,
+    },
     Back,
     Home,
     /// Switch the input method: `adb` = ADBKeyboard (for typing any text), `restore` = back to
     /// the first other enabled keyboard. Some apps close their input box when the keyboard
     /// changes, so switch before opening the box and restore after submitting.
-    Keyboard { ime: String },
+    Keyboard {
+        ime: String,
+    },
     /// Start an app's launcher activity by package name.
-    Launch { package: String },
+    Launch {
+        package: String,
+    },
     /// Force-stop an app (used to reset to a known state before a skill).
-    Stop { package: String },
+    Stop {
+        package: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,7 +152,10 @@ pub struct Device {
 
 impl Device {
     pub fn new(serial: impl Into<String>, mirrors: Arc<SessionManager>) -> Self {
-        Self { serial: serial.into(), mirrors }
+        Self {
+            serial: serial.into(),
+            mirrors,
+        }
     }
 
     async fn shell(&self, cmd: &str) -> Result<String> {
@@ -186,7 +214,10 @@ impl Device {
                 Ok(xml) => match UiTree::parse(&xml) {
                     Ok(t) => return Ok(t),
                     Err(e) => {
-                        log::warn!("screen reader on {}: its answer did not parse: {e:#}", self.serial);
+                        log::warn!(
+                            "screen reader on {}: its answer did not parse: {e:#}",
+                            self.serial
+                        );
                         crate::reader::stop(&self.serial).await;
                     }
                 },
@@ -209,10 +240,13 @@ impl Device {
                 .shell(&format!("rm -f {DUMP_FILE}; uiautomator dump --compressed {DUMP_FILE}; cat {DUMP_FILE} 2>/dev/null"))
                 .await
                 .context("uiautomator dump")?;
-            let xml = extract_xml(&out).ok_or_else(|| anyhow!("uiautomator dump failed: {}", out.trim()))?;
+            let xml = extract_xml(&out)
+                .ok_or_else(|| anyhow!("uiautomator dump failed: {}", out.trim()))?;
             UiTree::parse(xml)
         };
-        tokio::time::timeout(DUMP_TIMEOUT, fut).await.map_err(|_| anyhow!("uiautomator dump timed out"))?
+        tokio::time::timeout(DUMP_TIMEOUT, fut)
+            .await
+            .map_err(|_| anyhow!("uiautomator dump timed out"))?
     }
 
     /// Type through ADBKeyboard if it is installed: switch the input method to it, broadcast
@@ -225,15 +259,27 @@ impl Device {
         if !all.lines().any(|l| l.trim() == ADB_IME) {
             return Ok(false);
         }
-        let current = self.shell("settings get secure default_input_method").await.unwrap_or_default().trim().to_string();
+        let current = self
+            .shell("settings get secure default_input_method")
+            .await
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         if to_adb {
             if current != ADB_IME {
-                self.shell(&format!("ime enable {ADB_IME} >/dev/null; ime set {ADB_IME}")).await?;
+                self.shell(&format!(
+                    "ime enable {ADB_IME} >/dev/null; ime set {ADB_IME}"
+                ))
+                .await?;
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         } else if current == ADB_IME {
             let enabled = self.shell("ime list -s").await.unwrap_or_default();
-            if let Some(other) = enabled.lines().map(str::trim).find(|l| *l != ADB_IME && is_ime_id(l)) {
+            if let Some(other) = enabled
+                .lines()
+                .map(str::trim)
+                .find(|l| *l != ADB_IME && is_ime_id(l))
+            {
                 self.shell(&format!("ime set {other}")).await?;
             }
         }
@@ -246,21 +292,32 @@ impl Device {
         if !list.lines().any(|l| l.trim() == ADB_IME) {
             return Ok(false);
         }
-        let current = self.shell("settings get secure default_input_method").await.unwrap_or_default().trim().to_string();
+        let current = self
+            .shell("settings get secure default_input_method")
+            .await
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         if current == ADB_IME {
             // Already switched by the skill: just type.
             let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-            self.shell(&format!("am broadcast -a ADB_INPUT_B64 --es msg {b64}")).await?;
+            self.shell(&format!("am broadcast -a ADB_INPUT_B64 --es msg {b64}"))
+                .await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
             return Ok(true);
         }
         if current != ADB_IME {
-            self.shell(&format!("ime enable {ADB_IME} >/dev/null; ime set {ADB_IME}")).await?;
+            self.shell(&format!(
+                "ime enable {ADB_IME} >/dev/null; ime set {ADB_IME}"
+            ))
+            .await?;
             // The new keyboard needs a moment to bind to the focused field.
             tokio::time::sleep(Duration::from_millis(700)).await;
         }
         let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-        let res = self.shell(&format!("am broadcast -a ADB_INPUT_B64 --es msg {b64}")).await;
+        let res = self
+            .shell(&format!("am broadcast -a ADB_INPUT_B64 --es msg {b64}"))
+            .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         if current != ADB_IME && !current.is_empty() && current != "null" && is_ime_id(&current) {
             let _ = self.shell(&format!("ime set {current}")).await;
@@ -273,13 +330,23 @@ impl Device {
     /// order, and wait until the gallery has indexed them (apps' pickers read the gallery
     /// index, not the folder). Files are named 001.ext, 002.ext … so their order is stable.
     pub async fn push_media(&self, dir: &str, files: &[std::path::PathBuf]) -> Result<Vec<String>> {
-        if !dir.starts_with("/sdcard/") || dir.contains("..") || dir.contains(['\'', '"', ';', '&', '|', ' ']) {
+        if !dir.starts_with("/sdcard/")
+            || dir.contains("..")
+            || dir.contains(['\'', '"', ';', '&', '|', ' '])
+        {
             bail!("refusing to manage {dir:?}");
         }
         let rel = dir.trim_start_matches("/sdcard/").trim_end_matches('/');
         // Clear the old files and their gallery entries.
-        let old = self.shell(&format!("ls {dir} 2>/dev/null")).await.unwrap_or_default();
-        for name in old.lines().map(str::trim).filter(|n| !n.is_empty() && !n.contains(['/', '\'', '"'])) {
+        let old = self
+            .shell(&format!("ls {dir} 2>/dev/null"))
+            .await
+            .unwrap_or_default();
+        for name in old
+            .lines()
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && !n.contains(['/', '\'', '"']))
+        {
             let _ = self.shell(&format!("rm -f '{dir}/{name}'")).await;
         }
         let _ = self
@@ -291,7 +358,11 @@ impl Device {
         self.shell(&format!("mkdir -p {dir}")).await?;
         let mut out = vec![];
         for (i, f) in files.iter().enumerate() {
-            let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_lowercase();
+            let ext = f
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("jpg")
+                .to_lowercase();
             if !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
                 bail!("bad file extension: {}", f.display());
             }
@@ -308,7 +379,12 @@ impl Device {
                 ))
                 .await
                 .unwrap_or_default();
-            if rows.lines().filter(|l| l.contains("_display_name=")).count() >= files.len() {
+            if rows
+                .lines()
+                .filter(|l| l.contains("_display_name="))
+                .count()
+                >= files.len()
+            {
                 return Ok(out);
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -319,19 +395,28 @@ impl Device {
     /// Posted notifications (from `dumpsys notification --noredact`), optionally for one app.
     pub async fn notifications(&self, package: Option<&str>) -> Result<Vec<Notice>> {
         let out = self.shell("dumpsys notification --noredact").await?;
-        Ok(parse_notifications(&out).into_iter().filter(|n| package.is_none_or(|p| n.package == p)).collect())
+        Ok(parse_notifications(&out)
+            .into_iter()
+            .filter(|n| package.is_none_or(|p| n.package == p))
+            .collect())
     }
 
     /// Focused window as `package/activity`, if any.
     pub async fn foreground(&self) -> Result<Option<String>> {
-        let out = self.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'").await.unwrap_or_default();
+        let out = self
+            .shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+            .await
+            .unwrap_or_default();
         Ok(parse_focus(&out))
     }
 
     /// Screenshot, UI tree and foreground app, fetched in parallel.
     pub async fn observe(&self, mode: ObserveMode) -> Observation {
         let start = Instant::now();
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         let want_screen = mode != ObserveMode::Tree;
         let want_tree = mode != ObserveMode::Screen;
 
@@ -356,9 +441,15 @@ impl Device {
             let s = Instant::now();
             (self.foreground().await.ok().flatten(), timed(s))
         };
-        let ((shot, screencap_ms), (tree, dump_ms), (foreground, foreground_ms)) = tokio::join!(screen, tree, fg);
+        let ((shot, screencap_ms), (tree, dump_ms), (foreground, foreground_ms)) =
+            tokio::join!(screen, tree, fg);
 
-        let mut obs = Observation { serial: self.serial.clone(), at, foreground, ..Default::default() };
+        let mut obs = Observation {
+            serial: self.serial.clone(),
+            at,
+            foreground,
+            ..Default::default()
+        };
         match shot {
             Some(Ok(png)) => obs.screenshot = Some(png),
             Some(Err(e)) => obs.screenshot_error = Some(format!("{e:#}")),
@@ -369,7 +460,12 @@ impl Device {
             Some(Err(e)) => obs.tree_error = Some(format!("{e:#}")),
             None => {}
         }
-        obs.timings = Timings { screencap_ms, dump_ms, foreground_ms, total_ms: start.elapsed().as_millis() as u64 };
+        obs.timings = Timings {
+            screencap_ms,
+            dump_ms,
+            foreground_ms,
+            total_ms: start.elapsed().as_millis() as u64,
+        };
         obs
     }
 
@@ -382,11 +478,13 @@ impl Device {
             }
             Action::LongPress { x, y, ms } => {
                 let ms = ms.unwrap_or(600);
-                self.shell(&format!("input swipe {x} {y} {x} {y} {ms}")).await?;
+                self.shell(&format!("input swipe {x} {y} {x} {y} {ms}"))
+                    .await?;
             }
             Action::Swipe { x1, y1, x2, y2, ms } => {
                 let ms = ms.unwrap_or(300);
-                self.shell(&format!("input swipe {x1} {y1} {x2} {y2} {ms}")).await?;
+                self.shell(&format!("input swipe {x1} {y1} {x2} {y2} {ms}"))
+                    .await?;
             }
             Action::Text { text } => {
                 if self.type_with_adb_ime(text).await? {
@@ -395,7 +493,11 @@ impl Device {
                     self.shell(&format!("input text {escaped}")).await?;
                     via = Some("input");
                 } else {
-                    let session = self.mirrors.ensure(&self.serial).await.context("start session for paste")?;
+                    let session = self
+                        .mirrors
+                        .ensure(&self.serial)
+                        .await
+                        .context("start session for paste")?;
                     session.paste_text(text).await?;
                     // paste_text only queues the message; give the device time to apply it so the
                     // next observe sees the text (and a short-lived caller doesn't drop it).
@@ -407,7 +509,11 @@ impl Device {
                 self.shell(&format!("input keyevent {code}")).await?;
             }
             Action::Keyboard { ime } => {
-                via = Some(if self.switch_keyboard(ime == "adb").await? { "ime" } else { "unchanged" });
+                via = Some(if self.switch_keyboard(ime == "adb").await? {
+                    "ime"
+                } else {
+                    "unchanged"
+                });
             }
             Action::Back => {
                 self.shell("input keyevent 4").await?;
@@ -418,12 +524,21 @@ impl Device {
             Action::Launch { package } => {
                 check_package(package)?;
                 // monkey exits non-zero when the app is missing; say so plainly.
-                let out = match self.shell(&format!("monkey -p {package} -c android.intent.category.LAUNCHER 1")).await {
+                let out = match self
+                    .shell(&format!(
+                        "monkey -p {package} -c android.intent.category.LAUNCHER 1"
+                    ))
+                    .await
+                {
                     Ok(o) => o,
                     Err(e) => format!("{e:#}"),
                 };
                 if out.contains("No activities found") {
-                    let name = if package == "com.xingin.xhs" { "小红书" } else { package.as_str() };
+                    let name = if package == "com.xingin.xhs" {
+                        "小红书"
+                    } else {
+                        package.as_str()
+                    };
                     bail!("这部手机上没有安装{name}（{package}），请先在手机上安装并登录");
                 }
             }
@@ -432,7 +547,10 @@ impl Device {
                 self.shell(&format!("am force-stop {package}")).await?;
             }
         }
-        Ok(ActResult { ms: start.elapsed().as_millis() as u64, via })
+        Ok(ActResult {
+            ms: start.elapsed().as_millis() as u64,
+            via,
+        })
     }
 }
 
@@ -469,7 +587,10 @@ pub fn parse_notifications(out: &str) -> Vec<Notice> {
     let value = |l: &str, k: &str| -> Option<String> {
         let i = l.find(k)? + k.len();
         let rest = &l[i..];
-        let rest = rest.strip_prefix("String (").or_else(|| rest.strip_prefix("SpannableString (")).unwrap_or(rest);
+        let rest = rest
+            .strip_prefix("String (")
+            .or_else(|| rest.strip_prefix("SpannableString ("))
+            .unwrap_or(rest);
         Some(rest.trim_end().trim_end_matches(')').to_string())
     };
     for line in out.lines() {
@@ -492,7 +613,11 @@ pub fn parse_notifications(out: &str) -> Vec<Notice> {
         let Some(n) = cur.as_mut() else { continue };
         if n.when == 0 {
             if let Some(w) = l.strip_prefix("when=") {
-                n.when = w.split('/').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                n.when = w
+                    .split('/')
+                    .next()
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or(0);
             }
         }
         if n.title.is_empty() {
@@ -517,11 +642,17 @@ pub fn parse_notifications(out: &str) -> Vec<Notice> {
 
 /// `pkg/.Class` input method id, safe to put on a shell line.
 fn is_ime_id(s: &str) -> bool {
-    s.contains('/') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '$'))
+    s.contains('/')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '$'))
 }
 
 fn check_package(p: &str) -> Result<()> {
-    if p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+    if p.is_empty()
+        || !p
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+    {
         bail!("invalid package name: {p:?}");
     }
     Ok(())
@@ -530,7 +661,10 @@ fn check_package(p: &str) -> Result<()> {
 /// Quote `text` for `input text`, or `None` if it must be pasted instead
 /// (non-ASCII, control characters, or `%`, which `input` treats as an escape).
 fn input_text_arg(text: &str) -> Option<String> {
-    if text.is_empty() || !text.chars().all(|c| c.is_ascii_graphic() || c == ' ') || text.contains('%') {
+    if text.is_empty()
+        || !text.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+        || text.contains('%')
+    {
         return None;
     }
     let body = text.replace(' ', "%s").replace('\'', r"'\''");
@@ -576,8 +710,14 @@ mod tests {
     #[test]
     fn extracts_xml_from_dump_output() {
         let out = "<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>UI hierchary dumped to: /dev/tty\n";
-        assert_eq!(extract_xml(out), Some("<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>"));
-        assert_eq!(extract_xml("ERROR: null root node returned by UiTestAutomationBridge."), None);
+        assert_eq!(
+            extract_xml(out),
+            Some("<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>")
+        );
+        assert_eq!(
+            extract_xml("ERROR: null root node returned by UiTestAutomationBridge."),
+            None
+        );
     }
 
     #[test]
@@ -586,21 +726,33 @@ mod tests {
         assert_eq!(extract_xml("ERROR: could not get idle state.\n"), None);
         // A good dump: its status line, then the file.
         let ok = "UI hierchary dumped to: /data/local/tmp/loop-ui.xml\n<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>";
-        assert_eq!(extract_xml(ok), Some("<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>"));
+        assert_eq!(
+            extract_xml(ok),
+            Some("<?xml version='1.0' ?><hierarchy rotation=\"0\"></hierarchy>")
+        );
     }
 
     #[test]
     fn parses_focused_window() {
         let out = "  mCurrentFocus=Window{a1b2c3 u0 com.xingin.xhs/com.xingin.index.v2.IndexActivityV2}\n  mFocusedApp=ActivityRecord{x u0 com.xingin.xhs/.Index t12}";
-        assert_eq!(parse_focus(out).as_deref(), Some("com.xingin.xhs/com.xingin.index.v2.IndexActivityV2"));
+        assert_eq!(
+            parse_focus(out).as_deref(),
+            Some("com.xingin.xhs/com.xingin.index.v2.IndexActivityV2")
+        );
         let out = "  mCurrentFocus=null\n  mFocusedApp=ActivityRecord{x u0 com.android.launcher3/.Launcher t1}";
-        assert_eq!(parse_focus(out).as_deref(), Some("com.android.launcher3/.Launcher"));
+        assert_eq!(
+            parse_focus(out).as_deref(),
+            Some("com.android.launcher3/.Launcher")
+        );
         assert_eq!(parse_focus(""), None);
     }
 
     #[test]
     fn quotes_ascii_text_and_defers_the_rest_to_paste() {
-        assert_eq!(input_text_arg("hello world").as_deref(), Some("'hello%sworld'"));
+        assert_eq!(
+            input_text_arg("hello world").as_deref(),
+            Some("'hello%sworld'")
+        );
         assert_eq!(input_text_arg("it's").as_deref(), Some(r"'it'\''s'"));
         assert_eq!(input_text_arg("好看"), None);
         assert_eq!(input_text_arg("100%"), None);
@@ -610,14 +762,23 @@ mod tests {
 
     #[test]
     fn parses_wm_size_prefers_override() {
-        assert_eq!(parse_wm_size("Physical size: 1080x2400"), Some((1080, 2400)));
-        assert_eq!(parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"), Some((720, 1600)));
+        assert_eq!(
+            parse_wm_size("Physical size: 1080x2400"),
+            Some((1080, 2400))
+        );
+        assert_eq!(
+            parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"),
+            Some((720, 1600))
+        );
     }
 
     #[test]
     fn parses_launcher_activities() {
         let out = "3 activities found:\n  Priority: 0\ncom.android.settings/.Settings\ncom.android.deskclock/.DeskClock\ncom.android.settings/.Other\nnot a line\n";
-        assert_eq!(parse_launcher_activities(out), vec!["com.android.settings", "com.android.deskclock"]);
+        assert_eq!(
+            parse_launcher_activities(out),
+            vec!["com.android.settings", "com.android.deskclock"]
+        );
     }
 
     #[test]
@@ -650,7 +811,9 @@ mod tests {
 
     #[test]
     fn ime_ids() {
-        assert!(is_ime_id("com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"));
+        assert!(is_ime_id(
+            "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"
+        ));
         assert!(is_ime_id(ADB_IME));
         assert!(!is_ime_id("null"));
         assert!(!is_ime_id("a/b; reboot"));
@@ -677,7 +840,15 @@ pub struct PhoneFile {
 }
 
 /// Folders searched for "recent files", newest first.
-const RECENT_DIRS: &[&str] = &["DCIM/Camera", "DCIM/Screenshots", "Pictures/Screenshots", "Pictures", "Download", "Documents", "Movies"];
+const RECENT_DIRS: &[&str] = &[
+    "DCIM/Camera",
+    "DCIM/Screenshots",
+    "Pictures/Screenshots",
+    "Pictures",
+    "Download",
+    "Documents",
+    "Movies",
+];
 
 /// image | video | doc, from a file name or path.
 pub fn kind_of(name: &str) -> &'static str {
@@ -695,7 +866,10 @@ fn file_kind(name: &str) -> &'static str {
 
 /// Only plain file names travel through a shell command (no quoting games).
 fn safe_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['/', '\'', '"', '`', '$', '\\', '\n']) && name != "." && name != ".."
+    !name.is_empty()
+        && !name.contains(['/', '\'', '"', '`', '$', '\\', '\n'])
+        && name != "."
+        && name != ".."
 }
 
 impl Device {
@@ -706,10 +880,20 @@ impl Device {
         self.shell(&format!("mkdir -p {DIR}")).await?;
         let mut out = vec![];
         for f in files {
-            let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
-            let name = if safe_name(&name) { name } else { format!("file-{}", out.len() + 1) };
+            let name = f
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let name = if safe_name(&name) {
+                name
+            } else {
+                format!("file-{}", out.len() + 1)
+            };
             let remote = format!("{DIR}/{name}");
-            adb::run_serial(&self.serial, &["push", &f.to_string_lossy(), &remote]).await.with_context(|| format!("push {}", f.display()))?;
+            adb::run_serial(&self.serial, &["push", &f.to_string_lossy(), &remote])
+                .await
+                .with_context(|| format!("push {}", f.display()))?;
             // Index it so the gallery / file pickers see it right away.
             let _ = self.shell(&format!("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://{remote}' >/dev/null")).await;
             out.push(remote);
@@ -737,7 +921,13 @@ impl Device {
                 if name.starts_with('.') {
                     return None;
                 }
-                Some(PhoneFile { kind: file_kind(&name).into(), path, name, size, modified })
+                Some(PhoneFile {
+                    kind: file_kind(&name).into(),
+                    path,
+                    name,
+                    size,
+                    modified,
+                })
             })
             .collect();
         files.sort_by(|a, b| b.modified.cmp(&a.modified));
@@ -747,7 +937,11 @@ impl Device {
     }
 
     /// Phone → computer: copy one file from the phone into `dest_dir`; returns the local path.
-    pub async fn pull_file(&self, remote: &str, dest_dir: &std::path::Path) -> Result<std::path::PathBuf> {
+    pub async fn pull_file(
+        &self,
+        remote: &str,
+        dest_dir: &std::path::Path,
+    ) -> Result<std::path::PathBuf> {
         if !remote.starts_with("/sdcard/") || remote.contains("..") {
             bail!("only files under /sdcard can be copied");
         }
@@ -756,7 +950,10 @@ impl Device {
         let mut local = dest_dir.join(name);
         let mut n = 1;
         while local.exists() {
-            let (stem, ext) = name.rsplit_once('.').map(|(s, e)| (s.to_string(), format!(".{e}"))).unwrap_or((name.to_string(), String::new()));
+            let (stem, ext) = name
+                .rsplit_once('.')
+                .map(|(s, e)| (s.to_string(), format!(".{e}")))
+                .unwrap_or((name.to_string(), String::new()));
             local = dest_dir.join(format!("{stem} ({n}){ext}"));
             n += 1;
         }
@@ -784,7 +981,10 @@ impl Device {
             .filter_map(|l| {
                 let (p, ver) = l.trim().split_once('|')?;
                 check_package(p).ok()?;
-                Some(InstalledApp { package: p.to_string(), version: ver.trim().to_string() })
+                Some(InstalledApp {
+                    package: p.to_string(),
+                    version: ver.trim().to_string(),
+                })
             })
             .collect();
         v.sort_by(|a, b| a.package.cmp(&b.package));
@@ -794,7 +994,11 @@ impl Device {
     /// Packages that open from the home screen: the user's own apps first, then system apps
     /// with an icon (Settings, Clock, Contacts…), so a model can launch them by package.
     pub async fn openable_apps(&self) -> Result<Vec<String>> {
-        let mut v: Vec<String> = self.user_apps().await.map(|a| a.into_iter().map(|x| x.package).collect()).unwrap_or_default();
+        let mut v: Vec<String> = self
+            .user_apps()
+            .await
+            .map(|a| a.into_iter().map(|x| x.package).collect())
+            .unwrap_or_default();
         let out = self.shell("cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null").await.unwrap_or_default();
         for p in parse_launcher_activities(&out) {
             if !v.contains(&p) {
@@ -806,7 +1010,11 @@ impl Device {
 
     /// Install an APK from this computer (replacing an older version).
     pub async fn install_apk(&self, apk: &std::path::Path) -> Result<String> {
-        let ext = apk.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = apk
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if ext != "apk" {
             bail!("只能装 .apk 文件（.apks / .xapk 先解压出里面的 apk）");
         }
@@ -821,15 +1029,26 @@ impl Device {
     /// Uninstall an app the user installed.
     pub async fn uninstall(&self, package: &str) -> Result<()> {
         check_package(package)?;
-        let out = adb::run_serial(&self.serial, &["uninstall", package]).await.unwrap_or_else(|e| format!("{e:#}"));
+        let out = adb::run_serial(&self.serial, &["uninstall", package])
+            .await
+            .unwrap_or_else(|e| format!("{e:#}"));
         if !out.contains("Success") {
-            let code = out.split("Failure [").nth(1).and_then(|r| r.split([']', ':']).next()).unwrap_or("").trim().to_string();
+            let code = out
+                .split("Failure [")
+                .nth(1)
+                .and_then(|r| r.split([']', ':']).next())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             bail!(
                 "卸载失败：{}",
                 match code.as_str() {
-                    "DELETE_FAILED_INTERNAL_ERROR" | "DELETE_FAILED_ABORTED" => "手机上找不到它，或者它是系统 App".to_string(),
-                    "DELETE_FAILED_DEVICE_POLICY_MANAGER" => "它是设备管理器：先在手机「设置 → 安全 → 设备管理应用」里取消".to_string(),
-                    "DELETE_FAILED_USER_RESTRICTED" => "手机不允许卸载（家长控制或企业管理）".to_string(),
+                    "DELETE_FAILED_INTERNAL_ERROR" | "DELETE_FAILED_ABORTED" =>
+                        "手机上找不到它，或者它是系统 App".to_string(),
+                    "DELETE_FAILED_DEVICE_POLICY_MANAGER" =>
+                        "它是设备管理器：先在手机「设置 → 安全 → 设备管理应用」里取消".to_string(),
+                    "DELETE_FAILED_USER_RESTRICTED" =>
+                        "手机不允许卸载（家长控制或企业管理）".to_string(),
                     "" => out.lines().last().unwrap_or("").trim().to_string(),
                     c => c.to_string(),
                 }
@@ -853,10 +1072,14 @@ impl Device {
     async fn set_proxy_raw(&self, proxy: Option<&str>) -> Result<()> {
         match proxy {
             Some(p) => {
-                if !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':') {
+                if !p
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+                {
                     bail!("bad proxy {p:?}");
                 }
-                self.shell(&format!("settings put global http_proxy {p}")).await?;
+                self.shell(&format!("settings put global http_proxy {p}"))
+                    .await?;
             }
             // `:0` is how Android spells "no proxy"; the delete clears what some ROMs keep.
             None => {
@@ -868,12 +1091,21 @@ impl Device {
 
     /// 电源键 (a long press opens the power menu).
     pub async fn power(&self, long: bool) -> Result<()> {
-        self.shell(if long { "input keyevent --longpress 26" } else { "input keyevent 26" }).await.map(|_| ())
+        self.shell(if long {
+            "input keyevent --longpress 26"
+        } else {
+            "input keyevent 26"
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Is the screen off (or dozing)? Asked of the power service; an answer it cannot give counts as awake.
     pub async fn is_asleep(&self) -> bool {
-        let out = self.shell("dumpsys power | grep -m1 mWakefulness=").await.unwrap_or_default();
+        let out = self
+            .shell("dumpsys power | grep -m1 mWakefulness=")
+            .await
+            .unwrap_or_default();
         out.contains("Asleep") || out.contains("Dozing")
     }
 
@@ -895,7 +1127,10 @@ impl Device {
 
 /// adb install's failure codes in words.
 pub fn install_error(o: &str) -> String {
-    let code = o.split(|c: char| !(c.is_ascii_uppercase() || c == '_')).find(|w| w.starts_with("INSTALL_")).unwrap_or("");
+    let code = o
+        .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+        .find(|w| w.starts_with("INSTALL_"))
+        .unwrap_or("");
     match code {
         "INSTALL_FAILED_INSUFFICIENT_STORAGE" => "手机空间不够".into(),
         "INSTALL_FAILED_UPDATE_INCOMPATIBLE" => "手机上已有签名不同的同名 App：先卸载它再装".into(),
@@ -931,7 +1166,10 @@ pub fn sh_quote(s: &str) -> String {
 
 /// Paths Loop may read from: shared storage only, no climbing out of it.
 pub fn check_phone_path(p: &str) -> Result<()> {
-    if !(p == "/sdcard" || p.starts_with("/sdcard/")) || p.split('/').any(|x| x == "..") || p.contains('\n') {
+    if !(p == "/sdcard" || p.starts_with("/sdcard/"))
+        || p.split('/').any(|x| x == "..")
+        || p.contains('\n')
+    {
         bail!("只能浏览 /sdcard 下的文件");
     }
     Ok(())
@@ -955,10 +1193,25 @@ pub fn parse_entries(out: &str) -> Vec<PhoneEntry> {
             if !dir && !ty.contains("regular") {
                 return None; // links, sockets…
             }
-            Some(PhoneEntry { kind: if dir { "folder".into() } else { file_kind(&name).into() }, size: if dir { 0 } else { size }, path, name, dir, modified })
+            Some(PhoneEntry {
+                kind: if dir {
+                    "folder".into()
+                } else {
+                    file_kind(&name).into()
+                },
+                size: if dir { 0 } else { size },
+                path,
+                name,
+                dir,
+                modified,
+            })
         })
         .collect();
-    v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    v.sort_by(|a, b| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     v
 }
 
@@ -971,7 +1224,12 @@ impl Device {
         // The trailing slash makes find enter /sdcard, which is a symlink.
         let q = sh_quote(&format!("{dir}/"));
         let out = self.shell(&format!("[ -d {q} ] || echo NOTDIR; find {q} -mindepth 1 -maxdepth 1 -exec stat -c '%F|%s|%Y|%n' {{}} + 2>/dev/null")).await?;
-        if out.lines().next().map(|l| l.trim() == "NOTDIR").unwrap_or(false) {
+        if out
+            .lines()
+            .next()
+            .map(|l| l.trim() == "NOTDIR")
+            .unwrap_or(false)
+        {
             bail!("手机上没有这个文件夹了");
         }
         Ok(parse_entries(&out))
@@ -993,9 +1251,22 @@ mod file_tests {
 
     #[test]
     fn install_errors_in_words() {
-        assert_eq!(install_error("Performing Streamed Install\nadb: failed to install x.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]"), install_error("Failure [INSTALL_FAILED_ABORTED: User rejected permissions]"));
-        assert!(install_error("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package x signatures do not match]").contains("先卸载"));
-        assert_eq!(install_error("Failure [INSTALL_FAILED_FOO]"), "安装失败（INSTALL_FAILED_FOO）");
+        assert_eq!(
+            install_error(
+                "Performing Streamed Install\nadb: failed to install x.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]"
+            ),
+            install_error("Failure [INSTALL_FAILED_ABORTED: User rejected permissions]")
+        );
+        assert!(
+            install_error(
+                "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package x signatures do not match]"
+            )
+            .contains("先卸载")
+        );
+        assert_eq!(
+            install_error("Failure [INSTALL_FAILED_FOO]"),
+            "安装失败（INSTALL_FAILED_FOO）"
+        );
     }
 
     #[test]
@@ -1008,8 +1279,14 @@ mod file_tests {
         assert_eq!(e[3].path, "/sdcard/b 报价'单.pdf");
         assert_eq!(e[3].kind, "doc");
         assert_eq!(sh_quote("a'b"), "'a'\\''b'");
-        assert!(check_phone_path("/sdcard").is_ok() && check_phone_path("/sdcard/DCIM/x y").is_ok());
-        assert!(check_phone_path("/sdcard/../data").is_err() && check_phone_path("/data").is_err() && check_phone_path("/sdcardx").is_err());
+        assert!(
+            check_phone_path("/sdcard").is_ok() && check_phone_path("/sdcard/DCIM/x y").is_ok()
+        );
+        assert!(
+            check_phone_path("/sdcard/../data").is_err()
+                && check_phone_path("/data").is_err()
+                && check_phone_path("/sdcardx").is_err()
+        );
     }
     #[test]
     fn kinds_and_names() {

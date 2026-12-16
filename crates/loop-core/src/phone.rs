@@ -2,7 +2,7 @@
 //! phones; tests use a scripted fake, so the runtime is testable without hardware.
 
 use anyhow::Result;
-use loop_device::device::{ActResult, Action, Device, Notice, ObserveMode, Observation};
+use loop_device::device::{ActResult, Action, Device, Notice, Observation, ObserveMode};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -28,7 +28,11 @@ pub fn observation_lost(o: &Observation, mode: ObserveMode) -> bool {
     match mode {
         ObserveMode::Tree => o.tree.is_none() && lost(&o.tree_error),
         ObserveMode::Screen => o.screenshot.is_none() && lost(&o.screenshot_error),
-        ObserveMode::Both => o.tree.is_none() && o.screenshot.is_none() && (lost(&o.tree_error) || lost(&o.screenshot_error)),
+        ObserveMode::Both => {
+            o.tree.is_none()
+                && o.screenshot.is_none()
+                && (lost(&o.tree_error) || lost(&o.screenshot_error))
+        }
     }
 }
 
@@ -52,7 +56,12 @@ impl Phone for Device {
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>> {
         Box::pin(async move {
             match Device::act(self, action).await {
-                Err(e) if loop_device::adb::is_lost(&format!("{e:#}")) && loop_device::adb::wait_back(&self.serial).await => Device::act(self, action).await,
+                Err(e)
+                    if loop_device::adb::is_lost(&format!("{e:#}"))
+                        && loop_device::adb::wait_back(&self.serial).await =>
+                {
+                    Device::act(self, action).await
+                }
                 r => r,
             }
         })
@@ -106,19 +115,34 @@ mod tests {
     use super::*;
 
     fn obs(tree_err: Option<&str>, shot_err: Option<&str>) -> Observation {
-        Observation { serial: "s".into(), at: 0, screenshot: None, screenshot_error: shot_err.map(String::from), tree: None, tree_error: tree_err.map(String::from), foreground: None, timings: Default::default() }
+        Observation {
+            serial: "s".into(),
+            at: 0,
+            screenshot: None,
+            screenshot_error: shot_err.map(String::from),
+            tree: None,
+            tree_error: tree_err.map(String::from),
+            foreground: None,
+            timings: Default::default(),
+        }
     }
 
     #[test]
     fn a_look_that_failed_because_the_phone_went_away_is_told_apart() {
         let gone = "adb: device '127.0.0.1:62002' not found";
         assert!(observation_lost(&obs(Some(gone), None), ObserveMode::Tree));
-        assert!(observation_lost(&obs(Some(gone), Some(gone)), ObserveMode::Both));
+        assert!(observation_lost(
+            &obs(Some(gone), Some(gone)),
+            ObserveMode::Both
+        ));
         // The screen came, the tree did not (a dump hiccup): not a lost phone.
         let mut half = obs(Some(gone), None);
         half.screenshot = Some(vec![1]);
         assert!(!observation_lost(&half, ObserveMode::Both));
         // Failed for another reason.
-        assert!(!observation_lost(&obs(Some("ERROR: could not get idle state"), None), ObserveMode::Tree));
+        assert!(!observation_lost(
+            &obs(Some("ERROR: could not get idle state"), None),
+            ObserveMode::Tree
+        ));
     }
 }

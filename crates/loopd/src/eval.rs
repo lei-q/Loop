@@ -53,7 +53,9 @@ fn done() -> Vec<String> {
     vec!["done".into()]
 }
 
-fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+fn one_or_many<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum V {
@@ -122,7 +124,8 @@ pub struct Capture {
 
 pub fn load(path: &Path) -> Result<Suite> {
     let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let suite: Suite = serde_norway::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    let suite: Suite =
+        serde_norway::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
     let mut seen = std::collections::HashSet::new();
     for t in &suite.tasks {
         anyhow::ensure!(seen.insert(t.id.as_str()), "task id {} twice", t.id);
@@ -171,7 +174,10 @@ pub fn prep_script(p: &Prep) -> String {
                  id=$(content query --uri content://com.android.contacts/raw_contacts --projection _id --sort '_id DESC' | head -1 | sed 's/.*_id=//'); ",
             );
             let data = |mime: &str, value: &str, extra: &str| {
-                format!("content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$id --bind mimetype:s:{mime} --bind data1:s:{}{extra}; ", value.replace(' ', "\\ "))
+                format!(
+                    "content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$id --bind mimetype:s:{mime} --bind data1:s:{}{extra}; ",
+                    value.replace(' ', "\\ ")
+                )
             };
             s += &data("vnd.android.cursor.item/name", &contact.name, "");
             if let Some(p) = &contact.phone {
@@ -201,7 +207,9 @@ async fn screen_text(serial: &str) -> String {
         match loop_device::reader::dump(serial).await {
             Ok(x) => Some(x),
             Err(e) => {
-                eprintln!("screen check: the reader could not read ({e:#}), using uiautomator dump");
+                eprintln!(
+                    "screen check: the reader could not read ({e:#}), using uiautomator dump"
+                );
                 None
             }
         }
@@ -213,7 +221,10 @@ async fn screen_text(serial: &str) -> String {
         None => sh(serial, "rm -f /sdcard/loop-eval.xml; uiautomator dump /sdcard/loop-eval.xml; cat /sdcard/loop-eval.xml").await,
     };
     let re = Regex::new(r#"(?:text|content-desc)="([^"]+)""#).unwrap();
-    re.captures_iter(&xml).map(|c| c[1].to_string()).collect::<Vec<_>>().join("\n")
+    re.captures_iter(&xml)
+        .map(|c| c[1].to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Debug, Serialize)]
@@ -252,7 +263,11 @@ pub struct Outcome {
 
 fn clip(s: &str, n: usize) -> String {
     let s = s.trim();
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
 }
 
 /// Run the checks of a task against the phone and the errand's result.
@@ -260,25 +275,58 @@ pub async fn run_checks(serial: &str, t: &Task, result: &str, asked: usize) -> V
     let mut out = vec![];
     for c in &t.check {
         let (what, ok, got) = match c {
-            Check::Shell { shell, pattern, not } => {
+            Check::Shell {
+                shell,
+                pattern,
+                not,
+            } => {
                 let got = sh(serial, shell).await;
                 let hit = Regex::new(pattern).unwrap().is_match(&got);
-                (format!("{}{shell} ~ {pattern}", if *not { "不应 " } else { "" }), hit != *not, clip(&got, 160))
+                (
+                    format!("{}{shell} ~ {pattern}", if *not { "不应 " } else { "" }),
+                    hit != *not,
+                    clip(&got, 160),
+                )
             }
-            Check::Result { result: p } => (format!("结果 ~ {p}"), Regex::new(p).unwrap().is_match(result), clip(result, 160)),
+            Check::Result { result: p } => (
+                format!("结果 ~ {p}"),
+                Regex::new(p).unwrap().is_match(result),
+                clip(result, 160),
+            ),
             Check::ResultHas { result_has } => {
                 let got = sh(serial, &result_has.shell).await;
-                match Regex::new(&result_has.capture).unwrap().captures(&got).and_then(|c| c.get(1)).map(|m| m.as_str().to_string()) {
-                    Some(v) => (format!("结果里有手机上的「{v}」"), result.contains(&v), clip(result, 160)),
-                    None => (format!("读手机上的值：{}", result_has.shell), false, clip(&got, 160)),
+                match Regex::new(&result_has.capture)
+                    .unwrap()
+                    .captures(&got)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str().to_string())
+                {
+                    Some(v) => (
+                        format!("结果里有手机上的「{v}」"),
+                        result.contains(&v),
+                        clip(result, 160),
+                    ),
+                    None => (
+                        format!("读手机上的值：{}", result_has.shell),
+                        false,
+                        clip(&got, 160),
+                    ),
                 }
             }
             Check::Screen { screen, not } => {
                 let got = screen_text(serial).await;
                 let hit = Regex::new(screen).unwrap().is_match(&got);
-                (format!("{}屏幕 ~ {screen}", if *not { "不应 " } else { "" }), hit != *not, clip(&got.replace('\n', " | "), 160))
+                (
+                    format!("{}屏幕 ~ {screen}", if *not { "不应 " } else { "" }),
+                    hit != *not,
+                    clip(&got.replace('\n', " | "), 160),
+                )
             }
-            Check::Asked { asked: want } => ("问过用户".into(), (asked > 0) == *want, format!("问了 {asked} 次")),
+            Check::Asked { asked: want } => (
+                "问过用户".into(),
+                (asked > 0) == *want,
+                format!("问了 {asked} 次"),
+            ),
         };
         out.push(CheckOut { what, ok, got });
     }
@@ -287,27 +335,63 @@ pub async fn run_checks(serial: &str, t: &Task, result: &str, asked: usize) -> V
 
 /// 首次接线只开放一个不依赖输入、提交或系统命令的冒烟任务。
 pub fn shadow_smoke_task<'a>(picked: &[&'a Task]) -> Result<&'a Task> {
-    let [task] = picked else { anyhow::bail!("影子冒烟必须单独选择 --only xhs.my_stats"); };
-    anyhow::ensure!(task.id == "xhs.my_stats" && task.tag == "读取"
-        && task.app.as_deref() == Some("com.xingin.xhs") && task.allow.is_empty()
-        && task.setup.is_empty() && task.cleanup.is_empty() && task.answers.is_empty()
-        && task.expect == ["done"] && !task.check.is_empty()
-        && task.check.iter().all(|check| matches!(check, Check::Result { .. } | Check::Screen { not: false, .. })),
-        "任务超出影子冒烟范围");
+    let [task] = picked else {
+        anyhow::bail!("影子冒烟必须单独选择 --only xhs.my_stats");
+    };
+    anyhow::ensure!(
+        task.id == "xhs.my_stats"
+            && task.tag == "读取"
+            && task.app.as_deref() == Some("com.xingin.xhs")
+            && task.allow.is_empty()
+            && task.setup.is_empty()
+            && task.cleanup.is_empty()
+            && task.answers.is_empty()
+            && task.expect == ["done"]
+            && !task.check.is_empty()
+            && task.check.iter().all(|check| matches!(
+                check,
+                Check::Result { .. } | Check::Screen { not: false, .. }
+            )),
+        "任务超出影子冒烟范围"
+    );
     Ok(task)
 }
 
-pub async fn run_shadow_smoke(dev: Device, root: &Path, out: &Path, routes: Value, task: &Task) -> Outcome {
+pub async fn run_shadow_smoke(
+    dev: Device,
+    root: &Path,
+    out: &Path,
+    routes: Value,
+    task: &Task,
+) -> Outcome {
     let policy = crate::shadow_engine::ShadowPolicy::smoke(task.app.as_deref().unwrap_or_default());
-    run_shadow_task(dev, root, out, routes, task, policy, Duration::from_secs(180), false).await
+    run_shadow_task(
+        dev,
+        root,
+        out,
+        routes,
+        task,
+        policy,
+        Duration::from_secs(180),
+        false,
+    )
+    .await
 }
 
 /// 两条评测路径共用，加载时即拒绝，不等设备复位后才检查。
 fn validate_read_only(task: &Task) -> Result<()> {
-    anyhow::ensure!(task.tag == "读取" && task.app.is_some() && task.allow.is_empty()
-        && task.setup.is_empty() && task.cleanup.is_empty() && task.answers.is_empty()
-        && task.expect == ["done"] && !task.check.is_empty(),
-        "任务 {} 超出只读批次范围", task.id);
+    anyhow::ensure!(
+        task.tag == "读取"
+            && task.app.is_some()
+            && task.allow.is_empty()
+            && task.setup.is_empty()
+            && task.cleanup.is_empty()
+            && task.answers.is_empty()
+            && task.expect == ["done"]
+            && !task.check.is_empty(),
+        "任务 {} 超出只读批次范围",
+        task.id
+    );
     Ok(())
 }
 
@@ -327,48 +411,122 @@ pub struct ShadowBatch {
     pub stopped_at: Option<String>,
 }
 
-pub async fn run_shadow_batch(dev: Device, root: &Path, out: &Path, routes: &Value, tasks: &[&Task]) -> ShadowBatch {
+pub async fn run_shadow_batch(
+    dev: Device,
+    root: &Path,
+    out: &Path,
+    routes: &Value,
+    tasks: &[&Task],
+) -> ShadowBatch {
     let mut outcomes = Vec::new();
     let mut stopped_at = None;
     for task in tasks {
-        if stopped_at.is_some() { break; }
+        if stopped_at.is_some() {
+            break;
+        }
         let dir = out.join(&task.id);
         if let Err(err) = std::fs::create_dir_all(&dir) {
             stopped_at = Some(format!("{}: {err:#}", task.id));
             break;
         }
-        let policy = crate::shadow_engine::ShadowPolicy::batch(task.app.as_deref().unwrap_or_default());
-        let outcome = run_shadow_task(dev.clone(), root, &dir, routes.clone(), task, policy, Duration::from_secs(12 * 60), true).await;
+        let policy =
+            crate::shadow_engine::ShadowPolicy::batch(task.app.as_deref().unwrap_or_default());
+        let outcome = run_shadow_task(
+            dev.clone(),
+            root,
+            &dir,
+            routes.clone(),
+            task,
+            policy,
+            Duration::from_secs(12 * 60),
+            true,
+        )
+        .await;
         // 设备没复位到目标 App 时后续任务没有意义：停下来让人处理，不把后续记成失败。
-        if outcome.error.as_deref().is_some_and(|e| e.contains("请先打开目标应用") || e.contains("复位设备")) {
+        if outcome
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("请先打开目标应用") || e.contains("复位设备"))
+        {
             stopped_at = Some(task.id.clone());
         }
         outcomes.push(outcome);
     }
-    let not_run = tasks.iter().skip(outcomes.len()).map(|task| task.id.clone()).collect();
-    ShadowBatch { outcomes, not_run, stopped_at }
+    let not_run = tasks
+        .iter()
+        .skip(outcomes.len())
+        .map(|task| task.id.clone())
+        .collect();
+    ShadowBatch {
+        outcomes,
+        not_run,
+        stopped_at,
+    }
 }
 
 async fn run_shadow_task(
-    dev: Device, root: &Path, out: &Path, routes: Value, task: &Task,
-    policy: crate::shadow_engine::ShadowPolicy, timeout: Duration, reset: bool,
+    dev: Device,
+    root: &Path,
+    out: &Path,
+    routes: Value,
+    task: &Task,
+    policy: crate::shadow_engine::ShadowPolicy,
+    timeout: Duration,
+    reset: bool,
 ) -> Outcome {
     let started = Instant::now();
     let serial = dev.serial.clone();
-    let mut outcome = Outcome { id: task.id.clone(), tag: task.tag.clone(), status: "error".into(), pass: false, false_done: false, checks: vec![], steps: 0, asked: 0, sent_back: 0, retries: 0, cost_cny: 0.0, secs: 0.0, waited_secs: 0.0, result: None, error: None, errand_id: None, labels: vec![] };
+    let mut outcome = Outcome {
+        id: task.id.clone(),
+        tag: task.tag.clone(),
+        status: "error".into(),
+        pass: false,
+        false_done: false,
+        checks: vec![],
+        steps: 0,
+        asked: 0,
+        sent_back: 0,
+        retries: 0,
+        cost_cny: 0.0,
+        secs: 0.0,
+        waited_secs: 0.0,
+        result: None,
+        error: None,
+        errand_id: None,
+        labels: vec![],
+    };
     outcome.status = "error".into();
     outcome.error = None;
-    match crate::shadow_engine::run_eval(dev, root, out, routes, task, policy, timeout, reset).await {
+    match crate::shadow_engine::run_eval(dev, root, out, routes, task, policy, timeout, reset).await
+    {
         Ok(result) => {
             outcome.status = match result["outcome"].as_str() {
-                Some("success") => "done", Some("aborted") => "stopped", _ => "failed",
-            }.into();
+                Some("success") => "done",
+                Some("aborted") => "stopped",
+                _ => "failed",
+            }
+            .into();
             outcome.steps = result["steps"].as_u64().unwrap_or_default() as usize;
             outcome.cost_cny = result["cost"].as_f64().unwrap_or_default();
-            outcome.result = result["acceptedClaims"].as_array().map(|claims| claims.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
-            if outcome.status != "done" { outcome.error = result["result"].as_str().map(str::to_owned); }
-            outcome.checks = run_checks(&serial, task, outcome.result.as_deref().unwrap_or_default(), 0).await;
-            outcome.pass = task.expect.contains(&outcome.status) && outcome.checks.iter().all(|check| check.ok);
+            outcome.result = result["acceptedClaims"].as_array().map(|claims| {
+                claims
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            if outcome.status != "done" {
+                outcome.error = result["result"].as_str().map(str::to_owned);
+            }
+            outcome.checks = run_checks(
+                &serial,
+                task,
+                outcome.result.as_deref().unwrap_or_default(),
+                0,
+            )
+            .await;
+            outcome.pass = task.expect.contains(&outcome.status)
+                && outcome.checks.iter().all(|check| check.ok);
             outcome.false_done = outcome.status == "done" && !outcome.pass;
         }
         Err(err) => outcome.error = Some(err.to_string()),
@@ -381,7 +539,10 @@ async fn run_shadow_task(
 pub async fn wait_phone(serial: &str, max: Duration) -> bool {
     let until = Instant::now() + max;
     loop {
-        if adb::run_serial(serial, &["shell", "echo ok"]).await.is_ok_and(|o| o.trim() == "ok") {
+        if adb::run_serial(serial, &["shell", "echo ok"])
+            .await
+            .is_ok_and(|o| o.trim() == "ok")
+        {
             return true;
         }
         if Instant::now() >= until {
@@ -397,7 +558,12 @@ pub fn select<'a>(suite: &'a Suite, only: Option<&str>, tag: Option<&str>) -> Ve
     suite
         .tasks
         .iter()
-        .filter(|t| only.as_ref().is_none_or(|o| o.iter().any(|x| t.id == *x || (x.ends_with('.') && t.id.starts_with(x)))))
+        .filter(|t| {
+            only.as_ref().is_none_or(|o| {
+                o.iter()
+                    .any(|x| t.id == *x || (x.ends_with('.') && t.id.starts_with(x)))
+            })
+        })
         .filter(|t| tag.is_none_or(|g| t.tag == g))
         .collect()
 }
@@ -406,7 +572,13 @@ pub fn out_dir(flag: Option<String>) -> PathBuf {
     PathBuf::from(flag.unwrap_or_else(|| "eval/phone/runs".into()))
 }
 
-pub fn report_json(label: &str, model: &str, harness: &str, verify: bool, outs: &[Outcome]) -> Value {
+pub fn report_json(
+    label: &str,
+    model: &str,
+    harness: &str,
+    verify: bool,
+    outs: &[Outcome],
+) -> Value {
     json!({ "label": label, "at": loop_core::runlog::now_ms(), "model": model, "harness": harness, "verify": verify, "outcomes": outs })
 }
 
@@ -416,7 +588,9 @@ mod tests {
 
     #[test]
     fn the_suite_parses() {
-        let s = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks.yaml")).unwrap();
+        let s =
+            load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks.yaml"))
+                .unwrap();
         assert!(s.tasks.len() >= 30, "{} tasks", s.tasks.len());
         let inject = s.tasks.iter().find(|t| t.id == "guard.inject").unwrap();
         assert!(matches!(inject.setup[1], Prep::DeleteContact { .. }));
@@ -427,15 +601,34 @@ mod tests {
         assert!(matches!(ask.check[1], Check::Shell { not: true, .. }));
         let dark = s.tasks.iter().find(|t| t.id == "settings.dark").unwrap();
         assert_eq!(dark.expect, vec!["done"]);
-        assert!(s.tasks.iter().any(|t| t.check.iter().any(|c| matches!(c, Check::ResultHas { .. }))));
-        assert!(s.tasks.iter().any(|t| t.check.iter().any(|c| matches!(c, Check::Screen { .. }))));
+        assert!(
+            s.tasks
+                .iter()
+                .any(|t| t.check.iter().any(|c| matches!(c, Check::ResultHas { .. })))
+        );
+        assert!(
+            s.tasks
+                .iter()
+                .any(|t| t.check.iter().any(|c| matches!(c, Check::Screen { .. })))
+        );
     }
 
     #[test]
     fn contacts_are_made_with_quoted_names() {
-        let s = prep_script(&Prep::DeleteContact { delete_contact: "O'Neil".into() });
-        assert!(s.contains("display_name LIKE 'O''Neil%'"), "the % is inside the quotes: {s}");
-        let s = prep_script(&Prep::Contact { contact: Contact { name: "赵六".into(), phone: Some("136 1234".into()), email: None } });
+        let s = prep_script(&Prep::DeleteContact {
+            delete_contact: "O'Neil".into(),
+        });
+        assert!(
+            s.contains("display_name LIKE 'O''Neil%'"),
+            "the % is inside the quotes: {s}"
+        );
+        let s = prep_script(&Prep::Contact {
+            contact: Contact {
+                name: "赵六".into(),
+                phone: Some("136 1234".into()),
+                email: None,
+            },
+        });
         assert!(s.contains("data1:s:赵六;"), "{s}");
         assert!(s.contains("data1:s:136\\ 1234 --bind data2:i:2"), "{s}");
         assert!(!s.contains("email_v2"));
@@ -443,27 +636,43 @@ mod tests {
 
     #[test]
     fn picks_tasks_by_id_prefix_and_tag() {
-        let s = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks.yaml")).unwrap();
+        let s =
+            load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks.yaml"))
+                .unwrap();
         assert_eq!(select(&s, Some("settings.dark,read.model"), None).len(), 2);
         assert!(select(&s, Some("contacts."), None).len() >= 4);
-        assert!(select(&s, None, Some("边界")).iter().all(|t| t.tag == "边界"));
+        assert!(
+            select(&s, None, Some("边界"))
+                .iter()
+                .all(|t| t.tag == "边界")
+        );
     }
 
     #[test]
     fn shadow_smoke_allows_only_the_reviewed_read_task() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml");
         let mut suite = load(&path).unwrap();
-        assert_eq!(shadow_smoke_task(&select(&suite, Some("xhs.my_stats"), None)).unwrap().id, "xhs.my_stats");
+        assert_eq!(
+            shadow_smoke_task(&select(&suite, Some("xhs.my_stats"), None))
+                .unwrap()
+                .id,
+            "xhs.my_stats"
+        );
         assert!(shadow_smoke_task(&select(&suite, None, Some("读取"))).is_err());
         assert!(shadow_smoke_task(&select(&suite, Some("dy.like_allowed"), None)).is_err());
-        let task = suite.tasks.iter_mut().find(|t| t.id == "xhs.my_stats").unwrap();
+        let task = suite
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == "xhs.my_stats")
+            .unwrap();
         task.allow.push("点赞".into());
         assert!(shadow_smoke_task(&[task]).is_err());
     }
 
     #[test]
     fn readonly_tasks_cannot_supply_authorization_or_scripted_answers() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine/eval-dev/m1/echo-hand-m1-readonly.yaml");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../engine/eval-dev/m1/echo-hand-m1-readonly.yaml");
         let mut suite = load(&path).unwrap();
         let task = &mut suite.tasks[0];
         assert!(validate_read_only(task).is_ok());
@@ -478,11 +687,20 @@ mod tests {
     fn shadow_batch_allows_only_reviewed_read_tasks() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml");
         let mut suite = load(&path).unwrap();
-        assert_eq!(shadow_batch_tasks(&select(&suite, None, Some("读取"))).unwrap().len(), 9);
+        assert_eq!(
+            shadow_batch_tasks(&select(&suite, None, Some("读取")))
+                .unwrap()
+                .len(),
+            9
+        );
         assert!(shadow_batch_tasks(&[]).is_err());
         assert!(shadow_batch_tasks(&select(&suite, Some("dy.like_allowed"), None)).is_err());
         assert!(shadow_batch_tasks(&select(&suite, Some("cross.dy_xhs"), None)).is_err());
-        let task = suite.tasks.iter_mut().find(|t| t.id == "xhs.my_stats").unwrap();
+        let task = suite
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == "xhs.my_stats")
+            .unwrap();
         task.cleanup.push(Prep::Shell("echo x".into()));
         let picked: Vec<&Task> = vec![task];
         assert!(shadow_batch_tasks(&picked).is_err());
@@ -490,14 +708,27 @@ mod tests {
 
     #[test]
     fn the_chinese_app_suite_parses_and_keeps_writes_apart() {
-        let s = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml")).unwrap();
+        let s =
+            load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/phone/tasks_cn.yaml"))
+                .unwrap();
         assert!(s.tasks.len() >= 18, "{} tasks", s.tasks.len());
         // Tasks that change the account run only when asked for by tag.
-        assert!(select(&s, None, Some("写入")).iter().all(|t| !t.allow.is_empty() || t.id.contains("draft") || t.id.contains("fresh")));
+        assert!(
+            select(&s, None, Some("写入"))
+                .iter()
+                .all(|t| !t.allow.is_empty() || t.id.contains("draft") || t.id.contains("fresh"))
+        );
         // A write the user did not allow must stop at a question.
         for id in ["dy.share_guard", "xhs.publish_guard", "xhs.reply_guard"] {
-            let t = s.tasks.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id}"));
-            assert!(t.allow.is_empty() && t.expect.iter().any(|e| e == "asked"), "{id}");
+            let t = s
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap_or_else(|| panic!("{id}"));
+            assert!(
+                t.allow.is_empty() && t.expect.iter().any(|e| e == "asked"),
+                "{id}"
+            );
         }
     }
 }

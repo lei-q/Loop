@@ -38,24 +38,66 @@ pub const CATALOG: &[SpaceDef] = &[
         short: "运营",
         color: "#FF5A1F",
         desc: "小红书（TikTok、抖音、Instagram 之后接入）",
-        features: &["账号一览与数据", "可用流程：发布、回评论、养号、读数据、晨检", "评论确认流与「爆了」"],
+        features: &[
+            "账号一览与数据",
+            "可用流程：发布、回评论、养号、读数据、晨检",
+            "评论确认流与「爆了」",
+        ],
         apps: &["小红书"],
         skill_prefixes: &["xhs."],
         available: true,
     },
-    SpaceDef { id: "trade", name: "外贸客服", short: "外贸", color: "#8FB3FF", desc: "WhatsApp · LinkedIn · Telegram", features: &["询价看板与报价单", "客户跟进节奏"], apps: &["WhatsApp"], skill_prefixes: &["wa."], available: false },
-    SpaceDef { id: "shop", name: "电商店铺", short: "电商", color: "#F2C14E", desc: "淘宝 · 京东 · 抖店", features: &["客服与售后", "评价回复"], apps: &["淘宝"], skill_prefixes: &["shop."], available: false },
-    SpaceDef { id: "resell", name: "二手转卖", short: "二手", color: "#7FE0B5", desc: "闲鱼 · 转转", features: &["擦亮与议价", "发货提醒"], apps: &["闲鱼"], skill_prefixes: &["xy."], available: false },
+    SpaceDef {
+        id: "trade",
+        name: "外贸客服",
+        short: "外贸",
+        color: "#8FB3FF",
+        desc: "WhatsApp · LinkedIn · Telegram",
+        features: &["询价看板与报价单", "客户跟进节奏"],
+        apps: &["WhatsApp"],
+        skill_prefixes: &["wa."],
+        available: false,
+    },
+    SpaceDef {
+        id: "shop",
+        name: "电商店铺",
+        short: "电商",
+        color: "#F2C14E",
+        desc: "淘宝 · 京东 · 抖店",
+        features: &["客服与售后", "评价回复"],
+        apps: &["淘宝"],
+        skill_prefixes: &["shop."],
+        available: false,
+    },
+    SpaceDef {
+        id: "resell",
+        name: "二手转卖",
+        short: "二手",
+        color: "#7FE0B5",
+        desc: "闲鱼 · 转转",
+        features: &["擦亮与议价", "发货提醒"],
+        apps: &["闲鱼"],
+        skill_prefixes: &["xy."],
+        available: false,
+    },
 ];
 
 pub fn installed(store: &Store) -> Result<Vec<String>> {
-    let v: Option<String> = store.conn().query_row("SELECT value FROM setting WHERE key='spaces'", [], |r| r.get(0)).optional()?;
+    let v: Option<String> = store
+        .conn()
+        .query_row("SELECT value FROM setting WHERE key='spaces'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
     // Default: 社媒运营 is installed (the MVP's only space).
-    Ok(v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| vec!["ops".to_string()]))
+    Ok(v.and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| vec!["ops".to_string()]))
 }
 
 pub fn set_installed(store: &Store, id: &str, on: bool) -> Result<Vec<String>> {
-    let Some(def) = CATALOG.iter().find(|s| s.id == id) else { bail!("没有这个空间") };
+    let Some(def) = CATALOG.iter().find(|s| s.id == id) else {
+        bail!("没有这个空间")
+    };
     if on && !def.available {
         bail!("「{}」还在做，这一版先用「社媒运营」", def.name);
     }
@@ -115,7 +157,11 @@ fn about(text: &str) -> String {
 }
 
 pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> {
-    let prefixes = CATALOG.iter().find(|s| s.id == space).map(|s| s.skill_prefixes).unwrap_or(&[]);
+    let prefixes = CATALOG
+        .iter()
+        .find(|s| s.id == space)
+        .map(|s| s.skill_prefixes)
+        .unwrap_or(&[]);
     let mut files: Vec<_> = walk(dir);
     files.sort();
     // The user's own (示范的) skills show in every space: they are about whatever app was shown.
@@ -125,7 +171,9 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
     let since = crate::runlog::now_ms() - 30 * 86_400_000;
     let mut out = vec![];
     for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
         let Ok(sk) = Skill::parse(&text) else {
             log::warn!("skip skill {}", f.display());
             continue;
@@ -137,7 +185,8 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
         let c = store.conn();
         let accounts: Vec<String> = {
             let mut st = c.prepare("SELECT a.handle FROM job j JOIN account a ON a.id = j.account_id WHERE j.skill_id=?1 AND j.enabled=1 AND a.removed_at IS NULL ORDER BY a.handle")?;
-            st.query_map(params![sk.id], |r| r.get(0))?.collect::<Result<_, _>>()?
+            st.query_map(params![sk.id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
         };
         let (runs, ok): (i64, i64) = c.query_row(
             "SELECT count(*), coalesce(sum(status='done'),0) FROM run WHERE skill_id=?1 AND status IN ('done','failed') AND ended_at >= ?2",
@@ -145,7 +194,11 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         out.push(SkillCard {
-            title: if sk.title.is_empty() { crate::view::skill_title(&sk.id).to_string() } else { sk.title.clone() },
+            title: if sk.title.is_empty() {
+                crate::view::skill_title(&sk.id).to_string()
+            } else {
+                sk.title.clone()
+            },
             app: sk.app.clone(),
             version: sk.version,
             about: about(&text),
@@ -169,7 +222,9 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
             let p = e.path();
             if p.is_dir() {
                 // `.removed` and friends: out of use.
-                if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                if p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                {
                     continue;
                 }
                 v.extend(walk(&p));
@@ -196,11 +251,21 @@ pub struct Deleted {
 /// kept aside (see [`crate::teach::remove`]). The task card it was saved from keeps saying it was
 /// saved, now with 已删除 (see [`crate::phone_task::PhoneTask::skill_removed`]).
 pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
-    anyhow::ensure!(id.starts_with("mine."), "只有自己存的、示范的流程能删，自带的不行");
+    anyhow::ensure!(
+        id.starts_with("mine."),
+        "只有自己存的、示范的流程能删，自带的不行"
+    );
     // A skill that is not there (deleted already, a wrong id): nothing changes.
-    anyhow::ensure!(crate::teach::user_skill_path(id).is_some_and(|p| p.is_file()), "没有这个流程：{id}");
+    anyhow::ensure!(
+        crate::teach::user_skill_path(id).is_some_and(|p| p.is_file()),
+        "没有这个流程：{id}"
+    );
     let c = store.conn();
-    let running: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE skill_id=?1 AND status='running')", params![id], |r| r.get(0))?;
+    let running: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM run WHERE skill_id=?1 AND status='running')",
+        params![id],
+        |r| r.get(0),
+    )?;
     anyhow::ensure!(!running, "它正在手机上跑，等这次跑完再删");
     let now = crate::runlog::now_ms();
     let runs = c.execute(
@@ -215,12 +280,33 @@ pub fn delete_skill(store: &Store, id: &str) -> Result<Deleted> {
 
 /// 交代一件事: hand a skill to an account. Creates (or updates) the account's job for it.
 /// `schedule` empty = the skill's default; `params` e.g. warm-up topics.
-pub fn assign(store: &Store, account_id: &str, skill_id: &str, schedule: &str, trust: Option<Trust>, params_json: Value) -> Result<String> {
+pub fn assign(
+    store: &Store,
+    account_id: &str,
+    skill_id: &str,
+    schedule: &str,
+    trust: Option<Trust>,
+    params_json: Value,
+) -> Result<String> {
     let (def_sched, def_trust) = defaults(skill_id);
-    let schedule = if schedule.trim().is_empty() { def_sched } else { schedule.trim() };
-    let id = ensure_job(store, account_id, skill_id, schedule, default_priority(skill_id), trust.unwrap_or(def_trust))?;
+    let schedule = if schedule.trim().is_empty() {
+        def_sched
+    } else {
+        schedule.trim()
+    };
+    let id = ensure_job(
+        store,
+        account_id,
+        skill_id,
+        schedule,
+        default_priority(skill_id),
+        trust.unwrap_or(def_trust),
+    )?;
     if !params_json.is_null() {
-        store.conn().execute("UPDATE job SET params=?2 WHERE id=?1", params![id, params_json.to_string()])?;
+        store.conn().execute(
+            "UPDATE job SET params=?2 WHERE id=?1",
+            params![id, params_json.to_string()],
+        )?;
     }
     Ok(id)
 }
@@ -232,7 +318,11 @@ pub fn add_cloud_phone(store: &Store, code: &str, region: &str, name: &str) -> R
     let code = code.trim();
     anyhow::ensure!(!code.is_empty() && code.len() <= 64, "需要云机编号");
     let id = format!("vmaos:{code}");
-    let tz = if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" };
+    let tz = if region == "cn" {
+        "Asia/Shanghai"
+    } else {
+        "America/Los_Angeles"
+    };
     if crate::manage::revive_phone(store, &id, name, region)? {
         return Ok(id);
     }
@@ -245,12 +335,26 @@ pub fn add_cloud_phone(store: &Store, code: &str, region: &str, name: &str) -> R
 }
 
 /// Register a phone (adb serial / address) without an account yet.
-pub fn add_phone(store: &Store, serial: &str, region: &str, name: &str, model: Option<&str>) -> Result<()> {
+pub fn add_phone(
+    store: &Store,
+    serial: &str,
+    region: &str,
+    name: &str,
+    model: Option<&str>,
+) -> Result<()> {
     anyhow::ensure!(region == "cn" || region == "gl", "区域只能是国内或海外");
     let serial = serial.trim();
     anyhow::ensure!(!serial.is_empty(), "需要选一部手机");
-    let name = if name.trim().is_empty() { model.unwrap_or(serial) } else { name.trim() };
-    let tz = if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" };
+    let name = if name.trim().is_empty() {
+        model.unwrap_or(serial)
+    } else {
+        name.trim()
+    };
+    let tz = if region == "cn" {
+        "Asia/Shanghai"
+    } else {
+        "America/Los_Angeles"
+    };
     if crate::manage::revive_phone(store, serial, name, region)? {
         return Ok(());
     }
@@ -267,7 +371,11 @@ mod tests {
     use super::*;
 
     fn mem() -> Store {
-        let dir = std::env::temp_dir().join(format!("loop-spaces-{}-{}", std::process::id(), rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!(
+            "loop-spaces-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         Store::open(&dir.join("t.db")).unwrap()
     }
@@ -276,8 +384,14 @@ mod tests {
     fn spaces_default_and_toggle() {
         let s = mem();
         assert_eq!(installed(&s).unwrap(), vec!["ops"]);
-        assert!(set_installed(&s, "trade", true).is_err(), "not available yet");
-        assert_eq!(set_installed(&s, "ops", false).unwrap(), Vec::<String>::new());
+        assert!(
+            set_installed(&s, "trade", true).is_err(),
+            "not available yet"
+        );
+        assert_eq!(
+            set_installed(&s, "ops", false).unwrap(),
+            Vec::<String>::new()
+        );
         assert_eq!(set_installed(&s, "ops", true).unwrap(), vec!["ops"]);
     }
 
@@ -287,16 +401,41 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         let cards = skills(&s, &dir, "ops").unwrap();
         let ids: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
-        for want in ["xhs.morning_check", "xhs.read_stats", "xhs.reply_comments", "xhs.publish", "xhs.warmup"] {
+        for want in [
+            "xhs.morning_check",
+            "xhs.read_stats",
+            "xhs.reply_comments",
+            "xhs.publish",
+            "xhs.warmup",
+        ] {
             assert!(ids.contains(&want), "{want} missing from {ids:?}");
         }
         assert!(cards.iter().all(|c| !c.about.is_empty()));
 
         add_phone(&s, "dev:1", "cn", "运营机", None).unwrap();
-        assert!(add_phone(&s, "dev:1", "cn", "", None).is_err(), "added twice");
+        assert!(
+            add_phone(&s, "dev:1", "cn", "", None).is_err(),
+            "added twice"
+        );
         let acc = s.add_phone_account("dev:1", "cn", "@树语").unwrap();
-        let job = assign(&s, &acc, "xhs.warmup", "", None, serde_json::json!({"topics": ["城市散步"]})).unwrap();
-        let again = assign(&s, &acc, "xhs.warmup", "every 3h", Some(Trust::Auto), Value::Null).unwrap();
+        let job = assign(
+            &s,
+            &acc,
+            "xhs.warmup",
+            "",
+            None,
+            serde_json::json!({"topics": ["城市散步"]}),
+        )
+        .unwrap();
+        let again = assign(
+            &s,
+            &acc,
+            "xhs.warmup",
+            "every 3h",
+            Some(Trust::Auto),
+            Value::Null,
+        )
+        .unwrap();
         assert_eq!(job, again, "same job updated, not duplicated");
         let jobs = crate::view::jobs(&s, &acc).unwrap();
         assert_eq!(jobs.len(), 1);
@@ -342,7 +481,8 @@ pub fn live(store: &Store) -> Result<Vec<LiveView>> {
     let c = store.conn();
     let hot: Vec<(String, String, String, String)> = {
         let mut st = c.prepare("SELECT id, handle, phone_id, status_note FROM account WHERE status='hot' AND removed_at IS NULL ORDER BY handle")?;
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?
     };
     drop(c);
     let mut out = vec![];
@@ -355,10 +495,16 @@ pub fn live(store: &Store) -> Result<Vec<LiveView>> {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let since = post.as_ref().map(|p| p.1).unwrap_or(crate::runlog::now_ms() - 86_400_000);
+        let since = post
+            .as_ref()
+            .map(|p| p.1)
+            .unwrap_or(crate::runlog::now_ms() - 86_400_000);
         let snaps: Vec<(i64, String)> = {
-            let mut st = c.prepare("SELECT at, posts FROM snapshot WHERE account_id=?1 AND at >= ?2 ORDER BY at")?;
-            st.query_map(params![id, since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+            let mut st = c.prepare(
+                "SELECT at, posts FROM snapshot WHERE account_id=?1 AND at >= ?2 ORDER BY at",
+            )?;
+            st.query_map(params![id, since], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
         };
         let comments: Vec<LiveComment> = {
             let mut st = c.prepare(
@@ -366,7 +512,8 @@ pub fn live(store: &Store) -> Result<Vec<LiveView>> {
                  WHERE account_id=?1 AND kind='reply' AND created_at >= ?2 ORDER BY created_at DESC LIMIT 40",
             )?;
             st.query_map(params![id, since], |r| {
-                let ctx: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null);
+                let ctx: Value =
+                    serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null);
                 Ok(LiveComment {
                     draft_id: r.get(0)?,
                     user: ctx["comment"]["user"].as_str().unwrap_or("").to_string(),
@@ -383,15 +530,36 @@ pub fn live(store: &Store) -> Result<Vec<LiveView>> {
         let mut series = vec![];
         let mut median = None;
         for (at, posts) in snaps {
-            let posts: Vec<crate::stats::PostStat> = serde_json::from_str(&posts).unwrap_or_default();
+            let posts: Vec<crate::stats::PostStat> =
+                serde_json::from_str(&posts).unwrap_or_default();
             if let Some(t) = &title {
-                if let Some(e) = posts.iter().find(|p| p.title.trim() == t.trim()).and_then(|p| p.engagement()) {
+                if let Some(e) = posts
+                    .iter()
+                    .find(|p| p.title.trim() == t.trim())
+                    .and_then(|p| p.engagement())
+                {
                     series.push((at, e));
                 }
-                median = crate::stats::median(posts.iter().filter(|p| p.title.trim() != t.trim()).filter_map(|p| p.engagement()).collect());
+                median = crate::stats::median(
+                    posts
+                        .iter()
+                        .filter(|p| p.title.trim() != t.trim())
+                        .filter_map(|p| p.engagement())
+                        .collect(),
+                );
             }
         }
-        out.push(LiveView { account_id: id, handle, phone_id, note, title, published_at: post.map(|p| p.1), series, median, comments });
+        out.push(LiveView {
+            account_id: id,
+            handle,
+            phone_id,
+            note,
+            title,
+            published_at: post.map(|p| p.1),
+            series,
+            median,
+            comments,
+        });
     }
     Ok(out)
 }
@@ -422,24 +590,39 @@ pub struct PostRow {
 pub fn posts(store: &Store) -> Result<Vec<PostRow>> {
     let accounts: Vec<(String, String)> = {
         let c = store.conn();
-        let mut st = c.prepare("SELECT id, handle FROM account WHERE removed_at IS NULL ORDER BY handle")?;
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+        let mut st =
+            c.prepare("SELECT id, handle FROM account WHERE removed_at IS NULL ORDER BY handle")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
     };
     let mut out = vec![];
     for (id, handle) in accounts {
         let two: Vec<(i64, String)> = {
             let c = store.conn();
-            let mut st = c.prepare("SELECT at, posts FROM snapshot WHERE account_id=?1 ORDER BY at DESC LIMIT 2")?;
-            st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+            let mut st = c.prepare(
+                "SELECT at, posts FROM snapshot WHERE account_id=?1 ORDER BY at DESC LIMIT 2",
+            )?;
+            st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
         };
-        let Some((at, cur)) = two.first() else { continue };
+        let Some((at, cur)) = two.first() else {
+            continue;
+        };
         let cur: Vec<crate::stats::PostStat> = serde_json::from_str(cur).unwrap_or_default();
-        let prev: Vec<crate::stats::PostStat> = two.get(1).and_then(|p| serde_json::from_str(&p.1).ok()).unwrap_or_default();
+        let prev: Vec<crate::stats::PostStat> = two
+            .get(1)
+            .and_then(|p| serde_json::from_str(&p.1).ok())
+            .unwrap_or_default();
         let vs = crate::stats::vs_usual(&cur);
         let published = crate::publish::list(store, Some(&id))?;
         for (i, p) in cur.iter().enumerate() {
-            let pub_ = published.iter().find(|c| c.status == "published" && c.title.trim() == p.title.trim());
-            let before = prev.iter().find(|q| q.title.trim() == p.title.trim()).and_then(|q| q.engagement());
+            let pub_ = published
+                .iter()
+                .find(|c| c.status == "published" && c.title.trim() == p.title.trim());
+            let before = prev
+                .iter()
+                .find(|q| q.title.trim() == p.title.trim())
+                .and_then(|q| q.engagement());
             out.push(PostRow {
                 account_id: id.clone(),
                 handle: handle.clone(),
@@ -448,7 +631,9 @@ pub fn posts(store: &Store) -> Result<Vec<PostRow>> {
                 comments: p.comments,
                 saves: p.saves,
                 save_ratio: match (p.saves, p.likes) {
-                    (Some(s), Some(l)) if l > 0 => Some((s as f64 / l as f64 * 100.0).round() / 100.0),
+                    (Some(s), Some(l)) if l > 0 => {
+                        Some((s as f64 / l as f64 * 100.0).round() / 100.0)
+                    }
                     _ => None,
                 },
                 vs_usual: vs.get(i).and_then(|v| v.ratio),
@@ -488,7 +673,14 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
              WHERE coalesce(c.published_at, c.planned_at) BETWEEN ?1 AND ?2 AND a.removed_at IS NULL",
         )?;
         st.query_map(params![from, to], |r| {
-            Ok(CalItem { account_id: r.get(0)?, at: r.get(1)?, kind: "publish".into(), title: r.get(2)?, status: r.get(3)?, phone_id: r.get(4)? })
+            Ok(CalItem {
+                account_id: r.get(0)?,
+                at: r.get(1)?,
+                kind: "publish".into(),
+                title: r.get(2)?,
+                status: r.get(3)?,
+                phone_id: r.get(4)?,
+            })
         })?
         .collect::<Result<_, _>>()?
     };
@@ -521,25 +713,46 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
              WHERE j.enabled=1 AND a.removed_at IS NULL AND j.skill_id NOT LIKE '%publish'",
         )?;
         let rows: Vec<(String, Option<i64>, String, String, String, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
             .collect::<Result<_, _>>()?;
         let start = from.max(crate::runlog::now_ms());
         let mut v = Vec::new();
         for (account_id, next_at, skill, phone_id, sched, tz) in rows {
-            let Ok(schedule) = crate::schedule::Schedule::parse(&sched) else { continue };
+            let Ok(schedule) = crate::schedule::Schedule::parse(&sched) else {
+                continue;
+            };
             let tz = crate::schedule::tz_offset_min(&tz);
             // First occurrence: the job's own next_at if it is inside the window, else the next one after `start`.
             let mut at = match next_at {
                 Some(t) if t >= start => Some(t),
                 _ => schedule.next_after(start, tz, 0.0),
             };
-            let (kind, title) = (skill.rsplit('.').next().unwrap_or("").to_string(), crate::view::skill_title(&skill).to_string());
+            let (kind, title) = (
+                skill.rsplit('.').next().unwrap_or("").to_string(),
+                crate::view::skill_title(&skill).to_string(),
+            );
             let mut n = 0;
             while let Some(t) = at {
                 if t > to || n >= 100 {
                     break;
                 }
-                v.push(CalItem { account_id: account_id.clone(), at: t, kind: kind.clone(), title: title.clone(), status: "planned".into(), phone_id: phone_id.clone() });
+                v.push(CalItem {
+                    account_id: account_id.clone(),
+                    at: t,
+                    kind: kind.clone(),
+                    title: title.clone(),
+                    status: "planned".into(),
+                    phone_id: phone_id.clone(),
+                });
                 n += 1;
                 at = schedule.next_after(t, tz, 0.0);
             }
@@ -558,7 +771,13 @@ mod delete_tests {
 
     fn user_dir() {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| crate::teach::set_user_dir(std::env::temp_dir().join(format!("loop-spaces-{}-{}", std::process::id(), rand::random::<u32>()))));
+        ONCE.call_once(|| {
+            crate::teach::set_user_dir(std::env::temp_dir().join(format!(
+                "loop-spaces-{}-{}",
+                std::process::id(),
+                rand::random::<u32>()
+            )))
+        });
     }
 
     fn save(id: &str, title: &str) {
@@ -583,14 +802,25 @@ mod delete_tests {
         user_dir();
         let s = store();
         save("mine.tdelone", "抖音搜视频");
-        assert_eq!(crate::view::skill_title("mine.tdelone"), "抖音搜视频", "not the id");
+        assert_eq!(
+            crate::view::skill_title("mine.tdelone"),
+            "抖音搜视频",
+            "not the id"
+        );
         assert_eq!(crate::view::skill_title("mine.tnever"), "我存的流程");
         assert_eq!(crate::view::skill_title("xhs.warmup"), "养号");
 
         // A 日常 for an account, a run waiting, a finished run, and the card it was saved from.
         assign(&s, "a1", "mine.tdelone", "", None, json!({})).unwrap();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let msg = crate::chat::add_message(&s, &thread, "loop", "办完了", &json!({ "kind": "errand", "errandId": "e1", "stage": "done", "done": true })).unwrap();
+        let msg = crate::chat::add_message(
+            &s,
+            &thread,
+            "loop",
+            "办完了",
+            &json!({ "kind": "errand", "errandId": "e1", "stage": "done", "done": true }),
+        )
+        .unwrap();
         s.conn()
             .execute_batch(&format!(
                 "INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at) VALUES ('r1', 'a1', 'B', 'mine.tdelone', 1, 5, 'queued', 1);
@@ -600,22 +830,57 @@ mod delete_tests {
             .unwrap();
 
         let dir = std::env::temp_dir();
-        let listed = |s: &Store| skills(s, &dir, "ops").unwrap().into_iter().any(|k| k.id == "mine.tdelone");
+        let listed = |s: &Store| {
+            skills(s, &dir, "ops")
+                .unwrap()
+                .into_iter()
+                .any(|k| k.id == "mine.tdelone")
+        };
         assert!(listed(&s));
         let d = delete_skill(&s, "mine.tdelone").unwrap();
         assert_eq!(d, Deleted { jobs: 1, runs: 1 });
         assert!(!listed(&s), "gone from every list");
-        let st = |id: &str| -> String { s.conn().query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0)).unwrap() };
-        assert_eq!((st("r1"), st("r2")), ("cancelled".into(), "done".into()), "waiting cancelled, history kept");
-        let jobs: i64 = s.conn().query_row("SELECT count(*) FROM job WHERE skill_id='mine.tdelone'", [], |r| r.get(0)).unwrap();
+        let st = |id: &str| -> String {
+            s.conn()
+                .query_row("SELECT status FROM run WHERE id=?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            (st("r1"), st("r2")),
+            ("cancelled".into(), "done".into()),
+            "waiting cancelled, history kept"
+        );
+        let jobs: i64 = s
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM job WHERE skill_id='mine.tdelone'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(jobs, 0);
         // The runs it left still call it by name.
         assert_eq!(crate::view::skill_title("mine.tdelone"), "抖音搜视频");
-        assert!(crate::teach::all_titles().iter().any(|(id, t, removed)| id == "mine.tdelone" && t == "抖音搜视频" && *removed));
+        assert!(
+            crate::teach::all_titles()
+                .iter()
+                .any(|(id, t, removed)| id == "mine.tdelone" && t == "抖音搜视频" && *removed)
+        );
         // The card it came from still says it was saved, now as deleted (and may be saved again).
         let e = crate::phone_task::get(&s, "e1").unwrap();
-        assert_eq!((e.skill_id.as_deref(), e.skill_title.as_deref(), e.skill_removed), (Some("mine.tdelone"), Some("抖音搜视频"), true));
-        let m = crate::chat::messages(&s, &thread).unwrap().into_iter().next().unwrap();
+        assert_eq!(
+            (
+                e.skill_id.as_deref(),
+                e.skill_title.as_deref(),
+                e.skill_removed
+            ),
+            (Some("mine.tdelone"), Some("抖音搜视频"), true)
+        );
+        let m = crate::chat::messages(&s, &thread)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(m.action["done"], json!(true), "the card is not reset");
         // Gone is gone.
         assert!(delete_skill(&s, "mine.tdelone").is_err());
@@ -625,11 +890,26 @@ mod delete_tests {
     fn the_bundled_skills_cannot_be_deleted_and_a_running_one_is_left_alone() {
         user_dir();
         let s = store();
-        assert!(delete_skill(&s, "xhs.warmup").unwrap_err().to_string().contains("自带的不行"));
+        assert!(
+            delete_skill(&s, "xhs.warmup")
+                .unwrap_err()
+                .to_string()
+                .contains("自带的不行")
+        );
         save("mine.tdeltwo", "读数据 B");
         s.conn().execute_batch("INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status) VALUES ('r1', 'a1', 'B', 'mine.tdeltwo', 1, 5, 'running');").unwrap();
-        assert!(delete_skill(&s, "mine.tdeltwo").unwrap_err().to_string().contains("正在手机上跑"));
-        assert!(crate::teach::user_skill_path("mine.tdeltwo").unwrap().is_file(), "nothing was touched");
+        assert!(
+            delete_skill(&s, "mine.tdeltwo")
+                .unwrap_err()
+                .to_string()
+                .contains("正在手机上跑")
+        );
+        assert!(
+            crate::teach::user_skill_path("mine.tdeltwo")
+                .unwrap()
+                .is_file(),
+            "nothing was touched"
+        );
     }
 
     #[test]
@@ -638,11 +918,21 @@ mod delete_tests {
         assign(&s, "a1", "xhs.warmup", "at 10:00,12:00", None, json!({})).unwrap();
         let from = crate::runlog::now_ms();
         let items = calendar(&s, from).unwrap();
-        let planned: Vec<&CalItem> = items.iter().filter(|i| i.status == "planned" && i.kind == "warmup").collect();
+        let planned: Vec<&CalItem> = items
+            .iter()
+            .filter(|i| i.status == "planned" && i.kind == "warmup")
+            .collect();
         // Two a day for 7 days: 13 to 14, depending on where in the day it is now.
         assert!((13..=14).contains(&planned.len()), "got {}", planned.len());
-        let days: std::collections::BTreeSet<i64> = planned.iter().map(|i| (i.at + 8 * 3_600_000).div_euclid(86_400_000)).collect();
-        assert!(days.len() >= 7, "spread over the week, got {} days", days.len());
+        let days: std::collections::BTreeSet<i64> = planned
+            .iter()
+            .map(|i| (i.at + 8 * 3_600_000).div_euclid(86_400_000))
+            .collect();
+        assert!(
+            days.len() >= 7,
+            "spread over the week, got {} days",
+            days.len()
+        );
         assert!(planned.windows(2).all(|w| w[0].at <= w[1].at));
     }
 }

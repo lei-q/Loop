@@ -8,7 +8,8 @@ async fn main() -> anyhow::Result<()> {
     let mut a = std::env::args().skip(1);
     let serial = a.next().expect("serial");
     let secs: u64 = a.next().and_then(|s| s.parse().ok()).unwrap_or(150);
-    let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server");
+    let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src-tauri/resources/scrcpy-server");
     let mgr = SessionManager::new(jar);
     {
         let mut o = mgr.options.lock().unwrap();
@@ -37,10 +38,17 @@ async fn main() -> anyhow::Result<()> {
                 _ = tokio::time::sleep(Duration::from_millis(200)) => {}
             }
             if win.elapsed() >= Duration::from_secs(5) {
-                println!("{:>4}s packets {n} keyframes {keys}", t0.elapsed().as_secs());
-                n = 0; keys = 0; win = Instant::now();
+                println!(
+                    "{:>4}s packets {n} keyframes {keys}",
+                    t0.elapsed().as_secs()
+                );
+                n = 0;
+                keys = 0;
+                win = Instant::now();
             }
-            if t0.elapsed() >= Duration::from_secs(secs) { break; }
+            if t0.elapsed() >= Duration::from_secs(secs) {
+                break;
+            }
         }
     }
     mgr.stop_all();

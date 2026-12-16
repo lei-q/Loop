@@ -19,30 +19,83 @@ pub use session::TaskSession;
 
 /// Buttons that change something for good. Same list as the model side (`agent/src/errand.ts`).
 pub const COMMIT_WORDS: &[&str] = &[
-    "发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买", "立即购买",
-    "确认支付", "退出登录", "注销", "举报", "拉黑", "投诉", "分享", "转发", "提交", "确定删除",
-    "提交订单", "立即支付", "去支付", "确认下单",
+    "发送",
+    "发布",
+    "发表",
+    "发笔记",
+    "关注",
+    "回关",
+    "点赞",
+    "赞",
+    "收藏",
+    "评论",
+    "删除",
+    "支付",
+    "付款",
+    "购买",
+    "立即购买",
+    "确认支付",
+    "退出登录",
+    "注销",
+    "举报",
+    "拉黑",
+    "投诉",
+    "分享",
+    "转发",
+    "提交",
+    "确定删除",
+    "提交订单",
+    "立即支付",
+    "去支付",
+    "确认下单",
 ];
 
 /// 无障碍描述常带「按钮」、标点、计数或状态。只匹配动作标签，不能把「关注我们的理由」当作按钮。
 pub fn commit_buttons() -> Vec<(String, Selector)> {
-    let mut buttons: Vec<_> = COMMIT_WORDS.iter().map(|&word| {
-        let prefix = match word {
-            "关注" => r"(?:[+＋]\s*|未|点击|加|立即)?",
-            "点赞" | "收藏" => r"(?:未|点击)?",
-            _ => "",
-        };
-        let pattern = format!(r"^\s*{prefix}{}(?:按钮|按鈕|图标)?(?:[\s,，、:：。]|$)", regex::escape(word));
-        (word.to_owned(), Selector { label_regex: Some(pattern), ..Default::default() })
-    }).collect();
+    let mut buttons: Vec<_> = COMMIT_WORDS
+        .iter()
+        .map(|&word| {
+            let prefix = match word {
+                "关注" => r"(?:[+＋]\s*|未|点击|加|立即)?",
+                "点赞" | "收藏" => r"(?:未|点击)?",
+                _ => "",
+            };
+            let pattern = format!(
+                r"^\s*{prefix}{}(?:按钮|按鈕|图标)?(?:[\s,，、:：。]|$)",
+                regex::escape(word)
+            );
+            (
+                word.to_owned(),
+                Selector {
+                    label_regex: Some(pattern),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     // 不能用一次「关注」的许可反向取消关注，也不能因状态变化把第二次点按当成普通导航。
     // 点赞/收藏同理：「已点赞」再点一下就是取消，必须单独拦。
     for (kind, pattern) in [
-        ("取消关注", r"^\s*(?:已关注|取消关注|互相关注|已互关)(?:按钮)?(?:[\s,，、:：。]|$)"),
-        ("取消点赞", r"^\s*(?:已点赞|已赞|取消点赞)(?:按钮)?(?:[\s,，、:：。]|$)"),
-        ("取消收藏", r"^\s*(?:已收藏|取消收藏)(?:按钮)?(?:[\s,，、:：。]|$)"),
+        (
+            "取消关注",
+            r"^\s*(?:已关注|取消关注|互相关注|已互关)(?:按钮)?(?:[\s,，、:：。]|$)",
+        ),
+        (
+            "取消点赞",
+            r"^\s*(?:已点赞|已赞|取消点赞)(?:按钮)?(?:[\s,，、:：。]|$)",
+        ),
+        (
+            "取消收藏",
+            r"^\s*(?:已收藏|取消收藏)(?:按钮)?(?:[\s,，、:：。]|$)",
+        ),
     ] {
-        buttons.push((kind.into(), Selector { label_regex: Some(pattern.into()), ..Default::default() }));
+        buttons.push((
+            kind.into(),
+            Selector {
+                label_regex: Some(pattern.into()),
+                ..Default::default()
+            },
+        ));
     }
     buttons
 }
@@ -103,11 +156,18 @@ impl PhoneTask {
 const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
-    let j = |i: usize| -> rusqlite::Result<Value> { Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)) };
+    let j = |i: usize| -> rusqlite::Result<Value> {
+        Ok(r.get::<_, Option<String>>(i)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null))
+    };
     let id: String = r.get(0)?;
     let skill_id: Option<String> = r.get(16)?;
     // Only when it can tell (the user's skill folder is known): a file that is no longer there.
-    let skill_removed = skill_id.as_deref().and_then(crate::teach::user_skill_path).is_some_and(|p| !p.is_file());
+    let skill_removed = skill_id
+        .as_deref()
+        .and_then(crate::teach::user_skill_path)
+        .is_some_and(|p| !p.is_file());
     Ok(PhoneTask {
         saving: is_saving(&id),
         skill_removed,
@@ -140,7 +200,8 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
 // ---- 存成流程 in progress ----
 
 fn saving_now() -> &'static Mutex<std::collections::HashSet<String>> {
-    static S: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    static S: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
     S.get_or_init(Default::default)
 }
 
@@ -166,11 +227,22 @@ pub fn begin_saving(id: &str) -> Result<Saving> {
 }
 
 /// A new errand from a task card. `allow` is kept to [`COMMIT_WORDS`].
-pub fn create(store: &Store, thread_id: &str, message_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String]) -> Result<String> {
+pub fn create(
+    store: &Store,
+    thread_id: &str,
+    message_id: &str,
+    phone_id: &str,
+    goal: &str,
+    app: Option<&str>,
+    allow: &[String],
+) -> Result<String> {
     if goal.trim().is_empty() {
         bail!("要做的事是空的");
     }
-    let allow: Vec<&String> = allow.iter().filter(|w| COMMIT_WORDS.contains(&w.as_str())).collect();
+    let allow: Vec<&String> = allow
+        .iter()
+        .filter(|w| COMMIT_WORDS.contains(&w.as_str()))
+        .collect();
     let id = new_id("err");
     store.conn().execute(
         "INSERT INTO errand(id, thread_id, message_id, phone_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -182,23 +254,47 @@ pub fn create(store: &Store, thread_id: &str, message_id: &str, phone_id: &str, 
 /// A new errand the 对话 started (`phone_task`). It has no card message yet: the reply that
 /// shows it is stored after the turn ([`attach_message`]), and only then does the task start.
 #[allow(clippy::too_many_arguments)]
-pub fn create_from_chat(store: &Store, thread_id: &str, phone_id: &str, goal: &str, app: Option<&str>, allow: &[String], brief: &str, explore: bool) -> Result<String> {
+pub fn create_from_chat(
+    store: &Store,
+    thread_id: &str,
+    phone_id: &str,
+    goal: &str,
+    app: Option<&str>,
+    allow: &[String],
+    brief: &str,
+    explore: bool,
+) -> Result<String> {
     // Exploring only reads: whatever the 对话 allowed is not carried over.
     let allow: &[String] = if explore { &[] } else { allow };
     let id = create(store, thread_id, "", phone_id, goal, app, allow)?;
-    store.conn().execute("UPDATE errand SET origin='chat', brief=?2, mode=?3 WHERE id=?1", params![id, Some(brief.trim()).filter(|b| !b.is_empty()), if explore { "explore" } else { "do" }])?;
+    store.conn().execute(
+        "UPDATE errand SET origin='chat', brief=?2, mode=?3 WHERE id=?1",
+        params![
+            id,
+            Some(brief.trim()).filter(|b| !b.is_empty()),
+            if explore { "explore" } else { "do" }
+        ],
+    )?;
     Ok(id)
 }
 
 /// The message that shows an errand the 对话 started.
 pub fn attach_message(store: &Store, id: &str, message_id: &str) -> Result<()> {
-    store.conn().execute("UPDATE errand SET message_id=?2 WHERE id=?1", params![id, message_id])?;
+    store.conn().execute(
+        "UPDATE errand SET message_id=?2 WHERE id=?1",
+        params![id, message_id],
+    )?;
     Ok(())
 }
 
 /// Whether a task with this very goal already failed since the user last spoke in the thread:
 /// the 对话 may not start the same thing again (it would only fail the same way).
-pub fn failed_since_user_spoke(store: &Store, thread_id: &str, goal: &str, research: bool) -> Result<bool> {
+pub fn failed_since_user_spoke(
+    store: &Store,
+    thread_id: &str,
+    goal: &str,
+    research: bool,
+) -> Result<bool> {
     // A task told to read up on the web first is another way of doing it: only an earlier failure of that kind stops it.
     let n: i64 = store.conn().query_row(
         "SELECT count(*) FROM errand WHERE thread_id=?1 AND goal=?2 AND status='failed'
@@ -213,7 +309,11 @@ pub fn failed_since_user_spoke(store: &Store, thread_id: &str, goal: &str, resea
 pub fn get(store: &Store, id: &str) -> Result<PhoneTask> {
     store
         .conn()
-        .query_row(&format!("SELECT {COLS} FROM errand WHERE id=?1"), params![id], from_row)
+        .query_row(
+            &format!("SELECT {COLS} FROM errand WHERE id=?1"),
+            params![id],
+            from_row,
+        )
         .optional()?
         .ok_or_else(|| anyhow!("没有这件事（{id}）"))
 }
@@ -221,7 +321,9 @@ pub fn get(store: &Store, id: &str) -> Result<PhoneTask> {
 /// The errands of a thread, oldest first.
 pub fn in_thread(store: &Store, thread_id: &str) -> Result<Vec<PhoneTask>> {
     let c = store.conn();
-    let mut st = c.prepare(&format!("SELECT {COLS} FROM errand WHERE thread_id=?1 ORDER BY created_at, rowid"))?;
+    let mut st = c.prepare(&format!(
+        "SELECT {COLS} FROM errand WHERE thread_id=?1 ORDER BY created_at, rowid"
+    ))?;
     let rows = st.query_map(params![thread_id], from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -230,12 +332,23 @@ pub fn in_thread(store: &Store, thread_id: &str) -> Result<Vec<PhoneTask>> {
 /// the user to deal with a screen (then「好了」says it is done). The user's next message in the
 /// thread goes to it.
 pub fn asking_in(store: &Store, thread_id: &str) -> Result<Option<PhoneTask>> {
-    Ok(in_thread(store, thread_id)?.into_iter().rev().find(|e| e.status == "asking" || e.status == "need_you"))
+    Ok(in_thread(store, thread_id)?
+        .into_iter()
+        .rev()
+        .find(|e| e.status == "asking" || e.status == "need_you"))
 }
 
 /// 引擎跑完一次任务后把步骤、终态与结果写回。卡片、续做和统计读的是同一份记录，
 /// 与 errand 自己的循环共用状态机，不另造一套。
-pub fn record_engine_run(store: &Store, id: &str, steps: &[String], status: &str, result: Option<String>, error: Option<String>, cost_cny: f64) -> Result<()> {
+pub fn record_engine_run(
+    store: &Store,
+    id: &str,
+    steps: &[String],
+    status: &str,
+    result: Option<String>,
+    error: Option<String>,
+    cost_cny: f64,
+) -> Result<()> {
     let mut e = get(store, id)?;
     e.steps = steps.to_vec();
     e.status = status.to_owned();
@@ -308,7 +421,9 @@ pub fn is_active(id: &str) -> bool {
 /// Hand the user's answer to the errand that is waiting for it. False when it is not running
 /// (it let the phone go after waiting too long): then use [`resume_answer`] and start it again.
 pub fn answer(id: &str, text: &str) -> bool {
-    let Some(c) = active().lock().unwrap().get(id).cloned() else { return false };
+    let Some(c) = active().lock().unwrap().get(id).cloned() else {
+        return false;
+    };
     *c.answer.lock().unwrap() = Some(text.to_string());
     c.notify.notify_waiters();
     true
@@ -316,7 +431,9 @@ pub fn answer(id: &str, text: &str) -> bool {
 
 /// Store the answer for an errand that is not running, so it picks it up when started again.
 pub fn resume_answer(store: &Store, id: &str, text: &str) -> Result<()> {
-    store.conn().execute("UPDATE errand SET answer=?2 WHERE id=?1", params![id, text])?;
+    store
+        .conn()
+        .execute("UPDATE errand SET answer=?2 WHERE id=?1", params![id, text])?;
     Ok(())
 }
 
@@ -347,7 +464,13 @@ pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
     e.question = None;
     e.ended_at = Some(now_ms());
     save(store, &e)?;
-    say(store, &e, &format!("没开始做：{reason}"), "failed", json!({}))?;
+    say(
+        store,
+        &e,
+        &format!("没开始做：{reason}"),
+        "failed",
+        json!({}),
+    )?;
     Ok(())
 }
 
@@ -378,7 +501,8 @@ pub const EXPLORE_STEPS: u32 = 30;
 pub const RESEARCH_MARK: &str = "【先查教程】";
 /// Say something in the errand's thread. `stage`: what the message is about, for its buttons.
 fn say(store: &Store, e: &PhoneTask, text: &str, stage: &str, extra: Value) -> Result<String> {
-    let mut action = json!({ "kind": "errand", "errandId": e.id, "stage": stage, "phoneId": e.phone_id });
+    let mut action =
+        json!({ "kind": "errand", "errandId": e.id, "stage": stage, "phoneId": e.phone_id });
     if let (Value::Object(a), Value::Object(x)) = (&mut action, extra) {
         a.extend(x);
     }
@@ -387,7 +511,10 @@ fn say(store: &Store, e: &PhoneTask, text: &str, stage: &str, extra: Value) -> R
 
 fn close_asks(store: &Store, e: &PhoneTask) -> Result<()> {
     if let Some(ask) = e.question.as_ref().and_then(|q| q["askId"].as_str()) {
-        store.conn().execute("UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1 AND status='open'", params![ask, now_ms()])?;
+        store.conn().execute(
+            "UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1 AND status='open'",
+            params![ask, now_ms()],
+        )?;
     }
     Ok(())
 }
@@ -406,7 +533,11 @@ fn app_name(package: &str) -> &str {
 }
 
 fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
 }
 
 /// Characters of what Loop knows about the user that a task is handed at most (what does not fit is counted, and the task is told).
@@ -424,7 +555,12 @@ pub fn prefs_for(goal: &str, prefs: &[crate::memory::Mem], now: i64) -> (Vec<Str
     prefs_within(goal, prefs, PREFS_BUDGET, now)
 }
 
-pub(crate) fn prefs_within(goal: &str, prefs: &[crate::memory::Mem], budget: usize, now: i64) -> (Vec<String>, usize) {
+pub(crate) fn prefs_within(
+    goal: &str,
+    prefs: &[crate::memory::Mem],
+    budget: usize,
+    now: i64,
+) -> (Vec<String>, usize) {
     let mut chosen = vec![true; prefs.len()];
     if prefs.iter().map(pref_cost).sum::<usize>() > budget {
         chosen.fill(false);
@@ -437,7 +573,12 @@ pub(crate) fn prefs_within(goal: &str, prefs: &[crate::memory::Mem], budget: usi
             }
         }
     }
-    let out: Vec<String> = prefs.iter().zip(&chosen).filter(|(_, c)| **c).map(|(m, _)| String::from(m.text.trim())).collect();
+    let out: Vec<String> = prefs
+        .iter()
+        .zip(&chosen)
+        .filter(|(_, c)| **c)
+        .map(|(m, _)| String::from(m.text.trim()))
+        .collect();
     let left_out = prefs.len() - out.len();
     (out, left_out)
 }
@@ -451,7 +592,14 @@ const TRACES_BUDGET: usize = 600;
 /// `use_skill`. Everything in it is fixed when the task starts, so the model's context does not change from
 /// step to step (the provider's prompt cache keeps it). `prefs` is what [`prefs_for`] gave, `left_out` how many it did not.
 /// `traces` are how tasks like this one were done before and worked (`trace::similar`), as an example only.
-pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills: &[(String, String, String)], flows: &[(String, String, String)], traces: &[crate::trace::Trace]) -> String {
+pub fn compose_brief(
+    background: &str,
+    prefs: &[String],
+    left_out: usize,
+    skills: &[(String, String, String)],
+    flows: &[(String, String, String)],
+    traces: &[crate::trace::Trace],
+) -> String {
     let mut out: Vec<String> = vec![];
     let background = clip(background.trim(), 1500);
     if !background.is_empty() {
@@ -466,18 +614,39 @@ pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills
     }
     if !skills.is_empty() {
         out.push("可以先读的技能（用 use_skill，参数是 id；和这件事无关的别读）：".into());
-        out.extend(skills.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
+        out.extend(
+            skills
+                .iter()
+                .take(20)
+                .map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))),
+        );
     }
     if !flows.is_empty() {
         out.push("可以参考的流程（在手机上办成过的做法；用 use_skill 读它的步骤，参数是 id；元素按文字找，别照抄坐标；和这件事无关的别读）：".into());
-        out.extend(flows.iter().take(20).map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))));
+        out.extend(
+            flows
+                .iter()
+                .take(20)
+                .map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))),
+        );
     }
     if !traces.is_empty() {
-        out.push("以前办成过的类似的事（只供参考：界面可能变了，里面的具体内容属于那一次，别照搬）：".into());
+        out.push(
+            "以前办成过的类似的事（只供参考：界面可能变了，里面的具体内容属于那一次，别照搬）："
+                .into(),
+        );
         let mut left = TRACES_BUDGET;
         for t in traces {
             let apps: Vec<&str> = t.apps.iter().map(|a| app_name(a)).collect();
-            let line = clip(&format!("- 「{}」（{}）：{}", t.goal, apps.join("、"), t.steps.join(" → ")), 300);
+            let line = clip(
+                &format!(
+                    "- 「{}」（{}）：{}",
+                    t.goal,
+                    apps.join("、"),
+                    t.steps.join(" → ")
+                ),
+                300,
+            );
             let n = line.chars().count();
             if n > left {
                 break;
@@ -494,7 +663,13 @@ pub fn compose_brief(background: &str, prefs: &[String], left_out: usize, skills
 pub fn last_seen(e: &PhoneTask) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for h in e.history.iter().rev() {
-        let Some(s) = h["screenSummary"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let Some(s) = h["screenSummary"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
         let s = clip(s, 100);
         if out.last() != Some(&s) {
             out.push(s);
@@ -516,7 +691,10 @@ pub(crate) fn clip_goal(goal: &str) -> String {
 const WEB_TOOLS: [&str; 2] = ["web_search", "fetch_page"];
 
 fn is_web_call(h: &Value) -> bool {
-    h["action"]["kind"] == "mcp_call" && h["action"]["tool"].as_str().is_some_and(|t| WEB_TOOLS.contains(&t))
+    h["action"]["kind"] == "mcp_call"
+        && h["action"]["tool"]
+            .as_str()
+            .is_some_and(|t| WEB_TOOLS.contains(&t))
 }
 
 // ---- 存成流程 ----
@@ -525,17 +703,26 @@ fn is_web_call(h: &Value) -> bool {
 fn main_app(e: &PhoneTask) -> Option<String> {
     let mut n: HashMap<String, usize> = HashMap::new();
     for h in &e.history {
-        if let Some(p) = h["package"].as_str().filter(|p| !crate::teach::is_launcher(p)) {
+        if let Some(p) = h["package"]
+            .as_str()
+            .filter(|p| !crate::teach::is_launcher(p))
+        {
             *n.entry(p.to_string()).or_default() += 1;
         }
     }
-    n.into_iter().max_by_key(|(_, c)| *c).map(|(p, _)| p).or_else(|| e.app.clone())
+    n.into_iter()
+        .max_by_key(|(_, c)| *c)
+        .map(|(p, _)| p)
+        .or_else(|| e.app.clone())
 }
 
 /// Give a drafted skill its real id and title, and a first comment line saying what it does
 /// (the skill list shows it).
 pub(crate) fn finish_yaml(yaml: &str, id: &str, title: &str, goal: &str) -> String {
-    let mut out = vec![format!("# {}（在对话里交代、Loop 自己做成后存下的）", clip(goal.lines().next().unwrap_or_default(), 60))];
+    let mut out = vec![format!(
+        "# {}（在对话里交代、Loop 自己做成后存下的）",
+        clip(goal.lines().next().unwrap_or_default(), 60)
+    )];
     let mut has_id = false;
     for line in yaml.lines() {
         if line.starts_with('#') && out.len() == 1 && !has_id {
@@ -575,8 +762,13 @@ pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) 
         bail!("已经存成流程了（{s}）");
     }
     // A skill replays screen steps; an external tool's call can't be replayed from one.
-    if e.history.iter().any(|h| h["action"]["kind"] == "mcp_call" && !is_web_call(h)) {
-        bail!("这次用到了外部工具（MCP），流程里没法重放它们，存不了流程。想定期做的话，把用到外部工具的那部分去掉再交代一次");
+    if e.history
+        .iter()
+        .any(|h| h["action"]["kind"] == "mcp_call" && !is_web_call(h))
+    {
+        bail!(
+            "这次用到了外部工具（MCP），流程里没法重放它们，存不了流程。想定期做的话，把用到外部工具的那部分去掉再交代一次"
+        );
     }
     let app = main_app(&e).ok_or_else(|| anyhow!("不知道这件事是在哪个 App 里做的"))?;
     let skill_id = format!("mine.{}", crate::teach::new_name());
@@ -594,17 +786,40 @@ pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) 
             Ok(r) => r,
             Err(err) => {
                 log::warn!("errand skill draft {attempt}: {err:#}");
-                let kept = previous.as_ref().map(|(y, _)| y.clone()).unwrap_or_default();
+                let kept = previous
+                    .as_ref()
+                    .map(|(y, _)| y.clone())
+                    .unwrap_or_default();
                 previous = Some((kept, format!("上一次没写出来：{err:#}")));
                 continue;
             }
         };
         if let Some(model) = r["model"].as_str() {
             let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
-            record_call(store, None, e.run_id.as_deref(), None, "errand_skill", model, usage.as_ref(), r["costCny"].as_f64().unwrap_or(0.0), t0.elapsed().as_millis() as u64)?;
+            record_call(
+                store,
+                None,
+                e.run_id.as_deref(),
+                None,
+                "errand_skill",
+                model,
+                usage.as_ref(),
+                r["costCny"].as_f64().unwrap_or(0.0),
+                t0.elapsed().as_millis() as u64,
+            )?;
         }
-        let title = r["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| clip(&e.goal, 10));
-        let yaml = finish_yaml(r["yaml"].as_str().unwrap_or_default(), &skill_id, &title, &e.goal);
+        let title = r["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| clip(&e.goal, 10));
+        let yaml = finish_yaml(
+            r["yaml"].as_str().unwrap_or_default(),
+            &skill_id,
+            &title,
+            &e.goal,
+        );
         let skill = match Skill::parse(&yaml) {
             Ok(s) => s,
             Err(err) => {
@@ -624,7 +839,10 @@ pub async fn draft_skill<A: Agent + ?Sized>(store: &Store, agent: &A, id: &str) 
         save(store, &e)?;
         return Ok(skill);
     }
-    bail!("写了 {DRAFTS} 稿都不合格，先不存。最后一次：{}", previous.map(|(_, e)| clip(&e, 200)).unwrap_or_default())
+    bail!(
+        "写了 {DRAFTS} 稿都不合格，先不存。最后一次：{}",
+        previous.map(|(_, e)| clip(&e, 200)).unwrap_or_default()
+    )
 }
 
 /// A drafted skill's params make sense: each is used in the steps as `{name}`, can be tried
@@ -637,10 +855,16 @@ pub(crate) fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(),
     for p in &skill.params {
         let used = format!("{{{}}}", p.name);
         if !steps.contains(&used) {
-            why.push(format!("参数 {} 在步骤里没用到：要用的地方写 {used}，用不到就删掉这个参数", p.name));
+            why.push(format!(
+                "参数 {} 在步骤里没用到：要用的地方写 {used}，用不到就删掉这个参数",
+                p.name
+            ));
         }
         if p.example.is_none() && p.default.is_none() {
-            why.push(format!("参数 {} 没写 example：写上这次的值，试跑要用", p.name));
+            why.push(format!(
+                "参数 {} 没写 example：写上这次的值，试跑要用",
+                p.name
+            ));
         }
         if let Some(x) = p.example.as_deref().filter(|x| x.chars().count() >= 2) {
             let bare = steps.replace(&used, "");
@@ -649,5 +873,9 @@ pub(crate) fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(),
             }
         }
     }
-    if why.is_empty() { Ok(()) } else { Err(why.join("；")) }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("；"))
+    }
 }

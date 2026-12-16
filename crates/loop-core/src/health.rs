@@ -44,7 +44,8 @@ pub fn report(store: &Store, days: f64) -> Result<Report> {
     let c = store.conn();
     let ids: Vec<String> = {
         let mut st = c.prepare("SELECT DISTINCT skill_id FROM run WHERE coalesce(started_at, planned_at) >= ?1 AND skill_id != 'explore' ORDER BY skill_id")?;
-        st.query_map(params![since], |r| r.get(0))?.collect::<Result<_, _>>()?
+        st.query_map(params![since], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
     };
     let mut skills = vec![];
     for id in ids {
@@ -63,7 +64,9 @@ pub fn report(store: &Store, days: f64) -> Result<Report> {
         let mut st = c.prepare(
             "SELECT substr(coalesce(error,''), 1, 60) e, count(*) n FROM run WHERE skill_id=?1 AND started_at >= ?2 AND status='failed' GROUP BY e ORDER BY n DESC LIMIT 3",
         )?;
-        let top_errors = st.query_map(params![id, since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let top_errors = st
+            .query_map(params![id, since], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         let judged = done + failed;
         skills.push(SkillHealth {
             skill_id: id,
@@ -83,29 +86,78 @@ pub fn report(store: &Store, days: f64) -> Result<Report> {
     let failed: i64 = skills.iter().map(|s| s.failed).sum();
     let steps: i64 = skills.iter().map(|s| s.steps).sum();
     let vision: i64 = skills.iter().map(|s| s.vision_steps).sum();
-    let cost: f64 = c.query_row("SELECT coalesce(sum(cost_cny), 0) FROM ledger WHERE at >= ?1", params![since], |r| r.get(0))?;
-    let accounts: i64 = c.query_row("SELECT count(*) FROM account WHERE removed_at IS NULL", [], |r| r.get(0))?;
-    let asks: i64 = c.query_row("SELECT count(*) FROM ask WHERE created_at >= ?1", params![since], |r| r.get(0))?;
+    let cost: f64 = c.query_row(
+        "SELECT coalesce(sum(cost_cny), 0) FROM ledger WHERE at >= ?1",
+        params![since],
+        |r| r.get(0),
+    )?;
+    let accounts: i64 = c.query_row(
+        "SELECT count(*) FROM account WHERE removed_at IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    let asks: i64 = c.query_row(
+        "SELECT count(*) FROM ask WHERE created_at >= ?1",
+        params![since],
+        |r| r.get(0),
+    )?;
     let success = (done + failed > 0).then(|| done as f64 / (done + failed) as f64);
     let vshare = (steps > 0).then(|| vision as f64 / steps as f64);
     let per = (accounts > 0 && days > 0.0).then(|| cost / accounts as f64 / days);
     let verdict = vec![
-        ("技能成功率 ≥ 95%".to_string(), success.is_some_and(|s| s >= 0.95)),
-        ("看屏幕 < 15% 的步骤".to_string(), vshare.is_none_or(|v| v < 0.15)),
-        ("每号每天模型费 ≤ ¥0.8".to_string(), per.is_none_or(|p| p <= 0.8)),
+        (
+            "技能成功率 ≥ 95%".to_string(),
+            success.is_some_and(|s| s >= 0.95),
+        ),
+        (
+            "看屏幕 < 15% 的步骤".to_string(),
+            vshare.is_none_or(|v| v < 0.15),
+        ),
+        (
+            "每号每天模型费 ≤ ¥0.8".to_string(),
+            per.is_none_or(|p| p <= 0.8),
+        ),
     ];
-    Ok(Report { since, days, skills, success_rate: success, vision_share: vshare, cost_cny: cost, accounts, cost_per_account_day: per, asks, verdict })
+    Ok(Report {
+        since,
+        days,
+        skills,
+        success_rate: success,
+        vision_share: vshare,
+        cost_cny: cost,
+        accounts,
+        cost_per_account_day: per,
+        asks,
+        verdict,
+    })
 }
 
 pub fn to_text(r: &Report) -> String {
-    let pct = |v: Option<f64>| v.map(|x| format!("{:.1}%", x * 100.0)).unwrap_or_else(|| "—".into());
-    let mut out = format!("近 {:.1} 天 · {} 个号 · 需要你 {} 次\n", r.days, r.accounts, r.asks);
-    out += &format!("{:<20} {:>5} {:>5} {:>5} {:>5} {:>8} {:>8} {:>7}\n", "技能", "次数", "成功", "失败", "等你", "成功率", "看屏幕", "平均秒");
+    let pct = |v: Option<f64>| {
+        v.map(|x| format!("{:.1}%", x * 100.0))
+            .unwrap_or_else(|| "—".into())
+    };
+    let mut out = format!(
+        "近 {:.1} 天 · {} 个号 · 需要你 {} 次\n",
+        r.days, r.accounts, r.asks
+    );
+    out += &format!(
+        "{:<20} {:>5} {:>5} {:>5} {:>5} {:>8} {:>8} {:>7}\n",
+        "技能", "次数", "成功", "失败", "等你", "成功率", "看屏幕", "平均秒"
+    );
     for s in &r.skills {
         out += &format!(
             "{:<20} {:>5} {:>5} {:>5} {:>5} {:>8} {:>8} {:>7}\n",
-            s.skill_id, s.runs, s.done, s.failed, s.waiting, pct(s.success_rate), pct(s.vision_share),
-            s.avg_seconds.map(|a| format!("{a:.0}")).unwrap_or_else(|| "—".into())
+            s.skill_id,
+            s.runs,
+            s.done,
+            s.failed,
+            s.waiting,
+            pct(s.success_rate),
+            pct(s.vision_share),
+            s.avg_seconds
+                .map(|a| format!("{a:.0}"))
+                .unwrap_or_else(|| "—".into())
         );
         for (e, n) in &s.top_errors {
             out += &format!("    失败 ×{n}: {e}\n");
@@ -116,7 +168,9 @@ pub fn to_text(r: &Report) -> String {
         pct(r.success_rate),
         pct(r.vision_share),
         r.cost_cny,
-        r.cost_per_account_day.map(|p| format!("¥{p:.3}")).unwrap_or_else(|| "—".into())
+        r.cost_per_account_day
+            .map(|p| format!("¥{p:.3}"))
+            .unwrap_or_else(|| "—".into())
     );
     for (k, ok) in &r.verdict {
         out += &format!("{} {k}\n", if *ok { "✅" } else { "❌" });
@@ -153,7 +207,11 @@ mod tests {
         assert_eq!(rs.avg_seconds.map(|a| a.round()), Some(23.0)); // (60 + 30 + 0 + 0) / 4
         assert_eq!(rs.top_errors[0].0, "找不到 粉丝");
         assert!((r.cost_per_account_day.unwrap() - 0.3).abs() < 1e-9);
-        assert_eq!(r.verdict.iter().filter(|(_, ok)| *ok).count(), 1, "only cost passes");
+        assert_eq!(
+            r.verdict.iter().filter(|(_, ok)| *ok).count(),
+            1,
+            "only cost passes"
+        );
         assert!(to_text(&r).contains("❌ 技能成功率"));
     }
 }

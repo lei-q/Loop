@@ -51,7 +51,10 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 /// Whether reads go through the reader first. `LOOP_UI_READER=0` switches it off (and so does `set_enabled(false)`):
 /// the way back to plain `uiautomator dump` if some phone does not like it.
 pub fn enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed) && std::env::var("LOOP_UI_READER").map(|v| v != "0").unwrap_or(true)
+    ENABLED.load(Ordering::Relaxed)
+        && std::env::var("LOOP_UI_READER")
+            .map(|v| v != "0")
+            .unwrap_or(true)
 }
 
 pub fn set_enabled(on: bool) {
@@ -75,7 +78,12 @@ pub async fn stop(serial: &str) {
 static READERS: LazyLock<Mutex<HashMap<String, Arc<Slot>>>> = LazyLock::new(Default::default);
 
 fn slot(serial: &str) -> Arc<Slot> {
-    READERS.lock().unwrap().entry(serial.to_string()).or_insert_with(|| Slot::new(IDLE)).clone()
+    READERS
+        .lock()
+        .unwrap()
+        .entry(serial.to_string())
+        .or_insert_with(|| Slot::new(IDLE))
+        .clone()
 }
 
 /// Where the program is on the phone: the name carries what the jar is, so another version never gets mixed up with it.
@@ -84,19 +92,34 @@ fn device_path() -> String {
 }
 
 fn fnv(b: &[u8]) -> u32 {
-    b.iter().fold(0x811c_9dc5u32, |h, &x| (h ^ x as u32).wrapping_mul(0x0100_0193))
+    b.iter().fold(0x811c_9dc5u32, |h, &x| {
+        (h ^ x as u32).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// Push the jar and start the program on `serial`.
 async fn start(serial: &str) -> Result<Client> {
     let local = std::env::temp_dir().join(format!("loop-reader-{:08x}.jar", fnv(JAR)));
-    if std::fs::metadata(&local).map(|m| m.len() as usize != JAR.len()).unwrap_or(true) {
+    if std::fs::metadata(&local)
+        .map(|m| m.len() as usize != JAR.len())
+        .unwrap_or(true)
+    {
         std::fs::write(&local, JAR).context("write the reader jar")?;
     }
     let path = device_path();
-    adb::run_serial(serial, &["push", &local.to_string_lossy(), &path]).await.context("push the reader")?;
+    adb::run_serial(serial, &["push", &local.to_string_lossy(), &path])
+        .await
+        .context("push the reader")?;
     let mut cmd = adb::adb_cmd();
-    cmd.args(["-s", serial, "shell", &format!("CLASSPATH={path}"), "app_process", "/", CLASS]);
+    cmd.args([
+        "-s",
+        serial,
+        "shell",
+        &format!("CLASSPATH={path}"),
+        "app_process",
+        "/",
+        CLASS,
+    ]);
     Client::start(cmd, START_TIMEOUT, READ_TIMEOUT).await
 }
 
@@ -119,34 +142,68 @@ enum StartError {
 
 impl Client {
     /// Spawn `cmd` (the program, however it is reached) and wait for it to say it is connected.
-    async fn start(mut cmd: Command, start_timeout: Duration, read_timeout: Duration) -> Result<Client> {
-        Self::start_typed(&mut cmd, start_timeout, read_timeout).await.map_err(|e| match e {
-            StartError::Refused(m) => anyhow!("the phone refused the screen reader: {m}"),
-            StartError::Other(e) => e,
-        })
+    async fn start(
+        mut cmd: Command,
+        start_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<Client> {
+        Self::start_typed(&mut cmd, start_timeout, read_timeout)
+            .await
+            .map_err(|e| match e {
+                StartError::Refused(m) => anyhow!("the phone refused the screen reader: {m}"),
+                StartError::Other(e) => e,
+            })
     }
 
-    async fn start_typed(cmd: &mut Command, start_timeout: Duration, read_timeout: Duration) -> std::result::Result<Client, StartError> {
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| StartError::Other(anyhow!(e).context("start the screen reader")))?;
-        let stdin = child.stdin.take().ok_or_else(|| StartError::Other(anyhow!("no stdin")))?;
-        let stdout = child.stdout.take().ok_or_else(|| StartError::Other(anyhow!("no stdout")))?;
-        let mut client = Client { child, stdin, stdout: BufReader::new(stdout), read_timeout };
+    async fn start_typed(
+        cmd: &mut Command,
+        start_timeout: Duration,
+        read_timeout: Duration,
+    ) -> std::result::Result<Client, StartError> {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| StartError::Other(anyhow!(e).context("start the screen reader")))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| StartError::Other(anyhow!("no stdin")))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| StartError::Other(anyhow!("no stdout")))?;
+        let mut client = Client {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            read_timeout,
+        };
         let hello = tokio::time::timeout(start_timeout, client.line()).await;
         match hello {
             Err(_) => {
                 client.kill().await;
-                Err(StartError::Other(anyhow!("the screen reader did not start in {} s", start_timeout.as_secs())))
+                Err(StartError::Other(anyhow!(
+                    "the screen reader did not start in {} s",
+                    start_timeout.as_secs()
+                )))
             }
             Ok(Err(e)) => {
                 client.kill().await;
-                Err(StartError::Other(e.context("the screen reader did not start")))
+                Err(StartError::Other(
+                    e.context("the screen reader did not start"),
+                ))
             }
             Ok(Ok(l)) => {
                 if let Some(v) = l.strip_prefix("READY ") {
                     if v.trim().parse::<u32>().ok() != Some(VERSION) {
                         client.kill().await;
-                        return Err(StartError::Other(anyhow!("the screen reader on the phone speaks version {}, this is {VERSION}", v.trim())));
+                        return Err(StartError::Other(anyhow!(
+                            "the screen reader on the phone speaks version {}, this is {VERSION}",
+                            v.trim()
+                        )));
                     }
                     Ok(client)
                 } else if let Some(m) = l.strip_prefix("ERR connect:") {
@@ -164,7 +221,11 @@ impl Client {
     async fn line(&mut self) -> Result<String> {
         for _ in 0..MAX_NOISE {
             let mut l = String::new();
-            let n = self.stdout.read_line(&mut l).await.context("read from the screen reader")?;
+            let n = self
+                .stdout
+                .read_line(&mut l)
+                .await
+                .context("read from the screen reader")?;
             if n == 0 {
                 bail!("the screen reader ended");
             }
@@ -178,32 +239,50 @@ impl Client {
     /// One read.
     async fn dump(&mut self) -> Result<String> {
         let t = self.read_timeout;
-        tokio::time::timeout(t, self.dump_inner()).await.map_err(|_| anyhow!("the screen reader did not answer in {} s", t.as_secs()))?
+        tokio::time::timeout(t, self.dump_inner())
+            .await
+            .map_err(|_| anyhow!("the screen reader did not answer in {} s", t.as_secs()))?
     }
 
     async fn dump_inner(&mut self) -> Result<String> {
-        self.stdin.write_all(b"dump\n").await.context("ask the screen reader")?;
+        self.stdin
+            .write_all(b"dump\n")
+            .await
+            .context("ask the screen reader")?;
         self.stdin.flush().await.context("ask the screen reader")?;
         let head = self.line().await?;
         if let Some(m) = head.strip_prefix("ERR ") {
             bail!("the screen reader: {m}");
         }
-        let n: usize = head.strip_prefix("OK ").and_then(|n| n.trim().parse().ok()).ok_or_else(|| anyhow!("the screen reader said: {head}"))?;
+        let n: usize = head
+            .strip_prefix("OK ")
+            .and_then(|n| n.trim().parse().ok())
+            .ok_or_else(|| anyhow!("the screen reader said: {head}"))?;
         if n > MAX_XML {
             bail!("the screen reader sent {n} bytes");
         }
         let mut body = vec![0u8; n];
-        self.stdout.read_exact(&mut body).await.context("read the screen")?;
+        self.stdout
+            .read_exact(&mut body)
+            .await
+            .context("read the screen")?;
         let mut nl = [0u8; 1];
-        self.stdout.read_exact(&mut nl).await.context("read the screen")?;
-        String::from_utf8(body).map_err(|_| anyhow!("the screen reader sent text that is not UTF-8"))
+        self.stdout
+            .read_exact(&mut nl)
+            .await
+            .context("read the screen")?;
+        String::from_utf8(body)
+            .map_err(|_| anyhow!("the screen reader sent text that is not UTF-8"))
     }
 
     /// Ask it to stop, give it a moment, then make sure.
     async fn stop(mut self) {
         let _ = self.stdin.write_all(b"quit\n").await;
         let _ = self.stdin.flush().await;
-        if tokio::time::timeout(Duration::from_millis(1500), self.child.wait()).await.is_err() {
+        if tokio::time::timeout(Duration::from_millis(1500), self.child.wait())
+            .await
+            .is_err()
+        {
             self.kill().await;
         }
     }
@@ -237,7 +316,14 @@ struct Live {
 
 impl Slot {
     fn new(idle: Duration) -> Arc<Slot> {
-        Arc::new(Slot { state: Default::default(), idle, avoid: Mutex::new(None), refused_for: REFUSED_FOR, failed_for: FAILED_FOR, generation: AtomicU64::new(0) })
+        Arc::new(Slot {
+            state: Default::default(),
+            idle,
+            avoid: Mutex::new(None),
+            refused_for: REFUSED_FOR,
+            failed_for: FAILED_FOR,
+            generation: AtomicU64::new(0),
+        })
     }
 
     /// One read, starting the program with `start` when none is running. Whatever goes wrong, the program is gone
@@ -258,13 +344,21 @@ impl Slot {
                 Ok(client) => {
                     *self.avoid.lock().unwrap() = None;
                     let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-                    st.live = Some(Live { client, last_used: Instant::now(), generation });
+                    st.live = Some(Live {
+                        client,
+                        last_used: Instant::now(),
+                        generation,
+                    });
                     self.reap(generation);
                 }
                 Err(e) => {
                     // A phone that said no stays left alone for long; a start that broke some other way, briefly.
                     let long = format!("{e:#}").starts_with("the phone refused");
-                    let for_ = if long { self.refused_for } else { self.failed_for };
+                    let for_ = if long {
+                        self.refused_for
+                    } else {
+                        self.failed_for
+                    };
                     *self.avoid.lock().unwrap() = Some((Instant::now() + for_, format!("{e:#}")));
                     return Err(e);
                 }
@@ -350,7 +444,11 @@ esac; done"#;
     async fn reads_what_the_program_answers_and_skips_lines_that_are_not_its_own() {
         let mut c = good().await.unwrap();
         assert_eq!(c.dump().await.unwrap(), "<h n=\"1\"/>");
-        assert_eq!(c.dump().await.unwrap(), "<h n=\"2\"/>", "the same program answers again");
+        assert_eq!(
+            c.dump().await.unwrap(),
+            "<h n=\"2\"/>",
+            "the same program answers again"
+        );
         c.stop().await;
     }
 
@@ -361,7 +459,13 @@ esac; done"#;
         let script = r#"echo "LRD READY 1"; read l; head -c 150000 /dev/zero | tr '\0' 'a' > /tmp/loop-reader-test-body.txt
 printf '\n界面\n' >> /tmp/loop-reader-test-body.txt; head -c 150000 /dev/zero | tr '\0' 'b' >> /tmp/loop-reader-test-body.txt
 n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp/loop-reader-test-body.txt; printf '\n'; read q"#;
-        let mut c = Client::start(fake(script), Duration::from_secs(5), Duration::from_secs(10)).await.unwrap();
+        let mut c = Client::start(
+            fake(script),
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
         let xml = c.dump().await.unwrap();
         let _ = std::fs::remove_file("/tmp/loop-reader-test-body.txt");
         assert_eq!(xml.len(), 300_000 + "\n界面\n".len(), "{}", xml.len());
@@ -371,8 +475,11 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     #[cfg(unix)]
     #[tokio::test]
     async fn an_error_from_the_program_is_an_error_here_with_its_words() {
-        let script = r#"echo "LRD READY 1"; while read l; do echo "LRD ERR dump: no active window"; done"#;
-        let mut c = Client::start(fake(script), Duration::from_secs(5), Duration::from_secs(5)).await.unwrap();
+        let script =
+            r#"echo "LRD READY 1"; while read l; do echo "LRD ERR dump: no active window"; done"#;
+        let mut c = Client::start(fake(script), Duration::from_secs(5), Duration::from_secs(5))
+            .await
+            .unwrap();
         let e = c.dump().await.unwrap_err().to_string();
         assert!(e.contains("no active window"), "{e}");
     }
@@ -381,12 +488,26 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     #[tokio::test]
     async fn a_program_that_dies_or_goes_silent_is_an_error_and_never_a_hang() {
         let dies = r#"echo "LRD READY 1"; read l; exit 3"#;
-        let mut c = Client::start(fake(dies), Duration::from_secs(5), Duration::from_secs(5)).await.unwrap();
+        let mut c = Client::start(fake(dies), Duration::from_secs(5), Duration::from_secs(5))
+            .await
+            .unwrap();
         assert!(c.dump().await.unwrap_err().to_string().contains("ended"));
         let silent = r#"echo "LRD READY 1"; read l; sleep 30"#;
-        let mut c = Client::start(fake(silent), Duration::from_secs(5), Duration::from_millis(300)).await.unwrap();
+        let mut c = Client::start(
+            fake(silent),
+            Duration::from_secs(5),
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap();
         let t = Instant::now();
-        assert!(c.dump().await.unwrap_err().to_string().contains("did not answer"));
+        assert!(
+            c.dump()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("did not answer")
+        );
         assert!(t.elapsed() < Duration::from_secs(3));
     }
 
@@ -394,17 +515,47 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     #[tokio::test]
     async fn a_phone_that_says_no_is_told_apart_from_a_program_that_never_started() {
         let refuses = r#"echo "LRD ERR connect: IllegalStateException: UiAutomationService already registered!"; exit 2"#;
-        let e = Client::start(fake(refuses), Duration::from_secs(5), Duration::from_secs(5)).await.err().unwrap().to_string();
-        assert!(e.starts_with("the phone refused") && e.contains("already registered"), "{e}");
+        let e = Client::start(
+            fake(refuses),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            e.starts_with("the phone refused") && e.contains("already registered"),
+            "{e}"
+        );
         let never = r#"sleep 30"#;
         let t = Instant::now();
-        let e = Client::start(fake(never), Duration::from_millis(300), Duration::from_secs(5)).await.err().unwrap().to_string();
-        assert!(e.contains("did not start") && t.elapsed() < Duration::from_secs(3), "{e}");
+        let e = Client::start(
+            fake(never),
+            Duration::from_millis(300),
+            Duration::from_secs(5),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            e.contains("did not start") && t.elapsed() < Duration::from_secs(3),
+            "{e}"
+        );
         let old = r#"echo "LRD READY 7"; sleep 30"#;
-        let e = Client::start(fake(old), Duration::from_secs(5), Duration::from_secs(5)).await.err().unwrap().to_string();
+        let e = Client::start(fake(old), Duration::from_secs(5), Duration::from_secs(5))
+            .await
+            .err()
+            .unwrap()
+            .to_string();
         assert!(e.contains("version 7"), "{e}");
         let missing = Command::new("/definitely/not/a/program");
-        assert!(Client::start(missing, Duration::from_secs(1), Duration::from_secs(1)).await.is_err());
+        assert!(
+            Client::start(missing, Duration::from_secs(1), Duration::from_secs(1))
+                .await
+                .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -414,16 +565,41 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         let starts = Arc::new(AtomicUsize::new(0));
         let flaky = r#"echo "LRD READY 1"; read l; echo "LRD ERR dump: no active window"; while read l; do :; done"#;
         let s = starts.clone();
-        let e = slot.dump(|| async move { s.fetch_add(1, Ordering::Relaxed); Client::start(fake(flaky), Duration::from_secs(5), Duration::from_secs(5)).await }).await.unwrap_err();
+        let e = slot
+            .dump(|| async move {
+                s.fetch_add(1, Ordering::Relaxed);
+                Client::start(fake(flaky), Duration::from_secs(5), Duration::from_secs(5)).await
+            })
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("no active window"));
-        assert!(!slot.running().await, "the program is stopped before the caller is told");
+        assert!(
+            !slot.running().await,
+            "the program is stopped before the caller is told"
+        );
         // The next read starts a fresh one.
         let s = starts.clone();
-        assert_eq!(slot.dump(|| async move { s.fetch_add(1, Ordering::Relaxed); good().await }).await.unwrap(), "<h n=\"1\"/>");
+        assert_eq!(
+            slot.dump(|| async move {
+                s.fetch_add(1, Ordering::Relaxed);
+                good().await
+            })
+            .await
+            .unwrap(),
+            "<h n=\"1\"/>"
+        );
         assert_eq!(starts.load(Ordering::Relaxed), 2);
         // And a running one is reused, not started again.
         let s = starts.clone();
-        assert_eq!(slot.dump(|| async move { s.fetch_add(1, Ordering::Relaxed); good().await }).await.unwrap(), "<h n=\"2\"/>");
+        assert_eq!(
+            slot.dump(|| async move {
+                s.fetch_add(1, Ordering::Relaxed);
+                good().await
+            })
+            .await
+            .unwrap(),
+            "<h n=\"2\"/>"
+        );
         assert_eq!(starts.load(Ordering::Relaxed), 2);
         slot.shutdown().await;
         assert!(!slot.running().await);
@@ -432,23 +608,66 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     #[cfg(unix)]
     #[tokio::test]
     async fn a_phone_that_refuses_is_left_alone_a_while_and_one_that_just_failed_for_less() {
-        let slot = Arc::new(Slot { state: Default::default(), idle: Duration::from_secs(60), avoid: Mutex::new(None), refused_for: Duration::from_millis(400), failed_for: Duration::from_millis(100), generation: AtomicU64::new(0) });
+        let slot = Arc::new(Slot {
+            state: Default::default(),
+            idle: Duration::from_secs(60),
+            avoid: Mutex::new(None),
+            refused_for: Duration::from_millis(400),
+            failed_for: Duration::from_millis(100),
+            generation: AtomicU64::new(0),
+        });
         let starts = Arc::new(AtomicUsize::new(0));
         let refuses = r#"echo "LRD ERR connect: already registered"; exit 2"#;
         for _ in 0..3 {
             let s = starts.clone();
-            let e = slot.dump(|| async move { s.fetch_add(1, Ordering::Relaxed); Client::start(fake(refuses), Duration::from_secs(5), Duration::from_secs(5)).await }).await.unwrap_err();
+            let e = slot
+                .dump(|| async move {
+                    s.fetch_add(1, Ordering::Relaxed);
+                    Client::start(
+                        fake(refuses),
+                        Duration::from_secs(5),
+                        Duration::from_secs(5),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_err();
             assert!(e.to_string().contains("refused"), "{e}");
         }
-        assert_eq!(starts.load(Ordering::Relaxed), 1, "asked once; the other two did not even start it");
+        assert_eq!(
+            starts.load(Ordering::Relaxed),
+            1,
+            "asked once; the other two did not even start it"
+        );
         tokio::time::sleep(Duration::from_millis(450)).await;
         let s = starts.clone();
-        let _ = slot.dump(|| async move { s.fetch_add(1, Ordering::Relaxed); Client::start(fake(refuses), Duration::from_secs(5), Duration::from_secs(5)).await }).await;
-        assert_eq!(starts.load(Ordering::Relaxed), 2, "after the wait it is tried again");
+        let _ = slot
+            .dump(|| async move {
+                s.fetch_add(1, Ordering::Relaxed);
+                Client::start(
+                    fake(refuses),
+                    Duration::from_secs(5),
+                    Duration::from_secs(5),
+                )
+                .await
+            })
+            .await;
+        assert_eq!(
+            starts.load(Ordering::Relaxed),
+            2,
+            "after the wait it is tried again"
+        );
         // A phone that came round: the wait ends with the first good start.
         tokio::time::sleep(Duration::from_millis(450)).await;
         let s = starts.clone();
-        assert!(slot.dump(|| async move { s.fetch_add(1, Ordering::Relaxed); good().await }).await.is_ok());
+        assert!(
+            slot.dump(|| async move {
+                s.fetch_add(1, Ordering::Relaxed);
+                good().await
+            })
+            .await
+            .is_ok()
+        );
         slot.shutdown().await;
     }
 
@@ -471,7 +690,10 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     fn the_jar_in_the_app_is_a_real_one_and_its_place_on_the_phone_names_it() {
         assert!(JAR.starts_with(b"PK"), "a zip");
         assert!(JAR.len() > 1000 && JAR.len() < 100_000);
-        assert!(device_path().starts_with("/data/local/tmp/loop-reader-") && device_path().ends_with(".jar"));
+        assert!(
+            device_path().starts_with("/data/local/tmp/loop-reader-")
+                && device_path().ends_with(".jar")
+        );
         // A different jar is a different place.
         assert_ne!(fnv(JAR), fnv(b"another build"));
     }

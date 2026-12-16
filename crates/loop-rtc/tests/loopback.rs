@@ -5,6 +5,7 @@
 use anyhow::Result;
 use bytes::BytesMut;
 use loop_rtc::{IceConfig, Input, MayControl, RtcHost, Screen};
+use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,9 +13,10 @@ use tokio::sync::{broadcast, mpsc, watch};
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
-    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceGatheringState, RTCSessionDescription, Registry, register_default_interceptors,
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+    RTCConfigurationBuilder, RTCIceGatheringState, RTCSessionDescription, Registry,
+    register_default_interceptors,
 };
-use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use webrtc::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use webrtc::runtime::default_runtime;
 
@@ -49,7 +51,13 @@ struct FakeScreen {
 impl FakeScreen {
     fn new(capacity: usize) -> Arc<FakeScreen> {
         let (tx, _) = broadcast::channel(capacity);
-        Arc::new(FakeScreen { tx, snapshot: Mutex::new(vec![config(), frame(true, 3000)]), inputs: Mutex::default(), keyframes: AtomicUsize::new(0), gone: AtomicBool::new(false) })
+        Arc::new(FakeScreen {
+            tx,
+            snapshot: Mutex::new(vec![config(), frame(true, 3000)]),
+            inputs: Mutex::default(),
+            keyframes: AtomicUsize::new(0),
+            gone: AtomicBool::new(false),
+        })
     }
 }
 
@@ -117,28 +125,57 @@ async fn viewer() -> Viewer {
         .with_configuration(RTCConfigurationBuilder::new().build())
         .with_media_engine(media)
         .with_interceptor_registry(registry)
-        .with_handler(Arc::new(ViewerHandler { gathered, rtp: rtp_tx }))
+        .with_handler(Arc::new(ViewerHandler {
+            gathered,
+            rtp: rtp_tx,
+        }))
         .with_runtime(default_runtime().unwrap())
         .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
         .build()
         .await
         .unwrap();
-    pc.add_transceiver_from_kind(RtpCodecKind::Video, Some(RTCRtpTransceiverInit { direction: RTCRtpTransceiverDirection::Recvonly, ..Default::default() })).await.unwrap();
+    pc.add_transceiver_from_kind(
+        RtpCodecKind::Video,
+        Some(RTCRtpTransceiverInit {
+            direction: RTCRtpTransceiverDirection::Recvonly,
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
     let dc = pc.create_data_channel("input", None).await.unwrap();
     let offer = pc.create_offer(None).await.unwrap();
     pc.set_local_description(offer).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async { gathered_rx.wait_for(|g| *g).await.is_ok() }).await.expect("the viewer gathered its addresses");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        gathered_rx.wait_for(|g| *g).await.is_ok()
+    })
+    .await
+    .expect("the viewer gathered its addresses");
     let offer = serde_json::to_string(&pc.local_description().await.unwrap()).unwrap();
-    Viewer { pc: Box::new(pc), dc, rtp, offer }
+    Viewer {
+        pc: Box::new(pc),
+        dc,
+        rtp,
+        offer,
+    }
 }
 
-async fn connect(host: &Arc<RtcHost>, screen: Arc<FakeScreen>, may: bool) -> (Viewer, Arc<AtomicBool>) {
+async fn connect(
+    host: &Arc<RtcHost>,
+    screen: Arc<FakeScreen>,
+    may: bool,
+) -> (Viewer, Arc<AtomicBool>) {
     let allowed = Arc::new(AtomicBool::new(may));
     let a = allowed.clone();
     let may_control: MayControl = Arc::new(move || a.load(Ordering::SeqCst));
     let v = viewer().await;
-    let answer = host.open("phone-1", screen, &v.offer, may_control).await.expect("the computer answers");
-    v.pc.set_remote_description(serde_json::from_str::<RTCSessionDescription>(&answer).unwrap()).await.unwrap();
+    let answer = host
+        .open("phone-1", screen, &v.offer, may_control)
+        .await
+        .expect("the computer answers");
+    v.pc.set_remote_description(serde_json::from_str::<RTCSessionDescription>(&answer).unwrap())
+        .await
+        .unwrap();
     (v, allowed)
 }
 
@@ -158,7 +195,10 @@ async fn open(dc: &Arc<dyn DataChannel>) {
 }
 
 async fn first_rtp(v: &mut Viewer) -> Vec<u8> {
-    tokio::time::timeout(Duration::from_secs(15), v.rtp.recv()).await.expect("video arrived").expect("the track is open")
+    tokio::time::timeout(Duration::from_secs(15), v.rtp.recv())
+        .await
+        .expect("video arrived")
+        .expect("the track is open")
 }
 
 /// NAL type of an RTP payload: single NAL, STAP-A (24, which holds the parameter sets) or FU-A (28).
@@ -173,7 +213,11 @@ async fn the_viewer_gets_the_parameter_sets_first_then_the_picture() {
     let (mut v, _) = connect(&host, screen.clone(), false).await;
 
     let first = first_rtp(&mut v).await;
-    assert!(matches!(nal_type(&first), 7 | 8 | 24), "SPS/PPS come before any picture data, got NAL type {}", nal_type(&first));
+    assert!(
+        matches!(nal_type(&first), 7 | 8 | 24),
+        "SPS/PPS come before any picture data, got NAL type {}",
+        nal_type(&first)
+    );
     // Then the keyframe from the snapshot, in as many packets as it takes.
     let mut seen_picture = false;
     for _ in 0..20 {
@@ -196,17 +240,31 @@ async fn input_acts_on_the_phone_only_while_the_viewer_may_control_it() {
     open(&v.dc).await;
 
     // Not holding the phone: a touch is dropped, asking for a keyframe still works.
-    v.dc.send(BytesMut::from(&br#"{"t":"touch","a":0,"x":0.5,"y":0.5}"#[..])).await.unwrap();
-    v.dc.send(BytesMut::from(&br#"{"t":"keyFrame"}"#[..])).await.unwrap();
+    v.dc.send(BytesMut::from(
+        &br#"{"t":"touch","a":0,"x":0.5,"y":0.5}"#[..],
+    ))
+    .await
+    .unwrap();
+    v.dc.send(BytesMut::from(&br#"{"t":"keyFrame"}"#[..]))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(screen.inputs.lock().unwrap().clone(), vec!["KeyFrame".to_string()]);
+    assert_eq!(
+        screen.inputs.lock().unwrap().clone(),
+        vec!["KeyFrame".to_string()]
+    );
 
     // Having taken it over: the touch goes through, garbage does not.
     allowed.store(true, Ordering::SeqCst);
     v.dc.send(BytesMut::from(&b"not json"[..])).await.unwrap();
-    v.dc.send(BytesMut::from(&br#"{"t":"back"}"#[..])).await.unwrap();
+    v.dc.send(BytesMut::from(&br#"{"t":"back"}"#[..]))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(screen.inputs.lock().unwrap().clone(), vec!["KeyFrame".to_string(), "Back".to_string()]);
+    assert_eq!(
+        screen.inputs.lock().unwrap().clone(),
+        vec!["KeyFrame".to_string(), "Back".to_string()]
+    );
     host.close_all();
 }
 
@@ -231,7 +289,11 @@ async fn a_viewer_that_falls_behind_is_resynchronised_on_a_keyframe_not_cut_off(
     })
     .await
     .expect("a keyframe was requested after the lag");
-    assert_eq!(host.viewers(), vec!["phone-1".to_string()], "the view survived the lag");
+    assert_eq!(
+        host.viewers(),
+        vec!["phone-1".to_string()],
+        "the view survived the lag"
+    );
 
     // And the picture goes on once the next keyframe arrives.
     let _ = screen.tx.send(frame(true, 400));
@@ -255,10 +317,18 @@ async fn closing_a_view_ends_it_and_a_second_one_for_the_same_screen_replaces_th
     first_rtp(&mut first).await;
     let (mut second, _) = connect(&host, screen.clone(), false).await;
     first_rtp(&mut second).await;
-    assert_eq!(host.viewers(), vec!["phone-1".to_string()], "one view per screen");
+    assert_eq!(
+        host.viewers(),
+        vec!["phone-1".to_string()],
+        "one view per screen"
+    );
     host.close("phone-1");
     assert!(host.viewers().is_empty());
     // An offer that is not SDP is refused without leaving a view behind.
-    assert!(host.open("phone-2", screen, "not json", Arc::new(|| false)).await.is_err());
+    assert!(
+        host.open("phone-2", screen, "not json", Arc::new(|| false))
+            .await
+            .is_err()
+    );
     assert!(host.viewers().is_empty());
 }

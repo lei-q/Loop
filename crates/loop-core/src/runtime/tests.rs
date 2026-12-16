@@ -18,17 +18,45 @@ fn store_with_account() -> Store {
     s
 }
 
-async fn run_skill<A: Agent>(skill: &Skill, screens: &[String], agent: &A, opts: RunOptions) -> (Outcome, Vec<Action>, Store, String) {
+async fn run_skill<A: Agent>(
+    skill: &Skill,
+    screens: &[String],
+    agent: &A,
+    opts: RunOptions,
+) -> (Outcome, Vec<Action>, Store, String) {
     let store = store_with_account();
-    let gw = Gateway::new(FakePhone::new(screens), Takeover::default(), skill.commit_buttons(), extra_human_only(skill));
+    let gw = Gateway::new(
+        FakePhone::new(screens),
+        Takeover::default(),
+        skill.commit_buttons(),
+        extra_human_only(skill),
+    );
     let log = RunLog::start(
         &store,
-        NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 3 },
+        NewRun {
+            phone_id: "B",
+            account_id: Some("a1"),
+            job_id: None,
+            skill_id: &skill.id,
+            skill_version: skill.version,
+            priority: 3,
+        },
         None,
     )
     .unwrap();
     let run_id = log.run_id.clone();
-    let out = Runtime::new(&gw, agent, log, skill, RunOptions { phone_id: "B".into(), ..opts }).run().await;
+    let out = Runtime::new(
+        &gw,
+        agent,
+        log,
+        skill,
+        RunOptions {
+            phone_id: "B".into(),
+            ..opts
+        },
+    )
+    .run()
+    .await;
     let actions = std::mem::take(&mut *gw.phone_ref().actions.lock().unwrap());
     (out, actions, store, run_id)
 }
@@ -50,14 +78,37 @@ steps:
     let store = store_with_account();
     let phone = FakePhone::new(&[home()]);
     phone.focus("com.xingin.xhs");
-    let gw = Gateway::new(phone, Takeover::default(), skill.commit_buttons(), extra_human_only(&skill));
+    let gw = Gateway::new(
+        phone,
+        Takeover::default(),
+        skill.commit_buttons(),
+        extra_human_only(&skill),
+    );
     let log = RunLog::start(
         &store,
-        NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 3 },
+        NewRun {
+            phone_id: "B",
+            account_id: Some("a1"),
+            job_id: None,
+            skill_id: &skill.id,
+            skill_version: skill.version,
+            priority: 3,
+        },
         None,
     )
     .unwrap();
-    let out = Runtime::new(&gw, &NoAgent, log, &skill, RunOptions { phone_id: "B".into(), ..Default::default() }).run().await;
+    let out = Runtime::new(
+        &gw,
+        &NoAgent,
+        log,
+        &skill,
+        RunOptions {
+            phone_id: "B".into(),
+            ..Default::default()
+        },
+    )
+    .run()
+    .await;
     let actions = std::mem::take(&mut *gw.phone_ref().actions.lock().unwrap());
     (out, actions)
 }
@@ -82,7 +133,10 @@ async fn repeated_fresh_launch_is_idempotent() {
     for _ in 0..2 {
         let (out, actions) = run_on_the_app_already_open().await;
         assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
-        assert!(actions.is_empty(), "第二次也一样，什么都不该发：{actions:?}");
+        assert!(
+            actions.is_empty(),
+            "第二次也一样，什么都不该发：{actions:?}"
+        );
     }
 }
 
@@ -105,26 +159,49 @@ fn desktop() -> String {
     screen(&[("小红书", "", [0, 0, 200, 200], true)])
 }
 fn home() -> String {
-    screen(&[("首页", "", [0, 1800, 200, 1900], true), ("", "我", [880, 1800, 1080, 1900], true)])
+    screen(&[
+        ("首页", "", [0, 1800, 200, 1900], true),
+        ("", "我", [880, 1800, 1080, 1900], true),
+    ])
 }
 fn home_renamed() -> String {
     // App update: the "我" tab lost its content-desc and became text "我的".
-    screen(&[("首页", "", [0, 1800, 200, 1900], true), ("我的", "", [880, 1800, 1080, 1900], true)])
+    screen(&[
+        ("首页", "", [0, 1800, 200, 1900], true),
+        ("我的", "", [880, 1800, 1080, 1900], true),
+    ])
 }
 fn profile() -> String {
-    screen(&[("1.2万", "", [260, 700, 420, 760], false), ("粉丝", "", [260, 770, 420, 820], false)])
+    screen(&[
+        ("1.2万", "", [260, 700, 420, 760], false),
+        ("粉丝", "", [260, 770, 420, 820], false),
+    ])
 }
 
 #[tokio::test]
 async fn morning_check_reads_followers() {
     let skill = Skill::parse(MORNING).unwrap();
-    let (out, actions, store, run) = run_skill(&skill, &[desktop(), home(), profile()], &NoAgent, RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) });
+    let (out, actions, store, run) = run_skill(
+        &skill,
+        &[desktop(), home(), profile()],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "followers": 12000 })
+        }
+    );
     assert!(matches!(actions[0], Action::Launch { .. }));
     assert!(matches!(actions[1], Action::Tap { x: 980, y: 1850 }));
     let steps = trace(&store, &run).unwrap();
     assert!(steps.iter().all(|s| s.method == "auto"));
-    let status: String = store.conn().query_row("SELECT status FROM run WHERE id=?1", [&run], |r| r.get(0)).unwrap();
+    let status: String = store
+        .conn()
+        .query_row("SELECT status FROM run WHERE id=?1", [&run], |r| r.get(0))
+        .unwrap();
     assert_eq!(status, "done");
 }
 
@@ -132,9 +209,23 @@ async fn morning_check_reads_followers() {
 async fn login_screen_becomes_an_ask() {
     let skill = Skill::parse(MORNING).unwrap();
     let login = screen(&[("登录", "", [0, 900, 1080, 1000], true)]);
-    let (out, _, store, _) = run_skill(&skill, &[desktop(), login], &NoAgent, RunOptions::default()).await;
-    assert!(matches!(out, Outcome::Waiting { kind: AskKind::Login, .. }));
-    let n: i64 = store.conn().query_row("SELECT count(*) FROM ask WHERE kind='login' AND status='open'", [], |r| r.get(0)).unwrap();
+    let (out, _, store, _) =
+        run_skill(&skill, &[desktop(), login], &NoAgent, RunOptions::default()).await;
+    assert!(matches!(
+        out,
+        Outcome::Waiting {
+            kind: AskKind::Login,
+            ..
+        }
+    ));
+    let n: i64 = store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM ask WHERE kind='login' AND status='open'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 1);
 }
 
@@ -142,8 +233,23 @@ async fn login_screen_becomes_an_ask() {
 async fn verification_screen_freezes_the_run() {
     let skill = Skill::parse(MORNING).unwrap();
     let verify = screen(&[("拖动滑块完成安全验证", "", [0, 900, 1080, 1000], false)]);
-    let (out, actions, _, _) = run_skill(&skill, &[desktop(), verify], &NoAgent, RunOptions::default()).await;
-    assert!(matches!(out, Outcome::Waiting { kind: AskKind::Verify, .. }), "{out:?}");
+    let (out, actions, _, _) = run_skill(
+        &skill,
+        &[desktop(), verify],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
+    assert!(
+        matches!(
+            out,
+            Outcome::Waiting {
+                kind: AskKind::Verify,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
     assert_eq!(actions.len(), 1, "only the launch happened");
 }
 
@@ -158,9 +264,19 @@ impl Agent for FindText {
             .and_then(|l| l.trim_start_matches('[').split(']').next()?.parse().ok());
         Box::pin(async move {
             Ok(LocateResult {
-                node: idx, x: None, y: None, found: idx.is_some(), confidence: 0.9, reason: "stub".into(), cost_cny: 0.01,
+                node: idx,
+                x: None,
+                y: None,
+                found: idx.is_some(),
+                confidence: 0.9,
+                reason: "stub".into(),
+                cost_cny: 0.01,
                 model: Some("stub-vl".into()),
-                usage: Some(crate::agent::Usage { input_tokens: Some(800), output_tokens: Some(60), cached_tokens: Some(0) }),
+                usage: Some(crate::agent::Usage {
+                    input_tokens: Some(800),
+                    output_tokens: Some(60),
+                    cached_tokens: Some(0),
+                }),
             })
         })
     }
@@ -170,28 +286,63 @@ impl Agent for FindText {
 async fn vision_fallback_recovers_and_records_patch() {
     let skill = Skill::parse(MORNING).unwrap();
     let screens = [desktop(), home_renamed(), profile()];
-    let (out, actions, store, run) = run_skill(&skill, &screens, &FindText("我的"), RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) });
-    assert!(actions.iter().any(|a| matches!(a, Action::Tap { x: 980, y: 1850 })));
+    let (out, actions, store, run) =
+        run_skill(&skill, &screens, &FindText("我的"), RunOptions::default()).await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "followers": 12000 })
+        }
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Tap { x: 980, y: 1850 }))
+    );
     let steps = trace(&store, &run).unwrap();
-    assert!(steps.iter().any(|s| s.method == "vision" && s.result == "ok"));
-    let patch: String = store.conn().query_row("SELECT patch FROM skill_patch WHERE evidence_run=?1", [&run], |r| r.get(0)).unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.method == "vision" && s.result == "ok")
+    );
+    let patch: String = store
+        .conn()
+        .query_row(
+            "SELECT patch FROM skill_patch WHERE evidence_run=?1",
+            [&run],
+            |r| r.get(0),
+        )
+        .unwrap();
     let patch: Value = serde_json::from_str(&patch).unwrap();
     assert_eq!(patch["new"], json!({ "text": "我的" }));
     assert_eq!(patch["old"], json!({ "desc": "我" }));
-    let vision: i64 = store.conn().query_row("SELECT vision_calls FROM run WHERE id=?1", [&run], |r| r.get(0)).unwrap();
+    let vision: i64 = store
+        .conn()
+        .query_row("SELECT vision_calls FROM run WHERE id=?1", [&run], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(vision, 1);
     let u = crate::runlog::usage_since(&store, Some("a1"), 0).unwrap();
     assert_eq!((u.calls, u.tokens_in, u.tokens_out), (1, 800, 60));
     assert!((u.cost_cny - 0.01).abs() < 1e-9);
-    let cost: f64 = store.conn().query_row("SELECT cost_cny FROM run WHERE id=?1", [&run], |r| r.get(0)).unwrap();
+    let cost: f64 = store
+        .conn()
+        .query_row("SELECT cost_cny FROM run WHERE id=?1", [&run], |r| r.get(0))
+        .unwrap();
     assert!((cost - 0.01).abs() < 1e-9);
 }
 
 #[tokio::test]
 async fn without_a_model_a_broken_selector_fails_cleanly() {
     let skill = Skill::parse(MORNING).unwrap();
-    let (out, _, _, _) = run_skill(&skill, &[desktop(), home_renamed()], &NoAgent, RunOptions::default()).await;
+    let (out, _, _, _) = run_skill(
+        &skill,
+        &[desktop(), home_renamed()],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
     match out {
         Outcome::Failed { step, reason } => {
             assert_eq!(step, "steps[3]");
@@ -218,26 +369,50 @@ steps:
 "#;
 
 fn reply_box() -> String {
-    screen(&[("谢谢喜欢", "", [0, 1700, 800, 1780], false), ("发送", "", [900, 1700, 1060, 1780], true)])
+    screen(&[
+        ("谢谢喜欢", "", [0, 1700, 800, 1780], false),
+        ("发送", "", [900, 1700, 1060, 1780], true),
+    ])
 }
 
 fn reply_opts(trust: Trust, confirmed: Vec<String>) -> RunOptions {
     let mut vars = BTreeMap::new();
-    vars.insert("comment".into(), json!({ "user": "阿花", "text": "好好看啊求教程" }));
+    vars.insert(
+        "comment".into(),
+        json!({ "user": "阿花", "text": "好好看啊求教程" }),
+    );
     vars.insert("draft".into(), json!("谢谢喜欢"));
-    RunOptions { trust, confirmed, vars, ..Default::default() }
+    RunOptions {
+        trust,
+        confirmed,
+        vars,
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
 async fn confirm_trust_creates_draft_and_does_not_tap() {
     let skill = Skill::parse(REPLY).unwrap();
-    let (out, actions, store, _) = run_skill(&skill, &[reply_box()], &NoAgent, reply_opts(Trust::Confirm, vec![])).await;
+    let (out, actions, store, _) = run_skill(
+        &skill,
+        &[reply_box()],
+        &NoAgent,
+        reply_opts(Trust::Confirm, vec![]),
+    )
+    .await;
     assert!(matches!(out, Outcome::Done { .. }));
     assert!(actions.is_empty(), "nothing may be tapped: {actions:?}");
-    let (text, status): (String, String) =
-        store.conn().query_row("SELECT text, status FROM draft", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let (text, status): (String, String) = store
+        .conn()
+        .query_row("SELECT text, status FROM draft", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
     assert_eq!((text.as_str(), status.as_str()), ("谢谢喜欢", "pending"));
-    let decision: String = store.conn().query_row("SELECT decision FROM commit_log", [], |r| r.get(0)).unwrap();
+    let decision: String = store
+        .conn()
+        .query_row("SELECT decision FROM commit_log", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(decision, "queued_confirm");
 }
 
@@ -247,14 +422,49 @@ async fn confirmed_item_is_sent_once_then_skipped() {
     let target = "阿花|好好看啊".to_string();
     let store = store_with_account();
     for round in 0..2 {
-        let gw = Gateway::new(FakePhone::new(&[reply_box()]), Takeover::default(), skill.commit_buttons(), vec![]);
-        let log = RunLog::start(&store, NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: 1, priority: 3 }, None).unwrap();
-        let out = Runtime::new(&gw, &NoAgent, log, &skill, RunOptions { phone_id: "B".into(), ..reply_opts(Trust::Confirm, vec![target.clone()]) }).run().await;
+        let gw = Gateway::new(
+            FakePhone::new(&[reply_box()]),
+            Takeover::default(),
+            skill.commit_buttons(),
+            vec![],
+        );
+        let log = RunLog::start(
+            &store,
+            NewRun {
+                phone_id: "B",
+                account_id: Some("a1"),
+                job_id: None,
+                skill_id: &skill.id,
+                skill_version: 1,
+                priority: 3,
+            },
+            None,
+        )
+        .unwrap();
+        let out = Runtime::new(
+            &gw,
+            &NoAgent,
+            log,
+            &skill,
+            RunOptions {
+                phone_id: "B".into(),
+                ..reply_opts(Trust::Confirm, vec![target.clone()])
+            },
+        )
+        .run()
+        .await;
         assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
         let taps = gw.phone_ref().actions.lock().unwrap().len();
         assert_eq!(taps, if round == 0 { 1 } else { 0 }, "round {round}");
     }
-    let done: i64 = store.conn().query_row("SELECT count(*) FROM progress WHERE key='阿花|好好看啊'", [], |r| r.get(0)).unwrap();
+    let done: i64 = store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM progress WHERE key='阿花|好好看啊'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(done, 1);
 }
 
@@ -271,7 +481,8 @@ steps:
 #[tokio::test]
 async fn plain_tap_on_submit_button_is_refused_by_gateway() {
     let skill = Skill::parse(ROGUE).unwrap();
-    let (out, actions, _, _) = run_skill(&skill, &[reply_box()], &NoAgent, RunOptions::default()).await;
+    let (out, actions, _, _) =
+        run_skill(&skill, &[reply_box()], &NoAgent, RunOptions::default()).await;
     match out {
         Outcome::Failed { reason, .. } => assert!(reason.contains("网关拒绝"), "{reason}"),
         o => panic!("{o:?}"),
@@ -284,20 +495,51 @@ fn templates_render() {
     let skill = Skill::parse(MORNING).unwrap();
     let store = store_with_account();
     let gw = Gateway::new(FakePhone::new(&[]), Takeover::default(), vec![], vec![]);
-    let log = RunLog::start(&store, NewRun { phone_id: "B", account_id: None, job_id: None, skill_id: "t", skill_version: 1, priority: 0 }, None).unwrap();
+    let log = RunLog::start(
+        &store,
+        NewRun {
+            phone_id: "B",
+            account_id: None,
+            job_id: None,
+            skill_id: "t",
+            skill_version: 1,
+            priority: 0,
+        },
+        None,
+    )
+    .unwrap();
     let mut vars = BTreeMap::new();
     vars.insert("c".into(), json!({ "user": "阿花", "n": 3 }));
-    let rt = Runtime::new(&gw, &NoAgent, log, &skill, RunOptions { vars, ..Default::default() });
-    assert_eq!(rt.render("{c.user}|{c.user|head:1}|{c.n}|{missing}|{"), "阿花|阿|3||{");
+    let rt = Runtime::new(
+        &gw,
+        &NoAgent,
+        log,
+        &skill,
+        RunOptions {
+            vars,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        rt.render("{c.user}|{c.user|head:1}|{c.n}|{missing}|{"),
+        "阿花|阿|3||{"
+    );
     let mut rt = rt;
-    rt.vars.insert("d".into(), json!("笔记,夏天,来自树语,1.2万赞，30阅读"));
+    rt.vars
+        .insert("d".into(), json!("笔记,夏天,来自树语,1.2万赞，30阅读"));
     assert_eq!(rt.render("{d|before:赞}"), "笔记,夏天,来自树语");
     assert_eq!(rt.render("{d|after:来自}"), "树语,1.2万赞，30阅读");
     rt.vars.insert("topics".into(), json!(["周末", "散步"]));
     assert_eq!(rt.render("{topics.1}|{topics.5}"), "散步|");
     // default: for what is empty (a nickname that could not be read) or missing.
-    assert_eq!(rt.render("「{c.user|default:有位用户}」|「{nobody|default:有位用户}」"), "「阿花」|「有位用户」");
-    assert_eq!(rt.render_value(&json!({ "n": "{c.n}", "s": "x{c.n}" })), json!({ "n": 3, "s": "x3" }));
+    assert_eq!(
+        rt.render("「{c.user|default:有位用户}」|「{nobody|default:有位用户}」"),
+        "「阿花」|「有位用户」"
+    );
+    assert_eq!(
+        rt.render_value(&json!({ "n": "{c.n}", "s": "x{c.n}" })),
+        json!({ "n": 3, "s": "x3" })
+    );
 }
 
 #[test]
@@ -316,7 +558,17 @@ impl Agent for NeedsImage {
         let has = req.screenshot_b64.is_some();
         self.0.lock().unwrap().push(has);
         Box::pin(async move {
-            Ok(LocateResult { node: None, x: has.then_some(490), y: has.then_some(925), found: has, confidence: 0.9, reason: "stub".into(), cost_cny: 0.0, model: None, usage: None })
+            Ok(LocateResult {
+                node: None,
+                x: has.then_some(490),
+                y: has.then_some(925),
+                found: has,
+                confidence: 0.9,
+                reason: "stub".into(),
+                cost_cny: 0.0,
+                model: None,
+                usage: None,
+            })
         })
     }
 }
@@ -326,7 +578,13 @@ async fn vision_tries_tree_first_then_screenshot() {
     // FakePhone returns no screenshot, so the image tier is skipped: one call, tree only.
     let skill = Skill::parse(MORNING).unwrap();
     let agent = NeedsImage(Default::default());
-    let (out, _, _, _) = run_skill(&skill, &[desktop(), home_renamed()], &agent, RunOptions::default()).await;
+    let (out, _, _, _) = run_skill(
+        &skill,
+        &[desktop(), home_renamed()],
+        &agent,
+        RunOptions::default(),
+    )
+    .await;
     assert!(matches!(out, Outcome::Failed { .. }));
     assert_eq!(*agent.0.lock().unwrap(), vec![false]);
 }
@@ -356,9 +614,17 @@ fn notes_page(items: &[(&str, &str)]) -> String {
     let nodes: Vec<(String, [i32; 4])> = items
         .iter()
         .enumerate()
-        .map(|(i, (t, l))| (format!("笔记,{t},来自树语,{l}赞，3阅读"), [0, 300 + i as i32 * 400, 700, 650 + i as i32 * 400]))
+        .map(|(i, (t, l))| {
+            (
+                format!("笔记,{t},来自树语,{l}赞，3阅读"),
+                [0, 300 + i as i32 * 400, 700, 650 + i as i32 * 400],
+            )
+        })
         .collect();
-    let refs: Vec<(&str, &str, [i32; 4], bool)> = nodes.iter().map(|(d, b)| ("", d.as_str(), *b, true)).collect();
+    let refs: Vec<(&str, &str, [i32; 4], bool)> = nodes
+        .iter()
+        .map(|(d, b)| ("", d.as_str(), *b, true))
+        .collect();
     screen(&refs)
 }
 
@@ -368,7 +634,8 @@ async fn foreach_parses_items_and_scrolls_for_more() {
     // First screen has two notes; after one swipe, the third appears (plus a repeat).
     let first = notes_page(&[("夏天", "12"), ("捉迷藏", "1.2万")]);
     let second = notes_page(&[("捉迷藏", "1.2万"), ("大山", "0")]);
-    let (out, actions, _, _) = run_skill(&skill, &[first, second], &NoAgent, RunOptions::default()).await;
+    let (out, actions, _, _) =
+        run_skill(&skill, &[first, second], &NoAgent, RunOptions::default()).await;
     assert_eq!(
         out,
         Outcome::Done {
@@ -379,15 +646,32 @@ async fn foreach_parses_items_and_scrolls_for_more() {
             ] })
         }
     );
-    assert_eq!(actions.iter().filter(|a| matches!(a, Action::Swipe { .. })).count(), 1);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::Swipe { .. }))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
 async fn foreach_stops_when_nothing_new_after_scrolling() {
     let skill = Skill::parse(NOTES).unwrap();
     let page = notes_page(&[("夏天", "12")]);
-    let (out, actions, _, _) = run_skill(&skill, &[page.clone(), page], &NoAgent, RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "posts": [{ "title": "夏天", "likes": 12 }] }) });
+    let (out, actions, _, _) = run_skill(
+        &skill,
+        &[page.clone(), page],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "posts": [{ "title": "夏天", "likes": 12 }] })
+        }
+    );
     assert_eq!(actions.len(), 1, "one swipe, then give up");
 }
 
@@ -396,29 +680,69 @@ async fn foreach_with_min_fails_when_it_finds_too_few() {
     let yaml = NOTES.replace("      into: posts\n", "      into: posts\n      min: 1\n");
     let skill = Skill::parse(&yaml).unwrap();
     let empty = notes_page(&[]);
-    let (out, _, _, _) = run_skill(&skill, &[empty.clone(), empty], &NoAgent, RunOptions::default()).await;
-    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("只找到 0 个")), "{out:?}");
+    let (out, _, _, _) = run_skill(
+        &skill,
+        &[empty.clone(), empty],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
+    assert!(
+        matches!(&out, Outcome::Failed { reason, .. } if reason.contains("只找到 0 个")),
+        "{out:?}"
+    );
     // Without min, finding none is fine.
-    let (out, _, _, _) = run_skill(&Skill::parse(NOTES).unwrap(), &[notes_page(&[]), notes_page(&[])], &NoAgent, RunOptions::default()).await;
+    let (out, _, _, _) = run_skill(
+        &Skill::parse(NOTES).unwrap(),
+        &[notes_page(&[]), notes_page(&[])],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
     assert!(matches!(out, Outcome::Done { .. }));
 }
 
 #[tokio::test]
 async fn foreach_yields_at_safe_point_and_resumes() {
-    let yaml = NOTES.replace("      into: posts\n", "      into: posts\n      checkpoint: true\n");
+    let yaml = NOTES.replace(
+        "      into: posts\n",
+        "      into: posts\n      checkpoint: true\n",
+    );
     let skill = Skill::parse(&yaml).unwrap();
     let page = notes_page(&[("夏天", "12"), ("捉迷藏", "1.2万"), ("大山", "0")]);
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let opts = RunOptions { yield_flag: Some(flag.clone()), ..Default::default() };
+    let opts = RunOptions {
+        yield_flag: Some(flag.clone()),
+        ..Default::default()
+    };
     let (out, _, _, _) = run_skill(&skill, &[page.clone()], &NoAgent, opts).await;
-    let Outcome::Yielded { checkpoint } = out else { panic!("{out:?}") };
-    assert_eq!(checkpoint["foreach"]["steps[0]"], json!(["笔记,夏天,来自树语,12赞，3阅读"]));
+    let Outcome::Yielded { checkpoint } = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(
+        checkpoint["foreach"]["steps[0]"],
+        json!(["笔记,夏天,来自树语,12赞，3阅读"])
+    );
     // Resume without the flag: the first item is skipped, the other two are processed.
-    let opts = RunOptions { resume: Some(checkpoint), ..Default::default() };
+    let opts = RunOptions {
+        resume: Some(checkpoint),
+        ..Default::default()
+    };
     let (out, _, _, _) = run_skill(&skill, &[page], &NoAgent, opts).await;
-    let Outcome::Done { result } = out else { panic!("{out:?}") };
-    let titles: Vec<&str> = result["posts"].as_array().unwrap().iter().map(|p| p["title"].as_str().unwrap()).collect();
-    assert_eq!(titles, vec!["夏天", "捉迷藏", "大山"], "items from before the yield are kept");
+    let Outcome::Done { result } = out else {
+        panic!("{out:?}")
+    };
+    let titles: Vec<&str> = result["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        vec!["夏天", "捉迷藏", "大山"],
+        "items from before the yield are kept"
+    );
 }
 
 // ---- replies (W4) ----
@@ -471,7 +795,10 @@ impl Agent for Writer {
         Box::pin(async { anyhow::bail!("no") })
     }
     fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
-        let text = params["comment"]["text"].as_str().unwrap_or_default().to_string();
+        let text = params["comment"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         self.0.lock().unwrap().push(format!("{method}:{text}"));
         Box::pin(async move {
             Ok(if text.contains("多少钱") {
@@ -495,9 +822,38 @@ async fn confirm_mode_drafts_without_touching_the_phone_then_send_run_sends_once
         let skill = &skill;
         let writer = &writer;
         async move {
-            let gw = Gateway::new(FakePhone::new(&[comments_page()]), Takeover::default(), skill.commit_buttons(), vec![]);
-            let log = RunLog::start(store, NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: 1, priority: 20 }, None).unwrap();
-            let out = Runtime::new(&gw, writer, log, skill, RunOptions { phone_id: "B".into(), resume, ..Default::default() }).run().await;
+            let gw = Gateway::new(
+                FakePhone::new(&[comments_page()]),
+                Takeover::default(),
+                skill.commit_buttons(),
+                vec![],
+            );
+            let log = RunLog::start(
+                store,
+                NewRun {
+                    phone_id: "B",
+                    account_id: Some("a1"),
+                    job_id: None,
+                    skill_id: &skill.id,
+                    skill_version: 1,
+                    priority: 20,
+                },
+                None,
+            )
+            .unwrap();
+            let out = Runtime::new(
+                &gw,
+                writer,
+                log,
+                skill,
+                RunOptions {
+                    phone_id: "B".into(),
+                    resume,
+                    ..Default::default()
+                },
+            )
+            .run()
+            .await;
             let actions = gw.phone_ref().actions.lock().unwrap().clone();
             (out, actions)
         }
@@ -506,17 +862,28 @@ async fn confirm_mode_drafts_without_touching_the_phone_then_send_run_sends_once
     // 1) 先给我看: one draft, one ask, one skip, and nothing typed or tapped.
     let (out, actions) = run_once(None).await;
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
-    assert!(actions.is_empty(), "confirm mode must not touch the phone: {actions:?}");
+    assert!(
+        actions.is_empty(),
+        "confirm mode must not touch the phone: {actions:?}"
+    );
     let drafts = crate::memory::pending_drafts(&store, Some("a1")).unwrap();
     assert_eq!(drafts.len(), 1);
-    assert_eq!((drafts[0].comment_user.as_str(), drafts[0].text.as_str()), ("阿花", "谢谢喜欢～"));
+    assert_eq!(
+        (drafts[0].comment_user.as_str(), drafts[0].text.as_str()),
+        ("阿花", "谢谢喜欢～")
+    );
     let asks: Vec<String> = {
         let c = store.conn();
         let mut st = c.prepare("SELECT title FROM ask").unwrap();
         st.query_map([], |r| r.get(0)).unwrap().flatten().collect()
     };
     assert_eq!(asks, vec!["「路人」的评论需要你看一下"]);
-    let ledger: i64 = store.conn().query_row("SELECT count(*) FROM ledger WHERE cap='reply'", [], |r| r.get(0)).unwrap();
+    let ledger: i64 = store
+        .conn()
+        .query_row("SELECT count(*) FROM ledger WHERE cap='reply'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(ledger, 3);
 
     // 2) The user edits and confirms; the send run uses the edited text and sends exactly once.
@@ -524,32 +891,74 @@ async fn confirm_mode_drafts_without_touching_the_phone_then_send_run_sends_once
         "INSERT INTO skill(id, app) VALUES ('t.reply_comments', 'x');
          INSERT INTO job(id, account_id, skill_id, schedule, priority) VALUES ('j1', 'a1', 't.reply_comments', 'every 2h', 20);",
     ).unwrap();
-    store.conn().execute("UPDATE run SET job_id='j1'", []).unwrap();
+    store
+        .conn()
+        .execute("UPDATE run SET job_id='j1'", [])
+        .unwrap();
     let d = crate::memory::confirm(&store, &drafts[0].id, Some("谢谢你呀，下次多拍点～")).unwrap();
     let send_run = d.send_run.unwrap();
-    let cp: String = store.conn().query_row("SELECT checkpoint FROM run WHERE id=?1", [&send_run], |r| r.get(0)).unwrap();
+    let cp: String = store
+        .conn()
+        .query_row("SELECT checkpoint FROM run WHERE id=?1", [&send_run], |r| {
+            r.get(0)
+        })
+        .unwrap();
     let calls_before = writer.0.lock().unwrap().len();
     let (out, actions) = run_once(Some(serde_json::from_str(&cp).unwrap())).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "sent": "阿花|好可爱" }) });
-    assert_eq!(writer.0.lock().unwrap().len(), calls_before, "send run must not call the model");
-    assert!(matches!(actions.as_slice(), [Action::Tap { .. }, Action::Text { text }, Action::Tap { x: 980, y: 1850 }] if text == "谢谢你呀，下次多拍点～"), "{actions:?}");
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "sent": "阿花|好可爱" })
+        }
+    );
+    assert_eq!(
+        writer.0.lock().unwrap().len(),
+        calls_before,
+        "send run must not call the model"
+    );
+    assert!(
+        matches!(actions.as_slice(), [Action::Tap { .. }, Action::Text { text }, Action::Tap { x: 980, y: 1850 }] if text == "谢谢你呀，下次多拍点～"),
+        "{actions:?}"
+    );
 
     // 3) A later normal run does not reply to 阿花 again.
     let (_, actions) = run_once(None).await;
     assert!(actions.is_empty());
     let pending = crate::memory::pending_drafts(&store, Some("a1")).unwrap();
-    assert!(pending.is_empty(), "no new draft for an already-sent comment: {pending:?}");
+    assert!(
+        pending.is_empty(),
+        "no new draft for an already-sent comment: {pending:?}"
+    );
 }
 
 #[tokio::test]
 async fn auto_trust_types_and_sends_through_the_gateway() {
     let skill = Skill::parse(REPLIES).unwrap();
     let writer = Writer(Default::default());
-    let (out, actions, store, _) = run_skill(&skill, &[comments_page()], &writer, RunOptions { trust: Trust::Auto, ..Default::default() }).await;
+    let (out, actions, store, _) = run_skill(
+        &skill,
+        &[comments_page()],
+        &writer,
+        RunOptions {
+            trust: Trust::Auto,
+            ..Default::default()
+        },
+    )
+    .await;
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
-    let sends = actions.iter().filter(|a| matches!(a, Action::Tap { x: 980, y: 1850 })).count();
+    let sends = actions
+        .iter()
+        .filter(|a| matches!(a, Action::Tap { x: 980, y: 1850 }))
+        .count();
     assert_eq!(sends, 1, "only the normal comment is replied to");
-    let done: i64 = store.conn().query_row("SELECT count(*) FROM commit_log WHERE status='done'", [], |r| r.get(0)).unwrap();
+    let done: i64 = store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM commit_log WHERE status='done'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(done, 1);
 }
 
@@ -579,21 +988,50 @@ steps:
 "#;
 
 fn post_page() -> String {
-    screen(&[("添加标题", "", [0, 400, 1440, 600], true), ("发笔记", "", [1200, 100, 1400, 200], true), ("发笔记", "", [800, 2380, 1100, 2460], true)])
+    screen(&[
+        ("添加标题", "", [0, 400, 1440, 600], true),
+        ("发笔记", "", [1200, 100, 1400, 200], true),
+        ("发笔记", "", [800, 2380, 1100, 2460], true),
+    ])
 }
 
 #[tokio::test]
 async fn publish_only_with_a_confirmed_post_and_reports_it() {
     let skill = Skill::parse(PUBLISH).unwrap();
     let post = json!({ "send": { "target": "ct_1", "content": { "id": "ct_1", "title": "周末野餐", "body": "b", "count": 1 } } });
-    let (out, actions, _, _) = run_skill(&skill, &[post_page()], &NoAgent, RunOptions { resume: Some(post), ..Default::default() }).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "published": "ct_1" }) });
+    let (out, actions, _, _) = run_skill(
+        &skill,
+        &[post_page()],
+        &NoAgent,
+        RunOptions {
+            resume: Some(post),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "published": "ct_1" })
+        }
+    );
     assert!(matches!(actions.last(), Some(Action::Tap { .. })));
-    assert!(actions.iter().any(|a| matches!(a, Action::Text { text } if text == "周末野餐")));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Text { text } if text == "周末野餐"))
+    );
     // Without a confirmed post (a plain scheduled run), 先给我看 means: draft only, never tap 发笔记.
-    let (out, actions, _, _) = run_skill(&skill, &[post_page()], &NoAgent, RunOptions::default()).await;
+    let (out, actions, _, _) =
+        run_skill(&skill, &[post_page()], &NoAgent, RunOptions::default()).await;
     assert!(matches!(out, Outcome::Done { .. }));
-    assert!(!actions.iter().any(|a| matches!(a, Action::Tap { x: 1300, y: 150 } | Action::Tap { x: 950, y: 2420 })), "{actions:?}");
+    assert!(
+        !actions.iter().any(|a| matches!(
+            a,
+            Action::Tap { x: 1300, y: 150 } | Action::Tap { x: 950, y: 2420 }
+        )),
+        "{actions:?}"
+    );
 }
 
 #[tokio::test]
@@ -601,8 +1039,20 @@ async fn both_publish_buttons_are_guarded() {
     let rogue = PUBLISH.replace("  - commit:\n      kind: publish\n      target: \"{post.id}\"\n      payload: { title: \"{post.title}\" }\n      intent: 发笔记\n", "  - tap: { sel: { text: 发笔记, index: 1 }, intent: 底部发笔记 }\n");
     let skill = Skill::parse(&rogue).unwrap();
     let post = json!({ "send": { "target": "ct_1", "content": { "id": "ct_1", "title": "t" } } });
-    let (out, _, _, _) = run_skill(&skill, &[post_page()], &NoAgent, RunOptions { resume: Some(post), ..Default::default() }).await;
-    assert!(matches!(&out, Outcome::Failed { reason, .. } if reason.contains("网关拒绝")), "{out:?}");
+    let (out, _, _, _) = run_skill(
+        &skill,
+        &[post_page()],
+        &NoAgent,
+        RunOptions {
+            resume: Some(post),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        matches!(&out, Outcome::Failed { reason, .. } if reason.contains("网关拒绝")),
+        "{out:?}"
+    );
 }
 
 // ---- warm-up (W6) ----
@@ -632,8 +1082,18 @@ steps:
 "#;
 
 fn feed() -> String {
-    let items: Vec<(String, [i32; 4])> = (0..8).map(|i| (format!("笔记 第{i}篇 来自x 3赞"), [0, 300 + i * 200, 700, 480 + i * 200])).collect();
-    let mut nodes: Vec<(&str, &str, [i32; 4], bool)> = items.iter().map(|(d, b)| ("", d.as_str(), *b, true)).collect();
+    let items: Vec<(String, [i32; 4])> = (0..8)
+        .map(|i| {
+            (
+                format!("笔记 第{i}篇 来自x 3赞"),
+                [0, 300 + i * 200, 700, 480 + i * 200],
+            )
+        })
+        .collect();
+    let mut nodes: Vec<(&str, &str, [i32; 4], bool)> = items
+        .iter()
+        .map(|(d, b)| ("", d.as_str(), *b, true))
+        .collect();
     nodes.push(("", "点赞 3", [800, 2380, 950, 2460], true));
     screen(&nodes)
 }
@@ -642,12 +1102,41 @@ fn feed() -> String {
 async fn warmup_browses_until_time_runs_out_and_never_likes_by_default() {
     let skill = Skill::parse(WARMUP).unwrap();
     let started = std::time::Instant::now();
-    let (out, actions, store, run) = run_skill(&skill, &[feed()], &NoAgent, RunOptions { trust: Trust::Auto, ..Default::default() }).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "ok": true }) });
+    let (out, actions, store, run) = run_skill(
+        &skill,
+        &[feed()],
+        &NoAgent,
+        RunOptions {
+            trust: Trust::Auto,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "ok": true })
+        }
+    );
     assert!(started.elapsed().as_secs_f64() < 5.0);
-    assert!(!actions.iter().any(|a| matches!(a, Action::Tap { x: 875, y: 2420 })), "no like without `like: true`");
-    let stopped: i64 = store.conn().query_row("SELECT count(*) FROM run_step WHERE run_id=?1 AND reason LIKE '到时间了%'", [&run], |r| r.get(0)).unwrap();
-    assert_eq!(stopped, 1, "loop stopped by max_minutes, not by running out of items");
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, Action::Tap { x: 875, y: 2420 })),
+        "no like without `like: true`"
+    );
+    let stopped: i64 = store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM run_step WHERE run_id=?1 AND reason LIKE '到时间了%'",
+            [&run],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stopped, 1,
+        "loop stopped by max_minutes, not by running out of items"
+    );
 }
 
 #[tokio::test]
@@ -655,19 +1144,55 @@ async fn likes_are_skipped_not_drafted_without_trust() {
     let skill = Skill::parse(WARMUP).unwrap();
     let mut vars = BTreeMap::new();
     vars.insert("like".into(), json!(true));
-    let (_, actions, store, _) = run_skill(&skill, &[feed()], &NoAgent, RunOptions { vars: vars.clone(), ..Default::default() }).await;
-    assert!(!actions.iter().any(|a| matches!(a, Action::Tap { x: 875, y: 2420 })));
-    let drafts: i64 = store.conn().query_row("SELECT count(*) FROM draft", [], |r| r.get(0)).unwrap();
+    let (_, actions, store, _) = run_skill(
+        &skill,
+        &[feed()],
+        &NoAgent,
+        RunOptions {
+            vars: vars.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, Action::Tap { x: 875, y: 2420 }))
+    );
+    let drafts: i64 = store
+        .conn()
+        .query_row("SELECT count(*) FROM draft", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(drafts, 0, "likes never go to the confirm stream");
     // With trust auto and like on, the gateway lets the like through.
-    let (_, actions, _, _) = run_skill(&skill, &[feed()], &NoAgent, RunOptions { vars, trust: Trust::Auto, ..Default::default() }).await;
-    assert!(actions.iter().any(|a| matches!(a, Action::Tap { x: 875, y: 2420 })));
+    let (_, actions, _, _) = run_skill(
+        &skill,
+        &[feed()],
+        &NoAgent,
+        RunOptions {
+            vars,
+            trust: Trust::Auto,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Tap { x: 875, y: 2420 }))
+    );
 }
 
 #[test]
 fn chance_and_pick_validate() {
-    assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 1.5, then: [] }\n").is_err());
-    assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - pick: { into: t, from: [] }\n").is_err());
+    assert!(
+        Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 1.5, then: [] }\n")
+            .is_err()
+    );
+    assert!(
+        Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - pick: { into: t, from: [] }\n")
+            .is_err()
+    );
     assert!(Skill::parse("id: x\napp: y\nversion: 1\nsteps:\n  - if: { chance: 0.5, then: [ back ] }\n  - pick: { into: t, from: [a, b] }\n").is_ok());
 }
 
@@ -675,22 +1200,46 @@ fn chance_and_pick_validate() {
 async fn foreach_keyed_by_inner_text_does_not_repeat_cards_after_scrolling() {
     // Cards with no text of their own (the title is inside), shifted up after a scroll.
     let page = |dy: i32| {
-        let card = |y: i32, t: &str| format!(r#"<node text="" class="android.widget.FrameLayout" package="p" content-desc="" clickable="true" bounds="[0,{y}][700,{}]"><node text="{t}" class="android.widget.TextView" package="p" content-desc="" bounds="[10,{}][690,{}]" /></node>"#, y + 800, y + 700, y + 780);
-        format!(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="p" content-desc="" bounds="[0,0][1440,2560]">{}{}</node></hierarchy>"#, card(300 - dy, "海边看云"), card(1200 - dy, "红枫公园"))
+        let card = |y: i32, t: &str| {
+            format!(
+                r#"<node text="" class="android.widget.FrameLayout" package="p" content-desc="" clickable="true" bounds="[0,{y}][700,{}]"><node text="{t}" class="android.widget.TextView" package="p" content-desc="" bounds="[10,{}][690,{}]" /></node>"#,
+                y + 800,
+                y + 700,
+                y + 780
+            )
+        };
+        format!(
+            r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="p" content-desc="" bounds="[0,0][1440,2560]">{}{}</node></hierarchy>"#,
+            card(300 - dy, "海边看云"),
+            card(1200 - dy, "红枫公园")
+        )
     };
     let skill = Skill::parse(
         "id: t.cards\napp: p\nversion: 1\nsteps:\n  - foreach:\n      items: { class: FrameLayout, clickable: true, min_h: 500 }\n      key: \"{item.inner}\"\n      max: 5\n      into: cards\n      scroll: { max_swipes: 1 }\n      do:\n        - emit: { title: \"{item.inner}\" }\n  - finish: { result: { cards: \"{cards}\" } }\n",
     )
     .unwrap();
-    let (out, _, _, _) = run_skill(&skill, &[page(0), page(150)], &NoAgent, RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "cards": [{ "title": "海边看云" }, { "title": "红枫公园" }] }) });
+    let (out, _, _, _) = run_skill(
+        &skill,
+        &[page(0), page(150)],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "cards": [{ "title": "海边看云" }, { "title": "红枫公园" }] })
+        }
+    );
 }
 
 // ---- self-healing: popups, off-route, vision on waits ---------------------------------------
 
 /// A dump whose window belongs to `pkg` (e.g. the system permission dialog).
 fn window(pkg: &str, nodes: &[(&str, [i32; 4], bool)]) -> String {
-    let mut s = format!(r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="{pkg}" content-desc="" bounds="[0,0][1080,1920]">"#);
+    let mut s = format!(
+        r#"<?xml version='1.0' ?><hierarchy rotation="0"><node text="" class="android.widget.FrameLayout" package="{pkg}" content-desc="" bounds="[0,0][1080,1920]">"#
+    );
     for (text, b, click) in nodes {
         s.push_str(&format!(
             r#"<node text="{text}" class="android.widget.Button" package="{pkg}" content-desc="" clickable="{click}" bounds="[{},{}][{},{}]" />"#,
@@ -704,7 +1253,11 @@ fn window(pkg: &str, nodes: &[(&str, [i32; 4], bool)]) -> String {
 fn permission_dialog() -> String {
     window(
         "com.google.android.permissioncontroller",
-        &[("允许“小红书”发送通知吗？", [100, 800, 980, 900], false), ("允许", [100, 1000, 980, 1100], true), ("不允许", [100, 1120, 980, 1220], true)],
+        &[
+            ("允许“小红书”发送通知吗？", [100, 800, 980, 900], false),
+            ("允许", [100, 1000, 980, 1100], true),
+            ("不允许", [100, 1120, 980, 1220], true),
+        ],
     )
 }
 
@@ -712,19 +1265,46 @@ fn permission_dialog() -> String {
 async fn permission_dialog_is_allowed_and_the_run_goes_on() {
     let skill = Skill::parse(MORNING).unwrap();
     let screens = [desktop(), permission_dialog(), home(), profile()];
-    let (out, actions, store, run) = run_skill(&skill, &screens, &NoAgent, RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
-    assert!(matches!(actions[1], Action::Tap { x: 540, y: 1050 }), "tapped 允许: {actions:?}");
+    let (out, actions, store, run) =
+        run_skill(&skill, &screens, &NoAgent, RunOptions::default()).await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "followers": 12000 })
+        },
+        "{actions:?}"
+    );
+    assert!(
+        matches!(actions[1], Action::Tap { x: 540, y: 1050 }),
+        "tapped 允许: {actions:?}"
+    );
     let steps = trace(&store, &run).unwrap();
-    assert!(steps.iter().any(|s| s.step_path.ends_with(".recover") && s.reason.contains("允许")), "{steps:?}");
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.step_path.ends_with(".recover") && s.reason.contains("允许")),
+        "{steps:?}"
+    );
 }
 
 #[tokio::test]
 async fn ad_over_a_page_is_skipped_when_a_step_is_stuck() {
     let skill = Skill::parse(MORNING).unwrap();
     let ad = screen(&[("跳过 3", "", [900, 80, 1040, 140], true)]);
-    let (out, actions, _, _) = run_skill(&skill, &[desktop(), ad, home(), profile()], &NoAgent, RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    let (out, actions, _, _) = run_skill(
+        &skill,
+        &[desktop(), ad, home(), profile()],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "followers": 12000 })
+        },
+        "{actions:?}"
+    );
     assert!(matches!(actions[1], Action::Tap { x: 970, y: 110 }));
 }
 
@@ -747,7 +1327,13 @@ steps:
     // launch -> another app; back -> still there; relaunch -> home; recover tap 我 -> profile.
     let screens = [desktop(), other.clone(), other, home(), profile()];
     let (out, actions, _, _) = run_skill(&skill, &screens, &NoAgent, RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "followers": 12000 })
+        },
+        "{actions:?}"
+    );
     assert!(matches!(actions[1], Action::Back));
     assert!(matches!(actions[2], Action::Launch { .. }));
     assert!(matches!(actions[3], Action::Tap { x: 980, y: 1850 }));
@@ -766,7 +1352,13 @@ steps:
 "#;
     let skill = Skill::parse(yaml).unwrap();
     let other = window("com.other.app", &[("别的 App", [0, 400, 1080, 500], false)]);
-    let (out, actions, _, _) = run_skill(&skill, &[desktop(), other.clone(), other.clone(), other], &NoAgent, RunOptions::default()).await;
+    let (out, actions, _, _) = run_skill(
+        &skill,
+        &[desktop(), other.clone(), other.clone(), other],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
     assert!(matches!(out, Outcome::Failed { .. }));
     assert_eq!(actions.len(), 2, "launch + one back: {actions:?}");
 }
@@ -783,25 +1375,63 @@ steps:
   - finish: { result: { ok: true } }
 "#;
     let skill = Skill::parse(yaml).unwrap();
-    let (out, _, store, run) = run_skill(&skill, &[desktop(), home_renamed()], &FindText("首页"), RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "ok": true }) });
+    let (out, _, store, run) = run_skill(
+        &skill,
+        &[desktop(), home_renamed()],
+        &FindText("首页"),
+        RunOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "ok": true })
+        }
+    );
     let steps = trace(&store, &run).unwrap();
-    assert!(steps.iter().any(|s| s.method == "vision" && s.result == "ok"));
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.method == "vision" && s.result == "ok")
+    );
 }
 
 #[tokio::test]
 async fn missing_model_is_reported_not_passed_off_as_not_found() {
     let skill = Skill::parse(MORNING).unwrap();
-    let (_, _, store, run) = run_skill(&skill, &[desktop(), home_renamed()], &NoAgent, RunOptions::default()).await;
+    let (_, _, store, run) = run_skill(
+        &skill,
+        &[desktop(), home_renamed()],
+        &NoAgent,
+        RunOptions::default(),
+    )
+    .await;
     let steps = trace(&store, &run).unwrap();
-    assert!(steps.iter().any(|s| s.method == "vision" && s.reason.starts_with("看屏幕不可用")), "{steps:?}");
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.method == "vision" && s.reason.starts_with("看屏幕不可用")),
+        "{steps:?}"
+    );
 }
 
 /// Agent that can't find anything, but answers `triage` by tapping the node with this text.
 struct Triager(&'static str, std::sync::Mutex<u32>);
 impl Agent for Triager {
     fn locate<'a>(&'a self, _req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
-        Box::pin(async { Ok(LocateResult { node: None, x: None, y: None, found: false, confidence: 0.0, reason: "没有".into(), cost_cny: 0.0, model: Some("stub-vl".into()), usage: None }) })
+        Box::pin(async {
+            Ok(LocateResult {
+                node: None,
+                x: None,
+                y: None,
+                found: false,
+                confidence: 0.0,
+                reason: "没有".into(),
+                cost_cny: 0.0,
+                model: Some("stub-vl".into()),
+                usage: None,
+            })
+        })
     }
     fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
         *self.1.lock().unwrap() += 1;
@@ -809,8 +1439,19 @@ impl Agent for Triager {
         let want = self.0;
         Box::pin(async move {
             assert_eq!(method, "triage");
-            let node = tree.lines().find(|l| l.contains(&format!("\"{want}\""))).and_then(|l| l.trim_start_matches('[').split(']').next()?.parse::<usize>().ok());
-            Ok(json!({ "state": "popup", "action": "tap", "node": node, "x": null, "y": null, "confidence": 0.9, "reason": "活动弹窗", "costCny": 0.002, "model": "stub-vl" }))
+            let node = tree
+                .lines()
+                .find(|l| l.contains(&format!("\"{want}\"")))
+                .and_then(|l| {
+                    l.trim_start_matches('[')
+                        .split(']')
+                        .next()?
+                        .parse::<usize>()
+                        .ok()
+                });
+            Ok(
+                json!({ "state": "popup", "action": "tap", "node": node, "x": null, "y": null, "confidence": 0.9, "reason": "活动弹窗", "costCny": 0.002, "model": "stub-vl" }),
+            )
         })
     }
 }
@@ -818,39 +1459,104 @@ impl Agent for Triager {
 #[tokio::test]
 async fn triage_closes_a_popup_the_rules_dont_know() {
     let skill = Skill::parse(MORNING).unwrap();
-    let promo = screen(&[("新人福利已到账", "", [100, 700, 980, 800], false), ("收下了", "", [300, 1100, 780, 1200], true)]);
+    let promo = screen(&[
+        ("新人福利已到账", "", [100, 700, 980, 800], false),
+        ("收下了", "", [300, 1100, 780, 1200], true),
+    ]);
     let agent = Triager("收下了", Default::default());
-    let (out, actions, store, run) = run_skill(&skill, &[desktop(), promo, home(), profile()], &agent, RunOptions::default()).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) }, "{actions:?}");
-    assert!(matches!(actions[1], Action::Tap { x: 540, y: 1150 }), "{actions:?}");
+    let (out, actions, store, run) = run_skill(
+        &skill,
+        &[desktop(), promo, home(), profile()],
+        &agent,
+        RunOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "followers": 12000 })
+        },
+        "{actions:?}"
+    );
+    assert!(
+        matches!(actions[1], Action::Tap { x: 540, y: 1150 }),
+        "{actions:?}"
+    );
     let steps = trace(&store, &run).unwrap();
-    assert!(steps.iter().any(|s| s.method == "vision" && s.reason.contains("判断卡住原因")), "{steps:?}");
-    let ledger: i64 = store.conn().query_row("SELECT count(*) FROM ledger WHERE cap='triage' AND run_id=?1", [&run], |r| r.get(0)).unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.method == "vision" && s.reason.contains("判断卡住原因")),
+        "{steps:?}"
+    );
+    let ledger: i64 = store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM ledger WHERE cap='triage' AND run_id=?1",
+            [&run],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(ledger, 1, "triage is billed");
 }
 
 #[tokio::test]
 async fn triage_never_taps_a_submit_or_never_tap_button() {
     let skill = Skill::parse(MORNING).unwrap();
-    let send = screen(&[("说点什么", "", [100, 700, 980, 800], false), ("发送", "", [800, 1100, 1000, 1200], true)]);
+    let send = screen(&[
+        ("说点什么", "", [100, 700, 980, 800], false),
+        ("发送", "", [800, 1100, 1000, 1200], true),
+    ]);
     let agent = Triager("发送", Default::default());
-    let (out, actions, store, run) = run_skill(&skill, &[desktop(), send], &agent, RunOptions::default()).await;
+    let (out, actions, store, run) =
+        run_skill(&skill, &[desktop(), send], &agent, RunOptions::default()).await;
     assert!(matches!(out, Outcome::Failed { .. }));
     assert_eq!(actions.len(), 1, "only the launch: {actions:?}");
     let steps = trace(&store, &run).unwrap();
-    assert!(steps.iter().any(|s| s.reason.contains("不点「发送」")), "{steps:?}");
+    assert!(
+        steps.iter().any(|s| s.reason.contains("不点「发送」")),
+        "{steps:?}"
+    );
 }
 
-async fn run_in<A: Agent>(store: &Store, skill: &Skill, screens: &[String], agent: &A) -> (Outcome, String) {
-    let gw = Gateway::new(FakePhone::new(screens), Takeover::default(), skill.commit_buttons(), extra_human_only(skill));
+async fn run_in<A: Agent>(
+    store: &Store,
+    skill: &Skill,
+    screens: &[String],
+    agent: &A,
+) -> (Outcome, String) {
+    let gw = Gateway::new(
+        FakePhone::new(screens),
+        Takeover::default(),
+        skill.commit_buttons(),
+        extra_human_only(skill),
+    );
     let log = RunLog::start(
         store,
-        NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 3 },
+        NewRun {
+            phone_id: "B",
+            account_id: Some("a1"),
+            job_id: None,
+            skill_id: &skill.id,
+            skill_version: skill.version,
+            priority: 3,
+        },
         None,
     )
     .unwrap();
     let run_id = log.run_id.clone();
-    let out = Runtime::new(&gw, agent, log, skill, RunOptions { phone_id: "B".into(), ..Default::default() }).run().await;
+    let out = Runtime::new(
+        &gw,
+        agent,
+        log,
+        skill,
+        RunOptions {
+            phone_id: "B".into(),
+            ..Default::default()
+        },
+    )
+    .run()
+    .await;
     (out, run_id)
 }
 
@@ -862,15 +1568,36 @@ async fn what_vision_learned_is_used_next_time_until_rejected() {
     let (out, first) = run_in(&store, &skill, &screens, &FindText("我的")).await;
     assert!(matches!(out, Outcome::Done { .. }));
     let steps = trace(&store, &first).unwrap();
-    let patch = steps.iter().find_map(|s| s.patch.clone()).expect("the vision step shows what it learned");
-    assert_eq!((patch.status.as_str(), patch.selector.as_str()), ("pending", &*Selector::text("我的").describe()));
+    let patch = steps
+        .iter()
+        .find_map(|s| s.patch.clone())
+        .expect("the vision step shows what it learned");
+    assert_eq!(
+        (patch.status.as_str(), patch.selector.as_str()),
+        ("pending", &*Selector::text("我的").describe())
+    );
 
     // Next run: no model at all, the learned selector finds it.
     let (out, second) = run_in(&store, &skill, &screens, &NoAgent).await;
-    assert_eq!(out, Outcome::Done { result: json!({ "followers": 12000 }) });
-    let vision: i64 = store.conn().query_row("SELECT vision_calls FROM run WHERE id=?1", [&second], |r| r.get(0)).unwrap();
+    assert_eq!(
+        out,
+        Outcome::Done {
+            result: json!({ "followers": 12000 })
+        }
+    );
+    let vision: i64 = store
+        .conn()
+        .query_row("SELECT vision_calls FROM run WHERE id=?1", [&second], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(vision, 0);
-    assert!(trace(&store, &second).unwrap().iter().any(|s| s.reason.contains("学到的")));
+    assert!(
+        trace(&store, &second)
+            .unwrap()
+            .iter()
+            .any(|s| s.reason.contains("学到的"))
+    );
 
     // Rejected: not used any more.
     crate::runlog::set_patch_status(&store, &patch.id, "rejected").unwrap();
@@ -880,6 +1607,9 @@ async fn what_vision_learned_is_used_next_time_until_rejected() {
 
 #[test]
 fn step_paths_drop_foreach_numbers() {
-    assert_eq!(crate::runlog::normalize_path("steps[5].do#12[1].prepare[0]"), "steps[5].do[1].prepare[0]");
+    assert_eq!(
+        crate::runlog::normalize_path("steps[5].do#12[1].prepare[0]"),
+        "steps[5].do[1].prepare[0]"
+    );
     assert_eq!(crate::runlog::normalize_path("steps[3]"), "steps[3]");
 }

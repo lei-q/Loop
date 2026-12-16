@@ -47,7 +47,7 @@ mod eval;
 mod shadow_engine;
 
 use anyhow::{Context, Result, bail};
-use loop_device::device::{Action, Device, ObserveMode, Observation};
+use loop_device::device::{Action, Device, Observation, ObserveMode};
 use loop_device::scrcpy::SessionManager;
 use loop_device::{adb, uitree::UiTree};
 use std::path::PathBuf;
@@ -58,7 +58,8 @@ async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // ~/.loop/settings.json (models, keys, adb) — shared with the app; imports ./.env once.
-    let shadow_eval = args.first().is_some_and(|arg| arg == "eval") && args.iter().any(|arg| arg == "--shadow-engine");
+    let shadow_eval = args.first().is_some_and(|arg| arg == "eval")
+        && args.iter().any(|arg| arg == "--shadow-engine");
     let settings_path = loop_core::settings::path();
     let settings = if shadow_eval {
         loop_core::settings::load(&settings_path)
@@ -66,29 +67,51 @@ async fn main() -> Result<()> {
         loop_core::settings::load_or_migrate(&settings_path, &[PathBuf::from(".env")])
     };
     match settings {
-        Ok(st) if !st.adb.path.is_empty() => loop_device::adb::set_adb_path(Some(PathBuf::from(&st.adb.path))),
+        Ok(st) if !st.adb.path.is_empty() => {
+            loop_device::adb::set_adb_path(Some(PathBuf::from(&st.adb.path)))
+        }
         Ok(_) => {}
         Err(e) => eprintln!("settings: {e:#}"),
     }
     let arg = |i: usize| args.get(i).map(String::as_str);
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
 
     // Paste of non-ASCII text needs scrcpy-server; look for it next to the repo resources.
     let jar = std::env::var("LOOP_SCRCPY_SERVER")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server"));
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../src-tauri/resources/scrcpy-server")
+        });
     let mirrors = SessionManager::new(jar);
     let device = |i: usize| -> Result<Device> {
-        Ok(Device::new(arg(i).context("missing <serial>")?, mirrors.clone()))
+        Ok(Device::new(
+            arg(i).context("missing <serial>")?,
+            mirrors.clone(),
+        ))
     };
 
     match arg(0) {
         Some("devices") => {
             for d in adb::list_devices().await? {
-                println!("{}\t{}\t{}\t{}", d.serial, d.state, d.transport, d.model.unwrap_or_default());
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    d.serial,
+                    d.state,
+                    d.transport,
+                    d.model.unwrap_or_default()
+                );
             }
         }
-        Some("info") => println!("{}", serde_json::to_string_pretty(&device(1)?.info().await?)?),
+        Some("info") => println!(
+            "{}",
+            serde_json::to_string_pretty(&device(1)?.info().await?)?
+        ),
         Some("observe") => {
             let mode = parse_mode(arg(2))?;
             let obs = device(1)?.observe(mode).await;
@@ -113,7 +136,9 @@ async fn main() -> Result<()> {
             }
         }
         Some("probe") => {
-            let minutes: u64 = arg(2).and_then(|s| s.parse().ok()).context("missing <minutes>")?;
+            let minutes: u64 = arg(2)
+                .and_then(|s| s.parse().ok())
+                .context("missing <minutes>")?;
             let interval: u64 = arg(3).and_then(|s| s.parse().ok()).unwrap_or(60);
             probe(&device(1)?, minutes, interval, flag("--package")).await?;
         }
@@ -125,23 +150,65 @@ async fn main() -> Result<()> {
                 if a == "--param" {
                     let kv = args.get(i + 1).context("--param needs name=value")?;
                     let (k, v) = kv.split_once('=').context("--param needs name=value")?;
-                    given.insert(k.trim().to_string(), serde_json::Value::String(v.to_string()));
+                    given.insert(
+                        k.trim().to_string(),
+                        serde_json::Value::String(v.to_string()),
+                    );
                 }
             }
             let repair = args.iter().any(|a| a == "--repair");
-            run_skill(device(1)?, &skill_path, flag("--db"), flag("--shots"), flag("--agent"), flag("--account"), serde_json::Value::Object(given), repair).await?;
+            run_skill(
+                device(1)?,
+                &skill_path,
+                flag("--db"),
+                flag("--shots"),
+                flag("--agent"),
+                flag("--account"),
+                serde_json::Value::Object(given),
+                repair,
+            )
+            .await?;
         }
         Some("explore") => {
             let package = arg(2).context("missing <package>")?.to_string();
             let goal = arg(3).context("missing \"<goal>\"")?.to_string();
             let steps = flag("--steps").and_then(|s| s.parse().ok()).unwrap_or(25);
-            explore(device(1)?, package, goal, steps, flag("--agent"), flag("--out"), flag("--db")).await?;
+            explore(
+                device(1)?,
+                package,
+                goal,
+                steps,
+                flag("--agent"),
+                flag("--out"),
+                flag("--db"),
+            )
+            .await?;
         }
         Some("errand") => {
             let goal = arg(2).context("missing \"<goal>\"")?.to_string();
-            let allow: Vec<String> = flag("--allow").map(|a| a.split([',', '，']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()).unwrap_or_default();
+            let allow: Vec<String> = flag("--allow")
+                .map(|a| {
+                    a.split([',', '，'])
+                        .map(|w| w.trim().to_string())
+                        .filter(|w| !w.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
             let steps: Option<u32> = flag("--steps").and_then(|s| s.parse().ok());
-            let r = errand(device(1)?, goal, flag("--app"), allow, steps, flag("--agent"), flag("--engine"), flag("--model-routes"), flag("--save"), flag("--db"), flag("--from")).await;
+            let r = errand(
+                device(1)?,
+                goal,
+                flag("--app"),
+                allow,
+                steps,
+                flag("--agent"),
+                flag("--engine"),
+                flag("--model-routes"),
+                flag("--save"),
+                flag("--db"),
+                flag("--from"),
+            )
+            .await;
             // Exit here: the stdin reader would otherwise keep the runtime from shutting down.
             if let Err(e) = r {
                 eprintln!("Error: {e:#}");
@@ -150,7 +217,12 @@ async fn main() -> Result<()> {
             std::process::exit(0);
         }
         Some("eval") => {
-            let r = eval_cmd(device(1)?, arg(2).context("missing <tasks.yaml>")?.into(), &flag).await;
+            let r = eval_cmd(
+                device(1)?,
+                arg(2).context("missing <tasks.yaml>")?.into(),
+                &flag,
+            )
+            .await;
             if let Err(e) = r {
                 eprintln!("Error: {e:#}");
                 std::process::exit(1);
@@ -161,17 +233,25 @@ async fn main() -> Result<()> {
             let store = open_db(flag("--db"))?;
             let days: f64 = arg(1).and_then(|d| d.parse().ok()).unwrap_or(7.0);
             let since = loop_core::runlog::now_ms() - (days * 86_400_000.0) as i64;
-            print!("{}", loop_core::runlog::chat_trace_report(&store, since)?.to_text());
+            print!(
+                "{}",
+                loop_core::runlog::chat_trace_report(&store, since)?.to_text()
+            );
         }
         Some("usage") => {
-            let store = loop_core::Store::open(std::path::Path::new(&flag("--db").unwrap_or_else(|| "loop-dev.db".into())))?;
+            let store = loop_core::Store::open(std::path::Path::new(
+                &flag("--db").unwrap_or_else(|| "loop-dev.db".into()),
+            ))?;
             let midnight = {
                 let now = loop_core::runlog::now_ms();
                 now - now.rem_euclid(86_400_000) - 8 * 3_600_000 // Asia/Shanghai day start (approx.)
             };
             for (label, since) in [("today", midnight), ("all", 0)] {
                 let u = loop_core::runlog::usage_since(&store, None, since)?;
-                println!("{label:<6} calls {:>4}  in {:>8}  out {:>7}  ¥{:.4}", u.calls, u.tokens_in, u.tokens_out, u.cost_cny);
+                println!(
+                    "{label:<6} calls {:>4}  in {:>8}  out {:>7}  ¥{:.4}",
+                    u.calls, u.tokens_in, u.tokens_out, u.cost_cny
+                );
             }
         }
         Some("job") => job_cmd(&args[1..], flag("--db")).await?,
@@ -179,23 +259,36 @@ async fn main() -> Result<()> {
             let store = open_db(flag("--db"))?;
             let f = loop_core::summary::facts(&store, 24)?;
             println!("{}", loop_core::summary::one_line(&f));
-            println!("（24 小时：跑完 {} 次、失败 {} 次，模型花费 ¥{:.4}）", f.runs_done, f.runs_failed, f.cost_cny);
+            println!(
+                "（24 小时：跑完 {} 次、失败 {} 次，模型花费 ¥{:.4}）",
+                f.runs_done, f.runs_failed, f.cost_cny
+            );
         }
         Some("health") => {
             let store = open_db(flag("--db"))?;
             let days: f64 = arg(1).and_then(|d| d.parse().ok()).unwrap_or(7.0);
-            print!("{}", loop_core::health::to_text(&loop_core::health::report(&store, days)?));
+            print!(
+                "{}",
+                loop_core::health::to_text(&loop_core::health::report(&store, days)?)
+            );
         }
         Some("trace") => {
             let store = open_db(flag("--db"))?;
             let run = arg(1).context("missing <run_id>")?;
             for s in loop_core::runlog::trace(&store, run)? {
-                println!("{:>3} {:<6} {:<7} {:>6}ms  {:<28} {}  {}", s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason);
+                println!(
+                    "{:>3} {:<6} {:<7} {:>6}ms  {:<28} {}  {}",
+                    s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason
+                );
             }
         }
         Some("flag") => {
             let store = open_db(flag("--db"))?;
-            let (run, seq, reason) = (arg(1).context("run")?, arg(2).context("seq")?.parse()?, arg(3).context("reason")?);
+            let (run, seq, reason) = (
+                arg(1).context("run")?,
+                arg(2).context("seq")?.parse()?,
+                arg(3).context("reason")?,
+            );
             let note = arg(4).filter(|a| !a.starts_with("--")).unwrap_or("");
             let r = loop_core::feedback::flag_step(&store, run, seq, reason, note)?;
             println!("{}", serde_json::to_string(&r)?);
@@ -208,7 +301,10 @@ async fn main() -> Result<()> {
                 println!("没有等你确认的草稿");
             }
             for d in drafts {
-                println!("{}  @{}  「{}」：{}\n    → {}", d.id, d.account_id, d.comment_user, d.comment_text, d.text);
+                println!(
+                    "{}  @{}  「{}」：{}\n    → {}",
+                    d.id, d.account_id, d.comment_user, d.comment_text, d.text
+                );
             }
         }
         Some("send") => {
@@ -216,14 +312,25 @@ async fn main() -> Result<()> {
             let id = arg(1).context("missing <draft_id>")?;
             let edited = arg(2).filter(|a| !a.starts_with("--"));
             let d = loop_core::memory::confirm(&store, id, edited)?;
-            println!("confirmed; send run {:?}{}", d.send_run, d.suggest_ask.map(|a| format!("; suggest ask {a}")).unwrap_or_default());
+            println!(
+                "confirmed; send run {:?}{}",
+                d.send_run,
+                d.suggest_ask
+                    .map(|a| format!("; suggest ask {a}"))
+                    .unwrap_or_default()
+            );
         }
         Some("drop") => {
             let store = open_db(flag("--db"))?;
             let id = arg(1).context("missing <draft_id>")?;
             let reason = arg(2).filter(|a| !a.starts_with("--"));
             loop_core::memory::drop_draft(&store, id, reason)?;
-            println!("dropped{}", reason.map(|r| format!("; new rule: {r}")).unwrap_or_default());
+            println!(
+                "dropped{}",
+                reason
+                    .map(|r| format!("; new rule: {r}"))
+                    .unwrap_or_default()
+            );
         }
         Some("asks") => {
             let store = open_db(flag("--db"))?;
@@ -233,17 +340,42 @@ async fn main() -> Result<()> {
         }
         Some("persona") => {
             let store = open_db(flag("--db"))?;
-            let (acc, name, voice) = (arg(1).context("account")?, arg(2).context("name")?, arg(3).unwrap_or(""));
-            let rules: Vec<String> = arg(4).filter(|a| !a.starts_with("--")).map(|r| r.split([';', '；']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            let (acc, name, voice) = (
+                arg(1).context("account")?,
+                arg(2).context("name")?,
+                arg(3).unwrap_or(""),
+            );
+            let rules: Vec<String> = arg(4)
+                .filter(|a| !a.starts_with("--"))
+                .map(|r| {
+                    r.split([';', '；'])
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
             store.set_persona(acc, name, voice, &rules, None)?;
             println!("persona for {acc}: {name} / {voice} / {rules:?}");
         }
-        Some("serve") => serve(flag("--db"), flag("--agent"), flag("--gap"), flag("--quiet")).await?,
+        Some("serve") => {
+            serve(
+                flag("--db"),
+                flag("--agent"),
+                flag("--gap"),
+                flag("--quiet"),
+            )
+            .await?
+        }
         Some("check") => {
             let mut bad = 0;
             for p in args.iter().skip(1) {
                 match loop_core::skill::Skill::load(std::path::Path::new(p)) {
-                    Ok(s) => println!("ok   {p}  ({} v{}, {} steps)", s.id, s.version, s.steps.len()),
+                    Ok(s) => println!(
+                        "ok   {p}  ({} v{}, {} steps)",
+                        s.id,
+                        s.version,
+                        s.steps.len()
+                    ),
                     Err(e) => {
                         bad += 1;
                         println!("FAIL {p}: {e:#}");
@@ -255,7 +387,9 @@ async fn main() -> Result<()> {
             }
         }
         _ => {
-            eprintln!("usage: loopd devices | info <s> | observe <s> [tree|screen|both] [--out DIR] | bench <s> [N] | act <s> <json> | probe <s> <min> [interval_s] [--package P] | run <s> <skill.yaml> [--db P] [--shots DIR] [--agent CMD] | check <skill.yaml>...");
+            eprintln!(
+                "usage: loopd devices | info <s> | observe <s> [tree|screen|both] [--out DIR] | bench <s> [N] | act <s> <json> | probe <s> <min> [interval_s] [--package P] | run <s> <skill.yaml> [--db P] [--shots DIR] [--agent CMD] | check <skill.yaml>..."
+            );
             std::process::exit(2);
         }
     }
@@ -286,7 +420,12 @@ fn print_obs(o: &Observation) {
         println!("screenshot error: {e}");
     }
     if let Some(tree) = &o.tree {
-        println!("tree: {} nodes, {} interesting, root {:?}", tree.nodes.len(), tree.interesting().count(), tree.root_bounds());
+        println!(
+            "tree: {} nodes, {} interesting, root {:?}",
+            tree.nodes.len(),
+            tree.interesting().count(),
+            tree.root_bounds()
+        );
     }
     if let Some(e) = &o.tree_error {
         println!("tree error: {e}");
@@ -301,7 +440,10 @@ fn save_obs(o: &Observation, dir: &PathBuf) -> Result<()> {
     }
     if let Some(tree) = &o.tree {
         std::fs::write(dir.join(format!("{stem}.txt")), tree.to_lines())?;
-        std::fs::write(dir.join(format!("{stem}.json")), serde_json::to_string_pretty(tree)?)?;
+        std::fs::write(
+            dir.join(format!("{stem}.json")),
+            serde_json::to_string_pretty(tree)?,
+        )?;
     }
     Ok(())
 }
@@ -313,7 +455,13 @@ fn stats(label: &str, mut v: Vec<u64>) {
     }
     v.sort_unstable();
     let p = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
-    println!("{label}: n={} p50={}ms p90={}ms max={}ms", v.len(), p(0.5), p(0.9), v[v.len() - 1]);
+    println!(
+        "{label}: n={} p50={}ms p90={}ms max={}ms",
+        v.len(),
+        p(0.5),
+        p(0.9),
+        v[v.len() - 1]
+    );
 }
 
 async fn bench(d: &Device, n: usize) {
@@ -379,18 +527,44 @@ async fn probe(d: &Device, minutes: u64, interval: u64, package: Option<String>)
 
 /// Flag screens that look like login / verification / risk-control pages.
 fn risk_hint(t: &UiTree) -> String {
-    const WORDS: &[&str] = &["验证码", "滑块", "安全验证", "登录", "账号异常", "环境异常", "人脸", "频繁"];
+    const WORDS: &[&str] = &[
+        "验证码",
+        "滑块",
+        "安全验证",
+        "登录",
+        "账号异常",
+        "环境异常",
+        "人脸",
+        "频繁",
+    ];
     let hits: Vec<&str> = WORDS
         .iter()
         .copied()
-        .filter(|w| t.nodes.iter().any(|n| n.text.contains(w) || n.desc.contains(w)))
+        .filter(|w| {
+            t.nodes
+                .iter()
+                .any(|n| n.text.contains(w) || n.desc.contains(w))
+        })
         .collect();
-    if hits.is_empty() { String::new() } else { format!("risk words: {}", hits.join(",")) }
+    if hits.is_empty() {
+        String::new()
+    } else {
+        format!("risk words: {}", hits.join(","))
+    }
 }
 
 /// Run one skill against a real phone, using a scratch (or given) database for the run log.
 #[allow(clippy::too_many_arguments)]
-async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shots: Option<String>, agent_cmd: Option<String>, account: Option<String>, params: serde_json::Value, repair: bool) -> Result<()> {
+async fn run_skill(
+    dev: Device,
+    path: &std::path::Path,
+    db: Option<String>,
+    shots: Option<String>,
+    agent_cmd: Option<String>,
+    account: Option<String>,
+    params: serde_json::Value,
+    repair: bool,
+) -> Result<()> {
     use loop_core::agent::{Agent, NoAgent, sidecar::Sidecar};
     use loop_core::gateway::{Gateway, Takeover};
     use loop_core::runlog::{NewRun, RunLog, trace};
@@ -398,7 +572,11 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
     use loop_core::{Store, skill::Skill};
 
     // A user skill (<dir>/mine/x.yaml): its folder is the user's skill folder (for --repair).
-    if let Some(dir) = path.parent().filter(|p| p.ends_with("mine")).and_then(|p| p.parent()) {
+    if let Some(dir) = path
+        .parent()
+        .filter(|p| p.ends_with("mine"))
+        .and_then(|p| p.parent())
+    {
         loop_core::teach::set_user_dir(dir.to_path_buf());
     }
     let mut skill = Skill::load(path)?;
@@ -419,7 +597,14 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
             let mut parts = cmd.split_whitespace().map(String::from);
             let prog = parts.next().context("empty --agent")?;
             let s = Sidecar::spawn(prog.into(), parts.collect(), vec![]).await?;
-            println!("agent: {}", s.call("routes", serde_json::json!({})).await?.get("locate").cloned().unwrap_or_default());
+            println!(
+                "agent: {}",
+                s.call("routes", serde_json::json!({}))
+                    .await?
+                    .get("locate")
+                    .cloned()
+                    .unwrap_or_default()
+            );
             Some(s)
         }
         None => None,
@@ -430,37 +615,72 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
     };
 
     let serial = dev.serial.clone();
-    let gw = Gateway::new(dev, Takeover::default(), skill.commit_buttons(), extra_human_only(&skill));
+    let gw = Gateway::new(
+        dev,
+        Takeover::default(),
+        skill.commit_buttons(),
+        extra_human_only(&skill),
+    );
     // --repair: a failed run of a user skill that never ran through is rewritten from the screen
     // it failed on and run again, as the app does (loop_core::repair).
     let outcome = loop {
         let log = RunLog::start(
             &store,
-            NewRun { phone_id: &serial, account_id: account.as_deref(), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 0 },
+            NewRun {
+                phone_id: &serial,
+                account_id: account.as_deref(),
+                job_id: None,
+                skill_id: &skill.id,
+                skill_version: skill.version,
+                priority: 0,
+            },
             shots.as_deref().map(std::path::Path::new),
         )?;
         let run_id = log.run_id.clone();
-        let opts = RunOptions { phone_id: serial.clone(), screenshots: shots.is_some(), vars: vars.clone(), ..Default::default() };
+        let opts = RunOptions {
+            phone_id: serial.clone(),
+            screenshots: shots.is_some(),
+            vars: vars.clone(),
+            ..Default::default()
+        };
         let started = Instant::now();
         let outcome = Runtime::new(&gw, &agent, log, &skill, opts).run().await;
-        println!("run {run_id} (v{}) in {:.1}s", skill.version, started.elapsed().as_secs_f32());
+        println!(
+            "run {run_id} (v{}) in {:.1}s",
+            skill.version,
+            started.elapsed().as_secs_f32()
+        );
         for s in trace(&store, &run_id)? {
-            println!("{:>3} {:<6} {:<7} {:>5}ms  {:<16} {}  {}", s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason);
+            println!(
+                "{:>3} {:<6} {:<7} {:>5}ms  {:<16} {}  {}",
+                s.seq, s.method, s.result, s.ms, s.step_path, s.intent, s.reason
+            );
         }
         println!("outcome: {}", serde_json::to_string_pretty(&outcome)?);
-        let loop_core::runtime::Outcome::Failed { step, reason } = &outcome else { break outcome };
+        let loop_core::runtime::Outcome::Failed { step, reason } = &outcome else {
+            break outcome;
+        };
         if !repair || !loop_core::repair::wanted(&store, &skill) {
             break outcome;
         }
         let screen = match gw.observe(ObserveMode::Tree).await {
-            Ok(o) => o.tree.map(|t| t.to_lines().chars().take(6000).collect::<String>()).unwrap_or_default(),
+            Ok(o) => o
+                .tree
+                .map(|t| t.to_lines().chars().take(6000).collect::<String>())
+                .unwrap_or_default(),
             Err(x) => format!("（看不到屏幕：{x}）"),
         };
         let t0 = Instant::now();
         println!("\nrewriting {} from the screen it failed on…", skill.id);
-        match loop_core::repair::repair(&store, agent, &skill, &run_id, step, reason, &screen).await {
+        match loop_core::repair::repair(&store, agent, &skill, &run_id, step, reason, &screen).await
+        {
             Ok(fixed) => {
-                println!("version {} saved ({:.0}s):\n{}", fixed.version, t0.elapsed().as_secs_f32(), std::fs::read_to_string(path)?);
+                println!(
+                    "version {} saved ({:.0}s):\n{}",
+                    fixed.version,
+                    t0.elapsed().as_secs_f32(),
+                    std::fs::read_to_string(path)?
+                );
                 skill = fixed;
             }
             Err(x) => {
@@ -472,7 +692,10 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
     // Read-stats style results: show「比平时」for each post.
     if let loop_core::runtime::Outcome::Done { result } = &outcome {
         if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
-            let posts: Vec<loop_core::stats::PostStat> = posts.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
+            let posts: Vec<loop_core::stats::PostStat> = posts
+                .iter()
+                .filter_map(|p| serde_json::from_value(p.clone()).ok())
+                .collect();
             if let Some(acc) = &account {
                 let followers = result.get("followers").and_then(|f| f.as_i64());
                 match loop_core::stats::save_snapshot(&store, acc, followers, &posts) {
@@ -482,35 +705,97 @@ async fn run_skill(dev: Device, path: &std::path::Path, db: Option<String>, shot
             }
             println!("比平时（互动 = 赞 + 评 + 藏，对比其余笔记的中位数）：");
             for v in loop_core::stats::vs_usual(&posts) {
-                let ratio = v.ratio.map(|r| format!("×{r}")).unwrap_or_else(|| "—".into());
-                println!("  {:<6} {:>6}  {}", ratio, v.engagement.map(|e| e.to_string()).unwrap_or_else(|| "?".into()), v.title);
+                let ratio = v
+                    .ratio
+                    .map(|r| format!("×{r}"))
+                    .unwrap_or_else(|| "—".into());
+                println!(
+                    "  {:<6} {:>6}  {}",
+                    ratio,
+                    v.engagement
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                    v.title
+                );
             }
         }
     }
     Ok(())
 }
 
-async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_cmd: Option<String>, out: Option<String>, db: Option<String>) -> Result<()> {
+async fn explore(
+    dev: Device,
+    package: String,
+    goal: String,
+    steps: u32,
+    agent_cmd: Option<String>,
+    out: Option<String>,
+    db: Option<String>,
+) -> Result<()> {
     use loop_core::agent::sidecar::Sidecar;
     use loop_core::explore::{ExploreOptions, explore};
     use loop_core::runlog::{NewRun, RunLog, trace};
 
     let cmd = agent_cmd.context("explore needs --agent \"bun agent/src/main.ts\"")?;
     let mut parts = cmd.split_whitespace().map(String::from);
-    let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
+    let agent = Sidecar::spawn(
+        parts.next().context("empty --agent")?.into(),
+        parts.collect(),
+        vec![],
+    )
+    .await?;
     let route = agent.call("routes", serde_json::json!({})).await?;
-    println!("explore model: {}", route.get("explore").map(|r| format!("{}:{}", r["provider"], r["model"])).unwrap_or_default());
+    println!(
+        "explore model: {}",
+        route
+            .get("explore")
+            .map(|r| format!("{}:{}", r["provider"], r["model"]))
+            .unwrap_or_default()
+    );
 
-    let store = loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))?;
+    let store = loop_core::Store::open(std::path::Path::new(
+        &db.unwrap_or_else(|| "loop-dev.db".into()),
+    ))?;
     store.ensure_dev_phone(&dev.serial)?;
     let serial = dev.serial.clone();
-    let log = RunLog::start(&store, NewRun { phone_id: &serial, account_id: None, job_id: None, skill_id: "explore", skill_version: 0, priority: 0 }, None)?;
+    let log = RunLog::start(
+        &store,
+        NewRun {
+            phone_id: &serial,
+            account_id: None,
+            job_id: None,
+            skill_id: "explore",
+            skill_version: 0,
+            priority: 0,
+        },
+        None,
+    )?;
     let run_id = log.run_id.clone();
     let started = Instant::now();
-    let outcome = explore(dev, agent.as_ref(), log, &ExploreOptions { goal, app: package, max_steps: steps, always_screenshot: false }).await?;
-    println!("explore {run_id}: {} in {} steps, {:.0}s, ¥{:.4}", outcome.status, outcome.steps, started.elapsed().as_secs_f32(), outcome.cost_cny);
+    let outcome = explore(
+        dev,
+        agent.as_ref(),
+        log,
+        &ExploreOptions {
+            goal,
+            app: package,
+            max_steps: steps,
+            always_screenshot: false,
+        },
+    )
+    .await?;
+    println!(
+        "explore {run_id}: {} in {} steps, {:.0}s, ¥{:.4}",
+        outcome.status,
+        outcome.steps,
+        started.elapsed().as_secs_f32(),
+        outcome.cost_cny
+    );
     for s in trace(&store, &run_id)? {
-        println!("{:>3} {:<7} {:>6}ms  {}  | {}  {}", s.seq, s.result, s.ms, s.step_path, s.intent, s.reason);
+        println!(
+            "{:>3} {:<7} {:>6}ms  {}  | {}  {}",
+            s.seq, s.result, s.ms, s.step_path, s.intent, s.reason
+        );
     }
     println!("reason: {}", outcome.reason);
     if let Some(e) = &outcome.draft_error {
@@ -525,32 +810,68 @@ async fn explore(dev: Device, package: String, goal: String, steps: u32, agent_c
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn errand(dev: Device, goal: String, app: Option<String>, allow: Vec<String>, steps: Option<u32>, agent_cmd: Option<String>, engine: Option<String>, routes: Option<String>, save: Option<String>, db: Option<String>, from: Option<String>) -> Result<()> {
+async fn errand(
+    dev: Device,
+    goal: String,
+    app: Option<String>,
+    allow: Vec<String>,
+    steps: Option<u32>,
+    agent_cmd: Option<String>,
+    engine: Option<String>,
+    routes: Option<String>,
+    save: Option<String>,
+    db: Option<String>,
+    from: Option<String>,
+) -> Result<()> {
     // 只有一条执行内核：新引擎。旧循环不再作为入口。
     let _ = agent_cmd;
     anyhow::ensure!(allow.is_empty(), "引擎路径暂不支持 --allow");
-    anyhow::ensure!(save.is_none() && from.is_none(), "引擎路径暂不支持 --save / --from");
+    anyhow::ensure!(
+        save.is_none() && from.is_none(),
+        "引擎路径暂不支持 --save / --from"
+    );
     let root = engine.context("errand 需要 --engine <引擎目录>：旧循环入口已移除")?;
     errand_with_engine(dev, goal, app, steps, root, routes, db).await
 }
 
 /// 任务入口的引擎路径：用 run.start 驱动独立 Node 进程，结果写回同一条 errand 记录。
-async fn errand_with_engine(dev: Device, goal: String, app: Option<String>, steps: Option<u32>, engine: String, routes: Option<String>, db: Option<String>) -> Result<()> {
+async fn errand_with_engine(
+    dev: Device,
+    goal: String,
+    app: Option<String>,
+    steps: Option<u32>,
+    engine: String,
+    routes: Option<String>,
+    db: Option<String>,
+) -> Result<()> {
     use loop_core::phone_task;
     let app = app.context("引擎路径需要 --app <包名>")?;
     let routes = routes.context("引擎路径需要 --model-routes JSON 文件")?;
-    let store = loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))?;
+    let store = loop_core::Store::open(std::path::Path::new(
+        &db.unwrap_or_else(|| "loop-dev.db".into()),
+    ))?;
     store.ensure_dev_phone(&dev.serial)?;
     let thread = loop_core::chat::new_thread(&store, "loopd errand", &[])?;
-    let msg = loop_core::chat::add_message(&store, &thread, "loop", "(loopd)", &serde_json::Value::Null)?;
+    let msg =
+        loop_core::chat::add_message(&store, &thread, "loop", "(loopd)", &serde_json::Value::Null)?;
     let id = phone_task::create(&store, &thread, &msg, &dev.serial, &goal, Some(&app), &[])?;
     println!("errand {id}: {goal}（engine）");
-    let out = std::env::temp_dir().join(format!("loop-engine-{}-{}", std::process::id(), loop_core::runlog::now_ms()));
+    let out = std::env::temp_dir().join(format!(
+        "loop-engine-{}-{}",
+        std::process::id(),
+        loop_core::runlog::now_ms()
+    ));
     std::fs::create_dir_all(&out)?;
-    let routes: serde_json::Value = serde_json::from_slice(&std::fs::read(&routes).with_context(|| format!("read {routes}"))?)?;
+    let routes: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).with_context(|| format!("read {routes}"))?)?;
     let root = PathBuf::from(engine).canonicalize()?;
     // 与桌面同一条内核路径：经验按稳定目录保存；答案（含「点 / 不点」）从 stdin 一行一条送进去。
-    let data = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(".loop").join("phone-engine").join("cli");
+    let data = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".loop")
+        .join("phone-engine")
+        .join("cli");
     std::fs::create_dir_all(&data)?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -558,7 +879,9 @@ async fn errand_with_engine(dev: Device, goal: String, app: Option<String>, step
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let line = line.trim().to_owned();
-            if !line.is_empty() && tx.send(line).is_err() { return; }
+            if !line.is_empty() && tx.send(line).is_err() {
+                return;
+            }
         }
     });
     let last = std::sync::Mutex::new(None::<serde_json::Value>);
@@ -567,59 +890,141 @@ async fn errand_with_engine(dev: Device, goal: String, app: Option<String>, step
             Some("ActionRequested") => *last.lock().unwrap() = Some(ev["payload"].clone()),
             Some("ActionExecuted") => {
                 if let Some(a) = last.lock().unwrap().take() {
-                    if let Some(step) = loop_core::engine_host::action_summary(&a) { println!("  {step}"); }
+                    if let Some(step) = loop_core::engine_host::action_summary(&a) {
+                        println!("  {step}");
+                    }
                 }
             }
             Some("AwaitingConfirmation") => println!("  [待确认] 输入「点」或「不点」后回车"),
-            Some("AssistanceRequested") => println!("  [需要你] {}", ev["payload"]["what"].as_str().unwrap_or("")),
+            Some("AssistanceRequested") => println!(
+                "  [需要你] {}",
+                ev["payload"]["what"].as_str().unwrap_or("")
+            ),
             _ => {}
         }
         Ok(())
     };
     let summary = loop_core::engine_host::run_phone_task(
-        dev, loop_core::gateway::Takeover::default(), &root, &out, routes, &goal, &app,
-        steps.unwrap_or(30), "product", &data, &events, rx, Duration::from_secs(15 * 60), false,
-    ).await?;
+        dev,
+        loop_core::gateway::Takeover::default(),
+        &root,
+        &out,
+        routes,
+        &goal,
+        &app,
+        steps.unwrap_or(30),
+        "product",
+        &data,
+        &events,
+        rx,
+        Duration::from_secs(15 * 60),
+        false,
+    )
+    .await?;
     let status = loop_core::engine_host::engine_status(summary["outcome"].as_str());
-    let steps_done: Vec<String> = summary["actionSteps"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    let result = summary["acceptedClaims"].as_array().map(|c| c.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty());
-    let error = if status == "done" { None } else { summary["result"].as_str().map(str::to_owned) };
+    let steps_done: Vec<String> = summary["actionSteps"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let result = summary["acceptedClaims"]
+        .as_array()
+        .map(|c| {
+            c.iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .filter(|s| !s.is_empty());
+    let error = if status == "done" {
+        None
+    } else {
+        summary["result"].as_str().map(str::to_owned)
+    };
     let cost = summary["cost"].as_f64().unwrap_or_default();
-    phone_task::record_engine_run(&store, &id, &steps_done, status, result.clone(), error.clone(), cost)?;
-    for (i, step) in steps_done.iter().enumerate() { println!("  {:>2}. {step}", i + 1); }
+    phone_task::record_engine_run(
+        &store,
+        &id,
+        &steps_done,
+        status,
+        result.clone(),
+        error.clone(),
+        cost,
+    )?;
+    for (i, step) in steps_done.iter().enumerate() {
+        println!("  {:>2}. {step}", i + 1);
+    }
     println!("[{status}] {}", result.or(error).unwrap_or_default());
     println!("报告：{}", out.display());
     Ok(())
 }
 
-async fn eval_cmd(dev: Device, tasks: PathBuf, flag: &dyn Fn(&str) -> Option<String>) -> Result<()> {
+async fn eval_cmd(
+    dev: Device,
+    tasks: PathBuf,
+    flag: &dyn Fn(&str) -> Option<String>,
+) -> Result<()> {
     let suite = eval::load(&tasks)?;
     let picked = eval::select(&suite, flag("--only").as_deref(), flag("--tag").as_deref());
     anyhow::ensure!(!picked.is_empty(), "no task matches");
     if std::env::args().any(|arg| arg == "--shadow-batch") {
-        let root = flag("--shadow-batch").filter(|arg| !arg.starts_with("--")).context("--shadow-batch 需要引擎目录")?;
+        let root = flag("--shadow-batch")
+            .filter(|arg| !arg.starts_with("--"))
+            .context("--shadow-batch 需要引擎目录")?;
         let tasks = eval::shadow_batch_tasks(&picked)?;
-        let routes = flag("--model-routes").context("影子批次需要显式指定 --model-routes JSON 文件")?;
-        let routes = serde_json::from_slice(&std::fs::read(routes).context("读不到模型路由文件")?).context("模型路由不是合法 JSON")?;
+        let routes =
+            flag("--model-routes").context("影子批次需要显式指定 --model-routes JSON 文件")?;
+        let routes = serde_json::from_slice(&std::fs::read(routes).context("读不到模型路由文件")?)
+            .context("模型路由不是合法 JSON")?;
         let root = PathBuf::from(root).canonicalize()?;
         // 先读完所有外部输入再碰设备：难题标注读不到、设备不响应，都在第一条任务之前失败。
-        let known_hard: std::collections::HashMap<String, serde_json::Value> = match flag("--known-hard") {
-            Some(path) => serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).with_context(|| format!("读不到难题标注 {path}"))?)?
-                .get("tasks").and_then(serde_json::Value::as_object).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default(),
-            None => Default::default(),
-        };
-        anyhow::ensure!(eval::wait_phone(&dev.serial, Duration::from_secs(15)).await, "手机 {} 在 15 秒内没有响应，批次未开始", dev.serial);
+        let known_hard: std::collections::HashMap<String, serde_json::Value> =
+            match flag("--known-hard") {
+                Some(path) => serde_json::from_slice::<serde_json::Value>(
+                    &std::fs::read(&path).with_context(|| format!("读不到难题标注 {path}"))?,
+                )?
+                .get("tasks")
+                .and_then(serde_json::Value::as_object)
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default(),
+                None => Default::default(),
+            };
+        anyhow::ensure!(
+            eval::wait_phone(&dev.serial, Duration::from_secs(15)).await,
+            "手机 {} 在 15 秒内没有响应，批次未开始",
+            dev.serial
+        );
         let out = eval::out_dir(flag("--out"));
         std::fs::create_dir_all(&out)?;
-        let out = out.canonicalize()?.join(format!("shadow-batch-{}-{}", loop_core::runlog::now_ms(), std::process::id()));
+        let out = out.canonicalize()?.join(format!(
+            "shadow-batch-{}-{}",
+            loop_core::runlog::now_ms(),
+            std::process::id()
+        ));
         std::fs::create_dir(&out)?;
         println!("影子批次：{} 条只读任务，手机 {}", tasks.len(), dev.serial);
         let batch = eval::run_shadow_batch(dev, &root, &out, &routes, &tasks).await;
-        let mut report = eval::report_json("shadow-batch", "explicit", "loop-node", true, &batch.outcomes);
+        let mut report = eval::report_json(
+            "shadow-batch",
+            "explicit",
+            "loop-node",
+            true,
+            &batch.outcomes,
+        );
         // 只有跑满冻结的 9 条才可能用于 M1 对照；单条验证不能被当成正式样本。
         report["m1Comparable"] = serde_json::json!(tasks.len() == 9);
         // 已标注的难题只是报告里的注解，仍计入分母。
-        report["knownHard"] = serde_json::json!(tasks.iter().filter_map(|t| known_hard.get(&t.id).map(|v| serde_json::json!({ "id": t.id, "note": v }))).collect::<Vec<_>>());
+        report["knownHard"] = serde_json::json!(
+            tasks
+                .iter()
+                .filter_map(|t| known_hard
+                    .get(&t.id)
+                    .map(|v| serde_json::json!({ "id": t.id, "note": v })))
+                .collect::<Vec<_>>()
+        );
         report["notRun"] = serde_json::json!(batch.not_run);
         if let Some(stopped) = &batch.stopped_at {
             report["stoppedAt"] = serde_json::json!(stopped);
@@ -627,27 +1032,58 @@ async fn eval_cmd(dev: Device, tasks: PathBuf, flag: &dyn Fn(&str) -> Option<Str
         let path = out.join("report.json");
         std::fs::write(&path, serde_json::to_vec_pretty(&report)?)?;
         let passed = batch.outcomes.iter().filter(|o| o.pass).count();
-        println!("影子批次：通过 {passed}/{}，未运行 {}；报告：{}", batch.outcomes.len(), batch.not_run.len(), path.display());
-        anyhow::ensure!(batch.not_run.is_empty(), "影子批次未跑完：{}", batch.not_run.join("、"));
+        println!(
+            "影子批次：通过 {passed}/{}，未运行 {}；报告：{}",
+            batch.outcomes.len(),
+            batch.not_run.len(),
+            path.display()
+        );
+        anyhow::ensure!(
+            batch.not_run.is_empty(),
+            "影子批次未跑完：{}",
+            batch.not_run.join("、")
+        );
         return Ok(());
     }
     if std::env::args().any(|arg| arg == "--shadow-engine") {
-        let root = flag("--shadow-engine").filter(|arg| !arg.starts_with("--")).context("--shadow-engine 需要引擎目录")?;
+        let root = flag("--shadow-engine")
+            .filter(|arg| !arg.starts_with("--"))
+            .context("--shadow-engine 需要引擎目录")?;
         let task = eval::shadow_smoke_task(&picked)?;
-        let routes = flag("--model-routes").context("影子评测需要显式指定 --model-routes JSON 文件")?;
-        let routes = serde_json::from_slice(&std::fs::read(routes).context("读不到模型路由文件")?).context("模型路由不是合法 JSON")?;
+        let routes =
+            flag("--model-routes").context("影子评测需要显式指定 --model-routes JSON 文件")?;
+        let routes = serde_json::from_slice(&std::fs::read(routes).context("读不到模型路由文件")?)
+            .context("模型路由不是合法 JSON")?;
         let root = PathBuf::from(root).canonicalize()?;
         let out = eval::out_dir(flag("--out"));
         std::fs::create_dir_all(&out)?;
-        let out = out.canonicalize()?.join(format!("shadow-{}-{}", loop_core::runlog::now_ms(), std::process::id()));
+        let out = out.canonicalize()?.join(format!(
+            "shadow-{}-{}",
+            loop_core::runlog::now_ms(),
+            std::process::id()
+        ));
         std::fs::create_dir(&out)?;
         let outcome = eval::run_shadow_smoke(dev, &root, &out, routes, task).await;
-        let mut report = eval::report_json("shadow-smoke", "explicit", "loop-node", true, std::slice::from_ref(&outcome));
-        report["hostAudit"] = serde_json::json!(out.join("host-audit.jsonl").is_file().then_some("host-audit.jsonl"));
+        let mut report = eval::report_json(
+            "shadow-smoke",
+            "explicit",
+            "loop-node",
+            true,
+            std::slice::from_ref(&outcome),
+        );
+        report["hostAudit"] = serde_json::json!(
+            out.join("host-audit.jsonl")
+                .is_file()
+                .then_some("host-audit.jsonl")
+        );
         report["m1Comparable"] = serde_json::json!(false);
         let path = out.join("report.json");
         std::fs::write(&path, serde_json::to_vec_pretty(&report)?)?;
-        println!("影子冒烟：{}；报告：{}", if outcome.pass { "通过" } else { "未通过" }, path.display());
+        println!(
+            "影子冒烟：{}；报告：{}",
+            if outcome.pass { "通过" } else { "未通过" },
+            path.display()
+        );
         anyhow::ensure!(outcome.pass, "影子冒烟未通过");
         return Ok(());
     }
@@ -655,24 +1091,37 @@ async fn eval_cmd(dev: Device, tasks: PathBuf, flag: &dyn Fn(&str) -> Option<Str
 }
 
 fn open_db(db: Option<String>) -> Result<loop_core::Store> {
-    loop_core::Store::open(std::path::Path::new(&db.unwrap_or_else(|| "loop-dev.db".into())))
+    loop_core::Store::open(std::path::Path::new(
+        &db.unwrap_or_else(|| "loop-dev.db".into()),
+    ))
 }
 
 async fn job_cmd(args: &[String], db: Option<String>) -> Result<()> {
     use loop_core::orchestrator::{default_priority, ensure_job};
     use loop_core::policy::Trust;
     let store = open_db(db)?;
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     match args.first().map(String::as_str) {
         Some("add") => {
             let (serial, account, skill, sched) = match &args[1..] {
                 [a, b, c, d, ..] => (a, b, c, d),
-                _ => anyhow::bail!("usage: loopd job add <serial> <account> <skill_id> \"<schedule>\""),
+                _ => anyhow::bail!(
+                    "usage: loopd job add <serial> <account> <skill_id> \"<schedule>\""
+                ),
             };
             store.ensure_dev_phone(serial)?;
             store.ensure_dev_account(serial, account)?;
-            let prio = flag("--priority").and_then(|p| p.parse().ok()).unwrap_or_else(|| default_priority(skill));
-            let trust: Trust = serde_json::from_value(serde_json::json!(flag("--trust").unwrap_or_else(|| "confirm".into())))?;
+            let prio = flag("--priority")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or_else(|| default_priority(skill));
+            let trust: Trust = serde_json::from_value(serde_json::json!(
+                flag("--trust").unwrap_or_else(|| "confirm".into())
+            ))?;
             let id = ensure_job(&store, account, skill, sched, prio, trust)?;
             println!("job {id}: {account} {skill} \"{sched}\" priority {prio}");
         }
@@ -691,7 +1140,12 @@ async fn job_cmd(args: &[String], db: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String>, quiet: Option<String>) -> Result<()> {
+async fn serve(
+    db: Option<String>,
+    agent_cmd: Option<String>,
+    gap: Option<String>,
+    quiet: Option<String>,
+) -> Result<()> {
     use loop_core::agent::{Agent, NoAgent, sidecar::Sidecar};
     use loop_core::orchestrator::{Config, Orchestrator, PhoneFactory};
     use loop_core::phone::Phone;
@@ -706,7 +1160,10 @@ async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String
     }
     let jar = std::env::var("LOOP_SCRCPY_SERVER")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server"));
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../src-tauri/resources/scrcpy-server")
+        });
     let mirrors = SessionManager::new(jar);
     let m = mirrors.clone();
     let factory: PhoneFactory = Arc::new(move |endpoint: &str| {
@@ -717,30 +1174,52 @@ async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String
         Some((a, b)) => (a.parse::<i64>()? * 1000, b.parse::<i64>()? * 1000),
         None => (120_000, 300_000),
     };
-    let skills_dir = std::env::var("LOOP_SKILLS_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("skills"));
-    let cfg = Config { skills_dir, switch_gap_ms: gap_ms, ..Default::default() };
+    let skills_dir = std::env::var("LOOP_SKILLS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("skills"));
+    let cfg = Config {
+        skills_dir,
+        switch_gap_ms: gap_ms,
+        ..Default::default()
+    };
     let stop = Arc::new(AtomicBool::new(false));
 
     struct Dyn(Box<dyn Agent>);
     impl Agent for Dyn {
-        fn locate<'a>(&'a self, req: &'a loop_core::agent::LocateRequest) -> loop_core::phone::BoxFut<'a, Result<loop_core::agent::LocateResult>> {
+        fn locate<'a>(
+            &'a self,
+            req: &'a loop_core::agent::LocateRequest,
+        ) -> loop_core::phone::BoxFut<'a, Result<loop_core::agent::LocateResult>> {
             self.0.locate(req)
         }
         // Forward every other capability (reply, caption, ...) too.
-        fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> loop_core::phone::BoxFut<'a, Result<serde_json::Value>> {
+        fn call<'a>(
+            &'a self,
+            method: &'a str,
+            params: serde_json::Value,
+        ) -> loop_core::phone::BoxFut<'a, Result<serde_json::Value>> {
             self.0.call(method, params)
         }
     }
     let agent: Box<dyn Agent> = match agent_cmd {
         Some(cmd) => {
             let mut parts = cmd.split_whitespace().map(String::from);
-            let s = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
+            let s = Sidecar::spawn(
+                parts.next().context("empty --agent")?.into(),
+                parts.collect(),
+                vec![],
+            )
+            .await?;
             Box::new(s)
         }
         None => Box::new(NoAgent),
     };
     let orch = Orchestrator::new(store.clone(), Arc::new(Dyn(agent)), factory, cfg);
-    println!("orchestrator running (gap {}-{}s). stdin: take <serial> | give <serial> | run <job_id> | quit", gap_ms.0 / 1000, gap_ms.1 / 1000);
+    println!(
+        "orchestrator running (gap {}-{}s). stdin: take <serial> | give <serial> | run <job_id> | quit",
+        gap_ms.0 / 1000,
+        gap_ms.1 / 1000
+    );
 
     let o = orch.clone();
     let st = stop.clone();
@@ -774,7 +1253,14 @@ async fn serve(db: Option<String>, agent_cmd: Option<String>, gap: Option<String
     tokio::spawn(async move {
         loop {
             for e in o.drain_events() {
-                println!("{} [{}] {:<11} {} {}", hhmmss(), e.phone_id, e.kind, e.run_id.as_deref().unwrap_or("-"), e.detail.chars().take(160).collect::<String>());
+                println!(
+                    "{} [{}] {:<11} {} {}",
+                    hhmmss(),
+                    e.phone_id,
+                    e.kind,
+                    e.run_id.as_deref().unwrap_or("-"),
+                    e.detail.chars().take(160).collect::<String>()
+                );
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
@@ -789,11 +1275,21 @@ fn hhmmss() -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
-async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>, mirrors: &std::sync::Arc<SessionManager>) -> Result<()> {
+async fn post_cmd(
+    args: &[String],
+    db: Option<String>,
+    agent_cmd: Option<String>,
+    mirrors: &std::sync::Arc<SessionManager>,
+) -> Result<()> {
     use loop_core::agent::sidecar::Sidecar;
     use loop_core::publish;
     let store = open_db(db)?;
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     let positional: Vec<&String> = {
         let mut v = vec![];
         let mut skip = false;
@@ -816,12 +1312,20 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
                 [a, b, ..] => (a.as_str(), b.as_str()),
                 _ => anyhow::bail!("usage: loopd post new <account> \"<brief>\" <file>..."),
             };
-            let files: Vec<String> = positional[2..].iter().map(|f| std::fs::canonicalize(f).map(|p| p.to_string_lossy().into_owned())).collect::<std::io::Result<_>>()?;
+            let files: Vec<String> = positional[2..]
+                .iter()
+                .map(|f| std::fs::canonicalize(f).map(|p| p.to_string_lossy().into_owned()))
+                .collect::<std::io::Result<_>>()?;
             let content_id = publish::create(&store, acc, &files, brief)?;
             let c = publish::get(&store, &content_id)?;
             let cmd = agent_cmd.context("post new needs --agent to write the caption")?;
             let mut parts = cmd.split_whitespace().map(String::from);
-            let agent = Sidecar::spawn(parts.next().context("empty --agent")?.into(), parts.collect(), vec![]).await?;
+            let agent = Sidecar::spawn(
+                parts.next().context("empty --agent")?.into(),
+                parts.collect(),
+                vec![],
+            )
+            .await?;
             let ctx = loop_core::memory::reply_context(&store, acc, brief)?;
             let images: Vec<String> = files
                 .iter()
@@ -829,7 +1333,10 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
                 .take(4)
                 .filter_map(|f| std::fs::read(f).ok())
                 .filter_map(|bytes| loop_core::agent::model_image_any(&bytes).ok())
-                .map(|jpg| { use base64::Engine; base64::engine::general_purpose::STANDARD.encode(jpg) })
+                .map(|jpg| {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD.encode(jpg)
+                })
                 .collect();
             let req = serde_json::json!({
                 "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
@@ -841,8 +1348,19 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
             let title = res["title"].as_str().unwrap_or_default();
             let body = res["body"].as_str().unwrap_or_default();
             let draft = publish::propose_caption(&store, &content_id, title, body)?;
-            let flags: Vec<String> = res["flags"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-            println!("content {content_id}, caption draft {draft}  (¥{:.4}, {})", res["costCny"].as_f64().unwrap_or(0.0), res["model"].as_str().unwrap_or("?"));
+            let flags: Vec<String> = res["flags"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            println!(
+                "content {content_id}, caption draft {draft}  (¥{:.4}, {})",
+                res["costCny"].as_f64().unwrap_or(0.0),
+                res["model"].as_str().unwrap_or("?")
+            );
             println!("标题：{title}\n正文：\n{body}");
             if !flags.is_empty() {
                 println!("⚠ 需要你注意：{}", flags.join("；"));
@@ -855,7 +1373,13 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
                 Some(t) => Some(today_at(&t)?),
                 None => None,
             };
-            let s = publish::confirm(&store, draft, flag("--title").as_deref(), flag("--body").as_deref(), at)?;
+            let s = publish::confirm(
+                &store,
+                draft,
+                flag("--title").as_deref(),
+                flag("--body").as_deref(),
+                at,
+            )?;
             let c = publish::get(&store, &s.content_id)?;
             // Push the media to the phone now so the publish run finds it in the album.
             let serial: String = store.phone_serial_of(&c.account_id)?;
@@ -863,7 +1387,13 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
             let files: Vec<PathBuf> = c.media.iter().map(PathBuf::from).collect();
             let paths = dev.push_media(publish::DEVICE_DIR, &files).await?;
             publish::set_device_media(&store, &s.content_id, &paths)?;
-            println!("scheduled {} at {} (slipped {} min), run {}", s.content_id, hhmm(s.planned_at), s.slipped_ms / 60_000, s.run_id);
+            println!(
+                "scheduled {} at {} (slipped {} min), run {}",
+                s.content_id,
+                hhmm(s.planned_at),
+                s.slipped_ms / 60_000,
+                s.run_id
+            );
             if let Some(n) = s.notice {
                 println!("顺延超过 30 分钟，已生成需要你：{n}");
             }
@@ -872,7 +1402,15 @@ async fn post_cmd(args: &[String], db: Option<String>, agent_cmd: Option<String>
         }
         Some("list") => {
             for c in publish::list(&store, None)? {
-                println!("{}  @{}  {:<9}  {}  「{}」 {} 张", c.id, c.account_id, c.status, c.planned_at.map(hhmm).unwrap_or_else(|| "-".into()), c.title, c.media.len());
+                println!(
+                    "{}  @{}  {:<9}  {}  「{}」 {} 张",
+                    c.id,
+                    c.account_id,
+                    c.status,
+                    c.planned_at.map(hhmm).unwrap_or_else(|| "-".into()),
+                    c.title,
+                    c.media.len()
+                );
             }
         }
         Some("cancel") => {

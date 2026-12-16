@@ -180,15 +180,25 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
             quiet_from: r.get(7)?,
             quiet_to: r.get(8)?,
             persona: r.get(9)?,
-            accounts: r.get::<_, Option<String>>(10)?.map(|s| s.split('、').map(String::from).collect()).unwrap_or_default(),
-            running: r.get::<_, Option<String>>(11)?.map(|s| skill_title(&s).to_string()),
+            accounts: r
+                .get::<_, Option<String>>(10)?
+                .map(|s| s.split('、').map(String::from).collect())
+                .unwrap_or_default(),
+            running: r
+                .get::<_, Option<String>>(11)?
+                .map(|s| skill_title(&s).to_string()),
             next: next.map(|n| skill_title(n.split('|').next().unwrap_or("")).to_string()),
             needs_you: r.get(13)?,
             cloud: match r.get::<_, Option<String>>(14)?.as_deref() {
-                Some("vmaos") => serde_json::from_str::<Value>(&r.get::<_, String>(15)?).ok().and_then(|e| e["phoneCode"].as_str().map(String::from)),
+                Some("vmaos") => serde_json::from_str::<Value>(&r.get::<_, String>(15)?)
+                    .ok()
+                    .and_then(|e| e["phoneCode"].as_str().map(String::from)),
                 _ => None,
             },
-            quality: serde_json::from_str::<Value>(&r.get::<_, String>(15)?).ok().and_then(|e| e["quality"].as_str().map(String::from)).unwrap_or_else(|| "hd".into()),
+            quality: serde_json::from_str::<Value>(&r.get::<_, String>(15)?)
+                .ok()
+                .and_then(|e| e["quality"].as_str().map(String::from))
+                .unwrap_or_else(|| "hd".into()),
             model: r.get(16)?,
             waiting_back: None,
         })
@@ -196,7 +206,8 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
     let mut v: Vec<PhoneView> = rows.collect::<Result<_, _>>()?;
     let limit_sec = loop_device::adb::wait_back_limit().as_secs();
     for p in &mut v {
-        p.waiting_back = loop_device::adb::waiting_since(&p.serial).map(|since| WaitingBack { since, limit_sec });
+        p.waiting_back = loop_device::adb::waiting_since(&p.serial)
+            .map(|since| WaitingBack { since, limit_sec });
     }
     Ok(v)
 }
@@ -205,7 +216,8 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
     let now = now_ms();
     let ids: Vec<String> = {
         let c = store.conn();
-        let mut st = c.prepare("SELECT id FROM account WHERE removed_at IS NULL ORDER BY created_at")?;
+        let mut st =
+            c.prepare("SELECT id FROM account WHERE removed_at IS NULL ORDER BY created_at")?;
         st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
     };
     let mut out = vec![];
@@ -218,11 +230,20 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )?;
         let snaps: Vec<(i64, Option<i64>)> = {
-            let mut st = c.prepare("SELECT at, followers FROM snapshot WHERE account_id = ?1 AND at >= ?2 ORDER BY at")?;
-            st.query_map(params![id, now - 8 * 86_400_000], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+            let mut st = c.prepare(
+                "SELECT at, followers FROM snapshot WHERE account_id = ?1 AND at >= ?2 ORDER BY at",
+            )?;
+            st.query_map(params![id, now - 8 * 86_400_000], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?
         };
         let latest = snaps.iter().rev().find(|(_, f)| f.is_some()).copied();
-        let day_ago = snaps.iter().rev().find(|(at, f)| f.is_some() && *at <= now - 20 * 3_600_000).copied();
+        let day_ago = snaps
+            .iter()
+            .rev()
+            .find(|(at, f)| f.is_some() && *at <= now - 20 * 3_600_000)
+            .copied();
         let mut trend = vec![];
         let mut last = None;
         for d in (0..7).rev() {
@@ -345,7 +366,12 @@ pub fn jobs(store: &Store, account_id: &str) -> Result<Vec<JobView>> {
 }
 
 /// Runs for the phone timeline (from `since`) or an account's log, newest last.
-pub fn runs(store: &Store, phone_id: Option<&str>, account_id: Option<&str>, since: i64) -> Result<Vec<RunView>> {
+pub fn runs(
+    store: &Store,
+    phone_id: Option<&str>,
+    account_id: Option<&str>,
+    since: i64,
+) -> Result<Vec<RunView>> {
     let c = store.conn();
     let mut st = c.prepare(
         "SELECT r.id, r.skill_id, r.account_id, a.handle, r.phone_id, r.status, r.priority, r.planned_at, r.started_at, r.ended_at, r.error, r.cost_cny,
@@ -381,7 +407,13 @@ pub fn memories(store: &Store, account_id: &str) -> Result<Vec<MemoryView>> {
         "SELECT id, kind, source, text, created_at FROM memory WHERE account_id = ?1 AND kind != 'example' AND status = 'active' ORDER BY created_at DESC",
     )?;
     let rows = st.query_map(params![account_id], |r| {
-        Ok(MemoryView { id: r.get(0)?, kind: r.get(1)?, source: r.get(2)?, text: r.get(3)?, created_at: r.get(4)? })
+        Ok(MemoryView {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            source: r.get(2)?,
+            text: r.get(3)?,
+            created_at: r.get(4)?,
+        })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -391,7 +423,10 @@ pub fn close_ask(store: &Store, ask_id: &str, done: bool) -> Result<()> {
     if done {
         crate::orchestrator::resolve_ask(store, ask_id)
     } else {
-        store.conn().execute("UPDATE ask SET status='dismissed', resolved_at=?2 WHERE id=?1", params![ask_id, now_ms()])?;
+        store.conn().execute(
+            "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE id=?1",
+            params![ask_id, now_ms()],
+        )?;
         Ok(())
     }
 }
@@ -445,7 +480,10 @@ mod tests {
         let acc = accounts(&s).unwrap();
         assert_eq!(acc[0].handle, "@小号", "hot first");
         let a1 = acc.iter().find(|a| a.id == "a1").unwrap();
-        assert_eq!((a1.followers, a1.delta, a1.needs_you), (Some(11), Some(3), Some(2).unwrap()));
+        assert_eq!(
+            (a1.followers, a1.delta, a1.needs_you),
+            (Some(11), Some(3), Some(2).unwrap())
+        );
         assert_eq!(a1.trend.len(), 7);
         assert_eq!(*a1.trend.last().unwrap(), Some(11));
         assert_eq!(a1.reply_trust.as_deref(), Some("confirm"));
@@ -472,7 +510,11 @@ mod tests {
                  INSERT INTO job(id, account_id, skill_id, schedule, priority, enabled, next_at) VALUES ('off', 'a1', 's', 'every 2h', 20, 0, 1000);",
             )
             .unwrap();
-        assert_eq!(next_task_at(&s).unwrap(), Some(5000), "a paused job does not count");
+        assert_eq!(
+            next_task_at(&s).unwrap(),
+            Some(5000),
+            "a paused job does not count"
+        );
         // A run already waiting is due now: sooner than any job in the future.
         s.conn()
             .execute_batch("INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at) VALUES ('r', 'j1', 'a1', 'B', 's', 1, 20, 'queued', 100);")
@@ -493,14 +535,26 @@ pub struct CloudPhone {
 pub fn cloud_phones(store: &Store) -> Result<Vec<CloudPhone>> {
     let c = store.conn();
     let mut st = c.prepare("SELECT id, env, endpoint, status FROM phone WHERE provider = 'vmaos' AND removed_at IS NULL")?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?)))?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
     let mut out = vec![];
     for r in rows {
         let (id, env, endpoint, status) = r?;
         let online = status.as_deref() == Some("online");
         let env: Value = serde_json::from_str(&env).unwrap_or(Value::Null);
         if let Some(code) = env["phoneCode"].as_str() {
-            out.push(CloudPhone { id, code: code.to_string(), serial: endpoint.strip_prefix("adb:").map(String::from), online });
+            out.push(CloudPhone {
+                id,
+                code: code.to_string(),
+                serial: endpoint.strip_prefix("adb:").map(String::from),
+                online,
+            });
         }
     }
     Ok(out)
@@ -508,26 +562,42 @@ pub fn cloud_phones(store: &Store) -> Result<Vec<CloudPhone>> {
 
 /// A cloud phone whose tunnel is down.
 pub fn set_phone_offline(store: &Store, phone_id: &str) -> Result<()> {
-    store.conn().execute("UPDATE phone SET status='offline' WHERE id=?1", params![phone_id])?;
+    store.conn().execute(
+        "UPDATE phone SET status='offline' WHERE id=?1",
+        params![phone_id],
+    )?;
     Ok(())
 }
 
 /// Point a cloud phone at its current adb serial (the local tunnel port changes per tunnel).
 pub fn set_phone_serial(store: &Store, phone_id: &str, serial: &str) -> Result<()> {
-    store.conn().execute("UPDATE phone SET endpoint=?2, status='online' WHERE id=?1", params![phone_id, format!("adb:{serial}")])?;
+    store.conn().execute(
+        "UPDATE phone SET endpoint=?2, status='online' WHERE id=?1",
+        params![phone_id, format!("adb:{serial}")],
+    )?;
     Ok(())
 }
 
 /// Save a phone's 投屏清晰度 (hd / sd / smooth) in its env JSON.
 pub fn set_phone_quality(store: &Store, phone_id: &str, quality: &str) -> Result<()> {
-    anyhow::ensure!(["hd", "sd", "smooth"].contains(&quality), "清晰度只能是 高清 / 标清 / 流畅");
+    anyhow::ensure!(
+        ["hd", "sd", "smooth"].contains(&quality),
+        "清晰度只能是 高清 / 标清 / 流畅"
+    );
     let c = store.conn();
-    let env: String = c.query_row("SELECT env FROM phone WHERE id=?1", params![phone_id], |r| r.get(0))?;
+    let env: String = c.query_row(
+        "SELECT env FROM phone WHERE id=?1",
+        params![phone_id],
+        |r| r.get(0),
+    )?;
     let mut v: Value = serde_json::from_str(&env).unwrap_or_else(|_| serde_json::json!({}));
     if !v.is_object() {
         v = serde_json::json!({});
     }
     v["quality"] = Value::String(quality.into());
-    c.execute("UPDATE phone SET env=?2 WHERE id=?1", params![phone_id, v.to_string()])?;
+    c.execute(
+        "UPDATE phone SET env=?2 WHERE id=?1",
+        params![phone_id, v.to_string()],
+    )?;
     Ok(())
 }

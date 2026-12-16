@@ -32,7 +32,10 @@ fn kind_label(k: AskKind) -> &'static str {
 
 /// The gateway's groups: screens only the user may handle, and the buttons that cannot be taken back.
 pub fn groups() -> Vec<Group> {
-    let mut screens: Vec<String> = human_only_words().iter().map(|(k, words)| format!("{}：{}", kind_label(*k), words.join("、"))).collect();
+    let mut screens: Vec<String> = human_only_words()
+        .iter()
+        .map(|(k, words)| format!("{}：{}", kind_label(*k), words.join("、")))
+        .collect();
     screens.push("任何密码输入框，一律当作登录".into());
     screens.push("唯一的例外，范围很窄：笔记标题、评论里恰好有这些词（信息流里的一长段文字，屏幕上没有输入框），不算验证页".into());
     vec![
@@ -60,7 +63,12 @@ mod tests {
     #[test]
     fn every_word_the_gateway_checks_is_on_the_page() {
         let gs = groups();
-        let screens = gs.iter().find(|g| g.id == "human_only").unwrap().items.join("\n");
+        let screens = gs
+            .iter()
+            .find(|g| g.id == "human_only")
+            .unwrap()
+            .items
+            .join("\n");
         for (_, words) in human_only_words() {
             for w in *words {
                 assert!(screens.contains(w), "{w}");

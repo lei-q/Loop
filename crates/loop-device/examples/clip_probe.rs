@@ -11,14 +11,22 @@ async fn main() -> anyhow::Result<()> {
     let adb = loop_device::adb::adb_path().to_string_lossy().to_string();
     let sh = |cmd: &str| {
         let (adb, serial, cmd) = (adb.clone(), serial.clone(), cmd.to_string());
-        async move { tokio::process::Command::new(&adb).args(["-s", &serial, "shell", &cmd]).output().await.ok(); }
+        async move {
+            tokio::process::Command::new(&adb)
+                .args(["-s", &serial, "shell", &cmd])
+                .output()
+                .await
+                .ok();
+        }
     };
-    let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server");
+    let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src-tauri/resources/scrcpy-server");
     let mgr = SessionManager::new(jar);
     let s = mgr.ensure(&serial).await?;
     let mut rx = s.clipboard_changes();
     // A text field: 小红书 search (xhsdiscover://search opens the search page with the input focused).
-    sh("am start -a android.intent.action.VIEW -d 'xhsdiscover://search/recommend' >/dev/null").await;
+    sh("am start -a android.intent.action.VIEW -d 'xhsdiscover://search/recommend' >/dev/null")
+        .await;
     tokio::time::sleep(Duration::from_millis(3000)).await;
     let sent = format!("电脑到手机{}", std::process::id() % 1000);
     s.paste_text(&sent).await?;
@@ -29,7 +37,10 @@ async fn main() -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_millis(400)).await;
     s.request_clipboard(true).await?;
     match tokio::time::timeout(Duration::from_secs(4), rx.recv()).await {
-        Ok(Ok(t)) => println!("phone → computer: {t:?} {}", if t == sent { "OK" } else { "MISMATCH" }),
+        Ok(Ok(t)) => println!(
+            "phone → computer: {t:?} {}",
+            if t == sent { "OK" } else { "MISMATCH" }
+        ),
         other => println!("phone → computer: nothing ({other:?})"),
     }
     // Plain read of whatever is on the phone's clipboard now.

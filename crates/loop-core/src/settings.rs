@@ -13,11 +13,26 @@ use std::path::{Path, PathBuf};
 
 /// Capabilities shown in 设置 → 用哪个模型 (id, label, what it is used for, needs images).
 pub const CAPS: [(&str, &str, &str, bool); 5] = [
-    ("locate", "看屏幕", "脚本找不到按钮时，看截图找位置；要能看图的模型", true),
+    (
+        "locate",
+        "看屏幕",
+        "脚本找不到按钮时，看截图找位置；要能看图的模型",
+        true,
+    ),
     ("reply", "写回复", "回评论、判断哪些评论要你来回", false),
     ("caption", "写文案", "发布笔记的标题和正文", false),
-    ("chat", "对话与规划", "在「对话」里回答你、帮你交代事情", false),
-    ("phone", "手机操作", "理解手机页面、选择操作和核对结果", true),
+    (
+        "chat",
+        "对话与规划",
+        "在「对话」里回答你、帮你交代事情",
+        false,
+    ),
+    (
+        "phone",
+        "手机操作",
+        "理解手机页面、选择操作和核对结果",
+        true,
+    ),
 ];
 
 /// CNY per million tokens.
@@ -100,7 +115,15 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { version: 1, providers: BTreeMap::new(), models: BTreeMap::new(), vmaos: Vmaos::default(), adb: Adb::default(), usd_cny: 7.2, extra: Map::new() }
+        Settings {
+            version: 1,
+            providers: BTreeMap::new(),
+            models: BTreeMap::new(),
+            vmaos: Vmaos::default(),
+            adb: Adb::default(),
+            usd_cny: 7.2,
+            extra: Map::new(),
+        }
     }
 }
 
@@ -121,15 +144,96 @@ pub struct Builtin {
 }
 
 pub const BUILTINS: &[Builtin] = &[
-    Builtin { id: "loop", name: "Loop 官方", base_url: "https://api.callfansai.com/v1", protocol: "openai", json: "object", models_url: LOOP_CATALOG, key_url: "https://api.callfansai.com", note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好" },
-    Builtin { id: "anthropic", name: "Claude", base_url: "https://api.anthropic.com/v1", protocol: "anthropic", json: "object", models_url: "", key_url: "https://console.anthropic.com/settings/keys", note: "Anthropic 官方" },
-    Builtin { id: "openai", name: "OpenAI", base_url: "https://api.openai.com/v1", protocol: "openai", json: "schema", models_url: "", key_url: "https://platform.openai.com/api-keys", note: "支持 json_schema" },
-    Builtin { id: "gemini", name: "Gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", protocol: "openai", json: "object", models_url: "", key_url: "https://aistudio.google.com/apikey", note: "Google 的 OpenAI 兼容接口" },
-    Builtin { id: "deepseek", name: "DeepSeek", base_url: "https://api.deepseek.com/v1", protocol: "openai", json: "object", models_url: "", key_url: "https://platform.deepseek.com/api_keys", note: "" },
-    Builtin { id: "qwen", name: "通义千问", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai", json: "object", models_url: "", key_url: "https://bailian.console.aliyun.com/?apiKey=1", note: "阿里云百炼；看屏幕可用 qwen-vl 系列" },
-    Builtin { id: "zhipu", name: "智谱", base_url: "https://open.bigmodel.cn/api/paas/v4", protocol: "openai", json: "object", models_url: "", key_url: "https://open.bigmodel.cn/usercenter/apikeys", note: "GLM 系列" },
-    Builtin { id: "ark", name: "火山方舟（豆包 / Seed）", base_url: "https://ark.cn-beijing.volces.com/api/v3", protocol: "openai", json: "object", models_url: "", key_url: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", note: "字节的豆包、Seed 系列；模型名可填接入点 ID" },
-    Builtin { id: "moonshot", name: "Kimi", base_url: "https://api.moonshot.cn/v1", protocol: "openai", json: "object", models_url: "", key_url: "https://platform.moonshot.cn/console/api-keys", note: "月之暗面" },
+    Builtin {
+        id: "loop",
+        name: "Loop 官方",
+        base_url: "https://api.callfansai.com/v1",
+        protocol: "openai",
+        json: "object",
+        models_url: LOOP_CATALOG,
+        key_url: "https://api.callfansai.com",
+        note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好",
+    },
+    Builtin {
+        id: "anthropic",
+        name: "Claude",
+        base_url: "https://api.anthropic.com/v1",
+        protocol: "anthropic",
+        json: "object",
+        models_url: "",
+        key_url: "https://console.anthropic.com/settings/keys",
+        note: "Anthropic 官方",
+    },
+    Builtin {
+        id: "openai",
+        name: "OpenAI",
+        base_url: "https://api.openai.com/v1",
+        protocol: "openai",
+        json: "schema",
+        models_url: "",
+        key_url: "https://platform.openai.com/api-keys",
+        note: "支持 json_schema",
+    },
+    Builtin {
+        id: "gemini",
+        name: "Gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        protocol: "openai",
+        json: "object",
+        models_url: "",
+        key_url: "https://aistudio.google.com/apikey",
+        note: "Google 的 OpenAI 兼容接口",
+    },
+    Builtin {
+        id: "deepseek",
+        name: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        protocol: "openai",
+        json: "object",
+        models_url: "",
+        key_url: "https://platform.deepseek.com/api_keys",
+        note: "",
+    },
+    Builtin {
+        id: "qwen",
+        name: "通义千问",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        protocol: "openai",
+        json: "object",
+        models_url: "",
+        key_url: "https://bailian.console.aliyun.com/?apiKey=1",
+        note: "阿里云百炼；看屏幕可用 qwen-vl 系列",
+    },
+    Builtin {
+        id: "zhipu",
+        name: "智谱",
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        protocol: "openai",
+        json: "object",
+        models_url: "",
+        key_url: "https://open.bigmodel.cn/usercenter/apikeys",
+        note: "GLM 系列",
+    },
+    Builtin {
+        id: "ark",
+        name: "火山方舟（豆包 / Seed）",
+        base_url: "https://ark.cn-beijing.volces.com/api/v3",
+        protocol: "openai",
+        json: "object",
+        models_url: "",
+        key_url: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+        note: "字节的豆包、Seed 系列；模型名可填接入点 ID",
+    },
+    Builtin {
+        id: "moonshot",
+        name: "Kimi",
+        base_url: "https://api.moonshot.cn/v1",
+        protocol: "openai",
+        json: "object",
+        models_url: "",
+        key_url: "https://platform.moonshot.cn/console/api-keys",
+        note: "月之暗面",
+    },
 ];
 
 /// The platform's model catalog for Loop 官方: list prices (USD / 1M tokens), the credits per
@@ -157,7 +261,14 @@ pub const REF_PRICES: &[(&str, f64, f64, f64)] = &[
 ];
 
 pub fn ref_price(model: &str) -> Option<Price> {
-    REF_PRICES.iter().find(|(m, ..)| *m == model).map(|&(_, input, cached_input, output)| Price { input, cached_input, output })
+    REF_PRICES
+        .iter()
+        .find(|(m, ..)| *m == model)
+        .map(|&(_, input, cached_input, output)| Price {
+            input,
+            cached_input,
+            output,
+        })
 }
 
 /// What a fresh install uses: everything through Loop 官方, so one key is enough.
@@ -169,7 +280,12 @@ const DEFAULT_ROUTES: [(&str, &str, &str); 4] = [
 ];
 
 pub fn provider_from_builtin(b: &Builtin) -> Provider {
-    Provider { name: b.name.into(), base_url: b.base_url.into(), builtin: b.id.into(), ..Default::default() }
+    Provider {
+        name: b.name.into(),
+        base_url: b.base_url.into(),
+        builtin: b.id.into(),
+        ..Default::default()
+    }
 }
 
 impl Settings {
@@ -178,15 +294,33 @@ impl Settings {
         // 原先的托管模型只在它确实是当前执行来源时优先。文件路由不导入密钥。
         let old = self.models.remove("explore");
         if !self.models.contains_key("phone") {
-            let managed = self.extra.get("phoneEngineManagedModel").filter(|_| self.extra.get("experimentalPhoneEngine").and_then(Value::as_bool) == Some(true));
-            let route = managed.and_then(|m| Some(Route {
-                provider: m["providerId"].as_str()?.into(), model: m["model"].as_str()?.into(),
-                protocol: "openai".into(), json: "object".into(), ..Default::default()
-            })).or(old);
-            if let Some(r) = route { self.models.insert("phone".into(), r); }
+            let managed = self.extra.get("phoneEngineManagedModel").filter(|_| {
+                self.extra
+                    .get("experimentalPhoneEngine")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            });
+            let route = managed
+                .and_then(|m| {
+                    Some(Route {
+                        provider: m["providerId"].as_str()?.into(),
+                        model: m["model"].as_str()?.into(),
+                        protocol: "openai".into(),
+                        json: "object".into(),
+                        ..Default::default()
+                    })
+                })
+                .or(old);
+            if let Some(r) = route {
+                self.models.insert("phone".into(), r);
+            }
         }
         // 已启用的旧托管路由迁入统一授权；之后关闭新引擎也不能扩大截图权限。
-        if self.extra.get("experimentalPhoneEngine").and_then(Value::as_bool) == Some(true)
+        if self
+            .extra
+            .get("experimentalPhoneEngine")
+            .and_then(Value::as_bool)
+            == Some(true)
             && !self.extra.contains_key("phoneEngineConsent")
             && let Some(mut consent) = self.extra.remove("phoneEngineManagedModel")
         {
@@ -199,10 +333,19 @@ impl Settings {
             if self.models.contains_key(cap) {
                 continue;
             }
-            self.providers.entry("loop".into()).or_insert_with(|| provider_from_builtin(builtin("loop").unwrap()));
+            self.providers
+                .entry("loop".into())
+                .or_insert_with(|| provider_from_builtin(builtin("loop").unwrap()));
             self.models.insert(
                 cap.into(),
-                Route { provider: "loop".into(), model: model.into(), protocol: protocol.into(), json: "object".into(), price: ref_price(model).unwrap_or_default(), thinking: String::new() },
+                Route {
+                    provider: "loop".into(),
+                    model: model.into(),
+                    protocol: protocol.into(),
+                    json: "object".into(),
+                    price: ref_price(model).unwrap_or_default(),
+                    thinking: String::new(),
+                },
             );
         }
         if self.usd_cny <= 0.0 {
@@ -220,15 +363,24 @@ impl Settings {
 
     /// A route is usable when its provider has a key and an address.
     pub fn configured(&self, cap: &str) -> bool {
-        let Some(r) = self.route(cap) else { return false };
-        let Some(p) = self.providers.get(&r.provider) else { return false };
-        !p.api_key.is_empty() && !r.model.is_empty() && (!p.base_url.is_empty() || r.protocol == "anthropic")
+        let Some(r) = self.route(cap) else {
+            return false;
+        };
+        let Some(p) = self.providers.get(&r.provider) else {
+            return false;
+        };
+        !p.api_key.is_empty()
+            && !r.model.is_empty()
+            && (!p.base_url.is_empty() || r.protocol == "anthropic")
     }
 
     /// Whether a task on the phone may look up how something is done on the web, and write down what it learned that way
     /// (`webResearch` in `settings.json`). On unless switched off: a missing key, or anything but a plain `false`, leaves it on.
     pub fn web_research(&self) -> bool {
-        self.extra.get("webResearch").and_then(Value::as_bool).unwrap_or(true)
+        self.extra
+            .get("webResearch")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
     }
 }
 
@@ -239,7 +391,10 @@ pub fn path() -> PathBuf {
     if let Some(p) = std::env::var_os("LOOP_SETTINGS") {
         return PathBuf::from(p);
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
     home.join(".loop").join("settings.json")
 }
 
@@ -260,7 +415,8 @@ pub fn learn_thinking(s: &mut Settings, cap: &str, model: &str, learned: &str) -
 
 pub fn load(p: &Path) -> Result<Settings> {
     let text = std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
-    let mut s: Settings = serde_json::from_str(&text).with_context(|| format!("{} is not valid settings JSON", p.display()))?;
+    let mut s: Settings = serde_json::from_str(&text)
+        .with_context(|| format!("{} is not valid settings JSON", p.display()))?;
     s.fill_defaults();
     Ok(s)
 }
@@ -289,7 +445,9 @@ pub fn save(p: &Path, s: &Settings) -> Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut f = opts.open(&tmp).with_context(|| format!("write {}", tmp.display()))?;
+        let mut f = opts
+            .open(&tmp)
+            .with_context(|| format!("write {}", tmp.display()))?;
         f.write_all(serde_json::to_string_pretty(s)?.as_bytes())?;
         f.write_all(b"\n")?;
         f.sync_all()?;
@@ -303,7 +461,8 @@ pub fn save(p: &Path, s: &Settings) -> Result<()> {
 pub fn load_or_migrate(p: &Path, env_files: &[PathBuf]) -> Result<Settings> {
     if p.is_file() {
         let text = std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
-        let raw: Settings = serde_json::from_str(&text).with_context(|| format!("{} is not valid settings JSON", p.display()))?;
+        let raw: Settings = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not valid settings JSON", p.display()))?;
         let mut s = raw.clone();
         s.fill_defaults();
         // The model process reads this file and has no defaults of its own that match ours:
@@ -338,25 +497,45 @@ pub fn read_env_file(p: &Path) -> Vec<(String, String)> {
                 return None;
             }
             let (k, v) = l.split_once('=')?;
-            let v = v.split(" #").next().unwrap_or(v).trim().trim_matches('"').trim_matches('\'');
+            let v = v
+                .split(" #")
+                .next()
+                .unwrap_or(v)
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
             Some((k.trim().to_string(), v.to_string()))
         })
         .collect()
 }
 
 fn env_key(s: &str) -> String {
-    s.to_uppercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+    s.to_uppercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 /// The old `.env` variables (LOOP_MODEL_<CAP>, LOOP_PROVIDER/KEY/PROTOCOL/JSON_<NAME>,
 /// LOOP_PRICE_<MODEL>, ANTHROPIC_*, LOOP_VMAOS_*) as settings.
 pub fn from_env(env: &[(String, String)]) -> Settings {
-    let get = |k: &str| env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+    let get = |k: &str| {
+        env.iter()
+            .rev()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
     let mut s = Settings::default();
     // Providers named by any LOOP_<KIND>_<NAME> variable.
     let mut names: Vec<String> = vec![];
     for (k, _) in env {
-        for pre in ["LOOP_KEY_", "LOOP_PROVIDER_", "LOOP_PROTOCOL_", "LOOP_JSON_"] {
+        for pre in [
+            "LOOP_KEY_",
+            "LOOP_PROVIDER_",
+            "LOOP_PROTOCOL_",
+            "LOOP_JSON_",
+        ] {
             if let Some(n) = k.strip_prefix(pre) {
                 let n = n.to_lowercase();
                 if !names.contains(&n) {
@@ -372,7 +551,9 @@ pub fn from_env(env: &[(String, String)]) -> Settings {
             n.clone(),
             Provider {
                 name: b.map(|b| b.name.to_string()).unwrap_or_else(|| n.clone()),
-                base_url: get(&format!("LOOP_PROVIDER_{up}")).or_else(|| b.map(|b| b.base_url.to_string())).unwrap_or_default(),
+                base_url: get(&format!("LOOP_PROVIDER_{up}"))
+                    .or_else(|| b.map(|b| b.base_url.to_string()))
+                    .unwrap_or_default(),
                 api_key: get(&format!("LOOP_KEY_{up}")).unwrap_or_default(),
                 builtin: b.map(|b| b.id.to_string()).unwrap_or_default(),
                 ..Default::default()
@@ -386,19 +567,44 @@ pub fn from_env(env: &[(String, String)]) -> Settings {
             "anthropic".into(),
             Provider {
                 name: "Claude".into(),
-                base_url: get("ANTHROPIC_BASE_URL").unwrap_or_else(|| builtin("anthropic").unwrap().base_url.into()),
+                base_url: get("ANTHROPIC_BASE_URL")
+                    .unwrap_or_else(|| builtin("anthropic").unwrap().base_url.into()),
                 api_key: anth_key.clone().or(anth_token.clone()).unwrap_or_default(),
-                auth: if anth_key.is_none() { "bearer".into() } else { String::new() },
+                auth: if anth_key.is_none() {
+                    "bearer".into()
+                } else {
+                    String::new()
+                },
                 builtin: "anthropic".into(),
                 ..Default::default()
             },
         );
     }
-    for cap in ["locate", "extract", "reply", "classify_sensitive", "caption", "summary", "chat", "explore", "phone"] {
-        let Some(spec) = get(&format!("LOOP_MODEL_{}", env_key(cap))) else { continue };
-        let Some((provider, model)) = spec.split_once(':') else { continue };
+    for cap in [
+        "locate",
+        "extract",
+        "reply",
+        "classify_sensitive",
+        "caption",
+        "summary",
+        "chat",
+        "explore",
+        "phone",
+    ] {
+        let Some(spec) = get(&format!("LOOP_MODEL_{}", env_key(cap))) else {
+            continue;
+        };
+        let Some((provider, model)) = spec.split_once(':') else {
+            continue;
+        };
         let up = env_key(provider);
-        let protocol = if provider == "anthropic" || get(&format!("LOOP_PROTOCOL_{up}")).as_deref() == Some("anthropic") { "anthropic" } else { "openai" };
+        let protocol = if provider == "anthropic"
+            || get(&format!("LOOP_PROTOCOL_{up}")).as_deref() == Some("anthropic")
+        {
+            "anthropic"
+        } else {
+            "openai"
+        };
         let json = match get(&format!("LOOP_JSON_{up}")).as_deref() {
             Some("schema") => "schema",
             Some("none") => "none",
@@ -407,18 +613,44 @@ pub fn from_env(env: &[(String, String)]) -> Settings {
         let price = get(&format!("LOOP_PRICE_{}", env_key(model)))
             .and_then(|v| {
                 let n: Vec<f64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                (n.len() == 3).then(|| Price { input: n[0], cached_input: n[1], output: n[2] })
+                (n.len() == 3).then(|| Price {
+                    input: n[0],
+                    cached_input: n[1],
+                    output: n[2],
+                })
             })
             .or_else(|| ref_price(model))
             .unwrap_or_default();
         if !s.providers.contains_key(provider) {
             let b = builtin(provider);
-            s.providers.insert(provider.into(), Provider { name: b.map(|b| b.name.into()).unwrap_or_else(|| provider.into()), base_url: b.map(|b| b.base_url.into()).unwrap_or_default(), builtin: b.map(|b| b.id.into()).unwrap_or_default(), ..Default::default() });
+            s.providers.insert(
+                provider.into(),
+                Provider {
+                    name: b.map(|b| b.name.into()).unwrap_or_else(|| provider.into()),
+                    base_url: b.map(|b| b.base_url.into()).unwrap_or_default(),
+                    builtin: b.map(|b| b.id.into()).unwrap_or_default(),
+                    ..Default::default()
+                },
+            );
         }
-        s.models.insert(cap.into(), Route { provider: provider.into(), model: model.into(), protocol: protocol.into(), json: json.into(), price, thinking: String::new() });
+        s.models.insert(
+            cap.into(),
+            Route {
+                provider: provider.into(),
+                model: model.into(),
+                protocol: protocol.into(),
+                json: json.into(),
+                price,
+                thinking: String::new(),
+            },
+        );
     }
     if let (Some(ak), Some(sk)) = (get("LOOP_VMAOS_AK"), get("LOOP_VMAOS_SK")) {
-        s.vmaos = Vmaos { access_key: ak, secret_key: sk, base_url: get("LOOP_VMAOS_URL").unwrap_or_default() };
+        s.vmaos = Vmaos {
+            access_key: ak,
+            secret_key: sk,
+            base_url: get("LOOP_VMAOS_URL").unwrap_or_default(),
+        };
     }
     s
 }
@@ -427,9 +659,17 @@ pub fn from_env(env: &[(String, String)]) -> Settings {
 pub fn mask(key: &str) -> String {
     let k: Vec<char> = key.chars().collect();
     if k.len() <= 8 {
-        return if k.is_empty() { String::new() } else { "••••".into() };
+        return if k.is_empty() {
+            String::new()
+        } else {
+            "••••".into()
+        };
     }
-    format!("{}…{}", k[..3].iter().collect::<String>(), k[k.len() - 3..].iter().collect::<String>())
+    format!(
+        "{}…{}",
+        k[..3].iter().collect::<String>(),
+        k[k.len() - 3..].iter().collect::<String>()
+    )
 }
 
 #[cfg(test)]
@@ -437,7 +677,10 @@ mod tests {
     use super::*;
 
     fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     #[test]
@@ -457,10 +700,28 @@ mod tests {
         let mut s = from_env(&env);
         s.fill_defaults();
         let p = &s.providers["myco"];
-        assert_eq!((p.base_url.as_str(), p.api_key.as_str()), ("https://relay.example.com/v1", "sk-secret-123456"));
+        assert_eq!(
+            (p.base_url.as_str(), p.api_key.as_str()),
+            ("https://relay.example.com/v1", "sk-secret-123456")
+        );
         let l = &s.models["locate"];
-        assert_eq!((l.provider.as_str(), l.model.as_str(), l.json.as_str(), l.protocol.as_str()), ("myco", "uhub-optic-plus", "none", "openai"));
-        assert_eq!(l.price, Price { input: 1.0, cached_input: 0.1, output: 4.0 });
+        assert_eq!(
+            (
+                l.provider.as_str(),
+                l.model.as_str(),
+                l.json.as_str(),
+                l.protocol.as_str()
+            ),
+            ("myco", "uhub-optic-plus", "none", "openai")
+        );
+        assert_eq!(
+            l.price,
+            Price {
+                input: 1.0,
+                cached_input: 0.1,
+                output: 4.0
+            }
+        );
         assert_eq!(s.models["reply"].model, "uhub-muse-lite");
         // Not in .env → default through Loop 官方.
         assert_eq!(s.models["chat"].provider, "loop");
@@ -471,10 +732,18 @@ mod tests {
 
     #[test]
     fn anthropic_token_and_roundtrip() {
-        let s = from_env(&kv(&[("ANTHROPIC_AUTH_TOKEN", "tok"), ("ANTHROPIC_BASE_URL", "https://relay"), ("LOOP_MODEL_CAPTION", "anthropic:claude-sonnet-5-5")]));
+        let s = from_env(&kv(&[
+            ("ANTHROPIC_AUTH_TOKEN", "tok"),
+            ("ANTHROPIC_BASE_URL", "https://relay"),
+            ("LOOP_MODEL_CAPTION", "anthropic:claude-sonnet-5-5"),
+        ]));
         assert_eq!(s.providers["anthropic"].auth, "bearer");
         assert_eq!(s.models["caption"].protocol, "anthropic");
-        let dir = std::env::temp_dir().join(format!("loop-settings-{}-{}", std::process::id(), rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!(
+            "loop-settings-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         let p = dir.join("settings.json");
         let mut s2 = s.clone();
         s2.extra.insert("future".into(), Value::from(1));
@@ -485,7 +754,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         // An existing file is not replaced by the .env import.
         let again = load_or_migrate(&p, &[]).unwrap();
@@ -502,31 +774,55 @@ mod tests {
         s.extra.insert("webResearch".into(), Value::from("off"));
         assert!(s.web_research(), "only a plain false switches it off");
         s.extra.insert("webResearch".into(), Value::Bool(false));
-        let dir = std::env::temp_dir().join(format!("loop-settings-web-{}-{}", std::process::id(), rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!(
+            "loop-settings-web-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         let p = dir.join("settings.json");
         save(&p, &s).unwrap();
-        assert!(!load(&p).unwrap().web_research(), "kept across a save and a load");
+        assert!(
+            !load(&p).unwrap().web_research(),
+            "kept across a save and a load"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn phone_route_migrates_once_and_locate_follows_unless_overridden() {
-        let mut s: Settings = serde_json::from_str(r#"{"models":{"explore":{"provider":"custom","model":"old","protocol":"openai"}}}"#).unwrap();
+        let mut s: Settings = serde_json::from_str(
+            r#"{"models":{"explore":{"provider":"custom","model":"old","protocol":"openai"}}}"#,
+        )
+        .unwrap();
         s.fill_defaults();
-        assert_eq!(s.models["phone"].model,"old");
+        assert_eq!(s.models["phone"].model, "old");
         assert!(!s.models.contains_key("explore"));
         assert_eq!(s.route("locate"), s.route("phone"));
-        s.models.insert("locate".into(),Route{model:"alternate".into(),..Default::default()});
+        s.models.insert(
+            "locate".into(),
+            Route {
+                model: "alternate".into(),
+                ..Default::default()
+            },
+        );
         s.fill_defaults();
-        assert_eq!(s.route("locate").unwrap().model,"alternate");
+        assert_eq!(s.route("locate").unwrap().model, "alternate");
     }
 
     #[test]
     fn missing_routes_are_written_back_for_the_model_process() {
-        let dir = std::env::temp_dir().join(format!("loop-settings-fill-{}-{}", std::process::id(), rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!(
+            "loop-settings-fill-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("settings.json");
-        std::fs::write(&p, r#"{"models":{"reply":{"provider":"deepseek","model":"deepseek-chat"}}}"#).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"models":{"reply":{"provider":"deepseek","model":"deepseek-chat"}}}"#,
+        )
+        .unwrap();
         let s = load_or_migrate(&p, &[]).unwrap();
         assert_eq!(s.route("locate").unwrap().provider, "loop");
         // 不把跟随的定位写成独立覆盖。
@@ -553,7 +849,10 @@ mod tests {
         assert!(!serde_json::to_string(&s).unwrap().contains("thinking"));
         // Learned for the model that answered: kept, and saved with the file.
         assert!(learn_thinking(&mut s, "chat", "deepseek-x", "always"));
-        assert!(!learn_thinking(&mut s, "chat", "deepseek-x", "always"), "same again: nothing to save");
+        assert!(
+            !learn_thinking(&mut s, "chat", "deepseek-x", "always"),
+            "same again: nothing to save"
+        );
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.models["chat"].thinking, "always");
         // The model was changed meanwhile, an unknown word, a capability not set: ignored.

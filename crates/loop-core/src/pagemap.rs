@@ -28,20 +28,33 @@ fn fnv(parts: &[&str]) -> u32 {
 }
 
 fn label(n: &Node) -> &str {
-    if n.text.trim().is_empty() { n.desc.trim() } else { n.text.trim() }
+    if n.text.trim().is_empty() {
+        n.desc.trim()
+    } else {
+        n.text.trim()
+    }
 }
 
 /// What the page is, as a short key: the package and a hash of its layout (the ids of the views on it; where the app gives
 /// none, the short labels of what can be tapped).
 pub fn page_sig(tree: &UiTree) -> String {
     let package = tree.package().unwrap_or("?");
-    let mut ids: Vec<&str> = tree.interesting().filter(|n| !n.id.is_empty()).map(|n| n.short_id()).collect();
+    let mut ids: Vec<&str> = tree
+        .interesting()
+        .filter(|n| !n.id.is_empty())
+        .map(|n| n.short_id())
+        .collect();
     ids.sort_unstable();
     ids.dedup();
     let parts: Vec<&str> = if ids.len() >= 3 {
         ids
     } else {
-        let mut labels: Vec<&str> = tree.interesting().filter(|n| n.clickable).map(label).filter(|l| !l.is_empty() && l.chars().count() <= NAV_LABEL).collect();
+        let mut labels: Vec<&str> = tree
+            .interesting()
+            .filter(|n| n.clickable)
+            .map(label)
+            .filter(|l| !l.is_empty() && l.chars().count() <= NAV_LABEL)
+            .collect();
         labels.sort_unstable();
         labels.dedup();
         labels
@@ -107,7 +120,11 @@ impl PageMap {
         let sig = page_sig(tree);
         let found = self.pages.iter().position(|p| p.sig == sig);
         if found.is_some() && found == self.at {
-            return Seen { new: false, visits: self.pages[found.unwrap_or(0)].visits, unchanged: true };
+            return Seen {
+                new: false,
+                visits: self.pages[found.unwrap_or(0)].visits,
+                unchanged: true,
+            };
         }
         let new = found.is_none();
         let to = match found {
@@ -115,22 +132,45 @@ impl PageMap {
             None if self.pages.len() >= PAGES_MAX => {
                 // No room: it counts as the last page, not as a page of its own.
                 self.at = Some(self.pages.len() - 1);
-                return Seen { new: false, visits: self.pages[self.pages.len() - 1].visits, unchanged: false };
+                return Seen {
+                    new: false,
+                    visits: self.pages[self.pages.len() - 1].visits,
+                    unchanged: false,
+                };
             }
             None => {
-                self.pages.push(Page { sig, package: String::from(tree.package().unwrap_or("")), title: String::new(), keys: keys(tree), visits: 0 });
+                self.pages.push(Page {
+                    sig,
+                    package: String::from(tree.package().unwrap_or("")),
+                    title: String::new(),
+                    keys: keys(tree),
+                    visits: 0,
+                });
                 self.pages.len() - 1
             }
         };
         self.pages[to].visits += 1;
         if let (Some(from), Some(action)) = (self.at, via) {
-            match self.edges.iter_mut().find(|e| e.from == from && e.to == to && e.action == action) {
+            match self
+                .edges
+                .iter_mut()
+                .find(|e| e.from == from && e.to == to && e.action == action)
+            {
                 Some(e) => e.count += 1,
-                None => self.edges.push(Edge { from, to, action: String::from(action), count: 1 }),
+                None => self.edges.push(Edge {
+                    from,
+                    to,
+                    action: String::from(action),
+                    count: 1,
+                }),
             }
         }
         self.at = Some(to);
-        Seen { new, visits: self.pages[to].visits, unchanged: false }
+        Seen {
+            new,
+            visits: self.pages[to].visits,
+            unchanged: false,
+        }
     }
 
     /// What the model said the page it just acted on was (the first thing said counts: later words describe what it did).
@@ -181,16 +221,27 @@ mod tests {
     }
 
     fn home(card: &str) -> UiTree {
-        tree(&[("搜索", "", [800, 100, 1000, 200], true), ("首页", "", [0, 1800, 200, 1900], true), (card, "", [0, 300, 1000, 500], false)])
+        tree(&[
+            ("搜索", "", [800, 100, 1000, 200], true),
+            ("首页", "", [0, 1800, 200, 1900], true),
+            (card, "", [0, 300, 1000, 500], false),
+        ])
     }
 
     fn results() -> UiTree {
-        tree(&[("综合", "", [0, 100, 200, 200], true), ("商家", "", [200, 100, 400, 200], true), ("返回", "", [0, 0, 100, 100], true)])
+        tree(&[
+            ("综合", "", [0, 100, 200, 200], true),
+            ("商家", "", [200, 100, 400, 200], true),
+            ("返回", "", [0, 0, 100, 100], true),
+        ])
     }
 
     #[test]
     fn the_same_screen_with_other_content_is_the_same_page_and_another_layout_is_another() {
-        assert_eq!(page_sig(&home("一篇笔记")), page_sig(&home("完全不同的另一篇")));
+        assert_eq!(
+            page_sig(&home("一篇笔记")),
+            page_sig(&home("完全不同的另一篇"))
+        );
         assert_ne!(page_sig(&home("x")), page_sig(&results()));
     }
 
@@ -216,8 +267,20 @@ mod tests {
         assert_eq!(j["pages"][0]["title"], "首页");
         assert_eq!(j["pages"][0]["keys"], json!(["搜索", "首页"]));
         // Two different edges out of home/results, the repeated one counted.
-        let search = j["edges"].as_array().unwrap().iter().find(|e| e["action"] == "点「搜索」").unwrap();
-        assert_eq!((search["from"].as_str(), search["to"].as_str(), search["count"].as_u64()), (Some("p1"), Some("p2"), Some(2)));
+        let search = j["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["action"] == "点「搜索」")
+            .unwrap();
+        assert_eq!(
+            (
+                search["from"].as_str(),
+                search["to"].as_str(),
+                search["count"].as_u64()
+            ),
+            (Some("p1"), Some("p2"), Some(2))
+        );
         assert_eq!(j["gates"], json!([{ "page": "p1", "word": "提交订单" }]));
     }
 

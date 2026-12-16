@@ -94,7 +94,10 @@ pub enum ParamKind {
 
 impl ParamKind {
     /// A given value as this kind, or why it can't be.
-    fn coerce(self, v: &serde_json::Value) -> std::result::Result<Option<serde_json::Value>, String> {
+    fn coerce(
+        self,
+        v: &serde_json::Value,
+    ) -> std::result::Result<Option<serde_json::Value>, String> {
         use serde_json::Value;
         let text = |v: &Value| match v {
             Value::String(s) => s.trim().to_string(),
@@ -108,8 +111,18 @@ impl ParamKind {
             }
             ParamKind::List => {
                 let items: Vec<Value> = match v {
-                    Value::Array(a) => a.iter().map(text).filter(|x| !x.is_empty()).map(Value::String).collect(),
-                    other => text(other).split([',', '，', '、', ';', '；', '\n']).map(str::trim).filter(|x| !x.is_empty()).map(|x| Value::String(x.to_string())).collect(),
+                    Value::Array(a) => a
+                        .iter()
+                        .map(text)
+                        .filter(|x| !x.is_empty())
+                        .map(Value::String)
+                        .collect(),
+                    other => text(other)
+                        .split([',', '，', '、', ';', '；', '\n'])
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(|x| Value::String(x.to_string()))
+                        .collect(),
                 };
                 (!items.is_empty()).then(|| Value::Array(items))
             }
@@ -118,8 +131,12 @@ impl ParamKind {
                 Value::Null => None,
                 other => match text(other).to_lowercase().as_str() {
                     "" => None,
-                    "true" | "yes" | "y" | "on" | "1" | "是" | "要" | "开" | "开启" | "好" => Some(Value::Bool(true)),
-                    "false" | "no" | "n" | "off" | "0" | "否" | "不" | "不要" | "关" | "关闭" => Some(Value::Bool(false)),
+                    "true" | "yes" | "y" | "on" | "1" | "是" | "要" | "开" | "开启" | "好" => {
+                        Some(Value::Bool(true))
+                    }
+                    "false" | "no" | "n" | "off" | "0" | "否" | "不" | "不要" | "关" | "关闭" => {
+                        Some(Value::Bool(false))
+                    }
                     t => return Err(format!("「{t}」不是是或否")),
                 },
             },
@@ -131,7 +148,19 @@ impl ParamKind {
                     if t.is_empty() {
                         None
                     } else {
-                        Some(t.parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| if f.fract() == 0.0 { Value::from(f as i64) } else { Value::from(f) }).ok_or_else(|| format!("「{t}」不是数字"))?)
+                        Some(
+                            t.parse::<f64>()
+                                .ok()
+                                .filter(|f| f.is_finite())
+                                .map(|f| {
+                                    if f.fract() == 0.0 {
+                                        Value::from(f as i64)
+                                    } else {
+                                        Value::from(f)
+                                    }
+                                })
+                                .ok_or_else(|| format!("「{t}」不是数字"))?,
+                        )
                     }
                 }
             },
@@ -140,7 +169,10 @@ impl ParamKind {
 
     /// A default written in the skill, as this kind.
     fn default_value(self, d: &str) -> serde_json::Value {
-        self.coerce(&serde_json::Value::String(d.to_string())).ok().flatten().unwrap_or_else(|| serde_json::Value::String(d.to_string()))
+        self.coerce(&serde_json::Value::String(d.to_string()))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| serde_json::Value::String(d.to_string()))
     }
 }
 
@@ -182,7 +214,13 @@ fn default_triage() -> u32 {
 
 impl Default for Budget {
     fn default() -> Self {
-        Budget { steps: default_steps(), vision_calls: default_vision(), max_minutes: None, recover_rounds: default_recover(), triage_calls: default_triage() }
+        Budget {
+            steps: default_steps(),
+            vision_calls: default_vision(),
+            max_minutes: None,
+            recover_rounds: default_recover(),
+            triage_calls: default_triage(),
+        }
     }
 }
 
@@ -549,7 +587,8 @@ impl Skill {
     }
 
     pub fn load(path: &std::path::Path) -> Result<Skill> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         Skill::parse(&text).with_context(|| format!("skill {}", path.display()))
     }
 
@@ -558,7 +597,9 @@ impl Skill {
             bail!("skill needs id and app");
         }
         for (kind, def) in &self.commits {
-            def.button.validate().with_context(|| format!("commits.{kind}.button"))?;
+            def.button
+                .validate()
+                .with_context(|| format!("commits.{kind}.button"))?;
         }
         for (i, r) in self.human_only.iter().enumerate() {
             if r.text_any.is_empty() {
@@ -572,8 +613,17 @@ impl Skill {
         }
         let mut names = std::collections::HashSet::new();
         for (i, p) in self.params.iter().enumerate() {
-            if p.name.is_empty() || !p.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || p.name.starts_with(|c: char| c.is_ascii_digit()) {
-                bail!("params[{i}]: name「{}」只能用字母、数字和 _，且不能以数字开头", p.name);
+            if p.name.is_empty()
+                || !p
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || p.name.starts_with(|c: char| c.is_ascii_digit())
+            {
+                bail!(
+                    "params[{i}]: name「{}」只能用字母、数字和 _，且不能以数字开头",
+                    p.name
+                );
             }
             if !names.insert(p.name.as_str()) {
                 bail!("params[{i}]: 参数 {} 写了两次", p.name);
@@ -596,14 +646,29 @@ impl Skill {
             for (k, v) in m {
                 let Some(p) = self.params.iter().find(|p| &p.name == k) else {
                     let known: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
-                    bail!("「{}」没有参数 {k}（它的参数：{}）", self.display_title(), if known.is_empty() { "无".into() } else { known.join("、") });
+                    bail!(
+                        "「{}」没有参数 {k}（它的参数：{}）",
+                        self.display_title(),
+                        if known.is_empty() {
+                            "无".into()
+                        } else {
+                            known.join("、")
+                        }
+                    );
                 };
                 match p.kind.coerce(v) {
                     Ok(Some(v)) => {
                         out.insert(k.clone(), v);
                     }
                     Ok(None) => {}
-                    Err(why) => bail!("参数{}：{why}", if p.title.is_empty() { p.name.clone() } else { format!("「{}」", p.title) }),
+                    Err(why) => bail!(
+                        "参数{}：{why}",
+                        if p.title.is_empty() {
+                            p.name.clone()
+                        } else {
+                            format!("「{}」", p.title)
+                        }
+                    ),
                 }
             }
         }
@@ -616,7 +681,11 @@ impl Skill {
                 (Some(d), _) => {
                     out.insert(p.name.clone(), p.kind.default_value(d));
                 }
-                (None, true) => missing.push(if p.title.is_empty() { p.name.clone() } else { format!("{}（{}）", p.title, p.name) }),
+                (None, true) => missing.push(if p.title.is_empty() {
+                    p.name.clone()
+                } else {
+                    format!("{}（{}）", p.title, p.name)
+                }),
                 // Nothing given and nothing to fall back on: text reads as empty, the rest is
                 // simply not set (a step that needs it sees it as not there).
                 (None, false) if p.kind == ParamKind::Text => {
@@ -626,25 +695,44 @@ impl Skill {
             }
         }
         if !missing.is_empty() {
-            bail!("「{}」还缺参数：{}", self.display_title(), missing.join("、"));
+            bail!(
+                "「{}」还缺参数：{}",
+                self.display_title(),
+                missing.join("、")
+            );
         }
         Ok(out)
     }
 
     /// The values a trial run uses: each param's example (or default).
     pub fn examples(&self) -> serde_json::Value {
-        let m: serde_json::Map<String, serde_json::Value> =
-            self.params.iter().filter_map(|p| p.example.clone().or_else(|| p.default.clone()).map(|v| (p.name.clone(), serde_json::Value::String(v)))).collect();
+        let m: serde_json::Map<String, serde_json::Value> = self
+            .params
+            .iter()
+            .filter_map(|p| {
+                p.example
+                    .clone()
+                    .or_else(|| p.default.clone())
+                    .map(|v| (p.name.clone(), serde_json::Value::String(v)))
+            })
+            .collect();
         serde_json::Value::Object(m)
     }
 
     fn display_title(&self) -> &str {
-        if self.title.is_empty() { &self.id } else { &self.title }
+        if self.title.is_empty() {
+            &self.id
+        } else {
+            &self.title
+        }
     }
 
     /// Selectors of every commit button: the gateway blocks taps on these without a token.
     pub fn commit_buttons(&self) -> Vec<(String, Selector)> {
-        self.commits.iter().map(|(k, d)| (k.clone(), d.button.clone())).collect()
+        self.commits
+            .iter()
+            .map(|(k, d)| (k.clone(), d.button.clone()))
+            .collect()
     }
 }
 
@@ -654,7 +742,9 @@ fn stray_emit(steps: &[Step], in_collecting_loop: bool, path: &str) -> Result<()
     for (i, step) in steps.iter().enumerate() {
         let p = format!("{path}[{i}]");
         match step {
-            Step::Emit(_) if !in_collecting_loop => bail!("{p}: emit 只能放在带 into 的 foreach 里；要给出结果，把值写进 finish 的 result"),
+            Step::Emit(_) if !in_collecting_loop => bail!(
+                "{p}: emit 只能放在带 into 的 foreach 里；要给出结果，把值写进 finish 的 result"
+            ),
             Step::Foreach(f) => stray_emit(&f.body, f.into.is_some(), &format!("{p}.do"))?,
             Step::If(s) => {
                 stray_emit(&s.then, in_collecting_loop, &format!("{p}.then"))?;
@@ -694,7 +784,11 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
             }
             Step::If(s) => {
                 if let Some(c) = s.chance {
-                    if !(0.0..=1.0).contains(&c) || s.exists.is_some() || s.any.is_some() || s.var.is_some() {
+                    if !(0.0..=1.0).contains(&c)
+                        || s.exists.is_some()
+                        || s.any.is_some()
+                        || s.var.is_some()
+                    {
                         bail!("{p}: if chance must be within 0..1 and used alone");
                     }
                     validate_steps(&s.then, &format!("{p}.then"), skill)?;
@@ -720,7 +814,10 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
             }
             Step::Ask(a) => {
                 if a.keep_going && a.kind.is_human_only() {
-                    bail!("{p}: ask of kind {:?} must stop the run (continue: true is not allowed)", a.kind);
+                    bail!(
+                        "{p}: ask of kind {:?} must stop the run (continue: true is not allowed)",
+                        a.kind
+                    );
                 }
             }
             Step::Pick(pk) => {
@@ -740,7 +837,10 @@ fn validate_steps(steps: &[Step], path: &str, skill: &Skill) -> Result<()> {
             }
             Step::Commit(c) => {
                 if !skill.commits.contains_key(&c.kind) {
-                    bail!("{p}: commit kind `{}` is not declared under `commits`", c.kind);
+                    bail!(
+                        "{p}: commit kind `{}` is not declared under `commits`",
+                        c.kind
+                    );
                 }
                 if c.prepare.iter().any(|s| matches!(s, Step::Commit(_))) {
                     bail!("{p}: commit.prepare cannot contain another commit");
@@ -784,7 +884,12 @@ fn validate_wait(w: &WaitStep, p: &str) -> Result<()> {
     if n != 1 {
         bail!("{p}: wait needs exactly one of sel / any / gone");
     }
-    for s in w.sel.iter().chain(w.gone.iter()).chain(w.any.iter().flatten()) {
+    for s in w
+        .sel
+        .iter()
+        .chain(w.gone.iter())
+        .chain(w.any.iter().flatten())
+    {
         s.validate().with_context(|| p.to_string())?;
     }
     Ok(())
@@ -797,7 +902,10 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
         Some(i) => s.split_at(i),
         None => (s, "ms"),
     };
-    let v: f64 = num.trim().parse().with_context(|| format!("bad duration {s:?}"))?;
+    let v: f64 = num
+        .trim()
+        .parse()
+        .with_context(|| format!("bad duration {s:?}"))?;
     let ms = match unit {
         "ms" => v,
         "s" => v * 1000.0,
@@ -867,7 +975,10 @@ steps:
         assert_eq!(s.budget.steps, 50);
         assert_eq!(s.budget.vision_calls, 5);
         assert_eq!(s.steps.len(), 10);
-        assert!(matches!(s.steps[0], Step::Launch(LaunchStep { fresh: true, .. })));
+        assert!(matches!(
+            s.steps[0],
+            Step::Launch(LaunchStep { fresh: true, .. })
+        ));
         assert!(matches!(s.steps[3], Step::Back));
         match &s.steps[1] {
             Step::Wait(w) => assert_eq!(w.timeout, Some(Duration::from_secs(15))),
@@ -876,7 +987,9 @@ steps:
         match &s.steps[2] {
             Step::If(i) => {
                 assert_eq!(i.then.len(), 1);
-                assert!(matches!(&i.otherwise[0], Step::Tap(t) if t.timeout == Some(Duration::from_secs(3))));
+                assert!(
+                    matches!(&i.otherwise[0], Step::Tap(t) if t.timeout == Some(Duration::from_secs(3)))
+                );
             }
             _ => panic!(),
         }
@@ -933,12 +1046,25 @@ steps:
         assert_eq!(v["note"], "", "optional without a default is empty");
         let e = k.bind(&serde_json::json!({})).unwrap_err().to_string();
         assert!(e.contains("还缺参数：搜什么（keyword）"), "{e}");
-        let e = k.bind(&serde_json::json!({ "keyword": "猫", "who": "x" })).unwrap_err().to_string();
-        assert!(e.contains("没有参数 who") && e.contains("keyword、count、note"), "{e}");
+        let e = k
+            .bind(&serde_json::json!({ "keyword": "猫", "who": "x" }))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("没有参数 who") && e.contains("keyword、count、note"),
+            "{e}"
+        );
         // A number is fine (the model may send one), and an empty string counts as missing.
-        assert_eq!(k.bind(&serde_json::json!({ "keyword": "猫", "count": 5 })).unwrap()["count"], "5");
+        assert_eq!(
+            k.bind(&serde_json::json!({ "keyword": "猫", "count": 5 }))
+                .unwrap()["count"],
+            "5"
+        );
         assert!(k.bind(&serde_json::json!({ "keyword": "  " })).is_err());
-        assert_eq!(k.examples(), serde_json::json!({ "keyword": "猫咪", "count": "3" }));
+        assert_eq!(
+            k.examples(),
+            serde_json::json!({ "keyword": "猫咪", "count": "3" })
+        );
     }
 
     #[test]
@@ -946,7 +1072,13 @@ steps:
         let bad = PARAM_SKILL.replace("name: keyword", "name: key word");
         assert!(Skill::parse(&bad).is_err());
         let twice = PARAM_SKILL.replace("name: note", "name: keyword");
-        assert!(Skill::parse(&twice).unwrap_err().to_string().contains("写了两次") || format!("{:#}", Skill::parse(&twice).unwrap_err()).contains("写了两次"));
+        assert!(
+            Skill::parse(&twice)
+                .unwrap_err()
+                .to_string()
+                .contains("写了两次")
+                || format!("{:#}", Skill::parse(&twice).unwrap_err()).contains("写了两次")
+        );
         // A skill without params binds to nothing, and refuses any.
         let plain = Skill::parse(YAML).unwrap();
         assert!(plain.bind(&serde_json::json!({})).unwrap().is_empty());
@@ -975,22 +1107,38 @@ steps:
     fn params_arrive_as_their_kind_whatever_form_they_came_in() {
         let k = Skill::parse(Y).unwrap();
         // A model's words.
-        let v = k.bind(&json!({ "topics": "美食、旅行，露营", "like": "是", "n": "5" })).unwrap();
+        let v = k
+            .bind(&json!({ "topics": "美食、旅行，露营", "like": "是", "n": "5" }))
+            .unwrap();
         assert_eq!(v["topics"], json!(["美食", "旅行", "露营"]));
         assert_eq!(v["like"], json!(true));
         assert_eq!(v["n"], json!(5));
         // A job's JSON.
-        let v = k.bind(&json!({ "topics": ["a", " b ", ""], "like": true, "n": 12 })).unwrap();
-        assert_eq!((v["topics"].clone(), v["like"].clone(), v["n"].clone()), (json!(["a", "b"]), json!(true), json!(12)));
+        let v = k
+            .bind(&json!({ "topics": ["a", " b ", ""], "like": true, "n": 12 }))
+            .unwrap();
+        assert_eq!(
+            (v["topics"].clone(), v["like"].clone(), v["n"].clone()),
+            (json!(["a", "b"]), json!(true), json!(12))
+        );
         // Nothing given: defaults, typed; a list with no default is just not set.
         let v = k.bind(&json!({})).unwrap();
-        assert_eq!(v["like"], json!(false), "the default 否 is false, which `equals: true` needs");
+        assert_eq!(
+            v["like"],
+            json!(false),
+            "the default 否 is false, which `equals: true` needs"
+        );
         assert_eq!(v["n"], json!(10));
         assert!(!v.contains_key("topics"));
         // Wrong kind says which param.
         let e = k.bind(&json!({ "n": "很多" })).unwrap_err().to_string();
         assert!(e.contains("「几条」") && e.contains("不是数字"), "{e}");
-        assert!(k.bind(&json!({ "like": "也许" })).unwrap_err().to_string().contains("不是是或否"));
+        assert!(
+            k.bind(&json!({ "like": "也许" }))
+                .unwrap_err()
+                .to_string()
+                .contains("不是是或否")
+        );
     }
 
     #[test]
@@ -998,17 +1146,45 @@ steps:
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
         let load = |n: &str| Skill::load(&dir.join(n)).unwrap();
         let warm = load("warmup.yaml");
-        assert_eq!(warm.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["topics", "like", "follow"]);
+        assert_eq!(
+            warm.params
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["topics", "like", "follow"]
+        );
         // What a job of today holds still binds: topics as a list, like as a real bool.
-        let v = warm.bind(&json!({ "topics": ["美食", "旅行"], "like": true })).unwrap();
-        assert_eq!((v["topics"].clone(), v["like"].clone(), v["follow"].clone()), (json!(["美食", "旅行"]), json!(true), json!(false)));
+        let v = warm
+            .bind(&json!({ "topics": ["美食", "旅行"], "like": true }))
+            .unwrap();
+        assert_eq!(
+            (v["topics"].clone(), v["like"].clone(), v["follow"].clone()),
+            (json!(["美食", "旅行"]), json!(true), json!(false))
+        );
         // None of the bundled skills needs a value to start: a job with no params must still run.
-        for f in ["warmup.yaml", "read_stats.yaml", "reply_comments.yaml", "morning_check.yaml", "publish.yaml"] {
+        for f in [
+            "warmup.yaml",
+            "read_stats.yaml",
+            "reply_comments.yaml",
+            "morning_check.yaml",
+            "publish.yaml",
+        ] {
             let k = load(f);
-            assert!(k.bind(&json!({})).is_ok(), "{f} starts with no params given");
+            assert!(
+                k.bind(&json!({})).is_ok(),
+                "{f} starts with no params given"
+            );
         }
-        assert_eq!(load("read_stats.yaml").bind(&json!({})).unwrap()["notes"], json!(10));
-        assert_eq!(load("reply_comments.yaml").bind(&json!({ "limit": "5" })).unwrap()["limit"], json!(5));
+        assert_eq!(
+            load("read_stats.yaml").bind(&json!({})).unwrap()["notes"],
+            json!(10)
+        );
+        assert_eq!(
+            load("reply_comments.yaml")
+                .bind(&json!({ "limit": "5" }))
+                .unwrap()["limit"],
+            json!(5)
+        );
     }
 }
 
@@ -1022,9 +1198,17 @@ mod emit_tests {
     fn an_emit_outside_a_collecting_loop_is_found_without_running_the_skill() {
         let e = Skill::parse(&format!("{HEAD}  - tap: {{ sel: {{ text: 好 }}, timeout: 1s }}\n  - emit: {{ a: \"1\" }}\n  - finish: {{}}\n")).unwrap_err();
         let msg = format!("{e:#}");
-        assert!(msg.contains("steps[1]") && msg.contains("emit 只能放在带 into 的 foreach 里") && msg.contains("finish 的 result"), "{msg}");
+        assert!(
+            msg.contains("steps[1]")
+                && msg.contains("emit 只能放在带 into 的 foreach 里")
+                && msg.contains("finish 的 result"),
+            "{msg}"
+        );
         // In a loop that does not collect: still wrong.
-        let e = Skill::parse(&format!("{HEAD}  - foreach: {{ items: {{ text: 条目 }}, do: [ {{ emit: {{ a: \"1\" }} }} ] }}\n")).unwrap_err();
+        let e = Skill::parse(&format!(
+            "{HEAD}  - foreach: {{ items: {{ text: 条目 }}, do: [ {{ emit: {{ a: \"1\" }} }} ] }}\n"
+        ))
+        .unwrap_err();
         assert!(format!("{e:#}").contains("steps[0].do[0]"), "{e:#}");
         // In the loop that collects, also under an if: fine.
         Skill::parse(&format!("{HEAD}  - foreach: {{ items: {{ text: 条目 }}, into: rows, do: [ {{ emit: {{ a: \"1\" }} }}, {{ if: {{ chance: 0.5, then: [ {{ emit: {{ b: \"2\" }} }} ] }} }} ] }}\n  - finish: {{}}\n")).unwrap();

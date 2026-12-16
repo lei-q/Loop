@@ -23,7 +23,12 @@ pub fn loop_relay_config() -> relay_link::RelayView {
 
 /// Save the relay settings and reconnect. A blank field goes back to its default.
 #[tauri::command]
-pub fn loop_relay_save(state: State<'_, AppState>, url: String, token: String, account: String) -> R<()> {
+pub fn loop_relay_save(
+    state: State<'_, AppState>,
+    url: String,
+    token: String,
+    account: String,
+) -> R<()> {
     relay_link::relay_save(state.inner().clone(), &url, &token, &account)
 }
 

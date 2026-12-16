@@ -56,12 +56,22 @@ fn snapshot(s: &Option<Session>) -> TeachState {
             steps: s.rec.steps.clone(),
             ready: s.tree.is_some() && s.tree_events == s.events,
         },
-        None => TeachState { phone_id: None, serial: None, start_package: None, steps: vec![], ready: false },
+        None => TeachState {
+            phone_id: None,
+            serial: None,
+            start_package: None,
+            steps: vec![],
+            ready: false,
+        },
     }
 }
 
 fn serial_of(state: &AppState, phone_id: &str) -> R<(String, bool)> {
-    let p = view::phones(&state.engine.store).map_err(|e| format!("{e:#}"))?.into_iter().find(|p| p.id == phone_id).ok_or("没有这部手机")?;
+    let p = view::phones(&state.engine.store)
+        .map_err(|e| format!("{e:#}"))?
+        .into_iter()
+        .find(|p| p.id == phone_id)
+        .ok_or("没有这部手机")?;
     Ok((p.serial, p.cloud.is_some()))
 }
 
@@ -81,9 +91,18 @@ pub async fn teach_start_impl(state: &AppState, phone_id: String) -> R<TeachStat
         old.stop.store(true, Ordering::Relaxed);
     }
     // Showing Loop how takes the phone, as this window.
-    crate::takeover::set(&state.engine, &phone_id, &crate::takeover::Client::desktop(), true, false)?;
+    crate::takeover::set(
+        &state.engine,
+        &phone_id,
+        &crate::takeover::Client::desktop(),
+        true,
+        false,
+    )?;
     let dev = Device::new(serial.clone(), state.mgr.clone());
-    let first = dev.ui_dump().await.map_err(|e| format!("读不到手机屏幕，没法开始示范：{e:#}"))?;
+    let first = dev
+        .ui_dump()
+        .await
+        .map_err(|e| format!("读不到手机屏幕，没法开始示范：{e:#}"))?;
     let stop = Arc::new(AtomicBool::new(false));
     {
         let mut g = SESSION.lock().unwrap();
@@ -107,7 +126,12 @@ async fn watch(dev: Device, stop: Arc<AtomicBool>) {
     let mut seen = 0u64;
     let mut last_dump = Instant::now();
     loop {
-        let (events, since) = match SESSION.lock().unwrap().as_ref().filter(|s| Arc::ptr_eq(&s.stop, &stop)) {
+        let (events, since) = match SESSION
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|s| Arc::ptr_eq(&s.stop, &stop))
+        {
             Some(s) if !stop.load(Ordering::Relaxed) => (s.events, s.last_event.elapsed()),
             _ => return,
         };
@@ -123,7 +147,12 @@ async fn watch(dev: Device, stop: Arc<AtomicBool>) {
         last_dump = Instant::now();
         match r {
             Ok(t) => {
-                if let Some(s) = SESSION.lock().unwrap().as_mut().filter(|s| Arc::ptr_eq(&s.stop, &stop)) {
+                if let Some(s) = SESSION
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .filter(|s| Arc::ptr_eq(&s.stop, &stop))
+                {
                     // A gesture made while dumping: this screen may be from before it, so it
                     // only counts as fresh for the gestures that came before the dump started.
                     s.rec.seen(&t);
@@ -149,7 +178,9 @@ pub fn loop_teach_event(event: TeachEvent) -> R<TeachState> {
 /// `loop_teach_event` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn teach_event_impl(event: TeachEvent) -> R<TeachState> {
     let mut g = SESSION.lock().unwrap();
-    let Some(s) = g.as_mut() else { return Err("没有在示范".into()) };
+    let Some(s) = g.as_mut() else {
+        return Err("没有在示范".into());
+    };
     let fresh = s.tree_events == s.events;
     let Session { rec, tree, .. } = s;
     rec.push(&event, tree.as_ref(), fresh);
@@ -194,11 +225,17 @@ pub fn loop_teach_finish(title: String) -> R<String> {
 /// `loop_teach_finish` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn teach_finish_impl(title: String) -> R<String> {
     let mut g = SESSION.lock().unwrap();
-    let Some(s) = g.as_mut() else { return Err("没有在示范".into()) };
+    let Some(s) = g.as_mut() else {
+        return Err("没有在示范".into());
+    };
     if s.rec.steps.is_empty() {
         return Err("还没有记下任何一步".into());
     }
-    let title = if title.trim().is_empty() { "我示范的流程".to_string() } else { title };
+    let title = if title.trim().is_empty() {
+        "我示范的流程".to_string()
+    } else {
+        title
+    };
     Ok(s.rec.compile(&loop_core::teach::new_name(), &title))
 }
 

@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -7,7 +7,9 @@ use tokio::process::Command;
 
 /// Where Loop installs its own copy of adb (platform-tools): `~/.loop/platform-tools`.
 pub fn loop_platform_tools() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".loop").join("platform-tools"))
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join(".loop").join("platform-tools"))
 }
 
 fn adb_exe() -> &'static str {
@@ -37,7 +39,10 @@ pub fn adb_candidates() -> Vec<PathBuf> {
         let home = PathBuf::from(home);
         candidates.push(home.join("Library/Android/sdk/platform-tools").join(exe));
         candidates.push(home.join("Android/Sdk/platform-tools").join(exe));
-        candidates.push(home.join("AppData/Local/Android/Sdk/platform-tools").join(exe));
+        candidates.push(
+            home.join("AppData/Local/Android/Sdk/platform-tools")
+                .join(exe),
+        );
     }
     candidates.push("/opt/homebrew/bin/adb".into());
     candidates.push("/usr/local/bin/adb".into());
@@ -71,7 +76,10 @@ pub fn adb_path() -> PathBuf {
     if let Some(p) = RESOLVED.read().unwrap().clone() {
         return p;
     }
-    let p = adb_candidates().into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(adb_exe()));
+    let p = adb_candidates()
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(adb_exe()));
     *RESOLVED.write().unwrap() = Some(p.clone());
     p
 }
@@ -97,7 +105,12 @@ pub async fn run(args: &[&str]) -> Result<String> {
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(anyhow!("adb {} failed: {}{}", args.join(" "), stderr.trim(), stdout.trim()));
+        return Err(anyhow!(
+            "adb {} failed: {}{}",
+            args.join(" "),
+            stderr.trim(),
+            stdout.trim()
+        ));
     }
     Ok(stdout)
 }
@@ -124,9 +137,18 @@ pub fn is_lost(err: &str) -> bool {
     if e.contains("device '") && e.contains("' not found") {
         return true;
     }
-    ["device offline", "no devices/emulators found", "error: closed", "connection refused", "failed to connect", "protocol fault", "connection reset", "broken pipe"]
-        .iter()
-        .any(|x| e.contains(x))
+    [
+        "device offline",
+        "no devices/emulators found",
+        "error: closed",
+        "connection refused",
+        "failed to connect",
+        "protocol fault",
+        "connection reset",
+        "broken pipe",
+    ]
+    .iter()
+    .any(|x| e.contains(x))
 }
 
 static WAIT_BACK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(90_000);
@@ -145,17 +167,30 @@ pub fn wait_back_limit() -> std::time::Duration {
 static WAITING: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
 
 fn epoch_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// When the wait for `serial` began (ms since the epoch), if work is waiting for it.
 pub fn waiting_since(serial: &str) -> Option<u64> {
-    WAITING.lock().unwrap().iter().find(|(s, _)| s == serial).map(|(_, t)| *t)
+    WAITING
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(s, _)| s == serial)
+        .map(|(_, t)| *t)
 }
 
 /// Serials being waited for (to notice when that changes).
 pub fn waiting_serials() -> Vec<String> {
-    let mut v: Vec<String> = WAITING.lock().unwrap().iter().map(|(s, _)| s.clone()).collect();
+    let mut v: Vec<String> = WAITING
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(s, _)| s.clone())
+        .collect();
     v.sort();
     v
 }
@@ -194,7 +229,10 @@ struct WaitedTimer(std::time::Instant);
 
 impl Drop for WaitedTimer {
     fn drop(&mut self) {
-        WAITED_MS.fetch_add(self.0.elapsed().as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+        WAITED_MS.fetch_add(
+            self.0.elapsed().as_millis() as u64,
+            std::sync::atomic::Ordering::SeqCst,
+        );
     }
 }
 
@@ -207,13 +245,19 @@ pub async fn wait_back(serial: &str) -> bool {
     }
     let _mark = WaitMark::new(serial);
     let _timer = WaitedTimer(std::time::Instant::now());
-    log::info!("phone {serial} went away, waiting up to {}s for it", limit.as_secs());
+    log::info!(
+        "phone {serial} went away, waiting up to {}s for it",
+        limit.as_secs()
+    );
     let until = std::time::Instant::now() + limit;
     loop {
         if serial.contains(':') {
             let _ = connect(serial).await;
         }
-        if run_serial(serial, &["get-state"]).await.is_ok_and(|s| s.trim() == "device") {
+        if run_serial(serial, &["get-state"])
+            .await
+            .is_ok_and(|s| s.trim() == "device")
+        {
             log::info!("phone {serial} is back");
             return true;
         }
@@ -262,7 +306,13 @@ pub fn parse_devices(output: &str) -> Vec<AdbDevice> {
                 }
             }
             let transport = if serial.contains(':') { "tcp" } else { "usb" }.to_string();
-            Some(AdbDevice { serial, state, model, product, transport })
+            Some(AdbDevice {
+                serial,
+                state,
+                model,
+                product,
+                transport,
+            })
         })
         .collect()
 }
@@ -311,7 +361,9 @@ pub async fn enable_wifi(serial: &str) -> Result<String> {
             return Ok(addr);
         }
     }
-    Err(anyhow!("switched {serial} to tcpip but could not connect to {addr}"))
+    Err(anyhow!(
+        "switched {serial} to tcpip but could not connect to {addr}"
+    ))
 }
 
 #[cfg(test)]
@@ -335,7 +387,11 @@ mod tests {
         assert!(super::waiting_since(a).is_none());
         assert!(super::waiting_since(b).is_some());
         drop(m3);
-        assert!(!super::waiting_serials().iter().any(|s| s.starts_with("test-wait-")));
+        assert!(
+            !super::waiting_serials()
+                .iter()
+                .any(|s| s.starts_with("test-wait-"))
+        );
     }
 
     #[test]
@@ -350,7 +406,12 @@ mod tests {
             assert!(super::is_lost(lost), "{lost}");
         }
         // The command's fault, not the phone's.
-        for wrong in ["/system/bin/sh: inptu: inaccessible or not found", "Error: Unknown command: cancel", "Security exception: permission denied", "Package com.zhihu.android not found"] {
+        for wrong in [
+            "/system/bin/sh: inptu: inaccessible or not found",
+            "Error: Unknown command: cancel",
+            "Security exception: permission denied",
+            "Package com.zhihu.android not found",
+        ] {
             assert!(!super::is_lost(wrong), "{wrong}");
         }
     }

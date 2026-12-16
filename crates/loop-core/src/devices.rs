@@ -48,13 +48,21 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%s','now'))
              ON CONFLICT(serial) DO UPDATE SET alias=?2, group_name=?3, tags=?4, note=?5,
                remote_addr=?6, updated_at=strftime('%s','now')",
-            params![m.serial, m.alias, m.group_name, serde_json::to_string(&m.tags)?, m.note, m.remote_addr],
+            params![
+                m.serial,
+                m.alias,
+                m.group_name,
+                serde_json::to_string(&m.tags)?,
+                m.note,
+                m.remote_addr
+            ],
         )?;
         Ok(())
     }
 
     pub fn delete_device_meta(&self, serial: &str) -> Result<()> {
-        self.conn().execute("DELETE FROM devices WHERE serial=?1", params![serial])?;
+        self.conn()
+            .execute("DELETE FROM devices WHERE serial=?1", params![serial])?;
         Ok(())
     }
 
@@ -70,7 +78,10 @@ impl Store {
     /// Register a developer account on a dev phone (`loopd run --account`), if not present.
     pub fn ensure_dev_account(&self, phone_id: &str, account_id: &str) -> Result<()> {
         let c = self.conn();
-        c.execute("INSERT OR IGNORE INTO persona(id, name) VALUES ('dev', 'dev')", [])?;
+        c.execute(
+            "INSERT OR IGNORE INTO persona(id, name) VALUES ('dev', 'dev')",
+            [],
+        )?;
         c.execute(
             "INSERT OR IGNORE INTO account(id, phone_id, persona_id, platform, handle) VALUES (?1, ?2, 'dev', 'xhs', ?1)",
             params![account_id, phone_id],
@@ -133,11 +144,17 @@ impl Store {
             params![persona_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        Ok(serde_json::json!({ "id": persona_id, "name": name, "voice": voice, "rules": serde_json::from_str::<serde_json::Value>(&rules).unwrap_or_default(), "bio": bio }))
+        Ok(
+            serde_json::json!({ "id": persona_id, "name": name, "voice": voice, "rules": serde_json::from_str::<serde_json::Value>(&rules).unwrap_or_default(), "bio": bio }),
+        )
     }
 
     pub fn draft_kind(&self, draft_id: &str) -> Result<String> {
-        Ok(self.conn().query_row("SELECT kind FROM draft WHERE id=?1", params![draft_id], |r| r.get(0))?)
+        Ok(self.conn().query_row(
+            "SELECT kind FROM draft WHERE id=?1",
+            params![draft_id],
+            |r| r.get(0),
+        )?)
     }
 
     /// After the user hands a phone back: its「只能由你」asks are considered handled.
@@ -145,7 +162,8 @@ impl Store {
         let ids: Vec<String> = {
             let c = self.conn();
             let mut st = c.prepare("SELECT id FROM ask WHERE phone_id=?1 AND status='open' AND kind IN ('verify','pay','face','login')")?;
-            st.query_map(params![phone_id], |r| r.get(0))?.collect::<Result<_, _>>()?
+            st.query_map(params![phone_id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
         };
         for id in ids {
             crate::orchestrator::resolve_ask(self, &id)?;
@@ -167,8 +185,14 @@ impl Store {
             "INSERT OR IGNORE INTO phone(id, name, region, endpoint, timezone) VALUES (?1, ?1, ?2, ?3, ?4)",
             params![serial, region, format!("adb:{serial}"), if region == "cn" { "Asia/Shanghai" } else { "America/Los_Angeles" }],
         )?;
-        let id = format!("acc_{}", crate::runlog::new_id("x").trim_start_matches("x_"));
-        c.execute("INSERT OR IGNORE INTO persona(id, name) VALUES ('dev', 'dev')", [])?;
+        let id = format!(
+            "acc_{}",
+            crate::runlog::new_id("x").trim_start_matches("x_")
+        );
+        c.execute(
+            "INSERT OR IGNORE INTO persona(id, name) VALUES ('dev', 'dev')",
+            [],
+        )?;
         c.execute(
             "INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES (?1, ?2, 'dev', 'xhs', ?3)",
             params![id, serial, handle],
@@ -181,14 +205,28 @@ impl Store {
         let c = self.conn();
         let mut stmt = c.prepare("SELECT id, kind, coalesce(account_id,'-'), title, body FROM ask WHERE status='open' ORDER BY created_at")?;
         let rows = stmt.query_map([], |r| {
-            Ok(format!("{}  [{}] @{}  {}  {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+            Ok(format!(
+                "{}  [{}] @{}  {}  {}",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?
+            ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Give an account its own persona (name, voice, bottom lines; 人物背景 when `bio` is
     /// given, else the one it had).
-    pub fn set_persona(&self, account_id: &str, name: &str, voice: &str, rules: &[String], bio: Option<&str>) -> Result<()> {
+    pub fn set_persona(
+        &self,
+        account_id: &str,
+        name: &str,
+        voice: &str,
+        rules: &[String],
+        bio: Option<&str>,
+    ) -> Result<()> {
         let pid = format!("p_{account_id}");
         let c = self.conn();
         let bio = match bio {
@@ -202,7 +240,10 @@ impl Store {
              ON CONFLICT(id) DO UPDATE SET name=?2, voice=?3, rules=?4, bio=?5",
             params![pid, name, voice, serde_json::to_string(rules)?, bio],
         )?;
-        let n = c.execute("UPDATE account SET persona_id=?2 WHERE id=?1", params![account_id, pid])?;
+        let n = c.execute(
+            "UPDATE account SET persona_id=?2 WHERE id=?1",
+            params![account_id, pid],
+        )?;
         anyhow::ensure!(n == 1, "no account {account_id}");
         Ok(())
     }
@@ -211,12 +252,19 @@ impl Store {
     pub fn set_quiet_all(&self, from: &str, to: &str) -> Result<()> {
         crate::schedule::parse_hhmm(from)?;
         crate::schedule::parse_hhmm(to)?;
-        self.conn().execute("UPDATE phone SET quiet_from=?1, quiet_to=?2", params![from, to])?;
+        self.conn().execute(
+            "UPDATE phone SET quiet_from=?1, quiet_to=?2",
+            params![from, to],
+        )?;
         Ok(())
     }
 
     pub fn remote_addrs(&self) -> Result<Vec<String>> {
-        Ok(self.device_metas()?.into_values().filter_map(|m| m.remote_addr).collect())
+        Ok(self
+            .device_metas()?
+            .into_values()
+            .filter_map(|m| m.remote_addr)
+            .collect())
     }
 }
 
@@ -227,7 +275,11 @@ mod tests {
     #[test]
     fn upsert_roundtrip() {
         let s = Store::memory().unwrap();
-        let mut m = DeviceMeta { serial: "abc".into(), alias: "一号机".into(), ..Default::default() };
+        let mut m = DeviceMeta {
+            serial: "abc".into(),
+            alias: "一号机".into(),
+            ..Default::default()
+        };
         m.tags = vec!["抖音".into()];
         s.upsert_device_meta(&m).unwrap();
         m.group_name = "A组".into();

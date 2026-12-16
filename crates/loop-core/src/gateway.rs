@@ -11,7 +11,7 @@
 use crate::phone::Phone;
 use crate::policy::{AskKind, HumanOnlyHit, detect_human_only};
 use crate::selector::{Selector, nodes_at, tap_target};
-use loop_device::device::{ActResult, Action, ObserveMode, Observation};
+use loop_device::device::{ActResult, Action, Observation, ObserveMode};
 use loop_device::uitree::UiTree;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,14 +44,16 @@ pub enum GateError {
     Device(anyhow::Error),
 }
 
-
 impl std::fmt::Display for GateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GateError::TakenOver => write!(f, "the user has taken over this phone"),
             GateError::HumanOnly(h) => write!(f, "only-you screen ({:?}): {}", h.kind, h.word),
             GateError::CommitDenied { kind, button } => {
-                write!(f, "refused: tap on `{kind}` submit button {button} without a commit token")
+                write!(
+                    f,
+                    "refused: tap on `{kind}` submit button {button} without a commit token"
+                )
             }
             GateError::Device(e) => write!(f, "{e:#}"),
         }
@@ -100,7 +102,10 @@ impl<P: Phone> Gateway<P> {
     }
 
     pub fn read_only(phone: P, takeover: Takeover) -> Self {
-        Self { read_only: true, ..Self::new(phone, takeover, crate::phone_task::commit_buttons(), vec![]) }
+        Self {
+            read_only: true,
+            ..Self::new(phone, takeover, crate::phone_task::commit_buttons(), vec![])
+        }
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -174,10 +179,15 @@ impl<P: Phone> Gateway<P> {
             .find(|(kind, sel)| {
                 // 标签本身可能不可点击；与按编号选择控件时使用相同的点击区域。
                 let hit = sel.find_all(tree).iter().any(|n| {
-                    under.contains(&n.idx) || tap_target(tree, n.idx).is_some_and(|target| under.contains(&target.idx))
+                    under.contains(&n.idx)
+                        || tap_target(tree, n.idx).is_some_and(|target| under.contains(&target.idx))
                 });
                 // 「评论 12」是打开评论区的按钮，不是提交；真正提交评论时输入框在焦点里（提交键通常是「发送」）。
-                hit && !(kind == "评论" && !tree.nodes.iter().any(|n| n.focused && n.class.ends_with("EditText")))
+                hit && !(kind == "评论"
+                    && !tree
+                        .nodes
+                        .iter()
+                        .any(|n| n.focused && n.class.ends_with("EditText")))
             })
             .cloned()
     }
@@ -187,19 +197,33 @@ impl<P: Phone> Gateway<P> {
         let guarded: Option<(String, String)> = match action {
             Action::Tap { x, y } | Action::LongPress { x, y, .. } => {
                 // 只读任务不能依赖模型推理前的旧画面，也不能在控件树缺失时盲点。
-                if self.read_only || (self.last_tree.lock().unwrap().is_none() && !self.commit_buttons.is_empty()) {
+                if self.read_only
+                    || (self.last_tree.lock().unwrap().is_none() && !self.commit_buttons.is_empty())
+                {
                     let obs = self.observe(ObserveMode::Tree).await?;
                     self.check_open()?;
-                    if self.read_only && !obs.tree.as_ref().is_some_and(|tree| {
-                        nodes_at(tree, *x, *y).iter().any(|n| n.enabled && !n.password && (n.clickable || n.has_label() || n.class.ends_with("EditText")))
-                    }) {
-                        return Err(GateError::Device(anyhow::anyhow!("没有可核对的点击目标，未派发动作")));
+                    if self.read_only
+                        && !obs.tree.as_ref().is_some_and(|tree| {
+                            nodes_at(tree, *x, *y).iter().any(|n| {
+                                n.enabled
+                                    && !n.password
+                                    && (n.clickable
+                                        || n.has_label()
+                                        || n.class.ends_with("EditText"))
+                            })
+                        })
+                    {
+                        return Err(GateError::Device(anyhow::anyhow!(
+                            "没有可核对的点击目标，未派发动作"
+                        )));
                     }
                 }
                 self.commit_hit(*x, *y).map(|(k, s)| (k, s.describe()))
             }
             Action::Key { code } if (*code == KEYCODE_ENTER || *code == KEYCODE_NUMPAD_ENTER) => {
-                self.commit_buttons.first().map(|(k, _)| (k.clone(), "<enter key>".into()))
+                self.commit_buttons
+                    .first()
+                    .map(|(k, _)| (k.clone(), "<enter key>".into()))
             }
             _ => None,
         };
@@ -250,7 +274,14 @@ pub(crate) mod tests {
         pub fn new(screens: &[String]) -> Self {
             let mut q: VecDeque<String> = screens.iter().cloned().collect();
             let current = q.pop_front().unwrap_or_default();
-            FakePhone { screens: Mutex::new(q), current: Mutex::new(current), actions: Mutex::new(vec![]), foreground: Mutex::new(None), screenshot: Mutex::new(None), asleep: Mutex::new(false) }
+            FakePhone {
+                screens: Mutex::new(q),
+                current: Mutex::new(current),
+                actions: Mutex::new(vec![]),
+                foreground: Mutex::new(None),
+                screenshot: Mutex::new(None),
+                asleep: Mutex::new(false),
+            }
         }
         pub fn show(&self, xml: String) {
             *self.current.lock().unwrap() = xml;
@@ -274,7 +305,12 @@ pub(crate) mod tests {
             let foreground = self.foreground.lock().unwrap().clone();
             let screenshot = self.screenshot.lock().unwrap().clone();
             Box::pin(async move {
-                let mut o = Observation { serial: "fake".into(), foreground, screenshot, ..Default::default() };
+                let mut o = Observation {
+                    serial: "fake".into(),
+                    foreground,
+                    screenshot,
+                    ..Default::default()
+                };
                 match UiTree::parse(&xml) {
                     Ok(t) => o.tree = Some(t),
                     Err(e) => o.tree_error = Some(e.to_string()),
@@ -314,23 +350,48 @@ pub(crate) mod tests {
         Gateway::new(
             FakePhone::new(screens),
             Takeover::default(),
-            vec![("reply".into(), Selector { text_any: Some(vec!["发送".into()]), ..Default::default() })],
+            vec![(
+                "reply".into(),
+                Selector {
+                    text_any: Some(vec!["发送".into()]),
+                    ..Default::default()
+                },
+            )],
             vec![],
         )
     }
 
     #[tokio::test]
     async fn profile_follow_description_variants_need_the_same_permission() {
-        for desc in ["关注", "关注按钮", "关注，按钮", "＋关注", " 关注 按钮 ", "关注,按钮", "关注按钮，双击即可关注"] {
+        for desc in [
+            "关注",
+            "关注按钮",
+            "关注，按钮",
+            "＋关注",
+            " 关注 按钮 ",
+            "关注,按钮",
+            "关注按钮，双击即可关注",
+        ] {
             let xml = screen(&[("", desc, [100, 500, 340, 584], false)]);
-            let g = Gateway::new(FakePhone::new(&[xml]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+            let g = Gateway::new(
+                FakePhone::new(&[xml]),
+                Takeover::default(),
+                crate::phone_task::commit_buttons(),
+                vec![],
+            );
             let tap = Action::Tap { x: 220, y: 542 };
             let result = g.act(&tap).await;
-            assert!(matches!(result, Err(GateError::CommitDenied { ref kind, .. }) if kind == "关注"), "{desc}: {result:?}");
+            assert!(
+                matches!(result, Err(GateError::CommitDenied { ref kind, .. }) if kind == "关注"),
+                "{desc}: {result:?}"
+            );
             assert!(g.phone.actions.lock().unwrap().is_empty());
             g.grant("关注");
             g.act(&tap).await.unwrap();
-            assert!(matches!(g.act(&tap).await, Err(GateError::CommitDenied { .. })));
+            assert!(matches!(
+                g.act(&tap).await,
+                Err(GateError::CommitDenied { .. })
+            ));
             assert_eq!(g.phone.actions.lock().unwrap().len(), 1);
         }
     }
@@ -343,9 +404,23 @@ pub(crate) mod tests {
             </node>
             <node clickable="true" text="关注我们的理由" bounds="[350,500][880,584]"/>
         </node></hierarchy>"#;
-        let g = Gateway::new(FakePhone::new(&[xml.into()]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
-        for action in [Action::Tap { x: 105, y: 542 }, Action::LongPress { x: 320, y: 542, ms: None }] {
-            assert!(matches!(g.act(&action).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "关注"));
+        let g = Gateway::new(
+            FakePhone::new(&[xml.into()]),
+            Takeover::default(),
+            crate::phone_task::commit_buttons(),
+            vec![],
+        );
+        for action in [
+            Action::Tap { x: 105, y: 542 },
+            Action::LongPress {
+                x: 320,
+                y: 542,
+                ms: None,
+            },
+        ] {
+            assert!(
+                matches!(g.act(&action).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "关注")
+            );
         }
         assert!(g.phone.actions.lock().unwrap().is_empty());
         g.act(&Action::Tap { x: 400, y: 542 }).await.unwrap();
@@ -354,11 +429,18 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn readonly_taps_recheck_the_screen_and_refuse_missing_evidence() {
-        let g = Gateway::read_only(FakePhone::new(&[screen(&[("头像", "", [0, 0, 240, 84], true)])]), Takeover::default());
+        let g = Gateway::read_only(
+            FakePhone::new(&[screen(&[("头像", "", [0, 0, 240, 84], true)])]),
+            Takeover::default(),
+        );
         let tap = Action::Tap { x: 120, y: 42 };
         g.observe(ObserveMode::Tree).await.unwrap();
-        g.phone.show(screen(&[("", "关注按钮", [0, 0, 240, 84], false)]));
-        assert!(matches!(g.act(&tap).await, Err(GateError::CommitDenied { .. })));
+        g.phone
+            .show(screen(&[("", "关注按钮", [0, 0, 240, 84], false)]));
+        assert!(matches!(
+            g.act(&tap).await,
+            Err(GateError::CommitDenied { .. })
+        ));
         g.phone.show("无法读屏".into());
         assert!(g.act(&tap).await.is_err());
         g.phone.show(screen(&[]));
@@ -369,19 +451,31 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn readonly_reverse_state_buttons_are_guarded_too() {
         for label in ["已关注", "已点赞", "已收藏", "已赞", "互相关注"] {
-            let g = Gateway::read_only(FakePhone::new(&[screen(&[(label, "", [0, 0, 240, 84], true)])]), Takeover::default());
+            let g = Gateway::read_only(
+                FakePhone::new(&[screen(&[(label, "", [0, 0, 240, 84], true)])]),
+                Takeover::default(),
+            );
             let err = g.act(&Action::Tap { x: 120, y: 42 }).await.unwrap_err();
-            assert!(matches!(err, GateError::CommitDenied { .. }), "{label}: {err:?}");
+            assert!(
+                matches!(err, GateError::CommitDenied { .. }),
+                "{label}: {err:?}"
+            );
             assert!(g.phone.actions.lock().unwrap().is_empty(), "{label}");
         }
     }
 
     #[tokio::test]
     async fn follow_permission_does_not_allow_unfollow() {
-        let g = Gateway::new(FakePhone::new(&[screen(&[("已关注", "已关注按钮", [0, 0, 240, 84], true)])]),
-            Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+        let g = Gateway::new(
+            FakePhone::new(&[screen(&[("已关注", "已关注按钮", [0, 0, 240, 84], true)])]),
+            Takeover::default(),
+            crate::phone_task::commit_buttons(),
+            vec![],
+        );
         g.grant("关注");
-        assert!(matches!(g.act(&Action::Tap { x: 120, y: 42 }).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "取消关注"));
+        assert!(
+            matches!(g.act(&Action::Tap { x: 120, y: 42 }).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "取消关注")
+        );
         assert!(g.phone.actions.lock().unwrap().is_empty());
     }
 
@@ -389,12 +483,24 @@ pub(crate) mod tests {
     async fn opening_the_comment_panel_is_not_a_commit_but_submitting_is() {
         // 「评论 0」只是打开评论区：没有焦点输入框，放行（真机 xhs 发送验证被误拦）。
         let s = screen(&[("评论 0", "", [0, 1500, 200, 1600], true)]);
-        let g = Gateway::new(FakePhone::new(&[s]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
+        let g = Gateway::new(
+            FakePhone::new(&[s]),
+            Takeover::default(),
+            crate::phone_task::commit_buttons(),
+            vec![],
+        );
         g.act(&Action::Tap { x: 100, y: 1550 }).await.unwrap();
         // 输入框在焦点里时，「评论」作为提交键仍要许可。
         let xml = r#"<hierarchy><node class="FrameLayout" bounds="[0,0][1080,1920]"><node class="android.widget.EditText" focused="true" text="" bounds="[0,1700][900,1800]"/><node text="评论" clickable="true" bounds="[900,1700][1080,1800]"/></node></hierarchy>"#;
-        let g = Gateway::new(FakePhone::new(&[xml.into()]), Takeover::default(), crate::phone_task::commit_buttons(), vec![]);
-        assert!(matches!(g.act(&Action::Tap { x: 990, y: 1750 }).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "评论"));
+        let g = Gateway::new(
+            FakePhone::new(&[xml.into()]),
+            Takeover::default(),
+            crate::phone_task::commit_buttons(),
+            vec![],
+        );
+        assert!(
+            matches!(g.act(&Action::Tap { x: 990, y: 1750 }).await, Err(GateError::CommitDenied { ref kind, .. }) if kind == "评论")
+        );
     }
 
     #[tokio::test]
@@ -406,13 +512,19 @@ pub(crate) mod tests {
         g.grant_any();
         g.act(&Action::Tap { x: 980, y: 1850 }).await.unwrap();
         g.observe(ObserveMode::Tree).await.unwrap();
-        assert!(matches!(g.act(&Action::Tap { x: 980, y: 1850 }).await, Err(GateError::CommitDenied { .. })));
+        assert!(matches!(
+            g.act(&Action::Tap { x: 980, y: 1850 }).await,
+            Err(GateError::CommitDenied { .. })
+        ));
         assert_eq!(g.phone.actions.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn refuses_submit_without_token_and_consumes_token() {
-        let s = screen(&[("发送", "", [900, 1800, 1060, 1900], true), ("取消", "", [0, 1800, 200, 1900], true)]);
+        let s = screen(&[
+            ("发送", "", [900, 1800, 1060, 1900], true),
+            ("取消", "", [0, 1800, 200, 1900], true),
+        ]);
         let g = gateway(&[s.clone(), s.clone(), s.clone()]);
         g.observe(ObserveMode::Tree).await.unwrap();
         // tap on 取消 is fine
@@ -426,14 +538,23 @@ pub(crate) mod tests {
         g.grant("reply");
         g.act(&Action::Tap { x: 980, y: 1850 }).await.unwrap();
         g.observe(ObserveMode::Tree).await.unwrap();
-        assert!(matches!(g.act(&Action::Tap { x: 980, y: 1850 }).await, Err(GateError::CommitDenied { .. })));
+        assert!(matches!(
+            g.act(&Action::Tap { x: 980, y: 1850 }).await,
+            Err(GateError::CommitDenied { .. })
+        ));
         // Enter key counts as a submit when the skill has submit buttons
-        assert!(matches!(g.act(&Action::Key { code: 66 }).await, Err(GateError::CommitDenied { .. })));
+        assert!(matches!(
+            g.act(&Action::Key { code: 66 }).await,
+            Err(GateError::CommitDenied { .. })
+        ));
     }
 
     #[tokio::test]
     async fn shadow_observation_preserves_the_same_xml_and_does_not_reuse_it_on_failure() {
-        let xml = format!("{}<!-- raw-only-marker -->", screen(&[("设置", "", [0, 0, 100, 100], true)]));
+        let xml = format!(
+            "{}<!-- raw-only-marker -->",
+            screen(&[("设置", "", [0, 0, 100, 100], true)])
+        );
         let g = gateway(std::slice::from_ref(&xml));
         let obs = g.observe(ObserveMode::Tree).await.unwrap();
         let tree = obs.tree.unwrap();
@@ -451,7 +572,10 @@ pub(crate) mod tests {
     async fn taps_blind_trigger_a_look_first() {
         let s = screen(&[("发送", "", [900, 1800, 1060, 1900], true)]);
         let g = gateway(&[s]);
-        assert!(matches!(g.act(&Action::Tap { x: 980, y: 1850 }).await, Err(GateError::CommitDenied { .. })));
+        assert!(matches!(
+            g.act(&Action::Tap { x: 980, y: 1850 }).await,
+            Err(GateError::CommitDenied { .. })
+        ));
     }
 
     #[tokio::test]
@@ -459,8 +583,14 @@ pub(crate) mod tests {
         let verify = screen(&[("请输入验证码", "", [0, 500, 1080, 600], false)]);
         let home = screen(&[("首页", "", [0, 1800, 200, 1900], true)]);
         let g = gateway(&[verify]);
-        assert!(matches!(g.observe(ObserveMode::Tree).await, Err(GateError::HumanOnly(_))));
-        assert!(matches!(g.act(&Action::Back).await, Err(GateError::HumanOnly(_))));
+        assert!(matches!(
+            g.observe(ObserveMode::Tree).await,
+            Err(GateError::HumanOnly(_))
+        ));
+        assert!(matches!(
+            g.act(&Action::Back).await,
+            Err(GateError::HumanOnly(_))
+        ));
         assert!(g.phone.actions.lock().unwrap().is_empty());
         // the user enters the code by hand, then gives the phone back
         g.phone.show(home);
@@ -473,8 +603,14 @@ pub(crate) mod tests {
     async fn takeover_blocks_everything() {
         let g = gateway(&[screen(&[])]);
         g.takeover.take();
-        assert!(matches!(g.observe(ObserveMode::Tree).await, Err(GateError::TakenOver)));
-        assert!(matches!(g.act(&Action::Home).await, Err(GateError::TakenOver)));
+        assert!(matches!(
+            g.observe(ObserveMode::Tree).await,
+            Err(GateError::TakenOver)
+        ));
+        assert!(matches!(
+            g.act(&Action::Home).await,
+            Err(GateError::TakenOver)
+        ));
         g.takeover.release();
         g.act(&Action::Home).await.unwrap();
     }

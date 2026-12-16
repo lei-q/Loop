@@ -32,7 +32,11 @@ impl<'a> Bits<'a> {
     }
     fn se(&mut self) -> Option<i32> {
         let k = self.ue()?;
-        Some(if k % 2 == 1 { k.div_ceil(2) as i32 } else { -((k / 2) as i32) })
+        Some(if k % 2 == 1 {
+            k.div_ceil(2) as i32
+        } else {
+            -((k / 2) as i32)
+        })
     }
 }
 
@@ -89,20 +93,27 @@ fn skip_scaling_list(b: &mut Bits, size: usize) -> Option<()> {
 /// The `profile-level-id` (six hex digits: profile_idc, constraint flags, level_idc) of the first
 /// SPS in an Annex-B config packet, as SDP wants it in `a=fmtp`.
 pub fn profile_level_id(annexb: &[u8]) -> Option<String> {
-    let nal = nals(annexb).into_iter().find(|n| n.len() >= 4 && n[0] & 0x1f == 7)?;
+    let nal = nals(annexb)
+        .into_iter()
+        .find(|n| n.len() >= 4 && n[0] & 0x1f == 7)?;
     Some(format!("{:02x}{:02x}{:02x}", nal[1], nal[2], nal[3]))
 }
 
 /// Return (width, height) from the first SPS in an Annex-B config packet.
 pub fn sps_size(annexb: &[u8]) -> Option<(u32, u32)> {
-    let nal = nals(annexb).into_iter().find(|n| !n.is_empty() && n[0] & 0x1f == 7)?;
+    let nal = nals(annexb)
+        .into_iter()
+        .find(|n| !n.is_empty() && n[0] & 0x1f == 7)?;
     let rbsp = unescape(&nal[1..]);
     let mut b = Bits { d: &rbsp, pos: 0 };
     let profile = b.bits(8)?;
     b.bits(16)?; // constraint flags + level
     b.ue()?; // sps id
     let mut chroma_format = 1;
-    if matches!(profile, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
+    if matches!(
+        profile,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    ) {
         chroma_format = b.ue()?;
         if chroma_format == 3 {
             b.bit()?;
@@ -169,7 +180,8 @@ mod tests {
         // Generated with ffmpeg/libx264.
         let high_1080x2340 = [
             0, 0, 1, 0x67, 0x64, 0x00, 0x32, 0xac, 0xd9, 0x40, 0x44, 0x01, 0x27, 0xe5, 0x9f, 0x01,
-            0x10, 0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x00, 0x20, 0xf1, 0x83, 0x19, 0x60,
+            0x10, 0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x00, 0x20, 0xf1, 0x83, 0x19,
+            0x60,
         ];
         assert_eq!(sps_size(&high_1080x2340), Some((1080, 2340)));
         let baseline_1280x720 = [
@@ -189,6 +201,9 @@ mod profile_tests {
         let high = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x32, 0xac, 0xd9, 0x40];
         assert_eq!(profile_level_id(&high).as_deref(), Some("640032"));
         // A config packet with PPS first and no SPS has none.
-        assert_eq!(profile_level_id(&[0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80]), None);
+        assert_eq!(
+            profile_level_id(&[0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80]),
+            None
+        );
     }
 }

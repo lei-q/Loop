@@ -4,7 +4,8 @@ use std::time::Duration;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let serial = std::env::args().nth(1).expect("serial");
-    let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources/scrcpy-server");
+    let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src-tauri/resources/scrcpy-server");
     let mgr = SessionManager::new(jar);
     let s = mgr.ensure(&serial).await?;
     let mut rx = s.clipboard_changes();

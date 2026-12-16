@@ -32,13 +32,27 @@ impl Link {
     pub async fn connect(url: &str, hello: Hello) -> Result<(Link, Vec<Peer>)> {
         // `wss://` needs a process-level crypto provider; installing one that is already there is a no-op.
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url))
-            .await
-            .context("connecting to the relay timed out")?
-            .with_context(|| format!("cannot reach the relay at {url}"))?;
+        let (ws, _) = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio_tungstenite::connect_async(url),
+        )
+        .await
+        .context("connecting to the relay timed out")?
+        .with_context(|| format!("cannot reach the relay at {url}"))?;
         let mut link = Link { ws };
-        link.send(&Frame::Hello { v: PROTO_VERSION, role: hello.role, account: hello.account, id: hello.id, name: hello.name, token: hello.token }).await?;
-        match tokio::time::timeout(Duration::from_secs(10), link.recv()).await.context("the relay did not answer hello")?? {
+        link.send(&Frame::Hello {
+            v: PROTO_VERSION,
+            role: hello.role,
+            account: hello.account,
+            id: hello.id,
+            name: hello.name,
+            token: hello.token,
+        })
+        .await?;
+        match tokio::time::timeout(Duration::from_secs(10), link.recv())
+            .await
+            .context("the relay did not answer hello")??
+        {
             Some(Frame::Welcome { hosts }) => Ok((link, hosts)),
             Some(Frame::Error { message }) => bail!("the relay refused: {message}"),
             other => bail!("unexpected answer to hello: {other:?}"),
@@ -46,7 +60,9 @@ impl Link {
     }
 
     pub async fn send(&mut self, f: &Frame) -> Result<()> {
-        self.ws.send(Message::text(serde_json::to_string(f)?)).await?;
+        self.ws
+            .send(Message::text(serde_json::to_string(f)?))
+            .await?;
         Ok(())
     }
 
@@ -55,9 +71,19 @@ impl Link {
     /// though nobody told us.
     pub async fn recv(&mut self) -> Result<Option<Frame>> {
         loop {
-            let Some(m) = tokio::time::timeout(IDLE, self.ws.next()).await.map_err(|_| anyhow::anyhow!("the relay went silent"))? else { break };
+            let Some(m) = tokio::time::timeout(IDLE, self.ws.next())
+                .await
+                .map_err(|_| anyhow::anyhow!("the relay went silent"))?
+            else {
+                break;
+            };
             match m? {
-                Message::Text(t) => return Ok(Some(serde_json::from_str(t.as_str()).context("a frame the relay sent does not parse")?)),
+                Message::Text(t) => {
+                    return Ok(Some(
+                        serde_json::from_str(t.as_str())
+                            .context("a frame the relay sent does not parse")?,
+                    ));
+                }
                 Message::Close(_) => return Ok(None),
                 _ => {} // ping / pong / binary: tungstenite answers pings while we read
             }
@@ -66,7 +92,6 @@ impl Link {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,10 +99,22 @@ mod tests {
     // The relay is reached over `wss://` on the internet. A build without TLS refuses the address before it even tries.
     #[tokio::test]
     async fn a_wss_address_is_tried_not_refused_for_lack_of_tls() {
-        let hello = Hello { role: Role::Device, account: "a".into(), id: "i".into(), name: "n".into(), token: "t".into() };
-        let e = Link::connect("wss://127.0.0.1:9", hello).await.err().expect("nothing listens there");
+        let hello = Hello {
+            role: Role::Device,
+            account: "a".into(),
+            id: "i".into(),
+            name: "n".into(),
+            token: "t".into(),
+        };
+        let e = Link::connect("wss://127.0.0.1:9", hello)
+            .await
+            .err()
+            .expect("nothing listens there");
         let text = format!("{e:#}");
-        assert!(!text.to_lowercase().contains("tls support not compiled"), "{text}");
+        assert!(
+            !text.to_lowercase().contains("tls support not compiled"),
+            "{text}"
+        );
         assert!(text.contains("cannot reach the relay"), "{text}");
     }
 }

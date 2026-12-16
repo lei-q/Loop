@@ -2,16 +2,16 @@
 //! the background while the chat shows its progress (`loop://errand`), and talked to from the
 //! thread: answers, 好了 / 接着做, 停止, 存成流程.
 
+use crate::bus::EventBus;
 use crate::commands::AppState;
 use crate::engine::Engine;
-use loop_core::phone_task::{self, PhoneTask};
 use loop_core::gateway::Gateway;
+use loop_core::phone_task::{self, PhoneTask};
 use loop_device::device::{Device, ObserveMode};
-use sha2::{Digest, Sha256};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
-use crate::bus::EventBus;
 use tauri::State;
 
 type R<T> = Result<T, String>;
@@ -39,7 +39,16 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     let phone = action["phoneId"].as_str().unwrap_or_default().to_string();
     check_phone(&engine, &phone)?;
     let allow: Vec<String> = serde_json::from_value(action["allow"].clone()).unwrap_or_default();
-    let id = phone_task::create(s, &thread, &message_id, &phone, action["goal"].as_str().unwrap_or_default(), action["app"].as_str(), &allow).map_err(e)?;
+    let id = phone_task::create(
+        s,
+        &thread,
+        &message_id,
+        &phone,
+        action["goal"].as_str().unwrap_or_default(),
+        action["app"].as_str(),
+        &allow,
+    )
+    .map_err(e)?;
     loop_core::chat::action_set(s, &message_id, "errandId", json!(id)).map_err(e)?;
     drive(engine.bus.clone(), engine, id.clone());
     Ok(id)
@@ -54,7 +63,9 @@ fn check_phone(engine: &Engine, phone: &str) -> R<()> {
 pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
     tauri::async_runtime::spawn(async move {
         let s = &engine.store;
-        let Ok(start) = phone_task::get(s, &id) else { return };
+        let Ok(start) = phone_task::get(s, &id) else {
+            return;
+        };
         let phone = start.phone_id.clone();
         let gw = match take_phone(&engine, &phone).await {
             Ok(g) => g,
@@ -66,7 +77,8 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
             }
         };
         // 在排队等待设备时用户可能已取消。不要把已取消的任务重新启动。
-        if start.status == "running" && phone_task::get(s, &id).is_ok_and(|x| x.status == "stopped") {
+        if start.status == "running" && phone_task::get(s, &id).is_ok_and(|x| x.status == "stopped")
+        {
             engine.orch.unreserve(&phone);
             return;
         }
@@ -79,20 +91,36 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
 }
 
 /// 只有一条执行内核：新引擎。没配置就在任务里如实说明，不再静默退回旧循环。
-async fn drive_with_engine(engine: &Arc<Engine>, gw: &Gateway<Box<dyn loop_core::phone::Phone>>, start: &PhoneTask, id: &str) {
+async fn drive_with_engine(
+    engine: &Arc<Engine>,
+    gw: &Gateway<Box<dyn loop_core::phone::Phone>>,
+    start: &PhoneTask,
+    id: &str,
+) {
     use crate::phone_engine_settings as config;
     let settings = match config::load(&engine.paths.settings) {
         Ok(s) => s,
-        Err(why) => { let _ = phone_task::fail(&engine.store, id, &why); return; }
-    };
-    let config::EngineConfig { root, routes } = match config::resolve(&settings, &config::default_root()) {
-        Ok(Some(config)) => config,
-        Ok(None) => {
-            let _ = phone_task::fail(&engine.store, id, "手机操作用的模型还没配置（设置 → 用哪个模型 → 手机操作）");
+        Err(why) => {
+            let _ = phone_task::fail(&engine.store, id, &why);
             return;
         }
-        Err(why) => { let _ = phone_task::fail(&engine.store, id, &why); return; }
     };
+    let config::EngineConfig { root, routes } =
+        match config::resolve(&settings, &config::default_root()) {
+            Ok(Some(config)) => config,
+            Ok(None) => {
+                let _ = phone_task::fail(
+                    &engine.store,
+                    id,
+                    "手机操作用的模型还没配置（设置 → 用哪个模型 → 手机操作）",
+                );
+                return;
+            }
+            Err(why) => {
+                let _ = phone_task::fail(&engine.store, id, &why);
+                return;
+            }
+        };
     let ran: anyhow::Result<()> = async {
         let app = match start.app.as_deref().filter(|p| !p.is_empty()) {
             Some(package) => package.to_owned(),
@@ -130,11 +158,18 @@ async fn drive_with_engine(engine: &Arc<Engine>, gw: &Gateway<Box<dyn loop_core:
         };
         session.into_inner().unwrap().finish(result)
     }.await;
-    if let Err(err) = ran { let _ = phone_task::fail(&engine.store, id, &format!("{err:#}")); }
+    if let Err(err) = ran {
+        let _ = phone_task::fail(&engine.store, id, &format!("{err:#}"));
+    }
 }
 
 fn current_app(package: Option<&str>) -> anyhow::Result<&str> {
-    package.filter(|p| !p.is_empty() && !loop_core::teach::is_launcher(p) && !loop_core::popups::is_system_package(p))
+    package
+        .filter(|p| {
+            !p.is_empty()
+                && !loop_core::teach::is_launcher(p)
+                && !loop_core::popups::is_system_package(p)
+        })
         .ok_or_else(|| anyhow::anyhow!("请指定要操作的 App，或先在手机上打开它"))
 }
 
@@ -148,7 +183,10 @@ fn implicit_target_is_an_app_not_the_launcher() {
 /// Take a phone for an errand: no runs start on it, the one going (if any) steps aside. The
 /// gateway guards every submit word and follows the user taking the phone over. The caller
 /// gives it back with `orch.unreserve`.
-async fn take_phone(engine: &Engine, phone: &str) -> Result<Gateway<Box<dyn loop_core::phone::Phone>>, String> {
+async fn take_phone(
+    engine: &Engine,
+    phone: &str,
+) -> Result<Gateway<Box<dyn loop_core::phone::Phone>>, String> {
     if !engine.orch.reserve(phone) {
         return Err("这部手机正在做另一件交代的事".into());
     }
@@ -157,7 +195,12 @@ async fn take_phone(engine: &Engine, phone: &str) -> Result<Gateway<Box<dyn loop
         return Err("手机上正在跑的任务一分钟内没停下来，稍后再试".into());
     }
     match engine.orch.phone_handle(phone) {
-        Ok(h) => Ok(Gateway::new(h, engine.orch.takeover(phone), phone_task::commit_buttons(), vec![])),
+        Ok(h) => Ok(Gateway::new(
+            h,
+            engine.orch.takeover(phone),
+            phone_task::commit_buttons(),
+            vec![],
+        )),
         Err(err) => {
             engine.orch.unreserve(phone);
             Err(format!("{err:#}"))
@@ -184,7 +227,10 @@ pub fn errands_impl(state: &AppState, thread_id: String) -> R<Vec<PhoneTask>> {
 
 /// The 工作单 of a thread (what a bigger job was broken into, and how far it is).
 #[tauri::command]
-pub fn loop_thread_plan(state: State<'_, AppState>, thread_id: String) -> R<Vec<loop_core::plan::Step>> {
+pub fn loop_thread_plan(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> R<Vec<loop_core::plan::Step>> {
     thread_plan_impl(&state, thread_id)
 }
 
@@ -204,7 +250,14 @@ pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String) 
 pub fn errand_answer_impl(state: &AppState, id: String, text: String) -> R<()> {
     let engine = state.engine.clone();
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
-    loop_core::chat::add_message(&engine.store, &x.thread_id, "user", text.trim(), &Value::Null).map_err(e)?;
+    loop_core::chat::add_message(
+        &engine.store,
+        &x.thread_id,
+        "user",
+        text.trim(),
+        &Value::Null,
+    )
+    .map_err(e)?;
     deliver(engine, &x, text.trim())
 }
 
@@ -266,12 +319,20 @@ pub fn errand_stop_impl(state: &AppState, id: String) -> R<()> {
 /// can be left meanwhile (the card says 正在存 from the errand's `saving`), and a failure is told
 /// in the thread, not only to whoever is still looking.
 #[tauri::command]
-pub async fn loop_errand_save_skill(state: State<'_, AppState>, id: String, message_id: Option<String>) -> R<Value> {
+pub async fn loop_errand_save_skill(
+    state: State<'_, AppState>,
+    id: String,
+    message_id: Option<String>,
+) -> R<Value> {
     errand_save_skill_impl(&state, id, message_id).await
 }
 
 /// `loop_errand_save_skill` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn errand_save_skill_impl(state: &AppState, id: String, message_id: Option<String>) -> R<Value> {
+pub async fn errand_save_skill_impl(
+    state: &AppState,
+    id: String,
+    message_id: Option<String>,
+) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let thread = phone_task::get(s, &id).map_err(e)?.thread_id;
@@ -282,7 +343,13 @@ pub async fn errand_save_skill_impl(state: &AppState, id: String, message_id: Op
     let skill = match r {
         Ok(k) => k,
         Err(err) => {
-            let _ = loop_core::chat::add_message(s, &thread, "loop", &format!("没能存成流程：{err:#}\n可以再点一次「存成流程」。"), &Value::Null);
+            let _ = loop_core::chat::add_message(
+                s,
+                &thread,
+                "loop",
+                &format!("没能存成流程：{err:#}\n可以再点一次「存成流程」。"),
+                &Value::Null,
+            );
             refresh(&engine.bus, s, &id);
             return Err(e(err));
         }
@@ -292,10 +359,18 @@ pub async fn errand_save_skill_impl(state: &AppState, id: String, message_id: Op
         let _ = loop_core::chat::action_set(s, m, "done", json!(true));
     }
     let x = phone_task::get(s, &id).map_err(e)?;
-    let account = loop_core::view::accounts(s).map_err(e)?.into_iter().find(|a| a.phone_id == x.phone_id);
-    let text = format!("存好了：「{}」。没有在手机上试跑；第一次用的时候哪一步对不上，Loop 会看屏幕去找，实在不行会告诉你卡在哪一步。以后在对话里说一句就能再做；要定时做，交给一个账号就行。在「手机 / 账号 → 交代的事」里能看到、也能删掉它。", skill.title);
+    let account = loop_core::view::accounts(s)
+        .map_err(e)?
+        .into_iter()
+        .find(|a| a.phone_id == x.phone_id);
+    let text = format!(
+        "存好了：「{}」。没有在手机上试跑；第一次用的时候哪一步对不上，Loop 会看屏幕去找，实在不行会告诉你卡在哪一步。以后在对话里说一句就能再做；要定时做，交给一个账号就行。在「手机 / 账号 → 交代的事」里能看到、也能删掉它。",
+        skill.title
+    );
     let action = match &account {
-        Some(a) => json!({ "kind": "assign", "skillId": skill.id, "accountId": a.id, "schedule": null, "page": null, "label": format!("交给 Loop · {}", skill.title) }),
+        Some(a) => {
+            json!({ "kind": "assign", "skillId": skill.id, "accountId": a.id, "schedule": null, "page": null, "label": format!("交给 Loop · {}", skill.title) })
+        }
         None => Value::Null,
     };
     loop_core::chat::add_message(s, &x.thread_id, "loop", &text, &action).map_err(e)?;

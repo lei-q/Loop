@@ -7,7 +7,7 @@
 
 use crate::adb;
 use crate::control;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,16 +37,32 @@ impl MirrorOptions {
     /// 投屏清晰度: hd (default) / sd / smooth.
     pub fn quality(q: &str) -> MirrorOptions {
         match q {
-            "smooth" => MirrorOptions { max_size: 720, bit_rate: 1_500_000, max_fps: 15 },
-            "sd" => MirrorOptions { max_size: 1024, bit_rate: 3_000_000, max_fps: 24 },
-            _ => MirrorOptions { max_size: 1280, bit_rate: 6_000_000, max_fps: 30 },
+            "smooth" => MirrorOptions {
+                max_size: 720,
+                bit_rate: 1_500_000,
+                max_fps: 15,
+            },
+            "sd" => MirrorOptions {
+                max_size: 1024,
+                bit_rate: 3_000_000,
+                max_fps: 24,
+            },
+            _ => MirrorOptions {
+                max_size: 1280,
+                bit_rate: 6_000_000,
+                max_fps: 30,
+            },
         }
     }
 }
 
 impl Default for MirrorOptions {
     fn default() -> Self {
-        Self { max_size: 1024, bit_rate: 3_000_000, max_fps: 30 }
+        Self {
+            max_size: 1024,
+            bit_rate: 3_000_000,
+            max_fps: 30,
+        }
     }
 }
 
@@ -83,7 +99,10 @@ pub struct Session {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 impl Session {
@@ -150,7 +169,10 @@ impl Session {
     }
 
     async fn send(&self, msg: Vec<u8>) -> Result<()> {
-        self.control_tx.send(msg).await.map_err(|_| anyhow!("control channel closed"))
+        self.control_tx
+            .send(msg)
+            .await
+            .map_err(|_| anyhow!("control channel closed"))
     }
 
     fn to_px(&self, nx: f32, ny: f32) -> (i32, i32, u16, u16) {
@@ -175,15 +197,18 @@ impl Session {
         match action {
             Some(a) => self.send(control::keycode(a, code)).await,
             None => {
-                self.send(control::keycode(control::ACTION_DOWN, code)).await?;
+                self.send(control::keycode(control::ACTION_DOWN, code))
+                    .await?;
                 self.send(control::keycode(control::ACTION_UP, code)).await
             }
         }
     }
 
     pub async fn back(&self) -> Result<()> {
-        self.send(control::back_or_screen_on(control::ACTION_DOWN)).await?;
-        self.send(control::back_or_screen_on(control::ACTION_UP)).await
+        self.send(control::back_or_screen_on(control::ACTION_DOWN))
+            .await?;
+        self.send(control::back_or_screen_on(control::ACTION_UP))
+            .await
     }
 
     /// Type arbitrary Unicode text into the focused field via clipboard paste.
@@ -218,7 +243,12 @@ impl SessionManager {
     }
 
     pub fn get(&self, serial: &str) -> Option<Arc<Session>> {
-        self.sessions.lock().unwrap().get(serial).filter(|s| s.is_alive()).cloned()
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(serial)
+            .filter(|s| s.is_alive())
+            .cloned()
     }
 
     pub fn active_serials(&self) -> Vec<String> {
@@ -239,7 +269,17 @@ impl SessionManager {
 
     /// Set a phone's mirror quality; a running session restarts with it (viewers reconnect).
     pub fn set_device_options(&self, serial: &str, opts: MirrorOptions) {
-        let changed = self.per_device.lock().unwrap().insert(serial.to_string(), opts).map(|o| o.max_size != opts.max_size || o.bit_rate != opts.bit_rate || o.max_fps != opts.max_fps).unwrap_or(true);
+        let changed = self
+            .per_device
+            .lock()
+            .unwrap()
+            .insert(serial.to_string(), opts)
+            .map(|o| {
+                o.max_size != opts.max_size
+                    || o.bit_rate != opts.bit_rate
+                    || o.max_fps != opts.max_fps
+            })
+            .unwrap_or(true);
         if changed {
             self.stop(serial);
         }
@@ -267,9 +307,18 @@ impl SessionManager {
         if let Some(s) = self.get(serial) {
             return Ok(s);
         }
-        let opts = self.per_device.lock().unwrap().get(serial).copied().unwrap_or(*self.options.lock().unwrap());
+        let opts = self
+            .per_device
+            .lock()
+            .unwrap()
+            .get(serial)
+            .copied()
+            .unwrap_or(*self.options.lock().unwrap());
         let session = self.start(serial, opts).await?;
-        self.sessions.lock().unwrap().insert(serial.to_string(), session.clone());
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(serial.to_string(), session.clone());
         Ok(session)
     }
 
@@ -326,7 +375,13 @@ impl SessionManager {
         let as_shell = adbd_is_root(serial).await;
         let mut args: Vec<String> = vec!["-s".into(), serial.into(), "shell".into()];
         if as_shell {
-            args.extend(["su".into(), "shell".into(), "sh".into(), "-c".into(), format!("'{}'", server.join(" "))]);
+            args.extend([
+                "su".into(),
+                "shell".into(),
+                "sh".into(),
+                "-c".into(),
+                format!("'{}'", server.join(" ")),
+            ]);
         } else {
             args.extend(server);
         }
@@ -365,7 +420,9 @@ impl SessionManager {
             }
             if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)).await {
                 let mut b = [0u8; 1];
-                if let Ok(Ok(1)) = tokio::time::timeout(Duration::from_millis(500), s.read(&mut b)).await {
+                if let Ok(Ok(1)) =
+                    tokio::time::timeout(Duration::from_millis(500), s.read(&mut b)).await
+                {
                     video = Some(s);
                     break;
                 }
@@ -373,15 +430,25 @@ impl SessionManager {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let mut video = video.ok_or_else(|| anyhow!("timed out connecting to scrcpy-server"))?;
-        let control = TcpStream::connect(("127.0.0.1", port)).await.context("connect control socket")?;
+        let control = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .context("connect control socket")?;
         video.set_nodelay(true).ok();
         control.set_nodelay(true).ok();
 
         let mut name = [0u8; 64];
-        video.read_exact(&mut name).await.context("read device meta")?;
-        let device_name = String::from_utf8_lossy(&name).trim_end_matches('\0').to_string();
+        video
+            .read_exact(&mut name)
+            .await
+            .context("read device meta")?;
+        let device_name = String::from_utf8_lossy(&name)
+            .trim_end_matches('\0')
+            .to_string();
         let mut codec = [0u8; 12];
-        video.read_exact(&mut codec).await.context("read codec meta")?;
+        video
+            .read_exact(&mut codec)
+            .await
+            .context("read codec meta")?;
         let width = u32::from_be_bytes(codec[4..8].try_into().unwrap());
         let height = u32::from_be_bytes(codec[8..12].try_into().unwrap());
 
@@ -389,7 +456,12 @@ impl SessionManager {
         let (control_tx, control_rx) = mpsc::channel::<Vec<u8>>(256);
         let cancel = CancellationToken::new();
         let session = Arc::new(Session {
-            info: SessionInfo { serial: serial.to_string(), device_name, width, height },
+            info: SessionInfo {
+                serial: serial.to_string(),
+                device_name,
+                width,
+                height,
+            },
             video_tx,
             gop: Mutex::new(Gop::default()),
             control_tx,
@@ -423,13 +495,19 @@ impl SessionManager {
                     }
                     let asked = now_ms();
                     if sess.request_keyframe().await.is_err() {
-                        log::warn!("mirror {}: control channel gone, restarting", sess.info.serial);
+                        log::warn!(
+                            "mirror {}: control channel gone, restarting",
+                            sess.info.serial
+                        );
                         cancel.cancel();
                         return;
                     }
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     if sess.last_packet.load(std::sync::atomic::Ordering::Relaxed) < asked {
-                        log::warn!("mirror {}: no video after a keyframe request, restarting", sess.info.serial);
+                        log::warn!(
+                            "mirror {}: no video after a keyframe request, restarting",
+                            sess.info.serial
+                        );
                         cancel.cancel();
                         return;
                     }
@@ -449,7 +527,10 @@ impl SessionManager {
             let _ = child.kill().await;
             if let Some(mgr) = mgr.upgrade() {
                 let mut map = mgr.sessions.lock().unwrap();
-                if map.get(&sess.info.serial).is_some_and(|s| Arc::ptr_eq(s, &sess)) {
+                if map
+                    .get(&sess.info.serial)
+                    .is_some_and(|s| Arc::ptr_eq(s, &sess))
+                {
                     map.remove(&sess.info.serial);
                 }
             }
@@ -486,7 +567,13 @@ async fn video_reader(mut sock: TcpStream, session: Arc<Session>) {
             let pts = pts_flags & ((1 << 62) - 1);
 
             let mut buf = vec![0u8; 9 + len];
-            buf[0] = if is_config { FLAG_CONFIG } else if is_key { FLAG_KEY } else { 0 };
+            buf[0] = if is_config {
+                FLAG_CONFIG
+            } else if is_key {
+                FLAG_KEY
+            } else {
+                0
+            };
             buf[1..9].copy_from_slice(&pts.to_be_bytes());
             sock.read_exact(&mut buf[9..]).await?;
             if is_config {
@@ -507,7 +594,9 @@ async fn video_reader(mut sock: TcpStream, session: Arc<Session>) {
             } else if !gop.since_key.is_empty() {
                 gop.since_key.push(pkt.clone());
             }
-            session.last_packet.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+            session
+                .last_packet
+                .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
             let _ = session.video_tx.send(pkt);
         }
     }

@@ -55,13 +55,23 @@ const POSTS_MAX: usize = 200;
 /// the time they were read. The daily read looks at the newest ten; without this the posts further down would vanish from
 /// the 运营空间 the moment a shorter read followed a full one. A post is the same post by its title.
 pub fn merge_posts(prev: &[PostStat], prev_at: i64, read: &[PostStat], now: i64) -> Vec<PostStat> {
-    let mut out: Vec<PostStat> = read.iter().cloned().map(|p| PostStat { read_at: Some(now), ..p }).collect();
+    let mut out: Vec<PostStat> = read
+        .iter()
+        .cloned()
+        .map(|p| PostStat {
+            read_at: Some(now),
+            ..p
+        })
+        .collect();
     for p in prev {
         let at = p.read_at.unwrap_or(prev_at);
         if now - at > CARRY_MAX_AGE_MS || out.iter().any(|q| q.title.trim() == p.title.trim()) {
             continue;
         }
-        out.push(PostStat { read_at: Some(at), ..p.clone() });
+        out.push(PostStat {
+            read_at: Some(at),
+            ..p.clone()
+        });
     }
     out.truncate(POSTS_MAX);
     out
@@ -69,7 +79,12 @@ pub fn merge_posts(prev: &[PostStat], prev_at: i64, read: &[PostStat], now: i64)
 
 /// Save a snapshot. Refuses an empty read (no followers and no posts), so a failed read never
 /// overwrites good data with nothing. The posts are merged with the last snapshot's ([`merge_posts`]).
-pub fn save_snapshot(store: &Store, account_id: &str, followers: Option<i64>, posts: &[PostStat]) -> Result<i64> {
+pub fn save_snapshot(
+    store: &Store,
+    account_id: &str,
+    followers: Option<i64>,
+    posts: &[PostStat],
+) -> Result<i64> {
     if followers.is_none() && posts.is_empty() {
         bail!("empty read, snapshot not saved");
     }
@@ -115,7 +130,11 @@ pub fn median(mut v: Vec<i64>) -> Option<f64> {
     }
     v.sort_unstable();
     let n = v.len();
-    Some(if n % 2 == 1 { v[n / 2] as f64 } else { (v[n / 2 - 1] + v[n / 2]) as f64 / 2.0 })
+    Some(if n % 2 == 1 {
+        v[n / 2] as f64
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) as f64 / 2.0
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -130,18 +149,35 @@ pub struct VsUsual {
 /// 「比平时」for each post in the latest snapshot, against the median of up to 20 recent posts
 /// (the post itself excluded). A zero median gives no ratio rather than infinity.
 pub fn vs_usual(posts: &[PostStat]) -> Vec<VsUsual> {
-    let recent: Vec<(usize, i64)> = posts.iter().take(20).enumerate().filter_map(|(i, p)| p.engagement().map(|e| (i, e))).collect();
+    let recent: Vec<(usize, i64)> = posts
+        .iter()
+        .take(20)
+        .enumerate()
+        .filter_map(|(i, p)| p.engagement().map(|e| (i, e)))
+        .collect();
     posts
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let others: Vec<i64> = recent.iter().filter(|(j, _)| *j != i).map(|(_, e)| *e).collect();
-            let base = if others.len() >= 3 { median(others) } else { None };
+            let others: Vec<i64> = recent
+                .iter()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, e)| *e)
+                .collect();
+            let base = if others.len() >= 3 {
+                median(others)
+            } else {
+                None
+            };
             let ratio = match (p.engagement(), base) {
                 (Some(e), Some(b)) if b > 0.0 => Some((e as f64 / b * 10.0).round() / 10.0),
                 _ => None,
             };
-            VsUsual { title: p.title.clone(), engagement: p.engagement(), ratio }
+            VsUsual {
+                title: p.title.clone(),
+                engagement: p.engagement(),
+                ratio,
+            }
         })
         .collect()
 }
@@ -151,7 +187,11 @@ mod tests {
     use super::*;
 
     fn post(t: &str, likes: i64) -> PostStat {
-        PostStat { title: t.into(), likes: Some(likes), ..Default::default() }
+        PostStat {
+            title: t.into(),
+            likes: Some(likes),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -159,16 +199,30 @@ mod tests {
         assert_eq!(median(vec![]), None);
         assert_eq!(median(vec![3, 1, 2]), Some(2.0));
         assert_eq!(median(vec![4, 1, 2, 3]), Some(2.5));
-        let posts = vec![post("爆", 300), post("a", 10), post("b", 20), post("c", 30), post("d", 0)];
+        let posts = vec![
+            post("爆", 300),
+            post("a", 10),
+            post("b", 20),
+            post("c", 30),
+            post("d", 0),
+        ];
         let v = vs_usual(&posts);
         // others of 爆: [10,20,30,0] -> median 15 -> 20x
         assert_eq!(v[0].ratio, Some(20.0));
         // others of a: [300,20,30,0] -> median 25 -> 0.4x
         assert_eq!(v[1].ratio, Some(0.4));
         // too few posts -> no baseline
-        assert!(vs_usual(&[post("x", 1), post("y", 2)]).iter().all(|p| p.ratio.is_none()));
+        assert!(
+            vs_usual(&[post("x", 1), post("y", 2)])
+                .iter()
+                .all(|p| p.ratio.is_none())
+        );
         // zero baseline -> no ratio
-        assert!(vs_usual(&[post("x", 5), post("a", 0), post("b", 0), post("c", 0)])[0].ratio.is_none());
+        assert!(
+            vs_usual(&[post("x", 5), post("a", 0), post("b", 0), post("c", 0)])[0]
+                .ratio
+                .is_none()
+        );
     }
 
     #[test]
@@ -176,17 +230,33 @@ mod tests {
         let day = 24 * 3_600_000;
         let t0 = 100 * day;
         // A full read of three posts, then the daily read that only reaches the newest two (one of them with new numbers).
-        let first = merge_posts(&[], t0, &[post("新", 5), post("中", 10), post("旧", 30)], t0);
+        let first = merge_posts(
+            &[],
+            t0,
+            &[post("新", 5), post("中", 10), post("旧", 30)],
+            t0,
+        );
         assert!(first.iter().all(|p| p.read_at == Some(t0)));
         let t1 = t0 + 2 * day;
         let second = merge_posts(&first, t0, &[post("新", 9), post("中", 10)], t1);
-        assert_eq!(second.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), vec!["新", "中", "旧"], "this read's first, then what it did not reach");
+        assert_eq!(
+            second.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(),
+            vec!["新", "中", "旧"],
+            "this read's first, then what it did not reach"
+        );
         assert_eq!(second[0].likes, Some(9), "the new number wins");
-        assert_eq!((second[0].read_at, second[2].read_at), (Some(t1), Some(t0)), "the old one says when it was read");
+        assert_eq!(
+            (second[0].read_at, second[2].read_at),
+            (Some(t1), Some(t0)),
+            "the old one says when it was read"
+        );
         // A post not read for 90 days is let go (deleted, or not worth carrying).
         let t2 = t1 + 91 * day;
         let third = merge_posts(&second, t1, &[post("新", 9)], t2);
-        assert_eq!(third.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), vec!["新"]);
+        assert_eq!(
+            third.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(),
+            vec!["新"]
+        );
         // Snapshots from before the field had no time on the posts: the snapshot's own time stands for it.
         let legacy = merge_posts(&[post("旧", 30)], t0, &[post("新", 1)], t1);
         assert_eq!(legacy[1].read_at, Some(t0));
@@ -207,7 +277,14 @@ mod tests {
         let snap = latest(&s, "a1").unwrap().unwrap();
         assert_eq!(snap.followers, Some(8));
         assert_eq!(snap.posts[0].likes, Some(12));
-        let f: i64 = s.conn().query_row("SELECT json_extract(kpis, '$.followers') FROM account WHERE id='a1'", [], |r| r.get(0)).unwrap();
+        let f: i64 = s
+            .conn()
+            .query_row(
+                "SELECT json_extract(kpis, '$.followers') FROM account WHERE id='a1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(f, 8);
     }
 }

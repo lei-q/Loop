@@ -6,7 +6,11 @@ use std::sync::atomic::AtomicUsize;
 /// Skills written to a temp dir: `t.slow` loops over 5 items with a safe point after each
 /// (sleeping between them), `t.quick` finishes at once, `t.broken` always fails.
 fn skills_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("loop-orch-{}-{}", std::process::id(), rand::random::<u32>()));
+    let dir = std::env::temp_dir().join(format!(
+        "loop-orch-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
     std::fs::create_dir_all(dir.join("t")).unwrap();
     std::fs::write(
         dir.join("t/slow.yaml"),
@@ -26,13 +30,21 @@ steps:
 "#,
     )
     .unwrap();
-    std::fs::write(dir.join("t/quick.yaml"), "id: t.quick\napp: com.x\nversion: 1\nsteps:\n  - finish: { result: { quick: true } }\n").unwrap();
+    std::fs::write(
+        dir.join("t/quick.yaml"),
+        "id: t.quick\napp: com.x\nversion: 1\nsteps:\n  - finish: { result: { quick: true } }\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("t/echo.yaml"),
         "id: t.echo\ntitle: 回声\napp: com.x\nversion: 1\nparams:\n  - { name: word, title: 说什么 }\n  - { name: times, default: \"2\" }\nsteps:\n  - finish: { result: { said: \"{word}\", times: \"{times}\" } }\n",
     )
     .unwrap();
-    std::fs::write(dir.join("t/broken.yaml"), "id: t.broken\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: boom }\n").unwrap();
+    std::fs::write(
+        dir.join("t/broken.yaml"),
+        "id: t.broken\napp: com.x\nversion: 1\nsteps:\n  - fail: { reason: boom }\n",
+    )
+    .unwrap();
     dir
 }
 
@@ -70,13 +82,25 @@ fn env(quiet: (&str, &str)) -> Env {
         m.fetch_add(1, Ordering::SeqCst);
         Box::new(FakePhone::new(&[items_screen()])) as Box<dyn Phone>
     });
-    let cfg = Config { skills_dir: skills_dir(), tick: Duration::from_millis(20), switch_gap_ms: (0, 0), ..Default::default() };
+    let cfg = Config {
+        skills_dir: skills_dir(),
+        tick: Duration::from_millis(20),
+        switch_gap_ms: (0, 0),
+        ..Default::default()
+    };
     let orch = Orchestrator::new(store.clone(), Arc::new(NoAgent), factory, cfg);
-    Env { store, orch, phones_made: made }
+    Env {
+        store,
+        orch,
+        phones_made: made,
+    }
 }
 
 fn status(store: &Store, run: &str) -> String {
-    store.conn().query_row("SELECT status FROM run WHERE id=?1", [run], |r| r.get(0)).unwrap()
+    store
+        .conn()
+        .query_row("SELECT status FROM run WHERE id=?1", [run], |r| r.get(0))
+        .unwrap()
 }
 
 async fn wait_idle(o: &Arc<Orchestrator<NoAgent>>) {
@@ -104,12 +128,22 @@ async fn tick_until(o: &Arc<Orchestrator<NoAgent>>, cond: impl Fn() -> bool) {
 #[tokio::test]
 async fn runs_by_priority_one_at_a_time() {
     let e = env(("00:00", "00:00"));
-    let low = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_WARMUP, 0).unwrap();
-    let high = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 1).unwrap();
+    let low = e
+        .orch
+        .enqueue(None, "a1", "B", "t.quick", PRIO_WARMUP, 0)
+        .unwrap();
+    let high = e
+        .orch
+        .enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 1)
+        .unwrap();
     e.orch.tick(now_ms()).unwrap();
     wait_idle(&e.orch).await;
     assert_eq!(status(&e.store, &high), "done");
-    assert_eq!(status(&e.store, &low), "queued", "only one run per tick per phone");
+    assert_eq!(
+        status(&e.store, &low),
+        "queued",
+        "only one run per tick per phone"
+    );
     e.orch.tick(now_ms()).unwrap();
     wait_idle(&e.orch).await;
     assert_eq!(status(&e.store, &low), "done");
@@ -118,16 +152,26 @@ async fn runs_by_priority_one_at_a_time() {
 #[tokio::test]
 async fn urgent_run_preempts_at_safe_point_and_slow_run_resumes() {
     let e = env(("00:00", "00:00"));
-    let slow = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    let slow = e
+        .orch
+        .enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0)
+        .unwrap();
     e.orch.tick(now_ms()).unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await; // inside the loop
-    let urgent = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 0).unwrap();
+    let urgent = e
+        .orch
+        .enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 0)
+        .unwrap();
     let store = e.store.clone();
     let (s1, u1) = (slow.clone(), urgent.clone());
     tick_until(&e.orch, move || status(&store, &u1) == "done").await;
     let events = e.orch.drain_events();
     assert!(events.iter().any(|ev| ev.kind == "preempt"));
-    assert!(events.iter().any(|ev| ev.kind == "yielded" && ev.run_id.as_deref() == Some(s1.as_str())));
+    assert!(
+        events
+            .iter()
+            .any(|ev| ev.kind == "yielded" && ev.run_id.as_deref() == Some(s1.as_str()))
+    );
     // The slow run resumes from its checkpoint and finishes without redoing items.
     let store = e.store.clone();
     let s2 = slow.clone();
@@ -135,15 +179,25 @@ async fn urgent_run_preempts_at_safe_point_and_slow_run_resumes() {
     let done_items: i64 = e
         .store
         .conn()
-        .query_row("SELECT count(*) FROM run_step WHERE run_id=?1 AND step_path LIKE 'steps[0]#%'", [&slow], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM run_step WHERE run_id=?1 AND step_path LIKE 'steps[0]#%'",
+            [&slow],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(done_items, 5, "each of the 5 items handled exactly once across both attempts");
+    assert_eq!(
+        done_items, 5,
+        "each of the 5 items handled exactly once across both attempts"
+    );
 }
 
 #[tokio::test]
 async fn takeover_interrupts_and_holds_the_queue() {
     let e = env(("00:00", "00:00"));
-    let slow = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    let slow = e
+        .orch
+        .enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0)
+        .unwrap();
     e.orch.tick(now_ms()).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     e.orch.takeover("B").take();
@@ -160,19 +214,40 @@ async fn takeover_interrupts_and_holds_the_queue() {
 #[tokio::test]
 async fn quiet_hours_defer_runs() {
     let e = env(("00:00", "23:59"));
-    let r = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_READ, 0).unwrap();
+    let r = e
+        .orch
+        .enqueue(None, "a1", "B", "t.quick", PRIO_READ, 0)
+        .unwrap();
     e.orch.tick(now_ms()).unwrap();
     assert!(e.orch.is_idle());
-    let planned: i64 = e.store.conn().query_row("SELECT planned_at FROM run WHERE id=?1", [&r], |r| r.get(0)).unwrap();
-    assert!(planned > now_ms(), "deferred to the end of the quiet window");
+    let planned: i64 = e
+        .store
+        .conn()
+        .query_row("SELECT planned_at FROM run WHERE id=?1", [&r], |r| r.get(0))
+        .unwrap();
+    assert!(
+        planned > now_ms(),
+        "deferred to the end of the quiet window"
+    );
     assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn manual_run_ignores_quiet_hours_and_replaces_the_deferred_one() {
     let e = env(("00:00", "23:59"));
-    let job = ensure_job(&e.store, "a1", "t.quick", "every 2h", PRIO_READ, Trust::Auto).unwrap();
-    let deferred = e.orch.enqueue(Some(&job), "a1", "B", "t.quick", PRIO_READ, 0).unwrap();
+    let job = ensure_job(
+        &e.store,
+        "a1",
+        "t.quick",
+        "every 2h",
+        PRIO_READ,
+        Trust::Auto,
+    )
+    .unwrap();
+    let deferred = e
+        .orch
+        .enqueue(Some(&job), "a1", "B", "t.quick", PRIO_READ, 0)
+        .unwrap();
     e.orch.tick(now_ms()).unwrap();
     assert!(e.orch.is_idle(), "scheduled run waits for the morning");
     let manual = e.orch.trigger(&job).unwrap();
@@ -185,20 +260,44 @@ async fn manual_run_ignores_quiet_hours_and_replaces_the_deferred_one() {
 #[tokio::test]
 async fn failures_retry_then_pause_the_account() {
     let e = env(("00:00", "00:00"));
-    e.orch.enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0).unwrap();
+    e.orch
+        .enqueue(None, "a1", "B", "t.broken", PRIO_READ, 0)
+        .unwrap();
     for _ in 0..3 {
         e.orch.tick(now_ms()).unwrap();
         wait_idle(&e.orch).await;
         // Retries are scheduled in the future; pull them forward for the test.
-        e.store.conn().execute("UPDATE run SET planned_at=0 WHERE status='queued'", []).unwrap();
+        e.store
+            .conn()
+            .execute("UPDATE run SET planned_at=0 WHERE status='queued'", [])
+            .unwrap();
     }
-    let (st, note): (String, String) =
-        e.store.conn().query_row("SELECT status, status_note FROM account WHERE id='a1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let (st, note): (String, String) = e
+        .store
+        .conn()
+        .query_row(
+            "SELECT status, status_note FROM account WHERE id='a1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(st, "paused");
     assert!(note.contains("boom"));
-    let failed: i64 = e.store.conn().query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| r.get(0)).unwrap();
+    let failed: i64 = e
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(failed, 3);
-    let asks: i64 = e.store.conn().query_row("SELECT count(*) FROM ask WHERE account_id='a1'", [], |r| r.get(0)).unwrap();
+    let asks: i64 = e
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM ask WHERE account_id='a1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(asks, 1);
     // A paused account gets no more runs.
     e.orch.tick(now_ms()).unwrap();
@@ -208,15 +307,35 @@ async fn failures_retry_then_pause_the_account() {
 #[tokio::test]
 async fn jobs_schedule_runs_and_recover_after_crash() {
     let e = env(("00:00", "00:00"));
-    let job = ensure_job(&e.store, "a2", "t.quick", "every 1h", PRIO_READ, Trust::Confirm).unwrap();
+    let job = ensure_job(
+        &e.store,
+        "a2",
+        "t.quick",
+        "every 1h",
+        PRIO_READ,
+        Trust::Confirm,
+    )
+    .unwrap();
     e.orch.tick(now_ms()).unwrap(); // initialises next_at = now
     let store = e.store.clone();
     let j = job.clone();
     tick_until(&e.orch, move || {
-        store.conn().query_row("SELECT count(*) FROM run WHERE job_id=?1 AND status='done'", [&j], |r| r.get::<_, i64>(0)).unwrap() == 1
+        store
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM run WHERE job_id=?1 AND status='done'",
+                [&j],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 1
     })
     .await;
-    let next: i64 = e.store.conn().query_row("SELECT next_at FROM job WHERE id=?1", [&job], |r| r.get(0)).unwrap();
+    let next: i64 = e
+        .store
+        .conn()
+        .query_row("SELECT next_at FROM job WHERE id=?1", [&job], |r| r.get(0))
+        .unwrap();
     assert!(next > now_ms() + 3_000_000);
     // A run left `running` by a dead process is re-queued.
     e.store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status) VALUES ('ghost', 'B', 't.quick', 1, 30, 'running')", []).unwrap();
@@ -243,12 +362,22 @@ fn comment_notices() {
 #[tokio::test]
 async fn held_runs_wait_until_resumed() {
     let e = env(("00:00", "00:00"));
-    let held = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 0).unwrap();
-    let other = e.orch.enqueue(None, "a1", "B", "t.quick", PRIO_WARMUP, 1).unwrap();
+    let held = e
+        .orch
+        .enqueue(None, "a1", "B", "t.quick", PRIO_PUBLISH, 0)
+        .unwrap();
+    let other = e
+        .orch
+        .enqueue(None, "a1", "B", "t.quick", PRIO_WARMUP, 1)
+        .unwrap();
     crate::tasks::hold_run(&e.store, &held, true).unwrap();
     e.orch.tick(now_ms()).unwrap();
     wait_idle(&e.orch).await;
-    assert_eq!(status(&e.store, &other), "done", "the lower-priority run goes first");
+    assert_eq!(
+        status(&e.store, &other),
+        "done",
+        "the lower-priority run goes first"
+    );
     assert_eq!(status(&e.store, &held), "queued", "the held one stays");
     crate::tasks::hold_run(&e.store, &held, false).unwrap();
     e.orch.tick(now_ms()).unwrap();
@@ -264,7 +393,11 @@ async fn plan_once_later_and_now() {
     wait_idle(&e.orch).await;
     assert_eq!(status(&e.store, &later), "queued", "not due yet");
     let now = e.orch.plan("a1", "t.quick", now_ms()).unwrap();
-    let manual: i64 = e.store.conn().query_row("SELECT manual FROM run WHERE id=?1", [&now], |r| r.get(0)).unwrap();
+    let manual: i64 = e
+        .store
+        .conn()
+        .query_row("SELECT manual FROM run WHERE id=?1", [&now], |r| r.get(0))
+        .unwrap();
     assert_eq!(manual, 1);
     e.orch.tick(now_ms()).unwrap();
     wait_idle(&e.orch).await;
@@ -275,7 +408,10 @@ async fn plan_once_later_and_now() {
 #[tokio::test]
 async fn reserved_phone_starts_no_runs_and_make_room_waits_for_the_running_one() {
     let e = env(("00:00", "00:00"));
-    let slow = e.orch.enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0).unwrap();
+    let slow = e
+        .orch
+        .enqueue(None, "a1", "B", "t.slow", PRIO_WARMUP, 0)
+        .unwrap();
     e.orch.tick(now_ms()).unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await; // inside the loop
     assert!(e.orch.reserve("B"));
@@ -311,14 +447,26 @@ async fn a_run_from_chat_takes_its_params_and_tells_its_topic() {
     let thread = crate::chat::new_thread(&e.store, "t", &[]).unwrap();
     let skill = e.orch.skill("t.echo").unwrap();
     // No account: a skill run on the phone itself (e.g. one saved from 交代一件事).
-    let id = queue_once(&e.store, &skill, "B", None, &json!({ "word": "你好" }), Some(&thread)).unwrap();
+    let id = queue_once(
+        &e.store,
+        &skill,
+        "B",
+        None,
+        &json!({ "word": "你好" }),
+        Some(&thread),
+    )
+    .unwrap();
     tick_until(&e.orch, || status(&e.store, &id) == "done").await;
     wait_idle(&e.orch).await;
     let msgs = crate::chat::messages(&e.store, &thread).unwrap();
     let told = msgs.last().expect("told");
     assert_eq!(told.role, "loop");
     assert!(told.text.starts_with("「回声」跑完了："), "{}", told.text);
-    assert!(told.text.contains("said：你好") && told.text.contains("times：2"), "the param and the default went in: {}", told.text);
+    assert!(
+        told.text.contains("said：你好") && told.text.contains("times：2"),
+        "the param and the default went in: {}",
+        told.text
+    );
     assert_eq!(told.action["kind"], "skill_run");
     assert_eq!(told.action["runId"], id.as_str());
     assert!(e.orch.drain_events().iter().any(|ev| ev.kind == "told"));
@@ -328,18 +476,38 @@ async fn a_run_from_chat_takes_its_params_and_tells_its_topic() {
 async fn a_result_that_only_gives_back_the_params_does_not_pass_for_a_reading() {
     let e = env(("00:00", "00:00"));
     let skill = e.orch.skill("t.echo").unwrap();
-    let said = |result: Value, params: Value| outcome_text(&skill, &Outcome::Done { result }, &params).unwrap();
+    let said = |result: Value, params: Value| {
+        outcome_text(&skill, &Outcome::Done { result }, &params).unwrap()
+    };
 
     // `finish: { result: { said: "{word}", times: "{times}" } }`: the param and a default, nothing read off the screen.
-    let t = said(json!({ "said": "狗狗", "times": "2" }), json!({ "word": "狗狗" }));
-    assert!(t.starts_with("「回声」跑完了：") && t.contains("没法确认手机最后停在了哪个页面"), "{t}");
+    let t = said(
+        json!({ "said": "狗狗", "times": "2" }),
+        json!({ "word": "狗狗" }),
+    );
+    assert!(
+        t.starts_with("「回声」跑完了：") && t.contains("没法确认手机最后停在了哪个页面"),
+        "{t}"
+    );
     assert!(t.contains("said：狗狗"), "the value is still shown: {t}");
     // No result at all: the same admission, with nothing to list.
     let t = said(json!({}), json!({ "word": "狗狗" }));
-    assert!(t.contains("没法确认手机最后停在了哪个页面") && !t.contains("下面只是"), "{t}");
+    assert!(
+        t.contains("没法确认手机最后停在了哪个页面") && !t.contains("下面只是"),
+        "{t}"
+    );
     // One field read from the screen next to the echo: a real result, said as before.
-    let t = said(json!({ "said": "狗狗", "first": "小咕噜 30.9万" }), json!({ "word": "狗狗" }));
-    assert!(t.starts_with("「回声」跑完了：\n") && !t.contains("没法确认") && t.contains("- first：小咕噜 30.9万") && t.contains("- said：狗狗"), "{t}");
+    let t = said(
+        json!({ "said": "狗狗", "first": "小咕噜 30.9万" }),
+        json!({ "word": "狗狗" }),
+    );
+    assert!(
+        t.starts_with("「回声」跑完了：\n")
+            && !t.contains("没法确认")
+            && t.contains("- first：小咕噜 30.9万")
+            && t.contains("- said：狗狗"),
+        "{t}"
+    );
 }
 
 #[tokio::test]
@@ -347,30 +515,67 @@ async fn a_run_from_chat_that_is_over_says_so_and_a_run_nobody_asked_for_in_a_th
     let e = env(("00:00", "00:00"));
     let thread = crate::chat::new_thread(&e.store, "t", &[]).unwrap();
     let skill = e.orch.skill("t.echo").unwrap();
-    let id = queue_once(&e.store, &skill, "B", None, &json!({ "word": "你好" }), Some(&thread)).unwrap();
+    let id = queue_once(
+        &e.store,
+        &skill,
+        "B",
+        None,
+        &json!({ "word": "你好" }),
+        Some(&thread),
+    )
+    .unwrap();
     tick_until(&e.orch, || status(&e.store, &id) == "done").await;
     wait_idle(&e.orch).await;
-    let over: Vec<Event> = e.orch.drain_events().into_iter().filter(|ev| ev.kind == "run_over").collect();
+    let over: Vec<Event> = e
+        .orch
+        .drain_events()
+        .into_iter()
+        .filter(|ev| ev.kind == "run_over")
+        .collect();
     assert_eq!(over.len(), 1, "{over:?}");
-    assert_eq!((over[0].run_id.as_deref(), over[0].detail.as_str()), (Some(id.as_str()), thread.as_str()));
+    assert_eq!(
+        (over[0].run_id.as_deref(), over[0].detail.as_str()),
+        (Some(id.as_str()), thread.as_str())
+    );
     // The note the 对话 is woken with is ready by the time the event is out, and holds what the user was told.
     let end = crate::wake::run_end(&e.store, &id).unwrap().unwrap();
     assert_eq!(end.thread_id, thread);
-    assert!(end.note["toldUser"].as_str().unwrap().contains("跑完了"), "{}", end.note);
+    assert!(
+        end.note["toldUser"].as_str().unwrap().contains("跑完了"),
+        "{}",
+        end.note
+    );
 
-    let other = queue_once(&e.store, &skill, "B", None, &json!({ "word": "再来" }), None).unwrap();
+    let other = queue_once(
+        &e.store,
+        &skill,
+        "B",
+        None,
+        &json!({ "word": "再来" }),
+        None,
+    )
+    .unwrap();
     tick_until(&e.orch, || status(&e.store, &other) == "done").await;
     wait_idle(&e.orch).await;
-    assert!(e.orch.drain_events().iter().all(|ev| ev.kind != "run_over"), "no thread, nobody to wake");
+    assert!(
+        e.orch.drain_events().iter().all(|ev| ev.kind != "run_over"),
+        "no thread, nobody to wake"
+    );
 }
 
 #[tokio::test]
 async fn a_run_missing_a_param_is_refused_before_it_runs() {
     let e = env(("00:00", "00:00"));
     let skill = e.orch.skill("t.echo").unwrap();
-    let err = queue_once(&e.store, &skill, "B", None, &json!({}), None).unwrap_err().to_string();
+    let err = queue_once(&e.store, &skill, "B", None, &json!({}), None)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("还缺参数：说什么（word）"), "{err}");
-    let n: i64 = e.store.conn().query_row("SELECT count(*) FROM run", [], |r| r.get(0)).unwrap();
+    let n: i64 = e
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM run", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 0, "nothing queued");
 }
 
@@ -383,14 +588,29 @@ async fn a_failed_run_from_chat_is_told_and_not_retried_quietly() {
     tick_until(&e.orch, || status(&e.store, &id) == "failed").await;
     wait_idle(&e.orch).await;
     let msgs = crate::chat::messages(&e.store, &thread).unwrap();
-    assert!(msgs.last().unwrap().text.contains("没跑成：boom"), "{}", msgs.last().unwrap().text);
-    let n: i64 = e.store.conn().query_row("SELECT count(*) FROM run WHERE skill_id='t.broken'", [], |r| r.get(0)).unwrap();
+    assert!(
+        msgs.last().unwrap().text.contains("没跑成：boom"),
+        "{}",
+        msgs.last().unwrap().text
+    );
+    let n: i64 = e
+        .store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM run WHERE skill_id='t.broken'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 1, "no retry queued behind the user's back");
 }
 
 #[test]
 fn a_job_params_with_the_runs_own_on_top() {
-    assert_eq!(merge_params(json!({ "a": 1, "b": 2 }), Some(json!({ "b": 3 }))), json!({ "a": 1, "b": 3 }));
+    assert_eq!(
+        merge_params(json!({ "a": 1, "b": 2 }), Some(json!({ "b": 3 }))),
+        json!({ "a": 1, "b": 3 })
+    );
     assert_eq!(merge_params(json!({ "a": 1 }), None), json!({ "a": 1 }));
 }
 
@@ -402,27 +622,59 @@ struct Fixer {
 }
 
 impl crate::agent::Agent for Fixer {
-    fn locate<'a>(&'a self, _req: &'a crate::agent::LocateRequest) -> crate::phone::BoxFut<'a, Result<crate::agent::LocateResult>> {
+    fn locate<'a>(
+        &'a self,
+        _req: &'a crate::agent::LocateRequest,
+    ) -> crate::phone::BoxFut<'a, Result<crate::agent::LocateResult>> {
         Box::pin(async { anyhow::bail!("no locate here") })
     }
-    fn call<'a>(&'a self, method: &'a str, params: Value) -> crate::phone::BoxFut<'a, Result<Value>> {
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+    ) -> crate::phone::BoxFut<'a, Result<Value>> {
         if method == "errand_skill" {
             self.seen.lock().unwrap().push(params);
         }
-        let next = if method == "errand_skill" { self.drafts.lock().unwrap().pop_front() } else { None };
+        let next = if method == "errand_skill" {
+            self.drafts.lock().unwrap().pop_front()
+        } else {
+            None
+        };
         Box::pin(async move { next.ok_or_else(|| anyhow::anyhow!("not here")) })
     }
 }
 
 fn fixer_env() -> (Arc<Store>, Arc<Orchestrator<Fixer>>, Arc<Fixer>) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| crate::teach::set_user_dir(std::env::temp_dir().join(format!("loop-orch-mine-{}-{}", std::process::id(), rand::random::<u32>()))));
+    ONCE.call_once(|| {
+        crate::teach::set_user_dir(std::env::temp_dir().join(format!(
+            "loop-orch-mine-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        )))
+    });
     let store = Arc::new(Store::memory().unwrap());
-    store.conn().execute_batch("INSERT INTO phone(id, name, region, endpoint) VALUES ('B', 'B', 'cn', 'fake');").unwrap();
-    let factory: PhoneFactory = Arc::new(|_ep: &str| Box::new(FakePhone::new(&[items_screen()])) as Box<dyn Phone>);
-    let cfg = Config { skills_dir: skills_dir(), tick: Duration::from_millis(20), switch_gap_ms: (0, 0), ..Default::default() };
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO phone(id, name, region, endpoint) VALUES ('B', 'B', 'cn', 'fake');",
+        )
+        .unwrap();
+    let factory: PhoneFactory =
+        Arc::new(|_ep: &str| Box::new(FakePhone::new(&[items_screen()])) as Box<dyn Phone>);
+    let cfg = Config {
+        skills_dir: skills_dir(),
+        tick: Duration::from_millis(20),
+        switch_gap_ms: (0, 0),
+        ..Default::default()
+    };
     let fixer = Arc::new(Fixer::default());
-    (store.clone(), Orchestrator::new(store, fixer.clone(), factory, cfg), fixer)
+    (
+        store.clone(),
+        Orchestrator::new(store, fixer.clone(), factory, cfg),
+        fixer,
+    )
 }
 
 async fn tick_until_fixer(o: &Arc<Orchestrator<Fixer>>, cond: impl Fn() -> bool) {
@@ -437,14 +689,19 @@ async fn tick_until_fixer(o: &Arc<Orchestrator<Fixer>>, cond: impl Fn() -> bool)
     let rows: Vec<String> = {
         let c = o.store.conn();
         let mut st = c.prepare("SELECT id || ' ' || skill_id || ' v' || skill_version || ' ' || status || ' ' || coalesce(error,'') FROM run").unwrap();
-        st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     };
     panic!("condition not reached; runs: {rows:?}");
 }
 
 /// A saved skill that fails at its first step (as one waiting for something not on the screen would).
 fn broken_skill(name: &str) -> Arc<Skill> {
-    let yaml = format!("# 搜一下\nid: mine.{name}\ntitle: 搜条目\napp: com.x\nversion: 1\nparams:\n  - {{ name: word, title: 搜什么, example: 猫 }}\nsteps:\n  - fail: {{ reason: 没有这个 }}\n  - finish: {{ result: {{ said: \"{{word}}\" }} }}\n");
+    let yaml = format!(
+        "# 搜一下\nid: mine.{name}\ntitle: 搜条目\napp: com.x\nversion: 1\nparams:\n  - {{ name: word, title: 搜什么, example: 猫 }}\nsteps:\n  - fail: {{ reason: 没有这个 }}\n  - finish: {{ result: {{ said: \"{{word}}\" }} }}\n"
+    );
     Arc::new(crate::teach::save(&yaml).unwrap())
 }
 
@@ -456,42 +713,114 @@ async fn a_saved_skill_that_fails_its_first_run_is_fixed_from_the_screen_and_run
     fixer.drafts.lock().unwrap().push_back(json!({ "title": "x", "model": "m", "costCny": 0.01,
         "yaml": "id: mine.x\napp: com.x\nversion: 1\nparams:\n  - { name: word, title: 搜什么, example: 猫 }\nsteps:\n  - wait: { sel: { text: item1 }, timeout: 1s }\n  - finish: { result: { said: \"{word}\" } }\n" }));
     let thread = crate::chat::new_thread(&store, "t", &[]).unwrap();
-    let first = queue_once(&store, &skill, "B", None, &json!({ "word": "狗" }), Some(&thread)).unwrap();
-    tick_until_fixer(&orch, || store.conn().query_row("SELECT count(*) FROM run WHERE status='done'", [], |r| r.get::<_, i64>(0)).unwrap() == 1).await;
+    let first = queue_once(
+        &store,
+        &skill,
+        "B",
+        None,
+        &json!({ "word": "狗" }),
+        Some(&thread),
+    )
+    .unwrap();
+    tick_until_fixer(&orch, || {
+        store
+            .conn()
+            .query_row("SELECT count(*) FROM run WHERE status='done'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            == 1
+    })
+    .await;
 
     assert_eq!(status(&store, &first), "failed");
     let again: (String, i64, String, String) = store
         .conn()
-        .query_row("SELECT id, skill_version, params, status FROM run WHERE id != ?1", [&first], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .query_row(
+            "SELECT id, skill_version, params, status FROM run WHERE id != ?1",
+            [&first],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
         .unwrap();
-    assert_eq!((again.1, again.3.as_str()), (2, "done"), "the second version ran through");
-    assert_eq!(serde_json::from_str::<Value>(&again.2).unwrap(), json!({ "word": "狗" }), "with the same values");
+    assert_eq!(
+        (again.1, again.3.as_str()),
+        (2, "done"),
+        "the second version ran through"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&again.2).unwrap(),
+        json!({ "word": "狗" }),
+        "with the same values"
+    );
     // Saved in place, as version 2, same id and name.
     let now = Skill::load(&crate::teach::user_skill_path("mine.tfixone").unwrap()).unwrap();
     assert_eq!((now.version, now.title.as_str()), (2, "搜条目"));
     // The model was shown what failed, why, and the screen.
     let seen = fixer.seen.lock().unwrap().clone();
     let err = seen[0]["error"].as_str().unwrap();
-    assert!(err.contains("steps[0]") && err.contains("item1") && err.contains("params 一个都不要改名"), "{err}");
-    assert!(seen[0]["previous"].as_str().unwrap().contains("没有这个"), "the skill as it was");
+    assert!(
+        err.contains("steps[0]") && err.contains("item1") && err.contains("params 一个都不要改名"),
+        "{err}"
+    );
+    assert!(
+        seen[0]["previous"].as_str().unwrap().contains("没有这个"),
+        "the skill as it was"
+    );
     // The topic heard both.
-    let texts: Vec<String> = crate::chat::messages(&store, &thread).unwrap().into_iter().map(|m| m.text).collect();
-    assert!(texts.iter().any(|t| t.contains("第一次跑在 steps[0] 卡住了") && t.contains("第 2 版，正在重跑")), "{texts:?}");
-    assert!(texts.iter().any(|t| t.contains("「搜条目」跑完了") && t.contains("狗")), "{texts:?}");
+    let texts: Vec<String> = crate::chat::messages(&store, &thread)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("第一次跑在 steps[0] 卡住了") && t.contains("第 2 版，正在重跑")),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("「搜条目」跑完了") && t.contains("狗")),
+        "{texts:?}"
+    );
 }
 
 #[tokio::test]
 async fn a_fix_that_renames_the_params_is_refused_and_rewrites_stop_after_the_limit() {
     let (store, orch, fixer) = fixer_env();
     let skill = broken_skill("tfixtwo");
-    let still_broken = |param: &str| json!({ "title": "x",
-        "yaml": format!("id: mine.x\napp: com.x\nversion: 1\nparams:\n  - {{ name: {param}, title: 搜什么, example: 猫 }}\nsteps:\n  - fail: {{ reason: 还是没有 }}\n  - finish: {{ result: {{ said: \"{{{param}}}\" }} }}\n") });
+    let still_broken = |param: &str| {
+        json!({ "title": "x",
+        "yaml": format!("id: mine.x\napp: com.x\nversion: 1\nparams:\n  - {{ name: {param}, title: 搜什么, example: 猫 }}\nsteps:\n  - fail: {{ reason: 还是没有 }}\n  - finish: {{ result: {{ said: \"{{{param}}}\" }} }}\n") })
+    };
     // Rewrite 1: first draft renames the param (refused), second keeps it but is still wrong.
     // Rewrite 2: still wrong. Then no more rewrites.
-    fixer.drafts.lock().unwrap().extend([still_broken("keyword"), still_broken("word"), still_broken("word")]);
+    fixer.drafts.lock().unwrap().extend([
+        still_broken("keyword"),
+        still_broken("word"),
+        still_broken("word"),
+    ]);
     let thread = crate::chat::new_thread(&store, "t", &[]).unwrap();
-    queue_once(&store, &skill, "B", None, &json!({ "word": "狗" }), Some(&thread)).unwrap();
-    tick_until_fixer(&orch, || store.conn().query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| r.get::<_, i64>(0)).unwrap() == 3).await;
+    queue_once(
+        &store,
+        &skill,
+        "B",
+        None,
+        &json!({ "word": "狗" }),
+        Some(&thread),
+    )
+    .unwrap();
+    tick_until_fixer(&orch, || {
+        store
+            .conn()
+            .query_row("SELECT count(*) FROM run WHERE status='failed'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            == 3
+    })
+    .await;
     // Let it settle: nothing more is queued.
     for _ in 0..10 {
         orch.tick(now_ms()).unwrap();
@@ -499,14 +828,30 @@ async fn a_fix_that_renames_the_params_is_refused_and_rewrites_stop_after_the_li
     }
     let versions: Vec<i64> = {
         let c = store.conn();
-        let mut st = c.prepare("SELECT skill_version FROM run ORDER BY rowid").unwrap();
-        st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        let mut st = c
+            .prepare("SELECT skill_version FROM run ORDER BY rowid")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     };
     assert_eq!(versions, vec![1, 2, 3], "two rewrites, then it stops");
     let seen = fixer.seen.lock().unwrap().clone();
-    assert!(seen[1]["error"].as_str().unwrap().contains("params 不能改"), "{}", seen[1]["error"]);
-    let last = crate::chat::messages(&store, &thread).unwrap().pop().unwrap().text;
-    assert!(last.contains("「搜条目」没跑成"), "the last word is a plain failure: {last}");
+    assert!(
+        seen[1]["error"].as_str().unwrap().contains("params 不能改"),
+        "{}",
+        seen[1]["error"]
+    );
+    let last = crate::chat::messages(&store, &thread)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .text;
+    assert!(
+        last.contains("「搜条目」没跑成"),
+        "the last word is a plain failure: {last}"
+    );
 }
 
 #[tokio::test]
@@ -516,6 +861,9 @@ async fn a_skill_that_ran_through_before_is_not_rewritten() {
     store.conn().execute("INSERT INTO run(id, phone_id, skill_id, skill_version, priority, status) VALUES ('old', 'B', 'mine.tfixthree', 1, 5, 'done')", []).unwrap();
     let id = queue_once(&store, &skill, "B", None, &json!({ "word": "狗" }), None).unwrap();
     tick_until_fixer(&orch, || status(&store, &id) == "failed").await;
-    assert!(fixer.seen.lock().unwrap().is_empty(), "it worked before: a failure now is not the skill's first");
+    assert!(
+        fixer.seen.lock().unwrap().is_empty(),
+        "it worked before: a failure now is not the skill's first"
+    );
     assert!(!crate::repair::wanted(&store, &skill));
 }

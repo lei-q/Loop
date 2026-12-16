@@ -115,7 +115,10 @@ pub fn set(want: bool) {
 }
 
 pub fn state() -> State {
-    State { on: HELD.lock().unwrap().is_some(), error: LAST_ERROR.lock().unwrap().clone() }
+    State {
+        on: HELD.lock().unwrap().is_some(),
+        error: LAST_ERROR.lock().unwrap().clone(),
+    }
 }
 
 /// Should the computer stay awake? Only for phones that can reach it.
@@ -130,7 +133,10 @@ mod tests {
     #[test]
     fn only_a_configured_relay_with_a_paired_phone_needs_the_computer_awake() {
         assert!(!wanted(false, 3), "no relay: nobody can reach it anyway");
-        assert!(!wanted(true, 0), "no phone paired: nothing to stay awake for");
+        assert!(
+            !wanted(true, 0),
+            "no phone paired: nothing to stay awake for"
+        );
         assert!(wanted(true, 1));
     }
 
@@ -144,7 +150,13 @@ mod tests {
         assert!(s.on, "{s:?}");
         set(true); // already on: no second process
         let pid = HELD.lock().unwrap().as_ref().map(|g| g.0.0.id()).unwrap();
-        let alive = |pid: u32| std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().map(|s| s.success()).unwrap_or(false);
+        let alive = |pid: u32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
         assert!(alive(pid), "caffeinate should be running");
         set(false);
         assert!(!state().on);

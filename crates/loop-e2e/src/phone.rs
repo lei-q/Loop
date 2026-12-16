@@ -67,17 +67,35 @@ impl PhoneState {
     }
 
     fn device(&self) -> Result<Device, String> {
-        let key = SoftKey::from_pkcs8(&unb64(&self.confirm_pkcs8).map_err(|e| e.to_string())?).ok_or("bad confirmation key")?;
-        let host_key: [u8; 32] = unb64(&self.host_key).map_err(|e| e.to_string())?.try_into().map_err(|_| "bad host key")?;
-        Ok(Device::new(self.keys.clone(), host_key, self.name.clone(), key.public()))
+        let key = SoftKey::from_pkcs8(&unb64(&self.confirm_pkcs8).map_err(|e| e.to_string())?)
+            .ok_or("bad confirmation key")?;
+        let host_key: [u8; 32] = unb64(&self.host_key)
+            .map_err(|e| e.to_string())?
+            .try_into()
+            .map_err(|_| "bad host key")?;
+        Ok(Device::new(
+            self.keys.clone(),
+            host_key,
+            self.name.clone(),
+            key.public(),
+        ))
     }
 
     pub fn soft_signer(&self) -> Result<SoftSigner, String> {
-        Ok(SoftSigner(SoftKey::from_pkcs8(&unb64(&self.confirm_pkcs8).map_err(|e| e.to_string())?).ok_or("bad confirmation key")?))
+        Ok(SoftSigner(
+            SoftKey::from_pkcs8(&unb64(&self.confirm_pkcs8).map_err(|e| e.to_string())?)
+                .ok_or("bad confirmation key")?,
+        ))
     }
 
     fn hello(&self, token: &str) -> Hello {
-        Hello { role: Role::Device, account: self.account.clone(), id: self.device_id.clone(), name: self.name.clone(), token: token.into() }
+        Hello {
+            role: Role::Device,
+            account: self.account.clone(),
+            id: self.device_id.clone(),
+            name: self.name.clone(),
+            token: token.into(),
+        }
     }
 }
 
@@ -102,9 +120,16 @@ pub enum Status {
 pub enum PhoneEvent {
     Status(Status),
     /// Something happened on the computer (`changed`, `chat-delta`, `takeover`…).
-    Evt { name: String, payload: Value },
+    Evt {
+        name: String,
+        payload: Value,
+    },
     /// The relay says the computer dropped off with work about to be missed.
-    Alert { host: Peer, since: i64, next_task_at: Option<i64> },
+    Alert {
+        host: Peer,
+        since: i64,
+        next_task_at: Option<i64>,
+    },
 }
 
 struct Call {
@@ -123,19 +148,37 @@ impl Phone {
     /// Run a command on the computer. `confirm` = this one needs Face ID / fingerprint (it is signed).
     pub async fn call(&self, cmd: &str, args: Value, confirm: bool) -> Result<Value, String> {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(Call { cmd: cmd.into(), args, confirm, reply }).await.map_err(|_| "the phone connection has stopped".to_string())?;
-        rx.await.map_err(|_| "the phone connection has stopped".to_string())?
+        self.tx
+            .send(Call {
+                cmd: cmd.into(),
+                args,
+                confirm,
+                reply,
+            })
+            .await
+            .map_err(|_| "the phone connection has stopped".to_string())?;
+        rx.await
+            .map_err(|_| "the phone connection has stopped".to_string())?
     }
 
     /// Start keeping the session alive, on the runtime this is called from. Events (status, computer
     /// events, alerts) arrive on the receiver. Panics outside a runtime: from code that may run
     /// without one (an app's `setup`), use [`Phone::spawn_on`].
-    pub fn spawn(state: PhoneState, token: String, signer: Arc<dyn Signer>) -> (Phone, mpsc::Receiver<PhoneEvent>) {
+    pub fn spawn(
+        state: PhoneState,
+        token: String,
+        signer: Arc<dyn Signer>,
+    ) -> (Phone, mpsc::Receiver<PhoneEvent>) {
         Self::spawn_on(&tokio::runtime::Handle::current(), state, token, signer)
     }
 
     /// Like [`Phone::spawn`], on a runtime you name. Safe to call from any thread.
-    pub fn spawn_on(rt: &tokio::runtime::Handle, state: PhoneState, token: String, signer: Arc<dyn Signer>) -> (Phone, mpsc::Receiver<PhoneEvent>) {
+    pub fn spawn_on(
+        rt: &tokio::runtime::Handle,
+        state: PhoneState,
+        token: String,
+        signer: Arc<dyn Signer>,
+    ) -> (Phone, mpsc::Receiver<PhoneEvent>) {
         let (tx, rx) = mpsc::channel::<Call>(64);
         let (ev_tx, ev_rx) = mpsc::channel::<PhoneEvent>(256);
         rt.spawn(run(state, token, signer, rx, ev_tx));
@@ -159,12 +202,30 @@ fn fail_all(pending: &mut HashMap<String, oneshot::Sender<Result<Value, String>>
 async fn handshake(link: &mut Link, dev: &mut Device, state: &PhoneState) -> Result<(), String> {
     dev.reset();
     let m1 = dev.start(None).map_err(|e| e.to_string())?;
-    link.send(&Frame::Sealed { kind: Kind::Hs1, id: "hs".into(), host: state.host.clone(), from: None, to: None, body: b64(&m1) }).await.map_err(|e| e.to_string())?;
+    link.send(&Frame::Sealed {
+        kind: Kind::Hs1,
+        id: "hs".into(),
+        host: state.host.clone(),
+        from: None,
+        to: None,
+        body: b64(&m1),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     tokio::time::timeout(HANDSHAKE_WITHIN, async {
         loop {
             match link.recv().await.map_err(|e| e.to_string())? {
                 None => return Err("disconnected".to_string()),
-                Some(Frame::Sealed { kind: Kind::Hs2, body, .. }) => return dev.finish(&unb64(&body).map_err(|e| e.to_string())?).map(|_| ()).map_err(|e| e.to_string()),
+                Some(Frame::Sealed {
+                    kind: Kind::Hs2,
+                    body,
+                    ..
+                }) => {
+                    return dev
+                        .finish(&unb64(&body).map_err(|e| e.to_string())?)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string());
+                }
                 Some(Frame::Nack { error, .. }) => return Err(error),
                 Some(Frame::Error { message }) => return Err(message),
                 Some(_) => {} // presence and the like while we wait
@@ -175,7 +236,13 @@ async fn handshake(link: &mut Link, dev: &mut Device, state: &PhoneState) -> Res
     .map_err(|_| "the computer did not answer".to_string())?
 }
 
-async fn run(state: PhoneState, token: String, signer: Arc<dyn Signer>, mut calls: mpsc::Receiver<Call>, ev: mpsc::Sender<PhoneEvent>) {
+async fn run(
+    state: PhoneState,
+    token: String,
+    signer: Arc<dyn Signer>,
+    mut calls: mpsc::Receiver<Call>,
+    ev: mpsc::Sender<PhoneEvent>,
+) {
     let mut wait = Duration::from_secs(1);
     let mut next_id: u64 = 0;
     loop {
@@ -191,7 +258,18 @@ async fn run(state: PhoneState, token: String, signer: Arc<dyn Signer>, mut call
             }
         };
         let mut pending: HashMap<String, oneshot::Sender<Result<Value, String>>> = HashMap::new();
-        match session(&state, &token, &signer, &mut dev, &mut calls, &ev, &mut pending, &mut next_id).await {
+        match session(
+            &state,
+            &token,
+            &signer,
+            &mut dev,
+            &mut calls,
+            &ev,
+            &mut pending,
+            &mut next_id,
+        )
+        .await
+        {
             End::Stop => return,
             End::Unpaired => {
                 fail_all(&mut pending, "unknown-device");
@@ -204,7 +282,12 @@ async fn run(state: PhoneState, token: String, signer: Arc<dyn Signer>, mut call
             }
             End::Dropped(why) => {
                 fail_all(&mut pending, "disconnected");
-                if !emit(&ev, PhoneEvent::Status(Status::Reconnecting { reason: why })).await {
+                if !emit(
+                    &ev,
+                    PhoneEvent::Status(Status::Reconnecting { reason: why }),
+                )
+                .await
+                {
                     return;
                 }
             }
@@ -256,7 +339,15 @@ async fn session(
             Err(e) => return End::Dropped(e),
         }
     }
-    emit(ev, PhoneEvent::Status(if ready { Status::Online } else { Status::HostOffline })).await;
+    emit(
+        ev,
+        PhoneEvent::Status(if ready {
+            Status::Online
+        } else {
+            Status::HostOffline
+        }),
+    )
+    .await;
 
     loop {
         tokio::select! {
@@ -354,16 +445,42 @@ async fn session(
 /// The one-time pairing. Connects, proves the code, then waits (up to two minutes) for the user to
 /// say yes on the computer. On success the caller saves `state`.
 pub async fn pair(state: &PhoneState, token: &str, code: [u8; 32]) -> Result<(), String> {
-    let (mut link, hosts) = Link::connect(&state.relay, state.hello(token)).await.map_err(|e| format!("{e:#}"))?;
+    let (mut link, hosts) = Link::connect(&state.relay, state.hello(token))
+        .await
+        .map_err(|e| format!("{e:#}"))?;
     if !hosts.iter().any(|h| h.id == state.host) {
         return Err("host-offline".into());
     }
     let mut dev = state.device()?;
     let m1 = dev.start(Some(&code)).map_err(|e| e.to_string())?;
-    link.send(&Frame::Sealed { kind: Kind::Hs1Pair, id: "hs".into(), host: state.host.clone(), from: None, to: None, body: b64(&m1) }).await.map_err(|e| e.to_string())?;
-    wait_sealed(&mut link, Kind::Hs2, "hs", Duration::from_secs(10)).await.and_then(|b| dev.finish(&b).map(|_| ()).map_err(|e| format!("crypto: {e} (wrong or used code?)")))?;
+    link.send(&Frame::Sealed {
+        kind: Kind::Hs1Pair,
+        id: "hs".into(),
+        host: state.host.clone(),
+        from: None,
+        to: None,
+        body: b64(&m1),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    wait_sealed(&mut link, Kind::Hs2, "hs", Duration::from_secs(10))
+        .await
+        .and_then(|b| {
+            dev.finish(&b)
+                .map(|_| ())
+                .map_err(|e| format!("crypto: {e} (wrong or used code?)"))
+        })?;
     let ct = dev.seal(&Inner::PairConfirm).map_err(|e| e.to_string())?;
-    link.send(&Frame::Sealed { kind: Kind::Req, id: "pair".into(), host: state.host.clone(), from: None, to: None, body: b64(&ct) }).await.map_err(|e| e.to_string())?;
+    link.send(&Frame::Sealed {
+        kind: Kind::Req,
+        id: "pair".into(),
+        host: state.host.clone(),
+        from: None,
+        to: None,
+        body: b64(&ct),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let body = wait_sealed(&mut link, Kind::Res, "pair", Duration::from_secs(120)).await?;
     match dev.open(&body).map_err(|e| e.to_string())? {
         Inner::PairResult { ok: true, .. } => Ok(()),
@@ -372,12 +489,22 @@ pub async fn pair(state: &PhoneState, token: &str, code: [u8; 32]) -> Result<(),
     }
 }
 
-async fn wait_sealed(link: &mut Link, kind: Kind, id: &str, within: Duration) -> Result<Vec<u8>, String> {
+async fn wait_sealed(
+    link: &mut Link,
+    kind: Kind,
+    id: &str,
+    within: Duration,
+) -> Result<Vec<u8>, String> {
     tokio::time::timeout(within, async {
         loop {
             match link.recv().await.map_err(|e| e.to_string())? {
                 None => return Err("disconnected".to_string()),
-                Some(Frame::Sealed { kind: k, id: i, body, .. }) if k == kind && i == id => return unb64(&body).map_err(|e| e.to_string()),
+                Some(Frame::Sealed {
+                    kind: k,
+                    id: i,
+                    body,
+                    ..
+                }) if k == kind && i == id => return unb64(&body).map_err(|e| e.to_string()),
                 Some(Frame::Nack { id: i, error, .. }) if i == id => return Err(error),
                 Some(Frame::Error { message }) => return Err(message),
                 Some(_) => {}

@@ -19,24 +19,28 @@ pub use input::Input;
 use anyhow::{Context, Result, anyhow, bail};
 mod screen;
 mod turn;
-pub use turn::{IceConfig, IceServer};
-pub use screen::{Screen, SharedScreen};
 use rtc::media::Sample;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::media_engine::MIME_TYPE_H264;
-use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
+use rtc::rtp_transceiver::rtp_sender::{
+    RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
+    RtpCodecKind,
+};
+pub use screen::{Screen, SharedScreen};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast::error::RecvError, oneshot, watch};
 use tokio_util::sync::CancellationToken;
+pub use turn::{IceConfig, IceServer};
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
 
 use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::peer_connection::{
-    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceGatheringState, RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionState,
-    RTCSessionDescription, Registry, register_default_interceptors,
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+    RTCConfigurationBuilder, RTCIceGatheringState, RTCIceServer, RTCIceTransportPolicy,
+    RTCPeerConnectionState, RTCSessionDescription, Registry, register_default_interceptors,
 };
 use webrtc::runtime::default_runtime;
 
@@ -57,14 +61,20 @@ pub struct RtcHost {
 }
 
 fn now_s() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 impl RtcHost {
     /// `ice`: the STUN / TURN servers. With none, only addresses on this network are used, which is
     /// enough when both screens are on it.
     pub fn new(ice: IceConfig) -> Arc<RtcHost> {
-        Arc::new(RtcHost { ice, views: Mutex::default() })
+        Arc::new(RtcHost {
+            ice,
+            views: Mutex::default(),
+        })
     }
 
     /// What the phone `who` is to put in its `RTCPeerConnection`, with credentials made for it now.
@@ -75,20 +85,41 @@ impl RtcHost {
     /// Show `session` to the screen `viewer`, answering its `offer` (a JSON session description, as
     /// `JSON.stringify(pc.localDescription)` makes it). Returns the answer in the same form.
     /// A viewer that already has a view gets a new one: the old one ends.
-    pub async fn open(self: &Arc<Self>, viewer: &str, session: SharedScreen, offer: &str, may_control: MayControl) -> Result<String> {
+    pub async fn open(
+        self: &Arc<Self>,
+        viewer: &str,
+        session: SharedScreen,
+        offer: &str,
+        may_control: MayControl,
+    ) -> Result<String> {
         if offer.len() > MAX_SDP {
             bail!("offer too large");
         }
-        let offer: RTCSessionDescription = serde_json::from_str(offer).context("not a session description")?;
+        let offer: RTCSessionDescription =
+            serde_json::from_str(offer).context("not a session description")?;
         let cancel = CancellationToken::new();
-        if let Some(old) = self.views.lock().unwrap().insert(viewer.to_string(), cancel.clone()) {
+        if let Some(old) = self
+            .views
+            .lock()
+            .unwrap()
+            .insert(viewer.to_string(), cancel.clone())
+        {
             old.cancel();
         }
         let (answer_tx, answer_rx) = oneshot::channel();
         let (host, who, token) = (self.clone(), viewer.to_string(), cancel.clone());
         tokio::spawn(async move {
             let servers = host.ice.servers_for("host", now_s());
-            let r = run(servers, host.ice.relay_only, session, offer, may_control, answer_tx, token.clone()).await;
+            let r = run(
+                servers,
+                host.ice.relay_only,
+                session,
+                offer,
+                may_control,
+                answer_tx,
+                token.clone(),
+            )
+            .await;
             if let Err(e) = r {
                 log::warn!("live view for {who} ended: {e:#}");
             }
@@ -121,7 +152,14 @@ impl RtcHost {
 
     /// Screens that have a live view.
     pub fn viewers(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.views.lock().unwrap().iter().filter(|(_, t)| !t.is_cancelled()).map(|(k, _)| k.clone()).collect();
+        let mut v: Vec<String> = self
+            .views
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, t)| !t.is_cancelled())
+            .map(|(k, _)| k.clone())
+            .collect();
         v.sort();
         v
     }
@@ -148,7 +186,11 @@ impl PeerConnectionEventHandler for Handler {
     }
 
     async fn on_data_channel(&self, dc: Arc<dyn DataChannel>) {
-        let (session, may_control, cancel) = (self.session.clone(), self.may_control.clone(), self.cancel.clone());
+        let (session, may_control, cancel) = (
+            self.session.clone(),
+            self.may_control.clone(),
+            self.cancel.clone(),
+        );
         tokio::spawn(async move {
             loop {
                 let event = tokio::select! {
@@ -195,7 +237,9 @@ fn codecs(sps_profile: Option<String>) -> Vec<RTCRtpCodecParameters> {
                 mime_type: MIME_TYPE_H264.to_owned(),
                 clock_rate: 90000,
                 channels: 0,
-                sdp_fmtp_line: format!("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={id}"),
+                sdp_fmtp_line: format!(
+                    "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={id}"
+                ),
                 rtcp_feedback: vec![],
             },
             payload_type: 102 + i as u8,
@@ -204,11 +248,21 @@ fn codecs(sps_profile: Option<String>) -> Vec<RTCRtpCodecParameters> {
         .collect()
 }
 
-async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, offer: RTCSessionDescription, may_control: MayControl, answer_tx: oneshot::Sender<Result<String>>, cancel: CancellationToken) -> Result<()> {
+async fn run(
+    servers: Vec<IceServer>,
+    relay_only: bool,
+    session: SharedScreen,
+    offer: RTCSessionDescription,
+    may_control: MayControl,
+    answer_tx: oneshot::Sender<Result<String>>,
+    cancel: CancellationToken,
+) -> Result<()> {
     // The config packet is in the snapshot a new subscriber gets: it says what profile is on the wire.
     let (snapshot, mut rx) = session.subscribe();
     let mut framer = Framer::default();
-    let profile = snapshot.iter().find_map(|p| p.get(9..).and_then(loop_device::h264::profile_level_id));
+    let profile = snapshot
+        .iter()
+        .find_map(|p| p.get(9..).and_then(loop_device::h264::profile_level_id));
     let codecs = codecs(profile);
 
     let mut media = MediaEngine::default();
@@ -217,8 +271,21 @@ async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, o
     }
     let registry = register_default_interceptors(Registry::new(), &mut media)?;
     let config = RTCConfigurationBuilder::new()
-        .with_ice_servers(servers.into_iter().map(|s| RTCIceServer { urls: s.urls, username: s.username.unwrap_or_default(), credential: s.credential.unwrap_or_default() }).collect())
-        .with_ice_transport_policy(if relay_only { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::All })
+        .with_ice_servers(
+            servers
+                .into_iter()
+                .map(|s| RTCIceServer {
+                    urls: s.urls,
+                    username: s.username.unwrap_or_default(),
+                    credential: s.credential.unwrap_or_default(),
+                })
+                .collect(),
+        )
+        .with_ice_transport_policy(if relay_only {
+            RTCIceTransportPolicy::Relay
+        } else {
+            RTCIceTransportPolicy::All
+        })
         .build();
     let (gathered, mut gathered_rx) = watch::channel(false);
     let (state_tx, mut state_rx) = watch::channel(RTCPeerConnectionState::New);
@@ -227,7 +294,13 @@ async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, o
         .with_configuration(config)
         .with_media_engine(media)
         .with_interceptor_registry(registry)
-        .with_handler(Arc::new(Handler { gathered, state: state_tx, session: session.clone(), may_control, cancel: cancel.clone() }))
+        .with_handler(Arc::new(Handler {
+            gathered,
+            state: state_tx,
+            session: session.clone(),
+            may_control,
+            cancel: cancel.clone(),
+        }))
         .with_runtime(runtime)
         .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
         .build()
@@ -242,7 +315,10 @@ async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, o
             "loop-screen".into(),
             RtpCodecKind::Video,
             vec![RTCRtpEncodingParameters {
-                rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc), ..Default::default() },
+                rtp_coding_parameters: RTCRtpCodingParameters {
+                    ssrc: Some(ssrc),
+                    ..Default::default()
+                },
                 codec: codecs[0].rtp_codec.clone(),
                 ..Default::default()
             }],
@@ -256,7 +332,10 @@ async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, o
         pc.set_local_description(answer).await?;
         // No trickle: the answer carries every address, so signaling is one round trip.
         let _ = tokio::time::timeout(GATHER_WITHIN, until(&mut gathered_rx, |g| *g)).await;
-        let local = pc.local_description().await.ok_or_else(|| anyhow!("no local description"))?;
+        let local = pc
+            .local_description()
+            .await
+            .ok_or_else(|| anyhow!("no local description"))?;
         anyhow::Ok(serde_json::to_string(&local)?)
     }
     .await;
@@ -280,7 +359,14 @@ async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, o
         let _ = pc.close().await;
         bail!("the phone did not connect");
     }
-    let payload_type = sender.get_parameters().await?.rtp_parameters.codecs.first().map(|c| c.payload_type).ok_or_else(|| anyhow!("no codec was agreed"))?;
+    let payload_type = sender
+        .get_parameters()
+        .await?
+        .rtp_parameters
+        .codecs
+        .first()
+        .map(|c| c.payload_type)
+        .ok_or_else(|| anyhow!("no codec was agreed"))?;
 
     // Start from the cached config + keyframe, then follow the live stream.
     for p in &snapshot {
@@ -319,18 +405,30 @@ async fn run(servers: Vec<IceServer>, relay_only: bool, session: SharedScreen, o
     result
 }
 
-async fn send(track: &TrackLocalStaticSample, ssrc: u32, payload_type: u8, unit: Option<Unit>) -> Result<()> {
+async fn send(
+    track: &TrackLocalStaticSample,
+    ssrc: u32,
+    payload_type: u8,
+    unit: Option<Unit>,
+) -> Result<()> {
     let Some(unit) = unit else { return Ok(()) };
     track
         .sample_writer(ssrc, payload_type)
-        .write_sample(&Sample { data: unit.data, duration: unit.duration, ..Sample::new(Instant::now()) })
+        .write_sample(&Sample {
+            data: unit.data,
+            duration: unit.duration,
+            ..Sample::new(Instant::now())
+        })
         .await
         .map_err(|e| anyhow!("writing video: {e}"))
 }
 
 fn rand_ssrc() -> u32 {
     // Not a secret; only has to differ from the other side's.
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1);
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(1);
     n | 1
 }
 

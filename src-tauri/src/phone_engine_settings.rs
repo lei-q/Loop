@@ -20,8 +20,15 @@ const CONSENT: &str = "phoneEngineConsent";
 const SOURCE: &str = "phoneEngineSource";
 
 pub(crate) enum RouteChoice {
-    File { path: PathBuf },
-    Settings { route: settings::Route, provider: crate::settings_cmds::ProviderInput, share_ui_tree: bool, screenshots: bool },
+    File {
+        path: PathBuf,
+    },
+    Settings {
+        route: settings::Route,
+        provider: crate::settings_cmds::ProviderInput,
+        share_ui_tree: bool,
+        screenshots: bool,
+    },
 }
 
 /// 只保存选择和同意记录，不复制供应商密钥。
@@ -47,7 +54,9 @@ pub(crate) struct View {
     error: Option<String>,
 }
 
-fn openai() -> String { "openai".into() }
+fn openai() -> String {
+    "openai".into()
+}
 
 fn nonempty(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.trim().is_empty())
@@ -66,11 +75,19 @@ fn enabled(s: &Settings) -> bool {
 
 fn has_entry(root: &Path) -> bool {
     root.join("scripts/host/engine-main.ts").is_file()
-        || root.join(if cfg!(windows) { "loop-engine.exe" } else { "loop-engine" }).is_file()
+        || root
+            .join(if cfg!(windows) {
+                "loop-engine.exe"
+            } else {
+                "loop-engine"
+            })
+            .is_file()
 }
 
 pub(crate) fn default_root() -> PathBuf {
-    let executable_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let executable_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     if cfg!(debug_assertions) {
         let source = crate::engine::repo_dir().join("engine");
         if source.join("scripts/host/engine-main.ts").is_file() {
@@ -88,28 +105,52 @@ fn base_url(raw: &str) -> Result<String> {
     let invalid = "请使用 HTTPS 接口或本机 HTTP 接口，地址中不能包含凭据、查询参数或片段";
     let url = reqwest::Url::parse(raw.trim()).map_err(|_| invalid)?;
     let host = url.host_str().ok_or(invalid)?;
-    let local = host == "localhost" || host == "[::1]" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+    let local = host == "localhost"
+        || host == "[::1]"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
     if !(url.scheme() == "https" || (local && url.scheme() == "http"))
-        || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
     {
         return Err(invalid.into());
     }
     let base = url.as_str().trim_end_matches('/');
-    Ok(base.strip_suffix("/chat/completions").unwrap_or(base).trim_end_matches('/').into())
+    Ok(base
+        .strip_suffix("/chat/completions")
+        .unwrap_or(base)
+        .trim_end_matches('/')
+        .into())
 }
 
 /// 模型只从 phone 路由读取；同意记录限定允许发送的目的地。
 fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
     let route = s.route("phone").ok_or("请配置手机操作模型")?;
-    if route.provider != consent.provider_id || route.model != consent.model || route.protocol != consent.protocol {
+    if route.provider != consent.provider_id
+        || route.model != consent.model
+        || route.protocol != consent.protocol
+    {
         return Err("手机模型已更改，请重新确认共享选项".into());
     }
-    let provider = s.providers.get(&route.provider).ok_or("找不到已选供应商，请重新选择")?;
+    let provider = s
+        .providers
+        .get(&route.provider)
+        .ok_or("找不到已选供应商，请重新选择")?;
     let anthropic = route.protocol == "anthropic";
-    if !anthropic && (route.protocol != "openai" || provider.builtin == "anthropic" || route.provider == "anthropic") {
+    if !anthropic
+        && (route.protocol != "openai"
+            || provider.builtin == "anthropic"
+            || route.provider == "anthropic")
+    {
         return Err("请核对手机模型的接口协议".into());
     }
-    if provider.api_key.trim().is_empty() || route.model.trim().is_empty() || consent.acknowledged_at.trim().is_empty() {
+    if provider.api_key.trim().is_empty()
+        || route.model.trim().is_empty()
+        || consent.acknowledged_at.trim().is_empty()
+    {
         return Err("请填写手机操作模型、API Key 并确认共享选项".into());
     }
     let url = base_url(&provider.base_url)?;
@@ -121,7 +162,13 @@ fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
         "auth": if anthropic && provider.auth != "bearer" { "x-api-key" } else { "bearer" }
     });
     if route.provider == "loop" {
-        endpoint["appId"] = serde_json::json!(provider.extra.get("appId").and_then(nonempty).unwrap_or("loop"));
+        endpoint["appId"] = serde_json::json!(
+            provider
+                .extra
+                .get("appId")
+                .and_then(nonempty)
+                .unwrap_or("loop")
+        );
     }
     let mut role = serde_json::json!({ "endpoint": "main", "model": route.model.trim(), "vision": consent.screenshots });
     if route.price.input > 0.0 || route.price.output > 0.0 {
@@ -140,9 +187,11 @@ fn file_routes(s: &Settings) -> Result<Value> {
         return Err("找不到模型路由文件，请重新选择".into());
     }
     let bytes = std::fs::read(path).map_err(|_| "无法读取模型路由文件，请重新选择")?;
-    let routes: Value = serde_json::from_slice(&bytes).map_err(|_| "模型路由文件不是有效的 JSON")?;
+    let routes: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "模型路由文件不是有效的 JSON")?;
     let consent = &routes["consent"];
-    if !consent["screenshots"].is_boolean() || !consent["uiTree"].is_boolean()
+    if !consent["screenshots"].is_boolean()
+        || !consent["uiTree"].is_boolean()
         || nonempty(&consent["acknowledgedAt"]).is_none()
     {
         return Err("模型路由需要明确设置截图、界面文字的共享选项和确认日期".into());
@@ -150,26 +199,38 @@ fn file_routes(s: &Settings) -> Result<Value> {
     let roles = &routes["roles"];
     let route = roles.get("execution_decision").unwrap_or(&roles["default"]);
     let endpoint = nonempty(&route["endpoint"]).and_then(|name| routes["endpoints"].get(name));
-    if nonempty(&route["model"]).is_none() || !endpoint.is_some_and(|endpoint| {
-        nonempty(&endpoint["apiKey"]).is_some()
-            && nonempty(&endpoint["baseUrl"])
-                .and_then(|url| reqwest::Url::parse(url.trim()).ok())
-                .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
-    }) {
+    if nonempty(&route["model"]).is_none()
+        || !endpoint.is_some_and(|endpoint| {
+            nonempty(&endpoint["apiKey"]).is_some()
+                && nonempty(&endpoint["baseUrl"])
+                    .and_then(|url| reqwest::Url::parse(url.trim()).ok())
+                    .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        })
+    {
         return Err("模型路由缺少可用的执行模型、服务地址或 API Key".into());
     }
     Ok(routes)
 }
 
 fn saved_model(s: &Settings) -> Result<Option<ManagedModel>> {
-    s.extra.get(CONSENT).or_else(|| s.extra.get(MANAGED)).map(|value| serde_json::from_value(value.clone())
-        .map_err(|_| "手机执行模型配置损坏，请重新选择".to_owned())).transpose()
+    s.extra
+        .get(CONSENT)
+        .or_else(|| s.extra.get(MANAGED))
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_| "手机执行模型配置损坏，请重新选择".to_owned())
+        })
+        .transpose()
 }
 
 fn use_file(s: &Settings) -> bool {
     match s.extra.get(SOURCE) {
         Some(value) => value == "file",
-        None => !s.extra.contains_key(MANAGED) && !s.extra.contains_key(CONSENT) && path_value(s, ROUTES).is_some(),
+        None => {
+            !s.extra.contains_key(MANAGED)
+                && !s.extra.contains_key(CONSENT)
+                && path_value(s, ROUTES).is_some()
+        }
     }
 }
 
@@ -177,11 +238,16 @@ pub(crate) fn resolve(s: &Settings, default_root: &Path) -> Result<Option<Engine
     if !enabled(s) {
         return Ok(None);
     }
-    let routes = if use_file(s) { file_routes(s)? } else {
+    let routes = if use_file(s) {
+        file_routes(s)?
+    } else {
         managed_routes(s, saved_model(s)?.ok_or(PICK_ROUTES)?)?
     };
     let root = path_value(s, "engine").unwrap_or_else(|| default_root.to_path_buf());
-    let root = root.canonicalize().ok().filter(|root| has_entry(root))
+    let root = root
+        .canonicalize()
+        .ok()
+        .filter(|root| has_entry(root))
         .ok_or("找不到新手机引擎入口，请检查应用安装或引擎目录")?;
     Ok(Some(EngineConfig { root, routes }))
 }
@@ -198,7 +264,11 @@ pub(crate) fn view(s: &Settings, default_root: &Path) -> View {
 }
 
 pub(crate) fn save_choice(
-    path: &Path, default_root: &Path, enable: bool, routes: Option<RouteChoice>, acknowledged: bool,
+    path: &Path,
+    default_root: &Path,
+    enable: bool,
+    routes: Option<RouteChoice>,
+    acknowledged: bool,
 ) -> Result<Settings> {
     let mut s = load(path)?;
     s.extra.insert(SWITCH.into(), Value::Bool(enable));
@@ -214,18 +284,29 @@ pub(crate) fn save_choice(
                 s.extra.insert(SOURCE.into(), Value::String("file".into()));
                 s.extra.insert(ROUTES.into(), serde_json::json!(path));
             }
-            RouteChoice::Settings { route, provider, screenshots, share_ui_tree } => {
-                if !share_ui_tree { return Err("请先确认允许共享界面文字".into()); }
+            RouteChoice::Settings {
+                route,
+                provider,
+                screenshots,
+                share_ui_tree,
+            } => {
+                if !share_ui_tree {
+                    return Err("请先确认允许共享界面文字".into());
+                }
                 crate::settings_cmds::apply_model(&mut s, "phone".into(), route, provider)?;
                 let r = &s.models["phone"];
                 let consent = ManagedModel {
-                    provider_id: r.provider.clone(), model: r.model.clone(), protocol: r.protocol.clone(),
-                    confirmed_base_url: base_url(&s.providers[&r.provider].base_url)?, screenshots,
+                    provider_id: r.provider.clone(),
+                    model: r.model.clone(),
+                    protocol: r.protocol.clone(),
+                    confirmed_base_url: base_url(&s.providers[&r.provider].base_url)?,
+                    screenshots,
                     acknowledged_at: chrono::Utc::now().to_rfc3339(),
                 };
                 s.extra.insert(CONSENT.into(), serde_json::json!(consent));
                 s.extra.remove(MANAGED);
-                s.extra.insert(SOURCE.into(), Value::String("settings".into()));
+                s.extra
+                    .insert(SOURCE.into(), Value::String("settings".into()));
             }
         }
         resolve(&s, default_root)?;
@@ -245,19 +326,25 @@ mod tests {
         let unused = Path::new("unused");
         assert!(resolve(&s, unused).unwrap().is_none());
         s.extra.insert("engine".into(), json!("old-engine"));
-        s.extra.insert("engineRoutes".into(), json!("old-routes.json"));
+        s.extra
+            .insert("engineRoutes".into(), json!("old-routes.json"));
         assert!(enabled(&s));
         s.extra.insert(SWITCH.into(), json!(false));
         assert!(resolve(&s, unused).unwrap().is_none());
         s.extra.insert(SWITCH.into(), json!(true));
         s.extra.remove("engineRoutes");
-        assert_eq!(resolve(&s, unused).err().as_deref(), Some("请选择模型路由 JSON 文件"));
+        assert_eq!(
+            resolve(&s, unused).err().as_deref(),
+            Some("请选择模型路由 JSON 文件")
+        );
     }
 
     use std::fs;
     struct TestDir(PathBuf);
     impl Drop for TestDir {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
     fn fixture() -> TestDir {
         let dir = TestDir(std::env::temp_dir().join(loop_core::runlog::new_id("engine-settings")));
@@ -282,23 +369,49 @@ mod tests {
         }).to_string()).unwrap();
         let mut s = load(&path).unwrap();
         let config = resolve(&s, dir).unwrap().unwrap();
-        assert_eq!(config.routes["roles"], json!({
-            "execution_decision": { "endpoint": "main", "model": "test-model", "vision": false }
-        }));
-        assert_eq!(config.routes["endpoints"]["main"]["apiKey"], "fixture-first");
-        assert_eq!(config.routes["endpoints"]["main"]["baseUrl"], "https://example.invalid/v1");
+        assert_eq!(
+            config.routes["roles"],
+            json!({
+                "execution_decision": { "endpoint": "main", "model": "test-model", "vision": false }
+            })
+        );
+        assert_eq!(
+            config.routes["endpoints"]["main"]["apiKey"],
+            "fixture-first"
+        );
+        assert_eq!(
+            config.routes["endpoints"]["main"]["baseUrl"],
+            "https://example.invalid/v1"
+        );
         assert_eq!(config.routes["consent"]["uiTree"], true);
         assert_eq!(config.routes["consent"]["screenshots"], false);
-        assert!(!serde_json::to_string(&view(&s, dir)).unwrap().contains("fixture-first"));
+        assert!(
+            !serde_json::to_string(&view(&s, dir))
+                .unwrap()
+                .contains("fixture-first")
+        );
         s.providers.get_mut("demo").unwrap().api_key = "fixture-next".into();
-        assert_eq!(resolve(&s, dir).unwrap().unwrap().routes["endpoints"]["main"]["apiKey"], "fixture-next");
+        assert_eq!(
+            resolve(&s, dir).unwrap().unwrap().routes["endpoints"]["main"]["apiKey"],
+            "fixture-next"
+        );
     }
 
     fn choice(url: &str, share: bool) -> Option<RouteChoice> {
         Some(RouteChoice::Settings {
-            route: settings::Route { provider: "demo".into(), model: " test-model ".into(), protocol: "openai".into(), json: "object".into(), ..Default::default() },
-            provider: serde_json::from_value(json!({"id":"demo", "name":"Demo", "baseUrl":url, "apiKey":null})).unwrap(),
-            screenshots: true, share_ui_tree: share,
+            route: settings::Route {
+                provider: "demo".into(),
+                model: " test-model ".into(),
+                protocol: "openai".into(),
+                json: "object".into(),
+                ..Default::default()
+            },
+            provider: serde_json::from_value(
+                json!({"id":"demo", "name":"Demo", "baseUrl":url, "apiKey":null}),
+            )
+            .unwrap(),
+            screenshots: true,
+            share_ui_tree: share,
         })
     }
 
@@ -319,31 +432,52 @@ mod tests {
         s.extra.insert("engine".into(), json!(dir));
         s.extra.insert(ROUTES.into(), json!(file));
         s.extra.insert("harness".into(), json!("ai-sdk"));
-        s.providers.insert("demo".into(), settings::Provider {
-            base_url: url.into(), api_key: "fixture-key".into(), ..Default::default()
-        });
+        s.providers.insert(
+            "demo".into(),
+            settings::Provider {
+                base_url: url.into(),
+                api_key: "fixture-key".into(),
+                ..Default::default()
+            },
+        );
         settings::save(&path, &s).unwrap();
         assert_eq!(view(&s, dir).source, "file");
         assert_eq!(resolve(&s, dir).unwrap().unwrap().routes, original);
         let before = fs::read(&path).unwrap();
-        for (routes, ack) in [(choice(url, false), true), (choice(url, true), false),
-                              (choice("https://other.invalid/v1", true), true), (None, true)] {
+        for (routes, ack) in [
+            (choice(url, false), true),
+            (choice(url, true), false),
+            (choice("https://other.invalid/v1", true), true),
+            (None, true),
+        ] {
             assert!(save_choice(&path, dir, true, routes, ack).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
         }
-        let v = view(&save_choice(&path, dir, true, choice(url, true), true).unwrap(), &dir);
+        let v = view(
+            &save_choice(&path, dir, true, choice(url, true), true).unwrap(),
+            &dir,
+        );
         assert!(v.enabled && v.error.is_none());
         assert_eq!(v.source, "settings");
         assert_eq!(v.routes_path.as_ref(), Some(&file));
         assert!(!serde_json::to_string(&v).unwrap().contains("fixture-key"));
         let mut saved = load(&path).unwrap();
         assert_eq!(saved.extra["harness"], "ai-sdk");
-        for cap in ["chat", "reply", "caption"] { assert_eq!(saved.models[cap], s.models[cap]); }
-        assert!(!serde_json::to_string(&saved.extra[CONSENT]).unwrap().contains("fixture-key"));
+        for cap in ["chat", "reply", "caption"] {
+            assert_eq!(saved.models[cap], s.models[cap]);
+        }
+        assert!(
+            !serde_json::to_string(&saved.extra[CONSENT])
+                .unwrap()
+                .contains("fixture-key")
+        );
         let config = resolve(&saved, dir).unwrap().unwrap();
         assert_eq!(config.routes["consent"]["screenshots"], true);
         assert_eq!(config.routes["roles"]["execution_decision"]["vision"], true);
-        assert_eq!(config.routes["roles"]["execution_decision"]["model"], "test-model");
+        assert_eq!(
+            config.routes["roles"]["execution_decision"]["model"],
+            "test-model"
+        );
         assert!(nonempty(&config.routes["consent"]["acknowledgedAt"]).is_some());
         saved.providers.get_mut("demo").unwrap().base_url = "https://other.invalid/v1".into();
         assert!(resolve(&saved, dir).is_err());
@@ -351,9 +485,22 @@ mod tests {
         assert!(resolve(&saved, dir).is_err());
         let off = view(&save_choice(&path, dir, false, None, false).unwrap(), &dir);
         assert!(!off.enabled && off.screenshots);
-        let v = view(&save_choice(&path, dir, true, Some(RouteChoice::File { path: file }), true).unwrap(), &dir);
+        let v = view(
+            &save_choice(
+                &path,
+                dir,
+                true,
+                Some(RouteChoice::File { path: file }),
+                true,
+            )
+            .unwrap(),
+            &dir,
+        );
         assert_eq!(v.source, "file");
-        assert_eq!(resolve(&load(&path).unwrap(), dir).unwrap().unwrap().routes, original);
+        assert_eq!(
+            resolve(&load(&path).unwrap(), dir).unwrap().unwrap().routes,
+            original
+        );
     }
 
     #[test]
@@ -362,13 +509,22 @@ mod tests {
         let path = dir.join("settings.json");
         let mut s = Settings::default();
         s.usd_cny = 7.;
-        s.providers.insert("demo".into(), settings::Provider {
-            name: "Demo".into(), base_url: "https://example.invalid/v1".into(), auth: "bearer".into(),
-            api_key: "fixture".into(), ..Default::default()
-        });
+        s.providers.insert(
+            "demo".into(),
+            settings::Provider {
+                name: "Demo".into(),
+                base_url: "https://example.invalid/v1".into(),
+                auth: "bearer".into(),
+                api_key: "fixture".into(),
+                ..Default::default()
+            },
+        );
         settings::save(&path, &s).unwrap();
         let mut input = choice("https://example.invalid/v1", true);
-        if let Some(RouteChoice::Settings { route, screenshots, .. }) = &mut input {
+        if let Some(RouteChoice::Settings {
+            route, screenshots, ..
+        }) = &mut input
+        {
             route.protocol = "anthropic".into();
             route.price.input = 14.;
             route.price.output = 42.;
@@ -379,7 +535,10 @@ mod tests {
         let routes = resolve(&saved, dir).unwrap().unwrap().routes;
         assert_eq!(routes["endpoints"]["main"]["protocol"], "anthropic");
         assert_eq!(routes["endpoints"]["main"]["auth"], "bearer");
-        assert_eq!(routes["roles"]["execution_decision"]["price"], json!({"input": 2., "output": 6.}));
+        assert_eq!(
+            routes["roles"]["execution_decision"]["price"],
+            json!({"input": 2., "output": 6.})
+        );
         assert_eq!(routes["consent"]["screenshots"], false);
         saved.models.get_mut("phone").unwrap().model = "changed".into();
         assert!(resolve(&saved, dir).is_err());
@@ -391,26 +550,40 @@ mod tests {
         let path = dir.join("settings.json");
         let url = "https://example.invalid/v1";
         for (base, key, builtin) in [
-            (url, " ", ""), (url, "test", "anthropic"), ("http://example.invalid/v1", "test", ""),
-            ("https://example.invalid/v1?key=test", "test", ""), ("not-a-url", "test", ""),
+            (url, " ", ""),
+            (url, "test", "anthropic"),
+            ("http://example.invalid/v1", "test", ""),
+            ("https://example.invalid/v1?key=test", "test", ""),
+            ("not-a-url", "test", ""),
         ] {
             let before = serde_json::to_vec(&json!({"providers": {"demo": {
                 "baseUrl": base, "apiKey": key, "builtin": builtin
-            }}})).unwrap();
+            }}}))
+            .unwrap();
             fs::write(&path, &before).unwrap();
             let mut input = choice(base, true);
             if let Some(RouteChoice::Settings { provider, .. }) = &mut input {
-                *provider = serde_json::from_value(json!({"id":"demo", "name":"Demo", "baseUrl":base, "builtin":builtin})).unwrap();
+                *provider = serde_json::from_value(
+                    json!({"id":"demo", "name":"Demo", "baseUrl":base, "builtin":builtin}),
+                )
+                .unwrap();
             }
             assert!(save_choice(&path, dir, true, input, true).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
         }
         let local = "http://127.0.0.1:8080/v1";
-        fs::write(&path, serde_json::to_vec(&json!({"providers": {"demo": {
-            "baseUrl": local, "apiKey": "test"
-        }}})).unwrap()).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({"providers": {"demo": {
+                "baseUrl": local, "apiKey": "test"
+            }}}))
+            .unwrap(),
+        )
+        .unwrap();
         let mut empty = choice(local, true);
-        if let Some(RouteChoice::Settings { route, .. }) = &mut empty { route.model.clear(); }
+        if let Some(RouteChoice::Settings { route, .. }) = &mut empty {
+            route.model.clear();
+        }
         assert!(save_choice(&path, dir, true, empty, true).is_err());
         save_choice(&path, dir, true, choice(local, true), true).unwrap();
         let mut s = load(&path).unwrap();
@@ -427,16 +600,53 @@ mod tests {
         let original = r#"{"webResearch":false}"#;
         fs::write(&path, original).unwrap();
         fs::write(&routes, "{").unwrap();
-        assert!(save_choice(&path, &dir, true, Some(RouteChoice::File { path: routes.clone() }), true).is_err());
+        assert!(
+            save_choice(
+                &path,
+                &dir,
+                true,
+                Some(RouteChoice::File {
+                    path: routes.clone()
+                }),
+                true
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        fs::write(&routes, r#"{
+        fs::write(
+            &routes,
+            r#"{
             "consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"2026-12-14"},
             "endpoints":{"fake":{"baseUrl":"https://example.invalid/v1","apiKey":"fixture"}},
             "roles":{"default":{"endpoint":"fake","model":"fixture"}}
-        }"#).unwrap();
-        assert!(save_choice(&path, &dir, true, Some(RouteChoice::File { path: routes.clone() }), false).is_err());
+        }"#,
+        )
+        .unwrap();
+        assert!(
+            save_choice(
+                &path,
+                &dir,
+                true,
+                Some(RouteChoice::File {
+                    path: routes.clone()
+                }),
+                false
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        assert!(enabled(&save_choice(&path, &dir, true, Some(RouteChoice::File { path: routes.clone() }), true).unwrap()));
+        assert!(enabled(
+            &save_choice(
+                &path,
+                &dir,
+                true,
+                Some(RouteChoice::File {
+                    path: routes.clone()
+                }),
+                true
+            )
+            .unwrap()
+        ));
         let s = load(&path).unwrap();
         let config = resolve(&s, &dir).unwrap().unwrap();
         assert_eq!(config.root, dir.canonicalize().unwrap());

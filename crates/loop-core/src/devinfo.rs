@@ -102,7 +102,11 @@ pub fn proxy_value(v: &str) -> String {
 pub fn check_proxy(host: &str, port: u16) -> anyhow::Result<String> {
     let host = host.trim();
     anyhow::ensure!(
-        !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'),
+        !host.is_empty()
+            && host.len() <= 253
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'),
         "代理地址只能是域名或 IP（不带 http:// 和端口）"
     );
     anyhow::ensure!(port > 0, "端口要在 1–65535 之间");
@@ -111,28 +115,67 @@ pub fn check_proxy(host: &str, port: u16) -> anyhow::Result<String> {
 
 /// Names for packages people install (the app list shows these instead of package ids).
 pub const APP_NAMES: &[(&str, &str)] = &[
-    ("com.taobao.taobao", "淘宝"), ("com.eg.android.AlipayGphone", "支付宝"), ("com.tencent.mobileqq", "QQ"), ("com.smile.gifmaker", "快手"),
-    ("com.sina.weibo", "微博"), ("tv.danmaku.bili", "哔哩哔哩"), ("com.xunmeng.pinduoduo", "拼多多"), ("com.sankuai.meituan", "美团"),
-    ("com.jingdong.app.mall", "京东"), ("com.autonavi.minimap", "高德地图"), ("com.baidu.searchbox", "百度"), ("com.ss.android.article.news", "今日头条"),
-    ("com.ss.android.ugc.aweme.lite", "抖音极速版"), ("com.lemon.lv", "剪映"), ("com.xt.retouch", "醒图"), ("com.mt.mtxx.mtxx", "美图秀秀"),
-    ("com.dianping.v1", "大众点评"), ("com.zhihu.android", "知乎"), ("com.android.chrome", "Chrome"), ("com.android.vending", "Google Play"),
-    ("com.google.android.youtube", "YouTube"), ("com.facebook.katana", "Facebook"), ("com.twitter.android", "X"), ("org.telegram.messenger", "Telegram"),
-    ("com.github.kr328.clash", "Clash"), ("com.github.metacubex.clash.meta", "Clash Meta"), ("com.v2ray.ang", "v2rayNG"), ("com.tencent.wework", "企业微信"),
-    ("com.alibaba.android.rimet", "钉钉"), ("com.ss.android.lark", "飞书"), ("com.kuaishou.nebula", "快手极速版"), ("com.xingin.xhs.lite", "小红书极速版"),
+    ("com.taobao.taobao", "淘宝"),
+    ("com.eg.android.AlipayGphone", "支付宝"),
+    ("com.tencent.mobileqq", "QQ"),
+    ("com.smile.gifmaker", "快手"),
+    ("com.sina.weibo", "微博"),
+    ("tv.danmaku.bili", "哔哩哔哩"),
+    ("com.xunmeng.pinduoduo", "拼多多"),
+    ("com.sankuai.meituan", "美团"),
+    ("com.jingdong.app.mall", "京东"),
+    ("com.autonavi.minimap", "高德地图"),
+    ("com.baidu.searchbox", "百度"),
+    ("com.ss.android.article.news", "今日头条"),
+    ("com.ss.android.ugc.aweme.lite", "抖音极速版"),
+    ("com.lemon.lv", "剪映"),
+    ("com.xt.retouch", "醒图"),
+    ("com.mt.mtxx.mtxx", "美图秀秀"),
+    ("com.dianping.v1", "大众点评"),
+    ("com.zhihu.android", "知乎"),
+    ("com.android.chrome", "Chrome"),
+    ("com.android.vending", "Google Play"),
+    ("com.google.android.youtube", "YouTube"),
+    ("com.facebook.katana", "Facebook"),
+    ("com.twitter.android", "X"),
+    ("org.telegram.messenger", "Telegram"),
+    ("com.github.kr328.clash", "Clash"),
+    ("com.github.metacubex.clash.meta", "Clash Meta"),
+    ("com.v2ray.ang", "v2rayNG"),
+    ("com.tencent.wework", "企业微信"),
+    ("com.alibaba.android.rimet", "钉钉"),
+    ("com.ss.android.lark", "飞书"),
+    ("com.kuaishou.nebula", "快手极速版"),
+    ("com.xingin.xhs.lite", "小红书极速版"),
 ];
 
 /// A friendly name for a package (known apps), else "".
 pub fn app_name(pkg: &str) -> String {
-    KNOWN_APPS.iter().map(|a| (a.0, a.1)).chain(APP_NAMES.iter().copied()).find(|(p, _)| *p == pkg).map(|(_, n)| n.to_string()).unwrap_or_default()
+    KNOWN_APPS
+        .iter()
+        .map(|a| (a.0, a.1))
+        .chain(APP_NAMES.iter().copied())
+        .find(|(p, _)| *p == pkg)
+        .map(|(_, n)| n.to_string())
+        .unwrap_or_default()
 }
 
 pub fn parse(out: &str, skills: &[Skill]) -> DeviceInfo {
     let mut d = DeviceInfo::default();
-    let first = |v: &str| v.split('|').map(str::trim).find(|x| !x.is_empty()).unwrap_or("").to_string();
+    let first = |v: &str| {
+        v.split('|')
+            .map(str::trim)
+            .find(|x| !x.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
     for line in out.lines() {
         let line = line.trim_end();
         if let Some(b) = line.strip_prefix("bat:") {
-            let (k, v) = b.split_once(':').map(|(k, v)| (k.trim(), v.trim())).unwrap_or(("", ""));
+            let (k, v) = b
+                .split_once(':')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .unwrap_or(("", ""));
             if k == "level" {
                 d.battery = v.parse().ok();
             } else if k.ends_with("powered") && v == "true" {
@@ -140,7 +183,9 @@ pub fn parse(out: &str, skills: &[Skill]) -> DeviceInfo {
             }
             continue;
         }
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let v = v.trim();
         match k {
             "brand" => d.brand = v.into(),
@@ -152,7 +197,14 @@ pub fn parse(out: &str, skills: &[Skill]) -> DeviceInfo {
             "locale" => d.locale = first(v),
             "tz" => d.timezone = v.into(),
             // No SIM: "" or ","
-            "carrier" => d.carrier = v.split(',').map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" / "),
+            "carrier" => {
+                d.carrier = v
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            }
             "df" => {
                 // Filesystem 1K-blocks Used Available Use% Mounted
                 let cols: Vec<&str> = v.split_whitespace().collect();
@@ -163,7 +215,12 @@ pub fn parse(out: &str, skills: &[Skill]) -> DeviceInfo {
             }
             "screen" => d.screen = v.rsplit(':').next().unwrap_or("").trim().to_string(),
             "net" => {
-                d.network = match v.trim_start_matches("ni{").split_whitespace().next().unwrap_or("") {
+                d.network = match v
+                    .trim_start_matches("ni{")
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                {
                     "WIFI" => "wifi",
                     "MOBILE" | "CELLULAR" => "cellular",
                     "ETHERNET" => "ethernet",
@@ -186,9 +243,17 @@ pub fn parse(out: &str, skills: &[Skill]) -> DeviceInfo {
 }
 
 fn app_info(pkg: &str, version: &str, skills: &[Skill]) -> AppInfo {
-    let (name, region) = KNOWN_APPS.iter().find(|a| a.0 == pkg).map(|a| (a.1, a.2)).unwrap_or((pkg, ""));
+    let (name, region) = KNOWN_APPS
+        .iter()
+        .find(|a| a.0 == pkg)
+        .map(|a| (a.1, a.2))
+        .unwrap_or((pkg, ""));
     let using: Vec<&Skill> = skills.iter().filter(|s| s.app == pkg).collect();
-    let mut ranges: Vec<String> = using.iter().map(|s| s.app_versions.trim().to_string()).filter(|r| !r.is_empty() && r != "*").collect();
+    let mut ranges: Vec<String> = using
+        .iter()
+        .map(|s| s.app_versions.trim().to_string())
+        .filter(|r| !r.is_empty() && r != "*")
+        .collect();
     ranges.sort();
     ranges.dedup();
     AppInfo {
@@ -196,19 +261,44 @@ fn app_info(pkg: &str, version: &str, skills: &[Skill]) -> AppInfo {
         name: name.into(),
         region: region.into(),
         version: version.trim().into(),
-        skills: using.iter().map(|s| if s.title.is_empty() { s.id.clone() } else { s.title.clone() }).collect(),
-        verified: if using.is_empty() { None } else { Some(using.iter().all(|s| version_ok(&s.app_versions, version))) },
+        skills: using
+            .iter()
+            .map(|s| {
+                if s.title.is_empty() {
+                    s.id.clone()
+                } else {
+                    s.title.clone()
+                }
+            })
+            .collect(),
+        verified: if using.is_empty() {
+            None
+        } else {
+            Some(using.iter().all(|s| version_ok(&s.app_versions, version)))
+        },
         verified_range: ranges.join("，"),
     }
 }
 
 fn nums(v: &str) -> Vec<u64> {
-    v.trim().split(|c: char| c == '.' || c == '-' || c == '_').map_while(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()).collect()
+    v.trim()
+        .split(|c: char| c == '.' || c == '-' || c == '_')
+        .map_while(|p| {
+            p.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .ok()
+        })
+        .collect()
 }
 
 fn cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
     for i in 0..a.len().max(b.len()) {
-        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        let (x, y) = (
+            a.get(i).copied().unwrap_or(0),
+            b.get(i).copied().unwrap_or(0),
+        );
         if x != y {
             return x.cmp(&y);
         }
@@ -224,7 +314,10 @@ pub fn version_ok(range: &str, version: &str) -> bool {
         return false;
     }
     range.split_whitespace().filter(|c| *c != "*").all(|c| {
-        let (op, rest) = ["<=", ">=", "<", ">", "="].iter().find_map(|op| c.strip_prefix(op).map(|r| (*op, r))).unwrap_or(("=", c));
+        let (op, rest) = ["<=", ">=", "<", ">", "="]
+            .iter()
+            .find_map(|op| c.strip_prefix(op).map(|r| (*op, r)))
+            .unwrap_or(("=", c));
         let o = cmp(&v, &nums(rest));
         match op {
             ">=" => o != Less,
@@ -267,11 +360,22 @@ pub const APPS_MAX_AGE_MS: i64 = 24 * HOUR;
 
 /// Save a check made now. `apps` None keeps the last app list. Keeps one row per phone per
 /// clock hour (the newest) and 7 days of them.
-pub fn save(store: &Store, phone_id: &str, info: &DeviceInfo, apps: Option<&[InstalledApp]>) -> Result<i64> {
+pub fn save(
+    store: &Store,
+    phone_id: &str,
+    info: &DeviceInfo,
+    apps: Option<&[InstalledApp]>,
+) -> Result<i64> {
     save_at(store, phone_id, now_ms(), info, apps)
 }
 
-pub fn save_at(store: &Store, phone_id: &str, at: i64, info: &DeviceInfo, apps: Option<&[InstalledApp]>) -> Result<i64> {
+pub fn save_at(
+    store: &Store,
+    phone_id: &str,
+    at: i64,
+    info: &DeviceInfo,
+    apps: Option<&[InstalledApp]>,
+) -> Result<i64> {
     let (apps_json, apps_at) = match apps {
         Some(a) => (Some(serde_json::to_string(a)?), Some(at)),
         None => latest(store, phone_id)?
@@ -281,8 +385,14 @@ pub fn save_at(store: &Store, phone_id: &str, at: i64, info: &DeviceInfo, apps: 
     };
     let mut c = store.conn();
     let tx = c.transaction()?;
-    tx.execute("DELETE FROM phone_state WHERE phone_id=?1 AND at / ?2 = ?3 / ?2", params![phone_id, HOUR, at])?;
-    tx.execute("DELETE FROM phone_state WHERE phone_id=?1 AND at < ?2", params![phone_id, at - KEEP_MS])?;
+    tx.execute(
+        "DELETE FROM phone_state WHERE phone_id=?1 AND at / ?2 = ?3 / ?2",
+        params![phone_id, HOUR, at],
+    )?;
+    tx.execute(
+        "DELETE FROM phone_state WHERE phone_id=?1 AND at < ?2",
+        params![phone_id, at - KEEP_MS],
+    )?;
     tx.execute(
         "INSERT INTO phone_state(phone_id, at, battery, charging, storage_total, storage_free, info, apps, apps_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -302,12 +412,20 @@ pub fn save_at(store: &Store, phone_id: &str, at: i64, info: &DeviceInfo, apps: 
     Ok(at)
 }
 
-fn row(phone_id: &str, at: i64, info: String, apps: Option<String>, apps_at: Option<i64>) -> PhoneState {
+fn row(
+    phone_id: &str,
+    at: i64,
+    info: String,
+    apps: Option<String>,
+    apps_at: Option<i64>,
+) -> PhoneState {
     PhoneState {
         phone_id: phone_id.into(),
         at,
         info: serde_json::from_str(&info).unwrap_or_default(),
-        apps: apps.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default(),
+        apps: apps
+            .and_then(|a| serde_json::from_str(&a).ok())
+            .unwrap_or_default(),
         apps_at,
     }
 }
@@ -328,25 +446,39 @@ pub fn latest(store: &Store, phone_id: &str) -> Result<Option<PhoneState>> {
 pub fn history(store: &Store, phone_id: &str, since_ms: i64) -> Result<Vec<PhoneState>> {
     let c = store.conn();
     let mut st = c.prepare("SELECT at, info, apps, apps_at FROM phone_state WHERE phone_id=?1 AND at >= ?2 ORDER BY at")?;
-    let v = st.query_map(params![phone_id, since_ms], |r| Ok(row(phone_id, r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    let v = st
+        .query_map(params![phone_id, since_ms], |r| {
+            Ok(row(phone_id, r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
     Ok(v)
 }
 
 /// Whether the app list should be read again (never read, or older than a day).
 pub fn apps_stale(store: &Store, phone_id: &str) -> Result<bool> {
-    Ok(latest(store, phone_id)?.and_then(|p| p.apps_at).is_none_or(|t| now_ms() - t > APPS_MAX_AGE_MS))
+    Ok(latest(store, phone_id)?
+        .and_then(|p| p.apps_at)
+        .is_none_or(|t| now_ms() - t > APPS_MAX_AGE_MS))
 }
 
 /// Bytes as people say them: 12.3G, 512M.
 pub fn size_text(bytes: u64) -> String {
     let g = bytes as f64 / 1_073_741_824.0;
-    if g >= 1.0 { format!("{:.1}G", g).replace(".0G", "G") } else { format!("{}M", bytes / 1_048_576) }
+    if g >= 1.0 {
+        format!("{:.1}G", g).replace(".0G", "G")
+    } else {
+        format!("{}M", bytes / 1_048_576)
+    }
 }
 
 /// One short line for the chat: 「OPPO A57 5G，安卓 14，电量 34% 充电中，存储剩 12G / 128G，Wi‑Fi」.
 pub fn summary_line(info: &DeviceInfo) -> String {
     let mut parts = vec![];
-    let name = if !info.market_name.is_empty() { info.market_name.clone() } else { format!("{} {}", info.brand, info.model).trim().to_string() };
+    let name = if !info.market_name.is_empty() {
+        info.market_name.clone()
+    } else {
+        format!("{} {}", info.brand, info.model).trim().to_string()
+    };
     if !name.is_empty() {
         parts.push(name);
     }
@@ -354,13 +486,20 @@ pub fn summary_line(info: &DeviceInfo) -> String {
         parts.push(format!("安卓 {}", info.android));
     }
     if let Some(b) = info.battery {
-        parts.push(format!("电量 {b}%{}", if info.charging { " 充电中" } else { "" }));
+        parts.push(format!(
+            "电量 {b}%{}",
+            if info.charging { " 充电中" } else { "" }
+        ));
     }
     if let (Some(free), Some(total)) = (info.storage_free, info.storage_total) {
         parts.push(format!("存储剩 {} / {}", size_text(free), size_text(total)));
     }
     match info.network.as_str() {
-        "wifi" => parts.push(if info.wifi_name.is_empty() { "Wi‑Fi".into() } else { format!("Wi‑Fi「{}」", info.wifi_name) }),
+        "wifi" => parts.push(if info.wifi_name.is_empty() {
+            "Wi‑Fi".into()
+        } else {
+            format!("Wi‑Fi「{}」", info.wifi_name)
+        }),
         "cellular" => parts.push("移动网络".into()),
         "ethernet" => parts.push("有线网络".into()),
         _ => {}
@@ -400,13 +539,30 @@ app=com.tencent.mm|8.0.80
     #[test]
     fn reads_a_real_phone() {
         let d = parse(OPPO, &[skill("com.xingin.xhs", ">=8.0")]);
-        assert_eq!((d.brand.as_str(), d.market_name.as_str(), d.android.as_str(), d.sdk), ("OPPO", "OPPO A57 5G", "14", 34));
-        assert_eq!((d.locale.as_str(), d.timezone.as_str(), d.carrier.as_str()), ("zh-CN", "Asia/Shanghai", ""));
+        assert_eq!(
+            (
+                d.brand.as_str(),
+                d.market_name.as_str(),
+                d.android.as_str(),
+                d.sdk
+            ),
+            ("OPPO", "OPPO A57 5G", "14", 34)
+        );
+        assert_eq!(
+            (d.locale.as_str(), d.timezone.as_str(), d.carrier.as_str()),
+            ("zh-CN", "Asia/Shanghai", "")
+        );
         assert_eq!((d.battery, d.charging), (Some(100), true));
         assert_eq!(d.storage_free, Some(208352128 * 1024));
-        assert_eq!((d.screen.as_str(), d.network.as_str()), ("720x1612", "wifi"));
+        assert_eq!(
+            (d.screen.as_str(), d.network.as_str()),
+            ("720x1612", "wifi")
+        );
         let xhs = &d.apps[0];
-        assert_eq!((xhs.name.as_str(), xhs.version.as_str(), xhs.verified), ("小红书", "8.63.1", Some(true)));
+        assert_eq!(
+            (xhs.name.as_str(), xhs.version.as_str(), xhs.verified),
+            ("小红书", "8.63.1", Some(true))
+        );
         assert_eq!(xhs.skills, ["读数据"]);
         assert_eq!(d.apps[1].verified, None, "no skill uses 微信");
     }
@@ -438,8 +594,14 @@ mod proxy_tests {
         assert_eq!(app_name("com.xingin.xhs"), "小红书");
         assert_eq!(app_name("tv.danmaku.bili"), "哔哩哔哩");
         assert_eq!(app_name("x.y"), "");
-        let d = parse("proxy=192.168.1.5:8888\nip=192.168.1.20\nwifi=Home 5G\n", &[]);
-        assert_eq!((d.proxy.as_str(), d.local_ip.as_str(), d.wifi_name.as_str()), ("192.168.1.5:8888", "192.168.1.20", "Home 5G"));
+        let d = parse(
+            "proxy=192.168.1.5:8888\nip=192.168.1.20\nwifi=Home 5G\n",
+            &[],
+        );
+        assert_eq!(
+            (d.proxy.as_str(), d.local_ip.as_str(), d.wifi_name.as_str()),
+            ("192.168.1.5:8888", "192.168.1.20", "Home 5G")
+        );
     }
 }
 
@@ -454,7 +616,16 @@ mod state_tests {
     }
 
     fn info(battery: u8) -> DeviceInfo {
-        DeviceInfo { brand: "OPPO".into(), market_name: "OPPO A57 5G".into(), android: "14".into(), battery: Some(battery), storage_free: Some(12 << 30), storage_total: Some(128 << 30), network: "wifi".into(), ..Default::default() }
+        DeviceInfo {
+            brand: "OPPO".into(),
+            market_name: "OPPO A57 5G".into(),
+            android: "14".into(),
+            battery: Some(battery),
+            storage_free: Some(12 << 30),
+            storage_total: Some(128 << 30),
+            network: "wifi".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -463,12 +634,26 @@ mod state_tests {
         let h = 3_600_000;
         let t0 = 1_000 * h;
         save_at(&s, "B", t0 - 8 * 24 * h, &info(10), None).unwrap();
-        save_at(&s, "B", t0, &info(50), Some(&[InstalledApp { package: "com.tencent.mm".into(), name: "微信".into(), version: "8.0".into() }])).unwrap();
+        save_at(
+            &s,
+            "B",
+            t0,
+            &info(50),
+            Some(&[InstalledApp {
+                package: "com.tencent.mm".into(),
+                name: "微信".into(),
+                version: "8.0".into(),
+            }]),
+        )
+        .unwrap();
         save_at(&s, "B", t0 + 15 * 60_000, &info(48), None).unwrap();
         save_at(&s, "B", t0 + h, &info(40), None).unwrap();
         let all = history(&s, "B", 0).unwrap();
         // The 8-day-old check is gone; the two in the same hour became the newer one.
-        assert_eq!(all.iter().map(|p| p.info.battery).collect::<Vec<_>>(), [Some(48), Some(40)]);
+        assert_eq!(
+            all.iter().map(|p| p.info.battery).collect::<Vec<_>>(),
+            [Some(48), Some(40)]
+        );
         let now = latest(&s, "B").unwrap().unwrap();
         assert_eq!(now.at, t0 + h);
         assert_eq!(now.apps.len(), 1, "app list is carried forward");
@@ -488,7 +673,10 @@ mod state_tests {
     fn one_line() {
         let mut d = info(34);
         d.charging = true;
-        assert_eq!(summary_line(&d), "OPPO A57 5G，安卓 14，电量 34% 充电中，存储剩 12G / 128G，Wi‑Fi");
+        assert_eq!(
+            summary_line(&d),
+            "OPPO A57 5G，安卓 14，电量 34% 充电中，存储剩 12G / 128G，Wi‑Fi"
+        );
         assert_eq!(size_text(512 << 20), "512M");
         assert_eq!(size_text((12 << 30) + (300 << 20)), "12.3G");
     }

@@ -48,8 +48,16 @@ pub async fn account_documents_impl(state: &AppState) -> R<Value> {
 }
 
 #[tauri::command]
-pub async fn loop_register_start(state: State<'_, AppState>, identifier: String, accepted: bool) -> R<Value> {
-    state.account.register_start(&identifier, accepted).await.map_err(e)
+pub async fn loop_register_start(
+    state: State<'_, AppState>,
+    identifier: String,
+    accepted: bool,
+) -> R<Value> {
+    state
+        .account
+        .register_start(&identifier, accepted)
+        .await
+        .map_err(e)
 }
 
 /// Finish 注册 and log in. `{ done: true }`, or `{ window: true }` when the login page needs the
@@ -66,13 +74,35 @@ pub async fn loop_register_complete(
     marketing: Option<bool>,
     accepted: bool,
 ) -> R<Value> {
-    let r = state.account.register_complete(&challenge_id, &identifier, &code, &password, display_name.as_deref().unwrap_or(""), marketing.unwrap_or(false), accepted).await.map_err(e)?;
+    let r = state
+        .account
+        .register_complete(
+            &challenge_id,
+            &identifier,
+            &code,
+            &password,
+            display_name.as_deref().unwrap_or(""),
+            marketing.unwrap_or(false),
+            accepted,
+        )
+        .await
+        .map_err(e)?;
     finish_login(&app, &state.account, r, &identifier)
 }
 
 #[tauri::command]
-pub async fn loop_login(app: AppHandle, state: State<'_, AppState>, username: String, password: String, accepted: bool) -> R<Value> {
-    let r = state.account.login(&username, &password, accepted).await.map_err(e)?;
+pub async fn loop_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+    accepted: bool,
+) -> R<Value> {
+    let r = state
+        .account
+        .login(&username, &password, accepted)
+        .await
+        .map_err(e)?;
     finish_login(&app, &state.account, r, &username)
 }
 
@@ -95,7 +125,9 @@ fn state_after(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         for _ in 0..10 {
-            let Some(st) = app.try_state::<AppState>() else { return };
+            let Some(st) = app.try_state::<AppState>() else {
+                return;
+            };
             if !st.account.key_pending() {
                 break;
             }
@@ -109,7 +141,11 @@ fn state_after(app: &AppHandle) {
 /// 登录 in an in-app window showing the account center's own page (when the form can't do it:
 /// a required action, a captcha). Never the external browser.
 #[tauri::command]
-pub fn loop_login_window(app: AppHandle, state: State<'_, AppState>, hint: Option<String>) -> R<()> {
+pub fn loop_login_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    hint: Option<String>,
+) -> R<()> {
     open_window(&app, &state.account, hint.as_deref()).map_err(e)
 }
 
@@ -133,7 +169,13 @@ fn open_window(app: &AppHandle, account: &Arc<Account>, hint: Option<&str>) -> a
                 return true;
             }
             // The redirect carries the code: finish here, don't load it.
-            let (acc, app, s, state, verifier) = (acc.clone(), app2.clone(), s.to_string(), state.clone(), verifier.clone());
+            let (acc, app, s, state, verifier) = (
+                acc.clone(),
+                app2.clone(),
+                s.to_string(),
+                state.clone(),
+                verifier.clone(),
+            );
             tauri::async_runtime::spawn(async move {
                 let res = match crate::account::code_from_redirect(&s, &state) {
                     Ok(code) => acc.finish(&code, &verifier).await,
@@ -172,8 +214,18 @@ pub async fn loop_forgot_start(state: State<'_, AppState>, identifier: String) -
 }
 
 #[tauri::command]
-pub async fn loop_forgot_reset(state: State<'_, AppState>, challenge_id: String, identifier: String, code: String, new_password: String) -> R<()> {
-    state.account.forgot_reset(&challenge_id, &identifier, &code, &new_password).await.map_err(e)
+pub async fn loop_forgot_reset(
+    state: State<'_, AppState>,
+    challenge_id: String,
+    identifier: String,
+    code: String,
+    new_password: String,
+) -> R<()> {
+    state
+        .account
+        .forgot_reset(&challenge_id, &identifier, &code, &new_password)
+        .await
+        .map_err(e)
 }
 
 #[tauri::command]
@@ -197,7 +249,11 @@ pub async fn loop_credit_ledger(state: State<'_, AppState>, limit: Option<u32>) 
 
 /// `loop_credit_ledger` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn credit_ledger_impl(state: &AppState, limit: Option<u32>) -> R<Value> {
-    state.account.ledger(limit.unwrap_or(50).min(200)).await.map_err(e)
+    state
+        .account
+        .ledger(limit.unwrap_or(50).min(200))
+        .await
+        .map_err(e)
 }
 
 #[tauri::command]
@@ -241,7 +297,11 @@ pub async fn recharge_impl(state: &AppState, credits: i64, channel: String) -> R
 }
 
 #[tauri::command]
-pub async fn loop_recharge_order(app: AppHandle, state: State<'_, AppState>, id: String) -> R<Value> {
+pub async fn loop_recharge_order(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> R<Value> {
     let o = state.account.order(&id).await.map_err(e)?;
     if o["status"] == "paid" {
         state.engine.agent.clear_credits_out();
@@ -286,7 +346,9 @@ pub fn start(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            let Some(st) = watch.try_state::<AppState>() else { continue };
+            let Some(st) = watch.try_state::<AppState>() else {
+                continue;
+            };
             if st.engine.agent.key_refused_at() > 0 && st.account.logged_in() {
                 st.engine.agent.clear_key_refused();
                 st.account.ensure_key(true).await;
@@ -296,7 +358,9 @@ pub fn start(app: &AppHandle) {
     });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Some(st) = app.try_state::<AppState>() else { return };
+        let Some(st) = app.try_state::<AppState>() else {
+            return;
+        };
         if st.account.logged_in() {
             st.account.after_login().await;
             state_after(&app);

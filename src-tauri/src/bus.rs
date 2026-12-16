@@ -25,14 +25,21 @@ pub struct EventBus {
 
 impl EventBus {
     pub fn new() -> Self {
-        Self { tx: broadcast::channel(256).0 }
+        Self {
+            tx: broadcast::channel(256).0,
+        }
     }
 
     /// Tell every listener. `false` = nobody is listening (the answer to a question that needs a
     /// person is then a no: see `engine::ask_user`).
     pub fn emit(&self, name: &str, payload: impl Serialize) -> bool {
         let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
-        self.tx.send(HostEvent { name: name.to_string(), payload }).is_ok()
+        self.tx
+            .send(HostEvent {
+                name: name.to_string(),
+                payload,
+            })
+            .is_ok()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<HostEvent> {
@@ -73,7 +80,10 @@ impl Drop for RunGuard {
     fn drop(&mut self) {
         self.chats.runs.lock().unwrap().remove(&self.key);
         if let Some(bus) = &self.bus {
-            bus.emit("chat-done", json!({ "key": self.key, "threadId": self.thread_id }));
+            bus.emit(
+                "chat-done",
+                json!({ "key": self.key, "threadId": self.thread_id }),
+            );
             bus.emit("changed", json!([]));
         }
     }
@@ -82,9 +92,19 @@ impl Drop for RunGuard {
 impl Chats {
     /// A turn starts in `thread_id`; its deltas arrive under `key` (the caller's stream key).
     pub fn begin(self: &Arc<Self>, key: &str, thread_id: &str) -> RunGuard {
-        let run = Run { thread_id: thread_id.to_string(), text: String::new(), timeline: vec![], seq: 0 };
+        let run = Run {
+            thread_id: thread_id.to_string(),
+            text: String::new(),
+            timeline: vec![],
+            seq: 0,
+        };
         self.runs.lock().unwrap().insert(key.to_string(), run);
-        RunGuard { chats: self.clone(), key: key.to_string(), thread_id: thread_id.to_string(), bus: None }
+        RunGuard {
+            chats: self.clone(),
+            key: key.to_string(),
+            thread_id: thread_id.to_string(),
+            bus: None,
+        }
     }
 
     /// Like [`Chats::begin`], and announce the end on `bus` (`chat-done`).
@@ -97,9 +117,13 @@ impl Chats {
     /// A `chat_delta` from the model process (`{key, delta, reset, thinking?, step?}`): fold it
     /// into the running turn and add `threadId` and `seq`, so any client can place it.
     pub fn apply(&self, delta: &mut Value) {
-        let Some(key) = delta["key"].as_str().map(str::to_string) else { return };
+        let Some(key) = delta["key"].as_str().map(str::to_string) else {
+            return;
+        };
         let mut runs = self.runs.lock().unwrap();
-        let Some(run) = runs.get_mut(&key) else { return };
+        let Some(run) = runs.get_mut(&key) else {
+            return;
+        };
         if delta["reset"].as_bool().unwrap_or(false) {
             run.text.clear();
         }
@@ -127,7 +151,9 @@ impl Chats {
     pub fn snapshot(&self, thread_id: &str) -> Option<Value> {
         let runs = self.runs.lock().unwrap();
         let (key, r) = runs.iter().find(|(_, r)| r.thread_id == thread_id)?;
-        Some(json!({ "key": key, "threadId": r.thread_id, "text": r.text, "timeline": r.timeline, "seq": r.seq }))
+        Some(
+            json!({ "key": key, "threadId": r.thread_id, "text": r.text, "timeline": r.timeline, "seq": r.seq }),
+        )
     }
 }
 
@@ -143,7 +169,10 @@ mod tests {
         assert!(bus.emit("errand", json!({ "id": "e1" })));
         for rx in [&mut a, &mut b] {
             let ev = rx.try_recv().unwrap();
-            assert_eq!((ev.name.as_str(), ev.payload["id"].as_str()), ("errand", Some("e1")));
+            assert_eq!(
+                (ev.name.as_str(), ev.payload["id"].as_str()),
+                ("errand", Some("e1"))
+            );
         }
     }
 
@@ -153,7 +182,10 @@ mod tests {
         let _run = chats.begin("k1", "t1");
         let mut d = json!({ "key": "k1", "delta": "我先", "reset": false, "thinking": "想" });
         chats.apply(&mut d);
-        assert_eq!((d["threadId"].as_str(), d["seq"].as_u64()), (Some("t1"), Some(1)));
+        assert_eq!(
+            (d["threadId"].as_str(), d["seq"].as_u64()),
+            (Some("t1"), Some(1))
+        );
         chats.apply(&mut json!({ "key": "k1", "delta": "", "reset": false, "thinking": "想想" }));
         chats.apply(&mut json!({ "key": "k1", "delta": "", "reset": false, "step": "查看 @树语" }));
         // A reset: the text so far was a step.
@@ -166,7 +198,10 @@ mod tests {
         assert_eq!(snap["seq"], 5);
         assert_eq!(snap["key"], "k1");
         // Thinking in a row joins into one item; the step is its own.
-        assert_eq!(snap["timeline"], json!([{ "t": "think", "text": "想想想" }, { "t": "step", "label": "查看 @树语" }]));
+        assert_eq!(
+            snap["timeline"],
+            json!([{ "t": "think", "text": "想想想" }, { "t": "step", "label": "查看 @树语" }])
+        );
     }
 
     #[test]
@@ -180,7 +215,14 @@ mod tests {
             // (an early `?` return in the command drops the guard just the same)
         }
         let done = rx.try_recv().unwrap();
-        assert_eq!((done.name.as_str(), done.payload["threadId"].as_str(), done.payload["key"].as_str()), ("chat-done", Some("t1"), Some("k1")));
+        assert_eq!(
+            (
+                done.name.as_str(),
+                done.payload["threadId"].as_str(),
+                done.payload["key"].as_str()
+            ),
+            ("chat-done", Some("t1"), Some("k1"))
+        );
         assert_eq!(rx.try_recv().unwrap().name, "changed");
         assert!(chats.snapshot("t1").is_none());
         // The plain `begin` stays quiet (tests, and callers with no one to tell).
@@ -197,7 +239,10 @@ mod tests {
             assert!(chats.snapshot("t2").is_none());
             let mut other = json!({ "key": "someone-else", "delta": "x", "reset": false });
             chats.apply(&mut other);
-            assert!(other.get("seq").is_none(), "not a registered turn: untouched");
+            assert!(
+                other.get("seq").is_none(),
+                "not a registered turn: untouched"
+            );
         }
         assert!(chats.snapshot("t1").is_none());
     }

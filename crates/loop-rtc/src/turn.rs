@@ -40,7 +40,8 @@ pub struct IceConfig {
 /// `(user name, password)` for `who`, good for [`CREDENTIAL_TTL_S`] from `now_s`.
 pub fn mint(secret: &str, who: &str, now_s: i64) -> (String, String) {
     let username = format!("{}:{}", now_s + CREDENTIAL_TTL_S, who);
-    let mut mac = Hmac::<Sha1>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
+    let mut mac =
+        Hmac::<Sha1>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
     mac.update(username.as_bytes());
     let credential = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
     (username, credential)
@@ -53,18 +54,30 @@ fn is_turn(url: &str) -> bool {
 impl IceConfig {
     /// The servers `who` is to use. STUN urls go as they are; TURN urls come with credentials.
     pub fn servers_for(&self, who: &str, now_s: i64) -> Vec<IceServer> {
-        let (turn, plain): (Vec<String>, Vec<String>) = self.urls.iter().cloned().partition(|u| is_turn(u));
+        let (turn, plain): (Vec<String>, Vec<String>) =
+            self.urls.iter().cloned().partition(|u| is_turn(u));
         let mut out = vec![];
         if !plain.is_empty() {
-            out.push(IceServer { urls: plain, username: None, credential: None });
+            out.push(IceServer {
+                urls: plain,
+                username: None,
+                credential: None,
+            });
         }
         if !turn.is_empty() {
             match &self.secret {
                 Some(secret) => {
                     let (username, credential) = mint(secret, who, now_s);
-                    out.push(IceServer { urls: turn, username: Some(username), credential: Some(credential) });
+                    out.push(IceServer {
+                        urls: turn,
+                        username: Some(username),
+                        credential: Some(credential),
+                    });
                 }
-                None => log::warn!("TURN servers are configured but there is no secret for them (LOOP_TURN_SECRET): not using {}", turn.join(", ")),
+                None => log::warn!(
+                    "TURN servers are configured but there is no secret for them (LOOP_TURN_SECRET): not using {}",
+                    turn.join(", ")
+                ),
             }
         }
         out
@@ -84,15 +97,36 @@ mod tests {
     }
 
     fn cfg(urls: &[&str], secret: Option<&str>) -> IceConfig {
-        IceConfig { urls: urls.iter().map(|s| s.to_string()).collect(), secret: secret.map(String::from), relay_only: false }
+        IceConfig {
+            urls: urls.iter().map(|s| s.to_string()).collect(),
+            secret: secret.map(String::from),
+            relay_only: false,
+        }
     }
 
     #[test]
     fn stun_goes_plain_and_turn_gets_credentials() {
-        let s = cfg(&["stun:a:3478", "turn:a:3478?transport=udp", "turns:a:5349"], Some("k")).servers_for("p", 0);
+        let s = cfg(
+            &["stun:a:3478", "turn:a:3478?transport=udp", "turns:a:5349"],
+            Some("k"),
+        )
+        .servers_for("p", 0);
         assert_eq!(s.len(), 2);
-        assert_eq!(s[0], IceServer { urls: vec!["stun:a:3478".into()], username: None, credential: None });
-        assert_eq!(s[1].urls, vec!["turn:a:3478?transport=udp".to_string(), "turns:a:5349".to_string()]);
+        assert_eq!(
+            s[0],
+            IceServer {
+                urls: vec!["stun:a:3478".into()],
+                username: None,
+                credential: None
+            }
+        );
+        assert_eq!(
+            s[1].urls,
+            vec![
+                "turn:a:3478?transport=udp".to_string(),
+                "turns:a:5349".to_string()
+            ]
+        );
         assert!(s[1].username.as_deref().is_some_and(|u| u.ends_with(":p")));
         assert!(s[1].credential.is_some());
     }
@@ -100,13 +134,25 @@ mod tests {
     #[test]
     fn turn_without_a_secret_is_left_out_rather_than_offered_unauthenticated() {
         let s = cfg(&["stun:a:3478", "turn:a:3478"], None).servers_for("p", 0);
-        assert_eq!(s, vec![IceServer { urls: vec!["stun:a:3478".into()], username: None, credential: None }]);
+        assert_eq!(
+            s,
+            vec![IceServer {
+                urls: vec!["stun:a:3478".into()],
+                username: None,
+                credential: None
+            }]
+        );
         assert!(cfg(&[], Some("k")).servers_for("p", 0).is_empty());
     }
 
     #[test]
     fn what_a_browser_gets_has_no_empty_fields() {
-        let plain = serde_json::to_value(IceServer { urls: vec!["stun:a:1".into()], username: None, credential: None }).unwrap();
+        let plain = serde_json::to_value(IceServer {
+            urls: vec!["stun:a:1".into()],
+            username: None,
+            credential: None,
+        })
+        .unwrap();
         assert_eq!(plain, serde_json::json!({ "urls": ["stun:a:1"] }));
     }
 }

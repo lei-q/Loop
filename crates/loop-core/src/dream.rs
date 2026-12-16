@@ -71,7 +71,15 @@ pub struct Op {
 
 /// When the last tidy-up ended, if one did.
 pub fn last_done(store: &Store) -> Result<Option<i64>> {
-    Ok(store.conn().query_row("SELECT max(ended_at) FROM dream WHERE status='done'", [], |r| r.get(0)).optional()?.flatten())
+    Ok(store
+        .conn()
+        .query_row(
+            "SELECT max(ended_at) FROM dream WHERE status='done'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// Whether to tidy up now: once a day, at night (local hour 2–6), or when it hasn't run for a
@@ -80,7 +88,9 @@ pub fn due(store: &Store, now: i64, offset_min: i64) -> Result<bool> {
     let hour = ((now + offset_min * 60_000).rem_euclid(DAY)) / 3_600_000;
     Ok(match last_done(store)? {
         None => true,
-        Some(t) => (now - t >= 20 * 3_600_000 && (2..=6).contains(&hour)) || now - t >= 36 * 3_600_000,
+        Some(t) => {
+            (now - t >= 20 * 3_600_000 && (2..=6).contains(&hour)) || now - t >= 36 * 3_600_000
+        }
     })
 }
 
@@ -89,16 +99,31 @@ pub fn rules(store: &Store, now: i64, batch: &str) -> Result<(usize, usize, usiz
     let ids = |sql: &str, p: i64| -> Result<Vec<String>> {
         let c = store.conn();
         let mut st = c.prepare(sql)?;
-        let v = st.query_map(params![p], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let v = st
+            .query_map(params![p], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         Ok(v)
     };
-    let expired = ids("SELECT id FROM memory WHERE status='active' AND valid_until IS NOT NULL AND valid_until < ?1", now)?;
+    let expired = ids(
+        "SELECT id FROM memory WHERE status='active' AND valid_until IS NOT NULL AND valid_until < ?1",
+        now,
+    )?;
     for id in &expired {
         memory::set_status(store, id, "archived", "rule", "过了时效", Some(batch))?;
     }
-    let stale = ids("SELECT id FROM memory WHERE status='pending' AND updated_at < ?1", now - PENDING_DAYS * DAY)?;
+    let stale = ids(
+        "SELECT id FROM memory WHERE status='pending' AND updated_at < ?1",
+        now - PENDING_DAYS * DAY,
+    )?;
     for id in &stale {
-        memory::set_status(store, id, "rejected", "rule", "等了两周没人确认", Some(batch))?;
+        memory::set_status(
+            store,
+            id,
+            "rejected",
+            "rule",
+            "等了两周没人确认",
+            Some(batch),
+        )?;
         store.conn().execute(
             "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE status='open' AND json_extract(payload, '$.memoryId')=?1",
             params![id, now],
@@ -116,10 +141,17 @@ pub fn rules(store: &Store, now: i64, batch: &str) -> Result<(usize, usize, usiz
 
 /// What the model reads: memories (newest change first) and the topics talked about since `since`.
 pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
-    let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?.into_iter().map(|a| (a.id, a.handle)).collect();
+    let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?
+        .into_iter()
+        .map(|a| (a.id, a.handle))
+        .collect();
     let mut mems: Vec<Mem> = vec![];
     for sc in [Scope::User, Scope::Loop, Scope::Account, Scope::App] {
-        mems.extend(memory::list(store, sc, &["active", "pending"])?.into_iter().filter(|m| !crate::charter::is_charter(m)));
+        mems.extend(
+            memory::list(store, sc, &["active", "pending"])?
+                .into_iter()
+                .filter(|m| !crate::charter::is_charter(m)),
+        );
     }
     mems.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
     mems.truncate(MAX_MEMORIES);
@@ -139,7 +171,11 @@ pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
     let mut st = c.prepare(
         "SELECT t.id, t.title, t.summary, max(m.at) FROM thread t JOIN message m ON m.thread_id = t.id GROUP BY t.id HAVING max(m.at) > ?1 ORDER BY max(m.at) DESC LIMIT 20",
     )?;
-    let threads: Vec<(String, String, Option<String>, i64)> = st.query_map(params![since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    let threads: Vec<(String, String, Option<String>, i64)> = st
+        .query_map(params![since], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
     drop(st);
     let mut talks = vec![];
     for (id, title, summary, at) in threads {
@@ -147,17 +183,26 @@ pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
             Some(s) => s,
             None => {
                 let mut st = c.prepare("SELECT text FROM message WHERE thread_id=?1 AND role='user' ORDER BY at DESC LIMIT 8")?;
-                let v: Vec<String> = st.query_map(params![id], |r| r.get::<_, String>(0))?.flatten().map(|t| t.chars().take(200).collect()).collect();
+                let v: Vec<String> = st
+                    .query_map(params![id], |r| r.get::<_, String>(0))?
+                    .flatten()
+                    .map(|t| t.chars().take(200).collect())
+                    .collect();
                 v.into_iter().rev().collect::<Vec<_>>().join(" / ")
             }
         };
         talks.push(json!({ "title": title, "when": memory::date_text(at, crate::assistant::CN_TZ), "said": said }));
     }
-    Ok(json!({ "today": memory::date_text(now, crate::assistant::CN_TZ), "memories": memories, "conversations": talks }))
+    Ok(
+        json!({ "today": memory::date_text(now, crate::assistant::CN_TZ), "memories": memories, "conversations": talks }),
+    )
 }
 
 fn text_of(op: &Op) -> Option<String> {
-    op.text.as_ref().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    op.text
+        .as_ref()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
 }
 
 /// Ask the user about changing something they said (they decide; nothing changes until then).
@@ -171,13 +216,23 @@ fn ask_change(store: &Store, m: &Mem, op: &Op) -> Result<()> {
         return Ok(());
     }
     let (title, proposal) = match op.op.as_str() {
-        "retire" => (format!("这条好像过时了：「{}」。不再用它吗？", m.text), json!({ "op": "retire" })),
+        "retire" => (
+            format!("这条好像过时了：「{}」。不再用它吗？", m.text),
+            json!({ "op": "retire" }),
+        ),
         _ => {
             let t = text_of(op).unwrap_or_default();
-            (format!("要把「{}」改成「{}」吗？", m.text, t), json!({ "op": "update", "text": t, "validUntil": op.valid_until }))
+            (
+                format!("要把「{}」改成「{}」吗？", m.text, t),
+                json!({ "op": "update", "text": t, "validUntil": op.valid_until }),
+            )
         }
     };
-    let body = if op.reason.is_empty() { "Loop 整理记忆时看出来的。".to_string() } else { format!("Loop 整理记忆时看出来的：{}", op.reason) };
+    let body = if op.reason.is_empty() {
+        "Loop 整理记忆时看出来的。".to_string()
+    } else {
+        format!("Loop 整理记忆时看出来的：{}", op.reason)
+    };
     store.conn().execute(
         "INSERT INTO ask(id, kind, account_id, title, body, payload) VALUES (?1, 'suggest', ?2, ?3, ?4, ?5)",
         params![new_id("ask"), m.account_id, title, body, json!({ "memoryId": m.id, "proposal": proposal }).to_string()],
@@ -193,28 +248,83 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
         let reason = op.reason.trim();
         match op.op.as_str() {
             "merge" => {
-                let rows: Vec<Mem> = op.ids.iter().filter_map(|id| memory::get(store, id).ok().flatten()).filter(|m| m.status != "archived" && m.status != "rejected" && !crate::charter::is_charter(m)).collect();
-                let Some(text) = text_of(op) else { st.skipped += 1; continue };
+                let rows: Vec<Mem> = op
+                    .ids
+                    .iter()
+                    .filter_map(|id| memory::get(store, id).ok().flatten())
+                    .filter(|m| {
+                        m.status != "archived"
+                            && m.status != "rejected"
+                            && !crate::charter::is_charter(m)
+                    })
+                    .collect();
+                let Some(text) = text_of(op) else {
+                    st.skipped += 1;
+                    continue;
+                };
                 // Same scope and account only; at least two real rows.
-                if rows.len() < 2 || rows.iter().any(|m| m.scope != rows[0].scope || m.subject != rows[0].subject || m.account_id != rows[0].account_id || m.kind == "example") {
+                if rows.len() < 2
+                    || rows.iter().any(|m| {
+                        m.scope != rows[0].scope
+                            || m.subject != rows[0].subject
+                            || m.account_id != rows[0].account_id
+                            || m.kind == "example"
+                    })
+                {
                     st.skipped += 1;
                     continue;
                 }
                 if rows.iter().any(mine) {
                     // The user's words are theirs: ask to merge into the first.
-                    ask_change(store, &rows[0], &Op { op: "update".into(), text: Some(text), reason: format!("和另外 {} 条说的是一回事。{reason}", rows.len() - 1), ..Default::default() })?;
+                    ask_change(
+                        store,
+                        &rows[0],
+                        &Op {
+                            op: "update".into(),
+                            text: Some(text),
+                            reason: format!("和另外 {} 条说的是一回事。{reason}", rows.len() - 1),
+                            ..Default::default()
+                        },
+                    )?;
                     st.asked += 1;
                     continue;
                 }
-                memory::update_text(store, &rows[0].id, &text, None, "dream", reason, Some(batch))?;
+                memory::update_text(
+                    store,
+                    &rows[0].id,
+                    &text,
+                    None,
+                    "dream",
+                    reason,
+                    Some(batch),
+                )?;
                 for m in &rows[1..] {
-                    memory::set_status(store, &m.id, "archived", "dream", &format!("合并进 {}", rows[0].id), Some(batch))?;
+                    memory::set_status(
+                        store,
+                        &m.id,
+                        "archived",
+                        "dream",
+                        &format!("合并进 {}", rows[0].id),
+                        Some(batch),
+                    )?;
                 }
                 st.merged += 1;
             }
             "update" | "fix_date" | "retire" => {
-                let Some(m) = op.id.as_deref().and_then(|id| memory::get(store, id).ok().flatten()).filter(|m| !crate::charter::is_charter(m)) else { st.skipped += 1; continue };
-                if m.kind == "example" || m.status == "archived" || m.status == "rejected" || (op.op != "retire" && text_of(op).is_none()) {
+                let Some(m) = op
+                    .id
+                    .as_deref()
+                    .and_then(|id| memory::get(store, id).ok().flatten())
+                    .filter(|m| !crate::charter::is_charter(m))
+                else {
+                    st.skipped += 1;
+                    continue;
+                };
+                if m.kind == "example"
+                    || m.status == "archived"
+                    || m.status == "rejected"
+                    || (op.op != "retire" && text_of(op).is_none())
+                {
                     st.skipped += 1;
                     continue;
                 }
@@ -227,15 +337,36 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                     memory::set_status(store, &m.id, "archived", "dream", reason, Some(batch))?;
                     st.retired += 1;
                 } else {
-                    let until = op.valid_until.as_deref().and_then(|d| memory::date_end(d, crate::assistant::CN_TZ));
-                    memory::update_text(store, &m.id, &text_of(op).unwrap_or_default(), until.map(Some), "dream", reason, Some(batch))?;
+                    let until = op
+                        .valid_until
+                        .as_deref()
+                        .and_then(|d| memory::date_end(d, crate::assistant::CN_TZ));
+                    memory::update_text(
+                        store,
+                        &m.id,
+                        &text_of(op).unwrap_or_default(),
+                        until.map(Some),
+                        "dream",
+                        reason,
+                        Some(batch),
+                    )?;
                     st.updated += 1;
                 }
             }
             "add" => {
-                let Some(text) = text_of(op) else { st.skipped += 1; continue };
-                let scope = op.scope.as_deref().and_then(Scope::parse).unwrap_or(Scope::User);
-                let until = op.valid_until.as_deref().and_then(|d| memory::date_end(d, crate::assistant::CN_TZ));
+                let Some(text) = text_of(op) else {
+                    st.skipped += 1;
+                    continue;
+                };
+                let scope = op
+                    .scope
+                    .as_deref()
+                    .and_then(Scope::parse)
+                    .unwrap_or(Scope::User);
+                let until = op
+                    .valid_until
+                    .as_deref()
+                    .and_then(|d| memory::date_end(d, crate::assistant::CN_TZ));
                 let meta = json!({ "via": "dream", "batch": batch, "why": reason });
                 match scope {
                     // About the user: a guess, so the user confirms it (at most three wait).
@@ -244,11 +375,22 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                             Some("fact") => "fact",
                             _ => "preference",
                         };
-                        if memory::list(store, Scope::User, &["pending"])?.len() >= crate::assistant::PENDING_MAX {
+                        if memory::list(store, Scope::User, &["pending"])?.len()
+                            >= crate::assistant::PENDING_MAX
+                        {
                             st.skipped += 1;
                             continue;
                         }
-                        let m = NewMemory { scope, kind, source: "loop", status: "pending", text: &text, meta, valid_until: until, ..Default::default() };
+                        let m = NewMemory {
+                            scope,
+                            kind,
+                            source: "loop",
+                            status: "pending",
+                            text: &text,
+                            meta,
+                            valid_until: until,
+                            ..Default::default()
+                        };
                         let a = memory::add_new(store, &m, "dream", reason)?;
                         if a.existing.is_some() {
                             st.skipped += 1;
@@ -262,11 +404,22 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                     // the tidy-up has shown it generalizes well (a first real one over-generalized
                     // one 刷抖音 errand into「养号就是装抖音再刷」).
                     Scope::Loop => {
-                        if memory::list(store, Scope::Loop, &["pending"])?.len() >= crate::assistant::PENDING_MAX {
+                        if memory::list(store, Scope::Loop, &["pending"])?.len()
+                            >= crate::assistant::PENDING_MAX
+                        {
                             st.skipped += 1;
                             continue;
                         }
-                        let m = NewMemory { scope, kind: "lesson", source: "loop", status: "pending", text: &text, meta, valid_until: until, ..Default::default() };
+                        let m = NewMemory {
+                            scope,
+                            kind: "lesson",
+                            source: "loop",
+                            status: "pending",
+                            text: &text,
+                            meta,
+                            valid_until: until,
+                            ..Default::default()
+                        };
                         let a = memory::add_new(store, &m, "dream", reason)?;
                         if a.existing.is_some() {
                             st.skipped += 1;
@@ -307,11 +460,24 @@ pub fn accept_proposal(store: &Store, memory_id: &str) -> Result<()> {
         }
         _ => {
             let text = p["text"].as_str().unwrap_or_default();
-            let until = p["validUntil"].as_str().and_then(|d| memory::date_end(d, crate::assistant::CN_TZ));
-            memory::update_text(store, memory_id, text, until.map(Some), "you", "你同意改", None)?;
+            let until = p["validUntil"]
+                .as_str()
+                .and_then(|d| memory::date_end(d, crate::assistant::CN_TZ));
+            memory::update_text(
+                store,
+                memory_id,
+                text,
+                until.map(Some),
+                "you",
+                "你同意改",
+                None,
+            )?;
         }
     }
-    store.conn().execute("UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1", params![ask, now_ms()])?;
+    store.conn().execute(
+        "UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1",
+        params![ask, now_ms()],
+    )?;
     Ok(())
 }
 
@@ -319,11 +485,17 @@ pub fn accept_proposal(store: &Store, memory_id: &str) -> Result<()> {
 pub fn undo_batch(store: &Store, batch: &str) -> Result<usize> {
     let rows: Vec<(String, Option<String>)> = {
         let c = store.conn();
-        let mut st = c.prepare("SELECT memory_id, before FROM memory_version WHERE batch=?1 ORDER BY id DESC")?;
-        st.query_map(params![batch], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+        let mut st = c.prepare(
+            "SELECT memory_id, before FROM memory_version WHERE batch=?1 ORDER BY id DESC",
+        )?;
+        st.query_map(params![batch], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
     };
     for (id, before) in &rows {
-        match before.as_deref().and_then(|b| serde_json::from_str::<Mem>(b).ok()) {
+        match before
+            .as_deref()
+            .and_then(|b| serde_json::from_str::<Mem>(b).ok())
+        {
             Some(m) => memory::restore(store, &m, "you", "撤销整理")?,
             // It did not exist before: it was added by the tidy-up.
             None => {
@@ -356,12 +528,24 @@ pub async fn backfill_aliases<A: Agent>(store: &Store, agent: &A) -> Result<(usi
     }
     let memories: Vec<Value> = todo.iter().map(|m| json!({ "id": m.id, "scope": m.scope, "subject": m.subject, "kind": m.kind, "text": m.text })).collect();
     let t0 = std::time::Instant::now();
-    let r = agent.call("aliases", json!({ "memories": memories })).await?;
+    let r = agent
+        .call("aliases", json!({ "memories": memories }))
+        .await?;
     let mut cost = 0.0;
     if let Some(model) = r["model"].as_str() {
         let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
         cost = r["costCny"].as_f64().unwrap_or(0.0);
-        crate::runlog::record_call(store, None, None, None, "summary", model, usage.as_ref(), cost, t0.elapsed().as_millis() as u64)?;
+        crate::runlog::record_call(
+            store,
+            None,
+            None,
+            None,
+            "summary",
+            model,
+            usage.as_ref(),
+            cost,
+            t0.elapsed().as_millis() as u64,
+        )?;
     }
     let got: Vec<AliasReply> = serde_json::from_value(r["aliases"].clone()).unwrap_or_default();
     let mut written = 0;
@@ -376,13 +560,22 @@ pub async fn backfill_aliases<A: Agent>(store: &Store, agent: &A) -> Result<(usi
 pub async fn run<A: Agent>(store: &Store, agent: &A) -> Result<(String, Stats)> {
     let now = now_ms();
     let id = new_id("drm");
-    store.conn().execute("INSERT INTO dream(id, at) VALUES (?1, ?2)", params![id, now])?;
+    store.conn().execute(
+        "INSERT INTO dream(id, at) VALUES (?1, ?2)",
+        params![id, now],
+    )?;
     let result = async {
         let since = last_done(store)?.unwrap_or(0);
         let (expired, dropped, archived) = rules(store, now, &id)?;
-        let mut stats = Stats { expired, dropped, archived, ..Default::default() };
+        let mut stats = Stats {
+            expired,
+            dropped,
+            archived,
+            ..Default::default()
+        };
         let req = input(store, since, now)?;
-        let nothing = req["memories"].as_array().is_none_or(|v| v.is_empty()) && req["conversations"].as_array().is_none_or(|v| v.is_empty());
+        let nothing = req["memories"].as_array().is_none_or(|v| v.is_empty())
+            && req["conversations"].as_array().is_none_or(|v| v.is_empty());
         let mut cost = 0.0;
         if !nothing {
             let t0 = std::time::Instant::now();
@@ -390,11 +583,27 @@ pub async fn run<A: Agent>(store: &Store, agent: &A) -> Result<(String, Stats)> 
             if let Some(model) = r["model"].as_str() {
                 let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
                 cost = r["costCny"].as_f64().unwrap_or(0.0);
-                crate::runlog::record_call(store, None, None, None, "summary", model, usage.as_ref(), cost, t0.elapsed().as_millis() as u64)?;
+                crate::runlog::record_call(
+                    store,
+                    None,
+                    None,
+                    None,
+                    "summary",
+                    model,
+                    usage.as_ref(),
+                    cost,
+                    t0.elapsed().as_millis() as u64,
+                )?;
             }
             let ops: Vec<Op> = serde_json::from_value(r["ops"].clone()).unwrap_or_default();
             let applied = apply(store, &ops, &id)?;
-            stats = Stats { expired, dropped, archived, note: r["note"].as_str().unwrap_or_default().to_string(), ..applied };
+            stats = Stats {
+                expired,
+                dropped,
+                archived,
+                note: r["note"].as_str().unwrap_or_default().to_string(),
+                ..applied
+            };
         }
         match backfill_aliases(store, agent).await {
             Ok((n, c)) => {
@@ -417,7 +626,10 @@ pub async fn run<A: Agent>(store: &Store, agent: &A) -> Result<(String, Stats)> 
             Ok((id, stats))
         }
         Err(e) => {
-            store.conn().execute("UPDATE dream SET status='failed', ended_at=?2, error=?3 WHERE id=?1", params![id, now_ms(), format!("{e:#}")])?;
+            store.conn().execute(
+                "UPDATE dream SET status='failed', ended_at=?2, error=?3 WHERE id=?1",
+                params![id, now_ms(), format!("{e:#}")],
+            )?;
             Err(e)
         }
     }
@@ -427,9 +639,15 @@ pub async fn run<A: Agent>(store: &Store, agent: &A) -> Result<(String, Stats)> 
 pub fn latest(store: &Store) -> Result<Option<Value>> {
     let row: Option<(String, i64, String, String, f64)> = store
         .conn()
-        .query_row("SELECT id, at, status, stats, cost_cny FROM dream ORDER BY at DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .query_row(
+            "SELECT id, at, status, stats, cost_cny FROM dream ORDER BY at DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
         .optional()?;
-    let Some((id, at, status, stats, cost)) = row else { return Ok(None) };
+    let Some((id, at, status, stats, cost)) = row else {
+        return Ok(None);
+    };
     let c = store.conn();
     let mut st = c.prepare("SELECT memory_id, by, op, before, after, reason FROM memory_version WHERE batch=?1 ORDER BY id")?;
     let changes: Vec<Value> = st
@@ -441,7 +659,9 @@ pub fn latest(store: &Store) -> Result<Option<Value>> {
             }))
         })?
         .collect::<Result<_, _>>()?;
-    Ok(Some(json!({ "id": id, "at": at, "status": status, "stats": serde_json::from_str::<Value>(&stats).unwrap_or(json!({})), "costCny": cost, "changes": changes })))
+    Ok(Some(
+        json!({ "id": id, "at": at, "status": status, "stats": serde_json::from_str::<Value>(&stats).unwrap_or(json!({})), "costCny": cost, "changes": changes }),
+    ))
 }
 
 #[cfg(test)]

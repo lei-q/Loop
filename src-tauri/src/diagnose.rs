@@ -21,7 +21,13 @@ pub struct Check {
 }
 
 fn check(key: &str, title: &str, status: &str, detail: impl Into<String>, fix: &[&str]) -> Check {
-    Check { key: key.into(), title: title.into(), status: status.into(), detail: detail.into(), fix: fix.iter().map(|s| s.to_string()).collect() }
+    Check {
+        key: key.into(),
+        title: title.into(),
+        status: status.into(),
+        detail: detail.into(),
+        fix: fix.iter().map(|s| s.to_string()).collect(),
+    }
 }
 
 /// Settings some brands need before a computer may tap on the phone.
@@ -31,9 +37,15 @@ pub fn brand_tips(brand: &str) -> Vec<&'static str> {
             "小米 / 红米：开发者选项 →「USB 调试（安全设置）」打开（需要登录小米账号、插着 SIM 卡）",
             "同一页里「USB 安装」也打开",
         ],
-        "oppo" | "oneplus" | "realme" => vec!["OPPO / 一加 / 真我：开发者选项拉到最底部 →「禁止权限监控」打开"],
-        "vivo" | "iqoo" => vec!["vivo / iQOO：开发者选项 → 有「USB 模拟点击」或「USB 调试（安全设置）」就打开"],
-        "huawei" | "honor" => vec!["华为 / 荣耀：开发者选项 →「仅充电模式下允许 ADB 调试」打开，「监控 ADB 安装应用」关闭"],
+        "oppo" | "oneplus" | "realme" => {
+            vec!["OPPO / 一加 / 真我：开发者选项拉到最底部 →「禁止权限监控」打开"]
+        }
+        "vivo" | "iqoo" => {
+            vec!["vivo / iQOO：开发者选项 → 有「USB 模拟点击」或「USB 调试（安全设置）」就打开"]
+        }
+        "huawei" | "honor" => vec![
+            "华为 / 荣耀：开发者选项 →「仅充电模式下允许 ADB 调试」打开，「监控 ADB 安装应用」关闭",
+        ],
         _ => vec![],
     }
 }
@@ -43,33 +55,63 @@ fn devices_summary(list: &[adb::AdbDevice]) -> Check {
     let count = |s: &str| list.iter().filter(|d| d.state == s).count();
     let (ready, unauth, offline) = (count("device"), count("unauthorized"), count("offline"));
     let mut parts = vec![];
-    if ready > 0 { parts.push(format!("{ready} 部已连上")); }
-    if unauth > 0 { parts.push(format!("{unauth} 部等你在手机上点「允许」")); }
-    if offline > 0 { parts.push(format!("{offline} 部离线")); }
-    let other = list.len() - ready - unauth - offline;
-    if other > 0 { parts.push(format!("{other} 部状态未知")); }
-    let detail = if list.is_empty() { "adb 没有看到任何手机".to_string() } else { parts.join(" · ") };
+    if ready > 0 {
+        parts.push(format!("{ready} 部已连上"));
+    }
     if unauth > 0 {
-        return check("devices", "手机还没授权这台电脑", "fail", detail, &[
-            "解锁手机，在「允许 USB 调试吗？」弹窗里勾选「一律允许使用这台计算机进行调试」，点「允许」",
-            "没看到弹窗：开发者选项 →「撤销 USB 调试授权」，拔掉 USB 线再插上",
-        ]);
+        parts.push(format!("{unauth} 部等你在手机上点「允许」"));
+    }
+    if offline > 0 {
+        parts.push(format!("{offline} 部离线"));
+    }
+    let other = list.len() - ready - unauth - offline;
+    if other > 0 {
+        parts.push(format!("{other} 部状态未知"));
+    }
+    let detail = if list.is_empty() {
+        "adb 没有看到任何手机".to_string()
+    } else {
+        parts.join(" · ")
+    };
+    if unauth > 0 {
+        return check(
+            "devices",
+            "手机还没授权这台电脑",
+            "fail",
+            detail,
+            &[
+                "解锁手机，在「允许 USB 调试吗？」弹窗里勾选「一律允许使用这台计算机进行调试」，点「允许」",
+                "没看到弹窗：开发者选项 →「撤销 USB 调试授权」，拔掉 USB 线再插上",
+            ],
+        );
     }
     if offline > 0 && ready == 0 {
-        return check("devices", "连接处于离线状态", "fail", detail, &[
-            "拔掉 USB 线等 3 秒再插上（换一根能传数据的线、换一个 USB 口）",
-            "无线连接的：确认手机和电脑在同一个 Wi‑Fi，手机没有锁屏休眠太久",
-        ]);
+        return check(
+            "devices",
+            "连接处于离线状态",
+            "fail",
+            detail,
+            &[
+                "拔掉 USB 线等 3 秒再插上（换一根能传数据的线、换一个 USB 口）",
+                "无线连接的：确认手机和电脑在同一个 Wi‑Fi，手机没有锁屏休眠太久",
+            ],
+        );
     }
     if ready > 0 {
         return check("devices", "adb 看到的手机", "ok", detail, &[]);
     }
-    check("devices", "还没看到手机", "fail", detail, &[
-        "手机「设置 → 关于手机」连续点「版本号」7 次，打开开发者选项，再打开「USB 调试」",
-        "用能传数据的线（不是只能充电的线）直接插电脑，别用扩展坞；USB 连接方式选「传输文件」",
-        "插上后看手机有没有弹出「允许 USB 调试吗？」，点「允许」",
-        "用 Wi‑Fi 或云手机的：到「同一个 Wi‑Fi」或「云手机」里填地址 / 编号",
-    ])
+    check(
+        "devices",
+        "还没看到手机",
+        "fail",
+        detail,
+        &[
+            "手机「设置 → 关于手机」连续点「版本号」7 次，打开开发者选项，再打开「USB 调试」",
+            "用能传数据的线（不是只能充电的线）直接插电脑，别用扩展坞；USB 连接方式选「传输文件」",
+            "插上后看手机有没有弹出「允许 USB 调试吗？」，点「允许」",
+            "用 Wi‑Fi 或云手机的：到「同一个 Wi‑Fi」或「云手机」里填地址 / 编号",
+        ],
+    )
 }
 
 /// Run the checks for `serial` (empty: adb itself and what phones it sees). Stops at the first
@@ -79,9 +121,24 @@ pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
 
     // 1. adb itself
     match adb::run(&["version"]).await {
-        Ok(v) => out.push(check("adb", "电脑上的 adb", "ok", v.lines().next().unwrap_or("").trim().to_string(), &[])),
+        Ok(v) => out.push(check(
+            "adb",
+            "电脑上的 adb",
+            "ok",
+            v.lines().next().unwrap_or("").trim().to_string(),
+            &[],
+        )),
         Err(e) => {
-            out.push(check("adb", "电脑上的 adb", "fail", format!("{e:#}"), &["打开「设置 → adb」，点「检查」或「自动安装」", "装好后回到这里再点一次「开始排查」"]));
+            out.push(check(
+                "adb",
+                "电脑上的 adb",
+                "fail",
+                format!("{e:#}"),
+                &[
+                    "打开「设置 → adb」，点「检查」或「自动安装」",
+                    "装好后回到这里再点一次「开始排查」",
+                ],
+            ));
             return out;
         }
     }
@@ -95,23 +152,44 @@ pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
 
     // 2. the phone as adb sees it
     let list = adb::list_devices().await.unwrap_or_default();
-    let state = list.iter().find(|d| d.serial == serial).map(|d| d.state.clone());
+    let state = list
+        .iter()
+        .find(|d| d.serial == serial)
+        .map(|d| d.state.clone());
     match state.as_deref() {
-        Some("device") => out.push(check("state", "手机已连上", "ok", format!("{serial} · 已授权"), &[])),
+        Some("device") => out.push(check(
+            "state",
+            "手机已连上",
+            "ok",
+            format!("{serial} · 已授权"),
+            &[],
+        )),
         Some("unauthorized") => {
-            out.push(check("state", "手机还没授权这台电脑", "fail", "手机上应该弹出了「允许 USB 调试吗？」", &[
-                "解锁手机，在弹窗里勾选「一律允许使用这台计算机进行调试」，点「允许」",
-                "没看到弹窗：开发者选项 →「撤销 USB 调试授权」，拔掉 USB 线再插上",
-                "用无线调试的：在手机「无线调试」里重新配对",
-            ]));
+            out.push(check(
+                "state",
+                "手机还没授权这台电脑",
+                "fail",
+                "手机上应该弹出了「允许 USB 调试吗？」",
+                &[
+                    "解锁手机，在弹窗里勾选「一律允许使用这台计算机进行调试」，点「允许」",
+                    "没看到弹窗：开发者选项 →「撤销 USB 调试授权」，拔掉 USB 线再插上",
+                    "用无线调试的：在手机「无线调试」里重新配对",
+                ],
+            ));
             return out;
         }
         Some("offline") => {
-            out.push(check("state", "连接处于离线状态", "fail", "adb 看得到手机，但连接断了", &[
-                "拔掉 USB 线等 3 秒再插上（换一根能传数据的线、换一个 USB 口）",
-                "无线连接的：确认手机和电脑在同一个 Wi‑Fi，手机没锁屏休眠太久",
-                "还不行：到「设置 → adb」点「重启 adb」",
-            ]));
+            out.push(check(
+                "state",
+                "连接处于离线状态",
+                "fail",
+                "adb 看得到手机，但连接断了",
+                &[
+                    "拔掉 USB 线等 3 秒再插上（换一根能传数据的线、换一个 USB 口）",
+                    "无线连接的：确认手机和电脑在同一个 Wi‑Fi，手机没锁屏休眠太久",
+                    "还不行：到「设置 → adb」点「重启 adb」",
+                ],
+            ));
             return out;
         }
         other => {
@@ -137,18 +215,41 @@ pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
     // 3. what phone it is
     let props = adb::run_serial(serial, &["shell", "echo \"$(getprop ro.product.brand)|$(getprop ro.product.model)|$(getprop ro.build.version.release)|$(getprop ro.build.version.sdk)|$(getprop ro.serialno)\""]).await.unwrap_or_default();
     let p: Vec<&str> = props.trim().split('|').collect();
-    let (brand, model, android, sdk, hw) = (p.first().copied().unwrap_or(""), p.get(1).copied().unwrap_or(""), p.get(2).copied().unwrap_or(""), p.get(3).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0), p.get(4).copied().unwrap_or(""));
+    let (brand, model, android, sdk, hw) = (
+        p.first().copied().unwrap_or(""),
+        p.get(1).copied().unwrap_or(""),
+        p.get(2).copied().unwrap_or(""),
+        p.get(3).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0),
+        p.get(4).copied().unwrap_or(""),
+    );
     if sdk > 0 && sdk < 21 {
-        out.push(check("system", "系统版本太旧", "fail", format!("{brand} {model} · Android {android}"), &["投屏需要 Android 5.0 以上"]));
+        out.push(check(
+            "system",
+            "系统版本太旧",
+            "fail",
+            format!("{brand} {model} · Android {android}"),
+            &["投屏需要 Android 5.0 以上"],
+        ));
         return out;
     }
-    out.push(check("system", "手机型号", "ok", format!("{brand} {model} · Android {android}"), &[]));
+    out.push(check(
+        "system",
+        "手机型号",
+        "ok",
+        format!("{brand} {model} · Android {android}"),
+        &[],
+    ));
 
     // 4. the same phone over several connections
     if !hw.is_empty() {
         let mut same = vec![];
-        for d in list.iter().filter(|d| d.state == "device" && d.serial != serial) {
-            let other = adb::run_serial(&d.serial, &["shell", "getprop ro.serialno"]).await.unwrap_or_default();
+        for d in list
+            .iter()
+            .filter(|d| d.state == "device" && d.serial != serial)
+        {
+            let other = adb::run_serial(&d.serial, &["shell", "getprop ro.serialno"])
+                .await
+                .unwrap_or_default();
             if other.trim() == hw {
                 same.push(d.serial.clone());
             }
@@ -166,12 +267,21 @@ pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
     match mirror {
         Ok(Ok(s)) => {
             let info = s.info.clone();
-            out.push(check("mirror", "手机画面", "ok", format!("投屏服务已启动 · {}×{}", info.width, info.height), &[]));
+            out.push(check(
+                "mirror",
+                "手机画面",
+                "ok",
+                format!("投屏服务已启动 · {}×{}", info.width, info.height),
+                &[],
+            ));
         }
         Ok(Err(e)) => {
             let msg = format!("{e:#}");
             let tips: &[&str] = if msg.contains("push") {
-                &["手机存储空间可能满了：清理一些空间后重试", "或者 USB 连接方式改成「传输文件」后重试"]
+                &[
+                    "手机存储空间可能满了：清理一些空间后重试",
+                    "或者 USB 连接方式改成「传输文件」后重试",
+                ]
             } else {
                 &[
                     "解锁手机屏幕后再试一次（有的手机锁屏时不让录屏）",
@@ -183,22 +293,46 @@ pub async fn run(mgr: &Arc<SessionManager>, serial: &str) -> Vec<Check> {
             return out;
         }
         Err(_) => {
-            out.push(check("mirror", "手机画面出不来", "fail", "15 秒内投屏服务没有回应", &["解锁手机屏幕后重试", "无线连接时网络太慢：换 USB 线连接试试", "重启手机后再试"]));
+            out.push(check(
+                "mirror",
+                "手机画面出不来",
+                "fail",
+                "15 秒内投屏服务没有回应",
+                &[
+                    "解锁手机屏幕后重试",
+                    "无线连接时网络太慢：换 USB 线连接试试",
+                    "重启手机后再试",
+                ],
+            ));
             return out;
         }
     }
 
     // 6. taps from the computer (some brands block injected input until a setting is on)
-    let tap = adb::run_serial(serial, &["shell", "input keyevent 0 2>&1; echo \"rc=$?\""]).await.unwrap_or_default();
+    let tap = adb::run_serial(serial, &["shell", "input keyevent 0 2>&1; echo \"rc=$?\""])
+        .await
+        .unwrap_or_default();
     if tap.contains("SecurityException") || tap.contains("INJECT_EVENTS") || !tap.contains("rc=0") {
         let mut fix = brand_tips(brand);
         if fix.is_empty() {
             fix.push("开发者选项里找带「USB 调试（安全设置）」「模拟点击」「权限监控」字样的开关，按提示打开");
         }
         fix.push("改完拔插一次 USB 线，再点「开始排查」");
-        out.push(check("input", "电脑点不了手机", "fail", "手机拒绝了电脑发来的点按（系统安全限制）", &fix));
+        out.push(check(
+            "input",
+            "电脑点不了手机",
+            "fail",
+            "手机拒绝了电脑发来的点按（系统安全限制）",
+            &fix,
+        ));
     } else {
-        out.push(check("input", "电脑可以点手机", "ok", "接管时可以直接在画面上点、滑、打字", &[]));
+        out.push(check(
+            "input",
+            "电脑可以点手机",
+            "ok",
+            "接管时可以直接在画面上点、滑、打字",
+            &[],
+        ));
     }
     out
 }
@@ -219,7 +353,10 @@ mod tests {
             println!("[{}] {} · {} {:?}", c.status, c.title, c.detail, c.fix);
         }
         mgr.stop_all();
-        assert!(checks.iter().any(|c| c.key == "mirror" && c.status == "ok"), "mirror should start");
+        assert!(
+            checks.iter().any(|c| c.key == "mirror" && c.status == "ok"),
+            "mirror should start"
+        );
     }
 
     /// Needs a USB phone on Wi‑Fi: LOOP_TEST_USB=<serial> cargo test -p echo-hand usb_to_wifi -- --ignored --nocapture
@@ -236,14 +373,29 @@ mod tests {
 
     #[test]
     fn summary_without_a_phone() {
-        let d = |serial: &str, state: &str| adb::AdbDevice { serial: serial.into(), state: state.into(), model: None, product: None, transport: "usb".into() };
+        let d = |serial: &str, state: &str| adb::AdbDevice {
+            serial: serial.into(),
+            state: state.into(),
+            model: None,
+            product: None,
+            transport: "usb".into(),
+        };
         assert_eq!(devices_summary(&[]).status, "fail");
         assert_eq!(devices_summary(&[]).title, "还没看到手机");
         let c = devices_summary(&[d("a", "device"), d("b", "unauthorized")]);
-        assert_eq!((c.status.as_str(), c.title.as_str()), ("fail", "手机还没授权这台电脑"));
+        assert_eq!(
+            (c.status.as_str(), c.title.as_str()),
+            ("fail", "手机还没授权这台电脑")
+        );
         assert!(c.detail.contains("1 部已连上") && c.detail.contains("1 部等你"));
-        assert_eq!(devices_summary(&[d("a", "offline")]).title, "连接处于离线状态");
-        assert_eq!(devices_summary(&[d("a", "device"), d("b", "offline")]).status, "ok");
+        assert_eq!(
+            devices_summary(&[d("a", "offline")]).title,
+            "连接处于离线状态"
+        );
+        assert_eq!(
+            devices_summary(&[d("a", "device"), d("b", "offline")]).status,
+            "ok"
+        );
     }
 
     #[test]

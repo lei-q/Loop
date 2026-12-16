@@ -39,7 +39,23 @@ pub struct Change {
 }
 
 /// The tools, for the model's instructions and for checking names.
-pub const TOOLS: &[&str] = &["accounts", "phones", "account", "phone", "search_memory", "skills", "update_persona", "add_memory", "delete_memory", "about_loop", "remember_about_user", "recall", "skill", "skill_file", "run_skill"];
+pub const TOOLS: &[&str] = &[
+    "accounts",
+    "phones",
+    "account",
+    "phone",
+    "search_memory",
+    "skills",
+    "update_persona",
+    "add_memory",
+    "delete_memory",
+    "about_loop",
+    "remember_about_user",
+    "recall",
+    "skill",
+    "skill_file",
+    "run_skill",
+];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
 pub fn schedule_text(s: &str) -> String {
@@ -57,13 +73,19 @@ pub fn schedule_text(s: &str) -> String {
         };
     }
     if let Some(t) = core.strip_prefix("at ") {
-        return format!("每天 {}", t.split(',').map(str::trim).collect::<Vec<_>>().join("、"));
+        return format!(
+            "每天 {}",
+            t.split(',').map(str::trim).collect::<Vec<_>>().join("、")
+        );
     }
     core.to_string()
 }
 
 fn s<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
-    args.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty())
+    args.get(k)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
 }
 
 fn norm(x: &str) -> String {
@@ -77,14 +99,35 @@ pub fn resolve_account(store: &Store, who: &str) -> Result<crate::view::AccountV
     if w.is_empty() {
         bail!("没说是哪个账号");
     }
-    if let Some(a) = all.iter().find(|a| a.id == who.trim() || norm(&a.handle) == w) {
+    if let Some(a) = all
+        .iter()
+        .find(|a| a.id == who.trim() || norm(&a.handle) == w)
+    {
         return Ok(a.clone());
     }
-    let part: Vec<_> = all.iter().filter(|a| norm(&a.handle).contains(&w) || (!a.persona_name.is_empty() && norm(&a.persona_name) == w)).collect();
+    let part: Vec<_> = all
+        .iter()
+        .filter(|a| {
+            norm(&a.handle).contains(&w)
+                || (!a.persona_name.is_empty() && norm(&a.persona_name) == w)
+        })
+        .collect();
     match part.len() {
         1 => Ok(part[0].clone()),
-        0 => bail!("没有叫「{who}」的账号（现有：{}）", all.iter().map(|a| a.handle.as_str()).collect::<Vec<_>>().join("、")),
-        _ => bail!("「{who}」对应多个账号：{}，说清楚是哪个", part.iter().map(|a| a.handle.as_str()).collect::<Vec<_>>().join("、")),
+        0 => bail!(
+            "没有叫「{who}」的账号（现有：{}）",
+            all.iter()
+                .map(|a| a.handle.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        ),
+        _ => bail!(
+            "「{who}」对应多个账号：{}，说清楚是哪个",
+            part.iter()
+                .map(|a| a.handle.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        ),
     }
 }
 
@@ -92,7 +135,10 @@ pub fn resolve_account(store: &Store, who: &str) -> Result<crate::view::AccountV
 pub fn resolve_phone(store: &Store, which: &str) -> Result<crate::view::PhoneView> {
     let all = crate::view::phones(store)?;
     let w = norm(which);
-    if let Some(p) = all.iter().find(|p| p.id == which.trim() || norm(&p.name) == w) {
+    if let Some(p) = all
+        .iter()
+        .find(|p| p.id == which.trim() || norm(&p.name) == w)
+    {
         return Ok(p.clone());
     }
     let part: Vec<_> = all.iter().filter(|p| norm(&p.name).contains(&w)).collect();
@@ -104,55 +150,107 @@ pub fn resolve_phone(store: &Store, which: &str) -> Result<crate::view::PhoneVie
             return Ok(p.clone());
         }
     }
-    bail!("没有叫「{which}」的手机（现有：{}）", all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、"))
+    bail!(
+        "没有叫「{which}」的手机（现有：{}）",
+        all.iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join("、")
+    )
 }
 
 /// 「刚刚」「12 分钟前」「3 小时前」「2 天前」.
 pub(crate) fn ago_text(t: i64) -> String {
     let m = (now_ms() - t) / 60_000;
-    if m < 1 { "刚刚".into() } else if m < 60 { format!("{m} 分钟前") } else if m < 1440 { format!("{} 小时前", m / 60) } else { format!("{} 天前", m / 1440) }
+    if m < 1 {
+        "刚刚".into()
+    } else if m < 60 {
+        format!("{m} 分钟前")
+    } else if m < 1440 {
+        format!("{} 小时前", m / 60)
+    } else {
+        format!("{} 天前", m / 1440)
+    }
 }
 
 fn ago(ms: Option<i64>) -> Value {
-    ms.map(|t| Value::String(ago_text(t))).unwrap_or(Value::Null)
+    ms.map(|t| Value::String(ago_text(t)))
+        .unwrap_or(Value::Null)
 }
 
 fn when(ms: Option<i64>) -> Value {
     match ms {
         Some(t) => {
             let m = (t - now_ms()) / 60_000;
-            Value::String(if m <= 0 { "现在".into() } else if m < 60 { format!("{m} 分钟后") } else if m < 1440 { format!("{} 小时后", m / 60) } else { format!("{} 天后", m / 1440) })
+            Value::String(if m <= 0 {
+                "现在".into()
+            } else if m < 60 {
+                format!("{m} 分钟后")
+            } else if m < 1440 {
+                format!("{} 小时后", m / 60)
+            } else {
+                format!("{} 天后", m / 1440)
+            })
         }
         None => Value::Null,
     }
 }
 
-const KINDS: &[(&str, &str)] = &[("rule", "规矩"), ("audience", "观众"), ("pattern", "规律"), ("lesson", "教训")];
+const KINDS: &[(&str, &str)] = &[
+    ("rule", "规矩"),
+    ("audience", "观众"),
+    ("pattern", "规律"),
+    ("lesson", "教训"),
+];
 const SOURCES: &[(&str, &str)] = &[("you", "你说的"), ("data", "数据"), ("loop", "Loop 学的")];
 
 fn label_of(table: &[(&str, &'static str)], k: &str) -> String {
-    table.iter().find(|(a, _)| *a == k).map(|(_, b)| b.to_string()).unwrap_or_else(|| k.to_string())
+    table
+        .iter()
+        .find(|(a, _)| *a == k)
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_else(|| k.to_string())
 }
 
 fn persona_of(store: &Store, a: &crate::view::AccountView) -> Result<Value> {
-    let mut p = store.persona_json(&a.persona_id).unwrap_or_else(|_| json!({ "name": "", "voice": "", "rules": [], "bio": "" }));
+    let mut p = store
+        .persona_json(&a.persona_id)
+        .unwrap_or_else(|_| json!({ "name": "", "voice": "", "rules": [], "bio": "" }));
     // Other accounts sharing this persona: a change reaches them too.
-    let shared: Vec<String> = crate::view::accounts(store)?.into_iter().filter(|x| x.persona_id == a.persona_id && x.id != a.id).map(|x| x.handle).collect();
+    let shared: Vec<String> = crate::view::accounts(store)?
+        .into_iter()
+        .filter(|x| x.persona_id == a.persona_id && x.id != a.id)
+        .map(|x| x.handle)
+        .collect();
     p["sharedWith"] = json!(shared);
     Ok(p)
 }
 
 /// An account's 目标 ("" when not set).
 pub fn goal_of(store: &Store, account_id: &str) -> String {
-    store.conn().query_row("SELECT goal FROM account WHERE id=?1", params![account_id], |r| r.get(0)).unwrap_or_default()
+    store
+        .conn()
+        .query_row(
+            "SELECT goal FROM account WHERE id=?1",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default()
 }
 
 pub fn set_goal(store: &Store, account_id: &str, goal: &str) -> Result<()> {
-    store.conn().execute("UPDATE account SET goal=?2 WHERE id=?1", params![account_id, goal.trim()])?;
+    store.conn().execute(
+        "UPDATE account SET goal=?2 WHERE id=?1",
+        params![account_id, goal.trim()],
+    )?;
     Ok(())
 }
 
-fn account_row(store: &Store, a: &crate::view::AccountView, phones: &[crate::view::PhoneView]) -> Result<Value> {
+fn account_row(
+    store: &Store,
+    a: &crate::view::AccountView,
+    phones: &[crate::view::PhoneView],
+) -> Result<Value> {
     let jobs: Vec<Value> = crate::view::jobs(store, &a.id)?
         .into_iter()
         .map(|j| json!({ "skill": crate::view::skill_title(&j.skill_id), "schedule": schedule_text(&j.schedule), "enabled": j.enabled }))
@@ -170,10 +268,22 @@ fn account_row(store: &Store, a: &crate::view::AccountView, phones: &[crate::vie
 }
 
 /// Platforms by their id in `account.platform`.
-const PLATFORMS: &[(&str, &str)] = &[("xhs", "小红书"), ("douyin", "抖音"), ("tiktok", "TikTok"), ("instagram", "Instagram"), ("weixin", "微信"), ("kuaishou", "快手"), ("bilibili", "哔哩哔哩")];
+const PLATFORMS: &[(&str, &str)] = &[
+    ("xhs", "小红书"),
+    ("douyin", "抖音"),
+    ("tiktok", "TikTok"),
+    ("instagram", "Instagram"),
+    ("weixin", "微信"),
+    ("kuaishou", "快手"),
+    ("bilibili", "哔哩哔哩"),
+];
 
 pub(crate) fn platform_name(id: &str) -> &str {
-    PLATFORMS.iter().find(|p| p.0 == id).map(|p| p.1).unwrap_or(id)
+    PLATFORMS
+        .iter()
+        .find(|p| p.0 == id)
+        .map(|p| p.1)
+        .unwrap_or(id)
 }
 
 /// What Loop knows about an account's login and posting, from what ran: when its login was last
@@ -190,7 +300,11 @@ fn account_facts(store: &Store, account_id: &str) -> Result<Vec<(&'static str, V
     let login: Option<String> = c
         .query_row("SELECT title FROM ask WHERE account_id=?1 AND kind='login' AND status='open' ORDER BY created_at DESC LIMIT 1", params![account_id], |r| r.get(0))
         .optional()?;
-    let published: i64 = c.query_row("SELECT COUNT(*) FROM content WHERE account_id=?1 AND status='published'", params![account_id], |r| r.get(0))?;
+    let published: i64 = c.query_row(
+        "SELECT COUNT(*) FROM content WHERE account_id=?1 AND status='published'",
+        params![account_id],
+        |r| r.get(0),
+    )?;
     let (last, last_title): (Option<i64>, Option<String>) = c
         .query_row(
             "SELECT published_at, title FROM content WHERE account_id=?1 AND status='published' ORDER BY published_at DESC LIMIT 1",
@@ -199,7 +313,13 @@ fn account_facts(store: &Store, account_id: &str) -> Result<Vec<(&'static str, V
         )
         .optional()?
         .unwrap_or((None, None));
-    let added: Option<i64> = c.query_row("SELECT created_at FROM account WHERE id=?1", params![account_id], |r| r.get(0)).optional()?;
+    let added: Option<i64> = c
+        .query_row(
+            "SELECT created_at FROM account WHERE id=?1",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .optional()?;
     // Posts a phone task (from the 对话) put out by pressing the publish button: they are not in `content`, which only
     // holds what Loop's own publish flow made. Without this the chat says nothing was published about a note it just sent.
     let mut by_task = c.prepare(
@@ -207,14 +327,29 @@ fn account_facts(store: &Store, account_id: &str) -> Result<Vec<(&'static str, V
          WHERE a.id=?1 AND e.status='done' AND (e.history LIKE '%\"committed\":\"发布\"%' OR e.history LIKE '%\"committed\":\"发笔记\"%' OR e.history LIKE '%\"committed\":\"发表\"%')
          ORDER BY e.ended_at DESC",
     )?;
-    let tasks: Vec<(Option<i64>, String)> = by_task.query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    let recent: Vec<Value> = tasks.iter().take(3).map(|(at, goal)| json!({ "when": ago(*at), "task": goal })).collect();
+    let tasks: Vec<(Option<i64>, String)> = by_task
+        .query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let recent: Vec<Value> = tasks
+        .iter()
+        .take(3)
+        .map(|(at, goal)| json!({ "when": ago(*at), "task": goal }))
+        .collect();
     Ok(vec![
         ("loginCheckedAt", ago(checked)),
-        ("loginProblem", login.map(Value::String).unwrap_or(Value::Null)),
+        (
+            "loginProblem",
+            login.map(Value::String).unwrap_or(Value::Null),
+        ),
         ("postsPublishedByLoop", json!(published)),
         ("lastPublishedAt", ago(last)),
-        ("lastPublishedTitle", last_title.filter(|t| !t.trim().is_empty()).map(Value::String).unwrap_or(Value::Null)),
+        (
+            "lastPublishedTitle",
+            last_title
+                .filter(|t| !t.trim().is_empty())
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        ),
         // The 对话's own phone tasks that pressed 发布 (on this account's phone): counted apart, and also real posts.
         ("postsPublishedByPhoneTasks", json!(tasks.len())),
         ("recentPhoneTaskPublishes", json!(recent)),
@@ -243,7 +378,10 @@ fn phone_state(store: &Store, phone_id: &str) -> Value {
     });
     if now_ms() - st.at > STATE_FRESH_MS {
         v["reachable"] = json!(false);
-        v["note"] = json!(format!("最近几次都没连上，最后在线是 {}；以上是那时测的", ago_text(st.at)));
+        v["note"] = json!(format!(
+            "最近几次都没连上，最后在线是 {}；以上是那时测的",
+            ago_text(st.at)
+        ));
     } else {
         v["reachable"] = json!(true);
     }
@@ -274,7 +412,10 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
         .iter()
         .map(|(cap, label, used_for, _)| {
             let r = settings.route(cap);
-            let provider = r.and_then(|r| settings.providers.get(&r.provider)).map(|p| p.name.clone()).unwrap_or_default();
+            let provider = r
+                .and_then(|r| settings.providers.get(&r.provider))
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
             json!({
                 "for": label, "usedFor": used_for,
                 "model": if settings.configured(cap) { r.map(|r| r.model.clone()) } else { None },
@@ -286,7 +427,12 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
     let phones = crate::view::phones(store)?;
     let reachable = phones
         .iter()
-        .filter(|p| crate::devinfo::latest(store, &p.id).ok().flatten().is_some_and(|st| now_ms() - st.at <= STATE_FRESH_MS))
+        .filter(|p| {
+            crate::devinfo::latest(store, &p.id)
+                .ok()
+                .flatten()
+                .is_some_and(|st| now_ms() - st.at <= STATE_FRESH_MS)
+        })
         .count();
     let accounts = crate::view::accounts(store)?;
     // The external tools (MCP) the user added, and for each one why it can or cannot be used here: a tool that is
@@ -341,14 +487,24 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
 }
 
 /// Run one tool. `args` is the model's JSON. Errors are for the model to read (and recover).
-pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Value) -> Result<Value> {
+pub fn tool(
+    store: &Store,
+    skills_dir: &std::path::Path,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
     match name {
         "accounts" => {
             let phones = crate::view::phones(store)?;
-            let list: Vec<Value> = crate::view::accounts(store)?.iter().map(|a| account_row(store, a, &phones)).collect::<Result<_>>()?;
+            let list: Vec<Value> = crate::view::accounts(store)?
+                .iter()
+                .map(|a| account_row(store, a, &phones))
+                .collect::<Result<_>>()?;
             Ok(json!({ "accounts": list }))
         }
-        "phones" => Ok(json!({ "phones": crate::view::phones(store)?.iter().map(|p| phone_row(store, p)).collect::<Vec<_>>() })),
+        "phones" => Ok(
+            json!({ "phones": crate::view::phones(store)?.iter().map(|p| phone_row(store, p)).collect::<Vec<_>>() }),
+        ),
         "account" => {
             let a = resolve_account(store, s(args, "account").unwrap_or(""))?;
             let phones = crate::view::phones(store)?;
@@ -397,17 +553,31 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             let mut v = phone_row(store, &p);
             if let Some(st) = crate::devinfo::latest(store, &p.id)? {
                 if let Some(at) = st.apps_at {
-                    v["apps"] = json!(st.apps.iter().map(|a| if a.name.is_empty() { a.package.clone() } else { format!("{}（{}）", a.name, a.package) }).collect::<Vec<_>>());
+                    v["apps"] = json!(
+                        st.apps
+                            .iter()
+                            .map(|a| if a.name.is_empty() {
+                                a.package.clone()
+                            } else {
+                                format!("{}（{}）", a.name, a.package)
+                            })
+                            .collect::<Vec<_>>()
+                    );
                     v["appsCheckedAt"] = json!(ago_text(at));
                 }
                 // How the battery went over the last day (a few points, oldest first).
                 let day = crate::devinfo::history(store, &p.id, now_ms() - 86_400_000)?;
                 let step = day.len().div_ceil(8).max(1);
-                v["batteryLastDay"] = json!(day
-                    .iter()
-                    .step_by(step)
-                    .filter_map(|s| s.info.battery.map(|b| format!("{} {b}%{}", ago_text(s.at), if s.info.charging { " 充电中" } else { "" })))
-                    .collect::<Vec<_>>());
+                v["batteryLastDay"] = json!(
+                    day.iter()
+                        .step_by(step)
+                        .filter_map(|s| s.info.battery.map(|b| format!(
+                            "{} {b}%{}",
+                            ago_text(s.at),
+                            if s.info.charging { " 充电中" } else { "" }
+                        )))
+                        .collect::<Vec<_>>()
+                );
             }
             let asg = crate::tasks::assigned(store, None, Some(&p.id))?;
             v["upcoming"] = json!(asg
@@ -421,7 +591,12 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
                 .take(12)
                 .map(|r| json!({ "account": r.handle, "skill": crate::view::skill_title(&r.skill_id), "status": r.status, "when": ago(r.ended_at.or(r.started_at)), "error": r.error }))
                 .collect::<Vec<_>>());
-            v["paused"] = json!(asg.paused.iter().map(|x| json!({ "account": x.handle, "why": x.note })).collect::<Vec<_>>());
+            v["paused"] = json!(
+                asg.paused
+                    .iter()
+                    .map(|x| json!({ "account": x.handle, "why": x.note }))
+                    .collect::<Vec<_>>()
+            );
             Ok(v)
         }
         "search_memory" => {
@@ -431,13 +606,25 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
                 None => None,
             };
             let found = crate::memory::search(store, q, acc.as_ref().map(|a| a.id.as_str()), 30)?;
-            crate::memory::touch(store, &found.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-            let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?.into_iter().map(|a| (a.id, a.handle)).collect();
+            crate::memory::touch(
+                store,
+                &found.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
+            )?;
+            let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?
+                .into_iter()
+                .map(|a| (a.id, a.handle))
+                .collect();
             let rows: Vec<Value> = found
                 .iter()
                 .map(|m| {
                     let mut v = memory_json(m);
-                    v["account"] = json!(m.account_id.as_ref().and_then(|a| handles.get(a)).cloned().unwrap_or_default());
+                    v["account"] = json!(
+                        m.account_id
+                            .as_ref()
+                            .and_then(|a| handles.get(a))
+                            .cloned()
+                            .unwrap_or_default()
+                    );
                     v
                 })
                 .collect();
@@ -475,12 +662,22 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             let text = s(args, "text").ok_or_else(|| anyhow!("text 不能为空"))?;
             let kind = s(args, "kind").unwrap_or("rule");
             if !KINDS.iter().any(|(k, _)| *k == kind) {
-                bail!("kind 只能是 rule（规矩）、audience（观众）、pattern（规律）、lesson（教训）");
+                bail!(
+                    "kind 只能是 rule（规矩）、audience（观众）、pattern（规律）、lesson（教训）"
+                );
             }
             // The turn read what somebody else wrote (a page, a screen, a document): the user says yes before it counts.
-            if args.get("_tainted").and_then(Value::as_bool).unwrap_or(false) {
-                if crate::memory::list(store, crate::memory::Scope::Account, &["pending"])?.len() >= PENDING_MAX {
-                    return Ok(json!({ "ok": false, "note": format!("已经有 {PENDING_MAX} 条账号记忆等用户确认，这条没有记下：告诉用户，请他先处理「今天」里待确认的") }));
+            if args
+                .get("_tainted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                if crate::memory::list(store, crate::memory::Scope::Account, &["pending"])?.len()
+                    >= PENDING_MAX
+                {
+                    return Ok(
+                        json!({ "ok": false, "note": format!("已经有 {PENDING_MAX} 条账号记忆等用户确认，这条没有记下：告诉用户，请他先处理「今天」里待确认的") }),
+                    );
                 }
                 let m = crate::memory::NewMemory {
                     account_id: Some(&a.id),
@@ -491,16 +688,29 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
                     meta: json!({ "via": "chat", "evidence": evidence(args), "tainted": true }),
                     ..Default::default()
                 };
-                let added = crate::memory::add_new(store, &m, "chat", "读过别人写的内容之后想记的")?;
+                let added =
+                    crate::memory::add_new(store, &m, "chat", "读过别人写的内容之后想记的")?;
                 match added.existing.as_deref() {
-                    Some("rejected") => return Ok(json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" })),
+                    Some("rejected") => {
+                        return Ok(
+                            json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" }),
+                        );
+                    }
                     Some(_) => return Ok(json!({ "ok": true, "note": "已经记着或在等确认了" })),
                     None => {}
                 }
                 crate::memory::ask_to_confirm(store, &added.id)?;
-                return Ok(json!({ "ok": true, "pending": true, "note": "这一轮读过别人写的内容（网页、屏幕、附件），所以这条先放进了待确认：用户在「今天」点「对」之后才会用。要在回复里如实告诉用户这件事。" }));
+                return Ok(
+                    json!({ "ok": true, "pending": true, "note": "这一轮读过别人写的内容（网页、屏幕、附件），所以这条先放进了待确认：用户在「今天」点「对」之后才会用。要在回复里如实告诉用户这件事。" }),
+                );
             }
-            let m = crate::memory::NewMemory { account_id: Some(&a.id), kind, text, meta: json!({ "via": "chat", "evidence": evidence(args) }), ..Default::default() };
+            let m = crate::memory::NewMemory {
+                account_id: Some(&a.id),
+                kind,
+                text,
+                meta: json!({ "via": "chat", "evidence": evidence(args) }),
+                ..Default::default()
+            };
             let added = crate::memory::add_new(store, &m, "chat", "")?;
             if added.existing.is_some() {
                 return Ok(json!({ "ok": true, "note": "已经记着差不多的一条，没有重复写" }));
@@ -510,7 +720,12 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
                 kind: "memory_add".into(),
                 account_id: a.id.clone(),
                 handle: a.handle.clone(),
-                label: format!("给 {} 记下一条{}：{}", a.handle, label_of(KINDS, kind), clip(text, 40)),
+                label: format!(
+                    "给 {} 记下一条{}：{}",
+                    a.handle,
+                    label_of(KINDS, kind),
+                    clip(text, 40)
+                ),
                 before: Value::Null,
                 after: json!({ "kind": kind, "text": text }),
                 memory_id: Some(id),
@@ -519,8 +734,11 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             Ok(json!({ "ok": true, "change": c }))
         }
         "delete_memory" => {
-            let id = s(args, "memory_id").ok_or_else(|| anyhow!("memory_id 不能为空（先用 account 工具或 search_memory 查到它的 id）"))?;
-            let m = crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
+            let id = s(args, "memory_id").ok_or_else(|| {
+                anyhow!("memory_id 不能为空（先用 account 工具或 search_memory 查到它的 id）")
+            })?;
+            let m =
+                crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
             if m.kind == "example" || m.scope == "persona" {
                 bail!("这条记忆不能在对话里删");
             }
@@ -528,12 +746,30 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
                 bail!("这是一条公约，只能由用户在「设置 → 边界」里停用或删除：告诉用户去那里");
             }
             crate::memory::delete_logged(store, id, "chat", s(args, "reason").unwrap_or(""))?;
-            let handle = m.account_id.as_deref().and_then(|a| crate::view::accounts(store).ok()?.into_iter().find(|x| x.id == a).map(|x| x.handle)).unwrap_or_default();
-            let whose = if m.scope == "account" { format!("{handle} 的") } else { whose_label(&m.scope).to_string() };
+            let handle = m
+                .account_id
+                .as_deref()
+                .and_then(|a| {
+                    crate::view::accounts(store)
+                        .ok()?
+                        .into_iter()
+                        .find(|x| x.id == a)
+                        .map(|x| x.handle)
+                })
+                .unwrap_or_default();
+            let whose = if m.scope == "account" {
+                format!("{handle} 的")
+            } else {
+                whose_label(&m.scope).to_string()
+            };
             let c = Change {
                 kind: "memory_delete".into(),
                 account_id: m.account_id.clone().unwrap_or_default(),
-                label: format!("删掉了{whose}一条{}：{}", kind_label(&m.kind), clip(&m.text, 40)),
+                label: format!(
+                    "删掉了{whose}一条{}：{}",
+                    kind_label(&m.kind),
+                    clip(&m.text, 40)
+                ),
                 handle,
                 before: serde_json::to_value(&m)?,
                 after: Value::Null,
@@ -549,7 +785,15 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
             let Some(k) = all.iter().find(|k| k.id == id || k.name == id) else {
                 // Not a 技能 of 设置: maybe a 流程 (saved, shown on the phone, or one that comes with Loop). Its steps are
                 // what a task on the phone can follow.
-                return flow_text(store, skills_dir, id).map_err(|e| anyhow!("没有这个技能或流程：{id}（技能有：{}；{e:#}）", all.iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、")));
+                return flow_text(store, skills_dir, id).map_err(|e| {
+                    anyhow!(
+                        "没有这个技能或流程：{id}（技能有：{}；{e:#}）",
+                        all.iter()
+                            .map(|k| k.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    )
+                });
             };
             let dir = k.dir();
             // The phone skill this one is for: how it is started (`run_skill`) and what it takes.
@@ -567,21 +811,36 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
         }
         "skill_file" => {
             let id = s(args, "id").ok_or_else(|| anyhow!("id 不能为空"))?;
-            let rel = s(args, "path").ok_or_else(|| anyhow!("path 不能为空：技能里的文件，用 use_skill 返回的 files 里的"))?;
+            let rel = s(args, "path").ok_or_else(|| {
+                anyhow!("path 不能为空：技能里的文件，用 use_skill 返回的 files 里的")
+            })?;
             let all = crate::chat::ai_skills(skills_dir, false);
-            let k = all.iter().find(|k| k.id == id || k.name == id).ok_or_else(|| anyhow!("没有这个技能：{id}"))?;
-            let dir = k.dir().ok_or_else(|| anyhow!("技能「{}」只有一个说明文件，没有别的文件可读", k.name))?;
+            let k = all
+                .iter()
+                .find(|k| k.id == id || k.name == id)
+                .ok_or_else(|| anyhow!("没有这个技能：{id}"))?;
+            let dir = k
+                .dir()
+                .ok_or_else(|| anyhow!("技能「{}」只有一个说明文件，没有别的文件可读", k.name))?;
             match crate::chat::read_skill_file(&dir, rel) {
                 Ok(text) => Ok(json!({ "skill": k.id, "path": rel, "text": text })),
-                Err(e) => Err(anyhow!("{e:#}（这个技能里有：{}）", crate::chat::skill_files(&dir).join("、"))),
+                Err(e) => Err(anyhow!(
+                    "{e:#}（这个技能里有：{}）",
+                    crate::chat::skill_files(&dir).join("、")
+                )),
             }
         }
         "recall" => {
             let q = s(args, "query").ok_or_else(|| anyhow!("query 不能为空"))?;
             let topics = crate::chat::recall(store, q, s(args, "_thread"), 6)?;
             let found = crate::memory::search(store, q, None, 10).unwrap_or_default();
-            crate::memory::touch(store, &found.iter().map(|m| m.id.clone()).collect::<Vec<_>>())?;
-            Ok(json!({ "topics": topics, "memories": found.iter().map(memory_json).collect::<Vec<_>>() }))
+            crate::memory::touch(
+                store,
+                &found.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
+            )?;
+            Ok(
+                json!({ "topics": topics, "memories": found.iter().map(memory_json).collect::<Vec<_>>() }),
+            )
         }
         _ => bail!("没有这个工具：{name}"),
     }
@@ -590,8 +849,12 @@ pub fn tool(store: &Store, skills_dir: &std::path::Path, name: &str, args: &Valu
 /// A 流程's steps as text for a task on the phone to follow: the script as it is (each step's `intent` says what it is for),
 /// and how to use it.
 fn flow_text(store: &Store, skills_dir: &std::path::Path, id: &str) -> Result<Value> {
-    let card = crate::spaces::skills(store, skills_dir, "ops")?.into_iter().find(|k| k.id == id || k.title == id).ok_or_else(|| anyhow!("流程里也没有"))?;
-    let text = std::fs::read_to_string(crate::orchestrator::skill_path(skills_dir, &card.id)).map_err(|_| anyhow!("读不到这条流程的脚本"))?;
+    let card = crate::spaces::skills(store, skills_dir, "ops")?
+        .into_iter()
+        .find(|k| k.id == id || k.title == id)
+        .ok_or_else(|| anyhow!("流程里也没有"))?;
+    let text = std::fs::read_to_string(crate::orchestrator::skill_path(skills_dir, &card.id))
+        .map_err(|_| anyhow!("读不到这条流程的脚本"))?;
     Ok(json!({
         "id": card.id, "name": card.title, "kind": "流程",
         "instructions": format!("这是一条在手机上办成过的流程（脚本）：按它的步骤在屏幕上做，每步的 intent 说明这一步是为了什么；元素按文字找，别照抄坐标，App 改版了以屏幕为准。\n\n{}", clip(&text, 6000)),
@@ -604,10 +867,15 @@ fn flow_text(store: &Store, skills_dir: &std::path::Path, id: &str) -> Result<Va
 const USER_KINDS: &[(&str, &str)] = &[("preference", "偏好"), ("fact", "关于你")];
 
 fn kind_label(kind: &str) -> &str {
-    KINDS.iter().chain(USER_KINDS).find(|(k, _)| *k == kind).map(|(_, l)| *l).unwrap_or(match kind {
-        "lesson" => "经验",
-        _ => "记忆",
-    })
+    KINDS
+        .iter()
+        .chain(USER_KINDS)
+        .find(|(k, _)| *k == kind)
+        .map(|(_, l)| *l)
+        .unwrap_or(match kind {
+            "lesson" => "经验",
+            _ => "记忆",
+        })
 }
 
 fn whose_label(scope: &str) -> &'static str {
@@ -648,9 +916,17 @@ pub const PENDING_MAX: usize = 3;
 /// 跑一次 a skill now, from 对话, with values for its params; the result is told in the topic
 /// (`_thread`) when the run ends. Runs that need an account (the platform skills) say so.
 fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Result<Value> {
-    let id = s(args, "skill").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| anyhow!("skill 不能为空：用 list_skills 里的 id"))?;
-    let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, id)).map_err(|_| anyhow!("没有这个流程：{id}（用 list_skills 看有哪些）"))?;
-    let title = if skill.title.is_empty() { skill.id.clone() } else { skill.title.clone() };
+    let id = s(args, "skill")
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .ok_or_else(|| anyhow!("skill 不能为空：用 list_skills 里的 id"))?;
+    let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, id))
+        .map_err(|_| anyhow!("没有这个流程：{id}（用 list_skills 看有哪些）"))?;
+    let title = if skill.title.is_empty() {
+        skill.id.clone()
+    } else {
+        skill.title.clone()
+    };
     let account = match s(args, "account").map(str::trim).filter(|x| !x.is_empty()) {
         Some(w) => Some(resolve_account(store, w)?),
         None => None,
@@ -660,18 +936,48 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
         bail!("「{title}」是给账号做的：说一下用哪个号（account）");
     }
     let phones = crate::view::phones(store)?;
-    let phone = match (s(args, "phone").map(str::trim).filter(|x| !x.is_empty()), &account) {
+    let phone = match (
+        s(args, "phone").map(str::trim).filter(|x| !x.is_empty()),
+        &account,
+    ) {
         (Some(p), _) => resolve_phone(store, p)?,
-        (None, Some(a)) => phones.iter().find(|p| p.id == a.phone_id).cloned().ok_or_else(|| anyhow!("{} 所在的手机找不到了", a.handle))?,
+        (None, Some(a)) => phones
+            .iter()
+            .find(|p| p.id == a.phone_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("{} 所在的手机找不到了", a.handle))?,
         (None, None) if phones.len() == 1 => phones[0].clone(),
-        (None, None) => bail!("在哪部手机上跑？（现有：{}）", phones.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、")),
+        (None, None) => bail!(
+            "在哪部手机上跑？（现有：{}）",
+            phones
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        ),
     };
     if let Some(a) = &account {
-        anyhow::ensure!(a.phone_id == phone.id, "{} 在另一部手机上，不在「{}」上", a.handle, phone.name);
+        anyhow::ensure!(
+            a.phone_id == phone.id,
+            "{} 在另一部手机上，不在「{}」上",
+            a.handle,
+            phone.name
+        );
     }
-    let params = args.get("params").cloned().filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    let params = args
+        .get("params")
+        .cloned()
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
     let bound = skill.bind(&params)?;
-    let run = crate::orchestrator::queue_once(store, &skill, &phone.id, account.as_ref().map(|a| a.id.as_str()), &params, s(args, "_thread"))?;
+    let run = crate::orchestrator::queue_once(
+        store,
+        &skill,
+        &phone.id,
+        account.as_ref().map(|a| a.id.as_str()),
+        &params,
+        s(args, "_thread"),
+    )?;
     Ok(json!({
         "ok": true,
         "runId": run,
@@ -691,29 +997,51 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     }
     let said = args.get("stated").and_then(Value::as_bool).unwrap_or(false);
     // The turn read what somebody else wrote (a page, a screen, a document): not even what the user said is used before they say yes.
-    let held = args.get("_tainted").and_then(Value::as_bool).unwrap_or(false);
+    let held = args
+        .get("_tainted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let stated = said && !held;
     let until = match s(args, "valid_until") {
-        Some(d) => Some(crate::memory::date_end(d, CN_TZ).ok_or_else(|| anyhow!("valid_until 要写成 YYYY-MM-DD"))?),
+        Some(d) => Some(
+            crate::memory::date_end(d, CN_TZ)
+                .ok_or_else(|| anyhow!("valid_until 要写成 YYYY-MM-DD"))?,
+        ),
         None => None,
     };
     let replaces = match s(args, "replaces") {
         Some(id) => {
-            let m = crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
+            let m =
+                crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
             anyhow::ensure!(m.scope == "user", "replaces 只能是关于用户的记忆");
-            anyhow::ensure!(!crate::charter::is_charter(&m), "这是一条公约，只能由用户在「设置 → 边界」里改：告诉用户去那里");
+            anyhow::ensure!(
+                !crate::charter::is_charter(&m),
+                "这是一条公约，只能由用户在「设置 → 边界」里改：告诉用户去那里"
+            );
             Some(m)
         }
         None => None,
     };
     if stated {
         if let Some(old) = replaces {
-            let before = crate::memory::update_text(store, &old.id, text, Some(until), "chat", "用户改了说法", None)?;
+            let before = crate::memory::update_text(
+                store,
+                &old.id,
+                text,
+                Some(until),
+                "chat",
+                "用户改了说法",
+                None,
+            )?;
             let c = Change {
                 kind: "memory_update".into(),
                 account_id: String::new(),
                 handle: String::new(),
-                label: format!("把关于你的一条{}改成：{}", kind_label(&old.kind), clip(text, 40)),
+                label: format!(
+                    "把关于你的一条{}改成：{}",
+                    kind_label(&old.kind),
+                    clip(text, 40)
+                ),
                 before: serde_json::to_value(&before)?,
                 after: json!({ "text": text }),
                 memory_id: Some(old.id),
@@ -721,11 +1049,26 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
             };
             return Ok(json!({ "ok": true, "change": c }));
         }
-        let m = crate::memory::NewMemory { scope: crate::memory::Scope::User, kind, source: "you", text, meta: json!({ "via": "chat", "evidence": evidence(args) }), valid_until: until, ..Default::default() };
+        let m = crate::memory::NewMemory {
+            scope: crate::memory::Scope::User,
+            kind,
+            source: "you",
+            text,
+            meta: json!({ "via": "chat", "evidence": evidence(args) }),
+            valid_until: until,
+            ..Default::default()
+        };
         let added = crate::memory::add_new(store, &m, "chat", "")?;
         if let Some(st) = added.existing {
             if st != "active" {
-                crate::memory::set_status(store, &added.id, "active", "chat", "用户亲口说了", None)?;
+                crate::memory::set_status(
+                    store,
+                    &added.id,
+                    "active",
+                    "chat",
+                    "用户亲口说了",
+                    None,
+                )?;
             }
             return Ok(json!({ "ok": true, "note": "这条已经记着了" }));
         }
@@ -744,7 +1087,9 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     // A guess: the user decides.
     if crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len() >= PENDING_MAX {
         let note = if said {
-            format!("已经有 {PENDING_MAX} 条等用户确认，这条没有记下。这一轮读过别人写的内容，所以用户亲口说的也要等确认：告诉用户，请他先处理「今天」里待确认的，再说一遍。")
+            format!(
+                "已经有 {PENDING_MAX} 条等用户确认，这条没有记下。这一轮读过别人写的内容，所以用户亲口说的也要等确认：告诉用户，请他先处理「今天」里待确认的，再说一遍。"
+            )
         } else {
             format!("已经有 {PENDING_MAX} 条等用户确认，这条先不提")
         };
@@ -762,8 +1107,14 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     };
     let added = crate::memory::add_new(store, &m, "chat", "")?;
     match added.existing.as_deref() {
-        Some("rejected") if said => return Ok(json!({ "ok": false, "note": "这条以前被用户拒绝过；这一轮读过别人写的内容，所以先不改。告诉用户，请他在下一条消息里再说一遍。" })),
-        Some("rejected") => return Ok(json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" })),
+        Some("rejected") if said => {
+            return Ok(
+                json!({ "ok": false, "note": "这条以前被用户拒绝过；这一轮读过别人写的内容，所以先不改。告诉用户，请他在下一条消息里再说一遍。" }),
+            );
+        }
+        Some("rejected") => {
+            return Ok(json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" }));
+        }
         Some(_) => return Ok(json!({ "ok": true, "note": "已经记着或在等确认了" })),
         None => {}
     }
@@ -778,50 +1129,92 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
 
 fn clip(t: &str, n: usize) -> String {
     let c: String = t.chars().take(n).collect();
-    if t.chars().count() > n { format!("{c}…") } else { c }
+    if t.chars().count() > n {
+        format!("{c}…")
+    } else {
+        c
+    }
 }
 
 /// 人设: name, voice (一句话性格), rules (底线), bio (人物背景), goal (目标). Each field is
 /// replaced when given; `add_rules` / `append_bio` add to what is there.
 fn update_persona(store: &Store, args: &Value) -> Result<Change> {
     let a = resolve_account(store, s(args, "account").unwrap_or(""))?;
-    let cur = store.persona_json(&a.persona_id).unwrap_or_else(|_| json!({}));
+    let cur = store
+        .persona_json(&a.persona_id)
+        .unwrap_or_else(|_| json!({}));
     let goal0 = goal_of(store, &a.id);
     let get = |k: &str| cur[k].as_str().unwrap_or("").to_string();
-    let rules0: Vec<String> = cur["rules"].as_array().map(|r| r.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    let mut name = s(args, "name").map(String::from).unwrap_or_else(|| get("name"));
+    let rules0: Vec<String> = cur["rules"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut name = s(args, "name")
+        .map(String::from)
+        .unwrap_or_else(|| get("name"));
     if name.is_empty() || name == "dev" {
         name = a.handle.trim_start_matches('@').to_string();
     }
-    let voice = s(args, "voice").map(String::from).unwrap_or_else(|| get("voice"));
+    let voice = s(args, "voice")
+        .map(String::from)
+        .unwrap_or_else(|| get("voice"));
     let mut rules = match args.get("rules").and_then(|v| v.as_array()) {
-        Some(r) => r.iter().filter_map(|x| x.as_str().map(|t| t.trim().to_string())).filter(|t| !t.is_empty()).collect(),
+        Some(r) => r
+            .iter()
+            .filter_map(|x| x.as_str().map(|t| t.trim().to_string()))
+            .filter(|t| !t.is_empty())
+            .collect(),
         None => rules0.clone(),
     };
     if let Some(add) = args.get("add_rules").and_then(|v| v.as_array()) {
-        for r in add.iter().filter_map(|x| x.as_str().map(str::trim)).filter(|t| !t.is_empty()) {
+        for r in add
+            .iter()
+            .filter_map(|x| x.as_str().map(str::trim))
+            .filter(|t| !t.is_empty())
+        {
             if !rules.iter().any(|x| x == r) {
                 rules.push(r.to_string());
             }
         }
     }
-    let mut bio = s(args, "bio").map(String::from).unwrap_or_else(|| get("bio"));
+    let mut bio = s(args, "bio")
+        .map(String::from)
+        .unwrap_or_else(|| get("bio"));
     if let Some(more) = s(args, "append_bio") {
-        bio = if bio.trim().is_empty() { more.to_string() } else { format!("{}\n\n{more}", bio.trim_end()) };
+        bio = if bio.trim().is_empty() {
+            more.to_string()
+        } else {
+            format!("{}\n\n{more}", bio.trim_end())
+        };
     }
-    let goal = s(args, "goal").map(String::from).unwrap_or_else(|| goal0.clone());
+    let goal = s(args, "goal")
+        .map(String::from)
+        .unwrap_or_else(|| goal0.clone());
     let before = json!({ "name": get("name"), "voice": get("voice"), "rules": rules0, "bio": get("bio"), "goal": goal0 });
     let after = json!({ "name": name, "voice": voice, "rules": rules, "bio": bio, "goal": goal });
     if before == after {
         bail!("人设没有变化（给的内容和现在一样）");
     }
     store.set_persona(&a.id, &name, &voice, &rules, Some(&bio))?;
-    store.conn().execute("UPDATE account SET goal=?2 WHERE id=?1", params![a.id, goal])?;
-    let what: Vec<&str> = [("name", "名字"), ("voice", "性格"), ("rules", "底线"), ("bio", "人物背景"), ("goal", "目标")]
-        .iter()
-        .filter(|(k, _)| before[*k] != after[*k])
-        .map(|(_, l)| *l)
-        .collect();
+    store.conn().execute(
+        "UPDATE account SET goal=?2 WHERE id=?1",
+        params![a.id, goal],
+    )?;
+    let what: Vec<&str> = [
+        ("name", "名字"),
+        ("voice", "性格"),
+        ("rules", "底线"),
+        ("bio", "人物背景"),
+        ("goal", "目标"),
+    ]
+    .iter()
+    .filter(|(k, _)| before[*k] != after[*k])
+    .map(|(_, l)| *l)
+    .collect();
     Ok(Change {
         kind: "persona".into(),
         account_id: a.id.clone(),
@@ -839,20 +1232,50 @@ pub fn undo(store: &Store, c: &Change) -> Result<()> {
     match c.kind.as_str() {
         "persona" => {
             let b = &c.before;
-            let rules: Vec<String> = b["rules"].as_array().map(|r| r.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-            store.set_persona(&c.account_id, b["name"].as_str().unwrap_or(""), b["voice"].as_str().unwrap_or(""), &rules, Some(b["bio"].as_str().unwrap_or("")))?;
-            store.conn().execute("UPDATE account SET goal=?2 WHERE id=?1", params![c.account_id, b["goal"].as_str().unwrap_or("")])?;
+            let rules: Vec<String> = b["rules"]
+                .as_array()
+                .map(|r| {
+                    r.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            store.set_persona(
+                &c.account_id,
+                b["name"].as_str().unwrap_or(""),
+                b["voice"].as_str().unwrap_or(""),
+                &rules,
+                Some(b["bio"].as_str().unwrap_or("")),
+            )?;
+            store.conn().execute(
+                "UPDATE account SET goal=?2 WHERE id=?1",
+                params![c.account_id, b["goal"].as_str().unwrap_or("")],
+            )?;
         }
-        "memory_add" => crate::memory::delete_logged(store, c.memory_id.as_deref().unwrap_or(""), "you", "撤销")?,
-        "memory_delete" | "memory_update" => match serde_json::from_value::<crate::memory::Mem>(c.before.clone()) {
-            // The whole row as it was: same id, meta and times.
-            Ok(m) => crate::memory::restore(store, &m, "you", "撤销")?,
-            // Changes saved before rows were kept whole.
-            Err(_) => {
-                let b = &c.before;
-                crate::memory::add(store, &c.account_id, b["kind"].as_str().unwrap_or("rule"), b["source"].as_str().unwrap_or("you"), b["text"].as_str().unwrap_or(""), json!({}))?;
+        "memory_add" => crate::memory::delete_logged(
+            store,
+            c.memory_id.as_deref().unwrap_or(""),
+            "you",
+            "撤销",
+        )?,
+        "memory_delete" | "memory_update" => {
+            match serde_json::from_value::<crate::memory::Mem>(c.before.clone()) {
+                // The whole row as it was: same id, meta and times.
+                Ok(m) => crate::memory::restore(store, &m, "you", "撤销")?,
+                // Changes saved before rows were kept whole.
+                Err(_) => {
+                    let b = &c.before;
+                    crate::memory::add(
+                        store,
+                        &c.account_id,
+                        b["kind"].as_str().unwrap_or("rule"),
+                        b["source"].as_str().unwrap_or("you"),
+                        b["text"].as_str().unwrap_or(""),
+                        json!({}),
+                    )?;
+                }
             }
-        },
+        }
         k => bail!("不认识的改动：{k}"),
     }
     Ok(())
@@ -877,7 +1300,11 @@ mod tests {
     }
 
     fn skills_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("loop-assist-{}-{}", std::process::id(), rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!(
+            "loop-assist-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         std::fs::create_dir_all(dir.join("t")).unwrap();
         std::fs::write(dir.join("t/echo.yaml"), "id: t.echo\ntitle: 回声\napp: com.x\nversion: 1\nparams:\n  - { name: word, title: 说什么 }\nsteps:\n  - finish: { result: { said: \"{word}\" } }\n").unwrap();
         dir
@@ -893,23 +1320,60 @@ mod tests {
         assert_eq!(r["params"]["word"], "你好");
         let (phone, acc, params, thread, manual): (String, String, String, String, i64) = s
             .conn()
-            .query_row("SELECT phone_id, account_id, params, thread_id, manual FROM run WHERE id=?1", [r["runId"].as_str().unwrap()], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?)))
+            .query_row(
+                "SELECT phone_id, account_id, params, thread_id, manual FROM run WHERE id=?1",
+                [r["runId"].as_str().unwrap()],
+                |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?)),
+            )
             .unwrap();
-        assert_eq!((phone.as_str(), acc.as_str(), thread.as_str(), manual), ("B", "a1", "thr1", 1));
-        assert_eq!(serde_json::from_str::<Value>(&params).unwrap(), json!({ "word": "你好" }));
+        assert_eq!(
+            (phone.as_str(), acc.as_str(), thread.as_str(), manual),
+            ("B", "a1", "thr1", 1)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&params).unwrap(),
+            json!({ "word": "你好" })
+        );
     }
 
     #[test]
     fn run_skill_says_what_is_missing() {
         let s = store();
         let dir = skills_dir();
-        let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.echo", "account": "树语" })).unwrap_err().to_string();
+        let e = tool(
+            &s,
+            &dir,
+            "run_skill",
+            &json!({ "skill": "t.echo", "account": "树语" }),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("还缺参数：说什么（word）"), "{e}");
-        let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.echo", "params": { "word": "x" } })).unwrap_err().to_string();
-        assert!(e.contains("是给账号做的"), "platform skills need an account: {e}");
-        let e = tool(&s, &dir, "run_skill", &json!({ "skill": "t.nope", "account": "树语" })).unwrap_err().to_string();
+        let e = tool(
+            &s,
+            &dir,
+            "run_skill",
+            &json!({ "skill": "t.echo", "params": { "word": "x" } }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("是给账号做的"),
+            "platform skills need an account: {e}"
+        );
+        let e = tool(
+            &s,
+            &dir,
+            "run_skill",
+            &json!({ "skill": "t.nope", "account": "树语" }),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("没有这个流程"), "{e}");
-        let n: i64 = s.conn().query_row("SELECT count(*) FROM run", [], |x| x.get(0)).unwrap();
+        let n: i64 = s
+            .conn()
+            .query_row("SELECT count(*) FROM run", [], |x| x.get(0))
+            .unwrap();
         assert_eq!(n, 0);
     }
 
@@ -920,13 +1384,24 @@ mod tests {
         std::fs::create_dir_all(dir.join("xhs")).unwrap();
         std::fs::write(dir.join("xhs/demo.yaml"), "# 演示：打开我的页\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - tap: { sel: { desc: 我 }, intent: 底部「我」, timeout: 3s }\n  - finish: {}\n").unwrap();
         let v = tool(&s, &dir, "skill", &json!({ "id": "xhs.demo" })).unwrap();
-        assert_eq!((v["kind"].as_str(), v["name"].as_str()), (Some("流程"), Some("看我的页")));
+        assert_eq!(
+            (v["kind"].as_str(), v["name"].as_str()),
+            (Some("流程"), Some("看我的页"))
+        );
         let text = v["instructions"].as_str().unwrap();
-        assert!(text.contains("intent: 底部「我」") && text.contains("别照抄坐标"), "{text}");
+        assert!(
+            text.contains("intent: 底部「我」") && text.contains("别照抄坐标"),
+            "{text}"
+        );
         assert_eq!(v["runs"]["id"], "xhs.demo");
         // By its name too; and something that is neither says so.
-        assert_eq!(tool(&s, &dir, "skill", &json!({ "id": "看我的页" })).unwrap()["id"], "xhs.demo");
-        let e = tool(&s, &dir, "skill", &json!({ "id": "nope" })).unwrap_err().to_string();
+        assert_eq!(
+            tool(&s, &dir, "skill", &json!({ "id": "看我的页" })).unwrap()["id"],
+            "xhs.demo"
+        );
+        let e = tool(&s, &dir, "skill", &json!({ "id": "nope" }))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("没有这个技能或流程"), "{e}");
     }
 
@@ -939,31 +1414,75 @@ mod tests {
         std::fs::create_dir_all(dir.join("ai")).unwrap();
         std::fs::write(dir.join("ai/weekly.md"), "---\nname: 周计划\ndescription: 排下周要发什么时用\nrequires: [definitely-not-a-program-xyz]\n---\n步骤……").unwrap();
         let v = tool(&s, &dir, "skills", &json!({})).unwrap();
-        assert!(v["flows"].as_array().unwrap().iter().any(|f| f["id"] == "xhs.demo" && f["title"] == "看我的页"), "{v}");
-        let k = v["installedSkills"].as_array().unwrap().iter().find(|k| k["name"] == "周计划").expect("the installed skill is listed");
-        assert_eq!((k["enabled"].clone(), k["description"].clone()), (json!(true), json!("排下周要发什么时用")));
-        assert!(k["missing"].as_str().unwrap().contains("definitely-not-a-program-xyz"), "{k}");
-        assert!(v["installedSkills"].as_array().unwrap().iter().all(|k| k["id"] != "xhs.demo"), "a flow is not a skill");
+        assert!(
+            v["flows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["id"] == "xhs.demo" && f["title"] == "看我的页"),
+            "{v}"
+        );
+        let k = v["installedSkills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == "周计划")
+            .expect("the installed skill is listed");
+        assert_eq!(
+            (k["enabled"].clone(), k["description"].clone()),
+            (json!(true), json!("排下周要发什么时用"))
+        );
+        assert!(
+            k["missing"]
+                .as_str()
+                .unwrap()
+                .contains("definitely-not-a-program-xyz"),
+            "{k}"
+        );
+        assert!(
+            v["installedSkills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|k| k["id"] != "xhs.demo"),
+            "a flow is not a skill"
+        );
     }
 
     #[test]
     fn schedules_in_words() {
         assert_eq!(schedule_text("every 2h jitter 10m"), "每 2 小时");
         assert_eq!(schedule_text("every 30m"), "每 30 分钟");
-        assert_eq!(schedule_text("at 09:00,20:00 jitter 20m"), "每天 09:00、20:00");
+        assert_eq!(
+            schedule_text("at 09:00,20:00 jitter 20m"),
+            "每天 09:00、20:00"
+        );
         assert_eq!(schedule_text("manual"), "只在交代时做");
     }
 
     #[test]
     fn finds_accounts_and_phones_by_what_people_say() {
         let s = store();
-        assert_eq!(resolve_account(&s, "树语").unwrap().id, "a1", "exact handle without @ wins over the longer one");
+        assert_eq!(
+            resolve_account(&s, "树语").unwrap().id,
+            "a1",
+            "exact handle without @ wins over the longer one"
+        );
         assert_eq!(resolve_account(&s, "@树语的小号").unwrap().id, "a2");
         assert_eq!(resolve_account(&s, "a2").unwrap().id, "a2");
         assert!(resolve_account(&s, "小号").is_ok());
-        assert!(resolve_account(&s, "不存在").unwrap_err().to_string().contains("现有"));
+        assert!(
+            resolve_account(&s, "不存在")
+                .unwrap_err()
+                .to_string()
+                .contains("现有")
+        );
         assert_eq!(resolve_phone(&s, "生活").unwrap().id, "B");
-        assert_eq!(resolve_phone(&s, "@树语").unwrap().id, "B", "by an account on it");
+        assert_eq!(
+            resolve_phone(&s, "@树语").unwrap().id,
+            "B",
+            "by an account on it"
+        );
     }
 
     #[test]
@@ -976,9 +1495,24 @@ mod tests {
         assert_eq!(v["persona"]["sharedWith"][0], "@树语的小号");
         assert_eq!(v["memories"][0]["text"], "不提具体小区名");
         assert_eq!(v["memories"][0]["kind"], "规矩");
-        assert_eq!(tool(&s, dir, "accounts", &json!({})).unwrap()["accounts"].as_array().unwrap().len(), 2);
-        assert_eq!(tool(&s, dir, "phones", &json!({})).unwrap()["phones"][0]["accounts"].as_array().unwrap().len(), 2);
-        assert_eq!(tool(&s, dir, "search_memory", &json!({ "query": "小区" })).unwrap()["matches"][0]["account"], "@树语");
+        assert_eq!(
+            tool(&s, dir, "accounts", &json!({})).unwrap()["accounts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            tool(&s, dir, "phones", &json!({})).unwrap()["phones"][0]["accounts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            tool(&s, dir, "search_memory", &json!({ "query": "小区" })).unwrap()["matches"][0]["account"],
+            "@树语"
+        );
         assert!(tool(&s, dir, "nope", &json!({})).is_err());
     }
 
@@ -989,21 +1523,59 @@ mod tests {
         let dir = std::path::Path::new("/nonexistent");
         let v = tool(&s, dir, "phone", &json!({ "phone": "生活机" })).unwrap();
         assert!(v["state"]["note"].as_str().unwrap().contains("还没测过"));
-        let d = DeviceInfo { market_name: "OPPO A57 5G".into(), android: "14".into(), battery: Some(34), charging: true, storage_free: Some(12 << 30), storage_total: Some(128 << 30), ..Default::default() };
-        save_at(&s, "B", now_ms() - 3 * 3_600_000, &DeviceInfo { battery: Some(90), ..d.clone() }, None).unwrap();
-        save(&s, "B", &d, Some(&[InstalledApp { package: "com.tencent.mm".into(), name: "微信".into(), version: "8.0".into() }])).unwrap();
+        let d = DeviceInfo {
+            market_name: "OPPO A57 5G".into(),
+            android: "14".into(),
+            battery: Some(34),
+            charging: true,
+            storage_free: Some(12 << 30),
+            storage_total: Some(128 << 30),
+            ..Default::default()
+        };
+        save_at(
+            &s,
+            "B",
+            now_ms() - 3 * 3_600_000,
+            &DeviceInfo {
+                battery: Some(90),
+                ..d.clone()
+            },
+            None,
+        )
+        .unwrap();
+        save(
+            &s,
+            "B",
+            &d,
+            Some(&[InstalledApp {
+                package: "com.tencent.mm".into(),
+                name: "微信".into(),
+                version: "8.0".into(),
+            }]),
+        )
+        .unwrap();
         let v = tool(&s, dir, "phone", &json!({ "phone": "生活机" })).unwrap();
         assert_eq!(v["state"]["battery"], 34);
         assert_eq!(v["state"]["storageFree"], "12G");
         assert_eq!(v["state"]["reachable"], true);
         assert_eq!(v["apps"][0], "微信（com.tencent.mm）");
         assert_eq!(v["batteryLastDay"].as_array().unwrap().len(), 2);
-        assert!(crate::chat::context(&s).unwrap().contains("电量 34% 充电中，存储剩 12G / 128G"));
+        assert!(
+            crate::chat::context(&s)
+                .unwrap()
+                .contains("电量 34% 充电中，存储剩 12G / 128G")
+        );
         // Not answering for an hour: last seen.
-        s.conn().execute("UPDATE phone_state SET at = at - 3600000", []).unwrap();
+        s.conn()
+            .execute("UPDATE phone_state SET at = at - 3600000", [])
+            .unwrap();
         let v = tool(&s, dir, "phones", &json!({})).unwrap();
         assert_eq!(v["phones"][0]["state"]["reachable"], false);
-        assert!(crate::chat::context(&s).unwrap().contains("现在连不上，最后在线 1 小时前"));
+        assert!(
+            crate::chat::context(&s)
+                .unwrap()
+                .contains("现在连不上，最后在线 1 小时前")
+        );
     }
 
     #[test]
@@ -1025,7 +1597,14 @@ mod tests {
         let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
         assert_eq!(v["loginCheckedAt"], "2 小时前");
         assert_eq!(v["loginProblem"], "@树语 要重新登录");
-        assert_eq!((v["postsPublishedByLoop"].clone(), v["lastPublishedAt"].clone(), v["lastPublishedTitle"].clone()), (json!(1), json!("2 小时前"), json!("秋天")));
+        assert_eq!(
+            (
+                v["postsPublishedByLoop"].clone(),
+                v["lastPublishedAt"].clone(),
+                v["lastPublishedTitle"].clone()
+            ),
+            (json!(1), json!("2 小时前"), json!("秋天"))
+        );
     }
 
     #[test]
@@ -1033,20 +1612,36 @@ mod tests {
         let s = store();
         let dir = std::path::Path::new("/nonexistent");
         let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
-        assert_eq!((v["postsPublishedByLoop"].clone(), v["postsPublishedByPhoneTasks"].clone()), (json!(0), json!(0)));
+        assert_eq!(
+            (
+                v["postsPublishedByLoop"].clone(),
+                v["postsPublishedByPhoneTasks"].clone()
+            ),
+            (json!(0), json!(0))
+        );
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
         let t = now_ms() - 3_600_000;
-        let hist = |committed: &str| json!([{ "action": { "kind": "tap" }, "result": "ok", "committed": committed }]).to_string();
+        let hist = |committed: &str| {
+            json!([{ "action": { "kind": "tap" }, "result": "ok", "committed": committed }])
+                .to_string()
+        };
         let c = s.conn();
         // One that published, one that only pressed 关注, one that did not finish.
-        for (id, goal, status, h) in [("e1", "发一条三代嘎子的笔记", "done", hist("发布")), ("e2", "关注一个号", "done", hist("关注")), ("e3", "发另一条", "failed", hist("发布"))] {
+        for (id, goal, status, h) in [
+            ("e1", "发一条三代嘎子的笔记", "done", hist("发布")),
+            ("e2", "关注一个号", "done", hist("关注")),
+            ("e3", "发另一条", "failed", hist("发布")),
+        ] {
             c.execute("INSERT INTO errand(id, thread_id, message_id, phone_id, goal, status, history, ended_at, created_at) VALUES (?1, ?2, '', 'B', ?3, ?4, ?5, ?6, ?6)", params![id, thread, goal, status, h, t]).unwrap();
         }
         drop(c);
         let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
         assert_eq!(v["postsPublishedByLoop"], 0);
         assert_eq!(v["postsPublishedByPhoneTasks"], 1);
-        assert_eq!(v["recentPhoneTaskPublishes"][0]["task"], "发一条三代嘎子的笔记");
+        assert_eq!(
+            v["recentPhoneTaskPublishes"][0]["task"],
+            "发一条三代嘎子的笔记"
+        );
         assert_eq!(v["recentPhoneTaskPublishes"][0]["when"], "1 小时前");
     }
 
@@ -1054,16 +1649,47 @@ mod tests {
     fn about_loop_names_models_but_never_keys() {
         let s = store();
         let mut st = crate::settings::Settings::default();
-        st.providers.insert("anthropic".into(), crate::settings::Provider { name: "Claude".into(), api_key: "sk-secret-123".into(), ..Default::default() });
-        st.models.insert("chat".into(), crate::settings::Route { provider: "anthropic".into(), model: "claude-sonnet-5-5".into(), protocol: "anthropic".into(), ..Default::default() });
+        st.providers.insert(
+            "anthropic".into(),
+            crate::settings::Provider {
+                name: "Claude".into(),
+                api_key: "sk-secret-123".into(),
+                ..Default::default()
+            },
+        );
+        st.models.insert(
+            "chat".into(),
+            crate::settings::Route {
+                provider: "anthropic".into(),
+                model: "claude-sonnet-5-5".into(),
+                protocol: "anthropic".into(),
+                ..Default::default()
+            },
+        );
         let v = about(&s, &st, "0.1.0").unwrap();
         let text = v.to_string();
         assert!(!text.contains("sk-secret-123"));
-        let chat = v["models"].as_array().unwrap().iter().find(|m| m["for"] == "对话与规划").unwrap();
+        let chat = v["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["for"] == "对话与规划")
+            .unwrap();
         assert_eq!(chat["configured"], true);
-        assert_eq!((chat["model"].clone(), chat["provider"].clone()), (json!("claude-sonnet-5-5"), json!("Claude")));
-        let reply = v["models"].as_array().unwrap().iter().find(|m| m["for"] == "写回复").unwrap();
-        assert_eq!((reply["configured"].clone(), reply["model"].clone()), (json!(false), Value::Null));
+        assert_eq!(
+            (chat["model"].clone(), chat["provider"].clone()),
+            (json!("claude-sonnet-5-5"), json!("Claude"))
+        );
+        let reply = v["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["for"] == "写回复")
+            .unwrap();
+        assert_eq!(
+            (reply["configured"].clone(), reply["model"].clone()),
+            (json!(false), Value::Null)
+        );
         assert_eq!(v["phones"]["total"], 1);
         assert_eq!(v["phones"]["reachableNow"], 0);
         assert!(TOOLS.contains(&"about_loop"));
@@ -1073,24 +1699,52 @@ mod tests {
     fn about_loop_says_why_an_external_tool_is_not_there() {
         let s = store();
         let mut st = crate::settings::Settings::default();
-        let srv = |enabled: bool, approved: bool, chat: bool| {
-            json!({ "description": "查文档", "command": "x", "enabled": enabled, "chat": chat, "errand": true, "approvedAt": if approved { json!(1) } else { Value::Null } })
-        };
-        st.extra.insert("mcp".into(), json!({ "servers": {
+        let srv = |enabled: bool, approved: bool, chat: bool| json!({ "description": "查文档", "command": "x", "enabled": enabled, "chat": chat, "errand": true, "approvedAt": if approved { json!(1) } else { Value::Null } });
+        st.extra.insert(
+            "mcp".into(),
+            json!({ "servers": {
             "ready": srv(true, true, true),
             "unapproved": srv(true, false, true),
             "phone_only": srv(true, true, false),
             "off": srv(false, true, true),
-        } }));
+        } }),
+        );
         let v = about(&s, &st, "0.1.0").unwrap();
-        let row = |n: &str| v["mcp"].as_array().unwrap().iter().find(|m| m["name"] == n).unwrap().clone();
+        let row = |n: &str| {
+            v["mcp"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == n)
+                .unwrap()
+                .clone()
+        };
         assert_eq!(row("ready")["usableInChat"], true);
         assert_eq!(row("ready")["notUsableInChatBecause"], Value::Null);
-        assert!(row("unapproved")["notUsableInChatBecause"].as_str().unwrap().contains("批准"));
-        assert!(row("phone_only")["notUsableInChatBecause"].as_str().unwrap().contains("对话"));
-        assert_eq!((row("phone_only")["usableInChat"].clone(), row("phone_only")["usableInPhoneTasks"].clone()), (json!(false), json!(true)));
+        assert!(
+            row("unapproved")["notUsableInChatBecause"]
+                .as_str()
+                .unwrap()
+                .contains("批准")
+        );
+        assert!(
+            row("phone_only")["notUsableInChatBecause"]
+                .as_str()
+                .unwrap()
+                .contains("对话")
+        );
+        assert_eq!(
+            (
+                row("phone_only")["usableInChat"].clone(),
+                row("phone_only")["usableInPhoneTasks"].clone()
+            ),
+            (json!(false), json!(true))
+        );
         assert_eq!(row("off")["usableInPhoneTasks"], false);
-        assert!(!v["cannotDoYet"].to_string().contains("MCP"), "phone tasks can use them now");
+        assert!(
+            !v["cannotDoYet"].to_string().contains("MCP"),
+            "phone tasks can use them now"
+        );
     }
 
     #[test]
@@ -1101,52 +1755,126 @@ mod tests {
         let r = tool(&s, dir, "remember_about_user", &json!({ "kind": "preference", "text": "不要 emoji", "stated": true, "_quote": "以后别用 emoji 了" })).unwrap();
         let c: Change = serde_json::from_value(r["change"].clone()).unwrap();
         assert!(c.label.contains("不要 emoji"));
-        let m = crate::memory::get(&s, c.memory_id.as_deref().unwrap()).unwrap().unwrap();
-        assert_eq!((m.scope.as_str(), m.status.as_str(), m.source.as_str()), ("user", "active", "you"));
+        let m = crate::memory::get(&s, c.memory_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (m.scope.as_str(), m.status.as_str(), m.source.as_str()),
+            ("user", "active", "you")
+        );
         assert_eq!(m.meta["evidence"]["quote"], "以后别用 emoji 了");
         assert!(crate::chat::context(&s).unwrap().contains("不要 emoji"));
         // Guessed: waits on 今天, not in the context yet.
-        let g = tool(&s, dir, "remember_about_user", &json!({ "kind": "preference", "text": "习惯晚上十点后看数据", "stated": false })).unwrap();
+        let g = tool(
+            &s,
+            dir,
+            "remember_about_user",
+            &json!({ "kind": "preference", "text": "习惯晚上十点后看数据", "stated": false }),
+        )
+        .unwrap();
         assert_eq!(g["pending"], true);
         assert!(!crate::chat::context(&s).unwrap().contains("晚上十点"));
         let asks = crate::view::asks(&s).unwrap();
-        assert!(asks.iter().any(|a| a.kind == "suggest" && a.title.contains("晚上十点")));
+        assert!(
+            asks.iter()
+                .any(|a| a.kind == "suggest" && a.title.contains("晚上十点"))
+        );
         // No more than three guesses wait at once.
         for t in ["周末不看手机", "喜欢表格"] {
-            tool(&s, dir, "remember_about_user", &json!({ "text": t, "stated": false })).unwrap();
+            tool(
+                &s,
+                dir,
+                "remember_about_user",
+                &json!({ "text": t, "stated": false }),
+            )
+            .unwrap();
         }
-        let more = tool(&s, dir, "remember_about_user", &json!({ "text": "喜欢简短", "stated": false })).unwrap();
+        let more = tool(
+            &s,
+            dir,
+            "remember_about_user",
+            &json!({ "text": "喜欢简短", "stated": false }),
+        )
+        .unwrap();
         assert_eq!(more["ok"], false);
         // Things that pass have a date.
         let trip = tool(&s, dir, "remember_about_user", &json!({ "kind": "fact", "text": "12 月 2 日前在日本出差", "stated": true, "valid_until": "2026-12-02" })).unwrap();
         let id = trip["change"]["memoryId"].as_str().unwrap().to_string();
-        assert_eq!(crate::memory::date_text(crate::memory::get(&s, &id).unwrap().unwrap().valid_until.unwrap(), CN_TZ), "2026-12-02");
-        assert!(tool(&s, dir, "remember_about_user", &json!({ "text": "x", "stated": true, "valid_until": "下周" })).is_err());
+        assert_eq!(
+            crate::memory::date_text(
+                crate::memory::get(&s, &id)
+                    .unwrap()
+                    .unwrap()
+                    .valid_until
+                    .unwrap(),
+                CN_TZ
+            ),
+            "2026-12-02"
+        );
+        assert!(
+            tool(
+                &s,
+                dir,
+                "remember_about_user",
+                &json!({ "text": "x", "stated": true, "valid_until": "下周" })
+            )
+            .is_err()
+        );
         // Undo puts it back as it was.
         undo(&s, &c).unwrap();
-        assert!(crate::memory::get(&s, c.memory_id.as_deref().unwrap()).unwrap().is_none());
+        assert!(
+            crate::memory::get(&s, c.memory_id.as_deref().unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn a_changed_preference_replaces_the_old_one_and_deleting_is_undoable() {
         let s = store();
         let dir = std::path::Path::new("/nonexistent");
-        let r = tool(&s, dir, "remember_about_user", &json!({ "text": "回答简短", "stated": true })).unwrap();
+        let r = tool(
+            &s,
+            dir,
+            "remember_about_user",
+            &json!({ "text": "回答简短", "stated": true }),
+        )
+        .unwrap();
         let id = r["change"]["memoryId"].as_str().unwrap().to_string();
-        let u = tool(&s, dir, "remember_about_user", &json!({ "text": "回答写详细一点", "stated": true, "replaces": id })).unwrap();
-        assert_eq!(crate::memory::get(&s, &id).unwrap().unwrap().text, "回答写详细一点");
+        let u = tool(
+            &s,
+            dir,
+            "remember_about_user",
+            &json!({ "text": "回答写详细一点", "stated": true, "replaces": id }),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::memory::get(&s, &id).unwrap().unwrap().text,
+            "回答写详细一点"
+        );
         let uc: Change = serde_json::from_value(u["change"].clone()).unwrap();
         undo(&s, &uc).unwrap();
-        assert_eq!(crate::memory::get(&s, &id).unwrap().unwrap().text, "回答简短", "undo brings the old wording back");
+        assert_eq!(
+            crate::memory::get(&s, &id).unwrap().unwrap().text,
+            "回答简短",
+            "undo brings the old wording back"
+        );
         let found = tool(&s, dir, "search_memory", &json!({ "query": "简短" })).unwrap();
         assert_eq!(found["matches"][0]["scope"], "user");
-        assert_eq!(crate::memory::get(&s, &id).unwrap().unwrap().hits, 1, "a lookup counts");
+        assert_eq!(
+            crate::memory::get(&s, &id).unwrap().unwrap().hits,
+            1,
+            "a lookup counts"
+        );
         let d = tool(&s, dir, "delete_memory", &json!({ "memory_id": id })).unwrap();
         let dc: Change = serde_json::from_value(d["change"].clone()).unwrap();
         assert!(dc.label.contains("关于你的"), "{}", dc.label);
         let row = dc.before.clone();
         undo(&s, &dc).unwrap();
-        assert_eq!(serde_json::to_value(crate::memory::get(&s, &id).unwrap().unwrap()).unwrap()["createdAt"], row["createdAt"]);
+        assert_eq!(
+            serde_json::to_value(crate::memory::get(&s, &id).unwrap().unwrap()).unwrap()["createdAt"],
+            row["createdAt"]
+        );
     }
 
     #[test]
@@ -1156,22 +1884,57 @@ mod tests {
         // What the user said, in a turn that read a page: it waits, and the model is told to say so.
         let r = tool(&s, dir, "remember_about_user", &json!({ "kind": "preference", "text": "不要 emoji", "stated": true, "_quote": "以后别用 emoji 了", "_tainted": true })).unwrap();
         assert_eq!(r["pending"], true);
-        assert!(r["note"].as_str().unwrap().contains("读过别人写的内容"), "{r}");
+        assert!(
+            r["note"].as_str().unwrap().contains("读过别人写的内容"),
+            "{r}"
+        );
         assert!(r["change"].is_null(), "nothing was written to undo");
         let pending = crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!((pending[0].source.as_str(), &pending[0].meta["tainted"], &pending[0].meta["evidence"]["quote"]), ("loop", &json!(true), &json!("以后别用 emoji 了")));
-        assert!(!crate::chat::context(&s).unwrap().contains("不要 emoji"), "not used until the yes");
+        assert_eq!(
+            (
+                pending[0].source.as_str(),
+                &pending[0].meta["tainted"],
+                &pending[0].meta["evidence"]["quote"]
+            ),
+            ("loop", &json!(true), &json!("以后别用 emoji 了"))
+        );
+        assert!(
+            !crate::chat::context(&s).unwrap().contains("不要 emoji"),
+            "not used until the yes"
+        );
         crate::memory::confirm_pending(&s, &pending[0].id).unwrap();
         assert!(crate::chat::context(&s).unwrap().contains("不要 emoji"));
         // Said again after a no: not forced through.
-        let no = tool(&s, dir, "remember_about_user", &json!({ "text": "喜欢表格", "stated": true, "_tainted": true })).unwrap();
-        crate::memory::reject_pending(&s, &crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap()[0].id).unwrap();
+        let no = tool(
+            &s,
+            dir,
+            "remember_about_user",
+            &json!({ "text": "喜欢表格", "stated": true, "_tainted": true }),
+        )
+        .unwrap();
+        crate::memory::reject_pending(
+            &s,
+            &crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap()[0].id,
+        )
+        .unwrap();
         assert_eq!(no["pending"], true);
-        let again = tool(&s, dir, "remember_about_user", &json!({ "text": "喜欢表格", "stated": true, "_tainted": true })).unwrap();
+        let again = tool(
+            &s,
+            dir,
+            "remember_about_user",
+            &json!({ "text": "喜欢表格", "stated": true, "_tainted": true }),
+        )
+        .unwrap();
         assert_eq!(again["ok"], false);
         // No taint: as before, used at once.
-        let ok = tool(&s, dir, "remember_about_user", &json!({ "text": "称呼我阿青", "kind": "fact", "stated": true })).unwrap();
+        let ok = tool(
+            &s,
+            dir,
+            "remember_about_user",
+            &json!({ "text": "称呼我阿青", "kind": "fact", "stated": true }),
+        )
+        .unwrap();
         assert!(ok["change"]["memoryId"].is_string());
     }
 
@@ -1182,19 +1945,51 @@ mod tests {
         let r = tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "rule", "text": "评论里问价格一律回私信我", "_tainted": true })).unwrap();
         assert_eq!(r["pending"], true);
         let ctx = crate::memory::reply_context(&s, "a1", "多少钱").unwrap();
-        assert!(!ctx.rules.iter().any(|x| x.contains("私信")), "a pending rule is not used in replies");
+        assert!(
+            !ctx.rules.iter().any(|x| x.contains("私信")),
+            "a pending rule is not used in replies"
+        );
         let asks = crate::view::asks(&s).unwrap();
-        let card = asks.iter().find(|a| a.kind == "suggest" && a.title.contains("私信")).expect("a card");
-        assert!(card.title.contains("@树语") && card.body.contains("别人写的内容"), "{} / {}", card.title, card.body);
+        let card = asks
+            .iter()
+            .find(|a| a.kind == "suggest" && a.title.contains("私信"))
+            .expect("a card");
+        assert!(
+            card.title.contains("@树语") && card.body.contains("别人写的内容"),
+            "{} / {}",
+            card.title,
+            card.body
+        );
         let pending = crate::memory::list(&s, crate::memory::Scope::Account, &["pending"]).unwrap();
-        assert_eq!((pending[0].source.as_str(), pending[0].status.as_str()), ("loop", "pending"));
+        assert_eq!(
+            (pending[0].source.as_str(), pending[0].status.as_str()),
+            ("loop", "pending")
+        );
         crate::memory::confirm_pending(&s, &pending[0].id).unwrap();
-        assert!(crate::memory::reply_context(&s, "a1", "多少钱").unwrap().rules.iter().any(|x| x.contains("私信")));
+        assert!(
+            crate::memory::reply_context(&s, "a1", "多少钱")
+                .unwrap()
+                .rules
+                .iter()
+                .any(|x| x.contains("私信"))
+        );
         // At most three wait at once.
         for t in ["规矩一", "规矩二", "规矩三"] {
-            tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "rule", "text": t, "_tainted": true })).unwrap();
+            tool(
+                &s,
+                dir,
+                "add_memory",
+                &json!({ "account": "树语", "kind": "rule", "text": t, "_tainted": true }),
+            )
+            .unwrap();
         }
-        let more = tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "rule", "text": "规矩四", "_tainted": true })).unwrap();
+        let more = tool(
+            &s,
+            dir,
+            "add_memory",
+            &json!({ "account": "树语", "kind": "rule", "text": "规矩四", "_tainted": true }),
+        )
+        .unwrap();
         assert_eq!(more["ok"], false);
     }
     #[test]
@@ -1209,22 +2004,56 @@ mod tests {
         assert_eq!(v["persona"]["rules"], json!(["不露脸", "不接医美"]));
         assert_eq!(v["persona"]["voice"], "温柔", "fields not given are kept");
         // The reply context sees the new background.
-        assert_eq!(crate::memory::reply_context(&s, "a1", "你好").unwrap().persona.bio, "28 岁，住在杭州，做过幼师。");
+        assert_eq!(
+            crate::memory::reply_context(&s, "a1", "你好")
+                .unwrap()
+                .persona
+                .bio,
+            "28 岁，住在杭州，做过幼师。"
+        );
         // Same again: refused, nothing to change.
         assert!(tool(&s, dir, "update_persona", &json!({ "account": "a1", "bio": "28 岁，住在杭州，做过幼师。", "rules": ["不露脸", "不接医美"] })).is_err());
         undo(&s, &c).unwrap();
         let v = tool(&s, dir, "account", &json!({ "account": "a1" })).unwrap();
-        assert_eq!((v["persona"]["bio"].as_str(), v["persona"]["rules"].clone()), (Some(""), json!(["不露脸"])));
+        assert_eq!(
+            (v["persona"]["bio"].as_str(), v["persona"]["rules"].clone()),
+            (Some(""), json!(["不露脸"]))
+        );
 
-        let m: Change = serde_json::from_value(tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "audience", "text": "粉丝多是新手妈妈" })).unwrap()["change"].clone()).unwrap();
+        let m: Change = serde_json::from_value(
+            tool(
+                &s,
+                dir,
+                "add_memory",
+                &json!({ "account": "树语", "kind": "audience", "text": "粉丝多是新手妈妈" }),
+            )
+            .unwrap()["change"]
+                .clone(),
+        )
+        .unwrap();
         assert_eq!(crate::view::memories(&s, "a1").unwrap().len(), 2);
         undo(&s, &m).unwrap();
         assert_eq!(crate::view::memories(&s, "a1").unwrap().len(), 1);
-        assert!(tool(&s, dir, "add_memory", &json!({ "account": "树语", "kind": "secret", "text": "x" })).is_err());
+        assert!(
+            tool(
+                &s,
+                dir,
+                "add_memory",
+                &json!({ "account": "树语", "kind": "secret", "text": "x" })
+            )
+            .is_err()
+        );
 
-        let d: Change = serde_json::from_value(tool(&s, dir, "delete_memory", &json!({ "memory_id": "m1" })).unwrap()["change"].clone()).unwrap();
+        let d: Change = serde_json::from_value(
+            tool(&s, dir, "delete_memory", &json!({ "memory_id": "m1" })).unwrap()["change"]
+                .clone(),
+        )
+        .unwrap();
         assert!(crate::view::memories(&s, "a1").unwrap().is_empty());
         undo(&s, &d).unwrap();
-        assert_eq!(crate::view::memories(&s, "a1").unwrap()[0].text, "不提具体小区名");
+        assert_eq!(
+            crate::view::memories(&s, "a1").unwrap()[0].text,
+            "不提具体小区名"
+        );
     }
 }

@@ -70,7 +70,11 @@ pub struct Assigned {
 }
 
 /// Everything given to one account, or to every account on one phone (neither = all).
-pub fn assigned(store: &Store, account_id: Option<&str>, phone_id: Option<&str>) -> Result<Assigned> {
+pub fn assigned(
+    store: &Store,
+    account_id: Option<&str>,
+    phone_id: Option<&str>,
+) -> Result<Assigned> {
     let since = now_ms() - 30 * 86_400_000;
     let c = store.conn();
     let mut st = c.prepare(
@@ -123,7 +127,12 @@ pub fn assigned(store: &Store, account_id: Option<&str>, phone_id: Option<&str>)
             } else if held {
                 Some("你暂停了".to_string())
             } else if acc_status.as_deref() == Some("paused") {
-                Some(format!("账号已暂停{}", note.filter(|n| !n.is_empty()).map(|n| format!("：{n}")).unwrap_or_default()))
+                Some(format!(
+                    "账号已暂停{}",
+                    note.filter(|n| !n.is_empty())
+                        .map(|n| format!("：{n}"))
+                        .unwrap_or_default()
+                ))
             } else {
                 None
             };
@@ -149,15 +158,27 @@ pub fn assigned(store: &Store, account_id: Option<&str>, phone_id: Option<&str>)
          WHERE status = 'paused' AND removed_at IS NULL AND (?1 IS NULL OR id = ?1) AND (?2 IS NULL OR phone_id = ?2) ORDER BY created_at",
     )?;
     let paused = st
-        .query_map(params![account_id, phone_id], |r| Ok(PausedAccount { id: r.get(0)?, handle: r.get(1)?, note: r.get(2)? }))?
+        .query_map(params![account_id, phone_id], |r| {
+            Ok(PausedAccount {
+                id: r.get(0)?,
+                handle: r.get(1)?,
+                note: r.get(2)?,
+            })
+        })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Assigned { jobs, upcoming, paused })
+    Ok(Assigned {
+        jobs,
+        upcoming,
+        paused,
+    })
 }
 
 fn run_status(store: &Store, run_id: &str) -> Result<String> {
     store
         .conn()
-        .query_row("SELECT status FROM run WHERE id=?1", params![run_id], |r| r.get(0))
+        .query_row("SELECT status FROM run WHERE id=?1", params![run_id], |r| {
+            r.get(0)
+        })
         .optional()?
         .ok_or_else(|| anyhow::anyhow!("找不到这件事"))
 }
@@ -170,7 +191,10 @@ pub fn hold_run(store: &Store, run_id: &str, held: bool) -> Result<()> {
         "waiting" => bail!("它在等你处理「需要你」里的事"),
         _ => bail!("这件事已经结束了"),
     }
-    store.conn().execute("UPDATE run SET held=?2 WHERE id=?1", params![run_id, held as i64])?;
+    store.conn().execute(
+        "UPDATE run SET held=?2 WHERE id=?1",
+        params![run_id, held as i64],
+    )?;
     Ok(())
 }
 
@@ -183,9 +207,15 @@ pub fn cancel_run(store: &Store, run_id: &str) -> Result<()> {
     }
     let now = now_ms();
     let c = store.conn();
-    c.execute("UPDATE run SET status='cancelled', ended_at=?2, error='你取消了', held=0 WHERE id=?1", params![run_id, now])?;
+    c.execute(
+        "UPDATE run SET status='cancelled', ended_at=?2, error='你取消了', held=0 WHERE id=?1",
+        params![run_id, now],
+    )?;
     // A「需要你」waiting on it is moot now.
-    c.execute("UPDATE ask SET status='dismissed', resolved_at=?2 WHERE run_id=?1 AND status='open'", params![run_id, now])?;
+    c.execute(
+        "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE run_id=?1 AND status='open'",
+        params![run_id, now],
+    )?;
     Ok(())
 }
 
@@ -199,7 +229,10 @@ pub fn delay_run(store: &Store, run_id: &str, at: i64) -> Result<()> {
     }
     ensure!(at > now_ms() - 60_000, "时间已经过了");
     ensure!(at < now_ms() + 30 * 86_400_000, "最多延后 30 天");
-    store.conn().execute("UPDATE run SET planned_at=?2, held=0 WHERE id=?1", params![run_id, at])?;
+    store.conn().execute(
+        "UPDATE run SET planned_at=?2, held=0 WHERE id=?1",
+        params![run_id, at],
+    )?;
     Ok(())
 }
 
@@ -223,7 +256,10 @@ pub fn set_job_schedule(store: &Store, job_id: &str, schedule: &str) -> Result<(
     let schedule = schedule.trim();
     Schedule::parse(schedule).map_err(|e| anyhow::anyhow!("节奏写得不对：{e}"))?;
     let c = store.conn();
-    let n = c.execute("UPDATE job SET schedule=?2, next_at=NULL WHERE id=?1", params![job_id, schedule])?;
+    let n = c.execute(
+        "UPDATE job SET schedule=?2, next_at=NULL WHERE id=?1",
+        params![job_id, schedule],
+    )?;
     ensure!(n == 1, "找不到这件日常");
     // Runs queued from the old schedule (not started, not by hand) go; the new one plans afresh.
     c.execute(
@@ -236,7 +272,11 @@ pub fn set_job_schedule(store: &Store, job_id: &str, schedule: &str) -> Result<(
 /// Delete a 日常 (its history stays; waiting runs are cancelled).
 pub fn delete_job(store: &Store, job_id: &str) -> Result<()> {
     let c = store.conn();
-    let running: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE job_id=?1 AND status='running')", params![job_id], |r| r.get(0))?;
+    let running: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM run WHERE job_id=?1 AND status='running')",
+        params![job_id],
+        |r| r.get(0),
+    )?;
     ensure!(!running, "它正在做，等这次做完再删");
     c.execute(
         "UPDATE run SET status='cancelled', ended_at=?2, error='日常已删除' WHERE job_id=?1 AND status IN ('queued','yielded','waiting')",
@@ -251,7 +291,10 @@ pub fn delete_job(store: &Store, job_id: &str) -> Result<()> {
 /// ask is closed; its waiting runs start again.
 pub fn resume_account(store: &Store, account_id: &str) -> Result<()> {
     let c = store.conn();
-    let n = c.execute("UPDATE account SET status='ok', status_note='' WHERE id=?1 AND status='paused'", params![account_id])?;
+    let n = c.execute(
+        "UPDATE account SET status='ok', status_note='' WHERE id=?1 AND status='paused'",
+        params![account_id],
+    )?;
     ensure!(n == 1, "这个账号没有暂停");
     c.execute(
         "UPDATE ask SET status='done', resolved_at=?2 WHERE account_id=?1 AND status='open' AND kind='decide' AND title LIKE '%连续失败%'",
@@ -267,12 +310,22 @@ mod tests {
     fn store() -> (Store, String) {
         let s = Store::memory().unwrap();
         let a = s.add_phone_account("P1", "cn", "@树语").unwrap();
-        crate::orchestrator::ensure_job(&s, &a, "xhs.read_stats", "at 07:30,19:30", 30, crate::policy::Trust::Auto).unwrap();
+        crate::orchestrator::ensure_job(
+            &s,
+            &a,
+            "xhs.read_stats",
+            "at 07:30,19:30",
+            30,
+            crate::policy::Trust::Auto,
+        )
+        .unwrap();
         (s, a)
     }
 
     fn job(s: &Store) -> String {
-        s.conn().query_row("SELECT id FROM job LIMIT 1", [], |r| r.get(0)).unwrap()
+        s.conn()
+            .query_row("SELECT id FROM job LIMIT 1", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn run(s: &Store, a: &str, id: &str, status: &str, job: Option<&str>) {
@@ -296,8 +349,17 @@ mod tests {
         assert!(hold_run(&s, "r2", true).is_err(), "running can't be held");
         let later = now_ms() + 3_600_000;
         delay_run(&s, "r1", later).unwrap();
-        let r1 = assigned(&s, Some(&a), None).unwrap().upcoming.into_iter().find(|r| r.id == "r1").unwrap();
-        assert_eq!((r1.planned_at, r1.held), (Some(later), false), "delay also resumes");
+        let r1 = assigned(&s, Some(&a), None)
+            .unwrap()
+            .upcoming
+            .into_iter()
+            .find(|r| r.id == "r1")
+            .unwrap();
+        assert_eq!(
+            (r1.planned_at, r1.held),
+            (Some(later), false),
+            "delay also resumes"
+        );
         assert!(delay_run(&s, "r1", now_ms() - 3_600_000).is_err());
         cancel_run(&s, "r1").unwrap();
         assert!(cancel_run(&s, "r1").is_err(), "already over");
@@ -313,11 +375,20 @@ mod tests {
         s.conn().execute("INSERT INTO ask(id, kind, account_id, phone_id, title) VALUES ('k1', 'decide', ?1, 'P1', '这个号连续失败，已暂停')", params![a]).unwrap();
         let t = assigned(&s, None, None).unwrap();
         assert_eq!(t.paused.len(), 1);
-        assert!(t.upcoming[0].blocked.as_deref().unwrap().starts_with("账号已暂停：连续 3 次失败"));
+        assert!(
+            t.upcoming[0]
+                .blocked
+                .as_deref()
+                .unwrap()
+                .starts_with("账号已暂停：连续 3 次失败")
+        );
         resume_account(&s, &a).unwrap();
         let t = assigned(&s, None, None).unwrap();
         assert!(t.paused.is_empty() && t.upcoming[0].blocked.is_none());
-        assert!(crate::view::asks(&s).unwrap().is_empty(), "its ask is closed");
+        assert!(
+            crate::view::asks(&s).unwrap().is_empty(),
+            "its ask is closed"
+        );
         assert!(resume_account(&s, &a).is_err());
     }
 
@@ -333,10 +404,15 @@ mod tests {
         set_job_enabled(&s, &j, true).unwrap();
         assert!(set_job_schedule(&s, &j, "whenever").is_err());
         set_job_schedule(&s, &j, "every 3h jitter 10m").unwrap();
-        assert_eq!(assigned(&s, Some(&a), None).unwrap().jobs[0].schedule, "every 3h jitter 10m");
+        assert_eq!(
+            assigned(&s, Some(&a), None).unwrap().jobs[0].schedule,
+            "every 3h jitter 10m"
+        );
         run(&s, &a, "r2", "running", Some(&j));
         assert!(delete_job(&s, &j).is_err(), "not while it runs");
-        s.conn().execute("UPDATE run SET status='done' WHERE id='r2'", []).unwrap();
+        s.conn()
+            .execute("UPDATE run SET status='done' WHERE id='r2'", [])
+            .unwrap();
         delete_job(&s, &j).unwrap();
         assert!(assigned(&s, Some(&a), None).unwrap().jobs.is_empty());
     }

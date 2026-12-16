@@ -29,32 +29,58 @@ pub struct AgentSlot {
 pub const BUDGET_TZ_MIN: i64 = 480;
 
 /// Requests that make a model call (and so spend).
-const SPENDING: &[&str] = &["triage", "reply", "caption", "chat", "explore_step", "errand_step", "errand_skill", "extract", "classify_sensitive", "summary", "dream"];
+const SPENDING: &[&str] = &[
+    "triage",
+    "reply",
+    "caption",
+    "chat",
+    "explore_step",
+    "errand_step",
+    "errand_skill",
+    "extract",
+    "classify_sensitive",
+    "summary",
+    "dream",
+];
 
 impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
-        AgentSlot { inner: Mutex::new(None), store, credits_out: Default::default(), key_refused: Default::default(), wake: tokio::sync::Notify::new() }
+        AgentSlot {
+            inner: Mutex::new(None),
+            store,
+            credits_out: Default::default(),
+            key_refused: Default::default(),
+            wake: tokio::sync::Notify::new(),
+        }
     }
     pub fn credits_out_at(&self) -> i64 {
         self.credits_out.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn clear_credits_out(&self) {
-        self.credits_out.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.credits_out
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
     pub fn key_refused_at(&self) -> i64 {
         self.key_refused.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn clear_key_refused(&self) {
-        self.key_refused.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.key_refused
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
     fn note<T>(&self, r: &anyhow::Result<T>) {
         if let Err(e) = r {
             let m = format!("{e:#}");
             if crate::account::is_out_of_credits(&m) {
-                self.credits_out.store(loop_core::runlog::now_ms(), std::sync::atomic::Ordering::Relaxed);
+                self.credits_out.store(
+                    loop_core::runlog::now_ms(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
             }
             if crate::account::is_key_refused(&m) {
-                self.key_refused.store(loop_core::runlog::now_ms(), std::sync::atomic::Ordering::Relaxed);
+                self.key_refused.store(
+                    loop_core::runlog::now_ms(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
             }
         }
     }
@@ -88,7 +114,9 @@ impl AgentSlot {
 
 impl Agent for AgentSlot {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
-        if let Err(e) = loop_core::billing::check(&self.store, req.account_id.as_deref(), BUDGET_TZ_MIN) {
+        if let Err(e) =
+            loop_core::billing::check(&self.store, req.account_id.as_deref(), BUDGET_TZ_MIN)
+        {
             return Box::pin(async move { Err(e) });
         }
         Box::pin(async move {
@@ -102,9 +130,15 @@ impl Agent for AgentSlot {
             }
         })
     }
-    fn call<'a>(&'a self, method: &'a str, params: serde_json::Value) -> BoxFut<'a, anyhow::Result<serde_json::Value>> {
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        params: serde_json::Value,
+    ) -> BoxFut<'a, anyhow::Result<serde_json::Value>> {
         if SPENDING.contains(&method) {
-            if let Err(e) = loop_core::billing::check(&self.store, params["accountId"].as_str(), BUDGET_TZ_MIN) {
+            if let Err(e) =
+                loop_core::billing::check(&self.store, params["accountId"].as_str(), BUDGET_TZ_MIN)
+            {
                 return Box::pin(async move { Err(e) });
             }
         }
@@ -168,22 +202,53 @@ impl Paths {
             Err(e) => log::warn!("settings: {e:#}"),
         }
         if dev {
-            let args = vec![repo.join("agent/src/main.ts").to_string_lossy().into_owned()];
-            return Paths { skills: repo.join("skills"), settings, runs, agent: (which_bun(), args) };
+            let args = vec![
+                repo.join("agent/src/main.ts")
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            return Paths {
+                skills: repo.join("skills"),
+                settings,
+                runs,
+                agent: (which_bun(), args),
+            };
         }
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
-        let bin = exe_dir.join(if cfg!(windows) { "loop-agent.exe" } else { "loop-agent" });
-        let skills = resource_dir.map(|r| r.join("skills")).filter(|p| p.is_dir()).unwrap_or_else(|| repo.join("skills"));
-        Paths { skills, settings, runs, agent: (bin, vec![]) }
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_default();
+        let bin = exe_dir.join(if cfg!(windows) {
+            "loop-agent.exe"
+        } else {
+            "loop-agent"
+        });
+        let skills = resource_dir
+            .map(|r| r.join("skills"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| repo.join("skills"));
+        Paths {
+            skills,
+            settings,
+            runs,
+            agent: (bin, vec![]),
+        }
     }
 }
 
 /// Delete run screenshot folders older than `days`, so they don't pile up.
 fn prune_runs(dir: &std::path::Path, days: u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let max_age = std::time::Duration::from_secs(days * 86_400);
     for e in entries.flatten() {
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > max_age);
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > max_age);
         if old && e.path().is_dir() {
             let _ = std::fs::remove_dir_all(e.path());
         }
@@ -221,7 +286,8 @@ pub struct Engine {
 }
 
 /// Where the answer goes for each question the model process asked and is waiting on.
-pub type Approvals = Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
+pub type Approvals =
+    Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
 
 /// How long the user has to answer before it counts as a no.
 const APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -232,7 +298,10 @@ pub fn repo_dir() -> PathBuf {
     if let Ok(p) = std::env::var("LOOP_HOME") {
         return PathBuf::from(p);
     }
-    let mut dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+    let mut dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_default();
     for _ in 0..6 {
         if dir.join("skills").is_dir() && dir.join("agent").is_dir() {
             return dir;
@@ -246,7 +315,12 @@ pub fn repo_dir() -> PathBuf {
 
 impl Engine {
     pub fn start(store: Arc<Store>, mirrors: Arc<SessionManager>, paths: Paths) -> Arc<Engine> {
-        log::info!("skills {} · settings {} · agent {}", paths.skills.display(), paths.settings.display(), paths.agent.0.display());
+        log::info!(
+            "skills {} · settings {} · agent {}",
+            paths.skills.display(),
+            paths.settings.display(),
+            paths.agent.0.display()
+        );
         let m = mirrors.clone();
         let mirrors_kept = mirrors.clone();
         let phones: PhoneFactory = Arc::new(move |endpoint: &str| {
@@ -255,21 +329,45 @@ impl Engine {
         });
         let agent = Arc::new(AgentSlot::new(store.clone()));
         prune_runs(&paths.runs, 14);
-        let cfg = Config { skills_dir: paths.skills.clone(), runs_dir: Some(paths.runs.clone()), ..Default::default() };
+        let cfg = Config {
+            skills_dir: paths.skills.clone(),
+            runs_dir: Some(paths.runs.clone()),
+            ..Default::default()
+        };
         // 交代的事 that were going when Loop quit are stopped (their card offers 接着做).
         if let Err(e) = loop_core::phone_task::recover(&store) {
             log::warn!("errand recover: {e:#}");
         }
         // The App 经验库 once counted every failure against every note it was shown: count again from the tasks themselves.
         match loop_core::appnotes::recount_once(&store) {
-            Ok(Some((changed, back))) => log::info!("app notes recounted: {changed} changed, {back} back in use"),
+            Ok(Some((changed, back))) => {
+                log::info!("app notes recounted: {changed} changed, {back} back in use")
+            }
             Ok(None) => {}
             Err(e) => log::warn!("app notes recount: {e:#}"),
         }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let bus = crate::bus::EventBus::new();
-        let engine = Arc::new(Engine { tunnels: Arc::default(), health: Mutex::default(), store, orch: orch.clone(), agent, stop: stop.clone(), paths, mirrors: mirrors_kept, bus, chats: Arc::default(), holders: Default::default(), approvals: Arc::default(), rtc: loop_rtc::RtcHost::new(crate::live::ice_config()), pending_errands: Arc::default(), thread_files: Arc::default(), turns: Default::default(), wake_queue: Default::default() });
+        let engine = Arc::new(Engine {
+            tunnels: Arc::default(),
+            health: Mutex::default(),
+            store,
+            orch: orch.clone(),
+            agent,
+            stop: stop.clone(),
+            paths,
+            mirrors: mirrors_kept,
+            bus,
+            chats: Arc::default(),
+            holders: Default::default(),
+            approvals: Arc::default(),
+            rtc: loop_rtc::RtcHost::new(crate::live::ice_config()),
+            pending_errands: Arc::default(),
+            thread_files: Arc::default(),
+            turns: Default::default(),
+            wake_queue: Default::default(),
+        });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -314,7 +412,9 @@ impl Engine {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             while !e.stop.load(std::sync::atomic::Ordering::SeqCst) {
-                if loop_core::dream::due(&e.store, loop_core::runlog::now_ms(), BUDGET_TZ_MIN).unwrap_or(false) {
+                if loop_core::dream::due(&e.store, loop_core::runlog::now_ms(), BUDGET_TZ_MIN)
+                    .unwrap_or(false)
+                {
                     match loop_core::dream::run(&e.store, e.agent.as_ref()).await {
                         Ok((id, st)) => log::info!("memory tidied ({id}): {st:?}"),
                         Err(err) => log::warn!("memory tidy-up: {err:#}"),
@@ -352,14 +452,30 @@ impl Engine {
     /// Check one phone now (system, battery, storage, network; the app list once a day) and keep
     /// it in `phone_state`, where the 对话 model reads it. Read-only adb, never the screen, so it
     /// runs alongside skills and takeovers.
-    pub async fn check_phone(&self, phone_id: &str, serial: &str) -> anyhow::Result<loop_core::devinfo::DeviceInfo> {
+    pub async fn check_phone(
+        &self,
+        phone_id: &str,
+        serial: &str,
+    ) -> anyhow::Result<loop_core::devinfo::DeviceInfo> {
         use loop_core::devinfo;
-        let out = loop_device::adb::run_serial(serial, &["shell", &devinfo::probe_script()]).await?;
+        let out =
+            loop_device::adb::run_serial(serial, &["shell", &devinfo::probe_script()]).await?;
         let info = devinfo::parse(&out, &self.skill_files());
-        anyhow::ensure!(!info.model.is_empty() || info.battery.is_some(), "the phone answered nothing");
+        anyhow::ensure!(
+            !info.model.is_empty() || info.battery.is_some(),
+            "the phone answered nothing"
+        );
         let apps = if devinfo::apps_stale(&self.store, phone_id).unwrap_or(true) {
             match Device::new(serial, self.mirrors.clone()).user_apps().await {
-                Ok(v) => Some(v.into_iter().map(|a| devinfo::InstalledApp { name: devinfo::app_name(&a.package), package: a.package, version: a.version }).collect::<Vec<_>>()),
+                Ok(v) => Some(
+                    v.into_iter()
+                        .map(|a| devinfo::InstalledApp {
+                            name: devinfo::app_name(&a.package),
+                            package: a.package,
+                            version: a.version,
+                        })
+                        .collect::<Vec<_>>(),
+                ),
                 Err(e) => {
                     log::debug!("user apps on {phone_id}: {e:#}");
                     None
@@ -405,7 +521,11 @@ impl Engine {
         loop_device::vmaos::Client::new(loop_device::vmaos::Credentials {
             access_key: v.access_key,
             secret_key: v.secret_key,
-            base_url: if v.base_url.is_empty() { loop_device::vmaos::BASE_URL.into() } else { v.base_url },
+            base_url: if v.base_url.is_empty() {
+                loop_device::vmaos::BASE_URL.into()
+            } else {
+                v.base_url
+            },
         })
     }
 
@@ -420,7 +540,11 @@ impl Engine {
         }
         let Ok(client) = self.vmaos() else { return };
         for p in rows {
-            let prefer = p.serial.as_deref().and_then(|s| s.strip_prefix("127.0.0.1:")).and_then(|x| x.parse().ok());
+            let prefer = p
+                .serial
+                .as_deref()
+                .and_then(|s| s.strip_prefix("127.0.0.1:"))
+                .and_then(|x| x.parse().ok());
             match self.tunnels.ensure(&client, &p.code, prefer).await {
                 Ok(serial) => {
                     if p.serial.as_deref() == Some(serial.as_str()) {
@@ -452,13 +576,26 @@ impl Engine {
     /// `adb connect` every network phone that is not online (WiFi / cloud phones drop).
     pub async fn reconnect_phones(&self) {
         let online: Vec<String> = match loop_device::adb::list_devices().await {
-            Ok(d) => d.into_iter().filter(|x| x.state == "device").map(|x| x.serial).collect(),
+            Ok(d) => d
+                .into_iter()
+                .filter(|x| x.state == "device")
+                .map(|x| x.serial)
+                .collect(),
             Err(_) => return,
         };
         // Cloud phones are left to ensure_cloud_phones: their port belongs to a tunnel.
-        let want: Vec<String> =
-            loop_core::view::phones(&self.store).map(|ps| ps.into_iter().filter(|p| p.cloud.is_none()).map(|p| p.serial).collect()).unwrap_or_default();
-        for serial in want.into_iter().filter(|s| s.contains(':') && !online.contains(s)) {
+        let want: Vec<String> = loop_core::view::phones(&self.store)
+            .map(|ps| {
+                ps.into_iter()
+                    .filter(|p| p.cloud.is_none())
+                    .map(|p| p.serial)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for serial in want
+            .into_iter()
+            .filter(|s| s.contains(':') && !online.contains(s))
+        {
             match loop_device::adb::connect(&serial).await {
                 Ok(_) => {
                     log::info!("reconnected {serial}");
@@ -479,51 +616,85 @@ impl Engine {
         }
         // The PATH the user's own shell has: programs started from here (MCP servers: npx, node,
         // uvx…) are found even though an app opened from the Finder starts with a bare one.
-        let login_path = tokio::task::spawn_blocking(loop_core::ext_mcp::login_path).await.unwrap_or_default();
-        let mut envs = vec![("LOOP_SETTINGS".to_string(), self.paths.settings.to_string_lossy().into_owned())];
+        let login_path = tokio::task::spawn_blocking(loop_core::ext_mcp::login_path)
+            .await
+            .unwrap_or_default();
+        let mut envs = vec![(
+            "LOOP_SETTINGS".to_string(),
+            self.paths.settings.to_string_lossy().into_owned(),
+        )];
         if !login_path.is_empty() {
             envs.push(("PATH".to_string(), login_path));
         }
         // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
-        let (store, skills, settings, bus, chats, approvals) = (self.store.clone(), self.paths.skills.clone(), self.paths.settings.clone(), self.bus.clone(), self.chats.clone(), self.approvals.clone());
+        let (store, skills, settings, bus, chats, approvals) = (
+            self.store.clone(),
+            self.paths.skills.clone(),
+            self.paths.settings.clone(),
+            self.bus.clone(),
+            self.chats.clone(),
+            self.approvals.clone(),
+        );
         // The phone tools of the 对话 need the phones (the orchestrator), not only the store.
-        let phone_host = crate::phone_tools::PhoneHost { store: self.store.clone(), orch: self.orch.clone(), bus: self.bus.clone(), skills: self.paths.skills.clone(), pending: self.pending_errands.clone(), files: self.thread_files.clone(), mirrors: self.mirrors.clone() };
-        let host: loop_core::agent::sidecar::Host = Arc::new(move |method: String, params: serde_json::Value| {
-            let (store, skills, settings, bus, chats, approvals) = (store.clone(), skills.clone(), settings.clone(), bus.clone(), chats.clone(), approvals.clone());
-            let phone_host = phone_host.clone();
-            Box::pin(async move {
-                if method == "chat_delta" {
-                    // Nobody listening is fine: the answer still arrives whole.
-                    let mut params = params;
-                    chats.apply(&mut params);
-                    bus.emit("chat-delta", params);
-                    return Ok(serde_json::Value::Null);
-                }
-                if method == "approve" {
-                    return ask_user(&bus, &approvals, &settings, params).await;
-                }
-                anyhow::ensure!(method == "tool", "unknown request {method}");
-                let name = params["name"].as_str().unwrap_or("").to_string();
-                let args = params.get("args").cloned().unwrap_or(serde_json::Value::Null);
-                if name == "about_loop" {
-                    // Needs the settings (models, never keys) and the app's version.
-                    return tokio::task::spawn_blocking(move || {
-                        let mut st = loop_core::settings::load(&settings).unwrap_or_default();
-                        st.fill_defaults();
-                        loop_core::assistant::about(&store, &st, env!("CARGO_PKG_VERSION"))
+        let phone_host = crate::phone_tools::PhoneHost {
+            store: self.store.clone(),
+            orch: self.orch.clone(),
+            bus: self.bus.clone(),
+            skills: self.paths.skills.clone(),
+            pending: self.pending_errands.clone(),
+            files: self.thread_files.clone(),
+            mirrors: self.mirrors.clone(),
+        };
+        let host: loop_core::agent::sidecar::Host =
+            Arc::new(move |method: String, params: serde_json::Value| {
+                let (store, skills, settings, bus, chats, approvals) = (
+                    store.clone(),
+                    skills.clone(),
+                    settings.clone(),
+                    bus.clone(),
+                    chats.clone(),
+                    approvals.clone(),
+                );
+                let phone_host = phone_host.clone();
+                Box::pin(async move {
+                    if method == "chat_delta" {
+                        // Nobody listening is fine: the answer still arrives whole.
+                        let mut params = params;
+                        chats.apply(&mut params);
+                        bus.emit("chat-delta", params);
+                        return Ok(serde_json::Value::Null);
+                    }
+                    if method == "approve" {
+                        return ask_user(&bus, &approvals, &settings, params).await;
+                    }
+                    anyhow::ensure!(method == "tool", "unknown request {method}");
+                    let name = params["name"].as_str().unwrap_or("").to_string();
+                    let args = params
+                        .get("args")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    if name == "about_loop" {
+                        // Needs the settings (models, never keys) and the app's version.
+                        return tokio::task::spawn_blocking(move || {
+                            let mut st = loop_core::settings::load(&settings).unwrap_or_default();
+                            st.fill_defaults();
+                            loop_core::assistant::about(&store, &st, env!("CARGO_PKG_VERSION"))
+                        })
+                        .await?;
+                    }
+                    // Installing an extension from the chat: stage / install / cancel (the model process asks the user in between).
+                    if matches!(name.as_str(), "ext_preview" | "ext_commit" | "ext_cancel") {
+                        return crate::ext_cmds::chat_install(&settings, &name, args).await;
+                    }
+                    if crate::phone_tools::TOOLS.contains(&name.as_str()) {
+                        return crate::phone_tools::call(&phone_host, &name, &args).await;
+                    }
+                    tokio::task::spawn_blocking(move || {
+                        loop_core::assistant::tool(&store, &skills, &name, &args)
                     })
-                    .await?;
-                }
-                // Installing an extension from the chat: stage / install / cancel (the model process asks the user in between).
-                if matches!(name.as_str(), "ext_preview" | "ext_commit" | "ext_cancel") {
-                    return crate::ext_cmds::chat_install(&settings, &name, args).await;
-                }
-                if crate::phone_tools::TOOLS.contains(&name.as_str()) {
-                    return crate::phone_tools::call(&phone_host, &name, &args).await;
-                }
-                tokio::task::spawn_blocking(move || loop_core::assistant::tool(&store, &skills, &name, &args)).await?
-            })
-        });
+                    .await?
+                })
+            });
         match Sidecar::spawn_with_host(prog, args, envs, Some(host)).await {
             Ok(s) => {
                 log::info!("model process started");
@@ -548,7 +719,10 @@ async fn ask_user(
 ) -> anyhow::Result<serde_json::Value> {
     use serde_json::json;
     let deny = || Ok(json!({ "decision": "deny" }));
-    let (server, tool) = (params["server"].as_str().unwrap_or("").to_string(), params["tool"].as_str().unwrap_or("").to_string());
+    let (server, tool) = (
+        params["server"].as_str().unwrap_or("").to_string(),
+        params["tool"].as_str().unwrap_or("").to_string(),
+    );
     let card_kind = params["kind"].as_str().unwrap_or("tool").to_string();
     // Asked because the model had read text someone else wrote: this one call only, never "for the topic" or "for good".
     let tainted = params["tainted"].as_bool().unwrap_or(false);
@@ -571,7 +745,11 @@ async fn ask_user(
     };
     // Only a tool can be allowed for good or for a topic; installing something is asked every time.
     let is_tool = card_kind == "tool" && !tainted;
-    let decision = if is_tool { decision } else { "once".to_string() };
+    let decision = if is_tool {
+        decision
+    } else {
+        "once".to_string()
+    };
     if decision == "always" {
         if let Err(e) = loop_core::ext_mcp::add_always(settings, &server, &tool) {
             log::warn!("remember always: {e:#}");
@@ -584,8 +762,14 @@ fn which_bun() -> PathBuf {
     if let Ok(p) = std::env::var("LOOP_BUN") {
         return p.into();
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    for c in [home.join(".bun/bin/bun"), "/opt/homebrew/bin/bun".into(), "/usr/local/bin/bun".into()] {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    for c in [
+        home.join(".bun/bin/bun"),
+        "/opt/homebrew/bin/bun".into(),
+        "/usr/local/bin/bun".into(),
+    ] {
         if c.is_file() {
             return c;
         }
@@ -608,7 +792,11 @@ mod approval_tests {
     }
 
     /// The page's side: take the card off the stream and answer it.
-    async fn answer(rx: &mut tokio::sync::broadcast::Receiver<crate::bus::HostEvent>, approvals: &Approvals, decision: &str) -> serde_json::Value {
+    async fn answer(
+        rx: &mut tokio::sync::broadcast::Receiver<crate::bus::HostEvent>,
+        approvals: &Approvals,
+        decision: &str,
+    ) -> serde_json::Value {
         // (A card that was closed is the end of an earlier question, not a new one.)
         let card = loop {
             let ev = rx.recv().await.unwrap();
@@ -619,7 +807,11 @@ mod approval_tests {
             }
         };
         let id = card["id"].as_str().unwrap().to_string();
-        let tx = approvals.lock().unwrap().remove(&id).expect("a question is waiting");
+        let tx = approvals
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .expect("a question is waiting");
         tx.send(decision.into()).unwrap();
         card
     }
@@ -635,7 +827,14 @@ mod approval_tests {
         let s2 = stream.clone();
         let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, p).await.unwrap() });
         let card = answer(&mut rx, &approvals, "once").await;
-        assert_eq!((card["server"].as_str(), card["tool"].as_str(), card["level"].as_str()), (Some("fs"), Some("write_file"), Some("exec")));
+        assert_eq!(
+            (
+                card["server"].as_str(),
+                card["tool"].as_str(),
+                card["level"].as_str()
+            ),
+            (Some("fs"), Some("write_file"), Some("exec"))
+        );
         assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
         // The page is told the question is over.
         assert_eq!(rx.recv().await.unwrap().payload["closed"], true);
@@ -651,13 +850,29 @@ mod approval_tests {
         let approvals: Approvals = Arc::default();
         let path = settings_file("always");
         let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
-        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "server": "fs", "tool": "write_file" })).await.unwrap() });
+        let task = tokio::spawn(async move {
+            ask_user(
+                &s2,
+                &a2,
+                &p2,
+                json!({ "server": "fs", "tool": "write_file" }),
+            )
+            .await
+            .unwrap()
+        });
         answer(&mut rx, &approvals, "always").await;
         assert_eq!(task.await.unwrap(), json!({ "decision": "always" }));
-        assert_eq!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()), vec![json!({ "server": "fs", "tool": "write_file" })]);
+        assert_eq!(
+            loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()),
+            vec![json!({ "server": "fs", "tool": "write_file" })]
+        );
 
         let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
-        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "server": "fs", "tool": "x" })).await.unwrap() });
+        let task = tokio::spawn(async move {
+            ask_user(&s2, &a2, &p2, json!({ "server": "fs", "tool": "x" }))
+                .await
+                .unwrap()
+        });
         answer(&mut rx, &approvals, "sure-why-not").await;
         assert_eq!(task.await.unwrap(), json!({ "decision": "deny" }));
     }
@@ -669,10 +884,15 @@ mod approval_tests {
         let approvals: Approvals = Arc::default();
         let path = settings_file("install");
         let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
-        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "kind": "install", "server": "Loop", "tool": "安装", "args": "技能「甲」" })).await.unwrap() });
+        let task = tokio::spawn(async move {
+            ask_user(&s2, &a2, &p2, json!({ "kind": "install", "server": "Loop", "tool": "安装", "args": "技能「甲」" })).await.unwrap()
+        });
         answer(&mut rx, &approvals, "always").await;
         assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
-        assert!(loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty(), "nothing is remembered for an install");
+        assert!(
+            loop_core::ext_mcp::always(&loop_core::settings::load(&path).unwrap()).is_empty(),
+            "nothing is remembered for an install"
+        );
     }
 
     #[tokio::test]
@@ -682,7 +902,9 @@ mod approval_tests {
         let approvals: Approvals = Arc::default();
         let path = settings_file("tainted");
         let (a2, p2, s2) = (approvals.clone(), path.clone(), stream.clone());
-        let task = tokio::spawn(async move { ask_user(&s2, &a2, &p2, json!({ "kind": "tool", "server": "loop", "tool": "shell", "level": "exec", "args": "{}", "tainted": true })).await.unwrap() });
+        let task = tokio::spawn(async move {
+            ask_user(&s2, &a2, &p2, json!({ "kind": "tool", "server": "loop", "tool": "shell", "level": "exec", "args": "{}", "tainted": true })).await.unwrap()
+        });
         let card = answer(&mut rx, &approvals, "always").await;
         assert_eq!(card["tainted"], true, "the page is told why it is asked");
         assert_eq!(task.await.unwrap(), json!({ "decision": "once" }));
@@ -694,7 +916,14 @@ mod approval_tests {
         // No window and no phone listening.
         let stream = crate::bus::EventBus::new();
         let approvals: Approvals = Arc::default();
-        let r = ask_user(&stream, &approvals, &settings_file("none"), json!({ "server": "fs", "tool": "x" })).await.unwrap();
+        let r = ask_user(
+            &stream,
+            &approvals,
+            &settings_file("none"),
+            json!({ "server": "fs", "tool": "x" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(r, json!({ "decision": "deny" }));
         assert!(approvals.lock().unwrap().is_empty());
     }

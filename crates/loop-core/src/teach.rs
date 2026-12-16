@@ -25,11 +25,25 @@ use crate::skill::Skill;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum TeachEvent {
-    Tap { x: f64, y: f64, #[serde(default)] long: bool },
-    Swipe { x1: f64, y1: f64, x2: f64, y2: f64 },
-    Text { text: String },
+    Tap {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        long: bool,
+    },
+    Swipe {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
+    Text {
+        text: String,
+    },
     /// `back` / `home` / `recents` / `enter`.
-    Key { key: String },
+    Key {
+        key: String,
+    },
 }
 
 /// One recorded step, as shown in the 示范 panel and compiled into YAML.
@@ -71,7 +85,11 @@ pub struct Recording {
 impl Recording {
     pub fn new(start: Option<&UiTree>) -> Recording {
         let p = start.and_then(|t| t.package()).map(String::from);
-        Recording { start_package: p.clone(), steps: vec![], last_package: p }
+        Recording {
+            start_package: p.clone(),
+            steps: vec![],
+            last_package: p,
+        }
     }
 
     /// A newer screen was read (the recorder does this after every gesture).
@@ -83,7 +101,12 @@ impl Recording {
 
     /// Record one gesture. `tree`: the latest dump; `fresh`: it was taken after the previous
     /// gesture settled (else the screen may have moved on and the step is marked unsure).
-    pub fn push(&mut self, ev: &TeachEvent, tree: Option<&UiTree>, fresh: bool) -> Option<&TaughtStep> {
+    pub fn push(
+        &mut self,
+        ev: &TeachEvent,
+        tree: Option<&UiTree>,
+        fresh: bool,
+    ) -> Option<&TaughtStep> {
         let package = tree.and_then(|t| t.package()).map(String::from);
         let step = match ev {
             TeachEvent::Text { text } => {
@@ -129,10 +152,26 @@ impl Recording {
                 let (kind, label) = match key.as_str() {
                     "back" => ("back", "返回".to_string()),
                     "home" => ("home", "回到桌面".to_string()),
-                    "enter" => ("note", "按了回车（脚本暂不支持按键，运行时会跳过）".to_string()),
-                    other => ("note", format!("按了「{other}」（脚本暂不支持，运行时会跳过）")),
+                    "enter" => (
+                        "note",
+                        "按了回车（脚本暂不支持按键，运行时会跳过）".to_string(),
+                    ),
+                    other => (
+                        "note",
+                        format!("按了「{other}」（脚本暂不支持，运行时会跳过）"),
+                    ),
                 };
-                TaughtStep { kind: kind.into(), label, sel: None, intent: String::new(), text: None, dir: None, ratio: None, package, sure: kind != "note" }
+                TaughtStep {
+                    kind: kind.into(),
+                    label,
+                    sel: None,
+                    intent: String::new(),
+                    text: None,
+                    dir: None,
+                    ratio: None,
+                    package,
+                    sure: kind != "note",
+                }
             }
             TeachEvent::Swipe { x1, y1, x2, y2 } => {
                 let (dx, dy) = (x2 - x1, y2 - y1);
@@ -142,8 +181,23 @@ impl Recording {
                     (if dx < 0.0 { "left" } else { "right" }, dx.abs())
                 };
                 let ratio = (ratio.clamp(0.2, 0.8) * 10.0).round() / 10.0;
-                let label = match dir { "up" => "往上滑（看更多）", "down" => "往下滑", "left" => "往左滑", _ => "往右滑" };
-                TaughtStep { kind: "swipe".into(), label: label.into(), sel: None, intent: String::new(), text: None, dir: Some(dir.into()), ratio: Some(ratio), package, sure: true }
+                let label = match dir {
+                    "up" => "往上滑（看更多）",
+                    "down" => "往下滑",
+                    "left" => "往左滑",
+                    _ => "往右滑",
+                };
+                TaughtStep {
+                    kind: "swipe".into(),
+                    label: label.into(),
+                    sel: None,
+                    intent: String::new(),
+                    text: None,
+                    dir: Some(dir.into()),
+                    ratio: Some(ratio),
+                    package,
+                    sure: true,
+                }
             }
             TeachEvent::Tap { x, y, long } => {
                 let kind = if *long { "long" } else { "tap" };
@@ -166,7 +220,11 @@ impl Recording {
                         TaughtStep {
                             kind: kind.into(),
                             label: format!("{verb}{place}"),
-                            intent: format!("示范时{verb}的{place}（横 {}%，竖 {}%）", (x * 100.0).round(), (y * 100.0).round()),
+                            intent: format!(
+                                "示范时{verb}的{place}（横 {}%，竖 {}%）",
+                                (x * 100.0).round(),
+                                (y * 100.0).round()
+                            ),
                             sel: None,
                             text: None,
                             dir: None,
@@ -196,36 +254,75 @@ impl Recording {
         let real = |p: &String| !is_launcher(p) && !crate::popups::is_system_package(p);
         let app = self.start_package.clone().filter(real).or_else(|| {
             let mut counts: Vec<(String, usize)> = vec![];
-            for p in self.steps.iter().filter_map(|s| s.package.clone()).chain(self.last_package.clone()).filter(real) {
+            for p in self
+                .steps
+                .iter()
+                .filter_map(|s| s.package.clone())
+                .chain(self.last_package.clone())
+                .filter(real)
+            {
                 match counts.iter_mut().find(|(q, _)| *q == p) {
                     Some((_, n)) => *n += 1,
                     None => counts.push((p, 1)),
                 }
             }
             // Most steps wins; on a tie, the one reached first.
-            counts.iter().enumerate().max_by_key(|(i, (_, n))| (*n, std::cmp::Reverse(*i))).map(|(_, (p, _))| p.clone())
+            counts
+                .iter()
+                .enumerate()
+                .max_by_key(|(i, (_, n))| (*n, std::cmp::Reverse(*i)))
+                .map(|(_, (p, _))| p.clone())
         });
         let app = app.unwrap_or_else(|| self.start_package.clone().unwrap_or_default());
         let mut out = vec![];
         let mut lines = |s: String| out.push(s);
-        lines(format!("# {}：你示范的，{} 步。", title.trim(), self.steps.len()));
-        lines("# 每一步的 intent 给视觉兜底用：界面变了、选择器找不到时，Loop 按这句话在屏幕上找。".into());
-        lines("# 标了「不确定」的步骤，建议改成更稳的选择器（text / desc），或者再示范一次。".into());
+        lines(format!(
+            "# {}：你示范的，{} 步。",
+            title.trim(),
+            self.steps.len()
+        ));
+        lines(
+            "# 每一步的 intent 给视觉兜底用：界面变了、选择器找不到时，Loop 按这句话在屏幕上找。"
+                .into(),
+        );
+        lines(
+            "# 标了「不确定」的步骤，建议改成更稳的选择器（text / desc），或者再示范一次。".into(),
+        );
         lines(format!("id: mine.{name}"));
         lines(format!("title: {}", scalar(title.trim())));
         lines(format!("app: {}", scalar(&app)));
         lines("version: 1".into());
-        lines(format!("budget: {{ steps: {}, vision_calls: {} }}", (self.steps.len() * 4).max(40), 5.max(self.steps.iter().filter(|s| !s.sure).count().min(10))));
+        lines(format!(
+            "budget: {{ steps: {}, vision_calls: {} }}",
+            (self.steps.len() * 4).max(40),
+            5.max(self.steps.iter().filter(|s| !s.sure).count().min(10))
+        ));
         lines("steps:".into());
         // Started inside the app: open it fresh, like every skill. Started on the home screen
         // with a tap on the app's icon: that tap becomes the launch.
         let mut skip_first = false;
         // Where the first step led: the next step's screen, or the latest read.
-        let after_first = self.steps.get(1).and_then(|s| s.package.clone()).or_else(|| self.last_package.clone());
-        if self.start_package.as_deref().is_some_and(|p| !is_launcher(p)) {
+        let after_first = self
+            .steps
+            .get(1)
+            .and_then(|s| s.package.clone())
+            .or_else(|| self.last_package.clone());
+        if self
+            .start_package
+            .as_deref()
+            .is_some_and(|p| !is_launcher(p))
+        {
             lines("  - launch: { fresh: true }".into());
-        } else if let Some(first) = self.steps.first().filter(|f| f.kind == "tap" && launcher(&f.package) && after_first.as_deref().is_some_and(|p| !is_launcher(p))) {
-            lines(format!("  - launch: {{ package: {}, fresh: true }}  # 示范时从桌面{}", scalar(after_first.as_deref().unwrap_or_default()), first.label));
+        } else if let Some(first) = self.steps.first().filter(|f| {
+            f.kind == "tap"
+                && launcher(&f.package)
+                && after_first.as_deref().is_some_and(|p| !is_launcher(p))
+        }) {
+            lines(format!(
+                "  - launch: {{ package: {}, fresh: true }}  # 示范时从桌面{}",
+                scalar(after_first.as_deref().unwrap_or_default()),
+                first.label
+            ));
             skip_first = true;
         } else {
             lines("  - home".into());
@@ -234,40 +331,74 @@ impl Recording {
             if skip_first && i == 0 {
                 continue;
             }
-            let unsure = if s.sure { "" } else { "  # 不确定：运行时可能要靠视觉兜底" };
+            let unsure = if s.sure {
+                ""
+            } else {
+                "  # 不确定：运行时可能要靠视觉兜底"
+            };
             match s.kind.as_str() {
                 "tap" | "long" => {
                     let long = if s.kind == "long" { ", long: true" } else { "" };
                     // A system dialog or a popup's close button: it showed up while showing,
                     // it may not next time. Tap it when it is there, else move on.
-                    let label = s.sel.as_ref().and_then(|x| x.text.clone().or_else(|| x.desc.clone())).unwrap_or_default();
-                    let system = s.package.as_deref().is_some_and(crate::popups::is_system_package) && s.package.as_deref() != Some(app.as_str());
+                    let label = s
+                        .sel
+                        .as_ref()
+                        .and_then(|x| x.text.clone().or_else(|| x.desc.clone()))
+                        .unwrap_or_default();
+                    let system = s
+                        .package
+                        .as_deref()
+                        .is_some_and(crate::popups::is_system_package)
+                        && s.package.as_deref() != Some(app.as_str());
                     if s.kind == "tap" && (system || crate::popups::is_popup_button(&label)) {
                         if let Some(sel) = &s.sel {
-                            lines(format!("  - tap: {{ sel: {}, intent: {}, optional: true, timeout: 3s }}  # 示范时出现的弹窗：有就点，没有就跳过", flow(&json!(sel)), scalar(&s.intent)));
+                            lines(format!(
+                                "  - tap: {{ sel: {}, intent: {}, optional: true, timeout: 3s }}  # 示范时出现的弹窗：有就点，没有就跳过",
+                                flow(&json!(sel)),
+                                scalar(&s.intent)
+                            ));
                             continue;
                         }
                     }
                     match &s.sel {
-                        Some(sel) => lines(format!("  - tap: {{ sel: {}, intent: {}, timeout: 10s{long} }}{unsure}", flow(&json!(sel)), scalar(&s.intent))),
+                        Some(sel) => lines(format!(
+                            "  - tap: {{ sel: {}, intent: {}, timeout: 10s{long} }}{unsure}",
+                            flow(&json!(sel)),
+                            scalar(&s.intent)
+                        )),
                         // No selector: a selector that matches nothing sends it straight to
                         // the vision fallback, which looks for the intent.
-                        None => lines(format!("  - tap: {{ sel: {{ text: \"__示范时没有文字__\" }}, intent: {}, timeout: 2s{long} }}{unsure}", scalar(&s.intent))),
+                        None => lines(format!(
+                            "  - tap: {{ sel: {{ text: \"__示范时没有文字__\" }}, intent: {}, timeout: 2s{long} }}{unsure}",
+                            scalar(&s.intent)
+                        )),
                     }
                 }
                 "input" => {
                     let text = scalar(s.text.as_deref().unwrap_or_default());
                     match &s.sel {
-                        Some(sel) => lines(format!("  - input: {{ text: {text}, sel: {}, intent: {} }}", flow(&json!(sel)), scalar(&s.intent))),
+                        Some(sel) => lines(format!(
+                            "  - input: {{ text: {text}, sel: {}, intent: {} }}",
+                            flow(&json!(sel)),
+                            scalar(&s.intent)
+                        )),
                         None => {
                             // Field unknown: give the page time to take the keyboard.
                             lines("  - sleep: { time: 1500ms }".into());
-                            lines(format!("  - input: {{ text: {text}, intent: {} }}{unsure}", scalar(&s.intent)));
+                            lines(format!(
+                                "  - input: {{ text: {text}, intent: {} }}{unsure}",
+                                scalar(&s.intent)
+                            ));
                         }
                     }
                 }
                 "swipe" => {
-                    lines(format!("  - swipe: {{ dir: {}, ratio: {} }}", s.dir.as_deref().unwrap_or("up"), s.ratio.unwrap_or(0.5)));
+                    lines(format!(
+                        "  - swipe: {{ dir: {}, ratio: {} }}",
+                        s.dir.as_deref().unwrap_or("up"),
+                        s.ratio.unwrap_or(0.5)
+                    ));
                     lines("  - sleep: { time: 1s, jitter: 1s }".into());
                 }
                 "back" => lines("  - back".into()),
@@ -287,18 +418,28 @@ pub fn resolve_tap(tree: &UiTree, x: f64, y: f64) -> Option<(Selector, String, b
     if r.is_empty() {
         return None;
     }
-    let (px, py) = (r.left + (x * r.width() as f64) as i32, r.top + (y * r.height() as f64) as i32);
+    let (px, py) = (
+        r.left + (x * r.width() as f64) as i32,
+        r.top + (y * r.height() as f64) as i32,
+    );
     let hit = node_at(tree, px, py)?;
     let target = tap_target(tree, hit.idx).unwrap_or(hit);
     let mut sel = Selector::suggest_in(tree, target).or_else(|| Selector::suggest_in(tree, hit))?;
     // What a person would call it: its text / description, or the label inside it (an id like
     // `search_action_bar` means nothing to the user, nor to the vision fallback).
-    let name = sel.text.clone().or_else(|| sel.desc.clone()).or_else(|| visible_label(tree, target)).or_else(|| sel.id.clone()).unwrap_or_default();
+    let name = sel
+        .text
+        .clone()
+        .or_else(|| sel.desc.clone())
+        .or_else(|| visible_label(tree, target))
+        .or_else(|| sel.id.clone())
+        .unwrap_or_default();
     // The label may repeat (two「关注」on one screen): pick the one under the finger.
     let all = sel.find_all(tree);
     let inside = |n: &Node| {
         let b = n.bounds;
-        (px >= b.left && px < b.right && py >= b.top && py < b.bottom) || is_within(tree, n.idx, target.idx)
+        (px >= b.left && px < b.right && py >= b.top && py < b.bottom)
+            || is_within(tree, n.idx, target.idx)
     };
     let pos = all.iter().position(|n| inside(n));
     if let Some(i) = pos.filter(|&i| i > 0) {
@@ -321,16 +462,35 @@ pub(crate) fn visible_label(tree: &UiTree, node: &Node) -> Option<String> {
 /// Its id when it has a readable one, else its class (+ index); never its text, which is what
 /// is being typed.
 pub fn input_target(tree: &UiTree) -> Option<Selector> {
-    let editable = |n: &&Node| { let c = n.short_class(); c.contains("EditText") || c.contains("AutoCompleteTextView") };
-    let fields: Vec<&Node> = tree.nodes.iter().filter(editable).filter(|n| !n.bounds.is_empty()).collect();
-    let n = fields.iter().find(|n| n.focused).or(if fields.len() == 1 { fields.first() } else { None })?;
+    let editable = |n: &&Node| {
+        let c = n.short_class();
+        c.contains("EditText") || c.contains("AutoCompleteTextView")
+    };
+    let fields: Vec<&Node> = tree
+        .nodes
+        .iter()
+        .filter(editable)
+        .filter(|n| !n.bounds.is_empty())
+        .collect();
+    let n = fields.iter().find(|n| n.focused).or(if fields.len() == 1 {
+        fields.first()
+    } else {
+        None
+    })?;
     if !n.id.is_empty() && !n.id.contains("obfuscated") {
-        return Some(Selector { id: Some(n.short_id().into()), ..Default::default() });
+        return Some(Selector {
+            id: Some(n.short_id().into()),
+            ..Default::default()
+        });
     }
     let class = n.short_class().to_string();
     let same: Vec<&&Node> = fields.iter().filter(|m| m.short_class() == class).collect();
     let i = same.iter().position(|m| m.idx == n.idx).unwrap_or(0);
-    Some(Selector { class: Some(class), index: (i > 0).then_some(i), ..Default::default() })
+    Some(Selector {
+        class: Some(class),
+        index: (i > 0).then_some(i),
+        ..Default::default()
+    })
 }
 
 pub(crate) fn is_within(tree: &UiTree, mut idx: usize, ancestor: usize) -> bool {
@@ -347,18 +507,37 @@ pub(crate) fn is_within(tree: &UiTree, mut idx: usize, ancestor: usize) -> bool 
 }
 
 pub fn is_launcher(pkg: &str) -> bool {
-    pkg.contains("launcher") || pkg == "com.miui.home" || pkg == "com.android.systemui" || pkg.ends_with(".home")
+    pkg.contains("launcher")
+        || pkg == "com.miui.home"
+        || pkg == "com.android.systemui"
+        || pkg.ends_with(".home")
 }
 
 fn horiz(x: f64) -> &'static str {
-    if x < 0.33 { "左" } else if x > 0.67 { "右" } else { "中" }
+    if x < 0.33 {
+        "左"
+    } else if x > 0.67 {
+        "右"
+    } else {
+        "中"
+    }
 }
 fn vert(y: f64) -> &'static str {
-    if y < 0.2 { "上方" } else if y > 0.8 { "下方" } else { "中部" }
+    if y < 0.2 {
+        "上方"
+    } else if y > 0.8 {
+        "下方"
+    } else {
+        "中部"
+    }
 }
 
 fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
 }
 
 /// A YAML scalar: bare when that reads back as the same string, else JSON-quoted (valid YAML).
@@ -368,14 +547,27 @@ pub(crate) fn scalar(s: &str) -> String {
         && !s.chars().any(|c| ":#,[]{}&*!|>'\"%@`\\\n\t".contains(c))
         && !s.starts_with(['-', '?', '~'])
         && s.parse::<f64>().is_err()
-        && !matches!(s.to_ascii_lowercase().as_str(), "true" | "false" | "yes" | "no" | "on" | "off" | "null");
-    if plain { s.to_string() } else { serde_json::to_string(s).unwrap_or_default() }
+        && !matches!(
+            s.to_ascii_lowercase().as_str(),
+            "true" | "false" | "yes" | "no" | "on" | "off" | "null"
+        );
+    if plain {
+        s.to_string()
+    } else {
+        serde_json::to_string(s).unwrap_or_default()
+    }
 }
 
 /// A JSON value as a one-line YAML flow mapping, in the style of the hand-written skills.
 fn flow(v: &Value) -> String {
     match v {
-        Value::Object(m) => format!("{{ {} }}", m.iter().map(|(k, v)| format!("{k}: {}", flow(v))).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!(
+            "{{ {} }}",
+            m.iter()
+                .map(|(k, v)| format!("{k}: {}", flow(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Value::Array(a) => format!("[{}]", a.iter().map(flow).collect::<Vec<_>>().join(", ")),
         Value::String(s) => scalar(s),
         other => other.to_string(),
@@ -396,7 +588,10 @@ pub fn user_dir() -> Option<&'static Path> {
 /// File for a user skill id (`mine.x` → `<user dir>/mine/x.yaml`).
 pub fn user_skill_path(id: &str) -> Option<PathBuf> {
     let (app, name) = id.split_once('.')?;
-    if app != "mine" || name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if app != "mine"
+        || name.is_empty()
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
         return None;
     }
     Some(user_dir()?.join(app).join(format!("{name}.yaml")))
@@ -414,25 +609,48 @@ pub fn title_of(id: &str) -> Option<String> {
     [user_skill_path(id)?, removed_path(id)?]
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
-        .find_map(|t| Skill::parse(&t).ok().map(|k| k.title).filter(|t| !t.trim().is_empty()))
+        .find_map(|t| {
+            Skill::parse(&t)
+                .ok()
+                .map(|k| k.title)
+                .filter(|t| !t.trim().is_empty())
+        })
 }
 
 /// Every user skill with its name, deleted ones too (`removed`): the page uses this to call runs
 /// by name.
 pub fn all_titles() -> Vec<(String, String, bool)> {
-    let Some(dir) = user_dir().map(|d| d.join("mine")) else { return vec![] };
+    let Some(dir) = user_dir().map(|d| d.join("mine")) else {
+        return vec![];
+    };
     let mut out = vec![];
     for (d, removed) in [(dir.clone(), false), (dir.join(".removed"), true)] {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for f in rd.flatten() {
             let p = f.path();
             if p.extension().is_none_or(|x| x != "yaml") {
                 continue;
             }
-            let Some(name) = p.file_stem().and_then(|n| n.to_str()) else { continue };
+            let Some(name) = p.file_stem().and_then(|n| n.to_str()) else {
+                continue;
+            };
             let id = format!("mine.{name}");
-            if let Some(t) = std::fs::read_to_string(&p).ok().and_then(|t| Skill::parse(&t).ok()).map(|k| k.title) {
-                out.push((id, if t.trim().is_empty() { "我存的流程".into() } else { t }, removed));
+            if let Some(t) = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|t| Skill::parse(&t).ok())
+                .map(|k| k.title)
+            {
+                out.push((
+                    id,
+                    if t.trim().is_empty() {
+                        "我存的流程".into()
+                    } else {
+                        t
+                    },
+                    removed,
+                ));
             }
         }
     }
@@ -441,18 +659,24 @@ pub fn all_titles() -> Vec<(String, String, bool)> {
 
 /// Take a user skill out of use (the file moves to `.removed`). `Err` when it isn't one.
 pub fn remove(id: &str) -> Result<()> {
-    let from = user_skill_path(id).filter(|p| p.is_file()).ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}（只能删自己存的、示范的）"))?;
+    let from = user_skill_path(id)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}（只能删自己存的、示范的）"))?;
     let to = removed_path(id).ok_or_else(|| anyhow::anyhow!("没有这个流程：{id}"))?;
     std::fs::create_dir_all(to.parent().unwrap())?;
-    std::fs::rename(&from, &to).with_context(|| format!("move {} to {}", from.display(), to.display()))?;
+    std::fs::rename(&from, &to)
+        .with_context(|| format!("move {} to {}", from.display(), to.display()))?;
     Ok(())
 }
 
 /// Check and save a taught skill (the YAML may have been edited by hand). Returns its id.
 pub fn save(yaml: &str) -> Result<Skill> {
     let skill = Skill::parse(yaml)?;
-    let Some(path) = user_skill_path(&skill.id) else { bail!("示范的流程 id 要是 mine.<字母数字>，现在是 {}", skill.id) };
-    std::fs::create_dir_all(path.parent().unwrap()).with_context(|| format!("create {}", path.display()))?;
+    let Some(path) = user_skill_path(&skill.id) else {
+        bail!("示范的流程 id 要是 mine.<字母数字>，现在是 {}", skill.id)
+    };
+    std::fs::create_dir_all(path.parent().unwrap())
+        .with_context(|| format!("create {}", path.display()))?;
     std::fs::write(&path, yaml).with_context(|| format!("write {}", path.display()))?;
     Ok(skill)
 }
@@ -470,12 +694,16 @@ pub fn new_name() -> String {
     let base = format!("t{s}");
     let taken = |name: &str| {
         let id = format!("mine.{name}");
-        user_skill_path(&id).is_some_and(|p| p.is_file()) || removed_path(&id).is_some_and(|p| p.is_file())
+        user_skill_path(&id).is_some_and(|p| p.is_file())
+            || removed_path(&id).is_some_and(|p| p.is_file())
     };
     if !taken(&base) {
         return base;
     }
-    ('a'..='z').map(|c| format!("{base}{c}")).find(|n| !taken(n)).unwrap_or_else(|| format!("{base}{}", rand::random::<u32>() % 100_000))
+    ('a'..='z')
+        .map(|c| format!("{base}{c}"))
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| format!("{base}{}", rand::random::<u32>() % 100_000))
 }
 
 #[cfg(test)]
@@ -511,7 +739,10 @@ mod tests {
         assert_eq!((sel.text.as_deref(), sel.index), (Some("关注"), Some(1)));
         // A row known by its id is still named by what it shows.
         let (sel, name, _) = resolve_tap(&t, 0.05, 0.505).unwrap();
-        assert_eq!((sel.id.as_deref(), name.as_str()), (Some("search_bar"), "搜索笔记"));
+        assert_eq!(
+            (sel.id.as_deref(), name.as_str()),
+            (Some("search_bar"), "搜索笔记")
+        );
         assert_eq!(input_target(&t).and_then(|s| s.id), Some("q".into()));
         // An unlabelled icon has no selector.
         assert!(resolve_tap(&t, 0.95, 0.05).is_none());
@@ -521,22 +752,77 @@ mod tests {
     fn recording_compiles_to_a_valid_skill() {
         let t = tree();
         let mut r = Recording::new(Some(&t));
-        r.push(&TeachEvent::Tap { x: 0.8, y: 0.17, long: false }, Some(&t), true);
-        r.push(&TeachEvent::Text { text: "周末".into() }, Some(&t), true);
-        r.push(&TeachEvent::Text { text: "去哪儿: 山里x".into() }, Some(&t), true);
-        r.push(&TeachEvent::Key { key: "backspace".into() }, Some(&t), true);
-        r.push(&TeachEvent::Swipe { x1: 0.5, y1: 0.8, x2: 0.5, y2: 0.3 }, Some(&t), true);
-        r.push(&TeachEvent::Tap { x: 0.95, y: 0.05, long: false }, Some(&t), true);
-        r.push(&TeachEvent::Key { key: "enter".into() }, Some(&t), true);
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.8,
+                y: 0.17,
+                long: false,
+            },
+            Some(&t),
+            true,
+        );
+        r.push(
+            &TeachEvent::Text {
+                text: "周末".into(),
+            },
+            Some(&t),
+            true,
+        );
+        r.push(
+            &TeachEvent::Text {
+                text: "去哪儿: 山里x".into(),
+            },
+            Some(&t),
+            true,
+        );
+        r.push(
+            &TeachEvent::Key {
+                key: "backspace".into(),
+            },
+            Some(&t),
+            true,
+        );
+        r.push(
+            &TeachEvent::Swipe {
+                x1: 0.5,
+                y1: 0.8,
+                x2: 0.5,
+                y2: 0.3,
+            },
+            Some(&t),
+            true,
+        );
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.95,
+                y: 0.05,
+                long: false,
+            },
+            Some(&t),
+            true,
+        );
+        r.push(
+            &TeachEvent::Key {
+                key: "enter".into(),
+            },
+            Some(&t),
+            true,
+        );
         r.push(&TeachEvent::Key { key: "back".into() }, Some(&t), true);
         assert_eq!(r.steps.len(), 6, "typing merges into one input");
         assert_eq!(r.steps[1].text.as_deref(), Some("周末去哪儿: 山里"));
         let y = r.compile("t1", "关注第一个人");
         let s = Skill::parse(&y).unwrap_or_else(|e| panic!("{e:#}\n{y}"));
-        assert_eq!((s.id.as_str(), s.app.as_str(), s.title.as_str()), ("mine.t1", "com.xingin.xhs", "关注第一个人"));
+        assert_eq!(
+            (s.id.as_str(), s.app.as_str(), s.title.as_str()),
+            ("mine.t1", "com.xingin.xhs", "关注第一个人")
+        );
         // launch + tap + input + swipe + sleep + tap + back + finish (the note is a comment)
         assert_eq!(s.steps.len(), 8, "{y}");
-        assert!(y.contains("sel: { id: q }"), "input targets the focused field: {y}");
+        assert!(
+            y.contains("sel: { id: q }"),
+            "input targets the focused field: {y}"
+        );
     }
 
     #[test]
@@ -544,16 +830,43 @@ mod tests {
         let home = UiTree::parse(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.miui.home" bounds="[0,0][1000,2000]"><node class="android.widget.TextView" package="com.miui.home" text="小红书" bounds="[100,100][300,300]" clickable="true"/></node></hierarchy>"#).unwrap();
         let app = tree();
         let mut r = Recording::new(Some(&home));
-        r.push(&TeachEvent::Tap { x: 0.2, y: 0.1, long: false }, Some(&home), true);
-        r.push(&TeachEvent::Tap { x: 0.1, y: 0.95, long: false }, Some(&app), true);
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.2,
+                y: 0.1,
+                long: false,
+            },
+            Some(&home),
+            true,
+        );
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.1,
+                y: 0.95,
+                long: false,
+            },
+            Some(&app),
+            true,
+        );
         let y = r.compile("t2", "看首页");
         let s = Skill::parse(&y).unwrap();
         assert_eq!(s.app, "com.xingin.xhs");
-        assert!(y.contains("launch: { package: com.xingin.xhs, fresh: true }"), "{y}");
+        assert!(
+            y.contains("launch: { package: com.xingin.xhs, fresh: true }"),
+            "{y}"
+        );
         assert_eq!(s.steps.len(), 3);
         // Only the icon tap: the screen read after it says which app opened.
         let mut r = Recording::new(Some(&home));
-        r.push(&TeachEvent::Tap { x: 0.2, y: 0.1, long: false }, Some(&home), true);
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.2,
+                y: 0.1,
+                long: false,
+            },
+            Some(&home),
+            true,
+        );
         r.seen(&app);
         let s = Skill::parse(&r.compile("t3", "打开")).unwrap();
         assert_eq!((s.app.as_str(), s.steps.len()), ("com.xingin.xhs", 2));
@@ -565,24 +878,76 @@ mod tests {
         let perm = UiTree::parse(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.google.android.permissioncontroller" bounds="[0,0][1000,2000]"><node class="android.widget.TextView" package="com.google.android.permissioncontroller" text="允许“全局搜索”向你发送通知?" bounds="[100,800][900,900]"/><node class="android.widget.Button" package="com.google.android.permissioncontroller" text="允许" bounds="[100,1000][900,1100]" clickable="true"/></node></hierarchy>"#).unwrap();
         let guide = UiTree::parse(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.xingin.xhs" bounds="[0,0][1000,2000]"><node class="android.widget.Button" package="com.xingin.xhs" text="我知道了" bounds="[300,1500][700,1600]" clickable="true"/></node></hierarchy>"#).unwrap();
         let mut r = Recording::new(Some(&app));
-        r.push(&TeachEvent::Tap { x: 0.5, y: 0.525, long: false }, Some(&perm), true);
-        r.push(&TeachEvent::Tap { x: 0.5, y: 0.775, long: false }, Some(&guide), true);
-        r.push(&TeachEvent::Tap { x: 0.1, y: 0.95, long: false }, Some(&app), true);
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.5,
+                y: 0.525,
+                long: false,
+            },
+            Some(&perm),
+            true,
+        );
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.5,
+                y: 0.775,
+                long: false,
+            },
+            Some(&guide),
+            true,
+        );
+        r.push(
+            &TeachEvent::Tap {
+                x: 0.1,
+                y: 0.95,
+                long: false,
+            },
+            Some(&app),
+            true,
+        );
         let y = r.compile("t4", "看首页");
         let s = Skill::parse(&y).unwrap_or_else(|e| panic!("{e:#}\n{y}"));
-        let taps: Vec<&crate::skill::TapStep> = s.steps.iter().filter_map(|st| if let crate::skill::Step::Tap(t) = st { Some(t) } else { None }).collect();
+        let taps: Vec<&crate::skill::TapStep> = s
+            .steps
+            .iter()
+            .filter_map(|st| {
+                if let crate::skill::Step::Tap(t) = st {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(taps.len(), 3, "{y}");
-        assert!(taps[0].optional && taps[1].optional, "permission and guide taps are optional: {y}");
+        assert!(
+            taps[0].optional && taps[1].optional,
+            "permission and guide taps are optional: {y}"
+        );
         assert!(!taps[2].optional, "the real step stays required");
     }
 
     #[test]
     fn app_is_where_most_steps_happened_not_a_permission_dialog() {
-        let at = |pkg: &str| UiTree::parse(&format!(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="{pkg}" bounds="[0,0][1000,2000]"><node class="android.widget.Button" package="{pkg}" text="按钮" bounds="[300,900][700,1100]" clickable="true"/></node></hierarchy>"#)).unwrap();
-        let (home, perm, search, dy) = (at("com.miui.home"), at("com.android.permissioncontroller"), at("com.android.quicksearchbox"), at("com.ss.android.ugc.aweme"));
+        let at = |pkg: &str| {
+            UiTree::parse(&format!(r#"<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="{pkg}" bounds="[0,0][1000,2000]"><node class="android.widget.Button" package="{pkg}" text="按钮" bounds="[300,900][700,1100]" clickable="true"/></node></hierarchy>"#)).unwrap()
+        };
+        let (home, perm, search, dy) = (
+            at("com.miui.home"),
+            at("com.android.permissioncontroller"),
+            at("com.android.quicksearchbox"),
+            at("com.ss.android.ugc.aweme"),
+        );
         let mut r = Recording::new(Some(&home));
         for t in [&home, &perm, &search, &dy, &dy, &dy] {
-            r.push(&TeachEvent::Tap { x: 0.5, y: 0.5, long: false }, Some(t), true);
+            r.push(
+                &TeachEvent::Tap {
+                    x: 0.5,
+                    y: 0.5,
+                    long: false,
+                },
+                Some(t),
+                true,
+            );
         }
         let s = Skill::parse(&r.compile("t5", "抖音")).unwrap();
         assert_eq!(s.app, "com.ss.android.ugc.aweme");

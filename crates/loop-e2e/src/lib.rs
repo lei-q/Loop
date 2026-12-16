@@ -76,8 +76,13 @@ pub struct KeyPair {
 
 impl KeyPair {
     pub fn generate() -> KeyPair {
-        let k = snow::Builder::new(NOISE_SESSION.parse().unwrap()).generate_keypair().expect("a key pair");
-        KeyPair { private: k.private.try_into().unwrap(), public: k.public.try_into().unwrap() }
+        let k = snow::Builder::new(NOISE_SESSION.parse().unwrap())
+            .generate_keypair()
+            .expect("a key pair");
+        KeyPair {
+            private: k.private.try_into().unwrap(),
+            public: k.public.try_into().unwrap(),
+        }
     }
 }
 
@@ -100,7 +105,10 @@ pub enum Inner {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    Evt { name: String, payload: Value },
+    Evt {
+        name: String,
+        payload: Value,
+    },
     /// First message of a pairing, phone → computer: proves the phone has the QR's code.
     PairConfirm,
     /// Computer → phone: the user approved (or refused) the pairing.
@@ -128,7 +136,12 @@ pub(crate) struct HostHello {
 /// The bytes a phone signs to confirm one request.
 pub fn confirm_message(handshake_hash: &[u8], req_id: &str, cmd: &str, args_json: &str) -> Vec<u8> {
     let mut m = b"loop-confirm-v1".to_vec();
-    for part in [handshake_hash, req_id.as_bytes(), cmd.as_bytes(), args_json.as_bytes()] {
+    for part in [
+        handshake_hash,
+        req_id.as_bytes(),
+        cmd.as_bytes(),
+        args_json.as_bytes(),
+    ] {
         m.extend_from_slice(&(part.len() as u32).to_be_bytes());
         m.extend_from_slice(part);
     }
@@ -145,7 +158,9 @@ pub fn b64(b: &[u8]) -> String {
     STANDARD.encode(b)
 }
 pub fn unb64(s: &str) -> Result<Vec<u8>> {
-    STANDARD.decode(s).map_err(|e| E2eError::Crypto(format!("not base64: {e}")))
+    STANDARD
+        .decode(s)
+        .map_err(|e| E2eError::Crypto(format!("not base64: {e}")))
 }
 
 /// Encrypt `plain` as a series of Noise messages, each length-prefixed (4 bytes, big endian).
@@ -153,7 +168,11 @@ pub(crate) fn seal_with(t: &mut snow::TransportState, plain: &[u8]) -> Result<Ve
     let mut out = vec![];
     let mut buf = vec![0u8; CHUNK + 64];
     // An empty body still sends one (empty) message.
-    let chunks: Vec<&[u8]> = if plain.is_empty() { vec![&[][..]] } else { plain.chunks(CHUNK).collect() };
+    let chunks: Vec<&[u8]> = if plain.is_empty() {
+        vec![&[][..]]
+    } else {
+        plain.chunks(CHUNK).collect()
+    };
     for c in chunks {
         let n = t.write_message(c, &mut buf)?;
         out.extend_from_slice(&(n as u32).to_be_bytes());
@@ -206,18 +225,30 @@ pub struct PairingLink {
 
 impl PairingLink {
     pub fn encode(&self) -> String {
-        format!("loop://pair/{}", URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).unwrap()))
+        format!(
+            "loop://pair/{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).unwrap())
+        )
     }
     pub fn parse(s: &str) -> Result<PairingLink> {
-        let body = s.trim().strip_prefix("loop://pair/").ok_or_else(|| E2eError::State("not a Loop pairing code".into()))?;
-        let raw = URL_SAFE_NO_PAD.decode(body).map_err(|_| E2eError::State("not a Loop pairing code".into()))?;
+        let body = s
+            .trim()
+            .strip_prefix("loop://pair/")
+            .ok_or_else(|| E2eError::State("not a Loop pairing code".into()))?;
+        let raw = URL_SAFE_NO_PAD
+            .decode(body)
+            .map_err(|_| E2eError::State("not a Loop pairing code".into()))?;
         serde_json::from_slice(&raw).map_err(|_| E2eError::State("not a Loop pairing code".into()))
     }
     pub fn host_key(&self) -> Result<[u8; 32]> {
-        unb64(&self.key)?.try_into().map_err(|_| E2eError::State("bad key length".into()))
+        unb64(&self.key)?
+            .try_into()
+            .map_err(|_| E2eError::State("bad key length".into()))
     }
     pub fn code_bytes(&self) -> Result<[u8; 32]> {
-        unb64(&self.code)?.try_into().map_err(|_| E2eError::State("bad code length".into()))
+        unb64(&self.code)?
+            .try_into()
+            .map_err(|_| E2eError::State("bad code length".into()))
     }
 }
 
@@ -233,18 +264,32 @@ pub mod softkey {
     impl SoftKey {
         pub fn generate() -> (SoftKey, Vec<u8>) {
             let rng = SystemRandom::new();
-            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).expect("a key");
-            (Self::from_pkcs8(pkcs8.as_ref()).unwrap(), pkcs8.as_ref().to_vec())
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+                .expect("a key");
+            (
+                Self::from_pkcs8(pkcs8.as_ref()).unwrap(),
+                pkcs8.as_ref().to_vec(),
+            )
         }
         pub fn from_pkcs8(pkcs8: &[u8]) -> Option<SoftKey> {
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8, &SystemRandom::new()).ok().map(SoftKey)
+            EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                pkcs8,
+                &SystemRandom::new(),
+            )
+            .ok()
+            .map(SoftKey)
         }
         /// Uncompressed point, 65 bytes.
         pub fn public(&self) -> Vec<u8> {
             self.0.public_key().as_ref().to_vec()
         }
         pub fn sign(&self, msg: &[u8]) -> Vec<u8> {
-            self.0.sign(&SystemRandom::new(), msg).expect("a signature").as_ref().to_vec()
+            self.0
+                .sign(&SystemRandom::new(), msg)
+                .expect("a signature")
+                .as_ref()
+                .to_vec()
         }
     }
 }

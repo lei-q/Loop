@@ -45,7 +45,11 @@ impl Doc for Mem {
 
 /// The questions a memory was written to answer (`meta.aliases`).
 pub fn aliases(m: &Mem) -> impl Iterator<Item = &str> {
-    m.meta["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str())
+    m.meta["aliases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str())
 }
 
 /// Neighbouring pairs of letters / digits / characters, lower case; anything else (space, punctuation) breaks the run.
@@ -140,7 +144,8 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 /// What counts for a memory besides how well it fits: the user said it themselves, it changed lately, it worked when used.
 fn prior(m: &Mem, now: i64) -> f64 {
     let age_days = (now - m.updated_at).max(0) as f64 / DAY_MS;
-    let results = (m.meta["ok"].as_i64().unwrap_or(0) - m.meta["fail"].as_i64().unwrap_or(0)).clamp(-3, 3) as f64;
+    let results = (m.meta["ok"].as_i64().unwrap_or(0) - m.meta["fail"].as_i64().unwrap_or(0))
+        .clamp(-3, 3) as f64;
     (if m.source == "you" { 0.3 } else { 0.0 }) + 0.2 * (-age_days / 90.0).exp() + 0.05 * results
 }
 
@@ -151,7 +156,11 @@ pub fn rank(query: &str, mems: &[Mem], now: i64) -> Vec<(usize, f64)> {
     let prior: Vec<f64> = mems.iter().map(|m| prior(m, now)).collect();
     let score = |i: usize| rel[i] * (1.0 + prior[i]);
     let mut order: Vec<usize> = (0..mems.len()).collect();
-    order.sort_by(|&a, &b| score(b).total_cmp(&score(a)).then(prior[b].total_cmp(&prior[a])));
+    order.sort_by(|&a, &b| {
+        score(b)
+            .total_cmp(&score(a))
+            .then(prior[b].total_cmp(&prior[a]))
+    });
     order.into_iter().map(|i| (i, rel[i])).collect()
 }
 

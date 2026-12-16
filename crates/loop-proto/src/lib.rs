@@ -63,7 +63,14 @@ pub enum Kind {
 pub enum Frame {
     /// First frame from a client. `token` proves the account (a shared dev token for now; the
     /// Loop account's JWT later).
-    Hello { v: u32, role: Role, account: String, id: String, name: String, token: String },
+    Hello {
+        v: u32,
+        role: Role,
+        account: String,
+        id: String,
+        name: String,
+        token: String,
+    },
     /// Reply to `Hello`. A device is told which of its account's hosts are online right now.
     Welcome { hosts: Vec<Peer> },
     /// Something was refused or went wrong; the connection closes after it.
@@ -112,10 +119,16 @@ pub enum Frame {
 
 impl Frame {
     pub fn error(message: impl Into<String>) -> Frame {
-        Frame::Error { message: message.into() }
+        Frame::Error {
+            message: message.into(),
+        }
     }
     pub fn nack(id: impl Into<String>, error: impl Into<String>) -> Frame {
-        Frame::Nack { id: id.into(), error: error.into(), to: None }
+        Frame::Nack {
+            id: id.into(),
+            error: error.into(),
+            to: None,
+        }
     }
 }
 
@@ -126,22 +139,51 @@ mod tests {
 
     #[test]
     fn frames_are_tagged_json() {
-        let f = Frame::Sealed { kind: Kind::Req, id: "1".into(), host: "h".into(), from: None, to: None, body: "AAAA".into() };
-        assert_eq!(serde_json::to_value(&f).unwrap(), json!({ "t": "sealed", "kind": "req", "id": "1", "host": "h", "body": "AAAA" }));
-        let back: Frame = serde_json::from_str(r#"{"t":"sealed","kind":"hs1_pair","id":"1","host":"h","body":"x"}"#).unwrap();
-        assert!(matches!(back, Frame::Sealed { kind: Kind::Hs1Pair, .. }));
+        let f = Frame::Sealed {
+            kind: Kind::Req,
+            id: "1".into(),
+            host: "h".into(),
+            from: None,
+            to: None,
+            body: "AAAA".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            json!({ "t": "sealed", "kind": "req", "id": "1", "host": "h", "body": "AAAA" })
+        );
+        let back: Frame = serde_json::from_str(
+            r#"{"t":"sealed","kind":"hs1_pair","id":"1","host":"h","body":"x"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            back,
+            Frame::Sealed {
+                kind: Kind::Hs1Pair,
+                ..
+            }
+        ));
         assert!(serde_json::from_str::<Frame>(r#"{"t":"nonsense"}"#).is_err());
     }
 
     #[test]
     fn the_relay_cannot_be_asked_to_route_a_plain_command() {
         // v0's `req` carried `cmd` and `args` in the clear. It is gone: there is no frame left that has them.
-        assert!(serde_json::from_str::<Frame>(r#"{"t":"req","id":"1","host":"h","cmd":"loop_today"}"#).is_err());
+        assert!(
+            serde_json::from_str::<Frame>(r#"{"t":"req","id":"1","host":"h","cmd":"loop_today"}"#)
+                .is_err()
+        );
     }
 
     #[test]
     fn roles_are_lowercase_words() {
-        let f = Frame::Hello { v: PROTO_VERSION, role: Role::Device, account: "a".into(), id: "p".into(), name: "n".into(), token: "t".into() };
+        let f = Frame::Hello {
+            v: PROTO_VERSION,
+            role: Role::Device,
+            account: "a".into(),
+            id: "p".into(),
+            name: "n".into(),
+            token: "t".into(),
+        };
         assert_eq!(serde_json::to_value(&f).unwrap()["role"], "device");
     }
 }

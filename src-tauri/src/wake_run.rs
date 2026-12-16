@@ -25,12 +25,18 @@ impl TurnGuard {
     /// The user's turn: it starts whatever is going on in the thread.
     pub fn begin(engine: &Arc<Engine>, tid: &str) -> TurnGuard {
         engine.turns.begin(tid);
-        TurnGuard { engine: engine.clone(), tid: tid.to_string() }
+        TurnGuard {
+            engine: engine.clone(),
+            tid: tid.to_string(),
+        }
     }
 
     /// Loop's own turn: only when the thread is quiet.
     fn try_begin(engine: &Arc<Engine>, tid: &str) -> Option<TurnGuard> {
-        engine.turns.try_begin(tid).then(|| TurnGuard { engine: engine.clone(), tid: tid.to_string() })
+        engine.turns.try_begin(tid).then(|| TurnGuard {
+            engine: engine.clone(),
+            tid: tid.to_string(),
+        })
     }
 }
 
@@ -43,7 +49,9 @@ impl Drop for TurnGuard {
 /// A task ended (`phone_task_cmds::drive`). One the 对话 started, that finished or failed (not one the
 /// user stopped), is queued for its thread and may wake the 对话.
 pub async fn errand_over(engine: Arc<Engine>, id: String) {
-    let Ok(x) = phone_task::get(&engine.store, &id) else { return };
+    let Ok(x) = phone_task::get(&engine.store, &id) else {
+        return;
+    };
     // The step this task was for moves on with it, whether or not anyone is woken (a task the user stopped too).
     if let Err(err) = loop_core::plan::sync_errand(&engine.store, &id) {
         log::warn!("plan step for errand {id}: {err:#}");
@@ -98,7 +106,13 @@ pub async fn settle(engine: Arc<Engine>, tid: String) {
             v => {
                 // The result is already in the thread (the task said it); only say why nothing came after it.
                 if let Some(text) = wake::stopped_text(v, depth, cost) {
-                    let _ = loop_core::chat::add_message(&engine.store, &tid, "loop", &text, &Value::Null);
+                    let _ = loop_core::chat::add_message(
+                        &engine.store,
+                        &tid,
+                        "loop",
+                        &text,
+                        &Value::Null,
+                    );
                     engine.bus.emit("changed", json!([]));
                 }
                 return;
@@ -110,7 +124,13 @@ pub async fn settle(engine: Arc<Engine>, tid: String) {
 
 /// One turn Loop takes by itself: told what the tasks came to, in a message that says it is not
 /// the user's, and (on the last turn the chain allows) without any way to start more work.
-async fn turn(engine: &Arc<Engine>, tid: &str, ids: &[Ended], last: bool, depth: u32) -> Result<(), String> {
+async fn turn(
+    engine: &Arc<Engine>,
+    tid: &str,
+    ids: &[Ended],
+    last: bool,
+    depth: u32,
+) -> Result<(), String> {
     let s = &engine.store;
     let notes: Vec<Value> = ids
         .iter()
@@ -138,8 +158,21 @@ async fn turn(engine: &Arc<Engine>, tid: &str, ids: &[Ended], last: bool, depth:
     }));
     let key = loop_core::runlog::new_id("wake");
     let _inflight = engine.chats.begin_notify(&key, tid, &engine.bus);
-    engine.bus.emit("chat-start", json!({ "key": key, "threadId": tid }));
-    let mut req = crate::loop_cmds::chat_request(engine, tid, &history, &[], &[], &[], Some(&key), None, Some(json!({ "last": last, "depth": depth + 1 }))).map_err(|x| format!("{x:#}"))?;
+    engine
+        .bus
+        .emit("chat-start", json!({ "key": key, "threadId": tid }));
+    let mut req = crate::loop_cmds::chat_request(
+        engine,
+        tid,
+        &history,
+        &[],
+        &[],
+        &[],
+        Some(&key),
+        None,
+        Some(json!({ "last": last, "depth": depth + 1 })),
+    )
+    .map_err(|x| format!("{x:#}"))?;
     // Hooks answer to what the user wrote, not to a notice from Loop.
     req["hooks"] = json!([]);
     let t = crate::loop_cmds::run_turn(engine, tid, false, req).await?;
