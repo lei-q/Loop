@@ -66,3 +66,4 @@ mobile/src-tauri/gen/android/.tauri/
 tmp/
 .tasks/ACTIVE
 .tasks/.last-verify.log
+__pycache__/
