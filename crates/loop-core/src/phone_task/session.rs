@@ -181,10 +181,20 @@ impl<'a> TaskSession<'a> {
                     "text":p["what"].as_str().unwrap_or("请协助处理手机画面"), "options":[],
                     "why": p["why"], "completionCondition": p["completionCondition"]
                 }));
+                // 挡住时左侧要有一条能接管的记录，否则用户只在对话页里看到一条停在那儿的事。
+                if !clarify {
+                    open_ask(
+                        self.store,
+                        task,
+                        p["what"].as_str().unwrap_or("手机上有什么挡住了"),
+                        p["why"].as_str().unwrap_or(""),
+                    )?;
+                }
             }
             Some("AssistanceResolved") => {
                 task.status = "running".into();
                 task.question = None;
+                close_ask(self.store, &task.id)?;
             }
             _ => return Ok(false),
         }
@@ -194,6 +204,7 @@ impl<'a> TaskSession<'a> {
 
     pub fn finish(mut self, result: Result<Value>) -> Result<()> {
         let task = &mut self.task;
+        close_ask(self.store, &task.id)?;
         task.question = None;
         task.ended_at = Some(now_ms());
         match result {
@@ -220,6 +231,40 @@ impl<'a> TaskSession<'a> {
         self.log.end(run_status, task.error.as_deref())?;
         save(self.store, task)
     }
+}
+
+/// 任务被挡住时，在左侧「需要你」留一条记录。`ask.kind` 有 CHECK 约束，只能复用现有值；
+/// `verify` 在 Today 里本来就有接管按钮。
+fn open_ask(store: &Store, task: &PhoneTask, what: &str, why: &str) -> Result<()> {
+    // 同一个任务同时最多一条 open 的提醒：再次被挡住时沿用已有的那条。
+    let open: i64 = store.conn().query_row(
+        "SELECT count(*) FROM ask WHERE status='open' AND json_extract(payload,'$.errandId')=?1",
+        rusqlite::params![task.id],
+        |r| r.get(0),
+    )?;
+    if open > 0 {
+        return Ok(());
+    }
+    store.conn().execute(
+        "INSERT INTO ask(id, kind, phone_id, title, body, payload) VALUES (?1, 'verify', ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            crate::runlog::new_id("ask"),
+            task.phone_id,
+            what,
+            why,
+            json!({ "phoneBlocked": true, "errandId": task.id }).to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+/// 任务继续、停止或结束时，把它留下的那条关掉。
+fn close_ask(store: &Store, task_id: &str) -> Result<()> {
+    store.conn().execute(
+        "UPDATE ask SET status='done', resolved_at=?1 WHERE status='open' AND json_extract(payload,'$.errandId')=?2",
+        rusqlite::params![now_ms(), task_id],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -336,5 +381,65 @@ mod tests {
                 .unwrap(),
             3.5
         );
+    }
+
+    #[tokio::test]
+    async fn blocked_task_opens_a_left_side_ask() {
+        // 手机上有个挡住的弹窗：任务进入 need_you，同时左侧「需要你」要有一条能接管的记录。
+        let s = Store::memory().unwrap();
+        s.ensure_dev_phone("fake").unwrap();
+        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
+        session.event(&json!({"type":"AssistanceRequested","payload":{
+            "kind":"security", "what":"请关掉这个弹窗", "why":"它挡住了下一步",
+            "completionCondition":"弹窗消失", "runId":"r"}})).unwrap();
+
+        let task = get(&s, &id).unwrap();
+        assert_eq!(task.status, "need_you");
+        let (kind, phone, title, body, status, payload): (String, Option<String>, String, String, String, String) = s
+            .conn()
+            .query_row(
+                "SELECT kind, phone_id, title, body, status, payload FROM ask ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .expect("挡住时左侧要有一条需要你");
+        assert_eq!(status, "open");
+        assert_eq!(phone.as_deref(), Some("fake"), "要说清是哪部手机");
+        assert_ne!(kind, "suggest", "suggest 在 Today 里会渲染成确认按钮");
+        assert_eq!(title, "请关掉这个弹窗");
+        assert_eq!(body, "它挡住了下一步");
+        let p: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(p["errandId"], id.as_str(), "要能找回是哪件事");
+        assert_eq!(p["phoneBlocked"], true);
+        // Today 渲染的就是 view::asks 的结果：这里能读到，左侧就有这张卡。
+        let asks = crate::view::asks(&s).unwrap();
+        assert!(
+            asks.iter().any(|a| a.phone_id.as_deref() == Some("fake") && a.title == "请关掉这个弹窗"),
+            "Today 的「需要你」读的就是这张表"
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_closes_the_ask() {
+        // 用户处理完点「好了，继续」：引擎回报 AssistanceResolved，那条提醒要消失。
+        let s = Store::memory().unwrap();
+        s.ensure_dev_phone("fake").unwrap();
+        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
+        session
+            .event(&json!({"type":"AssistanceRequested","payload":{"kind":"security","what":"请关掉这个弹窗","why":"挡住了","runId":"r"}}))
+            .unwrap();
+        assert!(answer(&id, "好了"));
+        session.event(&json!({"type":"AssistanceResolved","payload":{}})).unwrap();
+
+        let status: String = s
+            .conn()
+            .query_row("SELECT status FROM ask ORDER BY created_at DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "done", "继续之后左侧不该还挂着这张卡");
+        assert_eq!(crate::view::asks(&s).unwrap().len(), 0);
     }
 }
