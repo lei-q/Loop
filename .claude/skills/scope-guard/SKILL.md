@@ -5,6 +5,8 @@ description: 用机制（hook + 脚本）而不是提示词来强制范围：写
 
 # scope-guard：用机制限制范围
 
+> **路径约定**：下文 `<skills>` 指本 skill 所在目录的上一级——脚本安装时是项目的 `.claude/skills`，插件安装时是插件的 `skills/` 目录（加载本 skill 时的 Base directory 即可推出）。给人看的命令请展开成**绝对路径**。
+
 与语言无关：只依赖 git 和 Python 3 标准库，适用于任何技术栈。
 
 ## 组成
@@ -18,7 +20,16 @@ description: 用机制（hook + 脚本）而不是提示词来强制范围：写
 | `finish_task.py` | 范围检查 → 验证闸门 → 记指标 → 关闭任务 | AI/人 |
 | `metrics_report.py` | 越界率、首次通过率、平均文件数 | 人 |
 
-安装：`python3 <kit>/install.py <项目根目录>`（会写入 hooks 到 `.claude/settings.json`）。
+## 两种安装方式（二选一，不要同时装，否则 hook 会重复执行）
+
+**A. 脚本安装**：`python3 <kit>/install.py <项目根目录>`（目录不存在会创建，不是 git 仓库会 `git init`）。复制 skills/agent 到项目 `.claude/`，写入 hooks 到 `.claude/settings.json`，创建 `.tasks/`。
+
+**B. 插件安装**：
+```
+/plugin marketplace add <kit 目录或仓库>
+/plugin install ai-scope-kit@ai-scope-kit-marketplace
+```
+本地试用也可 `claude --plugin-dir <kit 目录>`。hooks 由插件的 `hooks/hooks.json` 提供，无需改 `settings.json`。首次在项目里运行一次 `python3 <skills>/scope-guard/scripts/init_project.py`（创建 `.tasks/` 与 `.gitignore` 条目），并提交。
 
 ## 被拦截时怎么办
 

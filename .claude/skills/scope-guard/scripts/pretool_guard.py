@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from scope_lib import *
 
 mode = os.environ.get("SCOPE_GUARD", "strict")
+ACTIVATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "activate.py")
 if mode == "off":
     sys.exit(0)
 
@@ -27,7 +28,7 @@ active = load_active(root)
 if tool == "Bash":
     cmd = ti.get("command", "")
     if ".tasks/ACTIVE" in cmd or "activate.py" in cmd:
-        block("[scope-guard] 激活/切换任务只能由人执行（在会话里用 `! python3 .claude/skills/scope-guard/scripts/activate.py <ID>`）。")
+        block(f"[scope-guard] 激活/切换任务只能由人执行（在会话里用 `! python3 {ACTIVATE} <ID>`）。")
     sys.exit(0)
 
 path = ti.get("file_path") or ti.get("notebook_path")
@@ -48,7 +49,7 @@ if active is None:
     if rel.startswith(TASK_DIR + "/"):
         sys.exit(0)  # 起草任务单阶段：只允许写 .tasks/
     block("[scope-guard] 当前没有激活的任务单，不允许改代码。请先用 task-contract skill 起草 .tasks/T-xxx.md，"
-          "等人审批并激活后再动手。")
+          f"等人审批并激活后再动手（激活命令由人执行：! python3 {ACTIVATE} <ID>）。")
 
 tid = active["id"]
 if rel.startswith(TASK_DIR + "/"):

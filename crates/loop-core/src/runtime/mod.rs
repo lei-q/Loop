@@ -709,6 +709,18 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             Step::Launch(l) | Step::Stop(l) => {
                 let pkg = l.package.clone().unwrap_or_else(|| self.skill.app.clone());
                 let is_launch = matches!(step, Step::Launch(_));
+                // 人已经停在这个 App 里：启动是空操作，force-stop 更会把他正看的页面拆掉。
+                // 接管交还后运行重新开始，第一步会重跑——它就是在这里把 App 退了重开的。
+                if is_launch {
+                    // 运行的第一步还没有观察过：先看一眼前台，不动页面。
+                    if self.obs.is_none() {
+                        self.obs = Some(self.gw.observe(ObserveMode::Tree).await?);
+                    }
+                    if self.obs.as_ref().and_then(|o| o.foreground_package()) == Some(pkg.as_str()) {
+                        self.record(path, "", Method::Auto, json!({ "type": "launch", "package": pkg, "skipped": "already_open" }), StepResult::Ok, "", el(t0));
+                        return Ok(Flow::Next);
+                    }
+                }
                 if l.fresh || !is_launch {
                     self.act(&Action::Stop { package: pkg.clone() }).await?;
                 }

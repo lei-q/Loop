@@ -1,11 +1,13 @@
 # <项目名>（Java / Spring Boot）
 <一句话：这个系统解决什么业务问题>
 
+<!-- <skills> = 脚本安装时为 .claude/skills；插件安装时为插件的 skills 目录。落地后请替换为实际路径 -->
+
 ## 命令
-- 全量验证: `bash .claude/skills/context-discipline/scripts/verify.sh`（自动识别栈，输出已压缩）
+- 全量验证: `bash <skills>/context-discipline/scripts/verify.sh`（自动识别栈，输出已压缩）
 - 单测快速验证: `./mvnw -q -pl <module> -am test`
 - 本地启动: <命令>
-- 任务收尾: `python3 .claude/skills/scope-guard/scripts/finish_task.py`
+- 任务收尾: `python3 <skills>/scope-guard/scripts/finish_task.py`
 
 ## 工作方式（强制）
 - 改代码前必须有已激活的任务单 `.tasks/ACTIVE`；没有就用 task-contract skill 起草并等人激活。

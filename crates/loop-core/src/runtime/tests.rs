@@ -33,6 +33,59 @@ async fn run_skill<A: Agent>(skill: &Skill, screens: &[String], agent: &A, opts:
     (out, actions, store, run_id)
 }
 
+/// 技能第一步就是 `launch: { fresh: true }`，而人已经停在这个 App 里——接管交还后最常见的样子。
+/// 返回这次运行做了什么。
+async fn run_on_the_app_already_open() -> (Outcome, Vec<Action>) {
+    let skill = Skill::parse(
+        r#"
+id: t.already-open
+app: com.xingin.xhs
+version: 1
+steps:
+  - launch: { fresh: true }
+  - wait: { any: [{ text: 首页 }], timeout: 1s }
+"#,
+    )
+    .unwrap();
+    let store = store_with_account();
+    let phone = FakePhone::new(&[home()]);
+    phone.focus("com.xingin.xhs");
+    let gw = Gateway::new(phone, Takeover::default(), skill.commit_buttons(), extra_human_only(&skill));
+    let log = RunLog::start(
+        &store,
+        NewRun { phone_id: "B", account_id: Some("a1"), job_id: None, skill_id: &skill.id, skill_version: skill.version, priority: 3 },
+        None,
+    )
+    .unwrap();
+    let out = Runtime::new(&gw, &NoAgent, log, &skill, RunOptions { phone_id: "B".into(), ..Default::default() }).run().await;
+    let actions = std::mem::take(&mut *gw.phone_ref().actions.lock().unwrap());
+    (out, actions)
+}
+
+#[tokio::test]
+async fn a_fresh_launch_leaves_the_app_that_is_already_open() {
+    let (out, actions) = run_on_the_app_already_open().await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert!(
+        !actions.iter().any(|a| matches!(a, Action::Stop { .. })),
+        "人已经在这个 App 里，force-stop 会把他正看的页面拆掉：{actions:?}"
+    );
+    assert!(
+        !actions.iter().any(|a| matches!(a, Action::Launch { .. })),
+        "已经在 App 里，再启动一次会退回入口页：{actions:?}"
+    );
+}
+
+#[tokio::test]
+async fn repeated_fresh_launch_is_idempotent() {
+    // 连续两次接管交还：每次回到第一步都不该 force-stop，也不该有任何动作。
+    for _ in 0..2 {
+        let (out, actions) = run_on_the_app_already_open().await;
+        assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+        assert!(actions.is_empty(), "第二次也一样，什么都不该发：{actions:?}");
+    }
+}
+
 const MORNING: &str = r#"
 id: t.morning
 app: com.xingin.xhs

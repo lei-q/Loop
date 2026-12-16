@@ -5,6 +5,8 @@ description: （Java/Python/TS/JS/Rust 通用）在开始任何功能开发、�
 
 # task-contract：范围契约
 
+> **路径约定**：下文 `<skills>` 指本 skill 所在目录的上一级——脚本安装时是项目的 `.claude/skills`，插件安装时是插件的 `skills/` 目录（加载本 skill 时的 Base directory 即可推出）。给人看的命令请展开成**绝对路径**。
+
 目的：让"允许改什么、做到哪算完"在写代码前就被固定下来，且可被机器检查。没有任务单，不写代码。
 
 ## 生命周期
@@ -21,7 +23,7 @@ AI 只负责第 1、4、5 步。**AI 不得自行激活任务单**，起草完�
 2. **摸底（只为划边界）**：定位涉及的模块。大范围阅读交给 Explore 子代理，只要摘要，不要把一堆文件读进主会话。
 3. **用脚本创建骨架**（自动编号、按技术栈预置 deny 默认值：构建/依赖/迁移/配置）：
    ```bash
-   python3 .claude/skills/task-contract/scripts/new_task.py "一句话标题" --type feature \
+   python3 <skills>/task-contract/scripts/new_task.py "一句话标题" --type feature \
      --allow 'src/orders/**' --allow 'tests/orders/**'
    ```
    再把生成的 `.tasks/T-NNN.md` 里的 TODO（目标/Non-goals/验收/必读上下文）填完。模板见 `assets/task-template.md`。
@@ -33,7 +35,7 @@ AI 只负责第 1、4、5 步。**AI 不得自行激活任务单**，起草完�
    - 上下文只列必读文件，≤8 个
    - 预估 allow 命中 ≤8 个文件、改动 ≤400 行；估不出或超出 → 拆分
 5. **停下**，输出任务单摘要，请人审批，并提示：
-   `! python3 .claude/skills/scope-guard/scripts/activate.py T-NNN`
+   `! python3 <skills>/scope-guard/scripts/activate.py T-NNN`
 
 ## 激活后的实现规则
 
@@ -50,6 +52,6 @@ AI 只负责第 1、4、5 步。**AI 不得自行激活任务单**，起草完�
    然后**停止工作**，等人决定（人会改任务单或拆新任务）。
 4. 顺手发现的问题（坏味道、潜在 bug）只记到 `.tasks/backlog.md`，**不修**。
 5. 不得为通过而弱化测试：不删断言、不加 `@Disabled`、不改期望值迎合实现。
-6. 做完运行 `python3 .claude/skills/scope-guard/scripts/finish_task.py`，失败就在范围内修到通过。
+6. 做完运行 `python3 <skills>/scope-guard/scripts/finish_task.py`，失败就在范围内修到通过。
 
 更多写法与反例见 `references/writing-good-tasks.md`。

@@ -5,13 +5,15 @@ description: 降低"完成一个任务所需理解的上下文"：审计模块�
 
 # module-boundaries：让"需要读的"和"可能改的"都变小
 
+> **路径约定**：下文 `<skills>` 指本 skill 所在目录的上一级——脚本安装时是项目的 `.claude/skills`，插件安装时是插件的 `skills/` 目录（加载本 skill 时的 Base directory 即可推出）。给人看的命令请展开成**绝对路径**。
+
 根因判断：AI 在大项目里变差，往往不是代码总量，而是**每个任务被迫加载的上下文太多**。目标指标：**多数任务 ≤5 个文件、≤2 个模块**。
 
 ## 流程
 
 ### 1. 先量化，别凭感觉
 ```bash
-python3 .claude/skills/module-boundaries/scripts/audit_coupling.py --since 6.months
+python3 <skills>/module-boundaries/scripts/audit_coupling.py --since 6.months
 # 常用参数: --lang java|python|ts|js|rust  --src <模块的父目录>  --depth 2
 ```
 自动识别语言与源目录。输出：模块依赖、**循环依赖**、扇入/扇出、**近期每个提交平均碰多少文件/模块**、最常一起被改的模块对。

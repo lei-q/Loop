@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """收尾：范围检查 → 验证闸门 → 记录指标 → 关闭任务。失败返回非 0，修复后可重复执行。"""
 import argparse, json, re, subprocess, sys, os, datetime
+from pathlib import Path
 sys.path.insert(0, os.path.dirname(__file__))
 from scope_lib import *
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--verify-cmd", help="默认 .claude/skills/context-discipline/scripts/verify.sh")
+ap.add_argument("--verify-cmd", help="默认使用同级 context-discipline skill 的 scripts/verify.sh")
 ap.add_argument("--skip-verify", action="store_true")
 a = ap.parse_args()
 root = project_root()
@@ -24,7 +25,8 @@ if v:
     sys.exit(1)
 ok = True
 if not a.skip_verify:
-    cmd = a.verify_cmd or f"bash {root}/.claude/skills/context-discipline/scripts/verify.sh"
+    verify_sh = Path(__file__).resolve().parents[2] / "context-discipline" / "scripts" / "verify.sh"  # 与本脚本同级的 skill，脚本安装/插件安装都适用
+    cmd = a.verify_cmd or f"bash {verify_sh}"
     r = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True)
     print((r.stdout + r.stderr).strip()[-3000:])
     ok = r.returncode == 0

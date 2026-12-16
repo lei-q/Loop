@@ -55,4 +55,8 @@ fm += [f"max_files: {a.max_files}", f"max_diff_lines: {a.max_diff_lines}", "---"
 tpl = (Path(__file__).resolve().parent.parent / "assets" / "task-template.md").read_text(encoding="utf-8")
 body = tpl.split("\n---\n", 1)[1]
 (td / f"{tid}.md").write_text("\n".join(fm) + body, encoding="utf-8")
+act = Path(__file__).resolve().parents[2] / "scope-guard" / "scripts" / "activate.py"
 print(f"已创建 .tasks/{tid}.md（技术栈: {','.join(stacks(r)) or '未识别'}）。请填写 TODO 项：目标 / Non-goals / 验收 / 必读上下文，然后停下等人审批。")
+print(f"人审批后激活（只能由人执行）:  ! python3 {act} {tid}")
+if not (r / ".gitignore").exists() or ".tasks/ACTIVE" not in (r / ".gitignore").read_text(encoding="utf-8"):
+    print("提示：.gitignore 里还没有 .tasks/ACTIVE，建议先运行一次 scope-guard 的 init_project.py")

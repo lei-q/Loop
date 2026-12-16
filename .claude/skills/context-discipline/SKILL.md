@@ -5,6 +5,8 @@ description: 管理 Claude Code 的上下文与验证（Java/Python/TS/JS/Rust �
 
 # context-discipline：上下文与验证
 
+> **路径约定**：下文 `<skills>` 指本 skill 所在目录的上一级——脚本安装时是项目的 `.claude/skills`，插件安装时是插件的 `skills/` 目录（加载本 skill 时的 Base directory 即可推出）。给人看的命令请展开成**绝对路径**。
+
 ## 1. CLAUDE.md：只写推断不出来的
 
 - 按栈选模板：`assets/CLAUDE.md.<java-spring-boot|python-fastapi|typescript-nestjs|javascript-express|rust-axum>.template`，复制为项目根 `CLAUDE.md` 后填空。**≤100 行**。体检时逐行问："删掉它，Claude 读代码能知道吗？" 能 → 删。
