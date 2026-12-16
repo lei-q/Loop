@@ -112,6 +112,9 @@ impl Device {
     /// Seal a command. `sign` makes the biometric signature (it is called with the exact bytes to
     /// sign; the platform asks for Face ID / fingerprint and signs with the hardware key). Pass
     /// `None` for commands that need no confirmation.
+    /// 签名回调直接写在参数位置上，是因为它借用调用方栈上的闭包；抽成 type alias 会让
+    /// `dyn Fn` 带上 `'static` 默认约束，把借用型闭包挡在外面。
+    #[allow(clippy::type_complexity)]
     pub fn seal_req(
         &mut self,
         req_id: &str,

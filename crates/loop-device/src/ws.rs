@@ -57,6 +57,9 @@ fn query_param(uri: &str, key: &str) -> Option<String> {
     })
 }
 
+/// 这个闭包的 Err 类型由 tokio_tungstenite 的 `accept_hdr_async` 签名决定，改成 Box 就得包一层
+/// 自己再解开的转换，换不来更小的错误路径。
+#[allow(clippy::result_large_err)]
 async fn handle(
     stream: tokio::net::TcpStream,
     mgr: Arc<SessionManager>,

@@ -400,9 +400,8 @@ async fn session(
                         }
                     }
                     Frame::Sealed { kind: Kind::Evt, body, .. } => {
-                        if let Ok(Inner::Evt { name, payload }) = unb64(&body).map_err(|e| e.to_string()).and_then(|b| dev.open(&b).map_err(|e| e.to_string())) {
-                            if !emit(ev, PhoneEvent::Evt { name, payload }).await { return End::Stop; }
-                        }
+                        if let Ok(Inner::Evt { name, payload }) = unb64(&body).map_err(|e| e.to_string()).and_then(|b| dev.open(&b).map_err(|e| e.to_string()))
+                            && !emit(ev, PhoneEvent::Evt { name, payload }).await { return End::Stop; }
                     }
                     Frame::Nack { id, error, .. } => {
                         if let Some(reply) = pending.remove(&id) { let _ = reply.send(Err(error.clone())); }

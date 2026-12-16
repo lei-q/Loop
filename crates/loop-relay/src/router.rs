@@ -195,11 +195,10 @@ impl Router {
                     .cloned()
                     .collect();
                 for key in waiting {
-                    if let Some(device) = a.pending.remove(&key) {
-                        if let Some(d) = a.devices.get(&device) {
+                    if let Some(device) = a.pending.remove(&key)
+                        && let Some(d) = a.devices.get(&device) {
                             push(d, Frame::nack(key.1, "host-offline"));
                         }
-                    }
                 }
                 for d in a.devices.values() {
                     push(
@@ -401,8 +400,8 @@ impl Router {
             }
             // The answer goes to whoever the relay recorded as asking, whatever the host says.
             (Role::Host, Kind::Res) => {
-                if let Some(device) = a.pending.remove(&(s.id.clone(), id.clone())) {
-                    if let Some(d) = a.devices.get(&device) {
+                if let Some(device) = a.pending.remove(&(s.id.clone(), id.clone()))
+                    && let Some(d) = a.devices.get(&device) {
                         let f = Frame::Sealed {
                             kind,
                             id,
@@ -415,7 +414,6 @@ impl Router {
                             cut.push(device);
                         }
                     }
-                }
                 Ok(()) // an answer nobody waits for (the device left) is dropped
             }
             // Handshake replies and events are encrypted for one phone's session: they name it.

@@ -335,11 +335,10 @@ impl Slot {
     {
         let mut st = self.state.lock().await;
         if st.live.is_none() {
-            if let Some((until, why)) = self.avoid.lock().unwrap().clone() {
-                if Instant::now() < until {
+            if let Some((until, why)) = self.avoid.lock().unwrap().clone()
+                && Instant::now() < until {
                     bail!("{why} (not tried again yet)");
                 }
-            }
             match start().await {
                 Ok(client) => {
                     *self.avoid.lock().unwrap() = None;
@@ -675,10 +674,10 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     #[tokio::test]
     async fn a_program_left_alone_is_stopped_and_one_in_use_is_not() {
         let slot = Slot::new(Duration::from_millis(300));
-        slot.dump(|| good()).await.unwrap();
+        slot.dump(good).await.unwrap();
         // Used again before the time is up: still there.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        slot.dump(|| good()).await.unwrap();
+        slot.dump(good).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(slot.running().await, "used 200 ms ago");
         // Left alone: gone.

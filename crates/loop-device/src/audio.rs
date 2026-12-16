@@ -293,7 +293,7 @@ impl AudioPlayer {
                         continue; // config packet (none for raw, but be safe)
                     }
                     stats.bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
-                    let loud = buf.chunks_exact(2).filter(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() > 64).count();
+                    let loud = buf.as_chunks::<2>().0.iter().filter(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() > 64).count();
                     stats.loud_samples.fetch_add(loud as u64, Ordering::Relaxed);
                     push_pcm(&queue, &buf);
                 }
@@ -322,13 +322,13 @@ fn android_of(sdk: u32) -> &'static str {
 /// s16le stereo → f32 into the queue, dropping the oldest when too much is waiting.
 fn push_pcm(q: &Queue, pcm: &[u8]) {
     let mut g = q.lock().unwrap();
-    for c in pcm.chunks_exact(2) {
+    for c in pcm.as_chunks::<2>().0 {
         g.push_back(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0);
     }
     let over = g.len().saturating_sub(MAX_QUEUE);
     if over > 0 {
         // Whole frames only, so left and right stay in place.
-        g.drain(..over - over % CHANNELS + if over % CHANNELS > 0 { CHANNELS } else { 0 });
+        g.drain(..over - over % CHANNELS + if !over.is_multiple_of(CHANNELS) { CHANNELS } else { 0 });
     }
 }
 
@@ -466,6 +466,6 @@ mod tests {
             .collect();
         push_pcm(&q, &big);
         let g = q.lock().unwrap();
-        assert!(g.len() <= MAX_QUEUE && g.len() % CHANNELS == 0);
+        assert!(g.len() <= MAX_QUEUE && g.len().is_multiple_of(CHANNELS));
     }
 }

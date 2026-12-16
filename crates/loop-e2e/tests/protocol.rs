@@ -321,11 +321,11 @@ fn a_biometric_confirmation_is_bound_to_the_session_the_request_and_its_argument
     session(&mut w, "c9", NOW + 5);
     let first_session_sig = {
         // Sign for r5 in *this* session, then replay it in a new one.
-        let ct = w
+        
+        w
             .phone
             .seal_req("r5", "loop_send_draft", &args, Some(&sign))
-            .unwrap();
-        ct
+            .unwrap()
     };
     session(&mut w, "c10", NOW + 6);
     assert!(

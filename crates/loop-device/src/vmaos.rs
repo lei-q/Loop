@@ -291,7 +291,7 @@ impl Client {
         let d = self
             .post("/open-api/adb-sessions/info", &json!({ "id": id }))
             .await?;
-        Ok(serde_json::from_value(d).context("ADB 会话信息格式不对")?)
+        serde_json::from_value(d).context("ADB 会话信息格式不对")
     }
 
     /// 34003: stop the phone's ADB session (idempotent).
@@ -366,11 +366,10 @@ impl AdbSession {
             .iter()
             .filter_map(|x| x.as_deref().and_then(parse_time))
             .collect();
-        if self.first_connected_at.is_none() {
-            if let Some(c) = self.connect_expires_at.as_deref().and_then(parse_time) {
+        if self.first_connected_at.is_none()
+            && let Some(c) = self.connect_expires_at.as_deref().and_then(parse_time) {
                 t.push(c);
             }
-        }
         t.into_iter().min()
     }
 
@@ -609,8 +608,8 @@ impl Tunnels {
             // The gateway ended the tunnel (or refused its forward): its session is not worth another knock.
             let dropped_now = t.closed.load(std::sync::atomic::Ordering::SeqCst)
                 || t.refused.load(std::sync::atomic::Ordering::SeqCst);
-            if dropped_now && !t.session.ending(now_ms()) {
-                if let Replace::Wait(d) = replacement(
+            if dropped_now && !t.session.ending(now_ms())
+                && let Replace::Wait(d) = replacement(
                     self.replaced
                         .lock()
                         .unwrap()
@@ -622,7 +621,6 @@ impl Tunnels {
                         d.as_secs() + 1
                     );
                 }
-            }
             log::info!(
                 "cloud phone {phone_code}: session {} {}, opening a new tunnel",
                 t.session.id,
@@ -702,8 +700,8 @@ impl Tunnels {
             let mut exited = None;
             for _ in 0..30 {
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                if let Some(t) = g.as_mut() {
-                    if let Ok(Some(st)) = t.child.try_wait() {
+                if let Some(t) = g.as_mut()
+                    && let Ok(Some(st)) = t.child.try_wait() {
                         if t.refused.load(std::sync::atomic::Ordering::SeqCst) {
                             bail!(
                                 "云机 {phone_code} 的 ADB 通道被网关拒绝了（可能另一台电脑或另一个 Loop 在用同一个会话）；下次会换一个新会话"
@@ -712,7 +710,6 @@ impl Tunnels {
                         exited = Some(st);
                         break;
                     }
-                }
                 match adb::connect(&serial).await {
                     Ok(_) => return Ok(serial),
                     Err(e) => last = e,
@@ -755,13 +752,11 @@ impl Tunnels {
         phone_code: &str,
         reuse: Option<AdbSession>,
     ) -> Result<AdbSession> {
-        if let Some(r) = reuse {
-            if let Ok(s) = client.adb_session(&r.id).await {
-                if s.ready() && !s.ending(now_ms()) {
+        if let Some(r) = reuse
+            && let Ok(s) = client.adb_session(&r.id).await
+                && s.ready() && !s.ending(now_ms()) {
                     return Ok(s); // only the SSH side died
                 }
-            }
-        }
         let mut last = anyhow!("没有拿到可用的 ADB 会话");
         for attempt in 0..5 {
             let id = match client.create_adb_session(phone_code, 172_800_000).await {
@@ -858,14 +853,13 @@ impl Tunnels {
     pub async fn close(&self, client: Option<&Client>, phone_code: &str) {
         self.info.lock().unwrap().remove(phone_code);
         let slot = self.map.lock().unwrap().remove(phone_code);
-        if let Some(slot) = slot {
-            if let Some(mut t) = slot.lock().await.take() {
+        if let Some(slot) = slot
+            && let Some(mut t) = slot.lock().await.take() {
                 let _ = adb::disconnect(&format!("127.0.0.1:{}", t.local_port)).await;
                 let _ = t.child.kill().await;
                 let _ = std::fs::remove_file(pid_file(phone_code));
                 log::info!("closed tunnel for {phone_code} (session {})", t.session.id);
             }
-        }
         if let Some(c) = client {
             let _ = c.stop_adb_session(phone_code).await;
         }
@@ -934,6 +928,9 @@ fn kill_stray(tag: &str) {
 
 /// `ssh -N -L 127.0.0.1:<local>:<target> user@host -p port` with the password through
 /// SSH_ASKPASS and the gateway's host key pinned in a private known_hosts file.
+/// 九个参数都是转发隧道的原样输入，一一对应 `ssh` 命令行上的位置；为它拼一个只用一次的
+/// 结构体只是把同样的值挪个地方，反而更难对着 ssh 的参数核对。
+#[allow(clippy::too_many_arguments)]
 fn spawn_ssh(
     gw: &Gateway,
     user: &str,

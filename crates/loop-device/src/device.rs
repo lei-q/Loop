@@ -558,11 +558,10 @@ impl Device {
 pub fn parse_launcher_activities(out: &str) -> Vec<String> {
     let mut v: Vec<String> = vec![];
     for l in out.lines() {
-        if let Some((p, _)) = l.trim().split_once('/') {
-            if check_package(p).is_ok() && !v.iter().any(|x| x == p) {
+        if let Some((p, _)) = l.trim().split_once('/')
+            && check_package(p).is_ok() && !v.iter().any(|x| x == p) {
                 v.push(p.to_string());
             }
-        }
     }
     v
 }
@@ -611,25 +610,22 @@ pub fn parse_notifications(out: &str) -> Vec<Notice> {
             continue;
         }
         let Some(n) = cur.as_mut() else { continue };
-        if n.when == 0 {
-            if let Some(w) = l.strip_prefix("when=") {
+        if n.when == 0
+            && let Some(w) = l.strip_prefix("when=") {
                 n.when = w
                     .split('/')
                     .next()
                     .and_then(|x| x.parse().ok())
                     .unwrap_or(0);
             }
-        }
-        if n.title.is_empty() {
-            if let Some(t) = value(l, "android.title=") {
+        if n.title.is_empty()
+            && let Some(t) = value(l, "android.title=") {
                 n.title = t;
             }
-        }
-        if n.text.is_empty() {
-            if let Some(t) = value(l, "android.text=") {
+        if n.text.is_empty()
+            && let Some(t) = value(l, "android.text=") {
                 n.text = t;
             }
-        }
     }
     if let Some(n) = cur {
         list.push(n);
@@ -930,7 +926,7 @@ impl Device {
                 })
             })
             .collect();
-        files.sort_by(|a, b| b.modified.cmp(&a.modified));
+        files.sort_by_key(|a| std::cmp::Reverse(a.modified));
         files.dedup_by(|a, b| a.path == b.path);
         files.truncate(limit);
         Ok(files)
