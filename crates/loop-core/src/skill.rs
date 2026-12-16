@@ -54,6 +54,12 @@ pub struct Skill {
     /// started (from 对话, a job, or the defaults here) and used as `{name}` in the steps.
     #[serde(default)]
     pub params: Vec<Param>,
+    /// 能力账本：这条流程能做什么，一项一句，写成用户能懂的话（对话和用户都会看到）。
+    #[serde(default)]
+    pub can: Vec<String>,
+    /// 能力账本：这条流程做不到什么 / 已知限制。对话据此说清缺口、找替代，不能替它许诺。
+    #[serde(default)]
+    pub cannot: Vec<String>,
     pub steps: Vec<Step>,
 }
 

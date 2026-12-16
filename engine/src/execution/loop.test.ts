@@ -750,6 +750,18 @@ describe("关掉请人示范（录制首次遇到时的失败）", () => {
     assert.equal(asked, 0);
     assert.ok(!readRun(root, ACC, "nk1").events.some((e) => e.type === "AssistanceRequested"));
   });
+
+  test("规划方说做不下去时，失败结果保留它的原因，不只留一个 subgoal_failed", async () => {
+    const phone = new FakePhone();
+    const planner: Planner = { async next() { return { kind: "subgoal_failed", reason: "模型输出无法使用：格式不对" }; } };
+    const r = await runTask({ ...deps(phone, planner), knowledgeHelp: false, maxAttempts: 1 }, {
+      runId: "nf1", scope: ACC, deviceId: "dev-1", trigger: "user", mode: "learning", taskText: "做不了的事",
+      subgoals: [{ id: "task", description: "做不了的事", acceptanceRules: [], accept: () => false }],
+    });
+    assert.equal(r.outcome, "fail");
+    assert.ok(r.reason.startsWith("subgoal_failed:task"), r.reason);
+    assert.ok(r.reason.includes("模型输出无法使用"), `失败原因不能丢：${r.reason}`);
+  });
 });
 
 describe("被守卫拦下的控件不能换点法再点（小红书：模型写明“改用坐标点击，绕开拦截”）", () => {

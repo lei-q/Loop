@@ -5,6 +5,10 @@ title: 晨检
 app: com.xingin.xhs
 app_versions: ">=8.0"
 version: 2
+can:
+  - "确认小红书登录正常，读自己主页的关注、粉丝、获赞与收藏数"
+cannot:
+  - "改资料、发内容、互动；登录失效时只能提醒你接管手机登录"
 budget: { steps: 40, vision_calls: 3 }
 human_only:
   - { text_any: ["账号异常", "账号已被封禁", "违反社区规范"], kind: verify }

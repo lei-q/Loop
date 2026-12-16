@@ -207,6 +207,8 @@ impl<'a> TaskSession<'a> {
         close_ask(self.store, &task.id)?;
         task.question = None;
         task.ended_at = Some(now_ms());
+        // 运行日志留原始原因（排障用），卡片和对话只放用户能懂的那一句。
+        let mut raw_error: Option<String> = None;
         match result {
             Ok(summary) => {
                 let status = crate::engine_host::engine_status(summary["outcome"].as_str());
@@ -215,12 +217,14 @@ impl<'a> TaskSession<'a> {
                 // 子目标声明先于最终核验到达，核验未通过时不能把声明当成任务结果。
                 task.result = (status == "done" && !claims.is_empty()).then_some(claims);
                 if status == "failed" {
-                    task.error = summary["result"].as_str().map(str::to_owned);
+                    raw_error = summary["result"].as_str().map(str::to_owned);
+                    task.error = raw_error.as_deref().map(plain_failure);
                 }
             }
             Err(error) => {
                 task.status = "failed".into();
-                task.error = Some(format!("{error:#}"));
+                raw_error = Some(format!("{error:#}"));
+                task.error = raw_error.as_deref().map(plain_failure);
             }
         }
         let run_status = if task.status == "stopped" {
@@ -228,7 +232,7 @@ impl<'a> TaskSession<'a> {
         } else {
             &task.status
         };
-        self.log.end(run_status, task.error.as_deref())?;
+        self.log.end(run_status, raw_error.as_deref())?;
         save(self.store, task)
     }
 }
@@ -450,5 +454,28 @@ mod tests {
             .unwrap();
         assert_eq!(status, "done", "继续之后左侧不该还挂着这张卡");
         assert_eq!(crate::view::asks(&s).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_failed_task_shows_the_plain_reason_and_logs_the_raw_one() {
+        let s = Store::memory().unwrap();
+        s.ensure_dev_phone("fake").unwrap();
+        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
+        session
+            .finish(Ok(json!({"outcome":"fail", "result":"宿主拒绝影子请求"})))
+            .unwrap();
+        let task = get(&s, &id).unwrap();
+        assert_eq!(task.error.as_deref(), Some("Loop 没能把这一步发到手机上"));
+        let raw: String = s
+            .conn()
+            .query_row(
+                "SELECT error FROM run WHERE id=?1",
+                [&task.run_id.clone().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "宿主拒绝影子请求", "原始原因留给排障，别丢");
     }
 }

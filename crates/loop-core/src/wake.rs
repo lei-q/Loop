@@ -239,7 +239,7 @@ pub fn note(e: &PhoneTask) -> Value {
         "status": e.status,
         "goal": e.goal,
         "result": e.result.as_deref().map(|r| clip(r, 4000)),
-        "error": e.error,
+        "error": e.error.as_deref().map(crate::phone_task::plain_failure),
         // What it last knew about the screen: a task that failed may still have found what was asked (use it before looking again).
         "lastSeen": if e.status == "done" { Vec::new() } else { crate::phone_task::last_seen(e) },
         "steps": steps,
@@ -286,7 +286,7 @@ pub fn run_end(store: &Store, run_id: &str) -> Result<Option<RunEnd>> {
         "phone": phone,
         "phoneId": phone_id,
         "toldUser": told.map(|t| clip(&t, 2000)),
-        "error": error,
+        "error": error.as_deref().map(crate::phone_task::plain_failure),
     });
     Ok(Some(RunEnd {
         thread_id,

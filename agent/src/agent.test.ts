@@ -418,7 +418,7 @@ test("chat: adds the skill button the model forgot, and never claims it is done"
   expect(plain.action).toBeNull();
 });
 
-import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, contextLines, explainMediaError, fallbackLoses, piCan, type ChatRequest } from "./chat";
+import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, contextLines, explainMediaError, fallbackLoses, piCan, plainTerms, type ChatRequest } from "./chat";
 import { pageText, parseBing, realUrl } from "./web";
 
 describe("chat skills, mentions, attachments", () => {
@@ -1560,6 +1560,20 @@ describe("跑一次技能 (run_skill)", () => {
       .toBe("养号=xhs.warmup（参数 topics 搜什么话题 可写几个，顿号隔开 可不填；like 要不要点赞 填 是 或 否 可不填 默认 否）");
   });
 
+  test("a flow line carries what it can and cannot do, and its submit actions", () => {
+    const l = skillLine({
+      id: "xhs.warmup", title: "养号",
+      can: ["刷首页推荐", "按关键词搜索"],
+      cannot: ["发评论"],
+      commits: ["点赞", "关注"],
+      trust: "每条先给我看",
+    });
+    expect(l).toContain("能做：刷首页推荐；按关键词搜索");
+    expect(l).toContain("不能做：发评论");
+    expect(l).toContain("提交类动作：点赞、关注（默认每条先给我看）");
+    expect(CHAT_SYSTEM).toContain("能做 / 不能做");
+  });
+
   test("the tool passes the topic along and marks the turn as one that reports back", async () => {
     const turn: any = { steps: [], changes: [] };
     const calls: any[] = [];
@@ -2141,5 +2155,41 @@ describe("no step limit: nothing is said about steps left", () => {
     expect(buildErrandPrompt(r({ stepsLeft: null }))).not.toContain("剩余步数");
     // 0 is a count too: the last step.
     expect(last(r({ stepsLeft: 0 }))).toContain("剩余步数：0");
+  });
+});
+
+describe("回复兜底：内部术语不说给用户", () => {
+  test("宿主、影子、subgoal_failed 等都换成人话，正常内容不动", () => {
+    const leaky = "它报的是 subgoal_failed，steps 是空的，被宿主拒绝影子请求拦下了，gateway 拒了 commit。";
+    const out = plainTerms(leaky);
+    for (const word of ["宿主", "影子", "subgoal_failed", "gateway", "commit", "steps"]) {
+      expect(out).not.toContain(word);
+    }
+    expect(out).toContain("没能把动作发到手机上");
+    expect(plainTerms("今天的收藏是昨天的 3 倍")).toBe("今天的收藏是昨天的 3 倍");
+    expect(CHAT_SYSTEM).toContain("不要出现「宿主」");
+  });
+});
+
+describe("改 / 停日常", () => {
+  test("update_job 和 stop_job 直接生效，并把改动交给对话记录（可撤销）", async () => {
+    const turn: any = { steps: [], changes: [] };
+    const calls: any[] = [];
+    const tools: any = loopTools(
+      turn,
+      async (n, a) => {
+        calls.push([n, a]);
+        return { ok: true, job: { jobId: "j1" }, change: { kind: "job", label: `改好了 ${n}` } };
+      },
+      (w) => w,
+      {},
+    );
+    const r = await tools.update_job.execute({ account: "@树语", skill: "养号", schedule: "at 12:00,18:30 jitter 40m" });
+    expect(r.ok).toBe(true);
+    expect(calls[0]).toEqual(["update_job", { account: "@树语", skill: "养号", schedule: "at 12:00,18:30 jitter 40m" }]);
+    expect(turn.steps).toEqual(["改 @树语 的养号"]);
+    await tools.stop_job.execute({ account: "@树语", skill: "养号" });
+    expect(calls[1][0]).toBe("stop_job");
+    expect(turn.changes.map((c: any) => c.kind)).toEqual(["job", "job"]);
   });
 });

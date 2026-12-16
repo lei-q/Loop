@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
-    /// persona | memory_add | memory_delete
+    /// persona | memory_add | memory_delete | memory_update | job
     pub kind: String,
     pub account_id: String,
     pub handle: String,
@@ -55,6 +55,9 @@ pub const TOOLS: &[&str] = &[
     "skill",
     "skill_file",
     "run_skill",
+    "list_jobs",
+    "update_job",
+    "stop_job",
 ];
 
 /// A job's 节奏 in words: `every 2h jitter 10m` → 每 2 小时，`at 09:00,20:00` → 每天 09:00、20:00.
@@ -79,6 +82,250 @@ pub fn schedule_text(s: &str) -> String {
         );
     }
     core.to_string()
+}
+
+/// 信任级别写成界面上的字（与 src/loop/api.ts 的 TRUST 一致）。
+fn trust_label(trust: &str) -> &'static str {
+    match trust {
+        "sample" => "抽查 20%",
+        "auto" => "放心交给它",
+        _ => "每条先给我看",
+    }
+}
+
+/// A trust level as the model or a person says it: confirm / sample / auto, or its Chinese label.
+fn trust_key(text: &str) -> Option<&'static str> {
+    match text.trim() {
+        "confirm" | "每条先给我看" | "先给我看" => Some("confirm"),
+        "sample" | "抽查 20%" | "抽查20%" | "抽查" => Some("sample"),
+        "auto" | "放心交给它" => Some("auto"),
+        _ => None,
+    }
+}
+
+/// A schedule with its jitter in words: `at 12:00,18:30 jitter 40m` → 每天 12:00、18:30（每次可能晚最多 40 分钟）.
+/// Jitter only adds a random delay (0..jitter) after the scheduled time.
+fn schedule_said(s: &str) -> String {
+    let base = schedule_text(s);
+    let jitter = match crate::schedule::Schedule::parse(s) {
+        Ok(crate::schedule::Schedule::At { jitter_ms, .. })
+        | Ok(crate::schedule::Schedule::Every { jitter_ms, .. }) => jitter_ms,
+        _ => 0,
+    };
+    if jitter > 0 {
+        format!("{base}（每次可能晚最多 {} 分钟）", jitter / 60_000)
+    } else {
+        base
+    }
+}
+
+/// One 日常 as the chat sees it: jobId for update_job / stop_job, raw schedule and its words.
+fn job_json(a: &crate::view::AccountView, j: &crate::view::JobView) -> Value {
+    json!({
+        "jobId": j.id,
+        "account": a.handle,
+        "accountId": a.id,
+        "phoneId": a.phone_id,
+        "skillId": j.skill_id,
+        "skill": crate::view::skill_title(&j.skill_id),
+        "schedule": j.schedule,
+        "scheduleText": schedule_text(&j.schedule),
+        "scheduleSaid": schedule_said(&j.schedule),
+        "enabled": j.enabled,
+        "trust": j.trust,
+        "trustText": trust_label(&j.trust),
+        "next": when(j.next_at),
+        "params": j.params,
+        "runs30d": j.runs_30d,
+        "ok30d": j.ok_30d,
+    })
+}
+
+/// One 日常 by `job_id`, or by `account` + `skill` (id or title). Missing: say what exists and that a new one is made with the assign button.
+fn find_job(
+    store: &Store,
+    args: &Value,
+) -> Result<(crate::view::AccountView, crate::view::JobView)> {
+    let accounts = crate::view::accounts(store)?;
+    if let Some(id) = s(args, "job_id") {
+        for a in &accounts {
+            if let Some(j) = crate::view::jobs(store, &a.id)?
+                .into_iter()
+                .find(|j| j.id == id)
+            {
+                return Ok((a.clone(), j));
+            }
+        }
+        bail!("找不到这件日常：{id}（先用 list_jobs 看看现在的日常）");
+    }
+    let who =
+        s(args, "account").ok_or_else(|| anyhow!("要说是哪个账号（account），或者给 job_id"))?;
+    let a = resolve_account(store, who)?;
+    let skill = s(args, "skill")
+        .ok_or_else(|| anyhow!("要说哪条流程（skill：流程 id 或名字，例如 xhs.warmup 或 养号）"))?;
+    let jobs = crate::view::jobs(store, &a.id)?;
+    let find = jobs.iter().find(|j| {
+        j.skill_id == skill
+            || crate::view::skill_title(&j.skill_id) == skill
+            || j.skill_id.rsplit('.').next() == Some(skill)
+    });
+    match find {
+        Some(j) => Ok((a, j.clone())),
+        None => {
+            let have: Vec<String> = jobs
+                .iter()
+                .map(|j| {
+                    format!(
+                        "{}（{}）",
+                        crate::view::skill_title(&j.skill_id),
+                        schedule_said(&j.schedule)
+                    )
+                })
+                .collect();
+            bail!(
+                "{} 现在没有「{skill}」这件日常（现有：{}）。新安排一条要用 assign 按钮，这里只能改 / 停已有的",
+                a.handle,
+                if have.is_empty() {
+                    "无".into()
+                } else {
+                    have.join("、")
+                }
+            )
+        }
+    }
+}
+
+/// `list_jobs`: 一个账号的日常，或不填就是所有账号。
+fn list_jobs(store: &Store, args: &Value) -> Result<Value> {
+    let accounts = match s(args, "account") {
+        Some(w) => vec![resolve_account(store, w)?],
+        None => crate::view::accounts(store)?,
+    };
+    let mut jobs = vec![];
+    for a in &accounts {
+        for j in crate::view::jobs(store, &a.id)? {
+            jobs.push(job_json(a, &j));
+        }
+    }
+    Ok(json!({
+        "jobs": jobs,
+        "note": "jobId 给 update_job / stop_job 用。schedule 是原始节奏写法（`at 12:00,18:30 jitter 40m`、`every 2h jitter 15m`、`manual`），scheduleSaid 是它的人话说法；enabled=false 是停着的。",
+    }))
+}
+
+/// `update_job`: 改一项已安排好的日常（节奏 / 开关 / 信任级别 / 参数），立即生效，可撤销。
+fn update_job(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Result<Value> {
+    let (a, job) = find_job(store, args)?;
+    let title = crate::view::skill_title(&job.skill_id);
+    let before = json!({
+        "jobId": job.id, "schedule": job.schedule, "enabled": job.enabled,
+        "trust": job.trust, "params": job.params,
+    });
+    let mut what: Vec<&str> = vec![];
+    if let Some(sched) = s(args, "schedule")
+        && sched != job.schedule
+    {
+        crate::tasks::set_job_schedule(store, &job.id, sched)?;
+        what.push("节奏");
+    }
+    if let Some(on) = args.get("enabled").and_then(Value::as_bool)
+        && on != job.enabled
+    {
+        crate::tasks::set_job_enabled(store, &job.id, on)?;
+        what.push("开关");
+    }
+    if let Some(t) = s(args, "trust") {
+        let key = trust_key(t).ok_or_else(|| {
+            anyhow!("trust 只能是 confirm（每条先给我看）、sample（抽查 20%）、auto（放心交给它）")
+        })?;
+        if key != job.trust {
+            crate::memory::set_trust(store, &job.id, key)?;
+            what.push("信任级别");
+        }
+    }
+    if let Some(p) = args.get("params").filter(|p| !p.is_null()) {
+        let obj = p.as_object().ok_or_else(|| {
+            anyhow!("params 要是 {{ 参数名: 值 }} 的对象，例如 {{\"topics\": [\"Zsiga\"]}}")
+        })?;
+        let skill =
+            crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, &job.skill_id))?;
+        let mut merged = match &job.params {
+            Value::Object(m) => m.clone(),
+            _ => serde_json::Map::new(),
+        };
+        for (k, v) in obj {
+            merged.insert(k.clone(), v.clone());
+        }
+        let bound = skill.bind(&Value::Object(merged))?;
+        store.conn().execute(
+            "UPDATE job SET params=?2 WHERE id=?1",
+            params![job.id, serde_json::to_string(&bound)?],
+        )?;
+        what.push("参数");
+    }
+    let after_job = crate::view::jobs(store, &a.id)?
+        .into_iter()
+        .find(|j| j.id == job.id)
+        .ok_or_else(|| anyhow!("找不到这件日常"))?;
+    if what.is_empty() {
+        return Ok(json!({
+            "ok": true,
+            "note": "没有变化：给的内容和现在的日常一样",
+            "job": job_json(&a, &after_job),
+        }));
+    }
+    let after = json!({
+        "jobId": after_job.id, "schedule": after_job.schedule, "enabled": after_job.enabled,
+        "trust": after_job.trust, "params": after_job.params,
+    });
+    let change = Change {
+        kind: "job".into(),
+        account_id: a.id.clone(),
+        handle: a.handle.clone(),
+        label: format!("更新了 {} 的{}（{}）", a.handle, title, what.join("、")),
+        before,
+        after,
+        memory_id: None,
+        undone: false,
+    };
+    Ok(json!({ "ok": true, "job": job_json(&a, &after_job), "change": change }))
+}
+
+/// `stop_job`: 停用一条日常（不再按节奏跑，排队中的那几次也取消）。
+fn stop_job(store: &Store, args: &Value) -> Result<Value> {
+    let (a, job) = find_job(store, args)?;
+    let title = crate::view::skill_title(&job.skill_id);
+    if !job.enabled {
+        return Ok(json!({
+            "ok": true,
+            "note": format!("{} 的{}本来就是停着的", a.handle, title),
+            "job": job_json(&a, &job),
+        }));
+    }
+    crate::tasks::set_job_enabled(store, &job.id, false)?;
+    let after_job = crate::view::jobs(store, &a.id)?
+        .into_iter()
+        .find(|j| j.id == job.id)
+        .ok_or_else(|| anyhow!("找不到这件日常"))?;
+    let before = json!({
+        "jobId": job.id, "schedule": job.schedule, "enabled": job.enabled,
+        "trust": job.trust, "params": job.params,
+    });
+    let after = json!({
+        "jobId": after_job.id, "schedule": after_job.schedule, "enabled": after_job.enabled,
+        "trust": after_job.trust, "params": after_job.params,
+    });
+    let change = Change {
+        kind: "job".into(),
+        account_id: a.id.clone(),
+        handle: a.handle.clone(),
+        label: format!("停用了 {} 的{}", a.handle, title),
+        before,
+        after,
+        memory_id: None,
+        undone: false,
+    };
+    Ok(json!({ "ok": true, "job": job_json(&a, &after_job), "change": change }))
 }
 
 fn s<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
@@ -518,7 +765,8 @@ pub fn tool(
             v["jobs"] = json!(crate::view::jobs(store, &a.id)?
                 .into_iter()
                 .map(|j| json!({
-                    "skill": crate::view::skill_title(&j.skill_id), "schedule": schedule_text(&j.schedule), "enabled": j.enabled,
+                    "jobId": j.id, "skillId": j.skill_id,
+                    "skill": crate::view::skill_title(&j.skill_id), "schedule": schedule_text(&j.schedule), "scheduleSaid": schedule_said(&j.schedule), "enabled": j.enabled,
                     "trust": j.trust, "next": when(j.next_at), "last": ago(j.last_at), "runs30d": j.runs_30d, "ok30d": j.ok_30d,
                 }))
                 .collect::<Vec<_>>());
@@ -634,8 +882,8 @@ pub fn tool(
             // 流程: what runs on a phone (`run_skill`, `assign`). 技能: what the user installed in 设置 (`use_skill`), the
             // switched-off ones too, so the model can say they exist and why one is not used.
             let flows: Vec<Value> = crate::spaces::skills(store, skills_dir, "ops")?
-                .into_iter()
-                .map(|k| json!({ "id": k.id, "title": k.title, "params": k.params }))
+                .iter()
+                .map(crate::spaces::ledger)
                 .collect();
             let installed: Vec<Value> = crate::chat::ai_skills_all(skills_dir, false)
                 .into_iter()
@@ -652,9 +900,12 @@ pub fn tool(
             Ok(json!({
                 "flows": flows,
                 "installedSkills": installed,
-                "note": "flows（流程）：在手机上跑的，id 给 run_skill 的 skill、assign 的 skillId 用。installedSkills（技能）：用户在设置里装的说明书，enabled 为 false 的现在用不了；用 use_skill 读，不要当流程去 run_skill。",
+                "note": "flows（流程）：在手机上跑的，id 给 run_skill 的 skill、assign 的 skillId 用；每条带 can / cannot（能做 / 不能做什么，以它为准）、params、commits（提交类动作）、trust（默认信任级别）、schedule（默认节奏）、needsAccount（要不要账号）。installedSkills（技能）：用户在设置里装的说明书，enabled 为 false 的现在用不了；用 use_skill 读，不要当流程去 run_skill。",
             }))
         }
+        "list_jobs" => list_jobs(store, args),
+        "update_job" => update_job(store, skills_dir, args),
+        "stop_job" => stop_job(store, args),
         "run_skill" => run_skill(store, skills_dir, args),
         "update_persona" => update_persona(store, args).map(|c| json!({ "ok": true, "change": c })),
         "add_memory" => {
@@ -1252,6 +1503,28 @@ pub fn undo(store: &Store, c: &Change) -> Result<()> {
                 params![c.account_id, b["goal"].as_str().unwrap_or("")],
             )?;
         }
+        "job" => {
+            let b = &c.before;
+            let id = b["jobId"]
+                .as_str()
+                .or(c.after["jobId"].as_str())
+                .ok_or_else(|| anyhow!("改动里没有 jobId"))?;
+            if let Some(sched) = b["schedule"].as_str() {
+                crate::tasks::set_job_schedule(store, id, sched)?;
+            }
+            if let Some(t) = b["trust"].as_str() {
+                crate::memory::set_trust(store, id, t)?;
+            }
+            if b.get("params").is_some_and(|p| !p.is_null()) {
+                store.conn().execute(
+                    "UPDATE job SET params=?2 WHERE id=?1",
+                    params![id, serde_json::to_string(&b["params"])?],
+                )?;
+            }
+            if let Some(on) = b["enabled"].as_bool() {
+                crate::tasks::set_job_enabled(store, id, on)?;
+            }
+        }
         "memory_add" => crate::memory::delete_logged(
             store,
             c.memory_id.as_deref().unwrap_or(""),
@@ -1410,18 +1683,20 @@ mod tests {
         let s = store();
         let dir = skills_dir();
         std::fs::create_dir_all(dir.join("xhs")).unwrap();
-        std::fs::write(dir.join("xhs/demo.yaml"), "# 演示\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: {}\n").unwrap();
+        std::fs::write(dir.join("xhs/demo.yaml"), "# 演示\nid: xhs.demo\ntitle: 看我的页\napp: com.xingin.xhs\nversion: 1\ncan:\n  - 看自己的主页\ncannot:\n  - 发私信\nsteps:\n  - finish: {}\n").unwrap();
         std::fs::create_dir_all(dir.join("ai")).unwrap();
         std::fs::write(dir.join("ai/weekly.md"), "---\nname: 周计划\ndescription: 排下周要发什么时用\nrequires: [definitely-not-a-program-xyz]\n---\n步骤……").unwrap();
         let v = tool(&s, &dir, "skills", &json!({})).unwrap();
-        assert!(
-            v["flows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|f| f["id"] == "xhs.demo" && f["title"] == "看我的页"),
-            "{v}"
-        );
+        let demo = v["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == "xhs.demo" && f["title"] == "看我的页")
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(demo["can"], json!(["看自己的主页"]), "{demo}");
+        assert_eq!(demo["cannot"], json!(["发私信"]), "{demo}");
+        assert_eq!(demo["needsAccount"], json!(true), "{demo}");
+        assert!(demo["trust"].is_string(), "{demo}");
         let k = v["installedSkills"]
             .as_array()
             .unwrap()
@@ -2054,6 +2329,161 @@ mod tests {
         assert_eq!(
             crate::view::memories(&s, "a1").unwrap()[0].text,
             "不提具体小区名"
+        );
+    }
+
+    #[test]
+    fn a_job_can_be_listed_rescheduled_and_stopped_from_chat() {
+        let s = store();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let job = crate::spaces::assign(
+            &s,
+            "a1",
+            "xhs.warmup",
+            "at 14:00 jitter 40m",
+            None,
+            json!({"topics": ["旧话题"]}),
+        )
+        .unwrap();
+
+        // 查：带 jobId、原始节奏、说人话的节奏、开关、参数。
+        let v = tool(&s, &dir, "list_jobs", &json!({ "account": "树语" })).unwrap();
+        let listed = v["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["jobId"] == job)
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(listed["skillId"], "xhs.warmup");
+        assert_eq!(listed["schedule"], "at 14:00 jitter 40m");
+        assert_eq!(listed["enabled"], true);
+        assert!(
+            listed["scheduleSaid"].as_str().unwrap().contains("14:00"),
+            "{listed}"
+        );
+
+        // 改：节奏和参数一起改。
+        let r = tool(
+            &s,
+            &dir,
+            "update_job",
+            &json!({
+                "account": "树语",
+                "skill": "养号",
+                "schedule": "at 12:00,18:30 jitter 40m",
+                "params": { "topics": ["Zsiga", "BJD"] }
+            }),
+        )
+        .unwrap();
+        assert_eq!(r["ok"], true);
+        let c: Change = serde_json::from_value(r["change"].clone()).unwrap();
+        assert_eq!(c.kind, "job");
+        assert!(c.label.contains("养号"), "{}", c.label);
+        let j = crate::view::jobs(&s, "a1")
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == job)
+            .unwrap();
+        assert_eq!(j.schedule, "at 12:00,18:30 jitter 40m");
+        assert_eq!(
+            j.next_at, None,
+            "next run is planned afresh from the new schedule"
+        );
+        assert_eq!(j.params["topics"], json!(["Zsiga", "BJD"]));
+        assert_eq!(
+            j.params["like"],
+            json!(false),
+            "defaults are filled in: {j:?}"
+        );
+        assert_eq!(
+            r["job"]["scheduleSaid"].as_str().unwrap(),
+            "每天 12:00、18:30（每次可能晚最多 40 分钟）"
+        );
+
+        // 撤销：原来的节奏和参数都回来。
+        undo(&s, &c).unwrap();
+        let j = crate::view::jobs(&s, "a1")
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == job)
+            .unwrap();
+        assert_eq!(j.schedule, "at 14:00 jitter 40m");
+        assert_eq!(j.params["topics"], json!(["旧话题"]));
+
+        // 停：同一件日常停用，再停一次说明本来就停着。
+        let r = tool(
+            &s,
+            &dir,
+            "stop_job",
+            &json!({ "account": "树语", "skill": "xhs.warmup" }),
+        )
+        .unwrap();
+        assert_eq!(r["ok"], true);
+        let c: Change = serde_json::from_value(r["change"].clone()).unwrap();
+        assert!(c.label.contains("停用"), "{}", c.label);
+        let j = crate::view::jobs(&s, "a1")
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == job)
+            .unwrap();
+        assert!(!j.enabled);
+        let again = tool(
+            &s,
+            &dir,
+            "stop_job",
+            &json!({ "account": "树语", "skill": "养号" }),
+        )
+        .unwrap();
+        assert_eq!(again["ok"], true);
+        assert!(
+            again.get("change").is_none(),
+            "nothing changed the second time"
+        );
+        undo(&s, &c).unwrap();
+        let j = crate::view::jobs(&s, "a1")
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == job)
+            .unwrap();
+        assert!(j.enabled);
+
+        // 没有这件日常：说清并指路 assign 按钮，不凭空建。
+        let e = tool(
+            &s,
+            &dir,
+            "update_job",
+            &json!({ "account": "树语", "skill": "读数据", "schedule": "at 08:00" }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("assign"), "{e}");
+        assert_eq!(
+            crate::view::jobs(&s, "a1")
+                .unwrap()
+                .iter()
+                .filter(|j| j.skill_id == "xhs.read_stats")
+                .count(),
+            0
+        );
+
+        // 写错的节奏不会落库。
+        let e = tool(
+            &s,
+            &dir,
+            "update_job",
+            &json!({ "account": "树语", "skill": "养号", "schedule": "every blue moon" }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("节奏写得不对"), "{e}");
+        assert_eq!(
+            crate::view::jobs(&s, "a1")
+                .unwrap()
+                .into_iter()
+                .find(|j| j.id == job)
+                .unwrap()
+                .schedule,
+            "at 14:00 jitter 40m"
         );
     }
 }

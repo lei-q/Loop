@@ -6,6 +6,10 @@ title: 读数据
 app: com.xingin.xhs
 app_versions: ">=8.0"
 version: 4
+can:
+  - "打开当前登录账号的主页，读粉丝数，再逐条打开最近 notes 条笔记（默认 10 条）读赞、评、藏"
+cannot:
+  - "读别人的账号；发笔记、评论或互动；主页里翻不到的笔记读不到"
 params:
   - { name: notes, title: 读最近几条笔记, type: number, required: false, default: "10", example: "10" }
 budget: { steps: 900, vision_calls: 4 }

@@ -169,9 +169,40 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: ({ query, account }) => run("search_memory", { query, account }, `在记忆里找「${query}」`),
     }),
     list_skills: tool({
-      description: "列出两类东西：flows（流程：在手机上跑的，包括用户存下来的、示范的和运营里自带的，id 给 run_skill 的 skill、assign 的 skillId 用）和 installedSkills（技能：用户在设置里装的、从 Claude 导入的说明书，带 enabled、来源、会用的工具、缺什么程序；用 use_skill 读）。用户问「我有哪些技能 / 流程」「为什么没用上某个技能」时先调用它。",
+      description: "列出两类东西：flows（流程：在手机上跑的，包括用户存下来的、示范的和运营里自带的，id 给 run_skill 的 skill、assign 的 skillId 用；每条带能做 / 不能做、参数、提交类动作、默认信任级别和节奏、要不要账号）和 installedSkills（技能：用户在设置里装的、从 Claude 导入的说明书，带 enabled、来源、会用的工具、缺什么程序；用 use_skill 读）。用户问「我有哪些技能 / 流程」「某条流程能不能做某事（能不能刷首页 / 能不能评论）」「为什么没用上某个技能」时先调用它。",
       inputSchema: z.object({}),
       execute: () => run("skills", {}, "查看能交代的事"),
+    }),
+    list_jobs: tool({
+      description: "列出一个账号（不填就是所有账号）现在安排的定时任务（日常）：jobId、哪条流程、原始节奏 schedule 和说人话的 scheduleSaid、开关 enabled、信任级别、下一次 next、参数 params。用户问「现在安排了什么」「养号几点跑」「为什么还在跑」时先调用它。",
+      inputSchema: z.object({ account: who.optional() }),
+      execute: ({ account }) => run("list_jobs", { account }, account ? `查看 ${name(account)} 的定时任务` : "查看定时任务"),
+    }),
+    update_job: tool({
+      description:
+        "修改一个账号已有的一条定时任务（日常），立即生效（用户可在对话里一键撤销）。先用 list_jobs 或 get_account 看现在的安排；没有这件日常时不要调用它——新安排一条要用 assign 按钮。" +
+        "account + skill（流程 id 或名字）定位；只传要改的字段：" +
+        "schedule 节奏（`at 12:00,18:30 jitter 40m` 每天这几个点、每次最多晚 40 分钟；`every 2h jitter 15m` 每几小时/分钟、每次最多晚 15 分钟；`manual` 只在交代时做）、" +
+        "enabled 开关、trust 信任级别（confirm 每条先给我看 / sample 抽查 20% / auto 放心交给它）、params 参数（只写要改的那几个，例如 {\"topics\": [\"Zsiga\"]}，会按流程的参数表检查）。",
+      inputSchema: z.object({
+        account: who.optional(),
+        skill: z.string().optional().describe("流程 id 或名字，例如 xhs.warmup 或 养号"),
+        job_id: z.string().optional().describe("list_jobs 里的 jobId；给了它就不用 account + skill"),
+        schedule: z.string().optional().describe("新节奏，例如 at 12:00,18:30 jitter 40m"),
+        enabled: z.boolean().optional(),
+        trust: z.enum(["confirm", "sample", "auto"]).optional(),
+        params: z.record(z.string(), z.union([z.string(), z.array(z.string()), z.boolean(), z.number()])).optional(),
+      }),
+      execute: (args) => run("update_job", args, args.skill ? `改 ${args.account ? name(args.account) + " 的" : ""}${args.skill}` : "改一条定时任务"),
+    }),
+    stop_job: tool({
+      description: "停用一个账号已有的一条定时任务（日常）：立刻不再按节奏跑，排队里还没开始的也取消。用户说「把养号停了」「读数据先别跑了」时用；之后要恢复，用 update_job 把 enabled 设回 true。",
+      inputSchema: z.object({
+        account: who.optional(),
+        skill: z.string().optional().describe("流程 id 或名字，例如 养号"),
+        job_id: z.string().optional().describe("list_jobs 里的 jobId；给了它就不用 account + skill"),
+      }),
+      execute: (args) => run("stop_job", args, args.skill ? `停掉 ${args.account ? name(args.account) + " 的" : ""}${args.skill}` : "停掉定时任务"),
     }),
     run_skill: tool({
       description:

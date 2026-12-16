@@ -13,9 +13,12 @@ import type { Readable, Writable } from "node:stream";
 
 export class RpcError extends Error {
   readonly code: number;
-  constructor(code: number, message: string) {
+  /** 对端附带的细节（如宿主拒绝的分类与原始原因），只做排障用。 */
+  readonly data?: unknown;
+  constructor(code: number, message: string, data?: unknown) {
     super(message);
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -30,6 +33,8 @@ export const RPC_ERRORS = {
   timeout: -32000,
   /** 连接已经关闭。 */
   closed: -32001,
+  /** 宿主拒绝了一个设备请求（策略 / 底线 / 观察不可用）。与宿主 crates/loop-core/src/engine_host.rs 的 RPC_REFUSED 一致。 */
+  refused: -32010,
 } as const;
 
 export type RpcHandler = (params: unknown) => unknown | Promise<unknown>;
@@ -56,7 +61,7 @@ interface Envelope {
   method?: unknown;
   params?: unknown;
   result?: unknown;
-  error?: { code?: unknown; message?: unknown };
+  error?: { code?: unknown; message?: unknown; data?: unknown };
 }
 
 export class RpcEndpoint {
@@ -166,7 +171,7 @@ export class RpcEndpoint {
     clearTimeout(entry.timer);
     if (msg.error !== undefined) {
       const code = typeof msg.error.code === "number" ? msg.error.code : RPC_ERRORS.internal;
-      entry.reject(new RpcError(code, String(msg.error.message ?? "对端报错")));
+      entry.reject(new RpcError(code, String(msg.error.message ?? "对端报错"), msg.error.data));
       return;
     }
     entry.resolve(msg.result);
@@ -188,7 +193,7 @@ export class RpcEndpoint {
         const err = e instanceof Error ? e : new Error(String(e));
         this.onHandlerError(method, err);
         const code = e instanceof RpcError ? e.code : RPC_ERRORS.internal;
-        reply({ error: { code, message: err.message } });
+        reply({ error: { code, message: err.message, ...(err instanceof RpcError && err.data !== undefined ? { data: err.data } : {}) } });
       });
   }
 

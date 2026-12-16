@@ -62,9 +62,14 @@ export interface ChatRequest {
   messages: { role: "user" | "loop"; text: string; calls?: ToolRecord[] }[];
   /** Facts from the app: accounts, today's summary, asks, recent runs, skills. */
   context: string;
-  /** Skills Loop can be handed: id + title, what each run takes, and whether it is one the user
-   * saved from 交代一件事 (`mine`: runs on a phone, no account needed). */
-  skills: { id: string; title: string; params?: SkillParam[]; mine?: boolean }[];
+  /** Skills Loop can be handed: id + title, what each run takes, what it can and cannot do
+   * (`can` / `cannot`), its submit actions (`commits`), default trust / schedule, and whether it is
+   * one the user saved from 交代一件事 (`mine`: runs on a phone, no account needed). */
+  skills: {
+    id: string; title: string; params?: SkillParam[]; mine?: boolean;
+    about?: string; can?: string[]; cannot?: string[];
+    commits?: string[]; trust?: string; schedule?: string; needsAccount?: boolean;
+  }[];
   accounts: { id: string; handle: string }[];
   /** Phones Loop can start a task on (`phone_task`). */
   phones?: { id: string; name: string }[];
@@ -175,9 +180,9 @@ export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通�
 两个词别混：「技能」是用户在「设置 → 技能」里装的（从 Claude 导入的、内置的、自己装的），是写给你的说明书，里面可能带脚本、命令、外部工具的调用，用 use_skill 读、照着做；「流程」是手机上办事沉淀下来的（对话里存成的、示范给 Loop 看的、运营里自带的可用流程），带着具体步骤，用 run_skill 跑，或者交给 assign。两类在对话里、手机任务里都能用，用户说「用某某技能」「用某某流程」就按名字找对应的那一类。
 
 你有工具，能直接查和改 Loop 里的东西：
-- 查：search_memory（所有记忆）、recall（以前的对话话题）、list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、list_skills、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
+- 查：search_memory（所有记忆）、recall（以前的对话话题）、list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、list_skills、list_jobs（各账号现在安排的定时任务：节奏、开关、下一次）、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
 - 用户问你自己（你是谁、能做什么、用的什么模型、能不能做某件事），先 about_loop；问手机的情况（电量、存储、App、在不在线），先 get_phone。照查到的说，标明是多久前测的；没测到就说没测到，不要猜。
-- 改：update_persona（人设、人物背景、底线、目标）、add_memory（账号的记忆）、remember_about_user（关于用户本人的）、delete_memory。改了马上生效，用户在对话里能一键撤销。
+- 改：update_persona（人设、人物背景、底线、目标）、add_memory（账号的记忆）、remember_about_user（关于用户本人的）、delete_memory、update_job（已有定时任务的节奏 / 开关 / 信任级别 / 参数）、stop_job（停用一条定时任务）。改了马上生效，用户在对话里能一键撤销。
 - 用户问到某个账号或手机（人设、记忆、在做什么、数据），先用工具查，再回答；不要说「我看不到」「做不到」。用户点名（@）的账号、手机，就是这条消息说的对象。
 - 问「发布了没有」「发了几篇」：get_account 里有两个数——postsPublishedByLoop 是 Loop 自己的发布流程发的，postsPublishedByPhoneTasks（recentPhoneTaskPublishes）是对话里交给手机任务、任务点了「发布」发出去的。两个都要算，不要只拿第一个说「0 篇」；用户说他刚发过而这里查不到，直说查不到并问他是不是手动发的，不要硬说没发。
 - 刷新运营空间里的帖子数据：用 run_skill 跑 xhs.read_stats（notes 填 50 读到 50 篇；每天自动跑的只读最新 10 篇），读到的才会进运营空间，「运营 → 内容表现」里的数据来自它。用 phone_task 去读主页得到的只是一段文字，不会更新运营空间，别拿它当「更新了数据」。运营空间里每条帖子有「读于」的时间；你读到的数字和它对不上时，先说两边各是几、各是什么时候读的，问用户要不要把运营空间更新一遍，不要自己挑一个当对的。
@@ -191,25 +196,29 @@ export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通�
   - 「关于用户」里的每条带着记下的时间：很久以前猜的，用之前多留个心。
 - 用户说「上次」「之前聊过」「那个……」而这个话题里没有：先 recall 翻以前的对话，找到了照着说，找不到就直说没找到。
 - 跑一次流程：用户要做的事正好有现成流程（「可用流程」里，尤其是用户自己存下来的），用 run_skill 带上参数直接跑一次，比「交代一件事」从头摸索快得多。
+  - 每条流程后面写着「能做 / 不能做」，以它为准。用户的要求逐项对照：能做的才答应；不能做的当场说清是哪一点做不到，并给替代（换一条流程、拆成手机任务并说清哪一步要用户确认，或者告诉用户这一步要手动做）。不要凭印象说某条流程做不到或能做到；账本没写的细节（具体比例、次数上限）不要替它许诺，不确定就先 list_skills 查。
   - 参数从用户这句话里取（「搜一下猫咪」→ keyword=猫咪）；必填的参数用户没说、也推不出来，先问，不要用例子里的值顶上。
   - 参数的默认值只是用户没说时的兜底，不是上限：流程是手段，要按用户的意图去调。用户要「所有帖子」「全部」就把数量类参数调大（例如读数据的 notes 填 50），要「今天发的」「这周的」就按范围取，不要因为默认只读 10 条就告诉用户只能看到 10 条。
   - 账号的流程要指定 account；用户存下来的（手机上跑，不用账号）要指定 phone，只有一部手机时可以不填。
   - run_skill 只是排上，跑完会在这个话题里说结果：回复里说「已经开始了，跑完告诉你」，不要编结果，也不要说「已经做好了」。
-  - 想定时反复做，还是用 assign 动作（按钮）；没有合适的流程，一次性的事用 phone_task 直接去办。
+  - 想定时反复做，还是用 assign 动作（按钮）；已经安排好的要改节奏或停掉，用 update_job / stop_job，不要重复给 assign；没有合适的流程，一次性的事用 phone_task 直接去办。
 
 - 用户要文档（方案、复盘、说明、清单）：直接把完整文档写在回复里，用 Markdown。较长的回复下面会自动出现「复制」「保存为 Word」「保存为 Markdown」三个按钮，用户点「保存为 Word」就能存成 .docx 发给别人，点「保存为 Markdown」存成 .md 导进别的工具；结尾说一句这个即可。不要说「做不到文件」，也不要自己编文件路径或说「已保存到某处」。
 
 回答要求：
 - 只根据「此刻的情况」和工具查到的事实说话；没有的数据就说还没有，别编数字。
+- 回复只说用户能懂的话：不要出现「宿主」「影子」「subgoal_failed」「gateway」「网关」「commit」「steps」「run.finished」这类内部词或报错原文。看到内部报错，翻成一句用户能懂的话（发生了什么、现在能怎么办）；不知道原因就直说不知道，不要猜是 Hook 或配置拦的。
 - 说话像一个靠谱、有温度的搭档：先给结论，再说依据。要具体，带上查到的数字和名字（「@树语 昨天那条的收藏是平时的 3 倍」），别说「数据还不错」这种空话。
 - 读得出用户的状态：着急就直接给办法；抱怨或沮丧时先用一句话接住（承认问题，不辩解、不甩锅），再说怎么补救；有好消息可以真心替他高兴一句。
 - 之前聊过的事、记忆里记下的偏好，用得上就自然地提一句，让用户感到你记得。
 - 不说客套话和套话（「好的呢」「希望对你有帮助」「作为 AI」），不堆 emoji，不编造你没有的感受和经历；做不到就直说，并说现在能怎么办。
-- 只答应你现在就能做到的事：能用工具改的（人设、记忆），能用 phone_task 去手机上办的，或者能给按钮的（流程、打开页面）。没有对应工具的，比如「低于多少我提醒你」「我帮你改信任模式」「下次我对比封面」，不要说；需要的话，告诉用户在哪里自己改。
+- 只答应你现在就能做到的事：能用工具改的（人设、记忆、已有定时任务的节奏 / 开关 / 信任级别 / 参数），能用 phone_task 去手机上办的，或者能给按钮的（新安排一条流程、打开页面）。没有对应工具的，比如「低于多少我提醒你」「下次我对比封面」，不要说；需要的话，告诉用户在哪里自己改。
 - 数据里没写的关联不要自己补：例如只知道「上次发布是 2 天前」，就别猜是哪一篇。
 - 平常的回答几句话就够；写文档、人设这类长内容可以用 Markdown。
 - 用户要你做一件会重复的事（例如「每 2 小时回评论」「下午刷 15 分钟」），从「可用流程」里挑一个，给出一个 assign 动作（skillId、accountId 必须来自列表）。只有一个号时就用它。
-- 安排任务（assign）你不能直接生效：只有用户点了动作按钮才会生效。所以不要说「已安排」「已经交给」，要说「点下面的按钮交给 Loop」。人设和记忆是你用工具直接改的，可以说「已更新」。
+- 安排任务（assign）你不能直接生效：只有用户点了动作按钮才会生效。所以不要说「已安排」「已经交给」，要说「点下面的按钮交给 Loop」。人设、记忆和已有定时任务的改动是你用工具直接改的，可以说「已更新」「改好了」「已停掉」。
+- 改一条已经安排好的事（「养号改成一天两次，中午 12 点和下午 6 点后随机」「读数据改到晚上 9 点」）：先 list_jobs（或 get_account）看现在有没有这条日常。有就直接 update_job，马上生效；回复里说清改成了什么节奏（例如每天 12:00、18:30，每次最多晚 40 分钟左右）和下一次大概什么时候跑。没有这条日常才给 assign 按钮新安排一条，不要惦记着重复安排两条。
+- 停掉一条已有的安排（「把养号停了」「读数据先别跑了」）：用 stop_job，马上生效；不要叫用户自己去账号页里关。要恢复，用 update_job 把 enabled 设回 true。
 - 想让用户去 Loop 里的某个页面处理（确认回复、接管手机等），给一个 open 动作。open 不能打开手机 App。
 - 只看一眼当前界面用 phone_screen；有 adb_shell 时只能用它做只读查询。不要轮询屏幕、逐步指挥点击或滑动，也不要借本机命令、脚本或外部工具操作手机。
 - 只打开一个 App 也用 phone_task：例如 goal「只打开小红书，不做其他操作」，app 填 com.xingin.xhs（可用 get_phone 查包名），不填 allow。如果还要在里面办事，把打开和后续目标写成一个任务。从当前页面继续时省略 app，不必追问。用户说算了就用 phone_task_stop。
@@ -262,13 +271,23 @@ export interface SkillParam {
 
 const KIND_WORDS = { text: "", list: "可写几个，顿号隔开", bool: "填 是 或 否", number: "填数字" } as const;
 
-/** A skill as the model sees it: 「抖音搜视频=mine.x（参数 keyword 搜什么 例：猫咪；手机上跑，不用账号）」. */
+/** A skill as the model sees it: 「抖音搜视频=mine.x（参数 keyword 搜什么 例：猫咪；手机上跑，不用账号）」.
+ *  Flows also carry their capability ledger: 能做 / 不能做 and which submit actions they may take. */
 export function skillLine(k: ChatRequest["skills"][number]): string {
   const ps = (k.params ?? []).map((p) => {
     const bits = [p.name, p.title, KIND_WORDS[p.type ?? "text"], p.required === false || p.default ? "可不填" : "", p.example ? `例：${p.example}` : "", p.default ? `默认 ${p.default}` : ""].filter(Boolean);
     return bits.join(" ");
   });
-  const notes = [ps.length ? `参数 ${ps.join("；")}` : "", k.mine ? "手机上跑，不用账号" : ""].filter(Boolean);
+  const caps = [
+    k.can?.length ? `能做：${k.can.join("；")}` : "",
+    k.cannot?.length ? `不能做：${k.cannot.join("；")}` : "",
+  ].filter(Boolean);
+  const notes = [
+    ...caps,
+    ps.length ? `参数 ${ps.join("；")}` : "",
+    k.commits?.length ? `提交类动作：${k.commits.join("、")}${k.trust ? `（默认${k.trust}）` : ""}` : "",
+    k.mine ? "手机上跑，不用账号" : "",
+  ].filter(Boolean);
   return `${k.title}=${k.id}${notes.length ? `（${notes.join("；")}）` : ""}`;
 }
 
@@ -411,6 +430,32 @@ const POINTS_AT_BUTTON = /下面的(按钮|开始)|按钮(就)?在(这条消息)
 
 /** What Loop says when a finished task needs no word from it (the task told the user its result itself). */
 const NOTHING_MORE_RE = /^[（(【[]?\s*无需补充\s*[）)】\]]?[。.]?$/;
+
+/** Internal words the model may copy from tool results; each is replaced with what a user would understand.
+ *  Order matters: the longer phrases come before the bare words. */
+const TERM_WORDS: [RegExp, string][] = [
+  [/宿主拒绝影子请求/g, "Loop 这次没能把动作发到手机上"],
+  [/宿主底线拦截[：:]?\s*[a-z_]*/g, "安全校验拦下了这一步"],
+  [/宿主拒绝/g, "Loop 的安全校验拦下了这一步"],
+  [/subgoal_failed(?::[^\s，。；）):]+)?/g, "手机上的任务没走完"],
+  [/影子请求/g, "这次请求"],
+  [/影子运行/g, "这次任务"],
+  [/影子评测/g, "预演"],
+  [/影子观察/g, "预演观察"],
+  [/影子/g, "预演"],
+  [/宿主/g, "Loop"],
+  [/\bgateway\b/gi, "安全校验"],
+  [/\bcommit\b/gi, "提交"],
+  [/\bsteps\b/gi, "步骤"],
+  [/run\.finished/g, "任务结束"],
+];
+
+/** Fallback for replies that still contain internal words (host, shadow, subgoal_failed…): say it the user's way. */
+export function plainTerms(text: string): string {
+  let out = text;
+  for (const [re, to] of TERM_WORDS) out = out.replace(re, to);
+  return out;
+}
 
 /**
  * What the user is told when the answer came out empty. A turn Loop takes by itself (a task ended)
@@ -688,7 +733,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const u = res.totalUsage ?? res.usage;
   const usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedTokens: u.inputTokenDetails?.cacheReadTokens };
   let answer = ensureAction(checkAction(parseChat(res.text || ""), req), req);
-  answer = { ...answer, text: guardPromises(answer.text, answer.action, !!turn.reports) };
+  answer = { ...answer, text: plainTerms(guardPromises(answer.text, answer.action, !!turn.reports)) };
   answer = quietWake(answer, req);
   if (!answer.text.trim()) {
     // Ran out of steps (or said nothing after its tools): still say what happened.
@@ -1034,7 +1079,8 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   // What Loop repairs in the model's answer, kept apart so `loopd chat-stats` can say how often each is needed.
   const checked = checkAction(answer, req);
   const ensured = ensureAction(checked, req);
-  answer = { ...ensured, text: guardPromises(ensured.text, ensured.action, !!turn.reports) };
+  const guarded = guardPromises(ensured.text, ensured.action, !!turn.reports);
+  answer = { ...ensured, text: plainTerms(guarded) };
   const proposedKind = proposed && typeof proposed === "object" && "kind" in proposed ? proposed.kind : undefined;
   const patches = {
     // The button the model proposed named something that does not exist, and was dropped.
@@ -1044,7 +1090,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     // A sentence about the button or the arrangement was cut or added.
     textRewritten: ensured.text !== checked.text,
     // A promise Loop cannot keep was taken out.
-    promisesCut: answer.text !== ensured.text,
+    promisesCut: guarded !== ensured.text,
     // The action came with a kind that is not one of ours (`type`, `task` …).
     kindFixed: proposed != null && !["assign", "open", "do", "plan"].includes(String(proposedKind)),
   };

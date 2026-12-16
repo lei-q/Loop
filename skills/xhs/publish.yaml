@@ -6,6 +6,10 @@ title: 发布
 app: com.xingin.xhs
 app_versions: ">=8.0"
 version: 2
+can:
+  - "把已经推到手机相册「Loop」文件夹的图，按文案发布一篇小红书图文笔记（也可以只存草稿）"
+cannot:
+  - "写文案、挑图、发视频；没有素材时不能发（素材要先用 phone_push_media 推到手机）"
 budget: { steps: 120, vision_calls: 6 }
 commits:
   publish: { button: { text: 发笔记 } }

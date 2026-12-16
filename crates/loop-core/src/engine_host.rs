@@ -647,6 +647,40 @@ pub fn engine_status(outcome: Option<&str>) -> &'static str {
     }
 }
 
+/// 引擎发来的设备请求被宿主拒绝时用的 JSON-RPC 错误码。
+/// 与 engine/src/shared/rpc.ts 的 `RPC_ERRORS.refused` 保持一致；不能复用 -32000，那是引擎侧的超时码。
+pub const RPC_REFUSED: i64 = -32010;
+
+/// 把拒绝的原因分成固定类别，并给一句用户能懂的话。原始错误链只写日志 / 放进 data.detail，
+/// 不进给引擎和用户的文字（里面常有「宿主」「影子」这类内部叫法）。
+pub fn refusal_reason(e: &anyhow::Error) -> (&'static str, String) {
+    if let Some(gate) = e.downcast_ref::<GateError>() {
+        return match gate {
+            GateError::TakenOver => ("takeover", "你正在操作手机，这一步先没有做".into()),
+            GateError::HumanOnly(hit) => (
+                "human_only",
+                format!("屏幕上出现「{}」，这需要你本人处理", hit.word),
+            ),
+            GateError::CommitDenied { .. } => {
+                ("commit_denied", "这一步要在手机上确认后才能继续".into())
+            }
+            GateError::Device(_) => ("device", "手机没有响应或读不到屏幕，这一步没能继续".into()),
+        };
+    }
+    let text = format!("{e:#}");
+    if text.contains("当前页面不适合影子评测") {
+        (
+            "screen_unusable",
+            "手机当前的画面没法继续操作（可能停在系统页面或还在加载）".into(),
+        )
+    } else if text.contains("影子观察") || text.contains("PNG") || text.contains("屏幕尺寸")
+    {
+        ("screen_unreadable", "手机画面没有读出来（截图失败）".into())
+    } else {
+        ("refused", "Loop 的安全校验拦下了这一步".into())
+    }
+}
+
 /// 影子拒绝是「策略不接受」还是「缺同帧证据」要分开：审计里只写固定枚举，不写引擎内容。
 fn reject_reason(
     raw: &Value,
@@ -1369,7 +1403,14 @@ where
                     }
                     let response = match device.request(method, params).await {
                         Ok(value) => json!({"jsonrpc":"2.0", "id":id, "result":value}),
-                        Err(_) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000, "message":"宿主拒绝影子请求"}}),
+                        Err(e) => {
+                            let (kind, message) = refusal_reason(&e);
+                            eprintln!("设备请求被拒 {method}（{kind}）：{e:#}");
+                            json!({"jsonrpc":"2.0", "id":id, "error":{
+                                "code":RPC_REFUSED, "message":message,
+                                "data":{"kind":kind, "detail":format!("{e:#}")}
+                            }})
+                        }
                     };
                     send(&mut writer, response).await?;
                     anyhow::ensure!(!device.halted, "宿主停止影子运行：动作结果未知或审计写入失败");
@@ -2940,5 +2981,118 @@ exec sleep 15
         assert_eq!(reply["treeError"], "dump failed");
         frame.screenshot = None;
         assert!(observation_reply(&frame).is_err());
+    }
+
+    #[test]
+    fn a_refused_request_tells_the_user_what_happened_without_internal_words() {
+        let hit = crate::policy::HumanOnlyHit {
+            kind: crate::policy::AskKind::Verify,
+            word: "安全验证".into(),
+        };
+        let cases: Vec<anyhow::Error> = vec![
+            anyhow::Error::new(GateError::TakenOver),
+            anyhow::Error::new(GateError::HumanOnly(hit)),
+            anyhow::anyhow!("当前页面不适合影子评测"),
+            anyhow::anyhow!("影子观察缺少截图，无法确认实际屏幕尺寸"),
+            anyhow::anyhow!("动作不属于当前影子运行"),
+        ];
+        assert_eq!(
+            RPC_REFUSED, -32010,
+            "与 engine/src/shared/rpc.ts 的 refused 保持一致"
+        );
+        let kinds: Vec<&str> = cases.iter().map(|e| refusal_reason(e).0).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "takeover",
+                "human_only",
+                "screen_unusable",
+                "screen_unreadable",
+                "refused"
+            ]
+        );
+        for e in &cases {
+            let (_, msg) = refusal_reason(e);
+            for word in ["宿主", "影子", "subgoal", "gateway", "commit"] {
+                assert!(!msg.contains(word), "「{msg}」不该带内部词 {word}");
+            }
+        }
+        assert!(refusal_reason(&cases[1]).1.contains("安全验证"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_device_request_comes_back_with_a_code_and_plain_words() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
+        let (host, engine) = duplex(8192);
+        let (host_read, host_write) = split(host);
+        let (engine_read, mut engine_write) = split(engine);
+        let mut lines = BufReader::new(engine_read).lines();
+        let exchange = async {
+            let hello: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(hello["method"], "engine.hello");
+            engine_write
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"schemaVersion\":1}}\n")
+                .await
+                .unwrap();
+            let start: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(start["method"], "run.start");
+            engine_write
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"accepted\":true,\"runId\":\"r1\"}}\n")
+                .await
+                .unwrap();
+            let look = json!({"jsonrpc":"2.0", "id":"l1", "method":"device.observe", "params":{"deviceId":"other", "mode":"both"}});
+            engine_write
+                .write_all(format!("{look}\n").as_bytes())
+                .await
+                .unwrap();
+            let got: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(got["id"], "l1");
+            assert_eq!(got["error"]["code"], json!(RPC_REFUSED));
+            let msg = got["error"]["message"].as_str().unwrap();
+            for word in ["宿主", "影子", "subgoal", "gateway"] {
+                assert!(
+                    !msg.contains(word),
+                    "给引擎的拒绝原因不该带内部词 {word}：{msg}"
+                );
+            }
+            assert!(!got["error"]["data"]["kind"].as_str().unwrap().is_empty());
+            assert!(
+                !got["error"]["data"]["detail"].as_str().unwrap().is_empty(),
+                "技术细节要留一份给排障"
+            );
+            let done = json!({"jsonrpc":"2.0","method":"run.finished","params":{"runId":"r1","outcome":"success"}});
+            engine_write
+                .write_all(format!("{done}\n").as_bytes())
+                .await
+                .unwrap();
+        };
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::new(
+            FakePhone::default(),
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+        )
+        .unwrap();
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                run_stdio(
+                    &mut device,
+                    BufReader::new(host_read),
+                    host_write,
+                    json!({}),
+                    json!({}),
+                    Duration::from_secs(5),
+                    None
+                ),
+                exchange
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap()["outcome"], "success");
     }
 }

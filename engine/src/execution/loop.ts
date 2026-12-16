@@ -369,6 +369,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
   for (const spec of task.subgoals) {
     if (doneBefore.has(spec.id)) continue;
     let accepted = false;
+    /** 规划方 / 循环给出的最后失败原因：不能只剩一个 subgoal_failed 让用户猜。 */
+    let failureReason: string | null = null;
     /** 子目标第一次开始时所在的页面，重试前要先回到这里。 */
     let anchor: { fingerprint: string; app: string } | null = null;
     const attempts = spec.maxAttempts ?? maxAttempts;
@@ -502,6 +504,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           return finish(deps, rec, "fail", s.reason, null, stats);
         }
         if (s.kind === "subgoal_failed") {
+          failureReason = s.reason;
           attemptFailed = true;
           break;
         }
@@ -730,6 +733,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         noChange = changed ? 0 : preparatory ? noChange : noChange + 1;
         if (noChange >= (deps.maxNoChange ?? 3)) {
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `连续 ${noChange} 个动作界面没有变化，判定卡死` } });
+          failureReason = `连续 ${noChange} 个动作没有让界面变化，像是卡住了`;
           attemptFailed = true;
           break;
         }
@@ -798,7 +802,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         if (outcome !== "completed") return finish(deps, rec, "fail", `assistance_${outcome}`, null, stats);
       }
     }
-    if (!accepted) return finish(deps, rec, "fail", `subgoal_failed:${spec.id}`, null, stats);
+    if (!accepted) return finish(deps, rec, "fail", subgoalFailedReason(spec.id, failureReason), null, stats);
   }
   if (deps.verifyCompletion && stats.claims.length > 0) {
     const stopped = () => !!deps.signal?.aborted || budgetHit() !== null;
@@ -813,6 +817,12 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     return finish(deps, rec, "success", stats.claims.at(-1)!.evidence || verdict.reason, null, stats);
   }
   return finish(deps, rec, "success", "all_subgoals_accepted", null, stats);
+}
+
+/** 子树目标失败时的原因：保留规划方 / 循环说明，不要只剩内部码。 */
+function subgoalFailedReason(id: string, reason: string | null): string {
+  const why = reason?.trim();
+  return why ? `subgoal_failed:${id}：${why}` : `subgoal_failed:${id}`;
 }
 
 /** 人示范完成后，请规划方看当前画面确认是否完成；确认时返回它的说明，否则返回 null。 */

@@ -134,6 +134,56 @@ pub struct SkillCard {
     pub ok30d: i64,
     /// What it takes each time it runs (「搜什么」), for 对话's run_skill.
     pub params: Vec<crate::skill::Param>,
+    /// 能力账本：能做什么（一项一句，来自流程文件的 can）。
+    pub can: Vec<String>,
+    /// 能力账本：不能做什么 / 已知限制（来自流程文件的 cannot）。
+    pub cannot: Vec<String>,
+}
+
+/// 提交动作的键（like / follow / reply / publish…）写成用户能懂的字。
+pub fn commit_label(kind: &str) -> String {
+    match kind {
+        "like" => "点赞".into(),
+        "follow" => "关注".into(),
+        "reply" | "comment" => "回复评论".into(),
+        "publish" => "发布笔记".into(),
+        "send" | "dm" => "发消息".into(),
+        other => other.to_owned(),
+    }
+}
+
+/// 信任级别写成界面上的字（与 src/loop/api.ts 的 TRUST 一致）。
+pub fn trust_text(trust: Trust) -> &'static str {
+    match trust {
+        Trust::Confirm => "每条先给我看",
+        Trust::Sample => "抽查 20%",
+        Trust::Auto => "放心交给它",
+    }
+}
+
+/// 给对话看的能力账本：能做什么 / 不能做什么、要什么参数、有哪些提交动作、默认节奏和信任级别、
+/// 要不要账号。`list_skills` 和对话请求里的「可用流程」都用这一份，口径一致。
+pub fn ledger(k: &SkillCard) -> Value {
+    // A flow without a written ledger falls back to the description line at the top of its file.
+    let can: Vec<String> = if k.can.is_empty() && !k.about.is_empty() {
+        vec![k.about.clone()]
+    } else {
+        k.can.clone()
+    };
+    let mine = k.id.starts_with("mine.");
+    serde_json::json!({
+        "id": &k.id,
+        "title": &k.title,
+        "about": &k.about,
+        "params": &k.params,
+        "can": can,
+        "cannot": &k.cannot,
+        "commits": k.commits.iter().map(|c| commit_label(c)).collect::<Vec<_>>(),
+        "trust": trust_text(k.trust),
+        "schedule": &k.schedule,
+        "mine": mine,
+        "needsAccount": !mine,
+    })
 }
 
 /// Default schedule / trust for a skill when it is handed to an account.
@@ -209,6 +259,8 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             runs30d: runs,
             ok30d: ok,
             params: sk.params.clone(),
+            can: sk.can.clone(),
+            cannot: sk.cannot.clone(),
             id: sk.id,
         });
     }
@@ -369,6 +421,7 @@ pub fn add_phone(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn mem() -> Store {
         let dir = std::env::temp_dir().join(format!(
@@ -378,6 +431,63 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         Store::open(&dir.join("t.db")).unwrap()
+    }
+
+    #[test]
+    fn bundled_flows_come_with_their_capability_ledger() {
+        let s = mem();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let cards = skills(&s, &dir, "ops").unwrap();
+        // 自带流程要手写能力账本；用户自己存的 mine.* 没有也能用（用开头说明兜底，见下一个测试）。
+        for c in cards.iter().filter(|c| c.id.starts_with("xhs.")) {
+            assert!(!c.can.is_empty(), "{} 应写清能做什么：{:?}", c.id, c);
+            assert!(!c.cannot.is_empty(), "{} 应写清不能做什么：{:?}", c.id, c);
+        }
+        let warm = cards.iter().find(|c| c.id == "xhs.warmup").unwrap();
+        assert!(
+            warm.can.iter().any(|x| x.contains("首页")),
+            "{:?}",
+            warm.can
+        );
+        assert!(
+            warm.cannot.iter().any(|x| x.contains("评论")),
+            "{:?}",
+            warm.cannot
+        );
+        let l = ledger(warm);
+        assert_eq!(l["can"], json!(warm.can));
+        assert_eq!(l["cannot"], json!(warm.cannot));
+        assert_eq!(l["trust"], json!("每条先给我看"));
+        assert_eq!(l["needsAccount"], json!(true));
+        assert!(
+            l["commits"].as_array().unwrap().iter().any(|x| x == "点赞"),
+            "提交动作写成用户能懂的字：{l}"
+        );
+    }
+
+    #[test]
+    fn a_saved_flow_without_a_ledger_falls_back_to_its_about_line() {
+        let s = mem();
+        let dir = std::env::temp_dir().join(format!(
+            "loop-spaces-ledger-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("demo.yaml"),
+            "# 我存的流程：打开设置看版本号。\nid: xhs.demo\ntitle: 演示\napp: com.x\nversion: 1\nsteps:\n  - finish: {}\n",
+        )
+        .unwrap();
+        let cards = skills(&s, &dir, "ops").unwrap();
+        let card = cards.iter().find(|c| c.id == "xhs.demo").unwrap();
+        assert!(card.can.is_empty() && card.cannot.is_empty());
+        let l = ledger(card);
+        assert!(
+            l["can"][0].as_str().unwrap().contains("打开设置"),
+            "没有手写能力时用开头那句说明兜底：{l}"
+        );
+        assert!(l["cannot"].as_array().unwrap().is_empty());
     }
 
     #[test]

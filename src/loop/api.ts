@@ -63,7 +63,7 @@ export interface AccountDetail {
 export interface SpaceDef { id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
 /** What a skill takes each time it runs (「搜什么」); `type` says how its value is read. */
 export interface SkillParam { name: string; title: string; example: string | null; default: string | null; required: boolean; type: "text" | "list" | "bool" | "number" }
-export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number; params: SkillParam[] }
+export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number; params: SkillParam[]; can?: string[]; cannot?: string[] }
 
 export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null; waiting?: string | null }
 
@@ -102,7 +102,7 @@ export interface PhoneTask {
 }
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
-export interface ChatChange { kind: "persona" | "memory_add" | "memory_delete"; accountId: string; handle: string; label: string; before: any; after: any; memoryId?: string; undone?: boolean }
+export interface ChatChange { kind: "persona" | "memory_add" | "memory_delete" | "memory_update" | "job" | string; accountId: string; handle: string; label: string; before: any; after: any; memoryId?: string; undone?: boolean }
 export interface MessageView {
   id: string; role: "user" | "loop"; text: string; action: ChatAction | null; meta: MessageMeta | null; at: number;
   /** Loop's: what it changed, and what it looked up on the way. */

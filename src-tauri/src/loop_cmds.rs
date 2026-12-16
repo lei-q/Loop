@@ -1207,9 +1207,9 @@ pub(crate) fn chat_request(
     let phones = view::phones(s)?;
     let accounts_v = view::accounts(s)?;
     let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "ops")?
-        .into_iter()
+        .iter()
         .filter(|k| !k.id.ends_with(".publish"))
-        .map(|k| json!({ "id": k.id, "title": k.title, "params": k.params, "mine": k.id.starts_with("mine.") }))
+        .map(loop_core::spaces::ledger)
         .collect();
     let accounts: Vec<Value> = accounts_v
         .iter()

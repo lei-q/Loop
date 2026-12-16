@@ -682,6 +682,76 @@ pub fn last_seen(e: &PhoneTask) -> Vec<String> {
     out
 }
 
+/// 引擎/宿主记下的失败原因，翻成给用户看的一句话：卡片和对话里不出现「宿主」「影子」、
+/// `subgoal_failed` 这类内部叫法。认不出的原因原样留着，只把已知内部词换掉。
+pub fn plain_failure(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return "手机上的任务没成功".into();
+    }
+    let fixed: [(&str, &str); 12] = [
+        ("宿主拒绝影子请求", "Loop 没能把这一步发到手机上"),
+        ("宿主安全底线已拒绝动作", "Loop 的安全校验拦下了这一步"),
+        (
+            "宿主底线拦截：commit_denied",
+            "这一步要在手机上确认后才能继续",
+        ),
+        (
+            "capture_screen_blocked",
+            "屏幕上像是输入密码的页面，没有继续",
+        ),
+        ("budget_exceeded", "时间或步数到上限了，先停在这里"),
+        (
+            "model_quota_exhausted",
+            "手机操作模型的额度用完了，先停在这里",
+        ),
+        ("cancelled", "任务被取消了"),
+        ("assistance_timeout", "等你处理的事情超时了，先停在这里"),
+        ("assistance_cancelled", "等你处理的事情被取消了"),
+        ("navigation_failed", "想回到原来的页面没回成，先停在这里"),
+        ("pending_action_not_confirmed", "这一步没有确认，没有执行"),
+        ("content_mismatch", "提交前发现屏幕上的内容对不上，没有提交"),
+    ];
+    for (k, v) in fixed {
+        if t == k {
+            return v.into();
+        }
+    }
+    if let Some(rest) = t.strip_prefix("subgoal_failed:") {
+        let reason = rest.split_once('：').map(|(_, r)| r.trim()).unwrap_or("");
+        return if reason.is_empty() {
+            "手机上的任务没走完".into()
+        } else {
+            plain_failure(reason)
+        };
+    }
+    for (prefix, plain) in [
+        ("模型输出无法使用", "手机操作模型没能给出下一步操作"),
+        ("模型调用失败", "手机操作模型没有响应"),
+        ("模型判断做不下去", "手机操作模型判断做不下去了"),
+    ] {
+        if t.starts_with(prefix) {
+            return plain.into();
+        }
+    }
+    let mut out = t.to_owned();
+    for (from, to) in [
+        ("宿主底线拦截", "安全校验拦下了这一步"),
+        ("宿主拒绝", "Loop 的安全校验拦下了这一步"),
+        ("宿主", "Loop"),
+        ("影子请求", "这次请求"),
+        ("影子运行", "这次任务"),
+        ("影子评测", "预演"),
+        ("影子观察", "预演观察"),
+        ("影子", "预演"),
+        ("gateway", "安全校验"),
+        ("subgoal_failed", "任务没走完"),
+    ] {
+        out = out.replace(from, to);
+    }
+    out.trim().to_owned()
+}
+
 /// The goal, short, for reasons and labels.
 pub(crate) fn clip_goal(goal: &str) -> String {
     clip(goal, 20)
@@ -877,5 +947,39 @@ pub(crate) fn check_params(skill: &Skill, yaml: &str) -> std::result::Result<(),
         Ok(())
     } else {
         Err(why.join("；"))
+    }
+}
+
+#[cfg(test)]
+mod plain_failure_tests {
+    use super::plain_failure;
+
+    #[test]
+    fn internal_failures_are_told_in_words_the_user_knows() {
+        assert_eq!(
+            plain_failure("宿主拒绝影子请求"),
+            "Loop 没能把这一步发到手机上"
+        );
+        assert_eq!(plain_failure("subgoal_failed:task"), "手机上的任务没走完");
+        assert_eq!(
+            plain_failure("subgoal_failed:task：模型输出无法使用：格式不对"),
+            "手机操作模型没能给出下一步操作"
+        );
+        assert_eq!(plain_failure("证据不足"), "证据不足");
+        assert_eq!(
+            plain_failure("宿主底线拦截：commit_denied"),
+            "这一步要在手机上确认后才能继续"
+        );
+        for raw in [
+            "宿主拒绝影子请求",
+            "subgoal_failed:task：模型输出无法使用：x",
+            "影子观察缺少截图，无法确认实际屏幕尺寸",
+            "宿主底线拦截：commit_denied",
+        ] {
+            let out = plain_failure(raw);
+            for bad in ["宿主", "影子", "subgoal_failed", "gateway"] {
+                assert!(!out.contains(bad), "{raw} → {out} 不该带内部词 {bad}");
+            }
+        }
     }
 }

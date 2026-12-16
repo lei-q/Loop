@@ -36,10 +36,24 @@ import { ModelJudge } from "../../src/models/judge.ts";
 import { ModelPlanner } from "../../src/models/planner.ts";
 import { ModelRouter } from "../../src/models/router.ts";
 import { assertMessage } from "../../src/shared/protocol.ts";
-import { RpcEndpoint, RpcError } from "../../src/shared/rpc.ts";
+import { RPC_ERRORS, RpcEndpoint, RpcError } from "../../src/shared/rpc.ts";
 import type { AssistanceOutcome, HumanChannel } from "../../src/execution/assistance.ts";
 import { listScopes, readBlob, readRun, TrajectoryWriter } from "../../src/trajectory/writer.ts";
 import type { Payloads, Scope } from "../../src/trajectory/events.ts";
+
+/**
+ * 交给宿主 / 用户的失败原因：宿主拒绝时它已经给了一句人话，直接用它；
+ * 超时、断连也翻成人话，不把 RPC 方法名和错误码带出去。
+ */
+export function failureText(e: unknown): string {
+  if (e instanceof RpcError) {
+    if (e.code === RPC_ERRORS.refused) return e.message;
+    if (e.code === RPC_ERRORS.timeout) return "手机没有及时回应（超时），这一步先停了";
+    if (e.code === RPC_ERRORS.closed) return "和手机的连接断了，这一步先停了";
+    return e.message;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
 
 export interface HelloConfig {
   protocolVersion: string;
@@ -267,7 +281,7 @@ export class Engine {
     try {
       result = await runTask(deps, task);
     } catch (e) {
-      failure = e instanceof Error ? e.message : String(e);
+      failure = failureText(e);
     }
     if (result && !signal.aborted) await this.recordReuse(prep, req, result, review);
     this.reportFinished(prep, req.runId, req.scope, result, failure);
@@ -483,7 +497,7 @@ export class Engine {
       if (rec.outcome === "returned_pending" && rec.plan.next.kind === "return_pending") pendingActionId = rec.plan.next.pendingActionId;
       if (rec.outcome === "ended_notify") failure = "超出续做窗口：只补偿并结束，未续做";
     } catch (e) {
-      failure = e instanceof Error ? e.message : String(e);
+      failure = failureText(e);
     }
     if (result) await this.recordReuse(prep, req, result);
     this.reportFinished(prep, runId, scope, result, failure, pendingActionId);
@@ -531,7 +545,7 @@ export class Engine {
     try {
       result = await runTask(this.loopDeps(subPrep, sub.planner, submitReq, new AbortController().signal), sub.task);
     } catch (e) {
-      failure = e instanceof Error ? e.message : String(e);
+      failure = failureText(e);
     }
     this.reportFinished(subPrep, sub.task.runId, pa.scope, result, failure);
     return { status: "confirmed", submissionRunId: sub.task.runId };

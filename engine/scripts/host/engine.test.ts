@@ -8,12 +8,12 @@ import { describe, test, type TestContext } from "node:test";
 import { PassThrough } from "node:stream";
 import type { Planner } from "../../src/execution/loop.ts";
 import { assertMessage, PROTOCOL_VERSION, validate, message } from "../../src/shared/protocol.ts";
-import { RpcEndpoint } from "../../src/shared/rpc.ts";
+import { RPC_ERRORS, RpcEndpoint, RpcError } from "../../src/shared/rpc.ts";
 import { TrajectoryWriter } from "../../src/trajectory/writer.ts";
 import type { Scope } from "../../src/trajectory/events.ts";
 import { FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
-import { Engine } from "./engine.ts";
+import { Engine, failureText } from "./engine.ts";
 
 /**
  * 假宿主 × 引擎（契约 §1–§3）：真消息、真循环、假设备。
@@ -652,5 +652,19 @@ describe("桌面对话：核验与学习", () => {
     assert.equal(conn.events.find((e) => e.type === "RunFinished")!.payload["outcome"], "partial");
     assert.ok(!conn.events.some((e) => e.type === "ModelCalled"));
     assert.equal(KnowledgeStore.open(join(conn.dataDir, "knowledge")).allPlaybooks().length, 0);
+  });
+});
+
+describe("失败原因说人话", () => {
+  test("宿主拒绝直接用人话，超时和断连也翻成人话", () => {
+    assert.equal(
+      failureText(new RpcError(RPC_ERRORS.refused, "你正在操作手机，这一步先没有做")),
+      "你正在操作手机，这一步先没有做",
+    );
+    const timeout = failureText(new RpcError(RPC_ERRORS.timeout, "device.observe 在 30000ms 内没有应答"));
+    assert.match(timeout, /超时/);
+    assert.ok(!/device\.observe|30000|RpcError/.test(timeout), timeout);
+    assert.equal(failureText(new RpcError(RPC_ERRORS.closed, "连接已经关闭")), "和手机的连接断了，这一步先停了");
+    assert.equal(failureText(new Error("设备动作结果未知")), "设备动作结果未知");
   });
 });

@@ -41,6 +41,23 @@ describe("传输层：请求与应答", () => {
     assert.equal(await host.request("ok", {}), "fine");
   });
 
+  test("对端报错带上 data：拒绝的分类和细节能传回来", async () => {
+    assert.equal(RPC_ERRORS.refused, -32010, "与宿主 engine_host.rs 的 RPC_REFUSED 保持一致");
+    assert.notEqual(RPC_ERRORS.refused, RPC_ERRORS.timeout, "拒绝不能和超时共用一个码");
+    const { engine, host } = pair();
+    engine.on("device.observe", () => {
+      throw new RpcError(RPC_ERRORS.refused, "你正在操作手机，这一步先没有做", { kind: "takeover", detail: "x" });
+    });
+    await assert.rejects(
+      () => host.request("device.observe", {}),
+      (e: unknown) =>
+        e instanceof RpcError &&
+        e.code === RPC_ERRORS.refused &&
+        e.message === "你正在操作手机，这一步先没有做" &&
+        (e.data as { kind?: string })?.kind === "takeover",
+    );
+  });
+
   test("没有注册的方法：methodNotFound，不是超时", async () => {
     const { host } = pair();
     await assert.rejects(() => host.request("nope", {}), (e: unknown) => e instanceof RpcError && e.code === RPC_ERRORS.methodNotFound);

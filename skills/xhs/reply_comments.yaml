@@ -7,6 +7,11 @@ title: 回评论
 app: com.xingin.xhs
 app_versions: ">=8.0"
 version: 4
+can:
+  - "打开「消息 → 评论和@」，逐条读评论并按账号人设写回复，最多 limit 条（默认 20）"
+  - "回复放行后才点「发送」；默认每条先给你看"
+cannot:
+  - "处理私信，或主动去别人帖子下评论；发带图的回复"
 params:
   - { name: limit, title: 最多处理几条评论, type: number, required: false, default: "20", example: "20" }
 budget: { steps: 400, vision_calls: 6 }
