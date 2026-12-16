@@ -1,0 +1,30 @@
+# <项目名>（Python / FastAPI）
+<一句话：这个系统解决什么业务问题>
+
+## 命令
+- 全量验证: `bash .claude/skills/context-discipline/scripts/verify.sh`（自动识别栈，输出已压缩）
+- 单测快速验证: `uv run pytest tests/<module> -q   （或 pytest）`
+- 本地启动: uv run fastapi dev app/main.py
+- 任务收尾: `python3 .claude/skills/scope-guard/scripts/finish_task.py`
+
+## 工作方式（强制）
+- 改代码前必须有已激活的任务单 `.tasks/ACTIVE`；没有就用 task-contract skill 起草并等人激活。
+- 只改任务单 allow 内的文件。需要越界 → 写 `.tasks/<ID>.requests.md` 后停下，禁止自行绕过。
+- 重构与功能不混。顺手发现的问题记 `.tasks/backlog.md`，不修。
+- 不删/弱化断言，不跳过/禁用测试（skip/xfail/@Disabled/it.skip/#[ignore]）。
+- 未通过 verify.sh 不得声明完成。
+
+## 业务术语（只列易混的）
+- <术语>: <一句话定义>   （更多见 docs/domain/glossary.md）
+
+## 红线
+- 金额用 Decimal，禁止 float；时间一律 timezone-aware UTC
+- 路由层只做参数校验与编排，业务逻辑在 service；router 不得直接用 session/ORM 查询
+- Alembic 迁移只增不改；模型变更必须配套迁移（数据结构变更单独成任务）
+- 模块之间只能导入对方的 `api.py`（公开接口），不得导入对方的 `_internal`/models/repository
+- 公共函数必须有类型注解，mypy 不得新增 `# type: ignore`
+- <你们自己的红线>
+
+## 指路
+- 模块清单与职责: docs/architecture/modules.md
+- 各模块契约: <module>/MODULE.md（改某模块前先读它）

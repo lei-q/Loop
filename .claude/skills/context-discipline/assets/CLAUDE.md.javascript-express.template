@@ -1,0 +1,30 @@
+# <项目名>（JavaScript / Express）
+<一句话：这个系统解决什么业务问题>
+
+## 命令
+- 全量验证: `bash .claude/skills/context-discipline/scripts/verify.sh`（自动识别栈，输出已压缩）
+- 单测快速验证: `npx vitest run src/<module>   （或 npx jest src/<module>）`
+- 本地启动: npm run dev
+- 任务收尾: `python3 .claude/skills/scope-guard/scripts/finish_task.py`
+
+## 工作方式（强制）
+- 改代码前必须有已激活的任务单 `.tasks/ACTIVE`；没有就用 task-contract skill 起草并等人激活。
+- 只改任务单 allow 内的文件。需要越界 → 写 `.tasks/<ID>.requests.md` 后停下，禁止自行绕过。
+- 重构与功能不混。顺手发现的问题记 `.tasks/backlog.md`，不修。
+- 不删/弱化断言，不跳过/禁用测试（skip/xfail/@Disabled/it.skip/#[ignore]）。
+- 未通过 verify.sh 不得声明完成。
+
+## 业务术语（只列易混的）
+- <术语>: <一句话定义>   （更多见 docs/domain/glossary.md）
+
+## 红线
+- 金额用整数最小单位，禁止浮点运算
+- 路由层只做参数校验与转发；业务逻辑在 service；不得在路由里直接访问数据库
+- 模块之间只能 import 对方的 `index.js`（公开出口），不得深层 import 对方内部文件
+- 所有外部输入必须经 schema 校验（zod/joi）；错误统一走错误中间件
+- 新增依赖需任务单批准；开启 `// @ts-check` + JSDoc 的文件不得移除
+- <你们自己的红线>
+
+## 指路
+- 模块清单与职责: docs/architecture/modules.md
+- 各模块契约: <module>/MODULE.md（改某模块前先读它）

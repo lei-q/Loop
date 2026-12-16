@@ -64,3 +64,5 @@ mobile/src-tauri/gen/android/.tauri/
 *.db-shm
 *.db-wal
 tmp/
+.tasks/ACTIVE
+.tasks/.last-verify.log
