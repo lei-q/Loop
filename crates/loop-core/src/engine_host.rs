@@ -521,6 +521,30 @@ pub async fn run_phone_task<P: Phone>(
         ShadowPolicy::batch(package), timeout, false, Some(desktop), read_only).await
 }
 
+/// 前台串是 `pkg/activity`：比包名时只看斜杠前那段。
+fn package_of(foreground: &str) -> &str {
+    foreground.split('/').next().unwrap_or(foreground)
+}
+
+/// 目标 App 在不在前台。`Unknown` 表示这份观察没读到前台，不能据此下结论。
+#[derive(Debug, PartialEq, Eq)]
+enum AtTarget {
+    Yes,
+    No,
+    Unknown,
+}
+
+/// 已经停在目标 App 里就不启动。系统权限框盖在 App 上也算「在」——与下面等待循环
+/// 把系统包当成「已经到了」的判定一致，弹窗交给引擎的规则去关。
+fn at_target(foreground: Option<&str>, package: &str) -> AtTarget {
+    match foreground {
+        None => AtTarget::Unknown,
+        Some(p) if p == package => AtTarget::Yes,
+        Some(p) if crate::popups::is_system_package(p) => AtTarget::Yes,
+        Some(_) => AtTarget::No,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_engine<P: Phone>(
     phone: P, takeover: Takeover, engine_root: &Path, output: &Path, routes: Value,
@@ -568,35 +592,52 @@ async fn run_engine<P: Phone>(
     let frame = first.ok_or_else(|| last_err.unwrap_or_else(|| anyhow::anyhow!("观察失败")))?;
     if reset_app {
         anyhow::ensure!(frame.tree.as_ref().is_some_and(|tree| !tree.nodes.is_empty() && tree.nodes.iter().all(|node| !node.password)), "复位后读不到可用页面");
-    } else if frame.foreground_package() != Some(package) {
+    } else {
         // 目标 app 还没在前台：经网关把它拉起来，不叫用户「先手动打开」。
         // Tauri 入口也是这么做的；loopd 这条路径以前漏了这一步。
         // 动作照常过宿主底线与审计，不是绕过安全层。
-        device
-            .gateway
-            .act(&Action::Launch { package: package.to_owned() })
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let wait = async {
-            for _ in 0..12 {
-                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-                if let Ok(frame) = device.gateway.observe(ObserveMode::Both).await {
-                    // 系统权限框会盖在 app 上面（前台包是权限控制器）：这已经算到了，
-                    // 交给引擎的弹窗规则关掉，不要在这里判定「没启动成功」。
-                    if frame
-                        .foreground_package()
-                        .is_some_and(|p| p == package || crate::popups::is_system_package(p))
-                    {
-                        return true;
+        //
+        // 先看清前台再决定。读屏失败时前台是空的，那不等于「不在目标 app」：
+        // 照旧启动就是一次多余的启动，会把用户正停着的页面重置掉（接管交还后最常见）。
+        let mut foreground = frame.foreground.as_deref().map(package_of).map(str::to_owned);
+        if at_target(foreground.as_deref(), package) == AtTarget::Unknown {
+            for _ in 0..3 {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                if let Ok(f) = device.gateway.observe(ObserveMode::Tree).await {
+                    foreground = f.foreground.as_deref().map(package_of).map(str::to_owned);
+                    if at_target(foreground.as_deref(), package) != AtTarget::Unknown {
+                        break;
                     }
                 }
             }
-            false
-        };
-        anyhow::ensure!(
-            tokio::time::timeout(std::time::Duration::from_secs(20), wait).await?,
-            "启动 {package} 后仍没有停在前台"
-        );
+        }
+        if at_target(foreground.as_deref(), package) != AtTarget::Yes {
+            device
+                .gateway
+                .act(&Action::Launch { package: package.to_owned() })
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let wait = async {
+                for _ in 0..12 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+                    if let Ok(frame) = device.gateway.observe(ObserveMode::Both).await {
+                        // 系统权限框会盖在 app 上面（前台包是权限控制器）：这已经算到了，
+                        // 交给引擎的弹窗规则关掉，不要在这里判定「没启动成功」。
+                        if frame
+                            .foreground_package()
+                            .is_some_and(|p| p == package || crate::popups::is_system_package(p))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            anyhow::ensure!(
+                tokio::time::timeout(std::time::Duration::from_secs(20), wait).await?,
+                "启动 {package} 后仍没有停在前台"
+            );
+        }
     }
     // 两种入口：开发与评测直接跑 TypeScript 源码（需要 Node）；随安装包分发的是 bun 编译出来的
     // 单二进制（用户机器上不需要 Node）。engine_root 指向引擎目录，两种布局都能认。
@@ -1563,6 +1604,23 @@ exec sleep 15
         assert_eq!(reject_reason(&json!({"kind":"tap","x":540,"y":1050}), Some(&frame), Some(&batch)), "policy_rejected");
         // 弹窗上的别处：照旧算越界
         assert_eq!(reject_reason(&json!({"kind":"tap","x":540,"y":300}), Some(&frame), Some(&batch)), "outside_target_app");
+    }
+
+    #[test]
+    fn a_task_on_the_target_app_is_not_relaunched_by_its_foreground_check() {
+        // 已经在目标 App 里：不再启动，页面原样留给下一步。
+        assert_eq!(at_target(Some("com.example"), "com.example"), AtTarget::Yes);
+        // 系统权限框盖在 App 上：人就在那个 App 里，弹窗交给引擎关，不能当成「没启动」。
+        assert_eq!(at_target(Some("com.android.permissioncontroller"), "com.example"), AtTarget::Yes);
+        // 前台是别的 App：该启动。
+        assert_eq!(at_target(Some("com.other"), "com.example"), AtTarget::No);
+        // 读不到前台（读屏失败）不能当成「不在」：据它启动就会重置用户在的页面。
+        assert_eq!(at_target(None, "com.example"), AtTarget::Unknown);
+        // 桌面不是目标 App，照旧要启动。
+        assert_eq!(at_target(Some("com.miui.home"), "com.example"), AtTarget::No);
+        // 前台串带 activity 时只比包名。
+        assert_eq!(package_of("com.example/.Main"), "com.example");
+        assert_eq!(at_target(Some(package_of("com.example/.Main")), "com.example"), AtTarget::Yes);
     }
 
     #[test]
