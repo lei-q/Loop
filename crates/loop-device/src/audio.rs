@@ -328,7 +328,14 @@ fn push_pcm(q: &Queue, pcm: &[u8]) {
     let over = g.len().saturating_sub(MAX_QUEUE);
     if over > 0 {
         // Whole frames only, so left and right stay in place.
-        g.drain(..over - over % CHANNELS + if !over.is_multiple_of(CHANNELS) { CHANNELS } else { 0 });
+        g.drain(
+            ..over - over % CHANNELS
+                + if !over.is_multiple_of(CHANNELS) {
+                    CHANNELS
+                } else {
+                    0
+                },
+        );
     }
 }
 

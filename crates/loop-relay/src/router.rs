@@ -196,9 +196,10 @@ impl Router {
                     .collect();
                 for key in waiting {
                     if let Some(device) = a.pending.remove(&key)
-                        && let Some(d) = a.devices.get(&device) {
-                            push(d, Frame::nack(key.1, "host-offline"));
-                        }
+                        && let Some(d) = a.devices.get(&device)
+                    {
+                        push(d, Frame::nack(key.1, "host-offline"));
+                    }
                 }
                 for d in a.devices.values() {
                     push(
@@ -401,19 +402,20 @@ impl Router {
             // The answer goes to whoever the relay recorded as asking, whatever the host says.
             (Role::Host, Kind::Res) => {
                 if let Some(device) = a.pending.remove(&(s.id.clone(), id.clone()))
-                    && let Some(d) = a.devices.get(&device) {
-                        let f = Frame::Sealed {
-                            kind,
-                            id,
-                            host: s.id.clone(),
-                            from: None,
-                            to: Some(device.clone()),
-                            body,
-                        };
-                        if try_push(d, f) == Push::Behind {
-                            cut.push(device);
-                        }
+                    && let Some(d) = a.devices.get(&device)
+                {
+                    let f = Frame::Sealed {
+                        kind,
+                        id,
+                        host: s.id.clone(),
+                        from: None,
+                        to: Some(device.clone()),
+                        body,
+                    };
+                    if try_push(d, f) == Push::Behind {
+                        cut.push(device);
                     }
+                }
                 Ok(()) // an answer nobody waits for (the device left) is dropped
             }
             // Handshake replies and events are encrypted for one phone's session: they name it.

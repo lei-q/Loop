@@ -367,9 +367,10 @@ impl AdbSession {
             .filter_map(|x| x.as_deref().and_then(parse_time))
             .collect();
         if self.first_connected_at.is_none()
-            && let Some(c) = self.connect_expires_at.as_deref().and_then(parse_time) {
-                t.push(c);
-            }
+            && let Some(c) = self.connect_expires_at.as_deref().and_then(parse_time)
+        {
+            t.push(c);
+        }
         t.into_iter().min()
     }
 
@@ -608,19 +609,21 @@ impl Tunnels {
             // The gateway ended the tunnel (or refused its forward): its session is not worth another knock.
             let dropped_now = t.closed.load(std::sync::atomic::Ordering::SeqCst)
                 || t.refused.load(std::sync::atomic::Ordering::SeqCst);
-            if dropped_now && !t.session.ending(now_ms())
+            if dropped_now
+                && !t.session.ending(now_ms())
                 && let Replace::Wait(d) = replacement(
                     self.replaced
                         .lock()
                         .unwrap()
                         .get(phone_code)
                         .map(|at| at.elapsed()),
-                ) {
-                    bail!(
-                        "云机 {phone_code} 的通道刚被网关断开，换过新会话没多久：{} 秒后再换",
-                        d.as_secs() + 1
-                    );
-                }
+                )
+            {
+                bail!(
+                    "云机 {phone_code} 的通道刚被网关断开，换过新会话没多久：{} 秒后再换",
+                    d.as_secs() + 1
+                );
+            }
             log::info!(
                 "cloud phone {phone_code}: session {} {}, opening a new tunnel",
                 t.session.id,
@@ -701,15 +704,16 @@ impl Tunnels {
             for _ in 0..30 {
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 if let Some(t) = g.as_mut()
-                    && let Ok(Some(st)) = t.child.try_wait() {
-                        if t.refused.load(std::sync::atomic::Ordering::SeqCst) {
-                            bail!(
-                                "云机 {phone_code} 的 ADB 通道被网关拒绝了（可能另一台电脑或另一个 Loop 在用同一个会话）；下次会换一个新会话"
-                            );
-                        }
-                        exited = Some(st);
-                        break;
+                    && let Ok(Some(st)) = t.child.try_wait()
+                {
+                    if t.refused.load(std::sync::atomic::Ordering::SeqCst) {
+                        bail!(
+                            "云机 {phone_code} 的 ADB 通道被网关拒绝了（可能另一台电脑或另一个 Loop 在用同一个会话）；下次会换一个新会话"
+                        );
                     }
+                    exited = Some(st);
+                    break;
+                }
                 match adb::connect(&serial).await {
                     Ok(_) => return Ok(serial),
                     Err(e) => last = e,
@@ -754,9 +758,11 @@ impl Tunnels {
     ) -> Result<AdbSession> {
         if let Some(r) = reuse
             && let Ok(s) = client.adb_session(&r.id).await
-                && s.ready() && !s.ending(now_ms()) {
-                    return Ok(s); // only the SSH side died
-                }
+            && s.ready()
+            && !s.ending(now_ms())
+        {
+            return Ok(s); // only the SSH side died
+        }
         let mut last = anyhow!("没有拿到可用的 ADB 会话");
         for attempt in 0..5 {
             let id = match client.create_adb_session(phone_code, 172_800_000).await {
@@ -854,12 +860,13 @@ impl Tunnels {
         self.info.lock().unwrap().remove(phone_code);
         let slot = self.map.lock().unwrap().remove(phone_code);
         if let Some(slot) = slot
-            && let Some(mut t) = slot.lock().await.take() {
-                let _ = adb::disconnect(&format!("127.0.0.1:{}", t.local_port)).await;
-                let _ = t.child.kill().await;
-                let _ = std::fs::remove_file(pid_file(phone_code));
-                log::info!("closed tunnel for {phone_code} (session {})", t.session.id);
-            }
+            && let Some(mut t) = slot.lock().await.take()
+        {
+            let _ = adb::disconnect(&format!("127.0.0.1:{}", t.local_port)).await;
+            let _ = t.child.kill().await;
+            let _ = std::fs::remove_file(pid_file(phone_code));
+            log::info!("closed tunnel for {phone_code} (session {})", t.session.id);
+        }
         if let Some(c) = client {
             let _ = c.stop_adb_session(phone_code).await;
         }

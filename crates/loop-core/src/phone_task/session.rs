@@ -391,9 +391,11 @@ mod tests {
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
         let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
         let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
-        session.event(&json!({"type":"AssistanceRequested","payload":{
+        session
+            .event(&json!({"type":"AssistanceRequested","payload":{
             "kind":"security", "what":"请关掉这个弹窗", "why":"它挡住了下一步",
-            "completionCondition":"弹窗消失", "runId":"r"}})).unwrap();
+            "completionCondition":"弹窗消失", "runId":"r"}}))
+            .unwrap();
 
         let task = get(&s, &id).unwrap();
         assert_eq!(task.status, "need_you");
@@ -416,7 +418,8 @@ mod tests {
         // Today 渲染的就是 view::asks 的结果：这里能读到，左侧就有这张卡。
         let asks = crate::view::asks(&s).unwrap();
         assert!(
-            asks.iter().any(|a| a.phone_id.as_deref() == Some("fake") && a.title == "请关掉这个弹窗"),
+            asks.iter()
+                .any(|a| a.phone_id.as_deref() == Some("fake") && a.title == "请关掉这个弹窗"),
             "Today 的「需要你」读的就是这张表"
         );
     }
@@ -433,11 +436,17 @@ mod tests {
             .event(&json!({"type":"AssistanceRequested","payload":{"kind":"security","what":"请关掉这个弹窗","why":"挡住了","runId":"r"}}))
             .unwrap();
         assert!(answer(&id, "好了"));
-        session.event(&json!({"type":"AssistanceResolved","payload":{}})).unwrap();
+        session
+            .event(&json!({"type":"AssistanceResolved","payload":{}}))
+            .unwrap();
 
         let status: String = s
             .conn()
-            .query_row("SELECT status FROM ask ORDER BY created_at DESC LIMIT 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT status FROM ask ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(status, "done", "继续之后左侧不该还挂着这张卡");
         assert_eq!(crate::view::asks(&s).unwrap().len(), 0);

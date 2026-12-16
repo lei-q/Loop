@@ -336,9 +336,10 @@ impl Slot {
         let mut st = self.state.lock().await;
         if st.live.is_none() {
             if let Some((until, why)) = self.avoid.lock().unwrap().clone()
-                && Instant::now() < until {
-                    bail!("{why} (not tried again yet)");
-                }
+                && Instant::now() < until
+            {
+                bail!("{why} (not tried again yet)");
+            }
             match start().await {
                 Ok(client) => {
                     *self.avoid.lock().unwrap() = None;
