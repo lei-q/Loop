@@ -243,7 +243,6 @@ fn codecs(sps_profile: Option<String>) -> Vec<RTCRtpCodecParameters> {
                 rtcp_feedback: vec![],
             },
             payload_type: 102 + i as u8,
-            ..Default::default()
         })
         .collect()
 }
@@ -436,4 +435,66 @@ fn rand_ssrc() -> u32 {
 /// itself: its guard is not `Send` and must not be held across a later await in a spawned task.)
 async fn until<T>(rx: &mut watch::Receiver<T>, pred: impl FnMut(&T) -> bool) -> bool {
     rx.wait_for(pred).await.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIME_TYPE_H264, codecs};
+
+    fn assert_codecs(sps: Option<&str>, expected: &[(&str, u8)]) {
+        let actual = codecs(sps.map(str::to_owned));
+        assert_eq!(actual.len(), expected.len());
+        for (params, &(id, payload_type)) in actual.iter().zip(expected) {
+            assert_eq!(params.payload_type, payload_type);
+            let codec = &params.rtp_codec;
+            assert_eq!(codec.mime_type, MIME_TYPE_H264);
+            assert_eq!(codec.clock_rate, 90000);
+            assert_eq!(codec.channels, 0);
+            assert!(codec.rtcp_feedback.is_empty());
+            assert_eq!(
+                codec.sdp_fmtp_line,
+                format!("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={id}")
+            );
+        }
+    }
+
+    #[test]
+    fn codecs_without_sps() {
+        assert_codecs(
+            None,
+            &[
+                ("42e01f", 102),
+                ("4d001f", 103),
+                ("640c1f", 104),
+                ("64001f", 105),
+            ],
+        );
+    }
+
+    #[test]
+    fn codecs_with_known_profile() {
+        assert_codecs(
+            Some("640c1f"),
+            &[
+                ("640c1f", 102),
+                ("42e01f", 103),
+                ("4d001f", 104),
+                ("64001f", 105),
+            ],
+        );
+    }
+
+    #[test]
+    fn codecs_with_new_profile() {
+        assert_codecs(
+            Some("640028"),
+            &[
+                ("640028", 102),
+                ("42e01f", 103),
+                ("4d001f", 104),
+                ("640c1f", 105),
+                ("64001f", 106),
+            ],
+        );
+    }
 }
