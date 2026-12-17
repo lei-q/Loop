@@ -153,6 +153,93 @@ pub fn loop_settings(state: State<'_, AppState>) -> R<Value> {
     settings_impl(&state)
 }
 
+/// 「今天学了什么」和空闲学习的开关/预算（桌面端设置页用）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdleLearningView {
+    config: loop_core::idle::IdleLearning,
+    /// 今天从什么时候开始（毫秒，按预算时区）。
+    today_start: i64,
+    usage: loop_core::idle::Usage,
+    /// 今天还能再跑几条；`None` = 没设上限。
+    remaining_today: Option<u32>,
+    /// 今天的复验记录，新的在前。
+    learned: Vec<loop_core::idle::Learned>,
+}
+
+fn idle_learning_view(
+    state: &AppState,
+    config: loop_core::idle::IdleLearning,
+) -> R<IdleLearningView> {
+    let today_start = loop_core::billing::day_start(
+        loop_core::runlog::now_ms(),
+        crate::engine::BUDGET_TZ_MIN,
+    );
+    let usage =
+        loop_core::idle::usage_since(&state.engine.store, today_start).map_err(e)?;
+    let mut learned =
+        loop_core::idle::learned_since(&state.engine.store, today_start).map_err(e)?;
+    learned.reverse();
+    let left = config.remaining_today(&usage);
+    Ok(IdleLearningView {
+        config,
+        today_start,
+        usage,
+        remaining_today: (left != u32::MAX).then_some(left),
+        learned,
+    })
+}
+
+fn valid_idle_learning(config: &loop_core::idle::IdleLearning) -> R<()> {
+    if config.max_per_window == 0 || config.max_per_window > 10 {
+        return Err("一个空闲窗口最多跑 1–10 条".into());
+    }
+    if !config.daily_cost_cny.is_finite() || config.daily_cost_cny < 0.0 {
+        return Err("每天花费上限要填 0 或正数（0 = 不限）".into());
+    }
+    if config.daily_limit > 999 || config.daily_minutes > 24 * 60 {
+        return Err("累计只记录今天，日上限不超过 999 条、1440 分钟".into());
+    }
+    if config.stale_days.is_some_and(|d| d == 0 || d > 365) {
+        return Err("过期天数要填 1–365，或留空用默认（7 天）".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn loop_idle_learning(state: State<'_, AppState>) -> R<IdleLearningView> {
+    idle_learning_impl(&state)
+}
+
+pub(crate) fn idle_learning_impl(state: &AppState) -> R<IdleLearningView> {
+    let s = crate::phone_engine_settings::load(&state.engine.paths.settings)?;
+    let config = loop_core::idle::IdleLearning::from_settings(&s);
+    idle_learning_view(state, config)
+}
+
+#[tauri::command]
+pub(crate) fn loop_set_idle_learning(
+    state: State<'_, AppState>,
+    config: loop_core::idle::IdleLearning,
+) -> R<IdleLearningView> {
+    set_idle_learning_impl(&state, config)
+}
+
+pub(crate) fn set_idle_learning_impl(
+    state: &AppState,
+    config: loop_core::idle::IdleLearning,
+) -> R<IdleLearningView> {
+    valid_idle_learning(&config)?;
+    let path = state.engine.paths.settings.clone();
+    let mut s = crate::phone_engine_settings::load(&path)?;
+    s.extra.insert(
+        loop_core::idle::SETTING_KEY.into(),
+        serde_json::to_value(&config).map_err(e)?,
+    );
+    settings::save(&path, &s).map_err(e)?;
+    idle_learning_view(state, config)
+}
+
 /// `loop_settings` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn settings_impl(state: &AppState) -> R<Value> {
     let p = &state.engine.paths.settings;
@@ -606,6 +693,29 @@ pub fn loop_set_cloud_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_learning_settings_require_sane_bounds() {
+        use loop_core::idle::IdleLearning;
+        assert!(valid_idle_learning(&IdleLearning::default()).is_ok());
+        assert!(valid_idle_learning(&IdleLearning { max_per_window: 0, ..Default::default() }).is_err());
+        assert!(valid_idle_learning(&IdleLearning { max_per_window: 11, ..Default::default() }).is_err());
+        assert!(valid_idle_learning(&IdleLearning { daily_cost_cny: -1.0, ..Default::default() }).is_err());
+        assert!(valid_idle_learning(&IdleLearning { daily_cost_cny: f64::NAN, ..Default::default() }).is_err());
+        assert!(valid_idle_learning(&IdleLearning { daily_limit: 1000, ..Default::default() }).is_err());
+        assert!(valid_idle_learning(&IdleLearning { daily_minutes: 1441, ..Default::default() }).is_err());
+        assert!(valid_idle_learning(&IdleLearning { stale_days: Some(0), ..Default::default() }).is_err());
+        assert!(valid_idle_learning(&IdleLearning { stale_days: Some(366), ..Default::default() }).is_err());
+        let tuned = IdleLearning {
+            enabled: false,
+            max_per_window: 2,
+            daily_limit: 10,
+            daily_cost_cny: 1.5,
+            daily_minutes: 30,
+            stale_days: Some(3),
+        };
+        assert!(valid_idle_learning(&tuned).is_ok());
+    }
 
     #[test]
     fn parses_loop_official_list() {

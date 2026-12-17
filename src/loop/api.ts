@@ -179,6 +179,22 @@ export interface PhoneEngineSettingsView {
   enabled: boolean; source: "settings" | "file"; routesPath: string | null;
   screenshots: boolean; error: string | null;
 }
+/** 空闲学习：手机空闲时自动只读复验旧流程（设置 → 模型 → 空闲学习）。 */
+export interface IdleLearningConfig {
+  enabled: boolean; maxPerWindow: number; dailyLimit: number; dailyCostCny: number; dailyMinutes: number; staleDays: number | null;
+}
+export interface LearnedItem {
+  id: number; at: number; phoneId: string; app: string; playbookId: string; taskText: string; reasons: string[];
+  outcome: string; change: string; costCny: number; durationMs: number;
+}
+export interface IdleLearningView {
+  config: IdleLearningConfig; todayStart: number;
+  usage: { count: number; costCny: number; minutes: number };
+  /** 今天还能再跑几条；null = 没设上限 */
+  remainingToday: number | null;
+  /** 今天的复验记录，新的在前 */
+  learned: LearnedItem[];
+}
 
 function desktopSetting<T>(command: string, args?: Record<string, unknown>) {
   if (getTransport() !== tauriTransport) return Promise.reject(new Error("请在电脑上修改手机设置"));
@@ -223,6 +239,9 @@ export const loop = {
   savePhoneModel: (route: RouteCfg, provider: ProviderInput, shareUiTree: boolean, screenshots: boolean) =>
     desktopSetting<SettingsView>("loop_save_phone_model", { route, provider, shareUiTree, screenshots }),
   resetLocate: () => desktopSetting<SettingsView>("loop_reset_locate"),
+  idleLearning: () => desktopSetting<IdleLearningView>("loop_idle_learning"),
+  setIdleLearning: (config: IdleLearningConfig) =>
+    desktopSetting<IdleLearningView>("loop_set_idle_learning", { config }),
   saveModel: (cap: Exclude<CapView["id"], "phone">, route: RouteCfg, provider: ProviderInput) =>
     cap === "locate" ? desktopSetting<SettingsView>("loop_save_model", { cap, route, provider })
       : invoke<SettingsView>("loop_save_model", { cap, route, provider }),

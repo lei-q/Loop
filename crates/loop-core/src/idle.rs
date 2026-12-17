@@ -78,7 +78,8 @@ impl IdleLearning {
 }
 
 /// 今天已经用掉的预算。
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub count: u32,
     pub cost_cny: f64,

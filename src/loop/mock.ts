@@ -270,8 +270,20 @@ function saveMockModel(cap: CapView["id"], route: RouteCfg, provider: ProviderIn
   });
   return { ...settingsView };
 }
+let idleLearningView: {
+  config: { enabled: boolean; maxPerWindow: number; dailyLimit: number; dailyCostCny: number; dailyMinutes: number; staleDays: number | null };
+  todayStart: number; usage: { count: number; costCny: number; minutes: number }; remainingToday: number | null; learned: any[];
+} = {
+  config: { enabled: true, maxPerWindow: 3, dailyLimit: 0, dailyCostCny: 0, dailyMinutes: 0, staleDays: null },
+  todayStart: Date.now() - 8 * 3600 * 1000,
+  usage: { count: 1, costCny: 0.12, minutes: 0.8 },
+  remainingToday: null,
+  learned: [{ id: 1, at: Date.now() - 30 * 60 * 1000, phoneId: "C", app: "com.xingin.xhs", playbookId: "pb-demo", taskText: "在小红书搜索“咖啡豆”，记下前三个笔记标题", reasons: ["stale"], outcome: "success", change: "复验通过", costCny: 0.12, durationMs: 48000 }],
+};
 const handlers: Record<string, (a: any) => any> = {
   loop_settings: () => ({ ...settingsView }),
+  loop_idle_learning: () => idleLearningView,
+  loop_set_idle_learning: ({ config }) => (idleLearningView = { ...idleLearningView, config: { ...idleLearningView.config, ...config } }),
   loop_set_harness: ({ harness }) => { settingsView.harness = harness; return { ...settingsView }; },
   loop_restart_agent: () => true,
   loop_phone_engine_settings: () => {

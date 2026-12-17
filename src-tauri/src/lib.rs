@@ -301,6 +301,8 @@ pub fn run() {
             settings_cmds::loop_set_phone_engine,
             settings_cmds::loop_save_phone_model,
             settings_cmds::loop_reset_locate,
+            settings_cmds::loop_idle_learning,
+            settings_cmds::loop_set_idle_learning,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,
             memory_cmds::loop_memory_update,

@@ -164,16 +164,7 @@ async fn run_one(
     .await;
     engine.orch.unreserve(&part.phone_id);
     let (outcome, change, cost) = match &result {
-        Ok(summary) => {
-            let outcome = summary["outcome"].as_str().unwrap_or("fail").to_owned();
-            let change = match outcome.as_str() {
-                "success" => "复验通过",
-                "aborted" => "已中止",
-                _ => "复验失败",
-            }
-            .to_owned();
-            (outcome, change, summary["cost"].as_f64().unwrap_or(0.0))
-        }
+        Ok(summary) => verdict(summary),
         Err(e) => {
             log::warn!("idle revalidation {}: {e:#}", job.playbook_id);
             (String::from("fail"), String::from("复验出错"), 0.0)
@@ -193,5 +184,78 @@ async fn run_one(
     };
     if let Err(e) = idle::record_learned(&engine.store, &entry) {
         log::warn!("idle learning record: {e:#}");
+    }
+}
+
+/// 复验的结论要同时看运行结果和引擎的复用回写（`ReuseRecorded`）。
+/// 复验时流程没走通、模型接手把任务做成，`run.finished` 仍是 success，但流程记的是失败；
+/// 「今天学了什么」应以流程是否真的走通为准，否则会把一次降级显示成「复验通过」。
+fn verdict(summary: &serde_json::Value) -> (String, String, f64) {
+    let run = summary["outcome"].as_str().unwrap_or("fail");
+    let cost = summary["cost"].as_f64().unwrap_or(0.0);
+    if run == "aborted" {
+        return (String::from("aborted"), String::from("已中止"), cost);
+    }
+    let recorded = summary
+        .get("reuseFeedback")
+        .and_then(|r| r.get("recorded"));
+    let (outcome, change) = match recorded {
+        Some(serde_json::Value::String(s)) if s == "success" => ("success", "复验通过"),
+        Some(serde_json::Value::String(s)) if s == "failure" => ("fail", "复验失败"),
+        Some(serde_json::Value::String(_)) => (run, "复验结果未知"),
+        Some(serde_json::Value::Bool(false)) => (
+            run,
+            if run == "success" {
+                "跑完，未计入流程"
+            } else {
+                "复验失败"
+            },
+        ),
+        _ => (
+            run,
+            if run == "success" {
+                "运行成功，未回写流程"
+            } else {
+                "复验失败"
+            },
+        ),
+    };
+    (outcome.to_owned(), change.to_owned(), cost)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verdict;
+    use serde_json::json;
+
+    #[test]
+    fn verdict_uses_reuse_feedback_not_run_outcome() {
+        // 任务做成了，但流程没走通（模型接手）：以流程失败为准
+        let (o, c, cost) = verdict(&json!({
+            "outcome": "success", "cost": 0.01,
+            "reuseFeedback": { "playbookId": "pb-1", "recorded": "failure", "reason": "按流程只走了 0/1 步" }
+        }));
+        assert_eq!((o.as_str(), c.as_str()), ("fail", "复验失败"));
+        assert_eq!(cost, 0.01);
+        // 流程真的走通了
+        let (o, c, _) = verdict(&json!({
+            "outcome": "success",
+            "reuseFeedback": { "playbookId": "pb-1", "recorded": "success", "reason": "走完全部步骤" }
+        }));
+        assert_eq!((o.as_str(), c.as_str()), ("success", "复验通过"));
+        // 结果没算在流程头上（环境问题、中途降级）
+        let (o, c, _) = verdict(&json!({
+            "outcome": "success",
+            "reuseFeedback": { "playbookId": "pb-1", "recorded": false, "reason": "有环境问题" }
+        }));
+        assert_eq!((o.as_str(), c.as_str()), ("success", "跑完，未计入流程"));
+        // 中止不记在流程头上
+        let (o, c, _) = verdict(&json!({ "outcome": "aborted", "reuseFeedback": { "recorded": "failure" } }));
+        assert_eq!((o.as_str(), c.as_str()), ("aborted", "已中止"));
+        // 旧引擎没有回写事件：运行成功也不能说成复验通过
+        let (o, c, _) = verdict(&json!({ "outcome": "success" }));
+        assert_eq!((o.as_str(), c.as_str()), ("success", "运行成功，未回写流程"));
+        let (o, c, _) = verdict(&json!({ "outcome": "fail" }));
+        assert_eq!((o.as_str(), c.as_str()), ("fail", "复验失败"));
     }
 }

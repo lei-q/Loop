@@ -3,6 +3,7 @@ import { CapView, loop, PhoneEngineSettingsView, SettingsView } from "../../api"
 import { ModelSheet } from "../../ui/ModelSheet";
 import { getTransport, tauriTransport } from "../../transport";
 import { PhoneEngineCard } from "./PhoneEngineCard";
+import { IdleLearningCard } from "./IdleLearningCard";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
@@ -120,6 +121,7 @@ export function General({ ctx }: { ctx: Ctx }) {
         </div>}
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>
+      {desktop && <div className="card set-card"><IdleLearningCard toast={ctx.toast} /></div>}
       {desktop && st && <details className="card set-card model-more">
         <summary>高级设置</summary>
         <div className="caps">{modelRow("locate")}</div>

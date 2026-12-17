@@ -1595,6 +1595,9 @@ where
         let mut claims = Vec::new();
         let mut action_steps: Vec<String> = Vec::new();
         let mut assistance = Assistance::default();
+        // 引擎对命中流程的复用回写（ReuseRecorded）：宿主据此判断流程是否真的走通了，
+        // 不能只看 run.finished 的 outcome（复验时模型接手把任务做成，运行成功但流程记失败）。
+        let mut reuse_feedback: Option<Value> = None;
         // 引擎把提交动作转成待确认后，进程不结束：等用户在卡片上回答，再确认并重放同一个动作。
         let mut confirming = false;
         let mut confirm_id: Option<u64> = None;
@@ -1654,6 +1657,9 @@ where
                     let mut result = params.clone();
                     result["acceptedClaims"] = json!(claims);
                     result["actionSteps"] = json!(action_steps);
+                    if let Some(reuse) = &reuse_feedback {
+                        result["reuseFeedback"] = reuse.clone();
+                    }
                     if !confirming && let (Some(pa), Some(chat)) = (params["pendingActionId"].as_str(), desktop.as_mut()) {
                         // 不结束这次运行：问用户点不点，确认后让引擎重放被确认的那个动作。
                         (chat.events)(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":pa, "word": params["pendingWord"].clone()}}))?;
@@ -1693,6 +1699,9 @@ where
                     {
                         anyhow::ensure!(claims.len() < 64 && claim.len() <= 16_384, "完成证据超出宿主限制");
                         claims.push(claim.to_owned());
+                    }
+                    if event["type"] == "ReuseRecorded" {
+                        reuse_feedback = Some(event.clone());
                     }
                 }
             } else if confirm_id.is_some_and(|id| msg["id"] == json!(id)) {
@@ -3419,6 +3428,7 @@ case "$start" in *'"taskText":"搜索“测试”"'*) ;; *) exit 5;; esac
 run=${start#*'"runId":"'}
 run=${run%%'"'*}
 printf '{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"%s"}}\n' "$run"
+printf '{"jsonrpc":"2.0","method":"run.event","params":{"runId":"%s","event":{"type":"ReuseRecorded","playbookId":"pb-1","recorded":"success","reason":"走完全部步骤，终点核对通过"}}}\n' "$run"
 printf '{"jsonrpc":"2.0","method":"run.finished","params":{"runId":"%s","outcome":"success","result":"复验通过","cost":0.12}}\n' "$run"
 exec sleep 15
 "##,
@@ -3444,6 +3454,8 @@ exec sleep 15
         .await?;
         assert_eq!(summary["outcome"], "success", "{summary}");
         assert_eq!(summary["cost"], json!(0.12));
+        assert_eq!(summary["reuseFeedback"]["recorded"], "success", "{summary}");
+        assert_eq!(summary["reuseFeedback"]["playbookId"], "pb-1");
         assert!(output.0.join("host-audit.jsonl").is_file());
         Ok(())
     }

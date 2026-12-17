@@ -1271,3 +1271,12 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .bd-row.off { opacity: .5; }
 .bd-form { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .bd-l { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--fg2); }
+
+/* 设置 → 模型 → 空闲学习 */
+.idle-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 12px; margin-top: 8px; }
+.idle-f { display: grid; gap: 4px; font-size: 12px; }
+.idle-f input { width: 100%; min-width: 0; padding: 4px 8px; font-size: 12.5px; }
+.idle-learned { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.idle-learned li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.idle-learned li:first-child { border-top: 0; }
+.idle-task { flex: 1; min-width: 160px; color: var(--fg2); overflow-wrap: anywhere; }
