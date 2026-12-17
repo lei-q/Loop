@@ -177,7 +177,8 @@ fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
     Ok(serde_json::json!({
         "consent": { "uiTree": true, "screenshots": consent.screenshots, "acknowledgedAt": consent.acknowledged_at },
         "endpoints": { "main": endpoint },
-        "roles": { "execution_decision": role }
+        // learning 复用同一个手机模型：运行后的记忆反思走它，独立上下文。
+        "roles": { "execution_decision": role.clone(), "learning": role }
     }))
 }
 
@@ -372,7 +373,8 @@ mod tests {
         assert_eq!(
             config.routes["roles"],
             json!({
-                "execution_decision": { "endpoint": "main", "model": "test-model", "vision": false }
+                "execution_decision": { "endpoint": "main", "model": "test-model", "vision": false },
+                "learning": { "endpoint": "main", "model": "test-model", "vision": false }
             })
         );
         assert_eq!(

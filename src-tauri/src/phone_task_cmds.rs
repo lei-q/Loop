@@ -134,10 +134,12 @@ async fn drive_with_engine(
         let mut accounts: Vec<_> = loop_core::view::accounts(&engine.store)?.into_iter()
             .filter(|a| a.phone_id == start.phone_id).map(|a| a.id).collect();
         accounts.sort();
-        let scope = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&start.phone_id, &app, accounts))?));
+        let scope = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&start.phone_id, &app, &accounts))?));
         let data = engine.paths.runs.with_file_name("phone-engine").join(&scope);
         std::fs::create_dir_all(&out)?;
         std::fs::create_dir_all(&data)?;
+        // 记下分区属于哪台手机、哪个 App，空闲复验才能按分区问引擎要队列。
+        loop_core::idle::write_scope_manifest(&data, &start.phone_id, &app, &accounts)?;
         let session = phone_task::TaskSession::begin(&engine.store, id, &app, settings.usd_cny, crate::engine::BUDGET_TZ_MIN)?;
         refresh(&engine.bus, &engine.store, id);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -183,7 +185,7 @@ fn implicit_target_is_an_app_not_the_launcher() {
 /// Take a phone for an errand: no runs start on it, the one going (if any) steps aside. The
 /// gateway guards every submit word and follows the user taking the phone over. The caller
 /// gives it back with `orch.unreserve`.
-async fn take_phone(
+pub(crate) async fn take_phone(
     engine: &Engine,
     phone: &str,
 ) -> Result<Gateway<Box<dyn loop_core::phone::Phone>>, String> {

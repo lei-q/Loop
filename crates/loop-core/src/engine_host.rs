@@ -958,6 +958,7 @@ pub async fn run_task<P: Phone>(
         policy,
         timeout,
         reset_app,
+        RunOrigin::Shadow,
         None,
         true,
     )
@@ -968,6 +969,20 @@ struct Desktop<'a> {
     data_dir: &'a Path,
     events: &'a (dyn Fn(&Value) -> Result<()> + Sync),
     control: UnboundedReceiver<String>,
+}
+
+/// 一次宿主发起运行的类别：决定 run.start 的 origin、数据目录与运行 id 前缀。
+#[derive(Clone, Copy, Debug)]
+pub enum RunOrigin<'a> {
+    /// 影子评测与探索：origin=shadow，数据目录在 output/engine 下。
+    Shadow,
+    /// 桌面交互任务：origin=chat，数据目录取 Desktop::data_dir。
+    Chat,
+    /// 空闲复验：origin=revalidation，数据目录是分区目录，带要复验的 playbookId。
+    Revalidation {
+        data_dir: &'a Path,
+        playbook_id: &'a str,
+    },
 }
 
 /// 桌面交互任务。真机请传入 `single_dispatch(device)`；调用端丢弃 future 即停止子进程。
@@ -1007,8 +1022,49 @@ pub async fn run_phone_task<P: Phone>(
         ShadowPolicy::batch(package),
         timeout,
         false,
+        RunOrigin::Chat,
         Some(desktop),
         read_only,
+    )
+    .await
+}
+
+/// 空闲复验：以只读路径重放一条流程，结果由引擎按复用回写记入该分区的知识库。
+/// 入口停提交点前：引擎侧 `trigger=revalidation` 把守卫切到提交点拦截，宿主网关同样只读。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_revalidation_task<P: Phone>(
+    phone: P,
+    takeover: Takeover,
+    engine_root: &Path,
+    output: &Path,
+    routes: Value,
+    task_text: &str,
+    app: &str,
+    playbook_id: &str,
+    max_steps: u32,
+    scope: &str,
+    data_dir: &Path,
+    timeout: Duration,
+) -> Result<Value> {
+    run_engine(
+        phone,
+        takeover,
+        engine_root,
+        output,
+        routes,
+        task_text,
+        app,
+        max_steps,
+        scope,
+        ShadowPolicy::batch(app),
+        timeout,
+        false,
+        RunOrigin::Revalidation {
+            data_dir,
+            playbook_id,
+        },
+        None,
+        true,
     )
     .await
 }
@@ -1051,24 +1107,36 @@ async fn run_engine<P: Phone>(
     policy: ShadowPolicy,
     timeout: Duration,
     reset_app: bool,
+    origin: RunOrigin<'_>,
     desktop: Option<Desktop<'_>>,
     read_only: bool,
 ) -> Result<Value> {
     use std::process::Stdio;
-    use tokio::{io::BufReader, process::Command};
+    use tokio::io::BufReader;
 
-    let (origin, data_dir) = match &desktop {
-        Some(chat) => ("chat", chat.data_dir.to_owned()),
-        None => ("shadow", output.join("engine")),
+    let (origin_name, data_dir) = match &origin {
+        RunOrigin::Revalidation { data_dir, .. } => ("revalidation", (*data_dir).to_path_buf()),
+        RunOrigin::Chat => (
+            "chat",
+            desktop
+                .as_ref()
+                .map(|chat| chat.data_dir.to_owned())
+                .unwrap_or_else(|| output.join("engine")),
+        ),
+        RunOrigin::Shadow => ("shadow", output.join("engine")),
     };
-    let run_id = if desktop.is_some() {
-        format!(
+    let run_id = match &origin {
+        RunOrigin::Chat => format!(
             "chat-{}-{:016x}",
             crate::runlog::now_ms(),
             rand::random::<u64>()
-        )
-    } else {
-        format!("shadow-{}-{}", std::process::id(), crate::runlog::now_ms())
+        ),
+        RunOrigin::Revalidation { .. } => format!(
+            "reval-{}-{:016x}",
+            crate::runlog::now_ms(),
+            rand::random::<u64>()
+        ),
+        RunOrigin::Shadow => format!("shadow-{}-{}", std::process::id(), crate::runlog::now_ms()),
     };
     let mut device = ShadowDevice::make(
         phone,
@@ -1194,26 +1262,7 @@ async fn run_engine<P: Phone>(
     }
     // 两种入口：开发与评测直接跑 TypeScript 源码（需要 Node）；随安装包分发的是 bun 编译出来的
     // 单二进制（用户机器上不需要 Node）。engine_root 指向引擎目录，两种布局都能认。
-    let source = engine_root.join("scripts/host/engine-main.ts");
-    let bundled = engine_root.join(if cfg!(windows) {
-        "loop-engine.exe"
-    } else {
-        "loop-engine"
-    });
-    let mut cmd = if source.is_file() {
-        let mut c = Command::new("node");
-        c.arg(&source);
-        c
-    } else if bundled.is_file() {
-        Command::new(&bundled)
-    } else {
-        anyhow::bail!(
-            "找不到引擎：{} 与 {} 都不存在",
-            source.display(),
-            bundled.display()
-        );
-    };
-    let mut child = cmd
+    let mut child = engine_command(engine_root)?
         .current_dir(engine_root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1226,7 +1275,10 @@ async fn run_engine<P: Phone>(
         "safetyFloor":{"commitWords":crate::phone_task::COMMIT_WORDS,"humanOnlyKinds":[],"taintedPolicy":true},
         "modelRoutes":routes, "dataDir":data_dir,
     });
-    let start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":[],"origin":origin,"budget":{"maxSteps":max_steps}});
+    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":[],"origin":origin_name,"budget":{"maxSteps":max_steps}});
+    if let RunOrigin::Revalidation { playbook_id, .. } = &origin {
+        start["playbookId"] = json!(playbook_id);
+    }
     let result = run_stdio(
         &mut device,
         BufReader::new(child.stdout.take().context("缺少引擎 stdout")?),
@@ -1239,6 +1291,188 @@ async fn run_engine<P: Phone>(
     .await;
     let _ = child.kill().await;
     result
+}
+
+/// 引擎进程：源码入口（需要 Node）或随安装包分发的单二进制（用户机器上不需要 Node）。
+fn engine_command(engine_root: &Path) -> Result<tokio::process::Command> {
+    let source = engine_root.join("scripts/host/engine-main.ts");
+    let bundled = engine_root.join(if cfg!(windows) {
+        "loop-engine.exe"
+    } else {
+        "loop-engine"
+    });
+    if source.is_file() {
+        let mut c = tokio::process::Command::new("node");
+        c.arg(&source);
+        Ok(c)
+    } else if bundled.is_file() {
+        Ok(tokio::process::Command::new(&bundled))
+    } else {
+        anyhow::bail!(
+            "找不到引擎：{} 与 {} 都不存在",
+            source.display(),
+            bundled.display()
+        );
+    }
+}
+
+/// 复验队列里的一条流程（引擎 `knowledge.revalidation_queue` 应答项）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevalidationJob {
+    pub playbook_id: String,
+    pub task_text: String,
+    pub app: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub days_since_success: Option<i64>,
+}
+
+/// 起一个短生命周期的引擎进程：握手后发一次只读请求，拿到应答就关掉。不跑运行、不碰设备。
+async fn ask_engine_once(
+    engine_root: &Path,
+    routes: &Value,
+    data_dir: &Path,
+    device_id: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    async fn send(w: &mut (impl tokio::io::AsyncWrite + Unpin), v: Value) -> Result<()> {
+        let mut data = serde_json::to_vec(&v)?;
+        data.push(b'\n');
+        w.write_all(&data).await?;
+        w.flush().await?;
+        Ok(())
+    }
+
+    let mut child = engine_command(engine_root)?
+        .current_dir(engine_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child.stdin.take().context("缺少引擎 stdin")?;
+    let stdout = child.stdout.take().context("缺少引擎 stdout")?;
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let result: Result<Value> = async {
+        let hello = json!({
+            "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[device_id],
+            "primitiveManifest":[], "safetyFloor":{"commitWords":crate::phone_task::COMMIT_WORDS,"humanOnlyKinds":[],"taintedPolicy":true},
+            "modelRoutes":routes, "dataDir":data_dir,
+        });
+        send(
+            &mut stdin,
+            json!({"jsonrpc":"2.0", "id":1, "method":"engine.hello", "params":hello}),
+        )
+        .await?;
+        let request = json!({"jsonrpc":"2.0", "id":2, "method": method, "params": params});
+        while let Some(line) = lines.next_line().await? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let msg: Value = serde_json::from_str(&line).context("引擎 stdout 不是合法 JSON")?;
+            if let Some(err) = msg.get("error") {
+                anyhow::bail!("引擎拒绝：{}", err["message"].as_str().unwrap_or("未知错误"));
+            }
+            match msg.get("id").and_then(Value::as_u64) {
+                Some(1) => send(&mut stdin, request.clone()).await?,
+                Some(2) => return Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                _ => {}
+            }
+        }
+        anyhow::bail!("引擎在应答 {method} 前关闭了输出")
+    }
+    .await;
+    let _ = child.kill().await;
+    result
+}
+
+/// 宿主取复验队列：起一个短生命周期的引擎进程，握手后问一次 `knowledge.revalidation_queue`，
+/// 拿到应答就关掉。只读查询，不跑运行、不碰设备；队列为空返回空表。
+pub async fn fetch_revalidation_queue(
+    engine_root: &Path,
+    routes: &Value,
+    data_dir: &Path,
+    device_id: &str,
+    limit: Option<u32>,
+    stale_days: Option<u32>,
+) -> Result<Vec<RevalidationJob>> {
+    let mut params = serde_json::Map::new();
+    if let Some(limit) = limit {
+        params.insert("limit".into(), json!(limit));
+    }
+    if let Some(days) = stale_days {
+        params.insert("staleDays".into(), json!(days));
+    }
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        ask_engine_once(
+            engine_root,
+            routes,
+            data_dir,
+            device_id,
+            "knowledge.revalidation_queue",
+            Value::Object(params),
+        ),
+    )
+    .await
+    .context("取复验队列超时")??;
+    let jobs = result.get("jobs").cloned().unwrap_or(Value::Null);
+    serde_json::from_value::<Vec<RevalidationJob>>(jobs).context("复验队列应答格式不对")
+}
+
+/// 宿主在空闲窗口让引擎整理技能库（P3）：`dry_run` 只算计划不落盘；间隔与状态流转由引擎侧 curator 管。
+/// 返回 `skills.curator.reply` 的 report。
+pub async fn run_skills_curator(
+    engine_root: &Path,
+    routes: &Value,
+    data_dir: &Path,
+    device_id: &str,
+    dry_run: bool,
+) -> Result<Value> {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        ask_engine_once(
+            engine_root,
+            routes,
+            data_dir,
+            device_id,
+            "skills.curator",
+            json!({ "dryRun": dry_run }),
+        ),
+    )
+    .await
+    .context("技能库整理超时")?
+}
+
+/// 宿主在空闲窗口让引擎研究未处理过的失败运行（P4）：`limit` 最多几条，`dry_run` 只算不落盘；
+/// 间隔（默认 24 小时）与台账由引擎侧管。返回 `evolution.research.reply` 的 report。
+pub async fn run_evolution_research(
+    engine_root: &Path,
+    routes: &Value,
+    data_dir: &Path,
+    device_id: &str,
+    limit: u32,
+    dry_run: bool,
+) -> Result<Value> {
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        ask_engine_once(
+            engine_root,
+            routes,
+            data_dir,
+            device_id,
+            "evolution.research",
+            json!({ "limit": limit, "dryRun": dry_run }),
+        ),
+    )
+    .await
+    .context("失败研究超时")?
 }
 
 /// 用真机 Device 跑一次任务；动作不经过会重发动作的 Phone for Device。
@@ -3094,5 +3328,174 @@ exec sleep 15
         .await
         .unwrap();
         assert_eq!(result.unwrap()["outcome"], "success");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_fetches_the_revalidation_queue_from_a_short_lived_engine() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
+read -r hello
+case "$hello" in *'"method":"engine.hello"'*'"dataDir":"'*) ;; *) exit 3;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"kernelVersion":"fixture","capabilities":[],"schemaVersion":1}}'
+read -r req
+case "$req" in *'"method":"knowledge.revalidation_queue"'*) ;; *) exit 4;; esac
+case "$req" in *'"limit":2'*) ;; *) exit 5;; esac
+case "$req" in *'"staleDays":9'*) ;; *) exit 6;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"jobs":[{"playbookId":"pb-1","taskText":"搜索“测试”","app":"com.x.example","reasons":["stale"],"daysSinceSuccess":9},{"playbookId":"pb-2","taskText":"看设置","app":"com.x.example","reasons":["suspect"],"daysSinceSuccess":null}]}}'
+exec sleep 15
+"##,
+        )?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let data = dir.0.join("data");
+        std::fs::create_dir(&data)?;
+        let jobs =
+            fetch_revalidation_queue(&dir.0, &json!({}), &data, "fixture", Some(2), Some(9)).await?;
+        assert_eq!(
+            jobs,
+            vec![
+                RevalidationJob {
+                    playbook_id: "pb-1".into(),
+                    task_text: "搜索“测试”".into(),
+                    app: "com.x.example".into(),
+                    reasons: vec!["stale".into()],
+                    days_since_success: Some(9),
+                },
+                RevalidationJob {
+                    playbook_id: "pb-2".into(),
+                    task_text: "看设置".into(),
+                    app: "com.x.example".into(),
+                    reasons: vec!["suspect".into()],
+                    days_since_success: None,
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_revalidation_queue_is_reported_not_swallowed() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
+read -r req
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"知识库损坏"}}'
+exec sleep 15
+"##,
+        )?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let err = fetch_revalidation_queue(&dir.0, &json!({}), &dir.0, "fixture", None, None)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("知识库损坏"), "{err:#}");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn revalidation_run_starts_with_its_origin_playbook_and_data_dir() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
+read -r start
+case "$start" in *'"origin":"revalidation"'*) ;; *) exit 3;; esac
+case "$start" in *'"playbookId":"pb-1"'*) ;; *) exit 4;; esac
+case "$start" in *'"taskText":"搜索“测试”"'*) ;; *) exit 5;; esac
+run=${start#*'"runId":"'}
+run=${run%%'"'*}
+printf '{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"%s"}}\n' "$run"
+printf '{"jsonrpc":"2.0","method":"run.finished","params":{"runId":"%s","outcome":"success","result":"复验通过","cost":0.12}}\n' "$run"
+exec sleep 15
+"##,
+        )?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let output = TestDir::new();
+        let data = TestDir::new();
+        let phone = FakePhone::default();
+        let summary = run_revalidation_task(
+            &phone,
+            Takeover::default(),
+            &dir.0,
+            &output.0,
+            json!({}),
+            "搜索“测试”",
+            "com.example",
+            "pb-1",
+            5,
+            "scope-1",
+            &data.0,
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(summary["outcome"], "success", "{summary}");
+        assert_eq!(summary["cost"], json!(0.12));
+        assert!(output.0.join("host-audit.jsonl").is_file());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_asks_the_engine_to_research_failed_runs() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
+read -r req
+case "$req" in *'"method":"evolution.research"'*) ;; *) exit 3;; esac
+case "$req" in *'"limit":3'*) ;; *) exit 4;; esac
+case "$req" in *'"dryRun":false'*) ;; *) exit 5;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"report":{"at":1,"ran":true,"dryRun":false,"processed":1,"failed":0,"remaining":0,"results":[{"runId":"r1","ok":true,"layer":"execution"}]}}}'
+exec sleep 15
+"##,
+        )?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let reply = run_evolution_research(&dir.0, &json!({}), &dir.0, "fixture", 3, false).await?;
+        assert_eq!(reply["report"]["processed"], 1);
+        assert_eq!(reply["report"]["results"][0]["layer"], "execution");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_asks_the_engine_to_curate_skills() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
+read -r req
+case "$req" in *'"method":"skills.curator"'*) ;; *) exit 3;; esac
+case "$req" in *'"dryRun":false'*) ;; *) exit 4;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"report":{"at":1,"dryRun":false,"ran":true,"transitions":[{"id":"xhs.old","from":"candidate","to":"archived","reason":"no_activity"}],"skills":1}}}'
+exec sleep 15
+"##,
+        )?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let reply = run_skills_curator(&dir.0, &json!({}), &dir.0, "fixture", false).await?;
+        assert_eq!(reply["report"]["ran"], true);
+        assert_eq!(reply["report"]["transitions"][0]["id"], "xhs.old");
+        Ok(())
     }
 }

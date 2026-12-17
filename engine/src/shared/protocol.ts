@@ -171,6 +171,18 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     direction: "host->engine",
     fields: { limit: { type: N, optional: true }, staleDays: { type: N, optional: true } },
   },
+  {
+    // 宿主在空闲窗口让引擎整理技能库（P3）：dryRun 只算计划；间隔与状态由引擎侧的 curator 管
+    name: "skills.curator",
+    direction: "host->engine",
+    fields: { dryRun: { type: B } },
+  },
+  {
+    // 宿主在空闲窗口让引擎研究未处理过的失败运行（P4）：默认 24 小时间隔；dryRun 不落盘
+    name: "evolution.research",
+    direction: "host->engine",
+    fields: { limit: { type: N }, dryRun: { type: B } },
+  },
 ];
 
 /** 引擎 → 宿主：握手应答、设备原语请求与结果、运行事件。 */
@@ -272,6 +284,18 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
         ),
       },
     },
+  },
+  {
+    // 技能库整理的结果（curator 计划/报告）
+    name: "skills.curator.reply",
+    direction: "engine->host",
+    fields: { report: { type: ANY } },
+  },
+  {
+    // 失败研究的结果（处理了多少条、剩余多少条、每条结论）
+    name: "evolution.research.reply",
+    direction: "engine->host",
+    fields: { report: { type: ANY } },
   },
   {
     name: "run.finished",

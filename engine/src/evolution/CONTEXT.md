@@ -33,3 +33,12 @@ _Avoid_: 建议、工单
 
 **示范消化率**：
 靠应求助示范才消化掉的失败所占比例；不计入自愈率。
+
+**失败研究 worker**：
+`research/research.ts`：一次失败运行的轨迹摘要（带步数/字符预算）交给低频角色模型（evolution / learning），产出根因层级、可选的技能补丁与可选提案；补丁走 SkillManager（agent 身份），提案进 ProposalQueue；台账 `research-processed.json` 按 runId 幂等；dryRun 不落盘。
+
+**研究摘要**：
+`research/digest.ts`：给研究 worker 的精简经过（任务、app 与页面、结果与失败标签、步骤 ✓/✗/守卫、协助请求），不含截图/控件树，超步数或超字数时截断并标注。
+
+**研究台账**：
+`evolution/research-processed.json`：研究过的 runId；`evolution/research-state.json` 记空闲扫描的 lastRunAt/runCount（默认 24 小时间隔，首次只记时钟）。

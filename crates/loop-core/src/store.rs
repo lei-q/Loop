@@ -79,6 +79,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0021_retrieval",
         include_str!("migrations/0021_retrieval.sql"),
     ),
+    (
+        "0022_learned",
+        include_str!("migrations/0022_learned.sql"),
+    ),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

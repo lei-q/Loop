@@ -7,6 +7,7 @@ mod diagnose;
 mod dispatch;
 mod engine;
 mod ext_cmds;
+mod idle;
 mod keep_awake;
 mod live;
 mod loop_cmds;
@@ -85,6 +86,7 @@ pub fn run() {
             let engine = tauri::async_runtime::block_on(async {
                 engine::Engine::start(store.clone(), mgr.clone(), paths)
             });
+            idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
                 let path = engine.paths.settings.clone();

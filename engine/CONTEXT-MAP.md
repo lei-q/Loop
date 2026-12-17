@@ -13,6 +13,7 @@
 - [调度](./src/scheduling/CONTEXT.md)（`src/scheduling/`，支撑）：执行槽、优先级、抢占、节奏控制
 - [轨迹](./src/trajectory/CONTEXT.md)（`src/trajectory/`，支撑）：只追加的事件日志、录制、回放
 - [回流](./src/feedback/CONTEXT.md)（`src/feedback/`，支撑）：去标识、提案上传、诊断包、接收下发
+- [记忆](./src/memory/CONTEXT.md)（`src/memory/`，支撑）：长期记忆条目（memory / user 两个存储）、历史运行索引、运行期召回（冻结）、运行后反思
 - [设备与感知](./src/device/CONTEXT.md)（`src/device/`，通用）：画面源、Stream Hub、控件树、页面指纹的计算、adb 与主机命令执行器
 - [模型接入](./src/models/CONTEXT.md)（`src/models/`，通用）：角色 → 模型路由、`pi-ai` 适配
 
@@ -31,6 +32,7 @@
 - **任务执行 → 身份**：读取平台账号、人设摘要和配额；所有查询都必须带平台账号 ID。
 - **安全治理 → 身份**：判断是否放权时，读取平台账号的放权设置。
 - **任务执行、进化 → 模型接入**：按角色调用模型。
+- **任务执行 → 记忆**：运行开始时召回一次（冻结成提示词里的 `<memory-context>` 块）；运行结束后记一条历史索引并做一次运行后反思。记忆不参与守卫判定。
 
 ### 事后路径（领域事件）
 

@@ -1,4 +1,5 @@
 import type { ModelRole } from "../trajectory/events.ts";
+import type { ModelErrorKind } from "./errors.ts";
 
 /**
  * 模型调用的端口与数据（不依赖 pi）。
@@ -29,6 +30,8 @@ export interface ModelResponse {
   retried?: boolean;
   /** 服务商说额度 / 余额用尽：不是网络故障，重试没有意义，失败归因要单独标出来。 */
   quotaExhausted?: boolean;
+  /** 失败时的错误类别（errors.ts 分类）；成功时不带。 */
+  errorKind?: ModelErrorKind;
 }
 
 export interface ClientResult {

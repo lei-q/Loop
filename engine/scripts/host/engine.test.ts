@@ -13,6 +13,7 @@ import { TrajectoryWriter } from "../../src/trajectory/writer.ts";
 import type { Scope } from "../../src/trajectory/events.ts";
 import { FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
+import { MemoryStore } from "../../src/memory/store.ts";
 import { Engine, failureText } from "./engine.ts";
 
 /**
@@ -297,6 +298,51 @@ describe("假宿主 × 引擎：空闲复验队列（v1.2）", () => {
   });
 });
 
+describe("假宿主 × 引擎：技能库整理（P3）", () => {
+  test("skills.curator 的 dryRun 返回计划报告，空技能库也没有流转", async () => {
+    const conn = await connect();
+    const reply = (await conn.host.request("skills.curator", { dryRun: true })) as {
+      report: { dryRun: boolean; ran: boolean; transitions: unknown[]; skills: number };
+    };
+    assert.equal(reply.report.dryRun, true);
+    assert.equal(reply.report.ran, false);
+    assert.deepEqual(reply.report.transitions, []);
+    assert.equal(reply.report.skills, 0);
+  });
+});
+
+describe("假宿主 × 引擎：失败研究（P4）", () => {
+  const routesWithLearning = {
+    consent: { screenshots: false, uiTree: false, acknowledgedAt: "2026-12-11" },
+    endpoints: { local: { baseUrl: "http://127.0.0.1:9", apiKey: "test" } },
+    roles: {
+      execution_decision: { endpoint: "local", model: "test-model" },
+      learning: { endpoint: "local", model: "test-model" },
+    },
+  };
+
+  test("没配置 evolution/learning 角色：明确拒绝，不做研究", async () => {
+    const conn = await connect();
+    await assert.rejects(() => conn.host.request("evolution.research", { limit: 3, dryRun: true }), /没有配置 evolution 或 learning/);
+  });
+
+  test("dryRun 返回空报告；非 dryRun 首次只记时钟（first_seen）", async () => {
+    const conn = await connect({ modelRoutes: routesWithLearning });
+    const dry = (await conn.host.request("evolution.research", { limit: 3, dryRun: true })) as {
+      report: { dryRun: boolean; ran: boolean; processed: number; remaining: number };
+    };
+    assert.equal(dry.report.dryRun, true);
+    assert.equal(dry.report.ran, false);
+    assert.equal(dry.report.processed, 0);
+    assert.equal(dry.report.remaining, 0);
+    const first = (await conn.host.request("evolution.research", { limit: 3, dryRun: false })) as {
+      report: { ran: boolean; reason?: string };
+    };
+    assert.equal(first.report.ran, false);
+    assert.equal(first.report.reason, "first_seen");
+  });
+});
+
 describe("假宿主 × 引擎：执行说明（notes）", () => {
   test("宿主带回来的执行说明会写进轨迹（真机：清空改用了逐字删除）", async () => {
     const { events } = await runOnce({ actNotes: ["全选删除没有生效，已改用逐字删除"] });
@@ -546,6 +592,19 @@ describe("桌面对话：核验与学习", () => {
     d.answers.push(done, pass);
     await d.run("after");
     assert.equal(d.knowledge().playbook(pb.id)!.outcomes.length, 5);
+  });
+
+  test("配置了 learning 角色：运行后反思把记忆写进 dataDir/memory；没配就不反思", async (t) => {
+    const d = desktop(t);
+    (d.modelRoutes.roles as Record<string, unknown>).learning = { endpoint: "local", model: "test-model", vision: false };
+    d.answers.push(tap, done, pass, { operations: [{ target: "memory", action: "add", text: "设置入口在「我」页", app: "com.example" }] });
+    const { fin } = await d.run("reflect");
+    assert.equal(fin["outcome"], "success");
+    const memory = MemoryStore.open(join(d.dataDir, "memory"));
+    assert.equal(memory.list("memory").length, 1);
+    assert.equal(memory.list("memory")[0]!.text, "设置入口在「我」页");
+    assert.equal(memory.list("memory")[0]!.app, "com.example");
+    assert.equal(d.requests.length, 4, "规划 2 次 + 裁判 1 次 + 反思 1 次");
   });
 
   test("裁判否定、拿不准或不可用：自报与运行终态区分，不产生经验", async (t) => {

@@ -21,6 +21,7 @@ pub mod ext_plugin;
 pub mod feedback;
 pub mod gateway;
 pub mod health;
+pub mod idle;
 pub mod manage;
 pub mod memory;
 pub mod orchestrator;

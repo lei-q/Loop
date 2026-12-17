@@ -33,6 +33,8 @@ const VALID: Record<string, unknown> = {
   "pending.reject": { pendingActionId: "pa-1" },
   "assistance.answer": { runId: "task-1", answer: "用测试账号" },
   "knowledge.revalidation_queue": { limit: 3, staleDays: 7 },
+  "skills.curator": { dryRun: false },
+  "evolution.research": { limit: 3, dryRun: false },
   "engine.hello.reply": { kernelVersion: "0.1.0", capabilities: ["shadow", "resume"], schemaVersion: 1 },
   "device.observe": { deviceId: "172.25.58.1:5555", mode: "both", settleMs: 800 },
   "device.observe.result": {
@@ -60,6 +62,8 @@ const VALID: Record<string, unknown> = {
   "knowledge.revalidation_queue.reply": {
     jobs: [{ playbookId: "pb-1", taskText: "在小红书搜索“测试”", app: "com.xingin.xhs", reasons: ["stale"], daysSinceSuccess: 9 }],
   },
+  "skills.curator.reply": { report: { at: 1, dryRun: false, ran: true, transitions: [], skills: 0 } },
+  "evolution.research.reply": { report: { at: 1, dryRun: false, ran: true, processed: 0, failed: 0, remaining: 0, results: [] } },
   "run.event": { runId: "task-1", event: { type: "ActionExecuted", payload: { ok: true } } },
   "run.finished": {
     runId: "task-1",
@@ -74,8 +78,8 @@ const VALID: Record<string, unknown> = {
 };
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
-  test("17 条消息都有样本，且都能通过", () => {
-    assert.equal(MESSAGES.length, 17);
+  test("21 条消息都有样本，且都能通过", () => {
+    assert.equal(MESSAGES.length, 21);
     for (const m of MESSAGES) {
       const sample = VALID[m.name];
       assert.ok(sample !== undefined, `缺少样本：${m.name}`);

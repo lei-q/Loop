@@ -49,7 +49,7 @@ function storeWith(outcomes: Array<{ at: number; success: boolean; runId?: strin
 }
 
 /** 轨迹事件：每一步前一次观察，随后一次动作请求与执行结果。 */
-function trail(opts: { steps: number; outcome?: "success" | "fail" | "aborted" | "partial"; commitPoint?: boolean; envGate?: boolean; playbookId?: string | null; failedStep?: number; mode?: "learning" | "execution" }): unknown[] {
+function trail(opts: { steps: number; outcome?: "success" | "fail" | "aborted" | "partial"; commitPoint?: boolean; envGate?: boolean; playbookId?: string | null; failedStep?: number; mode?: "learning" | "execution"; trigger?: "user" | "revalidation" }): unknown[] {
   const pages = ["home", "mine", "settings"];
   const events: unknown[] = [];
   let seq = 1;
@@ -57,7 +57,7 @@ function trail(opts: { steps: number; outcome?: "success" | "fail" | "aborted" |
     events.push({ event_id: `e${seq}`, schema_version: 1, type, run_id: "run-1", seq: seq++, ts: "2026-12-10T06:00:00.000Z", scope: ACC, device_id: null, source: "execution", causation_id: null, subgoal_id: "task", payload, ...extra });
     return events.at(-1) as { event_id: string };
   };
-  ev("RunStarted", { trigger: "user", task_template: null, task_text: "进设置", mode: opts.mode ?? "execution", playbook_id: opts.playbookId === undefined ? "pb-1" : opts.playbookId, pending_action_id: null });
+  ev("RunStarted", { trigger: opts.trigger ?? "user", task_template: null, task_text: "进设置", mode: opts.mode ?? "execution", playbook_id: opts.playbookId === undefined ? "pb-1" : opts.playbookId, pending_action_id: null });
   for (let i = 0; i < opts.steps; i++) {
     ev("ObservationTaken", { frame: null, frame_source: "adb", frame_age_ms: 0, tree: null, tree_frame_skew_ms: null, package: APP, activity: `A.${pages[i]}`, fingerprint: `fp-${pages[i]}`, node_id: pages[i], temp_page_id: null, screen_visible: true });
     const step = STEPS[i]!;
@@ -221,5 +221,24 @@ describe("存疑的流程进复验队列（走真实回写路径）", () => {
       assert.equal(fb.recorded, "failure", fb.reason);
     }
     assert.deepEqual(KnowledgeStore.open(dir).suspects(now).map((p) => p.id), ["pb-x"]);
+  });
+});
+
+describe("空闲复验的回写（trigger=revalidation）", () => {
+  test("候选流程经三次复验成功晋升可信；被中止的复验不记在流程头上", () => {
+    const { store, dir } = storeWith();
+    assert.equal(playbookState(KnowledgeStore.open(dir).playbook("pb-1")!, now), "candidate");
+
+    const aborted = recordReuseOutcome({ store, events: trail({ steps: 2, trigger: "revalidation", outcome: "aborted" }) as never, runId: "reval-0", now, resolve });
+    assert.equal(aborted.recorded, false);
+    assert.match(aborted.reason, /中止/);
+
+    for (const runId of ["reval-1", "reval-2", "reval-3"]) {
+      const fb = recordReuseOutcome({ store, events: trail({ steps: 2, trigger: "revalidation" }) as never, runId, now, resolve });
+      assert.equal(fb.recorded, "success", fb.reason);
+    }
+    const pb = KnowledgeStore.open(dir).playbook("pb-1")!;
+    assert.equal(pb.outcomes.length, 3);
+    assert.equal(playbookState(pb, now), "trusted");
   });
 });

@@ -2,6 +2,7 @@ import type { EndpointConfig, RoleConfig } from "./config.ts";
 import type { ModelClient, ModelRequest, ModelResponse, ModelRole } from "./client.ts";
 import { QUOTA_EXHAUSTED } from "../shared/model-errors.ts";
 import { resolveRole, type ModelsConfig } from "./config.ts";
+import { TRUNCATED, classifyModelError, retryDelayMs, retryPolicy, type RetryOptions } from "./errors.ts";
 
 export type ClientFactory = (endpoint: EndpointConfig, role: RoleConfig) => ModelClient;
 
@@ -15,11 +16,15 @@ export class ModelRouter {
   private readonly cfg: ModelsConfig;
   private readonly factory: ClientFactory;
   private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
 
-  constructor(cfg: ModelsConfig, factory: ClientFactory, now: () => number = Date.now) {
+  constructor(cfg: ModelsConfig, factory: ClientFactory, now: () => number = Date.now, opts: RetryOptions = {}) {
     this.cfg = cfg;
     this.factory = factory;
     this.now = now;
+    this.sleep = opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+    this.random = opts.random ?? Math.random;
   }
 
   /** 该角色配置的模型能否看截图（且用户同意发截图）。 */
@@ -46,16 +51,46 @@ export class ModelRouter {
     }
     // 正文额度 + 思考额度：思考也占输出上限，分开给才不会互相挤占
     const base = (req.maxTokens ?? rc.maxTokens) + rc.thinkingBudget;
-    const first = await this.attempt(rc, endpoint, client, req, parts, base);
-    // 额度用尽：重试只是空耗，直接如实返回并标出来
-    if (!first.ok && !first.timedOut && QUOTA_EXHAUSTED.test(first.error ?? "")) return { ...first, quotaExhausted: true };
-    // 输出被截断：把上限翻倍重试一次（会「思考」的模型，思考也占 maxTokens）
-    if (!first.ok && !first.timedOut && TRUNCATED.test(first.error ?? "")) {
-      const bigger = Math.min(base * 2, MAX_TOKENS);
-      const second = await this.attempt(rc, endpoint, client, req, parts, bigger);
-      return { ...second, cost: first.cost + second.cost, latencyMs: first.latencyMs + second.latencyMs, retried: true };
+    const policy = retryPolicy(role);
+    let totalCost = 0;
+    let totalLatency = 0;
+    let retried = false;
+    let retryIndex = 0;
+    for (;;) {
+      const r = await this.attempt(rc, endpoint, client, req, parts, base);
+      totalCost += r.cost;
+      totalLatency += r.latencyMs;
+      const merged = (x: ModelResponse): ModelResponse => ({
+        ...x,
+        cost: totalCost,
+        latencyMs: totalLatency,
+        ...(retried ? { retried: true } : {}),
+      });
+      if (r.ok) return merged(r);
+      // 额度用尽：重试只是空耗，直接如实返回并标出来
+      if (!r.timedOut && QUOTA_EXHAUSTED.test(r.error ?? "")) return merged({ ...r, quotaExhausted: true, errorKind: "quota" });
+      // 输出被截断：把上限翻倍重试一次（会「思考」的模型，思考也占 maxTokens）
+      if (!r.timedOut && TRUNCATED.test(r.error ?? "")) {
+        const bigger = Math.min(base * 2, MAX_TOKENS);
+        if (bigger > base) {
+          retried = true;
+          const second = await this.attempt(rc, endpoint, client, req, parts, bigger);
+          totalCost += second.cost;
+          totalLatency += second.latencyMs;
+          return merged(second.ok ? second : { ...second, errorKind: "truncated" as const });
+        }
+        return merged({ ...r, errorKind: "truncated" });
+      }
+      const advice = classifyModelError(r.error ?? "", { timedOut: r.timedOut });
+      if (advice.retryable && retryIndex < policy.maxRetries) {
+        const wait = retryDelayMs(retryIndex, policy, advice.retryAfterMs, this.random);
+        retryIndex++;
+        retried = true;
+        if (wait > 0) await this.sleep(wait);
+        continue;
+      }
+      return merged({ ...r, errorKind: advice.kind });
     }
-    return first;
   }
 
   private async attempt(
@@ -88,8 +123,6 @@ export class ModelRouter {
   }
 }
 
-/** 输出被截断的报错（pi 适配层给的措辞）。 */
-const TRUNCATED = /输出被截断/;
 /** 重试时的上限：翻倍但不无限涨，避免一次截断把花费放大太多。 */
 const MAX_TOKENS = 16_384;
 
