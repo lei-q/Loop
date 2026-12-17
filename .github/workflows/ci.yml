@@ -46,6 +46,7 @@ jobs:
           mkdir -p dist src-tauri/binaries
           echo '<!doctype html>' > dist/index.html
           : > "src-tauri/binaries/loop-agent-$triple$ext"
+          : > "src-tauri/binaries/loop-engine-$triple$ext"
           cargo check -p echo-hand
 
   agent:
