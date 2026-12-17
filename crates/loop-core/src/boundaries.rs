@@ -48,9 +48,9 @@ pub fn groups() -> Vec<Group> {
         },
         Group {
             id: "commit".into(),
-            title: "收不回的按钮".into(),
-            summary: "手机任务点到这些按钮，会先停下来问你。只有你在交代这件事时用自己的话要求了的（比如「其中一条直接发布」），才会事先放行。".into(),
-            enforced_at: "手机网关（gateway.rs）；放行前用你的原话核对（loop-tools.ts）".into(),
+            title: "手机任务的操作范围".into(),
+            summary: "普通按钮由手机引擎直接执行，不按下面的词表重复确认。只读探索不会提交；评论等需要审核的内容会先展示原文。".into(),
+            enforced_at: "手机引擎（guard.ts）；只读探索和固定流程另有网关保护".into(),
             items: COMMIT_WORDS.iter().map(|w| w.to_string()).collect(),
         },
     ]

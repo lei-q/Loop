@@ -1087,6 +1087,110 @@ steps:
   - finish: { result: { ok: true } }
 "#;
 
+#[tokio::test]
+async fn warmup_live_like_is_not_a_note() {
+    let yaml = include_str!("../../../../skills/xhs/warmup.yaml");
+    let (header, each) = yaml.split_once("  - foreach:").unwrap();
+    let mut skill = Skill::parse(&format!(
+        "{}  - foreach:{}",
+        header.split_once("  - launch:").unwrap().0,
+        each.replace("chance: 0.25", "chance: 0.0")
+    ))
+    .unwrap();
+    let Step::Foreach(f) = &mut skill.steps[0] else {
+        panic!()
+    };
+    f.scroll = None;
+    let live = screen(&[(
+        "",
+        "点赞，已有123456人点赞，双击直播间",
+        [700, 700, 900, 900],
+        true,
+    )]);
+    let (out, actions, _, _) = run_skill(&skill, &[live], &NoAgent, RunOptions::default()).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert!(actions.is_empty(), "{actions:?}");
+}
+
+#[tokio::test]
+async fn warmup_only_likes_when_enabled_and_skips_missing_buttons() {
+    let yaml = include_str!("../../../../skills/xhs/warmup.yaml");
+    let mut skill = Skill::parse(
+        &yaml
+            .replace("chance: 0.15", "chance: 1.0")
+            .replace("chance: 0.04", "chance: 1.0")
+            .replace("chance: 0.25", "chance: 0.0")
+            .replace("chance: 0.4", "chance: 0.0"),
+    )
+    .unwrap();
+    skill
+        .steps
+        .retain(|s| matches!(s, Step::Foreach(_) | Step::Finish(_)));
+    let Step::Foreach(f) = &mut skill.steps[0] else {
+        panic!()
+    };
+    f.scroll = None;
+    f.max = 1;
+    f.body
+        .retain(|s| !matches!(s, Step::Sleep(_) | Step::Wait(_)));
+    for (like, button, expected) in [
+        (true, "点赞 8", true),
+        (false, "点赞 8", false),
+        (true, "已点赞", false),
+        (true, "", false),
+    ] {
+        let page = screen(&[
+            ("", "笔记 第一篇", [10, 300, 500, 800], true),
+            ("", button, [700, 1400, 800, 1500], true),
+            ("关注", "", [200, 100, 400, 200], true),
+        ]);
+        let vars = skill.bind(&json!({"like":like,"follow":false})).unwrap();
+        let (out, actions, _, _) = run_skill(
+            &skill,
+            &[page],
+            &NoAgent,
+            RunOptions {
+                vars,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+        let mut want = vec![Action::Tap { x: 255, y: 550 }];
+        if expected {
+            want.push(Action::Tap { x: 750, y: 1450 });
+        }
+        want.push(Action::Back);
+        assert_eq!(
+            serde_json::to_value(actions).unwrap(),
+            serde_json::to_value(want).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn warmup_pick_ignores_unfilled_topic_slots() {
+    let mut skill = Skill::parse(include_str!("../../../../skills/xhs/warmup.yaml")).unwrap();
+    skill.steps.retain(|s| matches!(s, Step::Pick(_)));
+    let vars = skill.bind(&json!({"topics":"泡泡玛特新品"})).unwrap();
+    let (_, _, store, run) = run_skill(
+        &skill,
+        &[feed()],
+        &NoAgent,
+        RunOptions {
+            vars,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        trace(&store, &run)
+            .unwrap()
+            .iter()
+            .any(|s| s.reason.contains("泡泡玛特新品"))
+    );
+}
+
 fn feed() -> String {
     let items: Vec<(String, [i32; 4])> = (0..8)
         .map(|i| {

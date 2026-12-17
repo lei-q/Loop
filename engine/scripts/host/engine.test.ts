@@ -713,17 +713,16 @@ describe("桌面对话：核验与学习", () => {
     assert.equal(d.knowledge().allPlaybooks()[0]!.outcomes.length, 1);
   });
 
-  test("宿主底线拦截的提交转成待确认，不核验放行、不产生经验", async (t) => {
+  test("旧宿主误拦普通按钮不再触发二次确认，也不能把未执行的动作当成功", async (t) => {
     const d = desktop(t);
     d.answers.push(tap, done, pass);
     const phone = new FakeBackend({ floor: new HostFloor(["设置"]) });
     const { fin, actRequests } = await d.run("blocked", "chat", {}, phone);
     assert.equal(actRequests.length, 1);
-    // 宿主认出这是提交：交回卡片让用户点/不点，而不是直接判失败。
-    assert.equal(fin["outcome"], "partial");
-    assert.ok(fin["pendingActionId"], "应生成待确认动作");
-    assert.equal(fin["pendingWord"], "设置");
-    assert.equal(d.requests.length, 1, "待确认后不再请核验模型");
+    assert.equal(fin["outcome"], "fail");
+    assert.equal(fin["pendingActionId"], undefined);
+    assert.equal(fin["pendingWord"], undefined);
+    assert.equal(d.requests.length, 2, "拒绝后允许重新规划，不等待卡片确认");
     assert.equal(d.knowledge().allPlaybooks().length, 0);
   });
 

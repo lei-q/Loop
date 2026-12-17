@@ -573,7 +573,7 @@ describe("errand (交代一件事)", () => {
     expect(p).toContain("周末去哪儿");
     expect(p).toContain("用户允许直接点：发布");
     expect(p).toContain('1. {"kind":"launch"} → ok（首页）');
-    expect(buildErrandPrompt({ goal: "x", allow: [], tree: "", screenW: 1, screenH: 1, stepsLeft: 1, history: [] })).toContain("无（这类按钮要先问）");
+    expect(buildErrandPrompt({ goal: "x", allow: [], tree: "", screenW: 1, screenH: 1, stepsLeft: 1, history: [] })).toContain("无额外授权，普通操作直接执行");
     const a = parseErrandAction('{"kind":"ask","text":"发哪张图？","options":["第一张","第二张"],"reason":"r","observation":"o"}');
     expect(a).toMatchObject({ kind: "ask", text: "发哪张图？", options: ["第一张", "第二张"], node: null });
     expect(parseErrandAction('{"kind":"done","result":"- 标题 A","reason":"","observation":""}').result).toBe("- 标题 A");
@@ -607,6 +607,8 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
   });
 
   test("a submit button counts only when the user's own words ask for it, in their way of saying it", () => {
+    expect(allowBasis("可以点赞，不是关注作者，评论必须先给我看", ["点赞", "关注", "评论"]).kept).toEqual(["点赞"]);
+    expect(allowBasis("只看点赞数，不点赞", ["点赞", "赞"]).kept).toEqual([]);
     expect(allowBasis("搜完整理好，发出去", ["发布", "关注"])).toEqual({ kept: ["发布"], dropped: ["关注"] });
     expect(allowBasis("搜一下猫咪", ["发布"])).toEqual({ kept: [], dropped: ["发布"] });
     expect(allowBasis("关注他，再点个赞", ["关注", "点赞", "关注"])).toEqual({ kept: ["关注", "点赞"], dropped: [] });

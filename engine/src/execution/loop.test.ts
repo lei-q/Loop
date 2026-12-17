@@ -810,6 +810,41 @@ describe("开关状态要算画面变化（真机：切换成功却被判“没�
 });
 
 describe("宿主底线拦截（P1-13）", () => {
+  test("聊天引擎按实际控件判定坐标，关闭不命中全屏点赞，不关注，评论先预览", async () => {
+    for (const [label, dispatched, preview] of [["关闭", 1, false], ["关注按钮", 0, false], ["发送", 0, true]] as const) {
+      const phone = new FakePhone();
+      const observe = phone.observe.bind(phone);
+      phone.observe = async () => ({ ...await observe(), inputFocused: preview, composerText: preview ? "评论原文" : null, elements: [
+        { text: "", desc: "点赞", clickable: false, editable: false, focused: false, bounds: [0, 0, 1440, 2560] },
+        { text: "", desc: label, clickable: true, editable: false, focused: false, bounds: [24, 114, 96, 186] },
+      ] });
+      let tried = false;
+      const planner: Planner = { async next() {
+        if (tried) return { kind: "claim_done", evidence: "已浏览" };
+        tried = true;
+        return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { x: 60, y: 150 }, target: null, targetKey: null, inverse: null, intent: { content: "评论原文", target: "", location: "app" } } };
+      } };
+      const r = await runTask(deps(phone, planner), { runId: `live-${label.codePointAt(1)}`, scope: ACC, deviceId: "dev-1", trigger: "user", mode: "learning", taskAllow: ["点赞"], taskText: "退出直播间，不关注，评论先看",
+        subgoals: [{ id: "go", description: "浏览", acceptanceRules: [], accept: () => false, plannerMayAccept: true }] });
+      assert.equal(phone.executions, dispatched, label);
+      assert.equal(Boolean(r.pendingActionId), preview, label);
+    }
+  });
+
+  test("坐标误中可选互动时跳过，继续浏览，不转成发送确认", async () => {
+    const phone = new FakePhone();
+    phone.blockNext = { reason: "commit_denied", word: "点赞" };
+    let calls = 0;
+    const planner: Planner = { async next() {
+      if (calls++) return { kind: "claim_done", evidence: "已看完" };
+      return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: { text: "关闭" }, targetKey: null, inverse: null, intent: { content: "", target: "", location: "app" } } };
+    } };
+    const r = await runTask(deps(phone, planner), { runId: "skip-like", scope: ACC, deviceId: "dev-1", trigger: "user", mode: "learning", taskText: "浏览",
+      subgoals: [{ id: "go", description: "浏览", acceptanceRules: [], accept: () => false, plannerMayAccept: true }] });
+    assert.equal(r.outcome, "success");
+    assert.equal(calls, 2);
+  });
+
   test("宿主认出提交、模型却没给标签：转成待确认并带回被拦的词（真机坐标发送）", async () => {
     const phone = new FakePhone();
     phone.blockNext = { reason: "commit_denied", word: "发送" };

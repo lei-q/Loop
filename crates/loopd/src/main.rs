@@ -919,6 +919,7 @@ async fn errand_with_engine(
         rx,
         Duration::from_secs(15 * 60),
         false,
+        &[],
     )
     .await?;
     let status = loop_core::engine_host::engine_status(summary["outcome"].as_str());

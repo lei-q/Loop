@@ -468,7 +468,7 @@ export class Engine {
         const { events, corruptLines } = readRun(prep.root, req.scope, req.runId);
         const rule = checkAcceptance(events);
         if (corruptLines || !rule.pass) return { pass: false, reason: rule.reasons.join("；") || "轨迹不完整" };
-        if (events.some((e) => e.type === "GuardDecided" && e.payload.matched_rules.includes("host_floor"))) {
+        if (events.some((e) => e.type === "GuardDecided" && e.payload.matched_rules.includes("host_floor") && e.payload.reason !== "host_optional_skipped")) {
           return { pass: false, reason: "宿主安全底线已拒绝动作" };
         }
         const vision = router.canSeeScreens("judging");
@@ -552,6 +552,7 @@ export class Engine {
       // 复验按执行模式跑：它就是要把流程重放一遍；其余情况命中可信 playbook 才用执行模式（方案第 6 节）
       mode: req.origin === "revalidation" || hit?.state === "trusted" ? "execution" : "learning",
       taskText: req.taskText,
+      ...(req.origin === "chat" ? { taskAllow: req.allow } : {}),
       playbookId: hit?.playbook.id ?? null,
       demonstrationRunId: req.demonstrationRunId ?? null,
       subgoals: [
@@ -750,7 +751,7 @@ export class Engine {
       pages: prep.knowledge,
       appProfile: prep.knowledge,
       human: prep.human,
-      maxStepsPerAttempt: 15,
+      maxStepsPerAttempt: req.origin === "chat" ? Math.min(req.budget.maxSteps ?? 15, 30) : 15,
       maxAttempts: 2,
       // 影子运行与空闲复验都没有人看着：不能发起协助请求，拿不准就失败交给下次。
       ...(req.origin === "shadow" || req.origin === "revalidation" || this.hooks.knowledgeHelp === false ? { knowledgeHelp: false } : {}),
@@ -949,7 +950,7 @@ export class Engine {
       lastSeen: prep.observer.lastSeen,
       steps: fin?.steps ?? 0,
       cost: fin?.cost ?? 0,
-      ...(pending ? { pendingActionId: pending } : {}),
+      ...(pending ? { pendingActionId: pending, pendingContent: prep.pending.get(pending)?.intent.content ?? "" } : {}),
       ...(result?.pendingWord ? { pendingWord: result.pendingWord } : {}),
       prelimFailureTag: fin?.prelim_failure_tag ?? null,
     };

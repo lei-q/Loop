@@ -45,6 +45,8 @@ export interface GuardContext {
   hasInverse: boolean;
   /** 当前子目标是否明确要求做这类他人可见的动作（R2）。 */
   subgoalRequiresSocial: boolean;
+  /** 来自本轮聊天的授权，不从模型动作或屏幕推断。 */
+  taskAllow?: readonly string[];
   /** 本平台账号今天还剩多少次 R2 探索额度。 */
   socialQuotaRemaining: number;
   /** 正在执行用户已确认的待确认动作（主机原语重放或提交任务）。 */
@@ -112,10 +114,21 @@ export function classify(input: GuardInput, rules: readonly GuardRule[], manifes
 
   const hits: GuardRule[] = rules.filter((r) => ruleMatches(r, input));
   const extra: { id: string; category: Category }[] = [];
+  // 纯坐标与无障碍描述也要遵守明确的互动限制，不能只看模型写的动作名。
+  if (input.primitive === "act.tap" && input.target) {
+    const names = [input.target.text, input.target.content_desc, input.target.label].map((s) => s?.trim() ?? "");
+    if (names.some((s) => /^(?:[+＋]\s*|立即|未|点击|加)?(?:关注|回关|已关注|互相关注|取消关注|点赞|已点赞|已赞|取消点赞|赞|收藏|已收藏|取消收藏)(?:按钮|按鈕|图标)?(?:[\s,，、:：。]|$)/.test(s)) &&
+        !isSectionTab(input.sectionTabs, names, input.pageTexts) && !hits.some((r) => r.category === "social_visible")) {
+      extra.push({ id: "social-control", category: "social_visible" });
+    }
+    if (input.inputFocused && names.some((s) => /^(?:评论|回复|发送|发表)(?:按钮)?$/.test(s))) {
+      extra.push({ id: "composer-submit", category: "external_speech" });
+    }
+  }
   if (input.primitive === "act.key" && String(input.args["key"] ?? "").toUpperCase() === "ENTER" && input.inputFocused) {
     // 回车的含义取决于页面（2026-12-08 用户确认）：已知的搜索页上是搜索；
     // 其他页面（包括页面类型未知时）仍按发送处理
-    if (input.pageKind === "search") extra.push({ id: "c-enter-search", category: "browse" });
+    if (input.pageKind === "search" || (input.pageKind === null && input.app === "com.xingin.xhs" && input.activity?.endsWith(".GlobalSearchActivity"))) extra.push({ id: "c-enter-search", category: "browse" });
     else extra.push({ id: "c-enter-send", category: "external_speech" });
   }
 
@@ -256,6 +269,13 @@ export function decide(
   }
 
   if (category === "social_visible") {
+    if (ctx.stopAtCommit) return out("block", "commit_point_reached");
+    if (ctx.taskAllow) {
+      const names = [input.target?.text, input.target?.content_desc, input.target?.label].map((s) => s?.trim()).filter(Boolean);
+      const like = input.primitive === "act.tap" && names.length > 0 && names.every((s) => /^(?:未|点击)?(?:点赞|赞)(?:按钮|按鈕|图标)?[\s,，、:：。0-9.万wWkK+]*$/.test(s!));
+      if (like && ctx.taskAllow.some((w) => w === "点赞" || w === "赞")) return out("allow", "task_like");
+      if (!ctx.taskAllow.some((w) => names.includes(w))) return out("block", "social_not_requested");
+    }
     if (ctx.mode === "execution") return out("allow", "social_in_execution");
     if (!ctx.subgoalRequiresSocial) return out("block", "social_not_required_in_learning");
     if (ctx.socialQuotaRemaining <= 0) return out("block", "social_quota_exhausted");

@@ -203,6 +203,7 @@ export interface Notifier {
 }
 
 export interface TaskSpec {
+  taskAllow?: readonly string[];
   runId: string;
   scope: Scope;
   deviceId: string | null;
@@ -528,7 +529,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           return finish(deps, rec, "fail", `assistance_${outcome}`, null, stats);
         }
 
-        const a = s.action;
+        // 桌面聊天任务只有引擎判断按钮。坐标、回放和模型动作都以当前帧的实际控件为准。
+        const a = task.taskAllow && s.action.primitive === "act.tap" ? resolveTaskTap(s.action, obs) : s.action;
         // 读屏失败、只有截图时，元素类动作一律不执行（契约 §2.1：禁点按、输入）。
         if (obs.screenOnly && SCREEN_ONLY_FORBIDDEN.has(a.primitive)) {
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `这一屏只有截图，${a.primitive} 不能执行` } });
@@ -590,6 +592,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         const ctx: GuardContext = {
           mode: rec.run.mode,
           stopAtCommit: task.trigger === "revalidation",
+          ...(task.taskAllow ? { taskAllow: task.taskAllow } : {}),
           autonomy: deps.autonomy,
           hasInverse: a.inverse !== null,
           subgoalRequiresSocial: a.subgoalRequiresSocial ?? false,
@@ -602,6 +605,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: sgId, payload: toGuardDecidedPayload(decision, auth.inverseDecision) });
 
         if (decision.verdict === "block") {
+          if (decision.category === "social_visible") feedback = "这次互动未执行，不要再试；跳过可选互动，继续浏览、搜索等主要任务。";
           if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
           continue;
         }
@@ -638,13 +642,14 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         // 宿主底线拒绝（契约 §2.2）：不是设备故障，是安全拦截。记成一次守卫拦截，
         // 并且和「被守卫拦下的控件」同样处理——换个点法再点同一个控件也不行。
         if (result.blocked) {
+          const optional = result.blocked.reason === "commit_denied" && ["点赞", "赞", "取消点赞", "关注", "回关", "取消关注", "收藏", "取消收藏"].includes(result.blocked.word ?? "");
           const word = result.blocked.word ? `（拦的是「${result.blocked.word}」）` : "";
           rec.record({
             type: "GuardDecided",
             source: "governance",
             causation_id: req.event_id,
             subgoal_id: sgId,
-            payload: { verdict: "block", risk_tier: decision.riskTier, matched_rules: ["host_floor"], model_judged: false, timed_out: false, autonomy_applied: false, reason: `host_${result.blocked.reason}` },
+            payload: { verdict: "block", risk_tier: decision.riskTier, matched_rules: ["host_floor"], model_judged: false, timed_out: false, autonomy_applied: false, reason: optional ? "host_optional_skipped" : `host_${result.blocked.reason}` },
           });
           rec.record({
             type: "ActionExecuted",
@@ -653,7 +658,12 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             subgoal_id: sgId,
             payload: { ok: false, error: `宿主底线拦截：${result.blocked.reason}`, screen_changed: false, duration_ms: Math.max(0, deps.now() - startedAt) },
           });
-          if (result.blocked.reason !== "commit_denied" || !a.intent) {
+          if (optional) {
+            if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
+            feedback = `该位置是互动控件${word}，已跳过。不要重试；要离开当前页用返回，继续主要任务。`;
+            continue;
+          }
+          if (task.taskAllow || result.blocked.reason !== "commit_denied" || !a.intent) {
             if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
             feedback = `宿主安全底线拦下了这个动作（${result.blocked.reason}）${word}。不能原样重试，也不能换个点法再点同一个控件；换一条不经过它的路，没有就用 fail`;
             continue;
@@ -884,12 +894,32 @@ export function titleBand(o: Observation): string[] {
   return out;
 }
 
+/** 优先最小的独立控件，不能让直播间背后的整屏「点赞」盖过「关闭」。 */
+function resolveTaskTap(action: PlannedAction, obs: Observation): PlannedAction {
+  const spot = tapSpot(action);
+  if (!spot) return action;
+  const x = Math.floor((spot[0] + spot[2]) / 2), y = Math.floor((spot[1] + spot[3]) / 2);
+  const area = ({ bounds: [l, t, r, b] }: ScreenElement) => (r - l) * (b - t);
+  const hit = obs.elements?.filter(({ bounds: [l, t, r, b], enabled, text, desc }) =>
+    enabled !== false && l <= x && x < r && t <= y && y < b && (text.trim() || desc.trim()))
+    .sort((a, b) => area(a) - area(b) || Number(b.clickable) - Number(a.clickable))[0];
+  if (!hit) return action;
+  // 只补上判定所需的名称，绝不把原坐标移到重叠控件的中心。
+  const target: TargetElement = {};
+  if (action.target?.bounds) target.bounds = action.target.bounds;
+  if (hit.text) target.text = hit.text;
+  if (hit.desc) target.content_desc = hit.desc;
+  if (action.target?.resource_id) target.resource_id = action.target.resource_id;
+  const name = hit.desc.trim() || hit.text.trim();
+  if (/^(?:点赞|赞)(?:按钮)?(?:[ ,，、:：。]|$)/.test(name) && (hit.checked || hit.selected)) target.label = "取消点赞";
+  return { ...action, target };
+}
+
 /** 点击落在哪里：控件范围，或坐标点。 */
 function tapSpot(a: PlannedAction): [number, number, number, number] | null {
-  if (a.target?.bounds) return a.target.bounds;
   const x = Number(a.args["x"]);
   const y = Number(a.args["y"]);
-  return Number.isFinite(x) && Number.isFinite(y) ? [x, y, x, y] : null;
+  return Number.isFinite(x) && Number.isFinite(y) ? [x, y, x, y] : a.target?.bounds ?? null;
 }
 
 /** 两次点击是不是同一个地方：一方的中心落在另一方范围里。 */

@@ -1,16 +1,15 @@
 # 养号：像真人一样刷同类内容。默认只浏览（打开笔记、看几秒、翻图或下滑看评论、返回）。
-# 点赞 / 关注默认关闭：job 参数 { like: true, follow: true } 才会做，而且都走 commit（网关放行，
-# 「先给我看」时只生成确认项，不会点）。养号期新号建议只浏览。
+# 只在明确启用 like 时偶尔点赞；不发评论，关注另行设置并受账号信任限制。
 # 节奏：每篇停留 6–20 秒，随机；单次最多 15 分钟；关键词从参数 topics 里随机挑一个。
 id: xhs.warmup
 title: 养号
 app: com.xingin.xhs
 app_versions: ">=8.0"
-version: 2
+version: 3
 can:
   - "刷首页推荐流里的笔记：点进笔记看几秒到二十秒，偶尔下滑，再返回"
-  - "填了 topics 时按关键词搜索并浏览搜索结果；不填就全程刷首页（填满 3 个关键词时约一半概率走搜索）"
-  - "可选点赞笔记、关注作者（like / follow 默认关闭，打开后还受账号信任级别限制）"
+  - "填了 topics 时每轮约一半概率从实际填写的前三个话题中选一个搜索；不填只刷首页"
+  - "like 打开后可直接点赞笔记，follow 单独开启且还受账号信任级别限制；默认都关闭"
 cannot:
   - "发评论或回复评论（没有评论步骤，评论要用「回评论」流程或单独的手机任务）"
   - "指定只看某个作者，或保证搜索和首页的固定比例；单次最多 15 分钟、最多 30 条笔记"
@@ -18,11 +17,11 @@ budget: { steps: 400, vision_calls: 4, max_minutes: 15 }
 # 每次可以改的：在对话里说「帮树语养号，搜美食和旅行」就会带上；定时做的话在账号的日常里配。
 params:
   - { name: topics, title: 搜什么话题（可以写几个，顿号隔开）, type: list, required: false, example: "美食、旅行" }
-  - { name: like, title: 要不要点赞（先给我看时只生成确认项，不会直接点）, type: bool, required: false, default: "否" }
-  - { name: follow, title: 要不要关注（同样要你确认）, type: bool, required: false, default: "否" }
+  - { name: like, title: 允许偶尔直接点赞笔记, type: bool, required: false, default: "否" }
+  - { name: follow, title: 允许偶尔关注作者（仍受账号信任限制）, type: bool, required: false, default: "否" }
 commits:
-  like: { button: { desc_regex: "^点赞" } }
-  follow: { button: { text: 关注 } }
+  like: { button: { label_regex: '^(点赞|赞)(按钮)?([ ,，、:：。]|$)' } }
+  follow: { button: { label_regex: '^([+＋]|立即)?关注(按钮)?([ ,，、:：。]|$)' } }
 human_only:
   - { text_any: ["账号异常", "账号已被封禁", "违反社区规范", "操作太频繁", "操作频繁"], kind: verify }
 # 小红书自己的弹窗（系统权限弹窗、广告「跳过」、更新「以后再说」由执行器内置规则处理）。
@@ -34,6 +33,10 @@ popups:
   - { name: 新版本, when: [发现新版本, 新版本], tap: [以后再说, 暂不更新, 下次再说] }
 steps:
   - launch: { fresh: true }
+  # 已在前台时 launch 不会重启；从直播间开始时先退回，不把弹幕当笔记。
+  - if:
+      any: [{ desc: 评论输入框 }, { desc: 关闭直播间 }, { text: 退出直播间 }]
+      then: [ back ]
   - wait:
       any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
       timeout: 20s
@@ -62,7 +65,7 @@ steps:
   - foreach:
       # 首页卡片在界面结构里不标「可点击」（点它照样能进），所以不加 clickable 条件；
       # 搜索结果是长标题文字。min_y 跳过顶部导航。
-      items: { label_regex: "^(笔记|视频) |^.{16,}$", min_y: 200 }
+      items: { label_regex: "^(笔记|视频) |^.{16,}$", min_y: 200, max_h: 1600 }
       max: 30
       key: "{item.text|head:16}{item.desc|head:16}"
       scroll: { max_swipes: 6, ratio: 0.6 }
@@ -72,6 +75,9 @@ steps:
             chance: 0.25
             then: [ next ]
         - tap_item: {}
+        - if:
+            any: [{ desc: 评论输入框 }, { desc: 关闭直播间 }, { text: 退出直播间 }]
+            then: [ back, next ]
         - wait: { any: [{ desc: 评论框 }, { desc_regex: "^点赞" }, { text: 关注 }], timeout: 8s, optional: true, intent: 笔记详情页 }
         - sleep: { time: 6s, jitter: 14s }
         - if:

@@ -74,6 +74,7 @@ const VALID: Record<string, unknown> = {
     outcome: "success",
     result: "已进入设置页",
     selfReported: "success",
+    pendingContent: "评论预览",
     lastSeen: ["设置", "通用设置"],
     steps: 12,
     cost: 0.02,

@@ -151,12 +151,16 @@ async fn drive_with_engine(
             Ok(())
         };
         let steps = if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
+        let goal = match start.brief.as_deref().filter(|b| !b.trim().is_empty()) {
+            Some(brief) => format!("{}\n背景和限制（不是额外授权）：{}", start.goal, brief),
+            None => start.goal.clone(),
+        };
         let device = loop_core::engine_host::single_dispatch(Device::new(gw.serial(), engine.mirrors.clone()));
         let result = tokio::select! {
             biased;
             _ = control => Ok(json!({"outcome":"aborted"})),
             result = loop_core::engine_host::run_phone_task(device, gw.takeover().clone(), &root, &out, routes,
-                &start.goal, &app, steps, &scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore") => result,
+                &goal, &app, steps, &scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore", &start.allow) => result,
         };
         session.into_inner().unwrap().finish(result)
     }.await;

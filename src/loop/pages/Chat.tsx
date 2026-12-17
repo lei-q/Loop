@@ -160,7 +160,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
                 {m.role === "loop" && <DocActions ctx={ctx} text={m.text} />}
                 {m.role === "loop" && m.changes && m.changes.length > 0 && <Changes ctx={ctx} m={m} onUndone={() => reload(sel)} />}
                 {m.action?.kind === "do" ? (
-                  <TaskCard ctx={ctx} m={m} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }}
+                  <TaskCard ctx={ctx} m={m} hasAsk={msgs.some((x) => x.action?.kind === "errand" && x.action.errandId === m.action?.errandId && x.action.stage === "ask")} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }}
                     onEdit={() => { setDraft("改一下："); setTimeout(() => input.current?.focus(), 30); }} />
                 ) : m.action?.kind === "errand" ? (
                   <ErrandReply ctx={ctx} m={m} msgs={msgs} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }} />
@@ -732,7 +732,7 @@ const ERRAND_STATUS: Record<PhoneTask["status"], string> = {
  * 交代一件事: the task Loop will do on a phone. 开始 starts it; then the card shows what it is
  * doing, step by step, with 停止 / 接着做 and the trace.
  */
-function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageView; errand?: PhoneTask; onChange: () => void; onEdit: () => void }) {
+function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit }: { hasAsk: boolean; ctx: Ctx; m: MessageView; errand?: PhoneTask; onChange: () => void; onEdit: () => void }) {
   const a = m.action!;
   const [busy, setBusy] = useState(false);
   const [all, setAll] = useState(false);
@@ -749,7 +749,7 @@ function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageVi
       <div className="tx">
         <div className="h"><span className={`pd ${live ? "or" : ""}`} />交代给 Loop · {phone?.name ?? "手机"}{errand && <span className="task-st">{ERRAND_STATUS[errand.status]}</span>}</div>
         <h4>{a.goal}</h4>
-        {(a.allow?.length ?? 0) > 0 && <p className="task-allow">会直接点：{a.allow!.join("、")}（你交代里说了的）；别的收不回的按钮先问你</p>}
+        {a.allow?.some((word) => word === "点赞" || word === "赞") && <p className="task-allow">本次允许点赞</p>}
         {!errand && !a.errandId && <p className="dim" style={{ fontSize: 12 }}>点开始后 Loop 会占用这部手机，正在跑的事先让一让；缺什么会在这里问你。</p>}
         {!errand && !a.errandId && (
           <div className="acts">
@@ -766,6 +766,12 @@ function TaskCard({ ctx, m, errand, onChange, onEdit }: { ctx: Ctx; m: MessageVi
                 {live && errand.status === "running" && <span className="typing"><i /><i /><i /></span>}
               </div>
             )}
+            {errand.status === "asking" && errand.question && (!hasAsk || errand.question.kind === "commit") && <>
+              <p style={{ whiteSpace: "pre-wrap" }}>{errand.question.text}</p>
+              <div className="acts">{errand.question.options?.map((option) => (
+                <button key={option} className="btn sm" disabled={busy} onClick={run(() => loop.errandAnswer(errand.id, option))}>{option}</button>
+              ))}</div>
+            </>}
             {live && <WaitBack phone={phone} />}
             {errand.error && errand.status !== "done" && <p className="task-err">{errand.error}</p>}
             <div className="acts">

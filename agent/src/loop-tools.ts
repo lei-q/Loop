@@ -67,8 +67,8 @@ const ASKED_AS: Record<string, string[]> = {
   发送: ["发送", "发给", "发出去", "发消息", "发信息", "发个信息", "发条信息", "发条消息", "发个消息", "发私信", "私信", "打招呼", "打个招呼"],
   关注: ["关注"],
   回关: ["回关", "关注"],
-  点赞: ["点赞", "点个赞", "赞"],
-  赞: ["赞"],
+  点赞: ["点赞", "点个赞", "点个小红心"],
+  赞: ["点赞", "点个赞", "点个小红心"],
   收藏: ["收藏"],
   评论: ["评论", "回复", "留言"],
   删除: ["删除", "删掉", "删了"],
@@ -91,7 +91,12 @@ const ASKED_AS: Record<string, string[]> = {
 export function allowBasis(said: string, words: string[]): { kept: string[]; dropped: string[] } {
   const kept: string[] = [];
   const dropped: string[] = [];
-  for (const w of new Set(words)) (((ASKED_AS[w] ?? [w]).some((a) => said.includes(a))) ? kept : dropped).push(w);
+  for (const w of new Set(words)) {
+    const denied = (w === "点赞" || w === "赞") ? /(?:不|别|禁止|取消|关掉|关闭)(?:需要|用|要|能|许|必|再|可以|给[^，。]{1,8})?(?:点个?赞|赞)|点赞(?:数|量|率|关闭|关掉)/.test(said)
+      : (w === "关注" || w === "回关") ? /(?:不|别|禁止|取消)(?:是|用|要|能|许|必|再|可以)?(?:关注|回关)/.test(said)
+      : (w === "评论" || w === "发送") && /(?:不|别|禁止)(?:用|要|能|许|必|再)?(?:评论|回复|发送)|(?:评论|回复)[^。\n]{0,18}(?:先|确认|给我看|审核)/.test(said);
+    (!denied && (ASKED_AS[w] ?? [w]).some((a) => said.includes(a)) ? kept : dropped).push(w);
+  }
   return { kept, dropped };
 }
 
@@ -216,6 +221,12 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         phone: z.string().optional().describe("手机名或 id"),
       }),
       execute: async (args) => {
+        if (args.skill === "xhs.warmup" && args.params) {
+          const said = ctx.said ?? "";
+          for (const [key, word] of [["like", "点赞"], ["follow", "关注"]] as const) {
+            if (args.params[key] && !allowBasis(said, [word]).kept.length) args.params[key] = "否";
+          }
+        }
         const r = await run("run_skill", { ...args, _thread: ctx.threadId ?? null }, `跑一次 ${args.skill}`);
         if (r && !r.error) turn.reports = true;
         return r;
@@ -251,7 +262,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         research: z.boolean().optional().describe("先上网查教程再动手：手机上的助手不熟这件事、或上一次没办成时填。它会先 web_search 搜 App 名加这件事的教程、读一两篇，办成后把走通的路记成做法（结果里带做法的 id）。同一件事刚失败过、而那次没有先查，换这个办法可以再启动一次"),
       }),
       execute: async (args) => {
-        const { kept, dropped } = allowBasis(ctx.said ?? "", args.allow ?? []);
+        const requested = [...(args.allow ?? [])];
+        if (!args.explore && /(?:可(?:以)?|允许|偶尔|顺手|帮我)点(?:个)?赞/.test(args.goal) && !requested.includes("点赞")) requested.push("点赞");
+        const { kept, dropped } = allowBasis(ctx.said ?? "", requested);
         // The model forgets this one now and then, and the user did say it: the publish button is filled in from their words.
         const added = [...autoAllowPublish(ctx.said ?? "", args.goal, kept), ...autoAllowSend(ctx.said ?? "", args.goal, kept)];
         const r = await run("phone_task", { ...args, allow: [...kept, ...added], _thread: ctx.threadId ?? null }, `交给手机去做：${args.goal.slice(0, 20)}`);

@@ -142,7 +142,7 @@ impl<'a> TaskSession<'a> {
                     method: Method::Ai,
                     action: item.clone(),
                     result: if ok { StepResult::Ok } else { StepResult::Fail },
-                    reason: String::new(),
+                    reason: p["error"].as_str().unwrap_or_default().to_owned(),
                     confidence: None,
                     screenshot: None,
                     ms: p["duration_ms"].as_u64().unwrap_or_default(),
@@ -164,10 +164,16 @@ impl<'a> TaskSession<'a> {
                             .and_then(crate::engine_host::action_summary)
                     })
                     .unwrap_or_else(|| "这一步".into());
+                let text = match p["content"].as_str().filter(|s| !s.trim().is_empty()) {
+                    Some(content) => {
+                        format!("准备提交以下内容：\n{content}\n确认点「{label}」吗？")
+                    }
+                    None => format!("确认点「{label}」吗？"),
+                };
                 task.status = "asking".into();
                 task.question = Some(json!({
                     "kind": "commit",
-                    "text": format!("要点「{label}」吗？这一步做了就收不回来。"),
+                    "text": text,
                     "options": ["点", "不点"],
                     "pendingActionId": p["pendingActionId"],
                 }));
@@ -286,9 +292,15 @@ mod tests {
         // 模型按坐标点了一个没标签的容器：动作摘要说不清点的是什么。
         session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","args":{},"target":{"bounds":[1,2,3,4]}}})).unwrap();
         // 宿主底线认出了「发送」，卡片要说出这个词。
-        session.event(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":"pa-1","word":"发送"}})).unwrap();
+        session.event(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":"pa-1","word":"发送","content":"待审评论原文"}})).unwrap();
         let t = get(&s, &id).unwrap();
         assert_eq!(t.status, "asking");
+        assert!(
+            t.question.as_ref().unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("待审评论原文")
+        );
         assert!(
             t.question.as_ref().unwrap()["text"]
                 .as_str()

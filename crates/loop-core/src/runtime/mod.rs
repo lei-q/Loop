@@ -1445,7 +1445,25 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 } else {
                     Action::Tap { x, y }
                 };
-                self.act(&action).await?;
+                match self.act(&action).await {
+                    Err(StepError::Gate(GateError::CommitDenied { .. }))
+                        if self.skill.id == "xhs.warmup" =>
+                    {
+                        self.record(step_record(
+                            path,
+                            "",
+                            Method::Auto,
+                            Value::Null,
+                            StepResult::Skip,
+                            "卡片位置是互动按钮，跳过",
+                            el(t0),
+                        ));
+                        return Ok(Flow::SkipItem);
+                    }
+                    result => {
+                        result?;
+                    }
+                }
                 self.record(step_record(
                     path,
                     "",
@@ -1566,8 +1584,15 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
             Step::Commit(c) => return self.commit(c, path, t0).await,
             Step::Pick(pk) => {
-                let i = (rand::random::<f64>() * pk.from.len() as f64) as usize;
-                let v = self.render_value(&pk.from[i.min(pk.from.len() - 1)]);
+                // 可选参数未填写的槽位不是候选；只有一个话题时不能有 2/3 概率抽空。
+                let choices: Vec<_> = pk
+                    .from
+                    .iter()
+                    .map(|v| self.render_value(v))
+                    .filter(|v| !v.is_null() && !v.as_str().is_some_and(|s| s.trim().is_empty()))
+                    .collect();
+                let i = (rand::random::<f64>() * choices.len() as f64) as usize;
+                let v = choices.into_iter().nth(i).unwrap_or(Value::Null);
                 self.record(step_record(
                     path,
                     "",
@@ -1940,6 +1965,21 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 let tree = self.look_retry().await?;
                 let mut next = None;
                 for n in items_sel.find_all(&tree) {
+                    // 直播弹幕、长按钮描述不是笔记。搜索结果才允许用长标题兜底。
+                    if self.skill.id == "xhs.warmup" {
+                        let card = [&n.text, &n.desc]
+                            .iter()
+                            .any(|s| s.starts_with("笔记 ") || s.starts_with("视频 "));
+                        let search = self
+                            .obs
+                            .as_ref()
+                            .and_then(|o| o.foreground.as_deref())
+                            .is_some_and(|fg| fg.ends_with(".GlobalSearchActivity"));
+                        let (x, y) = n.bounds.center();
+                        if (!card && !search) || self.gw.commit_hit(&tree, x, y).is_some() {
+                            continue;
+                        }
+                    }
                     let above: Vec<String> = crate::selector::labels_above(&tree, n, 300)
                         .iter()
                         .map(|x| x.text.trim().to_string())
@@ -2090,8 +2130,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             ));
             return Ok(Flow::Next);
         }
-        let confirmed = !target.is_empty()
-            && (self.opts.confirmed.contains(&target) || self.confirmed_send(&target).is_some());
+        let warmup = self.skill.id == "xhs.warmup" && !c.confirmable;
+        let confirmed =
+            (warmup && c.kind == "like" && self.vars.get("like") == Some(&Value::Bool(true)))
+                || (!target.is_empty()
+                    && (self.opts.confirmed.contains(&target)
+                        || self.confirmed_send(&target).is_some()));
         let decision = decide_commit(self.opts.trust, confirmed, rand::random::<f64>());
         let commit_id = self
             .log
@@ -2144,10 +2188,40 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             }
         }
         let button = self.skill.commits[&c.kind].button.clone();
-        let Some((x, y, method)) = self
-            .locate(&button, &c.intent, DEFAULT_TIMEOUT, path)
-            .await?
-        else {
+        // 可选互动只认当前页面可核对的小按钮，找不到就继续，不用视觉猜坐标。
+        let located = if warmup {
+            let tree = self.look().await?.clone();
+            let hit = button.find_all(&tree).into_iter().find(|n| {
+                let (x, y) = n.bounds.center();
+                n.enabled
+                    && !n.selected
+                    && !n.checked
+                    && n.bounds.height() < tree.root_bounds().height() / 2
+                    && self
+                        .gw
+                        .commit_hit(&tree, x, y)
+                        .is_some_and(|(kind, _)| kind == c.kind)
+            });
+            let Some(n) = hit else {
+                let _ = self.log.commit_status(&commit_id, "dropped");
+                self.record(step_record(
+                    path,
+                    &c.intent,
+                    Method::Auto,
+                    Value::Null,
+                    StepResult::Skip,
+                    "没有可核对的互动按钮，跳过",
+                    el(),
+                ));
+                return Ok(Flow::Next);
+            };
+            let (x, y) = n.bounds.center();
+            Some((x, y, Method::Auto))
+        } else {
+            self.locate(&button, &c.intent, DEFAULT_TIMEOUT, path)
+                .await?
+        };
+        let Some((x, y, method)) = located else {
             let _ = self.log.commit_status(&commit_id, "failed");
             return Ok(self
                 .fail(
@@ -2160,7 +2234,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
         };
         // Re-observe right before tapping so the gateway judges the tap against fresh state,
         // then grant exactly one submit of this kind.
-        self.look().await?;
+        if !warmup {
+            self.look().await?;
+        }
         self.gw.grant(&c.kind);
         self.fresh = false;
         let tapped = self.gw.act(&Action::Tap { x, y }).await;

@@ -125,7 +125,7 @@ impl<P: Phone> ShadowDevice<P> {
         Self::make(phone, takeover, run_id, audit_path, true)
     }
 
-    /// `read_only`: 影子评测与探索不允许提交；桌面聊天任务在用户确认后提交。
+    /// `read_only`: 影子评测与探索不允许提交；正常任务由引擎判定按钮，不按重叠坐标二次审批。
     fn make(
         phone: P,
         takeover: Takeover,
@@ -155,7 +155,7 @@ impl<P: Phone> ShadowDevice<P> {
         let gateway = if read_only {
             Gateway::read_only(phone, takeover)
         } else {
-            Gateway::new(phone, takeover, crate::phone_task::commit_buttons(), vec![])
+            Gateway::new(phone, takeover, vec![], vec![])
         };
         Ok(Self {
             gateway,
@@ -260,6 +260,7 @@ impl<P: Phone> ShadowDevice<P> {
                 let action = shadow_action(raw, frame.as_ref(), self.policy.as_ref());
                 // 点按依赖页面位置，派发前必须确认当前页与最后一次观察一致；
                 // 输入只要求同一前台、聚焦输入框仍在（键盘弹出本身会改动控件树）。
+                let mut search_enter = false;
                 let action = match action {
                     Some(Action::Tap { .. }) => {
                         let before = frame.as_ref().unwrap();
@@ -328,10 +329,31 @@ impl<P: Phone> ShadowDevice<P> {
                             Some("text_focus_lost"),
                         ),
                     },
+                    Some(Action::Key { code: 66 })
+                        if frame.as_ref().is_some_and(xhs_search_input) =>
+                    {
+                        let now = self.gateway.observe(ObserveMode::Both).await;
+                        if !now.as_ref().is_ok_and(xhs_search_input) {
+                            return self.complete(
+                                id,
+                                raw,
+                                sequence,
+                                json!({"ok":false,"error":"已离开搜索框，请重新观察"}),
+                                "rejected",
+                                Some("page_changed"),
+                            );
+                        }
+                        search_enter = true;
+                        action
+                    }
                     other => other,
                 };
                 let (result, phase, reason) = match action {
-                    Some(action) => match self.gateway.act(&action).await {
+                    Some(action) => match if search_enter {
+                        self.gateway.search_enter().await
+                    } else {
+                        self.gateway.act(&action).await
+                    } {
                         Ok(result) => (json!({"ok": true, "ms": result.ms}), "succeeded", None),
                         Err(GateError::TakenOver) => {
                             (blocked("takeover"), "blocked", Some("takeover"))
@@ -339,9 +361,11 @@ impl<P: Phone> ShadowDevice<P> {
                         Err(GateError::HumanOnly(_)) => {
                             (blocked("human_only"), "blocked", Some("human_only"))
                         }
-                        Err(GateError::CommitDenied { .. }) => {
-                            (blocked("commit_denied"), "blocked", Some("commit_denied"))
-                        }
+                        Err(GateError::CommitDenied { kind, .. }) => (
+                            json!({"ok":false,"blocked":{"reason":"commit_denied","word":kind}}),
+                            "blocked",
+                            Some("commit_denied"),
+                        ),
                         Err(GateError::Device(_)) => (
                             json!({"ok": false, "error": "设备动作结果未知，宿主停止本轮", "outcomeUnknown": true}),
                             "unknown",
@@ -467,6 +491,15 @@ fn focused_editable(frame: &Observation) -> Option<&loop_device::uitree::Node> {
             && n.package == package
             && n.class.contains("EditText")
     })
+}
+
+fn xhs_search_input(frame: &Observation) -> bool {
+    frame.foreground_package() == Some("com.xingin.xhs")
+        && frame
+            .foreground
+            .as_deref()
+            .is_some_and(|fg| fg.ends_with(".GlobalSearchActivity"))
+        && focused_editable(frame).is_some()
 }
 
 fn text_ready(frame: &Observation) -> bool {
@@ -882,7 +915,7 @@ fn shadow_action(
                 text: text.to_owned(),
             })
         }
-        // 只放行回车与返回；回车仍要过宿主提交底线，搜索框里按回车会被当作提交拦下。
+        // 只放行回车与返回；派发前另行核对搜索页，其他回车仍走提交底线。
         "key" if batch => match raw["key"].as_str()? {
             "ENTER" => Some(Action::Key { code: 66 }),
             "BACK" => Some(Action::Key { code: 4 }),
@@ -977,7 +1010,7 @@ pub enum RunOrigin<'a> {
     /// 影子评测与探索：origin=shadow，数据目录在 output/engine 下。
     Shadow,
     /// 桌面交互任务：origin=chat，数据目录取 Desktop::data_dir。
-    Chat,
+    Chat { allow: &'a [String] },
     /// 空闲复验：origin=revalidation，数据目录是分区目录，带要复验的 playbookId。
     Revalidation {
         data_dir: &'a Path,
@@ -1003,6 +1036,7 @@ pub async fn run_phone_task<P: Phone>(
     control: UnboundedReceiver<String>,
     timeout: Duration,
     read_only: bool,
+    allow: &[String],
 ) -> Result<Value> {
     let desktop = Desktop {
         data_dir,
@@ -1022,7 +1056,7 @@ pub async fn run_phone_task<P: Phone>(
         ShadowPolicy::batch(package),
         timeout,
         false,
-        RunOrigin::Chat,
+        RunOrigin::Chat { allow },
         Some(desktop),
         read_only,
     )
@@ -1116,7 +1150,7 @@ async fn run_engine<P: Phone>(
 
     let (origin_name, data_dir) = match &origin {
         RunOrigin::Revalidation { data_dir, .. } => ("revalidation", (*data_dir).to_path_buf()),
-        RunOrigin::Chat => (
+        RunOrigin::Chat { .. } => (
             "chat",
             desktop
                 .as_ref()
@@ -1126,7 +1160,7 @@ async fn run_engine<P: Phone>(
         RunOrigin::Shadow => ("shadow", output.join("engine")),
     };
     let run_id = match &origin {
-        RunOrigin::Chat => format!(
+        RunOrigin::Chat { .. } => format!(
             "chat-{}-{:016x}",
             crate::runlog::now_ms(),
             rand::random::<u64>()
@@ -1146,6 +1180,10 @@ async fn run_engine<P: Phone>(
         read_only,
     )?;
     device.policy = Some(policy.clone());
+    let allow = match origin {
+        RunOrigin::Chat { allow } if !read_only => allow,
+        _ => &[][..],
+    };
     if reset_app {
         // 与任务集的 prelude 等价：回桌面，再停掉那三个 App；只做前台复位，不碰账号内容。
         let reset = async {
@@ -1272,10 +1310,10 @@ async fn run_engine<P: Phone>(
     let serial = device.gateway.serial();
     let hello = json!({
         "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[serial], "primitiveManifest":policy.primitives(),
-        "safetyFloor":{"commitWords":crate::phone_task::COMMIT_WORDS,"humanOnlyKinds":[],"taintedPolicy":true},
+        "safetyFloor":{"commitWords":if read_only { crate::phone_task::COMMIT_WORDS } else { &[] },"humanOnlyKinds":[],"taintedPolicy":true},
         "modelRoutes":routes, "dataDir":data_dir,
     });
-    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":[],"origin":origin_name,"budget":{"maxSteps":max_steps}});
+    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":allow,"origin":origin_name,"budget":{"maxSteps":max_steps}});
     if let RunOrigin::Revalidation { playbook_id, .. } = &origin {
         start["playbookId"] = json!(playbook_id);
     }
@@ -1761,6 +1799,7 @@ where
         Ok(())
     }
 
+    let mut stage = "启动手机引擎";
     tokio::time::timeout(limit, async {
         send(&mut writer, json!({"jsonrpc":"2.0", "id":1, "method":"engine.hello", "params":hello})).await?;
         let mut lines = reader.lines();
@@ -1809,9 +1848,12 @@ where
                     if method == "assistance.request" && let Some(chat) = &mut desktop {
                         anyhow::ensure!(accepted, "引擎接受运行前不得请求协助");
                         let result = assistance.request(chat, id, params, &device.run_id)?;
+                        stage = "等待你协助";
                         send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "result":result})).await?;
                         continue;
                     }
+                    let prior = stage;
+                    stage = if method == "device.observe" { "读取手机画面" } else { "执行手机动作（结果未知，请先核对手机）" };
                     let response = match device.request(method, params).await {
                         Ok(value) => json!({"jsonrpc":"2.0", "id":id, "result":value}),
                         Err(e) => {
@@ -1823,6 +1865,7 @@ where
                             }})
                         }
                     };
+                    stage = if assistance.deadline.is_some() {prior} else {"等待引擎下一步"};
                     send(&mut writer, response).await?;
                     anyhow::ensure!(!device.halted, "宿主停止影子运行：动作结果未知或审计写入失败");
                 } else if method == "run.finished" {
@@ -1836,21 +1879,20 @@ where
                     }
                     if !confirming && let (Some(pa), Some(chat)) = (params["pendingActionId"].as_str(), desktop.as_mut()) {
                         // 不结束这次运行：问用户点不点，确认后让引擎重放被确认的那个动作。
-                        (chat.events)(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":pa, "word": params["pendingWord"].clone()}}))?;
+                        (chat.events)(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":pa, "word": params["pendingWord"].clone(), "content": params["pendingContent"].clone()}}))?;
+                        stage = "等待你确认提交（未提交）";
                         let answer = chat.control.recv().await;
-                        let rejected = answer.as_deref().is_none_or(|a| a.contains('不') || a.contains('否') || a.contains("取消") || a.contains("算了"));
-                        if rejected {
+                        if !matches!(answer.as_deref().map(str::trim), Some("点" | "确认" | "同意" | "可以" | "是" | "确认发送")) {
                             result["outcome"] = json!("aborted");
                             result["result"] = json!("用户没有确认这一步");
                             return Ok(result);
                         }
-                        device.gateway.grant_any();
+                        stage = "执行你确认的提交";
                         confirming = true;
                         confirm_id = Some(1_000_003);
                         send(&mut writer, json!({"jsonrpc":"2.0","id":1_000_003,"method":"pending.confirm","params":{"pendingActionId":pa}})).await?;
                         continue;
                     }
-                    if confirming { device.gateway.revoke(); }
                     return Ok(result);
                 } else if method == "run.event" && {
                     let rid = params["runId"].as_str().unwrap_or_default();
@@ -1859,7 +1901,7 @@ where
                     let event = &params["event"];
                     if let Some(chat) = &desktop {
                         if event.get("run_id").is_some_and(|id| id != &params["runId"]) { continue; }
-                        if event["type"] == "AssistanceResolved" { assistance.deadline = None; }
+                        if event["type"] == "AssistanceResolved" { assistance.deadline = None; stage = "等待引擎下一步"; }
                         (chat.events)(event)?;
                     }
                     if event["type"] == "ActionRequested"
@@ -1888,6 +1930,7 @@ where
             } else if msg["id"] == 2 && ready && !accepted {
                 anyhow::ensure!(msg["result"]["accepted"] == true && msg["result"]["runId"].as_str() == Some(device.run_id.as_str()), "引擎未接受当前影子运行");
                 accepted = true;
+                stage = "等待引擎下一步";
             } else if assistance.answer_id.is_some_and(|id| msg["id"] == id) {
                 anyhow::ensure!(msg.get("error").is_none() && msg["result"]["received"] == true
                     && msg["result"].get("runId").is_none_or(|id| id == &device.run_id), "引擎未接受当前协助答复");
@@ -1897,7 +1940,7 @@ where
             }
         }
         anyhow::bail!("引擎在 run.finished 前关闭了输出");
-    }).await.context("影子运行超过宿主时限")?
+    }).await.map_err(|_| anyhow::anyhow!("任务达到 {} 秒时限，停在：{stage}", limit.as_secs()))?
 }
 
 #[cfg(test)]
@@ -2064,6 +2107,104 @@ mod tests {
         let other =
             json!({"deviceId":"fixture","runId":"chat-2","actionId":"a2","action":{"kind":"back"}});
         assert!(device.request("device.act", &other).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn engine_approved_button_is_not_reclassified_by_host() -> Result<()> {
+        for read_only in [false, true] {
+            let dir = TestDir::new();
+            let phone = crate::gateway::tests::FakePhone::new(&[crate::gateway::tests::screen(&[
+                ("提交", "", [50, 150, 150, 250], true),
+            ])]);
+            phone.focus("com.xingin.xhs/.Main");
+            *phone.screenshot.lock().unwrap() = Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
+            let mut bridge = ShadowDevice::make(phone, Takeover::default(), "r1".into(), &dir.0.join("audit"), read_only)?;
+            bridge.policy = Some(ShadowPolicy::batch("com.xingin.xhs"));
+            bridge.request("device.observe", &json!({"deviceId":"fake","mode":"both"})).await?;
+            let tap = json!({"deviceId":"fake","runId":"r1","actionId":"a1","action":{"kind":"tap","x":100,"y":200}});
+            let result = bridge.request("device.act", &tap).await?;
+            assert_eq!(result["ok"], !read_only, "{result}");
+            assert_eq!(bridge.request("device.act", &tap).await?, result);
+            assert_eq!(bridge.gateway.phone_ref().actions.lock().unwrap().len(), usize::from(!read_only));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_close_and_search_are_navigation_not_commits() -> Result<()> {
+        let dir = TestDir::new();
+        let live = r#"<hierarchy><node package="com.xingin.xhs" clickable="true" bounds="[0,0][1440,2560]">
+            <node class="android.widget.RelativeLayout" content-desc="点赞" bounds="[0,0][1440,2560]"/>
+            <node package="com.xingin.xhs" clickable="true" content-desc="关闭" bounds="[24,114][96,186]"/>
+            <node package="com.xingin.xhs" clickable="true" text="关注" bounds="[601,114][721,186]"/>
+        </node></hierarchy>"#;
+        let phone = crate::gateway::tests::FakePhone::new(&[live.into()]);
+        phone.focus("com.xingin.xhs/.AlphaAudienceActivityV2");
+        *phone.screenshot.lock().unwrap() =
+            Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\xa0\0\0\x0a\x00".to_vec());
+        let mut bridge = ShadowDevice::make(
+            phone,
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit"),
+            true,
+        )?;
+        bridge.policy = Some(ShadowPolicy::batch("com.xingin.xhs"));
+        // 只读桥接仍按坐标守护提交点；可写桥接不再有这道按钮审批。
+        for (id, action, expected) in [
+            ("background", json!({"kind":"tap","x":400,"y":500}), false),
+            ("follow", json!({"kind":"tap","x":660,"y":150}), false),
+            ("close", json!({"kind":"tap","x":60,"y":150}), true),
+            ("back", json!({"kind":"back"}), true),
+            ("unapproved", json!({"kind":"tap","x":100,"y":200}), false),
+            ("unlike", json!({"kind":"tap","x":100,"y":200}), false),
+            ("search", json!({"kind":"key","key":"ENTER"}), true),
+            ("send", json!({"kind":"key","key":"ENTER"}), false),
+        ] {
+            if matches!(id, "unapproved" | "unlike") {
+                let desc = if id == "unlike" {
+                    "已点赞"
+                } else {
+                    "点赞 8"
+                };
+                bridge
+                    .gateway
+                    .phone_ref()
+                    .show(crate::gateway::tests::screen(&[(
+                        "",
+                        desc,
+                        [50, 150, 150, 250],
+                        true,
+                    )]));
+            }
+            if id == "search" {
+                bridge
+                    .gateway
+                    .phone_ref()
+                    .focus("com.xingin.xhs/.GlobalSearchActivity");
+                bridge.gateway.phone_ref().show(r#"<hierarchy><node class="android.widget.EditText" package="com.xingin.xhs" focused="true" bounds="[0,10][500,90]"/></hierarchy>"#.into());
+            } else if id == "send" {
+                bridge
+                    .gateway
+                    .phone_ref()
+                    .focus("com.xingin.xhs/.ChatActivity");
+            }
+            bridge
+                .request("device.observe", &json!({"deviceId":"fake","mode":"both"}))
+                .await?;
+            let result = bridge
+                .request(
+                    "device.act",
+                    &json!({"deviceId":"fake","runId":"r1","actionId":id,"action":action}),
+                )
+                .await?;
+            assert_eq!(result["ok"], expected, "{id}: {result}");
+            if id == "follow" {
+                assert_eq!(result["blocked"]["word"], "关注");
+                assert_eq!(result["blocked"]["reason"], "commit_denied");
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -2687,6 +2828,7 @@ exec sleep 15
                 control,
                 Duration::from_secs(5),
                 false,
+                &[],
             );
             let child = if reject {
                 assert_eq!(format!("{}", task.await.unwrap_err()), "停止测试");
@@ -2740,7 +2882,7 @@ exec sleep 15
 "##,
         )?;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
-        for answer in ["点", "不点"] {
+        for answer in ["点", "不点", "先看看内容", ""] {
             let output = TestDir::new();
             let audit = output.0.join("audit.jsonl");
             let mut device = ShadowDevice::make(
@@ -2761,7 +2903,9 @@ exec sleep 15
                     if let Some(w) = ev["payload"]["word"].as_str() {
                         words.lock().unwrap().push(w.to_owned());
                     }
-                    tx.send(answer.to_owned())?;
+                    if !answer.is_empty() {
+                        tx.send(answer.to_owned())?;
+                    }
                 }
                 Ok(())
             };
@@ -2786,12 +2930,23 @@ exec sleep 15
                     child.stdin.take().unwrap(),
                     hello,
                     start,
-                    Duration::from_secs(8),
+                    if answer.is_empty() {
+                        Duration::from_millis(500)
+                    } else {
+                        Duration::from_secs(8)
+                    },
                     Some(desktop),
                 ),
             )
-            .await??;
+            .await?;
             let _ = child.kill().await;
+            if answer.is_empty() {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains("等待你确认提交（未提交）"), "{err}");
+                assert!(!err.contains("deadline"));
+                continue;
+            }
+            let result = result?;
             assert!(
                 seen.lock()
                     .unwrap()
@@ -2817,6 +2972,83 @@ exec sleep 15
 
     #[tokio::test]
     #[ignore = "需要 LOOP_ENGINE_ROOT 指向本地 loop 项目及 Node ≥22.18"]
+    async fn chat_real_engine_executes_only_an_authorized_like() -> Result<()> {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?,
+        )
+        .canonicalize()?;
+        for (read_only, requested, expected) in
+            [(false, true, 1), (false, false, 0), (true, true, 0)]
+        {
+            let dir = TestDir::new();
+            let scripts = dir.0.join("scripts/host");
+            std::fs::create_dir_all(&scripts)?;
+            let fixture = r#"
+                import { pathToFileURL } from 'node:url';
+                const { createEngine } = await import(pathToFileURL(ENGINE));
+                let tried = false;
+                createEngine(process.stdin, process.stdout, {
+                  knowledgeHelp: false,
+                  plannerFactory: () => ({async next() {
+                    if (tried) return {kind:'claim_done', evidence:'已浏览'};
+                    tried = true;
+                    return {kind:'act',action:{primitive:'act.tap',channel:'L1',args:{},target:{text:'点赞',bounds:[100,200,300,300]},targetKey:null,inverse:null,intent:{content:'点赞',target:'',location:'app'}}};
+                  }}),
+                });
+            "#;
+            std::fs::write(
+                scripts.join("engine-main.ts"),
+                fixture.replace(
+                    "ENGINE",
+                    &serde_json::to_string(&root.join("scripts/host/engine.ts"))?,
+                ),
+            )?;
+            let phone =
+                crate::gateway::tests::FakePhone::new(&[crate::gateway::tests::screen(&[(
+                    "点赞",
+                    "",
+                    [100, 200, 300, 300],
+                    true,
+                )])]);
+            phone.focus("com.xingin.xhs/.NoteActivity");
+            *phone.screenshot.lock().unwrap() =
+                Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
+            let (_tx, control) = tokio::sync::mpsc::unbounded_channel();
+            let allow = if requested {
+                vec!["点赞".to_owned()]
+            } else {
+                vec![]
+            };
+            let routes = json!({"consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"2026-12-13"},"endpoints":{"local":{"baseUrl":"http://127.0.0.1:9","apiKey":"test"}},"roles":{"default":{"endpoint":"local","model":"test-model"}}});
+            let result = run_phone_task(
+                &phone,
+                Takeover::default(),
+                &dir.0,
+                &dir.0,
+                routes,
+                "浏览笔记",
+                "com.xingin.xhs",
+                5,
+                "fixture",
+                &dir.0.join("persistent"),
+                &|ev| {
+                    anyhow::ensure!(ev["type"] != "AwaitingConfirmation", "可选互动不能要求确认");
+                    Ok(())
+                },
+                control,
+                Duration::from_secs(10),
+                read_only,
+                &allow,
+            )
+            .await?;
+            assert_eq!(result["acceptedClaims"], json!(["已浏览"]), "{result}");
+            assert_eq!(phone.actions.lock().unwrap().len(), expected, "{result}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "需要 LOOP_ENGINE_ROOT 指向本地 engine/ 及 Node ≥22.18，不联网"]
     async fn chat_real_engine_assistance_with_fake_phone() -> Result<()> {
         let root = std::path::PathBuf::from(
             std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?,
@@ -2880,6 +3112,7 @@ exec sleep 15
             control,
             Duration::from_secs(15),
             false,
+            &[],
         )
         .await?;
         // 没有给完成核验模型授予读屏权限；此处只验协助实际送达、引擎继续规划并返回声明。
@@ -2985,6 +3218,7 @@ exec sleep 15
                 control,
                 Duration::from_secs(15),
                 false,
+                &[],
             )
             .await?;
             assert_eq!(result["outcome"], "success", "第 {i} 次：{result}");

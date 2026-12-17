@@ -164,23 +164,31 @@ impl<P: Phone> Gateway<P> {
         *self.token.lock().unwrap() = None;
     }
 
-    /// 用户刚在卡片上确认过：允许下一次提交一次（引擎只会重放被确认的那一个动作）。
-    pub fn grant_any(&self) {
-        *self.token.lock().unwrap() = Some("*".into());
-    }
-
     /// Which declared submit button (if any) a tap at (x, y) would press, per the latest tree.
-    fn commit_hit(&self, x: i32, y: i32) -> Option<(String, Selector)> {
-        let guard = self.last_tree.lock().unwrap();
-        let tree = guard.as_ref()?;
+    pub(crate) fn commit_hit(&self, tree: &UiTree, x: i32, y: i32) -> Option<(String, Selector)> {
         let under: Vec<usize> = nodes_at(tree, x, y).iter().map(|n| n.idx).collect();
+        // 直播间的「点赞」可能是整屏背景。独立的关闭、搜索、关注等控件不属于这个热区。
+        // 没有独立控件的背景仍受保护；其他提交按钮也仍按实际标签和可点击父级核对。
+        let screen = tree.root_bounds();
+        let separate_control = under.iter().any(|&i| {
+            let n = &tree.nodes[i];
+            n.clickable && n.enabled && n.has_label() && n.bounds.height() < screen.height() / 2
+        });
         self.commit_buttons
             .iter()
-            .find(|(kind, sel)| {
+            .filter(|(kind, sel)| {
                 // 标签本身可能不可点击；与按编号选择控件时使用相同的点击区域。
                 let hit = sel.find_all(tree).iter().any(|n| {
-                    under.contains(&n.idx)
-                        || tap_target(tree, n.idx).is_some_and(|target| under.contains(&target.idx))
+                    let covered_like = |b: &loop_device::uitree::Rect| {
+                        matches!(kind.as_str(), "like" | "点赞" | "赞")
+                            && separate_control
+                            && b.width() >= screen.width() * 9 / 10
+                            && b.height() >= screen.height() * 9 / 10
+                    };
+                    (under.contains(&n.idx) && !covered_like(&n.bounds))
+                        || tap_target(tree, n.idx).is_some_and(|target| {
+                            under.contains(&target.idx) && !covered_like(&target.bounds)
+                        })
                 });
                 // 「评论 12」是打开评论区的按钮，不是提交；真正提交评论时输入框在焦点里（提交键通常是「发送」）。
                 hit && !(kind == "评论"
@@ -189,10 +197,31 @@ impl<P: Phone> Gateway<P> {
                         .iter()
                         .any(|n| n.focused && n.class.ends_with("EditText")))
             })
+            // 严格操作优先，点赞权限不能覆盖同一位置的发送、关注或反向操作。
+            .min_by_key(|(kind, _)| matches!(kind.as_str(), "like" | "点赞" | "赞"))
             .cloned()
     }
 
     pub async fn act(&self, action: &Action) -> Result<ActResult, GateError> {
+        self.act_checked(action, false).await
+    }
+
+    // 只由宿主核对前后两帧的搜索页和聚焦输入框后调用，不借用提交令牌。
+    pub(crate) async fn search_enter(&self) -> Result<ActResult, GateError> {
+        self.act_checked(
+            &Action::Key {
+                code: KEYCODE_ENTER,
+            },
+            true,
+        )
+        .await
+    }
+
+    async fn act_checked(
+        &self,
+        action: &Action,
+        search_enter: bool,
+    ) -> Result<ActResult, GateError> {
         self.check_open()?;
         let guarded: Option<(String, String)> = match action {
             Action::Tap { x, y } | Action::LongPress { x, y, .. } => {
@@ -218,9 +247,16 @@ impl<P: Phone> Gateway<P> {
                         )));
                     }
                 }
-                self.commit_hit(*x, *y).map(|(k, s)| (k, s.describe()))
+                self.last_tree
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|tree| self.commit_hit(tree, *x, *y))
+                    .map(|(k, s)| (k, s.describe()))
             }
-            Action::Key { code } if (*code == KEYCODE_ENTER || *code == KEYCODE_NUMPAD_ENTER) => {
+            Action::Key { code }
+                if !search_enter && (*code == KEYCODE_ENTER || *code == KEYCODE_NUMPAD_ENTER) =>
+            {
                 self.commit_buttons
                     .first()
                     .map(|(k, _)| (k.clone(), "<enter key>".into()))
@@ -229,7 +265,7 @@ impl<P: Phone> Gateway<P> {
         };
         if let Some((kind, button)) = guarded {
             let mut token = self.token.lock().unwrap();
-            let allowed = token.as_deref() == Some(kind.as_str()) || token.as_deref() == Some("*");
+            let allowed = token.as_deref() == Some(kind.as_str());
             if self.read_only || !allowed {
                 log::warn!("gateway refused {kind} submit on {}", self.phone.serial());
                 return Err(GateError::CommitDenied { kind, button });
@@ -523,8 +559,7 @@ pub(crate) mod tests {
         let s = screen(&[("发送", "", [900, 1800, 1060, 1900], true)]);
         let g = gateway(&[s.clone(), s.clone(), s]);
         g.observe(ObserveMode::Tree).await.unwrap();
-        // 用户刚在卡片上确认过：下一次提交放行一次，之后立刻恢复拦截。
-        g.grant_any();
+        g.grant("reply");
         g.act(&Action::Tap { x: 980, y: 1850 }).await.unwrap();
         g.observe(ObserveMode::Tree).await.unwrap();
         assert!(matches!(
