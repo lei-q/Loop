@@ -22,3 +22,9 @@ _Avoid_: 推送、更新包
 
 **数据外流**：
 离开端侧的全部数据，包括发给用户所选模型服务商的画面与发给维护方的回流数据。
+
+**上报包**：
+`telemetry.ts` 的 `TelemetryPackage`：一次进化周期的脱敏外发包——聚合统计、失败簇与去标识后的用例事件（截图/控件树引用剥掉，账号 ID 哈希、设备序列号置空），包 ID 只用哈希。
+
+**outbox**：
+`FileOutboxReporter`：未开启外发返回 `disabled`；开启后先写 `pending/`，有上传适配器才上传，成功移到 `sent/`，被拒移到 `quarantine/`，失败保留 pending 并记重试次数与错误。宿主接缝为 `feedback.evolution` 请求，宿主只把包写入引擎私有 `outbox/pending/`，不写 SQLite、不发网络。

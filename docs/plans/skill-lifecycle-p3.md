@@ -26,3 +26,13 @@
 - 技能在执行路径上的实际调用与 `recordOutcome` 回写还没接（引擎当前的运行循环仍走 playbook 回放；技能库先供固化与维护用）。
 - 「被定时任务引用的技能不动」：Loop 的定时任务是 Rust 侧调度，引擎的 curator 看不到引用关系，暂未保护。
 - 记忆与技能尚未在规划提示词里统一呈现（技能说明层的召回注入留待技能进入执行路径时补）。
+
+## 端侧补齐（2026-12-17）
+
+- **技能接入执行路径**：`engine/src/execution/skill-planner.ts` 的 `SkillPlanner` 把技能声明式步骤接到运行循环（按文字/描述定位当前屏幕元素，带 `via_skill` 写入 `ActionRequested`，走完交给模型判断完成；定位不到/执行失败/被守卫拦下则交给内层）。`engine/scripts/host/engine.ts` 在 `buildPlanner` 里按任务模板（`skills/content.ts` 的 `skillTemplate` 读 notes 的「任务模板：」行）优先选用固化技能；`PlannedAction` 增加可选 `via_skill`，`loop.ts` 写入轨迹。
+- **recordOutcome 回写**：`engine/src/skills/outcome.ts` 的 `recordSkillOutcomes` 在运行结束时按 `ActionRequested.via_skill` 去重记一次成败（成功让 candidate/stale 回 active，中止不算）；宿主 `learnFromRun` 调用。
+- **固化触发**：`recordReuse` 成功且流程仍为 trusted 时调用 `fixatePlaybook`，把可信流程固化为技能候选。
+- **说明层进规划提示词**：`engine/src/skills/recall.ts` 的 `buildSkillBlock` 按当前 app 召回 active/candidate 技能说明（不含步骤），经 `ModelPlanner` 的 `skills` 选项注入提示词；`ModelCalled.input_summary` 标出可用技能条数；影子与复验不注入。
+- **curator LLM 合并 pass**：`engine/src/skills/merge.ts` 的 `reviewSkillMerges` 只读出「重复合并 / 描述重写」建议（只处理 agent/curator 且非置顶技能，过滤不存在的 id，不修改技能库）；`skills.curator` RPC 可选 `merge` 参数（默认关闭）。
+
+测试：`execution/skill-planner.test.ts`、`skills/recall.test.ts`、`skills/outcome.test.ts`、`models/planner-skills.test.ts`、`skills/merge.test.ts`、`scripts/host/engine.test.ts` 新增技能执行集成用例。

@@ -644,6 +644,84 @@ describe("失败归因接入进化", () => {
     assert.deepEqual(rep!.negatives?.map((x) => [x.label, x.why]), [["美食", "attributed_gap"]]);
     assert.equal(ProcessedLedger.open(join(root, "evolution", "processed.json")).get("a2")?.attribution?.primary, "app_gap");
   });
+
+  test("规则能确定环境因素：没有模型 reviewer 也能完成归因并进入处理账本", async () => {
+    class ImeBroken extends Phone {
+      override async execute(primitive: string, args: Record<string, unknown>, target: TargetElement | null) {
+        if (primitive === "act.input") return { ok: false, error: "当前输入法不是 ADBKeyBoard", gate: { id: "input_method", what: "w", why: "w", completionCondition: "c" } };
+        return super.execute(primitive, args, target);
+      }
+    }
+    const stuck: Planner = {
+      async next(v) {
+        if (v.subgoal.id === "open") return { kind: "act", action: { primitive: "act.launch", channel: "L0", args: { package: APP }, target: null, targetKey: null, inverse: null } };
+        if (!v.lastExecution) return { kind: "act", action: { primitive: "act.input", channel: "L0", args: { text: "x" }, target: null, targetKey: null, inverse: null } };
+        return { kind: "give_up", reason: "输入法坏了" };
+      },
+    };
+    const r = await learnRun("e1", ACC_A, stuck, ["open", "find"], new ImeBroken());
+    assert.equal(r.outcome, "fail");
+    const [rep] = await abstractAll({
+      trajectoryRoot: traj(),
+      store: KnowledgeStore.open(kdir()),
+      ledger: ProcessedLedger.open(join(root, "evolution", "processed.json")),
+      now: clock,
+      review: PASS,
+    });
+    assert.equal(rep!.attribution?.primary, "environment");
+    assert.ok(!rep!.attributionPending);
+    assert.equal(ProcessedLedger.open(join(root, "evolution", "processed.json")).has("e1"), true);
+  });
+
+  test("规则判不了、模型复核不可用：归因待研究，不写入处理账本；下次有可用复核时再研究同一运行", async () => {
+    let n = 0;
+    const lost: Planner = {
+      async next(v) {
+        if (v.subgoal.id === "open") return learner.next(v);
+        n++;
+        if (n === 1 && v.observation.fingerprint === "fp-home") return { kind: "act", action: tap("美食") };
+        return { kind: "give_up", reason: "找不到奶茶店入口" };
+      },
+    };
+    const r = await learnRun("b1", ACC_A, lost, ["open", "find"]);
+    assert.equal(r.outcome, "fail");
+    const ledgerFile = join(root, "evolution", "processed.json");
+    const pending = await abstractAll({
+      trajectoryRoot: traj(),
+      store: KnowledgeStore.open(kdir()),
+      ledger: ProcessedLedger.open(ledgerFile),
+      now: clock,
+      review: PASS,
+      failureReviewer: { review: async () => ({ unavailable: "超时" }) },
+    });
+    assert.equal(pending[0]!.attributionPending, true);
+    assert.equal(pending[0]!.attributionReason, "超时");
+    assert.equal(ProcessedLedger.open(ledgerFile).has("b1"), false, "待研究不记成已处理");
+
+    // 没配置复核也一样待研究
+    const noReviewer = await abstractAll({
+      trajectoryRoot: traj(),
+      store: KnowledgeStore.open(kdir()),
+      ledger: ProcessedLedger.open(ledgerFile),
+      now: clock,
+      review: PASS,
+    });
+    assert.equal(noReviewer[0]!.attributionPending, true);
+    assert.equal(ProcessedLedger.open(ledgerFile).has("b1"), false);
+
+    const again = await abstractAll({
+      trajectoryRoot: traj(),
+      store: KnowledgeStore.open(kdir()),
+      ledger: ProcessedLedger.open(ledgerFile),
+      now: clock,
+      review: PASS,
+      failureReviewer: { review: async () => ({ primary: "app_gap", secondary: null, rootSeq: 1, reason: "找不到入口" }) },
+    });
+    assert.equal(again.length, 1, "待研究的运行下次还要再研究");
+    assert.equal(again[0]!.attribution?.primary, "app_gap");
+    assert.ok(!again[0]!.attributionPending);
+    assert.equal(ProcessedLedger.open(ledgerFile).has("b1"), true);
+  });
 });
 
 

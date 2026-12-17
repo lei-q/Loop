@@ -16,19 +16,28 @@ import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
 import { criteriaFor } from "../../src/execution/completion-criteria.ts";
 import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
+import { SkillPlanner } from "../../src/execution/skill-planner.ts";
 import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
 import { checkAcceptance } from "../../src/evolution/abstraction.ts";
 import { abstractAll, ProcessedLedger } from "../../src/evolution/evolver.ts";
+import { fixatePlaybook } from "../../src/evolution/fixate.ts";
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
 import { ProposalQueue } from "../../src/evolution/proposals.ts";
+import { runEvolutionCycle } from "../../src/evolution/cycle.ts";
+import { clusterContext, clusterFailedRuns } from "../../src/evolution/research/clusters.ts";
 import { researchRun, unprocessedFailedRuns, type ResearchResult } from "../../src/evolution/research/research.ts";
+import type { TelemetryPackage, TrajectoryReporter } from "../../src/feedback/telemetry.ts";
 import { HistoryIndex } from "../../src/memory/history.ts";
 import { buildMemoryBlock } from "../../src/memory/recall.ts";
 import { reflectOnRun } from "../../src/memory/reflect.ts";
 import { MemoryStore } from "../../src/memory/store.ts";
 import { runCurator } from "../../src/skills/curator.ts";
+import { reviewSkillMerges } from "../../src/skills/merge.ts";
+import { skillTemplate, type SkillContent } from "../../src/skills/content.ts";
 import { SkillManager } from "../../src/skills/manager.ts";
+import { recordSkillOutcomes } from "../../src/skills/outcome.ts";
+import { buildSkillBlock } from "../../src/skills/recall.ts";
 import { submissionTask } from "../../src/execution/submission.ts";
 import { Perception } from "../../src/device/perception.ts";
 import { PrimitiveManifest, type RuleBook } from "../../src/governance/aggregates.ts";
@@ -38,10 +47,11 @@ import type { SignedConstitutionOptions } from "../../src/governance/constitutio
 import { loadRuleBook } from "../../src/governance/leak.ts";
 import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
-import { fillTemplate, templateOf } from "../../src/knowledge/playbook.ts";
+import { fillTemplate, playbookState, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
 import { piClient } from "../../src/models/pi-client.ts";
 import { ModelJudge } from "../../src/models/judge.ts";
+import { ModelFailureReviewer } from "../../src/models/failure-reviewer.ts";
 import { ModelPlanner } from "../../src/models/planner.ts";
 import { ModelRouter } from "../../src/models/router.ts";
 import { assertMessage } from "../../src/shared/protocol.ts";
@@ -137,6 +147,8 @@ export interface EngineHooks {
    * 默认 true，与内核既有行为一致。
    */
   knowledgeHelp?: boolean;
+  /** 周期上报包的接收端（宿主接缝 / 测试 fake）；不提供时由引擎向宿主发 feedback.evolution 请求。 */
+  trajectoryReporter?: TrajectoryReporter;
 }
 
 interface ActiveRun {
@@ -279,14 +291,26 @@ export class Engine {
       return reply;
     });
 
-    // 空闲调度来让引擎整理技能库（P3）：dryRun 只算计划不落盘；间隔与状态由引擎侧的 curator 管
-    this.endpoint.on("skills.curator", (raw) => {
+    // 空闲调度来让引擎整理技能库（P3）：dryRun 只算计划不落盘；间隔与状态由引擎侧的 curator 管。
+    // merge=true 时顺带跑一次 LLM 合并建议 pass（只出报告，不改技能库）。
+    this.endpoint.on("skills.curator", async (raw) => {
       assertMessage("skills.curator", raw);
       if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
-      const { dryRun } = raw as { dryRun: boolean };
+      const { dryRun, merge } = raw as { dryRun: boolean; merge?: boolean };
       const root = join(this.hello.dataDir, "skills");
       const manager = SkillManager.open(root);
-      const report = runCurator(manager, root, { now: Date.now(), dryRun });
+      const now = Date.now();
+      const report: Record<string, unknown> = { ...runCurator(manager, root, { now, dryRun }) };
+      if (merge === true) {
+        const models = this.models;
+        const role = models?.roles.learning ?? models?.roles.evolution;
+        if (models && role) {
+          const router = new ModelRouter({ ...models, roles: { ...models.roles, learning: role } }, piClient);
+          report["merge"] = await reviewSkillMerges(manager, { model: router, now });
+        } else {
+          report["merge"] = { at: now, dryRun: true, ran: false, cost: 0, suggestions: [], error: "没有配置 learning 或 evolution 模型角色" };
+        }
+      }
       const reply = { report };
       assertMessage("skills.curator.reply", reply);
       return reply;
@@ -323,10 +347,12 @@ export class Engine {
       const ledgerFile = join(dir, "research-processed.json");
       const ledger = ProcessedLedger.open(ledgerFile);
       const max = Math.max(0, Math.min(Math.floor(limit), 10));
-      const candidates = unprocessedFailedRuns(root, ledger, max);
+      const allCandidates = unprocessedFailedRuns(root, ledger, 100);
+      const clusters = clusterFailedRuns(allCandidates).slice(0, 20);
+      const candidates = allCandidates.slice(0, max);
       const results: Array<Record<string, unknown>> = [];
       for (const c of candidates) {
-        const r = await this.researchFailure(c.runId, c.events, dryRun);
+        const r = await this.researchFailure(c.runId, c.events, dryRun, clusterContext(clusters, c.runId));
         if (!r) continue;
         results.push({
           runId: c.runId,
@@ -336,6 +362,8 @@ export class Engine {
           ...(r.skillPatch ? { skillPatch: r.skillPatch } : {}),
           ...(r.proposalId ? { proposalId: r.proposalId } : {}),
           ...(r.error ? { error: r.error } : {}),
+          ...(r.model ? { model: r.model } : {}),
+          cost: r.cost,
         });
       }
       const remaining = unprocessedFailedRuns(root, ledger, 100).length;
@@ -343,7 +371,73 @@ export class Engine {
         const prev = readResearchState(stateFile);
         writeResearchState(stateFile, { lastRunAt: now, runCount: prev.runCount + 1 });
       }
-      return reply({ at: now, ran: !dryRun, dryRun, processed: results.filter((x) => x["ok"]).length, failed: results.filter((x) => !x["ok"]).length, remaining, results });
+      const cost = results.reduce((n, r) => n + (typeof r["cost"] === "number" ? r["cost"] : 0), 0);
+      return reply({ at: now, ran: !dryRun, dryRun, processed: results.filter((x) => x["ok"]).length, failed: results.filter((x) => !x["ok"]).length, remaining, cost, clusters, results });
+    });
+
+    // 空闲调度来让引擎跑一次进化周期（12-15 计划 Task 5/7）：摘要快照、失败簇、提案、脱敏上报包。
+    // 上报包交给宿主接缝（feedback.evolution）或注入的 fake reporter，引擎里不发网络请求。
+    // 默认 24 小时间隔、首次只记时钟（dryRun 不受门控）；force 跳过间隔门控。
+    this.endpoint.on("evolution.cycle", async (raw) => {
+      assertMessage("evolution.cycle", raw);
+      if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
+      const { dryRun, rebuild, maxRuns, force } = raw as { dryRun: boolean; rebuild?: boolean; maxRuns?: number; force?: boolean };
+      const dataDir = this.hello.dataDir;
+      const now = Date.now();
+      const stateFile = join(dataDir, "evolution", "cycle-state.json");
+      if (!dryRun && force !== true) {
+        const state = readResearchState(stateFile);
+        if (state.lastRunAt === null) {
+          writeResearchState(stateFile, { lastRunAt: now, runCount: state.runCount });
+          const out = { report: { cycleId: `cyc-first-${now}`, startedAt: new Date(now).toISOString(), finishedAt: new Date(now).toISOString(), processed: 0, awaitingReview: 0, awaitingAttribution: 0, admitted: 0, failureClusters: 0, proposalsCreated: 0, reportQueued: false, warnings: [], ran: false, reason: "first_seen" } };
+          assertMessage("evolution.cycle.reply", out);
+          return out;
+        }
+        if (now - state.lastRunAt < RESEARCH_INTERVAL_MS) {
+          const out = { report: { cycleId: `cyc-skip-${now}`, startedAt: new Date(now).toISOString(), finishedAt: new Date(now).toISOString(), processed: 0, awaitingReview: 0, awaitingAttribution: 0, admitted: 0, failureClusters: 0, proposalsCreated: 0, reportQueued: false, warnings: [], ran: false, reason: "not_due" } };
+          assertMessage("evolution.cycle.reply", out);
+          return out;
+        }
+      }
+      const root = join(dataDir, "trajectory");
+      const models = this.models;
+      let review: import("../../src/evolution/abstraction.ts").ModelReview | undefined;
+      let failureReviewer: import("../../src/evolution/attribution.ts").FailureReviewer | undefined;
+      const judgeRole = models?.roles.judging ?? models?.roles.execution_decision ?? models?.roles.default;
+      if (models && judgeRole) {
+        const router = new ModelRouter({ ...models, roles: { ...models.roles, judging: judgeRole } }, piClient);
+        try {
+          const judge = new ModelJudge(router, { allowTreeOnly: true });
+          review = { review: (runId, events, blobs) => judge.review(runId, events, blobs) };
+        } catch {
+          // 裁判模型看不到截图也不允许共享界面文字：本轮不做模型复核，成功运行留待复核。
+        }
+        const blobsFor = (runId: string) => (ref: import("../../src/trajectory/events.ts").BlobRef) => {
+          const scope = findRun(root, runId)?.scope;
+          return scope ? readBlob(root, scope, ref) : null;
+        };
+        failureReviewer = new ModelFailureReviewer(router, blobsFor);
+      }
+      const reporter = this.hooks.trajectoryReporter ?? new RpcTrajectoryReporter(this.endpoint);
+      const { report } = await runEvolutionCycle({
+        trajectoryRoot: root,
+        knowledgeDir: join(dataDir, "knowledge"),
+        stateDir: join(dataDir, "evolution"),
+        now,
+        ...(review ? { review } : {}),
+        ...(failureReviewer ? { failureReviewer } : {}),
+        reporter,
+        dryRun,
+        ...(rebuild === true ? { rebuild: true } : {}),
+        ...(maxRuns !== undefined ? { maxRuns } : {}),
+      });
+      if (!dryRun) {
+        const prev = readResearchState(stateFile);
+        writeResearchState(stateFile, { lastRunAt: now, runCount: prev.runCount + 1 });
+      }
+      const out = { report: { ...report, ran: !dryRun } };
+      assertMessage("evolution.cycle.reply", out);
+      return out;
     });
 
     // 宿主回答了协助请求：交给当前运行的通道；不是这次的运行就给个明白的回执
@@ -360,7 +454,8 @@ export class Engine {
     const prep = this.prepare(req.runId, req.deviceId);
     const { task, hit } = this.buildTask(req, prep.knowledge);
     const recall = this.recallFor(req, hit);
-    const planner = this.buildPlanner(task, prep.knowledge, req, hit, recall);
+    const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(hit?.playbook.app ?? null);
+    const planner = this.buildPlanner(task, prep.knowledge, req, hit, recall, skills);
 
     const deps = this.loopDeps(prep, planner, req, signal);
     let review: Awaited<ReturnType<ModelJudge["review"]>> | undefined;
@@ -501,6 +596,12 @@ export class Engine {
       const memory = MemoryStore.open(dir);
       const history = HistoryIndex.open(dir);
       const events = readRun(prep.root, req.scope, req.runId).events;
+      // 技能使用结果回写（P3）：轨迹里 via_skill 标出的技能记一次成败；中止不算在技能头上。
+      try {
+        recordSkillOutcomes(SkillManager.open(join(this.hello.dataDir, "skills")), events, result.outcome, Date.now());
+      } catch {
+        // 技能统计失败不影响运行终态。
+      }
       const app = appOf(events) ?? "";
       const summary = result.claims.map((c) => c.evidence).join("；") || result.reason || result.outcome;
       history.add({ runId: req.runId, at: Date.now(), app, taskText: req.taskText, outcome: result.outcome, summary });
@@ -518,7 +619,7 @@ export class Engine {
   }
 
   /** 研究一次失败运行（P4）：调用研究 worker，补丁/提案落盘；按 runId 记台账保证只研究一次。 */
-  private async researchFailure(runId: string, events: readonly AnyTrajectoryEvent[], dryRun = false): Promise<ResearchResult | null> {
+  private async researchFailure(runId: string, events: readonly AnyTrajectoryEvent[], dryRun = false, clusterNote: string | null = null): Promise<ResearchResult | null> {
     if (!this.hello) return null;
     const models = this.models;
     const role = models?.roles.evolution ?? models?.roles.learning;
@@ -536,22 +637,54 @@ export class Engine {
       runId,
       skills,
       proposals: { queue: ProposalQueue.open(proposalFile), file: proposalFile },
+      ...(clusterNote ? { digest: { background: clusterNote } } : {}),
       ...(dryRun ? { dryRun: true } : {}),
     });
     if (r.ok && !dryRun) ledger.add(runId, true, Date.now());
     return r;
   }
 
+  /** 技能说明层召回（P3）：按当前 app 取可用技能的说明，进规划提示词；影子与复验不注入。 */
+  private skillsFor(app: string | null): { block: string; count: number } | null {
+    if (!this.hello) return null;
+    try {
+      const manager = SkillManager.open(join(this.hello.dataDir, "skills"));
+      const r = buildSkillBlock(manager, { app });
+      return r.block ? r : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 按任务模板找一条可用的固化技能（生效优先于候选）。 */
+  private skillForTask(template: string): { id: string; version: string; content: SkillContent } | null {
+    if (!this.hello || !template) return null;
+    try {
+      const manager = SkillManager.open(join(this.hello.dataDir, "skills"));
+      const hit = manager
+        .list()
+        .filter((s) => (s.usage.state === "active" || s.usage.state === "candidate") && s.content.steps.length > 0)
+        .sort((a, b) => (a.usage.state === "active" ? 0 : 1) - (b.usage.state === "active" ? 0 : 1))
+        .find((s) => skillTemplate(s.content) === template);
+      return hit ? { id: hit.id, version: hit.version, content: hit.content } : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** 规划方按需构造：注入了就用注入的；playbook 走不通退给模型，没有模型路由就明确报错。 */
-  private buildPlanner(task: TaskSpec, knowledge: KnowledgeStore, req: RunStartRequest, hit: PlaybookHit, memory: { block: string; count: number } | null = null): Planner {
+  private buildPlanner(task: TaskSpec, knowledge: KnowledgeStore, req: RunStartRequest, hit: PlaybookHit, memory: { block: string; count: number } | null = null, skills: { block: string; count: number } | null = null): Planner {
     const custom = this.hooks.plannerFactory?.({ task, knowledge, deviceId: req.deviceId }) ?? null;
-    const model = !custom && this.models ? new ModelPlanner({ router: new ModelRouter(this.models, piClient), ...(memory ? { memory } : {}) }) : null;
+    const model = !custom && this.models ? new ModelPlanner({ router: new ModelRouter(this.models, piClient), ...(memory ? { memory } : {}), ...(skills ? { skills } : {}) }) : null;
     const inner: Planner = model ?? {
       async next() {
         return { kind: "give_up", reason: "没有模型路由，playbook 走不通时无法继续" };
       },
     };
-    const { params } = templateOf(req.taskText);
+    const { params, template } = templateOf(req.taskText);
+    // 技能优先于 playbook 回放：可信流程固化出的技能走同一条执行路径，使用结果回写到技能统计。
+    const skill = !custom ? this.skillForTask(template) : null;
+    if (skill) return new SkillPlanner({ skill, inner, applies: (id) => id.startsWith("task") });
     const follower =
       !custom && hit ? new PlaybookPlanner({
           playbook: hit.playbook,
@@ -767,6 +900,17 @@ export class Engine {
         feedback = { recorded: false, playbookId, reason: "核验不可用，不计入流程成败" };
       } else {
         feedback = recordReuseOutcome({ store: prep.knowledge, events, runId, now: Date.now() });
+        // 流程保持可信且回写成功：固化成技能候选（P3），让技能库有消费者。
+        if (feedback.recorded === "success" && feedback.playbookId) {
+          try {
+            const pb = prep.knowledge.playbook(feedback.playbookId);
+            if (pb && playbookState(pb, Date.now()) === "trusted") {
+              fixatePlaybook(SkillManager.open(join(this.hello!.dataDir, "skills")), prep.knowledge, feedback.playbookId, { now: Date.now(), actor: "agent" });
+            }
+          } catch {
+            // 固化失败不影响复用回写。
+          }
+        }
         // 只消费本轮已经取得的裁判结论。不得从旧轨迹取证或再次调用模型。
         if (req.origin === "chat" && result.outcome === "success" && review?.pass) {
           await abstractAll({
@@ -908,6 +1052,31 @@ export class RpcHumanChannel implements HumanChannel {
       };
       this.waiter = onAnswer;
     });
+  }
+}
+
+/** 周期上报适配器：把脱敏包作为 `feedback.evolution` 请求交给宿主，宿主只落盘/转交（引擎不发 HTTP）。 */
+class RpcTrajectoryReporter implements TrajectoryReporter {
+  private readonly endpoint: RpcEndpoint;
+  private readonly timeoutMs: number | undefined;
+
+  constructor(endpoint: RpcEndpoint, timeoutMs?: number) {
+    this.endpoint = endpoint;
+    this.timeoutMs = timeoutMs;
+  }
+
+  async enqueueOrUpload(pkg: TelemetryPackage): Promise<"queued" | "uploaded" | "disabled"> {
+    const payload = { packageId: pkg.packageId, createdAt: pkg.createdAt, schema: pkg.schema, package: pkg };
+    assertMessage("feedback.evolution", payload);
+    let raw: unknown;
+    try {
+      raw = await this.endpoint.request("feedback.evolution", payload, this.timeoutMs);
+    } catch {
+      return "queued"; // 宿主拒绝或超时：只留在本地，不触发任务重试或设备动作
+    }
+    assertMessage("feedback.evolution.result", raw);
+    const r = raw as { accepted?: boolean; reason?: string };
+    return r.accepted === true ? "uploaded" : "queued";
   }
 }
 

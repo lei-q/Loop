@@ -43,8 +43,9 @@ export class ProposalError extends Error {
   }
 }
 
-function idFor(input: { kind: ProposalKind; createdAt: string; evidence: { summary: string }; trigger: string }): string {
-  return `pr-${createHash("sha256").update(JSON.stringify([input.kind, input.createdAt, input.evidence.summary, input.trigger])).digest("hex").slice(0, 12)}`;
+function idFor(input: { kind: ProposalKind; evidence: { summary: string }; trigger: string }): string {
+  // 同 kind + 证据摘要 + 触发条件 → 同一条提案：重跑周期不会重复建（createdAt 不进 id）
+  return `pr-${createHash("sha256").update(JSON.stringify([input.kind, input.evidence.summary, input.trigger])).digest("hex").slice(0, 12)}`;
 }
 
 export class ProposalQueue {
@@ -81,6 +82,18 @@ export class ProposalQueue {
     };
     this.items.set(id, proposal);
     return proposal;
+  }
+
+  /** 批量创建：逐条走 create，保留内容去重；返回每条对应的提案。 */
+  createMany(drafts: readonly { kind: ProposalKind; createdAt: string; evidence: { runIds: readonly string[]; summary: string }; trigger: string; expiresAt: string }[]): Proposal[] {
+    return drafts.map((d) => this.create(d));
+  }
+
+  /** 过期 + 落盘（周期入口用）；返回这次过期了几条。 */
+  expireAndSave(file: string, now: string): number {
+    const n = this.expire(now);
+    this.save(file);
+    return n;
   }
 
   approve(id: string, decision: { by: Decider; at: string; reason: string }): void {

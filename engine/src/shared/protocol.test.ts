@@ -33,8 +33,12 @@ const VALID: Record<string, unknown> = {
   "pending.reject": { pendingActionId: "pa-1" },
   "assistance.answer": { runId: "task-1", answer: "用测试账号" },
   "knowledge.revalidation_queue": { limit: 3, staleDays: 7 },
-  "skills.curator": { dryRun: false },
+  "skills.curator": { dryRun: false, merge: false },
   "evolution.research": { limit: 3, dryRun: false },
+  "evolution.cycle": { dryRun: false, rebuild: false, maxRuns: 50 },
+  "evolution.cycle.reply": { report: { cycleId: "cyc-1", processed: 0 } },
+  "feedback.evolution": { packageId: "pkg-0123456789abcdef0123", createdAt: "2026-12-17T02:00:00.000Z", schema: 1, package: { schema: 1 } },
+  "feedback.evolution.result": { accepted: true },
   "engine.hello.reply": { kernelVersion: "0.1.0", capabilities: ["shadow", "resume"], schemaVersion: 1 },
   "device.observe": { deviceId: "172.25.58.1:5555", mode: "both", settleMs: 800 },
   "device.observe.result": {
@@ -79,7 +83,7 @@ const VALID: Record<string, unknown> = {
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
   test("21 条消息都有样本，且都能通过", () => {
-    assert.equal(MESSAGES.length, 21);
+    assert.equal(MESSAGES.length, 25);
     for (const m of MESSAGES) {
       const sample = VALID[m.name];
       assert.ok(sample !== undefined, `缺少样本：${m.name}`);

@@ -6,7 +6,7 @@ import type { Observation, PlannedAction, Planner, PlannerView, Step } from "./l
  * 滑动步骤只记了方向：执行时按当前屏幕的宽高换算成像素，换台机器也能用。
  * 起点和终点取屏幕的 3/4 与 1/4 处，与模型在真机上惯用的位移相当。
  */
-function swipePixels(args: Record<string, unknown>, screen: { width: number; height: number } | undefined): Record<string, unknown> | null {
+export function swipePixels(args: Record<string, unknown>, screen: { width: number; height: number } | undefined): Record<string, unknown> | null {
   const direction = args["direction"];
   if (!screen || screen.width <= 0 || screen.height <= 0) return null;
   const { width, height } = screen;

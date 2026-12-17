@@ -25,3 +25,10 @@
 - 研究结论没有单独的研究报告落盘（只有提案队列与技能补丁；结论随 `evolution.research` 的 report 返回、以及 `learnFromRun` 内联调用时丢弃）。
 - 研究费用未回写账本（返回值带 cost，但调用方尚未记录）。
 - LLM 合并 pass 与成功经验研究未做；空闲 tick 每次仍会多起一个短生命周期引擎进程（可后续合并为一个 idle 请求）。
+
+## 端侧补齐（2026-12-17）
+
+- **研究费用回写账本**：`evolution.research` 应答新增 `cost` 与每条结果的 `model`；宿主 `src-tauri/src/idle.rs` 的 `record_research_cost` 按设置汇率把费用记入 ledger（cap `evolution_research`，`billing::cap_label` 增加「失败研究」）。
+- **跨运行失败聚类**：`engine/src/evolution/research/clusters.ts` 的 `clusterFailedRuns` 按「app + 失败标签」归簇，`clusterContext` 给研究摘要加「同类失败共 N 次」背景；`evolution.research` 应答带 `clusters`。
+- **空闲 tick 合并引擎进程**：`crates/loop-core/src/engine_host.rs` 的 `run_idle_housekeeping` 用一个短生命周期引擎进程依次完成 curator、失败研究、复验队列与进化周期（`feedback.evolution` 请求在这里写入引擎私有 outbox）；`src-tauri/src/idle.rs` 改用它，不再每件事各起一个进程。
+- **curator LLM 合并 pass**：见 `skill-lifecycle-p3.md` 端侧补齐。

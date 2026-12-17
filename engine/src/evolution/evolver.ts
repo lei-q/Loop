@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import type { AdmissionResult, KnowledgeStore } from "../knowledge/store.ts";
 import type { Scope } from "../trajectory/events.ts";
 import { listRuns, listScopes, readBlob, readRun } from "../trajectory/writer.ts";
-import { attributeFailure, isFailure, type Attribution, type FailureReviewer } from "./attribution.ts";
+import { attributeFailureDetailed, isFailure, type Attribution, type FailureReviewer } from "./attribution.ts";
 import { assistanceOf, edgeIdFor, environmentIssues, extractTransitions, intentOf, nodeIdFor, wrongTurns, judgeByRules, provenanceFor, selfReportedSubgoals, toChange, toPlaybook, type Judgment, type ModelReview, type SketchResolver } from "./abstraction.ts";
 
 export interface EvolutionReport {
@@ -14,6 +14,9 @@ export interface EvolutionReport {
   dropped: Array<{ actionEventId: string; reason: string }>;
   /** 规则通过但没有模型复核：暂不入库，也不记为已处理。 */
   awaitingReview: boolean;
+  /** 失败归因还等模型复核（规则判不了、reviewer 不可用或未配置）：暂不记为已处理。 */
+  attributionPending?: boolean;
+  attributionReason?: string;
   /** 失败归因（只对失败的运行）。 */
   attribution?: Attribution;
   /** 新打上的负向标注（这类任务在某个页面走错的那一下）。 */
@@ -198,11 +201,27 @@ export async function abstractAll(opts: {
           playbook = { id: usedPlaybook, created: false, success: false };
         }
       }
-      // 失败归因：先规则后模型；根因是知识缺口且落在页面图已有的边上时，打负向标注
+      // 失败归因：先规则后模型；根因是知识缺口且落在页面图已有的边上时，打负向标注。
+      // 规则判不了、复核又不可用时，这次不记为已处理，下次还能再归因（不伪造结论）。
       let attribution: Attribution | undefined;
+      let attributionPending: { reason: string } | null = null;
       if (isFailure(events)) {
-        attribution = (await attributeFailure(runId, events, opts.failureReviewer)) ?? undefined;
-        if (attribution) for (const n of markFromAttribution(opts.store, events, attribution, runId, opts.now)) (negatives ??= []).push(n);
+        const detailed = await attributeFailureDetailed(runId, events, opts.failureReviewer);
+        if (detailed.status === "resolved") {
+          attribution = detailed.attribution;
+          for (const n of markFromAttribution(opts.store, events, attribution, runId, opts.now)) (negatives ??= []).push(n);
+        } else {
+          attributionPending = { reason: detailed.reason };
+        }
+      }
+      if (attributionPending) {
+        reports.push({
+          runId, scope, judgment, admitted, dropped, awaitingReview: false,
+          attributionPending: true, attributionReason: attributionPending.reason,
+          ...(playbook ? { playbook } : {}),
+          ...(negatives ? { negatives } : {}),
+        });
+        continue;
       }
       opts.ledger.add(runId, judgment.admit, opts.now, judgment, attribution);
       reports.push({ runId, scope, judgment, admitted, dropped, awaitingReview: false, ...(playbook ? { playbook } : {}), ...(negatives ? { negatives } : {}), ...(attribution ? { attribution } : {}) });

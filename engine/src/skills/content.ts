@@ -89,6 +89,13 @@ export function serializeSkillContent(c: SkillContent): string {
   return JSON.stringify({ name: c.name, description: c.description, app: c.app, notes: c.notes, steps: c.steps });
 }
 
+/** 固化的技能在 notes 里记下来源任务模板（`任务模板：…`）；没有就是手工技能。 */
+export function skillTemplate(c: SkillContent): string | null {
+  const m = /^任务模板：(.*)$/m.exec(c.notes);
+  const t = m?.[1]?.trim();
+  return t ? t : null;
+}
+
 /** 解析技能内容：P3 对象格式，或旧内置格式（步骤数组）。 */
 export function parseSkillContent(raw: string): SkillContent {
   let parsed: unknown;

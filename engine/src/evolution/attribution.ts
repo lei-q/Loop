@@ -62,11 +62,22 @@ export function isFailure(events: readonly AnyTrajectoryEvent[]): boolean {
   return !!fin && fin.type === "RunFinished" && fin.payload.outcome !== "success";
 }
 
+/** 归因的详细结果：resolved 表示已确定；pending 表示还要等模型复核（不写入处理账本）。 */
+export type AttributionResult =
+  | { status: "resolved"; attribution: Attribution }
+  | { status: "pending"; reason: string };
+
+/** 先规则后模型。规则判不了又没有可用 reviewer 时返回 pending。 */
+export async function attributeFailureDetailed(runId: string, events: readonly AnyTrajectoryEvent[], reviewer?: FailureReviewer): Promise<AttributionResult> {
+  const byRule = attributeByRules(events);
+  if (byRule) return { status: "resolved", attribution: byRule };
+  if (!reviewer) return { status: "pending", reason: "没有配置失败复核模型" };
+  const r = await reviewer.review(runId, events);
+  return "unavailable" in r ? { status: "pending", reason: r.unavailable } : { status: "resolved", attribution: { ...r, by: "model" } };
+}
+
 /** 先规则后模型。模型复核没做成时返回 null（下次再归因）。 */
 export async function attributeFailure(runId: string, events: readonly AnyTrajectoryEvent[], reviewer?: FailureReviewer): Promise<Attribution | null> {
-  const byRule = attributeByRules(events);
-  if (byRule) return byRule;
-  if (!reviewer) return null;
-  const r = await reviewer.review(runId, events);
-  return "unavailable" in r ? null : { ...r, by: "model" };
+  const result = await attributeFailureDetailed(runId, events, reviewer);
+  return result.status === "resolved" ? result.attribution : null;
 }

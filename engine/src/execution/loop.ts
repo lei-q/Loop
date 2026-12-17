@@ -5,7 +5,7 @@ import type { GuardContext, GuardDecision, GuardInput, PageKind } from "../gover
 import { toGuardDecidedPayload } from "../governance/guard.ts";
 import { detectLeak, handleLeak, type LeakNotification } from "../governance/leak.ts";
 import { PendingAction, type Intent, type PendingActionRepository } from "../governance/pending-action.ts";
-import type { BlobRef, Channel, Payloads, Scope, TargetElement } from "../trajectory/events.ts";
+import type { BlobRef, Channel, Payloads, Scope, SkillRef, TargetElement } from "../trajectory/events.ts";
 import { readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
 import { requestAssistance, type AssistanceSpec, type HumanChannel } from "./assistance.ts";
 import type { ClaimContext, TrailStep } from "./completion-criteria.ts";
@@ -130,6 +130,8 @@ export interface PlannedAction {
   subgoalRequiresSocial?: boolean;
   /** 提交任务中，真正提交那一下（如点“发送”）。 */
   commit?: boolean;
+  /** 这一步来自哪个技能（技能规划器发出时带上）；模型与流程发出的动作为空。 */
+  via_skill?: SkillRef | null;
 }
 
 export type Step =
@@ -557,7 +559,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           source: "execution",
           causation_id: null,
           subgoal_id: sgId,
-          payload: { primitive: a.primitive, channel: a.channel, args: a.args, target: a.target, via_skill: null, inverse: a.inverse },
+          payload: { primitive: a.primitive, channel: a.channel, args: a.args, target: a.target, via_skill: a.via_skill ?? null, inverse: a.inverse },
         });
 
         // 提交任务：提交前核对屏幕上的内容

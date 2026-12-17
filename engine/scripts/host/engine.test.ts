@@ -14,6 +14,7 @@ import type { Scope } from "../../src/trajectory/events.ts";
 import { FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { MemoryStore } from "../../src/memory/store.ts";
+import { SkillManager } from "../../src/skills/manager.ts";
 import { Engine, failureText } from "./engine.ts";
 
 /**
@@ -309,6 +310,41 @@ describe("假宿主 × 引擎：技能库整理（P3）", () => {
     assert.deepEqual(reply.report.transitions, []);
     assert.equal(reply.report.skills, 0);
   });
+
+  test("技能接入执行路径：按任务模板选用技能，动作带 via_skill，结束后回写使用结果", async (t) => {
+    const d = desktop(t);
+    const manager = SkillManager.open(join(d.dataDir, "skills"));
+    manager.apply(
+      [{
+        op: "create",
+        id: "fix.demo.ab12cd34",
+        content: {
+          name: "固化流程：打开设置",
+          description: "从首页进入设置",
+          app: "com.demo.app",
+          notes: "任务模板：打开设置\n来源流程：pb-1",
+          steps: [{ primitive: "act.tap", target: { text: "设置" } }],
+        },
+      }],
+      { now: Date.now(), actor: "agent" },
+    );
+    assert.equal(manager.usageOf("fix.demo.ab12cd34")!.state, "candidate");
+
+    // 技能执行完第 1 步后交给模型判断完成：done + 核验 pass。
+    d.answers.push(done, pass);
+    const { fin, events, actRequests } = await d.run("skill-1");
+    assert.equal(fin["outcome"], "success", String(fin["result"]));
+    const requested = events.filter((e) => e.type === "ActionRequested");
+    assert.equal(requested.length, 1, "技能步骤直接发出，没有先问模型");
+    assert.deepEqual(requested[0]!.payload["via_skill"], { skill_id: "fix.demo.ab12cd34", version: manager.get("fix.demo.ab12cd34")!.version });
+    assert.deepEqual(actRequests[0]!.action, { kind: "tap", target: { text: "设置", bounds: [100, 200, 500, 300] } });
+    assert.match(d.requests[0]!, /可用技能/);
+    assert.match(d.requests[0]!, /固化流程：打开设置/);
+
+    const after = SkillManager.open(join(d.dataDir, "skills"));
+    assert.equal(after.usageOf("fix.demo.ab12cd34")!.state, "active", "成功使用后候选晋升为生效");
+    assert.equal(after.usageOf("fix.demo.ab12cd34")!.success, 1);
+  });
 });
 
 describe("假宿主 × 引擎：失败研究（P4）", () => {
@@ -340,6 +376,25 @@ describe("假宿主 × 引擎：失败研究（P4）", () => {
     };
     assert.equal(first.report.ran, false);
     assert.equal(first.report.reason, "first_seen");
+  });
+
+  test("evolution.cycle：dryRun 返回空快照；非 dryRun 首次只记时钟（first_seen）", async () => {
+    const conn = await connect({ modelRoutes: routesWithLearning });
+    const dry = (await conn.host.request("evolution.cycle", { dryRun: true })) as {
+      report: { dryRun: boolean; ran: boolean; processed: number; failureClusters: number };
+    };
+    assert.equal(dry.report.ran, false, "dryRun 的 ran 为 false");
+    assert.equal(dry.report.processed, 0);
+    assert.equal(dry.report.failureClusters, 0);
+    const first = (await conn.host.request("evolution.cycle", { dryRun: false })) as {
+      report: { ran: boolean; reason?: string };
+    };
+    assert.equal(first.report.ran, false);
+    assert.equal(first.report.reason, "first_seen");
+    const again = (await conn.host.request("evolution.cycle", { dryRun: false })) as {
+      report: { ran: boolean; reason?: string };
+    };
+    assert.equal(again.report.reason, "not_due", "24 小时内不重复跑");
   });
 });
 

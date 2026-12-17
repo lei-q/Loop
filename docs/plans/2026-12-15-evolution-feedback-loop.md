@@ -977,3 +977,19 @@ git commit -m "docs(engine): document evolution cycle operations\n\nCo-Authored-
 ## 执行顺序
 
 按 Task 1 → Task 11 顺序执行。Task 1–4 完成后可离线验证核心逻辑；Task 5–6 完成后获得本地小回流；Task 7 完成端侧宿主接缝；Task 8–10 先只实现 P0 synthetic fixture、云端契约、反馈包和候选安装，不接公开生产原图；Task 11 最后做全量回归和运维交接。公开生产原图、完整轨迹和训练流水线必须另行通过 [云端大回流设计评审](2026-12-16-cloud-evolution-review.md) 的 P2 门禁。
+
+---
+
+## 端侧实现记录（2026-12-17，Task 1–7）
+
+| 任务 | 状态 | 落点 |
+|---|---|---|
+| Task 1 周期数据模型 | 已完成 | `engine/src/evolution/telemetry.ts`：`summarizeRun`（缺 RunFinished 返回 null=pending）、`dedupeSummaries`、`buildSnapshot`（`EvolutionSnapshot` / `SuccessExperience`，scopeKey 账号 ID 哈希）；摘要不含任务原文/输入/控件文字/args/截图引用。测试 `telemetry.test.ts` |
+| Task 2 失败归因待研究语义 | 已完成 | `attribution.ts` 增加 `attributeFailureDetailed`（resolved / pending）；`evolver.ts` 在归因 pending 时不写处理账本并返回 `attributionPending` / `attributionReason`；规则能确定环境因素时无 reviewer 也照常归因入账。测试补在 `abstraction.test.ts` |
+| Task 3 本地失败聚合与成功经验 | 已完成 | `engine/src/evolution/analyzer.ts`：`analyzeSummaries` → 快照 + `FailureCluster` + 鲁棒性指标（动作失败率、模型超时率、守卫拦截率、出错后自愈率、示范消化数）；输入顺序无关、重复 runId 不重复计数 |
+| Task 4 周期分析接入提案队列 | 已完成 | `proposals.ts` 增加 `createMany` / `expireAndSave`，提案 id 改为 kind + 证据摘要 + 触发条件（重跑不重复建）；`proposal-trigger.ts` 的 `proposalsFromAnalysis`（≥3 次且 ≥3 个 app；perception/judge_error 只建议 training_data；环境/取消不提案） |
+| Task 5 周期入口 | 已完成 | `engine/src/evolution/cycle.ts` 的 `runEvolutionCycle`（抽象入库 → 摘要 → 分析 → 提案 → 落盘 → 上报包；`analysis-ledger.json` 去重；dry-run 不写；warnings 不中断）；CLI `engine/scripts/evolution-cycle.ts` + `pnpm run evolution-cycle`；RPC `evolution.cycle`（24 小时门控、first_seen、force） |
+| Task 6 脱敏 outbox | 已完成 | `engine/src/feedback/telemetry.ts`：`buildTelemetryPackage`（失败样本优先、成功样本上限抽样、去标识 + 剥截图/控件树 + 账号哈希/设备序列号置空）与 `FileOutboxReporter`（disabled / pending / sent / quarantine / 重试元数据、包 ID 校验） |
+| Task 7 宿主接缝 | 已完成（本地 outbox，未接云端） | 协议新增 `feedback.evolution` / `feedback.evolution.result` / `evolution.cycle` / `evolution.cycle.reply`（两侧测试同步）；引擎 `RpcTrajectoryReporter` 走 `feedback.evolution` 请求、超时/拒绝只保留待传；Rust `store_feedback_package` 只写 `<dataDir>/outbox/pending/<packageId>.json`（ID 安全校验防穿越，不写 SQLite、不发网络），并入空闲维护的同一引擎进程调用；`evolution.cycle` 也并入空闲维护 |
+
+**未做**：Task 8–10 的云端协议/云端 outbox/反馈包接收（按 [云端大回流设计评审](2026-12-16-cloud-evolution-review.md) 暂不实施云端生产，只保留端侧脱敏包与本地 outbox）。

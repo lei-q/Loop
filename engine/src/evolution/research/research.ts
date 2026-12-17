@@ -132,6 +132,8 @@ export interface ResearchResult {
   skillPatch?: string;
   proposalId?: string;
   proposalError?: string;
+  /** 实际回答的模型（宿主按它记账）。 */
+  model?: string;
   cost: number;
 }
 
@@ -143,7 +145,9 @@ function skillsBackground(skills: SkillManager): string {
 
 /** 跑一次研究：轨迹摘要 → 模型 → 解析 →（非 dryRun）落技能补丁与提案。任何失败都不抛异常。 */
 export async function researchRun(input: ResearchInput): Promise<ResearchResult> {
-  const background = input.skills ? skillsBackground(input.skills) : undefined;
+  const skillsBg = input.skills ? skillsBackground(input.skills) : "";
+  const extraBg = input.digest?.background ?? "";
+  const background = [skillsBg, extraBg].filter(Boolean).join("\n\n") || undefined;
   const digest = buildResearchDigest(input.events, { ...(input.digest ?? {}), ...(background ? { background } : {}) });
   let res: ModelResponse;
   try {
@@ -154,15 +158,16 @@ export async function researchRun(input: ResearchInput): Promise<ResearchResult>
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e), cost: 0 };
   }
-  if (!res.ok) return { ok: false, error: res.error ?? "模型调用失败", cost: res.cost };
+  if (!res.ok) return { ok: false, error: res.error ?? "模型调用失败", model: res.model, cost: res.cost };
   const parsed = parseResearch(res.text);
-  if (typeof parsed === "string") return { ok: false, error: parsed, cost: res.cost };
+  if (typeof parsed === "string") return { ok: false, error: parsed, model: res.model, cost: res.cost };
 
   const base: ResearchResult = {
     ok: true,
     summary: parsed.summary,
     layer: parsed.layer,
     detail: parsed.detail,
+    model: res.model,
     cost: res.cost,
   };
   if (input.dryRun) {

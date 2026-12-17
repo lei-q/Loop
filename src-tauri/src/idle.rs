@@ -55,39 +55,39 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         let Some(serial) = serial_of(engine, &part.phone_id) else {
             continue;
         };
-        // 技能库维护（P3）：不占空闲学习预算；引擎侧的 curator 按自己的间隔决定是否真的流转。
-        if let Err(e) =
-            engine_host::run_skills_curator(&config.root, &config.routes, &part.dir, &serial, false)
-                .await
-        {
-            log::warn!("skills curator ({}): {e:#}", part.scope);
-        }
-        // 失败研究（P4）：引擎侧按 24 小时间隔门控，每次最多研究 3 条；没配学习模型就跳过。
-        if let Err(e) = engine_host::run_evolution_research(
+        // 空闲维护合并成一次短生命周期的引擎进程：技能库整理（P3）+ 失败研究（P4）+ 复验队列。
+        // 技能库维护不占空闲学习预算；失败研究按引擎侧 24 小时间隔门控；预算为 0 时不取队列。
+        let queue_limit = (budget > 0).then(|| u32::try_from(budget).unwrap_or(u32::MAX));
+        let house = engine_host::run_idle_housekeeping(
             &config.root,
             &config.routes,
             &part.dir,
             &serial,
             3,
-            false,
-        )
-        .await
-        {
-            log::warn!("evolution research ({}): {e:#}", part.scope);
-        }
-        if budget == 0 {
-            continue;
-        }
-        let limit = u32::try_from(budget).unwrap_or(u32::MAX);
-        let jobs = engine_host::fetch_revalidation_queue(
-            &config.root,
-            &config.routes,
-            &part.dir,
-            &serial,
-            Some(limit),
+            queue_limit,
             cfg.stale_days,
         )
         .await?;
+        if let Err(e) = house.curator {
+            log::warn!("skills curator ({}): {e}", part.scope);
+        }
+        match &house.research {
+            Err(e) => log::warn!("evolution research ({}): {e}", part.scope),
+            Ok(reply) => record_research_cost(engine, &settings, reply),
+        }
+        if let Err(e) = house.cycle {
+            log::warn!("evolution cycle ({}): {e}", part.scope);
+        }
+        let Some(jobs) = house.jobs else {
+            continue;
+        };
+        let jobs = match jobs {
+            Ok(jobs) => jobs,
+            Err(e) => {
+                log::warn!("revalidation queue ({}): {e}", part.scope);
+                continue;
+            }
+        };
         for job in jobs.into_iter().take(budget) {
             if !phone_idle(engine, &part.phone_id) {
                 break; // 用户回来了：剩下的留给下一个空闲窗口
@@ -108,6 +108,42 @@ fn serial_of(engine: &Arc<Engine>, phone_id: &str) -> Option<String> {
         .into_iter()
         .find(|p| p.id == phone_id)
         .map(|p| p.serial)
+}
+
+/// 失败研究（P4）的模型费用记入账本（cap=evolution_research）。
+/// 引擎返回的费用按握手时换成美元；这里按设置里的汇率换回元。
+fn record_research_cost(
+    engine: &Arc<Engine>,
+    settings: &loop_core::settings::Settings,
+    reply: &serde_json::Value,
+) {
+    let report = &reply["report"];
+    let cost = report["cost"].as_f64().unwrap_or(0.0);
+    if !(cost.is_finite() && cost > 0.0) {
+        return;
+    }
+    let model = report["results"]
+        .as_array()
+        .and_then(|rows| rows.iter().find_map(|r| r["model"].as_str()))
+        .unwrap_or("evolution");
+    let rate = if settings.usd_cny > 0.0 {
+        settings.usd_cny
+    } else {
+        7.2
+    };
+    if let Err(e) = loop_core::runlog::record_call(
+        &engine.store,
+        None,
+        None,
+        None,
+        "evolution_research",
+        model,
+        None,
+        cost * rate,
+        0,
+    ) {
+        log::warn!("record evolution research cost: {e:#}");
+    }
 }
 
 /// 手机现在能拿来空闲复验：没有计划任务在跑、没有被交代的事保留、也没有被用户接管。

@@ -1475,6 +1475,180 @@ pub async fn run_evolution_research(
     .context("失败研究超时")?
 }
 
+/// 一次空闲维护（P3+P4+复验队列+进化周期）的结果；每项独立成败，一项失败不影响其余。
+pub struct IdleHousekeeping {
+    pub curator: std::result::Result<Value, String>,
+    pub research: std::result::Result<Value, String>,
+    /// `None` 表示这一轮不需要复验队列（空闲学习关闭或预算用完）。
+    pub jobs: Option<std::result::Result<Vec<RevalidationJob>, String>>,
+    pub cycle: std::result::Result<Value, String>,
+}
+
+/// 上报包 ID 只允许安全字符，防止借包名写出 outbox 目录（路径穿越）。
+pub fn safe_package_id(id: &str) -> bool {
+    (8..=80).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 把引擎交来的脱敏上报包写入引擎私有 outbox（`<dataDir>/outbox/pending/<packageId>.json`）。
+/// 不写 SQLite、不发网络请求；同一 packageId 重复到达时幂等（内容相同就返回 accepted）。
+fn store_feedback_package(data_dir: &Path, params: &Value) -> Value {
+    let id = params["packageId"].as_str().unwrap_or_default();
+    if !safe_package_id(id) {
+        return json!({"accepted": false, "reason": "packageId 不合法"});
+    }
+    let Some(pkg) = params.get("package") else {
+        return json!({"accepted": false, "reason": "缺少 package"});
+    };
+    let dir = data_dir.join("outbox").join("pending");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return json!({"accepted": false, "reason": format!("建 outbox 失败：{e}")});
+    }
+    let file = dir.join(format!("{id}.json"));
+    let data = match serde_json::to_vec(pkg) {
+        Ok(d) => d,
+        Err(_) => return json!({"accepted": false, "reason": "包不是合法 JSON"}),
+    };
+    let tmp = dir.join(format!("{id}.json.tmp"));
+    if std::fs::write(&tmp, &data).is_err() || std::fs::rename(&tmp, &file).is_err() {
+        return json!({"accepted": false, "reason": "写 outbox 失败"});
+    }
+    json!({"accepted": true})
+}
+
+/// 空闲 tick 的合并调用：一个短生命周期的引擎进程里依次完成技能库整理、失败研究、取复验队列、
+/// 进化周期（24 小时门控在引擎侧），不再为每件事各起一个进程。只读查询，不跑运行、不碰设备；
+/// 引擎在周期里交来的 `feedback.evolution` 请求由这里写入私有 outbox（不发网络）。
+pub async fn run_idle_housekeeping(
+    engine_root: &Path,
+    routes: &Value,
+    data_dir: &Path,
+    device_id: &str,
+    research_limit: u32,
+    queue_limit: Option<u32>,
+    stale_days: Option<u32>,
+) -> Result<IdleHousekeeping> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    async fn send(w: &mut (impl tokio::io::AsyncWrite + Unpin), v: Value) -> Result<()> {
+        let mut data = serde_json::to_vec(&v)?;
+        data.push(b'\n');
+        w.write_all(&data).await?;
+        w.flush().await?;
+        Ok(())
+    }
+
+    let mut child = engine_command(engine_root)?
+        .current_dir(engine_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child.stdin.take().context("缺少引擎 stdin")?;
+    let stdout = child.stdout.take().context("缺少引擎 stdout")?;
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let result: Result<IdleHousekeeping> = async {
+        let hello = json!({
+            "protocolVersion":"1", "hostVersion":env!("CARGO_PKG_VERSION"), "deviceIds":[device_id],
+            "primitiveManifest":[], "safetyFloor":{"commitWords":crate::phone_task::COMMIT_WORDS,"humanOnlyKinds":[],"taintedPolicy":true},
+            "modelRoutes":routes, "dataDir":data_dir,
+        });
+        send(
+            &mut stdin,
+            json!({"jsonrpc":"2.0", "id":1, "method":"engine.hello", "params":hello}),
+        )
+        .await?;
+        let mut queue_params = serde_json::Map::new();
+        if let Some(limit) = queue_limit {
+            queue_params.insert("limit".into(), json!(limit));
+        }
+        if let Some(days) = stale_days {
+            queue_params.insert("staleDays".into(), json!(days));
+        }
+        let want_queue = queue_limit.is_some();
+        let calls: Vec<(u64, &str, Value)> = vec![
+            (2, "skills.curator", json!({ "dryRun": false })),
+            (3, "evolution.research", json!({ "limit": research_limit, "dryRun": false })),
+            (4, "knowledge.revalidation_queue", Value::Object(queue_params)),
+            (5, "evolution.cycle", json!({ "dryRun": false })),
+        ];
+        let mut curator: std::result::Result<Value, String> = Err("引擎没有应答".into());
+        let mut research: std::result::Result<Value, String> = Err("引擎没有应答".into());
+        let mut jobs: std::result::Result<Vec<RevalidationJob>, String> = Err("引擎没有应答".into());
+        let mut cycle: std::result::Result<Value, String> = Err("引擎没有应答".into());
+        let mut answered = 0usize;
+        let total = if want_queue { 4 } else { 3 };
+        while let Some(line) = lines.next_line().await? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let msg: Value = serde_json::from_str(&line).context("引擎 stdout 不是合法 JSON")?;
+            // 引擎发来的请求（周期里的上报包）：写入私有 outbox 并应答；其余请求不认。
+            if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                if let Some(id) = msg.get("id") {
+                    let result = if method == "feedback.evolution" {
+                        store_feedback_package(data_dir, &msg["params"])
+                    } else {
+                        json!({"accepted": false, "reason": format!("空闲维护不支持 {method}")})
+                    };
+                    send(&mut stdin, json!({"jsonrpc":"2.0", "id": id, "result": result})).await?;
+                }
+                continue;
+            }
+            match msg.get("id").and_then(Value::as_u64) {
+                Some(1) => {
+                    for (id, method, params) in &calls {
+                        if *id == 4 && !want_queue {
+                            continue;
+                        }
+                        send(
+                            &mut stdin,
+                            json!({"jsonrpc":"2.0", "id": id, "method": method, "params": params}),
+                        )
+                        .await?;
+                    }
+                }
+                Some(id @ (2 | 3 | 4 | 5)) => {
+                    if id == 4 && !want_queue {
+                        continue;
+                    }
+                    let outcome: std::result::Result<Value, String> = match msg.get("error") {
+                        Some(err) => Err(err["message"].as_str().unwrap_or("未知错误").to_owned()),
+                        None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                    };
+                    match id {
+                        2 => curator = outcome,
+                        3 => research = outcome,
+                        5 => cycle = outcome,
+                        _ => {
+                            jobs = outcome.and_then(|v| {
+                                let raw = v.get("jobs").cloned().unwrap_or(Value::Null);
+                                serde_json::from_value::<Vec<RevalidationJob>>(raw)
+                                    .map_err(|_| "复验队列应答格式不对".to_owned())
+                            });
+                        }
+                    }
+                    answered += 1;
+                    if answered >= total {
+                        return Ok(IdleHousekeeping {
+                            curator,
+                            research,
+                            jobs: want_queue.then_some(jobs),
+                            cycle,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        anyhow::bail!("引擎在空闲维护应答前关闭了输出")
+    }
+    .await;
+    let _ = child.kill().await;
+    result
+}
+
 /// 用真机 Device 跑一次任务；动作不经过会重发动作的 Phone for Device。
 #[allow(clippy::too_many_arguments)]
 pub async fn run_device_task(
@@ -3509,5 +3683,61 @@ exec sleep 15
         assert_eq!(reply["report"]["ran"], true);
         assert_eq!(reply["report"]["transitions"][0]["id"], "xhs.old");
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn idle_housekeeping_merges_curator_research_and_queue_into_one_engine_process() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        let engine = dir.0.join("loop-engine");
+        std::fs::write(
+            &engine,
+            r##"#!/bin/sh
+read -r hello
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
+while read -r line; do
+  case "$line" in
+    *'"id":2'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"report":{"ran":true,"skills":1}}}' ;;
+    *'"id":3'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"report":{"processed":1,"cost":0.05,"results":[{"runId":"r1","ok":true,"model":"m1"}]}}}' ;;
+    *'"id":4'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"jobs":[{"playbookId":"pb-1","taskText":"搜索“测试”","app":"com.xingin.xhs","reasons":["stale"]}]}}' ;;
+    *'"id":5'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":90,"method":"feedback.evolution","params":{"packageId":"pkg-0123456789abcdef","createdAt":"2026-12-17T02:00:00.000Z","schema":1,"package":{"schema":1,"kind":"evolution_cycle"}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"report":{"cycleId":"cyc-1","processed":0,"reportQueued":true}}}' ;;
+  esac
+done
+"##,
+        )?;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+        let house = run_idle_housekeeping(&dir.0, &json!({}), &dir.0, "fixture", 3, Some(2), Some(7)).await?;
+        assert_eq!(house.curator.as_ref().unwrap()["report"]["ran"], true);
+        assert_eq!(house.research.as_ref().unwrap()["report"]["cost"], json!(0.05));
+        let jobs = house.jobs.unwrap().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].playbook_id, "pb-1");
+        assert_eq!(house.cycle.as_ref().unwrap()["report"]["cycleId"], "cyc-1");
+        let pkg = dir.0.join("outbox").join("pending").join("pkg-0123456789abcdef.json");
+        assert!(pkg.is_file(), "引擎交来的上报包写入引擎私有 outbox");
+        let stored: Value = serde_json::from_slice(&std::fs::read(&pkg)?)?;
+        assert_eq!(stored["kind"], "evolution_cycle");
+        // 不需要复验队列时不发队列请求，jobs 为 None
+        let house = run_idle_housekeeping(&dir.0, &json!({}), &dir.0, "fixture", 3, None, None).await?;
+        assert!(house.jobs.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn feedback_packages_only_land_in_the_private_outbox_with_safe_ids() {
+        assert!(safe_package_id("pkg-0123456789abcdef"));
+        assert!(!safe_package_id("../etc/passwd"));
+        assert!(!safe_package_id("short"));
+        assert!(!safe_package_id("pkg/../../x"));
+        let dir = TestDir::new();
+        let bad = store_feedback_package(&dir.0, &json!({"packageId": "../../escape", "package": {"x": 1}}));
+        assert_eq!(bad["accepted"], false);
+        assert!(!dir.0.join("escape.json").exists());
+        let ok = store_feedback_package(&dir.0, &json!({"packageId": "pkg-0123456789abcdef", "package": {"schema": 1}}));
+        assert_eq!(ok["accepted"], true);
+        assert!(dir.0.join("outbox/pending/pkg-0123456789abcdef.json").is_file());
     }
 }

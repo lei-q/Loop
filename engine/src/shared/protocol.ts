@@ -172,16 +172,23 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     fields: { limit: { type: N, optional: true }, staleDays: { type: N, optional: true } },
   },
   {
-    // 宿主在空闲窗口让引擎整理技能库（P3）：dryRun 只算计划；间隔与状态由引擎侧的 curator 管
+    // 宿主在空闲窗口让引擎整理技能库（P3）：dryRun 只算计划；间隔与状态由引擎侧的 curator 管。
+    // merge=true 时在同一进程里再跑一次 LLM 合并建议 pass（只出报告，不改技能库；默认关闭）。
     name: "skills.curator",
     direction: "host->engine",
-    fields: { dryRun: { type: B } },
+    fields: { dryRun: { type: B }, merge: { type: B, optional: true } },
   },
   {
     // 宿主在空闲窗口让引擎研究未处理过的失败运行（P4）：默认 24 小时间隔；dryRun 不落盘
     name: "evolution.research",
     direction: "host->engine",
     fields: { limit: { type: N }, dryRun: { type: B } },
+  },
+  {
+    // 宿主在空闲窗口触发一次进化周期（12-15 计划 Task 5/7）：dryRun 只算不写；rebuild 重建分析账本；force 跳过 24 小时间隔门控
+    name: "evolution.cycle",
+    direction: "host->engine",
+    fields: { dryRun: { type: B }, rebuild: { type: B, optional: true }, maxRuns: { type: N, optional: true }, force: { type: B, optional: true } },
   },
 ];
 
@@ -296,6 +303,24 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "evolution.research.reply",
     direction: "engine->host",
     fields: { report: { type: ANY } },
+  },
+  {
+    // 进化周期的结果（统计快照、失败簇、提案数、上报包是否已交给宿主）
+    name: "evolution.cycle.reply",
+    direction: "engine->host",
+    fields: { report: { type: ANY } },
+  },
+  {
+    // 引擎把脱敏的周期上报包交给宿主（12-15 计划 Task 7）：宿主只落盘/转交，引擎不直接发 HTTP
+    name: "feedback.evolution",
+    direction: "engine->host",
+    fields: { packageId: { type: S() }, createdAt: { type: S() }, schema: { type: N }, package: { type: ANY } },
+  },
+  {
+    // 宿主对上报包的应答：accepted=false 时带原因；引擎据此决定是否保留待传
+    name: "feedback.evolution.result",
+    direction: "host->engine",
+    fields: { accepted: { type: B }, reason: { type: S(), optional: true } },
   },
   {
     name: "run.finished",

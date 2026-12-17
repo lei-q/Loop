@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import type { TrajectoryReporter, TelemetryPackage } from "../feedback/telemetry.ts";
+import { KnowledgeStore } from "../knowledge/store.ts";
+import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
+import { TrajectoryWriter } from "../trajectory/writer.ts";
+import { runEvolutionCycle } from "./cycle.ts";
+import { ProposalQueue } from "./proposals.ts";
+
+const NOW = Date.parse("2026-12-17T02:00:00.000Z");
+const APP = "com.xingin.xhs";
+
+function writeRun(root: string, runId: string, outcome: "success" | "fail", tag: string | null): void {
+  const writer = new TrajectoryWriter({ root, now: () => NOW, fsync: false });
+  const scope = { kind: "account" as const, account_id: "acc-a" };
+  const base = { run_id: runId, scope, device_id: null, source: "execution" as const, causation_id: null, subgoal_id: null };
+  writer.append({ ...base, type: "RunStarted", payload: { trigger: "user", task_template: null, task_text: "联系 13812345678", mode: "execution", playbook_id: null, pending_action_id: null } } as never);
+  writer.append({ ...base, type: "ObservationTaken", payload: { frame: null, frame_source: "adb", frame_age_ms: 0, tree: null, tree_frame_skew_ms: null, package: APP, activity: "A", fingerprint: "fp", node_id: null, temp_page_id: null, screen_visible: true, texts: [] } } as never);
+  writer.append({ ...base, type: "RunFinished", payload: { outcome, self_reported: outcome, steps: 2, cost: 0.01, prelim_failure_tag: tag } } as never);
+}
+
+function tmp(): { traj: string; knowledge: string; state: string } {
+  const root = mkdtempSync(join(tmpdir(), "loop-cycle-"));
+  return { traj: join(root, "trajectory"), knowledge: join(root, "knowledge"), state: join(root, "evolution") };
+}
+
+const pass = { review: async () => ({ pass: true, reason: "ok" }) };
+const failTag = { review: async () => ({ primary: "perception" as const, secondary: null, rootSeq: 1, reason: "看错" }) };
+
+function fakeReporter(sink: TelemetryPackage[]): TrajectoryReporter {
+  return {
+    async enqueueOrUpload(pkg) {
+      sink.push(pkg);
+      return "queued";
+    },
+  };
+}
+
+describe("进化周期入口（Task 5）", () => {
+  test("一次周期：摘要、快照、失败簇、提案、周期报告落盘；dry-run 不写文件", async () => {
+    const { traj, knowledge, state } = tmp();
+    for (let i = 0; i < 3; i++) writeRun(traj, `p${i}`, "fail", "perception");
+    writeRun(traj, "ok1", "success", null);
+    const store = KnowledgeStore.open(knowledge);
+    const pkgs: TelemetryPackage[] = [];
+    const dry = await runEvolutionCycle({ trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, dryRun: true, store, reporter: fakeReporter(pkgs) });
+    assert.equal(dry.report.processed, 4);
+    assert.equal(dry.report.failureClusters, 1);
+    assert.equal(existsSync(join(state, "snapshot.json")), false, "dry-run 不写文件");
+    assert.equal(pkgs.length, 0);
+
+    const { report } = await runEvolutionCycle({ trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, store, review: pass, failureReviewer: failTag, reporter: fakeReporter(pkgs) });
+    assert.equal(report.processed, 4);
+    assert.equal(report.failureClusters, 1);
+    assert.equal(report.reportQueued, true);
+    assert.equal(pkgs.length, 1);
+    const snap = JSON.parse(readFileSync(join(state, "snapshot.json"), "utf8"));
+    assert.equal(snap.runs, 4);
+    assert.equal(snap.failure, 3);
+    const clusters = JSON.parse(readFileSync(join(state, "failure-clusters.json"), "utf8"));
+    assert.equal(clusters[0].primary, "perception");
+    const cycleReport = JSON.parse(readFileSync(join(state, "cycle-report.json"), "utf8"));
+    assert.equal(cycleReport.cycleId, report.cycleId);
+    // 包内已脱敏
+    const text = JSON.stringify(pkgs[0]);
+    assert.ok(!text.includes("13812345678"));
+    assert.ok(!text.includes("acc-a"));
+  });
+
+  test("同一周期重跑：不重复计数、不重复建提案", async () => {
+    const { traj, knowledge, state } = tmp();
+    for (let i = 0; i < 3; i++) writeRun(traj, `f${i}`, "fail", "perception");
+    const store = KnowledgeStore.open(knowledge);
+    const a = await runEvolutionCycle({ trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, store, review: pass, failureReviewer: failTag });
+    const b = await runEvolutionCycle({ trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW + 1000, store, review: pass, failureReviewer: failTag });
+    assert.equal(b.report.processed, 0, "已处理的运行不再入库");
+    assert.equal(b.report.proposalsCreated, 0, "同 key + trigger 不重复建提案");
+    const snap = JSON.parse(readFileSync(join(state, "snapshot.json"), "utf8"));
+    assert.equal(snap.runs, 3);
+    const queue = ProposalQueue.open(join(state, "proposals.json"));
+    assert.equal(queue.list().length, a.report.proposalsCreated);
+  });
+
+  test("裁判不可用：成功留待复核、失败归因待研究，都不写入处理账本", async () => {
+    const { traj, knowledge, state } = tmp();
+    writeRun(traj, "ok1", "success", null);
+    writeRun(traj, "bad1", "fail", null);
+    const store = KnowledgeStore.open(knowledge);
+    const { report } = await runEvolutionCycle({
+      trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, store,
+      review: { review: async () => ({ pass: false, reason: "超时", unavailable: true }) },
+      failureReviewer: { review: async () => ({ unavailable: "超时" }) },
+    });
+    assert.equal(report.awaitingReview, 1);
+    assert.equal(report.awaitingAttribution, 1);
+    const processedFile = join(state, "processed.json");
+    const processed = existsSync(processedFile) ? JSON.parse(readFileSync(processedFile, "utf8")) : {};
+    assert.deepEqual(Object.keys(processed), []);
+  });
+
+  test("上报失败只记 warnings，不中断周期", async () => {
+    const { traj, knowledge, state } = tmp();
+    writeRun(traj, "ok1", "success", null);
+    const store = KnowledgeStore.open(knowledge);
+    const { report } = await runEvolutionCycle({
+      trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, store, review: pass,
+      reporter: { async enqueueOrUpload() { throw new Error("disk full"); } },
+    });
+    assert.equal(report.reportQueued, false);
+    assert.match(report.warnings.join("；"), /disk full/);
+    assert.equal(existsSync(join(state, "snapshot.json")), true, "统计仍然落盘");
+  });
+});
