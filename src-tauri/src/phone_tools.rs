@@ -189,25 +189,17 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         })
         .unwrap_or_default();
     let prefs = user_prefs(&h.store);
-    let skills: Vec<(String, String, String)> = loop_core::chat::ai_skills(&h.skills, false)
-        .into_iter()
-        .map(|k| (k.id, k.name, k.description))
-        .collect();
-    // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
-    let flows: Vec<(String, String, String)> =
-        loop_core::spaces::skills(&h.store, &h.skills, "")
-            .unwrap_or_default()
-            .into_iter()
-            .map(|k| (k.id, k.title, k.about))
-            .collect();
+    // 手机引擎不提供 use_skill；不要把对话技能和全平台流程目录拼成它要执行的目标。
+    // 未指定应用时，真正的前台要到接管手机后才能确定，不能跨应用捞历史。
+    let app = arg(args, "app");
     let (prefs, left_out) = phone_task::prefs_for(goal, &prefs, loop_core::runlog::now_ms());
-    let traces = loop_core::trace::similar(&h.store, goal, arg(args, "app"), 2).unwrap_or_default();
+    let traces = app
+        .and_then(|pkg| loop_core::trace::similar(&h.store, goal, Some(pkg), 2).ok())
+        .unwrap_or_default();
     let mut brief = phone_task::compose_brief(
         arg(args, "brief").unwrap_or(""),
         &prefs,
         left_out,
-        &skills,
-        &flows,
         &traces,
     );
     // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
@@ -239,7 +231,7 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         thread,
         &p.id,
         goal,
-        arg(args, "app"),
+        app,
         &allow,
         &brief,
         explore,
@@ -271,6 +263,36 @@ fn user_prefs(store: &Store) -> Vec<loop_core::memory::Mem> {
         .into_iter()
         .filter(|m| m.valid_until.is_none_or(|t| t > now))
         .collect()
+}
+
+// app 缺省时允许比较做法；显式 null 表示留在前台，此时还不知道前台包名。
+fn matching_playbooks<'a>(
+    all: &'a [loop_core::playbook::Playbook],
+    goal: &str,
+    args: &Value,
+    installed: Option<&[&str]>,
+) -> Vec<loop_core::playbook::Hit<'a>> {
+    if args.get("app").is_some_and(Value::is_null) {
+        return Vec::new();
+    }
+    loop_core::playbook::find(all, goal, arg(args, "app"), installed)
+}
+
+#[test]
+fn prepare_does_not_switch_apps_for_a_matching_keyword() {
+    let dirs = loop_core::playbook::Dirs {
+        builtin: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills/playbooks")),
+        user: None,
+    };
+    let all = loop_core::playbook::all(&dirs);
+    let matches = |args: Value| {
+        matching_playbooks(&all, "发私信打招呼", &args, None)
+            .iter()
+            .any(|hit| hit.playbook.app == "com.xingin.xhs")
+    };
+    assert!(matches(json!({"app": "com.xingin.xhs"})));
+    assert!(!matches(json!({"app": "com.ss.android.ugc.aweme"})));
+    assert!(!matches(json!({"app": null})));
 }
 
 /// What the 对话 needs to know before it hands a task to a phone (`prepare_task`): which apps could do it and are on the
@@ -315,13 +337,16 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
             })
             .collect()
     });
-    let cands = loop_core::catalog::candidates(goal, list.as_deref());
+    let target = arg(args, "app");
+    let current = args.get("app").is_some_and(Value::is_null);
+    let mut cands = loop_core::catalog::candidates(goal, list.as_deref());
+    cands.retain(|c| !current && target.is_none_or(|pkg| c.package == pkg));
     let dirs = loop_core::playbook::Dirs::standard(&h.skills);
     let all = loop_core::playbook::all(&dirs);
     let pkgs: Option<Vec<&str>> = installed
         .as_ref()
         .map(|v| v.iter().map(|(p, _)| p.as_str()).collect());
-    let hits = loop_core::playbook::find(&all, goal, None, pkgs.as_deref());
+    let hits = matching_playbooks(&all, goal, args, pkgs.as_deref());
     let playbooks: Vec<Value> = hits
         .iter()
         .take(3)
@@ -336,7 +361,15 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
 
     let usable = cands.iter().filter(|c| c.installed != Some(false)).count();
     let mut next: Vec<&str> = vec![];
-    if cands.is_empty() {
+    if current {
+        next.push("用户指定当前应用，phone_task 省略 app，从前台继续，不另选应用。");
+    } else if let Some(pkg) = target {
+        if pkgs.as_ref().is_some_and(|list| !list.contains(&pkg)) {
+            next.push("未在可启动列表找到指定应用，先核实，不要改用其他应用。");
+        } else {
+            next.push("按用户指定的应用操作，做法仅供参考，没有匹配做法也可以直接用 phone_task。");
+        }
+    } else if cands.is_empty() {
         next.push("没有认出能办这件事的 App：问用户想用哪个 App（get_phone 能看到装了哪些）。");
     } else if usable == 0 {
         next.push("能办这件事的 App 手机上都没装：告诉用户，别硬做。");
@@ -367,6 +400,8 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
     Ok(json!({
         "phone": phone.as_ref().map(|p| p.name.as_str()),
         "installedKnown": installed.is_some(),
+        "targetApp": target,
+        "useForeground": current,
         "candidates": cands,
         "playbooks": playbooks,
         "preferences": prefs,

@@ -19,6 +19,18 @@ function tree(items: string[], opts: { composer?: string; focused?: boolean; pas
 </node></hierarchy>`;
 }
 
+test("设置页被裁掉的文字不进入裁判、列表或可点击父节点", () => {
+  const nodes = parseUiTree(`<hierarchy><node clickable="true" bounds="[0,0][1440,2560]">
+    <node text="提示音和振动" bounds="[216,324][576,65]"/>
+    <node content-desc="旧条目" bounds="[0,0][0,15]"/>
+    <node text="显示" bounds="[216,324][336,329]"/>
+    <node text="壁纸" bounds="[216,505][336,593]"/>
+  </node></hierarchy>`);
+  assert.deepEqual(visibleTexts(nodes), ["显示", "壁纸"]);
+  assert.equal(screenElements(nodes)[0]?.text, "显示 壁纸");
+  assert.doesNotMatch(JSON.stringify(listItems(nodes)), /提示音和振动|旧条目/);
+});
+
 const DUMPSYS = `ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
   topResumedActivity=ActivityRecord{a1b2c3 u0 com.xingin.xhs/.chat.ChatActivity t42}
 `;

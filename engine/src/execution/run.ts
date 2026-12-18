@@ -100,7 +100,9 @@ export class Run {
   private readonly subgoals = new Map<string, SubgoalState>();
   private activeSubgoal: string | null = null;
   private readonly acceptedOrder: string[] = [];
-  private readonly requests = new Map<string, { inverse: ExecutedReversible["inverse"] | null; subgoalId: string | null; mode: Mode; allowed: boolean | null; executed: boolean }>();
+  private readonly requests = new Map<string, { primitive: string; inverse: ExecutedReversible["inverse"] | null; subgoalId: string | null; mode: Mode; allowed: boolean | null; executed: boolean }>();
+  private readonly swipes = new Map<string, number>();
+
   private readonly executedReversible: ExecutedReversible[] = [];
   private readonly compensated = new Set<string>();
   private compensationCompleted = false;
@@ -145,6 +147,10 @@ export class Run {
   }
   get acceptedSubgoals(): string[] {
     return [...this.acceptedOrder];
+  }
+  /** 按原始子目标计数，包含重试和从轨迹恢复前已成功派发的手势。 */
+  swipeCount(id: string): number {
+    return this.swipes.get(id) ?? 0;
   }
   hasSubgoal(id: string): boolean {
     return this.subgoals.has(id);
@@ -257,7 +263,7 @@ export class Run {
         this._mode = "learning";
         break;
       case "ActionRequested":
-        this.requests.set(e.event_id, { inverse: e.payload.inverse, subgoalId: e.subgoal_id, mode: this._mode, allowed: null, executed: false });
+        this.requests.set(e.event_id, { primitive: e.payload.primitive, inverse: e.payload.inverse, subgoalId: e.subgoal_id, mode: this._mode, allowed: null, executed: false });
         break;
       case "GuardDecided": {
         const r = this.requests.get(e.causation_id!)!;
@@ -269,6 +275,10 @@ export class Run {
       case "ActionExecuted": {
         const r = this.requests.get(e.causation_id!)!;
         r.executed = true;
+        if (e.payload.ok && r.primitive === "act.swipe" && r.subgoalId) {
+          const id = r.subgoalId.split("#")[0]!;
+          this.swipes.set(id, this.swipeCount(id) + 1);
+        }
         if (e.payload.ok && r.inverse) {
           this.executedReversible.push({ actionEventId: e.causation_id!, subgoalId: r.subgoalId, mode: r.mode, inverse: r.inverse });
         }

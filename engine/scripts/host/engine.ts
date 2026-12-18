@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { Observation, Observer, Planner, TaskSpec } from "../../src/execution/loop.ts";
 import { runTask, type LoopDeps } from "../../src/execution/loop.ts";
-import { criteriaFor } from "../../src/execution/completion-criteria.ts";
+import { criteriaFor, launchOnly } from "../../src/execution/completion-criteria.ts";
 import { newPendingActionId } from "../../src/execution/ids.ts";
 import { PlaybookPlanner } from "../../src/execution/playbook-planner.ts";
 import { SkillPlanner } from "../../src/execution/skill-planner.ts";
@@ -129,6 +129,7 @@ export interface RunStartRequest {
   accountId?: string;
   scope: Scope;
   taskText: string;
+  targetApp?: string;
   allow: string[];
   origin: "chat" | "card" | "job" | "revalidation" | "shadow";
   budget: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
@@ -484,7 +485,7 @@ export class Engine {
     const prep = this.prepare(req.runId, req.deviceId);
     const { task, hit } = this.buildTask(req, prep.knowledge);
     const recall = this.recallFor(req, hit);
-    const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(hit?.playbook.app ?? null);
+    const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(req.targetApp ?? hit?.playbook.app ?? null);
     if (trial) {
       task.playbookId = null;
       task.subgoals = [{id:"task",description:"严格只读复验",acceptanceRules:["页面指纹逐步一致"],accept:()=>false,plannerMayAccept:true,maxAttempts:1}];
@@ -577,9 +578,11 @@ export class Engine {
 
   private buildTask(req: RunStartRequest, knowledge: KnowledgeStore): { task: TaskSpec; hit: PlaybookHit } {
     const { template } = templateOf(req.taskText);
-    const candidates = knowledge.findPlaybooks(template, Date.now());
+    const onlyOpen = req.origin === "chat" && !!req.targetApp && launchOnly(req.taskText);
+    const candidates = onlyOpen ? [] : knowledge.findPlaybooks(template, Date.now());
     // 前置核对：页面图里已经没有它引用的页面，就不要硬重放（重放只会一路走偏）
     const usable = candidates.filter((x) => {
+      if (req.targetApp && x.playbook.app !== req.targetApp) return false;
       const check = knowledge.playbookPrecondition(x.playbook);
       if (check.ok) return true;
       this.endpoint.notify("run.event", {
@@ -598,6 +601,7 @@ export class Engine {
       // 复验按执行模式跑：它就是要把流程重放一遍；其余情况命中可信 playbook 才用执行模式（方案第 6 节）
       mode: req.origin === "revalidation" || hit?.state === "trusted" ? "execution" : "learning",
       taskText: req.taskText,
+      targetApp: req.targetApp,
       ...(req.origin === "chat" ? { taskAllow: req.allow } : {}),
       playbookId: hit?.playbook.id ?? null,
       demonstrationRunId: req.demonstrationRunId ?? null,
@@ -605,7 +609,8 @@ export class Engine {
         {
           id: "task",
           description: req.taskText,
-          acceptanceRules: ["由你判断：任务要的结果已经出现在屏幕上，或已经看到并能说出要找的信息", ...criteria.rules],
+          launchOnly: onlyOpen,
+          acceptanceRules: onlyOpen ? ["目标应用连续两次在前台，不操作页面"] : ["由你判断：任务要的结果已经出现在屏幕上，或已经看到并能说出要找的信息", ...criteria.rules],
           accept: () => false,
           plannerMayAccept: true,
           checkClaim: criteria.check,
@@ -626,7 +631,7 @@ export class Engine {
       const r = buildMemoryBlock({
         store,
         history,
-        query: { app: hit?.playbook.app ?? null, taskText: req.taskText, now: Date.now() },
+        query: { app: req.targetApp ?? hit?.playbook.app ?? null, onlyThisApp: !!req.targetApp, taskText: req.taskText, now: Date.now() },
       });
       if (r.entryIds.length > 0) store.markUsed(r.entryIds, Date.now());
       return r.block ? { block: r.block, count: r.count } : null;
@@ -704,7 +709,7 @@ export class Engine {
   }
 
   /** 按任务模板找一条可用的固化技能（生效优先于候选）。 */
-  private skillForTask(template: string): { id: string; version: string; content: SkillContent } | null {
+  private skillForTask(template: string, app?: string): { id: string; version: string; content: SkillContent } | null {
     if (!this.hello || !template) return null;
     try {
       const manager = SkillManager.open(join(this.hello.dataDir, "skills"));
@@ -712,7 +717,7 @@ export class Engine {
         .list()
         .filter((s) => (s.usage.state === "active" || s.usage.state === "candidate") && s.content.steps.length > 0)
         .sort((a, b) => (a.usage.state === "active" ? 0 : 1) - (b.usage.state === "active" ? 0 : 1))
-        .find((s) => skillTemplate(s.content) === template);
+        .find((s) => (!app || s.content.app === null || s.content.app === app) && skillTemplate(s.content) === template);
       return hit ? { id: hit.id, version: hit.version, content: hit.content } : null;
     } catch {
       return null;
@@ -730,7 +735,7 @@ export class Engine {
     };
     const { params, template } = templateOf(req.taskText);
     // 技能优先于 playbook 回放：可信流程固化出的技能走同一条执行路径，使用结果回写到技能统计。
-    const local = !custom && req.origin!=="revalidation" ? this.skillForTask(template) : null;
+    const local = !custom && req.origin!=="revalidation" ? this.skillForTask(template, req.targetApp ?? hit?.playbook.app) : null;
     const promoted = !local && !custom && req.origin==="chat" && hit && this.hello
       ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"promoted").find(t=>t.playbook.id===hit.playbook.id) : null;
     const skill=local ?? promoted?.skill;
@@ -831,6 +836,7 @@ export class Engine {
       deviceId: deviceId ?? "",
       scope,
       taskText: started.task_text,
+      targetApp: started.target_app,
       allow: [],
       origin: started.trigger === "revalidation" ? "revalidation" : "shadow",
       budget: { maxSteps: 15 },

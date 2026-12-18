@@ -50,7 +50,9 @@ export class Perception {
     const pkg = raw.pkg || nodes[0]?.packageName || "";
     const activity = raw.activity;
     const texts = visibleTexts(nodes);
-    if (isCaptureScreen({ package: pkg, activity, texts })) {
+    // 隐私判断保持保守：即使控件被裁切，取景提示也仍须触发保护。
+    const privacyTexts = nodes.flatMap(n => [n.password ? "" : n.text, n.contentDesc]);
+    if (isCaptureScreen({ package: pkg, activity, texts: privacyTexts })) {
       this.pendingHint = null;
       return { package: pkg, activity, captureBlocked: true, fingerprint: null, texts: [], inputFocused: false, composerText: null, pageKind: null };
     }

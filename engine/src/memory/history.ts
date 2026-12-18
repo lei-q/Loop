@@ -101,7 +101,7 @@ export class HistoryIndex {
   /** 按任务词检索：词项重叠多的靠前，同 app 加分；返回实际记录（摘要截断到 maxChars）。 */
   search(
     query: string,
-    opts: { app?: string | null; limit?: number; maxChars?: number; after?: number } = {},
+    opts: { app?: string | null; onlyThisApp?: boolean; limit?: number; maxChars?: number; after?: number } = {},
   ): RunRecord[] {
     const q = terms(query);
     if (q.size === 0) return [];
@@ -109,6 +109,7 @@ export class HistoryIndex {
     const maxChars = opts.maxChars ?? 300;
     const scored: Array<{ r: RunRecord; score: number }> = [];
     for (const r of this.records) {
+      if (opts.onlyThisApp && r.app !== opts.app) continue;
       if (opts.after !== undefined && r.at < opts.after) continue;
       let overlap = 0;
       for (const t of terms(`${r.taskText} ${r.summary}`)) if (q.has(t)) overlap++;

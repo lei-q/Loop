@@ -706,7 +706,7 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
     Ok(json!({
         "name": "Loop",
         "version": version,
-        "whatIAm": "住在用户电脑里的助手：通过用户连上来的安卓手机（USB、无线或云手机）替他办事。小红书运营（回评论、发布、养号、读数据、晨检）是现在最熟练的一件事。",
+        "whatIAm": "住在用户电脑里的助手：通过用户连上来的安卓手机（USB、无线或云手机）替他办事。按用户指定的应用或当前界面执行手机任务，不要求预先绑定运营账号或已有流程。",
         "models": models,
         "phones": { "total": phones.len(), "reachableNow": reachable },
         "accounts": accounts.len(),

@@ -1223,11 +1223,22 @@ pub(crate) fn chat_request(
         .collect();
     let accounts: Vec<Value> = accounts_v
         .iter()
-        .map(|a| json!({ "id": a.id, "handle": a.handle }))
+        .map(|a| json!({ "id": a.id, "handle": a.handle, "platform": a.platform }))
         .collect();
     let phone_list: Vec<Value> = phones
         .iter()
-        .map(|p| json!({ "id": p.id, "name": p.name }))
+        .map(|p| {
+            // 只给本地派单器匹配名称，不把整份应用清单塞进模型提示词。
+            let apps: Vec<_> = loop_core::devinfo::latest(s, &p.id)
+                .ok()
+                .flatten()
+                .into_iter()
+                .flat_map(|state| state.apps)
+                .filter(|app| !app.name.is_empty())
+                .map(|app| json!({"name": app.name, "package": app.package}))
+                .collect();
+            json!({ "id": p.id, "name": p.name, "apps": apps })
+        })
         .collect();
     let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
     Ok(json!({

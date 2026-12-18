@@ -128,6 +128,33 @@ function noMove(trail: readonly TrailStep[], i: number): boolean {
   return s.textsAfter.length >= 3 && before.length >= 3 && sameTexts(before, s.textsAfter);
 }
 
+// 对话背景可包含偏好和旧轨迹，不能从它们提取本轮动作限制。
+function goalOnly(text: string): string {
+  return text.split("\n背景和限制（不是额外授权）：", 1)[0]!.trim();
+}
+
+/** 只认单独打开应用的目标；要求进入指定页面、读取内容或继续操作仍走常规规划。 */
+export function launchOnly(text: string): boolean {
+  const [first, ...rest] = goalOnly(text).split(/[，,；;。！!\n]/).map(s => s.trim()).filter(Boolean);
+  const opening = first?.match(/^(?:请|帮我|请帮我)?(只(?:需|要)?)?(?:打开|启动)\s*(?:手机(?:自带)?的)?(.+)$/);
+  if (!opening || (!opening[1] && !rest.some(part => /^(?:只打开|只启动)$/.test(part)))) return false;
+  const name = opening[2];
+  if (!name || /的|进入|然后|之后|并|再|搜索|查看|读取|滑动|点击|首页|主页|页面|界面|入口|详情|设置页|评论区|私信|消息|收藏|发布|看一下|看看|切换|返回|播放|打开|跳转|执行|[：:]/.test(name)) return false;
+  // 后续只能是停留说明或禁止操作，不能吞掉“打开后还要做”的正文。
+  const stay = /^停(?:在|留在)(?:打开后|当前|原来)?的?(?:界面|页面|那里|这里|原处)(?:就行|即可)?$/;
+  const nothingElse = /^不(?:要|用)?(?:做|进行)(?:任何)?(?:其他|其它)?操作(?:[（(][^）)]*[）)])?$/;
+  const forbidden = /^(?:也)?不(?:要|用)?(?:滑动|搜索|点赞|(?:点击|点)(?:任何|其他|其它)?(?:按钮|选项|东西)?|(?:设置|新建)(?:任何)?(?:提醒|闹钟|计时器))$/;
+  return rest.every(part => /^(?:只打开|只启动)$/.test(part) || stay.test(part) || nothingElse.test(part) || forbidden.test(part));
+}
+
+/** 仅限制明确的一次手势，不将搜索词、否定句或多个手势合并成一次。 */
+export function singleSwipe(text: string): boolean {
+  const goal = goalOnly(text).replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "");
+  const gestures = [...goal.matchAll(/(?:[上下左右]滑动?|滑动|滑屏|划动|滚动)\s*([一两二三四五六七八九十\d]+)\s*(?:次|下)/g)];
+  return gestures.length === 1 && /^[一1]$/.test(gestures[0]![1]!) &&
+    !/(?:不要|不用|禁止|不能|别|每次|每隔|至少|最多|如果|若)[^，,。；;\n]*$/.test(goal.slice(0, gestures[0]!.index));
+}
+
 export function criteriaFor(taskText: string): CompletionCriteria {
   const kinds: TaskKind[] = [];
   const rules: string[] = [GENERAL];

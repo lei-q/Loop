@@ -623,6 +623,59 @@ describe("桌面对话：核验与学习", () => {
     assert.equal(d.knowledge().allPlaybooks().length, 1);
   });
 
+  test("只打开应用：恢复到非首页也不返回，前台不符不能报成功", async (t) => {
+    const d = desktop(t);
+    for (const matches of [true, false]) {
+      const phone = new FakeBackend();
+      const conn = await connect({ dataDir: d.dataDir, modelRoutes: d.modelRoutes, backend: phone, useModel: true });
+      d.answers.push({ action: "back" }, done, pass);
+      await conn.host.request("run.start", {
+        runId: `open-${matches}`, deviceId: "fake-device", scope: { kind: "account", account_id: "fake" },
+        taskText: "只打开抖音，停在打开后的界面，不做其他操作（不滑动、不点击任何按钮、不搜索、不点赞）", targetApp: matches ? "com.demo.app" : "com.other.app",
+        allow: [], origin: "chat", budget: { maxSteps: 4 },
+      });
+      const fin = await conn.nextFinished();
+      assert.equal(conn.actRequests.length, 0);
+      assert.equal(fin["outcome"], matches ? "success" : "fail");
+      if (matches) {
+        assert.ok(conn.events.filter(e => e.type === "ObservationTaken").length >= 2);
+        assert.ok(conn.events.some(e => e.type === "SubgoalAccepted" && e.payload["claim"]));
+      }
+    }
+    assert.equal(d.requests.length, 0);
+  });
+
+  test("同名目标不能跨应用复用流程、技能或记忆", async (t) => {
+    const d = desktop(t);
+    d.answers.push(tap, done, pass);
+    await d.run("learn-other");
+    const original = d.knowledge().allPlaybooks()[0]!;
+    const other = "com.ss.android.ugc.aweme";
+    SkillManager.open(join(d.dataDir, "skills")).apply([{ op: "create", id: "fix.other", content: {
+      name: "旧应用技能", description: "旧应用入口", notes: "任务模板：打开设置", app: original.app,
+      steps: [{ primitive: "act.tap", target: { text: "设置" } }],
+    } }], { now: Date.now(), actor: "agent" });
+    MemoryStore.open(join(d.dataDir, "memory")).apply("memory", [{ action: "add", app: original.app, text: "旧应用专属记忆", pinned: true }], { now: Date.now() });
+    class OtherPhone extends FakeBackend {
+      override async observe(id: string) {
+        const frame = await super.observe(id);
+        return { ...frame, package: other, activity: other + ".Main", treeXml: frame.treeXml?.replaceAll(original.app, other) ?? null };
+      }
+    }
+    d.requests.length = 0;
+    d.answers.push(tap, done, pass);
+    const conn = await connect({ dataDir: d.dataDir, modelRoutes: d.modelRoutes, backend: new OtherPhone(), useModel: true });
+    await conn.host.request("run.start", {
+      runId: "fresh-app", deviceId: "fake-device", scope: { kind: "account", account_id: "fake" },
+      taskText: "打开设置", targetApp: other, allow: [], origin: "chat", budget: { maxSteps: 6 },
+    });
+    const fin = await conn.nextFinished();
+    assert.equal(conn.events[0]!.payload["target_app"], other);
+    assert.equal(conn.events[0]!.payload["playbook_id"], null);
+    assert.doesNotMatch(d.requests[0]!, /旧应用|com\.demo\.app|RECENT RUNS/);
+    assert.equal(fin["outcome"], "success", String(fin["result"]));
+  });
+
   test("重启后按经验从当前帧重新定位，晋升后一次只计一票，shadow 不学习", async (t) => {
     const d = desktop(t);
     d.answers.push(tap, done, pass);

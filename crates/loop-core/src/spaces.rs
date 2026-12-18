@@ -152,6 +152,7 @@ pub fn ledger(k: &SkillCard) -> Value {
     serde_json::json!({
         "id": &k.id,
         "title": &k.title,
+        "app": &k.app,
         "about": &k.about,
         "params": &k.params,
         "can": can,
@@ -448,6 +449,7 @@ mod tests {
             warm.cannot
         );
         let l = ledger(warm);
+        assert_eq!(l["app"], "com.xingin.xhs");
         assert_eq!(l["can"], json!(warm.can));
         assert_eq!(l["cannot"], json!(warm.cannot));
         assert_eq!(l["trust"], json!("每条先给我看"));

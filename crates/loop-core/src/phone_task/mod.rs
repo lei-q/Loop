@@ -586,18 +586,11 @@ pub(crate) fn prefs_within(
 /// Characters of past examples a task is handed at most.
 const TRACES_BUDGET: usize = 600;
 
-/// What a task the 对话 started is handed to work from: the background from the conversation, what
-/// Loop knows about the user, the 技能 it may read (the ones installed in 设置) and the 流程 (saved,
-/// shown on the phone, the ones that come with Loop). Both are `(id, name, description)`, and both are read with
-/// `use_skill`. Everything in it is fixed when the task starts, so the model's context does not change from
-/// step to step (the provider's prompt cache keeps it). `prefs` is what [`prefs_for`] gave, `left_out` how many it did not.
-/// `traces` are how tasks like this one were done before and worked (`trace::similar`), as an example only.
+/// 当前对话背景、偏好和同应用的参考轨迹。可执行技能由手机引擎按目标应用召回。
 pub fn compose_brief(
     background: &str,
     prefs: &[String],
     left_out: usize,
-    skills: &[(String, String, String)],
-    flows: &[(String, String, String)],
     traces: &[crate::trace::Trace],
 ) -> String {
     let mut out: Vec<String> = vec![];
@@ -606,29 +599,11 @@ pub fn compose_brief(
         out.push(format!("对话里的背景：{background}"));
     }
     if !prefs.is_empty() {
-        out.push("关于用户（办事时照着来）：".into());
+        out.push("关于用户（仅供参考，不改变本次目标应用、要求或授权）：".into());
         out.extend(prefs.iter().map(|p| format!("- {p}")));
         if left_out > 0 {
             out.push(format!("（还有 {left_out} 条关于用户的没有带上，和这件事关系不大；拿不准某件事该不该做，问用户。）"));
         }
-    }
-    if !skills.is_empty() {
-        out.push("可以先读的技能（用 use_skill，参数是 id；和这件事无关的别读）：".into());
-        out.extend(
-            skills
-                .iter()
-                .take(20)
-                .map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))),
-        );
-    }
-    if !flows.is_empty() {
-        out.push("可以参考的流程（在手机上办成过的做法；用 use_skill 读它的步骤，参数是 id；元素按文字找，别照抄坐标；和这件事无关的别读）：".into());
-        out.extend(
-            flows
-                .iter()
-                .take(20)
-                .map(|(id, name, desc)| format!("- {id}「{name}」：{}", clip(desc.trim(), 80))),
-        );
     }
     if !traces.is_empty() {
         out.push(

@@ -174,6 +174,47 @@ function deps(phone: FakePhone, planner: Planner, notices: LeakNotification[] = 
   };
 }
 
+test("单次上滑：旧树只补读，不重复派发，也不允许零次就报完成", async () => {
+  const phone = new FakePhone();
+  let readsAfterSwipe = 0;
+  const observe = phone.observe.bind(phone);
+  phone.observe = async () => ({ ...await observe(), texts: phone.executions && ++readsAfterSwipe >= 2 ? ["壁纸"] : ["网络"] });
+  phone.execute = async () => { phone.executions++; return { ok: true, error: null }; };
+  let calls = 0;
+  const planner: Planner = { async next(v) {
+    calls++;
+    if (calls === 1) return { kind: "claim_done", evidence: "还没滑" };
+    if (calls <= 3) return { kind: "act", action: { primitive: "act.swipe", channel: "L0", args: { x1: 20, y1: 500, x2: 20, y2: 100 }, target: null, targetKey: null, inverse: null } };
+    assert.match(v.feedback ?? "", /滑动/);
+    return { kind: "claim_done", evidence: v.observation.texts.join("、") };
+  } };
+  const goal = "在当前软件向上滑动一次，看看下方还有什么设置项，不要点任何东西，不要切换应用。";
+  const result = await runTask(deps(phone, planner), { ...replyTask("single-swipe"), taskText: goal, taskAllow: [],
+    subgoals: [{ id: "task", description: goal, accept: () => false, acceptanceRules: [], plannerMayAccept: true }] });
+  assert.equal(phone.executions, 1);
+  assert.equal(result.claims[0]?.evidence, "壁纸");
+  const executed = readRun(root, ACC, "single-swipe").events.find(e => e.type === "ActionExecuted");
+  assert.ok(executed?.type === "ActionExecuted" && executed.payload.screen_changed);
+});
+
+test("单次手势的成功计数跨重试保留，从轨迹重建后仍为一次", async () => {
+  const phone = new FakePhone();
+  phone.execute = async () => { phone.executions++; return { ok: true, error: null }; };
+  const goal = "上滑一次，读取屏幕";
+  let calls = 0;
+  const planner: Planner = { async next() {
+    calls++;
+    if (calls === 2) return { kind: "subgoal_failed", reason: "模型暂时不可用" };
+    if (calls === 4) return { kind: "claim_done", evidence: "列表已到底" };
+    return { kind: "act", action: { primitive: "act.swipe", channel: "L0", args: { direction: "up" }, target: null, targetKey: null, inverse: null } };
+  } };
+  const result = await runTask(deps(phone, planner), { ...replyTask("retry-swipe"), taskText: goal, taskAllow: [],
+    subgoals: [{ id: "task", description: goal, accept: () => false, acceptanceRules: [], plannerMayAccept: true }] });
+  assert.equal(result.outcome, "success");
+  assert.equal(phone.executions, 1);
+  assert.equal(Run.fromEvents(readRun(root, ACC, "retry-swipe").events).swipeCount("task"), 1);
+});
+
 const has = (needle: string) => (o: Observation) => o.texts.includes(needle);
 
 function replyTask(runId: string, mode: "learning" | "execution" = "learning"): TaskSpec {

@@ -112,6 +112,12 @@ describe("协议 schema：拒绝不合规的消息", () => {
     assert.ok(errors.some((e) => e.startsWith("taskText: 缺少必填字段")), errors.join("；"));
   });
 
+  test("目标包名可省略，提供时必须是字符串", () => {
+    const start = VALID["run.start"] as object;
+    assert.deepEqual(validate(message("run.start")!, { ...start, targetApp: "com.example.diary" }), { ok: true });
+    assert.ok(failing("run.start", { ...start, targetApp: 123 }).some(e => e.startsWith("targetApp:")));
+  });
+
   test("枚举越界：拒绝并说明允许值", () => {
     const errors = failing("run.start", { ...(VALID["run.start"] as object), origin: "telepathy" });
     assert.ok(errors.some((e) => /origin: 取值不在允许范围/.test(e)), errors.join("；"));

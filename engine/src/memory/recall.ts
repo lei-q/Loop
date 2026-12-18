@@ -21,6 +21,8 @@ const HISTORY_HEADER = "RECENT RUNS (from this account, background only):";
 
 export interface RecallQuery {
   app?: string | null;
+  /** 已锁定目标时，仅召回本应用与通用记忆。 */
+  onlyThisApp?: boolean;
   taskText: string;
   now: number;
   budgetChars?: number;
@@ -54,6 +56,7 @@ export function buildMemoryBlock(opts: {
   void query.now;
   const ranked = store
     .list()
+    .filter(e => !query.onlyThisApp || !e.app || e.app === query.app)
     .map((e) => ({ e, score: scoreMemory(e, q, query.app) }))
     .sort(
       (a, b) =>
@@ -88,6 +91,7 @@ export function buildMemoryBlock(opts: {
   if (history) {
     const hits = history.search(query.taskText, {
       app: query.app ?? null,
+      onlyThisApp: query.onlyThisApp,
       limit: query.historyLimit ?? 3,
       maxChars: 120,
     });

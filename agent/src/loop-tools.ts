@@ -9,6 +9,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { callHost } from "./host";
+import { asksWarmup, fits, flowApp, phoneTarget, ungroundedPlatform, xhsApp, type App, type Flow, type Target } from "./phone-target";
 
 export interface Change {
   kind: string;
@@ -47,6 +48,9 @@ const OTHERS_WORDS = new Set(["phone_screen"]);
  */
 /** Where this turn happens: written into memories as their evidence (not chosen by the model). */
 export interface TurnContext {
+  target?: Target;
+  apps?: App[];
+  flows?: Flow[];
   threadId?: string;
   /** The user's message this turn answers. */
   quote?: string;
@@ -130,6 +134,12 @@ export function autoAllowSend(said: string, goal: string, already: string[]): st
 }
 
 export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) => string = (w) => w, ctx: TurnContext = {}) {
+  const latest = ctx.quote ?? ctx.said?.split("\n").at(-1) ?? "";
+  const target = "target" in ctx ? ctx.target : phoneTarget(latest, ctx.apps);
+  const mismatch = { error: target === undefined
+    ? "请先用 get_phone 核实用户指定的应用，不能默认选运营平台。按用户原意用 phone_task。"
+    : `不能用其他应用的流程或目标代替本轮指令。请改用 phone_task，${target === null ? "从当前界面继续，省略 app" : `目标应用是 ${target}`}，保留用户原意。` };
+  const wrongApp = (app?: string) => !fits(target, app) || (target === undefined && ungroundedPlatform(latest, app));
   const evidence = { _thread: ctx.threadId ?? null, _quote: ctx.quote ?? null };
   const step = (label: string) => {
     if (!turn.steps.includes(label)) turn.steps.push(label);
@@ -211,7 +221,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     run_skill: tool({
       description:
-        "现在就在手机上跑一次一条流程，带上它的参数（「可用流程」里写着每条流程要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
+        "仅当目标应用和要求都匹配时，才在手机上跑一次流程；不匹配就改用 phone_task。带上它的参数（「可用流程」里写着每条流程要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
         "参数要按用户的意图填，默认值只是没说时的兜底、不是上限（用户要「全部」就把数量类参数调大）。" +
         "账号的流程填 account；用户存下来的流程（手机上跑，不用账号）填 phone（只有一部手机可不填）。必填参数用户没说的先问，别拿例子顶上。",
       inputSchema: z.object({
@@ -221,6 +231,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         phone: z.string().optional().describe("手机名或 id"),
       }),
       execute: async (args) => {
+        const flow = ctx.flows?.find(k => k.id === args.skill) ?? { id: args.skill };
+        if (wrongApp(flowApp(flow))) return mismatch;
+        if (args.skill === "xhs.warmup" && latest && !asksWarmup(latest)) {
+          return { error: "普通浏览不是养号，请按这次的要求用 phone_task。" };
+        }
         if (args.skill === "xhs.warmup" && args.params) {
           const said = ctx.said ?? "";
           for (const [key, word] of [["like", "点赞"], ["follow", "关注"]] as const) {
@@ -245,7 +260,10 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         goal: z.string().describe("用户要办的事，用他的原话"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
       }),
-      execute: (args) => run("prepare_task", args, `看看这件事怎么办：${args.goal.slice(0, 16)}`),
+      execute: (args) => {
+        const app = target !== undefined ? target : phoneTarget(args.goal, ctx.apps);
+        return run("prepare_task", app === undefined ? args : { ...args, app }, `看看这件事怎么办：${args.goal.slice(0, 16)}`);
+      },
     }),
     phone_task: tool({
       description:
@@ -254,7 +272,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       inputSchema: z.object({
         goal: z.string().describe("整件事，一两句中文，带上用户给的关键词、数量、原文"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
-        app: z.string().optional().describe("起始 App 的包名（可用 get_phone 查，例如 com.xingin.xhs）；从当前界面继续或不确定时不填"),
+        app: z.string().optional().describe("用户指定的目标 App 包名，不确定就用 get_phone 查；当前软件或页面省略，不要套用历史包名"),
         allow: z.array(z.string()).optional().describe("用户原话里明确要它点的收不回的按钮（发布、发送、关注、点赞……）。用户没明说的不要放：放了就等于替用户决定"),
         brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),
         step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机上的助手会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
@@ -262,12 +280,26 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         research: z.boolean().optional().describe("先上网查教程再动手：手机上的助手不熟这件事、或上一次没办成时填。它会先 web_search 搜 App 名加这件事的教程、读一两篇，办成后把走通的路记成做法（结果里带做法的 id）。同一件事刚失败过、而那次没有先查，换这个办法可以再启动一次"),
       }),
       execute: async (args) => {
+        const goalTarget = phoneTarget(args.goal, ctx.apps);
+        if (target !== undefined && typeof goalTarget === "string" && target !== goalTarget) return mismatch;
+        const app = target !== undefined ? target : goalTarget !== undefined ? goalTarget : args.app;
+        if (target === undefined && !args.step && ungroundedPlatform(latest, app ?? undefined)) return mismatch;
         const requested = [...(args.allow ?? [])];
         if (!args.explore && /(?:可(?:以)?|允许|偶尔|顺手|帮我)点(?:个)?赞/.test(args.goal) && !requested.includes("点赞")) requested.push("点赞");
         const { kept, dropped } = allowBasis(ctx.said ?? "", requested);
         // The model forgets this one now and then, and the user did say it: the publish button is filled in from their words.
         const added = [...autoAllowPublish(ctx.said ?? "", args.goal, kept), ...autoAllowSend(ctx.said ?? "", args.goal, kept)];
-        const r = await run("phone_task", { ...args, allow: [...kept, ...added], _thread: ctx.threadId ?? null }, `交给手机去做：${args.goal.slice(0, 20)}`);
+        const task = { ...args };
+        // 仅启动和前台单次手势是自足的指令，不让改写引入额外导航或丢失次数。
+        // 工作单与探索仍使用模型拆出的步骤；quote 满 200 字时可能已被截断。
+        if (!args.step && !args.explore && latest.length < 200 && !latest.includes("（附件：")) {
+          const open = /^(?:请|帮我|请帮我)?(?:只(?:需|要)?(?:打开|启动)|(?:打开|启动)[^，,。；;\n]+[，,。；;]\s*只(?:打开|启动)(?:[，,。；;]|$))/.test(latest.trim());
+          const swipe = target === null && /(?:[上下左右]滑动?|滑动|滚动)\s*[一1]\s*(?:次|下)/.test(latest);
+          if (open || swipe) task.goal = latest;
+        }
+        if (app) task.app = app;
+        else delete task.app;
+        const r = await run("phone_task", { ...task, allow: [...kept, ...added], _thread: ctx.threadId ?? null }, `交给手机去做：${task.goal.slice(0, 20)}`);
         if (!r || r.error) return r;
         // The task tells the user how it went (and Loop is told when it ends).
         turn.reports = true;
@@ -314,6 +346,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         publish_now: z.boolean().optional().describe("用户原话明确要发布才填 true；没明说就不填，只存草稿"),
       }),
       execute: async (args) => {
+        if (wrongApp(xhsApp)) return mismatch;
         const asked = allowBasis(ctx.said ?? "", ["发布"]).kept.length > 0;
         const { publish_now, ...rest } = args;
         const r = await run("publish_post", { ...rest, confirm_now: !!publish_now && asked, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);

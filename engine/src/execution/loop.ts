@@ -8,7 +8,7 @@ import { PendingAction, type Intent, type PendingActionRepository } from "../gov
 import type { BlobRef, Channel, Payloads, Scope, SkillRef, TargetElement } from "../trajectory/events.ts";
 import { readRun, type TrajectoryWriter } from "../trajectory/writer.ts";
 import { requestAssistance, type AssistanceSpec, type HumanChannel } from "./assistance.ts";
-import type { ClaimContext, TrailStep } from "./completion-criteria.ts";
+import { singleSwipe, type ClaimContext, type TrailStep } from "./completion-criteria.ts";
 import type { RankedScreen } from "../device/ranked-screen.ts";
 import { RankedResults, rankedRequest } from "./ranked-results.ts";
 import { ListMerger, type MergedList, type ScreenList } from "./list-merge.ts";
@@ -147,6 +147,8 @@ export interface SubgoalSpec {
   id: string;
   description: string;
   acceptanceRules: string[];
+  /** 宿主已负责启动；本子目标只能观察并核对前台，不能操作界面。 */
+  launchOnly?: boolean;
   /** 验收：观察结果是否满足完成标志。 */
   accept(obs: Observation): boolean;
   /** 没有可写成规则的完成标志时，允许规划方声明完成（记为自报，不等于真实完成）。 */
@@ -203,6 +205,7 @@ export interface Notifier {
 }
 
 export interface TaskSpec {
+  targetApp?: string;
   taskAllow?: readonly string[];
   runId: string;
   scope: Scope;
@@ -334,6 +337,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       trigger: task.trigger,
       task_template: null,
       task_text: task.taskText,
+      ...(task.targetApp ? { target_app: task.targetApp } : {}),
       mode: task.mode,
       playbook_id: task.playbookId ?? null,
       pending_action_id: task.pendingActionId ?? null,
@@ -378,6 +382,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     let failureReason: string | null = null;
     /** 子目标第一次开始时所在的页面，重试前要先回到这里。 */
     let anchor: { fingerprint: string; app: string } | null = null;
+    const oneSwipe = task.trigger === "user" && singleSwipe(spec.description);
     const attempts = spec.maxAttempts ?? maxAttempts;
     // 以下按子目标累积、跨尝试保留（真机：第二次尝试本来就停在目标页面上，只看本次尝试会误判“还没进入”）
     /** 这个子目标执行过的动作（核对自报完成用）。 */
@@ -397,7 +402,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       if (attempt > 1 && rec.run.mode === "execution") {
         rec.record({ type: "ModeDowngraded", source: "execution", causation_id: null, subgoal_id: null, payload: { from: "execution", to: "learning", reason: `子目标 ${spec.id} 第 ${attempt - 1} 次失败` } });
       }
-      if (attempt > 1 && anchor && deps.navigation) {
+      if (attempt > 1 && anchor && deps.navigation && !(oneSwipe && rec.run.swipeCount(spec.id))) {
         if (!(await backToAnchor(deps, rec, anchor, `重试子目标 ${spec.id} 前回到起点页面`))) {
           return finish(deps, rec, "fail", "navigation_failed", null, stats);
         }
@@ -429,6 +434,22 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         const obs = carried ?? (await observe(sgId));
         if (isCaptureScreen(obs)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
         carried = null;
+        if (spec.launchOnly) {
+          // 宿主已经启动目标。用两次独立的前台观测验收，不要求回到首页，也不关弹窗。
+          await sleep(300);
+          if (deps.signal?.aborted || budgetHit()) return finish(deps, rec, "aborted", deps.signal?.aborted ? "cancelled" : "budget_exceeded", null, stats);
+          const settled = await observe(sgId);
+          if (isCaptureScreen(settled)) return finish(deps, rec, "fail", "capture_screen_blocked", null, stats);
+          if (deps.signal?.aborted) return finish(deps, rec, "aborted", "cancelled", null, stats);
+          if (!task.targetApp || obs.package !== task.targetApp || settled.package !== task.targetApp) {
+            rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { foreground: false } } });
+            return finish(deps, rec, "fail", "目标应用没有稳定停在前台", null, stats);
+          }
+          const claim = `已打开目标应用（${task.targetApp}），已确认它在前台，未做其他操作。`;
+          rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { foreground: true }, claim } });
+          accepted = true;
+          break;
+        }
         ranked?.observe(obs, lastExecution?.primitive);
         if (spec.rememberScreens) {
           for (const t of obs.texts) if (seen.size < MAX_SEEN_TEXTS) seen.add(t);
@@ -448,6 +469,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         // 挡路的弹窗先关掉，不经过规划方：权限框、无响应框任何时候都能点；
         // 广告 / 更新提示只在一步没做成之后才碰（信息流里也可能有「关闭」）。
         if (deps.strictTrial && (obs.popup || obs.popupDismiss)) return finish(deps, rec, "fail", "复验遇到弹窗", null, stats);
+        const swiped = oneSwipe && rec.run.swipeCount(spec.id) > 0;
+        if (swiped) feedback = [feedback, "本次要求的滑动已成功执行一次，即使列表未变化也不要再滑。根据当前可见内容回答；不能确定的如实说明。"].filter(Boolean).join("；");
         const popup = popupToClose(obs, dismissAllowed, popupTried);
         let s: Step;
         if (popup) {
@@ -486,7 +509,16 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         } else if (swipe && ranked?.stalled()) {
           s = { kind: "give_up", reason: "连续滑动后首见清单无新增，仍缺少条目或字段" };
         }
+        if (swiped && s.kind === "act" && s.action.primitive === "act.swipe") {
+          feedback = "已拦截重复滑动，只重新观察当前页面。";
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: feedback } });
+          continue;
+        }
         if (s.kind === "claim_done") {
+          if (oneSwipe && !swiped) {
+            feedback = "还没有成功执行用户要求的一次滑动，不能报完成。";
+            continue;
+          }
           const problem = ranked?.needsEvidence
             ? ranked.hint
             : spec.plannerMayAccept ? spec.checkClaim?.(s.evidence, { trail, textsNow: obs.texts, topTexts: titleBand(obs) }) : null;
@@ -705,6 +737,10 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           for (const text of rawAfter.texts) observedTexts.add(text);
           return true;
         };
+        // 滑动结束时控件树可能仍是旧帧。仅补读一次，不重放手势。
+        if (result.ok && a.primitive === "act.swipe" && screenSignature(rawAfter) === before) {
+          await reread(Math.min(500, deps.settleMs ?? 500));
+        }
         if (result.ok && PAGE_NAV.has(a.primitive)) {
           const settleMs = deps.settleMs ?? 1200;
           // 搜索等延迟切页，首帧仍是旧屏。返回时即使首帧已变，也可能是新 Activity 配上旧树。
@@ -785,7 +821,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { attempt_failed: attemptFailed } } });
       }
     }
-    if (!accepted && deps.human && deps.knowledgeHelp !== false) {
+    if (!accepted && deps.human && deps.knowledgeHelp !== false && !oneSwipe && !spec.launchOnly) {
       // 知识求助：重试用尽仍不会做，回到起点请人示范；示范轨迹日后可抽象为候选知识
       await backToAnchor(deps, rec, anchor, `子目标 ${spec.id} 重试用尽，回到起点请人示范`);
       rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: null, payload: { step: "assist", reason: attempts === 0 ? `子目标 ${spec.id} 直接请人示范` : `子目标 ${spec.id} 尝试 ${attempts} 次仍未完成` } });

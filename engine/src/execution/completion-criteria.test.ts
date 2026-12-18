@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { criteriaFor, type TrailStep } from "./completion-criteria.ts";
+import { criteriaFor, launchOnly, singleSwipe, type TrailStep } from "./completion-criteria.ts";
+
+test("仅打开与单次滑动只由目标决定，不能吞掉后续操作或引用内容", () => {
+  assert.ok(launchOnly("只打开抖音，停在打开后的界面，不做其他操作。"));
+  assert.ok(launchOnly("只打开手机自带的时钟，不设置闹钟，也不要点其他按钮。"));
+  assert.ok(launchOnly("打开手机的系统设置，只打开，不点任何选项。"));
+  assert.equal(launchOnly("打开手机的系统设置，只打开，随后读取电量。"), false);
+  assert.ok(launchOnly("只打开小红书，停在当前页面\n背景和限制（不是额外授权）：上次打开后回到首页"));
+  for (const goal of ["打开设置", "只打开抖音的设置", "只打开抖音，进入我的主页", "只打开抖音并搜索猫咪", "只打开时钟，不设置闹钟但要查看时间"]) assert.equal(launchOnly(goal), false, goal);
+  assert.ok(singleSwipe("在当前软件向上滑动一次，看看下方还有什么设置项"));
+  assert.ok(singleSwipe("上滑 1 次，只读当前页"));
+  for (const goal of ["不要滑动一次", "搜索「上滑一次」", "上滑两次", "上滑一次再下滑一次", "读设置\n背景和限制（不是额外授权）：上滑一次"]) assert.equal(singleSwipe(goal), false, goal);
+});
 
 const tap = (label: string | null, extra: Partial<TrailStep> = {}): TrailStep => ({ primitive: "act.tap", args: {}, label, ok: true, screenChanged: true, textsAfter: [], ...extra });
 const swipeDown = (changed: boolean): TrailStep => ({ primitive: "act.swipe", args: { x1: 360, y1: 403, x2: 360, y2: 1209 }, label: null, ok: true, screenChanged: changed, textsAfter: [] });

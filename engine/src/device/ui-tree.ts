@@ -113,11 +113,19 @@ export function skeletonSketch(nodes: readonly UiNode[]): number[] {
   return sketchOf(skeletonEntries(nodes));
 }
 
+/** 列表裁剪后可能留下反向矩形。没有坐标的旧树仍可提供文字，但不能用于点击。 */
+function hasVisibleArea(n: UiNode): boolean {
+  if (!n.bounds) return true;
+  const [left, top, right, bottom] = n.bounds;
+  return right > Math.max(left, 0) && bottom > Math.max(top, 0);
+}
+
 /** 页面上可见的文字（text 与 content-desc），去重后保持出现顺序；密码框内容不收集。 */
 export function visibleTexts(nodes: readonly UiNode[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const n of nodes) {
+    if (!hasVisibleArea(n)) continue;
     for (const t of [n.password ? "" : n.text, n.contentDesc]) {
       const v = t.trim();
       if (v !== "" && !seen.has(v)) {
@@ -216,6 +224,7 @@ export function screenElements(nodes: readonly UiNode[], limit = 120): Element[]
   const out: Element[] = [];
   const childTexts = new Map<number, string[]>();
   nodes.forEach((n) => {
+    if (!hasVisibleArea(n)) return;
     const t = (n.password ? "" : n.text).trim() || n.contentDesc.trim();
     if (!t) return;
     let p = n.parent;
@@ -231,9 +240,7 @@ export function screenElements(nodes: readonly UiNode[], limit = 120): Element[]
     }
   });
   nodes.forEach((n, i) => {
-    if (out.length >= limit || !n.bounds) return;
-    const [l, t, r, b] = n.bounds;
-    if (r <= l || b <= t) return;
+    if (out.length >= limit || !n.bounds || !hasVisibleArea(n)) return;
     const editable = /EditText/.test(n.className);
     let text = (n.password ? "" : n.text).trim();
     const desc = n.contentDesc.trim();
@@ -281,7 +288,7 @@ export interface ListItem {
  * - 有“条目”里竖着叠了 3 行以上可点的控件：把一整个分组当成了一行（真机：小红书隐私设置）。
  */
 export function listItems(nodes: readonly UiNode[]): { items: ListItem[]; headers: string[]; reliable: boolean; page: string } {
-  const label = (n: UiNode) => (n.text || n.contentDesc).trim();
+  const label = (n: UiNode) => hasVisibleArea(n) ? (n.text || n.contentDesc).trim() : "";
   const kids: number[][] = nodes.map(() => []);
   nodes.forEach((n, i) => {
     if (n.parent >= 0) kids[n.parent]!.push(i);

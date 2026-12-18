@@ -1316,7 +1316,7 @@ async fn run_engine<P: Phone>(
         "safetyFloor":{"commitWords":if read_only { crate::phone_task::COMMIT_WORDS } else { &[] },"humanOnlyKinds":[],"taintedPolicy":true},
         "modelRoutes":routes, "dataDir":data_dir,
     });
-    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":allow,"origin":origin_name,"budget":{"maxSteps":max_steps}});
+    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"allow":allow,"origin":origin_name,"budget":{"maxSteps":max_steps}});
     if let RunOrigin::Revalidation { playbook_id, trial_skill_id, .. } = &origin {
         if let Some(id) = trial_skill_id { start["trialSkillId"] = json!(id); }
         start["playbookId"] = json!(playbook_id);
@@ -2862,6 +2862,7 @@ read -r hello
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
 read -r start
 case "$start" in *'"origin":"chat"'*'"runId":"'*) ;; *) exit 1;; esac
+case "$start" in *'"targetApp":"com.example"'*) ;; *) exit 2;; esac
 run=${start#*'"runId":"'}
 run=${run%%'"'*}
 printf '{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"%s"}}\n' "$run"

@@ -70,6 +70,7 @@ export interface Payloads {
     trigger: "user" | "daily_plan" | "revalidation" | "submission" | "compensation";
     task_template: string | null;
     task_text: Sensitive<string>;
+    target_app?: string;
     mode: "learning" | "execution";
     playbook_id: string | null;
     pending_action_id: string | null;

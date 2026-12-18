@@ -36,7 +36,7 @@ describe("对话级：一句话交代手机上的事", () => {
       calls.push([n, a]);
       return { ok: true, errandId: "open1" };
     }, undefined, route);
-    expect(calls).toEqual([["phone_task", { goal, app: "com.xingin.xhs", phone: "P1", allow: [], _thread: "T1" }]]);
+    expect(calls).toEqual([["phone_task", { goal: "只打开小红书", app: "com.xingin.xhs", phone: "P1", allow: [], _thread: "T1" }]]);
     expect(r.action).toBeNull();
     expect(r.toolLog[0].result).toContain("open1");
   });
@@ -60,6 +60,22 @@ describe("对话级：一句话交代手机上的事", () => {
       ["phone_adb", { phone: "P1", command: "dumpsys battery" }],
       ["phone_task", { goal, phone: "P1", allow: [], _thread: "T1" }],
     ]);
+  });
+
+  test("模型先选错平台流程再误填包名：只向宿主登记一次抖音任务", async () => {
+    const { core, route } = faux();
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("run_skill", { skill: "xhs.warmup", account: "a1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("phone_task", { goal: "在抖音浏览首页", app: "com.xingin.xhs" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("我去抖音看看。"),
+    ]);
+    const calls: [string, unknown][] = [];
+    const result = await chatPi({} as never, {
+      ...base, skills: [{ id: "xhs.warmup", app: "com.xingin.xhs", title: "养号" }],
+      messages: [{ role: "user", text: "在抖音浏览首页" }],
+    }, "chat", async (name, args) => { calls.push([name, args]); return { ok: true, errandId: "e" }; }, undefined, route);
+    expect(calls).toEqual([["phone_task", { goal: "在抖音浏览首页", app: "com.ss.android.ugc.aweme", allow: [], _thread: "T1" }]]);
+    expect(result.action).toBeNull();
   });
 
   test("S1 the model hands the task over itself: no button, the promise to tell is kept, the lookup is kept for later", async () => {
