@@ -170,7 +170,7 @@ pub fn defaults(skill_id: &str) -> (&'static str, Trust) {
         "morning_check" => ("at 07:20 jitter 10m", Trust::Auto),
         "read_stats" => ("at 07:30,19:30 jitter 10m", Trust::Auto),
         "reply_comments" => ("every 2h jitter 15m", Trust::Confirm),
-        "warmup" => ("at 14:00 jitter 40m", Trust::Confirm),
+        "warmup" => ("at 12:00,18:00 jitter 40m", Trust::Confirm),
         "publish" => ("manual", Trust::Confirm),
         _ => ("manual", Trust::Confirm),
     }
@@ -323,16 +323,27 @@ pub fn assign(
     params_json: Value,
 ) -> Result<String> {
     let (def_sched, def_trust) = defaults(skill_id);
+    // An empty schedule means "use the default" only for a new assignment. Re-syncing
+    // an existing assignment must keep the user's saved rhythm; otherwise an update or
+    // another client that omits this optional field silently resets it.
     let schedule = if schedule.trim().is_empty() {
-        def_sched
+        store
+            .conn()
+            .query_row(
+                "SELECT schedule FROM job WHERE account_id=?1 AND skill_id=?2",
+                params![account_id, skill_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| def_sched.to_owned())
     } else {
-        schedule.trim()
+        schedule.trim().to_owned()
     };
     let id = ensure_job(
         store,
         account_id,
         skill_id,
-        schedule,
+        &schedule,
         default_priority(skill_id),
         trust.unwrap_or(def_trust),
     )?;
@@ -546,6 +557,11 @@ mod tests {
         assert_eq!(jobs[0].schedule, "every 3h");
         assert_eq!(jobs[0].trust, "auto");
         assert_eq!(jobs[0].params["topics"][0], "城市散步");
+
+        // Re-syncing an already assigned skill may omit schedule; that must not restore
+        // the bundled default and erase the user's custom rhythm.
+        assign(&s, &acc, "xhs.warmup", "", None, Value::Null).unwrap();
+        assert_eq!(crate::view::jobs(&s, &acc).unwrap()[0].schedule, "every 3h");
     }
 }
 

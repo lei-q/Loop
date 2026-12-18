@@ -2340,7 +2340,7 @@ mod tests {
             &s,
             "a1",
             "xhs.warmup",
-            "at 14:00 jitter 40m",
+            "at 12:00,18:00 jitter 40m",
             None,
             json!({"topics": ["旧话题"]}),
         )
@@ -2355,10 +2355,10 @@ mod tests {
             .find(|j| j["jobId"] == job)
             .unwrap_or_else(|| panic!("{v}"));
         assert_eq!(listed["skillId"], "xhs.warmup");
-        assert_eq!(listed["schedule"], "at 14:00 jitter 40m");
+        assert_eq!(listed["schedule"], "at 12:00,18:00 jitter 40m");
         assert_eq!(listed["enabled"], true);
         assert!(
-            listed["scheduleSaid"].as_str().unwrap().contains("14:00"),
+            listed["scheduleSaid"].as_str().unwrap().contains("12:00"),
             "{listed}"
         );
 
@@ -2407,7 +2407,7 @@ mod tests {
             .into_iter()
             .find(|j| j.id == job)
             .unwrap();
-        assert_eq!(j.schedule, "at 14:00 jitter 40m");
+        assert_eq!(j.schedule, "at 12:00,18:00 jitter 40m");
         assert_eq!(j.params["topics"], json!(["旧话题"]));
 
         // 停：同一件日常停用，再停一次说明本来就停着。
@@ -2483,7 +2483,7 @@ mod tests {
                 .find(|j| j.id == job)
                 .unwrap()
                 .schedule,
-            "at 14:00 jitter 40m"
+            "at 12:00,18:00 jitter 40m"
         );
     }
 }

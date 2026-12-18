@@ -20,7 +20,7 @@ const FREQ: [string, string][] = [
   ["every 2h jitter 15m", "每 2 小时"],
   ["at 07:30,19:30 jitter 10m", "每天 07:30、19:30"],
   ["at 09:00 jitter 20m", "每天 09:00"],
-  ["at 14:00 jitter 40m", "每天 14:00"],
+  ["at 12:00,18:00 jitter 40m", "每天 12:00、18:00"],
   ["manual", "只这一次"],
 ];
 

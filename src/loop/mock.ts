@@ -48,7 +48,7 @@ const detail = (id: string) => ({
   jobs: [
     { id: "j1", skillId: "xhs.reply_comments", schedule: "every 2h jitter 15m", priority: 20, trust: id === "a2" ? "sample" : "confirm", enabled: true, nextAt: now + H, runs30d: 41, ok30d: 40, lastAt: now - H, params: {} },
     { id: "j2", skillId: "xhs.read_stats", schedule: "at 07:30,19:30 jitter 10m", priority: 30, trust: "auto", enabled: true, nextAt: at(19, 30), runs30d: 30, ok30d: 30, lastAt: now - 3 * H, params: {} },
-    { id: "j3", skillId: "xhs.warmup", schedule: "at 14:00 jitter 30m", priority: 40, trust: "confirm", enabled: true, nextAt: at(14) + 86400000, runs30d: 12, ok30d: 12, lastAt: at(14, 15), params: {} },
+    { id: "j3", skillId: "xhs.warmup", schedule: "at 12:00,18:00 jitter 30m", priority: 40, trust: "confirm", enabled: true, nextAt: at(14) + 86400000, runs30d: 12, ok30d: 12, lastAt: at(14, 15), params: {} },
   ],
   runs: runs.filter((r) => r.accountId === id),
   memories: [
@@ -176,7 +176,7 @@ let mockPaused = [{ id: "a3", handle: "@猫与书房", note: "连续 3 次失败
 let mockJobs: any[] = [
   { id: "j1", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.reply_comments", schedule: "every 2h jitter 15m", trust: "confirm", enabled: true, nextAt: at(15), lastAt: at(11), runs30d: 41, ok30d: 40, params: {} },
   { id: "j2", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.read_stats", schedule: "at 07:30,19:30 jitter 10m", trust: "auto", enabled: true, nextAt: at(19, 30), lastAt: at(7, 31), runs30d: 58, ok30d: 57, params: {} },
-  { id: "j3", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.warmup", schedule: "at 14:00 jitter 40m", trust: "confirm", enabled: false, nextAt: null, lastAt: null, runs30d: 0, ok30d: 0, params: {} },
+  { id: "j3", accountId: "shuyu", handle: "@树语", phoneId: "A", skillId: "xhs.warmup", schedule: "at 12:00,18:00 jitter 40m", trust: "confirm", enabled: false, nextAt: null, lastAt: null, runs30d: 0, ok30d: 0, params: {} },
   { id: "j4", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", skillId: "xhs.reply_comments", schedule: "every 1h", trust: "sample", enabled: true, nextAt: at(14), lastAt: at(13), runs30d: 120, ok30d: 117, params: {} },
 ];
 let mockRuns: any[] = [
@@ -382,7 +382,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_skills: () => [
     { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40, params: [] },
     { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1, params: [] },
-    { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 14:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0, params: [] } ,
+    { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 12:00,18:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0, params: [] } ,
     { id: "mine.t1", title: "抖音搜视频", app: "com.ss.android.ugc.aweme", version: 1, about: "打开抖音搜一下", schedule: "manual", trust: "confirm", commits: [], accounts: [], runs30d: 3, ok30d: 3,
       params: [{ name: "keyword", title: "搜什么", example: "猫咪", default: null, required: true, type: "text" }] } ],
   loop_live: () => [{ accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", note: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", title: "周末早午餐", publishedAt: now - 2 * H,
