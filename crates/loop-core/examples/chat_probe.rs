@@ -51,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
         .into_iter()
         .map(|a| json!({ "id": a.id, "handle": a.handle }))
         .collect();
-    let skills: Vec<Value> = loop_core::spaces::skills(&store, &skills_dir, "ops")?
+    let skills: Vec<Value> = loop_core::spaces::skills(&store, &skills_dir, "")?
         .into_iter()
         .map(|k| json!({ "id": k.id, "title": k.title }))
         .collect();

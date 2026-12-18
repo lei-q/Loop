@@ -67,6 +67,7 @@ pub fn get(store: &Store, id: &str) -> Result<Content> {
 
 /// A new content item in `draft` status. `media` are local file paths (images; one video).
 pub fn create(store: &Store, account_id: &str, media: &[String], brief: &str) -> Result<String> {
+    crate::social::check_skill(store, account_id, "xhs.publish")?;
     ensure!(!media.is_empty(), "发布需要至少一张图片或一个视频");
     ensure!(media.len() <= 18, "小红书一篇最多 18 张图");
     let video = media.iter().any(|m| is_video(m));

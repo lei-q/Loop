@@ -195,7 +195,7 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         .collect();
     // The 流程 too (saved, shown on the phone, the ones that come with Loop): a task may follow their steps as well.
     let flows: Vec<(String, String, String)> =
-        loop_core::spaces::skills(&h.store, &h.skills, "ops")
+        loop_core::spaces::skills(&h.store, &h.skills, "")
             .unwrap_or_default()
             .into_iter()
             .map(|k| (k.id, k.title, k.about))

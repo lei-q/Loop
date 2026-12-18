@@ -733,7 +733,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
                  budget: loop_core::billing::Budget,
              }| c::set_budget_impl(&h, a.budget)
         ),
-        cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules)),
+        cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>, platform: Option<String> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules, a.platform)),
         cmd!(
             "loop_add_phone",
             Confirm,

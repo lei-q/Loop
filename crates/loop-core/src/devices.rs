@@ -173,11 +173,23 @@ impl Store {
 
     /// 添加手机 + 号 (首次使用). Region is fixed at creation.
     pub fn add_phone_account(&self, serial: &str, region: &str, handle: &str) -> Result<String> {
+        self.add_platform_account(serial, region, handle, "xhs")
+    }
+
+    pub fn add_platform_account(
+        &self,
+        serial: &str,
+        region: &str,
+        handle: &str,
+        platform: &str,
+    ) -> Result<String> {
+        crate::social::platform(platform)?;
+        anyhow::ensure!(!serial.trim().is_empty(), "请选择手机");
         anyhow::ensure!(region == "cn" || region == "gl", "区域只能是国内或海外");
         let handle = handle.trim();
         anyhow::ensure!(!handle.is_empty(), "需要填账号名");
         crate::manage::revive_phone(self, serial, "", region)?;
-        if let Some(id) = crate::manage::revive_account(self, serial, handle)? {
+        if let Some(id) = crate::manage::revive_account(self, serial, handle, platform)? {
             return Ok(id);
         }
         let c = self.conn();
@@ -194,8 +206,8 @@ impl Store {
             [],
         )?;
         c.execute(
-            "INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES (?1, ?2, 'dev', 'xhs', ?3)",
-            params![id, serial, handle],
+            "INSERT INTO account(id, phone_id, persona_id, platform, handle) VALUES (?1, ?2, 'dev', ?4, ?3)",
+            params![id, serial, handle, platform],
         )?;
         Ok(id)
     }

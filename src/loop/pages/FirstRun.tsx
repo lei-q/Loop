@@ -1,3 +1,4 @@
+import { PlatformPicker } from "../ui/Platform";
 import { useEffect, useRef, useState } from "react";
 import { loop } from "../api";
 import type { Ctx } from "../LoopApp";
@@ -14,12 +15,13 @@ const WAYS: [Way, string, string][] = [
 ];
 
 /**
- * 首次使用 (MVP flow 1): 连上一部手机（USB / Wi‑Fi / 云手机，都在这一页）→ 在手机上登录小红书
+ * 首次使用 (MVP flow 1): 连上一部手机（USB / Wi‑Fi / 云手机，都在这一页）→ 在手机上登录社媒账号
  * → 告诉 Loop 你是谁. Phones come from `ctx.phones`; a phone added here is picked right away.
  */
 export function FirstRun({ ctx }: { ctx: Ctx }) {
   const [way, setWay] = useState<Way>("usb");
   const [phone, setPhone] = useState(ctx.phones[0]?.id ?? "");
+  const [platform, setPlatform] = useState("xhs");
   const [handle, setHandle] = useState("");
   const [persona, setPersona] = useState("");
   const [voice, setVoice] = useState("");
@@ -32,20 +34,21 @@ export function FirstRun({ ctx }: { ctx: Ctx }) {
     if (!picked.current && ctx.phones[0]) { setPhone(ctx.phones[0].id); picked.current = true; }
   }, [ctx.phones]);
   useEffect(() => { if (p?.persona && !persona) setPersona(p.persona); }, [p?.id]);
-  const use = (id: string) => { setPhone(id); picked.current = true; };
+  const use = (id: string) => { if (phone !== id) setPlatform("xhs"); setPhone(id); picked.current = true; };
 
   const why = busy ? null
     : !phone ? (ctx.phones.length ? "先在第 1 步选一部手机" : "先在第 1 步连上一部手机")
     : !p ? "手机列表刷新中…"
-    : !handle.trim() ? "在第 2 步填上小红书账号名"
+    : !platform ? "请选择平台"
+    : !handle.trim() ? "在第 2 步填上账号名"
     : null;
   const go = async () => {
     if (!p) return;
     setBusy(true);
     try {
-      // Same as 添加账号: the phone's own serial and region (a cloud phone's tunnel serial stays its own).
-      const id = await loop.addAccount(p.serial, p.region, handle, persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean));
-      ctx.toast("好了 · Loop 开始干活，回复会先给你看");
+      // 云机使用稳定的手机 ID，而不是临时隧道地址。
+      const id = await loop.addAccount(p.id, p.region, handle.trim(), persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean), platform);
+      ctx.toast(platform !== "xhs" ? "账号已添加，可在发帖空间选择" : "好了 · Loop 开始干活，回复会先给你看");
       ctx.refresh();
       ctx.go({ page: "acct", id });
     } catch (e) {
@@ -100,10 +103,11 @@ export function FirstRun({ ctx }: { ctx: Ctx }) {
       </div>
 
       <div className="fr-23">
-        <div className="card"><div className="n">2</div><b>在手机上登录小红书</b>
+        <div className="card"><div className="n">2</div><b>在手机上登录社媒账号</b>
           <div className="form" style={{ marginTop: 10 }}>
             <span className="dim" style={{ fontSize: 12 }}>在手机上登录好后，填上账号名{p ? "" : "（先完成第 1 步）"}</span>
             {p && <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => ctx.pip(p.id)}>打开手机画面</button>}
+            <PlatformPicker key={phone} phone={phone} value={platform} change={setPlatform} />
             <input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@你的账号" />
           </div>
         </div>
@@ -118,7 +122,7 @@ export function FirstRun({ ctx }: { ctx: Ctx }) {
 
       <div className="fr-go">
         <button className="btn pri" disabled={!!why || busy} onClick={go}>{busy ? "开始中…" : "开始"}</button>
-        {why ? <span className="why">还不能开始：{why}</span> : <span className="dim" style={{ fontSize: 12 }}>默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）</span>}
+        {why ? <span className="why">还不能开始：{why}</span> : <span className="dim" style={{ fontSize: 12 }}>{platform === "xhs" ? "默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）" : "仅绑定账号，不开启小红书专属流程"}</span>}
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { platformBadge, platformName } from "../ui/Platform";
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AccountDetail, AccountView, ago, fans, hhmm, loop, signed, skillTitle, STATUS } from "../api";
@@ -42,8 +43,8 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
             <div className="grp">{g}</div>
             {xs.map((x) => (
               <div key={x.id} className={`a ${x.id === cur ? "on" : ""}`} onClick={() => ctx.go({ page: "acct", id: x.id })}>
-                <div className="ava">{x.personaName.slice(0, 1) || "号"}<span className="pf">书</span></div>
-                <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: 11 }}>{fans(x.followers)} 粉丝</div></div>
+                <div className="ava">{x.personaName.slice(0, 1) || "号"}<span className="pf">{platformBadge(x.platform)}</span></div>
+                <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: 11 }}>{platformName(x.platform)}{x.followers != null && ` · ${fans(x.followers)} 粉丝`}</div></div>
                 {x.needsYou > 0 && <span className="badge">{x.needsYou}</span>}
               </div>
             ))}
@@ -56,10 +57,10 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
         {!a || !d ? <div className="dim">选一个账号</div> : (
           <>
             <div className="row2">
-              <div className="ava" style={{ width: 40, height: 40, fontSize: 16 }}>{a.personaName.slice(0, 1) || "号"}<span className="pf">书</span></div>
-              <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="dim" style={{ fontSize: 12 }}>◆ 社媒运营 · 小红书 · 手机 {phone?.name ?? a.phoneId}</div></div>
+              <div className="ava" style={{ width: 40, height: 40, fontSize: 16 }}>{a.personaName.slice(0, 1) || "号"}<span className="pf">{platformBadge(a.platform)}</span></div>
+              <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="dim" style={{ fontSize: 12 }}>◆ 社媒运营 · {platformName(a.platform)} · 手机 {phone?.name ?? a.phoneId}</div></div>
               <span style={{ flex: 1 }} />
-              {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote || STATUS[a.status]}</span>}
+              {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote || (a.status === "new" && a.platform !== "xhs" ? "已绑定" : STATUS[a.status])}</span>}
               {a.status === "paused" && <button className="btn sm pri" onClick={async () => { try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); loop.accounts().then(setList); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
               <button className="btn sm" onClick={() => ctx.go({ page: "chat", id: a.id })}>在对话里聊它</button>
               <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
@@ -69,10 +70,10 @@ export function Accounts({ ctx, id, tab, tick }: { ctx: Ctx; id?: string; tab?: 
                 onDone={() => { loop.accounts().then((l) => { setList(l); ctx.go({ page: "acct", id: l.find((x) => x.id !== a.id)?.id }); }); ctx.refresh(); }} />
             )}
             <div className="tabs">
-              {TABS.map(([k, l]) => <button key={k} className={t === k ? "on" : ""} onClick={() => setT(k)}>{l}{k === "content" && pending > 0 && <span className="badge">{pending}</span>}</button>)}
+              {TABS.filter(([k]) => a.platform === "xhs" || k !== "content").map(([k, l]) => <button key={k} className={t === k ? "on" : ""} onClick={() => setT(k)}>{l}{k === "content" && pending > 0 && <span className="badge">{pending}</span>}</button>)}
             </div>
-            {t === "ov" && <Overview ctx={ctx} d={d} phoneSerial={phone?.serial} />}
-            {t === "content" && <ContentTab ctx={ctx} d={d} reload={reload} />}
+            {(t === "ov" || (t === "content" && a.platform !== "xhs")) && <Overview ctx={ctx} d={d} phoneSerial={phone?.serial} />}
+            {t === "content" && a.platform === "xhs" && <ContentTab ctx={ctx} d={d} reload={reload} />}
             {t === "jobs" && <AssignedPanel ctx={ctx} accountId={a.id} tick={tick} />}
             {t === "mem" && <MemoryTab ctx={ctx} d={d} reload={reload} />}
           </>
@@ -113,11 +114,11 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
         {taken && phoneSerial && <div style={{ marginTop: 6, width: 252 }}><PhoneTools ctx={ctx} serial={phoneSerial} name={ctx.phones.find((x) => x.id === a.phoneId)?.name ?? a.handle} phoneId={a.phoneId} taken /></div>}
       </div>
       <div style={{ display: "grid", gap: 16, alignContent: "start" }}>
-        <div className="kpis">
+        {a.platform === "xhs" ? <div className="kpis">
           <div className="card kpi"><div className="v">{fans(a.followers)}</div><div className="l">粉丝 <span className={a.delta && a.delta > 0 ? "up" : "down"}>{signed(a.delta)}</span></div></div>
           <div className="card kpi"><div className="v">{posts.length}</div><div className="l">最近笔记</div></div>
           <div className="card kpi"><div className="v">{engagement}</div><div className="l">赞评藏合计</div></div>
-        </div>
+        </div> : <div className="dim">已绑定{platformName(a.platform)}账号。发帖前请在左侧手机画面确认登录身份。</div>}
         <div className="card" style={{ padding: "12px 16px" }}>
           <h4 className="h4">今天做了什么</h4>
           <div className="log">
@@ -131,7 +132,7 @@ function Overview({ ctx, d, phoneSerial }: { ctx: Ctx; d: AccountDetail; phoneSe
             ))}
             {d.runs.length === 0 && <div className="dim">这 7 天还没有运行记录</div>}
           </div>
-          <div className="src">数据每天 07:30、19:30 更新{a.followersAt ? ` · 上次 ${ago(a.followersAt)}` : ""}</div>
+          {a.platform === "xhs" && <div className="src">数据每天 07:30、19:30 更新{a.followersAt ? ` · 上次 ${ago(a.followersAt)}` : ""}</div>}
         </div>
       </div>
     </div>

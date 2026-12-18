@@ -1,3 +1,6 @@
+import type { SkillCard, LiveView, PostRow, CalItem } from "../../spaces/sdk";
+export type { SkillParam, SkillCard, LiveComment, LiveView, PostRow, CalItem } from "../../spaces/sdk";
+import type { Post, PostCheck, PostReceipt } from "../../spaces/sdk";
 import { getTransport, invoke, listen, tauriTransport } from "./transport";
 
 export interface AccountView {
@@ -60,17 +63,10 @@ export interface AccountDetail {
   snapshot: { at: number; followers: number | null; posts: any[] } | null; vsUsual: { title: string; engagement: number | null; ratio: number | null }[]; contents: Content[];
 }
 
-export interface SpaceDef { id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
-/** What a skill takes each time it runs (「搜什么」); `type` says how its value is read. */
-export interface SkillParam { name: string; title: string; example: string | null; default: string | null; required: boolean; type: "text" | "list" | "bool" | "number" }
-export interface SkillCard { id: string; title: string; app: string; version: number; about: string; schedule: string; trust: string; commits: string[]; accounts: string[]; runs30d: number; ok30d: number; params: SkillParam[]; can?: string[]; cannot?: string[] }
+export interface SpaceDef { iconPath?: string; id: string; name: string; short: string; color: string; desc: string; features: string[]; apps: string[]; skillPrefixes: string[]; available: boolean }
 
 export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null; waiting?: string | null }
 
-export interface LiveComment { draftId: string; user: string; text: string; reply: string; status: string; at: number }
-export interface LiveView { accountId: string; handle: string; phoneId: string; note: string; title: string | null; publishedAt: number | null; series: [number, number][]; median: number | null; comments: LiveComment[] }
-export interface PostRow { accountId: string; handle: string; title: string; likes: number | null; comments: number | null; saves: number | null; saveRatio: number | null; vsUsual: number | null; delta: number | null; readAt: number; brief: string | null; publishedAt: number | null }
-export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
 export interface ChatAction {
   kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
@@ -376,6 +372,8 @@ export const loop = {
   updateCheck: () => invoke<UpdateState>("loop_update_check"),
   updateConfirm: () => invoke("loop_update_confirm"),
   updateCancel: () => invoke("loop_update_cancel"),
+  checkPost: (post: Post) => invoke<PostCheck>("loop_check_post", { post }),
+  publishPost: (post: Post, fingerprint: string) => invoke<PostReceipt[]>("loop_publish_post", { post, fingerprint }),
   spaces: () => invoke<{ catalog: SpaceDef[]; installed: string[] }>("loop_spaces"),
   setSpace: (id: string, on: boolean) => invoke<string[]>("loop_set_space", { id, on }),
   skills: (space: string) => invoke<SkillCard[]>("loop_skills", { space }),
@@ -436,8 +434,8 @@ export const loop = {
   addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
   flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
   setPersona: (accountId: string, name: string, voice: string, rules: string[], bio?: string, goal?: string) => invoke("loop_set_persona", { accountId, name, voice, rules, bio, goal }),
-  addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[]) =>
-    invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules }),
+  addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[], platform = "xhs") =>
+    invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules, platform }),
   newPost: (accountId: string, brief: string, files: string[]) => invoke<any>("loop_new_post", { accountId, brief, files }),
   confirmPost: (draftId: string, title?: string, body?: string, at?: number) => invoke<any>("loop_confirm_post", { draftId, title, body, at }),
   cancelPost: (contentId: string) => invoke("loop_cancel_post", { contentId }),

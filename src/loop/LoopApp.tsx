@@ -1,3 +1,4 @@
+import { SpaceHost, spaceCatalog } from "./SpaceHost";
 import React, { useCallback, useEffect, useState } from "react";
 import "./loop.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -20,7 +21,7 @@ import { FilesSheet, TransferChip } from "./ui/Files";
 import { useChat } from "./pages/chatStore";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
-import { Space, SpaceStore } from "./pages/Space";
+import { SpaceStore } from "./pages/SpaceStore";
 import { UpdateDialog, useUpdate } from "./ui/Update";
 import { AdbSheet, useAdb } from "./ui/Adb";
 import { ApprovalDock } from "./ui/Approval";
@@ -63,7 +64,6 @@ const SettingsIcon = () => (
 const BillIcon = () => (
   <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.3"><rect x="2.5" y="4.5" width="15" height="11" rx="2" /><path d="M2.5 8h15M6 12.5h3" /></svg>
 );
-const SPACE_ICON: Record<string, string> = { ops: '<path d="M4 15V9M8 15V5M12 15v-4M16 15V7"/>' };
 
 /** Drag the window from empty parts of the title bar (double-click maximises, like a native bar). */
 const dragWindow = (e: React.MouseEvent) => {
@@ -107,7 +107,7 @@ export default function LoopApp() {
   }, [upd?.phase, upd?.version]);
   const closeUpd = () => { setUpdOpen(false); if (upd?.version) { sessionStorage.setItem("loop-upd-seen", upd.version); setUpdSeen(upd.version); } };
   const [spaces, setSpaces] = useState<{ catalog: SpaceDef[]; installed: string[] }>({ catalog: [], installed: [] });
-  useEffect(() => { loop.spaces().then(setSpaces).catch(() => {}); }, []);
+  useEffect(() => { spaceCatalog().then(setSpaces).catch(e => setToast({ msg: String(e), err: true })); }, []);
 
   // The skills the user saved are called by their names everywhere (not `mine.t…`).
   const [, setNames] = useState(0);
@@ -153,7 +153,12 @@ export default function LoopApp() {
   useEffect(() => localStorage.setItem("loop-theme", theme), [theme]);
 
   const ctx: Ctx = {
-    go: setNav,
+    go: n => {
+      if (n.page !== "space") return setNav(n);
+      const id = n.id ?? spaces.installed[0];
+      if (id && spaces.installed.includes(id)) setNav({ ...n, id });
+      else setSheet({ kind: "spaces" });
+    },
     // A phone already shown big on this page flashes instead of opening a second mirror.
     pip: (id: string) => { if (!flashStage(id)) setPip(id); },
     trace: setTrace,
@@ -168,7 +173,7 @@ export default function LoopApp() {
     adb: () => setSheet({ kind: "adb" }),
   };
   const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
-  const curSpace = nav.page === "space" ? spaces.catalog.find((c) => c.id === nav.id) : undefined;
+  const curSpace = nav.page === "space" ? mySpaces.find((c) => c.id === nav.id) : undefined;
   const needCount = (today?.asks.length ?? 0) + (today?.drafts.length ?? 0);
   const hideDock = nav.page === "phones" || nav.page === "first";
   const acct = useAccount();
@@ -206,9 +211,9 @@ export default function LoopApp() {
           <div className="sep" />
           <div className="slb">空间</div>
           {mySpaces.map((sp) => (
-            <button key={sp.id} className={`it ${nav.page === "space" && nav.id === sp.id ? "on" : ""}`} onClick={() => setNav({ page: "space", id: sp.id })}>
+            <button key={sp.id} title={sp.name} className={`it ${nav.page === "space" && nav.id === sp.id ? "on" : ""}`} onClick={() => setNav({ page: "space", id: sp.id })}>
               <span className="sq" style={{ background: `color-mix(in srgb, ${sp.color} 18%, transparent)`, color: sp.color }}>
-                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" dangerouslySetInnerHTML={{ __html: SPACE_ICON[sp.id] ?? '<circle cx="10" cy="10" r="5"/>' }} />
+                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" >{sp.iconPath ? <path d={sp.iconPath} /> : <circle cx="10" cy="10" r="5" />}</svg>
               </span>
               {sp.short}
             </button>
@@ -230,7 +235,7 @@ export default function LoopApp() {
           {nav.page === "settings" && <Settings ctx={ctx} tab={nav.tab} />}
           {nav.page === "billing" && <Billing ctx={ctx} />}
           {nav.page === "first" && <FirstRun ctx={ctx} />}
-          {nav.page === "space" && curSpace && <Space ctx={ctx} space={curSpace} tab={nav.tab} tick={tick} newTask={ctx.newTask} />}
+          {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id} id={curSpace.id} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
         </main>
         {!hideDock && (
           <aside className="dock">

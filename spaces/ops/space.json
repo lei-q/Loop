@@ -1,0 +1,14 @@
+{
+  "protocol": 1,
+  "id": "ops",
+  "version": "1.0.0",
+  "name": "社媒运营",
+  "short": "运营",
+  "color": "#FF5A1F",
+  "iconPath": "M4 15V9M8 15V5M12 15v-4M16 15V7",
+  "order": 10,
+  "desc": "小红书专属运营流程",
+  "features": ["账号一览与内容表现", "实时评论与确认", "运营日历与可用流程"],
+  "capabilities": ["accounts", "devices", "analytics", "calendar", "skills", "tasks", "comments", "navigation"],
+  "skillPrefixes": ["xhs."]
+}

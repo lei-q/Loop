@@ -411,8 +411,11 @@ pub fn loop_add_account(
     persona: String,
     voice: String,
     rules: Vec<String>,
+    platform: Option<String>,
 ) -> R<String> {
-    add_account_impl(&state, serial, region, handle, persona, voice, rules)
+    add_account_impl(
+        &state, serial, region, handle, persona, voice, rules, platform,
+    )
 }
 
 /// `loop_add_account` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
@@ -424,11 +427,18 @@ pub fn add_account_impl(
     persona: String,
     voice: String,
     rules: Vec<String>,
+    platform: Option<String>,
 ) -> R<String> {
     let s = &state.engine.store;
-    let id = s.add_phone_account(&serial, &region, &handle).map_err(e)?;
+    let platform = platform.as_deref().unwrap_or("xhs");
+    let id = s
+        .add_platform_account(&serial, &region, &handle, platform)
+        .map_err(e)?;
     s.set_persona(&id, &persona, &voice, &rules, None)
         .map_err(e)?;
+    if platform != "xhs" {
+        return Ok(id);
+    }
     // Default jobs (MVP): morning check, reads twice a day, replies every 2 hours (先给我看).
     use loop_core::orchestrator::{PRIO_READ, PRIO_REPLY, ensure_job};
     use loop_core::policy::Trust;
@@ -687,7 +697,7 @@ pub fn loop_spaces(state: State<'_, AppState>) -> R<Spaces> {
 /// `loop_spaces` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn spaces_impl(state: &AppState) -> R<Spaces> {
     Ok(Spaces {
-        catalog: loop_core::spaces::CATALOG,
+        catalog: loop_core::spaces::catalog(),
         installed: loop_core::spaces::installed(&state.engine.store).map_err(e)?,
     })
 }
@@ -1206,7 +1216,7 @@ pub(crate) fn chat_request(
     let s = &engine.store;
     let phones = view::phones(s)?;
     let accounts_v = view::accounts(s)?;
-    let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "ops")?
+    let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "")?
         .iter()
         .filter(|k| !k.id.ends_with(".publish"))
         .map(loop_core::spaces::ledger)

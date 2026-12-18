@@ -1,3 +1,4 @@
+import { PlatformPicker } from "../ui/Platform";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "../transport";
 import { AdbState, LiveDevice, loop } from "../api";
@@ -36,7 +37,7 @@ export function stateHint(d: LiveDevice): string | null {
 /** How the phone gets to Loop: `own` = USB list or an address (添加手机 sheet), the rest one each (首次使用). */
 export type AddKind = "own" | "usb" | "wifi" | "cloud";
 
-const REGIONS = [["cn", "国内", "中国大陆生态", [["时区", "Asia/Shanghai"], ["适合", "小红书、微信、淘宝…"]]], ["gl", "海外", "Google 生态", [["时区", "按手机所在地"], ["适合", "TikTok、Instagram…（之后接入）"]]]] as const;
+const REGIONS = [["cn", "国内", "中国大陆生态", [["时区", "Asia/Shanghai"], ["适合", "小红书、微信、淘宝…"]]], ["gl", "海外", "Google 生态", [["时区", "按手机所在地"], ["适合", "TikTok、Instagram…"]]]] as const;
 
 /**
  * 添加一部手机, the form itself: region, where the phone is (USB / address / 云机), its name.
@@ -96,7 +97,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
     setBusy(true);
     try {
       const id = kind === "cloud" ? await loop.addCloudPhone(code.trim(), region, name) : await loop.addPhone(target, region, name);
-      ctx.toast(`已添加手机 ${name || id} · 接着在它上面登录小红书、添加账号`);
+      ctx.toast(`已添加手机 ${name || id} · 接着在它上面登录社媒账号、添加账号`);
       ctx.refresh();
       setAdded(name || cur?.model || target || code.trim());
       setHelp(false);
@@ -275,7 +276,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
           </>}
         >
           {body}
-          <div className="dirn"><span className="ava"><Logo size={14} /></span><span>添加后，在这部手机上登录小红书，再到「账号」里把账号放进这部手机。一部手机一个人设，可以放同一个人设的多个号。</span></div>
+          <div className="dirn"><span className="ava"><Logo size={14} /></span><span>添加后，在这部手机上登录社媒账号，再到「账号」里把账号放进这部手机。一部手机一个人设，可以放同一个人设的多个号。</span></div>
         </Sheet>
       )}
     />
@@ -286,6 +287,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: string; onClose: () => void }) {
   const [phone, setPhone] = useState(phoneId ?? ctx.phones[0]?.id ?? "");
   const p = ctx.phones.find((x) => x.id === phone);
+  const [platform, setPlatform] = useState("xhs");
   const [handle, setHandle] = useState("");
   const [persona, setPersona] = useState("");
   const [voice, setVoice] = useState("");
@@ -296,8 +298,8 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
     if (!p) return;
     setBusy(true);
     try {
-      const id = await loop.addAccount(p.serial, p.region, handle, persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean));
-      ctx.toast("已添加 · Loop 开始干活，回复会先给你看");
+      const id = await loop.addAccount(p.id, p.region, handle.trim(), persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean), platform);
+      ctx.toast(platform !== "xhs" ? "账号已添加，可在发帖空间选择" : "已添加 · Loop 开始干活，回复会先给你看");
       ctx.refresh();
       onClose();
       ctx.go({ page: "acct", id });
@@ -311,16 +313,16 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
     <Sheet
       icon="＋" title="添加账号" sub="选一部手机 · 在手机上登录好 · 告诉 Loop 这是谁" width={760} onClose={onClose}
       foot={<>
-        <span className="nt">默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）</span><span className="sp" />
+        <span className="nt">{platform === "xhs" ? "默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）" : "仅绑定账号，不开启小红书专属流程"}</span><span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
-        <button className="btn pri" disabled={!p || !handle.trim() || busy} onClick={go}>添加</button>
+        <button className="btn pri" disabled={!p || !platform || !handle.trim() || busy} onClick={go}>添加</button>
       </>}
     >
       <div className="step">
         <div className="lab">1 · 放进哪部手机<small>账号在哪部手机上登录，就选哪部</small></div>
         <div className="pick">
           {ctx.phones.map((x) => (
-            <button key={x.id} className={`pk ${phone === x.id ? "on" : ""}`} onClick={() => setPhone(x.id)}>
+            <button key={x.id} className={`pk ${phone === x.id ? "on" : ""}`} onClick={() => { if (phone !== x.id) { setPhone(x.id); setPlatform("xhs"); } }}>
               <span className="ck">{phone === x.id ? "✓" : ""}</span>{x.name}<span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
               {x.accounts.length > 0 && <span className="dim" style={{ fontSize: 11 }}>{x.accounts.length} 个号</span>}
             </button>
@@ -329,11 +331,8 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
         </div>
       </div>
       <div className="step">
-        <div className="lab">2 · 在这部手机上登录账号<small>目前 Loop 只会运营小红书；密码不经过 Loop，登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
-        <div className="plats">
-          <span className="pl on">小红书<small>可用</small></span>
-          {["抖音", "快手", "B站", "其他平台"].map((n) => <span key={n} className="pl" title="Loop 还没有这个平台的流程，接入后会出现在这里">{n}<small>接入中</small></span>)}
-        </div>
+        <div className="lab">2 · 在这部手机上登录账号<small>密码不经过 Loop，登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
+        <PlatformPicker key={phone} phone={phone} value={platform} change={setPlatform} />
         <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
       </div>
       <div className="step">

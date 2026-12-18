@@ -13,7 +13,7 @@ const accounts = [
   { id: "a2", handle: "@小鹿的厨房", platform: "xhs", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "hot", statusNote: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", followers: 86400, followersAt: now - 2 * H, delta: 1204, trend: [80100, 81000, 82300, 83000, 84100, 85200, 86400], needsYou: 3, replyTrust: "sample" },
   { id: "shuyu", handle: "@树语", platform: "xhs", phoneId: "A", personaId: "p1", personaName: "树语", status: "ok", statusNote: "", followers: 9, followersAt: now - 3 * H, delta: 1, trend: [8, 8, 8, 8, 8, 8, 9], needsYou: 0, replyTrust: "confirm" },
   { id: "a3", handle: "@猫与书房", platform: "xhs", phoneId: "C", personaId: "p3", personaName: "猫与书房", status: "bad", statusNote: "登录失效", followers: 9820, followersAt: now - 20 * H, delta: -12, trend: [9900, 9880, 9860, 9850, 9840, 9832, 9820], needsYou: 1, replyTrust: "auto" },
-  { id: "a4", handle: "@小鹿厨房日常", platform: "xhs", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "new", statusNote: "", followers: 312, followersAt: now - 5 * H, delta: 18, trend: [200, 230, 250, 270, 290, 300, 312], needsYou: 0, replyTrust: "confirm" },
+  { id: "a4", handle: "@小鹿厨房日常", platform: "douyin", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "new", statusNote: "", followers: 312, followersAt: now - 5 * H, delta: 18, trend: [200, 230, 250, 270, 290, 300, 312], needsYou: 0, replyTrust: "confirm" },
 ];
 const phones = [
   { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0, model: "PFTM20" },
@@ -223,6 +223,10 @@ let mockClaude: any = {
   hooks: [{ id: "claude:PostToolUse-1", name: "PostToolUse", detail: "PostToolUse（Edit） → prettier --write", exists: false }],
   plugins: [{ id: "frontend-kit", name: "frontend-kit", detail: "3 个技能 · 0 个 MCP · 1 个 hook", exists: false }],
 };
+const mockCatalog = Object.values(import.meta.glob<import("../../spaces/sdk").SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" }))
+  .sort((a,b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id))
+  .map(m => ({ ...m, available: true, apps: [], skillPrefixes: m.skillPrefixes ?? [] }));
+const mockInstalled = () => mockCatalog.map(m => m.id).filter(id => !localStorage.getItem(`mock.hidden.${id}`));
 let mockThreads = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
@@ -369,9 +373,12 @@ const handlers: Record<string, (a: any) => any> = {
   loop_patch_set: (a: any) => { const t: any = trace.find((x: any) => x.patch?.id === a.id); if (t) t.patch = { ...t.patch, status: a.status }; return null; },
   loop_step_shot: () => "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="270" height="480"><rect width="270" height="480" fill="#eee"/><rect x="30" y="180" width="210" height="120" rx="12" fill="#fff" stroke="#bbb"/><text x="135" y="225" font-size="13" text-anchor="middle">允许“小红书”发送通知？</text><text x="135" y="275" font-size="14" text-anchor="middle" fill="#1a73e8">允许</text></svg>'),
   loop_test_vision: async () => { await new Promise((r) => setTimeout(r, 600)); return { answered: true, ok: true, model: modelCap("locate").route?.model, ms: 2410, reason: "编号 5 是「我」", costCny: 0.0031 }; }, loop_takeover_state: () => [...mockTaken], loop_takeover: (a: any) => { a.take ? mockTaken.add(a.phoneId) : mockTaken.delete(a.phoneId); return null; }, loop_usage: () => usage,
-  loop_spaces: () => ({ installed: ["ops"], catalog: [
-    { id: "ops", name: "社媒运营", short: "运营", color: "#FF5A1F", desc: "小红书", features: ["账号一览与数据", "可用技能"], apps: ["小红书"], skillPrefixes: ["xhs."], available: true },
-    { id: "trade", name: "外贸客服", short: "外贸", color: "#8FB3FF", desc: "WhatsApp", features: ["询价看板"], apps: [], skillPrefixes: [], available: false } ] }),
+  loop_set_space: ({ id, on }: { id: string; on: boolean }) => {
+    if (on) localStorage.removeItem(`mock.hidden.${id}`);
+    else localStorage.setItem(`mock.hidden.${id}`, "1");
+    return mockInstalled();
+  },
+  loop_spaces: () => ({ installed: mockInstalled(), catalog: mockCatalog }),
   loop_skills: () => [
     { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40, params: [] },
     { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1, params: [] },
@@ -392,7 +399,26 @@ const handlers: Record<string, (a: any) => any> = {
     { accountId: "a2", at: at(10), kind: "publish", title: "周末早午餐", status: "published", phoneId: "B" },
     { accountId: "a2", at: at(19, 30) + 86400000, kind: "read_stats", title: "读数据", status: "planned", phoneId: "B" } ],
   loop_threads: () => mockThreads,
-  loop_errands: (a: any) => mockErrands.filter((e) => e.threadId === a.threadId),
+  loop_check_post: ({ post }: { post: import("../../spaces/sdk").Post }) => ({
+    fingerprint: "mock-only",
+    rows: post.accountIds.map(accountId => {
+      const { platform, handle } = accounts.find(a => a.id === accountId)!;
+      const blocked = platform === "weibo" ? ["请先在手机上处理隐私协议"]
+        : platform === "instagram" && !post.files.length ? ["此平台的普通帖子需要图片或视频"]
+        : [];
+      return { accountId, handle, platform, blocked, review: blocked.length ? [] : ["演示模式，请核对手机上的登录账号"] };
+    }),
+  }),
+  loop_publish_post: ({ post }: { post: import("../../spaces/sdk").Post }) => post.accountIds.map((accountId, index) => {
+    const threadId = `demo-post-${Date.now()}-${index}`;
+    const taskId = `task-${threadId}`;
+    const a = accounts.find(x => x.id === accountId)!;
+    mockThreads.unshift({ id: threadId, title: `发帖 · ${a.handle}`, sub: post.body, createdAt: Date.now(), lastAt: Date.now(), refs: [accountId] });
+    return { accountId, threadId, taskId };
+  }),
+  loop_errands: (a: any) => a.threadId.startsWith("demo-post-")
+    ? [{ id: `task-${a.threadId}`, threadId: a.threadId, status: "done", result: "演示模式，未实际发布" }]
+    : mockErrands.filter((e) => e.threadId === a.threadId),
   loop_thread_plan: (a: any) => (a.threadId === "t3" ? [
     { seq: 1, text: "用相册最新的图写 3 篇文案", status: "done", note: "标题「海边看云」等 3 篇", errandId: null },
     { seq: 2, text: "发布第 1 篇", status: "doing", note: "", errandId: "e1" },
@@ -413,7 +439,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_skill_titles: () => [{ id: "mine.t1", title: "搜周末去哪儿", removed: false }],
   loop_delete_skill: () => ({ jobs: 0, runs: 0 }),
   loop_run_skill_now: () => "run_mock",
-  loop_messages: (a: any) => (a.threadId === "t3" ? mockT3().map((m) => (m.id === "m34" && mockErrands[1] ? { ...m, action: { ...m.action, errandId: mockErrands[1].id } } : m)) : a.threadId === "t2" ? [
+  loop_messages: (a: any) => a.threadId.startsWith("demo-post-") ? [{id:a.threadId,role:"loop",text:"演示模式，未实际发布", at:Date.now(),action:null,meta:null}] : (a.threadId === "t3" ? mockT3().map((m) => (m.id === "m34" && mockErrands[1] ? { ...m, action: { ...m.action, errandId: mockErrands[1].id } } : m)) : a.threadId === "t2" ? [
     { id: "m5", role: "user", text: "按这个整理一份下周的发布计划", action: null, meta: { skills: ["写文档"], files: ["上周数据.csv"] }, at: now - 2 * H },
     { id: "m6", role: "loop", text: "# 下周发布计划\n\n这份计划按 @树语 上周的数据排，目标是把收藏率拉回 1.5 以上。\n\n## 安排\n\n| 日期 | 账号 | 主题 |\n|---|---|---|\n| 周二 | @树语 | 海边看云 |\n| 周四 | @小鹿的厨房 | **15 分钟早餐** |\n\n## 下一步\n\n1. 周一前准备 9 张图\n2. 用 `回评论` 保持每 2 小时一次\n\n来源：[小红书创作中心](https://creator.xiaohongshu.com)", action: null, meta: null, at: now - 2 * H + 9000 } ] : [
     { id: "m1", role: "user", text: "每 2 小时帮 @树语 回一下评论", action: null, meta: { mentions: ["@树语"] }, at: now - H },
@@ -716,10 +742,11 @@ const handlers: Record<string, (a: any) => any> = {
     return id;
   },
   loop_add_account: (a: any) => {
-    const ph = phones.find((x) => x.serial === a.serial);
+    const ph = phones.find((x) => x.id === a.serial || x.serial === a.serial);
     if (!ph) throw `没有这部手机：${a.serial}`;
+    if (accounts.some(x => x.handle === a.handle && x.platform === a.platform && x.phoneId === ph.id)) throw "同平台账号已存在";
     const id = `acc${accounts.length + 1}`;
-    accounts.push({ id, handle: a.handle, platform: "xhs", phoneId: ph.id, personaId: "p", personaName: a.persona, status: "new", statusNote: "", followers: null as any, followersAt: null as any, delta: null as any, trend: [], needsYou: 0, replyTrust: "confirm" });
+    accounts.push({ id, handle: a.handle, platform: a.platform ?? "xhs", phoneId: ph.id, personaId: "p", personaName: a.persona, status: "new", statusNote: "", followers: null as any, followersAt: null as any, delta: null as any, trend: [], needsYou: 0, replyTrust: "confirm" });
     ph.accounts.push(a.handle);
     (window as any).__mockEmit?.("loop://changed", null);
     return id;

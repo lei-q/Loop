@@ -2,7 +2,7 @@
 //! add a phone, add an account on a phone, and「交代一件事」(turn a request into a job).
 //!
 //! A space is only a view (UI_SPEC): installing or removing one never touches accounts, jobs or
-//! memories. The installed list lives in `setting('spaces')`.
+//! memories. 新空间默认启用，用户移除的 ID 记录在 `spaces.hidden`。
 
 use crate::Store;
 use crate::orchestrator::{default_priority, ensure_job};
@@ -14,103 +14,81 @@ use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceDef {
-    pub id: &'static str,
-    pub name: &'static str,
-    /// Short label for the rail (two characters).
-    pub short: &'static str,
-    pub color: &'static str,
-    pub desc: &'static str,
-    pub features: &'static [&'static str],
-    pub apps: &'static [&'static str],
-    /// Skill id prefixes this space offers.
-    pub skill_prefixes: &'static [&'static str],
-    /// Can be installed in this version.
+    pub id: String,
+    pub name: String,
+    pub short: String,
+    pub color: String,
+    pub desc: String,
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub apps: Vec<String>,
+    #[serde(default)]
+    pub skill_prefixes: Vec<String>,
+    pub order: Option<i32>,
+    #[serde(skip_deserializing)]
     pub available: bool,
 }
 
-pub const CATALOG: &[SpaceDef] = &[
-    SpaceDef {
-        id: "ops",
-        name: "社媒运营",
-        short: "运营",
-        color: "#FF5A1F",
-        desc: "小红书（TikTok、抖音、Instagram 之后接入）",
-        features: &[
-            "账号一览与数据",
-            "可用流程：发布、回评论、养号、读数据、晨检",
-            "评论确认流与「爆了」",
-        ],
-        apps: &["小红书"],
-        skill_prefixes: &["xhs."],
-        available: true,
-    },
-    SpaceDef {
-        id: "trade",
-        name: "外贸客服",
-        short: "外贸",
-        color: "#8FB3FF",
-        desc: "WhatsApp · LinkedIn · Telegram",
-        features: &["询价看板与报价单", "客户跟进节奏"],
-        apps: &["WhatsApp"],
-        skill_prefixes: &["wa."],
-        available: false,
-    },
-    SpaceDef {
-        id: "shop",
-        name: "电商店铺",
-        short: "电商",
-        color: "#F2C14E",
-        desc: "淘宝 · 京东 · 抖店",
-        features: &["客服与售后", "评价回复"],
-        apps: &["淘宝"],
-        skill_prefixes: &["shop."],
-        available: false,
-    },
-    SpaceDef {
-        id: "resell",
-        name: "二手转卖",
-        short: "二手",
-        color: "#7FE0B5",
-        desc: "闲鱼 · 转转",
-        features: &["擦亮与议价", "发货提醒"],
-        apps: &["闲鱼"],
-        skill_prefixes: &["xy."],
-        available: false,
-    },
-];
+pub fn catalog() -> &'static [SpaceDef] {
+    static CATALOG: std::sync::LazyLock<Vec<SpaceDef>> = std::sync::LazyLock::new(|| {
+        let mut list: Vec<SpaceDef> =
+            serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/spaces.json")))
+                .expect("空间清单无效");
+        for entry in &mut list {
+            entry.available = true;
+        }
+        list.sort_by(|a, b| (a.order.unwrap_or(100), &a.id).cmp(&(b.order.unwrap_or(100), &b.id)));
+        list
+    });
+    &CATALOG
+}
+
+fn hidden_spaces(c: &rusqlite::Connection) -> Result<Vec<String>> {
+    let read = |key: &str| {
+        c.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+    };
+    if let Some(value) = read("spaces.hidden")? {
+        return Ok(serde_json::from_str(&value)?);
+    }
+    // 旧清单只有运营可安装。旧用户明确移除它时，不能连带隐藏新加入的空间。
+    if let Some(ids) = read("spaces")?.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        && !ids.iter().any(|id| id == "ops")
+    {
+        return Ok(vec!["ops".into()]);
+    }
+    Ok(vec![])
+}
+
+fn visible(hidden: &[String]) -> Vec<String> {
+    catalog()
+        .iter()
+        .filter(|sp| !hidden.contains(&sp.id))
+        .map(|sp| sp.id.clone())
+        .collect()
+}
 
 pub fn installed(store: &Store) -> Result<Vec<String>> {
-    let v: Option<String> = store
-        .conn()
-        .query_row("SELECT value FROM setting WHERE key='spaces'", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    // Default: 社媒运营 is installed (the MVP's only space).
-    Ok(v.and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| vec!["ops".to_string()]))
+    Ok(visible(&hidden_spaces(&store.conn())?))
 }
 
 pub fn set_installed(store: &Store, id: &str, on: bool) -> Result<Vec<String>> {
-    let Some(def) = CATALOG.iter().find(|s| s.id == id) else {
-        bail!("没有这个空间")
-    };
-    if on && !def.available {
-        bail!("「{}」还在做，这一版先用「社媒运营」", def.name);
+    if !catalog().iter().any(|s| s.id == id) {
+        bail!("没有这个空间");
     }
-    let mut list = installed(store)?;
-    list.retain(|x| x != id);
-    if on {
-        list.push(id.to_string());
+    let c = store.conn();
+    let mut hidden = hidden_spaces(&c)?;
+    hidden.retain(|x| x != id);
+    if !on {
+        hidden.push(id.into());
     }
-    store.conn().execute(
-        "INSERT INTO setting(key, value) VALUES ('spaces', ?1) ON CONFLICT(key) DO UPDATE SET value=?1",
-        params![serde_json::to_string(&list)?],
-    )?;
-    Ok(list)
+    c.execute("INSERT INTO setting(key,value) VALUES ('spaces.hidden',?1) ON CONFLICT(key) DO UPDATE SET value=?1", [serde_json::to_string(&hidden)?])?;
+    Ok(visible(&hidden))
 }
 
 /// A skill the user can hand to Loop, from the bundled `skills/` folder.
@@ -207,10 +185,11 @@ fn about(text: &str) -> String {
 }
 
 pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> {
-    let prefixes = CATALOG
+    // 空 ID 是宿主通用流程目录，与任何业务空间是否打包无关。
+    let prefixes = catalog()
         .iter()
         .find(|s| s.id == space)
-        .map(|s| s.skill_prefixes)
+        .map(|s| s.skill_prefixes.as_slice())
         .unwrap_or(&[]);
     let mut files: Vec<_> = walk(dir);
     files.sort();
@@ -228,7 +207,10 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             log::warn!("skip skill {}", f.display());
             continue;
         };
-        if !mine_set.contains(&f) && !prefixes.iter().any(|p| sk.id.starts_with(p)) {
+        if !space.is_empty()
+            && !mine_set.contains(&f)
+            && !prefixes.iter().any(|p| sk.id.starts_with(p))
+        {
             continue;
         }
         let (schedule, trust) = defaults(&sk.id);
@@ -437,7 +419,7 @@ mod tests {
     fn bundled_flows_come_with_their_capability_ledger() {
         let s = mem();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-        let cards = skills(&s, &dir, "ops").unwrap();
+        let cards = skills(&s, &dir, "").unwrap();
         // 自带流程要手写能力账本；用户自己存的 mine.* 没有也能用（用开头说明兜底，见下一个测试）。
         for c in cards.iter().filter(|c| c.id.starts_with("xhs.")) {
             assert!(!c.can.is_empty(), "{} 应写清能做什么：{:?}", c.id, c);
@@ -479,7 +461,7 @@ mod tests {
             "# 我存的流程：打开设置看版本号。\nid: xhs.demo\ntitle: 演示\napp: com.x\nversion: 1\nsteps:\n  - finish: {}\n",
         )
         .unwrap();
-        let cards = skills(&s, &dir, "ops").unwrap();
+        let cards = skills(&s, &dir, "").unwrap();
         let card = cards.iter().find(|c| c.id == "xhs.demo").unwrap();
         assert!(card.can.is_empty() && card.cannot.is_empty());
         let l = ledger(card);
@@ -493,23 +475,35 @@ mod tests {
     #[test]
     fn spaces_default_and_toggle() {
         let s = mem();
-        assert_eq!(installed(&s).unwrap(), vec!["ops"]);
-        assert!(
-            set_installed(&s, "trade", true).is_err(),
-            "not available yet"
-        );
+        let ids: Vec<_> = catalog().iter().map(|space| space.id.clone()).collect();
+        assert_eq!(installed(&s).unwrap(), ids);
+        assert!(set_installed(&s, "missing-id!", true).is_err());
+        for id in &ids {
+            assert!(!set_installed(&s, id, false).unwrap().contains(id));
+            assert!(set_installed(&s, id, true).unwrap().contains(id));
+        }
+    }
+
+    #[test]
+    fn legacy_removal_does_not_hide_new_spaces() {
+        let s = mem();
+        s.conn()
+            .execute("INSERT INTO setting(key,value) VALUES ('spaces','[]')", [])
+            .unwrap();
+        let hidden = hidden_spaces(&s.conn()).unwrap();
+        assert_eq!(hidden, vec!["ops"]);
+        assert!(!installed(&s).unwrap().contains(&"ops".into()));
         assert_eq!(
-            set_installed(&s, "ops", false).unwrap(),
-            Vec::<String>::new()
+            installed(&s).unwrap().len(),
+            catalog().iter().filter(|sp| sp.id != "ops").count()
         );
-        assert_eq!(set_installed(&s, "ops", true).unwrap(), vec!["ops"]);
     }
 
     #[test]
     fn bundled_skills_listed_and_assignable() {
         let s = mem();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-        let cards = skills(&s, &dir, "ops").unwrap();
+        let cards = skills(&s, &dir, "").unwrap();
         let ids: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
         for want in [
             "xhs.morning_check",
@@ -941,7 +935,7 @@ mod delete_tests {
 
         let dir = std::env::temp_dir();
         let listed = |s: &Store| {
-            skills(s, &dir, "ops")
+            skills(s, &dir, "")
                 .unwrap()
                 .into_iter()
                 .any(|k| k.id == "mine.tdelone")

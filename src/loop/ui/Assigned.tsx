@@ -197,7 +197,7 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
   const [accts, setAccts] = useState<{ id: string; handle: string }[]>([]);
   const load = () => loop.assigned(accountId ?? null, phoneId ?? null).then(setA).catch((e) => ctx.toast(String(e), true));
   useEffect(() => { load(); }, [accountId, phoneId, tick]);
-  const reloadSkills = () => loop.skills("ops").then((s) => { setSkills(s); setPlanSkill((p) => (s.some((x) => x.id === p) ? p : s.find((x) => !/publish/.test(x.id))?.id || "")); }).catch(() => {});
+  const reloadSkills = () => loop.skills("").then((s) => { setSkills(s); setPlanSkill((p) => (s.some((x) => x.id === p) ? p : s.find((x) => !/publish/.test(x.id))?.id || "")); }).catch(() => {});
   useEffect(() => { reloadSkills(); }, [tick]);
   useEffect(() => {
     if (accountId) { setPlanAcct(accountId); return; }

@@ -1,0 +1,11 @@
+{
+  "protocol": 1,
+  "id": "broadcast",
+  "version": "1.0.0",
+  "name": "全平台发帖",
+  "short": "发帖",
+  "color": "#7FE0B5",
+  "desc": "一份内容，发到多个社媒账号",
+  "features": ["文字、图片或视频", "按账号选择发布目标", "查看每个账号的手机任务"],
+  "capabilities": ["accounts", "publish"]
+}

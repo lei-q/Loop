@@ -46,8 +46,8 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const [teachPhone, setTeachPhone] = useState<string | undefined>(teachable.length === 1 ? teachable[0].id : undefined);
 
   useEffect(() => {
-    loop.skills("ops").then(setSkills).catch(() => {});
-    loop.accounts().then((a) => { setAccounts(a); if (a.length === 1) setAccts([a[0].id]); }).catch(() => {});
+    loop.skills("").then(setSkills).catch(() => {});
+    loop.accounts().then((list) => { const a = list.filter(x => x.platform === "xhs"); setAccounts(a); if (a.length === 1) setAccts([a[0].id]); }).catch(() => {});
   }, []);
 
   // Match the request to a skill by its title / description words.
@@ -210,7 +210,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
               </button>
             );
           })}
-          {accounts.length === 0 && <span className="dim">还没有账号，先在「账号」里添加</span>}
+          {accounts.length === 0 && <span className="dim">还没有小红书账号，先在「账号」里添加</span>}
         </div>
       </div>}
 

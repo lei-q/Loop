@@ -98,7 +98,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
         ctx.refresh();
         reload(sel);
       } else if (a.kind === "open" && a.page) {
-        if (a.page === "space") ctx.go({ page: "space", id: "ops" });
+        if (a.page === "space") ctx.go({ page: "space" });
         else ctx.go({ page: a.page as any, id: a.accountId ?? undefined });
       }
     } catch (e) {

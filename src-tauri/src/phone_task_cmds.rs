@@ -54,6 +54,72 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     Ok(id)
 }
 
+/// 全平台发帖只从本机桌面发起。先落库，再为每部手机启动一个串行队列。
+#[tauri::command]
+pub async fn loop_publish_post(
+    state: State<'_, AppState>,
+    post: loop_core::social::Post,
+    fingerprint: String,
+) -> R<Vec<loop_core::social::Receipt>> {
+    let (report, targets) = crate::publish_check::evaluate(&state, &post).await?;
+    report.verify(&fingerprint)?;
+    let jobs = loop_core::social::prepare_checked(&state.engine.store, &post, &targets).map_err(e)?;
+    let mut queues = std::collections::HashMap::new();
+    for job in &jobs {
+        queues
+            .entry(&job.phone)
+            .or_insert_with(Vec::new)
+            .push(job.clone());
+    }
+    for queue in queues.into_values() {
+        let engine = state.engine.clone();
+        let files = post.files.clone();
+        tauri::async_runtime::spawn(async move {
+            for job in queue {
+                let id = &job.task_id;
+                let s = &engine.store;
+                if !phone_task::get(s, id).is_ok_and(|t| t.status == "running") {
+                    continue;
+                }
+                let result = async {
+                    check_phone(&engine, &job.phone)?;
+                    let gw = take_phone(&engine, &job.phone).await?;
+                    let ran = async {
+                        if !job.still_bound(s).map_err(e)? {
+                            return Err("账号已变更，请重新选择".to_owned());
+                        }
+                        if !files.is_empty() {
+                            let device = Device::new(gw.serial(), engine.mirrors.clone());
+                            device
+                                .push_media(&format!("/sdcard/Pictures/LoopPost-{id}"), &files)
+                                .await
+                                .map_err(|err| format!("素材传输失败：{err}"))?;
+                        }
+                        let task = phone_task::get(s, id).map_err(e)?;
+                        if task.status == "running" && job.still_bound(s).map_err(e)? {
+                            drive_with_engine(&engine, &gw, &task, id).await;
+                        } else {
+                            return Err("账号或任务状态已变更".to_owned());
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    engine.orch.unreserve(&job.phone);
+                    ran
+                }
+                .await;
+                if let Err(why) = result {
+                    if phone_task::get(s, id).is_ok_and(|t| !t.is_over()) {
+                        let _ = phone_task::fail(s, id, &why);
+                    }
+                }
+                refresh(&engine.bus, s, id);
+            }
+        });
+    }
+    Ok(jobs)
+}
+
 /// Can an errand use this phone now?
 fn check_phone(engine: &Engine, phone: &str) -> R<()> {
     crate::phone_tools::check_phone_in(&engine.store, &engine.orch, phone).map_err(e)

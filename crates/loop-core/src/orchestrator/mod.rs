@@ -312,6 +312,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Uses the account's job for that skill when there is one (its trust and params apply).
     /// A run due now counts as started by hand (it runs even in the phone's night rest).
     pub fn plan(&self, account_id: &str, skill_id: &str, at: i64) -> Result<String> {
+        crate::social::check_skill(&self.store, account_id, skill_id)?;
         let (phone_id, removed): (String, Option<i64>) = self.store.conn().query_row(
             "SELECT phone_id, removed_at FROM account WHERE id=?1",
             params![account_id],
@@ -1127,6 +1128,9 @@ pub fn queue_once(
     params: &Value,
     thread_id: Option<&str>,
 ) -> Result<String> {
+    if let Some(account) = account_id {
+        crate::social::check_skill(store, account, &skill.id)?;
+    }
     let bound = skill.bind(params)?;
     let id = new_id("run");
     store.conn().execute(
@@ -1145,6 +1149,7 @@ pub fn ensure_job(
     priority: i64,
     trust: Trust,
 ) -> Result<String> {
+    crate::social::check_skill(store, account_id, skill_id)?;
     Schedule::parse(schedule)?;
     let c = store.conn();
     if let Some(id) = c

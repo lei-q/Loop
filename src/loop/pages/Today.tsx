@@ -1,3 +1,4 @@
+import { platformBadge, platformName } from "../ui/Platform";
 import { useEffect, useRef, useState } from "react";
 import { AccountView, AskView, ago, DraftView, fans, loop, signed, skillTitle, STATUS, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
@@ -191,7 +192,7 @@ export function AccountList({ ctx, accounts }: { ctx: Ctx; accounts: AccountView
   const row = (a: AccountView, quiet: boolean) => (
     <div key={a.id} className={`acct ${quiet ? "calm" : ""}`} onClick={() => ctx.go({ page: "acct", id: a.id })}>
       <span className={`pd ${a.status === "hot" || a.needsYou ? "or" : a.status === "bad" || a.status === "paused" ? "bad" : a.status === "new" ? "rest" : "ok"}`} />
-      <div className="ava">{a.personaName.slice(0, 1) || "号"}<span className="pf">书</span></div>
+      <div className="ava">{a.personaName.slice(0, 1) || "号"}<span className="pf">{platformBadge(a.platform)}</span></div>
       <div style={{ minWidth: 0 }}>
         <div className="nm">{a.handle}</div>
         <div className="sub">{a.statusNote || a.personaName}</div>
@@ -199,7 +200,7 @@ export function AccountList({ ctx, accounts }: { ctx: Ctx; accounts: AccountView
       <div className="num">{fans(a.followers)}<div className={`delta ${a.delta && a.delta > 0 ? "up" : a.delta && a.delta < 0 ? "down" : "dim"}`}>{signed(a.delta)}</div></div>
       <Spark data={a.trend} />
       <div style={{ textAlign: "right" }}>
-        {a.status !== "ok" ? <span className={`st ${a.status}`}>{a.status === "hot" ? STATUS.hot : a.status === "new" ? STATUS.new : (a.statusNote.split("：")[0].slice(0, 8) || STATUS[a.status] || a.status)}</span>
+        {a.status !== "ok" ? <span className={`st ${a.status}`}>{a.status === "hot" ? STATUS.hot : a.status === "new" ? (a.platform === "xhs" ? STATUS.new : platformName(a.platform)) : (a.statusNote.split("：")[0].slice(0, 8) || STATUS[a.status] || a.status)}</span>
           : a.needsYou ? <span className="st need">{a.needsYou} 条等你</span>
           : <span className="dim" style={{ fontSize: 11 }}>{a.replyTrust === "auto" ? "放心交给它" : a.replyTrust === "sample" ? "抽查 20%" : "先给我看"}</span>}
       </div>

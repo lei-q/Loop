@@ -881,7 +881,7 @@ pub fn tool(
         "skills" => {
             // 流程: what runs on a phone (`run_skill`, `assign`). 技能: what the user installed in 设置 (`use_skill`), the
             // switched-off ones too, so the model can say they exist and why one is not used.
-            let flows: Vec<Value> = crate::spaces::skills(store, skills_dir, "ops")?
+            let flows: Vec<Value> = crate::spaces::skills(store, skills_dir, "")?
                 .iter()
                 .map(crate::spaces::ledger)
                 .collect();
@@ -1048,7 +1048,7 @@ pub fn tool(
             };
             let dir = k.dir();
             // The phone skill this one is for: how it is started (`run_skill`) and what it takes.
-            let runs = k.runs.as_ref().map(|id| match crate::spaces::skills(store, skills_dir, "ops").ok().and_then(|all| all.into_iter().find(|p| &p.id == id)) {
+            let runs = k.runs.as_ref().map(|id| match crate::spaces::skills(store, skills_dir, "").ok().and_then(|all| all.into_iter().find(|p| &p.id == id)) {
                 Some(p) => json!({ "id": p.id, "title": p.title, "params": p.params, "how": "用 run_skill 跑它（skill 填这个 id，params 按上面的参数填）" }),
                 None => json!({ "id": id, "missing": "这条流程现在找不到：别假装能跑，告诉用户" }),
             });
@@ -1100,7 +1100,7 @@ pub fn tool(
 /// A 流程's steps as text for a task on the phone to follow: the script as it is (each step's `intent` says what it is for),
 /// and how to use it.
 fn flow_text(store: &Store, skills_dir: &std::path::Path, id: &str) -> Result<Value> {
-    let card = crate::spaces::skills(store, skills_dir, "ops")?
+    let card = crate::spaces::skills(store, skills_dir, "")?
         .into_iter()
         .find(|k| k.id == id || k.title == id)
         .ok_or_else(|| anyhow!("流程里也没有"))?;

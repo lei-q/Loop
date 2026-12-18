@@ -1,3 +1,4 @@
+import { platformBadge, platformName } from "../ui/Platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AccountDetail, AccountView, DeviceInfo, fans, hhmm, loop, PhoneApp, PhoneView, RunView, skillTitle, STATUS } from "../api";
@@ -308,9 +309,9 @@ function AcctTab({ ctx, p, accts }: { ctx: Ctx; p: PhoneView; accts: AccountView
       <div className="idcs">
         {accts.map((a) => (
           <div key={a.id} className={`idc ${a.id === cur?.id ? "on" : ""}`} onClick={() => setPick(a.id)}>
-            <span className="ava" style={{ width: 40, height: 40, fontSize: 16, position: "relative" }}>{a.personaName.slice(0, 1) || "号"}<span className="pf">书</span></span>
+            <span className="ava" style={{ width: 40, height: 40, fontSize: 16, position: "relative" }}>{a.personaName.slice(0, 1) || "号"}<span className="pf">{platformBadge(a.platform)}</span></span>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div className="t1">{a.handle}</div>
+              <div className="t1">{a.handle} · {platformName(a.platform)}</div>
               <div className="t2">{fans(a.followers)} 粉丝 · {a.statusNote || STATUS[a.status] || a.status}</div>
             </div>
             <button className="btn sm gh" onClick={(e) => { e.stopPropagation(); ctx.go({ page: "acct", id: a.id }); }}>打开</button>
@@ -385,7 +386,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
           {missing && (
             <div className="apr2">
               <span className="ap-ic">小</span>
-              <div><div>小红书</div><div className="dim" style={{ fontSize: 11.5 }}>Loop 的运营流程都要用它 · 从应用商店装，或点下面「安装 APK」</div></div>
+              <div><div>小红书</div><div className="dim" style={{ fontSize: 11.5 }}>仅小红书运营流程需要 · 从应用商店装，或点下面「安装 APK」</div></div>
               <span className="dim">—</span>
               <span className="st bad">未安装</span>
             </div>

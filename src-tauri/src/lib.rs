@@ -16,6 +16,7 @@ mod memory_cmds;
 mod pair_cmds;
 mod phone_engine_settings;
 mod phone_task_cmds;
+mod publish_check;
 mod phone_tools;
 mod relay_link;
 mod settings_cmds;
@@ -236,6 +237,8 @@ pub fn run() {
             commands::act,
             commands::device_info,
             commands::run_skill,
+            publish_check::loop_check_post,
+            phone_task_cmds::loop_publish_post,
             phone_task_cmds::loop_errand_start,
             phone_task_cmds::loop_errands,
             phone_task_cmds::loop_thread_plan,

@@ -49,7 +49,7 @@ pub fn rename_account(store: &Store, account_id: &str, handle: &str) -> Result<(
         bail!("找不到这个账号")
     };
     let taken: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM account WHERE phone_id=?1 AND handle=?2 AND id != ?3 AND removed_at IS NULL)",
+        "SELECT EXISTS(SELECT 1 FROM account WHERE phone_id=?1 AND handle=?2 AND id != ?3 AND platform=(SELECT platform FROM account WHERE id=?3) AND removed_at IS NULL)",
         params![phone, handle, account_id],
         |r| r.get(0),
     )?;
@@ -313,12 +313,21 @@ pub fn revive_phone(store: &Store, phone_id: &str, name: &str, region: &str) -> 
 
 /// Adding an account name that was removed (data kept) on the same phone: bring it back with
 /// its history and memory; its jobs stay off until handed out again.
-pub fn revive_account(store: &Store, phone_id: &str, handle: &str) -> Result<Option<String>> {
+pub fn revive_account(
+    store: &Store,
+    phone_id: &str,
+    handle: &str,
+    platform: &str,
+) -> Result<Option<String>> {
     let c = store.conn();
+    let taken: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM account WHERE phone_id=?1 AND handle=?2 AND platform=?3 AND removed_at IS NULL)",
+        params![phone_id, handle, platform], |r| r.get(0))?;
+    ensure!(!taken, "这部手机上已添加该平台的同名账号");
     let id: Option<String> = c
         .query_row(
-            "SELECT id FROM account WHERE phone_id=?1 AND handle=?2 AND removed_at IS NOT NULL ORDER BY removed_at DESC LIMIT 1",
-            params![phone_id, handle.trim()],
+            "SELECT id FROM account WHERE phone_id=?1 AND handle=?2 AND platform=?3 AND removed_at IS NOT NULL ORDER BY removed_at DESC LIMIT 1",
+            params![phone_id, handle.trim(), platform],
             |r| r.get(0),
         )
         .optional()?;
@@ -385,6 +394,36 @@ mod tests {
     }
 
     #[test]
+    fn platform_identity() {
+        let s = Store::memory().unwrap();
+        let x = s.add_phone_account("P1", "cn", "@同名").unwrap();
+        let y = s
+            .add_platform_account("P1", "cn", "@别名", "douyin")
+            .unwrap();
+        rename_account(&s, &y, "@同名").unwrap();
+        assert!(
+            s.add_platform_account("P1", "cn", "@同名", "douyin")
+                .is_err()
+        );
+        assert!(
+            s.add_platform_account("P1", "cn", "@同名", "unknown")
+                .is_err()
+        );
+        remove_account(&s, &y, false).unwrap();
+        assert!(s.add_phone_account("P1", "cn", "@同名").is_err());
+        assert_eq!(
+            s.add_platform_account("P1", "cn", "@同名", "douyin")
+                .unwrap(),
+            y
+        );
+        assert_ne!(x, y);
+        assert!(
+            crate::spaces::assign(&s, &y, "xhs.read_stats", "", None, serde_json::Value::Null)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn remove_account_keeping_data_hides_it_and_revives() {
         let s = store();
         let a = acct(&s);
@@ -407,7 +446,7 @@ mod tests {
             .unwrap();
         assert_eq!(snaps, 1);
         assert_eq!(
-            revive_account(&s, "P1", "@树语").unwrap().as_deref(),
+            revive_account(&s, "P1", "@树语", "xhs").unwrap().as_deref(),
             Some(a.as_str())
         );
         assert_eq!(crate::view::accounts(&s).unwrap().len(), 1);
