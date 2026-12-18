@@ -152,6 +152,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
         type: obj({ maxSteps: { type: N, optional: true }, maxCostCny: { type: N, optional: true }, maxMinutes: { type: N, optional: true } }),
       },
       playbookId: { type: nullable(S()), optional: true },
+      trialSkillId: { type: S(), optional: true },
       pendingActionId: { type: nullable(S()), optional: true },
       demonstrationRunId: { type: nullable(S()), optional: true },
     },
@@ -169,7 +170,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     // 宿主在空闲窗口来问：现在有哪些流程该重验（契约 §4.2、v1.2）
     name: "knowledge.revalidation_queue",
     direction: "host->engine",
-    fields: { limit: { type: N, optional: true }, staleDays: { type: N, optional: true } },
+    fields: { limit: { type: N, optional: true }, staleDays: { type: N, optional: true }, skillTrials: { type: B, optional: true } },
   },
   {
     // 宿主在空闲窗口让引擎整理技能库（P3）：dryRun 只算计划；间隔与状态由引擎侧的 curator 管。
@@ -190,6 +191,11 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     direction: "host->engine",
     fields: { dryRun: { type: B }, rebuild: { type: B, optional: true }, maxRuns: { type: N, optional: true }, force: { type: B, optional: true } },
   },
+  {
+    name: "feedback.sync", direction: "host->engine",
+    fields: { mode: { type: S(["aggregate", "samples"]) }, sinceMs: { type:N }, port: {type:N} },
+  },
+  { name: "feedback.http.result", direction: "host->engine", fields: {ok:{type:B}, data:{type:ANY,optional:true}} },
 ];
 
 /** 引擎 → 宿主：握手应答、设备原语请求与结果、运行事件。 */
@@ -285,7 +291,8 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
             playbookId: { type: S() },
             taskText: { type: S() },
             app: { type: S() },
-            reasons: { type: arr(S(["suspect", "stale"])) },
+            trialSkillId: { type: S(), optional: true },
+            reasons: { type: arr(S(["suspect", "stale", "skill_trial"])) },
             daysSinceSuccess: { type: nullable(N) },
           }),
         ),
@@ -321,6 +328,11 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     name: "feedback.evolution.result",
     direction: "host->engine",
     fields: { accepted: { type: B }, reason: { type: S(), optional: true } },
+  },
+  { name: "feedback.sync.reply", direction: "engine->host", fields: {report:{type:ANY}} },
+  {
+    name: "feedback.http", direction: "engine->host",
+    fields: { path:{type:S()}, body:{type:S()}, at:{type:S()}, keyId:{type:S()}, signature:{type:S()} },
   },
   {
     name: "run.finished",

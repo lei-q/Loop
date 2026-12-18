@@ -1,0 +1,40 @@
+[Unit]
+Description=Loop evolution private feedback service
+After=local-fs.target
+RequiresMountsFor=/data/loop-evolution
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=loop-evolution
+Group=loop-evolution
+WorkingDirectory=/data/loop-evolution
+LoadCredential=config.json:/data/loop-evolution/private/config.json
+ExecStart=/data/loop-evolution/current --config %d/config.json --host 127.0.0.1 --port 18788 --data /data/loop-evolution/state
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/data/loop-evolution/state
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=256M
+CPUQuota=40%
+TasksMax=48
+LimitCORE=0
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=20
+
+[Install]
+WantedBy=multi-user.target

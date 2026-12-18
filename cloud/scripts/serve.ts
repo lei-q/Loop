@@ -1,0 +1,52 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createCloudServer } from "../src/server.ts";
+import type { CloudServiceConfig } from "../src/service.ts";
+
+/**
+ * 本地云端服务入口（P0）：读取配置 JSON 后监听 HTTP。
+ * 用法：node scripts/serve.ts --config cloud.local.json [--port 8787] [--host 127.0.0.1] [--data <dir>]
+ * 配置字段：clientPublicKeys（keyId → PEM）、bundleKeyId、bundlePrivateKeyPem、dataDir，
+ * 以及可选的 minClientVersion / maxClientVersion / engineMajor / dailyUploadLimit 等。
+ */
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+if (process.argv.includes("--help")) {
+  console.log("用法：node scripts/serve.ts --config <json> [--port 8787] [--host 127.0.0.1] [--data <dir>]");
+  process.exit(0);
+}
+
+const configFile = arg("config");
+if (!configFile || !existsSync(configFile)) {
+  console.error("缺少 --config 配置文件（不存在或未提供）");
+  process.exit(1);
+}
+const raw = JSON.parse(readFileSync(resolve(configFile), "utf8")) as Partial<CloudServiceConfig>;
+const dataDir = arg("data") ?? raw.dataDir ?? "./cloud-data";
+const config: CloudServiceConfig = {
+  ...raw,
+  dataDir,
+  clientPublicKeys: raw.clientPublicKeys ?? {},
+  clientInstallations: raw.clientInstallations ?? {},
+  bundleKeyId: raw.bundleKeyId ?? "cloud-bundle-key",
+  bundlePrivateKeyPem: raw.bundlePrivateKeyPem ?? "",
+};
+if (!config.bundlePrivateKeyPem) {
+  console.error("配置缺少 bundlePrivateKeyPem（云端反馈包签名私钥）");
+  process.exit(1);
+}
+const port = Number(arg("port") ?? "8787");
+const host = arg("host") ?? "127.0.0.1";
+if (host !== "127.0.0.1") throw new Error("联调服务仅允许回环地址");
+const { server } = createCloudServer(config);
+server.listen(port, host, () => {
+  console.log(`cloud listening http://${host}:${port} data=${dataDir}`);
+});
+for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  process.on(sig, () => {
+    server.close(() => process.exit(0));
+  });
+}

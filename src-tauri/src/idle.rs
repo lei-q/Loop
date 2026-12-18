@@ -1,7 +1,7 @@
 //! 空闲复验：用户不用手机时，宿主向引擎要复验队列，以只读方式跑几条流程，并记入「今天学了什么」。
 
 use crate::engine::Engine;
-use loop_core::engine_host::{self, RevalidationJob};
+use loop_core::engine_host::{self, IdleFeedback, RevalidationJob};
 use loop_core::idle::{self, IdleLearning, Partition};
 use loop_core::runlog::now_ms;
 use std::sync::Arc;
@@ -58,7 +58,8 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         // 空闲维护合并成一次短生命周期的引擎进程：技能库整理（P3）+ 失败研究（P4）+ 复验队列。
         // 技能库维护不占空闲学习预算；失败研究按引擎侧 24 小时间隔门控；预算为 0 时不取队列。
         let queue_limit = (budget > 0).then(|| u32::try_from(budget).unwrap_or(u32::MAX));
-        let house = engine_host::run_idle_housekeeping(
+        let feedback = crate::idle_feedback::for_partition(engine, &part, &settings);
+        let house = engine_host::run_idle_with_feedback(
             &config.root,
             &config.routes,
             &part.dir,
@@ -66,6 +67,7 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             3,
             queue_limit,
             cfg.stale_days,
+            feedback.as_ref().map(|f| f as &dyn engine_host::IdleFeedback),
         )
         .await?;
         if let Err(e) = house.curator {
@@ -77,6 +79,15 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         }
         if let Err(e) = house.cycle {
             log::warn!("evolution cycle ({}): {e}", part.scope);
+        }
+        match house.sync {
+            Some(Err(e)) => log::warn!("idle feedback: {e}"),
+            Some(Ok(report)) if report["ran"] == true => log::info!(
+                "idle feedback: uploaded={} pending={} installed={} warnings={}",
+                report["uploads"]["uploaded"], report["outbox"]["pending"], report["installed"],
+                report["warnings"].as_array().map_or(0, Vec::len)
+            ),
+            _ => {}
         }
         let Some(jobs) = house.jobs else {
             continue;
@@ -91,6 +102,9 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         for job in jobs.into_iter().take(budget) {
             if !phone_idle(engine, &part.phone_id) {
                 break; // 用户回来了：剩下的留给下一个空闲窗口
+            }
+            if job.trial_skill_id.is_some() && (job.app != part.app || !feedback.as_ref().and_then(|f| f.config()).is_some_and(|v| v["skillTrials"] == true)) {
+                continue;
             }
             run_one(engine, &config, &part, &job).await;
             budget -= 1;
@@ -147,7 +161,7 @@ fn record_research_cost(
 }
 
 /// 手机现在能拿来空闲复验：没有计划任务在跑、没有被交代的事保留、也没有被用户接管。
-fn phone_idle(engine: &Arc<Engine>, phone_id: &str) -> bool {
+pub(crate) fn phone_idle(engine: &Arc<Engine>, phone_id: &str) -> bool {
     engine.orch.is_idle()
         && !engine.orch.is_reserved(phone_id)
         && !engine.orch.takeover(phone_id).is_held()
@@ -190,6 +204,7 @@ async fn run_one(
             &job.task_text,
             &job.app,
             &job.playbook_id,
+            job.trial_skill_id.as_deref(),
             MAX_STEPS,
             &part.scope,
             &part.dir,
@@ -200,6 +215,15 @@ async fn run_one(
     .await;
     engine.orch.unreserve(&part.phone_id);
     let (outcome, change, cost) = match &result {
+        Ok(summary) if job.trial_skill_id.is_some() => {
+            let (outcome, _, cost) = verdict(summary);
+            let change = match outcome.as_str() {
+                "success" => "技能只读复验通过，已晋升",
+                "aborted" => "技能复验已中止",
+                _ => "技能复验未通过，保留候选",
+            };
+            (outcome,change.to_owned(),cost)
+        }
         Ok(summary) => verdict(summary),
         Err(e) => {
             log::warn!("idle revalidation {}: {e:#}", job.playbook_id);

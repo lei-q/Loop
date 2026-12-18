@@ -12,7 +12,10 @@
     "typecheck": "tsc --noEmit -p .",
     "probe": "node scripts/probe.ts",
     "judge-regression": "node scripts/judge-regression.ts",
-    "evolution-cycle": "node scripts/evolution-cycle.ts"
+    "evolution-cycle": "node scripts/evolution-cycle.ts",
+    "feedback-pull": "node scripts/feedback-pull.ts",
+    "feedback-replay": "node scripts/feedback-replay.ts",
+    "cloud-exchange": "node scripts/cloud-exchange.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

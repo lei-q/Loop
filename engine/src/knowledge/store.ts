@@ -26,6 +26,9 @@ export interface Provenance {
    * 这条流程仍然有效的验证结果。它只能给 playbook 记一次结果，不能用来入库新的页面、边或流程。
    */
   judged: "dual_judge" | "maintainer" | "none" | "run_verified";
+  /** 来自内置反馈包的知识：记录 bundle 与回滚 ID，回滚时能精确撤销这一包贡献的内容。 */
+  bundleId?: string;
+  rollbackId?: string;
 }
 
 /** 一次入库的变更。新节点、新边、注释、通过的结果是“正面知识”；负向标注不经裁判（D-13）。 */
@@ -38,7 +41,7 @@ export interface KnowledgeChange {
   annotations?: Array<{ nodeId: string; text: string }>;
   /** intent：这次经过属于哪类任务（任务模板）；成功只清除同一类任务的负向标注。 */
   outcomes?: Array<{ edgeId: string; success: boolean; commit?: boolean; version?: string | null; intent?: string }>;
-  negatives?: Array<{ edgeId: string; intent: string }>;
+  negatives?: Array<{ edgeId: string; intent: string; source?: string }>;
   invalidate?: { nodes?: string[]; edges?: string[] };
   /** 新 playbook（已存在同 ID 的会被忽略，只记结果）。 */
   playbooks?: Array<Omit<Playbook, "outcomes" | "invalid">>;
@@ -49,6 +52,57 @@ export interface KnowledgeChange {
 export interface AdmissionResult {
   app: string;
   admitted: { nodes: number; edges: number; annotations: number; outcomes: number; negatives: number; fingerprints: number };
+}
+
+/** 内置反馈包带来的候选（先隔离，离线回放与只读复验通过后才晋升进知识库）。 */
+export interface BuiltinCandidateRecord {
+  id: string;
+  bundleId: string;
+  rollbackId: string;
+  kind: "knowledge" | "skill";
+  app: string | null;
+  payload: unknown;
+  state: "candidate" | "promoted" | "rolled_back";
+  installedAt: string;
+  promotedAt?: string;
+  validation?: { playbookId: string; runId: string; at: number; passed: boolean; failures: number };
+}
+
+/** 每个 rollbackId 贡献了哪些节点/边/注释/负向标注/playbook：回滚只撤这些，不动其他运行的贡献。 */
+export interface RollbackContribution {
+  rollbackId: string;
+  bundleId: string;
+  apps: Record<
+    string,
+    {
+      nodes: string[];
+      edges: string[];
+      annotations: Array<{ nodeId: string; text: string }>;
+      negatives: Array<{ edgeId: string; intent: string; source: string }>;
+    }
+  >;
+  playbooks: Array<{ app: string; id: string; created: boolean }>;
+}
+
+/** 反馈包里的提案只做待审展示，永远不自动安装或批准；这里只存结构字段，不依赖进化上下文。 */
+export interface BuiltinProposal {
+  id: string;
+  kind: string;
+  createdAt: string;
+  evidence: { runIds: string[]; summary: string };
+  trigger: string;
+  state: string;
+  expiresAt: string;
+  decidedBy?: string;
+  decidedAt?: string;
+  reason?: string;
+}
+
+interface BuiltinState {
+  signed?: Record<string, unknown>;
+  candidates: BuiltinCandidateRecord[];
+  contributions: RollbackContribution[];
+  proposals: Array<{ bundleId: string; rollbackId: string; proposal: BuiltinProposal }>;
 }
 
 const APP_ID = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
@@ -63,6 +117,7 @@ export class KnowledgeStore {
   private readonly graphs = new Map<string, PageGraph>();
   private playbooks = new Map<string, Playbook>();
   private profiles = new AppProfiles();
+  private builtin: BuiltinState = { candidates: [], contributions: [], proposals: [] };
   /** 相似匹配阈值。 */
   readonly similarity: number;
 
@@ -83,6 +138,20 @@ export class KnowledgeStore {
       if (existsSync(pf)) for (const pb of JSON.parse(readFileSync(pf, "utf8")) as Playbook[]) store.playbooks.set(pb.id, pb);
       const af = join(dir, "app-profiles.json");
       if (existsSync(af)) store.profiles = new AppProfiles(JSON.parse(readFileSync(af, "utf8")) as AppProfile[]);
+      const bf = join(dir, "builtin.json");
+      if (existsSync(bf)) {
+        try {
+          const raw = JSON.parse(readFileSync(bf, "utf8")) as Partial<BuiltinState>;
+          store.builtin = {
+            signed: raw.signed,
+            candidates: Array.isArray(raw.candidates) ? raw.candidates : [],
+            contributions: Array.isArray(raw.contributions) ? raw.contributions : [],
+            proposals: Array.isArray(raw.proposals) ? raw.proposals : [],
+          };
+        } catch {
+          // 损坏的候选文件按空处理，不影响既有知识
+        }
+      }
     }
     return store;
   }
@@ -122,7 +191,7 @@ export class KnowledgeStore {
     for (const e of change.edges ?? []) g.addEdge({ ...e, outcomes: [], invalid: false, lastVerifiedVersion: null, negatives: [] } satisfies PageEdge);
     for (const a of change.annotations ?? []) g.annotate(a.nodeId, a.text);
     for (const o of change.outcomes ?? []) g.recordEdgeOutcome(o.edgeId, { at: now, success: o.success, ...(o.commit ? { commit: true } : {}) }, o.version ?? null, o.intent);
-    for (const m of change.negatives ?? []) g.addNegative(m.edgeId, m.intent, now);
+    for (const m of change.negatives ?? []) g.addNegative(m.edgeId, m.intent, now, m.source);
     for (const id of change.invalidate?.nodes ?? []) g.invalidateNode(id);
     for (const id of change.invalidate?.edges ?? []) g.invalidateEdge(id);
 
@@ -267,5 +336,196 @@ export class KnowledgeStore {
   /** 首页节点 id；没有页面图或没有首页时为 null。 */
   homeNodeId(app: string): string | null {
     return this.graphs.get(app)?.home()?.id ?? null;
+  }
+
+  // ---- 内置反馈包候选与回滚（12-15 计划 Task 10） ----
+
+  /** 写入候选：只进候选表，不碰页面图与 playbook；同一候选 ID 幂等跳过。 */
+  installBuiltinCandidates(
+    items: readonly { id: string; bundleId: string; rollbackId: string; kind: "knowledge" | "skill"; app: string | null; payload: unknown; installedAt: string }[],
+    signed?: { id: string; bundle: unknown },
+  ): { installed: string[]; skipped: string[] } {
+    const installed: string[] = [];
+    const skipped: string[] = [];
+    for (const item of items) {
+      if (this.builtin.candidates.some((c) => c.id === item.id)) {
+        skipped.push(item.id);
+        continue;
+      }
+      this.builtin.candidates.push({ ...structuredClone(item), state: "candidate" });
+      installed.push(item.id);
+    }
+    if (installed.length > 0) {
+      if (signed) (this.builtin.signed ??= {})[signed.id] = structuredClone(signed.bundle);
+      this.persistBuiltin();
+    }
+    return { installed, skipped };
+  }
+
+  signedBundle(id: string): unknown {
+    return structuredClone(this.builtin.signed?.[id]);
+  }
+
+  /** 只有实际只读运行的结果可以激活自动召回；不复制到可被 curator 编辑的本地技能库。 */
+  recordBuiltinTrial(id: string, bundleId: string, playbookId: string, runId: string, passed: boolean, at: number): boolean {
+    const c = this.builtin.candidates.find(c => c.id === id && c.bundleId === bundleId && c.kind === "skill" && c.state === "candidate");
+    if (!c || c.validation?.runId === runId) return false;
+    c.validation = {playbookId,runId,at,passed,failures: passed ? 0 : (c.validation?.failures ?? 0) + 1};
+    if (passed) {
+      c.state = "promoted";
+      c.promotedAt = new Date(at).toISOString();
+    }
+    this.persistBuiltin();
+    return true;
+  }
+
+  listBuiltinCandidates(filter: { state?: BuiltinCandidateRecord["state"]; bundleId?: string } = {}): BuiltinCandidateRecord[] {
+    return this.builtin.candidates
+      .filter((c) => (filter.state === undefined || c.state === filter.state) && (filter.bundleId === undefined || c.bundleId === filter.bundleId))
+      .map((c) => structuredClone(c));
+  }
+
+  /** 记录反馈包带来的提案：只保存为待审，不自动批准或安装。 */
+  recordBuiltinProposals(bundleId: string, rollbackId: string, proposals: readonly BuiltinProposal[]): number {
+    let added = 0;
+    for (const proposal of proposals) {
+      if (this.builtin.proposals.some((p) => p.proposal.id === proposal.id)) continue;
+      this.builtin.proposals.push({ bundleId, rollbackId, proposal: structuredClone({ ...proposal, state: "pending" }) });
+      added++;
+    }
+    if (added > 0) this.persistBuiltin();
+    return added;
+  }
+
+  pendingBuiltinProposals(): Array<{ bundleId: string; rollbackId: string; proposal: BuiltinProposal }> {
+    return this.builtin.proposals.map((p) => structuredClone(p));
+  }
+
+  /**
+   * 候选晋升：只有候选状态才能晋升；知识候选按维护方审核过的内置来源入库，并记下这一包贡献了什么，
+   * 供按 rollbackId 精确回滚。与现有可信知识冲突时拒绝晋升，不覆盖已有内容。
+   * 技能候选只把状态标为 promoted 并把内容交回调用方（由技能登记表安装）。
+   */
+  promoteBuiltinCandidate(id: string, opts: { now: number }): { ok: boolean; error?: string; kind?: "knowledge" | "skill"; payload?: unknown } {
+    const cand = this.builtin.candidates.find((c) => c.id === id);
+    if (!cand) return { ok: false, error: `没有这个内置候选：${id}` };
+    if (cand.state !== "candidate") return { ok: false, error: `候选 ${id} 当前是 ${cand.state}，不能再次晋升` };
+    if (cand.kind === "skill") {
+      cand.state = "promoted";
+      cand.promotedAt = new Date(opts.now).toISOString();
+      this.persistBuiltin();
+      return { ok: true, kind: "skill", payload: structuredClone(cand.payload) };
+    }
+    const raw = cand.payload as KnowledgeChange | null;
+    if (!raw || typeof raw !== "object" || typeof raw.app !== "string") return { ok: false, error: "知识候选内容不合法" };
+    const change: KnowledgeChange = {
+      ...raw,
+      ...(raw.negatives ? { negatives: raw.negatives.map((n) => ({ ...n, source: cand.rollbackId })) } : {}),
+    };
+    const createdPlaybooks = new Set((change.playbooks ?? []).filter((p) => !this.playbooks.has(p.id)).map((p) => p.id));
+    const provenance: Provenance = { source: "builtin", runId: null, judged: "maintainer", bundleId: cand.bundleId, rollbackId: cand.rollbackId };
+    try {
+      this.admit(change, provenance, opts.now);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    const contribution =
+      this.builtin.contributions.find((c) => c.rollbackId === cand.rollbackId) ??
+      ({ rollbackId: cand.rollbackId, bundleId: cand.bundleId, apps: {}, playbooks: [] } satisfies RollbackContribution);
+    const appRow = (contribution.apps[change.app] ??= { nodes: [], edges: [], annotations: [], negatives: [] });
+    for (const n of change.nodes ?? []) appRow.nodes.push(n.id);
+    for (const e of change.edges ?? []) appRow.edges.push(e.id);
+    for (const a of change.annotations ?? []) appRow.annotations.push({ nodeId: a.nodeId, text: a.text });
+    for (const m of change.negatives ?? []) appRow.negatives.push({ edgeId: m.edgeId, intent: m.intent, source: cand.rollbackId });
+    for (const p of change.playbooks ?? []) contribution.playbooks.push({ app: change.app, id: p.id, created: createdPlaybooks.has(p.id) });
+    if (!this.builtin.contributions.some((c) => c.rollbackId === cand.rollbackId)) this.builtin.contributions.push(contribution);
+    cand.state = "promoted";
+    cand.promotedAt = new Date(opts.now).toISOString();
+    this.persistBuiltin();
+    return { ok: true, kind: "knowledge" };
+  }
+
+  /**
+   * 按回滚 ID 精确撤销一个反馈包贡献的内容：节点/边标为失效（知识不变量：只失效不删除），
+   * 负向标注按来源移除，注释删掉本包加的，playbook 只删除本包新建且没有本地运行结果的，
+   * 本地运行已经用过的 playbook 只标失效，保留其他运行的贡献。
+   */
+  rollbackBuiltinBundle(
+    rollbackId: string,
+    _now: number,
+  ): { ok: boolean; error?: string; rolledBack: { nodes: number; edges: number; playbooks: number; negatives: number; annotations: number } } {
+    const rolledBack = { nodes: 0, edges: 0, playbooks: 0, negatives: 0, annotations: 0 };
+    const contribution = this.builtin.contributions.find((c) => c.rollbackId === rollbackId);
+    if (!contribution) {
+      const affected = this.builtin.candidates.filter(c => c.rollbackId === rollbackId && c.state !== "rolled_back");
+      if (!affected.length) return { ok: false, error: `没有回滚记录：${rollbackId}`, rolledBack };
+      for (const c of affected) c.state = "rolled_back";
+      this.persistBuiltin();
+      return {ok:true, rolledBack};
+    }
+    for (const [app, row] of Object.entries(contribution.apps)) {
+      const g = this.graphs.get(app);
+      if (!g) continue;
+      for (const id of row.nodes) {
+        if (!g.node(id) || g.node(id)!.invalid) continue;
+        g.invalidateNode(id);
+        rolledBack.nodes++;
+      }
+      for (const id of row.edges) {
+        if (!g.edge(id) || g.edge(id)!.invalid) continue;
+        g.invalidateEdge(id);
+        rolledBack.edges++;
+      }
+      for (const a of row.annotations) {
+        if (!g.node(a.nodeId)) continue;
+        const before = g.node(a.nodeId)!.annotations.length;
+        g.removeAnnotation(a.nodeId, a.text);
+        if (g.node(a.nodeId)!.annotations.length < before) rolledBack.annotations++;
+      }
+      for (const m of row.negatives) {
+        if (!g.edge(m.edgeId)) continue;
+        rolledBack.negatives += g.removeNegativesBySource(m.edgeId, m.source);
+      }
+      this.persistGraphFile(g);
+    }
+    let playbooksChanged = false;
+    for (const pb of contribution.playbooks) {
+      if (!pb.created) continue;
+      const existing = this.playbooks.get(pb.id);
+      if (!existing) continue;
+      if (existing.outcomes.some((o) => o.runId)) {
+        existing.invalid = true;
+      } else {
+        this.playbooks.delete(pb.id);
+      }
+      playbooksChanged = true;
+      rolledBack.playbooks++;
+    }
+    if (playbooksChanged) this.persistPlaybooks();
+    for (const c of this.builtin.candidates) if (c.rollbackId === rollbackId) c.state = "rolled_back";
+    this.builtin.contributions = this.builtin.contributions.filter((c) => c.rollbackId !== rollbackId);
+    this.persistBuiltin();
+    return { ok: true, rolledBack };
+  }
+
+  private persistBuiltin(): void {
+    mkdirSync(this.dir, { recursive: true });
+    const file = join(this.dir, "builtin.json");
+    writeFileSync(`${file}.tmp`, JSON.stringify(this.builtin, null, 1));
+    renameSync(`${file}.tmp`, file);
+  }
+
+  private persistGraphFile(g: PageGraph): void {
+    mkdirSync(this.dir, { recursive: true });
+    const file = join(this.dir, `${g.app}.graph.json`);
+    writeFileSync(`${file}.tmp`, JSON.stringify(g.toSnapshot()));
+    renameSync(`${file}.tmp`, file);
+  }
+
+  private persistPlaybooks(): void {
+    mkdirSync(this.dir, { recursive: true });
+    const pf = join(this.dir, "playbooks.json");
+    writeFileSync(`${pf}.tmp`, JSON.stringify([...this.playbooks.values()], null, 1));
+    renameSync(`${pf}.tmp`, pf);
   }
 }

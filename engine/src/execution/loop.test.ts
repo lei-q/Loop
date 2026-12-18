@@ -505,6 +505,33 @@ describe("卡死检测", () => {
     assertReplayable("stuck-1");
   });
 
+  for (const trigger of ["user", "revalidation"] as const) {
+    test(`返回切页：${trigger} 跳过已变化的过渡帧，只执行一次并记录稳定终点`, async () => {
+      const phone = new FakePhone();
+      const base = await phone.observe();
+      const frames = ["battery", "transition", "home", "home"];
+      let reads = 0;
+      phone.observe = async () => {
+        const fingerprint = frames[reads++] ?? "home";
+        return { ...base, activity: fingerprint === "battery" ? "SubSettings" : "SettingsHomepageActivity", fingerprint, texts: [fingerprint] };
+      };
+      phone.execute = async () => { phone.executions++; return { ok: true, error: null }; };
+      const d = deps(phone, { async next() {
+        if (phone.executions) return {kind:"give_up", reason:"不得把过渡帧交回规划器"};
+        return {kind:"act", action:{primitive:"act.back",channel:"L0",args:{},target:null,targetKey:null,inverse:null}};
+      }});
+      d.strictTrial = trigger === "revalidation";
+      const runId = `back-${trigger}`;
+      const result = await runTask(d, {...replyTask(runId,"execution"), trigger,
+        subgoals:[{id:"back",description:"返回首页",acceptanceRules:["到达首页"],accept:has("home")}]});
+      assert.equal(result.outcome,"success");
+      assert.equal(phone.executions,1);
+      assert.equal(reads,4);
+      const events=readRun(root,ACC,runId).events;
+      assert.deepEqual(events.filter(e=>e.type==="ObservationTaken").map(e=>e.payload.fingerprint),["battery","home"]);
+    });
+  }
+
   test("导航动作触发延迟切页：等一下再看，不把加载中的页面当成卡死（真机 dy.search_stop 误判 fail）", async () => {
     // 搜索点击后页面要约 3 秒才出结果：点击后第一次观察仍是旧屏，稍后才出现「综合」分类。
     class SlowSearch implements Observer, Executor {

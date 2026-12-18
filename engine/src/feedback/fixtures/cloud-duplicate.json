@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "packageId": "pkg-33f34bf2aa91ccf785ca",
+  "installation": {
+    "anonymousId": "anon-b487e273fbda467cc15b2a56",
+    "clientVersion": "0.1.43",
+    "engineVersion": "0.1.43",
+    "platform": "darwin"
+  },
+  "consent": {
+    "mode": "aggregate",
+    "policyVersion": "2026-12-16"
+  },
+  "createdAt": "2026-12-16T00:00:00.000Z",
+  "sampleWindow": {
+    "from": "2026-12-16T00:00:00.000Z",
+    "to": "2026-12-16T00:00:00.000Z",
+    "runCount": 1
+  },
+  "scope": "global",
+  "app": null,
+  "stats": {
+    "schema": 1,
+    "generatedAt": "2026-12-16T00:00:00.000Z",
+    "window": {
+      "from": "2026-12-16T00:00:00.000Z",
+      "to": "2026-12-16T00:00:00.000Z"
+    },
+    "runs": 1,
+    "success": 0,
+    "failure": 1,
+    "partial": 0,
+    "aborted": 0,
+    "byFailureTag": {
+      "perception": 1
+    },
+    "byApp": {
+      "app-359e0c5221f32e68": {
+        "runs": 1,
+        "success": 0,
+        "failure": 1
+      }
+    },
+    "model": {
+      "calls": 1,
+      "timeouts": 0,
+      "cost": 0.01
+    },
+    "actions": {
+      "total": 1,
+      "failed": 0,
+      "guardBlocks": 0,
+      "changed": 1
+    },
+    "assistance": {
+      "security": 0,
+      "knowledge": 0,
+      "clarify": 0
+    },
+    "successExperiences": []
+  },
+  "failureClusters": [
+    {
+      "key": "perception|app-359e0c5221f32e68",
+      "primary": "perception",
+      "secondary": null,
+      "app": "app-359e0c5221f32e68",
+      "rootOperation": null,
+      "count": 1,
+      "apps": [
+        "app-359e0c5221f32e68"
+      ],
+      "runIds": [
+        "ref-b3cc0475bb78a5026098858e"
+      ],
+      "firstAt": "2026-12-16T00:00:00.000Z",
+      "lastAt": "2026-12-16T00:00:00.000Z",
+      "excluded": 0
+    }
+  ],
+  "successExperiences": [],
+  "integrity": {
+    "algorithm": "sha256",
+    "digest": "11a533b9f73d2d2d550aebc9d3c1d13978a833550364826e700f887776d6c5e8",
+    "signature": {
+      "algorithm": "ed25519",
+      "keyId": "fixture-key",
+      "value": "WnNJROuK2NREhI9/5aUsswCSlWMsrbP4rWJLAgzm+CxLyyn3umYpzoHerXKgGOCIOTpp0mZC9WqEpbLxHcIQCQ=="
+    }
+  }
+}

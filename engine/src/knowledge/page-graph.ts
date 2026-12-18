@@ -41,6 +41,8 @@ export interface PageNode {
 export interface NegativeMark {
   intent: string;
   at: number;
+  /** 来源标记：内置反馈包贡献的负向标注记 rollbackId，回滚时按它精确移除。 */
+  source?: string;
 }
 
 export interface PageEdge {
@@ -257,8 +259,22 @@ export class PageGraph {
     }
   }
 
-  addNegative(edgeId: string, intent: string, at: number): void {
-    this.mustEdge(edgeId).negatives.push({ intent, at });
+  addNegative(edgeId: string, intent: string, at: number, source?: string): void {
+    this.mustEdge(edgeId).negatives.push({ intent, at, ...(source ? { source } : {}) });
+  }
+
+  /** 移除某个来源（如反馈包 rollbackId）打上的负向标注；其他运行打的不动。 */
+  removeNegativesBySource(edgeId: string, source: string): number {
+    const e = this.mustEdge(edgeId);
+    const before = e.negatives.length;
+    e.negatives = e.negatives.filter((m) => m.source !== source);
+    return before - e.negatives.length;
+  }
+
+  /** 移除一条注释（回滚反馈包贡献的注释）；其他来源的同文注释不去重删除。 */
+  removeAnnotation(nodeId: string, text: string): void {
+    const n = this.mustNode(nodeId);
+    n.annotations = n.annotations.filter((a) => a !== text);
   }
 
   invalidateEdge(edgeId: string): void {

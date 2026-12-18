@@ -1015,6 +1015,7 @@ pub enum RunOrigin<'a> {
     Revalidation {
         data_dir: &'a Path,
         playbook_id: &'a str,
+        trial_skill_id: Option<&'a str>,
     },
 }
 
@@ -1075,6 +1076,7 @@ pub async fn run_revalidation_task<P: Phone>(
     task_text: &str,
     app: &str,
     playbook_id: &str,
+    trial_skill_id: Option<&str>,
     max_steps: u32,
     scope: &str,
     data_dir: &Path,
@@ -1096,6 +1098,7 @@ pub async fn run_revalidation_task<P: Phone>(
         RunOrigin::Revalidation {
             data_dir,
             playbook_id,
+            trial_skill_id,
         },
         None,
         true,
@@ -1314,7 +1317,8 @@ async fn run_engine<P: Phone>(
         "modelRoutes":routes, "dataDir":data_dir,
     });
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"allow":allow,"origin":origin_name,"budget":{"maxSteps":max_steps}});
-    if let RunOrigin::Revalidation { playbook_id, .. } = &origin {
+    if let RunOrigin::Revalidation { playbook_id, trial_skill_id, .. } = &origin {
+        if let Some(id) = trial_skill_id { start["trialSkillId"] = json!(id); }
         start["playbookId"] = json!(playbook_id);
     }
     let result = run_stdio(
@@ -1358,6 +1362,8 @@ fn engine_command(engine_root: &Path) -> Result<tokio::process::Command> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevalidationJob {
+    #[serde(default)]
+    pub trial_skill_id: Option<String>,
     pub playbook_id: String,
     pub task_text: String,
     pub app: String,
@@ -1520,6 +1526,7 @@ pub struct IdleHousekeeping {
     /// `None` 表示这一轮不需要复验队列（空闲学习关闭或预算用完）。
     pub jobs: Option<std::result::Result<Vec<RevalidationJob>, String>>,
     pub cycle: std::result::Result<Value, String>,
+    pub sync: Option<std::result::Result<Value, String>>,
 }
 
 /// 上报包 ID 只允许安全字符，防止借包名写出 outbox 目录（路径穿越）。
@@ -1553,6 +1560,12 @@ fn store_feedback_package(data_dir: &Path, params: &Value) -> Value {
     json!({"accepted": true})
 }
 
+/// 只由桌面宿主在明确授权的空闲窗口提供。传递已签名的请求，网络和目标地址由宿主控制。
+pub trait IdleFeedback: Sync {
+    fn config(&self) -> Option<Value>;
+    fn request(&self, params: Value) -> BoxFut<'_, Result<Value>>;
+}
+
 /// 空闲 tick 的合并调用：一个短生命周期的引擎进程里依次完成技能库整理、失败研究、取复验队列、
 /// 进化周期（24 小时门控在引擎侧），不再为每件事各起一个进程。只读查询，不跑运行、不碰设备；
 /// 引擎在周期里交来的 `feedback.evolution` 请求由这里写入私有 outbox（不发网络）。
@@ -1564,6 +1577,31 @@ pub async fn run_idle_housekeeping(
     research_limit: u32,
     queue_limit: Option<u32>,
     stale_days: Option<u32>,
+) -> Result<IdleHousekeeping> {
+    run_idle_with_feedback(
+        engine_root,
+        routes,
+        data_dir,
+        device_id,
+        research_limit,
+        queue_limit,
+        stale_days,
+        None,
+    )
+    .await
+}
+
+/// 前四项全部应答后再同步，确保同步超时或旧引擎不支持时不丢掉复验队列。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_idle_with_feedback(
+    engine_root: &Path,
+    routes: &Value,
+    data_dir: &Path,
+    device_id: &str,
+    research_limit: u32,
+    queue_limit: Option<u32>,
+    stale_days: Option<u32>,
+    feedback: Option<&dyn IdleFeedback>,
 ) -> Result<IdleHousekeeping> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -1604,6 +1642,9 @@ pub async fn run_idle_housekeeping(
         if let Some(days) = stale_days {
             queue_params.insert("staleDays".into(), json!(days));
         }
+        if feedback.and_then(|p| p.config()).is_some_and(|c| c["skillTrials"] == true) {
+            queue_params.insert("skillTrials".into(), json!(true));
+        }
         let want_queue = queue_limit.is_some();
         let calls: Vec<(u64, &str, Value)> = vec![
             (2, "skills.curator", json!({ "dryRun": false })),
@@ -1615,7 +1656,7 @@ pub async fn run_idle_housekeeping(
         let mut research: std::result::Result<Value, String> = Err("引擎没有应答".into());
         let mut jobs: std::result::Result<Vec<RevalidationJob>, String> = Err("引擎没有应答".into());
         let mut cycle: std::result::Result<Value, String> = Err("引擎没有应答".into());
-        let mut answered = 0usize;
+        let mut answered = HashSet::new();
         let total = if want_queue { 4 } else { 3 };
         while let Some(line) = lines.next_line().await? {
             if line.trim().is_empty() {
@@ -1647,7 +1688,7 @@ pub async fn run_idle_housekeeping(
                         .await?;
                     }
                 }
-                Some(id @ (2 | 3 | 4 | 5)) => {
+                Some(id @ 2..=5) => {
                     if id == 4 && !want_queue {
                         continue;
                     }
@@ -1667,20 +1708,45 @@ pub async fn run_idle_housekeeping(
                             });
                         }
                     }
-                    answered += 1;
-                    if answered >= total {
-                        return Ok(IdleHousekeeping {
-                            curator,
-                            research,
-                            jobs: want_queue.then_some(jobs),
-                            cycle,
-                        });
+                    answered.insert(id);
+                    if answered.len() >= total {
+                        break;
                     }
                 }
                 _ => {}
             }
         }
-        anyhow::bail!("引擎在空闲维护应答前关闭了输出")
+        anyhow::ensure!(answered.len() == total, "引擎在空闲维护应答前关闭了输出");
+        let mut sync = None;
+        if let Some(port) = feedback && let Some(params) = port.config() {
+            let exchange = async {
+                send(&mut stdin, json!({"jsonrpc":"2.0","id":6,"method":"feedback.sync","params":params})).await?;
+                while let Some(line) = lines.next_line().await? {
+                    if line.trim().is_empty() { continue; }
+                    let msg: Value = serde_json::from_str(&line)?;
+                    if let Some(method) = msg["method"].as_str() {
+                        let Some(id) = msg.get("id") else { continue };
+                        let result = if method == "feedback.http" && port.config().as_ref() == Some(&params) {
+                            match port.request(msg["params"].clone()).await {
+                                Ok(data) => json!({"ok":true,"data":data}),
+                                Err(_) => json!({"ok":false}),
+                            }
+                        } else { json!({"ok":false}) };
+                        send(&mut stdin, json!({"jsonrpc":"2.0","id":id,"result":result})).await?;
+                    } else if msg["id"] == 6 {
+                        anyhow::ensure!(msg["result"]["report"]["ran"].is_boolean(), "同步应答无效");
+                        return Ok::<_,anyhow::Error>(msg["result"]["report"].clone());
+                    }
+                }
+                anyhow::bail!("引擎同步中断")
+            };
+            sync = Some(match tokio::time::timeout(Duration::from_secs(25), exchange).await {
+                Ok(Ok(report)) => Ok(report),
+                Ok(Err(_)) => Err("引擎未完成云同步".into()),
+                Err(_) => Err("云同步超时".into()),
+            });
+        }
+        Ok(IdleHousekeeping { curator, research, jobs: want_queue.then_some(jobs), cycle, sync })
     }
     .await;
     let _ = child.kill().await;
@@ -2042,74 +2108,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_follow_is_blocked_on_the_host_even_for_a_coordinate_only_tap() {
-        let dir = TestDir::new();
-        let audit = dir.0.join("audit.jsonl");
-        let phone = crate::gateway::tests::FakePhone::new(&[crate::gateway::tests::screen(&[
-            ("", "关注按钮", [800, 520, 1040, 604], false),
-            ("用户头像", "", [10, 500, 150, 640], true),
-        ])]);
-        phone.focus("com.xingin.xhs");
-        *phone.screenshot.lock().unwrap() =
-            Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
-        let mut bridge =
-            ShadowDevice::new(phone, Takeover::default(), "r1".into(), &audit).unwrap();
-        bridge.policy = Some(ShadowPolicy::batch("com.xingin.xhs"));
-        let observe = json!({"deviceId":"fake", "mode":"both"});
-        bridge.request("device.observe", &observe).await.unwrap();
-        let tap = json!({"deviceId":"fake", "runId":"r1", "actionId":"follow", "action":{"kind":"tap","x":920,"y":562}});
-        let result = bridge.request("device.act", &tap).await.unwrap();
-        assert_eq!(result["blocked"]["reason"], "commit_denied", "{result}");
-        assert!(
-            bridge
-                .gateway
-                .phone_ref()
-                .actions
-                .lock()
-                .unwrap()
-                .is_empty()
-        );
-        bridge.request("device.observe", &observe).await.unwrap();
-        let avatar = json!({"deviceId":"fake", "runId":"r1", "actionId":"avatar", "action":{"kind":"tap","x":80,"y":562}});
-        assert_eq!(
-            bridge.request("device.act", &avatar).await.unwrap()["ok"],
-            true
-        );
-        assert_eq!(bridge.gateway.phone_ref().actions.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_confirmed_submission_run_may_act_on_the_same_device() {
-        let dir = TestDir::new();
-        let mut device = ShadowDevice::make(
-            FakePhone::default(),
-            Takeover::default(),
-            "chat-1".into(),
-            &dir.0.join("audit.jsonl"),
-            false,
-        )
-        .unwrap();
-        device
-            .request(
-                "device.observe",
-                &json!({"deviceId":"fixture","mode":"both"}),
-            )
-            .await
-            .unwrap();
-        // 用户确认后引擎用 `<原运行 id>-submit` 重放同一个动作：放行。
-        let ok = json!({"deviceId":"fixture","runId":"chat-1-submit","actionId":"a1","action":{"kind":"back"}});
-        assert!(
-            device.request("device.act", &ok).await.is_ok(),
-            "{:?}",
-            device.request("device.act", &ok).await
-        );
-        // 其他运行 id 仍然拒绝。
-        let other =
-            json!({"deviceId":"fixture","runId":"chat-2","actionId":"a2","action":{"kind":"back"}});
-        assert!(device.request("device.act", &other).await.is_err());
-    }
-
-    #[tokio::test]
     async fn engine_approved_button_is_not_reclassified_by_host() -> Result<()> {
         for read_only in [false, true] {
             let dir = TestDir::new();
@@ -2205,6 +2203,74 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn profile_follow_is_blocked_on_the_host_even_for_a_coordinate_only_tap() {
+        let dir = TestDir::new();
+        let audit = dir.0.join("audit.jsonl");
+        let phone = crate::gateway::tests::FakePhone::new(&[crate::gateway::tests::screen(&[
+            ("", "关注按钮", [800, 520, 1040, 604], false),
+            ("用户头像", "", [10, 500, 150, 640], true),
+        ])]);
+        phone.focus("com.xingin.xhs");
+        *phone.screenshot.lock().unwrap() =
+            Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
+        let mut bridge =
+            ShadowDevice::new(phone, Takeover::default(), "r1".into(), &audit).unwrap();
+        bridge.policy = Some(ShadowPolicy::batch("com.xingin.xhs"));
+        let observe = json!({"deviceId":"fake", "mode":"both"});
+        bridge.request("device.observe", &observe).await.unwrap();
+        let tap = json!({"deviceId":"fake", "runId":"r1", "actionId":"follow", "action":{"kind":"tap","x":920,"y":562}});
+        let result = bridge.request("device.act", &tap).await.unwrap();
+        assert_eq!(result["blocked"]["reason"], "commit_denied", "{result}");
+        assert!(
+            bridge
+                .gateway
+                .phone_ref()
+                .actions
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+        bridge.request("device.observe", &observe).await.unwrap();
+        let avatar = json!({"deviceId":"fake", "runId":"r1", "actionId":"avatar", "action":{"kind":"tap","x":80,"y":562}});
+        assert_eq!(
+            bridge.request("device.act", &avatar).await.unwrap()["ok"],
+            true
+        );
+        assert_eq!(bridge.gateway.phone_ref().actions.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_submission_run_may_act_on_the_same_device() {
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::make(
+            FakePhone::default(),
+            Takeover::default(),
+            "chat-1".into(),
+            &dir.0.join("audit.jsonl"),
+            false,
+        )
+        .unwrap();
+        device
+            .request(
+                "device.observe",
+                &json!({"deviceId":"fixture","mode":"both"}),
+            )
+            .await
+            .unwrap();
+        // 用户确认后引擎用 `<原运行 id>-submit` 重放同一个动作：放行。
+        let ok = json!({"deviceId":"fixture","runId":"chat-1-submit","actionId":"a1","action":{"kind":"back"}});
+        assert!(
+            device.request("device.act", &ok).await.is_ok(),
+            "{:?}",
+            device.request("device.act", &ok).await
+        );
+        // 其他运行 id 仍然拒绝。
+        let other =
+            json!({"deviceId":"fixture","runId":"chat-2","actionId":"a2","action":{"kind":"back"}});
+        assert!(device.request("device.act", &other).await.is_err());
     }
 
     #[tokio::test]
@@ -3776,6 +3842,7 @@ exec sleep 15
             jobs,
             vec![
                 RevalidationJob {
+                    trial_skill_id: None,
                     playbook_id: "pb-1".into(),
                     task_text: "搜索“测试”".into(),
                     app: "com.x.example".into(),
@@ -3783,6 +3850,7 @@ exec sleep 15
                     days_since_success: Some(9),
                 },
                 RevalidationJob {
+                    trial_skill_id: None,
                     playbook_id: "pb-2".into(),
                     task_text: "看设置".into(),
                     app: "com.x.example".into(),
@@ -3854,6 +3922,7 @@ exec sleep 15
             "搜索“测试”",
             "com.example",
             "pb-1",
+            None,
             5,
             "scope-1",
             &data.0,
@@ -3934,6 +4003,8 @@ while read -r line; do
   case "$line" in
     *'"id":2'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"report":{"ran":true,"skills":1}}}' ;;
     *'"id":3'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"report":{"processed":1,"cost":0.05,"results":[{"runId":"r1","ok":true,"model":"m1"}]}}}' ;;
+    *'"id":4'*'"skillTrials":true'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"jobs":[{"trialSkillId":"cloud.flow.0123456789ab","playbookId":"pb-local","taskText":"复验导航","app":"com.example.demo","reasons":["skill_trial"]}]}}' ;;
+    *'"id":6'*) printf '%s\n' '{"jsonrpc":"2.0","id":6,"result":{"report":{"ran":false}}}' ;;
     *'"id":4'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"jobs":[{"playbookId":"pb-1","taskText":"搜索“测试”","app":"com.xingin.xhs","reasons":["stale"]}]}}' ;;
     *'"id":5'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":90,"method":"feedback.evolution","params":{"packageId":"pkg-0123456789abcdef","createdAt":"2026-12-17T02:00:00.000Z","schema":1,"package":{"schema":1,"kind":"evolution_cycle"}}}'
@@ -3957,6 +4028,19 @@ done
         // 不需要复验队列时不发队列请求，jobs 为 None
         let house = run_idle_housekeeping(&dir.0, &json!({}), &dir.0, "fixture", 3, None, None).await?;
         assert!(house.jobs.is_none());
+        struct Trials;
+        impl IdleFeedback for Trials {
+            fn config(&self) -> Option<Value> {
+                Some(json!({"skillTrials":true}))
+            }
+            fn request(&self, _: Value) -> BoxFut<'_, Result<Value>> {
+                panic!("模拟队列不应发网络请求")
+            }
+        }
+        let house = run_idle_with_feedback(&dir.0, &json!({}), &dir.0, "fixture", 3, Some(1), None, Some(&Trials)).await?;
+        let jobs = house.jobs.unwrap().unwrap();
+        assert_eq!(jobs[0].trial_skill_id.as_deref(), Some("cloud.flow.0123456789ab"));
+        assert_eq!(jobs[0].playbook_id, "pb-local");
         Ok(())
     }
 

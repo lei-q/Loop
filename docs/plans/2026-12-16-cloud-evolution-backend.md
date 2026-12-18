@@ -134,3 +134,21 @@ failureTag / rootOperation / feedbackPolicy / timeWindow
 | 错误签名反馈包 | 客户端拒收，不改变本地知识 |
 | 回归失败反馈包 | 保持 candidate，不晋升 trusted |
 | 紧急安全问题 | 进入高优先级告警与人工处理，不自动放宽规则 |
+
+---
+
+## 端侧 P0 实现记录（2026-12-17，12-15 计划 Task 8–9）
+
+按 [云端大回流设计评审](2026-12-16-cloud-evolution-review.md) 的 P0 分期：只实现云端契约、合成 fixture、签名 outbox 与反馈包接收，**不接真实客户端、不接真实云端 endpoint、不做原图/完整轨迹上传或训练流水线**（这些属于 P1/P2 门禁）。
+
+| 项 | 落点 |
+|---|---|
+| 版本化云端协议 | `engine/src/feedback/cloud-contract.ts`：`CloudEvolutionPackage`（schemaVersion 1、匿名安装 ID、同意模式 off/aggregate/samples、时间窗、scope/app 哈希、stats/failureClusters/successExperiences、可选 cases、sha256 + ed25519 完整性）；`buildCloudPackage` 统一做 app 哈希、动作参数参数化、证据剥离、作用域匿名、sampleId HMAC 去重；`validateCloudPackage` 做 schema/大小/allowlist/禁止字段/安装 ID/同意/时钟/PII/哈希/参数化/摘要/签名校验 |
+| 签名 outbox | `engine/src/feedback/cloud-outbox.ts`：`CloudOutbox` 入队前校验、同 packageId 幂等、pending 总量与每日上传上限；只调用注入的 `CloudUploader`；accepted/duplicate → sent、retryable → pending 指数退避、rejected → quarantine 保留原因；篡改 pending 包直接隔离 |
+| 合成 fixture | `engine/src/feedback/fixtures/cloud-accepted.json`、`cloud-rejected-pii.json`、`cloud-duplicate.json` 与 `test-keys.json`（仅测试公钥，私钥已丢弃）；由 `cloud-contract.test.ts` 消费：accepted/duplicate 通过、rejected-pii 以 `pii_residual` 拒绝 |
+| 客户端契约验证 | 测试覆盖错误签名、未知 key、篡改、时钟异常、过期、未知字段、aggregate 带案例、原始 app 泄漏、未参数化参数、PII 残留；`cloud-outbox.test.ts` 覆盖 accepted/duplicate/retryable/rejected/未知响应/篡改/限额 |
+| 文档 | `engine/doc/引擎接口契约.md` §4.4 增补云端契约；`engine/src/feedback/CONTEXT.md` 增补「云端包 / 云端 outbox」术语 |
+
+## 本地服务与真机 HTTP 联调（2026-12-17）
+
+后续新增 [cloud/](../../cloud/README.md) 单进程服务，完成合成包二次校验、安装级签名、配额、累计快照聚合、规则研究、导航候选签发、回执幂等。上面的 API 为生产设计；本地请求签名与验收步骤以联调说明为准。两轮 Android 15 真机 HTTP + 宿主 CLI 均通过；数据为合成样本，不是生产上报，未上线公网服务。

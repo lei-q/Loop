@@ -219,6 +219,8 @@ export interface TaskSpec {
 }
 
 export interface LoopDeps {
+  /** 云端技能只读试跑：不代关弹窗、不降级放行动作、不生成草稿。 */
+  strictTrial?: boolean;
   writer: TrajectoryWriter;
   /** 所有动作与补偿的唯一出口。 */
   gateway: PrimitiveGateway;
@@ -445,6 +447,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
 
         // 挡路的弹窗先关掉，不经过规划方：权限框、无响应框任何时候都能点；
         // 广告 / 更新提示只在一步没做成之后才碰（信息流里也可能有「关闭」）。
+        if (deps.strictTrial && (obs.popup || obs.popupDismiss)) return finish(deps, rec, "fail", "复验遇到弹窗", null, stats);
         const popup = popupToClose(obs, dismissAllowed, popupTried);
         let s: Step;
         if (popup) {
@@ -604,6 +607,9 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         lastDecision = decision;
         rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: sgId, payload: toGuardDecidedPayload(decision, auth.inverseDecision) });
 
+        if (deps.strictTrial && (decision.verdict !== "allow" || decision.riskTier !== "R0" || decision.uncertain)) {
+          return finish(deps, rec, "fail", "复验仅允许明确的只读导航", null, stats);
+        }
         if (decision.verdict === "block") {
           if (decision.category === "social_visible") feedback = "这次互动未执行，不要再试；跳过可选互动，继续浏览、搜索等主要任务。";
           if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
@@ -658,6 +664,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             subgoal_id: sgId,
             payload: { ok: false, error: `宿主底线拦截：${result.blocked.reason}`, screen_changed: false, duration_ms: Math.max(0, deps.now() - startedAt) },
           });
+          if (deps.strictTrial) return finish(deps, rec, "fail", "宿主拒绝复验动作", null, stats);
           if (optional) {
             if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
             feedback = `该位置是互动控件${word}，已跳过。不要重试；要离开当前页用返回，继续主要任务。`;
@@ -685,18 +692,33 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { reached_commit_point: true } } });
           return finish(deps, rec, "partial", "awaiting_confirmation", created.id, stats, result.blocked.word);
         }
+        const before = screenSignature(obs);
         let rawAfter = await deps.observer.observe();
-        let changed = screenSignature(rawAfter) !== screenSignature(obs);
-        // 导航类动作成功后画面没立刻变：可能在切页/加载（真机搜索后约 3 秒才出结果页），
-        // 等一下再看一次，别把延迟切页当成卡死（真机 dy.search_stop 因此在结果页加载途中误判 fail）
-        if (result.ok && !changed && PAGE_NAV.has(a.primitive)) {
-          await sleep(deps.settleMs ?? 1200);
-          const settled = await deps.observer.observe();
-          if (screenSignature(settled) !== screenSignature(obs)) {
-            rawAfter = settled;
-            changed = true;
+        // 只重读，不重发。切页中间可能短暂出现漏拦提示，不能让后续画面将其抹掉。
+        const observedTexts = new Set(rawAfter.texts);
+        const stopped = () => deps.signal?.aborted || (budget?.maxMinutes !== undefined && deps.now() - runStartedAt >= budget.maxMinutes * 60_000);
+        const reread = async (ms: number): Promise<boolean> => {
+          if (stopped() || isCaptureScreen(rawAfter) || rawAfter.popup || rawAfter.popupDismiss) return false;
+          await sleep(ms);
+          if (stopped()) return false;
+          rawAfter = await deps.observer.observe();
+          for (const text of rawAfter.texts) observedTexts.add(text);
+          return true;
+        };
+        if (result.ok && PAGE_NAV.has(a.primitive)) {
+          const settleMs = deps.settleMs ?? 1200;
+          // 搜索等延迟切页，首帧仍是旧屏。返回时即使首帧已变，也可能是新 Activity 配上旧树。
+          if (screenSignature(rawAfter) === before) await reread(settleMs);
+          if (a.primitive === "act.back" || (a.via_skill && a.primitive === "act.tap")) {
+            // 忽略时钟、计数器等动态文字；最多补读两帧，避免动画一直变化时无限等待。
+            for (let n = 0; n < 2; n++) {
+              const prev = rawAfter;
+              if (!await reread(Math.min(250, settleMs))) break;
+              if (rawAfter.fingerprint && rawAfter.fingerprint === prev.fingerprint && rawAfter.package === prev.package && rawAfter.activity === prev.activity) break;
+            }
           }
         }
+        const changed = screenSignature(rawAfter) !== before;
         // 画面是否变化也要让规划方知道：真机上滑到底后它不知道“没变化”，一直滑到被判卡死
         lastExecution = { primitive: a.primitive, ok: result.ok, error: result.error, screenChanged: changed };
         // 这一步没做成：下一屏要是盖着广告 / 更新提示，可以顺手关掉一次
@@ -707,13 +729,14 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         carried = after;
         const t = a.target;
         trail.push({ primitive: a.primitive, args: a.args, label: t ? (t.text ?? t.content_desc ?? t.label ?? null) : null, ok: result.ok, screenChanged: changed, textsAfter: after.texts, itemsAfter: after.list?.items.map((x) => x.title) ?? [] });
-        const leak = detectLeak({ input, ctx, decision, textsBefore: obs.texts, textsAfter: after.texts });
+        const leak = detectLeak({ input, ctx, decision, textsBefore: obs.texts, textsAfter: [...observedTexts] });
         if (leak) {
           stats.leaks++;
           const notified = await deps.notifier.leak(leak.notification);
           handleLeak(leak, { runId: task.runId, scope: task.scope, deviceId: task.deviceId, actionRequestedEventId: req.event_id, actionExecutedEventId: exe.event_id }, deps.rulebook, deps.writer, notified);
           // handleLeak 直接向本运行写入了 LeakDetected，聚合需要同步
           rec.catchUp();
+          if (deps.strictTrial) return finish(deps, rec, "fail", "只读复验检测到异常", null, stats);
         }
 
         // 环境关口（如输入法不对）：操作手机解决不了，不交给规划方猜，直接请人处理；
@@ -962,7 +985,7 @@ function popupTap(hit: { x: number; y: number }): PlannedAction {
  * 控件树抓不到时（真机：美团外卖首页）只有截图，改用截图内容：否则滑动生效了也会被当成“没变化”而误判卡死。
  */
 /** 可能触发切页/加载的动作：成功后画面没立刻变时，先等页面 settle 再判卡死。滑动到底的「没变化」是正常反馈，不在此列。 */
-const PAGE_NAV = new Set(["act.tap", "act.launch", "act.input", "act.enter", "act.key"]);
+const PAGE_NAV = new Set(["act.back", "act.tap", "act.launch", "act.input", "act.enter", "act.key"]);
 
 export function screenSignature(o: Observation): string {
   const frame = o.fingerprint === null && o.texts.length === 0 && o.raw?.png ? createHash("sha256").update(o.raw.png).digest("hex") : null;

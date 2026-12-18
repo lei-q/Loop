@@ -8,6 +8,7 @@ mod dispatch;
 mod engine;
 mod ext_cmds;
 mod idle;
+mod idle_feedback;
 mod keep_awake;
 mod live;
 mod loop_cmds;

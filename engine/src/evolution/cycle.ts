@@ -102,6 +102,22 @@ function readSummaries(trajectoryRoot: string, limit?: number): Array<{ summary:
   return out;
 }
 
+/** 云端授权与本地学习相互独立。不能直接发送包含授权前历史的本地累计快照。 */
+export function authorizedTelemetry(root: string, sinceMs: number, now: number, samples: boolean): TelemetryPackage | null {
+  const rows = readSummaries(root).filter(({summary,events}) => {
+    const start = events.find(e => e.type === "RunStarted");
+    return start && start.payload.trigger !== "revalidation" && Date.parse(start.ts) >= sinceMs && Date.parse(summary.at) <= now;
+  });
+  if (!rows.length) return null;
+  const createdAt = new Date(now).toISOString();
+  const analysis = analyzeSummaries(rows.map(r=>r.summary),createdAt);
+  const runs = samples ? rows.reverse().flatMap(({summary,events}) => {
+    const {outcome,runId} = summary;
+    return outcome === "success" || outcome === "fail" ? [{runId,events,outcome}] : [];
+  }) : [];
+  return buildTelemetryPackage({analysis, runs, createdAt});
+}
+
 export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ report: CycleReport; analysis: AnalysisResult }> {
   const startedAt = new Date(opts.now).toISOString();
   const cycleId = `cyc-${createHash("sha256").update(`${opts.now}`).digest("hex").slice(0, 12)}`;

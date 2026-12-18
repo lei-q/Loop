@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { KnowledgeStore } from "../knowledge/store.ts";
+import { TrajectoryWriter } from "../trajectory/writer.ts";
+import { canonicalJson, newInstallation } from "./cloud-contract.ts";
+import { syncIdleFeedback, type CloudTransport, type IdleSyncConfig } from "./idle-sync.ts";
+
+const now = Date.parse("2026-12-17T12:00:00.000Z");
+const cfg: IdleSyncConfig = { mode: "aggregate", sinceMs: now - 1000, port: 18787 };
+function setup(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "idle-sync-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cloud = join(dir, "cloud");
+  mkdirSync(cloud);
+  const inst = newInstallation();
+  const release = generateKeyPairSync("ed25519");
+  const key = generateKeyPairSync("ed25519");
+  writeFileSync(
+    join(cloud, "identity.json"),
+    JSON.stringify({
+      ...inst,
+      keyId: `inst-${inst.anonymousId.slice(5)}`,
+      privateKeyPem: key.privateKey.export({ type: "pkcs8", format: "pem" }),
+    }),
+  );
+  writeFileSync(join(cloud, "keys.json"), JSON.stringify({ release: release.publicKey.export({ type: "spki", format: "pem" }) }));
+  function run(at: number, id: string) {
+    const writer = new TrajectoryWriter({ root: join(dir, "trajectory"), now: () => at, fsync: false });
+    const base = {
+      run_id: id,
+      scope: { kind: "user" as const },
+      device_id: null,
+      source: "execution" as const,
+      causation_id: null,
+      subgoal_id: null,
+    };
+    writer.append({
+      ...base,
+      type: "RunStarted",
+      payload: {
+        trigger: "user",
+        task_text: "不外发这段话",
+        task_template: null,
+        mode: "execution",
+        playbook_id: null,
+        pending_action_id: null,
+      },
+    });
+    writer.append({
+      ...base,
+      type: "RunFinished",
+      payload: { outcome: "success", self_reported: "success", steps: 1, cost: 0, prelim_failure_tag: null },
+    });
+  }
+  const body = {
+    schemaVersion: 1,
+    bundleId: "bnd-0123456789abcdef",
+    keyId: "release",
+    issuedAt: new Date(now - 1000).toISOString(),
+    expiresAt: new Date(now + 86400000).toISOString(),
+    compatibility: { minClient: "0.1.0", engineMajor: 0 },
+    fixtures: [],
+    candidates: [
+      {
+        kind: "skill",
+        id: "candidate-1",
+        provenance: "builtin",
+        rollbackId: "rb-12345678",
+        payload: { name: "返回", description: "返回上页", notes: "", app: null, steps: [{ primitive: "act.back" }] },
+      },
+    ],
+  };
+  const bundle = {
+    ...body,
+    signature: { algorithm: "ed25519", value: sign(null, Buffer.from(canonicalJson(body)), release.privateKey).toString("base64") },
+  };
+  return { dir, run, bundle };
+}
+test("仅统计授权后启动的任务；断网后下个窗口续传同一个包，分析周期未到也拉取", async (t) => {
+  const { dir, run } = setup(t);
+  run(now - 2000, "private-old");
+  run(now - 500, "new-run");
+  const ids: string[] = [];
+  let pulls = 0;
+  const send: CloudTransport = async ({ path, body }) => {
+    if (path.includes("bundles?")) {
+      pulls++;
+      return { bundles: [] };
+    }
+    ids.push(JSON.parse(body).packageId);
+    if (ids.length === 1) throw new Error("offline");
+    return { status: "accepted", feedbackId: "fb-ok" };
+  };
+  const sent: string[] = [];
+  const tick = (at: number) =>
+    syncIdleFeedback(
+      dir,
+      "0.1.43",
+      cfg,
+      (req) => {
+        if (req.body) sent.push(req.body);
+        return send(req);
+      },
+      at,
+    );
+  const first = await tick(now);
+  assert.equal(first.outbox?.pending, 1);
+  assert.deepEqual(await tick(now + 60000), { ran: false, reason: "not_due" });
+  const retry = await tick(now + 300000);
+  assert.equal(retry.outbox?.sent, 1);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
+  assert.equal(pulls, 2);
+  const pkg = JSON.parse(sent[0]!);
+  assert.equal(pkg.stats.runs, 1);
+  assert.equal(pkg.cases, undefined);
+  assert.doesNotMatch(sent.join(""), /private-old|new-run|不外发这段话/);
+});
+test("降档不续传旧样本；没有新运行也会安装候选并在重启后补发回执", async (t) => {
+  const { dir, bundle, run } = setup(t);
+  run(now - 500, "new-run");
+  const failed = await syncIdleFeedback(
+    dir,
+    "0.1.43",
+    { ...cfg, mode: "samples" },
+    async () => {
+      throw new Error("offline");
+    },
+    now,
+  );
+  assert.equal(failed.outbox?.pending, 1);
+  const requests: string[] = [];
+  const tick = (at: number) =>
+    syncIdleFeedback(
+      dir,
+      "0.1.43",
+      { ...cfg, sinceMs: now },
+      async (req) => {
+        requests.push(req.path);
+        if (req.path.includes("bundles?")) return { bundles: [bundle] };
+        if (requests.length === 2) throw new Error("lost receipt");
+        return { ok: true };
+      },
+      at,
+    );
+  const r = await tick(now);
+  assert.equal(r.installed, 1);
+  assert.deepEqual(r.warnings, ["receipt"]);
+  const next = await tick(now + 300000);
+  assert.equal(next.installed, 0);
+  assert.deepEqual(next.warnings, []);
+  assert.deepEqual(
+    requests.map((p) => (p.includes("bundles?") ? "pull" : p.split("/").at(-1))),
+    ["pull", "receipt", "receipt", "pull"],
+  );
+  assert.equal(KnowledgeStore.open(join(dir, "knowledge")).listBuiltinCandidates({ state: "candidate" }).length, 1);
+});

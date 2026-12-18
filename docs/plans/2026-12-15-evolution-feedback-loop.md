@@ -992,4 +992,14 @@ git commit -m "docs(engine): document evolution cycle operations\n\nCo-Authored-
 | Task 6 脱敏 outbox | 已完成 | `engine/src/feedback/telemetry.ts`：`buildTelemetryPackage`（失败样本优先、成功样本上限抽样、去标识 + 剥截图/控件树 + 账号哈希/设备序列号置空）与 `FileOutboxReporter`（disabled / pending / sent / quarantine / 重试元数据、包 ID 校验） |
 | Task 7 宿主接缝 | 已完成（本地 outbox，未接云端） | 协议新增 `feedback.evolution` / `feedback.evolution.result` / `evolution.cycle` / `evolution.cycle.reply`（两侧测试同步）；引擎 `RpcTrajectoryReporter` 走 `feedback.evolution` 请求、超时/拒绝只保留待传；Rust `store_feedback_package` 只写 `<dataDir>/outbox/pending/<packageId>.json`（ID 安全校验防穿越，不写 SQLite、不发网络），并入空闲维护的同一引擎进程调用；`evolution.cycle` 也并入空闲维护 |
 
-**未做**：Task 8–10 的云端协议/云端 outbox/反馈包接收（按 [云端大回流设计评审](2026-12-16-cloud-evolution-review.md) 暂不实施云端生产，只保留端侧脱敏包与本地 outbox）。
+**未做**：云端生产服务与真实上传（Task 8–10 已按 [云端大回流设计评审](2026-12-16-cloud-evolution-review.md) 的 P0 完成客户端契约、合成 fixture、签名 outbox 与反馈包候选安装，见下节；云端服务端与 P1/P2 原图回流仍不实施）。
+
+## 端侧实现记录（2026-12-17，Task 8–10 P0）
+
+| 任务 | 状态 | 落点 |
+|---|---|---|
+| Task 8 云端大回流协议与 outbox | 已完成（P0 契约 + 合成数据，未接云端） | `engine/src/feedback/cloud-contract.ts`（`CloudEvolutionPackage`、`buildCloudPackage`、`validateCloudPackage`、`verifyCloudIntegrity`、`newInstallation`、`sampleIdFor`、`ed25519Signer`；`aggregate` 只上传统计/簇/成功经验，`samples` 才带有限案例；app 包名一律哈希、动作参数与对象值参数化、截图/控件树/模型引用键去掉、账号与设备序列号不出现）；`engine/src/feedback/cloud-outbox.ts`（`CloudOutbox` 校验后入 pending、同 packageId 幂等、accepted/duplicate → sent、retryable → pending 退避、rejected → quarantine 留原因、篡改包直接隔离、pending 总量/单包大小/每日上限）；`deidentify.ts` 导出 `scrubIdentity` 供 telemetry 与 cloud 共用；测试 `cloud-contract.test.ts`、`cloud-outbox.test.ts` |
+| Task 9 云端接收设计、聚合与 fixture | 已完成（客户端契约 + 合成 fixture；后续已补本地服务） | `engine/src/feedback/fixtures/cloud-accepted.json`、`cloud-rejected-pii.json`、`cloud-duplicate.json`、`test-keys.json`（仅测试公钥）；fixture 由 `cloud-contract.test.ts` 消费；云端最小服务拆分与隐私/幂等/加权要求记在 `2026-12-16-cloud-evolution-backend.md` 的 P0 记录中，服务端实现按评审结论另行立项 |
+| Task 10 签名反馈包与候选安装 | 已完成（P0 本地文件，不接真实下发） | `engine/src/feedback/builtin-bundle.ts`（`BuiltinBundle`、`verifyBuiltinBundle`：ed25519 验签/过期/兼容范围；`checkBundleSafety`：未知原语、R2+ 动作、守卫规则字段、非待审提案拒绝；`installBuiltinBundle` 只写候选；`promoteBuiltinCandidate` 需离线回放 + 只读复验通过；`rollbackBuiltinBundle` 精确回滚）；`knowledge/store.ts` 增加候选表、来源 `bundleId`/`rollbackId`、贡献清单与回滚；`page-graph.ts` 负向标注来源与精确移除；`evolution/evolver.ts` 增加 `replayBuiltinFixtures`；`package.json` 增加 `feedback-pull` / `feedback-replay` 命令与 `scripts/feedback-pull.ts`、`scripts/feedback-replay.ts`；测试 `builtin-bundle.test.ts` |
+
+**仍未做（按评审结论）**：云端生产服务（Ingest / Privacy Gate / Aggregation / Failure research / Success validation / Feedback builder）与真实客户端上传、原图/完整轨迹回流、训练流水线属于 P1/P2，必须先通过生产门禁；本仓库现包含 [本地 HTTP 服务与真机传输联调](../../cloud/README.md)，使用合成样本，不代表生产客户端已接通。

@@ -24,6 +24,8 @@ import { abstractAll, ProcessedLedger } from "../../src/evolution/evolver.ts";
 import { fixatePlaybook } from "../../src/evolution/fixate.ts";
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
 import { ProposalQueue } from "../../src/evolution/proposals.ts";
+import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
+import { syncIdleFeedback, type IdleSyncConfig } from "../../src/feedback/idle-sync.ts";
 import { runEvolutionCycle } from "../../src/evolution/cycle.ts";
 import { clusterContext, clusterFailedRuns } from "../../src/evolution/research/clusters.ts";
 import { researchRun, unprocessedFailedRuns, type ResearchResult } from "../../src/evolution/research/research.ts";
@@ -131,6 +133,7 @@ export interface RunStartRequest {
   origin: "chat" | "card" | "job" | "revalidation" | "shadow";
   budget: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
   playbookId?: string | null;
+  trialSkillId?: string;
   pendingActionId?: string | null;
   demonstrationRunId?: string | null;
 }
@@ -225,10 +228,17 @@ export class Engine {
       if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
       if (this.active) throw new RpcError(-32003, `已有运行在跑：${this.active.runId}`);
       const req = raw as RunStartRequest;
+      let trial: SkillTrial | undefined;
+      if (req.trialSkillId !== undefined) {
+        if(req.origin!=="revalidation" || req.allow.length || req.demonstrationRunId || req.pendingActionId) throw new RpcError(RPC_ERRORS.refused,"复验入口不合法");
+        const store=KnowledgeStore.open(join(this.hello.dataDir,"knowledge"));
+        trial=eligibleSkills(store,this.hello.dataDir,this.hello.hostVersion,"candidate").find(t=>t.skill.id===req.trialSkillId && t.playbook.id===req.playbookId);
+        if(!trial) throw new RpcError(RPC_ERRORS.refused,"技能候选不再符合复验条件");
+      }
       const abort = new AbortController();
       this.active = { runId: req.runId, abort };
       // 先应答再跑：宿主拿到 accepted 之后，事件通过 run.event 流回来
-      void this.run(req, abort.signal).finally(() => {
+      void this.run(req, abort.signal, trial).finally(() => {
         if (this.active?.runId === req.runId) this.active = null;
       });
       return { accepted: true, runId: req.runId };
@@ -286,7 +296,12 @@ export class Engine {
           reasons: d.reasons,
           daysSinceSuccess: d.daysSinceSuccess,
         }));
-      const reply = { jobs };
+      const trial = (raw as {skillTrials?:boolean}).skillTrials && (limit ?? 0)>0
+        ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"candidate")[0] : undefined;
+      const reply = { jobs: trial ? [{
+        trialSkillId:trial.skill.id, playbookId:trial.playbook.id, taskText:`只读复验导航技能 ${trial.skill.id}`,
+        app:trial.playbook.app,reasons:["skill_trial"],daysSinceSuccess:null,
+      }, ...jobs.filter(j=>j.playbookId!==trial.playbook.id)].slice(0,limit) : jobs };
       assertMessage("knowledge.revalidation_queue.reply", reply);
       return reply;
     });
@@ -375,6 +390,21 @@ export class Engine {
       return reply({ at: now, ran: !dryRun, dryRun, processed: results.filter((x) => x["ok"]).length, failed: results.filter((x) => !x["ok"]).length, remaining, cost, clusters, results });
     });
 
+    this.endpoint.on("feedback.sync", async (raw) => {
+      assertMessage("feedback.sync", raw);
+      if (!this.hello || this.active) throw new RpcError(RPC_ERRORS.refused, "仅空闲握手后可同步");
+      const report = await syncIdleFeedback(this.hello.dataDir, this.hello.hostVersion, raw as IdleSyncConfig, async (req) => {
+        assertMessage("feedback.http", req);
+        const reply = await this.endpoint.request("feedback.http", req, 6000);
+        assertMessage("feedback.http.result", reply);
+        const result = reply as { ok: boolean; data?: unknown };
+        if (!result.ok) throw new Error("宿主未完成同步请求");
+        return result.data;
+      });
+      assertMessage("feedback.sync.reply", { report });
+      return { report };
+    });
+
     // 空闲调度来让引擎跑一次进化周期（12-15 计划 Task 5/7）：摘要快照、失败簇、提案、脱敏上报包。
     // 上报包交给宿主接缝（feedback.evolution）或注入的 fake reporter，引擎里不发网络请求。
     // 默认 24 小时间隔、首次只记时钟（dryRun 不受门控）；force 跳过间隔门控。
@@ -450,14 +480,19 @@ export class Engine {
     });
   }
 
-  private async run(req: RunStartRequest, signal: AbortSignal): Promise<void> {
+  private async run(req: RunStartRequest, signal: AbortSignal, trial?: SkillTrial): Promise<void> {
     const prep = this.prepare(req.runId, req.deviceId);
     const { task, hit } = this.buildTask(req, prep.knowledge);
     const recall = this.recallFor(req, hit);
     const skills = req.origin === "shadow" || req.origin === "revalidation" ? null : this.skillsFor(hit?.playbook.app ?? null);
-    const planner = this.buildPlanner(task, prep.knowledge, req, hit, recall, skills);
+    if (trial) {
+      task.playbookId = null;
+      task.subgoals = [{id:"task",description:"严格只读复验",acceptanceRules:["页面指纹逐步一致"],accept:()=>false,plannerMayAccept:true,maxAttempts:1}];
+    }
+    const planner = trial ? trialPlanner(trial,prep.knowledge) : this.buildPlanner(task, prep.knowledge, req, hit, recall, skills);
 
     const deps = this.loopDeps(prep, planner, req, signal);
+    if (trial) {deps.strictTrial=true; delete deps.human;}
     let review: Awaited<ReturnType<ModelJudge["review"]>> | undefined;
     if (req.origin === "chat") {
       const models = this.models!;
@@ -492,7 +527,18 @@ export class Engine {
     } catch (e) {
       failure = failureText(e);
     }
-    if (result && !signal.aborted) await this.recordReuse(prep, req, result, review);
+    if (trial) {
+      let promoted=false;
+      try {
+        const now=Date.now();
+        const {events,corruptLines}=readRun(prep.root,req.scope,req.runId);
+        const store=KnowledgeStore.open(join(this.hello!.dataDir,"knowledge"));
+        const valid=eligibleSkills(store,this.hello!.dataDir,this.hello!.hostVersion,"candidate",now).some(t=>t.bundleId===trial.bundleId && t.skill.id===trial.skill.id && t.playbook.id===trial.playbook.id);
+        const passed=valid && !signal.aborted && result?.outcome==="success" && !corruptLines && trialSucceeded(trial,events);
+        if (!signal.aborted && result?.outcome!=="aborted") promoted=store.recordBuiltinTrial(trial.skill.id,trial.bundleId,trial.playbook.id,req.runId,passed,now) && passed;
+      } catch {failure="技能复验证据未能保存";}
+      this.endpoint.notify("run.event",{runId:req.runId,event:{type:"ReuseRecorded",skillId:trial.skill.id,playbookId:trial.playbook.id,recorded:promoted?"success":"failure",reason:promoted?"技能只读复验通过，已晋升":"复验未通过，保留候选"}});
+    } else if (result && !signal.aborted) await this.recordReuse(prep, req, result, review);
     if (result && !signal.aborted) await this.learnFromRun(prep, req, result);
     this.reportFinished(prep, req.runId, req.scope, result, failure);
   }
@@ -684,7 +730,10 @@ export class Engine {
     };
     const { params, template } = templateOf(req.taskText);
     // 技能优先于 playbook 回放：可信流程固化出的技能走同一条执行路径，使用结果回写到技能统计。
-    const skill = !custom ? this.skillForTask(template) : null;
+    const local = !custom && req.origin!=="revalidation" ? this.skillForTask(template) : null;
+    const promoted = !local && !custom && req.origin==="chat" && hit && this.hello
+      ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"promoted").find(t=>t.playbook.id===hit.playbook.id) : null;
+    const skill=local ?? promoted?.skill;
     if (skill) return new SkillPlanner({ skill, inner, applies: (id) => id.startsWith("task") });
     const follower =
       !custom && hit ? new PlaybookPlanner({

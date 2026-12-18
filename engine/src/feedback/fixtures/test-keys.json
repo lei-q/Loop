@@ -1,0 +1,5 @@
+{
+  "keyId": "fixture-key",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAVnPh+3OmqWgwcuqZeZiidNmQaM93ZBpjtDz+Mkv+5Lw=\n-----END PUBLIC KEY-----\n",
+  "note": "仅限合成数据，私钥不保存"
+}

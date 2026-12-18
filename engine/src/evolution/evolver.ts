@@ -4,6 +4,7 @@ import type { AdmissionResult, KnowledgeStore } from "../knowledge/store.ts";
 import type { Scope } from "../trajectory/events.ts";
 import { listRuns, listScopes, readBlob, readRun } from "../trajectory/writer.ts";
 import { attributeFailureDetailed, isFailure, type Attribution, type FailureReviewer } from "./attribution.ts";
+import { replayCase } from "../feedback/proposal.ts";
 import { assistanceOf, edgeIdFor, environmentIssues, extractTransitions, intentOf, nodeIdFor, wrongTurns, judgeByRules, provenanceFor, selfReportedSubgoals, toChange, toPlaybook, type Judgment, type ModelReview, type SketchResolver } from "./abstraction.ts";
 
 export interface EvolutionReport {
@@ -345,4 +346,20 @@ export function markFromAttribution(
   if (!edge) return [];
   store.admit({ app: before.payload.package, negatives: [{ edgeId: edge.id, intent }] }, { source: "exploration", runId, judged: "none" }, now);
   return [{ edgeId: edge.id, intent, label: t.text ?? t.content_desc ?? req.payload.primitive, why: "attributed_gap" }];
+}
+
+/**
+ * 内置反馈包的离线回放（12-15 计划 Task 10）：每条 fixture 用调用方给的只读裁判重跑，
+ * 结果必须与 fixture 里写的期望一致，全部一致才算通过；空 fixture 不算通过。
+ */
+export function replayBuiltinFixtures(
+  fixtures: ReadonlyArray<{ events: readonly import("../trajectory/events.ts").AnyTrajectoryEvent[]; expected: { outcome: "success" | "fail" } }>,
+  judge: (events: readonly import("../trajectory/events.ts").AnyTrajectoryEvent[]) => { pass: boolean },
+): { ok: boolean; failed: number; total: number } {
+  let failed = 0;
+  for (const f of fixtures) {
+    const r = replayCase({ runId: "fixture", events: [...f.events], expected: f.expected }, judge);
+    if (!r.ok) failed++;
+  }
+  return { ok: fixtures.length > 0 && failed === 0, failed, total: fixtures.length };
 }

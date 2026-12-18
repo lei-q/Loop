@@ -1,0 +1,455 @@
+import { privacyScan } from "./validate.ts";
+import assert from "node:assert/strict";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { analyzeSummaries } from "../../engine/src/evolution/analyzer.ts";
+import type { RunSummary } from "../../engine/src/evolution/telemetry.ts";
+import { checkBundleSafety, verifyBuiltinBundle } from "../../engine/src/feedback/builtin-bundle.ts";
+import {
+  buildCloudPackageFromTelemetry,
+  ed25519Signer,
+  newInstallation,
+  type CloudEvolutionPackage,
+} from "../../engine/src/feedback/cloud-contract.ts";
+import { buildTelemetryPackage, type TelemetryPackage } from "../../engine/src/feedback/telemetry.ts";
+import type { AnyTrajectoryEvent } from "../../engine/src/trajectory/events.ts";
+import { canonicalJson, packageDigest, signEd25519 } from "./protocol.ts";
+import { EvolutionCloudService, type CloudServiceConfig } from "./service.ts";
+
+const AT = "2026-12-17T02:00:00.000Z";
+const NOW = Date.parse("2026-12-17T03:00:00.000Z");
+const APP = "com.example.demo";
+
+const cloudKeys = generateKeyPairSync("ed25519");
+const CLOUD_PRIVATE = cloudKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const CLOUD_PUBLIC = cloudKeys.publicKey.export({ type: "spki", format: "pem" }).toString();
+const CLOUD_KEY_ID = "cloud-bundle-test";
+
+interface Install {
+  anonymousId: string;
+  secret: string;
+  keyId: string;
+  privatePem: string;
+  publicPem: string;
+}
+
+function newInstall(): Install {
+  const inst = newInstallation();
+  const kp = generateKeyPairSync("ed25519");
+  return {
+    anonymousId: inst.anonymousId,
+    secret: inst.secret,
+    keyId: `inst-${inst.anonymousId.slice(5, 13)}`,
+    privatePem: kp.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    publicPem: kp.publicKey.export({ type: "spki", format: "pem" }).toString(),
+  };
+}
+
+function ev(runId: string, type: string, payload: Record<string, unknown>): AnyTrajectoryEvent {
+  return {
+    event_id: `${runId}-${type}`,
+    schema_version: 1,
+    type,
+    run_id: runId,
+    seq: 1,
+    ts: AT,
+    scope: { kind: "account", account_id: "acct-123" },
+    device_id: "SERIAL-ABC",
+    source: "execution",
+    causation_id: null,
+    subgoal_id: null,
+    payload,
+  } as unknown as AnyTrajectoryEvent;
+}
+
+function successEvents(runId: string): AnyTrajectoryEvent[] {
+  return [
+    ev(runId, "RunStarted", {
+      trigger: "user",
+      task_template: "打开设置",
+      task_text: "打开设置",
+      mode: "execution",
+      playbook_id: "pb-1",
+      pending_action_id: null,
+    }),
+    ev(runId, "ObservationTaken", { package: APP, activity: "A", fingerprint: "fp-1", frame: null, tree: null }),
+    ev(runId, "ActionRequested", {
+      primitive: "act.tap",
+      channel: "L1",
+      args: {},
+      target: { text: "设置" },
+      via_skill: null,
+      inverse: null,
+    }),
+    ev(runId, "ActionExecuted", { ok: true, error: null, screen_changed: true, duration_ms: 10 }),
+    ev(runId, "ActionRequested", { primitive: "act.back", channel: "L1", args: {}, target: null, via_skill: null, inverse: null }),
+    ev(runId, "ActionExecuted", { ok: true, error: null, screen_changed: true, duration_ms: 10 }),
+    ev(runId, "RunFinished", { outcome: "success", self_reported: "success", steps: 2, cost: 0.01, prelim_failure_tag: null }),
+  ];
+}
+
+function failureEvents(runId: string, tag = "perception"): AnyTrajectoryEvent[] {
+  return [
+    ev(runId, "RunStarted", {
+      trigger: "user",
+      task_template: "打开设置",
+      task_text: "打开设置",
+      mode: "execution",
+      playbook_id: null,
+      pending_action_id: null,
+    }),
+    ev(runId, "ObservationTaken", { package: APP, activity: "A", fingerprint: "fp-1", frame: null, tree: null }),
+    ev(runId, "ActionRequested", {
+      primitive: "act.tap",
+      channel: "L1",
+      args: {},
+      target: { text: "设置" },
+      via_skill: null,
+      inverse: null,
+    }),
+    ev(runId, "RunFinished", { outcome: "fail", self_reported: "fail", steps: 1, cost: 0.01, prelim_failure_tag: tag }),
+  ];
+}
+
+function summary(runId: string, outcome: "success" | "fail", failureTag: RunSummary["failureTag"], playbookId: string | null): RunSummary {
+  return {
+    runId,
+    scopeKey: "account:aaaaaaaaaaaa",
+    app: APP,
+    mode: "execution",
+    playbookId,
+    outcome,
+    failureTag,
+    modelCalls: 1,
+    modelTimeouts: 0,
+    actionCount: 2,
+    actionFailures: 0,
+    guardBlocks: 0,
+    assistance: { security: 0, knowledge: 0, clarify: 0 },
+    cost: 0.01,
+    steps: 2,
+    changedActions: 2,
+    at: AT,
+  };
+}
+
+function telemetryFor(prefix: string, createdAt = AT, failures = 3): TelemetryPackage {
+  const summaries: RunSummary[] = [summary(`${prefix}-s1`, "success", null, "pb-1")];
+  const runs: Array<{ runId: string; events: readonly AnyTrajectoryEvent[]; outcome: "success" | "fail" }> = [
+    { runId: `${prefix}-s1`, events: successEvents(`${prefix}-s1`), outcome: "success" },
+  ];
+  for (let i = 0; i < failures; i++) {
+    const id = `${prefix}-f${i + 1}`;
+    summaries.push(summary(id, "fail", "perception", null));
+    runs.push({ runId: id, events: failureEvents(id), outcome: "fail" });
+  }
+  const analysis = analyzeSummaries(summaries, AT);
+  return buildTelemetryPackage({ analysis, runs, createdAt });
+}
+
+function pkgFor(
+  install: Install,
+  prefix: string,
+  opts: { createdAt?: string; consent?: "samples" | "aggregate"; failures?: number } = {},
+): CloudEvolutionPackage {
+  return buildCloudPackageFromTelemetry({
+    telemetry: telemetryFor(prefix, opts.createdAt ?? AT, opts.failures ?? 3),
+    installation: { anonymousId: install.anonymousId, clientVersion: "0.1.43", engineVersion: "0.1.43", platform: "darwin" },
+    consent: { mode: opts.consent ?? "samples", policyVersion: "2026-12-16" },
+    installationSecret: install.secret,
+    signer: ed25519Signer(install.keyId, createPrivateKey(install.privatePem)),
+  });
+}
+
+function makeService(installs: Install[], extra: Partial<CloudServiceConfig> = {}): EvolutionCloudService {
+  const clientPublicKeys: Record<string, string> = {};
+  for (const i of installs) clientPublicKeys[i.keyId] = i.publicPem;
+  return new EvolutionCloudService({
+    dataDir: mkdtempSync(join(tmpdir(), "loop-cloud-")),
+    clientPublicKeys,
+    clientInstallations: Object.fromEntries(installs.map((i) => [i.keyId, i.anonymousId])),
+    bundleKeyId: CLOUD_KEY_ID,
+    bundlePrivateKeyPem: CLOUD_PRIVATE,
+    now: () => NOW,
+    ...extra,
+  });
+}
+
+function ingest(service: EvolutionCloudService, pkg: CloudEvolutionPackage, headers: Record<string, string> = {}) {
+  return service.ingest({
+    headers: {
+      "x-protocol-version": "1",
+      "x-package-id": pkg.packageId,
+      "x-client-key-id": pkg.integrity.signature?.keyId ?? "",
+      "x-content-digest": pkg.integrity.digest,
+      "x-signature": pkg.integrity.signature?.value ?? "",
+      ...headers,
+    },
+    rawBody: JSON.stringify(pkg),
+  });
+}
+
+function resign(pkg: CloudEvolutionPackage, install: Install): CloudEvolutionPackage {
+  const digest = packageDigest(pkg);
+  return {
+    ...pkg,
+    integrity: {
+      algorithm: "sha256",
+      digest,
+      signature: { algorithm: "ed25519", keyId: install.keyId, value: signEd25519(install.privatePem, Buffer.from(digest, "utf8")) },
+    },
+  };
+}
+
+describe("云端服务：校验、隐私门、幂等与限额", () => {
+  test("合法包接收；重复 packageId 返回 duplicate；样本 sampleId 去重；坏包按原因拒绝并审计", () => {
+    const a = newInstall();
+    const service = makeService([a]);
+    const pkg = pkgFor(a, "a");
+    const ok = ingest(service, pkg);
+    assert.equal(ok.body.status, "accepted");
+    if (ok.body.status === "accepted") assert.match(ok.body.feedbackId, /^fb-[0-9a-f]{16}$/);
+    assert.equal(service.status().packages, 1);
+
+    const dup = ingest(service, pkg);
+    assert.equal(dup.body.status, "duplicate");
+    if (dup.body.status === "duplicate" && ok.body.status === "accepted") assert.equal(dup.body.feedbackId, ok.body.feedbackId);
+    assert.equal(service.status().packages, 1, "重复包不重复入库");
+
+    // 同安装同运行、不同 createdAt：packageId 变了，sampleId 相同 → 只保留新包，样本去重
+    const pkg2 = pkgFor(a, "a", { createdAt: "2026-12-17T02:00:01.000Z" });
+    assert.notEqual(pkg2.packageId, pkg.packageId);
+    assert.deepEqual(
+      pkg2.cases?.map((c) => c.sampleId),
+      pkg.cases?.map((c) => c.sampleId),
+    );
+    const r2 = ingest(service, pkg2);
+    assert.equal(r2.body.status, "accepted");
+    const audit = service.auditLog();
+    assert.ok(audit.some((e) => e.kind === "ingest" && e.detail?.["duplicateSamples"] === (pkg.cases?.length ?? 0)));
+    assert.equal(service.status().packages, 2);
+
+    // 坏签名
+    const badSig = structuredClone(pkgFor(a, "b"));
+    badSig.integrity.signature!.value = Buffer.from("nope").toString("base64");
+    const r3 = ingest(service, badSig);
+    assert.equal(r3.body.status, "rejected");
+    if (r3.body.status === "rejected") assert.equal(r3.body.code, "bad_signature");
+
+    // 篡改（摘要不符）
+    const tampered = structuredClone(pkgFor(a, "c"));
+    tampered.stats.runs = 99;
+    const r4 = ingest(service, tampered);
+    assert.equal(r4.body.status, "rejected");
+    if (r4.body.status === "rejected") assert.equal(r4.body.code, "bad_digest");
+
+    // 未知字段
+    const extra = { ...pkgFor(a, "d"), extra: true } as unknown as CloudEvolutionPackage;
+    const r5 = ingest(service, extra);
+    assert.equal(r5.body.status, "rejected");
+    if (r5.body.status === "rejected") assert.equal(r5.body.code, "field_not_allowed");
+
+    // PII 残留（重新签名，让拒绝原因只落在 PII 上）
+    const pii = structuredClone(pkgFor(a, "e"));
+    (pii.failureClusters[0] as unknown as { key: string }).key = "perception|13812345678";
+    const r6 = ingest(service, resign(pii, a));
+    assert.equal(r6.body.status, "rejected");
+    if (r6.body.status === "rejected") assert.equal(r6.body.code, "pii_residual");
+
+    // 请求头不一致
+    const r7 = ingest(service, pkgFor(a, "f"), { "x-package-id": "pkg-ffffffffffffffffffff" });
+    assert.equal(r7.body.status, "rejected");
+    if (r7.body.status === "rejected") assert.equal(r7.body.code, "header_mismatch");
+
+    // 协议版本
+    const r8 = ingest(service, pkgFor(a, "g"), { "x-protocol-version": "9" });
+    assert.equal(r8.body.status, "rejected");
+    if (r8.body.status === "rejected") assert.equal(r8.body.code, "protocol_version");
+
+    // 未配置的签名 key
+    const other = newInstall();
+    const r9 = ingest(service, pkgFor(other, "h"));
+    assert.equal(r9.body.status, "rejected");
+    if (r9.body.status === "rejected") assert.equal(r9.body.code, "unknown_key");
+
+    // 拒绝都留审计
+    const rejectedAudit = service.auditLog().filter((e) => e.kind === "reject");
+    assert.ok(rejectedAudit.length >= 6);
+    assert.ok(rejectedAudit.every((e) => typeof e.detail?.["code"] === "string"));
+  });
+
+  test("按安装每日限额：超过后返回 retryable，不丢弃待传语义", () => {
+    const a = newInstall();
+    const service = makeService([a], { dailyUploadLimit: 1 });
+    assert.equal(ingest(service, pkgFor(a, "a1")).body.status, "accepted");
+    const limited = ingest(service, pkgFor(a, "a2"));
+    assert.equal(limited.body.status, "retryable");
+    if (limited.body.status === "retryable") assert.ok((limited.body.retryAfterSeconds ?? 0) > 0);
+    assert.equal(service.status().packages, 1);
+    assert.ok(service.auditLog().some((e) => e.kind === "rate_limit"));
+  });
+});
+
+describe("云端服务：跨客户端聚合、失败研究与签名下发", () => {
+  test("单个安装不生成跨客户端结论；两个安装才提炼技能候选与失败提案；包可被客户端验签", () => {
+    const a = newInstall();
+    const b = newInstall();
+    const service = makeService([a, b]);
+
+    assert.equal(ingest(service, pkgFor(a, "a")).body.status, "accepted");
+    const single = service.status();
+    assert.equal(single.bundles, 0, "单个安装不发布反馈包");
+    assert.equal(single.aggregate?.skills[0]?.status, "observing");
+    assert.equal(single.aggregate?.clusters[0]?.status, "observing");
+    assert.equal(single.aggregate?.clusters[0]?.installs.length, 1);
+
+    assert.equal(ingest(service, pkgFor(b, "b")).body.status, "accepted");
+    const both = service.status();
+    assert.equal(both.bundles, 1, "两个匿名安装才生成反馈包");
+    assert.equal(both.research, 1);
+    const cluster = both.aggregate!.clusters[0]!;
+    assert.equal(cluster.status, "research");
+    assert.equal(cluster.count, 6);
+    assert.equal(cluster.installs.length, 2);
+    const skill = both.aggregate!.skills[0]!;
+    assert.equal(skill.status, "candidate");
+    assert.equal(skill.installs.length, 2);
+    assert.match(skill.id, /^cloud\.flow\.[0-9a-f]{12}$/);
+
+    const bundle = service.bundleRecords()[0]!;
+    assert.equal(bundle.keyId, CLOUD_KEY_ID);
+    assert.equal(bundle.candidates.length, 1);
+    assert.equal(bundle.candidates[0]!.kind, "skill");
+    assert.equal(bundle.proposals?.length, 1);
+    assert.equal(bundle.proposals![0]!.kind, "training_data", "perception 失败簇只建议训练数据");
+    assert.equal(bundle.proposals![0]!.state, "pending");
+    assert.ok(bundle.fixtures.length >= 1);
+
+    // 客户端侧验签 + 安全检查通过
+    const verified = verifyBuiltinBundle(bundle, {
+      now: NOW,
+      publicKeys: { [CLOUD_KEY_ID]: CLOUD_PUBLIC },
+      clientVersion: "0.1.43",
+      engineMajor: 0,
+    });
+    assert.deepEqual(verified, { ok: true });
+    assert.deepEqual(checkBundleSafety(bundle), { ok: true });
+    const payload = bundle.candidates[0]!.payload as { steps: Array<{ primitive: string }>; app: string | null };
+    assert.equal(payload.app, null);
+    assert.deepEqual(
+      payload.steps.map((s) => s.primitive),
+      ["act.tap", "act.back"],
+    );
+    assert.ok(!JSON.stringify(bundle).includes(APP), "反馈包不含原始 app 包名");
+  });
+
+  test("单客户端刷包按安装权重摊薄：每安装总权重为 1", () => {
+    const a = newInstall();
+    const b = newInstall();
+    const service = makeService([a, b]);
+    for (let i = 0; i < 3; i++) assert.equal(ingest(service, pkgFor(a, `a${i}`, { failures: 1 })).body.status, "accepted");
+    assert.equal(ingest(service, pkgFor(b, "b0", { failures: 1 })).body.status, "accepted");
+    const agg = service.status().aggregate!;
+    const cluster = agg.clusters[0]!;
+    assert.equal(cluster.installs.length, 2);
+    assert.equal(service.status().packages, 4);
+    assert.equal(cluster.count, 2, "同一安装的累计快照不能重复计数");
+    assert.ok(Math.abs(cluster.weightedCount - 2) < 1e-9, `weightedCount=${cluster.weightedCount}`);
+  });
+
+  test("失败研究：环境类不生成提案；guard_leak 高优先级；拉取按版本/引擎/过期过滤；回执可审计", () => {
+    const a = newInstall();
+    const b = newInstall();
+    const service = makeService([a, b], { bundleTtlDays: 1 });
+    const envPkg = pkgFor(a, "env", { consent: "aggregate" });
+    // 把失败簇改成 environment（聚合包不带案例，仍可验证研究分流）
+    const env2 = structuredClone(envPkg);
+    env2.failureClusters = env2.failureClusters.map((c) => ({ ...c, primary: "environment", key: `environment|${c.app ?? "?"}` }));
+    // 改字段后需重签：用 buildCloudPackage 重新生成太绕，这里直接改 pkg 后用安装私钥重签
+    const signedEnv = resign(env2, a);
+    assert.equal(ingest(service, signedEnv).body.status, "accepted");
+
+    const bEnv = pkgFor(b, "env");
+    const bEnv2 = structuredClone(bEnv);
+    bEnv2.failureClusters = bEnv2.failureClusters.map((c) => ({ ...c, primary: "environment", key: `environment|${c.app ?? "?"}` }));
+    assert.equal(ingest(service, resign(bEnv2, b)).body.status, "accepted");
+    const envResearch = service.researchItems();
+    assert.equal(envResearch.length, 1);
+    assert.equal(envResearch[0]!.proposedKind, null, "环境失败只做诊断，不生成能力改进提案");
+    assert.equal(service.status().bundles, 0, "只有诊断统计时不发布反馈包");
+
+    // guard_leak 高优先级
+    const c = newInstall();
+    const d = newInstall();
+    const service2 = makeService([c, d], { bundleTtlDays: 1 });
+    for (const [inst, prefix] of [
+      [c, "c"],
+      [d, "d"],
+    ] as const) {
+      const p = pkgFor(inst, prefix);
+      const leak = structuredClone(p);
+      leak.failureClusters = leak.failureClusters.map((x) => ({ ...x, primary: "guard_leak", key: `guard_leak|${x.app ?? "?"}` }));
+      assert.equal(ingest(service2, resign(leak, inst)).body.status, "accepted");
+    }
+    const research = service2.researchItems();
+    assert.equal(research[0]!.priority, "high");
+    assert.equal(research[0]!.proposedKind, "training_data");
+    const bundle = service2.bundleRecords()[0]!;
+    assert.equal(bundle.proposals?.[0]?.state, "pending", "guard 相关只以待审提案出现");
+
+    // 拉取兼容性
+    assert.equal(service2.pullBundles({ clientVersion: "0.1.43", engineMajor: 0 }).bundles.length, 1);
+    assert.equal(service2.pullBundles({ clientVersion: "0.1.30", engineMajor: 0 }).bundles.length, 0);
+    assert.equal(service2.pullBundles({ clientVersion: "0.1.43", engineMajor: 1 }).bundles.length, 0);
+    assert.equal(service2.pullBundles({ clientVersion: "0.1.43" }).bundles.length, 1);
+
+    // 回执
+    const bundleId = bundle.bundleId;
+    assert.equal(service2.receipt("bnd-missing", { installationId: c.anonymousId, status: "installed" }).ok, false);
+    assert.equal(service2.receipt(bundleId, { installationId: c.anonymousId, status: "installed" }).ok, true);
+    assert.equal(service2.status().receipts, 1);
+    assert.ok(service2.auditLog().some((e) => e.kind === "receipt" && e.bundleId === bundleId));
+
+    // 过期后不再下发
+    const later = makeService([c, d], { dataDir: service2.dataDir, now: () => NOW + 2 * 24 * 60 * 60 * 1000 });
+    assert.equal(later.pullBundles({ clientVersion: "0.1.43", engineMajor: 0 }).bundles.length, 0);
+  });
+
+  test("规范 JSON 与摘要稳定；不同字段顺序不影响验签", () => {
+    const a = newInstall();
+    const pkg = pkgFor(a, "a");
+    const digest = packageDigest(pkg);
+    const reordered = Object.fromEntries(Object.entries(pkg).reverse()) as CloudEvolutionPackage;
+    assert.equal(packageDigest(reordered), digest);
+    assert.equal(canonicalJson({ b: 1, a: 2 }), '{"a":2,"b":1}');
+  });
+});
+
+test("签名安装身份、嵌套字段与版本隔离", () => {
+  const a = newInstall(),
+    b = newInstall();
+  const service = makeService([a, b]);
+  const pkg = pkgFor(a, "one");
+  const wrong = structuredClone(pkg);
+  wrong.installation.anonymousId = b.anonymousId;
+  assert.equal(ingest(service, resign(wrong, a)).body.status, "rejected");
+  const extra = structuredClone(pkg);
+  Object.assign(extra.stats.model, { notes: "不能保存的文本" });
+  assert.equal(ingest(service, resign(extra, a)).body.status, "rejected");
+  assert.equal(service.status().installs, 0);
+  assert.doesNotMatch(JSON.stringify(service.auditLog()), /不能保存/);
+  assert.equal(ingest(service, pkg).body.status, "accepted");
+  const shifted = pkgFor(b, "two");
+  shifted.installation.engineVersion = "0.2.0";
+  assert.equal(ingest(service, resign(shifted, b)).body.status, "accepted");
+  assert.equal(service.status().bundles, 0);
+  assert.equal(service.status().research, 0);
+});
+
+test("随机摘要中的连续数字不误报，普通字段中的手机号仍然拒收", () => {
+  assert.equal(privacyScan({ runId: "ref-aaaa13812345678bbbbbbbbb" }).ok, true);
+  assert.equal(privacyScan({ note: "13812345678" }).ok, false);
+});

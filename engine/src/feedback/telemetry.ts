@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AnalysisResult, FailureCluster } from "../evolution/analyzer.ts";
 import type { EvolutionSnapshot } from "../evolution/telemetry.ts";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
-import { deidentifyEvents, stripEvidence, type RedactionHits } from "./deidentify.ts";
+import { deidentifyEvents, scrubIdentity, stripEvidence, type RedactionHits } from "./deidentify.ts";
 import type { ProposalCase } from "./proposal.ts";
 
 /**
@@ -40,19 +40,6 @@ const PACKAGE_ID = /^[A-Za-z0-9_-]{8,80}$/;
 
 function emptyHits(): RedactionHits {
   return { phone: 0, id_card: 0, email: 0, order: 0, address: 0, handle: 0, name: 0 };
-}
-
-/** 账号 ID 只留不可逆哈希；设备序列号不出现。去标识管道把 *_id 当结构字段跳过，所以出站前要单独处理。 */
-function scrubIdentity(events: readonly AnyTrajectoryEvent[]): AnyTrajectoryEvent[] {
-  return events.map((e) => {
-    const ev = e as unknown as { scope?: { kind?: string; account_id?: string }; device_id?: string | null };
-    const scope = ev.scope;
-    const nextScope =
-      scope && scope.kind === "account" && typeof scope.account_id === "string"
-        ? { ...scope, account_id: `acct-${createHash("sha256").update(scope.account_id).digest("hex").slice(0, 12)}` }
-        : scope;
-    return { ...e, ...(nextScope ? { scope: nextScope } : {}), device_id: null } as unknown as AnyTrajectoryEvent;
-  });
 }
 
 /** 组装周期上报包：失败样本优先，成功样本按固定上限抽样；每条用例先去标识再剥掉截图/控件树。 */

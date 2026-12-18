@@ -32,12 +32,16 @@ const VALID: Record<string, unknown> = {
   "pending.confirm": { pendingActionId: "pa-1", editedText: "改过的内容" },
   "pending.reject": { pendingActionId: "pa-1" },
   "assistance.answer": { runId: "task-1", answer: "用测试账号" },
-  "knowledge.revalidation_queue": { limit: 3, staleDays: 7 },
+  "knowledge.revalidation_queue": { limit: 3, staleDays: 7, skillTrials: true },
   "skills.curator": { dryRun: false, merge: false },
   "evolution.research": { limit: 3, dryRun: false },
   "evolution.cycle": { dryRun: false, rebuild: false, maxRuns: 50 },
   "evolution.cycle.reply": { report: { cycleId: "cyc-1", processed: 0 } },
   "feedback.evolution": { packageId: "pkg-0123456789abcdef0123", createdAt: "2026-12-17T02:00:00.000Z", schema: 1, package: { schema: 1 } },
+  "feedback.sync": { mode:"aggregate",sinceMs:1,port:18787 },
+  "feedback.sync.reply": { report:{ran:false} },
+  "feedback.http": {path:"/v1/evolution/ingest",body:"{}",at:"123",keyId:"inst-1",signature:"sig"},
+  "feedback.http.result": {ok:false},
   "feedback.evolution.result": { accepted: true },
   "engine.hello.reply": { kernelVersion: "0.1.0", capabilities: ["shadow", "resume"], schemaVersion: 1 },
   "device.observe": { deviceId: "172.25.58.1:5555", mode: "both", settleMs: 800 },
@@ -64,7 +68,8 @@ const VALID: Record<string, unknown> = {
     notifyTargets: ["user"],
   },
   "knowledge.revalidation_queue.reply": {
-    jobs: [{ playbookId: "pb-1", taskText: "在小红书搜索“测试”", app: "com.xingin.xhs", reasons: ["stale"], daysSinceSuccess: 9 }],
+    jobs: [{ playbookId: "pb-1", taskText: "在小红书搜索“测试”", app: "com.xingin.xhs", reasons: ["stale"], daysSinceSuccess: 9 },
+      { playbookId: "pb-local", trialSkillId: "cloud.flow.0123456789ab", taskText: "复验导航", app: "com.example.demo", reasons: ["skill_trial"], daysSinceSuccess: null }],
   },
   "skills.curator.reply": { report: { at: 1, dryRun: false, ran: true, transitions: [], skills: 0 } },
   "evolution.research.reply": { report: { at: 1, dryRun: false, ran: true, processed: 0, failed: 0, remaining: 0, results: [] } },
@@ -83,8 +88,8 @@ const VALID: Record<string, unknown> = {
 };
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
-  test("21 条消息都有样本，且都能通过", () => {
-    assert.equal(MESSAGES.length, 25);
+  test("29 条消息都有样本，且都能通过", () => {
+    assert.equal(MESSAGES.length, 29);
     for (const m of MESSAGES) {
       const sample = VALID[m.name];
       assert.ok(sample !== undefined, `缺少样本：${m.name}`);

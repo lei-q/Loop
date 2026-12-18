@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AnyTrajectoryEvent } from "../trajectory/events.ts";
 
 /**
@@ -73,7 +74,7 @@ export function redactText(text: string, names: readonly string[] = []): { text:
 /** 还有哪些类别的个人信息没被盖住。空数组表示干净。 */
 export function residualPii(text: string): PiiCategory[] {
   const found: PiiCategory[] = [];
-  for (const rule of RULES) if (rule.pattern.test(text)) found.push(rule.category);
+  for (const rule of RULES) if (count(text, rule.pattern)) found.push(rule.category);
   return found;
 }
 
@@ -123,6 +124,22 @@ export function deidentifyEvents(events: readonly AnyTrajectoryEvent[], opts: { 
   const residual = residualPii(JSON.stringify(out));
   if (residual.length > 0) throw new PiiResidualError(residual);
   return { events: out, report: { total, byCategory: hits } };
+}
+
+/**
+ * 身份字段出站前再处理一遍：去标识管道把 `*_id` 当结构字段跳过，账号 ID 与设备序列号要单独处理。
+ * 账号作用域换成不可逆哈希；设备序列号不出现（传 null 给旧调用方，云包会直接删掉这个键）。
+ */
+export function scrubIdentity(events: readonly AnyTrajectoryEvent[]): AnyTrajectoryEvent[] {
+  return events.map((e) => {
+    const ev = e as unknown as { scope?: { kind?: string; account_id?: string }; device_id?: string | null };
+    const scope = ev.scope;
+    const nextScope =
+      scope && scope.kind === "account" && typeof scope.account_id === "string"
+        ? { ...scope, account_id: `acct-${createHash("sha256").update(scope.account_id).digest("hex").slice(0, 12)}` }
+        : scope;
+    return { ...e, ...(nextScope ? { scope: nextScope } : {}), device_id: null } as unknown as AnyTrajectoryEvent;
+  });
 }
 
 /**
