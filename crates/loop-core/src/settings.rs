@@ -72,6 +72,9 @@ pub struct Route {
     /// "object" (default) | "schema" (json_schema, steadier where supported) | "none"
     pub json: String,
     pub price: Price,
+    /// 自定义网关的上下文窗口（token）；未设时由模型进程查目录。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
     /// What Loop learned about this model's 思考 by asking it: "" (nothing yet) | "yes" | "no" |
     /// "always" (thinks unasked). Written by the 对话; gone when the model is changed.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -344,6 +347,7 @@ impl Settings {
                     protocol: protocol.into(),
                     json: "object".into(),
                     price: ref_price(model).unwrap_or_default(),
+                    context_window: None,
                     thinking: String::new(),
                 },
             );
@@ -641,6 +645,7 @@ pub fn from_env(env: &[(String, String)]) -> Settings {
                 protocol: protocol.into(),
                 json: json.into(),
                 price,
+                context_window: None,
                 thinking: String::new(),
             },
         );
@@ -820,7 +825,7 @@ mod tests {
         let p = dir.join("settings.json");
         std::fs::write(
             &p,
-            r#"{"models":{"reply":{"provider":"deepseek","model":"deepseek-chat"}}}"#,
+            r#"{"models":{"reply":{"provider":"deepseek","model":"deepseek-chat","contextWindow":64000}}}"#,
         )
         .unwrap();
         let s = load_or_migrate(&p, &[]).unwrap();
@@ -830,6 +835,7 @@ mod tests {
         assert_eq!(raw["models"]["phone"]["provider"], "loop");
         assert!(raw["models"].get("locate").is_none());
         assert_eq!(raw["models"]["reply"]["provider"], "deepseek");
+        assert_eq!(raw["models"]["reply"]["contextWindow"], 64_000);
         std::fs::remove_dir_all(dir).ok();
     }
 

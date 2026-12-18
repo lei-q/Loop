@@ -8,12 +8,13 @@
  *
  * `errand_skill`: afterwards, if the user wants, the path that worked becomes a skill YAML.
  */
-import { generateText, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { z } from "zod";
 import { mcpTools, runUnattended, type McpRequest } from "./ext/tools";
 import { type StepMessage, step } from "./harness";
 import { callHost } from "./host";
-import { type JsonAnswer, jsonCall, withDefaults } from "./lenient";
+import { type JsonAnswer, withDefaults } from "./lenient";
 import { type PiRoute, piRoute } from "./pi-models";
 import { withRetry } from "./retry";
 import { isLocalToolName, localMetas, localTools, makeRoots, phoneAdbTool } from "./local";
@@ -583,19 +584,14 @@ export async function errandVerify(router: Router, req: ErrandVerifyRequest) {
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [{ type: "text", text: buildErrandVerifyPrompt(req) }];
   if (route.screenshots !== false && req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const res = await withThinkingRoom((max) =>
-    jsonCall(() =>
-      withRetry(() =>
-        generateText({
-          model,
-          system: ERRAND_VERIFY_SYSTEM,
-          messages: [{ role: "user", content }],
-          ...(route.json === "none" ? {} : { output: Output.json() }),
-          temperature: 0,
-          maxRetries: 0,
-          maxOutputTokens: max,
-        }),
-      ),
-    ),
+    streamJson({
+      model,
+      system: ERRAND_VERIFY_SYSTEM,
+      messages: [{ role: "user", content }],
+      ...(route.json === "none" ? {} : { output: Output.json() }),
+      temperature: 0,
+      maxOutputTokens: max,
+    }),
   );
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   return { ...parseVerdict(res.text), costCny: cost(route.price, usage), model: route.model, usage };
@@ -641,19 +637,14 @@ export async function errandProgress(router: Router, req: ErrandProgressRequest)
   requirePhoneModel(router);
   const { model, route } = router.model("phone");
   const res = await withThinkingRoom((max) =>
-    jsonCall(() =>
-      withRetry(() =>
-        generateText({
-          model,
-          system: ERRAND_PROGRESS_SYSTEM,
-          messages: [{ role: "user", content: [{ type: "text", text: buildErrandProgressPrompt(req) }] }],
-          ...(route.json === "none" ? {} : { output: Output.json() }),
-          temperature: 0,
-          maxRetries: 0,
-          maxOutputTokens: max,
-        }),
-      ),
-    ),
+    streamJson({
+      model,
+      system: ERRAND_PROGRESS_SYSTEM,
+      messages: [{ role: "user", content: [{ type: "text", text: buildErrandProgressPrompt(req) }] }],
+      ...(route.json === "none" ? {} : { output: Output.json() }),
+      temperature: 0,
+      maxOutputTokens: max,
+    }),
   );
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   return { ...parseProgress(res.text), costCny: cost(route.price, usage), model: route.model, usage };
@@ -717,19 +708,14 @@ export async function errandLessons(router: Router, req: ErrandLessonsRequest) {
   if (!router.configured(cap)) throw new Error("记经验用的模型还没配置（设置 → 用哪个模型）");
   const { model, route } = router.model(cap);
   const res = await withThinkingRoom((max) =>
-    jsonCall(() =>
-      withRetry(() =>
-        generateText({
-          model,
-          system: ERRAND_LESSONS_SYSTEM,
-          messages: [{ role: "user", content: buildErrandLessonsPrompt(req) }],
-          ...(route.json === "none" ? {} : { output: Output.json() }),
-          temperature: 0,
-          maxRetries: 0,
-          maxOutputTokens: max,
-        }),
-      ),
-    ),
+    streamJson({
+      model,
+      system: ERRAND_LESSONS_SYSTEM,
+      messages: [{ role: "user", content: buildErrandLessonsPrompt(req) }],
+      ...(route.json === "none" ? {} : { output: Output.json() }),
+      temperature: 0,
+      maxOutputTokens: max,
+    }),
   );
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   return { lessons: parseLessons(res.text, req.apps), playbookNotes: parsePlaybookNotes(res.text, (req.playbooks ?? []).map((p) => p.id)), costCny: cost(route.price, usage), model: route.model, usage };
@@ -820,19 +806,14 @@ export async function errandSkill(router: Router, req: ErrandSkillRequest) {
   requirePhoneModel(router);
   const { model, route } = router.model("phone");
   const jsonMode = route.json;
-  const res = await jsonCall(() =>
-    withRetry(() =>
-      generateText({
-        model,
-        system: ERRAND_SKILL_SYSTEM,
-        messages: [{ role: "user", content: buildErrandSkillPrompt(req) }],
-        ...(jsonMode === "none" ? {} : { output: Output.json() }),
-        temperature: 0,
-        maxRetries: 0,
-        maxOutputTokens: 8000,
-      }),
-    ),
-  );
+  const res = await streamJson({
+    model,
+    system: ERRAND_SKILL_SYSTEM,
+    messages: [{ role: "user", content: buildErrandSkillPrompt(req) }],
+    ...(jsonMode === "none" ? {} : { output: Output.json() }),
+    temperature: 0,
+    maxOutputTokens: 8000,
+  });
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   const draft = parseErrandSkill(res.text);
   return { ...draft, costCny: cost(route.price, usage), model: route.model, usage };
@@ -948,19 +929,14 @@ export async function errandPlaybook(router: Router, req: ErrandPlaybookRequest)
   requirePhoneModel(router);
   const { model, route } = router.model("phone");
   const res = await withThinkingRoom((max) =>
-    jsonCall(() =>
-      withRetry(() =>
-        generateText({
-          model,
-          system: ERRAND_PLAYBOOK_SYSTEM,
-          messages: [{ role: "user", content: buildErrandPlaybookPrompt(req) }],
-          ...(route.json === "none" ? {} : { output: Output.json() }),
-          temperature: 0,
-          maxRetries: 0,
-          maxOutputTokens: Math.max(max, 8000),
-        }),
-      ),
-    ),
+    streamJson({
+      model,
+      system: ERRAND_PLAYBOOK_SYSTEM,
+      messages: [{ role: "user", content: buildErrandPlaybookPrompt(req) }],
+      ...(route.json === "none" ? {} : { output: Output.json() }),
+      temperature: 0,
+      maxOutputTokens: Math.max(max, 8000),
+    }),
   );
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   return { ...parseErrandPlaybook(res.text), costCny: cost(route.price, usage), model: route.model, usage };

@@ -3,9 +3,8 @@
  * 靠字面匹配；记忆里写「喜茶」，办事时说「点奶茶」就找不到。这里让模型给每条记忆写几个另一种说法，
  * Loop 存在记忆的 meta.aliases 里，检索时和原文一起算。（整理记忆 dream.rs 每晚给还没有的补。）
  */
-import { generateText, Output } from "ai";
-import { jsonCall } from "./lenient";
-import { withRetry } from "./retry";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { type Cap, type Router, cost } from "./router";
 
 export interface AliasesRequest {
@@ -53,19 +52,14 @@ export async function aliases(router: Router, req: AliasesRequest) {
   const cap: Cap = (["summary", "chat", "reply"] as Cap[]).find((c) => router.configured(c)) ?? "summary";
   if (!router.configured(cap)) throw new Error("补记忆的同义问法用的模型还没配置（设置 → 用哪个模型）");
   const { model, route } = router.model(cap);
-  const res = await jsonCall(() =>
-    withRetry(() =>
-      generateText({
-        model,
-        system: ALIASES_SYSTEM,
-        prompt: buildAliasesPrompt(req),
-        ...(route.json === "none" ? {} : { output: Output.json() }),
-        temperature: 0.2,
-        maxRetries: 0,
-        maxOutputTokens: 4000,
-      }),
-    ),
-  );
+  const res = await streamJson({
+    model,
+    system: ALIASES_SYSTEM,
+    prompt: buildAliasesPrompt(req),
+    ...(route.json === "none" ? {} : { output: Output.json() }),
+    temperature: 0.2,
+    maxOutputTokens: 4000,
+  });
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   return { aliases: parseAliases(res.text, req.memories.map((m) => m.id)), costCny: cost(route.price, usage), model: route.model, usage, cap };
 }

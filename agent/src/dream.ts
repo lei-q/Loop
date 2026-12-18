@@ -3,10 +3,10 @@
  * tidy-up, propose operations. Loop (dream.rs) checks each one: what the user said is never
  * changed without asking them, and every change can be undone.
  */
-import { generateText, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { z } from "zod";
-import { jsonCall, withDefaults } from "./lenient";
-import { withRetry } from "./retry";
+import { withDefaults } from "./lenient";
 import { type Cap, type Router, cost } from "./router";
 
 export interface DreamMemory {
@@ -93,19 +93,14 @@ export async function dream(router: Router, req: DreamRequest) {
   const cap: Cap = (["summary", "chat", "reply"] as Cap[]).find((c) => router.configured(c)) ?? "summary";
   if (!router.configured(cap)) throw new Error("整理记忆用的模型还没配置（设置 → 用哪个模型）");
   const { model, route } = router.model(cap);
-  const res = await jsonCall(() =>
-    withRetry(() =>
-      generateText({
-        model,
-        system: DREAM_SYSTEM,
-        prompt: buildDreamPrompt(req),
-        ...(route.json === "none" ? {} : { output: Output.json() }),
-        temperature: 0.2,
-        maxRetries: 0,
-        maxOutputTokens: 4000,
-      }),
-    ),
-  );
+  const res = await streamJson({
+    model,
+    system: DREAM_SYSTEM,
+    prompt: buildDreamPrompt(req),
+    ...(route.json === "none" ? {} : { output: Output.json() }),
+    temperature: 0.2,
+    maxOutputTokens: 4000,
+  });
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   const { ops, note } = parseDream(res.text);
   // Rust reads snake-free names: valid_until.

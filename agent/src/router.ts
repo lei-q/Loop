@@ -18,6 +18,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
+import { catalogEntry, normalizeModelId } from "./thinking";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +48,8 @@ export interface Route {
   screenshots?: boolean;
   /** What Loop learned about this model's thinking by asking it (thinking.ts): "" = nothing yet. */
   thinking?: string;
+  /** 已知或显式配置的上下文窗口，单位为 token。 */
+  contextWindow?: number;
 }
 
 export interface ProviderCfg {
@@ -65,6 +68,8 @@ export interface RouteCfg {
   json?: string;
   price?: Partial<Price>;
   thinking?: string;
+  /** 网关明确给出的上下文窗口，单位为 token。 */
+  contextWindow?: number;
 }
 interface ManagedPhoneModel {
   providerId: string;
@@ -111,6 +116,21 @@ const DEFAULT_PRICES: Record<string, Price> = {
 };
 
 const ZERO: Price = { input: 0, cachedInput: 0, output: 0 };
+
+export const MAX_CONTEXT_WINDOW = 1_000_000;
+
+// 网关可能把同一模型映射到不同协议。只采信目录中的确切型号，不按前缀推断大窗口。
+function contextWindowFor(r: RouteCfg, protocol: Protocol): number | undefined {
+  const id = normalizeModelId(r.model);
+  const entry = catalogEntry(id.startsWith("claude-") ? "anthropic" : protocol, id);
+  const limit = entry?.id === id ? entry.contextWindow : undefined;
+  const configured = r.contextWindow;
+  if (configured && Number.isSafeInteger(configured) && configured > 0) {
+    return Math.min(MAX_CONTEXT_WINDOW, limit ?? MAX_CONTEXT_WINDOW, configured);
+  }
+  return limit ? Math.min(MAX_CONTEXT_WINDOW, limit) : undefined;
+}
+
 const envKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "_");
 type Env = Record<string, string | undefined>;
 
@@ -292,7 +312,8 @@ export class Router {
     const json: JsonMode = r.json === "schema" || r.json === "none" ? r.json : "object";
     // Only when something was learned: an unset route looks as it always did.
     const learned = typeof r.thinking === "string" && r.thinking ? { thinking: r.thinking } : {};
-    return { provider: r.provider, model: r.model, price, protocol, json, ...learned };
+    const contextWindow = contextWindowFor(r, protocol);
+    return { provider: r.provider, model: r.model, price, protocol, json, ...(contextWindow ? { contextWindow } : {}), ...learned };
   }
 
   /** The 对话 loop: `LOOP_HARNESS` wins, then settings.json `harness`; pi unless one says "ai-sdk". */

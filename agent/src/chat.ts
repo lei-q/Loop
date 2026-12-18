@@ -6,7 +6,9 @@
  *
  * Context comes from the Rust side; account data, comments and history are untrusted text.
  */
-import { generateText, isStepCount, type ModelMessage } from "ai";
+import { isStepCount, type ModelMessage } from "ai";
+import { StreamingJsonParser } from "@earendil-works/pi-ai";
+import { collectStream } from "./model-stream";
 import { z } from "zod";
 import { loopTools, type Turn, webStep } from "./loop-tools";
 import { withRetry } from "./retry";
@@ -682,56 +684,87 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const handle = (w: string) => req.accounts.find((a) => a.id === w)?.handle ?? w;
   const tools = { ...wakeTools(loopTools(turn, host, handle, turnContext(req)), req), ...web };
   const long = (req.aiSkills ?? []).length > 0;
-  // 思考 here (a PDF or a video along): not streamed, the thinking comes with each step.
+  stream ??= streamToLoop(req.streamKey);
   const was = (route.thinking ?? "") as Learned;
   let asked: ThinkLevel | null = req.thinking && thinkingCaps({ ...route, thinking: was }).support !== "no" ? req.thinking : null;
-  const thought = thinkingCollector(!!req.thinking);
+  const thought = thinkingCollector(!!req.thinking, stream);
   let shown = 0;
-  const ask = (level: ThinkLevel | null) =>
-    generateText({
+  let toolsRan = false;
+  const ask = (level: ThinkLevel | null) => {
+    // 备用对话返回 JSON。预览只展示顶层 text；按钮和标题必须等整条消息校验后再处理。
+    let parser = new StreamingJsonParser();
+    let started = false;
+    return collectStream({
       model,
       system: buildChatSystem(req),
       messages: buildChatMessages(req),
       tools,
       stopWhen: isStepCount(CHAT_STEPS),
       temperature: 0.5,
-      maxRetries: 0,
       maxOutputTokens: (long ? 4000 : 3000) + (level ? THINK_EXTRA_TOKENS[level] : 0),
       ...(level ? { providerOptions: aiSdkThinking(route, level) } : {}),
-      // Web tool calls get a label like Loop's own (those add theirs when they run).
-      onStepFinish: (st: any) => {
-        for (const c of st.toolCalls ?? []) {
+      onToolExecutionStart: () => { toolsRan = true; },
+      onStepEnd: (st) => {
+        for (const c of st.toolCalls) {
           const l = webStep(c.toolName, c.input);
           if (l && !turn.steps.includes(l)) turn.steps.push(l);
         }
-        // This step's thinking, then the lookups it led to.
-        if (typeof st.reasoningText === "string") thought.think(st.reasoningText);
         for (const l of turn.steps.slice(shown)) thought.step(l);
         shown = turn.steps.length;
-        if (typeof st.text === "string" && st.text.trim()) thought.text(st.text, false);
       },
-    } as any);
+    }, (part) => {
+      if (part.type === "start-step") {
+        parser = new StreamingJsonParser();
+        started = false;
+        stream?.("", true);
+        thought.text("", true);
+      } else if (part.type === "reasoning-delta") {
+        thought.think(part.text);
+      } else if (part.type === "text-delta") {
+        const start = started ? 0 : part.text.indexOf("{");
+        if (start < 0) return;
+        started = true;
+        for (const change of parser.append(part.text.slice(start))) {
+          if (change.path.length !== 1 || change.path[0] !== "text") continue;
+          const delta = change.kind === "set" ? change.value : change.text;
+          if (typeof delta === "string" && delta) {
+            thought.text(delta, false);
+            stream?.(delta, false);
+          }
+        }
+      }
+    });
+  };
   let res;
   let refused = false;
   try {
-    res = await withRetry(async () => {
+    const run = async () => {
+      thought.clear();
       try {
         return await ask(asked);
       } catch (e) {
-        if (asked && isRequestRefused(e) && !turn.changes.length && !turn.reports) {
-          asked = null;
-          thought.clear();
-          const r = await ask(null);
-          refused = true;
-          return r;
-        }
+        // 工具可能已经写入数据。即使后续请求在流中断开，也不能重放整个对话。
+        if (toolsRan) throw Object.assign(new Error(e instanceof Error ? e.message : String(e)), { final: true });
         throw e;
       }
-    });
+    };
+    res = await withRetry(async () => {
+      try {
+        return await run();
+      } catch (e) {
+        if (!asked || toolsRan || !isRequestRefused(e)) throw e;
+        asked = null;
+        refused = true;
+        return run();
+      }
+    }, 4, retryBaseMs);
   } catch (e) {
     throw explainMediaError(e, req);
+  } finally {
+    stream?.flush?.();
   }
-  const u = res.totalUsage ?? res.usage;
+  if (res.finishReason === "length") throw new Error("模型这次没有返回完整的内容（输出太长被截断）");
+  const u = res.usage;
   const usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedTokens: u.inputTokenDetails?.cacheReadTokens };
   let answer = ensureAction(checkAction(parseChat(res.text || ""), req), req);
   answer = { ...answer, text: plainTerms(guardPromises(answer.text, answer.action, !!turn.reports)) };
@@ -755,7 +788,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
 }
 
 /** The AI SDK's way to ask for thinking, per protocol (OpenAI-style gateways: reasoning_effort). */
-export function aiSdkThinking(route: Route, level: ThinkLevel): Record<string, Record<string, unknown>> {
+export function aiSdkThinking(route: Route, level: ThinkLevel): NonNullable<Parameters<typeof collectStream>[0]["providerOptions"]> {
   if (route.protocol === "anthropic") {
     return claudeAdaptive(route.model) === false
       ? { anthropic: { thinking: { type: "enabled", budgetTokens: THINK_EXTRA_TOKENS[level] } } }

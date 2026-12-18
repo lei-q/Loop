@@ -374,24 +374,21 @@ pub(crate) fn apply_model(
             ..old
         },
     );
-    // What the 对话 learned about thinking holds for the same model only.
-    let same = s.models.get(&cap).is_some_and(|o| {
+    // 设置页只改价格或密钥时保留自定义窗口和思考能力；换模型时不沿用。
+    let same = s.models.get(&cap).filter(|o| {
         o.provider == route.provider
             && o.model == route.model.trim()
             && o.protocol == route.protocol
     });
-    let thinking = if same {
-        s.models
-            .get(&cap)
-            .map(|o| o.thinking.clone())
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let thinking = same.map(|o| o.thinking.clone()).unwrap_or_default();
+    let context_window = route
+        .context_window
+        .or_else(|| same.and_then(|o| o.context_window));
     s.models.insert(
         cap,
         Route {
             model: route.model.trim().into(),
+            context_window,
             thinking,
             ..route
         },
@@ -693,6 +690,33 @@ pub fn loop_set_cloud_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_window_stays_only_on_the_same_route() {
+        let mut s = Settings::default();
+        let mut save = |model: &str, context_window| {
+            let route = Route {
+                provider: "gw".into(),
+                model: model.into(),
+                protocol: "openai".into(),
+                json: "object".into(),
+                context_window,
+                ..Default::default()
+            };
+            let provider = ProviderInput {
+                id: "gw".into(),
+                name: "网关".into(),
+                base_url: "https://example.org/v1".into(),
+                api_key: None,
+                builtin: String::new(),
+            };
+            apply_model(&mut s, "reply".into(), route, provider).unwrap();
+            s.models["reply"].context_window
+        };
+        assert_eq!(save("long", Some(1_000_000)), Some(1_000_000));
+        assert_eq!(save("long", None), Some(1_000_000));
+        assert_eq!(save("short", None), None);
+    }
 
     #[test]
     fn idle_learning_settings_require_sane_bounds() {

@@ -125,7 +125,9 @@ describe("pi-ai 本地假端点", () => {
       assert.equal(req.headers.get("authorization"), c.bearer ? "Bearer local-test" : null);
       assert.equal(req.headers.get("x-api-key"), c.bearer ? null : "local-test");
       assert.equal(req.headers.get("X-OneCloud-App"), c.endpoint.appId ?? null);
-      assert.equal((await req.text()).includes("AQID"), c.screenshots);
+      const body = await req.text();
+      assert.equal(JSON.parse(body).stream, true);
+      assert.equal(body.includes("AQID"), c.screenshots);
       assert.equal(result.error, null);
       assert.equal(result.text, "ok");
       assert.deepEqual(result.tokens, { input: 1000, output: 100 });

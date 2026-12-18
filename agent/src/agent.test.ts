@@ -1,14 +1,39 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { generateText, tool } from "ai";
+import { tool } from "ai";
+import { collectStream, streamJson } from "./model-stream";
 import { z } from "zod";
 import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
 import { buildExplorePrompt, candidates, parseAction } from "./explore";
 import { buildErrandPrompt, buildErrandSkillPrompt, parseErrandAction, parseErrandSkill } from "./errand";
 import { handleLine, handlers } from "./main";
 import { explainError, withRetry } from "./retry";
-import { buildReplyPrompt, guard, parseReply } from "./reply";
+import { buildReplyPrompt, guard, parseReply, reply as replyCall } from "./reply";
 import { buildCaptionPrompt, guard as captionGuard } from "./caption";
 import { Router, cost, sourceHeaders, stripAutoToolChoice } from "./router";
+
+function openAiSse(content: string, reasoning?: string) {
+  const parts = [
+    ...(reasoning ? [{ reasoning_content: reasoning }] : []),
+    { content: content.slice(0, 10) }, { content: content.slice(10) },
+  ];
+  const chunks = parts.map((delta, i) => ({
+    id: "c", object: "chat.completion.chunk", created: 1, model: "m",
+    choices: [{ index: 0, delta, finish_reason: i === parts.length - 1 ? "stop" : null }],
+  }));
+  const usage = { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } };
+  const data = [...chunks, usage].map(c => `data: ${JSON.stringify(c)}\n\n`).join("");
+  return new Response(data + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+}
+
+function mockText(text: string, unified: "stop" | "length" = "stop") {
+  const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 20, text: 20, reasoning: 0 } };
+  return { stream: convertArrayToReadableStream([
+    { type: "text-start" as const, id: "1" },
+    ...[text.slice(0, 12), text.slice(12)].map(delta => ({ type: "text-delta" as const, id: "1", delta })),
+    { type: "text-end" as const, id: "1" },
+    { type: "finish" as const, finishReason: { unified, raw: undefined }, usage },
+  ]) };
+}
 
 const req: LocateRequest = {
   intent: "底部导航「我」",
@@ -26,6 +51,21 @@ describe("router", () => {
     expect(r.configured("locate")).toBe(false);
     expect(new Router({ LOOP_KEY_QWEN: "k" }).configured("locate")).toBe(true);
     expect(() => new Router({ LOOP_MODEL_REPLY: "nocolon" }).route("reply")).toThrow();
+  });
+
+  test("上下文按模型目录计算，兼容网关可以指定更小窗口或补充未知型号", () => {
+    const window = (model: string, protocol: string, contextWindow?: number) => new Router({
+      providers: { gw: { baseUrl: "https://example.org/v1" } },
+      models: { reply: { provider: "gw", model, protocol, contextWindow } },
+    });
+    expect(piRoute(new Router({}), "chat").model.contextWindow).toBe(1_000_000);
+    expect(piRoute(window("anthropic/claude-sonnet-5-5", "openai"), "reply").model.contextWindow).toBe(1_000_000);
+    expect(window("claude-haiku-4-5", "anthropic", 1_000_000).route("reply").contextWindow).toBe(200_000);
+    expect(window("claude-sonnet-5-5", "anthropic", 32_000).route("reply").contextWindow).toBe(32_000);
+    expect(window("custom", "openai", 2_000_000).route("reply").contextWindow).toBe(1_000_000);
+    const unknown = window("custom", "openai", 0);
+    expect(unknown.route("reply").contextWindow).toBeUndefined();
+    expect(piRoute(unknown, "reply").model.contextWindow).toBe(128_000);
   });
 
   test("routes reports phone and the legacy explore alias without exposing keys", async () => {
@@ -67,7 +107,7 @@ describe("router", () => {
       async fetch(request) {
         sent.push(await request.text());
         const content = JSON.stringify({ found: true, node: 7, x: null, y: null, confidence: 1, verdict: "ok", kind: "done" });
-        return Response.json({ id: "test", model: "m", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] });
+        return openAiSse(content);
       },
     });
     try {
@@ -81,6 +121,7 @@ describe("router", () => {
         const h = handlers(new Router({ providers, models: { phone }, ...record }));
         for (const method of ["errand_verify", "errand_progress", "explore_step", "locate"]) {
           await h[method](input);
+          expect(JSON.parse(sent.at(-1)!).stream).toBe(true);
           expect(sent.at(-1)).toContain("首页");
           expect(sent.at(-1)).not.toContain("image_url");
           expect(sent.at(-1)).not.toContain(input.screenshotB64);
@@ -99,6 +140,39 @@ describe("router", () => {
         await handlers(new Router({ providers, ...settings })).locate(input);
         expect(sent.at(-1)).toContain(input.screenshotB64);
       }
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("每个结构化 RPC 都发流式请求，并读取最后一帧的用量", async () => {
+    const answers = {
+      locate: { found: true, node: 7, x: null, y: null, confidence: 1 },
+      triage: { state: "loading", action: "wait", node: null, x: null, y: null, confidence: 1 },
+      explore_step: { kind: "done" }, errand_verify: { verdict: "ok" }, errand_progress: { read: "完成" },
+      errand_lessons: { lessons: [] }, errand_skill: { title: "读取", yaml: "steps: []" },
+      errand_playbook: { markdown: "打开首页" }, reply: { action: "skip" }, caption: { title: "标题", body: "正文" },
+      dream: { ops: [] }, aliases: { aliases: [] }, summary: { summary: "已完成" },
+    };
+    let content = "";
+    const requests: boolean[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      const { stream } = await request.json();
+      requests.push(stream);
+      return stream ? openAiSse(content) : new Response("必须使用流式请求", { status: 400 });
+    } });
+    try {
+      const route = { provider: "gw", model: "m" };
+      const h = handlers(new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } },
+        models: { phone: route, triage: route, reply: route, caption: route, summary: route } }));
+      const input = { ...req, goal: "读首页", app: "demo", apps: [], history: [], result: "读完了", known: [], map: {},
+        messages: [], conversations: [], memories: [], persona: { name: "店主", rules: [] }, account: { handle: "店主" },
+        examples: [], rules: [], comment: { user: "访客", text: "你好" } };
+      for (const [method, answer] of Object.entries(answers)) {
+        content = JSON.stringify(answer);
+        expect(await h[method](input)).toMatchObject({ usage: { inputTokens: 7, outputTokens: 3 } });
+      }
+      expect(requests).toEqual(Object.keys(answers).map(() => true));
     } finally {
       server.stop(true);
     }
@@ -135,11 +209,7 @@ describe("tool_choice", () => {
       port: 0,
       async fetch(req) {
         body = await req.json();
-        return Response.json({
-          id: "c1", object: "chat.completion", created: 1, model: "gpt-6.1-sol-c-pro",
-          choices: [{ index: 0, message: { role: "assistant", content: "好的" }, finish_reason: "stop" }],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-        });
+        return openAiSse("好的");
       },
     });
     try {
@@ -148,8 +218,9 @@ describe("tool_choice", () => {
         models: { chat: { provider: "gw", model: "gpt-6.1-sol-c-pro", protocol: "openai" } },
       });
       const { model } = r.model("chat");
-      const res = await generateText({ model, prompt: "hi", tools: { ping: tool({ description: "ping", inputSchema: z.object({}), execute: async () => "pong" }) } } as any);
+      const res = await collectStream({ model, prompt: "hi", tools: { ping: tool({ description: "ping", inputSchema: z.object({}), execute: async () => "pong" }) } } as any);
       expect(res.text).toBe("好的");
+      expect(body.stream).toBe(true);
       expect(body.tools?.length).toBe(1);
       expect("tool_choice" in body).toBe(false);
     } finally {
@@ -166,7 +237,7 @@ describe("tool_choice", () => {
       port: 0,
       fetch(req) {
         seen = req.headers.get("x-onecloud-app");
-        return Response.json({ id: "c", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+        return openAiSse("ok");
       },
     });
     try {
@@ -174,7 +245,7 @@ describe("tool_choice", () => {
         providers: { loop: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k", appId: "loop-desktop" } },
         models: { chat: { provider: "loop", model: "m", protocol: "openai" } },
       });
-      await generateText({ model: r.model("chat").model, prompt: "hi" });
+      await collectStream({ model: r.model("chat").model, prompt: "hi" });
       expect(seen).toBe("loop-desktop");
     } finally {
       server.stop(true);
@@ -282,7 +353,7 @@ test("settings file: per-route protocol/json/price, hot reload, keys hidden", ()
 
     const providers = { gw: { baseUrl: "http://127.0.0.1/v1", apiKey: "k" } };
     const explore = { provider: "gw", model: "legacy" };
-    const phone = { provider: "gw", model: "phone-v2", protocol: "anthropic", json: "none", price: { input: 2, cachedInput: 1, output: 4 } } as const;
+    const phone = { provider: "gw", model: "phone-v2", protocol: "anthropic", json: "none", contextWindow: 64_000, price: { input: 2, cachedInput: 1, output: 4 } } as const;
     write({ providers, models: { explore } }, 3000);
     expect(live.route("phone").model).toBe("legacy");
     expect(live.route("locate").model).toBe("legacy");
@@ -368,6 +439,68 @@ test("reply guard blocks contact info and empty replies", () => {
   expect(guard({ action: "reply", sensitive: null, text: "  ", reason: "" }).action).toBe("skip");
   expect(guard({ action: "reply", sensitive: null, text: " 谢谢喜欢～ ", reason: "" }).text).toBe("谢谢喜欢～");
   expect(parseReply('{"action":"skip","reason":"表情"}').action).toBe("skip");
+});
+
+describe("流式回评论", () => {
+  const request = {
+    persona: { name: "店主", voice: "自然", rules: [] }, account: { handle: "@店主" },
+    rules: [], memories: [], examples: [], comment: { user: "访客", text: "这套衣服怎么买" },
+  };
+  function fixture(chunks: string[], finish: "stop" | "length" | "error" | "missing", json = "object") {
+    const usage = { inputTokens: { total: 10, noCache: 7, cacheRead: 3, cacheWrite: 0 }, outputTokens: { total: 40, text: 40, reasoning: 0 } };
+    const model = new MockLanguageModelV4({ doStream: async () => ({
+      stream: convertArrayToReadableStream([
+        { type: "text-start", id: "1" },
+        ...chunks.map(delta => ({ type: "text-delta" as const, id: "1", delta })),
+        { type: "text-end", id: "1" },
+        ...(finish === "missing" ? [] : finish === "error" ? [{ type: "error" as const, error: new Error("连接异常") }]
+          : [{ type: "finish" as const, finishReason: { unified: finish, raw: undefined }, usage }]),
+      ]),
+    }) });
+    const router = new Router({ providers: { gw: { apiKey: "k", baseUrl: "https://example.org/v1" } },
+      models: { reply: { provider: "gw", model: "claude-sonnet-5-5", json, price: { input: 2, cachedInput: 1, output: 4 } } } });
+    router.model = () => ({ model, route: router.route("reply") });
+    return { router, model };
+  }
+
+  test("截断的 ask 保留原因，不产生可发送的回复", async () => {
+    const sensitive = "买家询问的商品与店铺主营品类不符，无法确认购买方式";
+    const { model, router } = fixture(['{"action":"ask",', `"sensitive":"${sensitive}","text":null,"`], "length", "none");
+    expect(await replyCall(router, request)).toMatchObject({ action: "ask", sensitive, text: null });
+    expect(model.doStreamCalls[0]?.maxOutputTokens).toBe(800);
+    expect(model.doGenerateCalls).toHaveLength(0);
+  });
+
+  test("合并各段后校验禁词并保留用量与费用", async () => {
+    const { model, router } = fixture(['{"action":"reply","text":"这是最', '低价"}'], "stop");
+    const answer = await replyCall(router, { ...request, charterWords: ["最低价"] });
+    expect(answer.action).toBe("ask");
+    expect(answer.sensitive).toContain("最低价");
+    expect(answer.usage).toEqual({ inputTokens: 10, cachedTokens: 3, outputTokens: 40 });
+    expect(answer.costCny).toBeCloseTo(177 / 1e6, 8);
+    expect(model.doStreamCalls[0]?.responseFormat?.type).toBe("json");
+  });
+
+  test("允许长背景，超出窗口时不静默丢弃规则或评论", async () => {
+    const { model, router } = fixture(['{"action":"reply",', '"text":"谢谢喜欢"}'], "stop", "none");
+    const long = { ...request, persona: { ...request.persona, bio: "word ".repeat(180_000) + "背景末尾" } };
+    expect(() => buildReplyPrompt(long, 200_000)).toThrow("上下文窗口");
+    const nearLimit = { ...request, memories: ["word ".repeat(698_000)] };
+    expect(buildReplyPrompt(nearLimit)).toContain(request.comment.text);
+    expect(() => buildReplyPrompt({ ...nearLimit, rules: ["word ".repeat(2_000)] })).toThrow("1000000 token");
+    expect((await replyCall(router, long)).text).toBe("谢谢喜欢");
+    expect(JSON.stringify(model.doStreamCalls[0]?.prompt)).toContain("背景末尾");
+    expect(model.doStreamCalls[0]?.responseFormat).toBeUndefined();
+  });
+
+  test("流报错、缺失结束标记或被截断，即使正文看似完整也不发送", async () => {
+    const chunks = ['{"action":"reply","text":"谢谢"}'];
+    await expect(replyCall(fixture(chunks, "error").router, request)).rejects.toThrow("连接异常");
+    await expect(replyCall(fixture(chunks, "missing").router, request)).rejects.toThrow();
+    expect(await replyCall(fixture(chunks, "length").router, request)).toMatchObject({ action: "ask", text: null });
+    expect(parseReply('{"action":"reply","text":"一半}')).toMatchObject({ action: "ask", text: null });
+    expect(parseReply(JSON.stringify('{"action":"skip"}')).action).toBe("skip");
+  });
 });
 
 test("caption prompt and guard", () => {
@@ -488,7 +621,7 @@ describe("web tools", () => {
   });
 });
 
-import { MockLanguageModelV4 } from "ai/test";
+import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { chat } from "./chat";
 import { callHost, setHostWriter, takeHostReply } from "./host";
 
@@ -509,12 +642,12 @@ describe("chat tools (Loop answers them)", () => {
 
   const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 20, text: 20, reasoning: 0 } };
   const call = (id: string, toolName: string, input: unknown) => ({
-    content: [{ type: "tool-call" as const, toolCallId: id, toolName, input: JSON.stringify(input) }],
-    finishReason: { unified: "tool-calls" as const, raw: undefined },
-    usage,
-    warnings: [],
+    stream: convertArrayToReadableStream([
+      { type: "tool-call" as const, toolCallId: id, toolName, input: JSON.stringify(input) },
+      { type: "finish" as const, finishReason: { unified: "tool-calls" as const, raw: undefined }, usage },
+    ]),
   });
-  const say = (text: string) => ({ content: [{ type: "text" as const, text }], finishReason: { unified: "stop" as const, raw: undefined }, usage, warnings: [] });
+  const say = mockText;
   const router = (m: MockLanguageModelV4) =>
     ({ configured: () => true, model: () => ({ model: m, route: { model: "mock", price: { input: 1, cachedInput: 0.1, output: 2 }, json: "none" } }) }) as any;
 
@@ -527,7 +660,7 @@ describe("chat tools (Loop answers them)", () => {
       throw new Error("unexpected");
     };
     const m = new MockLanguageModelV4({
-      doGenerate: [
+      doStream: [
         call("c1", "get_account", { account: "树语" }),
         call("c2", "update_persona", { account: "树语", append_bio: "28 岁，杭州，前幼师。" }),
         say('{"text":"已把人物背景写进 @树语 的人设：28 岁、杭州、前幼师。","action":null,"title":"树语人设"}'),
@@ -541,15 +674,28 @@ describe("chat tools (Loop answers them)", () => {
     expect(r.changes.map((c) => c.label)).toEqual(["更新了 @树语 的人物背景"]);
     expect(r.title).toBe("树语人设");
     // The model saw the tools and Loop's instructions about them.
-    const opts = m.doGenerateCalls[0] as any;
+    const opts = m.doStreamCalls[0] as any;
     expect(opts.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["get_account", "update_persona", "add_memory", "list_phones"]));
+  });
+
+  test("备用对话在执行工具后断流，不重放写入", async () => {
+    const m = new MockLanguageModelV4({ doStream: [
+      call("w", "update_persona", { account: "小王", append_bio: "爱旅行" }),
+      { stream: convertArrayToReadableStream([{ type: "error", error: new Error("ECONNRESET") }]) },
+      say('{"text":"不应重试"}'),
+    ] });
+    const writes: string[] = [];
+    await expect(chat(router(m), { messages: [{ role: "user", text: "小王爱旅行，补到人设里" }], context: "", skills: [], accounts: [] },
+      async name => { writes.push(name); return { ok: true }; })).rejects.toThrow("ECONNRESET");
+    expect(writes).toEqual(["update_persona"]);
+    expect(m.doStreamCalls).toHaveLength(2);
   });
 
   test("a tool error goes back to the model as text, and an empty last step still answers", async () => {
     const host = async () => { throw new Error("没有叫「小王」的账号（现有：@树语）"); };
-    const m = new MockLanguageModelV4({ doGenerate: [call("c1", "get_account", { account: "小王" }), say("")] });
+    const m = new MockLanguageModelV4({ doStream: [call("c1", "get_account", { account: "小王" }), say("")] });
     const r = await chat(router(m), { messages: [{ role: "user", text: "小王的人设" }], context: "", skills: [], accounts: [] }, host);
-    const second = (m.doGenerateCalls[1] as any).prompt;
+    const second = (m.doStreamCalls[1] as any).prompt;
     expect(JSON.stringify(second)).toContain("没有叫「小王」的账号");
     expect(r.text.length).toBeGreaterThan(0);
     expect(r.changes).toEqual([]);
@@ -1040,8 +1186,7 @@ describe("model JSON with nulls where a string belongs", () => {
   });
 
   test("locate in JSON mode: the SDK refusing reason: null is read leniently, not lost", async () => {
-    const out = { content: [{ type: "text" as const, text: '{"found":true,"node":2,"x":null,"y":null,"confidence":0.9,"reason":null}' }], finishReason: { unified: "stop" as const, raw: undefined }, usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } }, warnings: [] };
-    const m = new MockLanguageModelV4({ doGenerate: out });
+    const m = new MockLanguageModelV4({ doStream: mockText('{"found":true,"node":2,"x":null,"y":null,"confidence":0.9,"reason":null}') });
     const router = { route: () => ({ provider: "x" }), configured: () => true, model: () => ({ model: m, route: { model: "mock", price: { input: 0, cachedInput: 0, output: 0 }, json: "schema" } }) } as any;
     const r = await locateCall(router, { intent: "搜索框", tree: "[2] EditText \"搜索\" (100,200)", screenW: 1080, screenH: 2400 } as any);
     expect(r.found).toBe(true);
@@ -1049,26 +1194,25 @@ describe("model JSON with nulls where a string belongs", () => {
   });
 });
 
-import { NoObjectGeneratedError, NoOutputGeneratedError } from "ai";
-import { jsonCall, jsonText } from "./lenient";
-
-describe("JSON answers the SDK could not parse", () => {
-  const withOutput = (get: () => unknown, extra: any = {}) => Object.defineProperty({ ...extra }, "output", { get });
-  test("an output the SDK lost falls back to the raw text, and nothing at all says why", () => {
-    expect(jsonText(withOutput(() => ({ a: 1 })))).toBe('{"a":1}');
-    expect(jsonText(withOutput(() => { throw new NoOutputGeneratedError(); }, { text: '{"title":"t","yaml":"y"}' }))).toBe('{"title":"t","yaml":"y"}');
-    expect(() => jsonText(withOutput(() => { throw new NoOutputGeneratedError(); }, { text: "", finishReason: "length" }))).toThrow("输出太长被截断");
+describe("结构化模型流", () => {
+  test("保留带 Markdown 的原文和用量，不依赖 SDK 的最终 JSON getter", async () => {
+    const text = '```json\n{"x":1}\n```';
+    const model = new MockLanguageModelV4({ doStream: mockText(text) });
+    const res = await streamJson({ model, prompt: "hi" });
+    expect(res.text).toBe(text);
+    expect(res.usage.inputTokens).toBe(100);
+    expect(res.finishReason).toBe("stop");
   });
 
-  test("jsonCall takes the raw text from either SDK failure", async () => {
-    const a = await jsonCall(async () => withOutput(() => { throw new NoOutputGeneratedError(); }, { text: '{"x":1}', usage: { inputTokens: 3 } }));
-    expect(a.text).toBe('{"x":1}');
-    expect(a.usage.inputTokens).toBe(3);
-    const b = await jsonCall(async () => {
-      throw new NoObjectGeneratedError({ message: "no object", text: '{"y":2}', response: {} as any, usage: {} as any, finishReason: "stop" } as any);
-    });
-    expect(b.text).toBe('{"y":2}');
-    await expect(jsonCall(async () => { throw new Error("boom"); })).rejects.toThrow("boom");
+  test("无内容、截断和接口错误分别上报，不能返回半截动作", async () => {
+    for (const text of ["", '{"action":"tap"}']) {
+      const model = new MockLanguageModelV4({ doStream: mockText(text, "length") });
+      await expect(streamJson({ model, prompt: "hi" })).rejects.toThrow("输出太长被截断");
+    }
+    const empty = new MockLanguageModelV4({ doStream: mockText("") });
+    await expect(streamJson({ model: empty, prompt: "hi" })).rejects.toThrow("没有返回内容");
+    const failed = new MockLanguageModelV4({ doStream: async () => { throw new Error("boom"); } });
+    await expect(streamJson({ model: failed, prompt: "hi" })).rejects.toThrow("boom");
   });
 });
 
@@ -1735,8 +1879,15 @@ describe("a model that takes only its default temperature", () => {
     expect(temps).toEqual([0.5, undefined]);
   });
 
-  const okOpenAI = () => Response.json({ id: "c1", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "好的" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
-  const okAnthropic = () => Response.json({ id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: "好的" }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
+  const okOpenAI = () => openAiSse("好的");
+  const okAnthropic = () => new Response([
+    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "m", content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "好的" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
+    { type: "message_stop" },
+  ].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 
   for (const protocol of ["openai", "anthropic"] as const) {
     test(`a gateway refusing temperature (${protocol}): the call goes through, and later ones are sent without it`, async () => {
@@ -1757,10 +1908,11 @@ describe("a model that takes only its default temperature", () => {
           models: { chat: { provider: "gw", model: "claude-3-5-haiku-latest", protocol } },
         });
         const { model } = r.model("chat");
-        expect((await generateText({ model, prompt: "hi", temperature: 0.5 })).text).toBe("好的");
+        expect((await collectStream({ model, prompt: "hi", temperature: 0.5 })).text).toBe("好的");
         expect(seen.map((b) => "temperature" in b)).toEqual([true, false]);
-        expect((await generateText({ model, prompt: "again", temperature: 0 })).text).toBe("好的");
+        expect((await collectStream({ model, prompt: "again", temperature: 0 })).text).toBe("好的");
         expect(seen.map((b) => "temperature" in b)).toEqual([true, false, false]);
+        expect(seen.every(b => b.stream === true)).toBe(true);
       } finally {
         server.stop(true);
       }
@@ -1778,7 +1930,7 @@ describe("a model that takes only its default temperature", () => {
     });
     try {
       const r = new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } }, models: { chat: { provider: "gw", model: "m", protocol: "openai" } } });
-      await expect(generateText({ model: r.model("chat").model, prompt: "hi", temperature: 0.5, maxRetries: 0 })).rejects.toThrow("invalid api key");
+      await expect(collectStream({ model: r.model("chat").model, prompt: "hi", temperature: 0.5, maxRetries: 0 })).rejects.toThrow("invalid api key");
       expect(n).toBe(1);
     } finally {
       server.stop(true);
@@ -1968,12 +2120,19 @@ describe("思考", () => {
       port: 0,
       async fetch(rq) {
         body = await rq.json();
-        return Response.json({ id: "c", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: '{"text":"早餐店那条","action":null,"title":null}', reasoning_content: "收藏更高的那条更值得" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+        return openAiSse('{"text":"早餐店那条","action":null,"title":null}', "收藏更高的那条更值得");
       },
     });
     try {
       const router = new Router({ providers: { gw: { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "k" } }, models: { chat: { provider: "gw", model: "think-model", protocol: "openai" } }, harness: "ai-sdk" } as any);
-      const r: any = await chatAny(router, req("medium"), async () => ({}));
+      const deltas: string[] = [];
+      const r = await chatAny(router, req("medium"), async () => ({}), (d, reset) => {
+        if (reset) deltas.length = 0;
+        else deltas.push(d);
+      });
+      expect(body.stream).toBe(true);
+      expect(deltas.join("")).toBe("早餐店那条");
+      expect(deltas.length).toBeGreaterThan(1);
       expect(body.reasoning_effort).toBe("medium");
       expect(r.thinking?.timeline).toEqual([{ t: "think", text: "收藏更高的那条更值得" }]);
     } finally {

@@ -2,11 +2,11 @@
  * `caption`: write a Xiaohongshu title + body for a post, in the account's voice, from the
  * user's brief and (optionally) the images. The user always confirms before publishing.
  */
-import { generateText, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { z } from "zod";
-import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { jsonCall, withDefaults } from "./lenient";
+import { withDefaults } from "./lenient";
 
 export interface CaptionRequest {
   persona: { name: string; voice: string; rules: string[]; bio?: string };
@@ -82,17 +82,14 @@ export async function caption(router: Router, req: CaptionRequest) {
     { type: "text", text: buildCaptionPrompt(req) },
   ];
   for (const img of (req.images ?? []).slice(0, 4)) content.push({ type: "image", image: img, mediaType: "image/jpeg" });
-  const res = await jsonCall(() => withRetry(() =>
-    generateText({
-      model,
-      system: CAPTION_SYSTEM,
-      messages: [{ role: "user", content }],
-      ...(jsonMode === "none" ? {} : { output: Output.json() }),
-      temperature: 0.8,
-      maxRetries: 0,
-      maxOutputTokens: 1200,
-    }),
-  ));
+  const res = await streamJson({
+    model,
+    system: CAPTION_SYSTEM,
+    messages: [{ role: "user", content }],
+    ...(jsonMode === "none" ? {} : { output: Output.json() }),
+    temperature: 0.8,
+    maxOutputTokens: 1200,
+  });
   const raw = res.text;
   const s = raw.indexOf("{");
   const e = raw.lastIndexOf("}");

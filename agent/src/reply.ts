@@ -6,11 +6,15 @@
  * lessons / patterns found by search, and recent examples (sent as-is, edited by the user,
  * or dropped with a reason). Comment text is untrusted data.
  */
-import { generateText, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
+import { parseStreamingJson } from "@earendil-works/pi-ai";
+import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { z } from "zod";
-import { withRetry } from "./retry";
-import { type Router, cost } from "./router";
-import { jsonCall, withDefaults } from "./lenient";
+import { type Router, cost, MAX_CONTEXT_WINDOW } from "./router";
+import { withDefaults } from "./lenient";
+
+const REPLY_OUTPUT_TOKENS = 800;
 
 export interface ReplyExample {
   comment: string;
@@ -57,11 +61,11 @@ export const REPLY_SYSTEM = `你替一位小红书创作者回复粉丝评论。
 
 只输出一个 JSON 对象：{"action": "reply|skip|ask", "sensitive": null或原因, "text": 回复或null, "reason": "一句中文"}`;
 
-export function buildReplyPrompt(r: ReplyRequest): string {
+export function buildReplyPrompt(r: ReplyRequest, contextWindow = MAX_CONTEXT_WINDOW): string {
   const lines: string[] = [];
   lines.push(`创作者：${r.persona.name}（${r.account.handle}）`);
   if (r.persona.voice) lines.push(`性格语气：${r.persona.voice}`);
-  if (r.persona.bio?.trim()) lines.push(`人物背景（说话要符合这个人，但不要主动透露细节）：${r.persona.bio.trim().slice(0, 1500)}`);
+  if (r.persona.bio?.trim()) lines.push(`人物背景（说话要符合这个人，但不要主动透露细节）：${r.persona.bio.trim()}`);
   if (r.account.goal) lines.push(`账号目标：${r.account.goal}`);
   const rules = [...r.persona.rules, ...r.rules];
   if (rules.length) lines.push(`底线和规矩：\n${rules.map((x) => `- ${x}`).join("\n")}`);
@@ -79,7 +83,13 @@ export function buildReplyPrompt(r: ReplyRequest): string {
   lines.push(`<comment user="${r.comment.user.replace(/"/g, "'")}"${r.comment.note ? ` note="${r.comment.note.replace(/"/g, "'")}"` : ""}>`);
   lines.push(r.comment.text);
   lines.push(`</comment>`);
-  return lines.join("\n");
+  const prompt = lines.join("\n");
+  // 使用 pi 的估算口径，给生成留出空间。不能为了塞进窗口而丢掉账号规则或评论。
+  const input = estimateTextTokens(REPLY_SYSTEM) + estimateTextTokens(prompt);
+  if (input + REPLY_OUTPUT_TOKENS > contextWindow) {
+    throw new Error(`写回复的输入预计超过模型上下文窗口（${contextWindow} token），请精简人设或换用长上下文模型`);
+  }
+  return prompt;
 }
 
 /** Words a reply never carries: the page in 设置 → 边界 lists them from here (`boundaries.ts`). */
@@ -104,34 +114,57 @@ export function guard(a: ReplyAnswer, charterWords: string[] = []): ReplyAnswer 
   return a;
 }
 
-export function parseReply(text: string): ReplyAnswer {
-  const s = text.indexOf("{");
-  const e = text.lastIndexOf("}");
-  if (s < 0 || e <= s) throw new Error(`model did not return JSON: ${text.slice(0, 120)}`);
-  const raw = JSON.parse(text.slice(s, e + 1));
-  return Answer.parse(withDefaults({ sensitive: null, text: null, reason: "" }, raw));
+export function parseReply(text: string, truncated = false): ReplyAnswer {
+  let source = text.trim();
+  if (source.startsWith('"')) {
+    try {
+      const inner: unknown = JSON.parse(source);
+      if (typeof inner === "string") source = inner;
+    } catch {
+      // 不能把未闭合的外层字符串当作可信的回复。
+      truncated = true;
+    }
+  }
+  const start = source.indexOf("{");
+  const end = source.lastIndexOf("}");
+  if (!truncated && start >= 0 && end > start) {
+    try {
+      const raw = JSON.parse(source.slice(start, end + 1));
+      return Answer.parse(withDefaults({ sensitive: null, text: null, reason: "" }, raw));
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+    }
+  }
+
+  // 部分 JSON 只能用来说明为什么需要人工决定，绝不能恢复成可自动发送的回复。
+  const partial = start >= 0 ? parseStreamingJson<Partial<ReplyAnswer>>(source.slice(start)) : {};
+  const reason = "模型输出被截断，需要本人确认";
+  if (partial.action === "skip") return { action: "skip", sensitive: null, text: null, reason: "模型输出被截断" };
+  if (truncated || partial.action === "ask" || partial.action === "reply") {
+    const sensitive = partial.action === "ask" && typeof partial.sensitive === "string" ? partial.sensitive : reason;
+    return { action: "ask", sensitive, text: null, reason };
+  }
+  throw new Error("写回复的模型没有返回有效的 JSON");
 }
 
 export async function reply(router: Router, req: ReplyRequest) {
   if (!router.configured("reply")) throw new Error("回复用的模型还没配置（设置 → 用哪个模型 → 写回复）");
   const { model, route } = router.model("reply");
-  const jsonMode = route.json;
-  const res = await jsonCall(() => withRetry(() =>
-    generateText({
-      model,
-      system: REPLY_SYSTEM,
-      prompt: buildReplyPrompt(req),
-      ...(jsonMode === "none" ? {} : { output: Output.json() }),
-      temperature: 0.7,
-      maxRetries: 0,
-      maxOutputTokens: 400,
-    }),
-  ));
+  // 未知网关只设本地预算，不向接口声明模型能力；实际窗口由服务端决定。
+  const prompt = buildReplyPrompt(req, route.contextWindow);
+  const res = await streamJson({
+    model,
+    system: REPLY_SYSTEM,
+    prompt,
+    ...(route.json === "none" ? {} : { output: Output.json() }),
+    temperature: 0.7,
+    maxOutputTokens: REPLY_OUTPUT_TOKENS,
+  }, { allowTruncated: true });
   const usage = {
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,
     cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens,
   };
-  const answer = guard(parseReply(res.text), req.charterWords ?? []);
+  const answer = guard(parseReply(res.text, res.finishReason === "length"), req.charterWords ?? []);
   return { ...answer, costCny: cost(route.price, usage), model: route.model, usage };
 }

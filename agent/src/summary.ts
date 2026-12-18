@@ -2,10 +2,10 @@
  * What a 对话 topic was about: a rolling summary (the previous one + the new messages), and
  * anything it showed about the user worth remembering (Loop asks the user before using it).
  */
-import { generateText, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { z } from "zod";
-import { jsonCall, withDefaults } from "./lenient";
-import { withRetry } from "./retry";
+import { withDefaults } from "./lenient";
 import { type Cap, type Router, cost } from "./router";
 
 export interface SummaryRequest {
@@ -45,19 +45,14 @@ export async function summarize(router: Router, req: SummaryRequest) {
   const cap: Cap = (["summary", "chat", "reply"] as Cap[]).find((c) => router.configured(c)) ?? "summary";
   if (!router.configured(cap)) throw new Error("写摘要用的模型还没配置（设置 → 用哪个模型）");
   const { model, route } = router.model(cap);
-  const res = await jsonCall(() =>
-    withRetry(() =>
-      generateText({
-        model,
-        system: SUMMARY_SYSTEM,
-        prompt: buildSummaryPrompt(req),
-        ...(route.json === "none" ? {} : { output: Output.json() }),
-        temperature: 0.2,
-        maxRetries: 0,
-        maxOutputTokens: 1200,
-      }),
-    ),
-  );
+  const res = await streamJson({
+    model,
+    system: SUMMARY_SYSTEM,
+    prompt: buildSummaryPrompt(req),
+    ...(route.json === "none" ? {} : { output: Output.json() }),
+    temperature: 0.2,
+    maxOutputTokens: 1200,
+  });
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
   return { ...parseSummary(res.text), costCny: cost(route.price, usage), model: route.model, usage, cap };
 }

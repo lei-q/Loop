@@ -4,11 +4,11 @@
  * calls again. When the goal is reached the model returns `done` with a draft skill YAML
  * written from what actually worked. The draft is reviewed by a developer before use.
  */
-import { generateText, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { z } from "zod";
-import { withRetry } from "./retry";
 import { type Router, cost, requirePhoneModel } from "./router";
-import { jsonCall, withDefaults } from "./lenient";
+import { withDefaults } from "./lenient";
 
 export interface ExploreStepRequest {
   goal: string;
@@ -123,16 +123,15 @@ export async function exploreStep(router: Router, req: ExploreStepRequest) {
   const jsonMode = route.json;
   // Parse the text ourselves instead of failing hard on schema drift: models often omit
   // nullable fields. Missing fields are filled before validation.
-  const res = await jsonCall(() => withRetry(() => generateText({
+  const res = await streamJson({
     model,
     system: EXPLORE_SYSTEM,
     messages: [{ role: "user", content }],
     // json(): JSON mode without a strict schema; we validate (and fill defaults) ourselves.
     ...(jsonMode === "none" ? {} : { output: Output.json() }),
     temperature: 0,
-    maxRetries: 0,
     maxOutputTokens: 2500,
-  })));
+  });
   const usage = {
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,

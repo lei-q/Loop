@@ -38,7 +38,7 @@ export function piRoute(router: Router, cap: Cap, maxTokens = 4000): PiRoute {
     const baseUrl = (c.baseURL || "https://api.anthropic.com").replace(/\/+$/, "").replace(/\/v1$/, "");
     const model: Model<"anthropic-messages"> = {
       id: r.model, name: r.model, api: "anthropic-messages", provider: r.provider, baseUrl,
-      reasoning: false, input: ["text", "image"], cost: ZERO_COST, contextWindow: 200_000, maxTokens, headers,
+      reasoning: false, input: ["text", "image"], cost: ZERO_COST, contextWindow: r.contextWindow ?? 200_000, maxTokens, headers,
     };
     return { model: model as Model<Api>, api: (anthropic ??= anthropicMessagesApi()), apiKey, headers: auth, route: r };
   }
@@ -46,7 +46,7 @@ export function piRoute(router: Router, cap: Cap, maxTokens = 4000): PiRoute {
   const official = /(^|\.)api\.openai\.com$/.test(hostOf(c.baseURL));
   const model: Model<"openai-completions"> = {
     id: r.model, name: r.model, api: "openai-completions", provider: r.provider, baseUrl: c.baseURL.replace(/\/+$/, ""),
-    reasoning: false, input: ["text", "image"], cost: ZERO_COST, contextWindow: 128_000, maxTokens, headers,
+    reasoning: false, input: ["text", "image"], cost: ZERO_COST, contextWindow: r.contextWindow ?? 128_000, maxTokens, headers,
     // Gateways and Chinese providers in front of many models: the plain, widely accepted fields.
     compat: official ? undefined : { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, supportsStrictMode: false, maxTokensField: "max_tokens" },
   };

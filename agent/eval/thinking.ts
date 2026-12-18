@@ -1,9 +1,11 @@
 /**
  * What does each gateway do when asked to think? Sends one tiny request per (model, way of asking)
- * straight over HTTP — no pi, no AI SDK — and says whether it was accepted and whether thinking
+ * straight over HTTP — only SSE decoding uses the SDK — and says whether it was accepted and whether thinking
  * came back. Uses the providers in ~/.loop/settings.json:  cd agent && bun eval/thinking.ts
  * Costs a few fen. Extra models:  bun eval/thinking.ts loop:claude-opus-5-5:anthropic
  */
+import { parseJsonEventStream } from "ai";
+import { z } from "zod";
 import { Router } from "../src/router";
 
 const Q = "9.11 和 9.9 哪个大？只回答一个数。";
@@ -42,37 +44,58 @@ async function probe(t: (typeof targets)[number], p: Probe): Promise<string> {
   const base = (c.baseURL ?? "").replace(/\/+$/, "");
   let url: string;
   const headers: Record<string, string> = { "content-type": "application/json", ...(c.headers ?? {}) };
-  let body: Record<string, unknown>;
+  const body = { model: t.model, max_tokens: 3000, messages: [{ role: "user", content: Q }], ...p.body, stream: true };
   if (t.protocol === "anthropic") {
     url = `${base.replace(/\/v1$/, "")}/v1/messages`;
     if (c.auth === "bearer") headers.authorization = `Bearer ${c.apiKey}`;
     else headers["x-api-key"] = c.apiKey ?? "";
     headers["anthropic-version"] = "2023-06-01";
-    body = { model: t.model, max_tokens: 3000, messages: [{ role: "user", content: Q }], ...p.body };
   } else {
     url = `${base}/chat/completions`;
     headers.authorization = `Bearer ${c.apiKey}`;
-    body = { model: t.model, max_tokens: 3000, messages: [{ role: "user", content: Q }], ...p.body };
   }
   const t0 = Date.now();
   const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
-  const ms = Date.now() - t0;
-  const text = await res.text();
-  if (!res.ok) return `✗ ${res.status} ${text.replace(/\s+/g, " ").slice(0, 150)}`;
-  const j = JSON.parse(text);
-  if (t.protocol === "anthropic") {
-    const kinds = (j.content ?? []).map((b: any) => b.type);
-    const th = (j.content ?? []).filter((b: any) => b.type === "thinking").map((b: any) => b.thinking ?? "").join("");
-    const ans = (j.content ?? []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
-    return `✓ ${ms}ms blocks=[${kinds}] thinking=${th.length}字 ${JSON.stringify(th.slice(0, 40))} 答=${JSON.stringify(ans.slice(0, 20))} out=${j.usage?.output_tokens}`;
-  }
-  const m = j.choices?.[0]?.message ?? {};
-  const field = ["reasoning_content", "reasoning", "reasoning_text"].find((f) => typeof m[f] === "string" && m[f].length);
-  const th = field ? m[field] : "";
-  return `✓ ${ms}ms ${field ? `${field}=${th.length}字 ${JSON.stringify(th.slice(0, 40))}` : "无思考字段"} 答=${JSON.stringify(String(m.content ?? "").slice(0, 20))} out=${j.usage?.completion_tokens}${j.usage?.completion_tokens_details?.reasoning_tokens ? ` (其中思考 ${j.usage.completion_tokens_details.reasoning_tokens})` : ""}`;
+  if (!res.ok) return `✗ ${res.status} ${(await res.text()).replace(/\s+/g, " ").slice(0, 150)}`;
+  if (!res.body) throw new Error("没有收到模型响应流");
+  const report = await readProbe(res.body, t.protocol);
+  return `✓ ${Date.now() - t0}ms ${report}`;
 }
 
-for (const t of targets) {
+/** 探针需要观察各网关的原始字段，不能用 SDK 归一化后的模型结果。 */
+export async function readProbe(stream: ReadableStream<Uint8Array>, protocol: "anthropic" | "openai") {
+  const kinds: string[] = [];
+  let field = "", th = "", ans = "";
+  let out: number | undefined, reasoning: number | undefined;
+  let finished = false;
+  for await (const chunk of parseJsonEventStream({ stream, schema: z.record(z.string(), z.any()) })) {
+    if (!chunk.success) throw chunk.error;
+    const event = chunk.value;
+    if (event.error) throw new Error(event.error.message ?? "模型流报错");
+    if (protocol === "anthropic") {
+      if (event.type === "content_block_start") kinds.push(event.content_block.type);
+      const block = event.content_block ?? event.delta;
+      th += block?.thinking ?? "";
+      ans += block?.text ?? "";
+      out = event.usage?.output_tokens ?? out;
+      if (event.type === "message_stop") finished = true;
+    } else {
+      const choice = event.choices?.[0];
+      const delta = choice?.delta ?? {};
+      field ||= ["reasoning_content", "reasoning", "reasoning_text"].find(f => typeof delta[f] === "string" && delta[f]) ?? "";
+      if (field) th += delta[field] ?? "";
+      ans += delta.content ?? "";
+      out = event.usage?.completion_tokens ?? out;
+      reasoning = event.usage?.completion_tokens_details?.reasoning_tokens ?? reasoning;
+      if (choice?.finish_reason) finished = true;
+    }
+  }
+  if (!finished) throw new Error("模型流未正常结束");
+  const details = protocol === "anthropic" ? `blocks=[${kinds}] thinking` : field;
+  return `${details ? `${details}=${th.length}字 ${JSON.stringify(th.slice(0, 40))}` : "无思考字段"} 答=${JSON.stringify(ans.slice(0, 20))} out=${out ?? "未知"}${reasoning ? ` (其中思考 ${reasoning})` : ""}`;
+}
+
+if (import.meta.main) for (const t of targets) {
   console.log(`\n== ${t.provider} · ${t.model} · ${t.protocol}`);
   for (const p of t.protocol === "anthropic" ? anthropicProbes : openaiProbes) {
     try {

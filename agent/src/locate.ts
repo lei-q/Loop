@@ -3,11 +3,11 @@
  * Input is the compact UI tree text and optionally a screenshot. The model answers with a
  * node index from the tree (preferred) or pixel coordinates.
  */
-import { generateText, NoObjectGeneratedError, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { z } from "zod";
-import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { jsonText, withDefaults } from "./lenient";
+import { withDefaults } from "./lenient";
 
 export interface LocateRequest {
   intent: string;
@@ -132,27 +132,18 @@ export async function locate(router: Router, req: LocateRequest): Promise<Locate
   ];
   if (route.screenshots !== false && req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = route.json;
-  let res: any;
-  try {
-    res = await withRetry(() => generateText({
+  const res = await streamJson({
     model,
     system: SYSTEM,
     messages: [{ role: "user", content }],
-    // "none": don't send response_format at all; we parse the text ourselves.
     ...(jsonMode === "none" ? {} : { output: Output.object({ schema: Answer }) }),
     temperature: 0,
-    maxRetries: 0,
-  }));
-  } catch (e) {
-    // The SDK checks the answer against the schema and throws on e.g. `"reason": null`: read it leniently instead.
-    if (!(NoObjectGeneratedError.isInstance(e) && e.text)) throw e;
-    res = { text: e.text, output: parseAnswer(e.text), usage: e.usage ?? {} };
-  }
+  });
   const usage = {
     inputTokens: res.usage?.inputTokens,
     outputTokens: res.usage?.outputTokens,
     cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens,
   };
-  const answer = parseAnswer(jsonMode === "none" ? res.text : jsonText(res));
+  const answer = parseAnswer(res.text);
   return { ...sanitize(answer, req, treeIndices(req.tree)), costCny: cost(route.price, usage), model: route.model, usage };
 }

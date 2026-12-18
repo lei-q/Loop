@@ -3,12 +3,12 @@
  * say why, and what single action would get past it: close a popup, go back, wait, or nothing.
  * Same model as `locate` unless `triage` has its own route. Never decides to submit anything.
  */
-import { generateText, NoObjectGeneratedError, Output } from "ai";
+import { Output } from "ai";
+import { streamJson } from "./model-stream";
 import { z } from "zod";
 import { treeIndices } from "./locate";
-import { withRetry } from "./retry";
 import { type Router, cost } from "./router";
-import { jsonText, withDefaults } from "./lenient";
+import { withDefaults } from "./lenient";
 
 export interface TriageRequest {
   /** What the stuck step is trying to do (its intent). */
@@ -124,24 +124,14 @@ export async function triage(router: Router, req: TriageRequest): Promise<Triage
   const content: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [{ type: "text", text: buildPrompt(req) }];
   if (req.screenshotB64) content.push({ type: "image", image: req.screenshotB64, mediaType: req.screenshotMime ?? "image/png" });
   const jsonMode = route.json;
-  let res: any;
-  try {
-    res = await withRetry(() =>
-    generateText({
-      model,
-      system: SYSTEM,
-      messages: [{ role: "user", content }],
-      ...(jsonMode === "none" ? {} : { output: Output.object({ schema: Answer }) }),
-      temperature: 0,
-      maxRetries: 0,
-    }),
-  );
-  } catch (e) {
-    // The SDK checks the answer against the schema and throws on e.g. `"reason": null`: read it leniently instead.
-    if (!(NoObjectGeneratedError.isInstance(e) && e.text)) throw e;
-    res = { text: e.text, output: parseAnswer(e.text), usage: e.usage ?? {} };
-  }
+  const res = await streamJson({
+    model,
+    system: SYSTEM,
+    messages: [{ role: "user", content }],
+    ...(jsonMode === "none" ? {} : { output: Output.object({ schema: Answer }) }),
+    temperature: 0,
+  });
   const usage = { inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, cachedTokens: res.usage?.inputTokenDetails?.cacheReadTokens };
-  const answer = parseAnswer(jsonMode === "none" ? res.text : jsonText(res));
+  const answer = parseAnswer(res.text);
   return { ...sanitize(answer, req, treeIndices(req.tree)), costCny: cost(route.price, usage), model: route.model, usage };
 }

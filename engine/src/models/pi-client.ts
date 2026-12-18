@@ -1,4 +1,4 @@
-import { complete, type Context, type Model } from "@mariozechner/pi-ai";
+import { stream, type Context, type Model } from "@mariozechner/pi-ai";
 import type { ClientResult, ModelClient, ModelRequest } from "./client.ts";
 import type { EndpointConfig, RoleConfig } from "./config.ts";
 import { redact } from "./router.ts";
@@ -39,12 +39,13 @@ export function piClient(endpoint: EndpointConfig, role: RoleConfig): ModelClien
           },
         ],
       };
-      const msg = await complete(model, context, {
+      // 各角色都发流式请求；规划和裁判只消费最终消息，不能在分片上执行动作。
+      const msg = await stream(model, context, {
         apiKey: endpoint.apiKey,
         headers: headers as Record<string, string>,
         signal,
         ...(req.maxTokens ? { maxTokens: req.maxTokens } : {}),
-      });
+      }).result();
       const text = msg.content
         .filter((b): b is { type: "text"; text: string } => b.type === "text")
         .map((b) => b.text)
