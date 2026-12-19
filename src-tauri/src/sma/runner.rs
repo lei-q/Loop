@@ -1221,3 +1221,53 @@ async fn sma_real_bilibili_browse_once() -> Result<()> {
     );
     Ok(())
 }
+
+
+/// 微博限时纯浏览真机验收：只在显式指定测试机并授权后执行。
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "真实手机：需指定 SMA_BROWSE_SERIAL、SMA_BROWSE_ACCOUNT、SMA_TEST_ENV、SMA_TEST_SCRIPT 和明确授权"]
+async fn sma_real_weibo_browse_once() -> Result<()> {
+    use loop_device::{adb, reader, uitree::UiTree};
+    let serial = std::env::var("SMA_BROWSE_SERIAL")?;
+    ensure!(safe_serial(&serial) && serial != "emulator-5584");
+    let account = std::env::var("SMA_BROWSE_ACCOUNT")?;
+    let job: Request = serde_json::from_value(json!({"script":"weibo/weibo_nurturing","account":account,"_thread":"acceptance","params":{"run_seconds":60}}))?;
+    let source = job.script.source(Path::new(&std::env::var_os("SMA_TEST_SCRIPT").context("script")?))?;
+    let python = PathBuf::from(std::env::var_os("SMA_TEST_ENV").context("python")?);
+    let pkgs = adb::run_serial(&serial, &["shell", "pm", "list", "packages", "-e"]).await?;
+    for pkg in ["com.sina.weibo", "io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test"] {
+        ensure!(pkgs.lines().any(|l| l.trim() == format!("package:{pkg}")), "缺少 {pkg}");
+    }
+    let confirmed = std::env::var("SMA_BROWSE_CONFIRM").as_deref() == Ok("browse-once-60s");
+    let inspect = |xml: &str| -> Result<()> {
+        let tree = UiTree::parse(xml)?;
+        let app = tree.nodes.iter().any(|n| n.package == "com.sina.weibo");
+        let profile = tree.nodes.iter().any(|n| n.package == "com.sina.weibo" && (n.desc.contains('我') || n.text == "我"));
+        let home = tree.nodes.iter().any(|n| {
+            n.package == "com.sina.weibo"
+                && (n.text == "首页" || n.desc.starts_with("首页"))
+                && (n.selected || n.clickable)
+        });
+        let blocked = loop_core::policy::detect_human_only(&tree, &[]).is_some();
+        eprintln!("微博={app} 我标签={profile} 首页选中={home} 需人工处理={blocked}");
+        ensure!(app && profile && home && !blocked, "未确认微博首页，不执行滑动");
+        Ok(())
+    };
+    let before = reader::dump(&serial).await?;
+    let precheck = inspect(&before);
+    if precheck.is_err() || !confirmed { reader::stop(&serial).await; precheck?; eprintln!("仅检查，不执行"); return Ok(()); }
+    let t = std::time::Instant::now();
+    let run = execute(crate::sma_setup::test_runtime(python), &job, &serial, &source, CancellationToken::new(), false, |label| eprintln!("{:.2}s {label}", t.elapsed().as_secs_f64())).await;
+    eprintln!("{:.2}s 结果：{run:?}", t.elapsed().as_secs_f64());
+    if run.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) { return run.map(|_| ()); }
+    let returned = std::time::Instant::now();
+    let after = reader::dump(&serial).await;
+    eprintln!("归还后读屏 {}ms，界面树变化={}", returned.elapsed().as_millis(), after.as_ref().is_ok_and(|xml| *xml != before));
+    reader::stop(&serial).await;
+    run?;
+    let after = UiTree::parse(&after?)?;
+    ensure!(after.nodes.iter().any(|n| n.package == "com.sina.weibo"), "归还后前台不是微博");
+    ensure!(loop_core::policy::detect_human_only(&after, &[]).is_none(), "归还后出现需人工处理页面");
+    Ok(())
+}

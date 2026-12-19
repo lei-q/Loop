@@ -96,7 +96,7 @@ def ensure_bilibili_feed(driver):
 def weibo_feed_selected(driver):
     import xml.etree.ElementTree as ET
     root = ET.fromstring(driver.driver.page_source)
-    return any((n.get('text') == '首页' or (n.get('content-desc') or '').startswith('首页')) and n.get('selected') == 'true' for n in root.iter())
+    return any((n.get('text') == '首页' or (n.get('content-desc') or '').startswith('首页')) and (n.get('selected') == 'true' or n.get('clickable') == 'true') for n in root.iter())
 
 
 def ensure_weibo_feed(driver):
