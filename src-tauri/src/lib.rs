@@ -4,6 +4,7 @@ mod adb_setup;
 mod bus;
 mod codex_setup;
 mod commands;
+mod computer_task_cmds;
 mod diagnose;
 mod dispatch;
 mod engine;
@@ -141,11 +142,18 @@ pub fn run() {
             {
                 use tauri::Emitter;
                 let handle = app.handle().clone();
+                let wake_engine = engine.clone();
                 let mut rx = engine.bus.subscribe();
                 tauri::async_runtime::spawn(async move {
                     loop {
                         match rx.recv().await {
                             Ok(ev) => {
+                                if ev.name == "computer-task-finished" {
+                                    if let Some(id) = ev.payload["id"].as_str() {
+                                        let e = wake_engine.clone();
+                                        tauri::async_runtime::spawn(crate::wake_run::computer_over(e, id.to_owned()));
+                                    }
+                                }
                                 let _ = handle.emit(&format!("loop://{}", ev.name), &ev.payload);
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -247,6 +255,8 @@ pub fn run() {
             phone_task_cmds::loop_errand_continue,
             phone_task_cmds::loop_errand_stop,
             phone_task_cmds::loop_errand_save_skill,
+            computer_task_cmds::loop_computer_tasks,
+            computer_task_cmds::loop_computer_task_stop,
             loop_cmds::loop_today,
             loop_cmds::loop_phones,
             loop_cmds::loop_accounts,

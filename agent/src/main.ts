@@ -7,7 +7,7 @@ import { caption, type CaptionRequest } from "./caption";
 import { chat, type ChatRequest } from "./chat";
 import { dream, type DreamRequest } from "./dream";
 import { summarize, type SummaryRequest } from "./summary";
-import { takeHostReply } from "./host";
+import { takeHostReply, notifyHost } from "./host";
 import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest, errandVerify, type ErrandVerifyRequest, errandProgress, type ErrandProgressRequest, errandLessons, type ErrandLessonsRequest, errandPlaybook, type ErrandPlaybookRequest } from "./errand";
 import { exploreStep, type ExploreStepRequest } from "./explore";
 import { locate, type LocateRequest } from "./locate";
@@ -15,6 +15,7 @@ import { reply, type ReplyRequest } from "./reply";
 import { boundaries } from "./boundaries";
 import { triage, type TriageRequest } from "./triage";
 import { probeCodex } from "./codex/app-server";
+import { runComputerTask, stopComputerTask, steerComputerTask } from "./codex/task";
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
@@ -74,6 +75,9 @@ export function handlers(router: Router): Record<string, Handler> {
       return thinkingCaps(router.route(cap));
     },
     codex_probe: async (p: { executable: string; env?: Record<string, string> }) => probeCodex(p.executable, p.env ?? {}),
+    computer_task_start: async (p: any) => { void runComputerTask(p, (e) => notifyHost("computer_task_event", e)); return { accepted: true }; },
+    computer_task_stop: async (p: { taskId: string }) => ({ stopped: stopComputerTask(p.taskId) }),
+    computer_task_steer: async (p: { taskId: string; text: string }) => ({ steered: steerComputerTask(p.taskId, p.text) }),
   };
 }
 

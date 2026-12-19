@@ -2,13 +2,14 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ago, AiSkill, ChatAction, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, PhoneTask, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
+import { ago, AiSkill, ChatAction, ComputerTask, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, PhoneTask, fans, hhmm, loop, Mem, Mention, MessageMeta, MessageView, onComputerTask, onErrand, PlanStep, schedText, signed, skillTitle, STATUS, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
 import { Markdown } from "../ui/Markdown";
 import { Sheet } from "../ui/Sheet";
 import { Dropdown } from "../ui/Dropdown";
 import { WaitBack } from "../ui/WaitBack";
+import { ComputerTaskCard } from "../ui/ComputerTaskCard";
 import { MEM_KIND, MemorySheet } from "../ui/MemorySheet";
 import { ask, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
 
@@ -37,14 +38,18 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
   useEffect(() => { loadThreads(); }, [tick]);
   // 交代的事 in this thread: their progress shows on the task cards, live.
   const [errands, setErrands] = useState<PhoneTask[]>([]);
+  const [computerTasks, setComputerTasks] = useState<ComputerTask[]>([]);
   useEffect(() => {
     if (!sel || sel === TODAY) { setErrands([]); return; }
     loop.errands(sel).then(setErrands).catch(() => setErrands([]));
-    return onErrand((x) => {
+    loop.computerTasks(sel).then(setComputerTasks).catch(() => setComputerTasks([]));
+    const offComputer = onComputerTask((x) => { if (x.threadId === sel) setComputerTasks((xs) => xs.some((y) => y.id === x.id) ? xs.map((y) => y.id === x.id ? x : y) : [...xs, x]); });
+    const offErrand = onErrand((x) => {
       if (x.threadId !== sel) return;
       setErrands((xs) => (xs.some((y) => y.id === x.id) ? xs.map((y) => (y.id === x.id ? x : y)) : [...xs, x]));
       reload(sel);
     });
+    return () => { offErrand(); offComputer(); };
   }, [sel, tick]);
   // The 工作单 of this thread: read again when its tasks move and when the thread reloads (a turn ended).
   const [plan, setPlan] = useState<PlanStep[]>([]);
@@ -146,6 +151,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           <div className="m">和 Loop · {sel === TODAY ? "每天早上的简报，说一句话就能交代事情" : cur ? `开始于 ${ago(cur.createdAt)}` : "说清楚想要的结果"}</div>
         </div>
         {plan.length > 0 && <PlanBar plan={plan} />}
+        {computerTasks.map((t) => <ComputerTaskCard key={t.id} task={t} onChange={() => loop.computerTasks(sel).then(setComputerTasks).catch(() => {})} />)}
         <div className="msgs" ref={box}>
           {sel === TODAY && waiting.length === 0 && <TodayBrief ctx={ctx} data={data} />}
           {msgs.map((m) => (

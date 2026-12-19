@@ -82,19 +82,16 @@ export interface ChatAction {
 /** One step of a topic's 工作单 (what a bigger job was broken into); `status`: todo | doing | done | failed | skipped. */
 export interface PlanStep { seq: number; text: string; status: "todo" | "doing" | "done" | "failed" | "skipped"; note: string; errandId: string | null }
 
-/** 交代一件事 being done on a phone (loop-core phone_task/mod.rs). */
+/** P1 desktop task executed by local Codex. */
+export interface ComputerTask { id: string; threadId: string; messageId: string; goal: string; workdir: string; status: "queued" | "running" | "waiting" | "done" | "failed" | "stopped"; codexThreadId: string | null; model: string | null; sandbox: string; network: boolean; steps: string[]; result: string | null; error: string | null; costCny: number; createdAt: number; startedAt: number | null; endedAt: number | null }
+
 export interface PhoneTask {
   id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null; allow: string[];
   status: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped";
   steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string } | null;
   result: string | null; error: string | null; runId: string | null; costCny: number;
   skillId: string | null; skillTitle: string | null; createdAt: number; endedAt: number | null;
-  /** The skill is being written right now (the card keeps saying so after you come back). */
-  saving: boolean;
-  /** The skill it was saved as has been deleted since (the card still says it was saved). */
-  skillRemoved: boolean;
-  /** `explore`: a read-only task that maps the way and writes it down as a playbook (no 存成流程: its result is the playbook). */
-  mode: "do" | "explore";
+  saving: boolean; skillRemoved: boolean; mode: "do" | "explore" | "sma";
 }
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
@@ -326,6 +323,8 @@ export const loop = {
   importScan: () => invoke<ClaudeScan>("loop_import_scan"),
   importCommit: (picks: { kind: ImportKind; id: string }[]) => invoke<{ done: string[]; failed: { kind: string; id: string; error: string }[] }>("loop_import_commit", { picks }),
   errands: (threadId: string) => invoke<PhoneTask[]>("loop_errands", { threadId }),
+  computerTasks: (threadId: string) => invoke<ComputerTask[]>("loop_computer_tasks", { threadId }),
+  computerTaskStop: (id: string) => invoke("loop_computer_task_stop", { id }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
@@ -604,7 +603,11 @@ export function onChatDone(fn: (e: { key: string; threadId: string }) => void): 
 
 export function onErrand(fn: (e: PhoneTask) => void): () => void {
   const un = listen<PhoneTask>("loop://errand", (ev) => fn(ev.payload));
-  return () => { un.then((u) => u()); };
+  return () => { un.then((u) => u()).catch(() => {}); };
+}
+export function onComputerTask(fn: (e: ComputerTask) => void): () => void {
+  const un = listen<ComputerTask>("loop://computer-task", (ev) => fn(ev.payload));
+  return () => { un.then((u) => u()).catch(() => {}); };
 }
 
 /** Re-run `fn` whenever the engine reports a change (and every `ms` as a fallback). */

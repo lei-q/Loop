@@ -6,6 +6,7 @@ pub mod assistant;
 pub mod billing;
 pub mod boundaries;
 pub mod catalog;
+pub mod computer_task;
 pub mod charter;
 pub mod chat;
 pub mod devices;

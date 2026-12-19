@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 
 export type RpcMessage = { id?: number; method?: string; params?: unknown; result?: any; error?: { message?: string } };
 export type AppServerInfo = { threadId: string | null; serverVersion?: string };
+export type AppServerRequest = { id: number; method: string; params: any };
 export type CodexProviderConfig = {
   id: string;
   model: string;
@@ -40,7 +41,7 @@ export class CodexAppServer {
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private lines: ReturnType<typeof createInterface> | null = null;
 
-  constructor(private readonly executable: string, private readonly env: Record<string, string> = {}) {}
+  constructor(private readonly executable: string, private readonly env: Record<string, string> = {}, private readonly onRequest?: (request: AppServerRequest) => Promise<unknown>, private readonly onNotification?: (message: RpcMessage) => void) {}
 
   async start(timeoutMs = 15_000): Promise<AppServerInfo> {
     if (this.child) throw new Error("Codex app-server 已经启动");
@@ -79,6 +80,17 @@ export class CodexAppServer {
     this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
   }
 
+  async startThread(params: Record<string, unknown>): Promise<string> {
+    const r = await this.request("thread/start", params);
+    return r?.thread?.id ?? r?.id ?? "";
+  }
+  async startTurn(threadId: string, input: string): Promise<string> {
+    const r = await this.request("turn/start", { threadId, input: [{ type: "text", text: input }] });
+    return r?.turn?.id ?? r?.id ?? "";
+  }
+  interrupt(threadId: string, turnId: string): void { this.notify("turn/interrupt", { threadId, turnId }); }
+  steer(threadId: string, text: string): void { this.notify("turn/steer", { threadId, input: [{ type: "text", text }] }); }
+
   async stop(): Promise<void> {
     if (!this.child) return;
     this.close(new Error("Codex app-server 已关闭"));
@@ -91,7 +103,12 @@ export class CodexAppServer {
   private receive(line: string): void {
     let msg: RpcMessage;
     try { msg = JSON.parse(line); } catch { return; }
-    if (typeof msg.id !== "number") return;
+    if (typeof msg.id !== "number") { this.onNotification?.(msg); return; }
+    if (msg.method) {
+      if (!this.onRequest) return;
+      this.onRequest({ id: msg.id, method: msg.method, params: msg.params ?? {} }).then((result) => this.reply(msg.id!, result)).catch((error) => this.replyError(msg.id!, error));
+      return;
+    }
     const p = this.pending.get(msg.id);
     if (!p) return;
     this.pending.delete(msg.id);
@@ -99,6 +116,9 @@ export class CodexAppServer {
     if (msg.error) p.reject(new Error(msg.error.message ?? "Codex app-server 请求失败"));
     else p.resolve(msg.result);
   }
+
+  private reply(id: number, result: unknown): void { this.child?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n"); }
+  private replyError(id: number, error: unknown): void { this.child?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } }) + "\n"); }
 
   private close(error: Error): void {
     for (const [id, p] of this.pending) {

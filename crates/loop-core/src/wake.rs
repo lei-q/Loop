@@ -184,6 +184,7 @@ impl Turns {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ended {
     PhoneTask(String),
+    ComputerTask(String),
     Run(String),
 }
 
