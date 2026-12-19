@@ -272,6 +272,7 @@ pub struct Engine {
     pub holders: crate::takeover::Holders,
     /// Questions waiting for the user (a tool wants to write or run something), by id.
     pub approvals: Approvals,
+    pub computer_questions: Approvals,
     /// Phones watching a phone's screen, one live view each (`live.rs`).
     pub rtc: Arc<loop_rtc::RtcHost>,
     /// Phone tasks the 对话 registered in a turn and that start when its reply is stored (`phone_tools.rs`).
@@ -372,6 +373,7 @@ impl Engine {
             chats: Arc::default(),
             holders: Default::default(),
             approvals: Arc::default(),
+            computer_questions: Arc::default(),
             rtc: loop_rtc::RtcHost::new(crate::live::ice_config()),
             pending_errands: Arc::default(),
             thread_files: Arc::default(),
@@ -660,6 +662,7 @@ impl Engine {
         // The phone tools of the 对话 need the phones (the orchestrator), not only the store.
         let phone_host = self.phone_host();
         let computer_agent = self.agent.clone();
+        let computer_questions = self.computer_questions.clone();
         let computer_store = self.store.clone();
         let computer_settings = self.paths.settings.clone();
         let computer_bus = self.bus.clone();
@@ -675,6 +678,7 @@ impl Engine {
                 );
                 let phone_host = phone_host.clone();
                 let computer_agent = computer_agent.clone();
+                let computer_questions = computer_questions.clone();
                 let computer_store = computer_store.clone();
                 let computer_settings = computer_settings.clone();
                 let computer_bus = computer_bus.clone();
@@ -688,6 +692,45 @@ impl Engine {
                         chats.apply(&mut params);
                         bus.emit("chat-delta", params);
                         return Ok(serde_json::Value::Null);
+                    }
+                    if method == "computer_question" {
+                        let id = loop_core::runlog::new_id("cq");
+                        let raw = &params["params"];
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        computer_questions.lock().unwrap().insert(id.clone(), tx);
+                        let card = serde_json::json!({
+                            "id": id, "kind": "computer-question", "server": "Codex",
+                            "tool": "user_input", "level": "write", "args": "",
+                            "questions": raw["questions"], "threadId": raw["threadId"],
+                        });
+                        if !bus.emit("approval", &card) {
+                            computer_questions.lock().unwrap().remove(&id);
+                            return Ok(serde_json::json!({"response":{"answers":{}}}));
+                        }
+                        let answer = tokio::time::timeout(APPROVAL_WAIT, rx).await;
+                        computer_questions.lock().unwrap().remove(&id);
+                        let answer = answer.ok().and_then(|x| x.ok()).unwrap_or_default();
+                        let qid = raw["questions"][0]["id"].as_str().unwrap_or("question");
+                        let _ = bus.emit("approval", serde_json::json!({"id":id,"closed":true}));
+                        return Ok(serde_json::json!({
+                            "response": {"answers": {qid: {"answers": [answer]}}}
+                        }));
+                    }
+                    if method == "computer_approval" {
+                        let mut card = params;
+                        let raw = card["params"].clone();
+                        card["kind"] = serde_json::json!("computer");
+                        card["server"] = serde_json::json!("Codex");
+                        card["tool"] = serde_json::json!("computer");
+                        card["level"] = serde_json::json!("exec");
+                        card["args"] = serde_json::json!(
+                            serde_json::to_string_pretty(&raw).unwrap_or_default()
+                        );
+                        card["threadId"] = raw
+                            .get("threadId")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                        return ask_user(&bus, &approvals, &settings, card).await;
                     }
                     if method == "approve" {
                         return ask_user(&bus, &approvals, &settings, params).await;
@@ -787,7 +830,7 @@ async fn ask_user(
         _ => return deny(),
     };
     // Only a tool can be allowed for good or for a topic; installing something is asked every time.
-    let is_tool = card_kind == "tool" && !tainted;
+    let is_tool = matches!(card_kind.as_str(), "tool" | "computer") && !tainted;
     let decision = if is_tool {
         decision
     } else {

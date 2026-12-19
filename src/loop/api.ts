@@ -83,6 +83,9 @@ export interface ChatAction {
 /** One step of a topic's 工作单 (what a bigger job was broken into); `status`: todo | doing | done | failed | skipped. */
 export interface PlanStep { seq: number; text: string; status: "todo" | "doing" | "done" | "failed" | "skipped"; note: string; errandId: string | null }
 
+/** P1 desktop task executed by local Codex. */
+export interface ComputerTask { id: string; threadId: string; messageId: string; goal: string; workdir: string; status: "queued" | "running" | "waiting" | "done" | "failed" | "stopped"; codexThreadId: string | null; model: string | null; sandbox: string; network: boolean; steps: string[]; result: string | null; error: string | null; costCny: number; createdAt: number; startedAt: number | null; endedAt: number | null }
+
 /** 交代一件事 being done on a phone (loop-core phone_task/mod.rs). */
 export interface PhoneTask {
   id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null; allow: string[];
@@ -161,7 +164,7 @@ export type Protocol = "openai" | "anthropic";
 export type JsonMode = "object" | "schema" | "none";
 export interface RouteCfg { provider: string; model: string; protocol: Protocol; json: JsonMode; price: Price }
 export interface ProviderInput { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }
-export interface CapView { id: "chat" | "phone" | "reply" | "caption" | "locate"; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
+export interface CapView { id: "chat" | "phone" | "computer" | "reply" | "caption" | "locate"; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
 export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string; /** Loop 官方: the account whose key this is (not editable). */ managedBy?: string | null }
 export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
 export interface SettingsView {
@@ -217,6 +220,7 @@ export interface SmaEnvState {
   ready: boolean;
   installDir: string;
 }
+export interface CodexState { phase: "missing" | "downloading" | "extracting" | "verifying" | "ready" | "error"; path: string | null; version: string | null; downloaded: number | null; total: number | null; error: string | null; installDir: string; packageUrl: string; os: "darwin" | "windows" | "linux"; arch: "arm64" | "x64" }
 export interface AdbState {
   phase: "idle" | "checking" | "found" | "missing" | "downloading" | "extracting" | "verifying" | "error";
   path: string | null; version: string | null; source: "loop" | "custom" | "system" | null;
@@ -269,6 +273,10 @@ export const loop = {
   smaEnvCancel: () => desktopSetting<void>("loop_sma_env_cancel"),
   smaEnvUse: (key: SmaPick) => desktopSetting<void>("loop_sma_env_use", { key }),
   adbState: () => invoke<AdbState>("loop_adb_state"),
+  codexStatus: () => desktopSetting<CodexState>("loop_codex_status"),
+  codexProbe: () => desktopSetting<CodexState>("loop_codex_probe"),
+  codexInstall: () => desktopSetting<void>("loop_codex_install"),
+  codexCancel: () => desktopSetting<void>("loop_codex_cancel"),
   adbCheck: () => invoke<AdbState>("loop_adb_check"),
   adbInstall: () => invoke("loop_adb_install"),
   adbCancel: () => invoke("loop_adb_cancel"),
@@ -347,6 +355,9 @@ export const loop = {
   importScan: () => invoke<ClaudeScan>("loop_import_scan"),
   importCommit: (picks: { kind: ImportKind; id: string }[]) => invoke<{ done: string[]; failed: { kind: string; id: string; error: string }[] }>("loop_import_commit", { picks }),
   errands: (threadId: string) => invoke<PhoneTask[]>("loop_errands", { threadId }),
+  computerTasks: (threadId: string) => invoke<ComputerTask[]>("loop_computer_tasks", { threadId }),
+  computerTaskStop: (id: string) => invoke("loop_computer_task_stop", { id }),
+  computerQuestionAnswer: (id: string, text: string) => invoke("loop_computer_question_answer", { id, text }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
@@ -565,7 +576,7 @@ export interface McpList { servers: McpServerView[]; always: { server: string; t
 export interface McpTool { name: string; title: string; description: string; level: RiskLevel; serverLevel: RiskLevel }
 export type McpTest = { ok: true; tools: McpTool[] } | { ok: false; error: string };
 /** A tool wants to write or run something: the user answers (`closed`: the question is over). */
-export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean }
+export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean; questions?: { id: string; header: string; question: string; isOther?: boolean; isSecret?: boolean; options?: { label: string; description: string }[] | null }[] }
 export type ApprovalAnswer = "once" | "thread" | "always" | "deny";
 export interface AuditRow {
   ts: number; thread: string; scope: "chat" | "errand"; source: string; tool: string; level: RiskLevel | string;
@@ -626,6 +637,11 @@ export function onChatDone(fn: (e: { key: string; threadId: string }) => void): 
 export function onErrand(fn: (e: PhoneTask) => void): () => void {
   const un = listen<PhoneTask>("loop://errand", (ev) => fn(ev.payload));
   return () => { un.then((u) => u()); };
+}
+
+export function onComputerTask(fn: (e: ComputerTask) => void): () => void {
+  const un = listen<ComputerTask>("loop://computer-task", (ev) => fn(ev.payload));
+  return () => { un.then((u) => u()).catch(() => {}); };
 }
 
 /** Re-run `fn` whenever the engine reports a change (and every `ms` as a fallback). */
