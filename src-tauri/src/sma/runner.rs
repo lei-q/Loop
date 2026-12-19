@@ -613,6 +613,20 @@ mod tests {
         serde_json::from_value(json!({"script":"xhs/base/xhs_ces_nurturing","params":{"run_seconds":10},"account":"sample","_thread":"test"})).unwrap()
     }
     #[test]
+    fn all_browse_scripts_have_a_script_spec() {
+        let scripts = [
+            Script::Browse,
+            Script::DouyinBrowse,
+            Script::KuaishouBrowse,
+            Script::BilibiliBrowse,
+            Script::WeiboBrowse,
+        ];
+        assert!(scripts.iter().all(|script| script.is_browse()
+            && !script.app().is_empty()
+            && !script.platform().is_empty()));
+    }
+
+    #[test]
     fn session_must_belong_to_this_run() {
         let session = json!({"id":"sid-1","capabilities":{"udid":"phone-a"}});
         assert!(owns(&session, Some("sid-1"), "phone-a"));

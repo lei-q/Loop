@@ -235,6 +235,13 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 - 网关首版为最小安全协议：请求走 OpenAI-compatible `chat/completions`，响应只映射为 SMA HealingOutput 的 `WAIT` 或 `ABORT`；AI 不能通过该通道生成点击、返回键或坐标。
 - 回归：宿主 SMA 25 通过、agent 288 通过、TypeScript 检查通过；未执行真机动作。
 
+### P3 进展：六脚本统一 ScriptSpec
+
+- 统一浏览执行规格已落地到 bridge 的 `browse_spec()` / `browse_flow()` / `ensure_browse_entry()`：平台包名、脚本类、参数归零策略、是否禁 tap、是否禁内容卡点击、首页检查器由规格声明决定。
+- 现有 5 个浏览脚本（小红书、抖音、快手、B 站、微博）共用同一套 Python 执行生命周期；抖音评论仍保留独立的评论契约，因为它是提交动作，不属于浏览 ScriptSpec。
+- `Script`/路由/白名单/bundle/结果校验/UI 映射已覆盖 6 个脚本；新增 `all_browse_scripts_have_a_script_spec` 测试防止以后增加脚本却漏掉规格。
+- 本次只抽取执行逻辑，没有改变现有脚本业务函数或真机行为；微博仍未真机验收。
+
 ## 11. 待定
 
 - 无 JDK 的机器能否运行本次以外的场景仍待验证；未设置 `JAVA_HOME` 不等于没有 JDK。

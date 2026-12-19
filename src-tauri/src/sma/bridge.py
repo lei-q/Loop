@@ -119,6 +119,45 @@ def ensure_douyin_feed(driver):
         raise RuntimeError('not on douyin feed')
 
 
+def browse_spec(script):
+    """所有限时浏览脚本的差异声明；执行流程本身保持统一。"""
+    from sma_autoui.platform import Platform
+    specs = {
+        'xhs/base/xhs_ces_nurturing': (Platform.XHS, 'XHSNurturing', 'xhs', False, False),
+        'douyin/douyin_nurturing': (Platform.DOUYIN, 'DouyinNurturing', 'douyin', True, False),
+        'ks/ks_nurturing': (Platform.KS_LITE, 'KuaishouNurturing', 'kuaishou', False, False),
+        'bilibili/bili_nurturing': (Platform.BILIBILI, 'BilibiliNurturing', 'bilibili', True, True),
+        'weibo/weibo_nurturing': (Platform.WEIBO, 'WeiboNurturing', 'weibo', True, True),
+    }
+    try:
+        return specs[script]
+    except KeyError:
+        raise RuntimeError('script is not a browse ScriptSpec')
+
+
+def browse_flow(mod, driver, params, spec):
+    platform, class_name, _, disable_tap, block_cards = spec
+    cls = getattr(mod, class_name)
+    overrides = dict(search_keywords='', like_action_prob=0, follow_action_prob=0,
+                     collect_action_prob=0, search_action_prob=0)
+    if class_name == 'XHSNurturing':
+        overrides.update(only_follow_page=0, enable_ai_agent=0, collect_hot_post=0)
+    flow = cls(driver=driver, **params, **overrides)
+    if block_cards:
+        if hasattr(flow, '_watch_random_video'):
+            flow._watch_random_video = lambda *args, **kwargs: None
+        if hasattr(flow, 'try_click_card'):
+            flow.try_click_card = lambda *args, **kwargs: False
+    return flow
+
+
+def ensure_browse_entry(driver, spec):
+    _, _, entry, _, _ = spec
+    checks = {'xhs': ensure_xhs_home, 'douyin': ensure_douyin_feed, 'kuaishou': ensure_kuaishou_feed,
+              'bilibili': ensure_bilibili_feed, 'weibo': ensure_weibo_feed}
+    checks[entry](driver)
+
+
 def execute(job):
     sys.addaudithook(local_only)
     from sma_autoui.config import Config
@@ -131,11 +170,9 @@ def execute(job):
         raise RuntimeError('local required')
     mod = load_script(job)
     comment = job['script'] == 'douyin/douyin_comment'
-    douyin_browse = job['script'] == 'douyin/douyin_nurturing'
-    kuaishou_browse = job['script'] == 'ks/ks_nurturing'
-    bilibili_browse = job['script'] == 'bilibili/bili_nurturing'
-    weibo_browse = job['script'] == 'weibo/weibo_nurturing'
-    platform = (Platform.DOUYIN if comment or douyin_browse else Platform.KS_LITE if kuaishou_browse else Platform.BILIBILI if bilibili_browse else Platform.WEIBO if weibo_browse else Platform.XHS)
+    browse = not comment
+    spec = browse_spec(job['script']) if browse else None
+    platform = Platform.DOUYIN if comment else spec[0]
     serial = job['serial']
     caps = dict(platformName='Android', automationName='UiAutomator2', udid=serial,
                 deviceName=serial, systemPort=job['systemPort'], adbPort=5037,
@@ -156,45 +193,17 @@ def execute(job):
             return True
         driver.browser.open_url_in_app = checked_open
     else:
-        if douyin_browse:
-            # 概率全部归零：不搜索、不点赞、不关注（该脚本的「collect」概率实际驱动关注）。
-            flow = mod.DouyinNurturing(driver=driver, **params, search_keywords='', like_action_prob=0,
-                                       collect_action_prob=0, search_action_prob=0)
-        elif kuaishou_browse:
-            # 快手纯浏览同样关掉搜索、点赞、关注。
-            flow = mod.KuaishouNurturing(driver=driver, **params, search_keywords='', like_action_prob=0,
-                                       follow_action_prob=0, search_action_prob=0)
-        elif bilibili_browse:
-            # B 站脚本默认会点进卡片；纯浏览模式禁用卡片点击，只保留推荐流上滑。
-            flow = mod.BilibiliNurturing(driver=driver, **params, search_keywords='', like_action_prob=0,
-                                        follow_action_prob=0, search_action_prob=0)
-        elif weibo_browse:
-            # 微博纯浏览关闭搜索、点赞，禁用内容卡点击。
-            flow = mod.WeiboNurturing(driver=driver, **params, search_keywords='', like_action_prob=0,
-                                     follow_action_prob=0, search_action_prob=0)
-
-        if douyin_browse or kuaishou_browse or bilibili_browse or weibo_browse:
-            class Report:
-                def record(self, *args, **kwargs):
-                    pass
-            driver.report = Report()
-        else:
-            flow = xhs_flow(mod, driver, params)
-            driver.report = flow.report
+        flow = browse_flow(mod, driver, params, spec)
+        class Report:
+            def record(self, *args, **kwargs):
+                pass
+        driver.report = Report()
         # 纯浏览只允许定位登录标记和向上滑动，不能让定位自愈代为点击。
         driver._locator.healing = None
-
-        if douyin_browse or bilibili_browse or weibo_browse:
+        if spec[3]:
             def no_tap(*args, **kwargs):
                 raise RuntimeError('tap is not allowed in browse')
             driver.tap_by_adb = no_tap
-        if bilibili_browse:
-            def no_card_click(*args, **kwargs):
-                raise RuntimeError('card click is not allowed in browse')
-            driver._locator.healing = None
-            flow._watch_random_video = lambda *args, **kwargs: None
-        if weibo_browse:
-            flow.try_click_card = lambda *args, **kwargs: False
         swipe = driver.smart_swipe
         swipes = 0
 
@@ -213,16 +222,8 @@ def execute(job):
         Path('session').write_text(driver.driver.session_id, encoding='ascii')
         if driver.driver.current_package != platform.package:
             raise RuntimeError('unexpected foreground app')
-        if douyin_browse:
-            ensure_douyin_feed(driver)
-        elif kuaishou_browse:
-            ensure_kuaishou_feed(driver)
-        elif bilibili_browse:
-            ensure_bilibili_feed(driver)
-        elif weibo_browse:
-            ensure_weibo_feed(driver)
-        elif not comment:
-            ensure_xhs_home(driver)
+        if browse:
+            ensure_browse_entry(driver, spec)
         flow.run_flow()
         report = driver.key_result
         if not comment:

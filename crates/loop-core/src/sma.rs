@@ -250,6 +250,7 @@ mod tests {
             Script::DouyinBrowse,
             Script::KuaishouBrowse,
             Script::BilibiliBrowse,
+            Script::WeiboBrowse,
         ] {
             assert_eq!(s.route().id, s);
             assert_eq!(json!(s), s.id());
