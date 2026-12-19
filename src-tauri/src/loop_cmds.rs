@@ -769,7 +769,7 @@ pub fn assign_impl(
         if let Some(seconds)=loop_core::sma::queued(&skill_id,&effective) {
             seconds.map_err(e)?;
             if crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] != true {
-                return Err("此任务需要 SMA 纯浏览。请先在设置 → 环境与云机配置 SMA 并导入小红书脚本。".into());
+                return Err("此任务需要 SMA 纯浏览。Loop 会自动准备 SMA 环境，请稍后重试。".into());
             }
         }
     }
@@ -1338,8 +1338,8 @@ pub(crate) async fn run_turn(
     let mut failed = false;
     let route = req["sma"].clone();
     let chat = if route["ready"] == false {
-        Ok(json!({"text":format!("这件事由「{}」执行。请先在电脑上配置 SMA 环境并导入对应脚本，再重新交代。",route["title"].as_str().unwrap_or("SMA")),
-            "action":{"kind":"open","page":"sma","label":"配置 SMA 环境"},"steps":["匹配 SMA 流程"]}))
+        Ok(json!({"text":format!("这件事由「{}」执行。Loop 会自动准备 SMA 环境，请稍后重试。",route["title"].as_str().unwrap_or("SMA")),
+            "action":{"kind":"open","page":"sma","label":"查看环境"},"steps":["匹配 SMA 流程"]}))
     } else if route["intent"] == "browse" && route["runSeconds"].as_u64().is_some_and(|n|!(10..=1800).contains(&n)) {
         Ok(json!({"text":"小红书纯浏览每次支持 10 到 1800 秒，请指定范围内的时长。"}))
     } else if route["intent"] == "browse" && route["runSeconds"].is_null() && route["repeating"] == false {

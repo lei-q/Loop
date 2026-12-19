@@ -128,9 +128,10 @@ const installed = {
   driver: sampleTool("4.2.9", `${smaDir}/appium/node_modules/appium-uiautomator2-driver`),
 };
 let sma: SmaEnvState = {
-  phase: "done", revision: 1, stage: "check", error: null, installDir: smaDir,
-  scripts: [], bundleVersion: null, bundleSource: null, doctor: smaMode === "ready" ? false : null, ready: smaMode === "ready", canInstall: smaMode !== "ready" && smaMode !== "missing",
+  phase: smaMode === "ready" ? "done" : "", revision: 1, stage: "check", error: null, installDir: smaDir,
+  scripts: sharedSpecs.map(spec => spec.id), bundleVersion: "1.5.0", bundleSource: "bundle", doctor: smaMode === "ready" ? false : null, ready: smaMode === "ready", canInstall: smaMode !== "ready",
   tools: {
+    wheel: installed.wheel,
     adb: sampleTool("1.0.41", "/opt/homebrew/bin/adb"), java: sampleTool("17.0.12", "/Library/Java/JavaVirtualMachines/jdk-17/Contents/Home/bin/java"),
     ...(smaMode !== "missing" ? { python: sampleTool("3.12.12", "/opt/homebrew/bin/python3.12"), node: sampleTool("v24.12.0", "/usr/local/bin/node"), npm: sampleTool("11.12.0", "/usr/local/bin/npm") } : {}),
     ...(smaMode === "ready" ? installed : {}),
@@ -141,12 +142,17 @@ function emitSma(change: Partial<SmaEnvState>) {
   (window as any).__mockEmit?.("loop://sma-env", sma);
 }
 function mockSmaInstall() {
-  const stages = [...(sma.tools.wheel ? ["venv", "sma"] : []), "appium", "driver", "verify"];
+  clearTimeout(smaTimer);
+  const stages = [...(sma.tools.python ? [] : ["python", "node"]), "venv", "sma", "appium", "driver", "verify"];
   const next = () => {
     const stage = stages.shift();
     if (!stage) {
-      const ready = !!sma.tools.wheel && !!sma.tools.python;
-      emitSma({ phase: "done", ready, doctor: true, canInstall: false, tools: { ...sma.tools, appium: installed.appium, driver: installed.driver, ...(ready ? installed : {}) } });
+      emitSma({ phase: "done", ready: true, doctor: true, canInstall: false, tools: {
+        python: sampleTool("3.12.11", "~/.loop/sma/runtime/python/bin/python3.12"),
+        node: sampleTool("v24.12.0", "~/.loop/sma/runtime/node/bin/node"),
+        npm: sampleTool("11", "~/.loop/sma/runtime/node/bin/npm"),
+        ...sma.tools, ...installed,
+      } });
     } else if (smaMode === "fail" && stage === "driver") {
       emitSma({ phase: "error", stage, error: "下载驱动超时" });
     } else {
@@ -291,7 +297,7 @@ if (smaMode === "task" || smaMode === "setup") {
 }
 const mockT3 = () => smaMode === "setup" ? [
   { id: "sma1", role: "user", text: "在小红书浏览一分钟", at: now - 5000, meta: null, action: null },
-  { id: "sma2", role: "loop", text: "这件事由「小红书限时浏览」执行。请先在电脑上配置 SMA 环境并导入对应脚本，再重新交代。", at: now, meta: null, action: {kind:"open", page:"sma", label:"配置 SMA 环境"} },
+  { id: "sma2", role: "loop", text: "这件事由「小红书限时浏览」执行。Loop 会自动准备 SMA 环境，请稍后重试。", at: now, meta: null, action: {kind:"open", page:"sma", label:"查看环境"} },
 ] : smaMode === "task" ? [
   { id: "m30", role: "user", text: "在小红书浏览 60 秒", action: null, meta: null, at: now - 10000 },
   { id: "m31", role: "loop", text: "请核对账号和时长，再确认执行。", at: now, meta: null, action: {kind:"do", goal:mockErrands[0].goal, phoneId:"A", errandId:"err1"} },
@@ -412,7 +418,8 @@ const handlers: Record<string, (a: any) => any> = {
   loop_set_web_research: (a: any) => { settingsView.webResearch = !!a.enabled; return { ...settingsView }; },
   loop_sma_specs: () => sharedSpecs,
 
-  loop_sma_env_check: () => emitSma({ phase: "done", error: null }),
+  loop_sma_env_state: () => sma,
+  loop_sma_env_check: () => { if (!sma.ready) mockSmaInstall(); },
   loop_sma_env_use: ({ key }: { key: SmaPick }) => {
     if (key === "scripts") return emitSma({ scripts: ["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing", "weibo/weibo_nurturing"], bundleVersion: "1.0.0", bundleSource: "bundle" });
     const tools = { ...sma.tools, [key]: key === "wheel" ? installed.wheel : sampleTool(key === "node" ? "v24.12.0" : "3.12.12", `/usr/local/bin/${key}`) };

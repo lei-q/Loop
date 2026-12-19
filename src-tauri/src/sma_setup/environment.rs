@@ -8,7 +8,7 @@ use std::fs;
 use tokio::process::Command;
 
 const WHEEL: &str = "sma_autoui-1.5.0-py3-none-any.whl";
-const SHA: &str = "4c2c1c1df744529afff8ded7ebce075f023fa50e9b904dd1d800a1c281186984";
+const SHA: &str = "99f07aa00db131834b0435cc1a2210e6173989794dbb3e2b615c12a939d2c165";
 // 即使上次创建 venv 时被取消，也不能误用缺失 pyvenv.cfg 的解释器安装到系统目录。
 const CHECK_VENV: &str = r#"import sys, pathlib, pip
 assert sys.version_info >= (3,12) and sys.prefix != sys.base_prefix
@@ -88,6 +88,16 @@ impl Environment {
     fn wheel(&self) -> PathBuf {
         self.root.join(WHEEL)
     }
+    pub async fn prepare_bundle(&self, assets: &Path) -> Result<(), String> {
+        if wheel_bytes(&self.wheel()).is_none() {
+            self.choose("wheel", assets.join(WHEEL)).await?;
+        }
+        let scripts = self.root.join("script");
+        if !catalog::SCRIPTS.iter().all(|s| s.source(&scripts).is_ok()) {
+            self.choose("scripts", assets.join("script")).await?;
+        }
+        Ok(())
+    }
     async fn version(&self, key: &str, path: &Path, node: Option<&Path>) -> Option<String> {
         let mut cmd = command(path, node);
         if key == "appium" && path == self.appium() {
@@ -160,8 +170,7 @@ impl Environment {
         }
         fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
         if key == "wheel" {
-            let bytes = wheel_bytes(&path)
-                .ok_or("不是已验证的 SMA 1.5.0 安装包，请选择 P0 使用的 py3-none-any.whl")?;
+            let bytes = wheel_bytes(&path).ok_or("SMA 1.5.0 安装包校验失败")?;
             return fs::write(self.wheel(), bytes).map_err(|e| e.to_string());
         }
         let name = path
@@ -200,7 +209,11 @@ impl Environment {
         } else {
             None
         };
-        for path in first.into_iter().chain(candidates(key, dir)) {
+        let managed = match key {
+            "python" | "node" => Some(self.portable(key)),
+            _ => None,
+        };
+        for path in first.into_iter().chain(managed).chain(candidates(key, dir)) {
             if !path.is_file() {
                 continue;
             }
@@ -348,8 +361,10 @@ impl Environment {
             jdk
         };
         let bin = jdk.map(|p| p.join("bin"));
-        for java in candidates("java", bin.as_deref()) {
-            if cfg!(target_os = "macos") && java == Path::new("/usr/bin/java") {
+        for java in std::iter::once(self.portable("java")).chain(candidates("java", bin.as_deref()))
+        {
+            if !java.is_file() || (cfg!(target_os = "macos") && java == Path::new("/usr/bin/java"))
+            {
                 continue;
             }
             if let Some(text) = probe(command(&java, None).arg("--version"), &self.cancel).await {
@@ -357,6 +372,7 @@ impl Environment {
                     .lines()
                     .next()
                     .and_then(|l| l.split_whitespace().nth(1))
+                    .filter(|v| numeric(v).is_some_and(|(major, _)| major >= 11))
                 {
                     view.set("java", v, Some(java));
                     break;
@@ -378,6 +394,26 @@ impl Environment {
     }
     pub async fn install(&self, view: &View, stage: impl Fn(&str)) -> Result<(), String> {
         fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
+        let mut provisioned = false;
+        for key in ["python", "node", "java"] {
+            if view.needs_runtime(key) {
+                stage(key);
+                self.provision(key).await?;
+                provisioned = true;
+            }
+        }
+        let refreshed;
+        let view = if provisioned {
+            refreshed = self.scan().await;
+            for key in ["python", "node", "java"] {
+                if refreshed.needs_runtime(key) {
+                    return Err(format!("{key} 安装后验证未通过"));
+                }
+            }
+            &refreshed
+        } else {
+            view
+        };
         if view.need_sma() {
             let python = self.venv_python();
             if !self.usable_venv().await {
@@ -395,7 +431,7 @@ impl Environment {
             }
             stage("sma");
             if wheel_bytes(&self.wheel()).is_none() {
-                return Err("安装包已变更，请重新选择".into());
+                return Err("SMA 安装包校验失败".into());
             }
             install(
                 command(&python, None)

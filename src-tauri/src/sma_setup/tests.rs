@@ -13,26 +13,18 @@ fn versions_are_numeric_and_not_just_executable_names() {
 }
 
 #[test]
-fn installation_only_offers_independent_unblocked_steps() {
+fn fresh_install_fills_prerequisites_and_ready_install_is_idempotent() {
     let mut state = View::default();
-    assert!(!state.can_install());
-    state.set("node", "24.0.0", None);
-    state.set("npm", "11.0.0", None);
     assert!(state.can_install());
-    state.set("appium", "2.11.5", None);
-    state.set("driver", "4.2.9", None);
-    assert!(!state.can_install());
-    state.set("python", "3.12.0", None);
-    assert!(!state.can_install());
-    state.set("wheel", "1.5.0", None);
-    assert!(state.can_install());
-    state.set("sma", "1.5.0", None);
-    assert!(!state.can_install());
-    assert!(!state.ready());
-    for key in ["adb", "java"] {
+    for key in ["node", "npm", "java", "python", "wheel", "adb"] {
+        state.set(key, "ok", None);
+    }
+    assert!(state.need_driver() && state.need_sma());
+    for key in ["appium", "driver", "sma"] {
         state.set(key, "ok", None);
     }
     assert!(state.ready());
+    assert!(!state.can_install());
 }
 
 #[test]
@@ -80,16 +72,16 @@ async fn cancellation_stops_child_processes() {
 }
 
 #[tokio::test]
-#[ignore = "需要 P0 wheel 和本地运行时；安装到一次性目录，不启动 Appium"]
+#[ignore = "需要网络和本地运行时；安装到一次性目录，不启动 Appium"]
 async fn isolated_install_and_recheck() {
-    let wheel = PathBuf::from(std::env::var_os("SMA_TEST_WHEEL").expect("SMA_TEST_WHEEL"));
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/sma");
     let root = std::env::temp_dir().join(format!("loop-sma-test-{}", rand::random::<u64>()));
     std::fs::create_dir(&root).unwrap();
     let env = Environment {
         root: root.clone(),
         cancel: CancellationToken::new(),
     };
-    env.choose("wheel", wheel).await.unwrap();
+    env.prepare_bundle(&assets).await.unwrap();
     let mut before = env.scan().await;
     let python = before.path("python").unwrap().to_owned();
     env.choose("python", python.clone()).await.unwrap();
@@ -126,7 +118,7 @@ async fn isolated_install_and_recheck() {
 }
 
 #[tokio::test]
-#[ignore = "从 SMA_TEST_SCRIPT 导入两份真实脚本，不执行手机动作"]
+
 async fn import_and_revalidate_scripts() {
     let root = std::env::temp_dir().join(format!("loop-sma-import-{}", rand::random::<u64>()));
     std::fs::create_dir(&root).unwrap();
@@ -134,15 +126,21 @@ async fn import_and_revalidate_scripts() {
         root: root.clone(),
         cancel: CancellationToken::new(),
     };
-    let script = PathBuf::from(std::env::var_os("SMA_TEST_SCRIPT").unwrap());
-    env.choose("scripts", script).await.unwrap();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/sma");
+    env.prepare_bundle(&assets).await.unwrap();
     let dir = root.join("script");
     for s in crate::sma::catalog::SCRIPTS {
         assert!(s.source(&dir).is_ok());
         std::fs::write(dir.join(format!("{}.py", s.id())), "print('changed')").unwrap();
         assert!(s.source(&dir).is_err());
     }
-    assert!(env.choose("scripts", dir).await.is_err());
+    assert!(env.choose("scripts", dir.clone()).await.is_err());
+    env.prepare_bundle(&assets).await.unwrap();
+    assert!(
+        crate::sma::catalog::SCRIPTS
+            .iter()
+            .all(|s| s.source(&dir).is_ok())
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -383,4 +381,29 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
             && end.result.is_some_and(|s| s.contains("向上滑动"))
     );
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "联网下载独立 Python、Node.js、JDK 到一次性目录"]
+async fn portable_runtimes() {
+    let root = std::env::temp_dir().join(format!("loop-portable-{}", rand::random::<u64>()));
+    let env = Environment {
+        root: root.clone(),
+        cancel: CancellationToken::new(),
+    };
+    env.prepare_bundle(&Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/sma"))
+        .await
+        .unwrap();
+    let mut missing = View::default();
+    missing.set("wheel", "1.5.0", None);
+    env.install(&missing, |s| eprintln!("stage {s}"))
+        .await
+        .unwrap();
+    let view = env.scan().await;
+    assert!(view.has("sma") && view.has("driver"));
+    for key in ["node", "python", "java"] {
+        assert_eq!(view.path(key), Some(env.portable(key).as_path()));
+    }
+    assert!(view.path("npm").unwrap().starts_with(&root));
+    std::fs::remove_dir_all(root).unwrap();
 }

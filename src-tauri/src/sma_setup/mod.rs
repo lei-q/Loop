@@ -1,5 +1,6 @@
-//! SMA 只在桌面宿主配置。不注册到远程 dispatch，也不在启动时安装任何东西。
+//! 桌面宿主启动时检查并补齐本机 SMA 环境，所有安装共用执行互斥锁。
 mod environment;
+mod portable;
 pub(crate) mod process;
 #[cfg(test)]
 mod tests;
@@ -13,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tokio_util::sync::CancellationToken;
 
@@ -67,8 +68,15 @@ impl View {
     fn need_driver(&self) -> bool {
         self.has("node") && self.has("npm") && !self.has("driver")
     }
+    fn needs_runtime(&self, key: &str) -> bool {
+        !self.has(key) || (key == "node" && !self.has("npm") && !self.has("driver"))
+    }
     fn can_install(&self) -> bool {
-        self.need_sma() || self.need_driver()
+        self.need_sma()
+            || self.need_driver()
+            || ["python", "node", "java"]
+                .iter()
+                .any(|k| self.needs_runtime(k))
     }
     pub(crate) fn ready(&self) -> bool {
         ["python", "sma", "node", "appium", "driver", "adb", "java"]
@@ -81,6 +89,7 @@ impl View {
 struct Setup {
     view: View,
     job: Option<CancellationToken>,
+    finished: CancellationToken,
     running: usize,
 }
 static SETUP: LazyLock<Mutex<Setup>> = LazyLock::new(Default::default);
@@ -128,7 +137,7 @@ fn start(app: AppHandle, action: Action) -> Result<(), String> {
     let installing = matches!(action, Action::Install);
     {
         let mut setup = SETUP.lock().unwrap();
-        if setup.running > 0 && !matches!(action, Action::Check) {
+        if setup.running > 0 {
             return Err("SMA 正在执行，请结束任务后再更换环境".into());
         }
         if setup.job.is_some() {
@@ -138,6 +147,7 @@ fn start(app: AppHandle, action: Action) -> Result<(), String> {
                 Err("请等本次检查或安装结束".into())
             };
         }
+        setup.finished = CancellationToken::new();
         setup.job = Some(cancel.clone());
     }
     update(&app, |s| {
@@ -154,8 +164,20 @@ fn start(app: AppHandle, action: Action) -> Result<(), String> {
         if let Action::Choose(key, path) = action {
             result = env.choose(&key, path).await;
         }
+        if result.is_ok() {
+            result = match app.path().resource_dir() {
+                Ok(dir) => env.prepare_bundle(&dir.join("resources/sma")).await,
+                Err(e) => Err(e.to_string()),
+            };
+        }
         let mut view = env.scan().await;
-        if installing {
+        if result.is_ok() && view.can_install() && !cancel.is_cancelled() {
+            update(&app, |s| {
+                view.revision = s.view.revision;
+                view.phase = "installing";
+                view.stage = "check".into();
+                s.view = view.clone();
+            });
             let stage = |name: &str| {
                 update(&app, |s| s.view.stage = name.to_owned());
             };
@@ -165,12 +187,8 @@ fn start(app: AppHandle, action: Action) -> Result<(), String> {
             }
             // 取消后也要展示实际完成的项，允许从缺少的步骤重试。
             env.cancel = CancellationToken::new();
-            let expected_sma = view.need_sma();
-            let expected_driver = view.need_driver();
             view = env.scan().await;
-            if result.is_ok()
-                && ((expected_sma && !view.has("sma")) || (expected_driver && !view.has("driver")))
-            {
+            if result.is_ok() && (view.can_install() || !view.has("sma") || !view.has("driver")) {
                 result = Err("安装后验证未通过，请检查版本和依赖后重试".into());
             }
         }
@@ -187,6 +205,7 @@ fn start(app: AppHandle, action: Action) -> Result<(), String> {
             };
             s.view = view;
             s.job = None;
+            s.finished.cancel();
         });
     });
     Ok(())
@@ -252,7 +271,7 @@ pub(crate) fn runtime() -> anyhow::Result<Runtime> {
 }
 
 fn acquire(setup: &mut Setup, view: &View) -> anyhow::Result<Runtime> {
-    anyhow::ensure!(view.ready(), "请先到设置 → 环境与云机配置 SMA 运行环境");
+    anyhow::ensure!(view.ready(), "SMA 运行环境尚未就绪，请稍后重试");
     let env = Environment {
         root: root(),
         cancel: CancellationToken::new(),
@@ -280,21 +299,14 @@ pub(crate) fn test_runtime(python: PathBuf) -> Runtime {
     }
 }
 
-/// 首次调度可能早于前端检查。独立扫描不覆盖安装器状态，申请执行租约时再次检查互斥。
+/// 定时任务与桌面启动共用同一份检查结果，避免在安装期间读取半成品。
 pub(crate) async fn scheduled_runtime() -> anyhow::Result<Runtime> {
-    let state = loop_sma_env_state();
-    if state.revision != 0 && state.phase != "checking" {
-        return runtime();
-    }
-    let env = Environment {
-        root: root(),
-        cancel: CancellationToken::new(),
+    let pending = {
+        let setup = SETUP.lock().unwrap();
+        setup.job.as_ref().map(|_| setup.finished.clone())
     };
-    let view = env.scan().await;
-    let mut setup = SETUP.lock().unwrap();
-    anyhow::ensure!(
-        setup.job.is_none() || setup.view.phase == "checking",
-        "SMA 环境正在安装"
-    );
-    acquire(&mut setup, &view)
+    if let Some(finished) = pending {
+        finished.cancelled().await;
+    }
+    runtime()
 }

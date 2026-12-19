@@ -90,13 +90,10 @@ export default function LoopApp() {
   const [upd] = useUpdate();
   const [adb] = useAdb();
   const sma = useSmaEnv(adb?.phase);
-  // adb at start: if it's missing, open 安装 adb and start the download (unless the user closed
-  // that dialog before — then 设置 → adb is where to do it).
   useEffect(() => { loop.smaSpecs().then(setSmaSpecs).catch(() => {}); }, []);
   useEffect(() => {
     loop.adbCheck().then((s) => {
-      if (s.phase === "missing" && !s.dismissed) {
-        setSheet({ kind: "adb" });
+      if (s.phase === "missing") {
         loop.adbInstall().catch(() => {});
       }
     }).catch(() => {});

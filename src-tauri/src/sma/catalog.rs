@@ -76,7 +76,7 @@ impl ScriptFile for Script {
             Self::WeiboBrowse => "dad2454eef8afc9ac07e9c050f55b954dce9b05c443e20baa31dda845f456ece",
         };
         let path = dir.join(format!("{}.py", self.id()));
-        let err = "请在设置 → 环境与云机 → SMA 运行环境导入匹配的 script 目录";
+        let err = "SMA 内置脚本缺失或校验失败";
         let meta = path.metadata().context(err)?;
         ensure!(meta.is_file() && meta.len() < 128 * 1024, "{err}");
         let data = std::fs::read(path).context(err)?;

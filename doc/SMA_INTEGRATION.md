@@ -37,16 +37,15 @@ run_sma      ──────────────────────�
                                          sma_setup（环境检测/安装） ──► venv + Appium + driver
 ```
 
-## 4. 环境：不自带 Python，按 adb 的方式引导安装
+## 4. 桌面启动时自动准备 SMA 环境
 
 ### 4.1 使用方法
 
-首次运行页和「设置 → 环境与云机 → 环境检查 · SMA 流程」共用一个配置窗口。启动仅在桌面异步检查，不弹窗、不安装、不启动 Appium、不连接手机。选「配置环境」后：
+Loop 桌面包内置本地版 wheel 和六个已审阅脚本。启动或重新检查时，宿主自动校验资源、恢复缺失或损坏的脚本、检测运行环境并在后台补齐缺项。首次安装需要联网。「设置 → 环境与云机」可查看进度、取消或重试。手机任务仍按各自授权规则执行。
 
-1. 按缺项安装 Python 3.12+、Node.js 和 JDK，或用「选择文件」指定已有的 Python、Node 可执行文件。adb 缺失时打开原来的 adb 引导。
-2. 选择 `sma_autoui-1.5.0-py3-none-any.whl`。只接受第 12 节记录的 SHA-256；同版本其他构建也须重新验证。安装包只复制到本机用户目录，不写入源码仓库。当前未对外分发 wheel，用户需自行提供该文件。
-3. 点「自动安装可用项」。未提供 wheel 时仍可先安装 Appium 和驱动。安装时按阶段展示进度，关掉弹窗不停止任务；可以取消，复检后重试。安装使用本机 pip/npm 源和缓存，不自动切换第三方镜像。
-4. 复检后，如出现「驱动诊断未通过」，按提示检查 SDK、JDK 与命令行工具。组件存在不等于已在目标机上成功建连。
+运行时下载使用官方 SHA-256 校验，UTC+8 优先尝试镜像，下载或校验失败自动切换来源。
+
+更新资源时用 `scripts/build-sma-wheel.py` 处理第 12 节的上游 wheel，去掉内置凭据与重复构建目录，重建 RECORD，再更新 `environment.rs` 的 SHA。用 `scripts/build-sma-bundle.py` 生成 `src-tauri/resources/sma/script`，核对 `catalog.rs` 的脚本指纹。
 
 ### 4.2 检查与安装边界
 
@@ -54,12 +53,12 @@ run_sma      ──────────────────────�
 
 | 组件 | 检测与修复 |
 |---|---|
-| Python 3.x ≥ 3.12 | 检查选定文件、PATH、Homebrew、pyenv 等常用位置，执行版本探测。系统 Python 只引导自装。 |
+| Python 3.x ≥ 3.12 | 检查选定文件、PATH、Homebrew、pyenv 等常用位置，执行版本探测。缺失时下载独立 Python 3.12。 |
 | SMA | 独立 `venv/`，禁止 `--user` 和系统 pip；仅安装二进制依赖。检查模块导入、发行包版本和 `pip check`。 |
-| Node.js / npm | 检测 Node.js ≥18、npm ≥8，补查 nvm、Windows 常见目录。自动安装依赖 npm，已有兼容 Appium 和驱动时无需重装。 |
+| Node.js / npm | 检测 Node.js ≥18、npm ≥8，补查 nvm、Windows 常见目录。缺失时下载带 npm 的 Node.js 24，已有兼容 Appium 和驱动时无需重装。 |
 | Appium | 优先复用兼容 CLI；需要安装时以 `npm_config_prefix` 限定在 `npm/`，使用 P0 的 Appium 2.11.5，不覆盖系统 CLI。 |
 | UiAutomator2 | `driver list --installed --json` 检查 Loop 专用和已有驱动环境。缺失时在独立 `APPIUM_HOME`（`appium/`）安装 4.2.9。 |
-| adb、Java 和 SDK | 复用 Loop 的 adb 解析；检测 Java，macOS 通过 `java_home` 查找 JDK。以匹配的环境运行 `driver doctor uiautomator2`，诊断结果单独展示。 |
+| adb、Java 和 SDK | 复用 Loop 的 adb 解析；检测 Java，macOS 通过 `java_home` 查找 JDK，缺失时下载 Temurin 17。以匹配的环境运行 `driver doctor uiautomator2`，诊断结果单独展示。 |
 
 ### 4.3 宿主与界面
 
@@ -72,14 +71,14 @@ run_sma      ──────────────────────�
 macOS arm64 使用指定 wheel 在一次性目录中做真实安装，覆盖复用已有 Appium、安装私有 Appium、安装驱动、复查及跳过已完成项。隔离测试不需要手机，不改变用户设备任务。可在已配置基础依赖的开发机上运行（显式选用，会下载依赖）：
 
 ```bash
-SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sma_autoui-1.5.0-py3-none-any.whl" cargo test -p echo-hand --lib sma_setup::tests::isolated_install_and_recheck -- --ignored --nocapture
+SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated_install_and_recheck -- --ignored --nocapture
 ```
 
 未在全新系统或 Windows、Linux 上验收。浏览器预览使用模拟状态，不替代原生文件选择器的桌面验收。
 
 ### 4.5 使用 SMA 时（P1b）
 
-在同一环境窗口的「业务脚本」里点「导入脚本目录」，选择 `sma_autoui/script`，不是单个平台的子目录。宿主只导入已核对 SHA-256 的脚本到 `~/.loop/sma/script/`，执行前再校验。框架与脚本独立安装，缺少其中一个时 `run_sma` 返回 `needs_setup`。P1b 不开放任意文件路径、命令行参数和动态下载。
+宿主自动导入校验通过的内置脚本到 ~/.loop/sma/script/，执行前再次校验。
 
 ### 4.6 Appium 进程（P1b）
 
@@ -124,7 +123,7 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 | 「小红书纯浏览」→「60 秒」 | 先问时长；只有纯时长回复可补全上条缺时长的请求。多账号需明确账号或手机，不随机挑。 |
 | 「给这条抖音视频点赞并评论『好看』」 | 命中评论流程，仍需一个合法作品链接、原文、两项授权和确认卡。没有授权不得自动点赞。 |
 | 「看看抖音视频评论」「小红书搜美食养号」「只打开小红书」 | 不属于这两条脚本的执行范围，沿用原处理链。 |
-| 环境未装或脚本未导入 | 提示配置，桌面对话可直接打开 SMA 环境面板；不调用旧流程凑数。 |
+| 环境未装或脚本未导入 | 自动准备环境，桌面对话可直接打开 SMA 环境面板；不调用旧流程凑数。 |
 
 ## 7. P2：执行入口和定时任务
 
@@ -247,7 +246,6 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 ## 11. 待定
 
 - 无 JDK 的机器能否运行本次以外的场景仍待验证；未设置 `JAVA_HOME` 不等于没有 JDK。
-- bundle 随 Loop 安装包分发，还是首次使用时下载。
 - 路由表由谁维护：随 sma_autoui 仓库发布（推荐，脚本作者最清楚 intent），还是放在 Loop 仓库。
 
 ## 12. P0 验证记录（2026-12-18）

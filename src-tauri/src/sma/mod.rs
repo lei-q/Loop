@@ -68,7 +68,7 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
     let state = sma_setup::loop_sma_env_state();
     if !state.ready() || !state.scripts.iter().any(|id| id == r.script.id()) {
         return Ok(
-            json!({"error":"请先在电脑的设置 → 环境与云机 → SMA 流程配置环境并导入 script 目录。不要改用其他执行器。","needs_setup":true}),
+            json!({"error":"Loop 会自动准备 SMA 环境，请稍后重试。不要改用其他执行器。","needs_setup":true}),
         );
     }
     r.account = a.id;

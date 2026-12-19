@@ -46,8 +46,15 @@ pub(crate) async fn browse_with_agent(
             || run.interrupted.load(Ordering::SeqCst)
             || shutdown.load(Ordering::SeqCst)
     };
-    // 启动调度先于前端的首次环境扫描；不能把这一小段时间当成未安装。
-    let rt = sma_setup::scheduled_runtime().await?;
+    // 启动检查和安装可能仍在运行，等待期间也响应接管、取消和退出。
+    let rt = tokio::select! {
+        result = sma_setup::scheduled_runtime() => result?,
+        _ = async {
+            while !interrupt() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } => anyhow::bail!("手机已被接管或任务已取消"),
+    };
     let source = job.script.source(&sma_setup::root().join("script"))?;
     let a = account(&store, &job)?;
     let p = loop_core::assistant::resolve_phone(&store, &run.phone)?;

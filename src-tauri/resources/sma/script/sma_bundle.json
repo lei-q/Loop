@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "bundle_version": "1.5.0",
+  "scripts": {
+    "douyin/douyin_comment": "c2ec2ae1bba23d545b182d5becedf98a408f36e05235fdc71f919bd6a712a1de",
+    "xhs/base/xhs_ces_nurturing": "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
+    "douyin/douyin_nurturing": "644960aad5c122381eb76595a56b9d666c78d74729d60fd0fb28f8791882bc2a",
+    "ks/ks_nurturing": "21e08d9ca65721f09782b387b63ce7251fa4d3d8b9b61663ed4d271193a92545",
+    "bilibili/bili_nurturing": "bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5",
+    "weibo/weibo_nurturing": "dad2454eef8afc9ac07e9c050f55b954dce9b05c443e20baa31dda845f456ece"
+  }
+}

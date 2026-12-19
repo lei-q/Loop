@@ -99,7 +99,7 @@ function ManualSteps({ s, onToast }: { s: AdbState; onToast: (m: string, bad?: b
 }
 
 /**
- * 「安装 adb」: opened at start when adb is missing (the download starts by itself) and from
+ * 「安装 adb」: opened from
  * 设置 → adb. Closing it keeps any download going; it won't open by itself again.
  */
 export function AdbSheet({ onClose, onToast }: { onClose: () => void; onToast: (m: string, bad?: boolean) => void }) {

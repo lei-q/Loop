@@ -87,6 +87,9 @@ pub fn run() {
                 }
             });
 
+            if let Err(e) = sma_setup::loop_sma_env_check(app.handle().clone()) {
+                log::warn!("SMA 环境检查：{e}");
+            }
             let engine = tauri::async_runtime::block_on(async {
                 engine::Engine::start(store.clone(), mgr.clone(), paths)
             });

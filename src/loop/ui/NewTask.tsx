@@ -247,7 +247,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
                 <div className="lab" style={{ marginTop: 12 }}>SMA 纯浏览<small>每次 10–1800 秒，不点赞、不关注、不收藏</small></div>
                 <input className="tin" aria-label="每次纯浏览秒数" type="number" min={10} max={1800} value={browseSeconds} onChange={e => setSeconds(e.target.value)} />
                 {!validTime && <p className="down">请填写 10 到 1800 之间的整数秒数。</p>}
-                {needsSetup && <div className="sma-inline" style={{ marginTop: 8 }}>需要先配置 SMA 环境并导入小红书脚本。<button className="btn sm" onClick={ctx.openSma}>配置 SMA 环境</button></div>}
+                {needsSetup && <div className="sma-inline" style={{ marginTop: 8 }}>Loop 会自动准备 SMA 环境，请稍后重试。<button className="btn sm" onClick={ctx.openSma}>查看环境</button></div>}
               </>}
             </div>
           )}

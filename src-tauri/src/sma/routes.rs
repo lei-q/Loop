@@ -17,7 +17,7 @@ pub(crate) fn redirect(script: Script) -> Value {
     let route = hint(script);
     let setup = route["ready"] != true;
     let note = if setup {
-        "请先在电脑设置 → 环境与云机配置 SMA 并导入脚本目录，不能改用其他流程。"
+        "Loop 会自动准备 SMA 环境，请稍后重试，不能改用其他流程。"
     } else {
         "必须使用 run_sma；缺参数、账号或动作授权请先问用户，不要改用其他流程。"
     };
