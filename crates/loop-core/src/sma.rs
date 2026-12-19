@@ -14,6 +14,8 @@ pub enum Script {
     DouyinBrowse,
     #[serde(rename = "ks/ks_nurturing")]
     KuaishouBrowse,
+    #[serde(rename = "bilibili/bili_nurturing")]
+    BilibiliBrowse,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -50,11 +52,12 @@ impl Script {
             Self::Browse => "xhs/base/xhs_ces_nurturing",
             Self::DouyinBrowse => "douyin/douyin_nurturing",
             Self::KuaishouBrowse => "ks/ks_nurturing",
+            Self::BilibiliBrowse => "bilibili/bili_nurturing",
         }
     }
     /// 限时纯浏览类脚本共用时长参数和校验。
     pub fn is_browse(self) -> bool {
-        matches!(self, Self::Browse | Self::DouyinBrowse | Self::KuaishouBrowse)
+        matches!(self, Self::Browse | Self::DouyinBrowse | Self::KuaishouBrowse | Self::BilibiliBrowse)
     }
     pub fn app(self) -> &'static str {
         &self.route().app
@@ -227,8 +230,8 @@ mod tests {
     use serde_json::json;
     #[test]
     fn routes_cover_exactly_the_reviewed_scripts() {
-        assert_eq!(ROUTES.len(), 4);
-        for s in [Script::Comment, Script::Browse, Script::DouyinBrowse, Script::KuaishouBrowse] {
+        assert_eq!(ROUTES.len(), 5);
+        for s in [Script::Comment, Script::Browse, Script::DouyinBrowse, Script::KuaishouBrowse, Script::BilibiliBrowse] {
             assert_eq!(s.route().id, s);
             assert_eq!(json!(s), s.id());
         }
@@ -247,6 +250,9 @@ mod tests {
             assert_eq!(goal(text, None), Some(Script::Browse), "{text}");
         }
         for text in [
+            "B站刷一分钟，不点赞不关注",
+            "哔哩哔哩纯浏览60秒",
+            "B站养号十分钟",
             "快手刷一分钟，不点赞不关注",
             "快手纯浏览60秒",
             "快手养号十分钟",
@@ -255,10 +261,15 @@ mod tests {
             "刷抖音 3 分钟",
             "抖音养号十分钟",
         ] {
-            let expected = if text.contains("快手") { Script::KuaishouBrowse } else { Script::DouyinBrowse };
+            let expected = if text.contains("快手") { Script::KuaishouBrowse } else if text.contains("B站") || text.contains("哔哩") { Script::BilibiliBrowse } else { Script::DouyinBrowse };
             assert_eq!(goal(text, None), Some(expected), "{text}");
         }
         for text in [
+            "B站搜科技刷一分钟",
+            "B站刷视频并点赞",
+            "B站刷 5 个视频",
+            "B站养号，关注作者",
+            "B站刷直播",
             "快手搜美食刷一分钟",
             "快手刷视频并点赞",
             "快手刷 5 个视频",

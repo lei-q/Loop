@@ -179,14 +179,14 @@ fn result(job: &Request, dir: &Path) -> Result<String> {
             );
             Ok("SMA 记录了 1 条评论发送操作；平台是否展示、点赞是否生效尚未核实。".into())
         }
-        Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse => {
+        Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse | Script::BilibiliBrowse => {
             let rounds = r["rounds"].as_u64().context(unconfirmed)?;
             ensure!(has("rounds") && rounds > 0, "{unconfirmed}");
             let swipes = r["swipes"].as_u64().context(unconfirmed)?;
             ensure!(has("swipes") && swipes > 0, "{unconfirmed}");
             Ok(format!(
                 "SMA 已完成{}限时浏览，共 {rounds} 轮，向上滑动 {swipes} 次。",
-                match job.script { Script::Browse => "小红书", Script::DouyinBrowse => "抖音", _ => "快手" }
+                match job.script { Script::Browse => "小红书", Script::DouyinBrowse => "抖音", Script::KuaishouBrowse => "快手", _ => "B站" }
             ))
         }
     }
@@ -645,6 +645,32 @@ except RuntimeError as e:
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// B 站首页检查函数的结构化单元覆盖。
+#[cfg(test)]
+#[test]
+fn bilibili_feed_check_accepts_only_selected_home_tab() {
+    let Some(python) = std::env::var_os("SMA_TEST_ENV") else { return; };
+    let script = r#"
+import sys, types
+src = open(sys.argv[1], encoding='utf-8').read().replace("if __name__ == '__main__':", "if False:")
+g = {'__name__': 'b'}
+exec(compile(src, 'b', 'exec'), g)
+def drv(selected):
+    xml = f'<hierarchy><node package="tv.danmaku.bili" text="首页" selected="{str(selected).lower()}"/></hierarchy>'
+    return types.SimpleNamespace(driver=types.SimpleNamespace(page_source=xml))
+assert g['bilibili_feed_selected'](drv(True))
+assert not g['bilibili_feed_selected'](drv(False))
+try:
+    g['ensure_bilibili_feed'](drv(False))
+    raise SystemExit(1)
+except RuntimeError as e:
+    assert 'not on bilibili feed' in str(e)
+"#;
+    let bridge = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sma/bridge.py");
+    let out = std::process::Command::new(python).args(["-I", "-c", script, bridge]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// 快手起始页检查函数的结构化单元覆盖。
 #[cfg(test)]
 #[test]
@@ -831,5 +857,54 @@ async fn sma_real_douyin_browse_once() -> Result<()> {
     reader::stop(&serial).await;
     run?;
     inspect(&after?)?;
+    Ok(())
+}
+
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "真实手机：需指定 SMA_BROWSE_SERIAL、SMA_BROWSE_ACCOUNT、SMA_TEST_ENV、SMA_TEST_SCRIPT 和明确授权"]
+async fn sma_real_bilibili_browse_once() -> Result<()> {
+    use loop_device::{adb, reader, uitree::UiTree};
+    let serial = std::env::var("SMA_BROWSE_SERIAL")?;
+    ensure!(safe_serial(&serial) && serial != "emulator-5584");
+    let account = std::env::var("SMA_BROWSE_ACCOUNT")?;
+    let job: Request = serde_json::from_value(json!({"script":"bilibili/bili_nurturing","account":account,"_thread":"acceptance","params":{"run_seconds":60}}))?;
+    let source = job.script.source(Path::new(&std::env::var_os("SMA_TEST_SCRIPT").context("script")?))?;
+    let python = PathBuf::from(std::env::var_os("SMA_TEST_ENV").context("python")?);
+    let pkgs = adb::run_serial(&serial, &["shell", "pm", "list", "packages", "-e"]).await?;
+    for pkg in ["tv.danmaku.bili", "io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test"] {
+        ensure!(pkgs.lines().any(|l| l.trim() == format!("package:{pkg}")), "缺少 {pkg}");
+    }
+    let confirmed = std::env::var("SMA_BROWSE_CONFIRM").as_deref() == Ok("browse-once-60s");
+    let inspect = |xml: &str| -> Result<()> {
+        let tree = UiTree::parse(xml)?;
+        let app = tree.nodes.iter().any(|n| n.package == "tv.danmaku.bili");
+        let login_hint = tree.nodes.iter().any(|n| {
+            n.package == "tv.danmaku.bili"
+                && (n.text.contains("登录") || n.desc.contains("登录"))
+        });
+        let profile = tree.nodes.iter().any(|n| n.package == "tv.danmaku.bili" && (n.desc.contains('我') || n.text == "我的"));
+        let home = tree.nodes.iter().any(|n| n.package == "tv.danmaku.bili" && (n.text == "首页" || n.desc.starts_with("首页") || n.text == "主页") && n.selected);
+        let blocked = loop_core::policy::detect_human_only(&tree, &[]).is_some();
+        eprintln!("B站={app} 我的标签={profile} 首页选中={home} 登录引导={login_hint} 需人工处理={blocked}");
+        ensure!(app && profile && home && !login_hint && !blocked, "未确认 B 站已登录首页，不执行滑动");
+        Ok(())
+    };
+    let before = reader::dump(&serial).await?;
+    let precheck = inspect(&before);
+    if precheck.is_err() || !confirmed { reader::stop(&serial).await; precheck?; eprintln!("仅检查，不执行"); return Ok(()); }
+    let t = std::time::Instant::now();
+    let run = execute(crate::sma_setup::test_runtime(python), &job, &serial, &source, CancellationToken::new(), false, |label| eprintln!("{:.2}s {label}", t.elapsed().as_secs_f64())).await;
+    eprintln!("{:.2}s 结果：{run:?}", t.elapsed().as_secs_f64());
+    if run.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) { return run.map(|_| ()); }
+    let returned = std::time::Instant::now();
+    let after = reader::dump(&serial).await;
+    eprintln!("归还后读屏 {}ms，界面树变化={}", returned.elapsed().as_millis(), after.as_ref().is_ok_and(|xml| *xml != before));
+    reader::stop(&serial).await;
+    run?;
+    let after = UiTree::parse(&after?)?;
+    ensure!(after.nodes.iter().any(|n| n.package == "tv.danmaku.bili"), "归还后前台不是 B 站");
+    ensure!(loop_core::policy::detect_human_only(&after, &[]).is_none(), "归还后出现需人工处理页面");
     Ok(())
 }

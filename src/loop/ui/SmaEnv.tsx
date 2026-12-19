@@ -134,7 +134,7 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
         <div className="sma-row">
           <span className={s.scripts.length ? "up" : "dim"}>{s.scripts.length ? "✓" : "○"}</span>
           <div><b>已导入 {s.scripts.length} 个流程</b>
-            <div className="dim">{s.scripts.map(id => id === "douyin/douyin_comment" ? "抖音点赞并评论" : id === "douyin/douyin_nurturing" ? "抖音限时浏览" : id === "ks/ks_nurturing" ? "快手限时浏览" : "小红书限时浏览").join("、") || "选择 sma_autoui 的 script 文件夹，仅导入已验证的脚本。"}</div>
+            <div className="dim">{s.scripts.map(id => id === "douyin/douyin_comment" ? "抖音点赞并评论" : id === "douyin/douyin_nurturing" ? "抖音限时浏览" : id === "ks/ks_nurturing" ? "快手限时浏览" : id === "bilibili/bili_nurturing" ? "B站限时浏览" : "小红书限时浏览").join("、") || "选择 sma_autoui 的 script 文件夹，仅导入已验证的脚本。"}</div>
           </div>
           <div className="sma-actions"><button className="btn sm" disabled={busy} onClick={() => run(() => loop.smaEnvUse("scripts"))}>导入脚本目录</button></div>
         </div>

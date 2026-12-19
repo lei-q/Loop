@@ -649,7 +649,7 @@ export function setSkillNames(list: { id: string; title: string }[]): boolean {
   return JSON.stringify([...savedNames]) !== before;
 }
 export const skillTitle = (id: string) =>
-  id === "sma.xhs/base/xhs_ces_nurturing" ? "SMA · 小红书限时浏览" : id === "sma.douyin/douyin_nurturing" ? "SMA · 抖音限时浏览" : id === "sma.ks/ks_nurturing" ? "SMA · 快手限时浏览" : id.startsWith("mine.")
+  id === "sma.xhs/base/xhs_ces_nurturing" ? "SMA · 小红书限时浏览" : id === "sma.douyin/douyin_nurturing" ? "SMA · 抖音限时浏览" : id === "sma.ks/ks_nurturing" ? "SMA · 快手限时浏览" : id === "sma.bilibili/bili_nurturing" ? "SMA · B站限时浏览" : id.startsWith("mine.")
     ? savedNames.get(id) ?? "我存的流程"
     : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
 /** Human words for a job schedule (`every 2h jitter 15m`, `at 07:30,19:30`, `manual`). */

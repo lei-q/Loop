@@ -412,7 +412,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_sma_env_state: () => sma,
   loop_sma_env_check: () => emitSma({ phase: "done", error: null }),
   loop_sma_env_use: ({ key }: { key: SmaPick }) => {
-    if (key === "scripts") return emitSma({ scripts: ["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing"] });
+    if (key === "scripts") return emitSma({ scripts: ["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing"] });
     const tools = { ...sma.tools, [key]: key === "wheel" ? installed.wheel : sampleTool(key === "node" ? "v24.12.0" : "3.12.12", `/usr/local/bin/${key}`) };
     if (key === "node") tools.npm = sampleTool("11.12.0", "/usr/local/bin/npm");
     emitSma({ tools, canInstall: !!((tools.npm && !tools.driver) || (tools.wheel && tools.python && !tools.sma)) });

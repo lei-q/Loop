@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub use loop_core::sma::Script;
-pub const SCRIPTS: [Script; 4] = [Script::Comment, Script::Browse, Script::DouyinBrowse, Script::KuaishouBrowse];
+pub const SCRIPTS: [Script; 5] = [Script::Comment, Script::Browse, Script::DouyinBrowse, Script::KuaishouBrowse, Script::BilibiliBrowse];
 
 pub(crate) trait ScriptFile {
     fn source(self, dir: &Path) -> Result<String>;
@@ -17,6 +17,7 @@ impl ScriptFile for Script {
             Self::Browse => "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
             Self::DouyinBrowse => "644960aad5c122381eb76595a56b9d666c78d74729d60fd0fb28f8791882bc2a",
             Self::KuaishouBrowse => "21e08d9ca65721f09782b387b63ce7251fa4d3d8b9b61663ed4d271193a92545",
+            Self::BilibiliBrowse => "bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5",
         };
         let path = dir.join(format!("{}.py", self.id()));
         let err = "请在设置 → 环境与云机 → SMA 运行环境导入匹配的 script 目录";
@@ -105,7 +106,7 @@ impl Request {
                     "请提供一条不超过 200 字的单行评论原文"
                 );
             }
-            Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse => {
+            Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse | Script::BilibiliBrowse => {
                 ensure!(
                     self.allow.is_empty()
                         && p.target_url_list.is_none()
@@ -127,7 +128,7 @@ impl Request {
                 self.params.target_url_list.as_deref().unwrap_or_default(),
                 self.params.comment_list.as_deref().unwrap_or_default()
             ),
-            Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse => format!(
+            Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse | Script::BilibiliBrowse => format!(
                 "浏览推荐页 {} 秒，不搜索、不点赞、不收藏、不关注。",
                 self.params.run_seconds.unwrap_or_default()
             ),
@@ -158,6 +159,15 @@ mod tests {
         assert!(serde_json::from_value::<Request>(ok.clone()).unwrap().validate().is_ok());
         let mut bad = ok;
         bad["allow"] = json!(["关注"]);
+        assert!(serde_json::from_value::<Request>(bad).unwrap().validate().is_err());
+    }
+
+    #[test]
+    fn bilibili_browse_accepts_only_duration() {
+        let ok = json!({"script":"bilibili/bili_nurturing","params":{"run_seconds":30},"account":"a","_thread":"t"});
+        assert!(serde_json::from_value::<Request>(ok.clone()).unwrap().validate().is_ok());
+        let mut bad = ok;
+        bad["allow"] = json!(["点赞"]);
         assert!(serde_json::from_value::<Request>(bad).unwrap().validate().is_err());
     }
 
