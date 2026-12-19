@@ -222,6 +222,15 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 - Loop 现有模型网关已经集中在桌面 Agent sidecar，下一步应新增一个仅绑定本次 SMA 任务的 triage/vision 宿主桥接，再把结果以受控结构返回；不能通过给 Python 注入 API Key 或公网 URL 来“统一”。
 - 本轮先完成安全止血，避免 `sma_autoui` wheel 默认配置绕过 Loop 计费、路由和审计；AI 自愈桥接尚未宣称完成。
 
+### P3 进展：Loop → SMA 受控自愈网关
+
+- 手动 SMA 与定时 SMA 现在都把 Loop `AgentSlot` 传入同一个本机 triage 网关；每次任务随机绑定 `127.0.0.1` 端口和一次性 bearer token，任务结束即关闭。
+- Python 仍不获得任何外部 API Key。它只得到本机 OpenAI-compatible `chat/completions` 地址；网关把请求转成 Loop `Agent::triage`，因此模型路由、账单和 sidecar 由 Loop 统一管理。
+- 网关只把 triage 结果映射为 `WAIT` 或 `ABORT`。不把 AI 的 `tap/back/坐标` 暴露给 SMA，避免成熟脚本的自愈越界为任意点击。
+- 未提供 Agent 时仍可执行本地规则 SMA，但 AI 自愈保持关闭；SMA 的默认配置清空措施继续保留。
+- 网关首版为最小安全协议：请求走 OpenAI-compatible `chat/completions`，响应只映射为 SMA HealingOutput 的 `WAIT` 或 `ABORT`；AI 不能通过该通道生成点击、返回键或坐标。
+- 回归：宿主 SMA 25 通过、agent 288 通过、TypeScript 检查通过；未执行真机动作。
+
 ## 11. 待定
 
 - 无 JDK 的机器能否运行本次以外的场景仍待验证；未设置 `JAVA_HOME` 不等于没有 JDK。

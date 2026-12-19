@@ -148,7 +148,16 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
         }
     };
     let result = {
-        let run = runner::execute(rt, &job, serial, &source, stop.clone(), true, progress);
+        let run = runner::execute_with_agent(
+            rt,
+            &job,
+            serial,
+            &source,
+            stop.clone(),
+            true,
+            Some(engine.agent.clone()),
+            progress,
+        );
         tokio::pin!(run);
         tokio::select! {
             biased;

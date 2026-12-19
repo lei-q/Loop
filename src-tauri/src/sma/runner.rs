@@ -1,19 +1,23 @@
 //! 每次执行单独启动一个仅监听回环的 Appium，避免误删用户或另一台手机的会话。
 use super::catalog::{Request, Script, safe_serial};
+use crate::engine::AgentSlot;
 #[cfg(test)]
 use crate::sma::catalog::ScriptFile;
 use crate::sma_setup::{Runtime, process::terminate};
 use anyhow::{Context, Result, bail, ensure};
+use loop_core::agent::Agent;
 use serde_json::{Value, json};
 use std::{
     fs,
     net::TcpListener,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener as TokioTcpListener,
     process::{Child, Command},
     time::{sleep, timeout},
 };
@@ -48,6 +52,170 @@ impl Work {
         builder.create(&path)?;
         Ok(Self(path))
     }
+}
+
+struct ModelGateway {
+    url: String,
+    token: String,
+    stop: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+impl ModelGateway {
+    async fn start(
+        agent: Arc<AgentSlot>,
+        job: &Request,
+        cancel: &CancellationToken,
+    ) -> Result<Self> {
+        let listener = TokioTcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let token = format!("sma-{:032x}", rand::random::<u128>());
+        let url = format!("http://127.0.0.1:{port}/v1");
+        let stop = CancellationToken::new();
+        let own_stop = stop.clone();
+        let parent_stop = cancel.clone();
+        let app = job.script.app().to_owned();
+        let account = job.account.clone();
+        let run_id = format!("sma-heal-{}", job.thread);
+        let auth = token.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = own_stop.cancelled() => break,
+                    _ = parent_stop.cancelled() => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, _)) = accepted else { break; };
+                        let agent = agent.clone();
+                        let auth = auth.clone();
+                        let app = app.clone();
+                        let account = account.clone();
+                        let run_id = run_id.clone();
+                        tokio::spawn(async move {
+                            let _ = serve_model_request(&mut stream, &auth, agent, &app, &account, &run_id).await;
+                        });
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            url,
+            token,
+            stop,
+            task,
+        })
+    }
+    async fn stop(self) {
+        self.stop.cancel();
+        let _ = self.task.await;
+    }
+}
+
+async fn serve_model_request(
+    stream: &mut tokio::net::TcpStream,
+    token: &str,
+    agent: Arc<AgentSlot>,
+    app: &str,
+    account: &str,
+    run_id: &str,
+) -> Result<()> {
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut used = 0usize;
+    let header_end;
+    loop {
+        let n = stream.read(&mut buf[used..]).await?;
+        ensure!(n > 0, "模型网关连接提前关闭");
+        used += n;
+        if let Some(pos) = buf[..used].windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        ensure!(used < buf.len(), "模型网关请求过大");
+    }
+    let headers = String::from_utf8_lossy(&buf[..header_end]);
+    ensure!(
+        headers.starts_with("POST /v1/chat/completions "),
+        "模型网关路径不允许"
+    );
+    let auth_ok = headers
+        .lines()
+        .any(|line| line.to_ascii_lowercase().trim() == format!("authorization: bearer {token}"));
+    ensure!(auth_ok, "模型网关授权无效");
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Content-Length:")
+                .or_else(|| line.strip_prefix("content-length:"))
+        })
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .context("模型网关缺少长度")?;
+    ensure!(length <= buf.len() - header_end, "模型网关请求体过大");
+    while used < header_end + length {
+        let n = stream.read(&mut buf[used..header_end + length]).await?;
+        ensure!(n > 0, "模型网关请求体不完整");
+        used += n;
+    }
+    let body: Value = serde_json::from_slice(&buf[header_end..header_end + length])
+        .context("模型网关 JSON 无效")?;
+    let mut text = String::new();
+    let mut screenshot = None;
+    for message in body["messages"].as_array().into_iter().flatten().rev() {
+        if message["role"] != "user" {
+            continue;
+        }
+        match &message["content"] {
+            Value::String(value) => text.push_str(value),
+            Value::Array(items) => {
+                for item in items {
+                    if item["type"] == "text" {
+                        text.push_str(item["text"].as_str().unwrap_or_default());
+                    }
+                    if item["type"] == "image_url" {
+                        screenshot = item["image_url"]["url"].as_str().map(str::to_owned);
+                    }
+                }
+            }
+            _ => {}
+        }
+        break;
+    }
+    let request = loop_core::agent::TriageRequest {
+        goal: "SMA 业务脚本自愈诊断".into(),
+        expect: "只判断是否等待或终止，不执行点击".into(),
+        app: app.into(),
+        foreground: Some(app.into()),
+        tree: text.chars().take(12000).collect(),
+        screenshot_b64: screenshot
+            .as_deref()
+            .and_then(|value| value.split_once("base64,").map(|(_, data)| data.to_owned())),
+        screenshot_mime: Some("image/jpeg".into()),
+        screen_w: 1080,
+        screen_h: 1920,
+        account_id: Some(account.into()),
+        run_id: run_id.into(),
+    };
+    let triage = agent.triage(&request).await;
+    let content = match triage {
+        Ok(value) => gateway_healing_content(&value),
+        Err(error) => gateway_healing_error(&error),
+    };
+    let response = json!({"id":"sma-healing","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":serde_json::to_string(&content)?},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0}});
+    let bytes = serde_json::to_vec(&response)?;
+    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).as_bytes()).await?;
+    stream.write_all(&bytes).await?;
+    Ok(())
+}
+
+fn gateway_healing_content(value: &loop_core::agent::TriageResult) -> Value {
+    json!({
+        "healing_desc": value.reason,
+        "error_type": if value.state == "loading" { "NETWORK_ERROR" } else if value.state == "human_only" { "RELOGIN_REQUIRED" } else { "UNKNOWN" },
+        "recommended_action": if value.action == "wait" { "WAIT" } else { "ABORT" },
+        "confidence": value.confidence,
+        "page_markers": []
+    })
+}
+
+fn gateway_healing_error(error: &anyhow::Error) -> Value {
+    json!({"healing_desc": format!("Loop triage 失败：{error}"), "error_type":"UNKNOWN", "recommended_action":"ABORT", "confidence":0.0, "page_markers":[]})
 }
 
 struct Server {
@@ -214,6 +382,7 @@ async fn python(
     source: &str,
     cancel: &CancellationToken,
     allow_install: bool,
+    gateway: Option<&ModelGateway>,
     progress: &mut impl FnMut(&str),
 ) -> Result<String> {
     ensure!(safe_serial(serial), "设备地址格式不支持");
@@ -242,26 +411,17 @@ async fn python(
     );
     let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account});
     let config = dir.join("local.json");
+    let gateway_url = gateway.map(|g| g.url.as_str()).unwrap_or("");
+    let gateway_token = gateway.map(|g| g.token.as_str()).unwrap_or("");
     fs::write(
         &config,
         serde_json::to_vec(&json!({
-            "RUNTIME_MODE":"local",
-            "NOTIFY_ENABLED":false,
-            "LIVE_BOARD_ALL":false,
-            "PROXY_ENABLED":false,
-            "LLM_TEXT_MODEL_NAME":"",
-            "LLM_TEXT_BASE_URL":"",
-            "LLM_TEXT_API_KEY":"",
-            "LLM_VISION_MODEL_NAME":"",
-            "LLM_VISION_BASE_URL":"",
-            "LLM_VISION_API_KEY":"",
-            "LLM_TYPESAFE_MODEL_NAME":"",
-            "LLM_TYPESAFE_BASE_URL":"",
-            "LLM_TYPESAFE_API_KEY":"",
-            "IMAGE_GEN_BASE_URL":"",
-            "IMAGE_GEN_API_KEY":"",
-            "IMAGE_GEN_MODEL":"",
-            "LLM_THINKING":"off"
+            "RUNTIME_MODE":"local", "NOTIFY_ENABLED":false, "LIVE_BOARD_ALL":false, "PROXY_ENABLED":false,
+            "LLM_TEXT_MODEL_NAME":"", "LLM_TEXT_BASE_URL":"", "LLM_TEXT_API_KEY":"",
+            "LLM_VISION_MODEL_NAME":if gateway.is_some() { "loop-sma-triage" } else { "" },
+            "LLM_VISION_BASE_URL":gateway_url, "LLM_VISION_API_KEY":gateway_token,
+            "LLM_TYPESAFE_MODEL_NAME":"", "LLM_TYPESAFE_BASE_URL":"", "LLM_TYPESAFE_API_KEY":"",
+            "IMAGE_GEN_BASE_URL":"", "IMAGE_GEN_API_KEY":"", "IMAGE_GEN_MODEL":"", "LLM_THINKING":"off"
         }))?,
     )?;
     let mut cmd = Command::new(&rt.python);
@@ -351,12 +511,35 @@ async fn python(
 }
 
 pub async fn execute(
+    rt: Runtime,
+    job: &Request,
+    serial: &str,
+    source: &str,
+    cancel: CancellationToken,
+    allow_install: bool,
+    progress: impl FnMut(&str),
+) -> Result<String> {
+    execute_with_agent(
+        rt,
+        job,
+        serial,
+        source,
+        cancel,
+        allow_install,
+        None,
+        progress,
+    )
+    .await
+}
+
+pub async fn execute_with_agent(
     mut rt: Runtime,
     job: &Request,
     serial: &str,
     source: &str,
     cancel: CancellationToken,
     allow_install: bool,
+    agent: Option<Arc<AgentSlot>>,
     mut progress: impl FnMut(&str),
 ) -> Result<String> {
     job.validate()?;
@@ -369,6 +552,11 @@ pub async fn execute(
     ensure!(!cancel.is_cancelled(), "已停止");
     progress("已让出读屏连接，正在启动本地 Appium");
     let mut server = Server::start(&mut rt.server, &cancel).await?;
+    let gateway = if let Some(agent) = agent {
+        Some(ModelGateway::start(agent, job, &cancel).await?)
+    } else {
+        None
+    };
     let outcome = python(
         &rt,
         job,
@@ -378,9 +566,13 @@ pub async fn execute(
         source,
         &cancel,
         allow_install,
+        gateway.as_ref(),
         &mut progress,
     )
     .await;
+    if let Some(gateway) = gateway {
+        gateway.stop().await;
+    }
     progress("正在回收 SMA 会话");
     let cleaned = server.cleanup(&work.0, serial).await;
     terminate(&mut server.child).await;

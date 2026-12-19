@@ -4,6 +4,7 @@ use super::{
     catalog::{Params, Request, Script, ScriptFile},
     runner, sma_setup,
 };
+use crate::engine::AgentSlot;
 use anyhow::{Result, ensure};
 use loop_core::{Store, orchestrator::BrowseRun};
 use std::sync::{
@@ -17,6 +18,15 @@ pub(crate) async fn browse(
     store: Arc<Store>,
     shutdown: Arc<AtomicBool>,
     run: BrowseRun,
+) -> Result<String> {
+    browse_with_agent(store, shutdown, run, None).await
+}
+
+pub(crate) async fn browse_with_agent(
+    store: Arc<Store>,
+    shutdown: Arc<AtomicBool>,
+    run: BrowseRun,
+    agent: Option<Arc<AgentSlot>>,
 ) -> Result<String> {
     let job = Request {
         script: Script::Browse,
@@ -50,7 +60,16 @@ pub(crate) async fn browse(
     );
     ensure!(!interrupt(), "手机已被接管或任务已取消");
     let token = CancellationToken::new();
-    let work = runner::execute(rt, &job, &run.serial, &source, token.clone(), false, |_| {});
+    let work = runner::execute_with_agent(
+        rt,
+        &job,
+        &run.serial,
+        &source,
+        token.clone(),
+        false,
+        agent,
+        |_| {},
+    );
     tokio::pin!(work);
     let watch = async {
         while !interrupt() {

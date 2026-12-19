@@ -347,10 +347,16 @@ impl Engine {
         }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
-        let sma_store=store.clone();
-        let sma_stop=stop.clone();
+        let sma_store = store.clone();
+        let sma_stop = stop.clone();
+        let sma_agent = agent.clone();
         orch.set_sma_executor(Arc::new(move |run| {
-            Box::pin(crate::sma::scheduled::browse(sma_store.clone(),sma_stop.clone(),run))
+            Box::pin(crate::sma::scheduled::browse_with_agent(
+                sma_store.clone(),
+                sma_stop.clone(),
+                run,
+                Some(sma_agent.clone()),
+            ))
         }));
         let bus = crate::bus::EventBus::new();
         let engine = Arc::new(Engine {
@@ -694,8 +700,11 @@ impl Engine {
                     if matches!(name.as_str(), "ext_preview" | "ext_commit" | "ext_cancel") {
                         return crate::ext_cmds::chat_install(&settings, &name, args).await;
                     }
-                    if matches!(name.as_str(), "run_skill" | "phone_task" | "run_sma" | "publish_post")
-                        && let Some(reply) = crate::sma::routes::dispatch(&phone_host, &name, &args)?
+                    if matches!(
+                        name.as_str(),
+                        "run_skill" | "phone_task" | "run_sma" | "publish_post"
+                    ) && let Some(reply) =
+                        crate::sma::routes::dispatch(&phone_host, &name, &args)?
                     {
                         return Ok(reply);
                     }
