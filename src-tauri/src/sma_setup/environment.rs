@@ -285,10 +285,13 @@ impl Environment {
             .filter(|s| s.source(&self.root.join("script")).is_ok())
             .map(|s| s.id().to_owned())
             .collect();
-        view.bundle_version = fs::read(self.root.join("bundle.json"))
+        let bundle = fs::read(self.root.join("bundle.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        view.bundle_version = bundle
+            .as_ref()
             .and_then(|v| v["bundle_version"].as_str().map(str::to_owned));
+        view.bundle_source = bundle.and_then(|v| v["source"].as_str().map(str::to_owned));
         let choices = self.choices();
         self.find(&mut view, "python", choices.python).await;
         let python = self.venv_python();

@@ -36,6 +36,7 @@ pub struct View {
     doctor: Option<bool>,
     pub(crate) scripts: Vec<String>,
     pub(crate) bundle_version: Option<String>,
+    pub(crate) bundle_source: Option<String>,
     #[serde(skip)]
     managed_driver: bool,
     can_install: bool,

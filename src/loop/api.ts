@@ -210,6 +210,7 @@ export interface SmaEnvState {
   doctor: boolean | null;
   scripts: string[];
   bundleVersion: string | null;
+  bundleSource: "bundle" | "legacy" | null;
   ready: boolean;
   installDir: string;
 }
