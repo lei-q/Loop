@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CapView, loop, PhoneEngineSettingsView, SettingsView } from "../../api";
+import { CapView, CodexState, loop, PhoneEngineSettingsView, SettingsView } from "../../api";
 import { ModelSheet } from "../../ui/ModelSheet";
 import { getTransport, tauriTransport } from "../../transport";
 import { PhoneEngineCard } from "./PhoneEngineCard";
@@ -7,14 +7,15 @@ import { IdleLearningCard } from "./IdleLearningCard";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
-const primary = ["chat", "phone", "reply", "caption"] as const;
-const labels = { chat: "对话与规划", phone: "手机操作", reply: "写回复", caption: "写文案" };
+const primary = ["chat", "phone", "computer", "reply", "caption"] as const;
+const labels = { chat: "对话与规划", phone: "手机操作", computer: "电脑任务", reply: "写回复", caption: "写文案" };
 
 export function General({ ctx }: { ctx: Ctx }) {
   const desktop = getTransport() === tauriTransport;
   const [st, setSt] = useState<SettingsView | null>(null);
   const [engine, setEngine] = useState<PhoneEngineSettingsView | null>(null);
   const [engineError, setEngineError] = useState("");
+  const [codex, setCodex] = useState<CodexState | null>(null);
   const [running, setRunning] = useState(false);
   const [edit, setEdit] = useState<CapView | null>(null);
   const [testing, setTesting] = useState(false);
@@ -24,6 +25,7 @@ export function General({ ctx }: { ctx: Ctx }) {
   useEffect(() => {
     loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true));
     if (desktop) load();
+    if (desktop) loop.codexStatus().then(setCodex).catch((e) => ctx.toast(String(e), true));
   }, [desktop]);
 
   // 其他能力也能修改共用的供应商地址，保存后要重新检查手机授权。
@@ -118,6 +120,14 @@ export function General({ ctx }: { ctx: Ctx }) {
             ))}
           </span>
           <span className="dim">仅兼容执行器使用联网教程。新引擎根据已核验的任务在本机积累操作经验。</span>
+        </div>}
+        {desktop && st && <div className="row2" style={{ marginTop: 6, fontSize: 12 }}>
+          <span className="dim">Codex</span>
+          <span className={codex?.phase === "ready" ? "up" : codex?.phase === "error" ? "down" : "dim"}>{codex?.phase === "ready" ? `已就绪 · ${codex.version}` : codex?.phase === "missing" ? "未下载" : codex?.phase ?? "读取中…"}</span>
+          {codex?.phase === "missing" && <button className="btn sm" onClick={async () => { await loop.codexInstall(); setCodex(await loop.codexStatus()); }}>下载 Codex</button>}
+          {codex?.phase === "ready" && <button className="btn sm gh" onClick={async () => { setCodex(await loop.codexProbe()); }}>检测 app-server</button>}
+          {codex?.error && <span className="down">{codex.error}</span>}
+          <span className="dim">电脑任务 P0：app-server 地基</span>
         </div>}
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>

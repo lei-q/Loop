@@ -2,6 +2,7 @@ mod account;
 mod account_cmds;
 mod adb_setup;
 mod bus;
+mod codex_setup;
 mod commands;
 mod diagnose;
 mod dispatch;
@@ -354,6 +355,10 @@ pub fn run() {
             settings_cmds::loop_settings,
             settings_cmds::loop_save_model,
             settings_cmds::loop_list_models,
+            codex_setup::loop_codex_status,
+            codex_setup::loop_codex_probe,
+            codex_setup::loop_codex_install,
+            codex_setup::loop_codex_cancel,
             adb_setup::loop_adb_state,
             adb_setup::loop_adb_check,
             adb_setup::loop_adb_install,

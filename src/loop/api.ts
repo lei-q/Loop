@@ -160,7 +160,7 @@ export type Protocol = "openai" | "anthropic";
 export type JsonMode = "object" | "schema" | "none";
 export interface RouteCfg { provider: string; model: string; protocol: Protocol; json: JsonMode; price: Price }
 export interface ProviderInput { id: string; name: string; baseUrl: string; apiKey: string | null; builtin: string }
-export interface CapView { id: "chat" | "phone" | "reply" | "caption" | "locate"; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
+export interface CapView { id: "chat" | "phone" | "computer" | "reply" | "caption" | "locate"; label: string; hint: string; vision: boolean; route: RouteCfg | null; configured: boolean }
 export interface ProviderView { name: string; baseUrl: string; builtin: string; auth: string; keySet: boolean; keyHint: string; /** Loop 官方: the account whose key this is (not editable). */ managedBy?: string | null }
 export interface BuiltinProvider { id: string; name: string; baseUrl: string; protocol: Protocol; json: JsonMode; modelsUrl: string; keyUrl: string; note: string }
 export interface SettingsView {
@@ -197,6 +197,7 @@ function desktopSetting<T>(command: string, args?: Record<string, unknown>) {
   return invoke<T>(command, args);
 }
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
+export interface CodexState { phase: "missing" | "downloading" | "extracting" | "verifying" | "ready" | "error"; path: string | null; version: string | null; downloaded: number | null; total: number | null; error: string | null; installDir: string; packageUrl: string; os: "darwin" | "windows" | "linux"; arch: "arm64" | "x64" }
 export interface AdbState {
   phase: "idle" | "checking" | "found" | "missing" | "downloading" | "extracting" | "verifying" | "error";
   path: string | null; version: string | null; source: "loop" | "custom" | "system" | null;
@@ -243,6 +244,10 @@ export const loop = {
       : invoke<SettingsView>("loop_save_model", { cap, route, provider }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
   adbState: () => invoke<AdbState>("loop_adb_state"),
+  codexStatus: () => desktopSetting<CodexState>("loop_codex_status"),
+  codexProbe: () => desktopSetting<CodexState>("loop_codex_probe"),
+  codexInstall: () => desktopSetting<void>("loop_codex_install"),
+  codexCancel: () => desktopSetting<void>("loop_codex_cancel"),
   adbCheck: () => invoke<AdbState>("loop_adb_check"),
   adbInstall: () => invoke("loop_adb_install"),
   adbCancel: () => invoke("loop_adb_cancel"),

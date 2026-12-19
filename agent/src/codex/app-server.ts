@@ -1,0 +1,115 @@
+/** Minimal Codex app-server JSON-RPC client used by Loop's P0 probe.
+ * The server is deliberately kept behind this seam; P1 can add turns, approvals and events.
+ */
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createInterface } from "node:readline";
+
+export type RpcMessage = { id?: number; method?: string; params?: unknown; result?: any; error?: { message?: string } };
+export type AppServerInfo = { threadId: string | null; serverVersion?: string };
+export type CodexProviderConfig = {
+  id: string;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+  contextWindow?: number;
+};
+
+/** Convert a Loop OpenAI-compatible route to Codex's Responses-only provider config. */
+export function codexProviderConfig(input: CodexProviderConfig) {
+  if (!input.baseUrl || !/^https:\/\//.test(input.baseUrl)) throw new Error("Codex 服务商必须使用 HTTPS Base URL");
+  return {
+    model: input.model,
+    model_provider: `loop_${input.id}`,
+    model_providers: {
+      [`loop_${input.id}`]: {
+        name: input.id,
+        base_url: input.baseUrl.replace(/\/$/, ""),
+        env_key: "LOOP_CODEX_KEY",
+        wire_api: "responses",
+      },
+    },
+    ...(input.contextWindow ? { model_context_window: input.contextWindow } : {}),
+    env: { LOOP_CODEX_KEY: input.apiKey },
+    web_search: "disabled",
+  };
+}
+
+export class CodexAppServer {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private lines: ReturnType<typeof createInterface> | null = null;
+
+  constructor(private readonly executable: string, private readonly env: Record<string, string> = {}) {}
+
+  async start(timeoutMs = 15_000): Promise<AppServerInfo> {
+    if (this.child) throw new Error("Codex app-server 已经启动");
+    const child = spawn(this.executable, ["app-server"], {
+      env: { ...this.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    this.child = child;
+    this.lines = createInterface({ input: child.stdout });
+    this.lines.on("line", (line) => this.receive(line));
+    child.once("exit", (code, signal) => this.close(new Error(`Codex app-server 已退出（${code ?? signal ?? "unknown"}）`)));
+    child.once("error", (e) => this.close(e));
+    const init = await this.request("initialize", {
+      clientInfo: { name: "loop", title: "Loop", version: "0.1.46" },
+      capabilities: { experimentalApi: true },
+    }, timeoutMs);
+    this.notify("initialized", {});
+    return { threadId: null, serverVersion: init?.serverInfo?.version ?? init?.version };
+  }
+
+  request(method: string, params: unknown, timeoutMs = 30_000): Promise<any> {
+    if (!this.child || this.child.stdin.destroyed) return Promise.reject(new Error("Codex app-server 未启动"));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${method} 在 ${timeoutMs}ms 内没有回应`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.child!.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  }
+
+  notify(method: string, params: unknown): void {
+    if (!this.child || this.child.stdin.destroyed) return;
+    this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+  }
+
+  async stop(): Promise<void> {
+    if (!this.child) return;
+    this.close(new Error("Codex app-server 已关闭"));
+    this.child.kill();
+    this.child = null;
+    this.lines?.close();
+    this.lines = null;
+  }
+
+  private receive(line: string): void {
+    let msg: RpcMessage;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (typeof msg.id !== "number") return;
+    const p = this.pending.get(msg.id);
+    if (!p) return;
+    this.pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (msg.error) p.reject(new Error(msg.error.message ?? "Codex app-server 请求失败"));
+    else p.resolve(msg.result);
+  }
+
+  private close(error: Error): void {
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(error);
+      this.pending.delete(id);
+    }
+  }
+}
+
+export async function probeCodex(executable: string, env: Record<string, string> = {}): Promise<AppServerInfo> {
+  const server = new CodexAppServer(executable, env);
+  try { return await server.start(); } finally { await server.stop(); }
+}

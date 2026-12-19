@@ -14,6 +14,7 @@ import { locate, type LocateRequest } from "./locate";
 import { reply, type ReplyRequest } from "./reply";
 import { boundaries } from "./boundaries";
 import { triage, type TriageRequest } from "./triage";
+import { probeCodex } from "./codex/app-server";
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
@@ -72,6 +73,7 @@ export function handlers(router: Router): Record<string, Handler> {
       if (!cap) return { support: "no", alwaysOn: false, levels: false, model: "", protocol: "", reason: "对话用的模型还没配置（设置 → 用哪个模型 → 对话）" };
       return thinkingCaps(router.route(cap));
     },
+    codex_probe: async (p: { executable: string; env?: Record<string, string> }) => probeCodex(p.executable, p.env ?? {}),
   };
 }
 

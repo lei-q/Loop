@@ -1,0 +1,43 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CodexAppServer, codexProviderConfig, probeCodex } from "./app-server";
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+function fakeServer(): string {
+  const dir = mkdtempSync(join(tmpdir(), "loop-codex-") );
+  dirs.push(dir);
+  const path = join(dir, "codex");
+  writeFileSync(path, `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"test-server"}}}' ;;
+  esac
+done
+`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+describe("CodexAppServer", () => {
+  test("initializes the app-server and reports its version", async () => {
+    const server = new CodexAppServer(fakeServer());
+    await expect(server.start()).resolves.toEqual({ threadId: null, serverVersion: "test-server" });
+    await server.stop();
+  });
+
+  test("provider config uses Responses and keeps the key in env", () => {
+    const config = codexProviderConfig({ id: "loop", model: "gpt-6-astra", baseUrl: "https://api.example.com/v1", apiKey: "secret", contextWindow: 100000 });
+    expect(config.model_provider).toBe("loop_loop");
+    expect(config.model_providers.loop_loop.wire_api).toBe("responses");
+    expect(config.env.LOOP_CODEX_KEY).toBe("secret");
+    expect(JSON.stringify(config.model_providers)).not.toContain("secret");
+    expect(config.web_search).toBe("disabled");
+  });
+  test("probe always closes the child process", async () => {
+    await expect(probeCodex(fakeServer())).resolves.toMatchObject({ serverVersion: "test-server" });
+  });
+});
