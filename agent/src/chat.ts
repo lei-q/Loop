@@ -10,7 +10,9 @@ import { isStepCount, type ModelMessage } from "ai";
 import { StreamingJsonParser } from "@earendil-works/pi-ai";
 import { collectStream } from "./model-stream";
 import { z } from "zod";
-import { loopTools, type Turn, webStep } from "./loop-tools";
+import { loopTools, SMA_SPECS, SMA_XHS_BROWSE, type Turn, webStep } from "./loop-tools";
+
+const SMA_CAPABILITIES = SMA_SPECS.map((spec) => `${spec.id}（${spec.kind === "browse" ? "10–1800 秒纯浏览" : "抖音作品点赞并评论"}）`).join("、");
 import { withRetry } from "./retry";
 import { type Route, type Router, cost } from "./router";
 import { webTools } from "./web";
@@ -180,6 +182,8 @@ const Answer = z.object({
 export type ChatAnswer = z.infer<typeof Answer>;
 
 export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通过用户连上来的安卓手机（USB、无线或云手机）替他办事。用户跟你说想要的结果，你来想办法。
+
+当前已接入的 SMA 脚本由规格表提供：${SMA_CAPABILITIES}。浏览脚本不搜索、不点赞、不关注，缺时长先问；评论脚本要求作品链接、评论原文和明确动作授权。
 
 先确定这次要操作的应用，再选做法。phone_task 可用于手机上任意可操作的 App，不需要绑定运营账号、预置平台或已有流程。用户点名就用那个 App；说「当前软件」「这个页面」就从前台继续，省略 app，不启动别的应用。搜索词、消息正文里的应用名不是目标。没有默认平台，不能根据历史、账号、技能、流程或 playbook 改换目标。浏览、刷视频、搜索不是要求养号。
 
@@ -489,7 +493,7 @@ export function quietWake(answer: ChatAnswer, req: ChatRequest): ChatAnswer {
  * skill (cheap models often skip the JSON field). Also stop it claiming the job is arranged.
  */
 function repeatingBrowse(r: ChatRequest) {
-  return r.sma?.id === "xhs/base/xhs_ces_nurturing" && r.sma.repeating === true;
+  return r.sma?.id === SMA_XHS_BROWSE && r.sma.repeating === true;
 }
 
 export function ensureAction(a: ChatAnswer, r: ChatRequest): ChatAnswer {

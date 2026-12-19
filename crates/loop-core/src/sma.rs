@@ -19,16 +19,10 @@ pub enum Script {
     #[serde(rename = "weibo/weibo_nurturing")]
     WeiboBrowse,
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub id: Script,
-    pub app: String,
-    pub title: String,
-    pub platform: String,
-    pub intent: String,
-    pub must_have: Vec<String>,
-    pub gates: Vec<String>,
     #[serde(skip_serializing)]
     aliases: Vec<String>,
     #[serde(skip_serializing)]
@@ -41,12 +35,35 @@ pub struct Route {
 static ROUTES: LazyLock<Vec<Route>> = LazyLock::new(|| {
     serde_norway::from_str(include_str!("sma_routes.yaml")).expect("内置 SMA 路由表")
 });
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ScriptSpec {
+    pub id: String,
+    pub title: String,
+    pub app: String,
+    pub platform: String,
+    pub intent: String,
+    pub needs: Vec<String>,
+    pub gates: Vec<String>,
+    pub browse: bool,
+    pub kind: String,
+    pub label: String,
+}
+static SPECS: LazyLock<Vec<ScriptSpec>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../sma_script_specs.json"))
+        .expect("共享 SMA ScriptSpec")
+});
+pub fn all_specs() -> &'static [ScriptSpec] {
+    &SPECS
+}
 impl Script {
     pub fn route(self) -> &'static Route {
         ROUTES
             .iter()
             .find(|r| r.id == self)
             .expect("SMA 脚本缺少路由")
+    }
+    pub fn spec(self) -> &'static ScriptSpec {
+        SPECS.iter().find(|s| s.id == self.id()).expect("SMA 脚本缺少共享规格")
     }
     pub fn id(self) -> &'static str {
         match self {
@@ -70,13 +87,13 @@ impl Script {
         )
     }
     pub fn app(self) -> &'static str {
-        &self.route().app
+        &self.spec().app
     }
     pub fn platform(self) -> &'static str {
-        &self.route().platform
+        &self.spec().platform
     }
     pub fn title(self) -> &'static str {
-        &self.route().title
+        &self.spec().title
     }
 }
 
@@ -157,13 +174,13 @@ pub fn goal(text: &str, app: Option<&str>) -> Option<Script> {
         .filter(|r| contains(&text, &r.aliases))
         .collect();
     // 提到多个平台就无法判断目标；同一平台的多条路由由下面的语义检查区分。
-    if named.iter().any(|r| r.platform != named[0].platform) {
+    if named.iter().any(|r| r.id.platform() != named[0].id.platform()) {
         return None;
     }
     let pool: Vec<&Route> = match app.filter(|a| !a.is_empty()) {
         Some(pkg) => ROUTES
             .iter()
-            .filter(|r| r.app == pkg && (named.is_empty() || named.iter().any(|n| n.id == r.id)))
+            .filter(|r| r.id.app() == pkg && (named.is_empty() || named.iter().any(|n| n.id == r.id)))
             .collect(),
         None => named,
     };
@@ -255,7 +272,7 @@ mod tests {
             assert_eq!(s.route().id, s);
             assert_eq!(json!(s), s.id());
         }
-        assert_eq!(Script::Comment.route().gates, ["点赞", "评论"]);
+        assert_eq!(Script::Comment.spec().gates, ["点赞", "评论"]);
     }
     #[test]
     fn matches_only_supported_business_intents() {

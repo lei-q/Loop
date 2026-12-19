@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 pub(crate) fn hint(script: Script) -> Value {
     let state = sma_setup::loop_sma_env_state();
     let ready = state.ready() && state.scripts.iter().any(|s| s == script.id());
-    let route = script.route();
-    json!({"id":script,"app":route.app,"title":route.title,"intent":route.intent,
-        "needs":route.must_have,"gates":route.gates,"ready":ready,"required":true})
+    let spec = script.spec();
+    json!({"id":script,"app":spec.app,"title":spec.title,"intent":spec.intent,
+        "needs":spec.needs,"gates":spec.gates,"ready":ready,"required":true})
 }
 
 pub(crate) fn redirect(script: Script) -> Value {

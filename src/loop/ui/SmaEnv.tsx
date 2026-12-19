@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { loop, type SmaEnvState, type SmaTool } from "../api";
+import { loop, type SmaEnvState, type SmaSpec, type SmaTool } from "../api";
 import type { Ctx } from "../LoopApp";
 import { getTransport, listen, tauriTransport } from "../transport";
 import { Sheet } from "./Sheet";
@@ -21,8 +21,12 @@ const links = {
 /** 全局只订阅一次，关闭弹窗和切换页面都不影响安装。 */
 export function useSmaEnv(adbPhase?: string) {
   const [state, setState] = useState<SmaEnvState>();
+  const [specs, setSpecs] = useState<SmaSpec[]>([]);
   const [error, setError] = useState("");
   const desktop = getTransport() === tauriTransport;
+  useEffect(() => {
+    loop.smaSpecs().then(setSpecs).catch(() => {});
+  }, [desktop]);
   useEffect(() => {
     if (!desktop) return;
     let active = true;
@@ -46,7 +50,7 @@ export function useSmaEnv(adbPhase?: string) {
       loop.smaEnvCheck().catch(e => setError(String(e)));
     }
   }, [desktop, adbPhase]);
-  return { state, error, desktop };
+  return { state, error, desktop, specs };
 }
 
 function summary(s?: SmaEnvState) {
@@ -135,7 +139,7 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
           <span className={s.scripts.length ? "up" : "dim"}>{s.scripts.length ? "✓" : "○"}</span>
           <div><b>已导入 {s.scripts.length} 个流程{ s.bundleVersion ? ` · bundle ${s.bundleVersion}` : "" }</b>
             <div className="dim">{s.bundleSource === "bundle" ? "版本化 bundle · 已校验 SHA-256" : s.bundleSource === "legacy" ? "旧版目录 · 已校验内置脚本指纹" : "尚未记录 bundle 来源"}</div>
-            <div className="dim">{s.scripts.map(id => id === "douyin/douyin_comment" ? "抖音点赞并评论" : id === "douyin/douyin_nurturing" ? "抖音限时浏览" : id === "ks/ks_nurturing" ? "快手限时浏览" : id === "bilibili/bili_nurturing" ? "B站限时浏览" : id === "weibo/weibo_nurturing" ? "微博限时浏览" : "小红书限时浏览").join("、") || "选择 sma_autoui 的 script 文件夹，仅导入已验证的脚本。"}</div>
+            <div className="dim">{s.scripts.map(id => ctx.sma.specs.find(spec => spec.id === id)?.title ?? id).join("、") || "选择 sma_autoui 的 script 文件夹，仅导入已验证的脚本。"}</div>
           </div>
           <div className="sma-actions"><button className="btn sm" disabled={busy} onClick={() => run(() => loop.smaEnvUse("scripts"))}>导入脚本目录</button></div>
         </div>

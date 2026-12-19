@@ -1,83 +1,47 @@
 # 内置能力清单；命中与环境是否安装、脚本是否导入无关。只允许编译期白名单里的 ID。
 - id: xhs/base/xhs_ces_nurturing
-  app: com.xingin.xhs
-  title: 小红书限时浏览
-  platform: xhs
   aliases: [小红书, xhs, xhs_ces_nurturing]
-  intent: browse
   keywords: [纯浏览, 浏览, 刷, 养号, 养护, xhs_ces_nurturing]
   require_any: [养号, 养护, 纯浏览, 推荐流, 刷首页, 刷小红书, 浏览首页, xhs_ces_nurturing]
   exclude: [搜, 关键词, 话题, 指定, 作者, 粉丝, 点赞, 点个赞, 关注, 收藏, 评论, 互动, 直播, 私信, 主页, 详情,
             点开, 点进, 最近, 阅读量, 数据, 统计, 整理, 摘要, 总结, 采集, 截图, 下载, 分享, 转发, 发布, 发帖,
             某个, 笔记链接, 'https://', 'http://', 刷新, 刷一下页面, 下滑, 上滑, 购物, 购买, 订单, 支付]
-  must_have: [run_seconds]
-  gates: []
 - id: douyin/douyin_comment
-  app: com.ss.android.ugc.aweme
-  title: 抖音点赞并评论
-  platform: douyin
   aliases: [抖音, douyin, douyin_comment]
-  intent: comment
   keywords: [评论, 留言, douyin_comment]
   require_any: [douyin.com/, 作品, 视频, 发评论, 发表评论, 点赞, 点个赞, 留言, douyin_comment, '评论：', '评论:']
   exclude: [回复评论, 回评论, 回一条评论, 楼中楼, 查评论, 看评论, 读评论, 评论区, 评论数, 评论数据, 删评论,
             搜索, 关键词, 直播间, 采集, 私信, 转发, 关注作者, 批量, 多个视频, 只写, 帮我写, 起草, 拟一条,
             草稿, 先给我看, 分享, 微信, 回覆, 看看, 只读, 读一下, 高赞评论, 热门评论, 最新评论, 几条评论,
             给评论点赞, 评论点赞, 查看, 翻看, 读取, 整理, 总结, 点赞数, 别人评论, 评论内容是什么, 只点赞, 不留言, 不要留言]
-  must_have: [target_url_list, comment_list]
-  gates: [点赞, 评论]
 - id: douyin/douyin_nurturing
-  app: com.ss.android.ugc.aweme
-  title: 抖音限时浏览
-  platform: douyin
   aliases: [抖音, douyin, douyin_nurturing]
-  intent: browse
   keywords: [纯浏览, 浏览, 刷, 养号, 养护, douyin_nurturing]
   require_any: [养号, 养护, 纯浏览, 推荐流, 刷抖音, 浏览抖音, 刷视频, douyin_nurturing]
   exclude: [搜, 关键词, 话题, 指定, 作者, 粉丝, 点赞, 点个赞, 关注, 收藏, 评论, 互动, 直播, 私信, 主页, 详情,
             点开, 点进, 最近, 阅读量, 数据, 统计, 整理, 摘要, 总结, 采集, 截图, 下载, 分享, 转发, 发布, 发帖,
             某个, 'https://', 'http://', 刷新, 刷一下页面, 下滑, 上滑, 购物, 购买, 订单, 支付, 极速版, 商城, 团购]
-  must_have: [run_seconds]
-  gates: []
 
 - id: ks/ks_nurturing
-  app: com.kuaishou.nebula
-  title: 快手限时浏览
-  platform: kuaishou
   aliases: [快手, kuaishou, ks, ks_nurturing]
-  intent: browse
   keywords: [纯浏览, 浏览, 刷, 养号, 养护, ks_nurturing]
   require_any: [养号, 养护, 纯浏览, 推荐流, 刷快手, 浏览快手, 刷视频, ks_nurturing]
   exclude: [搜, 关键词, 话题, 指定, 作者, 粉丝, 点赞, 点个赞, 关注, 收藏, 评论, 互动, 直播, 私信, 主页, 详情,
             点开, 点进, 最近, 阅读量, 数据, 统计, 整理, 摘要, 总结, 采集, 截图, 下载, 分享, 转发, 发布, 发帖,
             某个, 'https://', 'http://', 刷新, 刷一下页面, 下滑, 上滑, 购物, 购买, 订单, 支付, 极速版, 商城, 团购]
-  must_have: [run_seconds]
-  gates: []
 
 - id: bilibili/bili_nurturing
-  app: tv.danmaku.bili
-  title: B站限时浏览
-  platform: bilibili
   aliases: [b站, 哔哩哔哩, bilibili, bili_nurturing]
-  intent: browse
   keywords: [纯浏览, 浏览, 刷, 养号, 养护, bili_nurturing]
   require_any: [养号, 养护, 纯浏览, 推荐流, 刷b站, 刷哔哩哔哩, 浏览b站, bili_nurturing]
   exclude: [搜, 关键词, 话题, 指定, 作者, 粉丝, 点赞, 点个赞, 关注, 收藏, 评论, 互动, 直播, 私信, 主页, 详情,
             点开, 点进, 最近, 阅读量, 数据, 统计, 整理, 摘要, 总结, 采集, 截图, 下载, 分享, 转发, 发布, 发帖,
             某个, 'https://', 'http://', 刷新, 刷一下页面, 下滑, 上滑, 购物, 购买, 订单, 支付]
-  must_have: [run_seconds]
-  gates: []
 
 - id: weibo/weibo_nurturing
-  app: com.sina.weibo
-  title: 微博限时浏览
-  platform: weibo
   aliases: [微博, weibo, weibo_nurturing]
-  intent: browse
   keywords: [纯浏览, 浏览, 刷, 养号, 养护, weibo_nurturing]
   require_any: [养号, 养护, 纯浏览, 推荐流, 刷微博, 浏览微博, weibo_nurturing]
   exclude: [搜, 关键词, 话题, 指定, 作者, 粉丝, 点赞, 点个赞, 关注, 收藏, 评论, 互动, 直播, 私信, 主页, 详情,
             点开, 点进, 最近, 阅读量, 数据, 统计, 整理, 摘要, 总结, 采集, 截图, 下载, 分享, 转发, 发布, 发帖,
             某个, 'https://', 'http://', 刷新, 刷一下页面, 下滑, 上滑, 购物, 购买, 订单, 支付]
-  must_have: [run_seconds]
-  gates: []

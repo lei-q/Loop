@@ -73,7 +73,8 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const duration = want.match(/(?:浏览|刷|养号)[^，。；\d]{0,12}(\d+)\s*(分钟|秒)/);
   const browseSeconds = seconds ?? (duration ? String(Number(duration[1]) * (duration[2] === "分钟" ? 60 : 1)) : "600");
   const validTime = /^\d+$/.test(browseSeconds) && Number(browseSeconds) >= 10 && Number(browseSeconds) <= 1800;
-  const needsSetup = pure && (!ctx.sma.state?.ready || !ctx.sma.state.scripts.includes("xhs/base/xhs_ces_nurturing"));
+  const pureSpec = ctx.sma.specs.find((spec) => spec.platform === "xhs" && spec.intent === "browse" && spec.browse);
+  const needsSetup = pure && (!pureSpec || !ctx.sma.state?.ready || !ctx.sma.state.scripts.includes(pureSpec.id));
 
   const toggle = (id: string) => setAccts(kind === "pub" ? [id] : accts.includes(id) ? accts.filter((x) => x !== id) : [...accts, id]);
   const pickFiles = async () => {
@@ -101,7 +102,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
         if (!cur) return;
         const params = pure ? { run_seconds: Number(browseSeconds) } : isWarmup && topics.trim() ? { topics: topics.split(/[、,，;；\s]+/).filter(Boolean) } : null;
         // Handing it over also runs it once now, so the user sees it work (night rest doesn't apply).
-        for (const a of accts) await loop.assign(a, pure ? "sma.xhs/base/xhs_ces_nurturing" : cur.id, freq, pure ? null : trust, params, true);
+        for (const a of accts) await loop.assign(a, pure ? `sma.${pureSpec!.id}` : cur.id, freq, pure ? null : trust, params, true);
         ctx.toast(`已交给${accts.length > 1 ? ` ${accts.length} 个号` : "这个号"} · ${cur.title}马上先做一次`);
         ctx.go({ page: "acct", id: accts[0], tab: "jobs" });
       }

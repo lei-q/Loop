@@ -240,6 +240,8 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 - 统一浏览执行规格已落地到 bridge 的 `browse_spec()` / `browse_flow()` / `ensure_browse_entry()`：平台包名、脚本类、参数归零策略、是否禁 tap、是否禁内容卡点击、首页检查器由规格声明决定。
 - 现有 5 个浏览脚本（小红书、抖音、快手、B 站、微博）共用同一套 Python 执行生命周期；抖音评论仍保留独立的评论契约，因为它是提交动作，不属于浏览 ScriptSpec。
 - `Script`/路由/白名单/bundle/结果校验/UI 映射已覆盖 6 个脚本；新增 `all_browse_scripts_have_a_script_spec` 测试防止以后增加脚本却漏掉规格。
+- 桌面端环境面板通过 `loop_sma_specs` 动态显示已导入脚本标题，技能标题也优先读取宿主规格。Agent 的 `run_sma` 参数枚举、目标 App 校验、脚本类型和步骤文案从同一份 `SMA_SPECS` 派生，新增脚本不会再要求分别维护这些映射。
+- `sma_script_specs.json` 是 Rust、Agent 和浏览器 mock 共用的唯一 ScriptSpec 元数据源；`crates/loop-core/src/sma_routes.yaml` 仅保留 Rust 自然语言命中所需的 aliases、keywords、exclude 和 require_any 规则。
 - 本次只抽取执行逻辑，没有改变现有脚本业务函数或真机行为；微博仍未真机验收。
 
 ## 11. 待定

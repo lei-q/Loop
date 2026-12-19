@@ -10,6 +10,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { callHost } from "./host";
 import { asksWarmup, fits, flowApp, phoneTarget, ungroundedPlatform, xhsApp, type App, type Flow, type Target } from "./phone-target";
+import sharedSpecs from "../../sma_script_specs.json";
 
 export interface Change {
   kind: string;
@@ -48,10 +49,16 @@ const OTHERS_WORDS = new Set(["phone_screen"]);
  */
 /** Where this turn happens: written into memories as their evidence (not chosen by the model). */
 export interface SmaMatch {
-  id: "douyin/douyin_comment" | "xhs/base/xhs_ces_nurturing" | "douyin/douyin_nurturing" | "ks/ks_nurturing" | "bilibili/bili_nurturing" | "weibo/weibo_nurturing";
+  id: SmaScript;
   app: string; title: string; needs: string[]; gates: string[]; ready: boolean;
   runSeconds?: number | null; repeating?: boolean;
 }
+
+export const SMA_SPECS = sharedSpecs as readonly { id: string; app: string; kind: "browse" | "comment"; label: string; title: string; platform: string; intent: string; needs: string[]; gates: string[]; browse: boolean }[];
+type SmaScript = (typeof SMA_SPECS)[number]["id"];
+export const SMA_XHS_BROWSE = SMA_SPECS.find((spec) => spec.app === xhsApp && spec.kind === "browse")!.id;
+const SMA_SCRIPT_IDS = SMA_SPECS.map(({ id }) => id) as unknown as [SmaScript, ...SmaScript[]];
+const SMA_BY_ID = Object.fromEntries(SMA_SPECS.map((spec) => [spec.id, spec])) as Record<SmaScript, (typeof SMA_SPECS)[number]>;
 export interface TurnContext {
   sma?: SmaMatch | null;
   target?: Target;
@@ -231,7 +238,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     run_sma: tool({
       description: "宿主命中 SMA 时必须使用此工具，不要求用户说出脚本名。也可显式指定脚本。抖音必须同时授权点赞和评论，一个链接一条原文；小红书和抖音浏览仅支持限时纯浏览。返回的是待确认卡片，不能宣称已执行。",
       inputSchema: z.object({
-        script: z.enum(["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing", "weibo/weibo_nurturing"]),
+        script: z.enum(SMA_SCRIPT_IDS),
         account: who, phone: z.string().optional(),
         params: z.object({
           target_url_list: z.string().optional().describe("单个 https://www.douyin.com/video/数字 或 https://v.douyin.com/ 短链接"),
@@ -247,12 +254,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (sma?.repeating) return { error: "用户要安排重复任务，不要直接执行一次。" };
         if (sma && sma.id !== args.script) return { error: `本次只能使用 ${sma.id}` };
         if (sma?.runSeconds != null && sma.runSeconds !== args.params.run_seconds) return { error: `请保留用户指定的 ${sma.runSeconds} 秒` };
-        const comment = args.script === "douyin/douyin_comment";
-        const douyin = comment || args.script === "douyin/douyin_nurturing";
-        const kuaishou = args.script === "ks/ks_nurturing";
-        const bilibili = args.script === "bilibili/bili_nurturing";
-        const weibo = args.script === "weibo/weibo_nurturing";
-        if (wrongApp(douyin ? "com.ss.android.ugc.aweme" : kuaishou ? "com.kuaishou.nebula" : bilibili ? "tv.danmaku.bili" : weibo ? "com.sina.weibo" : xhsApp)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
+        const spec = SMA_BY_ID[args.script];
+        const comment = spec.kind === "comment";
+        if (wrongApp(spec.app)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
         const said = ctx.said ?? latest;
         // 评论原文里的「点赞」不是授权，去掉原文再按用户指令核对。
         const basis = comment && args.params.comment_list ? said.replace(args.params.comment_list, "") : said;
@@ -261,7 +265,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           return { error: "请用户提供单个抖音作品链接和评论原文，不能改写或猜测。" };
         }
         if (dropped.length) return { error: "此脚本固定先点赞再评论，请先确认用户允许两个动作。" };
-        const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, comment ? "准备 SMA 抖音点赞并评论" : douyin ? "准备 SMA 抖音限时浏览" : kuaishou ? "准备 SMA 快手限时浏览" : bilibili ? "准备 SMA B站限时浏览" : weibo ? "准备 SMA 微博限时浏览" : "准备 SMA 小红书限时浏览");
+        const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, spec.label);
         if (result?.ok) turn.reports = true;
         return result;
       },

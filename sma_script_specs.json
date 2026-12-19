@@ -1,0 +1,74 @@
+[
+  {
+    "id": "douyin/douyin_comment",
+    "title": "抖音点赞并评论",
+    "app": "com.ss.android.ugc.aweme",
+    "platform": "douyin",
+    "intent": "comment",
+    "needs": ["target_url_list", "comment_list"],
+    "gates": ["点赞", "评论"],
+    "browse": false,
+    "kind": "comment",
+    "label": "准备 SMA 抖音点赞并评论"
+  },
+  {
+    "id": "xhs/base/xhs_ces_nurturing",
+    "title": "小红书限时浏览",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "browse",
+    "needs": ["run_seconds"],
+    "gates": [],
+    "browse": true,
+    "kind": "browse",
+    "label": "准备 SMA 小红书限时浏览"
+  },
+  {
+    "id": "douyin/douyin_nurturing",
+    "title": "抖音限时浏览",
+    "app": "com.ss.android.ugc.aweme",
+    "platform": "douyin",
+    "intent": "browse",
+    "needs": ["run_seconds"],
+    "gates": [],
+    "browse": true,
+    "kind": "browse",
+    "label": "准备 SMA 抖音限时浏览"
+  },
+  {
+    "id": "ks/ks_nurturing",
+    "title": "快手限时浏览",
+    "app": "com.kuaishou.nebula",
+    "platform": "kuaishou",
+    "intent": "browse",
+    "needs": ["run_seconds"],
+    "gates": [],
+    "browse": true,
+    "kind": "browse",
+    "label": "准备 SMA 快手限时浏览"
+  },
+  {
+    "id": "bilibili/bili_nurturing",
+    "title": "B站限时浏览",
+    "app": "tv.danmaku.bili",
+    "platform": "bilibili",
+    "intent": "browse",
+    "needs": ["run_seconds"],
+    "gates": [],
+    "browse": true,
+    "kind": "browse",
+    "label": "准备 SMA B站限时浏览"
+  },
+  {
+    "id": "weibo/weibo_nurturing",
+    "title": "微博限时浏览",
+    "app": "com.sina.weibo",
+    "platform": "weibo",
+    "intent": "browse",
+    "needs": ["run_seconds"],
+    "gates": [],
+    "browse": true,
+    "kind": "browse",
+    "label": "准备 SMA 微博限时浏览"
+  }
+]
