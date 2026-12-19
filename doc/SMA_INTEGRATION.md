@@ -216,6 +216,12 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 - 现有编译期批准哈希仍是最终安全边界：bundle 清单不能授权新脚本，未进入 Loop `catalog.rs` 的脚本会被拒绝。旧的无清单目录继续兼容，状态显示为 legacy。
 - UI 显示已导入 bundle 版本；当前没有接入未知官方 URL 或自动联网下载，避免在没有可信发布地址/签名协议时引入供应链风险。后续发布系统只需把可信 bundle 下载到本地，再复用同一导入校验入口。
 
+### P3 进展：SMA 自愈模型出口安全边界
+
+- 当前 Loop 执行 SMA 时显式清空 wheel 的 `LLM_TEXT_*`、`LLM_VISION_*`、`LLM_TYPESAFE_*`、生图配置和模型名，并关闭 `LLM_THINKING`；SMA 的本地规则自愈仍可用，但 AI 自愈不会读取 wheel 默认配置、不会直连外部模型。
+- Loop 现有模型网关已经集中在桌面 Agent sidecar，下一步应新增一个仅绑定本次 SMA 任务的 triage/vision 宿主桥接，再把结果以受控结构返回；不能通过给 Python 注入 API Key 或公网 URL 来“统一”。
+- 本轮先完成安全止血，避免 `sma_autoui` wheel 默认配置绕过 Loop 计费、路由和审计；AI 自愈桥接尚未宣称完成。
+
 ## 11. 待定
 
 - 无 JDK 的机器能否运行本次以外的场景仍待验证；未设置 `JAVA_HOME` 不等于没有 JDK。

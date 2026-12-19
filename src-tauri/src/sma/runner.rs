@@ -244,9 +244,25 @@ async fn python(
     let config = dir.join("local.json");
     fs::write(
         &config,
-        serde_json::to_vec(
-            &json!({"RUNTIME_MODE":"local","NOTIFY_ENABLED":false,"LIVE_BOARD_ALL":false,"PROXY_ENABLED":false,"LLM_TEXT_API_KEY":"","LLM_VISION_API_KEY":"","LLM_TYPESAFE_API_KEY":"","IMAGE_GEN_API_KEY":""}),
-        )?,
+        serde_json::to_vec(&json!({
+            "RUNTIME_MODE":"local",
+            "NOTIFY_ENABLED":false,
+            "LIVE_BOARD_ALL":false,
+            "PROXY_ENABLED":false,
+            "LLM_TEXT_MODEL_NAME":"",
+            "LLM_TEXT_BASE_URL":"",
+            "LLM_TEXT_API_KEY":"",
+            "LLM_VISION_MODEL_NAME":"",
+            "LLM_VISION_BASE_URL":"",
+            "LLM_VISION_API_KEY":"",
+            "LLM_TYPESAFE_MODEL_NAME":"",
+            "LLM_TYPESAFE_BASE_URL":"",
+            "LLM_TYPESAFE_API_KEY":"",
+            "IMAGE_GEN_BASE_URL":"",
+            "IMAGE_GEN_API_KEY":"",
+            "IMAGE_GEN_MODEL":"",
+            "LLM_THINKING":"off"
+        }))?,
     )?;
     let mut cmd = Command::new(&rt.python);
     let paths = std::env::var_os("PATH").unwrap_or_default();
