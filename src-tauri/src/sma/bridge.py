@@ -93,6 +93,17 @@ def ensure_bilibili_feed(driver):
         raise RuntimeError('not on bilibili feed')
 
 
+def weibo_feed_selected(driver):
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(driver.driver.page_source)
+    return any((n.get('text') == '首页' or (n.get('content-desc') or '').startswith('首页')) and n.get('selected') == 'true' for n in root.iter())
+
+
+def ensure_weibo_feed(driver):
+    if not weibo_feed_selected(driver):
+        raise RuntimeError('not on weibo feed')
+
+
 def douyin_feed_selected(driver):
     """抖音把选中状态写在无障碍描述里：顶部「推荐」标签为「已选中，推荐，按钮」。"""
     import xml.etree.ElementTree as ET
@@ -123,7 +134,8 @@ def execute(job):
     douyin_browse = job['script'] == 'douyin/douyin_nurturing'
     kuaishou_browse = job['script'] == 'ks/ks_nurturing'
     bilibili_browse = job['script'] == 'bilibili/bili_nurturing'
-    platform = (Platform.DOUYIN if comment or douyin_browse else Platform.KS_LITE if kuaishou_browse else Platform.BILIBILI if bilibili_browse else Platform.XHS)
+    weibo_browse = job['script'] == 'weibo/weibo_nurturing'
+    platform = (Platform.DOUYIN if comment or douyin_browse else Platform.KS_LITE if kuaishou_browse else Platform.BILIBILI if bilibili_browse else Platform.WEIBO if weibo_browse else Platform.XHS)
     serial = job['serial']
     caps = dict(platformName='Android', automationName='UiAutomator2', udid=serial,
                 deviceName=serial, systemPort=job['systemPort'], adbPort=5037,
@@ -156,8 +168,12 @@ def execute(job):
             # B 站脚本默认会点进卡片；纯浏览模式禁用卡片点击，只保留推荐流上滑。
             flow = mod.BilibiliNurturing(driver=driver, **params, search_keywords='', like_action_prob=0,
                                         follow_action_prob=0, search_action_prob=0)
+        elif weibo_browse:
+            # 微博纯浏览关闭搜索、点赞，禁用内容卡点击。
+            flow = mod.WeiboNurturing(driver=driver, **params, search_keywords='', like_action_prob=0,
+                                     follow_action_prob=0, search_action_prob=0)
 
-        if douyin_browse or kuaishou_browse or bilibili_browse:
+        if douyin_browse or kuaishou_browse or bilibili_browse or weibo_browse:
             class Report:
                 def record(self, *args, **kwargs):
                     pass
@@ -168,7 +184,7 @@ def execute(job):
         # 纯浏览只允许定位登录标记和向上滑动，不能让定位自愈代为点击。
         driver._locator.healing = None
 
-        if douyin_browse or bilibili_browse:
+        if douyin_browse or bilibili_browse or weibo_browse:
             def no_tap(*args, **kwargs):
                 raise RuntimeError('tap is not allowed in browse')
             driver.tap_by_adb = no_tap
@@ -177,6 +193,8 @@ def execute(job):
                 raise RuntimeError('card click is not allowed in browse')
             driver._locator.healing = None
             flow._watch_random_video = lambda *args, **kwargs: None
+        if weibo_browse:
+            flow.try_click_card = lambda *args, **kwargs: False
         swipe = driver.smart_swipe
         swipes = 0
 
@@ -201,6 +219,8 @@ def execute(job):
             ensure_kuaishou_feed(driver)
         elif bilibili_browse:
             ensure_bilibili_feed(driver)
+        elif weibo_browse:
+            ensure_weibo_feed(driver)
         elif not comment:
             ensure_xhs_home(driver)
         flow.run_flow()

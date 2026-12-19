@@ -180,12 +180,16 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 
 **已接入 `bilibili/bili_nurturing`（B 站限时纯浏览）。** 状态：代码与单元测试通过，**尚未真机验收**。
 
+**已接入 `weibo/weibo_nurturing`（微博限时纯浏览）。** 状态：代码与单元测试通过，**尚未真机验收**。
+
 - 路由：`sma_routes.yaml` 第三条；`goal()` 改为同平台多条路由各自按关键词、排除词、必需词筛选，恰好一条命中才算（评论与浏览共用「抖音」别名，不再被当成歧义）。
 - 固定为纯浏览：搜索/点赞/关注（脚本里的 `collect_action_prob` 实际驱动关注）概率全部归零；桥接层禁用 `tap_by_adb`、定位自愈和非上滑，前台必须是抖音。该脚本的 `driver.report` 为空，桥接层挂了空实现，否则首次滑动即崩溃。
 - 结果校验与小红书同口径：`rounds>0` 且成功上滑 `>0`。
 - 范围限制：仅一次性对话执行；**不接入定时任务**（现有 `xhs.warmup` 日程只对应小红书，抖音浏览不借用）。
 - 首页检查（小红书）：开始滑动前确认底部「首页」选中，否则只点一次「首页」，仍不在则中止。依赖界面树 `selected` 属性，未真机确认。
 - 快手接入：使用 Loop 平台 ID `kuaishou` 绑定账号，宿主启动包名 `com.kuaishou.nebula`；关闭搜索、点赞、关注，检查快手底部「首页」节点选中后才滑动；不接入定时任务。
+- 微博接入：使用 Loop 平台 ID `weibo`，应用包 `com.sina.weibo`；关闭搜索、点赞、关注，屏蔽微博脚本默认的内容卡点击，只保留首页推荐流上滑；不接入定时任务。
+- 微博脚本 SHA-256：`dad2454eef8afc9ac07e9c050f55b954dce9b05c443e20baa31dda845f456ece`。
 - B 站接入：使用 Loop 平台 ID `bilibili`，应用包 `tv.danmaku.bili`；关闭搜索、点赞、关注，并屏蔽脚本默认的内容卡点击/进入视频，只保留推荐流上滑。检查 B 站底部「首页」或「主页」节点为 `selected=true` 后才执行；不接入定时任务。
 - B 站脚本的默认流程会点进视频卡片，即使互动概率为 0 也可能产生点击。因此 Loop 的纯浏览契约显式将 `_watch_random_video` 替换为空操作，避免“纯浏览”越界成进入内容详情。
 - B 站脚本 SHA-256：`bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5`。
@@ -207,7 +211,7 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
   - 局限：真机上没能造出反例。框架连接时默认 `forceAppLaunch=True` 会冷启动抖音，不论手机原来停在哪页，脚本看到的都是重启后的页面，所以该检查是冷启动后落在直播/消息/恢复页的兜底。小红书脚本同样走这条冷启动路径，其首页检查的定位也同理。
 - 测试辅助：`SMA_TEST_STDERR` 仅在测试构建下把 Python stderr 写到文件，正式运行仍丢弃。
 
-后续候选（均需先审阅脚本、确定参数契约和结果判据再接入）：`bilibili/bili_nurturing`、`weibo/weibo_nurturing`，其余发布/私信/采集类涉及真实发布，需逐个设授权门槛。
+后续候选（均需先审阅脚本、确定参数契约和结果判据再接入）：其余发布/私信/采集类涉及真实发布，需逐个设授权门槛。
 
 ### P3 进展：脚本 bundle 分发基础
 

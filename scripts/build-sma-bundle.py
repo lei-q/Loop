@@ -11,6 +11,7 @@ SCRIPTS = {
     "douyin/douyin_nurturing": "douyin/douyin_nurturing.py",
     "ks/ks_nurturing": "ks/ks_nurturing.py",
     "bilibili/bili_nurturing": "bilibili/bili_nurturing.py",
+    "weibo/weibo_nurturing": "weibo/weibo_nurturing.py",
 }
 
 def main() -> None:

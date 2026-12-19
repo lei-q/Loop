@@ -347,7 +347,11 @@ fn result(job: &Request, dir: &Path) -> Result<String> {
             );
             Ok("SMA 记录了 1 条评论发送操作；平台是否展示、点赞是否生效尚未核实。".into())
         }
-        Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse | Script::BilibiliBrowse => {
+        Script::Browse
+        | Script::DouyinBrowse
+        | Script::KuaishouBrowse
+        | Script::BilibiliBrowse
+        | Script::WeiboBrowse => {
             let rounds = r["rounds"].as_u64().context(unconfirmed)?;
             ensure!(has("rounds") && rounds > 0, "{unconfirmed}");
             let swipes = r["swipes"].as_u64().context(unconfirmed)?;
@@ -358,7 +362,8 @@ fn result(job: &Request, dir: &Path) -> Result<String> {
                     Script::Browse => "小红书",
                     Script::DouyinBrowse => "抖音",
                     Script::KuaishouBrowse => "快手",
-                    _ => "B站",
+                    Script::BilibiliBrowse => "B站",
+                    _ => "微博",
                 }
             ))
         }

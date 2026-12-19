@@ -67,3 +67,17 @@
             某个, 'https://', 'http://', 刷新, 刷一下页面, 下滑, 上滑, 购物, 购买, 订单, 支付]
   must_have: [run_seconds]
   gates: []
+
+- id: weibo/weibo_nurturing
+  app: com.sina.weibo
+  title: 微博限时浏览
+  platform: weibo
+  aliases: [微博, weibo, weibo_nurturing]
+  intent: browse
+  keywords: [纯浏览, 浏览, 刷, 养号, 养护, weibo_nurturing]
+  require_any: [养号, 养护, 纯浏览, 推荐流, 刷微博, 浏览微博, weibo_nurturing]
+  exclude: [搜, 关键词, 话题, 指定, 作者, 粉丝, 点赞, 点个赞, 关注, 收藏, 评论, 互动, 直播, 私信, 主页, 详情,
+            点开, 点进, 最近, 阅读量, 数据, 统计, 整理, 摘要, 总结, 采集, 截图, 下载, 分享, 转发, 发布, 发帖,
+            某个, 'https://', 'http://', 刷新, 刷一下页面, 下滑, 上滑, 购物, 购买, 订单, 支付]
+  must_have: [run_seconds]
+  gates: []

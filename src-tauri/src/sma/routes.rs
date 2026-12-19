@@ -279,6 +279,23 @@ mod tests {
     }
 
     #[test]
+    fn weibo_browse_is_one_shot_and_uses_weibo_account() {
+        let store = Store::memory().unwrap();
+        let account = store
+            .add_platform_account("P1", "cn", "甲", "weibo")
+            .unwrap();
+        let request = direct_browse(&store, "微博刷一分钟", &[]).unwrap().unwrap();
+        assert_eq!(request["script"], Script::WeiboBrowse.id());
+        assert_eq!(request["account"], account);
+        assert_eq!(request["params"]["run_seconds"], 60);
+        assert!(
+            direct_browse(&store, "微博每天刷一分钟", &[])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn direct_browse_does_not_guess_or_run_recurring_work_now() {
         let store = Store::memory().unwrap();
         let first = store.add_platform_account("P1", "cn", "甲", "xhs").unwrap();

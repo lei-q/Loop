@@ -5,12 +5,13 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub use loop_core::sma::Script;
-pub const SCRIPTS: [Script; 5] = [
+pub const SCRIPTS: [Script; 6] = [
     Script::Comment,
     Script::Browse,
     Script::DouyinBrowse,
     Script::KuaishouBrowse,
     Script::BilibiliBrowse,
+    Script::WeiboBrowse,
 ];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -72,6 +73,7 @@ impl ScriptFile for Script {
             Self::BilibiliBrowse => {
                 "bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5"
             }
+            Self::WeiboBrowse => "dad2454eef8afc9ac07e9c050f55b954dce9b05c443e20baa31dda845f456ece",
         };
         let path = dir.join(format!("{}.py", self.id()));
         let err = "请在设置 → 环境与云机 → SMA 运行环境导入匹配的 script 目录";
@@ -163,7 +165,8 @@ impl Request {
             Script::Browse
             | Script::DouyinBrowse
             | Script::KuaishouBrowse
-            | Script::BilibiliBrowse => {
+            | Script::BilibiliBrowse
+            | Script::WeiboBrowse => {
                 ensure!(
                     self.allow.is_empty()
                         && p.target_url_list.is_none()
@@ -188,7 +191,8 @@ impl Request {
             Script::Browse
             | Script::DouyinBrowse
             | Script::KuaishouBrowse
-            | Script::BilibiliBrowse => format!(
+            | Script::BilibiliBrowse
+            | Script::WeiboBrowse => format!(
                 "浏览推荐页 {} 秒，不搜索、不点赞、不收藏、不关注。",
                 self.params.run_seconds.unwrap_or_default()
             ),
@@ -280,6 +284,25 @@ mod tests {
         .unwrap();
         assert!(read_manifest(&root).is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn weibo_browse_accepts_only_duration() {
+        let ok = json!({"script":"weibo/weibo_nurturing","params":{"run_seconds":30},"account":"a","_thread":"t"});
+        assert!(
+            serde_json::from_value::<Request>(ok.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        let mut bad = ok;
+        bad["allow"] = json!(["点赞"]);
+        assert!(
+            serde_json::from_value::<Request>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

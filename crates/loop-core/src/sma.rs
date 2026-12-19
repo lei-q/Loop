@@ -16,6 +16,8 @@ pub enum Script {
     KuaishouBrowse,
     #[serde(rename = "bilibili/bili_nurturing")]
     BilibiliBrowse,
+    #[serde(rename = "weibo/weibo_nurturing")]
+    WeiboBrowse,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -53,13 +55,18 @@ impl Script {
             Self::DouyinBrowse => "douyin/douyin_nurturing",
             Self::KuaishouBrowse => "ks/ks_nurturing",
             Self::BilibiliBrowse => "bilibili/bili_nurturing",
+            Self::WeiboBrowse => "weibo/weibo_nurturing",
         }
     }
     /// 限时纯浏览类脚本共用时长参数和校验。
     pub fn is_browse(self) -> bool {
         matches!(
             self,
-            Self::Browse | Self::DouyinBrowse | Self::KuaishouBrowse | Self::BilibiliBrowse
+            Self::Browse
+                | Self::DouyinBrowse
+                | Self::KuaishouBrowse
+                | Self::BilibiliBrowse
+                | Self::WeiboBrowse
         )
     }
     pub fn app(self) -> &'static str {
@@ -236,7 +243,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn routes_cover_exactly_the_reviewed_scripts() {
-        assert_eq!(ROUTES.len(), 5);
+        assert_eq!(ROUTES.len(), 6);
         for s in [
             Script::Comment,
             Script::Browse,
@@ -262,6 +269,9 @@ mod tests {
             assert_eq!(goal(text, None), Some(Script::Browse), "{text}");
         }
         for text in [
+            "微博刷一分钟，不点赞不关注",
+            "微博纯浏览60秒",
+            "微博养号十分钟",
             "B站刷一分钟，不点赞不关注",
             "哔哩哔哩纯浏览60秒",
             "B站养号十分钟",
@@ -277,12 +287,19 @@ mod tests {
                 Script::KuaishouBrowse
             } else if text.contains("B站") || text.contains("哔哩") {
                 Script::BilibiliBrowse
+            } else if text.contains("微博") {
+                Script::WeiboBrowse
             } else {
                 Script::DouyinBrowse
             };
             assert_eq!(goal(text, None), Some(expected), "{text}");
         }
         for text in [
+            "微博搜科技刷一分钟",
+            "微博刷视频并点赞",
+            "微博刷 5 个视频",
+            "微博养号，点赞",
+            "微博刷直播",
             "B站搜科技刷一分钟",
             "B站刷视频并点赞",
             "B站刷 5 个视频",

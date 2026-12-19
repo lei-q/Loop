@@ -48,7 +48,7 @@ const OTHERS_WORDS = new Set(["phone_screen"]);
  */
 /** Where this turn happens: written into memories as their evidence (not chosen by the model). */
 export interface SmaMatch {
-  id: "douyin/douyin_comment" | "xhs/base/xhs_ces_nurturing" | "douyin/douyin_nurturing" | "ks/ks_nurturing" | "bilibili/bili_nurturing";
+  id: "douyin/douyin_comment" | "xhs/base/xhs_ces_nurturing" | "douyin/douyin_nurturing" | "ks/ks_nurturing" | "bilibili/bili_nurturing" | "weibo/weibo_nurturing";
   app: string; title: string; needs: string[]; gates: string[]; ready: boolean;
   runSeconds?: number | null; repeating?: boolean;
 }
@@ -231,7 +231,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     run_sma: tool({
       description: "宿主命中 SMA 时必须使用此工具，不要求用户说出脚本名。也可显式指定脚本。抖音必须同时授权点赞和评论，一个链接一条原文；小红书和抖音浏览仅支持限时纯浏览。返回的是待确认卡片，不能宣称已执行。",
       inputSchema: z.object({
-        script: z.enum(["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing"]),
+        script: z.enum(["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing", "weibo/weibo_nurturing"]),
         account: who, phone: z.string().optional(),
         params: z.object({
           target_url_list: z.string().optional().describe("单个 https://www.douyin.com/video/数字 或 https://v.douyin.com/ 短链接"),
@@ -241,7 +241,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       }).strict(),
       execute: async (args) => {
         if (turn.tainted || !ctx.threadId) return { error: "不能从系统通知或外部内容启动 SMA。" };
-        if (!sma && !/sma|douyin_comment|douyin_nurturing|xhs_ces_nurturing|ks_nurturing|bili_nurturing/i.test(ctx.said ?? latest)) {
+        if (!sma && !/sma|douyin_comment|douyin_nurturing|xhs_ces_nurturing|ks_nurturing|bili_nurturing|weibo_nurturing/i.test(ctx.said ?? latest)) {
           return { error: "请先用 prepare_task 核对目标应用和用户原话，命中后再执行。" };
         }
         if (sma?.repeating) return { error: "用户要安排重复任务，不要直接执行一次。" };
@@ -251,7 +251,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         const douyin = comment || args.script === "douyin/douyin_nurturing";
         const kuaishou = args.script === "ks/ks_nurturing";
         const bilibili = args.script === "bilibili/bili_nurturing";
-        if (wrongApp(douyin ? "com.ss.android.ugc.aweme" : kuaishou ? "com.kuaishou.nebula" : bilibili ? "tv.danmaku.bili" : xhsApp)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
+        const weibo = args.script === "weibo/weibo_nurturing";
+        if (wrongApp(douyin ? "com.ss.android.ugc.aweme" : kuaishou ? "com.kuaishou.nebula" : bilibili ? "tv.danmaku.bili" : weibo ? "com.sina.weibo" : xhsApp)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
         const said = ctx.said ?? latest;
         // 评论原文里的「点赞」不是授权，去掉原文再按用户指令核对。
         const basis = comment && args.params.comment_list ? said.replace(args.params.comment_list, "") : said;
@@ -260,7 +261,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           return { error: "请用户提供单个抖音作品链接和评论原文，不能改写或猜测。" };
         }
         if (dropped.length) return { error: "此脚本固定先点赞再评论，请先确认用户允许两个动作。" };
-        const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, comment ? "准备 SMA 抖音点赞并评论" : douyin ? "准备 SMA 抖音限时浏览" : kuaishou ? "准备 SMA 快手限时浏览" : bilibili ? "准备 SMA B站限时浏览" : "准备 SMA 小红书限时浏览");
+        const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, comment ? "准备 SMA 抖音点赞并评论" : douyin ? "准备 SMA 抖音限时浏览" : kuaishou ? "准备 SMA 快手限时浏览" : bilibili ? "准备 SMA B站限时浏览" : weibo ? "准备 SMA 微博限时浏览" : "准备 SMA 小红书限时浏览");
         if (result?.ok) turn.reports = true;
         return result;
       },
