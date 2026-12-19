@@ -257,6 +257,7 @@ pub fn run() {
             phone_task_cmds::loop_errand_save_skill,
             computer_task_cmds::loop_computer_tasks,
             computer_task_cmds::loop_computer_task_stop,
+            computer_task_cmds::loop_computer_question_answer,
             loop_cmds::loop_today,
             loop_cmds::loop_phones,
             loop_cmds::loop_accounts,

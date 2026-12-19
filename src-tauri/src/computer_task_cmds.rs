@@ -48,3 +48,8 @@ pub async fn stop(agent: Arc<AgentSlot>, store: Arc<loop_core::Store>, bus: crat
 pub fn loop_computer_tasks(state: tauri::State<'_, AppState>, thread_id: String) -> R<Vec<computer_task::ComputerTask>> { computer_task::in_thread(&state.engine.store, &thread_id).map_err(|e| e.to_string()) }
 #[tauri::command]
 pub async fn loop_computer_task_stop(state: tauri::State<'_, AppState>, id: String) -> R<()> { stop(state.engine.agent.clone(), state.engine.store.clone(), state.engine.bus.clone(), &id).await.map_err(|e| e.to_string()) }
+#[tauri::command]
+pub fn loop_computer_question_answer(state: tauri::State<'_, AppState>, id: String, text: String) -> R<()> {
+    let tx = state.engine.computer_questions.lock().unwrap().remove(&id).ok_or_else(|| "这个问题已经过期了".to_string())?;
+    tx.send(text).map_err(|_| "电脑任务已经结束".to_string())
+}

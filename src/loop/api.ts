@@ -325,6 +325,7 @@ export const loop = {
   errands: (threadId: string) => invoke<PhoneTask[]>("loop_errands", { threadId }),
   computerTasks: (threadId: string) => invoke<ComputerTask[]>("loop_computer_tasks", { threadId }),
   computerTaskStop: (id: string) => invoke("loop_computer_task_stop", { id }),
+  computerQuestionAnswer: (id: string, text: string) => invoke("loop_computer_question_answer", { id, text }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
@@ -543,7 +544,7 @@ export interface McpList { servers: McpServerView[]; always: { server: string; t
 export interface McpTool { name: string; title: string; description: string; level: RiskLevel; serverLevel: RiskLevel }
 export type McpTest = { ok: true; tools: McpTool[] } | { ok: false; error: string };
 /** A tool wants to write or run something: the user answers (`closed`: the question is over). */
-export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean }
+export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean; questions?: { id: string; header: string; question: string; isOther?: boolean; isSecret?: boolean; options?: { label: string; description: string }[] | null }[] }
 export type ApprovalAnswer = "once" | "thread" | "always" | "deny";
 export interface AuditRow {
   ts: number; thread: string; scope: "chat" | "errand"; source: string; tool: string; level: RiskLevel | string;

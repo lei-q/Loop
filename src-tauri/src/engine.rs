@@ -272,6 +272,7 @@ pub struct Engine {
     pub holders: crate::takeover::Holders,
     /// Questions waiting for the user (a tool wants to write or run something), by id.
     pub approvals: Approvals,
+    pub computer_questions: ComputerQuestions,
     /// Phones watching a phone's screen, one live view each (`live.rs`).
     pub rtc: Arc<loop_rtc::RtcHost>,
     /// Phone tasks the 对话 registered in a turn and that start when its reply is stored (`phone_tools.rs`).
@@ -286,6 +287,9 @@ pub struct Engine {
 
 /// Where the answer goes for each question the model process asked and is waiting on.
 pub type Approvals =
+    Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
+/// Answers to Codex's blocking user-input questions use the same lifetime as approvals.
+pub type ComputerQuestions =
     Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
 
 /// How long the user has to answer before it counts as a no.
@@ -361,6 +365,7 @@ impl Engine {
             chats: Arc::default(),
             holders: Default::default(),
             approvals: Arc::default(),
+            computer_questions: Arc::default(),
             rtc: loop_rtc::RtcHost::new(crate::live::ice_config()),
             pending_errands: Arc::default(),
             thread_files: Arc::default(),
@@ -625,7 +630,7 @@ impl Engine {
         if !login_path.is_empty() {
             envs.push(("PATH".to_string(), login_path));
         }
-        // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
+        let computer_questions = self.computer_questions.clone();
         let (store, skills, settings, bus, chats, approvals) = (
             self.store.clone(),
             self.paths.skills.clone(),
@@ -663,6 +668,7 @@ impl Engine {
                 let computer_store = computer_store.clone();
                 let computer_settings = computer_settings.clone();
                 let computer_bus = computer_bus.clone();
+                let computer_questions = computer_questions.clone();
                 Box::pin(async move {
                     if method == "computer_task_event" {
                         return crate::computer_task_cmds::event(&store, &bus, &params);
@@ -676,6 +682,37 @@ impl Engine {
                         chats.apply(&mut params);
                         bus.emit("chat-delta", params);
                         return Ok(serde_json::Value::Null);
+                    }
+                    if method == "computer_question" {
+                        let id = loop_core::runlog::new_id("cq");
+                        let raw = params["params"].clone();
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        computer_questions.lock().unwrap().insert(id.clone(), tx);
+                        let mut card = serde_json::json!({"id":id,"kind":"computer-question","server":"Codex","tool":"user_input","level":"write","args":""});
+                        card["questions"] = raw["questions"].clone();
+                        card["threadId"] = raw["threadId"].clone();
+                        if !bus.emit("approval", &card) { computer_questions.lock().unwrap().remove(&id); return Ok(serde_json::json!({"response":{"answers":{}}})); }
+                        let answer = tokio::time::timeout(APPROVAL_WAIT, rx).await.ok().and_then(|x| x.ok()).unwrap_or_default();
+                        let qid = raw["questions"][0]["id"].as_str().unwrap_or("question");
+                        let response = serde_json::json!({"answers":{qid:{"answers":[answer]}}});
+                        let _ = bus.emit("approval", serde_json::json!({"id":id,"closed":true}));
+                        return Ok(serde_json::json!({"response":response}));
+                    }
+                    if method == "computer_approval" {
+                        let mut card = params;
+                        let raw = card["params"].clone();
+                        card["kind"] = serde_json::json!("computer");
+                        card["server"] = serde_json::json!("Codex");
+                        card["tool"] = serde_json::json!("computer");
+                        card["level"] = serde_json::json!("exec");
+                        card["args"] = serde_json::json!(
+                            serde_json::to_string_pretty(&raw).unwrap_or_default()
+                        );
+                        card["threadId"] = raw
+                            .get("threadId")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                        return ask_user(&bus, &approvals, &settings, card).await;
                     }
                     if method == "approve" {
                         return ask_user(&bus, &approvals, &settings, params).await;
@@ -704,10 +741,27 @@ impl Engine {
                     }
                     if name == "computer_task" {
                         let thread = args["_thread"].as_str().unwrap_or_default();
-                        return crate::computer_task_cmds::create_and_start(computer_agent.clone(), computer_store.clone(), computer_settings.clone(), thread, args["goal"].as_str().unwrap_or_default(), args["folder"].as_str(), args["readOnly"].as_bool().unwrap_or(false), args["network"].as_bool().unwrap_or(false), computer_bus.clone());
+                        return crate::computer_task_cmds::create_and_start(
+                            computer_agent.clone(),
+                            computer_store.clone(),
+                            computer_settings.clone(),
+                            thread,
+                            args["goal"].as_str().unwrap_or_default(),
+                            args["folder"].as_str(),
+                            args["readOnly"].as_bool().unwrap_or(false),
+                            args["network"].as_bool().unwrap_or(false),
+                            computer_bus.clone(),
+                        );
                     }
                     if name == "computer_task_stop" {
-                        return crate::computer_task_cmds::stop(computer_agent.clone(), computer_store.clone(), computer_bus.clone(), args["id"].as_str().unwrap_or_default()).await.map(|_| serde_json::json!({"ok":true}));
+                        return crate::computer_task_cmds::stop(
+                            computer_agent.clone(),
+                            computer_store.clone(),
+                            computer_bus.clone(),
+                            args["id"].as_str().unwrap_or_default(),
+                        )
+                        .await
+                        .map(|_| serde_json::json!({"ok":true}));
                     }
                     tokio::task::spawn_blocking(move || {
                         loop_core::assistant::tool(&store, &skills, &name, &args)
@@ -764,7 +818,7 @@ async fn ask_user(
         _ => return deny(),
     };
     // Only a tool can be allowed for good or for a topic; installing something is asked every time.
-    let is_tool = card_kind == "tool" && !tainted;
+    let is_tool = (card_kind == "tool" || card_kind == "computer") && !tainted;
     let decision = if is_tool {
         decision
     } else {

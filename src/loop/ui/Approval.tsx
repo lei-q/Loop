@@ -20,6 +20,13 @@ export function ApprovalDock({ toast }: { toast: (t: string, bad?: boolean) => v
     setQueue((q) => q.filter((x) => x.id !== cur.id));
     setBusy(false);
   };
+  const question = cur.kind === "computer-question" && cur.questions?.[0];
+  const answerQuestion = async (text: string) => {
+    setBusy(true);
+    try { await loop.computerQuestionAnswer(cur.id, text); } catch (e) { toast(String(e), true); }
+    setQueue((q) => q.filter((x) => x.id !== cur.id));
+    setBusy(false);
+  };
   const install = cur.kind === "install";
   const what = cur.level === "exec" ? "执行" : "写入";
   const once = install || cur.tainted === true; // only this one time: nothing is remembered for the topic or for good
@@ -34,6 +41,7 @@ export function ApprovalDock({ toast }: { toast: (t: string, bad?: boolean) => v
       </div>
       {cur.tainted && <div className="dim" role="note">这次调用的参数可能来自刚读到的屏幕、网页或外部工具的内容（别人写的文字）：看清楚再允许。这类调用每次都要问你。</div>}
       <pre className="apv-args" title={install ? "要安装的内容" : "这次调用带的参数"}>{cur.args || "（没有参数）"}</pre>
+      {question && <div className="apv-question"><b>{question.header || "Codex 想问你"}</b><p>{question.question}</p>{question.options?.map((o) => <button className="btn" disabled={busy} key={o.label} onClick={() => answerQuestion(o.label)}>{o.label}</button>)}{question.isOther !== false && <input disabled={busy} placeholder="输入你的回答，回车提交" onKeyDown={(e) => { if (e.key === "Enter" && e.currentTarget.value.trim()) answerQuestion(e.currentTarget.value.trim()); }} />}</div>}
       <div className="apv-b">
         <button className="btn pri" disabled={busy} onClick={() => answer("once")}>{install ? "允许安装" : "允许这一次"}</button>
         {!once && <button className="btn" disabled={busy} onClick={() => answer("thread")} title="这个话题里，这个操作不再问">这个话题都允许</button>}

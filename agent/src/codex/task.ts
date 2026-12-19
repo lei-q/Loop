@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { callHost } from "../host";
 import { CodexAppServer, codexProviderConfig, type AppServerRequest } from "./app-server";
 
 export type ComputerTaskRequest = {
@@ -8,6 +11,16 @@ export type ComputerEvent = { taskId: string; kind: string; text?: string; paylo
 
 type Active = { server: CodexAppServer; threadId: string; turnId: string; abort: AbortController };
 const active = new Map<string, Active>();
+
+export function approvalResponse(method: string, decision: any, params: any): unknown {
+  const d = decision?.decision;
+  if (method === "item/permissions/requestApproval") {
+    const allowed = d === "once" || d === "thread" || d === "always";
+    return { permissions: allowed ? (params.permissions ?? { network: null, fileSystem: null }) : { network: null, fileSystem: null }, scope: d === "thread" || d === "always" ? "session" : "turn", strictAutoReview: false };
+  }
+  return d === "always" || d === "thread" ? { decision: "acceptForSession" } : d === "once" ? { decision: "accept" } : { decision: "decline" };
+}
+
 
 function event(taskId: string, kind: string, payload: unknown, emit: (e: ComputerEvent) => void) {
   const p = payload as any;
@@ -21,16 +34,21 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
   const onRequest = async (r: AppServerRequest) => {
     if (r.method.endsWith("requestApproval") || r.method === "item/permissions/requestApproval") {
       event(req.taskId, "approval", r.params, emit);
-      // P1's safe default: only pre-authorized workspace operations proceed.
-      return { decision: "deny" };
+      const decision = await callHost("computer_approval", { taskId: req.taskId, kind: r.method, params: r.params });
+    return approvalResponse(r.method, decision, r.params);
     }
-    if (r.method === "item/tool/requestUserInput") { event(req.taskId, "question", r.params, emit); return { answers: {} }; }
+    if (r.method === "item/tool/requestUserInput") {
+      event(req.taskId, "question", r.params, emit);
+      const answer = await callHost("computer_question", { taskId: req.taskId, params: r.params });
+      return answer?.response ?? { answers: {} };
+    }
     event(req.taskId, "request", r.params, emit);
     throw new Error(`Codex 请求未支持的宿主能力：${r.method}`);
   };
   let finish: ((ok: boolean, message?: string) => void) | null = null;
   const done = new Promise<void>((resolve, reject) => { finish = (ok, message) => ok ? resolve() : reject(new Error(message ?? "Codex 回合失败")); });
-  const server = new CodexAppServer(req.executable, { ...env, ...cfg.env, ...{ CODEX_HOME: env.CODEX_HOME ?? "" } }, onRequest, (message) => {
+  const isolatedHome = env.CODEX_HOME || join(homedir(), ".loop", "codex", "home");
+  const server = new CodexAppServer(req.executable, { ...env, ...cfg.env, CODEX_HOME: isolatedHome }, onRequest, (message) => {
     if (message.method) {
       event(req.taskId, message.method, message.params, emit);
       if (message.method === "turn/completed") finish?.(true);
