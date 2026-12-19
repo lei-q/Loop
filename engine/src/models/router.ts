@@ -51,13 +51,15 @@ export class ModelRouter {
     }
     // 正文额度 + 思考额度：思考也占输出上限，分开给才不会互相挤占
     const base = (req.maxTokens ?? rc.maxTokens) + rc.thinkingBudget;
+    let attemptMaxTokens = base;
     const policy = retryPolicy(role);
     let totalCost = 0;
     let totalLatency = 0;
     let retried = false;
     let retryIndex = 0;
+    let truncationRetries = 0;
     for (;;) {
-      const r = await this.attempt(rc, endpoint, client, req, parts, base);
+      const r = await this.attempt(rc, endpoint, client, req, parts, attemptMaxTokens);
       totalCost += r.cost;
       totalLatency += r.latencyMs;
       const merged = (x: ModelResponse): ModelResponse => ({
@@ -69,15 +71,17 @@ export class ModelRouter {
       if (r.ok) return merged(r);
       // 额度用尽：重试只是空耗，直接如实返回并标出来
       if (!r.timedOut && QUOTA_EXHAUSTED.test(r.error ?? "")) return merged({ ...r, quotaExhausted: true, errorKind: "quota" });
-      // 输出被截断：把上限翻倍重试一次（会「思考」的模型，思考也占 maxTokens）
+      // 输出被截断：翻倍重试。裁判模型的提示包含轨迹和多张截图，允许多次翻倍，
+      // 避免思考过程耗尽 1024/2048 后直接让复核失败。
       if (!r.timedOut && TRUNCATED.test(r.error ?? "")) {
-        const bigger = Math.min(base * 2, MAX_TOKENS);
-        if (bigger > base) {
+        const maxTruncationRetries = role === "judging" ? 3 : 1;
+        if (truncationRetries < maxTruncationRetries) {
+          const bigger = Math.min(attemptMaxTokens * 2, MAX_TOKENS);
+          if (bigger <= attemptMaxTokens) return merged({ ...r, errorKind: "truncated" });
           retried = true;
-          const second = await this.attempt(rc, endpoint, client, req, parts, bigger);
-          totalCost += second.cost;
-          totalLatency += second.latencyMs;
-          return merged(second.ok ? second : { ...second, errorKind: "truncated" as const });
+          truncationRetries++;
+          attemptMaxTokens = bigger;
+          continue;
         }
         return merged({ ...r, errorKind: "truncated" });
       }

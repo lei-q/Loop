@@ -414,6 +414,9 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       let lastExecution: PlannerView["lastExecution"] = null;
       let attemptFailed = false;
       let noChange = 0;
+      // 卡死后给规划方一次带当前画面和动作意图的恢复机会。恢复仍走正常规划和守卫，
+      // 但同一尝试只触发一次，避免在无法解决的设备故障上无限调用模型。
+      let stuckRecoveryUsed = false;
       /** 动作执行后的观察，直接作为下一步的观察，不再重复观察同一个画面。 */
       let carried: Observation | null = null;
       /** 这一屏已经点过的弹窗（按钮 + 位置），点过没关掉就不再重复点。 */
@@ -803,8 +806,15 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         const preparatory = a.primitive === "act.clear_input" || a.primitive === "act.wait";
         noChange = changed ? 0 : preparatory ? noChange : noChange + 1;
         if (noChange >= (deps.maxNoChange ?? 3)) {
-          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `连续 ${noChange} 个动作界面没有变化，判定卡死` } });
-          failureReason = `连续 ${noChange} 个动作没有让界面变化，像是卡住了`;
+          const stuckReason = `连续 ${noChange} 个动作（最近是 ${a.primitive}${t ? `「${t.text ?? t.content_desc ?? t.label ?? "未标注目标"}」` : ""}）界面没有变化，疑似卡住。请结合当前截图和这个动作的意图分析原因，换一种下一步做法；如果无法解决就如实说明。`;
+          rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: stuckReason } });
+          if (!stuckRecoveryUsed) {
+            stuckRecoveryUsed = true;
+            feedback = stuckReason;
+            noChange = 0;
+            continue;
+          }
+          failureReason = `连续 ${noChange} 个动作没有让界面变化，且截图分析后的恢复仍未解决，像是卡住了`;
           attemptFailed = true;
           break;
         }

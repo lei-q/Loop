@@ -523,9 +523,11 @@ describe("卡死检测", () => {
   test("连续 3 个动作界面都没变化：判本次尝试失败，不再重复同一个动作", async () => {
     const phone = new FakePhone();
     let calls = 0;
+    const feedbacks: (string | null)[] = [];
     const planner: Planner = {
-      async next() {
+      async next(view) {
         calls++;
+        feedbacks.push(view.feedback);
         return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("没反应的按钮"), targetKey: null, inverse: null } };
       },
     };
@@ -539,9 +541,10 @@ describe("卡死检测", () => {
       subgoals: [{ id: "s", description: "点按钮", acceptanceRules: [], accept: () => false }],
     });
     assert.equal(r.outcome, "fail");
-    assert.equal(calls, 6, "两次尝试各在第 3 个无变化的动作后停下");
+    assert.equal(calls, 12, "两次尝试各在三次无变化后给模型一次恢复机会，再次无变化才停下");
+    assert.ok(feedbacks.some((x) => x?.includes("当前截图") && x.includes("act.tap")), "恢复反馈应携带截图分析要求和最近动作意图");
     const events = readRun(root, ACC, "stuck-1").events;
-    assert.equal(events.filter((e) => e.type === "Escalated" && e.payload.step === "replan").length, 2);
+    assert.equal(events.filter((e) => e.type === "Escalated" && e.payload.step === "replan").length, 4);
     assert.ok(events.filter((e) => e.type === "ActionExecuted").every((e) => e.type === "ActionExecuted" && e.payload.screen_changed === false));
     assertReplayable("stuck-1");
   });
@@ -642,7 +645,7 @@ describe("卡死检测", () => {
       subgoals: [{ id: "s", description: "点按钮", acceptanceRules: [], accept: () => false }],
     });
     assert.equal(r.outcome, "fail");
-    assert.equal(i, 5, "两次清空不计入卡死，要点满 3 次没反应才停（共 5 步），而不是第 3 步就误判");
+    assert.equal(i, 8, "两次清空不计入卡死，三次没反应后给模型一次恢复机会，再次三次没反应才停");
   });
 });
 

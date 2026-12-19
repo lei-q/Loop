@@ -1329,6 +1329,17 @@ describe("输出截断重试（P1-8）", () => {
     assert.match(r.error ?? "", /截断/);
   });
 
+  test("裁判连续截断时逐步扩大上限", async () => {
+    const client = new FakeClient([truncated, truncated, truncated, "通过"]);
+    const cfg = parseModelsConfig(rawConfig({
+      roles: { default: { endpoint: "main", model: "cheap" }, guard_judgment: { endpoint: "main", model: "judge" } },
+    }));
+    const r = await router(client, cfg).call("judging", { system: "", parts: [] });
+    assert.equal(r.ok, true);
+    assert.deepEqual(client.requests.map((x) => x.maxTokens), [1024, 2048, 4096, 8192]);
+    assert.equal(r.retried, true);
+  });
+
   test("超时不重试（那是另一类故障，重试只会更慢）", async () => {
     const client = new FakeClient(["hang"]);
     const r = await router(client).call("execution_decision", { system: "", parts: [] });

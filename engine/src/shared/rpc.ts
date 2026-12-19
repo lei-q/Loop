@@ -80,7 +80,9 @@ export class RpcEndpoint {
   constructor(input: Readable, output: Writable, opts: RpcOptions = {}) {
     this.input = input;
     this.output = output;
-    this.timeoutMs = opts.timeoutMs ?? 30_000;
+    // 设备观察包含宿主侧的冷启动与有限重试，单次请求可能超过 30 秒。
+    // 默认时限覆盖这段恢复窗口，调用方仍可按运行类型显式收紧。
+    this.timeoutMs = opts.timeoutMs ?? 180_000;
     this.onMalformed = opts.onMalformed ?? (() => {});
     this.onHandlerError = opts.onHandlerError ?? (() => {});
     input.on("data", (chunk: Buffer | string) => this.feed(chunk));
