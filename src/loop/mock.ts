@@ -409,7 +409,11 @@ const handlers: Record<string, (a: any) => any> = {
     return saveMockModel(cap, route, provider);
   },
   loop_set_web_research: (a: any) => { settingsView.webResearch = !!a.enabled; return { ...settingsView }; },
-  loop_sma_env_state: () => sma,
+  loop_sma_specs: () => [
+    { id: "douyin/douyin_comment", title: "抖音点赞并评论", app: "com.ss.android.ugc.aweme", platform: "douyin", intent: "comment", needs: ["target_url_list", "comment_list"], gates: ["点赞", "评论"], browse: false },
+    { id: "xhs/base/xhs_ces_nurturing", title: "小红书限时浏览", app: "com.xingin.xhs", platform: "xhs", intent: "browse", needs: ["run_seconds"], gates: [], browse: true },
+  ],
+
   loop_sma_env_check: () => emitSma({ phase: "done", error: null }),
   loop_sma_env_use: ({ key }: { key: SmaPick }) => {
     if (key === "scripts") return emitSma({ scripts: ["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing", "weibo/weibo_nurturing"], bundleVersion: "1.0.0", bundleSource: "bundle" });

@@ -2,7 +2,7 @@ import { SpaceHost, spaceCatalog } from "./SpaceHost";
 import React, { useCallback, useEffect, useState } from "react";
 import "./loop.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { loop, onChanged, PhoneView, setSkillNames, SpaceDef, TodayView } from "./api";
+import { loop, onChanged, PhoneView, setSkillNames, setSmaSpecs, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/Pip";
 import { TeachPanel } from "./ui/Teach";
 import { Trace } from "./ui/Trace";
@@ -92,6 +92,7 @@ export default function LoopApp() {
   const sma = useSmaEnv(adb?.phase);
   // adb at start: if it's missing, open 安装 adb and start the download (unless the user closed
   // that dialog before — then 设置 → adb is where to do it).
+  useEffect(() => { loop.smaSpecs().then(setSmaSpecs).catch(() => {}); }, []);
   useEffect(() => {
     loop.adbCheck().then((s) => {
       if (s.phase === "missing" && !s.dismissed) {

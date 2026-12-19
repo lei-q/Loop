@@ -200,6 +200,9 @@ function desktopSetting<T>(command: string, args?: Record<string, unknown>) {
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
 export type SmaTool = "python" | "node" | "npm" | "wheel" | "sma" | "appium" | "driver" | "java" | "adb";
 export type SmaPick = "python" | "node" | "wheel" | "scripts";
+export interface SmaSpec { id: string; title: string; app: string; platform: string; intent: string; needs: string[]; gates: string[]; browse: boolean }
+export function setSmaSpecs(specs: SmaSpec[]): void { smaSpecTitles.clear(); for (const spec of specs) smaSpecTitles.set(`sma.${spec.id}`, `SMA · ${spec.title}`); }
+const smaSpecTitles = new Map<string, string>();
 export interface SmaEnvState {
   revision: number;
   phase: "" | "checking" | "installing" | "done" | "error" | "cancelled";
@@ -259,6 +262,7 @@ export const loop = {
     cap === "locate" ? desktopSetting<SettingsView>("loop_save_model", { cap, route, provider })
       : invoke<SettingsView>("loop_save_model", { cap, route, provider }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
+  smaSpecs: () => desktopSetting<SmaSpec[]>("loop_sma_specs"),
   smaEnvState: () => desktopSetting<SmaEnvState>("loop_sma_env_state"),
   smaEnvCheck: () => desktopSetting<void>("loop_sma_env_check"),
   smaEnvInstall: () => desktopSetting<void>("loop_sma_env_install"),
@@ -650,10 +654,9 @@ export function setSkillNames(list: { id: string; title: string }[]): boolean {
   for (const k of list) savedNames.set(k.id, k.title);
   return JSON.stringify([...savedNames]) !== before;
 }
-export const skillTitle = (id: string) =>
-  id === "sma.xhs/base/xhs_ces_nurturing" ? "SMA · 小红书限时浏览" : id === "sma.douyin/douyin_nurturing" ? "SMA · 抖音限时浏览" : id === "sma.ks/ks_nurturing" ? "SMA · 快手限时浏览" : id === "sma.bilibili/bili_nurturing" ? "SMA · B站限时浏览" : id === "sma.weibo/weibo_nurturing" ? "SMA · 微博限时浏览" : id.startsWith("mine.")
+export const skillTitle = (id: string) => smaSpecTitles.get(id) ?? (id === "sma.xhs/base/xhs_ces_nurturing" ? "SMA · 小红书限时浏览" : id === "sma.douyin/douyin_nurturing" ? "SMA · 抖音限时浏览" : id === "sma.ks/ks_nurturing" ? "SMA · 快手限时浏览" : id === "sma.bilibili/bili_nurturing" ? "SMA · B站限时浏览" : id === "sma.weibo/weibo_nurturing" ? "SMA · 微博限时浏览" : id.startsWith("mine.")
     ? savedNames.get(id) ?? "我存的流程"
-    : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
+    : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id);
 /** Human words for a job schedule (`every 2h jitter 15m`, `at 07:30,19:30`, `manual`). */
 export const schedText = (s: string) => {
   const m = s.replace(/ jitter .*/, "");

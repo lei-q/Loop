@@ -2,6 +2,7 @@ pub(crate) mod catalog;
 pub(crate) mod routes;
 mod runner;
 pub(crate) mod scheduled;
+pub(crate) mod spec;
 
 use crate::sma::catalog::ScriptFile;
 use crate::{engine::Engine, phone_tools::PhoneHost, sma_setup};

@@ -53,6 +53,11 @@ pub fn today_impl(state: &AppState) -> R<TodayView> {
 }
 
 #[tauri::command]
+pub fn loop_sma_specs() -> R<Vec<crate::sma::spec::ScriptSpec>> {
+    Ok(crate::sma::spec::all())
+}
+
+#[tauri::command]
 pub fn loop_phones(state: State<'_, AppState>) -> R<Vec<view::PhoneView>> {
     phones_impl(&state)
 }

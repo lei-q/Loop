@@ -250,6 +250,7 @@ pub fn run() {
             phone_task_cmds::loop_errand_save_skill,
             loop_cmds::loop_today,
             loop_cmds::loop_phones,
+            loop_cmds::loop_sma_specs,
             loop_cmds::loop_accounts,
             loop_cmds::loop_account,
             loop_cmds::loop_phone_runs,
