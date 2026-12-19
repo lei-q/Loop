@@ -39,6 +39,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const [freq, setFreq] = useState("");
   const [trust, setTrust] = useState<string | null>(null);
   const [topics, setTopics] = useState("");
+  const [seconds, setSeconds] = useState<string>();
   const [files, setFiles] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const teach = useTeach();
@@ -68,6 +69,11 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   }, [want, skills]);
   const cur = skills.find((s) => s.id === (skill ?? matched));
   const isWarmup = cur?.id.endsWith(".warmup");
+  const pure = kind === "rep" && cur?.id === "xhs.warmup" && !topics.trim();
+  const duration = want.match(/(?:浏览|刷|养号)[^，。；\d]{0,12}(\d+)\s*(分钟|秒)/);
+  const browseSeconds = seconds ?? (duration ? String(Number(duration[1]) * (duration[2] === "分钟" ? 60 : 1)) : "600");
+  const validTime = /^\d+$/.test(browseSeconds) && Number(browseSeconds) >= 10 && Number(browseSeconds) <= 1800;
+  const needsSetup = pure && (!ctx.sma.state?.ready || !ctx.sma.state.scripts.includes("xhs/base/xhs_ces_nurturing"));
 
   const toggle = (id: string) => setAccts(kind === "pub" ? [id] : accts.includes(id) ? accts.filter((x) => x !== id) : [...accts, id]);
   const pickFiles = async () => {
@@ -93,9 +99,9 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
         ctx.go({ page: "acct", id: a, tab: "content" });
       } else {
         if (!cur) return;
-        const params = isWarmup && topics.trim() ? { topics: topics.split(/[、,，;；\s]+/).filter(Boolean) } : null;
+        const params = pure ? { run_seconds: Number(browseSeconds) } : isWarmup && topics.trim() ? { topics: topics.split(/[、,，;；\s]+/).filter(Boolean) } : null;
         // Handing it over also runs it once now, so the user sees it work (night rest doesn't apply).
-        for (const a of accts) await loop.assign(a, cur.id, freq, trust, params, true);
+        for (const a of accts) await loop.assign(a, pure ? "sma.xhs/base/xhs_ces_nurturing" : cur.id, freq, pure ? null : trust, params, true);
         ctx.toast(`已交给${accts.length > 1 ? ` ${accts.length} 个号` : "这个号"} · ${cur.title}马上先做一次`);
         ctx.go({ page: "acct", id: accts[0], tab: "jobs" });
       }
@@ -108,7 +114,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
     }
   };
 
-  const ready = kind === "teach" ? !!teachPhone && !teach.phoneId : kind === "pub" ? accts.length === 1 && files.length > 0 : !!cur && accts.length > 0;
+  const ready = kind === "teach" ? !!teachPhone && !teach.phoneId : kind === "pub" ? accts.length === 1 && files.length > 0 : !!cur && accts.length > 0 && (!pure || (validTime && !needsSetup));
   const note = kind === "teach"
     ? "示范时这部手机由你操作，Loop 在它上面的事会暂停"
     : kind === "pub"
@@ -140,7 +146,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
         <>
           <div className="step">
             <div className="lab">要做什么</div>
-            <input className="tin" autoFocus value={want} onChange={(e) => { setWant(e.target.value); setSkill(undefined); }} placeholder="例如：每 2 小时把新评论回一遍；每天下午刷 15 分钟同类笔记" />
+            <input className="tin" autoFocus value={want} onChange={(e) => { setWant(e.target.value); setSeconds(undefined); setSkill(undefined); }} placeholder="例如：每 2 小时把新评论回一遍；每天下午刷 15 分钟同类笔记" />
           </div>
           <div className="step">
             <div className="lab">{cur && !skill ? "Loop 找到了能用的流程" : "用哪个流程"}<small>都是「社媒运营」里的可用流程</small></div>
@@ -222,7 +228,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
               {FREQ.map(([v, l]) => <button key={v} className={`pk ${freq === v ? "on" : ""}`} onClick={() => setFreq(v)}><span className="ck">{freq === v ? "✓" : ""}</span>{l}</button>)}
             </div>
           </div>
-          {cur.commits.length > 0 && (
+          {!pure && cur.commits.length > 0 && (
             <div className="step">
               <div className="lab">交给它到什么程度<small>发送、点赞这类提交，没放行就点不下去</small></div>
               <div className="pick">
@@ -235,7 +241,13 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
           {isWarmup && (
             <div className="step">
               <div className="lab">刷什么<small>关键词，用顿号分开；每次随机挑一个</small></div>
-              <input className="tin" value={topics} onChange={(e) => setTopics(e.target.value)} placeholder="周末去哪儿、城市散步、治愈风景" />
+              <input className="tin" value={topics} onChange={(e) => setTopics(e.target.value)} placeholder="留空只刷推荐流；填关键词按原流程搜索" />
+              {pure && <>
+                <div className="lab" style={{ marginTop: 12 }}>SMA 纯浏览<small>每次 10–1800 秒，不点赞、不关注、不收藏</small></div>
+                <input className="tin" aria-label="每次纯浏览秒数" type="number" min={10} max={1800} value={browseSeconds} onChange={e => setSeconds(e.target.value)} />
+                {!validTime && <p className="down">请填写 10 到 1800 之间的整数秒数。</p>}
+                {needsSetup && <div className="sma-inline" style={{ marginTop: 8 }}>需要先配置 SMA 环境并导入小红书脚本。<button className="btn sm" onClick={ctx.openSma}>配置 SMA 环境</button></div>}
+              </>}
             </div>
           )}
         </>
@@ -249,7 +261,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
             : kind === "pub"
             ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>我先按这个号的人设写标题和正文，你在「账号 · 内容」里改好、确认后才发；同一部手机上的发布会自动错开 20 分钟。</>
             : cur
-              ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>用「{cur.title}」流程，{freq === "manual" ? "现在就做一次" : `现在先做一次，之后${schedText(freq || cur.schedule)}做一遍`}。{cur.commits.length > 0 ? `${TRUST[trust ?? cur.trust]}；` : ""}验证码、登录这类事永远停下来叫你。</>
+              ? <><b style={{ color: "var(--fg)", fontWeight: 500 }}>Loop：</b>用「{pure ? `SMA 纯浏览 · 每次 ${browseSeconds} 秒` : cur.title}」流程，{freq === "manual" ? "现在就做一次" : `现在先做一次，之后${schedText(freq || cur.schedule)}做一遍`}。{!pure && cur.commits.length > 0 ? `${TRUST[trust ?? cur.trust]}；` : ""}验证码、登录这类事永远停下来叫你。</>
               : "说一句想要的结果，或直接选一个流程。"}
         </span>
       </div>

@@ -867,3 +867,159 @@ async fn a_skill_that_ran_through_before_is_not_rewritten() {
     );
     assert!(!crate::repair::wanted(&store, &skill));
 }
+
+#[tokio::test]
+async fn sma_routes_existing_warmup_before_skill_loading_and_retains_schedule() {
+    let e = env(("00:00", "00:00"));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    e.orch.set_sma_executor(Arc::new(move |run| {
+        seen.lock()
+            .unwrap()
+            .push((run.account, run.phone, run.seconds));
+        Box::pin(async { Ok("完成 3 轮".into()) })
+    }));
+    let job = crate::spaces::assign(
+        &e.store,
+        "a1",
+        "xhs.warmup",
+        "every 3h",
+        None,
+        json!({"like":false,"topics":[],"run_seconds":75}),
+    )
+    .unwrap();
+    e.orch.schedule_due(now_ms()).unwrap();
+    e.orch.tick(now_ms() + 100).unwrap();
+    wait_idle(&e.orch).await;
+    let (state,script,schedule,next):(String,String,String,i64)=e.store.conn().query_row("SELECT r.status,r.sma_script,j.schedule,j.next_at FROM run r JOIN job j ON j.id=r.job_id WHERE j.id=?1",[&job],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(state, "done");
+    assert_eq!(script, crate::sma::Script::Browse.id());
+    assert_eq!(schedule, "every 3h");
+    assert!(next > now_ms());
+    let run = e.orch.trigger(&job).unwrap();
+    e.orch.tick(now_ms() + 100).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &run), "done");
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        vec![("a1".to_string(), "B".to_string(), 75); 2]
+    );
+    assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
+    let e = env(("00:00", "00:00"));
+    e.orch.set_sma_executor(Arc::new(|_| {
+        Box::pin(async { anyhow::bail!("缺少 SMA 环境") })
+    }));
+    let run = e.orch.plan("a1", crate::sma::BROWSE_JOB, now_ms()).unwrap();
+    e.orch.tick(now_ms() + 100).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &run), "failed");
+    assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
+    let c = e.store.conn();
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM run", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    c.execute(
+        "UPDATE run SET status='running',skill_id='xhs.warmup' WHERE id=?1",
+        [&run],
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(e.orch.recover().unwrap(), 0);
+    assert_eq!(status(&e.store, &run), "failed");
+    assert!(
+        ensure_job(
+            &e.store,
+            "a1",
+            "sma.douyin/douyin_comment",
+            "manual",
+            30,
+            Trust::Auto
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sma_does_not_take_keyword_or_interaction_runs() {
+    let e = env(("00:00", "00:00"));
+    e.orch
+        .set_sma_executor(Arc::new(|_| panic!("不应替换搜索或互动")));
+    let skill=Skill::parse("id: xhs.warmup\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: { result: { ok: true } }\n").unwrap();
+    e.orch
+        .skills
+        .lock()
+        .unwrap()
+        .insert(skill.id.clone(), Arc::new(skill));
+    for params in [
+        json!({"topics":["猫"]}),
+        json!({"like":true}),
+        json!({"follow":"是"}),
+    ] {
+        let job =
+            crate::spaces::assign(&e.store, "a1", "xhs.warmup", "manual", None, params).unwrap();
+        let run = e.orch.trigger(&job).unwrap();
+        e.orch.tick(now_ms() + 100).unwrap();
+        wait_idle(&e.orch).await;
+        assert_eq!(status(&e.store, &run), "done");
+    }
+    assert_eq!(e.phones_made.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn sma_assignment_preserves_custom_rhythm_without_duplicate_jobs() {
+    let e = env(("00:00", "00:00"));
+    let old = crate::spaces::assign(
+        &e.store,
+        "a1",
+        "xhs.warmup",
+        "at 09:31,20:20 jitter 15m",
+        None,
+        json!({}),
+    )
+    .unwrap();
+    let updated = crate::spaces::assign(
+        &e.store,
+        "a1",
+        crate::sma::BROWSE_JOB,
+        "",
+        None,
+        json!({"run_seconds":60}),
+    )
+    .unwrap();
+    assert_eq!(old, updated);
+    let jobs = crate::view::jobs(&e.store, "a1").unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].schedule, "at 09:31,20:20 jitter 15m");
+    assert_eq!(jobs[0].params["run_seconds"], 60);
+    let keyword = crate::spaces::assign(
+        &e.store,
+        "a2",
+        "xhs.warmup",
+        "every 3h",
+        None,
+        json!({"topics":["骑行"]}),
+    )
+    .unwrap();
+    let pure = crate::spaces::assign(
+        &e.store,
+        "a2",
+        crate::sma::BROWSE_JOB,
+        "manual",
+        None,
+        json!({"run_seconds":45}),
+    )
+    .unwrap();
+    assert_ne!(keyword, pure);
+    assert!(
+        crate::view::jobs(&e.store, "a2")
+            .unwrap()
+            .iter()
+            .any(|j| j.id == keyword && j.params["topics"][0] == "骑行")
+    );
+}

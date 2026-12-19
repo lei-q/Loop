@@ -2,7 +2,7 @@
  * Dev-only: lets the UI run in a plain browser (`pnpm dev`, open /?mock) with sample data, for
  * layout checks. Never loaded inside the app.
  */
-import type { CapView, PhoneEngineSettingsView, ProviderInput, RouteCfg, SettingsView } from "./api";
+import type { CapView, PhoneEngineSettingsView, ProviderInput, RouteCfg, SettingsView, SmaEnvState, SmaPick } from "./api";
 
 const now = Date.now();
 const H = 3_600_000;
@@ -115,6 +115,46 @@ const DEV_SETS: Record<string, any[]> = {
 };
 let mockDevs: any[] = q0.get("devices") ? DEV_SETS[q0.get("devices")!] ?? [] : q0.has("first") ? DEV_SETS.usb : [{ serial: "172.25.58.1:5555", online: true, model: "24031PN0DC", state: "device", transport: "tcp" }];
 (window as any).__mockDevices = (k: string | any[]) => { mockDevs = typeof k === "string" ? DEV_SETS[k] ?? [] : k; };
+// ?mock&sma=missing|fail|ready，用于检查环境面板，不访问本机运行时。
+const smaMode = q0.get("sma");
+const smaDir = "~/.loop/sma";
+let smaTimer: number | undefined;
+const sampleTool = (version: string, path: string) => ({ version, path });
+const installed = {
+  wheel: sampleTool("1.5.0", `${smaDir}/sma_autoui-1.5.0-py3-none-any.whl`),
+  sma: sampleTool("1.5.0", `${smaDir}/venv/bin/python`),
+  appium: sampleTool("2.11.5", `${smaDir}/npm/bin/appium`),
+  driver: sampleTool("4.2.9", `${smaDir}/appium/node_modules/appium-uiautomator2-driver`),
+};
+let sma: SmaEnvState = {
+  phase: "done", revision: 1, stage: "check", error: null, installDir: smaDir,
+  scripts: [], doctor: smaMode === "ready" ? false : null, ready: smaMode === "ready", canInstall: smaMode !== "ready" && smaMode !== "missing",
+  tools: {
+    adb: sampleTool("1.0.41", "/opt/homebrew/bin/adb"), java: sampleTool("17.0.12", "/Library/Java/JavaVirtualMachines/jdk-17/Contents/Home/bin/java"),
+    ...(smaMode !== "missing" ? { python: sampleTool("3.12.12", "/opt/homebrew/bin/python3.12"), node: sampleTool("v24.12.0", "/usr/local/bin/node"), npm: sampleTool("11.12.0", "/usr/local/bin/npm") } : {}),
+    ...(smaMode === "ready" ? installed : {}),
+  },
+};
+function emitSma(change: Partial<SmaEnvState>) {
+  sma = { ...sma, ...change, revision: sma.revision + 1 };
+  (window as any).__mockEmit?.("loop://sma-env", sma);
+}
+function mockSmaInstall() {
+  const stages = [...(sma.tools.wheel ? ["venv", "sma"] : []), "appium", "driver", "verify"];
+  const next = () => {
+    const stage = stages.shift();
+    if (!stage) {
+      const ready = !!sma.tools.wheel && !!sma.tools.python;
+      emitSma({ phase: "done", ready, doctor: true, canInstall: false, tools: { ...sma.tools, appium: installed.appium, driver: installed.driver, ...(ready ? installed : {}) } });
+    } else if (smaMode === "fail" && stage === "driver") {
+      emitSma({ phase: "error", stage, error: "下载驱动超时" });
+    } else {
+      emitSma({ phase: "installing", stage, error: null });
+      smaTimer = window.setTimeout(next, 1500);
+    }
+  };
+  next();
+}
 const emitAdb = () => { (window as any).__mockEmit?.("loop://adb", { ...adbSt }); };
 let adbTimer: any = null;
 function mockInstall() {
@@ -242,7 +282,19 @@ let mockErrands: any[] = [{
 let mockDoneMsg = false;
 mockErrands.push({ ...mockErrands[0], id: "errDone", messageId: "m31", status: "done", question: null, result: "前 5 篇……", endedAt: now - 50000, saving: false, skillRemoved: new URLSearchParams(location.search).has("removed") });
 if (new URLSearchParams(location.search).has("removed")) { mockErrands[1].skillId = "mine.t0"; mockErrands[1].skillTitle = "搜周末去哪儿"; }
-const mockT3 = () => [
+if (smaMode === "task" || smaMode === "setup") {
+  mockThreads[2].title = "SMA 小红书浏览";
+  mockThreads[2].sub = "请核对账号和时长";
+  Object.assign(mockErrands[0], { mode: "sma", goal: "SMA · 小红书限时浏览 · @树语", steps: [], runId: null, costCny: 0,
+    question: { kind: "commit", text: "手机：树语，请确认当前登录账号是 @树语。\n浏览推荐页 60 秒，不搜索、不点赞、不收藏、不关注。\n本次允许 Appium 在缺失时安装手机辅助组件。", options: ["确认执行", "取消"] } });
+}
+const mockT3 = () => smaMode === "setup" ? [
+  { id: "sma1", role: "user", text: "在小红书浏览一分钟", at: now - 5000, meta: null, action: null },
+  { id: "sma2", role: "loop", text: "这件事由「小红书限时浏览」执行。请先在电脑上配置 SMA 环境并导入对应脚本，再重新交代。", at: now, meta: null, action: {kind:"open", page:"sma", label:"配置 SMA 环境"} },
+] : smaMode === "task" ? [
+  { id: "m30", role: "user", text: "在小红书浏览 60 秒", action: null, meta: null, at: now - 10000 },
+  { id: "m31", role: "loop", text: "请核对账号和时长，再确认执行。", at: now, meta: null, action: {kind:"do", goal:mockErrands[0].goal, phoneId:"A", errandId:"err1"} },
+] : [
   { id: "m30", role: "user", text: "帮我在小红书搜一下周末去哪儿，把前 5 篇的标题和点赞数整理给我", action: null, meta: null, at: now - 12 * 60000 },
   { id: "m31", role: "loop", text: "好。我在「树语」这部手机上打开小红书，搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数列给你。\n点下面的开始，Loop 就去手机上做，有问题会在这里问你。", at: now - 11 * 60000, meta: null,
     action: { kind: "do", goal: mockErrands[0].goal, phoneId: "A", app: "com.xingin.xhs", allow: [], label: "让 Loop 去做", errandId: "err1" } },
@@ -357,6 +409,16 @@ const handlers: Record<string, (a: any) => any> = {
     return saveMockModel(cap, route, provider);
   },
   loop_set_web_research: (a: any) => { settingsView.webResearch = !!a.enabled; return { ...settingsView }; },
+  loop_sma_env_state: () => sma,
+  loop_sma_env_check: () => emitSma({ phase: "done", error: null }),
+  loop_sma_env_use: ({ key }: { key: SmaPick }) => {
+    if (key === "scripts") return emitSma({ scripts: ["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing"] });
+    const tools = { ...sma.tools, [key]: key === "wheel" ? installed.wheel : sampleTool(key === "node" ? "v24.12.0" : "3.12.12", `/usr/local/bin/${key}`) };
+    if (key === "node") tools.npm = sampleTool("11.12.0", "/usr/local/bin/npm");
+    emitSma({ tools, canInstall: !!((tools.npm && !tools.driver) || (tools.wheel && tools.python && !tools.sma)) });
+  },
+  loop_sma_env_install: mockSmaInstall,
+  loop_sma_env_cancel: () => { clearTimeout(smaTimer); emitSma({ phase: "cancelled" }); },
   loop_adb_state: () => adbSt,
   loop_adb_check: () => adbSt,
   loop_adb_install: () => { mockInstall(); return null; },
@@ -425,7 +487,13 @@ const handlers: Record<string, (a: any) => any> = {
     { seq: 3, text: "明天复盘数据", status: "todo", note: "", errandId: null },
   ] : []),
   loop_errand_start: (a: any) => { const id = `err${mockErrands.length + 1}`; mockErrands.push({ ...mockErrands[0], id, messageId: a.messageId, status: "running", steps: ["打开小红书"], question: null, allow: ["发布"], costCny: 0.01, goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去" }); return id; },
-  loop_errand_answer: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
+  loop_errand_answer: (a: any) => {
+    if (smaMode === "task") {
+      const confirm = a.text === "确认执行";
+      Object.assign(mockErrands[0], { status: confirm ? "done" : "stopped", question: null, result: confirm ? "模拟：SMA 已完成小红书限时浏览，共 3 轮。" : null });
+      return null;
+    }
+    mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
   loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
   loop_errand_continue: () => null,
   loop_errand_save_skill: async (a: any) => {
@@ -805,6 +873,12 @@ export function installMock() {
   let n = 0;
   const cbs = new Map<number, (e: any) => void>();
   const listeners = new Map<string, number[]>();
+  (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(event: string, id: number) {
+      listeners.set(event, (listeners.get(event) ?? []).filter(key => key !== id));
+      cbs.delete(id);
+    },
+  };
   (window as any).__mockEmit = (event: string, payload: any) => (listeners.get(event) ?? []).forEach((id) => cbs.get(id)?.({ event, id: 0, payload }));
   (window as any).__TAURI_INTERNALS__ = {
     transformCallback: (f: (e: any) => void) => { const id = ++n; cbs.set(id, f); return id; },

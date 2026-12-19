@@ -13,6 +13,9 @@
 //!   runs in a row an account is paused and a「需要你」is created.
 //! - **Crash recovery**: runs left `running` by a previous process are re-queued on start.
 
+mod sma;
+pub use sma::{BrowseExecutor, BrowseRun};
+
 use crate::Store;
 use crate::agent::Agent;
 use crate::gateway::{Gateway, Takeover};
@@ -128,6 +131,7 @@ pub struct Orchestrator<A: Agent + 'static> {
     phones: PhoneFactory,
     cfg: Config,
     busy: Mutex<HashMap<String, Busy>>,
+    sma: std::sync::OnceLock<BrowseExecutor>,
     takeovers: Mutex<HashMap<String, Takeover>>,
     /// Phones something else is using (交代的一件事): no runs start on them.
     reserved: Mutex<std::collections::HashSet<String>>,
@@ -147,6 +151,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             phones,
             cfg,
             busy: Mutex::default(),
+            sma: Default::default(),
             takeovers: Mutex::default(),
             reserved: Mutex::default(),
             gap_until: Mutex::default(),
@@ -271,6 +276,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     /// Re-queue runs that were running when the previous process died.
     pub fn recover(&self) -> Result<usize> {
+        self.store.conn().execute(
+            "UPDATE run SET status='failed', ended_at=?1, error='SMA 已中断，未自动重试' WHERE status='running' AND (sma_script IS NOT NULL OR skill_id LIKE 'sma.%')",
+            [now_ms()],
+        )?;
         let n = self.store.conn().execute(
             "UPDATE run SET status='queued', planned_at=?1, error='recovered after restart' WHERE status='running' AND skill_id NOT IN ('errand','explore')",
             params![now_ms()],
@@ -319,8 +328,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         anyhow::ensure!(removed.is_none(), "这个账号已经移除了");
-        self.skill(skill_id)
-            .with_context(|| format!("没有这个流程：{skill_id}"))?;
+        if skill_id != crate::sma::BROWSE_JOB {
+            self.skill(skill_id)
+                .with_context(|| format!("没有这个流程：{skill_id}"))?;
+        }
         let job: Option<(String, i64)> = self
             .store
             .conn()
@@ -360,7 +371,11 @@ impl<A: Agent + 'static> Orchestrator<A> {
         priority: i64,
         at: i64,
     ) -> Result<String> {
-        let version = self.skill(skill_id).map(|s| s.version).unwrap_or(0);
+        let version = if skill_id.starts_with("sma.") {
+            1
+        } else {
+            self.skill(skill_id).map(|s| s.version).unwrap_or(0)
+        };
         let id = new_id("run");
         self.store.conn().execute(
             "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at)
@@ -591,14 +606,21 @@ impl<A: Agent + 'static> Orchestrator<A> {
         tokio::spawn(async move {
             let phone_id = phone.id.clone();
             let account = run.account_id.clone();
-            let result = me.execute(&phone, &run, yield_flag).await;
+            let matched = me.sma_match(&run);
+            let is_sma = matched.is_some();
+            let result = match matched {
+                Some(seconds) => me.execute_sma(&phone, &run, seconds, yield_flag).await,
+                None => me.execute(&phone, &run, yield_flag).await,
+            };
             if let Err(e) = &result {
                 log::error!("run {} crashed: {e:#}", run.id);
                 let _ = me.store.conn().execute(
                     "UPDATE run SET status='failed', error=?2, ended_at=?3 WHERE id=?1",
                     params![run.id, format!("{e:#}"), now_ms()],
                 );
-                let _ = me.after_failure(&run, &format!("{e:#}"), true);
+                if !is_sma {
+                    let _ = me.after_failure(&run, &format!("{e:#}"), true);
+                }
             }
             let (lo, hi) = me.cfg.switch_gap_ms;
             let gap = lo + (rand::random::<f64>() * (hi - lo).max(0) as f64) as i64;
@@ -1180,6 +1202,9 @@ pub fn ensure_job(
 
 /// Default priority for a skill id.
 pub fn default_priority(skill_id: &str) -> i64 {
+    if skill_id == crate::sma::BROWSE_JOB {
+        return PRIO_WARMUP;
+    }
     match skill_id.rsplit('.').next().unwrap_or("") {
         "publish" => PRIO_PUBLISH,
         "reply_comments" => PRIO_REPLY,

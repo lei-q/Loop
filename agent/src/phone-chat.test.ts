@@ -190,3 +190,56 @@ describe("对话级：一句话交代手机上的事", () => {
     }
   });
 });
+
+describe("SMA 手动执行", () => {
+  const input = { script: "douyin/douyin_comment", account: "a1", params: { target_url_list: "https://v.douyin.com/Test_0123/", comment_list: "好看" } };
+  for (const [text,allowed] of [["用 SMA 在抖音点赞并评论：好看", true], ["用 SMA 在抖音评论，不要点赞", false], ["用 SMA 在小红书点赞并评论", false], ["在抖音点赞并评论", false]] as const) {
+    test(text, async () => {
+      const {core,route}=faux();
+      core.setResponses([fauxAssistantMessage([fauxToolCall("run_sma", input)], {stopReason:"toolUse"}), fauxAssistantMessage("请核对卡片")]);
+      const calls: unknown[]=[];
+      await chatPi({} as never, {...base,messages:[{role:"user",text}]},"chat",async(n,a)=>{calls.push([n,a]);return {ok:true,status:"asking"};},undefined,route);
+      expect(calls).toEqual(allowed ? [["run_sma",{...input,allow:["点赞","评论"],_thread:"T1"}]] : []);
+    });
+  }
+});
+
+describe("SMA 最高优先级", () => {
+  const browse = { id: "xhs/base/xhs_ces_nurturing", app: "com.xingin.xhs", title: "小红书限时浏览", needs: ["run_seconds"], gates: [], ready: true, runSeconds: 60 } as const;
+  const request = (): ChatRequest => ({ ...base, sma: { ...browse, needs: [...browse.needs], gates: [] }, skills: [{id:"xhs.warmup",title:"养号"}], messages: [{ role: "user", text: "在小红书纯浏览60秒" }] });
+  test("不提组件名，模型误选流程和逐步操作后只能登记 SMA", async () => {
+    const { core, route } = faux();
+    const args = { script: browse.id, account: "a1", params: { run_seconds: 60 } };
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("run_skill", {skill:"xhs.warmup", account:"a1"})], {stopReason:"toolUse"}),
+      fauxAssistantMessage([fauxToolCall("phone_task", {goal:"打开小红书后下滑",research:true})], {stopReason:"toolUse"}),
+      fauxAssistantMessage([fauxToolCall("run_sma", args)], {stopReason:"toolUse"}),
+      fauxAssistantMessage("请确认执行。"),
+    ]);
+    const calls: unknown[]=[];
+    const answer=await chatPi({} as never,request(),"chat",async(n,a)=>{calls.push([n,a]);return {ok:true,status:"asking"};},undefined,route);
+    expect(calls).toEqual([["run_sma",{...args,allow:[],_thread:"T1"}]]);
+    expect(answer.action).toBeNull();
+  });
+  test("prepare_task 发现脚本后同轮锁定，不能绕道 run_skill", async () => {
+    const {core,route}=faux();
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("prepare_task", {goal:"小红书纯浏览60秒"})], {stopReason:"toolUse"}),
+      fauxAssistantMessage([fauxToolCall("run_skill", {skill:"mine.s"})], {stopReason:"toolUse"}),
+      fauxAssistantMessage("请先配置 SMA。"),
+    ]);
+    const calls:string[]=[];
+    await chatPi({} as never,{...request(),sma:null},"chat",async n=>{calls.push(n);return {sma:{...browse,required:true,ready:false}};},undefined,route);
+    expect(calls).toEqual(["prepare_task"]);
+  });
+  test("抖音普通请求保持点赞、评论双重授权和用户内容", async () => {
+    const link="https://v.douyin.com/Test_0123/";
+    for (const [words,expected] of [["点赞并评论「好看」",1],["评论「好看」，不要点赞",0],["点赞并评论「不是这个」",0]] as const) {
+      const {core,route}=faux();
+      core.setResponses([fauxAssistantMessage([fauxToolCall("run_sma", {script:"douyin/douyin_comment",account:"a1",params:{target_url_list:link,comment_list:"好看"}})],{stopReason:"toolUse"}),fauxAssistantMessage("已核对。")]);
+      const calls:string[]=[];
+      await chatPi({} as never,{...base,sma:{id:"douyin/douyin_comment",app:"com.ss.android.ugc.aweme",title:"抖音点赞并评论",needs:[],gates:["点赞","评论"],ready:true},messages:[{role:"user",text:`在抖音给 ${link} ${words}`}]},"chat",async n=>{calls.push(n);return {ok:true};},undefined,route);
+      expect(calls).toHaveLength(expected);
+    }
+  });
+});

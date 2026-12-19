@@ -56,6 +56,11 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     if let Err(err) = loop_core::plan::sync_errand(&engine.store, &id) {
         log::warn!("plan step for errand {id}: {err:#}");
     }
+    // SMA 结果已经在卡片上。不要让失败或中断通知自行换用其他执行器再提交一次。
+    if x.mode == "sma" {
+        engine.bus.emit("changed", json!([]));
+        return;
+    }
     if x.origin != "chat" || !x.is_over() || x.status == "stopped" {
         return;
     }

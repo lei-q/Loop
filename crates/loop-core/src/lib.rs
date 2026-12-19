@@ -42,6 +42,7 @@ pub mod schedule;
 pub mod selector;
 pub mod settings;
 pub mod skill;
+pub mod sma;
 pub mod social;
 pub mod spaces;
 pub mod stats;

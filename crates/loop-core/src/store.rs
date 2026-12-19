@@ -79,9 +79,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0021_retrieval",
         include_str!("migrations/0021_retrieval.sql"),
     ),
+    ("0022_learned", include_str!("migrations/0022_learned.sql")),
     (
-        "0022_learned",
-        include_str!("migrations/0022_learned.sql"),
+        "0023_sma_route",
+        include_str!("migrations/0023_sma_route.sql"),
     ),
 ];
 

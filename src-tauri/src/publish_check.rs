@@ -55,6 +55,7 @@ async fn snapshot(serial: &str) -> Result<Snapshot, String> {
         .filter(|s| s.lines().any(|l| l.starts_with("package:")))
         .ok_or("手机离线或无法读取应用，请检查连接与 ADB 授权")?;
     // 不启动录屏或辅助进程，只读取当前窗口；动态页面可能无法返回树。
+    let _permit = loop_device::reader::read_permit(serial).map_err(|e| e.to_string())?;
     let tree = read(serial, &["exec-out", "uiautomator", "dump", "/dev/tty"])
         .await
         .and_then(|s| UiTree::parse(s.get(..s.find("</hierarchy>")? + "</hierarchy>".len())?).ok());

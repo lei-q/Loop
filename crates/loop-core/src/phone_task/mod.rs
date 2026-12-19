@@ -278,6 +278,33 @@ pub fn create_from_chat(
     Ok(id)
 }
 
+/// SMA 只在用户确认本次卡片后启动。绑定参数放在不向前端序列化的 brief，不允许模型自选执行器路径。
+pub fn propose_sma(
+    store: &Store,
+    thread: &str,
+    phone: &str,
+    app: &str,
+    goal: &str,
+    details: &str,
+    request: &Value,
+) -> Result<String> {
+    let id = new_id("err");
+    let question = json!({"kind":"commit","text":details,"options":["确认执行","取消"]});
+    store.conn().execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,origin,mode,status,brief,question) VALUES (?1,?2,'',?3,?4,?5,'[]',?6,'chat','sma','asking',?7,?8)",params![id,thread,phone,goal,app,now_ms(),request.to_string(),question.to_string()])?;
+    Ok(id)
+}
+
+/// 只消费一次，未挂载的卡片、旧确认、并发点击都不能再发起执行。
+pub fn confirm_sma(store: &Store, id: &str) -> Result<()> {
+    let n = store.conn().execute(
+        "UPDATE errand SET status='running',question=NULL
+         WHERE id=?1 AND mode='sma' AND status='asking' AND message_id<>'' AND run_id IS NULL",
+        params![id],
+    )?;
+    anyhow::ensure!(n == 1, "这条 SMA 请求已失效或已经开始");
+    Ok(())
+}
+
 /// The message that shows an errand the 对话 started.
 pub fn attach_message(store: &Store, id: &str, message_id: &str) -> Result<()> {
     store.conn().execute(
@@ -389,7 +416,7 @@ fn save(store: &Store, e: &PhoneTask) -> Result<()> {
 /// rows closed so the orchestrator does not try to run them as skills.
 pub fn recover(store: &Store) -> Result<usize> {
     let n = store.conn().execute(
-        "UPDATE errand SET status='stopped', error='Loop 重启了，停在这里', ended_at=?1 WHERE status IN ('running','paused')",
+        "UPDATE errand SET status='stopped', error='Loop 重启了，停在这里', ended_at=?1 WHERE status IN ('running','paused') OR (mode='sma' AND status='asking')",
         params![now_ms()],
     )?;
     store.conn().execute(

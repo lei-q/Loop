@@ -39,7 +39,8 @@ pub fn platform(id: &str) -> Result<Platform> {
 }
 
 pub fn check_skill(store: &Store, account: &str, skill: &str) -> Result<()> {
-    if skill.starts_with("xhs.") {
+    ensure!(!skill.starts_with("sma.") || skill == crate::sma::BROWSE_JOB, "只允许安排 SMA 小红书纯浏览");
+    if skill.starts_with("xhs.") || skill == crate::sma::BROWSE_JOB {
         let ok: bool = store.conn().query_row(
             "SELECT platform='xhs' FROM account WHERE id=?1",
             [account],

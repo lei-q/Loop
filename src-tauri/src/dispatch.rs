@@ -914,6 +914,11 @@ mod tests {
         // Not migrated (or host-only by nature): the phone cannot reach it.
         for name in [
             "loop_adb_install",
+            "loop_sma_env_state",
+            "loop_sma_env_check",
+            "loop_sma_env_install",
+            "loop_sma_env_cancel",
+            "loop_sma_env_use",
             "loop_update_now",
             "definitely_not_a_command",
             "",

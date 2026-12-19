@@ -347,6 +347,11 @@ impl Engine {
         }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
         let stop = Arc::new(AtomicBool::new(false));
+        let sma_store=store.clone();
+        let sma_stop=stop.clone();
+        orch.set_sma_executor(Arc::new(move |run| {
+            Box::pin(crate::sma::scheduled::browse(sma_store.clone(),sma_stop.clone(),run))
+        }));
         let bus = crate::bus::EventBus::new();
         let engine = Arc::new(Engine {
             tunnels: Arc::default(),
@@ -605,6 +610,18 @@ impl Engine {
         }
     }
 
+    pub(crate) fn phone_host(&self) -> crate::phone_tools::PhoneHost {
+        crate::phone_tools::PhoneHost {
+            store: self.store.clone(),
+            orch: self.orch.clone(),
+            bus: self.bus.clone(),
+            skills: self.paths.skills.clone(),
+            pending: self.pending_errands.clone(),
+            files: self.thread_files.clone(),
+            mirrors: self.mirrors.clone(),
+        }
+    }
+
     /// Start (or restart) the model process. It reads the settings file itself (and again
     /// whenever it changes), so saving a model or key doesn't need a restart.
     pub async fn restart_agent(&self) {
@@ -635,15 +652,7 @@ impl Engine {
             self.approvals.clone(),
         );
         // The phone tools of the 对话 need the phones (the orchestrator), not only the store.
-        let phone_host = crate::phone_tools::PhoneHost {
-            store: self.store.clone(),
-            orch: self.orch.clone(),
-            bus: self.bus.clone(),
-            skills: self.paths.skills.clone(),
-            pending: self.pending_errands.clone(),
-            files: self.thread_files.clone(),
-            mirrors: self.mirrors.clone(),
-        };
+        let phone_host = self.phone_host();
         let host: loop_core::agent::sidecar::Host =
             Arc::new(move |method: String, params: serde_json::Value| {
                 let (store, skills, settings, bus, chats, approvals) = (
@@ -684,6 +693,11 @@ impl Engine {
                     // Installing an extension from the chat: stage / install / cancel (the model process asks the user in between).
                     if matches!(name.as_str(), "ext_preview" | "ext_commit" | "ext_cancel") {
                         return crate::ext_cmds::chat_install(&settings, &name, args).await;
+                    }
+                    if matches!(name.as_str(), "run_skill" | "phone_task" | "run_sma" | "publish_post")
+                        && let Some(reply) = crate::sma::routes::dispatch(&phone_host, &name, &args)?
+                    {
+                        return Ok(reply);
                     }
                     if crate::phone_tools::TOOLS.contains(&name.as_str()) {
                         return crate::phone_tools::call(&phone_host, &name, &args).await;

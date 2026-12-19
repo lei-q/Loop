@@ -103,6 +103,15 @@ pub fn threads(store: &Store) -> Result<Vec<ThreadView>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// 路由只读取本人最近两条输入，不把助手、网页或通知内容当作指令。
+pub fn recent_user_texts(store: &Store, thread_id: &str) -> Result<Vec<String>> {
+    let c = store.conn();
+    let mut stmt = c.prepare(
+        "SELECT text FROM message WHERE thread_id=?1 AND role='user' ORDER BY at DESC, rowid DESC LIMIT 2",
+    )?;
+    Ok(stmt.query_map([thread_id], |row| row.get(0))?.collect::<Result<_, _>>()?)
+}
+
 pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
     let c = store.conn();
     let mut st = c.prepare(

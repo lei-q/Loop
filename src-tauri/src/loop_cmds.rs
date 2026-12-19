@@ -755,6 +755,19 @@ pub fn assign_impl(
         Some("auto") => Some(loop_core::policy::Trust::Auto),
         _ => None,
     };
+    // 空参数在更新日程时表示保留旧参数，须查看合并后的真实能力，不能把搜索任务当成纯浏览。
+    if skill_id == "xhs.warmup" || skill_id == loop_core::sma::BROWSE_JOB {
+        let effective = if params.is_null() {
+            view::jobs(&state.engine.store,&account_id).map_err(e)?.into_iter()
+                .find(|j|j.skill_id==skill_id).map(|j|j.params).unwrap_or_else(||json!({}))
+        } else {params.clone()};
+        if let Some(seconds)=loop_core::sma::queued(&skill_id,&effective) {
+            seconds.map_err(e)?;
+            if crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] != true {
+                return Err("此任务需要 SMA 纯浏览。请先在设置 → 环境与云机配置 SMA 并导入小红书脚本。".into());
+            }
+        }
+    }
     let job = loop_core::spaces::assign(
         &state.engine.store,
         &account_id,
@@ -1021,6 +1034,7 @@ pub async fn chat_impl(
         && !text.is_empty()
         && files.is_empty()
         && let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)?
+        && (x.mode != "sma" || matches!(text.as_str(), "确认执行" | "取消" | "停止"))
     {
         let mid =
             loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
@@ -1240,9 +1254,24 @@ pub(crate) fn chat_request(
             json!({ "id": p.id, "name": p.name, "apps": apps })
         })
         .collect();
+    // 用存库的原话预选，既不依赖模型是否先调用 prepare_task，也不使用附件/通知文本。
+    let mut local_sma = None;
+    let mut sma = None;
+    if wake.is_none() && let Some((script, text)) = crate::sma::routes::original(s, tid)? {
+        let mut hint = crate::sma::routes::hint(script);
+        if script.is_browse() {
+            hint["runSeconds"] = json!(loop_core::sma::duration(&text));
+            hint["repeating"] = json!(crate::sma::routes::repeating(&text));
+            if attachments.is_empty() && picked.is_empty() && text == history.last().and_then(|m|m["text"].as_str()).unwrap_or_default() {
+                local_sma = crate::sma::routes::direct_browse(s,&text,mentioned)?;
+            }
+        }
+        sma=Some(hint);
+    }
     let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
+    if let Some(args) = local_sma.as_mut() { args["_thread"] = json!(tid); }
     Ok(json!({
-        "messages": history, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
+        "messages": history, "sma": sma, "smaDirect":local_sma, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
         "plan": loop_core::plan::text(s, tid).unwrap_or_default(),
@@ -1302,7 +1331,25 @@ pub(crate) async fn run_turn(
     // What the lookups of this turn were asked and answered: kept with the reply.
     let mut tool_log = Value::Null;
     let mut failed = false;
-    let (reply, mut action, changes, steps, thought) = match engine.agent.call("chat", req).await {
+    let route = req["sma"].clone();
+    let chat = if route["ready"] == false {
+        Ok(json!({"text":format!("这件事由「{}」执行。请先在电脑上配置 SMA 环境并导入对应脚本，再重新交代。",route["title"].as_str().unwrap_or("SMA")),
+            "action":{"kind":"open","page":"sma","label":"配置 SMA 环境"},"steps":["匹配 SMA 流程"]}))
+    } else if route["intent"] == "browse" && route["runSeconds"].as_u64().is_some_and(|n|!(10..=1800).contains(&n)) {
+        Ok(json!({"text":"小红书纯浏览每次支持 10 到 1800 秒，请指定范围内的时长。"}))
+    } else if route["intent"] == "browse" && route["runSeconds"].is_null() && route["repeating"] == false {
+        Ok(json!({"text":"小红书纯浏览不搜索、不点赞、不收藏、不关注。这次浏览多久？请回复 10 到 1800 秒，例如「60 秒」。"}))
+    } else if req["smaDirect"].is_object() && req["hooks"].as_array().is_none_or(|h|h.is_empty()) {
+        let answer = match crate::sma::propose(&engine.phone_host(), &req["smaDirect"]) {
+            Ok(v) if v["ok"]==true => "已匹配小红书限时浏览，请核对账号和时长后确认执行。".to_owned(),
+            Ok(v) => v["error"].as_str().unwrap_or("SMA 暂不可用").to_owned(),
+            Err(e) => e.to_string(),
+        };
+        Ok(json!({"text":answer,"steps":["匹配 SMA 流程"]}))
+    } else {
+        engine.agent.call("chat", req).await
+    };
+    let (reply, mut action, changes, steps, thought) = match chat {
         Ok(r) => {
             tool_log = r["toolLog"].clone();
             trace = (
@@ -1376,6 +1423,7 @@ pub(crate) async fn run_turn(
             cards.push((id.clone(), task_card(&x)));
         }
     }
+    crate::sma::routes::constrain_action(&route, &mut action);
     // The first task's card rides on the reply, unless the reply has a button of its own.
     let mut reply = reply;
     if reply.trim().is_empty() && !cards.is_empty() {
@@ -1438,7 +1486,10 @@ pub(crate) async fn run_turn(
             .map_err(e)?
         };
         let _ = loop_core::phone_task::attach_message(s, &id, &card_mid);
-        crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
+        // SMA 必须先让用户在已落库的卡片上核对账号与动作，不能随回复直接启动。
+        if loop_core::phone_task::get(s, &id).is_ok_and(|t| t.mode != "sma") {
+            crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
+        }
     }
     // Every 8 messages the topic's summary is brought up to date, in the background.
     if loop_core::chat::needs_summary(s, tid).unwrap_or(false) {

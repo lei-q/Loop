@@ -141,6 +141,7 @@ pub struct MemoryView {
 /// 交代一件事 / 示范 by the name they were given (also after they were deleted: the runs they
 /// left keep their name).
 pub fn skill_title(skill_id: &str) -> String {
+    if skill_id == crate::sma::BROWSE_JOB {return "SMA · 小红书限时浏览".into();}
     if skill_id.starts_with("mine.") {
         return crate::teach::title_of(skill_id).unwrap_or_else(|| "我存的流程".into());
     }

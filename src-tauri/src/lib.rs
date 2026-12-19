@@ -20,6 +20,8 @@ mod publish_check;
 mod phone_tools;
 mod relay_link;
 mod settings_cmds;
+mod sma;
+mod sma_setup;
 mod takeover;
 mod teach_cmds;
 mod transfer;
@@ -354,6 +356,11 @@ pub fn run() {
             settings_cmds::loop_settings,
             settings_cmds::loop_save_model,
             settings_cmds::loop_list_models,
+            sma_setup::loop_sma_env_state,
+            sma_setup::loop_sma_env_check,
+            sma_setup::loop_sma_env_install,
+            sma_setup::loop_sma_env_cancel,
+            sma_setup::loop_sma_env_use,
             adb_setup::loop_adb_state,
             adb_setup::loop_adb_check,
             adb_setup::loop_adb_install,

@@ -167,6 +167,7 @@ pub fn ledger(k: &SkillCard) -> Value {
 
 /// Default schedule / trust for a skill when it is handed to an account.
 pub fn defaults(skill_id: &str) -> (&'static str, Trust) {
+    if skill_id == crate::sma::BROWSE_JOB { return defaults("xhs.warmup"); }
     match skill_id.rsplit('.').next().unwrap_or("") {
         "morning_check" => ("at 07:20 jitter 10m", Trust::Auto),
         "read_stats" => ("at 07:30,19:30 jitter 10m", Trust::Auto),
@@ -323,6 +324,17 @@ pub fn assign(
     trust: Option<Trust>,
     params_json: Value,
 ) -> Result<String> {
+    if !params_json.is_null() && let Some(seconds) = crate::sma::queued(skill_id, &params_json) { seconds?; }
+    // 旧的纯浏览日常与新的 SMA 日常是同一个安排；不能在两个 ID 下各跑一遍。
+    // 有关键词或互动的日常属于另一种能力，不覆盖它的参数。
+    let mut skill_id = skill_id;
+    if skill_id == crate::sma::BROWSE_JOB {
+        let jobs = crate::view::jobs(store, account_id)?;
+        if !jobs.iter().any(|j| j.skill_id == skill_id) && jobs.iter().any(|j|
+            j.skill_id == "xhs.warmup" && crate::sma::queued(&j.skill_id,&j.params).is_some_and(|s|s.is_ok())) {
+            skill_id = "xhs.warmup";
+        }
+    }
     let (def_sched, def_trust) = defaults(skill_id);
     // An empty schedule means "use the default" only for a new assignment. Re-syncing
     // an existing assignment must keep the user's saved rhythm; otherwise an update or
@@ -806,6 +818,7 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
         })?
         .collect::<Result<_, _>>()?
     };
+    let calendar_kind = |skill:&str| if skill==crate::sma::BROWSE_JOB {"warmup".to_owned()} else {skill.rsplit('.').next().unwrap_or("").to_owned()};
     let runs: Vec<CalItem> = {
         let mut st = c.prepare(
             "SELECT r.account_id, coalesce(r.started_at, r.planned_at), r.skill_id, r.status, r.phone_id FROM run r
@@ -817,7 +830,7 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
             Ok(CalItem {
                 account_id: r.get(0)?,
                 at: r.get(1)?,
-                kind: skill.rsplit('.').next().unwrap_or("").to_string(),
+                kind: calendar_kind(&skill),
                 title: crate::view::skill_title(&skill).to_string(),
                 status: r.get(3)?,
                 phone_id: r.get(4)?,
@@ -859,7 +872,7 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
                 _ => schedule.next_after(start, tz, 0.0),
             };
             let (kind, title) = (
-                skill.rsplit('.').next().unwrap_or("").to_string(),
+                calendar_kind(&skill),
                 crate::view::skill_title(&skill).to_string(),
             );
             let mut n = 0;

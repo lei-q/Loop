@@ -1,3 +1,4 @@
+import { SmaEnvCard } from "../ui/SmaEnv";
 import { PlatformPicker } from "../ui/Platform";
 import { useEffect, useRef, useState } from "react";
 import { loop } from "../api";
@@ -87,6 +88,7 @@ export function FirstRun({ ctx }: { ctx: Ctx }) {
         {way === "wifi" && <Manual only={["wifi"]} />}
         {/* Only the open way's form is mounted: its device list polls adb every 3 s. */}
         <AddPhoneForm key={way} ctx={ctx} kind={way} compact onAdded={use} onPick={use} />
+        <SmaEnvCard ctx={ctx} inline />
         <div className="fr-pick">
           <span className="lab">用哪部手机</span>
           <Dropdown

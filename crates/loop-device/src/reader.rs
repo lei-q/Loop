@@ -61,9 +61,30 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
+/// 将常驻 reader 和 uiautomator 兜底视为一次读取。独占等待期间拒绝新读取，避免触发拒绝冷却。
+pub fn read_permit(serial: &str) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
+    slot(serial)
+        .access
+        .clone()
+        .try_read_owned()
+        .map_err(|_| anyhow!("该手机正在执行 SMA，暂停读取界面"))
+}
+
+pub async fn exclusive(serial: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+    let slot = slot(serial);
+    let lease = slot.access.clone().write_owned().await;
+    slot.shutdown().await;
+    lease
+}
+
 /// The screen of `serial` as uiautomator XML. `Err`: the reader could not give it, and it is **not running any
 /// more**: the caller may use `uiautomator dump`.
 pub async fn dump(serial: &str) -> Result<String> {
+    let _permit = read_permit(serial)?;
+    dump_with_permit(serial).await
+}
+
+pub(crate) async fn dump_with_permit(serial: &str) -> Result<String> {
     slot(serial).dump(|| start(serial)).await
 }
 
@@ -244,13 +265,27 @@ impl Client {
             .map_err(|_| anyhow!("the screen reader did not answer in {} s", t.as_secs()))?
     }
 
-    async fn dump_inner(&mut self) -> Result<String> {
+    async fn request_dump(&mut self) -> Result<String> {
         self.stdin
             .write_all(b"dump\n")
             .await
             .context("ask the screen reader")?;
         self.stdin.flush().await.context("ask the screen reader")?;
-        let head = self.line().await?;
+        self.line().await
+    }
+
+    async fn dump_inner(&mut self) -> Result<String> {
+        let mut head = self.request_dump().await?;
+        // UiAutomation 已连接但活动窗口可能还未挂载。复用当前连接只重读一次；
+        // 重新启动 reader 可能每次都读到同一个空首帧。仍受外层 read_timeout 限制。
+        if head == "ERR dump: no active window" {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if let Ok(reply) =
+                tokio::time::timeout(Duration::from_secs(2), self.request_dump()).await
+            {
+                head = reply?;
+            }
+        }
         if let Some(m) = head.strip_prefix("ERR ") {
             bail!("the screen reader: {m}");
         }
@@ -294,6 +329,7 @@ impl Client {
 
 /// What one phone has: at most one running program, when it was last used, and whether it is worth trying.
 struct Slot {
+    access: Arc<tokio::sync::RwLock<()>>,
     state: tokio::sync::Mutex<State>,
     idle: Duration,
     /// Why starting is not tried again for now: until when.
@@ -317,6 +353,7 @@ struct Live {
 impl Slot {
     fn new(idle: Duration) -> Arc<Slot> {
         Arc::new(Slot {
+            access: Default::default(),
             state: Default::default(),
             idle,
             avoid: Mutex::new(None),
@@ -418,6 +455,21 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[tokio::test]
+    async fn sma_exclusive_drains_reads_and_blocks_only_one_serial() {
+        let reading = read_permit("sma-a").unwrap();
+        let lease = tokio::spawn(exclusive("sma-a"));
+        tokio::task::yield_now().await;
+        assert!(!lease.is_finished());
+        drop(reading);
+        let lease = lease.await.unwrap();
+        assert!(read_permit("sma-a").is_err());
+        assert!(dump("sma-a").await.unwrap_err().to_string().contains("SMA"));
+        assert!(read_permit("sma-b").is_ok());
+        drop(lease);
+        assert!(read_permit("sma-a").is_ok());
+    }
+
     /// A stand-in for the program on the phone: the same protocol, written in sh. `extra` runs after READY.
     #[cfg(unix)]
     fn fake(script_body: &str) -> Command {
@@ -470,6 +522,28 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         let _ = std::fs::remove_file("/tmp/loop-reader-test-body.txt");
         assert_eq!(xml.len(), 300_000 + "\n界面\n".len(), "{}", xml.len());
         assert!(xml.contains("\n界面\n") && xml.starts_with("aaa") && xml.ends_with("bbb"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_first_window_is_retried_once_on_the_same_connection() {
+        let script = r#"echo 'LRD READY 1'; read l; echo 'LRD ERR dump: no active window';
+            read l; test "$l" = dump || exit 2; printf 'LRD OK 4\n<h/>\n';
+            read l; echo 'LRD ERR dump: no active window'; read l; echo 'LRD ERR dump: no active window';
+            read l; printf 'LRD OK 4\n<h/>\n'"#;
+        let mut client =
+            Client::start(fake(script), Duration::from_secs(5), Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert_eq!(client.dump().await.unwrap(), "<h/>");
+        assert!(
+            client
+                .dump()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("no active window")
+        );
     }
 
     #[cfg(unix)]
@@ -609,6 +683,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     #[tokio::test]
     async fn a_phone_that_refuses_is_left_alone_a_while_and_one_that_just_failed_for_less() {
         let slot = Arc::new(Slot {
+            access: Default::default(),
             state: Default::default(),
             idle: Duration::from_secs(60),
             avoid: Mutex::new(None),

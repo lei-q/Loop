@@ -1,0 +1,835 @@
+//! 每次执行单独启动一个仅监听回环的 Appium，避免误删用户或另一台手机的会话。
+use super::catalog::{Request, Script, safe_serial};
+#[cfg(test)]
+use crate::sma::catalog::ScriptFile;
+use crate::sma_setup::{Runtime, process::terminate};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    process::{Child, Command},
+    time::{sleep, timeout},
+};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Debug)]
+pub(super) struct CleanupFailed;
+impl std::fmt::Display for CleanupFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "未能确认 SMA 会话已释放，已暂停此设备的自动读屏，请先检查手机上的 UiAutomator2",
+        )
+    }
+}
+impl std::error::Error for CleanupFailed {}
+
+struct Work(PathBuf);
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Work {
+    fn new() -> Result<Self> {
+        let path = std::env::temp_dir().join(format!("loop-sma-{:032x}", rand::random::<u128>()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+struct Server {
+    child: Child,
+    client: reqwest::Client,
+    url: String,
+}
+impl Server {
+    async fn start(cmd: &mut Command, cancel: &CancellationToken) -> Result<Self> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()?;
+        let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+        let base = format!("/loop-{:032x}", rand::random::<u128>());
+        let url = format!("http://127.0.0.1:{port}{base}");
+        let child = cmd
+            .args([
+                "--address",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--base-path",
+                &base,
+                "--log-level",
+                "error",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("无法启动本机 Appium")?;
+        let mut server = Self { child, client, url };
+        let wait = async {
+            loop {
+                ensure!(
+                    server.child.try_wait()?.is_none(),
+                    "Appium 已退出，请检查 Node 和驱动版本"
+                );
+                if let Ok(v) = server.get("status").await
+                    && v["ready"] == true
+                {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(180)).await;
+            }
+        };
+        let ready = tokio::select! {
+            _=cancel.cancelled()=>Err(anyhow::anyhow!("已停止")),
+            result=timeout(Duration::from_secs(35),wait)=>result.unwrap_or_else(|_|Err(anyhow::anyhow!("Appium 启动超时"))),
+        };
+        if let Err(e) = ready {
+            terminate(&mut server.child).await;
+            return Err(e);
+        }
+        Ok(server)
+    }
+    async fn get(&self, path: &str) -> Result<Value> {
+        let mut v = self
+            .client
+            .get(format!("{}/{path}", self.url))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        Ok(v["value"].take())
+    }
+    async fn sessions(&self) -> Result<Vec<Value>> {
+        Ok(serde_json::from_value(self.get("sessions").await?)?)
+    }
+    async fn cleanup(&self, dir: &Path, serial: &str) -> Result<()> {
+        let sessions = self.sessions().await?;
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        ensure!(sessions.len() == 1, "存在无法归属的会话");
+        let session = &sessions[0];
+        let id = session["id"].as_str().context("缺少会话 ID")?;
+        let owned = fs::read_to_string(dir.join("session")).ok();
+        ensure!(owns(session, owned.as_deref(), serial), "会话归属无法确认");
+        self.client
+            .delete(format!("{}/session/{id}", self.url))
+            .send()
+            .await?
+            .error_for_status()?;
+        ensure!(self.sessions().await?.is_empty(), "会话未释放");
+        Ok(())
+    }
+}
+fn owns(session: &Value, owned: Option<&str>, serial: &str) -> bool {
+    let Some(id) = session["id"].as_str() else {
+        return false;
+    };
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return false;
+    }
+    let caps = &session["capabilities"];
+    let target = caps["udid"].as_str().or(caps["appium:udid"].as_str());
+    target.is_none_or(|s| s == serial) && owned.map_or(target == Some(serial), |s| s == id)
+}
+
+fn result(job: &Request, dir: &Path) -> Result<String> {
+    let path = dir.join("result.json");
+    let unconfirmed = "SMA 没有返回匹配的业务记录，结果未确认，请先核实，不要重复执行";
+    ensure!(
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 128 * 1024),
+        "{unconfirmed}"
+    );
+    let data: Value = serde_json::from_slice(&fs::read(path)?).context(unconfirmed)?;
+    let records = data["records"].as_array().context(unconfirmed)?;
+    ensure!(records.len() == 1, "{unconfirmed}");
+    let has = |key: &str| {
+        data["fields"]
+            .as_array()
+            .is_some_and(|fs| fs.iter().any(|f| f["key"] == key))
+    };
+    let r = &records[0];
+    match job.script {
+        Script::Comment => {
+            ensure!(
+                has("source_url")
+                    && has("comment_text")
+                    && r["source_url"].as_str() == job.params.target_url_list.as_deref()
+                    && r["comment_text"].as_str() == job.params.comment_list.as_deref(),
+                "{unconfirmed}"
+            );
+            Ok("SMA 记录了 1 条评论发送操作；平台是否展示、点赞是否生效尚未核实。".into())
+        }
+        Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse => {
+            let rounds = r["rounds"].as_u64().context(unconfirmed)?;
+            ensure!(has("rounds") && rounds > 0, "{unconfirmed}");
+            let swipes = r["swipes"].as_u64().context(unconfirmed)?;
+            ensure!(has("swipes") && swipes > 0, "{unconfirmed}");
+            Ok(format!(
+                "SMA 已完成{}限时浏览，共 {rounds} 轮，向上滑动 {swipes} 次。",
+                match job.script { Script::Browse => "小红书", Script::DouyinBrowse => "抖音", _ => "快手" }
+            ))
+        }
+    }
+}
+
+fn target_package(script: Script, _serial: &str) -> &'static str {
+    #[cfg(test)]
+    if _serial == "emulator-5584" && std::env::var_os("SMA_TEST_ENV").is_some() {
+        return "com.android.settings";
+    }
+    script.app()
+}
+
+async fn python(
+    rt: &Runtime,
+    job: &Request,
+    server: &Server,
+    dir: &Path,
+    serial: &str,
+    source: &str,
+    cancel: &CancellationToken,
+    allow_install: bool,
+    progress: &mut impl FnMut(&str),
+) -> Result<String> {
+    ensure!(safe_serial(serial), "设备地址格式不支持");
+    let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+    let packages = timeout(
+        Duration::from_secs(10),
+        loop_device::adb::run_serial(serial, &["shell", "pm", "list", "packages", "-e"]),
+    )
+    .await
+    .context("读取设备应用超时")?
+    .map_err(|_| anyhow::anyhow!("手机离线或未授权"))?;
+    let installed = |p: &str| {
+        packages
+            .lines()
+            .any(|l| l.trim().strip_prefix("package:") == Some(p))
+    };
+    ensure!(
+        installed(target_package(job.script, serial)),
+        "目标应用未安装或已停用"
+    );
+    let reuse = installed("io.appium.uiautomator2.server")
+        && installed("io.appium.uiautomator2.server.test");
+    ensure!(
+        allow_install || reuse,
+        "手机缺少 UiAutomator2 辅助组件，请先通过对话确认一次 SMA 任务完成安装"
+    );
+    let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account});
+    let config = dir.join("local.json");
+    fs::write(
+        &config,
+        serde_json::to_vec(
+            &json!({"RUNTIME_MODE":"local","NOTIFY_ENABLED":false,"LIVE_BOARD_ALL":false,"PROXY_ENABLED":false,"LLM_TEXT_API_KEY":"","LLM_VISION_API_KEY":"","LLM_TYPESAFE_API_KEY":"","IMAGE_GEN_API_KEY":""}),
+        )?,
+    )?;
+    let mut cmd = Command::new(&rt.python);
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        rt.adb
+            .parent()
+            .into_iter()
+            .map(Path::to_owned)
+            .chain(std::env::split_paths(&paths)),
+    )?;
+    cmd.args(["-I", "-c", include_str!("bridge.py")])
+        .current_dir(dir)
+        .env_clear();
+    for k in [
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ] {
+        if let Some(value) = std::env::var_os(k) {
+            cmd.env(k, value);
+        }
+    }
+    cmd.env("HOME", dir)
+        .env("USERPROFILE", dir)
+        .env("PATH", path)
+        .env("ANDROID_SERIAL", serial)
+        .env("RUNTIME_MODE", "local")
+        .env("SMA_CONFIG_OVERRIDE", config)
+        .env("ARTIFACT_DIR", dir.join("reports"))
+        .env("NO_PROXY", "localhost,127.0.0.1")
+        .env("NOTIFY_ENABLED", "0")
+        .env("LIVE_BOARD_ALL", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // 仅测试：真机验收需要看到 Python 的真实报错，正式运行永远丢弃。
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("SMA_TEST_STDERR")
+        && let Ok(f) = fs::File::create(path)
+    {
+        cmd.stderr(f);
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    ensure!(!cancel.is_cancelled(), "已停止");
+    let mut child = cmd.spawn().context("SMA Python 无法启动")?;
+    let run = async {
+        let mut pipe = child.stdin.take().context("无法发送参数")?;
+        pipe.write_all(&serde_json::to_vec(&payload)?).await?;
+        drop(pipe);
+        let mut connected = false;
+        loop {
+            tokio::select! {
+                status=child.wait()=>{
+                    match status?.code(){
+                        Some(0)=>return result(job,dir),
+                        Some(20)=>bail!("SMA 遇到登录或安全验证，请在手机上处理；本次不会自动重试"),
+                        _=>bail!("SMA 执行中断，结果未确认。请检查应用登录、驱动和手机状态，不要重复提交"),
+                    }
+                }
+                _=sleep(Duration::from_millis(300)), if !connected=>{
+                    if dir.join("session").exists(){connected=true;progress("SMA 已连接，正在运行脚本");}
+                }
+            }
+        }
+    };
+    let limit = Duration::from_secs(240 + u64::from(job.params.run_seconds.unwrap_or_default()));
+    let outcome = tokio::select! {
+        biased;
+        _=cancel.cancelled()=>Err(anyhow::anyhow!("已停止")),
+        r=timeout(limit,run)=>r.unwrap_or_else(|_|Err(anyhow::anyhow!("SMA 执行超时，结果未确认，请先核实"))),
+    };
+    if child.id().is_some() {
+        terminate(&mut child).await;
+    }
+    outcome
+}
+
+pub async fn execute(
+    mut rt: Runtime,
+    job: &Request,
+    serial: &str,
+    source: &str,
+    cancel: CancellationToken,
+    allow_install: bool,
+    mut progress: impl FnMut(&str),
+) -> Result<String> {
+    job.validate()?;
+    ensure!(safe_serial(serial), "设备地址格式不支持");
+    let work = Work::new()?;
+    let lease = tokio::select! {
+        _=cancel.cancelled()=>bail!("已停止"),
+        guard=timeout(Duration::from_secs(30),loop_device::reader::exclusive(serial))=>guard.context("等待手机释放读屏连接超时")?,
+    };
+    ensure!(!cancel.is_cancelled(), "已停止");
+    progress("已让出读屏连接，正在启动本地 Appium");
+    let mut server = Server::start(&mut rt.server, &cancel).await?;
+    let outcome = python(
+        &rt,
+        job,
+        &server,
+        &work.0,
+        serial,
+        source,
+        &cancel,
+        allow_install,
+        &mut progress,
+    )
+    .await;
+    progress("正在回收 SMA 会话");
+    let cleaned = server.cleanup(&work.0, serial).await;
+    terminate(&mut server.child).await;
+    if cleaned.is_err() {
+        // 不能让 reader 在 UIA2 仍占用连接时误读。仅观察该 serial，不杀用户的服务。
+        let serial = serial.to_owned();
+        tokio::spawn(async move {
+            loop {
+                let stopped = timeout(
+                    Duration::from_secs(6),
+                    loop_device::adb::run_serial(&serial, &["shell", "ps", "-A", "-o", "NAME"]),
+                )
+                .await;
+                if let Ok(Ok(names)) = stopped
+                    && names.lines().any(|s| s.trim() == "init")
+                    && !names.contains("io.appium.uiautomator2.server")
+                {
+                    break;
+                }
+                sleep(Duration::from_secs(5)).await;
+            }
+            drop(lease);
+        });
+        return Err(CleanupFailed.into());
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Request {
+        serde_json::from_value(json!({"script":"xhs/base/xhs_ces_nurturing","params":{"run_seconds":10},"account":"sample","_thread":"test"})).unwrap()
+    }
+    #[test]
+    fn session_must_belong_to_this_run() {
+        let session = json!({"id":"sid-1","capabilities":{"udid":"phone-a"}});
+        assert!(owns(&session, Some("sid-1"), "phone-a"));
+        assert!(!owns(&session, Some("sid-2"), "phone-a"));
+        assert!(!owns(&session, Some("sid-1"), "phone-b"));
+        assert!(!owns(
+            &json!({"id":"../sessions"}),
+            Some("../sessions"),
+            "phone-a"
+        ));
+        assert!(!owns(&json!({"id":"id"}), None, "phone-a"));
+    }
+    #[test]
+    fn exit_code_cannot_replace_records() {
+        let dir = Work::new().unwrap();
+        let req = sample();
+        assert!(result(&req, &dir.0).is_err());
+        let write = |v: Value| fs::write(dir.0.join("result.json"), v.to_string()).unwrap();
+        for records in [
+            json!([]),
+            json!([{"rounds":0}]),
+            json!([{"rounds":1},{"rounds":2}]),
+        ] {
+            write(json!({"fields":[{"key":"rounds"}],"records":records}));
+            assert!(result(&req, &dir.0).is_err());
+        }
+        write(json!({"fields":[{"key":"rounds"}],"records":[{"rounds":3}]}));
+        assert!(result(&req, &dir.0).is_err());
+        write(
+            json!({"fields":[{"key":"rounds"},{"key":"swipes"}],"records":[{"rounds":3,"swipes":0}]}),
+        );
+        assert!(result(&req, &dir.0).is_err());
+        write(
+            json!({"fields":[{"key":"rounds"},{"key":"swipes"}],"records":[{"rounds":3,"swipes":4}]}),
+        );
+        assert!(result(&req, &dir.0).unwrap().contains('3'));
+        let req:Request=serde_json::from_value(json!({"script":"douyin/douyin_comment","params":{"target_url_list":"https://v.douyin.com/abcde/","comment_list":"好看"},"account":"a","_thread":"t","allow":["点赞","评论"]})).unwrap();
+        for text in ["好看", "错了"] {
+            write(
+                json!({"fields":[{"key":"source_url"},{"key":"comment_text"}],"records":[{"source_url":"https://v.douyin.com/abcde/","comment_text":text}]}),
+            );
+            assert_eq!(result(&req, &dir.0).is_ok(), text == "好看");
+        }
+    }
+
+    /// 只在名为 LoopP1b 的一次性 AVD 运行。复用真实 wheel、脚本类、桥和会话；以系统设置页代替社媒应用。
+    #[tokio::test]
+    #[ignore = "需要隔离 AVD、Appium、SMA_TEST_ENV 和 SMA_TEST_SCRIPT"]
+    async fn sma_avd_handoff() {
+        let serial = "emulator-5584";
+        assert_eq!(
+            loop_device::adb::run_serial(serial, &["emu", "avd", "name"])
+                .await
+                .unwrap()
+                .lines()
+                .next(),
+            Some("LoopP1b")
+        );
+        let python = PathBuf::from(std::env::var_os("SMA_TEST_ENV").unwrap());
+        let scripts = PathBuf::from(std::env::var_os("SMA_TEST_SCRIPT").unwrap());
+        // 刚冷启动的 AVD 可能已经显示窗口焦点，但无障碍树还没有 active window。
+        // 只等待首次可读，不给归还后的立即读屏加重试。
+        timeout(Duration::from_secs(45), async {
+            loop {
+                match loop_device::reader::dump(serial).await {
+                    Ok(xml) if xml.contains("<node") => break,
+                    Err(e) if !e.to_string().contains("no active window") => panic!("{e}"),
+                    _ => sleep(Duration::from_millis(500)).await,
+                }
+            }
+        })
+        .await
+        .expect("AVD 界面树没有就绪");
+        for cancel in [false, true, false] {
+            let mut source = Script::Browse.source(&scripts).unwrap();
+            source.push_str(r#"
+from sma_autoui.platform.platforms import _PLATFORM_SPECS
+from dataclasses import replace
+_PLATFORM_SPECS[Platform.XHS] = replace(_PLATFORM_SPECS[Platform.XHS],package='com.android.settings',activity='.Settings')
+def read_fixture(self):
+    assert self.only_follow_page is False and not self.search_keywords_list
+    assert not self.like_action_prob and not self.collect_action_prob and not self.follow_action_prob
+    assert '<hierarchy' in self.driver.driver.page_source
+    self.driver.smart_swipe(direction="UP", degree="MIDDLE", duration=200)
+    self.view_count = 1
+    time.sleep(1)
+XHSNurturing.run_flow=read_fixture
+"#);
+            assert!(
+                loop_device::reader::dump(serial)
+                    .await
+                    .unwrap()
+                    .contains("<node")
+            );
+            let token = CancellationToken::new();
+            let mut connected = false;
+            let outcome = execute(
+                crate::sma_setup::test_runtime(python.clone()),
+                &sample(),
+                serial,
+                &source,
+                token.clone(),
+                true,
+                |label| {
+                    eprintln!("{label}");
+                    assert!(loop_device::reader::read_permit(serial).is_err());
+                    if label.contains("已连接") {
+                        connected = true;
+                        if cancel {
+                            token.cancel();
+                        }
+                    }
+                },
+            )
+            .await;
+            eprintln!("{outcome:?}");
+            assert!(connected);
+            if cancel {
+                assert_eq!(outcome.unwrap_err().to_string(), "已停止");
+            } else {
+                assert!(outcome.unwrap().contains("向上滑动 1 次"));
+            }
+            assert!(
+                loop_device::reader::dump(serial)
+                    .await
+                    .unwrap()
+                    .contains("<node")
+            );
+        }
+        loop_device::reader::stop(serial).await;
+    }
+}
+
+/// 仅显式指定测试机并授权后运行：只用已安装的 Appium 服务，原始小红书脚本，不改业务函数。
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "真实手机：需指定 SMA_BROWSE_SERIAL、SMA_BROWSE_ACCOUNT、SMA_TEST_ENV、SMA_TEST_SCRIPT 和明确授权"]
+async fn sma_real_browse_once() -> Result<()> {
+    use loop_device::{adb, reader, uitree::UiTree};
+    let serial = std::env::var("SMA_BROWSE_SERIAL")?;
+    ensure!(safe_serial(&serial) && serial != "emulator-5584");
+    let account = std::env::var("SMA_BROWSE_ACCOUNT")?;
+    let job: Request = serde_json::from_value(
+        json!({"script":"xhs/base/xhs_ces_nurturing","account":account,"_thread":"acceptance","params":{"run_seconds":60}}),
+    )?;
+    let source = job.script.source(Path::new(
+        &std::env::var_os("SMA_TEST_SCRIPT").context("script")?,
+    ))?;
+    let python = PathBuf::from(std::env::var_os("SMA_TEST_ENV").context("python")?);
+    let pkgs = adb::run_serial(&serial, &["shell", "pm", "list", "packages", "-e"]).await?;
+    for pkg in [
+        "com.xingin.xhs",
+        "io.appium.uiautomator2.server",
+        "io.appium.uiautomator2.server.test",
+    ] {
+        ensure!(
+            pkgs.lines().any(|l| l.trim() == format!("package:{pkg}")),
+            "缺少 {pkg}"
+        );
+    }
+    let inspect = |xml: &str| -> Result<_> {
+        let tree = UiTree::parse(xml)?;
+        let app = tree.nodes.iter().any(|n| n.package == "com.xingin.xhs");
+        let profile = tree
+            .nodes
+            .iter()
+            .any(|n| n.package == "com.xingin.xhs" && (n.desc == "我" || n.text == "我"));
+        let blocked = loop_core::policy::detect_human_only(&tree, &[]).is_some();
+        eprintln!("小红书={app} 我标签={profile} 需人工处理={blocked}");
+        ensure!(app && profile && !blocked, "未确认小红书主界面，不执行滑动");
+        Ok(())
+    };
+    let before = reader::dump(&serial).await?;
+    let precheck = inspect(&before);
+    if precheck.is_err() || std::env::var("SMA_BROWSE_CONFIRM").as_deref() != Ok("browse-once-60s")
+    {
+        reader::stop(&serial).await;
+        precheck?;
+        eprintln!("仅检查，不执行");
+        return Ok(());
+    }
+    let t = std::time::Instant::now();
+    let run = execute(
+        crate::sma_setup::test_runtime(python),
+        &job,
+        &serial,
+        &source,
+        CancellationToken::new(),
+        false,
+        |label| {
+            eprintln!(
+                "{:.2}s {label}；读屏互斥={}",
+                t.elapsed().as_secs_f64(),
+                reader::read_permit(&serial).is_err()
+            );
+        },
+    )
+    .await;
+    eprintln!("{:.2}s 结果：{run:?}", t.elapsed().as_secs_f64());
+    if run.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) {
+        return run.map(|_| ());
+    }
+    let returned = std::time::Instant::now();
+    let after = reader::dump(&serial).await;
+    eprintln!(
+        "归还后读屏 {}ms，界面树变化={}",
+        returned.elapsed().as_millis(),
+        after.as_ref().is_ok_and(|xml| *xml != before)
+    );
+    reader::stop(&serial).await;
+    run?;
+    inspect(&after?)?;
+    ensure!(t.elapsed() >= Duration::from_secs(60), "未达到预期时长");
+    Ok(())
+}
+
+/// 抖音推荐流判断函数：用真机采集的节点写法，覆盖选中、未选中和别的应用。
+#[cfg(test)]
+#[test]
+fn douyin_feed_check_accepts_only_selected_feed_tab() {
+    let Some(python) = std::env::var_os("SMA_TEST_ENV") else {
+        return;
+    };
+    let script = r#"
+import sys, types
+src = open(sys.argv[1], encoding='utf-8').read().replace("if __name__ == '__main__':", "if False:")
+g = {'__name__': 'b'}
+exec(compile(src, 'b', 'exec'), g)
+def drv(desc, pkg='com.ss.android.ugc.aweme'):
+    xml = f'<hierarchy><node package="{pkg}" content-desc="{desc}"/></hierarchy>'
+    return types.SimpleNamespace(driver=types.SimpleNamespace(page_source=xml))
+f = g['douyin_feed_selected']
+assert f(drv('已选中，推荐，按钮'))
+assert not f(drv('推荐，按钮'))
+assert not f(drv('已选中，关注，按钮'))
+assert not f(drv('已选中，推荐，按钮', 'com.other'))
+try:
+    g['ensure_douyin_feed'](drv('已选中，关注，按钮'))
+    raise SystemExit(1)
+except RuntimeError as e:
+    assert 'not on douyin feed' in str(e)
+"#;
+    let bridge = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sma/bridge.py");
+    let out = std::process::Command::new(python)
+        .args(["-I", "-c", script, bridge])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// 快手起始页检查函数的结构化单元覆盖。
+#[cfg(test)]
+#[test]
+fn kuaishou_feed_check_accepts_only_selected_home_tab() {
+    let Some(python) = std::env::var_os("SMA_TEST_ENV") else { return; };
+    let script = r#"
+import sys, types
+src = open(sys.argv[1], encoding='utf-8').read().replace("if __name__ == '__main__':", "if False:")
+g = {'__name__': 'b'}
+exec(compile(src, 'b', 'exec'), g)
+def drv(selected):
+    xml = f'<hierarchy><node package="com.kuaishou.nebula" text="首页" selected="{str(selected).lower()}"/></hierarchy>'
+    return types.SimpleNamespace(driver=types.SimpleNamespace(page_source=xml))
+assert g['kuaishou_feed_selected'](drv(True))
+assert not g['kuaishou_feed_selected'](drv(False))
+try:
+    g['ensure_kuaishou_feed'](drv(False))
+    raise SystemExit(1)
+except RuntimeError as e:
+    assert 'not on kuaishou feed' in str(e)
+"#;
+    let bridge = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sma/bridge.py");
+    let out = std::process::Command::new(python).args(["-I", "-c", script, bridge]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// 快手极速版限时纯浏览真机验收：同样只在显式指定测试机并授权后执行。
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "真实手机：需指定 SMA_BROWSE_SERIAL、SMA_BROWSE_ACCOUNT、SMA_TEST_ENV、SMA_TEST_SCRIPT 和明确授权"]
+async fn sma_real_kuaishou_browse_once() -> Result<()> {
+    use loop_device::{adb, reader, uitree::UiTree};
+    let serial = std::env::var("SMA_BROWSE_SERIAL")?;
+    ensure!(safe_serial(&serial) && serial != "emulator-5584");
+    let account = std::env::var("SMA_BROWSE_ACCOUNT")?;
+    let job: Request = serde_json::from_value(
+        json!({"script":"ks/ks_nurturing","account":account,"_thread":"acceptance","params":{"run_seconds":60}}),
+    )?;
+    let source = job.script.source(Path::new(
+        &std::env::var_os("SMA_TEST_SCRIPT").context("script")?,
+    ))?;
+    let python = PathBuf::from(std::env::var_os("SMA_TEST_ENV").context("python")?);
+    let pkgs = adb::run_serial(&serial, &["shell", "pm", "list", "packages", "-e"]).await?;
+    for pkg in [
+        "com.kuaishou.nebula",
+        "io.appium.uiautomator2.server",
+        "io.appium.uiautomator2.server.test",
+    ] {
+        ensure!(
+            pkgs.lines().any(|l| l.trim() == format!("package:{pkg}")),
+            "缺少 {pkg}"
+        );
+    }
+    let confirmed = std::env::var("SMA_BROWSE_CONFIRM").as_deref() == Ok("browse-once-60s");
+    let inspect = |xml: &str| -> Result<()> {
+        let tree = UiTree::parse(xml)?;
+        let app = tree.nodes.iter().any(|n| n.package == "com.kuaishou.nebula");
+        let profile = tree.nodes.iter().any(|n| {
+            n.package == "com.kuaishou.nebula" && (n.desc.contains('我') || n.text == "我")
+        });
+        let home = tree.nodes.iter().any(|n| {
+            n.package == "com.kuaishou.nebula"
+                && (n.text == "首页" || n.desc.starts_with("首页"))
+                && n.selected
+        });
+        let blocked = loop_core::policy::detect_human_only(&tree, &[]).is_some();
+        eprintln!("快手={app} 我标签={profile} 首页选中={home} 需人工处理={blocked}");
+        ensure!(app && profile && home && !blocked, "未确认快手首页，不执行滑动");
+        Ok(())
+    };
+    let before = reader::dump(&serial).await?;
+    let precheck = inspect(&before);
+    if precheck.is_err() || !confirmed {
+        reader::stop(&serial).await;
+        precheck?;
+        eprintln!("仅检查，不执行");
+        return Ok(());
+    }
+    let t = std::time::Instant::now();
+    let run = execute(
+        crate::sma_setup::test_runtime(python),
+        &job,
+        &serial,
+        &source,
+        CancellationToken::new(),
+        false,
+        |label| eprintln!("{:.2}s {label}", t.elapsed().as_secs_f64()),
+    )
+    .await;
+    eprintln!("{:.2}s 结果：{run:?}", t.elapsed().as_secs_f64());
+    if run.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) {
+        return run.map(|_| ());
+    }
+    let returned = std::time::Instant::now();
+    let after = reader::dump(&serial).await;
+    eprintln!(
+        "归还后读屏 {}ms，界面树变化={}",
+        returned.elapsed().as_millis(),
+        after.as_ref().is_ok_and(|xml| *xml != before)
+    );
+    reader::stop(&serial).await;
+    run?;
+    let after = UiTree::parse(&after?)?;
+    ensure!(
+        after.nodes.iter().any(|n| n.package == "com.kuaishou.nebula"),
+        "归还后前台不是快手"
+    );
+    ensure!(
+        loop_core::policy::detect_human_only(&after, &[]).is_none(),
+        "归还后出现需人工处理页面"
+    );
+    Ok(())
+}
+
+/// 抖音限时纯浏览真机验收：同样只在显式指定测试机并授权后执行。
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "真实手机：需指定 SMA_BROWSE_SERIAL、SMA_BROWSE_ACCOUNT、SMA_TEST_ENV、SMA_TEST_SCRIPT 和明确授权"]
+async fn sma_real_douyin_browse_once() -> Result<()> {
+    use loop_device::{adb, reader, uitree::UiTree};
+    let serial = std::env::var("SMA_BROWSE_SERIAL")?;
+    ensure!(safe_serial(&serial) && serial != "emulator-5584");
+    let account = std::env::var("SMA_BROWSE_ACCOUNT")?;
+    let job: Request = serde_json::from_value(
+        json!({"script":"douyin/douyin_nurturing","account":account,"_thread":"acceptance","params":{"run_seconds":60}}),
+    )?;
+    let source = job.script.source(Path::new(
+        &std::env::var_os("SMA_TEST_SCRIPT").context("script")?,
+    ))?;
+    let python = PathBuf::from(std::env::var_os("SMA_TEST_ENV").context("python")?);
+    let pkgs = adb::run_serial(&serial, &["shell", "pm", "list", "packages", "-e"]).await?;
+    for pkg in [
+        "com.ss.android.ugc.aweme",
+        "io.appium.uiautomator2.server",
+        "io.appium.uiautomator2.server.test",
+    ] {
+        ensure!(
+            pkgs.lines().any(|l| l.trim() == format!("package:{pkg}")),
+            "缺少 {pkg}"
+        );
+    }
+    let confirmed = std::env::var("SMA_BROWSE_CONFIRM").as_deref() == Ok("browse-once-60s");
+    let inspect = |xml: &str| -> Result<()> {
+        let tree = UiTree::parse(xml)?;
+        let app = tree.nodes.iter().any(|n| n.package == "com.ss.android.ugc.aweme");
+        let profile = tree.nodes.iter().any(|n| {
+            n.package == "com.ss.android.ugc.aweme" && (n.desc.contains('我') || n.text == "我")
+        });
+        let blocked = loop_core::policy::detect_human_only(&tree, &[]).is_some();
+        eprintln!("抖音={app} 我标签={profile} 需人工处理={blocked}");
+        ensure!(app && profile && !blocked, "未确认抖音主界面，不执行滑动");
+        Ok(())
+    };
+    let before = reader::dump(&serial).await?;
+    let precheck = inspect(&before);
+    if precheck.is_err() || !confirmed {
+        reader::stop(&serial).await;
+        precheck?;
+        eprintln!("仅检查，不执行");
+        return Ok(());
+    }
+    let t = std::time::Instant::now();
+    let run = execute(
+        crate::sma_setup::test_runtime(python),
+        &job,
+        &serial,
+        &source,
+        CancellationToken::new(),
+        false,
+        |label| eprintln!("{:.2}s {label}", t.elapsed().as_secs_f64()),
+    )
+    .await;
+    eprintln!("{:.2}s 结果：{run:?}", t.elapsed().as_secs_f64());
+    if run.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) {
+        return run.map(|_| ());
+    }
+    let returned = std::time::Instant::now();
+    let after = reader::dump(&serial).await;
+    eprintln!(
+        "归还后读屏 {}ms，界面树变化={}",
+        returned.elapsed().as_millis(),
+        after.as_ref().is_ok_and(|xml| *xml != before)
+    );
+    reader::stop(&serial).await;
+    run?;
+    inspect(&after?)?;
+    Ok(())
+}

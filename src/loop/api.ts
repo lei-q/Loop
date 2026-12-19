@@ -69,9 +69,10 @@ export interface UpdateState { phase: string; current: string; version: string |
 
 export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
 export interface ChatAction {
+  runSeconds?: number;
   kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
   /** plan: the skills handed over together, one per step */
-  steps?: { skillId: string; accountId: string; schedule?: string | null }[] | null;
+  steps?: { skillId: string; accountId: string; schedule?: string | null; runSeconds?: number }[] | null;
   /** do: a task card (交代一件事); errandId once started */
   goal?: string | null; phoneId?: string | null; app?: string | null; allow?: string[] | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
@@ -94,7 +95,7 @@ export interface PhoneTask {
   /** The skill it was saved as has been deleted since (the card still says it was saved). */
   skillRemoved: boolean;
   /** `explore`: a read-only task that maps the way and writes it down as a playbook (no 存成流程: its result is the playbook). */
-  mode: "do" | "explore";
+  mode: "do" | "explore" | "sma";
 }
 export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
@@ -197,6 +198,20 @@ function desktopSetting<T>(command: string, args?: Record<string, unknown>) {
   return invoke<T>(command, args);
 }
 export interface ModelInfo { id: string; protocol?: Protocol | null; price?: Price | null; priceFrom?: "list" | "ref" | null }
+export type SmaTool = "python" | "node" | "npm" | "wheel" | "sma" | "appium" | "driver" | "java" | "adb";
+export type SmaPick = "python" | "node" | "wheel" | "scripts";
+export interface SmaEnvState {
+  revision: number;
+  phase: "" | "checking" | "installing" | "done" | "error" | "cancelled";
+  stage: string;
+  error: string | null;
+  tools: Partial<Record<SmaTool, { version: string; path: string | null }>>;
+  canInstall: boolean;
+  doctor: boolean | null;
+  scripts: string[];
+  ready: boolean;
+  installDir: string;
+}
 export interface AdbState {
   phase: "idle" | "checking" | "found" | "missing" | "downloading" | "extracting" | "verifying" | "error";
   path: string | null; version: string | null; source: "loop" | "custom" | "system" | null;
@@ -242,6 +257,11 @@ export const loop = {
     cap === "locate" ? desktopSetting<SettingsView>("loop_save_model", { cap, route, provider })
       : invoke<SettingsView>("loop_save_model", { cap, route, provider }),
   listModels: (providerId: string, baseUrl: string, protocol: string, apiKey: string | null) => invoke<ModelInfo[]>("loop_list_models", { providerId, baseUrl, protocol, apiKey }),
+  smaEnvState: () => desktopSetting<SmaEnvState>("loop_sma_env_state"),
+  smaEnvCheck: () => desktopSetting<void>("loop_sma_env_check"),
+  smaEnvInstall: () => desktopSetting<void>("loop_sma_env_install"),
+  smaEnvCancel: () => desktopSetting<void>("loop_sma_env_cancel"),
+  smaEnvUse: (key: SmaPick) => desktopSetting<void>("loop_sma_env_use", { key }),
   adbState: () => invoke<AdbState>("loop_adb_state"),
   adbCheck: () => invoke<AdbState>("loop_adb_check"),
   adbInstall: () => invoke("loop_adb_install"),
@@ -629,7 +649,7 @@ export function setSkillNames(list: { id: string; title: string }[]): boolean {
   return JSON.stringify([...savedNames]) !== before;
 }
 export const skillTitle = (id: string) =>
-  id.startsWith("mine.")
+  id === "sma.xhs/base/xhs_ces_nurturing" ? "SMA · 小红书限时浏览" : id === "sma.douyin/douyin_nurturing" ? "SMA · 抖音限时浏览" : id === "sma.ks/ks_nurturing" ? "SMA · 快手限时浏览" : id.startsWith("mine.")
     ? savedNames.get(id) ?? "我存的流程"
     : ({ reply_comments: "回评论", publish: "发布", read_stats: "读数据", warmup: "养号", morning_check: "晨检" } as Record<string, string>)[id.split(".").pop() ?? ""] ?? id;
 /** Human words for a job schedule (`every 2h jitter 15m`, `at 07:30,19:30`, `manual`). */

@@ -84,7 +84,7 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
     if (!a || a.done) return;
     try {
       if (a.kind === "assign" && a.skillId && a.accountId) {
-        await loop.assign(a.accountId, a.skillId, a.schedule ?? "", null, null, true);
+        await loop.assign(a.accountId, a.skillId, a.schedule ?? "", null, a.runSeconds ? { run_seconds: a.runSeconds } : null, true);
         await loop.actionDone(m.id);
         ctx.toast(`已交给 Loop · ${skillTitle(a.skillId)}马上先做一次`);
         ctx.refresh();
@@ -92,13 +92,14 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
       } else if (a.kind === "plan" && a.steps?.length) {
         // One press, every step: the skills are handed to their accounts on their own rhythm (no run now, so
         // three of them don't all start on one phone at once).
-        for (const st of a.steps) await loop.assign(st.accountId, st.skillId, st.schedule ?? "", null, null, false);
+        for (const st of a.steps) await loop.assign(st.accountId, st.skillId, st.schedule ?? "", null, st.runSeconds ? { run_seconds: st.runSeconds } : null, false);
         await loop.actionDone(m.id);
         ctx.toast(`已排上 ${a.steps.length} 件事，会按各自的节奏去做`);
         ctx.refresh();
         reload(sel);
       } else if (a.kind === "open" && a.page) {
-        if (a.page === "space") ctx.go({ page: "space" });
+        if (a.page === "sma") ctx.openSma();
+        else if (a.page === "space") ctx.go({ page: "space" });
         else ctx.go({ page: a.page as any, id: a.accountId ?? undefined });
       }
     } catch (e) {
@@ -773,10 +774,12 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit }: { hasAsk: boolea
               ))}</div>
             </>}
             {live && <WaitBack phone={phone} />}
+            {errand.mode === "sma" && errand.result && <p>{errand.result}</p>}
+            {errand.mode === "sma" && errand.status === "stopped" && errand.runId && <p>如操作已提交，请先在手机上核实，不要重复执行。</p>}
             {errand.error && errand.status !== "done" && <p className="task-err">{errand.error}</p>}
             <div className="acts">
-              {live && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
-              {(errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
+              {live && !(errand.mode === "sma" && errand.status === "asking") && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
+              {errand.mode !== "sma" && (errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
               {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}
               {errand.runId && <button className="btn sm gh" onClick={() => ctx.trace(errand.runId!)}>每一步</button>}
               <span className="sp" />
@@ -821,7 +824,7 @@ function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageV
       </div>
     );
   }
-  if (a.stage === "done" && errand.mode !== "explore") {
+  if (a.stage === "done" && errand.mode !== "explore" && errand.mode !== "sma") {
     // `errand.saving` comes from Loop itself, so the card says so also when you left this page
     // while it was writing and came back.
     const saving = busy || errand.saving;

@@ -36,6 +36,9 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     if let Some(id) = action["errandId"].as_str() {
         return Err(format!("已经开始了（{id}）"));
     }
+    if let Some(script) = loop_core::sma::goal(action["goal"].as_str().unwrap_or_default(), action["app"].as_str()) {
+        return Err(format!("这件事需要使用 SMA「{}」，请在对话中重新登记并确认", script.title()));
+    }
     let phone = action["phoneId"].as_str().unwrap_or_default().to_string();
     check_phone(&engine, &phone)?;
     let allow: Vec<String> = serde_json::from_value(action["allow"].clone()).unwrap_or_default();
@@ -148,8 +151,15 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
             engine.orch.unreserve(&phone);
             return;
         }
-        // 只有一条执行内核：新引擎。没配置就在任务里如实说明，不再静默退回旧循环。
-        drive_with_engine(&engine, &gw, &start, &id).await;
+        if start.mode == "sma" {
+            if let Err(why) = crate::sma::drive(&engine, &start, gw.serial()).await
+                && phone_task::get(s, &id).is_ok_and(|t| !t.is_over())
+            {
+                let _ = phone_task::fail(s, &id, &why.to_string());
+            }
+        } else {
+            drive_with_engine(&engine, &gw, &start, &id).await;
+        }
         engine.orch.unreserve(&phone);
         refresh(&bus, s, &id);
         crate::wake_run::errand_over(engine.clone(), id.clone()).await;
@@ -163,6 +173,10 @@ async fn drive_with_engine(
     start: &PhoneTask,
     id: &str,
 ) {
+    if let Some(script) = loop_core::sma::goal(&start.goal,start.app.as_deref()) {
+        let _ = phone_task::fail(&engine.store,id,&format!("请改用 SMA「{}」重新确认，不会用旧任务执行",script.title()));
+        return;
+    }
     use crate::phone_engine_settings as config;
     let settings = match config::load(&engine.paths.settings) {
         Ok(s) => s,
@@ -280,7 +294,7 @@ pub(crate) async fn take_phone(
     }
 }
 
-fn refresh(bus: &EventBus, s: &loop_core::Store, id: &str) {
+pub(crate) fn refresh(bus: &EventBus, s: &loop_core::Store, id: &str) {
     if let Ok(x) = phone_task::get(s, id) {
         bus.emit("errand", &x);
     }
@@ -338,6 +352,21 @@ pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
     if x.is_over() {
         return Err("这件事已经结束了".into());
     }
+    if x.mode == "sma" {
+        if x.status != "asking" {
+            return Err("SMA 已在执行，请使用停止按钮".into());
+        }
+        if text != "确认执行" {
+            phone_task::stop(&engine.store, &x.id).map_err(e)?;
+            refresh(&engine.bus, &engine.store, &x.id);
+            return Ok(());
+        }
+        check_phone(&engine, &x.phone_id)?;
+        phone_task::confirm_sma(&engine.store, &x.id).map_err(e)?;
+        refresh(&engine.bus, &engine.store, &x.id);
+        drive(engine.bus.clone(), engine, x.id.clone());
+        return Ok(());
+    }
     if phone_task::answer(&x.id, text) {
         return Ok(());
     }
@@ -358,6 +387,9 @@ pub fn loop_errand_continue(state: State<'_, AppState>, id: String) -> R<()> {
 pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     let engine = state.engine.clone();
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
+    if x.mode == "sma" {
+        return Err("SMA 不支持重放，请重新登记并确认".into());
+    }
     if x.status == "done" {
         return Err("这件事已经做完了".into());
     }

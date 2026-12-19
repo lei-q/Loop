@@ -47,7 +47,13 @@ const OTHERS_WORDS = new Set(["phone_screen"]);
  * passed (often an id) into what the user knows (the handle) for the step labels.
  */
 /** Where this turn happens: written into memories as their evidence (not chosen by the model). */
+export interface SmaMatch {
+  id: "douyin/douyin_comment" | "xhs/base/xhs_ces_nurturing" | "douyin/douyin_nurturing" | "ks/ks_nurturing";
+  app: string; title: string; needs: string[]; gates: string[]; ready: boolean;
+  runSeconds?: number | null; repeating?: boolean;
+}
 export interface TurnContext {
+  sma?: SmaMatch | null;
   target?: Target;
   apps?: App[];
   flows?: Flow[];
@@ -140,6 +146,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     ? "请先用 get_phone 核实用户指定的应用，不能默认选运营平台。按用户原意用 phone_task。"
     : `不能用其他应用的流程或目标代替本轮指令。请改用 phone_task，${target === null ? "从当前界面继续，省略 app" : `目标应用是 ${target}`}，保留用户原意。` };
   const wrongApp = (app?: string) => !fits(target, app) || (target === undefined && ungroundedPlatform(latest, app));
+  // Rust 预选或 prepare_task 返回的命中在本轮锁定，不能因缺项改用旧工具。
+  let sma = ctx.sma;
   const evidence = { _thread: ctx.threadId ?? null, _quote: ctx.quote ?? null };
   const step = (label: string) => {
     if (!turn.steps.includes(label)) turn.steps.push(label);
@@ -149,6 +157,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     step(label);
     try {
       const r = await host(name, args);
+      if (r?.sma?.required && !sma) sma = r.sma;
       if (OTHERS_WORDS.has(name)) turn.tainted = true;
       if (r?.change) turn.changes.push(r.change as Change);
       return r;
@@ -219,6 +228,42 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       }),
       execute: (args) => run("stop_job", args, args.skill ? `停掉 ${args.account ? name(args.account) + " 的" : ""}${args.skill}` : "停掉定时任务"),
     }),
+    run_sma: tool({
+      description: "宿主命中 SMA 时必须使用此工具，不要求用户说出脚本名。也可显式指定脚本。抖音必须同时授权点赞和评论，一个链接一条原文；小红书和抖音浏览仅支持限时纯浏览。返回的是待确认卡片，不能宣称已执行。",
+      inputSchema: z.object({
+        script: z.enum(["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing"]),
+        account: who, phone: z.string().optional(),
+        params: z.object({
+          target_url_list: z.string().optional().describe("单个 https://www.douyin.com/video/数字 或 https://v.douyin.com/ 短链接"),
+          comment_list: z.string().optional().describe("单条评论原文"),
+          run_seconds: z.number().int().min(10).max(1800).optional().describe("纯浏览秒数"),
+        }).strict(),
+      }).strict(),
+      execute: async (args) => {
+        if (turn.tainted || !ctx.threadId) return { error: "不能从系统通知或外部内容启动 SMA。" };
+        if (!sma && !/sma|douyin_comment|douyin_nurturing|xhs_ces_nurturing|ks_nurturing/i.test(ctx.said ?? latest)) {
+          return { error: "请先用 prepare_task 核对目标应用和用户原话，命中后再执行。" };
+        }
+        if (sma?.repeating) return { error: "用户要安排重复任务，不要直接执行一次。" };
+        if (sma && sma.id !== args.script) return { error: `本次只能使用 ${sma.id}` };
+        if (sma?.runSeconds != null && sma.runSeconds !== args.params.run_seconds) return { error: `请保留用户指定的 ${sma.runSeconds} 秒` };
+        const comment = args.script === "douyin/douyin_comment";
+        const douyin = comment || args.script === "douyin/douyin_nurturing";
+        const kuaishou = args.script === "ks/ks_nurturing";
+        if (wrongApp(douyin ? "com.ss.android.ugc.aweme" : kuaishou ? "com.kuaishou.nebula" : xhsApp)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
+        const said = ctx.said ?? latest;
+        // 评论原文里的「点赞」不是授权，去掉原文再按用户指令核对。
+        const basis = comment && args.params.comment_list ? said.replace(args.params.comment_list, "") : said;
+        const { kept, dropped } = allowBasis(basis, comment ? ["点赞", "评论"] : []);
+        if (comment && sma && (!args.params.target_url_list || !args.params.comment_list || !said.includes(args.params.target_url_list) || !said.includes(args.params.comment_list))) {
+          return { error: "请用户提供单个抖音作品链接和评论原文，不能改写或猜测。" };
+        }
+        if (dropped.length) return { error: "此脚本固定先点赞再评论，请先确认用户允许两个动作。" };
+        const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, comment ? "准备 SMA 抖音点赞并评论" : douyin ? "准备 SMA 抖音限时浏览" : kuaishou ? "准备 SMA 快手限时浏览" : "准备 SMA 小红书限时浏览");
+        if (result?.ok) turn.reports = true;
+        return result;
+      },
+    }),
     run_skill: tool({
       description:
         "仅当目标应用和要求都匹配时，才在手机上跑一次流程；不匹配就改用 phone_task。带上它的参数（「可用流程」里写着每条流程要哪些参数）。只是排上：跑完会在这个话题里自己说结果，你不用等，也别编结果。" +
@@ -231,6 +276,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         phone: z.string().optional().describe("手机名或 id"),
       }),
       execute: async (args) => {
+        if (sma) return { error: `命中 ${sma.title}，必须用 run_sma，不能调用 run_skill。`, sma };
         const flow = ctx.flows?.find(k => k.id === args.skill) ?? { id: args.skill };
         if (wrongApp(flowApp(flow))) return mismatch;
         if (args.skill === "xhs.warmup" && latest && !asksWarmup(latest)) {
@@ -261,6 +307,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
       }),
       execute: (args) => {
+        if (sma) return { sma, targetApp: sma.app, playbooks: [], needs_setup: !sma.ready, next: ["只允许 run_sma，缺项先问，不要换执行器"] };
         const app = target !== undefined ? target : phoneTarget(args.goal, ctx.apps);
         return run("prepare_task", app === undefined ? args : { ...args, app }, `看看这件事怎么办：${args.goal.slice(0, 16)}`);
       },
@@ -280,6 +327,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         research: z.boolean().optional().describe("先上网查教程再动手：手机上的助手不熟这件事、或上一次没办成时填。它会先 web_search 搜 App 名加这件事的教程、读一两篇，办成后把走通的路记成做法（结果里带做法的 id）。同一件事刚失败过、而那次没有先查，换这个办法可以再启动一次"),
       }),
       execute: async (args) => {
+        if (sma) return { error: `命中 ${sma.title}，必须用 run_sma，不能调用 phone_task。`, sma };
         const goalTarget = phoneTarget(args.goal, ctx.apps);
         if (target !== undefined && typeof goalTarget === "string" && target !== goalTarget) return mismatch;
         const app = target !== undefined ? target : goalTarget !== undefined ? goalTarget : args.app;
@@ -347,6 +395,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       }),
       execute: async (args) => {
         if (wrongApp(xhsApp)) return mismatch;
+        if (sma) return { error: "已命中 SMA，不能用发布工具替代。", sma };
         const asked = allowBasis(ctx.said ?? "", ["发布"]).kept.length > 0;
         const { publish_now, ...rest } = args;
         const r = await run("publish_post", { ...rest, confirm_now: !!publish_now && asked, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);

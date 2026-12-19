@@ -209,8 +209,9 @@ impl Device {
     /// (it is stopped before it returns an error, so it does not hold the phone's accessibility connection),
     /// `uiautomator dump` is used as before.
     pub async fn ui_dump(&self) -> Result<UiTree> {
+        let _permit = crate::reader::read_permit(&self.serial)?;
         if crate::reader::enabled() {
-            match crate::reader::dump(&self.serial).await {
+            match crate::reader::dump_with_permit(&self.serial).await {
                 Ok(xml) => match UiTree::parse(&xml) {
                     Ok(t) => return Ok(t),
                     Err(e) => {

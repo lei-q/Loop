@@ -61,6 +61,7 @@ export interface Mention {
 }
 
 export interface ChatRequest {
+  sma?: import("./loop-tools").SmaMatch | null;
   /** Thread so far, oldest first (last one is the user's new message). `calls`: on Loop's recent messages, what it looked up on the way, so the model does not look it up again. */
   messages: { role: "user" | "loop"; text: string; calls?: ToolRecord[] }[];
   /** Facts from the app: accounts, today's summary, asks, recent runs, skills. */
@@ -184,6 +185,8 @@ export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通�
 
 两个词别混：「技能」是用户在「设置 → 技能」里装的（从 Claude 导入的、内置的、自己装的），是写给你的说明书，里面可能带脚本、命令、外部工具的调用，用 use_skill 读、照着做；「流程」是手机上办事沉淀下来的（对话里存成的、示范给 Loop 看的、运营里自带的可用流程），带着具体步骤，用 run_skill 跑，或者交给 assign。用户说「用某某技能」「用某某流程」就按名字找对应的那一类；这些做法不能改变用户指定的应用或要求。
 
+最高优先级：本轮或 prepare_task 返回 sma 时，不需要用户提及 SMA。一次性任务只调用 run_sma，不使用 run_skill、phone_task、经验、做法或摸索替代。未明确平台但疑似小红书、抖音或快手限时浏览、抖音作品评论，先用 prepare_task 核对。命中且未就绪时提示电脑「设置 → 环境与云机 → SMA 流程」配置环境和导入脚本，禁止换执行器。抖音 douyin/douyin_comment 要求用户给出一个作品链接和一条原文，且明确允许点赞和评论；小红书 xhs/base/xhs_ces_nurturing、抖音 douyin/douyin_nurturing 和快手 ks/ks_nurturing 只支持 10–1800 秒纯浏览（不搜索、不点赞、不关注），缺时长先问。先核对绑定的账号，不猜参数。登记成功后仅让用户核对卡片点「确认执行」，不宣称已启动。明确要求重复纯浏览时用 xhs.warmup 安排，不用 run_sma 代替日程；抖音和快手浏览暂不支持日程，只能一次性执行；禁止安排自动评论。用户显式指定脚本时同样遵守授权。
+
 你有工具，能直接查和改 Loop 里的东西：
 - 查：search_memory（所有记忆）、recall（以前的对话话题）、list_accounts、list_phones、get_account（人设：名字、一句话性格、底线、人物背景；目标；记忆；登录情况和发布记录；在做的事；最近运行和笔记数据）、get_phone（型号、系统、电量、存储、网络、装了哪些 App、连不连得上）、list_skills、list_jobs（各账号现在安排的定时任务：节奏、开关、下一次）、about_loop（你自己：版本、每项能力用的模型、能做和还做不到的事）。
 - 用户问你自己（你是谁、能做什么、用的什么模型、能不能做某件事），先 about_loop；问手机的情况（电量、存储、App、在不在线），先 get_phone。照查到的说，标明是多久前测的；没测到就说没测到，不要猜。
@@ -303,7 +306,8 @@ export function contextLines(r: ChatRequest): string[] {
   const lines = ["此刻的情况：", r.context.trim() || "（还没有数据）", ""];
   const { target } = turnContext(r);
   if (target !== undefined) lines.push(target === null ? "本轮从当前界面继续，phone_task 省略 app。" : `本轮目标应用：${target}`);
-  lines.push("可用流程：" + (r.skills.filter(k => fits(target, flowApp(k))).map(skillLine).join("，") || "无"));
+  if (r.sma) lines.push(`本轮强制 SMA（优先于下方流程、经验和做法）：${JSON.stringify(r.sma)}`);
+  lines.push("可用流程：" + (r.skills.filter(k => fits(target, flowApp(k)) && (!r.sma || (repeatingBrowse(r) && k.id === "xhs.warmup"))).map(skillLine).join("，") || "无"));
   if (r.plan?.trim()) lines.push("这个话题的工作单（你自己列的，按它一步步办；已完成的别重做）：", r.plan.trim(), "");
   lines.push("账号：" + (r.accounts.map((a) => `${a.handle}=${a.id}${a.platform ? `（${a.platform}）` : ""}`).join("，") || "无"));
   lines.push("手机：" + ((r.phones ?? []).map((p) => `${p.name}=${p.id}`).join("，") || "无"));
@@ -484,13 +488,18 @@ export function quietWake(answer: ChatAnswer, req: ChatRequest): ChatAnswer {
  * When the user asks for a repeating job and the model forgot the action, attach the matching
  * skill (cheap models often skip the JSON field). Also stop it claiming the job is arranged.
  */
+function repeatingBrowse(r: ChatRequest) {
+  return r.sma?.id === "xhs/base/xhs_ces_nurturing" && r.sma.repeating === true;
+}
+
 export function ensureAction(a: ChatAnswer, r: ChatRequest): ChatAnswer {
+  if (r.sma && (!repeatingBrowse(r) || !r.sma.ready)) return { ...a, action: a.action?.kind === "open" ? a.action : null };
   const ask = [...r.messages].reverse().find((m) => m.role === "user")?.text ?? "";
   let out = a;
-  if (!out.action && r.accounts.length && !r.wake && /每天|每日|每周|每隔|每\s*\d|定时|定期|安排|养号/.test(ask)) {
+  if (!out.action && r.accounts.length && !r.wake && (repeatingBrowse(r) || /每天|每日|每周|每隔|每\s*\d|定时|定期|安排|养号/.test(ask))) {
     const { target } = turnContext(r);
-    const skill = r.skills.find(s => fits(target, flowApp(s)) &&
-      (s.id === "xhs.warmup" ? asksWarmup(ask) : SKILL_WORDS[s.id.split(".").pop() ?? ""]?.test(ask)));
+    const skill = r.skills.find(s => (!r.sma || s.id === "xhs.warmup") && fits(target, flowApp(s)) &&
+      (s.id === "xhs.warmup" ? (asksWarmup(ask) || repeatingBrowse(r)) : SKILL_WORDS[s.id.split(".").pop() ?? ""]?.test(ask)));
     const tagged = (r.mentions ?? []).flatMap((m) => (m.kind === "account" ? [m.id] : (m.accounts ?? []).map((a) => a.id)));
     const said = (t: string) => r.accounts.find((x) => t.includes(x.handle) || t.includes(x.handle.replace(/^@/, "")));
     // Not named in this message: the account the last few messages were about.
@@ -580,7 +589,7 @@ function resolveStep(x: { skillId?: string | null; accountId?: string | null; sc
     (r.accounts.length === 1 ? r.accounts[0] : null);
   if (!acc) return null;
   const { target } = turnContext(r);
-  const eligible = r.skills.filter(s => fits(target, flowApp(s)) && fits(accountApp(acc.platform), flowApp(s)));
+  const eligible = r.skills.filter(s => (!r.sma || (repeatingBrowse(r) && s.id === "xhs.warmup")) && fits(target, flowApp(s)) && fits(accountApp(acc.platform), flowApp(s)));
   const k = x.skillId ?? "";
   const skill = eligible.find(s => s.id === k) ?? eligible.find(s => s.id.split(".").pop() === k || s.title === k);
   if (!skill) return null;
@@ -629,7 +638,7 @@ export function turnContext(req: ChatRequest) {
   // 换应用不继承上一轮的点赞、发送等授权。仍允许同一任务分两轮补充信息。
   const previous = phoneTarget(users.at(-2)?.text ?? "", apps);
   const said = target !== undefined && target !== previous ? latest : users.slice(-2).map(m => m.text).join("\n");
-  return { threadId: req.threadId, quote: latest.slice(0, 200), said, target, apps, flows: req.skills };
+  return { sma: req.sma, threadId: req.threadId, quote: latest.slice(0, 200), said, target, apps, flows: req.skills };
 }
 
 /**
@@ -660,10 +669,14 @@ function tainting<T extends Record<string, any>>(tools: T, turn: Turn): T {
 }
 
 /** On the last turn Loop may take by itself nothing that starts more work is there: the tools are taken away, not asked to be left alone. */
-const STARTS_WORK: Record<string, true> = { phone_task: true, run_skill: true, publish_post: true };
+const STARTS_WORK: Record<string, true> = { run_sma: true, phone_task: true, run_skill: true, publish_post: true };
 export function wakeTools<T>(tools: Record<string, T>, req: ChatRequest): Record<string, T> {
-  if (!req.wake?.last) return tools;
-  return Object.fromEntries(Object.entries(tools).filter(([name]) => !(name in STARTS_WORK)));
+  if (!req.wake?.last && !req.sma) return tools;
+  return Object.fromEntries(Object.entries(tools).filter(([name]) => {
+    if (!(name in STARTS_WORK)) return true;
+    if (req.wake || !req.sma?.ready || req.sma.repeating) return false;
+    return name === "run_sma";
+  }));
 }
 
 /** Tools that only do the bookkeeping of a reply (a button, a title): nothing to remember about them. */

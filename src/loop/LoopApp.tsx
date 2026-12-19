@@ -23,12 +23,13 @@ import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { SpaceStore } from "./pages/SpaceStore";
 import { UpdateDialog, useUpdate } from "./ui/Update";
+import { SmaEnvSheet, useSmaEnv } from "./ui/SmaEnv";
 import { AdbSheet, useAdb } from "./ui/Adb";
 import { ApprovalDock } from "./ui/Approval";
 
 export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "billing" | "first" | "dev" | "space"; id?: string; tab?: string };
 
-type SheetState = { kind: "adb" } | { kind: "files"; phoneId: string } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
+type SheetState = { kind: "sma" } | { kind: "adb" } | { kind: "files"; phoneId: string } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
 
 export interface Ctx {
   go: (n: Nav) => void;
@@ -46,6 +47,8 @@ export interface Ctx {
   files: (phoneId: string) => void;
   /** 安装 / 更换 adb */
   adb: () => void;
+  sma: ReturnType<typeof useSmaEnv>;
+  openSma: () => void;
 }
 
 // Rail icons: doc/loop.html ICON (22×22, stroke 1.3).
@@ -86,6 +89,7 @@ export default function LoopApp() {
   const [sheet, setSheet] = useState<SheetState>(null);
   const [upd] = useUpdate();
   const [adb] = useAdb();
+  const sma = useSmaEnv(adb?.phase);
   // adb at start: if it's missing, open 安装 adb and start the download (unless the user closed
   // that dialog before — then 设置 → adb is where to do it).
   useEffect(() => {
@@ -171,6 +175,8 @@ export default function LoopApp() {
     addAccount: (phoneId) => setSheet({ kind: "account", phoneId }),
     files: (phoneId) => setSheet({ kind: "files", phoneId }),
     adb: () => setSheet({ kind: "adb" }),
+    sma,
+    openSma: () => setSheet({ kind: "sma" }),
   };
   const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
   const curSpace = nav.page === "space" ? mySpaces.find((c) => c.id === nav.id) : undefined;
@@ -263,6 +269,7 @@ export default function LoopApp() {
         </>
       )}
       {sheet?.kind === "new" && <NewTask ctx={ctx} kind={sheet.newKind} skill={sheet.skill} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "sma" && <SmaEnvSheet ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}
       {sheet?.kind === "files" && <FilesSheet ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}

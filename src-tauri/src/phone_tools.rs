@@ -41,6 +41,7 @@ pub struct PhoneHost {
 /// The tool names this module answers.
 pub const TOOLS: &[&str] = &[
     "phone_screen",
+    "run_sma",
     "phone_task",
     "phone_task_stop",
     "phone_adb",
@@ -102,6 +103,7 @@ pub fn check_phone_in(store: &Store, orch: &Orchestrator<AgentSlot>, phone: &str
 pub async fn call(h: &PhoneHost, name: &str, args: &Value) -> Result<Value> {
     match name {
         "phone_screen" => screen(h, args).await,
+        "run_sma" => crate::sma::propose(h, args),
         "phone_task" => task(h, args),
         "prepare_task" => prepare(h, args).await,
         "forget_playbook" => forget(h, args),
@@ -157,6 +159,9 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里，不能开始手机任务"))?;
     let goal = arg(args, "goal")
         .ok_or_else(|| anyhow!("goal 不能为空：整件事，带上用户给的关键词、数量、原文"))?;
+    if let Some(script) = loop_core::sma::goal(goal, arg(args,"app")) {
+        return Ok(crate::sma::routes::redirect(script));
+    }
     let p = pick_phone(&h.store, args)?;
     check_phone_in(&h.store, &h.orch, &p.id)?;
     let asked_research = args
@@ -301,6 +306,9 @@ fn prepare_does_not_switch_apps_for_a_matching_keyword() {
 async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
     let goal =
         arg(args, "goal").ok_or_else(|| anyhow!("goal 不能为空：用户要办的事，用他的原话"))?;
+    if let Some(hit) = crate::sma::routes::prepare(goal, args) {
+        return Ok(hit);
+    }
     let phone = pick_phone(&h.store, args).ok();
     // The apps that are there: asked of the phone itself (what a task would see), else what the last check found.
     let mut installed: Option<Vec<(String, String)>> = None;
@@ -728,7 +736,8 @@ fn chat_can_register_tasks_but_has_no_direct_ui_commands() {
             "phone_task",
             "phone_task_stop",
             "prepare_task",
-            "publish_post"
+            "publish_post",
+            "run_sma"
         ]
     );
 }

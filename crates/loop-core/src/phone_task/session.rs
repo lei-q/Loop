@@ -18,6 +18,12 @@ impl<'a> TaskSession<'a> {
     pub fn begin(store: &'a Store, id: &str, package: &str, rate: f64, tz: i64) -> Result<Self> {
         let (_active, ctl) = Active::new(id)?;
         let mut task = get(store, id)?;
+        if task.mode == "sma" {
+            anyhow::ensure!(
+                task.status == "running" && task.run_id.is_none(),
+                "SMA 未确认、已取消或已经执行"
+            );
+        }
         anyhow::ensure!(task.status != "done", "这件事已经做完了");
         crate::billing::check(store, None, tz)?;
         let log = RunLog::start(
@@ -77,6 +83,25 @@ impl<'a> TaskSession<'a> {
                 notified.await;
             }
         }
+    }
+
+    /// SMA 不模拟 AI 点击事件；只记录宿主确认过的阶段，不将脚本输出或评论正文写进日志。
+    pub fn sma_step(&mut self, label: &str) -> Result<()> {
+        anyhow::ensure!(self.task.mode == "sma", "不是 SMA 任务");
+        self.log.step(&StepRecord {
+            step_path: format!("sma.{}", self.task.steps.len()),
+            intent: label.into(),
+            method: Method::Auto,
+            action: json!({"kind":"sma","summary":label}),
+            result: StepResult::Ok,
+            reason: String::new(),
+            confidence: None,
+            screenshot: None,
+            ms: 0,
+            cost_cny: 0.,
+        })?;
+        self.task.steps.push(label.to_owned());
+        save(self.store, &self.task)
     }
 
     pub fn event(&mut self, ev: &Value) -> Result<bool> {
@@ -281,6 +306,44 @@ fn close_ask(store: &Store, task_id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn sma_confirmation_is_single_use_and_not_replayed() {
+        let s = Store::memory().unwrap();
+        s.ensure_dev_phone("fake").unwrap();
+        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let id = propose_sma(
+            &s,
+            &thread,
+            "fake",
+            "app",
+            "goal",
+            "details",
+            &json!({"secret":"test"}),
+        )
+        .unwrap();
+        assert!(confirm_sma(&s, &id).is_err());
+        assert!(TaskSession::begin(&s, &id, "app", 0., 480).is_err());
+        attach_message(&s, &id, "card").unwrap();
+        confirm_sma(&s, &id).unwrap();
+        assert!(confirm_sma(&s, &id).is_err());
+        let mut session = TaskSession::begin(&s, &id, "app", 0., 480).unwrap();
+        session.sma_step("SMA 执行").unwrap();
+        session
+            .finish(Ok(
+                json!({"outcome":"success","acceptedClaims":["完成 3 轮"]}),
+            ))
+            .unwrap();
+        let task = get(&s, &id).unwrap();
+        assert_eq!(task.result.as_deref(), Some("完成 3 轮"));
+        assert!(serde_json::to_value(task).unwrap().get("brief").is_none());
+        assert!(TaskSession::begin(&s, &id, "app", 0., 480).is_err());
+        let pending =
+            propose_sma(&s, &thread, "fake", "app", "goal", "details", &json!({})).unwrap();
+        attach_message(&s, &pending, "card2").unwrap();
+        recover(&s).unwrap();
+        assert!(confirm_sma(&s, &pending).is_err());
+    }
 
     #[test]
     fn a_host_recognized_commit_says_which_button_even_without_a_label() {
