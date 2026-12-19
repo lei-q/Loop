@@ -1,0 +1,336 @@
+//! Codex app-server runtime managed by Loop. The binary is downloaded into ~/.loop/codex,
+//! never looked up from the user's PATH in normal operation.
+use crate::AppState;
+use loop_core::agent::Agent;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+
+type R<T> = Result<T, String>;
+pub const CODEX_VERSION: &str = "0.179.0";
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexState {
+    /// missing | downloading | extracting | verifying | ready | error
+    pub phase: String,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub downloaded: Option<u64>,
+    pub total: Option<u64>,
+    pub error: Option<String>,
+    pub install_dir: String,
+    pub package_url: String,
+    pub os: &'static str,
+    pub arch: &'static str,
+}
+
+struct Setup {
+    state: Mutex<CodexState>,
+    cancel: AtomicBool,
+    busy: AtomicBool,
+}
+static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+static SETUP: LazyLock<Setup> = LazyLock::new(|| {
+    let dir = install_dir();
+    Setup {
+        state: Mutex::new(state_for(&dir)),
+        cancel: AtomicBool::new(false),
+        busy: AtomicBool::new(false),
+    }
+});
+
+fn os() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+fn arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+fn package_name() -> String {
+    format!("codex-{}-{}", os(), arch())
+}
+fn package_url() -> String {
+    format!(
+        "https://registry.npmjs.org/@openai/codex/-/{name}-{CODEX_VERSION}.tgz",
+        name = package_name()
+    )
+}
+fn home_dir() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+fn install_dir() -> PathBuf {
+    home_dir().join(".loop").join("codex").join(CODEX_VERSION)
+}
+fn executable(dir: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    dir.join("package")
+        .join("vendor")
+        .join(target_triple())
+        .join("bin")
+        .join(name)
+}
+fn target_triple() -> &'static str {
+    match (os(), arch()) {
+        ("darwin", "arm64") => "aarch64-apple-darwin",
+        ("darwin", "x64") => "x86_64-apple-darwin",
+        ("linux", "arm64") => "aarch64-unknown-linux-musl",
+        ("linux", "x64") => "x86_64-unknown-linux-musl",
+        ("windows", "arm64") => "aarch64-pc-windows-msvc",
+        _ => "x86_64-pc-windows-msvc",
+    }
+}
+fn state_for(dir: &Path) -> CodexState {
+    let p = executable(dir);
+    let ready = p.is_file();
+    CodexState {
+        phase: if ready { "ready" } else { "missing" }.into(),
+        path: ready.then(|| p.display().to_string()),
+        version: ready.then(|| CODEX_VERSION.into()),
+        install_dir: dir.display().to_string(),
+        package_url: package_url(),
+        os: os(),
+        arch: arch(),
+        ..Default::default()
+    }
+}
+fn remember(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+}
+fn update(f: impl FnOnce(&mut CodexState)) -> CodexState {
+    let s = {
+        let mut st = SETUP.state.lock().unwrap();
+        f(&mut st);
+        st.clone()
+    };
+    if let Some(app) = APP.get() {
+        let _ = app.emit("loop://codex", &s);
+    }
+    s
+}
+
+pub fn current() -> CodexState {
+    let dir = install_dir();
+    update(|s| {
+        *s = state_for(&dir);
+    })
+}
+
+#[tauri::command]
+pub async fn loop_codex_probe(state: State<'_, AppState>) -> R<CodexState> {
+    let st = current();
+    let Some(path) = st.path.clone() else {
+        return Ok(st);
+    };
+    let result = state
+        .engine
+        .agent
+        .call("codex_probe", serde_json::json!({ "executable": path }))
+        .await;
+    match result {
+        Ok(_) => Ok(update(|s| {
+            s.phase = "ready".into();
+            s.error = None;
+        })),
+        Err(e) => Ok(update(|s| {
+            s.phase = "error".into();
+            s.error = Some(format!("Codex app-server 探针失败：{e:#}"));
+        })),
+    }
+}
+
+#[tauri::command]
+pub fn loop_codex_status() -> CodexState {
+    current()
+}
+
+#[tauri::command]
+pub fn loop_codex_cancel() {
+    SETUP.cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub fn loop_codex_install(app: AppHandle, _state: State<'_, AppState>) -> R<()> {
+    remember(&app);
+    if SETUP.busy.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    SETUP.cancel.store(false, Ordering::SeqCst);
+    tauri::async_runtime::spawn(async {
+        let result = install().await;
+        SETUP.busy.store(false, Ordering::SeqCst);
+        if let Err(e) = result {
+            update(|s| {
+                s.phase = if e == "cancelled" { "missing" } else { "error" }.into();
+                s.error = (e != "cancelled").then_some(e);
+                s.downloaded = None;
+                s.total = None;
+            });
+        }
+    });
+    Ok(())
+}
+
+async fn install() -> Result<(), String> {
+    let dir = install_dir();
+    let home = dir.parent().ok_or("找不到 Codex 安装目录")?.to_path_buf();
+    std::fs::create_dir_all(&home).map_err(|e| format!("创建 Codex 目录失败：{e}"))?;
+    let part = home.join(format!("codex-{CODEX_VERSION}.tgz.part"));
+    update(|s| {
+        s.phase = "downloading".into();
+        s.error = None;
+        s.downloaded = Some(0);
+        s.total = None;
+    });
+    download(&package_url(), &part).await?;
+    if SETUP.cancel.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_file(&part);
+        return Err("cancelled".into());
+    }
+    update(|s| s.phase = "extracting".into());
+    let tmp = home.join(format!(".codex-{CODEX_VERSION}-new"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let result = extract_tgz(&part, &tmp);
+    let _ = std::fs::remove_file(&part);
+    result?;
+    let bin = executable(&tmp);
+    if !bin.is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err("Codex 包中没有当前平台的二进制".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&tmp, &dir).map_err(|e| format!("安装 Codex 失败：{e}"))?;
+    update(|s| s.phase = "verifying".into());
+    prepare(&executable(&dir)).await;
+    if !codex_version(&executable(&dir)).await {
+        return Err("Codex 已下载但无法运行".into());
+    }
+    update(|s| {
+        *s = state_for(&dir);
+        s.phase = "ready".into();
+    });
+    Ok(())
+}
+
+async fn download(url: &str, to: &Path) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 Codex 失败：{e}"))?
+        .error_for_status()
+        .map_err(|e| format!("下载 Codex 失败：{e}"))?;
+    let total = response.content_length();
+    update(|s| s.total = total);
+    let mut file = tokio::fs::File::create(to)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut stream = response.bytes_stream();
+    let mut got = 0;
+    while let Some(chunk) = stream.next().await {
+        if SETUP.cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        got += chunk.len() as u64;
+        update(|s| s.downloaded = Some(got));
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn safe_path(path: &Path) -> Result<(), String> {
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Codex 压缩包包含非法路径".into());
+    }
+    Ok(())
+}
+fn extract_tgz(from: &Path, to: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(from).map_err(|e| e.to_string())?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    for item in archive.entries().map_err(|e| e.to_string())? {
+        let mut entry = item.map_err(|e| e.to_string())?;
+        let kind = entry.header().entry_type();
+        if kind.is_symlink() || kind.is_hard_link() {
+            return Err("Codex 压缩包包含链接文件".into());
+        }
+        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        safe_path(&path)?;
+        let out = to.join(&path);
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        entry.unpack(&out).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+async fn prepare(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = tokio::process::Command::new("/usr/bin/xattr")
+            .args(["-d", "com.apple.quarantine"])
+            .arg(path)
+            .output()
+            .await;
+    }
+}
+async fn codex_version(path: &Path) -> bool {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::process::Command::new(path).arg("--version").output(),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .is_some_and(|o| o.status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn package_path_is_platform_specific() {
+        assert!(package_url().contains(CODEX_VERSION));
+        assert!(package_url().ends_with(".tgz"));
+    }
+    #[test]
+    fn tar_paths_reject_escape() {
+        assert!(safe_path(Path::new("package/bin/codex")).is_ok());
+        assert!(safe_path(Path::new("../escape")).is_err());
+        assert!(safe_path(Path::new("/escape")).is_err());
+    }
+}

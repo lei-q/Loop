@@ -95,6 +95,7 @@ const settingsView: SettingsView = {
     { id: "phone", label: "手机操作", hint: "在手机上看界面、做操作，完成交代的任务", vision: false, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
     { id: "reply", label: "写回复", hint: "回评论、判断哪些评论要你来回", vision: false, configured: true, route: { provider: "myco", model: "uhub-muse-lite", protocol: "openai", json: "none", price: { input: 0.5, cachedInput: 0.5, output: 2 } } },
     { id: "caption", label: "写文案", hint: "发布笔记的标题和正文", vision: false, configured: false, route: { provider: "loop", model: "claude-sonnet-5-5", protocol: "anthropic", json: "object", price: { input: 12.96, cachedInput: 0.648, output: 64.8 } } },
+    { id: "computer", label: "电脑任务", hint: "让 Codex 在限定的电脑工作区里处理文件、脚本和资料", vision: false, configured: true, route: { provider: "loop", model: "gpt-6-astra", protocol: "openai", json: "none", price: { input: 0, cachedInput: 0, output: 0 } } },
     { id: "locate", label: "看屏幕", hint: "脚本找不到按钮时，看截图找位置；要能看图的模型", vision: true, configured: true, route: { provider: "myco", model: "uhub-optic-plus", protocol: "openai", json: "none", price: { input: 1, cachedInput: 0.1, output: 4 } } },
   ],
   vmaos: { configured: true, accessKey: "ak1…f3e" },
@@ -285,7 +286,7 @@ let mockErrands: any[] = [{
   status: "asking", steps: ["打开小红书", "点「搜索」", "输入「周末去哪儿」", "点「搜索」"], question: { kind: "ask", text: "搜出来有「上海」和「杭州」两个方向，要哪个？", options: ["上海", "杭州", "都要"] },
   result: null, error: null, runId: "r1", costCny: 0.08, skillId: null, skillTitle: null, createdAt: now - 10 * 60000, endedAt: null,
 }];
-// A finished errand in t3, to try 存成技能 (`?mock&slow` makes the save take a few seconds).
+let mockComputerTasks: any[] = [{ id: "computer-demo", threadId: "t2", messageId: "", goal: "把工作区里的报告整理成一份 Markdown 摘要", workdir: "/Users/you/.loop/workspace/computer-demo", status: "running", codexThreadId: "thread-demo", model: "gpt-6-astra", sandbox: "workspace-write", network: false, steps: ["读取工作区文件", "整理摘要"], result: null, error: null, costCny: 0, createdAt: now, startedAt: now, endedAt: null }];
 let mockDoneMsg = false;
 mockErrands.push({ ...mockErrands[0], id: "errDone", messageId: "m31", status: "done", question: null, result: "前 5 篇……", endedAt: now - 50000, saving: false, skillRemoved: new URLSearchParams(location.search).has("removed") });
 if (new URLSearchParams(location.search).has("removed")) { mockErrands[1].skillId = "mine.t0"; mockErrands[1].skillTitle = "搜周末去哪儿"; }
@@ -429,6 +430,10 @@ const handlers: Record<string, (a: any) => any> = {
   loop_sma_env_install: mockSmaInstall,
   loop_sma_env_cancel: () => { clearTimeout(smaTimer); emitSma({ phase: "cancelled" }); },
   loop_adb_state: () => adbSt,
+  loop_codex_status: () => ({ phase: "ready", path: "/Users/you/.loop/codex/0.179.0/package/vendor/aarch64-apple-darwin/bin/codex", version: "0.179.0", downloaded: null, total: null, error: null, installDir: "/Users/you/.loop/codex/0.179.0", packageUrl: "https://registry.npmjs.org/@openai/codex/-/codex-darwin-arm64.tgz", os: "darwin", arch: "arm64" }),
+  loop_codex_probe: async () => ({ phase: "ready", path: "/Users/you/.loop/codex/0.179.0/package/vendor/aarch64-apple-darwin/bin/codex", version: "0.179.0", downloaded: null, total: null, error: null, installDir: "/Users/you/.loop/codex/0.179.0", packageUrl: "https://registry.npmjs.org/@openai/codex/-/codex-darwin-arm64.tgz", os: "darwin", arch: "arm64" }),
+  loop_codex_install: () => null,
+  loop_codex_cancel: () => null,
   loop_adb_check: () => adbSt,
   loop_adb_install: () => { mockInstall(); return null; },
   loop_adb_cancel: () => { clearInterval(adbTimer); adbTimer = null; adbSt = { ...adbSt, phase: "missing", downloaded: null, total: null, failedStep: "download" }; emitAdb(); return null; },
@@ -487,6 +492,8 @@ const handlers: Record<string, (a: any) => any> = {
     mockThreads.unshift({ id: threadId, title: `发帖 · ${a.handle}`, sub: post.body, createdAt: Date.now(), lastAt: Date.now(), refs: [accountId] });
     return { accountId, threadId, taskId };
   }),
+  loop_computer_tasks: (a: any) => (mockComputerTasks as any[]).filter((e) => e.threadId === a.threadId),
+  loop_computer_task_stop: (a: any) => { mockComputerTasks = mockComputerTasks.map((e) => e.id === a.id ? { ...e, status: "stopped", error: "用户停止了任务" } : e); return null; },
   loop_errands: (a: any) => a.threadId.startsWith("demo-post-")
     ? [{ id: `task-${a.threadId}`, threadId: a.threadId, status: "done", result: "演示模式，未实际发布" }]
     : mockErrands.filter((e) => e.threadId === a.threadId),

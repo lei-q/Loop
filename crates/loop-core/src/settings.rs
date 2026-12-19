@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Capabilities shown in 设置 → 用哪个模型 (id, label, what it is used for, needs images).
-pub const CAPS: [(&str, &str, &str, bool); 5] = [
+pub const CAPS: [(&str, &str, &str, bool); 6] = [
     (
         "locate",
         "看屏幕",
@@ -32,6 +32,12 @@ pub const CAPS: [(&str, &str, &str, bool); 5] = [
         "手机操作",
         "理解手机页面、选择操作和核对结果",
         true,
+    ),
+    (
+        "computer",
+        "电脑任务",
+        "让 Codex 在限定的电脑工作区里处理文件、脚本和资料",
+        false,
     ),
 ];
 
@@ -275,11 +281,12 @@ pub fn ref_price(model: &str) -> Option<Price> {
 }
 
 /// What a fresh install uses: everything through Loop 官方, so one key is enough.
-const DEFAULT_ROUTES: [(&str, &str, &str); 4] = [
+const DEFAULT_ROUTES: [(&str, &str, &str); 5] = [
     ("reply", "deepseek-v4.1-flash-1017", "openai"),
     ("caption", "claude-sonnet-5-5", "anthropic"),
     ("chat", "claude-sonnet-5-5", "anthropic"),
     ("phone", "claude-opus-5-5", "anthropic"),
+    ("computer", "gpt-6-astra", "openai"),
 ];
 
 pub fn provider_from_builtin(b: &Builtin) -> Provider {

@@ -70,7 +70,13 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     settle(engine, x.thread_id).await;
 }
 
-/// A skill the 对话 ran (`run_skill`) is over, finished or failed. It wakes the 对话 like a task does,
+pub async fn computer_over(engine: Arc<Engine>, id: String) {
+    let Ok(x) = loop_core::computer_task::get(&engine.store, &id) else { return; };
+    if x.status == "stopped" { return; }
+    engine.wake_queue.push(&x.thread_id, Ended::ComputerTask(id));
+    settle(engine, x.thread_id).await;
+}
+
 /// to look at the phone: the skill went through its steps, which does not say the screen shows what
 /// the user asked for.
 pub async fn run_over(engine: Arc<Engine>, run_id: String) {
@@ -141,6 +147,7 @@ async fn turn(
         .iter()
         .filter_map(|x| match x {
             Ended::PhoneTask(id) => phone_task::get(s, id).ok().map(|e| wake::note(&e)),
+            Ended::ComputerTask(id) => loop_core::computer_task::get(s, id).ok().map(|e| json!({"computerTaskId":e.id,"status":e.status,"goal":e.goal,"result":e.result,"error":e.error,"steps":e.steps,"model":e.model})),
             Ended::Run(id) => wake::run_end(s, id).ok().flatten().map(|r| r.note),
         })
         .collect();

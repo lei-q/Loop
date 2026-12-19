@@ -659,6 +659,10 @@ impl Engine {
         );
         // The phone tools of the 对话 need the phones (the orchestrator), not only the store.
         let phone_host = self.phone_host();
+        let computer_agent = self.agent.clone();
+        let computer_store = self.store.clone();
+        let computer_settings = self.paths.settings.clone();
+        let computer_bus = self.bus.clone();
         let host: loop_core::agent::sidecar::Host =
             Arc::new(move |method: String, params: serde_json::Value| {
                 let (store, skills, settings, bus, chats, approvals) = (
@@ -670,7 +674,14 @@ impl Engine {
                     approvals.clone(),
                 );
                 let phone_host = phone_host.clone();
+                let computer_agent = computer_agent.clone();
+                let computer_store = computer_store.clone();
+                let computer_settings = computer_settings.clone();
+                let computer_bus = computer_bus.clone();
                 Box::pin(async move {
+                    if method == "computer_task_event" || method == "computer_task_finished" {
+                        return crate::computer_task_cmds::event(&store, &bus, &params);
+                    }
                     if method == "chat_delta" {
                         // Nobody listening is fine: the answer still arrives whole.
                         let mut params = params;
@@ -710,6 +721,16 @@ impl Engine {
                     }
                     if crate::phone_tools::TOOLS.contains(&name.as_str()) {
                         return crate::phone_tools::call(&phone_host, &name, &args).await;
+                    }
+                    if name == "computer_task" {
+                        return crate::computer_task_cmds::create_and_start(
+                            computer_agent.clone(), computer_store.clone(), computer_settings.clone(),
+                            args["_thread"].as_str().unwrap_or_default(),
+                            args["goal"].as_str().unwrap_or_default(), args["folder"].as_str(),
+                            args["readOnly"].as_bool().unwrap_or(false), args["network"].as_bool().unwrap_or(false), computer_bus.clone());
+                    }
+                    if name == "computer_task_stop" {
+                        return crate::computer_task_cmds::stop(computer_agent.clone(), computer_store.clone(), computer_bus.clone(), args["id"].as_str().unwrap_or_default()).await.map(|_| serde_json::json!({"ok":true}));
                     }
                     tokio::task::spawn_blocking(move || {
                         loop_core::assistant::tool(&store, &skills, &name, &args)

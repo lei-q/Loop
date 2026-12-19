@@ -368,6 +368,16 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       inputSchema: z.object({ id: z.string() }),
       execute: (args) => run("phone_task_stop", { ...args, _thread: ctx.threadId ?? null }, "让手机任务停下"),
     }),
+    computer_task: tool({
+      description: "把电脑上的文件、脚本或资料处理交给本地 Codex。只写清最终目标，不要把电脑操作拆成一步步工具调用。任务会在后台运行，完成或失败会回到这个话题。默认只写入 Loop 的工作区；需要联网时明确填 network=true。",
+      inputSchema: z.object({ goal: z.string(), folder: z.string().optional(), readOnly: z.boolean().optional(), network: z.boolean().optional() }),
+      execute: (args) => run("computer_task", { ...args, _thread: ctx.threadId ?? null }, `交给 Codex 做：${args.goal.slice(0, 20)}`),
+    }),
+    computer_task_stop: tool({
+      description: "停止后台电脑任务。",
+      inputSchema: z.object({ id: z.string() }),
+      execute: (args) => run("computer_task_stop", { ...args, _thread: ctx.threadId ?? null }, "停止电脑任务"),
+    }),
     plan_set: tool({
       description:
         "给这个话题写（或重写）工作单：把一件要好几步才能办完的事拆成按顺序的几步，一步一句话（最多 12 步）。工作单会记在这个话题里，之后每一轮你都能看到做到哪了，不用靠翻聊天记录。" +

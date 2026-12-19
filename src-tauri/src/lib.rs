@@ -3,6 +3,8 @@ mod account_cmds;
 mod adb_setup;
 mod bus;
 mod commands;
+mod codex_setup;
+mod computer_task_cmds;
 mod diagnose;
 mod dispatch;
 mod engine;
@@ -360,6 +362,13 @@ pub fn run() {
             settings_cmds::loop_settings,
             settings_cmds::loop_save_model,
             settings_cmds::loop_list_models,
+            computer_task_cmds::loop_computer_tasks,
+            computer_task_cmds::loop_computer_task_stop,
+            computer_task_cmds::loop_computer_question_answer,
+            codex_setup::loop_codex_status,
+            codex_setup::loop_codex_probe,
+            codex_setup::loop_codex_install,
+            codex_setup::loop_codex_cancel,
             sma_setup::loop_sma_env_state,
             sma_setup::loop_sma_env_check,
             sma_setup::loop_sma_env_install,

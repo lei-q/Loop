@@ -84,6 +84,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0023_sma_route",
         include_str!("migrations/0023_sma_route.sql"),
     ),
+    (
+        "0023_computer_task",
+        include_str!("migrations/0023_computer_task.sql"),
+    ),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
