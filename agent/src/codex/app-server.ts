@@ -41,19 +41,24 @@ export class CodexAppServer {
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private lines: ReturnType<typeof createInterface> | null = null;
 
-  constructor(private readonly executable: string, private readonly env: Record<string, string> = {}, private readonly onRequest?: (request: AppServerRequest) => Promise<unknown>, private readonly onNotification?: (message: RpcMessage) => void) {}
+  constructor(private readonly executable: string, private readonly env: Record<string, string> = {}, private readonly onRequest?: (request: AppServerRequest) => Promise<unknown>, private readonly onNotification?: (message: RpcMessage) => void, private readonly onClose?: (error: Error) => void) {}
 
   async start(timeoutMs = 15_000): Promise<AppServerInfo> {
     if (this.child) throw new Error("Codex app-server 已经启动");
     const child = spawn(this.executable, ["app-server"], {
-      env: { ...this.env },
+      // Keep the host environment so Codex can find shell tools and certificates.
+      // Callers still override values such as CODEX_HOME and provider keys.
+      env: { ...process.env, ...this.env },
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;
+    // Codex writes diagnostics to stderr. Drain it so a long-running task cannot
+    // block once the pipe's buffer fills. Protocol output remains stdout only.
+    child.stderr.resume();
     this.lines = createInterface({ input: child.stdout });
     this.lines.on("line", (line) => this.receive(line));
-    child.once("exit", (code, signal) => this.close(new Error(`Codex app-server 已退出（${code ?? signal ?? "unknown"}）`)));
-    child.once("error", (e) => this.close(e));
+    child.once("exit", (code, signal) => { const error = new Error(`Codex app-server 已退出（${code ?? signal ?? "unknown"}）`); this.close(error); this.onClose?.(error); });
+    child.once("error", (e) => { this.close(e); this.onClose?.(e); });
     const init = await this.request("initialize", {
       clientInfo: { name: "loop", title: "Loop", version: "0.1.46" },
       capabilities: { experimentalApi: true },
@@ -82,11 +87,15 @@ export class CodexAppServer {
 
   async startThread(params: Record<string, unknown>): Promise<string> {
     const r = await this.request("thread/start", params);
-    return r?.thread?.id ?? r?.id ?? "";
+    const id = r?.thread?.id ?? r?.id;
+    if (typeof id !== "string" || !id) throw new Error("Codex app-server 没有返回 thread id");
+    return id;
   }
   async startTurn(threadId: string, input: string): Promise<string> {
     const r = await this.request("turn/start", { threadId, input: [{ type: "text", text: input }] });
-    return r?.turn?.id ?? r?.id ?? "";
+    const id = r?.turn?.id ?? r?.id;
+    if (typeof id !== "string" || !id) throw new Error("Codex app-server 没有返回 turn id");
+    return id;
   }
   interrupt(threadId: string, turnId: string): void { this.notify("turn/interrupt", { threadId, turnId }); }
   steer(threadId: string, text: string): void { this.notify("turn/steer", { threadId, input: [{ type: "text", text }] }); }
@@ -94,7 +103,7 @@ export class CodexAppServer {
   async stop(): Promise<void> {
     if (!this.child) return;
     this.close(new Error("Codex app-server 已关闭"));
-    this.child.kill();
+    if (!this.child.killed) this.child.kill();
     this.child = null;
     this.lines?.close();
     this.lines = null;

@@ -22,6 +22,22 @@ done
   return path;
 }
 
+function protocolServer(responses: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "loop-codex-protocol-"));
+  dirs.push(dir);
+  const path = join(dir, "codex");
+  writeFileSync(path, `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'\"method\":\"initialize\"'*) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+    *'\"method\":\"thread/start\"'*) echo '${responses}' ;;
+  esac
+done
+`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
 describe("CodexAppServer", () => {
   test("initializes the app-server and reports its version", async () => {
     const server = new CodexAppServer(fakeServer());
@@ -39,5 +55,11 @@ describe("CodexAppServer", () => {
   });
   test("probe always closes the child process", async () => {
     await expect(probeCodex(fakeServer())).resolves.toMatchObject({ serverVersion: "test-server" });
+  });
+  test("rejects a thread response without an id", async () => {
+    const server = new CodexAppServer(protocolServer('{"jsonrpc":"2.0","id":2,"result":{"thread":{}}}'));
+    await server.start();
+    await expect(server.startThread({})).rejects.toThrow("没有返回 thread id");
+    await server.stop();
   });
 });

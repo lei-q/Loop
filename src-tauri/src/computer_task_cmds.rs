@@ -38,7 +38,12 @@ pub fn event(store: &loop_core::Store, bus: &crate::bus::EventBus, params: &Valu
                 bus.emit("computer-task-finished", &t);
             }
         }
-    } else if kind == "started" { computer_task::set_status(store, id, "running", None, None)?; }
+    } else if kind == "started" {
+        if let Some(thread_id) = payload["threadId"].as_str() {
+            computer_task::attach_codex_thread(store, id, thread_id)?;
+        }
+        computer_task::set_status(store, id, "running", None, None)?;
+    }
     bus.emit("computer-task", computer_task::get(store, id)?); Ok(Value::Null)
 }
 
