@@ -209,6 +209,13 @@ SMA_TEST_FRESH_APPIUM=1 SMA_TEST_WHEEL="$HOME/PycharmProjects/sma_autoui/dist/sm
 
 后续候选（均需先审阅脚本、确定参数契约和结果判据再接入）：`bilibili/bili_nurturing`、`weibo/weibo_nurturing`，其余发布/私信/采集类涉及真实发布，需逐个设授权门槛。
 
+### P3 进展：脚本 bundle 分发基础
+
+- 新增 `scripts/build-sma-bundle.py`：从外部 `sma_autoui/script` 只复制已审阅的 5 个脚本，生成 `sma_bundle.json`（schema、bundle_version、逐脚本 SHA-256）。
+- Loop 导入 script 目录时识别该清单；先完整校验所有脚本，再写入 staging 目录，最后原子替换 `~/.loop/sma/script`。替换失败会恢复旧目录，当前可用脚本不被半包破坏。
+- 现有编译期批准哈希仍是最终安全边界：bundle 清单不能授权新脚本，未进入 Loop `catalog.rs` 的脚本会被拒绝。旧的无清单目录继续兼容，状态显示为 legacy。
+- UI 显示已导入 bundle 版本；当前没有接入未知官方 URL 或自动联网下载，避免在没有可信发布地址/签名协议时引入供应链风险。后续发布系统只需把可信 bundle 下载到本地，再复用同一导入校验入口。
+
 ## 11. 待定
 
 - 无 JDK 的机器能否运行本次以外的场景仍待验证；未设置 `JAVA_HOME` 不等于没有 JDK。

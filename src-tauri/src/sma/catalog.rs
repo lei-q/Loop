@@ -5,7 +5,55 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub use loop_core::sma::Script;
-pub const SCRIPTS: [Script; 5] = [Script::Comment, Script::Browse, Script::DouyinBrowse, Script::KuaishouBrowse, Script::BilibiliBrowse];
+pub const SCRIPTS: [Script; 5] = [
+    Script::Comment,
+    Script::Browse,
+    Script::DouyinBrowse,
+    Script::KuaishouBrowse,
+    Script::BilibiliBrowse,
+];
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BundleManifest {
+    pub schema: u32,
+    pub bundle_version: String,
+    pub scripts: std::collections::BTreeMap<String, String>,
+}
+
+pub(crate) fn read_manifest(dir: &Path) -> Result<Option<BundleManifest>> {
+    let path = dir.join("sma_bundle.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let manifest: BundleManifest =
+        serde_json::from_slice(&std::fs::read(&path)?).context("SMA bundle 清单格式错误")?;
+    ensure!(manifest.schema == 1, "不支持的 SMA bundle 清单版本");
+    ensure!(
+        !manifest.bundle_version.trim().is_empty(),
+        "SMA bundle 缺少版本"
+    );
+    ensure!(
+        manifest.scripts.len() == SCRIPTS.len(),
+        "SMA bundle 脚本清单不完整"
+    );
+    for script in SCRIPTS {
+        let id = script.id();
+        let hash = manifest.scripts.get(id).context("SMA bundle 缺少脚本")?;
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "SMA bundle 哈希格式错误"
+        );
+        let data =
+            std::fs::read(dir.join(format!("{id}.py"))).context("SMA bundle 缺少脚本文件")?;
+        ensure!(
+            format!("{:x}", Sha256::digest(data)) == hash.to_ascii_lowercase(),
+            "SMA bundle 脚本哈希不匹配"
+        );
+        ensure!(script.source(dir).is_ok(), "SMA bundle 脚本不是已审阅版本");
+    }
+    Ok(Some(manifest))
+}
 
 pub(crate) trait ScriptFile {
     fn source(self, dir: &Path) -> Result<String>;
@@ -15,9 +63,15 @@ impl ScriptFile for Script {
         let expected = match self {
             Self::Comment => "c2ec2ae1bba23d545b182d5becedf98a408f36e05235fdc71f919bd6a712a1de",
             Self::Browse => "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
-            Self::DouyinBrowse => "644960aad5c122381eb76595a56b9d666c78d74729d60fd0fb28f8791882bc2a",
-            Self::KuaishouBrowse => "21e08d9ca65721f09782b387b63ce7251fa4d3d8b9b61663ed4d271193a92545",
-            Self::BilibiliBrowse => "bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5",
+            Self::DouyinBrowse => {
+                "644960aad5c122381eb76595a56b9d666c78d74729d60fd0fb28f8791882bc2a"
+            }
+            Self::KuaishouBrowse => {
+                "21e08d9ca65721f09782b387b63ce7251fa4d3d8b9b61663ed4d271193a92545"
+            }
+            Self::BilibiliBrowse => {
+                "bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5"
+            }
         };
         let path = dir.join(format!("{}.py", self.id()));
         let err = "请在设置 → 环境与云机 → SMA 运行环境导入匹配的 script 目录";
@@ -106,7 +160,10 @@ impl Request {
                     "请提供一条不超过 200 字的单行评论原文"
                 );
             }
-            Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse | Script::BilibiliBrowse => {
+            Script::Browse
+            | Script::DouyinBrowse
+            | Script::KuaishouBrowse
+            | Script::BilibiliBrowse => {
                 ensure!(
                     self.allow.is_empty()
                         && p.target_url_list.is_none()
@@ -128,7 +185,10 @@ impl Request {
                 self.params.target_url_list.as_deref().unwrap_or_default(),
                 self.params.comment_list.as_deref().unwrap_or_default()
             ),
-            Script::Browse | Script::DouyinBrowse | Script::KuaishouBrowse | Script::BilibiliBrowse => format!(
+            Script::Browse
+            | Script::DouyinBrowse
+            | Script::KuaishouBrowse
+            | Script::BilibiliBrowse => format!(
                 "浏览推荐页 {} 秒，不搜索、不点赞、不收藏、不关注。",
                 self.params.run_seconds.unwrap_or_default()
             ),
@@ -143,32 +203,83 @@ mod tests {
     #[test]
     fn douyin_browse_accepts_only_duration() {
         let ok = json!({"script":"douyin/douyin_nurturing","params":{"run_seconds":30},"account":"a","_thread":"t"});
-        assert!(serde_json::from_value::<Request>(ok.clone()).unwrap().validate().is_ok());
-        for (k, v) in [("allow", json!(["点赞"])), ("params", json!({"run_seconds":5})),
-                       ("params", json!({"run_seconds":30,"comment_list":"好"})),
-                       ("params", json!({"run_seconds":30,"search_keywords":"x"}))] {
+        assert!(
+            serde_json::from_value::<Request>(ok.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        for (k, v) in [
+            ("allow", json!(["点赞"])),
+            ("params", json!({"run_seconds":5})),
+            ("params", json!({"run_seconds":30,"comment_list":"好"})),
+            ("params", json!({"run_seconds":30,"search_keywords":"x"})),
+        ] {
             let mut a = ok.clone();
             a[k] = v;
-            assert!(serde_json::from_value::<Request>(a).map_or(true, |r| r.validate().is_err()), "{k}");
+            assert!(
+                serde_json::from_value::<Request>(a).map_or(true, |r| r.validate().is_err()),
+                "{k}"
+            );
         }
     }
 
     #[test]
     fn kuaishou_browse_accepts_only_duration() {
         let ok = json!({"script":"ks/ks_nurturing","params":{"run_seconds":30},"account":"a","_thread":"t"});
-        assert!(serde_json::from_value::<Request>(ok.clone()).unwrap().validate().is_ok());
+        assert!(
+            serde_json::from_value::<Request>(ok.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
         let mut bad = ok;
         bad["allow"] = json!(["关注"]);
-        assert!(serde_json::from_value::<Request>(bad).unwrap().validate().is_err());
+        assert!(
+            serde_json::from_value::<Request>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]
     fn bilibili_browse_accepts_only_duration() {
         let ok = json!({"script":"bilibili/bili_nurturing","params":{"run_seconds":30},"account":"a","_thread":"t"});
-        assert!(serde_json::from_value::<Request>(ok.clone()).unwrap().validate().is_ok());
+        assert!(
+            serde_json::from_value::<Request>(ok.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
         let mut bad = ok;
         bad["allow"] = json!(["点赞"]);
-        assert!(serde_json::from_value::<Request>(bad).unwrap().validate().is_err());
+        assert!(
+            serde_json::from_value::<Request>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn bundle_manifest_rejects_incomplete_or_bad_hashes_before_import() {
+        let root =
+            std::env::temp_dir().join(format!("loop-sma-manifest-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("sma_bundle.json"),
+            r#"{"schema":1,"bundle_version":"1.0.0","scripts":{}}"#,
+        )
+        .unwrap();
+        assert!(read_manifest(&root).is_err());
+        std::fs::write(
+            root.join("sma_bundle.json"),
+            r#"{"schema":2,"bundle_version":"1.0.0","scripts":{}}"#,
+        )
+        .unwrap();
+        assert!(read_manifest(&root).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

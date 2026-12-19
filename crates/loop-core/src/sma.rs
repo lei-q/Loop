@@ -57,7 +57,10 @@ impl Script {
     }
     /// 限时纯浏览类脚本共用时长参数和校验。
     pub fn is_browse(self) -> bool {
-        matches!(self, Self::Browse | Self::DouyinBrowse | Self::KuaishouBrowse | Self::BilibiliBrowse)
+        matches!(
+            self,
+            Self::Browse | Self::DouyinBrowse | Self::KuaishouBrowse | Self::BilibiliBrowse
+        )
     }
     pub fn app(self) -> &'static str {
         &self.route().app
@@ -142,7 +145,10 @@ pub fn goal(text: &str, app: Option<&str>) -> Option<Script> {
     if text.is_empty() || SKIP.is_match(&text) || text.matches("https://").count() > 1 {
         return None;
     }
-    let named: Vec<&Route> = ROUTES.iter().filter(|r| contains(&text, &r.aliases)).collect();
+    let named: Vec<&Route> = ROUTES
+        .iter()
+        .filter(|r| contains(&text, &r.aliases))
+        .collect();
     // 提到多个平台就无法判断目标；同一平台的多条路由由下面的语义检查区分。
     if named.iter().any(|r| r.platform != named[0].platform) {
         return None;
@@ -231,7 +237,13 @@ mod tests {
     #[test]
     fn routes_cover_exactly_the_reviewed_scripts() {
         assert_eq!(ROUTES.len(), 5);
-        for s in [Script::Comment, Script::Browse, Script::DouyinBrowse, Script::KuaishouBrowse, Script::BilibiliBrowse] {
+        for s in [
+            Script::Comment,
+            Script::Browse,
+            Script::DouyinBrowse,
+            Script::KuaishouBrowse,
+            Script::BilibiliBrowse,
+        ] {
             assert_eq!(s.route().id, s);
             assert_eq!(json!(s), s.id());
         }
@@ -261,7 +273,13 @@ mod tests {
             "刷抖音 3 分钟",
             "抖音养号十分钟",
         ] {
-            let expected = if text.contains("快手") { Script::KuaishouBrowse } else if text.contains("B站") || text.contains("哔哩") { Script::BilibiliBrowse } else { Script::DouyinBrowse };
+            let expected = if text.contains("快手") {
+                Script::KuaishouBrowse
+            } else if text.contains("B站") || text.contains("哔哩") {
+                Script::BilibiliBrowse
+            } else {
+                Script::DouyinBrowse
+            };
             assert_eq!(goal(text, None), Some(expected), "{text}");
         }
         for text in [

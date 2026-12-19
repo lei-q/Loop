@@ -128,7 +128,7 @@ const installed = {
 };
 let sma: SmaEnvState = {
   phase: "done", revision: 1, stage: "check", error: null, installDir: smaDir,
-  scripts: [], doctor: smaMode === "ready" ? false : null, ready: smaMode === "ready", canInstall: smaMode !== "ready" && smaMode !== "missing",
+  scripts: [], bundleVersion: null, doctor: smaMode === "ready" ? false : null, ready: smaMode === "ready", canInstall: smaMode !== "ready" && smaMode !== "missing",
   tools: {
     adb: sampleTool("1.0.41", "/opt/homebrew/bin/adb"), java: sampleTool("17.0.12", "/Library/Java/JavaVirtualMachines/jdk-17/Contents/Home/bin/java"),
     ...(smaMode !== "missing" ? { python: sampleTool("3.12.12", "/opt/homebrew/bin/python3.12"), node: sampleTool("v24.12.0", "/usr/local/bin/node"), npm: sampleTool("11.12.0", "/usr/local/bin/npm") } : {}),
@@ -412,7 +412,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_sma_env_state: () => sma,
   loop_sma_env_check: () => emitSma({ phase: "done", error: null }),
   loop_sma_env_use: ({ key }: { key: SmaPick }) => {
-    if (key === "scripts") return emitSma({ scripts: ["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing"] });
+    if (key === "scripts") return emitSma({ scripts: ["douyin/douyin_comment", "xhs/base/xhs_ces_nurturing", "douyin/douyin_nurturing", "ks/ks_nurturing", "bilibili/bili_nurturing"], bundleVersion: "1.0.0" });
     const tools = { ...sma.tools, [key]: key === "wheel" ? installed.wheel : sampleTool(key === "node" ? "v24.12.0" : "3.12.12", `/usr/local/bin/${key}`) };
     if (key === "node") tools.npm = sampleTool("11.12.0", "/usr/local/bin/npm");
     emitSma({ tools, canInstall: !!((tools.npm && !tools.driver) || (tools.wheel && tools.python && !tools.sma)) });

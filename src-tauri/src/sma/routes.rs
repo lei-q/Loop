@@ -139,10 +139,7 @@ pub(crate) fn constrain_action(route: &Value, action: &mut Value) {
         return;
     }
     // 只有小红书纯浏览有对应的日程技能；抖音浏览不能借用它。
-    if route["repeating"] != true
-        || route["ready"] != true
-        || route["id"] != Script::Browse.id()
-    {
+    if route["repeating"] != true || route["ready"] != true || route["id"] != Script::Browse.id() {
         *action = Value::Null;
         return;
     }
@@ -239,7 +236,9 @@ mod tests {
         let mut action = json!({"kind":"assign","skillId":"xhs.warmup","schedule":"every 3h"});
         constrain_action(&route, &mut action);
         assert!(action.is_null());
-        let first = store.add_platform_account("P1", "cn", "甲", "douyin").unwrap();
+        let first = store
+            .add_platform_account("P1", "cn", "甲", "douyin")
+            .unwrap();
         let request = direct_browse(&store, "抖音刷一分钟", &[]).unwrap().unwrap();
         assert_eq!(request["script"], Script::DouyinBrowse.id());
         assert_eq!(request["account"], first);
@@ -248,23 +247,35 @@ mod tests {
     #[test]
     fn kuaishou_browse_is_one_shot_and_uses_ks_account() {
         let store = Store::memory().unwrap();
-        let account = store.add_platform_account("P1", "cn", "甲", "kuaishou").unwrap();
+        let account = store
+            .add_platform_account("P1", "cn", "甲", "kuaishou")
+            .unwrap();
         let request = direct_browse(&store, "快手刷一分钟", &[]).unwrap().unwrap();
         assert_eq!(request["script"], Script::KuaishouBrowse.id());
         assert_eq!(request["account"], account);
         assert_eq!(request["params"]["run_seconds"], 60);
-        assert!(direct_browse(&store, "快手每天刷一分钟", &[]).unwrap().is_none());
+        assert!(
+            direct_browse(&store, "快手每天刷一分钟", &[])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn bilibili_browse_is_one_shot_and_uses_bilibili_account() {
         let store = Store::memory().unwrap();
-        let account = store.add_platform_account("P1", "cn", "甲", "bilibili").unwrap();
+        let account = store
+            .add_platform_account("P1", "cn", "甲", "bilibili")
+            .unwrap();
         let request = direct_browse(&store, "B站刷一分钟", &[]).unwrap().unwrap();
         assert_eq!(request["script"], Script::BilibiliBrowse.id());
         assert_eq!(request["account"], account);
         assert_eq!(request["params"]["run_seconds"], 60);
-        assert!(direct_browse(&store, "B站每天刷一分钟", &[]).unwrap().is_none());
+        assert!(
+            direct_browse(&store, "B站每天刷一分钟", &[])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

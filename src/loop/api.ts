@@ -209,6 +209,7 @@ export interface SmaEnvState {
   canInstall: boolean;
   doctor: boolean | null;
   scripts: string[];
+  bundleVersion: string | null;
   ready: boolean;
   installDir: string;
 }

@@ -2,7 +2,7 @@ use super::{
     process::{candidates, command, install, probe},
     *,
 };
-use crate::sma::catalog::ScriptFile;
+use crate::sma::catalog::{self, ScriptFile};
 use sha2::{Digest, Sha256};
 use std::fs;
 use tokio::process::Command;
@@ -107,21 +107,53 @@ impl Environment {
             if !path.is_absolute() || !path.is_dir() {
                 return Err("请选择 script 目录".into());
             }
+            let manifest = catalog::read_manifest(&path).map_err(|e| e.to_string())?;
+            let staging = self
+                .root
+                .join(format!("script.next-{}", rand::random::<u64>()));
+            fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
             let mut imported = 0;
-            for script in crate::sma::catalog::SCRIPTS {
-                if let Ok(source) = script.source(&path) {
-                    let target = self.root.join("script").join(format!("{}.py", script.id()));
+            let result = (|| {
+                for script in catalog::SCRIPTS {
+                    let source = script.source(&path).map_err(|e| e.to_string())?;
+                    let target = staging.join(format!("{}.py", script.id()));
                     fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
-                    // 复制已校验的同一段字节，保留 BOM 以便每次运行重新核验。
                     fs::write(target, source).map_err(|e| e.to_string())?;
                     imported += 1;
                 }
-            }
-            return if imported > 0 {
+                if imported == 0 {
+                    return Err("此目录不含已验证版本的 SMA 脚本".to_owned());
+                }
+                let current = self.root.join("script");
+                let backup = self.root.join("script.previous");
+                let _ = fs::remove_dir_all(&backup);
+                if current.is_dir() {
+                    fs::rename(&current, &backup).map_err(|e| e.to_string())?;
+                }
+                if let Err(e) = fs::rename(&staging, &current) {
+                    if backup.is_dir() {
+                        let _ = fs::rename(&backup, &current);
+                    }
+                    return Err(e.to_string());
+                }
+                let record = serde_json::json!({"bundle_version": manifest.as_ref().map(|m| m.bundle_version.as_str()), "source": if manifest.is_some() { "bundle" } else { "legacy" }});
+                if let Err(e) = fs::write(
+                    self.root.join("bundle.json"),
+                    serde_json::to_vec(&record).unwrap(),
+                ) {
+                    let _ = fs::remove_dir_all(&current);
+                    if backup.is_dir() {
+                        let _ = fs::rename(&backup, &current);
+                    }
+                    return Err(e.to_string());
+                }
+                let _ = fs::remove_dir_all(&backup);
                 Ok(())
-            } else {
-                Err("此目录不含已验证版本的抖音评论或小红书养号脚本".into())
-            };
+            })();
+            if result.is_err() {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            return result;
         }
         if !path.is_absolute() || !path.is_file() {
             return Err("请选择本机文件".into());
@@ -253,6 +285,10 @@ impl Environment {
             .filter(|s| s.source(&self.root.join("script")).is_ok())
             .map(|s| s.id().to_owned())
             .collect();
+        view.bundle_version = fs::read(self.root.join("bundle.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["bundle_version"].as_str().map(str::to_owned));
         let choices = self.choices();
         self.find(&mut view, "python", choices.python).await;
         let python = self.venv_python();
