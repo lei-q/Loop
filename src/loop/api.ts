@@ -357,6 +357,7 @@ export const loop = {
   errands: (threadId: string) => invoke<PhoneTask[]>("loop_errands", { threadId }),
   computerTasks: (threadId: string) => invoke<ComputerTask[]>("loop_computer_tasks", { threadId }),
   computerTaskStop: (id: string) => invoke("loop_computer_task_stop", { id }),
+  computerTaskDelete: (id: string) => invoke("loop_computer_task_delete", { id }),
   computerQuestionAnswer: (id: string, text: string) => invoke("loop_computer_question_answer", { id, text }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),

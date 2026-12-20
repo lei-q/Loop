@@ -1011,6 +1011,7 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .ncard.task .task-st { margin-left: auto; color: var(--fg3); font-weight: 400; }
 .ncard.task .task-allow { color: var(--orange); font-size: 12px; }
 .ncard.task .task-err { color: var(--red); font-size: 12px; }
+.ncard.task { flex: none; max-width: 720px; }
 .task-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; margin-top: 10px; font-size: 12.5px; color: var(--fg2); }
 .task-step + .task-step::before { content: "›"; margin: 0 6px; color: var(--fg4); }
 .task-steps .lnk { background: none; border: 0; padding: 0 8px 0 0; color: var(--fg3); font-size: 12px; cursor: pointer; }

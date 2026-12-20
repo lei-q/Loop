@@ -32,3 +32,8 @@ pub fn attach_codex_thread(store: &Store, id: &str, thread_id: &str) -> Result<(
 pub fn set_status(store: &Store, id: &str, status: &str, result: Option<&str>, error: Option<&str>) -> Result<()> { let now=crate::runlog::now_ms(); store.conn().execute("UPDATE computer_task SET status=?2,result=?3,error=?4,started_at=CASE WHEN ?2='running' AND started_at IS NULL THEN ?5 ELSE started_at END,ended_at=CASE WHEN ?2 IN ('done','failed','stopped') THEN ?5 ELSE ended_at END WHERE id=?1",params![id,status,result,error,now])?; Ok(()) }
 pub fn append_event(store: &Store, id: &str, kind: &str, payload: &Value) -> Result<()> { let seq:i64=store.conn().query_row("SELECT coalesce(max(seq),0)+1 FROM computer_task_event WHERE task_id=?1",[id],|r|r.get(0))?; store.conn().execute("INSERT INTO computer_task_event(task_id,seq,kind,payload,created_at) VALUES (?1,?2,?3,?4,?5)",params![id,seq,kind,payload.to_string(),crate::runlog::now_ms()])?; if kind=="step" { let mut t=get(store,id)?; t.steps.push(payload["text"].as_str().unwrap_or(kind).to_string()); store.conn().execute("UPDATE computer_task SET steps=?2 WHERE id=?1",params![id,serde_json::to_string(&t.steps)?])?; } Ok(()) }
 pub fn stop(store: &Store, id: &str) -> Result<()> { let n=store.conn().execute("UPDATE computer_task SET status='stopped',error='用户停止了任务',ended_at=?2 WHERE id=?1 AND status NOT IN ('done','failed','stopped')",params![id,crate::runlog::now_ms()])?; if n==0 { bail!("电脑任务不存在或已经结束") } Ok(()) }
+pub fn delete(store: &Store, id: &str) -> Result<()> {
+    let n = store.conn().execute("DELETE FROM computer_task WHERE id=?1 AND status IN ('done','failed','stopped')", [id])?;
+    if n == 0 { bail!("运行中的电脑任务不能删除，请先停止") }
+    Ok(())
+}

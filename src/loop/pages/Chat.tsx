@@ -152,8 +152,8 @@ export function Chat({ ctx, data, tick, mention }: { ctx: Ctx; data: TodayView |
           <div className="m">和 Loop · {sel === TODAY ? "每天早上的简报，说一句话就能交代事情" : cur ? `开始于 ${ago(cur.createdAt)}` : "说清楚想要的结果"}</div>
         </div>
         {plan.length > 0 && <PlanBar plan={plan} />}
-        {computerTasks.map((t) => <ComputerTaskCard key={t.id} task={t} onChange={() => loop.computerTasks(sel).then(setComputerTasks).catch(() => {})} />)}
         <div className="msgs" ref={box}>
+          {computerTasks.map((t) => <ComputerTaskCard key={t.id} task={t} onChange={() => loop.computerTasks(sel).then(setComputerTasks).catch(() => {})} />)}
           {sel === TODAY && waiting.length === 0 && <TodayBrief ctx={ctx} data={data} />}
           {msgs.map((m) => (
             <div key={m.id} className={`msg ${m.role === "user" ? "u" : "a"}`}>
