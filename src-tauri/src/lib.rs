@@ -373,7 +373,6 @@ pub fn run() {
             settings_cmds::loop_list_models,
             computer_task_cmds::loop_computer_tasks,
             computer_task_cmds::loop_computer_task_stop,
-            computer_task_cmds::loop_computer_task_delete,
             computer_task_cmds::loop_computer_question_answer,
             codex_setup::loop_codex_status,
             codex_setup::loop_codex_probe,

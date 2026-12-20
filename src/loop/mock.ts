@@ -494,7 +494,6 @@ const handlers: Record<string, (a: any) => any> = {
   }),
   loop_computer_tasks: (a: any) => (mockComputerTasks as any[]).filter((e) => e.threadId === a.threadId),
   loop_computer_task_stop: (a: any) => { mockComputerTasks = mockComputerTasks.map((e) => e.id === a.id ? { ...e, status: "stopped", error: "用户停止了任务" } : e); return null; },
-  loop_computer_task_delete: (a: any) => { mockComputerTasks = mockComputerTasks.filter((e) => e.id !== a.id); return null; },
   loop_errands: (a: any) => a.threadId.startsWith("demo-post-")
     ? [{ id: `task-${a.threadId}`, threadId: a.threadId, status: "done", result: "演示模式，未实际发布" }]
     : mockErrands.filter((e) => e.threadId === a.threadId),
