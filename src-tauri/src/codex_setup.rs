@@ -59,13 +59,11 @@ fn arch() -> &'static str {
         "x64"
     }
 }
-fn package_name() -> String {
-    format!("codex-{}-{}", os(), arch())
-}
 fn package_url() -> String {
+    let platform = if os() == "windows" { "win32" } else { os() };
     format!(
-        "https://registry.npmjs.org/@openai/codex/-/{name}-{CODEX_VERSION}.tgz",
-        name = package_name()
+        "https://registry.npmjs.org/@openai/codex/-/codex-{CODEX_VERSION}-{platform}-{}.tgz",
+        arch()
     )
 }
 fn home_dir() -> PathBuf {
@@ -124,10 +122,11 @@ fn update(f: impl FnOnce(&mut CodexState)) -> CodexState {
 }
 
 pub fn current() -> CodexState {
-    let dir = install_dir();
-    update(|s| {
-        *s = state_for(&dir);
-    })
+    let mut state = SETUP.state.lock().unwrap();
+    if matches!(state.phase.as_str(), "ready" | "missing") {
+        *state = state_for(&install_dir());
+    }
+    state.clone()
 }
 
 #[tauri::command]
@@ -170,9 +169,14 @@ pub fn loop_codex_install(app: AppHandle, _state: State<'_, AppState>) -> R<()> 
         return Ok(());
     }
     SETUP.cancel.store(false, Ordering::SeqCst);
+    update(|s| {
+        s.phase = "downloading".into();
+        s.error = None;
+        s.downloaded = Some(0);
+        s.total = None;
+    });
     tauri::async_runtime::spawn(async {
-        let result = install().await;
-        SETUP.busy.store(false, Ordering::SeqCst);
+        let result = install(install_dir()).await;
         if let Err(e) = result {
             update(|s| {
                 s.phase = if e == "cancelled" { "missing" } else { "error" }.into();
@@ -181,21 +185,15 @@ pub fn loop_codex_install(app: AppHandle, _state: State<'_, AppState>) -> R<()> 
                 s.total = None;
             });
         }
+        SETUP.busy.store(false, Ordering::SeqCst);
     });
     Ok(())
 }
 
-async fn install() -> Result<(), String> {
-    let dir = install_dir();
+async fn install(dir: PathBuf) -> Result<(), String> {
     let home = dir.parent().ok_or("找不到 Codex 安装目录")?.to_path_buf();
     std::fs::create_dir_all(&home).map_err(|e| format!("创建 Codex 目录失败：{e}"))?;
     let part = home.join(format!("codex-{CODEX_VERSION}.tgz.part"));
-    update(|s| {
-        s.phase = "downloading".into();
-        s.error = None;
-        s.downloaded = Some(0);
-        s.total = None;
-    });
     download(&package_url(), &part).await?;
     if SETUP.cancel.load(Ordering::SeqCst) {
         let _ = std::fs::remove_file(&part);
@@ -213,13 +211,13 @@ async fn install() -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err("Codex 包中没有当前平台的二进制".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&tmp, &dir).map_err(|e| format!("安装 Codex 失败：{e}"))?;
     update(|s| s.phase = "verifying".into());
-    prepare(&executable(&dir)).await;
-    if !codex_version(&executable(&dir)).await {
+    prepare(&bin).await;
+    if !codex_version(&bin).await {
         return Err("Codex 已下载但无法运行".into());
     }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&tmp, &dir).map_err(|e| format!("安装 Codex 失败：{e}"))?;
     update(|s| {
         *s = state_for(&dir);
         s.phase = "ready".into();
@@ -322,10 +320,32 @@ async fn codex_version(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "downloads the official platform package"]
+    async fn fresh_codex_install() {
+        let root = std::env::temp_dir().join(format!("loop-codex-test-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join(CODEX_VERSION);
+        let result = install(dir.clone()).await;
+        let ready = state_for(&dir).path.is_some();
+        std::fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert!(ready);
+    }
     #[test]
     fn package_path_is_platform_specific() {
-        assert!(package_url().contains(CODEX_VERSION));
-        assert!(package_url().ends_with(".tgz"));
+        let platform = if cfg!(windows) { "win32" } else { os() };
+        assert_eq!(package_url(), format!("https://registry.npmjs.org/@openai/codex/-/codex-{CODEX_VERSION}-{platform}-{}.tgz", arch()));
+    }
+    #[test]
+    fn polling_does_not_clear_install_progress_or_failure() {
+        let original = current();
+        for phase in ["downloading", "extracting", "verifying", "error"] {
+            update(|s| s.phase = phase.into());
+            let observed = current().phase;
+            update(|s| *s = original.clone());
+            assert_eq!(observed, phase);
+        }
     }
     #[test]
     fn tar_paths_reject_escape() {

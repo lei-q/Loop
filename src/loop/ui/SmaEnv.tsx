@@ -96,7 +96,7 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
       </div>
     </div>;
   };
-  return <Sheet title="SMA 运行环境" icon="⌁" sub="只在这台电脑上配置，不会启动手机任务。" width={680} onClose={onClose}
+  return <Sheet title="SMA 运行环境" icon="⌁" sub="SMA 用于手机自动化。电脑任务请到「设置 → 模型」查看 Codex。" width={680} onClose={onClose}
     foot={<div className="sma-footer">
       <button className="btn gh" disabled={busy} onClick={() => run(loop.smaEnvCheck)}>重新检查</button>
       <span className="sp" />

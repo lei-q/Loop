@@ -15,8 +15,14 @@ pub fn create_and_start(agent: Arc<AgentSlot>, store: Arc<loop_core::Store>, set
     // `codex` lookup works in a developer shell but fails in the packaged app,
     // where PATH usually does not contain the CLI and the browser task exits
     // before it can do any work.
-    let executable = crate::codex_setup::current().path
-        .ok_or_else(|| anyhow::anyhow!("Codex 运行程序尚未安装，请先在设置中安装 Codex"))?;
+    let runtime = crate::codex_setup::current();
+    if matches!(runtime.phase.as_str(), "downloading" | "extracting" | "verifying") {
+        anyhow::bail!("电脑任务运行程序 Codex 正在安装，请等待安装完成后重试");
+    }
+    let executable = runtime.path.ok_or_else(|| {
+        let reason = runtime.error.as_deref().unwrap_or("Loop 专用的 Codex 尚未安装");
+        anyhow::anyhow!("{reason}。请在桌面端「设置 → 模型 → 电脑任务运行环境」下载 Codex。SMA 仅用于手机自动化。")
+    })?;
     let id = computer_task::create(&store, thread, goal, workdir.unwrap_or(""), if read_only { "read-only" } else { "workspace-write" }, network, Some(&route.model))?;
     let base = provider.base_url.clone(); let key = provider.api_key.clone(); let model = route.model.clone(); let ctx = route.context_window;
     let dir = if workdir.unwrap_or("").trim().is_empty() { settings_path.parent().unwrap_or_else(|| Path::new(".")).join("workspace").join(&id) } else { PathBuf::from(workdir.unwrap()) };
