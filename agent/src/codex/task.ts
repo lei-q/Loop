@@ -21,7 +21,17 @@ export function approvalResponse(method: string, decision: any, params: any): un
     const allowed = d === "once" || d === "thread" || d === "always";
     return { permissions: allowed ? (params.permissions ?? { network: null, fileSystem: null }) : { network: null, fileSystem: null }, scope: d === "thread" || d === "always" ? "session" : "turn", strictAutoReview: false };
   }
-  return d === "always" || d === "thread" ? { decision: "acceptForSession" } : d === "once" ? { decision: "accept" } : { decision: "decline" };
+  // Newer Codex versions offer a durable exec-policy amendment. Returning
+  // acceptForSession only covers the current session and makes the same
+  // command prompt again on the next turn.
+  if (d === "always") {
+    const amendment = params?.availableDecisions?.acceptWithExecpolicyAmendment?.execpolicy_amendment;
+    if (Array.isArray(amendment) && amendment.length > 0) {
+      return { decision: "acceptWithExecpolicyAmendment", execpolicy_amendment: amendment };
+    }
+    return { decision: "acceptForSession" };
+  }
+  return d === "thread" ? { decision: "acceptForSession" } : d === "once" ? { decision: "accept" } : { decision: "decline" };
 }
 
 
