@@ -2,6 +2,7 @@ import { useState } from "react";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { FoundSkill, InstallPreview, InstallSource, loop } from "../../api";
 import { Sheet } from "../../ui/Sheet";
+import { Icon } from "../../ui/icons";
 import type { Ctx } from "../../LoopApp";
 
 type Way = "path" | "url" | "text";
@@ -91,13 +92,13 @@ export function InstallSheet({ ctx, title = "安装技能", onDone, onClose }: {
         <div className="inst">
           {pv.plugin && (
             <div className="inst-it on plg-pv">
-              <span className="inst-ic">⬡</span>
+              <span className="inst-ic"><Icon name="plugin" size={17}/></span>
               <span className="inst-tx">
                 <span className="inst-n">{pv.plugin.name}{pv.plugin.version && <span className="dim"> {pv.plugin.version}</span>}{pv.pluginExists && <span className="ktag amber">已有同名</span>}<span className="ktag">插件</span></span>
                 <span className="dim inst-d">{pv.plugin.description || "（没有说明）"}</span>
                 {pv.plugin.skills.length > 0 && <span className="dim inst-m">技能：{pv.plugin.skills.map((k) => k.name).join("、")}</span>}
                 {pv.plugin.mcp.map((m) => <span key={m.name} className="mono inst-m plg-cmd">MCP · {m.commandLine}</span>)}
-                {pv.plugin.hooks.map((h) => <span key={h.id} className="mono inst-m plg-cmd">hook · {h.event}{h.matcher ? `（${h.matcher}）` : ""} → {h.command}</span>)}
+                {pv.plugin.hooks.map((h) => <span key={h.id} className="mono inst-m plg-cmd">hook · {h.event}{h.matcher ? `（${h.matcher}）` : ""}：{h.command}</span>)}
               </span>
             </div>
           )}
@@ -106,7 +107,7 @@ export function InstallSheet({ ctx, title = "安装技能", onDone, onClose }: {
             {!pv.plugin && pv.skills.map((k) => (
               <label key={k.id} className={`inst-it ${picked.includes(k.id) ? "on" : ""}`}>
                 <input type="checkbox" checked={picked.includes(k.id)} onChange={() => toggle(k)} />
-                <span className="inst-ic">{k.icon}</span>
+                <span className="inst-ic"><Icon name="skills" size={17}/></span>
                 <span className="inst-tx">
                   <span className="inst-n">{k.name}{k.exists && <span className="ktag amber">已有同名</span>}{k.tools.length > 0 && <span className="ktag">会上网</span>}</span>
                   <span className="dim inst-d">{k.description || "（没有描述）"}</span>
@@ -115,7 +116,7 @@ export function InstallSheet({ ctx, title = "安装技能", onDone, onClose }: {
               </label>
             ))}
           </div>
-          {pv.warnings.map((w, i) => <div key={i} className="inst-warn">⚠ {w}</div>)}
+          {pv.warnings.map((w, i) => <div key={i} className="inst-warn"><Icon name="warning" size={14}/> {w}</div>)}
           {clash.length > 0 && <label className="inst-ow"><input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} /> 覆盖已有的「{clash.map((k) => k.name).join("、")}」（旧的会被替换{pv?.plugin ? "，它带的程序要重新允许才运行" : ""}）</label>}
           {err && <div className="down inst-err">{err}</div>}
         </div>

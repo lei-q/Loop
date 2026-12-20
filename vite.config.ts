@@ -6,8 +6,25 @@ import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
-export default defineConfig(() => ({
-  plugins: [react(), { name: "loop-spaces", buildStart() { checkSpaces(); } }],
+export default defineConfig(({ command }) => ({
+  plugins: [
+    react(),
+    { name: "loop-spaces", buildStart() { checkSpaces(); } },
+    {
+      name: "loop-preview-url",
+      configureServer(server) {
+        server.httpServer?.once("listening", () => {
+          const url = server.resolvedUrls?.local[0];
+          if (url) server.config.logger.info(`  Loop: ${url}?mock`);
+        });
+      },
+    },
+  ],
+  // Preserve the temporary junction on Windows; resolve React DOM's pnpm-only dependency explicitly.
+  ...(command === "serve" && process.env.LOOP_DEV_SCHEDULER && {
+    resolve: { preserveSymlinks: true, alias: { scheduler: process.env.LOOP_DEV_SCHEDULER.replaceAll("\\", "/") } },
+    optimizeDeps: { include: ["react-dom/client"] },
+  }),
 
   // Two apps from one source tree: the desktop Loop (index.html) and the phone remote (mobile.html).
   build: {
@@ -20,9 +37,9 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
+  // 2. Keep the desktop preview on a port that is available on Windows by default.
   server: {
-    port: 1420,
+    port: 5173,
     strictPort: true,
     host: host || false,
     hmr: host

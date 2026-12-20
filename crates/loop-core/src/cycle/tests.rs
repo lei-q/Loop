@@ -1,0 +1,476 @@
+use super::*;
+fn setup() -> Store {
+    let s = Store::memory().unwrap();
+    seed(&s);
+    s
+}
+fn seed(s: &Store) {
+    s.conn().execute_batch("INSERT INTO persona(id,name) VALUES('p','园丁');
+ INSERT INTO phone(id,name,region,endpoint) VALUES ('ph','手机','cn','adb:test');
+ INSERT INTO account(id,phone_id,persona_id,platform,handle,status) VALUES('a','ph','p','xhs','@园丁','ok');").unwrap();
+}
+fn input(w: &Work, action: &str) -> Change {
+    serde_json::from_value(json!({"id":w.id,"revision":w.revision,"action":action})).unwrap()
+}
+#[test]
+fn space_activation_gates_autonomous_work() {
+    let s = setup();
+    let p = configure(&s, "a", 0, "做到一万粉", "followers", 24, true, true, None).unwrap();
+    tick(&s, now_ms()).unwrap();
+    let board_data = board(&s).unwrap();
+    assert_eq!(board_data["reviews"].as_array().unwrap().len(), 1);
+    let id = board_data["plans"][0]["lastRun"].as_str().unwrap();
+    assert!(!id.is_empty());
+    tick(&s, now_ms() + 1000).unwrap();
+    assert_eq!(crate::view::runs(&s, None, None, 0).unwrap().len(), 1);
+    crate::spaces::set_installed(&s, "ops", false).unwrap();
+    assert!(!board(&s).unwrap()["plans"][0]["enabled"].as_bool().unwrap());
+    assert!(crate::view::runs(&s, None, None, 0).unwrap().is_empty());
+    assert!(
+        configure(
+            &s,
+            "a",
+            p.revision + 1,
+            "新目标",
+            "followers",
+            24,
+            true,
+            true,
+            None
+        )
+        .is_err()
+    );
+    assert!(submit_signal(&s, "ops", "a", "1", "idea", "提案", "理由").is_err());
+}
+#[test]
+fn opening_a_workspace_preserves_revision_and_reuses_a_live_topic() {
+    let s = setup();
+    let w = submit_signal(&s, "ops", "a", "s1", "idea", "提案", "证据").unwrap();
+    let open = || act(&s, input(&w, "topic")).unwrap();
+    let first = open();
+    assert_eq!(first.revision, w.revision);
+    assert!(!first.thread_id.is_empty());
+    assert_eq!(open().thread_id, first.thread_id);
+    crate::chat::delete(&s, &first.thread_id).unwrap();
+    let next = open();
+    assert_ne!(next.thread_id, first.thread_id);
+    assert_eq!(act(&s, input(&w, "assist")).unwrap().thread_id, next.thread_id);
+}
+
+#[test]
+fn revisions_prevent_cross_device_overwrites() {
+    let s = setup();
+    let w = submit_signal(&s, "ops", "a", "s1", "idea", "提案", "证据").unwrap();
+    let a = act(&s, input(&w, "assist")).unwrap();
+    assert!(act(&s, input(&w, "decline")).is_err());
+    assert!(begin_generation(&s, &w.id, a.revision).is_err());
+    assert!(reserve(&s, &w.id, a.revision, None).is_err());
+    assert_eq!(crate::view::asks(&s).unwrap().len(), 1);
+    let later = act(&s, input(&a, "later")).unwrap();
+    assert!(crate::view::asks(&s).unwrap().is_empty());
+    tick(&s, later.snooze_until + 1).unwrap();
+    assert_eq!(crate::view::asks(&s).unwrap().len(), 1);
+}
+
+fn post(title: &str, n: i64) -> crate::stats::PostStat {
+    crate::stats::PostStat {
+        title: title.into(),
+        likes: Some(n),
+        comments: Some(4),
+        saves: Some(7),
+        ..Default::default()
+    }
+}
+fn approve(s: &Store, w: &Work) -> Work {
+    let mut a = input(w, "approve");
+    a.title = w.title.clone();
+    a.body = w.body.clone();
+    a.tags = w.tags.clone();
+    act(s, a).unwrap()
+}
+#[test]
+fn content_to_proof_to_feedback_survives_reopen() {
+    use crate::{publish, stats::save_snapshot};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let root = std::env::temp_dir().join(new_id("cycle"));
+    let path = root.join("db.sqlite");
+    let s = Store::open(&path).unwrap();
+    seed(&s);
+    save_snapshot(&s, "a", Some(202), &[post("阳台花园", 51), post("旧稿", 1)]).unwrap();
+    tick(&s, now_ms()).unwrap();
+    let id = board(&s).unwrap()["work"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let w = get(&s, &id).unwrap();
+    assert!(w.evidence.contains("旧稿") == false && w.evidence.contains("阳台花园"));
+    let w = act(&s, input(&w, "assist")).unwrap();
+    let mut a = input(&w, "supply");
+    a.text = "只用泥土和水".into();
+    let w = act(&s, a).unwrap();
+    let mut pic = std::io::Cursor::new(vec![]);
+    image::RgbImage::new(32, 32)
+        .write_to(&mut pic, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = pic.into_inner();
+    let chunk = |offset, token: Option<String>, data: &[u8]| media::Chunk {
+        id: id.clone(),
+        revision: w.revision,
+        name: "../../evil.jpg".into(),
+        size: bytes.len(),
+        offset,
+        token,
+        data: STANDARD.encode(data),
+    };
+    let key = media::upload(&s, &root, chunk(0, None, &bytes[..16])).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(get(&s, &id).unwrap().files.is_empty());
+    assert!(media::upload(&s, &root, chunk(15, Some(key.clone()), &bytes[16..])).is_err());
+    media::upload(&s, &root, chunk(16, Some(key), &bytes[16..])).unwrap();
+    assert!(
+        media::preview(&s, &id, 0)
+            .unwrap()
+            .starts_with("data:image/")
+    );
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    let w = get(&s, &id).unwrap();
+    assert_eq!(Path::new(&w.files[0]).parent().unwrap(), root);
+    assert!(!w.visible().files[0].contains(".."));
+    let gen1 = begin_generation(&s, &id, w.revision).unwrap();
+    assert!(gen1.prompt().contains("泥土"));
+    let w = generation_error(&s, &id, gen1.revision, "模型离线").unwrap();
+    let gen2 = begin_generation(&s, &id, w.revision).unwrap();
+    let w = finish_generation(
+        &s,
+        &id,
+        gen2.revision,
+        "新手种菜",
+        "只用泥土和水\n#种菜",
+        "",
+    )
+    .unwrap();
+    assert_eq!(w.tags, "#种菜");
+    sync_drafts(&s).unwrap();
+    assert_eq!(crate::view::drafts(&s).unwrap().len(), 1);
+    assert!(reserve(&s, &id, w.revision, None).is_err());
+    let w = approve(&s, &w);
+    let mut edit = input(&w, "edit");
+    edit.title = w.title.clone();
+    edit.body = "第二版".into();
+    let w = act(&s, edit).unwrap();
+    assert!(reserve(&s, &id, w.revision, None).is_err());
+    let w = approve(&s, &w);
+    assert!(crate::view::runs(&s, None, None, 0).unwrap().is_empty());
+    let w = reserve(&s, &id, w.revision, None).unwrap();
+    after_schedule(&s, &w, Err("设备不在线".into())).unwrap();
+    let w = get(&s, &id).unwrap();
+    assert_eq!(w.state, "approved");
+    let schedule = |w: &Work| {
+        let w = reserve(&s, &id, w.revision, None).unwrap();
+        assert!(reserve(&s, &id, w.revision - 1, None).is_err());
+        validate_prepared(&s, &w).unwrap();
+        let v = publish::confirm(&s, w.draft_id.as_deref().unwrap(), None, None, None).unwrap();
+        after_schedule(&s, &w, Ok(&v)).unwrap();
+        v.content_id
+    };
+    let cid = schedule(&w);
+    tick(&s, now_ms()).unwrap();
+    publish::cancel(&s, &cid).unwrap();
+    tick(&s, now_ms()).unwrap();
+    let w = get(&s, &id).unwrap();
+    assert_eq!(w.state, "review");
+    assert_eq!(w.body, "第二版");
+    let cid = schedule(&approve(&s, &w));
+    publish::published(&s, &cid).unwrap();
+    tick(&s, now_ms()).unwrap();
+    let w = get(&s, &id).unwrap();
+    assert_eq!(w.state, "verify");
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    save_snapshot(&s, "a", Some(204), &[post("新手种菜", 66), post("旧稿", 1)]).unwrap();
+    tick(&s, now_ms()).unwrap();
+    let w = get(&s, &id).unwrap();
+    assert_eq!(w.state, "verify");
+    assert!(!w.candidate.is_empty());
+    assert!(act(&s, input(&w, "verify")).is_err());
+    let mut a = input(&w, "verify");
+    a.text = "@园丁 已确认主页公开".into();
+    act(&s, a).unwrap();
+    tick(&s, now_ms()).unwrap();
+    tick(&s, now_ms()).unwrap();
+    let w = get(&s, &id).unwrap();
+    assert_eq!(w.state, "reviewed");
+    assert_eq!(w.metrics.len(), 1);
+    assert_eq!(
+        history(&s, "a")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["parent"] == id)
+            .count(),
+        1
+    );
+    drop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
+    use crate::social::*;
+    let s = setup();
+    let file = std::env::temp_dir()
+        .join(new_id("test"))
+        .with_extension("jpg");
+    std::fs::write(&file, b"jpg").unwrap();
+    let draft = crate::publish::post_from_chat(
+        &s,
+        "a",
+        &[file.display().to_string()],
+        "主题",
+        "花园",
+        "花园正文",
+    )
+    .unwrap();
+    sync_drafts(&s).unwrap();
+    let w = get(&s, board(&s).unwrap()["work"][0]["id"].as_str().unwrap()).unwrap();
+    let w = approve(&s, &w);
+    let key = format!("{}:{}", w.id, w.revision);
+    let p = Post {
+        account_ids: vec!["a".into()],
+        title: "花园".into(),
+        body: "花园正文".into(),
+        files: vec![file.clone()],
+    };
+    let checked = inspect(&s, &p).unwrap();
+    assert!(prepare_linked(&s, &p, &checked, Some(&format!("{}:0", w.id))).is_err());
+    assert_eq!(crate::view::drafts(&s).unwrap()[0].id, draft.draft_id);
+    use crate::social::queue;
+    let copy = queue::CopyRequest { post: p, fingerprint:"test".into() };
+    queue::schedule(&s,std::slice::from_ref(&copy),now_ms()+60_000,Some(&key)).unwrap();
+    assert!(crate::view::drafts(&s).unwrap().is_empty());
+    assert_eq!(board(&s).unwrap()["work"][0]["state"],"queued");
+    assert!(reserve(&s,&w.id,w.revision,None).is_err());
+    queue::cancel(&s,&queue::list(&s).unwrap()[0].id).unwrap();
+    assert_eq!(crate::view::drafts(&s).unwrap()[0].id, draft.draft_id);
+    let p=copy.post;
+    let receipt = prepare_linked(&s, &p, &checked, Some(&key))
+        .unwrap()
+        .remove(0);
+    let tasks=crate::tasks::assigned(&s,None,None).unwrap().one_offs;
+    assert_eq!(tasks[0].id,receipt.task_id);
+    assert_eq!(tasks[0].account_id.as_deref(),Some("a"));
+    assert!(prepare_linked(&s, &p, &checked, Some(&key)).is_err());
+    assert!(crate::view::drafts(&s).unwrap().is_empty());
+    tick(&s, now_ms()).unwrap();
+    assert_eq!(get(&s, &w.id).unwrap().state, "queued");
+    s.conn()
+        .execute(
+            "UPDATE errand SET status='done',ended_at=?2 WHERE id=?1",
+            params![receipt.task_id, now_ms()],
+        )
+        .unwrap();
+    tick(&s, now_ms()).unwrap();
+    assert_eq!(get(&s, &w.id).unwrap().state, "verify");
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn authorized_read_result_replans_once_and_stops_at_target() {
+    let s = setup();
+    let plan = configure(
+        &s,
+        "a",
+        0,
+        "达到 1000 粉",
+        "followers",
+        24,
+        true,
+        true,
+        Some(1000),
+    )
+    .unwrap();
+    tick(&s, plan.next_at).unwrap();
+    let run = board(&s).unwrap()["plans"][0]["lastRun"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.conn()
+        .execute(
+            "UPDATE run SET status='done',ended_at=?2 WHERE id=?1",
+            params![run, now_ms()],
+        )
+        .unwrap();
+    crate::stats::save_snapshot(&s, "a", Some(1050), &[]).unwrap();
+    for _ in 0..3 {
+        tick(&s, now_ms() + 300).unwrap();
+    }
+    let b = board(&s).unwrap();
+    assert_eq!(b["plans"][0]["enabled"], false);
+    assert_eq!(b["reviews"].as_array().unwrap().len(), 2);
+    assert_eq!(b["reviews"][0]["value"], 1050);
+    assert!(
+        b["reviews"][0]["strategy"]
+            .as_str()
+            .unwrap()
+            .contains("达到")
+    );
+    assert_eq!(crate::view::runs(&s, None, None, 0).unwrap().len(), 1);
+}
+#[test]
+fn failures_count_once_and_do_not_start_unapproved_work() {
+    let s = setup();
+    let p = configure(&s, "a", 0, "内容目标", "comments", 12, false, true, None).unwrap();
+    tick(&s, p.next_at).unwrap();
+    assert!(crate::view::runs(&s, None, None, 0).unwrap().is_empty());
+    let p = configure(&s, "a", 1, "增长", "saves", 24, true, true, None).unwrap();
+    for n in 0..2 {
+        let now = p.next_at + n * 24 * H;
+        tick(&s, now).unwrap();
+        assert_eq!(
+            s.conn()
+                .execute(
+                    "UPDATE run SET status='failed',ended_at=?1 WHERE status='queued'",
+                    [now]
+                )
+                .unwrap(),
+            1
+        );
+        tick(&s, now + 1).unwrap();
+        tick(&s, now + 2).unwrap();
+        let plan = &board(&s).unwrap()["plans"][0];
+        assert_eq!(plan["failures"], n + 1);
+        assert_eq!(plan["enabled"], n == 0);
+    }
+}
+#[test]
+fn decline_is_a_temporary_signal_and_suggestions_need_actual_observations() {
+    let s = setup();
+    tick(&s, now_ms()).unwrap();
+    assert!(crate::view::asks(&s).unwrap().is_empty());
+    crate::stats::save_snapshot(
+        &s,
+        "a",
+        Some(8),
+        &[
+            post("花盆", 80),
+            post("浇水", 60),
+            post("选土", 0),
+            post("阳台", 1),
+        ],
+    )
+    .unwrap();
+    tick(&s, now_ms()).unwrap();
+    let first = crate::view::asks(&s).unwrap().remove(0);
+    let w = get(&s, &first.id).unwrap();
+    let mut a = input(&w, "decline");
+    a.text = "换个题材".into();
+    act(&s, a).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    crate::stats::save_snapshot(
+        &s,
+        "a",
+        Some(9),
+        &[
+            post("花盆", 81),
+            post("浇水", 62),
+            post("选土", 0),
+            post("阳台", 1),
+        ],
+    )
+    .unwrap();
+    tick(&s, now_ms() + H).unwrap();
+    assert!(crate::view::asks(&s).unwrap().is_empty());
+    tick(&s, now_ms() + 25 * H).unwrap();
+    let next = crate::view::asks(&s).unwrap().remove(0);
+    assert!(next.title.contains("浇水"));
+    assert!(next.body.contains("换个题材"));
+}
+
+#[test]
+fn binding_and_grant_are_rechecked_after_waiting_in_queue() {
+    let s = setup();
+    configure(&s, "a", 0, "持续增长", "followers", 24, true, true, None).unwrap();
+    tick(&s, now_ms()).unwrap();
+    let run = board(&s).unwrap()["plans"][0]["lastRun"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(can_start(&s, &run, now_ms()).unwrap());
+    s.conn()
+        .execute("UPDATE account SET goal='新的目标' WHERE id='a'", [])
+        .unwrap();
+    assert!(!can_start(&s, &run, now_ms()).unwrap());
+    tick(&s, now_ms()).unwrap();
+    assert_eq!(board(&s).unwrap()["plans"][0]["enabled"], false);
+    assert!(crate::view::runs(&s, None, None, 0).unwrap().is_empty());
+}
+#[test]
+fn replaced_media_or_unreviewed_draft_cannot_be_scheduled() {
+    let s = setup();
+    let f = std::env::temp_dir()
+        .join(new_id("test"))
+        .with_extension("jpg");
+    std::fs::write(&f, b"photo").unwrap();
+    let post =
+        crate::publish::post_from_chat(&s, "a", &[f.display().to_string()], "主题", "花园", "正文")
+            .unwrap();
+    sync_drafts(&s).unwrap();
+    assert!(crate::publish::confirm(&s, &post.draft_id, None, None, None).is_err());
+    let w = approve(
+        &s,
+        &get(&s, board(&s).unwrap()["work"][0]["id"].as_str().unwrap()).unwrap(),
+    );
+    std::fs::write(&f, b"a new photo").unwrap();
+    assert!(reserve(&s, &w.id, w.revision, None).is_err());
+    assert_eq!(get(&s, &w.id).unwrap().state, "approved");
+    assert!(crate::view::runs(&s, None, None, 0).unwrap().is_empty());
+    std::fs::remove_file(f).unwrap();
+}
+
+#[test]
+fn conversation_workspace_is_local_and_goal_confirmation_is_versioned() {
+    use crate::{chat,assistant};
+    let s=setup();
+    let thread=chat::new_thread(&s,"目标",&[]).unwrap();
+    let meta=json!({"meta":{"files":["a.png"]},"localFiles":["/local/a.png"]});
+    chat::add_message(&s,&thread,"user","附件",&meta).unwrap();
+    assert_eq!(chat::desktop_messages(&s,&thread).unwrap()[0].meta["localFiles"][0],"/local/a.png");
+    assert!(chat::messages(&s,&thread).unwrap()[0].meta["localFiles"].is_null());
+    let other=chat::new_thread(&s,"其他话题",&[]).unwrap();
+    assert!(chat::desktop_messages(&s,&other).unwrap().is_empty());
+    let propose=|goal:&str|{
+        let res=assistant::tool(&s,std::path::Path::new("."),"update_persona",&json!({"account":"a","goal":goal})).unwrap();
+        assert_eq!(res["pending"],true);
+        chat::add_message(&s,&thread,"loop","请确认",&json!({"changes":[res["change"]]})).unwrap()
+    };
+    let first=propose("测试选题");
+    let stale=propose("提高收藏");
+    assert_eq!(assistant::goal_of(&s,"a"),"");
+    chat::resolve_goal(&s,&first,0,true).unwrap();
+    assert_eq!(assistant::goal_of(&s,"a"),"测试选题");
+    assert!(chat::resolve_goal(&s,&first,0,true).is_err());
+    assert!(chat::resolve_goal(&s,&stale,0,true).is_err());
+    chat::resolve_goal(&s,&stale,0,false).unwrap();
+    assert_eq!(assistant::goal_of(&s,"a"),"测试选题");
+}
+
+#[test]
+fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
+    let s=setup();
+    let mut w=Work::new(&s.conn(),"a","result:1".into(),"ops","标题".into(),"依据".into()).unwrap();
+    w.save(&s.conn(),"verify","等待确认",now_ms()).unwrap();
+    let pending=act(&s,input(&w,"moderating")).unwrap();
+    assert_eq!(pending.state,"verify");
+    assert!(pending.snooze_until>now_ms());
+    assert!(crate::view::asks(&s).unwrap().is_empty());
+    tick(&s,pending.snooze_until+1).unwrap();
+    let w=get(&s,&w.id).unwrap();
+    assert_eq!(w.snooze_until,0);
+    assert!(w.verification.is_empty());
+    assert_eq!(crate::view::asks(&s).unwrap().len(),1);
+    let private=act(&s,input(&w,"private")).unwrap();
+    assert_eq!(private.state,"failed");
+    assert!(private.error.contains("仅自己可见"));
+}

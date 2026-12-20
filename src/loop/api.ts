@@ -1,14 +1,19 @@
+import { snapshotReader } from "./snapshot";
+import { normalizeToday } from "./operations";
 import type { SkillCard, LiveView, PostRow, CalItem } from "../../spaces/sdk";
 export type { SkillParam, SkillCard, LiveComment, LiveView, PostRow, CalItem } from "../../spaces/sdk";
-import type { Post, PostCheck, PostReceipt } from "../../spaces/sdk";
+import type { ScheduledPost, Post, PostCheck, PostReceipt } from "../../spaces/sdk";
 import { getTransport, invoke, listen, tauriTransport } from "./transport";
 
 export interface AccountView {
+  weekDelta?: number|null; previousWeekDelta?:number|null;
+  comparedAt?:number|null; goal?:string; topic?:string;
   id: string; handle: string; platform: string; phoneId: string; personaId: string; personaName: string;
   status: string; statusNote: string; followers: number | null; followersAt: number | null; delta: number | null;
   trend: (number | null)[]; needsYou: number; replyTrust: string | null;
 }
 export interface PhoneView {
+  timezoneOffsetMin?:number;
   id: string; name: string; region: "cn" | "gl"; serial: string; city: string | null; exitIp: string | null; timezone: string;
   quietFrom: string; quietTo: string; persona: string | null; accounts: string[]; running: string | null; next: string | null; needsYou: number;
   /** model as adb reported it when added (e.g. PFTM20) */
@@ -45,10 +50,11 @@ export interface CharterList { list: CharterView[]; choices: { buttons: string[]
 export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
 export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
 export interface RunView {
-  id: string; skillId: string; accountId: string | null; handle: string | null; phoneId: string; status: string; priority: number;
+  methods?:string|null;
+  id: string; jobId?: string | null; skillId: string; accountId: string | null; handle: string | null; phoneId: string; status: string; priority: number;
   plannedAt: number | null; startedAt: number | null; endedAt: number | null; error: string | null; costCny: number; steps: number;
 }
-export interface JobView { id: string; skillId: string; schedule: string; priority: number; trust: string; enabled: boolean; nextAt: number | null; runs30d: number; ok30d: number; lastAt: number | null; params: any }
+export interface JobView { agreeStreak?:number; promoteAfter?:number; id: string; skillId: string; schedule: string; priority: number; trust: string; enabled: boolean; nextAt: number | null; runs30d: number; ok30d: number; lastAt: number | null; params: any }
 export interface MemoryView { id: string; kind: string; source: string; text: string; createdAt: number }
 export interface TraceStep {
   seq: number; stepPath: string; intent: string; method: string; action: string; result: string; reason: string; screenshot: string | null; ms: number;
@@ -57,7 +63,7 @@ export interface TraceStep {
   usedAi: boolean; aiModel: string | null; aiMs: number; aiCalls: number; costCny: number; confidence: number | null; summary: string;
 }
 export interface Content { id: string; accountId: string; kind: string; title: string; body: string; media: string[]; status: string; plannedAt: number | null; brief: string }
-export interface TodayView { sentence: string; asks: AskView[]; drafts: DraftView[]; accounts: AccountView[]; recent: RunView[]; updatedAt: number }
+export interface TodayView { done24h?:number; failed24h?:number; cycle?:import('./cycle').Board; sentence: string; asks: AskView[]; drafts: DraftView[]; accounts: AccountView[]; recent: RunView[]; updatedAt: number }
 export interface AccountDetail {
   account: AccountView | null; jobs: JobView[]; runs: RunView[]; memories: MemoryView[]; persona: any;
   snapshot: { at: number; followers: number | null; posts: any[] } | null; vsUsual: { title: string; engagement: number | null; ratio: number | null }[]; contents: Content[];
@@ -67,9 +73,11 @@ export interface SpaceDef { iconPath?: string; id: string; name: string; short: 
 
 export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null; waiting?: string | null }
 
-export interface ThreadView { id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[] }
+export interface ThreadView { planStatus?:string|null; lastMessageId?:string|null; id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[]; projectId?: string | null }
+export interface ProjectView { id: string; name: string; description: string; createdAt: number; updatedAt: number; threadCount: number }
 export interface ChatAction {
   runSeconds?: number;
+  guidedDetail?: string;
   kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
   /** plan: the skills handed over together, one per step */
   steps?: { skillId: string; accountId: string; schedule?: string | null; runSeconds?: number }[] | null;
@@ -100,7 +108,8 @@ export interface PhoneTask {
   /** `explore`: a read-only task that maps the way and writes it down as a playbook (no 存成流程: its result is the playbook). */
   mode: "do" | "explore" | "sma";
 }
-export interface MessageMeta { skills?: string[]; files?: string[]; mentions?: string[] }
+export interface MessageMeta { localFiles?: string[]; skills?: string[]; files?: string[]; mentions?: string[] }
+export interface ChatUpload { name: string; mediaType?: string; data: string }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
 export interface ChatChange { kind: "persona" | "memory_add" | "memory_delete" | "memory_update" | "job" | string; accountId: string; handle: string; label: string; before: any; after: any; memoryId?: string; undone?: boolean }
 export interface MessageView {
@@ -109,6 +118,8 @@ export interface MessageView {
   changes?: ChatChange[] | null; steps?: string[] | null;
   /** Loop's, when 思考 was on: what it thought, in order with its lookups. */
   thinking?: ThinkingShown | null;
+  /** Model-generated inline visualization, rendered in a sandboxed iframe. */
+  widget?: string | null;
 }
 /** A skill for the chat model, picked with「/」(skills/ai/*.md). */
 export interface AiSkill {
@@ -155,7 +166,8 @@ export interface DiagCheck { key: string; title: string; status: "ok" | "warn" |
 /** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
 export interface JobTask { id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
 export interface RunTask { id: string; jobId: string | null; accountId: string | null; handle: string | null; phoneId: string; skillId: string; status: "queued" | "yielded" | "waiting" | "running"; held: boolean; manual: boolean; plannedAt: number | null; startedAt: number | null; blocked: string | null }
-export interface Assigned { jobs: JobTask[]; upcoming: RunTask[]; paused: { id: string; handle: string; note: string }[] }
+export interface OneOff { id:string; accountId:string|null; phoneId:string; threadId:string; title:string; status:PhoneTask["status"]; createdAt:number }
+export interface Assigned { oneOffs?:OneOff[]; jobs: JobTask[]; upcoming: RunTask[]; paused: { id: string; handle: string; note: string }[] }
 /** What removing a phone / account would touch. */
 export interface Footprint { accounts: string[]; runs: number; snapshots: number; memories: number; contents: number; busy: boolean }
 
@@ -289,6 +301,7 @@ export const loop = {
   closeCloudPhone: (phoneCode: string) => invoke("loop_close_cloud_phone", { phoneCode }),
   filesToPhone: (serial: string, files: string[]) => invoke<string[]>("loop_files_to_phone", { serial, files }),
   phoneFiles: (serial: string) => invoke<PhoneFile[]>("loop_phone_files", { serial }),
+  phoneFilePreview: (serial: string, path: string) => invoke<string>("loop_phone_file_preview", { serial, path }),
   filesFromPhone: (serial: string, paths: string[]) => invoke<string[]>("loop_files_from_phone", { serial, paths }),
   clipToPhone: (serial: string, text: string, paste: boolean) => invoke("loop_clip_to_phone", { serial, text, paste }),
   clipFromPhone: (serial: string, pressCopy: boolean) => invoke<string | null>("loop_clip_from_phone", { serial, pressCopy }),
@@ -296,15 +309,24 @@ export const loop = {
   posts: () => invoke<PostRow[]>("loop_posts"),
   calendar: (from: number) => invoke<CalItem[]>("loop_calendar", { from }),
   threads: () => invoke<ThreadView[]>("loop_threads"),
+  projects: () => invoke<ProjectView[]>("loop_projects"),
+  guidedPlan: (accountId:string,skillId:string,schedule:string,projectId:string|null,detail:string) =>
+    invoke<string>("loop_guided_plan",{accountId,skillId,schedule,projectId,detail}),
+  projectCreate: (name: string, description: string) => invoke<string>("loop_project_create", { name, description }),
+  projectUpdate: (id: string, name: string, description: string) => invoke("loop_project_update", { id, name, description }),
+  projectDelete: (id: string) => invoke("loop_project_delete", { id }),
+  threadProject: (threadId: string, projectId: string | null) => invoke("loop_thread_project", { threadId, projectId }),
   messages: (threadId: string) => invoke<MessageView[]>("loop_messages", { threadId }),
   newThread: (title: string, refs: string[]) => invoke<string>("loop_new_thread", { title, refs }),
   deleteThread: (threadId: string) => invoke("loop_delete_thread", { threadId }),
   actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),
   /** Undo change `index` of a Loop answer; returns its label. */
+  resolveGoal:(messageId:string,index:number,accept:boolean)=>invoke<void>("loop_resolve_goal",{messageId,index,accept}),
   chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
-  chat: (threadId: string, text: string, opts: { mentions?: Mention[]; skills?: string[]; files?: string[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
-    invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null }>("loop_chat", {
-      threadId, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
+  chat: (threadId: string, text: string, opts: { projectId?: string; mentions?: Mention[]; skills?: string[]; files?: string[]; uploads?: ChatUpload[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
+    invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null; widget?: string | null }>(opts.uploads?.length ? "loop_chat_upload" : "loop_chat", {
+      threadId, projectId: opts.projectId ?? null, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
+      uploads: opts.uploads ?? [],
       streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
     }),
   chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
@@ -409,15 +431,20 @@ export const loop = {
   updateCheck: () => invoke<UpdateState>("loop_update_check"),
   updateConfirm: () => invoke("loop_update_confirm"),
   updateCancel: () => invoke("loop_update_cancel"),
+  scheduledPosts: () => invoke<ScheduledPost[]>("loop_scheduled_posts"),
+  schedulePosts: (copies:{post:Post; fingerprint:string}[],at:number,origin?:string) =>
+    invoke<void>("loop_schedule_posts",{copies,at,origin}),
+  cancelScheduledPost: (id:string) => invoke<void>("loop_cancel_scheduled_post",{id}),
   checkPost: (post: Post) => invoke<PostCheck>("loop_check_post", { post }),
-  publishPost: (post: Post, fingerprint: string) => invoke<PostReceipt[]>("loop_publish_post", { post, fingerprint }),
+  localMediaPreview:(path:string)=>invoke<string>("loop_local_media_preview",{path}),
+  publishPost: (post: Post, fingerprint: string, origin?:string) => invoke<PostReceipt[]>("loop_publish_post", { post, fingerprint, origin }),
   spaces: () => invoke<{ catalog: SpaceDef[]; installed: string[] }>("loop_spaces"),
   setSpace: (id: string, on: boolean) => invoke<string[]>("loop_set_space", { id, on }),
   skills: (space: string) => invoke<SkillCard[]>("loop_skills", { space }),
   assign: (accountId: string, skillId: string, schedule: string, trust: string | null, params: any, now: boolean) =>
     invoke<string>("loop_assign", { accountId, skillId, schedule, trust, params, now }),
   addPhone: (serial: string, region: string, name: string) => invoke<string>("loop_add_phone", { serial, region, name }),
-  today: () => invoke<TodayView>("loop_today"),
+  today: () => invoke<TodayView>("loop_today").then(normalizeToday),
   phones: () => invoke<PhoneView[]>("loop_phones"),
   accounts: () => invoke<AccountView[]>("loop_accounts"),
   account: (id: string) => invoke<AccountDetail>("loop_account", { id }),
@@ -471,8 +498,12 @@ export const loop = {
   addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
   flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
   setPersona: (accountId: string, name: string, voice: string, rules: string[], bio?: string, goal?: string) => invoke("loop_set_persona", { accountId, name, voice, rules, bio, goal }),
-  addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[], platform = "xhs") =>
-    invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules, platform }),
+  changePersonaLinks: (accountId: string, personaId: string, changes: [string, string][]) =>
+    invoke("loop_change_persona_links", { accountId, personaId, changes }),
+  assignPersona: (accountId: string, personaId: string) => invoke("loop_assign_persona", { accountId, personaId }),
+  setAccountTopic: (accountId: string, topic: string) => invoke("loop_set_account_topic", { accountId, topic }),
+  addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[], platform = "xhs", personaId?: string) =>
+    invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules, platform, personaId: personaId ?? null }),
   newPost: (accountId: string, brief: string, files: string[]) => invoke<any>("loop_new_post", { accountId, brief, files }),
   confirmPost: (draftId: string, title?: string, body?: string, at?: number) => invoke<any>("loop_confirm_post", { draftId, title, body, at }),
   cancelPost: (contentId: string) => invoke("loop_cancel_post", { contentId }),
@@ -509,6 +540,7 @@ export const loop = {
 export interface Budget { monthlyCny: number; accountDailyCny: number; alertRatio: number }
 export interface UsageRow { key: string; label: string; calls: number; tokensIn: number; tokensOut: number; costCny: number; ms: number }
 export interface BillingView {
+  completed?:Record<string,number>;
   monthStart: number; monthDays: number; month: UsageRow; today: UsageRow; lastMonth: UsageRow; projectedCny: number;
   byCap: UsageRow[]; byAccount: UsageRow[]; byModel: UsageRow[]; daily: { start: number; costCny: number; calls: number }[];
   budget: Budget; anomaly: number | null; cappedAccounts: string[];
@@ -643,6 +675,12 @@ export function onComputerTask(fn: (e: ComputerTask) => void): () => void {
   const un = listen<ComputerTask>("loop://computer-task", (ev) => fn(ev.payload));
   return () => { un.then((u) => u()).catch(() => {}); };
 }
+export const snapshots = {
+  assigned: snapshotReader(() => loop.assigned(null, null)),
+  posts: snapshotReader(loop.posts),
+  calendar: snapshotReader(loop.calendar),
+  runs: snapshotReader((full: boolean) => loop.phoneRuns(null, full ? 0 : Date.now() - 86400000)),
+};
 
 /** Re-run `fn` whenever the engine reports a change (and every `ms` as a fallback). */
 export function onChanged(fn: () => void, ms = 15000): () => void {
@@ -660,8 +698,19 @@ export const hhmm = (t: number | null | undefined) => {
   const d = new Date(t);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
+const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
+export const dateLabel = (t: number | null | undefined) => {
+  if (!t) return "时间待定";
+  const d = new Date(t);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 周${WEEKDAYS[d.getDay()]}`;
+};
+export const dateTimeLabel = (t: number | null | undefined) => {
+  if (!t) return "时间待定";
+  const d = new Date(t);
+  return `${dateLabel(t)} ${hhmm(d.getTime())}`;
+};
 export const fans = (n: number | null | undefined) => (n == null ? "—" : n >= 10000 ? `${(n / 10000).toFixed(2).replace(/\.?0+$/, "")} 万` : n.toLocaleString("en-US"));
-export const signed = (n: number | null | undefined) => (n == null || n === 0 ? "—" : n > 0 ? `+${n.toLocaleString("en-US")}` : `−${Math.abs(n).toLocaleString("en-US")}`);
+export const signed = (n: number | null | undefined) => (n == null ? "—" : n === 0 ? "0" : n > 0 ? `+${n.toLocaleString("en-US")}` : `−${Math.abs(n).toLocaleString("en-US")}`);
 /** The names of the skills the user saved / demonstrated (deleted ones too: their runs keep the name). */
 const savedNames = new Map<string, string>();
 export function setSkillNames(list: { id: string; title: string }[]): boolean {
@@ -682,8 +731,13 @@ export const schedText = (s: string) => {
   return s;
 };
 export const TRUST: Record<string, string> = { confirm: "每条先给我看", sample: "抽查 20%", auto: "放心交给它" };
-export const STATUS: Record<string, string> = { hot: "爆了 · 接管中", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "养号期" };
+export const STATUS: Record<string, string> = { hot: "互动增长", bad: "异常", paused: "已暂停", need: "等你", ok: "正常", new: "养号期" };
 export const ago = (t: number) => {
-  const m = Math.round((Date.now() - t) / 60000);
-  return m < 1 ? "刚刚" : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.round(m / 60)} 小时前` : `${Math.round(m / 1440)} 天前`;
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m} 分钟前`;
+  if (m < 1440) return `${Math.round(m / 60)} 小时前`;
+  if (m < 10080) return `${Math.round(m / 1440)} 天前`;
+  const d = new Date(t);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };

@@ -304,6 +304,7 @@ pub fn loop_adb_open_dir(app: AppHandle) -> R<()> {
 
 /// chmod +x and (macOS) drop the quarantine flag so a downloaded adb can run.
 async fn prepare(adb: &Path) {
+    let _ = adb;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

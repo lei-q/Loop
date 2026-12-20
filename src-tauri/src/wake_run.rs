@@ -183,6 +183,7 @@ async fn turn(
         Some(&key),
         None,
         Some(json!({ "last": last, "depth": depth + 1 })),
+        None,
     )
     .map_err(|x| format!("{x:#}"))?;
     // Hooks answer to what the user wrote, not to a notice from Loop.

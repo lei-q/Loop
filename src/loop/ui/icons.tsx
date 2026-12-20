@@ -1,5 +1,68 @@
 import React from "react";
 
+export type IconName =
+  | "home" | "today" | "account" | "chat" | "apps" | "phone" | "settings" | "billing"
+  | "model" | "skills" | "mcp" | "plugin" | "hook" | "mobile" | "devices" | "shield" | "update"
+  | "plus" | "close" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
+  | "trash" | "folder" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
+  | "database" | "spark" | "link" | "check" | "warning" | "search" | "info";
+
+const paths: Record<IconName, React.ReactNode> = {
+  home: <><path d="M3 9.5 10 3l7 6.5V17a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1z" /></>,
+  today: <><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.8 1.8" /></>,
+  account: <><circle cx="10" cy="6.5" r="3" /><path d="M3.5 17c.7-3 3-4.8 6.5-4.8s5.8 1.8 6.5 4.8" /></>,
+  chat: <><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3h9A2.5 2.5 0 0 1 17 5.5v5A2.5 2.5 0 0 1 14.5 13H9l-4.5 4v-4.2A2.5 2.5 0 0 1 3 10.5z" /><path d="M6.5 7.5h7M6.5 10h4" /></>,
+  apps: <><rect x="3" y="3" width="5.5" height="5.5" rx="1" /><rect x="11.5" y="3" width="5.5" height="5.5" rx="1" /><rect x="3" y="11.5" width="5.5" height="5.5" rx="1" /><rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1" /></>,
+  phone: <><rect x="5.5" y="2.5" width="9" height="15" rx="2" /><path d="M9 15h2" /></>,
+  settings: <><circle cx="10" cy="10" r="2.5" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></>,
+  billing: <><rect x="2.5" y="4" width="15" height="12" rx="2" /><path d="M2.5 8h15M6 12.5h3" /></>,
+  model: <><rect x="3" y="3" width="14" height="14" rx="2" /><path d="M6.5 7h7M6.5 10h5M6.5 13h3" /></>,
+  skills: <><path d="m10 2 1.8 5.8L17.5 10l-5.7 2.2L10 18l-1.8-5.8L2.5 10l5.7-2.2z" /></>,
+  mcp: <><path d="M5 4.5h5v5H5zM10 10.5h5v5h-5z" /><path d="M10 7h2.5v3.5M7.5 9.5V13H10" /></>,
+  plugin: <><path d="M7 3h6v4h4v6h-4v4H7v-4H3V7h4z" /></>,
+  hook: <><path d="M5 4v5a5 5 0 0 0 10 0V4M7.5 4h-5M12.5 4h5M10 14v3" /></>,
+  mobile: <><rect x="5.5" y="2.5" width="9" height="15" rx="2" /><path d="M8.5 5h3M9 15h2" /></>,
+  devices: <><rect x="2.5" y="4" width="10" height="8" rx="1.5" /><path d="M5 15h5M7.5 12v3M15 7h2.5v9H15" /></>,
+  shield: <><path d="M10 2.5 16 5v4.5c0 4-2.4 6.6-6 8-3.6-1.4-6-4-6-8V5z" /><path d="m7.3 10 1.8 1.8 3.7-4" /></>,
+  update: <><path d="M16.5 8A7 7 0 0 0 4 5.5" /><path d="M4 2.8v3.5h3.5M3.5 12A7 7 0 0 0 16 14.5" /><path d="M16 17.2v-3.5h-3.5" /></>,
+  plus: <><path d="M10 4v12M4 10h12" /></>,
+  close: <><path d="m5 5 10 10M15 5 5 15" /></>,
+  chevronDown: <path d="m5 7.5 5 5 5-5" />,
+  chevronUp: <path d="m5 12.5 5-5 5 5" />,
+  arrowRight: <><path d="M3.5 10h12" /><path d="m11 5.5 4.5 4.5-4.5 4.5" /></>,
+  arrowLeft: <><path d="M16.5 10h-12" /><path d="m9 5.5-4.5 4.5 4.5 4.5" /></>,
+  refresh: <><path d="M16 7a6.5 6.5 0 0 0-11.3-.8" /><path d="M4.7 3.5v3.7h3.7M4 13a6.5 6.5 0 0 0 11.3.8" /><path d="M15.3 16.5v-3.7h-3.7" /></>,
+  trash: <><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4" /></>,
+  folder: <path d="M2.8 6.5A1.5 1.5 0 0 1 4.3 5h4l1.5 1.7h6.2a1.2 1.2 0 0 1 1.2 1.2v6.6a1.5 1.5 0 0 1-1.5 1.5H4.3a1.5 1.5 0 0 1-1.5-1.5z" />,
+  file: <><path d="M5 2.8h6l4 4V17H5z" /><path d="M11 2.8v4h4M7.5 10h5M7.5 13h5" /></>,
+  image: <><rect x="3" y="3.5" width="14" height="13" rx="1.5" /><circle cx="7" cy="7.5" r="1" /><path d="m4.5 14 3.5-3.5 2.5 2 2-2 3 3" /></>,
+  upload: <><path d="M10 13V3.5M6.5 7l3.5-3.5L13.5 7M4 12.5v3h12v-3" /></>,
+  download: <><path d="M10 3.5V13M6.5 10l3.5 3.5 3.5-3.5M4 15.5h12" /></>,
+  edit: <><path d="m4 13.5-.8 3.3 3.3-.8L15.5 7 13 4.5zM11.8 5.7l2.5 2.5" /></>,
+  play: <path d="m7 4.5 8 5.5-8 5.5z" />,
+  clock: <><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.5 1.5" /></>,
+  database: <><ellipse cx="10" cy="5" rx="6" ry="2.5" /><path d="M4 5v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5V5M4 10v5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-5" /></>,
+  spark: <><path d="m10 2 1.5 6.5L18 10l-6.5 1.5L10 18l-1.5-6.5L2 10l6.5-1.5z" /></>,
+  link: <><path d="M8.5 11.5 11.5 8.5M6.2 14.5l-1 1a3 3 0 0 1-4.2-4.2l3-3a3 3 0 0 1 4.2 0M13.8 5.5l1-1A3 3 0 1 1 19 8.7l-3 3a3 3 0 0 1-4.2 0" /></>,
+  check: <path d="m4.5 10 3.4 3.4L15.5 6" />,
+  warning: <><path d="m10 3 7 13H3z" /><path d="M10 7.5v4M10 13.5h.01" /></>,
+  search: <><circle cx="8.5" cy="8.5" r="4.8" /><path d="m12 12 4 4" /></>,
+  info: <><circle cx="10" cy="10" r="7" /><path d="M10 9v4M10 6.5h.01" /></>,
+};
+
+export function Icon({ name, size = 18, className = "" }: { name: IconName; size?: number; className?: string }) {
+  return <svg className={`loop-icon ${className}`} width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+}
+
+const legacyIconMap: Record<string, IconName> = {
+  "◎": "account", "◧": "model", "✦": "skills", "◈": "mcp", "⬡": "plugin", "⚑": "hook", "▤": "mobile", "▣": "devices", "⊘": "shield", "↻": "update", "＋": "plus", "✕": "close", "×": "close", "⌄": "chevronDown", "⌃": "chevronUp", "→": "arrowRight", "←": "arrowLeft", "⇅": "upload", "⇩": "download", "⊖": "trash", "◆": "spark", "◇": "model", "▯": "phone", "⌁": "devices", "▶": "play", "⏱": "clock", "✎": "edit", "☰": "database", "¥": "billing"
+};
+
+export function IconGlyph({ value, size = 18 }: { value: string; size?: number }) {
+  const direct = value in paths ? value as IconName : undefined;
+  return <Icon name={direct ?? legacyIconMap[value] ?? "spark"} size={size} />;
+}
+
 /**
  * Loop's line icons: 20×20 grid, 1.5 stroke, round caps — the same look as the takeover toolbar.
  * Every phone control (toolbar, 设备页 tools, 画中画) draws from here so they stay one family.

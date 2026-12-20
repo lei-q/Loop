@@ -1,8 +1,7 @@
 //! 空间 (business scenes) and the skills they offer, plus the setup actions the UI needs:
 //! add a phone, add an account on a phone, and「交代一件事」(turn a request into a job).
 //!
-//! A space is only a view (UI_SPEC): installing or removing one never touches accounts, jobs or
-//! memories. 新空间默认启用，用户移除的 ID 记录在 `spaces.hidden`。
+//! An installed space exposes both a page and named services to the host.
 
 use crate::Store;
 use crate::orchestrator::{default_priority, ensure_job};
@@ -23,6 +22,8 @@ pub struct SpaceDef {
     pub color: String,
     pub desc: String,
     pub features: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     #[serde(default)]
     pub apps: Vec<String>,
     #[serde(default)]
@@ -77,17 +78,32 @@ pub fn installed(store: &Store) -> Result<Vec<String>> {
     Ok(visible(&hidden_spaces(&store.conn())?))
 }
 
+pub(crate) fn has(c: &rusqlite::Connection, id: &str, capability: &str) -> Result<bool> {
+    Ok(catalog().iter().any(|entry| {
+        entry.id == id && entry.available && entry.capabilities.iter().any(|x| x == capability)
+    }) && !hidden_spaces(c)?.iter().any(|x| x == id))
+}
+
+pub fn available(store: &Store, id: &str, capability: &str) -> Result<bool> {
+    has(&store.conn(), id, capability)
+}
+
 pub fn set_installed(store: &Store, id: &str, on: bool) -> Result<Vec<String>> {
     if !catalog().iter().any(|s| s.id == id) {
         bail!("没有这个空间");
     }
-    let c = store.conn();
+    let mut conn = store.conn();
+    let c = conn.transaction()?;
     let mut hidden = hidden_spaces(&c)?;
     hidden.retain(|x| x != id);
     if !on {
+        if id == "ops" {
+            crate::cycle::on_remove(&c)?;
+        }
         hidden.push(id.into());
     }
     c.execute("INSERT INTO setting(key,value) VALUES ('spaces.hidden',?1) ON CONFLICT(key) DO UPDATE SET value=?1", [serde_json::to_string(&hidden)?])?;
+    c.commit()?;
     Ok(visible(&hidden))
 }
 
@@ -187,6 +203,7 @@ fn about(text: &str) -> String {
 }
 
 pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> {
+    let ops = available(store, "ops", "skills")?;
     // 空 ID 是宿主通用流程目录，与任何业务空间是否打包无关。
     let prefixes = catalog()
         .iter()
@@ -209,6 +226,9 @@ pub fn skills(store: &Store, dir: &Path, space: &str) -> Result<Vec<SkillCard>> 
             log::warn!("skip skill {}", f.display());
             continue;
         };
+        if !ops && sk.id.starts_with("xhs.") {
+            continue;
+        }
         if !space.is_empty()
             && !mine_set.contains(&f)
             && !prefixes.iter().any(|p| sk.id.starts_with(p))
@@ -964,7 +984,9 @@ mod delete_tests {
             ))
             .unwrap();
 
-        let dir = std::env::temp_dir();
+        // The bundled catalog is empty here. Walking the entire temp root would
+        // include stale skill fixtures from unrelated runs and other checkouts.
+        let dir = std::env::temp_dir().join(crate::runlog::new_id("empty-skills"));
         let listed = |s: &Store| {
             skills(s, &dir, "")
                 .unwrap()
@@ -1069,5 +1091,25 @@ mod delete_tests {
             days.len()
         );
         assert!(planned.windows(2).all(|w| w[0].at <= w[1].at));
+    }
+
+    #[test]
+    fn operations_posts_read_collected_snapshot_rows() {
+        let s = store();
+        s.conn()
+            .execute_batch(
+                "INSERT INTO snapshot(account_id, at, followers, posts) VALUES
+                 ('a1', 100, 10, '[{\"title\":\"旧内容\",\"likes\":2,\"comments\":1,\"saves\":1}]'),
+                 ('a1', 200, 12, '[{\"title\":\"新内容\",\"likes\":20,\"comments\":3,\"saves\":4}]');",
+            )
+            .unwrap();
+        let rows = posts(&s).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "新内容");
+        assert_eq!(
+            (rows[0].likes, rows[0].comments, rows[0].saves),
+            (Some(20), Some(3), Some(4))
+        );
+        assert_eq!(rows[0].read_at, 200);
     }
 }

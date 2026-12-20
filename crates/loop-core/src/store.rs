@@ -88,6 +88,17 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0023_computer_task",
         include_str!("migrations/0023_computer_task.sql"),
     ),
+    ("0023_cycle", include_str!("migrations/0023_cycle.sql")),
+    (
+        "0024_chat_projects",
+        include_str!("migrations/0024_chat_projects.sql"),
+    ),
+    (
+        "0025_account_topic",
+        include_str!("migrations/0025_account_topic.sql"),
+    ),
+    ("0026_broadcast_queue", include_str!("migrations/0026_broadcast_queue.sql")),
+    ("0027_experiments", include_str!("migrations/0027_experiments.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -130,7 +141,19 @@ impl Store {
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
-    let current: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let mut current: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    // 本地运营工作区开发版从 v23 开始建 cycle_work，缺少正式版的两次迁移。
+    if (23..=27).contains(&current)
+        && conn.table_exists(None, "cycle_work")?
+        && !conn.table_exists(None, "computer_task")?
+    {
+        let tx = conn.transaction()?;
+        tx.execute_batch(include_str!("migrations/0023_sma_route.sql"))?;
+        tx.execute_batch(include_str!("migrations/0023_computer_task.sql"))?;
+        current += 2;
+        tx.pragma_update(None, "user_version", current)?;
+        tx.commit()?;
+    }
     for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = i as u32 + 1;
         let tx = conn.transaction()?;
@@ -146,6 +169,26 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_released_and_workspace_databases() {
+        for workspace in [false, true] {
+            let mut db = Connection::open_in_memory().unwrap();
+            let mut version = 0;
+            for (i, (_, sql)) in MIGRATIONS.iter().enumerate() {
+                if (i < 24 && !workspace) || (workspace && !(22..24).contains(&i)) {
+                    db.execute_batch(sql).unwrap();
+                    version += 1;
+                }
+            }
+            db.pragma_update(None, "user_version", version).unwrap();
+            migrate(&mut db).unwrap();
+            for table in ["computer_task", "cycle_work", "chat_project", "experiment_event"] {
+                assert!(db.table_exists(None, table).unwrap());
+            }
+            db.prepare("SELECT sma_script FROM run").unwrap();
+        }
+    }
 
     #[test]
     fn migrates_fresh_db_to_latest() {

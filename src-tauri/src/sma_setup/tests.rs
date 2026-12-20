@@ -247,6 +247,7 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
     let response = loop_cmds::chat_impl(
         &state,
         String::new(),
+        None,
         text.into(),
         None,
         None,

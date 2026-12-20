@@ -63,10 +63,15 @@ pub async fn loop_publish_post(
     state: State<'_, AppState>,
     post: loop_core::social::Post,
     fingerprint: String,
+    origin: Option<String>,
 ) -> R<Vec<loop_core::social::Receipt>> {
     let (report, targets) = crate::publish_check::evaluate(&state, &post).await?;
     report.verify(&fingerprint)?;
-    let jobs = loop_core::social::prepare_checked(&state.engine.store, &post, &targets).map_err(e)?;
+    let jobs = loop_core::social::prepare_linked(&state.engine.store, &post, &targets, origin.as_deref()).map_err(e)?;
+    Ok(start_posts(&state, &post, jobs))
+}
+
+fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core::social::Receipt>)-> Vec<loop_core::social::Receipt> {
     let mut queues = std::collections::HashMap::new();
     for job in &jobs {
         queues
@@ -120,7 +125,66 @@ pub async fn loop_publish_post(
             }
         });
     }
-    Ok(jobs)
+    jobs
+}
+
+use loop_core::social::queue;
+
+#[tauri::command]
+pub async fn loop_schedule_posts(state: State<'_, AppState>, copies: Vec<queue::CopyRequest>, at:i64, origin:Option<String>) -> R<()> {
+    for copy in &copies {
+        let (report, _) = crate::publish_check::evaluate(&state, &copy.post).await?;
+        report.verify(&copy.fingerprint)?;
+    }
+    queue::schedule(&state.engine.store,&copies,at,origin.as_deref()).map_err(e)?;
+    state.engine.bus.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn loop_scheduled_posts(state: State<'_, AppState>) -> R<Vec<queue::Scheduled>> {
+    queue::list(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_cancel_scheduled_post(state: State<'_, AppState>, id:String) -> R<()> {
+    queue::cancel(&state.engine.store,&id).map_err(e)?;
+    state.engine.bus.emit("changed", ());
+    Ok(())
+}
+
+pub fn start_post_queue(state: AppState) {
+    tauri::async_runtime::spawn(async move {
+        let store=&state.engine.store;
+        loop {
+            match queue::next(store) {
+                Ok(Some(due)) => {
+                    let result=async {
+                        if loop_core::runlog::now_ms()-due.planned_at > 15*60_000 {
+                            return Err("已错过发布时间，请重新确认排期".to_string());
+                        }
+                        let post=&due.request.post;
+                        let (report,targets)=crate::publish_check::evaluate(&state,post).await?;
+                        report.verify(&due.request.fingerprint)?;
+                        let jobs=queue::dispatch(store,&due,&targets).map_err(e)?;
+                        start_posts(&state,post,jobs);
+                        Ok::<(),String>(())
+                    }.await;
+                    if let Err(why)=result {
+                        if let Err(err)=queue::fail(store,&due.id,&why) {
+                            log::error!("无法记录排期异常: {err}");
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        }
+                    }
+                    state.engine.bus.emit("changed", ());
+                    continue;
+                }
+                Ok(None) => (),
+                Err(err) => log::error!("读取发帖排期失败: {err}"),
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
 }
 
 /// Can an errand use this phone now?

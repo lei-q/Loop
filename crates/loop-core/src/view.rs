@@ -18,6 +18,7 @@ pub struct PhoneView {
     pub city: Option<String>,
     pub exit_ip: Option<String>,
     pub timezone: String,
+    pub timezone_offset_min: i32,
     pub quiet_from: String,
     pub quiet_to: String,
     pub persona: Option<String>,
@@ -47,6 +48,9 @@ pub struct WaitingBack {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
+    pub goal: String,
+    pub topic: String,
+    pub compared_at: Option<i64>,
     pub id: String,
     pub handle: String,
     pub platform: String,
@@ -59,6 +63,8 @@ pub struct AccountView {
     pub followers_at: Option<i64>,
     /// Net change vs. the snapshot ~24 h earlier.
     pub delta: Option<i64>,
+    pub week_delta: Option<i64>,
+    pub previous_week_delta: Option<i64>,
     /// Followers per day for the last 7 days (missing days repeat the previous value).
     pub trend: Vec<Option<i64>>,
     pub needs_you: i64,
@@ -96,6 +102,8 @@ pub struct DraftView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobView {
+    pub agree_streak: i64,
+    pub promote_after: i64,
     pub id: String,
     pub skill_id: String,
     pub schedule: String,
@@ -112,7 +120,9 @@ pub struct JobView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunView {
+    pub methods: Option<String>,
     pub id: String,
+    pub job_id: Option<String>,
     pub skill_id: String,
     pub account_id: Option<String>,
     pub handle: Option<String>,
@@ -163,7 +173,10 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
            (SELECT group_concat(handle, '、') FROM account a WHERE a.phone_id = p.id AND a.removed_at IS NULL),
            (SELECT skill_id FROM run WHERE phone_id = p.id AND status = 'running' LIMIT 1),
            (SELECT skill_id || '|' || coalesce(planned_at, 0) FROM run WHERE phone_id = p.id AND status IN ('queued','yielded') ORDER BY planned_at LIMIT 1),
-           (SELECT count(*) FROM ask WHERE phone_id = p.id AND status = 'open'),
+           (SELECT count(*) FROM ask k LEFT JOIN account a ON a.id=k.account_id
+             WHERE coalesce(k.phone_id,a.phone_id)=p.id AND k.status='open') +
+           (SELECT count(*) FROM draft d JOIN account a ON a.id=d.account_id
+             WHERE a.phone_id=p.id AND d.status='pending'),
            p.provider, p.env, p.model
          FROM phone p LEFT JOIN persona pe ON pe.id = p.persona_id WHERE p.removed_at IS NULL ORDER BY p.created_at",
     )?;
@@ -178,6 +191,7 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
             city: r.get(4)?,
             exit_ip: r.get(5)?,
             timezone: r.get(6)?,
+            timezone_offset_min: crate::schedule::tz_offset_min(&r.get::<_, String>(6)?),
             quiet_from: r.get(7)?,
             quiet_to: r.get(8)?,
             persona: r.get(9)?,
@@ -215,36 +229,54 @@ pub fn phones(store: &Store) -> Result<Vec<PhoneView>> {
 
 pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
     let now = now_ms();
-    let ids: Vec<String> = {
+    let ids: Vec<(String, String)> = {
         let c = store.conn();
-        let mut st =
-            c.prepare("SELECT id FROM account WHERE removed_at IS NULL ORDER BY created_at")?;
-        st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        let mut st = c.prepare(
+            "SELECT id, coalesce(goal,'') FROM account WHERE removed_at IS NULL ORDER BY created_at",
+        )?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
     };
     let mut out = vec![];
-    for id in ids {
+    for (id, goal) in ids {
         let c = store.conn();
-        let (handle, platform, phone_id, persona_id, persona_name, status, note): (String, String, String, String, String, String, String) = c.query_row(
-            "SELECT a.handle, a.platform, a.phone_id, a.persona_id, coalesce(p.name, ''), a.status, a.status_note
+        let (handle, platform, phone_id, persona_id, persona_name, status, note, topic): (String, String, String, String, String, String, String, String) = c.query_row(
+            "SELECT a.handle, a.platform, a.phone_id, a.persona_id, coalesce(p.name, ''), a.status, a.status_note, coalesce(a.topic, '')
              FROM account a LEFT JOIN persona p ON p.id = a.persona_id WHERE a.id = ?1",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )?;
         let snaps: Vec<(i64, Option<i64>)> = {
             let mut st = c.prepare(
                 "SELECT at, followers FROM snapshot WHERE account_id = ?1 AND at >= ?2 ORDER BY at",
             )?;
-            st.query_map(params![id, now - 8 * 86_400_000], |r| {
+            st.query_map(params![id, now - 16 * 86_400_000], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<Result<_, _>>()?
         };
         let latest = snaps.iter().rev().find(|(_, f)| f.is_some()).copied();
-        let day_ago = snaps
-            .iter()
-            .rev()
-            .find(|(at, f)| f.is_some() && *at <= now - 20 * 3_600_000)
-            .copied();
+        // Compare actual samples roughly a day apart. An old sample must not
+        // count as both endpoints or stand in for today's measurement.
+        let hour = 3_600_000;
+        let day_ago = latest
+            .filter(|(at, _)| (0..24 * hour).contains(&(now - at)))
+            .and_then(|(end, _)| {
+                snaps
+                    .iter()
+                    .filter(|(at, f)| f.is_some() && (18 * hour..=30 * hour).contains(&(end - at)))
+                    .min_by_key(|(at, _)| (end - at - 24 * hour).abs())
+                    .copied()
+            });
+        // Only compare observed, similarly timed readings. Never extrapolate a partial week.
+        let weekly = |weeks: i64| {
+            let (end, _) = latest.filter(|(at, _)| (0..24 * hour).contains(&(now - at)))?;
+            let target = end - weeks * 7 * 24 * hour;
+            snaps.iter()
+                .filter(|(at, f)| f.is_some() && (at - target).abs() <= 12 * hour)
+                .min_by_key(|(at, _)| (at - target).abs())
+                .and_then(|(_, f)| *f)
+        };
         let mut trend = vec![];
         let mut last = None;
         for d in (0..7).rev() {
@@ -262,6 +294,9 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
         let trust: Option<String> =
             c.query_row("SELECT trust FROM job WHERE account_id=?1 AND skill_id LIKE '%reply_comments' LIMIT 1", params![id], |r| r.get(0)).ok();
         out.push(AccountView {
+            goal,
+            topic,
+            compared_at: day_ago.map(|(at, _)| at),
             id,
             handle,
             platform,
@@ -276,6 +311,8 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
                 (Some((_, Some(a))), Some((_, Some(b)))) => Some(a - b),
                 _ => None,
             },
+            week_delta: latest.and_then(|(_, f)| f).zip(weekly(1)).map(|(a, b)| a - b),
+            previous_week_delta: weekly(1).zip(weekly(2)).map(|(a, b)| a - b),
             trend,
             needs_you: needs,
             reply_trust: trust,
@@ -321,7 +358,11 @@ pub fn drafts(store: &Store) -> Result<Vec<DraftView>> {
     let c = store.conn();
     let mut st = c.prepare(
         "SELECT d.id, d.kind, d.account_id, a.handle, a.phone_id, d.context, d.text, d.created_at
-         FROM draft d JOIN account a ON a.id = d.account_id WHERE d.status = 'pending' ORDER BY d.created_at",
+         FROM draft d JOIN account a ON a.id = d.account_id WHERE d.status = 'pending'
+           AND NOT EXISTS (SELECT 1 FROM cycle_work w JOIN broadcast_queue q
+             ON q.origin=w.id||':'||w.revision AND q.account_id=w.account_id
+             WHERE q.error IS NULL AND w.state='approved' AND json_extract(w.data,'$.draftId')=d.id)
+         ORDER BY d.created_at",
     )?;
     let rows = st.query_map([], |r| {
         Ok(DraftView {
@@ -345,7 +386,7 @@ pub fn jobs(store: &Store, account_id: &str) -> Result<Vec<JobView>> {
         "SELECT j.id, j.skill_id, j.schedule, j.priority, j.trust, j.enabled, j.next_at, j.params,
            (SELECT count(*) FROM run r WHERE r.job_id = j.id AND r.status IN ('done','failed') AND r.ended_at >= ?2),
            (SELECT count(*) FROM run r WHERE r.job_id = j.id AND r.status = 'done' AND r.ended_at >= ?2),
-           (SELECT max(ended_at) FROM run r WHERE r.job_id = j.id)
+           (SELECT max(ended_at) FROM run r WHERE r.job_id = j.id), j.agree_streak
          FROM job j WHERE j.account_id = ?1 ORDER BY j.priority",
     )?;
     let rows = st.query_map(params![account_id, since], |r| {
@@ -361,6 +402,8 @@ pub fn jobs(store: &Store, account_id: &str) -> Result<Vec<JobView>> {
             runs_30d: r.get(8)?,
             ok_30d: r.get(9)?,
             last_at: r.get(10)?,
+            agree_streak: r.get(11)?,
+            promote_after: crate::memory::PROMOTE_AFTER,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -376,10 +419,11 @@ pub fn runs(
     let c = store.conn();
     let mut st = c.prepare(
         "SELECT r.id, r.skill_id, r.account_id, a.handle, r.phone_id, r.status, r.priority, r.planned_at, r.started_at, r.ended_at, r.error, r.cost_cny,
-           (SELECT count(*) FROM run_step s WHERE s.run_id = r.id)
+           (SELECT count(*) FROM run_step s WHERE s.run_id = r.id), r.job_id,
+           (SELECT group_concat(DISTINCT method) FROM run_step s WHERE s.run_id = r.id)
          FROM run r LEFT JOIN account a ON a.id = r.account_id
          WHERE (?1 IS NULL OR r.phone_id = ?1) AND (?2 IS NULL OR r.account_id = ?2)
-           AND coalesce(r.started_at, r.planned_at, 0) >= ?3 AND r.status != 'cancelled'
+           AND coalesce(r.ended_at, r.started_at, r.planned_at, 0) >= ?3 AND r.status != 'cancelled'
          ORDER BY coalesce(r.started_at, r.planned_at)",
     )?;
     let rows = st.query_map(params![phone_id, account_id, since], |r| {
@@ -397,6 +441,8 @@ pub fn runs(
             error: r.get(10)?,
             cost_cny: r.get(11)?,
             steps: r.get(12)?,
+            job_id: r.get(13)?,
+            methods: r.get(14)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -565,6 +611,14 @@ mod tests {
             (Some(11), Some(3), 2)
         );
         assert_eq!(a1.trend.len(), 7);
+        assert_eq!(a1.week_delta, None);
+        s.conn().execute(
+            "INSERT INTO snapshot(account_id, at, followers) VALUES ('a1', ?1, 6), ('a1', ?2, 4)",
+            params![now - 7 * 86_400_000, now - 14 * 86_400_000],
+        ).unwrap();
+        let measured = accounts(&s).unwrap().into_iter().find(|a| a.id == "a1").unwrap();
+        assert_eq!((measured.week_delta, measured.previous_week_delta), (Some(5), Some(2)));
+        assert_eq!(jobs(&s, "a1").unwrap()[0].agree_streak, 0);
         assert_eq!(*a1.trend.last().unwrap(), Some(11));
         assert_eq!(a1.reply_trust.as_deref(), Some("confirm"));
         let k = asks(&s).unwrap();
@@ -573,6 +627,23 @@ mod tests {
         assert_eq!(runs(&s, Some("B"), None, 0).unwrap().len(), 1);
         close_ask(&s, "k1", false).unwrap();
         assert_eq!(asks(&s).unwrap().len(), 1);
+        s.conn()
+            .execute_batch(
+                "INSERT INTO draft(id,account_id,kind,text) VALUES ('d1','a1','reply','hi');
+             INSERT INTO ask(id,kind,account_id,title) VALUES ('k3','decide','a1','看一下');
+             UPDATE account SET goal='达到 100 粉' WHERE id='a1';
+             DELETE FROM snapshot WHERE account_id='a1' AND followers=11;",
+            )
+            .unwrap();
+        assert_eq!(phones(&s).unwrap()[0].needs_you, 3);
+        let a = accounts(&s)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "a1")
+            .unwrap();
+        assert_eq!(a.needs_you, 3);
+        assert_eq!(a.goal, "达到 100 粉");
+        assert_eq!(a.delta, None, "an old snapshot cannot compare to itself");
     }
 
     #[test]

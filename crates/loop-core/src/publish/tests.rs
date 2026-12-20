@@ -108,19 +108,14 @@ fn caption_limits() {
 #[test]
 fn hot_when_new_post_outpaces_usual_and_watch_ends() {
     let (s, f) = store();
-    s.conn().execute_batch("INSERT INTO skill(id, app) VALUES ('xhs.reply_comments', 'x'); INSERT INTO job(id, account_id, skill_id, schedule, priority) VALUES ('jr', 'a1', 'xhs.reply_comments', 'every 2h', 20);").unwrap();
+    s.conn().execute_batch("UPDATE account SET status='ok' WHERE id='a1'; INSERT INTO skill(id, app) VALUES ('xhs.reply_comments', 'x'); INSERT INTO job(id, account_id, skill_id, schedule, priority) VALUES ('jr', 'a1', 'xhs.reply_comments', 'every 2h', 20);").unwrap();
     let (c, d) = draft(&s, "a1", &f);
     confirm(&s, &d, None, None, None).unwrap();
     published(&s, &c).unwrap();
-    let watch: String = s
-        .conn()
-        .query_row(
-            "SELECT schedule FROM job WHERE account_id='a1' AND skill_id='xhs.read_stats'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(watch, WATCH_EVERY);
+    let watch: i64 = s.conn().query_row(
+        "SELECT COUNT(*) FROM job WHERE account_id='a1' AND skill_id='xhs.read_stats'",
+        [], |r| r.get(0)).unwrap();
+    assert_eq!(watch, 0, "publishing must not start an unauthorized stats job");
     // Usual posts ~48 engagement/day = 2/hour; the new one has 40 in its first 15 min.
     let post = |t: &str, likes| PostStat {
         title: t.into(),
@@ -150,7 +145,7 @@ fn hot_when_new_post_outpaces_usual_and_watch_ends() {
         )
         .unwrap();
     assert_eq!(st, "hot");
-    assert!(note.contains("接管中"));
+    assert!(note.contains("建议关注评论"));
     let (sched, prio): (String, i64) = s
         .conn()
         .query_row(
@@ -159,7 +154,7 @@ fn hot_when_new_post_outpaces_usual_and_watch_ends() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((sched.as_str(), prio), ("every 10m", 15));
+    assert_eq!((sched.as_str(), prio), ("every 2h", 20));
     // After the window, the watch ends and the account cools down.
     s.conn()
         .execute("UPDATE content SET watch_until=1 WHERE id=?1", [&c])
@@ -175,6 +170,33 @@ fn hot_when_new_post_outpaces_usual_and_watch_ends() {
         .query_row("SELECT schedule FROM job WHERE id='jr'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(sched, "every 2h");
+}
+
+#[test]
+fn cancel_restores_review_with_edits_and_keeps_started_runs_intact() {
+    let (s, f) = store();
+    let (id, d) = draft(&s, "a1", &f);
+    let first = confirm(&s, &d, Some("改好的标题"), Some("改好的正文"), None).unwrap();
+    let later = now_ms() + 3_600_000;
+    crate::tasks::delay_run(&s, &first.run_id, later).unwrap();
+    assert_eq!(get(&s, &id).unwrap().planned_at, Some(later));
+    crate::tasks::cancel_run(&s, &first.run_id).unwrap();
+    assert!(cancel(&s, &id).is_err());
+    let pending = crate::view::drafts(&s).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].context["title"], "改好的标题");
+    assert_eq!(pending[0].text, "改好的正文");
+    assert!(confirm(&s, &d, None, None, None).is_err());
+    let second = confirm(&s, &pending[0].id, None, None, None).unwrap();
+    s.conn()
+        .execute(
+            "UPDATE run SET status='running' WHERE id=?1",
+            [&second.run_id],
+        )
+        .unwrap();
+    assert!(cancel(&s, &id).is_err());
+    assert_eq!(get(&s, &id).unwrap().status, "scheduled");
+    assert!(crate::view::drafts(&s).unwrap().is_empty());
 }
 
 #[test]

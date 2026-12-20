@@ -118,7 +118,7 @@ export function MemorySheet({ onClose, toast, start = "user" }: { onClose: () =>
     device: "还没有。Loop 每次在手机上办完事，会把用得上的 App 用法记在这里（某个功能在哪个页面、哪个按钮才算保存、会冒出什么弹窗），下次直接照着走。用了几次都没办成的会自动停用。",
   };
   return (
-    <Sheet icon="◎" title="Loop 记得的" sub="关于你的偏好和事实、它自己的经验。账号的记忆在「账号 → 人设与记忆」。" width={760} onClose={onClose}>
+    <Sheet icon="account" title="Loop 记得的" sub="关于你的偏好和事实、它自己的经验。账号的记忆在账号的人设与记忆中。" width={760} onClose={onClose}>
       <div className="tabs" style={{ margin: "0 0 12px" }}>
         {TABS.map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}
       </div>

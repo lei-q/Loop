@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Footprint, loop } from "../api";
 import { Sheet } from "./Sheet";
+import { Icon } from "./icons";
 
 /**
  * A name you can click to change (手机名称 / 账号名). Enter or leaving the field saves, Esc
@@ -22,7 +23,7 @@ export function Rename({ value, save, className, title = "改名" }: { value: st
   if (!edit) {
     return (
       <span className={`rn ${className ?? ""}`} title={title} onClick={(e) => { e.stopPropagation(); setEdit(true); }}>
-        {value}<span className="rn-ic" aria-hidden>✎</span>
+        {value}<span className="rn-ic" aria-hidden><Icon name="edit" size={13}/></span>
       </span>
     );
   }

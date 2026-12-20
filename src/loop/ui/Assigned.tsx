@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Assigned, hhmm, JobTask, loop, RunTask, schedText, SkillCard, SkillParam, skillTitle, TRUST } from "../api";
 import type { Ctx } from "../LoopApp";
+import { workStatus } from "../operations";
 import { Sheet } from "./Sheet";
+import { Icon } from "./icons";
 import { Dropdown } from "./Dropdown";
+import { AccountLink } from "./AccountLink";
 
 const day = (t: number) => {
   const d = new Date(t), now = new Date();
@@ -14,7 +17,6 @@ const day = (t: number) => {
   if (d.toDateString() === yst.toDateString()) return `昨天 ${tm}`;
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${tm}`;
 };
-const STATUS: Record<string, string> = { running: "正在做", waiting: "等你", queued: "排队中", yielded: "让路，稍后继续" };
 const local = (t: number) => { const d = new Date(t - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 const trustable = (id: string) => /reply_comments|publish|warmup/.test(id);
 
@@ -38,7 +40,7 @@ function WhenPicker({ label, onPick, now = false }: { label: string; onPick: (at
   const pick = (at: number) => { setOpen(false); onPick(at); };
   return (
     <span className="whenp" ref={box}>
-      <button className="btn sm gh" onClick={() => setOpen(!open)}>{label} ▾</button>
+      <button className="btn sm gh" onClick={() => setOpen(!open)}>{label} <Icon name={open ? "chevronUp" : "chevronDown"} size={14} /></button>
       {open && (
         <div className="whenp-pop">
           {opts.map(([l, f]) => <button key={l} className="whenp-it" onClick={() => pick(f())}>{l}</button>)}
@@ -157,7 +159,7 @@ function MySkills({ ctx, skills, given, accountId, phoneId, onChange }: { ctx: C
             </div>
             <div className="jb-a">
               <button className="btn sm" disabled={!where} onClick={() => (k.params.length ? setRunning(k) : start(k, {}).catch((e) => ctx.toast(String(e), true)))}>{where ? "现在跑一次" : "先选一部手机"}</button>
-              {accountId && !given.includes(k.id) && <button className="btn sm gh" onClick={async () => { try { await loop.assign(accountId, k.id, "manual", null, {}, false); ctx.toast(`已交给这个号：「${k.title}」，节奏在「交代的日常」里改`); onChange(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>交给这个号定时做</button>}
+              {accountId && !given.includes(k.id) && <button className="btn sm gh" onClick={async () => { try { await loop.assign(accountId, k.id, "manual", null, {}, false); ctx.toast(`已交给这个号：「${k.title}」，节奏在「周期任务」里改`); onChange(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>交给这个号定时做</button>}
               <button className="btn sm gh danger" onClick={() => setDeleting(k)}>删除</button>
             </div>
           </div>
@@ -210,12 +212,12 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
   const scopeShowsWho = !accountId;
   const runRow = (r: RunTask) => {
     const when = r.status === "running" ? `${r.startedAt ? hhmm(r.startedAt) : ""} 开始` : r.plannedAt ? day(r.plannedAt) : "";
-    const st = r.held ? "已暂停" : STATUS[r.status] ?? r.status;
+    const st = workStatus({...r,blocked:null});
     return (
       <div key={r.id} className={`tk ${r.status} ${r.held ? "held" : ""} ${r.blocked ? "blk" : ""}`}>
         <span className="tk-t mono">{when}</span>
         <div className="tk-m">
-          <div><b>{skillTitle(r.skillId)}</b>{scopeShowsWho && r.handle ? <span className="dim"> · {r.handle}</span> : null}{r.manual && <span className="tag" style={{ marginLeft: 6 }}>手动</span>}{!r.jobId && !r.manual && <span className="tag" style={{ marginLeft: 6 }}>排了一次</span>}</div>
+          <div><b>{skillTitle(r.skillId)}</b>{scopeShowsWho && r.handle ? <span className="dim"> · <AccountLink ctx={ctx} id={r.accountId} label={r.handle}/></span> : null}{r.manual && <span className="tag" style={{ marginLeft: 6 }}>手动</span>}{!r.jobId && !r.manual && <span className="tag" style={{ marginLeft: 6 }}>排了一次</span>}</div>
           {r.blocked && <div className="tk-why">{r.blocked}</div>}
         </div>
         <span className={`st ${r.status === "running" ? "ok" : r.held || r.blocked ? "need" : "new"}`}>{st}</span>
@@ -239,14 +241,14 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
     return (
       <div key={j.id} className={`jb ${j.enabled ? "" : "off"}`}>
         <div className="jb-h">
-          <b>{skillTitle(j.skillId)}</b>{scopeShowsWho && <span className="dim"> · {j.handle}</span>}
-          <button className="jb-s" title="改节奏" onClick={() => setEditing(j)}>{schedText(j.schedule)} ✎</button>
+          <b>{skillTitle(j.skillId)}</b>{scopeShowsWho && <span className="dim"> · <AccountLink ctx={ctx} id={j.accountId} label={j.handle}/></span>}
+          <button className="jb-s" title="改节奏" onClick={() => setEditing(j)}>{schedText(j.schedule)} <Icon name="edit" size={13}/></button>
           {!j.enabled && <span className="st need">已暂停</span>}
           <span style={{ flex: 1 }} />
           <span className="dim" style={{ fontSize: 11.5 }}>30 天 {j.runs30d} 次{rate != null ? ` · 成功 ${rate}%` : ""}{j.enabled && j.nextAt ? ` · 下次 ${day(j.nextAt)}` : ""}</span>
         </div>
         <div className="jb-a">
-          <button className="btn sm" onClick={() => act(() => loop.runJob(j.id), `${skillTitle(j.skillId)} 马上开始 · 手机正忙时排在下一个`)}>现在跑一次</button>
+          <button className="btn sm" onClick={() => act(() => loop.runJob(j.id), `${skillTitle(j.skillId)} 已排队`)}>现在跑一次</button>
           {j.enabled
             ? <button className="btn sm gh" onClick={() => act(() => loop.setJobEnabled(j.id, false), "已暂停这件日常 · 排着的也一起撤了")}>暂停</button>
             : <button className="btn sm gh" onClick={() => act(() => loop.setJobEnabled(j.id, true), "已恢复")}>恢复</button>}
@@ -267,8 +269,8 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
     <div className="asg">
       {a.paused.map((p) => (
         <div key={p.id} className="asg-paused">
-          <span>⏸</span>
-          <div style={{ flex: 1 }}><b>{p.handle} 已暂停</b><div className="dim">{p.note || "连续失败，Loop 暂停了这个号"} · 它的事都在等着，不会自动做</div></div>
+          <span><Icon name="clock" size={16}/></span>
+          <div style={{ flex: 1 }}><b><AccountLink ctx={ctx} id={p.id} label={p.handle}/> 已暂停</b><div className="dim">{p.note || "连续失败，Loop 暂停了这个号"} · 它的事都在等着，不会自动做</div></div>
           <button className="btn sm pri" onClick={() => act(() => loop.resumeAccount(p.id), `${p.handle} 已恢复 · 排着的事会接着做`)}>恢复这个号</button>
         </div>
       ))}
@@ -292,7 +294,7 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
       <MySkills ctx={ctx} skills={skills} given={a.jobs.map((j) => j.skillId)} accountId={accountId} phoneId={phoneId} onChange={() => { load(); reloadSkills(); }} />
 
       <div className="asg-s">
-        <div className="asg-h"><b>交代的日常</b><span className="dim">按节奏自动做</span><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={() => ctx.newTask()}>＋ 交代一件事</button></div>
+        <div className="asg-h"><b>周期任务</b><span className="dim">按节奏自动做</span><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={() => ctx.openChat({key:"work:"+(accountId||phoneId),accountId,title:"安排工作",evidence:ctx.today?.accounts.find(x=>x.id===accountId)?.handle ?? ctx.phones.find(x=>x.id===phoneId)?.name ?? ""})}>讨论工作安排</button></div>
         {a.jobs.map(jobRow)}
         {a.jobs.length === 0 && <div className="dim asg-e">还没有交代日常</div>}
       </div>

@@ -7,20 +7,23 @@ import { Plugins } from "./settings/Plugins";
 import { Hooks } from "./settings/Hooks";
 import { Env } from "./settings/Env";
 import { Mobile } from "./settings/Mobile";
-import { Update } from "./settings/Update";
+import { About } from "./settings/About";
 import { Boundaries } from "./settings/Boundaries";
+import { Icon, type IconName } from "../ui/icons";
+import { SectionHead, Toggle } from "../ui/kit";
 
 /** The sections of 设置, in order. New kinds of things (MCP, 插件, Hook) get their own entry here. */
 const TABS = [
-  { id: "general", label: "模型", icon: "◧" },
-  { id: "skills", label: "技能", icon: "✦" },
-  { id: "mcp", label: "MCP", icon: "◈" },
-  { id: "plugins", label: "插件", icon: "⬡" },
-  { id: "hooks", label: "Hook", icon: "⚑" },
-  { id: "mobile", label: "手机 App", icon: "▤" },
-  { id: "env", label: "环境与云机", icon: "▣" },
-  { id: "bounds", label: "边界", icon: "⊘" },
-  { id: "update", label: "更新", icon: "↻" },
+  { id: "home", label: "常用设置", icon: "home" },
+  { id: "general", label: "自定义模型", icon: "model" },
+  { id: "skills", label: "技能", icon: "skills" },
+  { id: "mcp", label: "MCP", icon: "mcp" },
+  { id: "plugins", label: "插件", icon: "plugin" },
+  { id: "hooks", label: "Hook", icon: "hook" },
+  { id: "mobile", label: "手机 App", icon: "mobile" },
+  { id: "env", label: "设备与云机", icon: "devices" },
+  { id: "bounds", label: "自动执行与授权", icon: "shield" },
+  { id: "about", label: "关于", icon: "info" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 const KEY = "loop-set-tab";
@@ -32,20 +35,46 @@ const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t);
  * its next call. `tab` opens a section directly (e.g. 技能 from the chat's「/」menu).
  */
 export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
-  const [cur, setCur] = useState<TabId>(() => (valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "general"));
+  const [cur, setCur] = useState<TabId>(() => (valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "home"));
   useEffect(() => { if (valid(tab)) setCur(tab); }, [tab]);
   const pick = (t: TabId) => { setCur(t); localStorage.setItem(KEY, t); };
+  const advanced = ["general","skills","mcp","plugins","hooks"];
+  const entry = (t: typeof TABS[number]) => (
+    <button key={t.id} className={cur === t.id ? "on" : ""} aria-current={cur === t.id ? "page" : undefined} onClick={() => pick(t.id)}>
+      <span className="set-ni" aria-hidden><Icon name={t.icon as IconName} size={17} /></span>{t.label}
+    </button>
+  );
   return (
     <div className="set">
       <nav className="set-nav" aria-label="设置分类">
         <h1 className="h1">设置</h1>
-        {TABS.map((t) => (
-          <button key={t.id} className={cur === t.id ? "on" : ""} aria-current={cur === t.id ? "page" : undefined} onClick={() => pick(t.id)}>
-            <span className="set-ni" aria-hidden>{t.icon}</span>{t.label}
-          </button>
-        ))}
+        {TABS.filter(t=>!advanced.includes(t.id)).map(entry)}
+        <details key={String(advanced.includes(cur))} open={advanced.includes(cur)} className="set-more">
+          <summary>高级设置</summary>
+          {TABS.filter(t=>advanced.includes(t.id)).map(entry)}
+        </details>
       </nav>
       <div className="set-main">
+        {cur === "home" && <>
+          <SectionHead title="常用设置" />
+          <section className="card set-card" aria-labelledby="appearance-title">
+            <h3 className="h4" id="appearance-title">界面</h3>
+            <div className="set-preference">
+              <span>主题</span>
+              <div className="seg" role="group" aria-label="主题">
+                {(["light", "dark"] as const).map((theme) => (
+                  <button key={theme} className={ctx.theme === theme ? "on" : ""} aria-pressed={ctx.theme === theme} onClick={() => ctx.setTheme(theme)}>
+                    {theme === "light" ? "浅色" : "深色"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="set-preference">
+              <div>图标侧边栏<small>收窄左侧导航，只保留图标和待办数量</small></div>
+              <Toggle label="图标侧边栏" on={ctx.railCompact} onChange={ctx.setRailCompact} />
+            </div>
+          </section>
+        </>}
         {cur === "general" && <General ctx={ctx} />}
         {cur === "skills" && <Skills ctx={ctx} />}
         {cur === "mcp" && <Mcp ctx={ctx} />}
@@ -54,7 +83,7 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
         {cur === "mobile" && <Mobile ctx={ctx} />}
         {cur === "env" && <Env ctx={ctx} />}
         {cur === "bounds" && <Boundaries ctx={ctx} />}
-        {cur === "update" && <Update ctx={ctx} />}
+        {cur === "about" && <About ctx={ctx} />}
       </div>
     </div>
   );

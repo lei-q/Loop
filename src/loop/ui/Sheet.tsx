@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { Icon, IconGlyph } from "./icons";
 
 /** Centered sheet (UI_SPEC §5): header with icon, scrolling body, footer with actions. Esc closes. */
 export function Sheet({ icon, title, sub, width = 820, onClose, foot, children }: {
@@ -13,9 +14,9 @@ export function Sheet({ icon, title, sub, width = 820, onClose, foot, children }
     <div className="sheet2" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="sbox" style={{ width }}>
         <div className="shd">
-          <span className="sic">{icon}</span>
+          <span className="sic">{typeof icon === "string" ? <IconGlyph value={icon} size={19} /> : icon}</span>
           <div><h2>{title}</h2>{sub && <div className="sub">{sub}</div>}</div>
-          <button className="btn gh sm x" onClick={onClose}>✕</button>
+          <button className="btn gh sm x" onClick={onClose} aria-label="关闭"><Icon name="close" size={17} /></button>
         </div>
         <div className="sbd">{children}</div>
         {foot && <div className="sft">{foot}</div>}

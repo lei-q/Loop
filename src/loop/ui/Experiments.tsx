@@ -1,0 +1,127 @@
+import {useState} from "react";
+import {loop, type AccountDetail} from "../api";
+import {readings,record,verdicts,type Evolution,type Decision} from "../evolution";
+import {when,postDiscussion} from "../operations";
+import type {Ctx} from "../LoopApp";
+import {useHistory} from "./Portrait";
+
+const day=86400000;
+type ActionMark={id:string;at:number;label:string;open:()=>void};
+function Growth({data,select,activity}:{data:Evolution;select:(d:Decision)=>void;activity:ActionMark[]}){
+  const points=data.snapshots.filter(p=>p.followers!=null);
+  if(!points.length)return <p className="dim">首次采集粉丝数后，增长曲线会显示在这里。</p>;
+  const values=points.map(p=>p.followers!);
+  const min=Math.min(...values),max=Math.max(...values);
+  const marks=data.events.filter(e=>e.at>=points[0].at-day);
+  const actions=activity.filter(x=>x.at>=points[0].at-day);
+  const times=[...marks,...actions].map(e=>e.at);
+  const start=Math.min(points[0].at,...times);
+  const end=Math.max(start+1,points[points.length-1].at,...times);
+  const x=(at:number)=>55+(at-start)*630/(end-start);
+  const y=(v:number)=>110-88*(v-min)/Math.max(max-min,1);
+  return <>
+    <svg viewBox="0 0 710 152" className="lab-graph" aria-label="粉丝数和决策时间线">
+      {[min,...(max>min?[max]:[])].map(v=><g key={v}><path d={"M55 "+y(v)+"h630"} stroke="var(--line2)"/>
+        <text x="48" y={y(v)+4} textAnchor="end" fontSize="11" fill="var(--fg2)">{v.toLocaleString()}</text></g>)}
+      <polyline points={points.map(p=>x(p.at)+","+y(p.followers!)).join(" ")} stroke="var(--mint)" fill="none" strokeWidth="2"/>
+      {points.map(p=><circle key={p.at} r="2.5" cx={x(p.at)} cy={y(p.followers!)} fill="var(--mint)"><title>{when(p.at)} · {p.followers} 粉丝</title></circle>)}
+      {actions.map((e,i)=><g key={e.id} role="button" tabIndex={0} aria-label={e.label} onClick={e.open} onKeyDown={k=>{if(k.key==="Enter")e.open()}}>
+        <title>{when(e.at)} · {e.label}</title>
+        <path d={"M"+x(e.at)+" 10V113"} stroke="var(--blue)" opacity=".35" strokeDasharray="2 4"/>
+        <rect x={x(e.at)-5} y={104-(i%3)*13} width="10" height="10" rx="2" fill="var(--blue)"/>
+      </g>)}
+      {marks.map((e,i)=><g key={e.id} role="button" tabIndex={0} aria-label={e.title+verdicts[e.verdict]} onClick={()=>select(e)} onKeyDown={k=>{if(k.key==="Enter")select(e)}}>
+        <title>{when(e.at)} · {e.title} · {verdicts[e.verdict]}</title>
+        <line x1={x(e.at)} x2={x(e.at)} y1="10" y2="115" stroke="var(--fg4)" strokeDasharray="3 5"/>
+        <circle cx={x(e.at)} cy={16+i%4*18} r="6" fill={e.verdict==="stop"?"var(--red)":e.verdict==="keep"?"var(--mint)":"var(--amber)"}/>
+      </g>)}
+      <text x="55" y="139" fontSize="12" fill="var(--fg3)">{when(start)}</text>
+      <text x="685" y="139" fontSize="12" textAnchor="end" fill="var(--fg3)">{when(end)}</text>
+    </svg>
+    {!!actions.length && <details><summary>■ 发布与复盘 · {actions.length} 次</summary>
+      {actions.slice().sort((a,b)=>b.at-a.at).map(e=><button className="plain op-line" key={e.id} onClick={e.open}>{when(e.at)} · {e.label} ↗</button>)}
+    </details>}
+    <small>粉丝数 · 最近 90 天，最多 360 次采集。虚线标出试验与决策时间，不能单凭前后变化判断原因。</small>
+  </>;
+}
+
+export function Experiments({ctx,d,title="",reload}:{ctx:Ctx;d:AccountDetail;title?:string;reload:()=>void}){
+  const a=d.account!;
+  const {data,error,refresh}=useHistory(a.id,d);
+  const [name,rename]=useState(title);
+  const [idea,write]=useState("");
+  const [note,annotate]=useState("");
+  const [chosen,choose]=useState("");
+  const [busy,wait]=useState(false);
+  const [creating,create]=useState(false);
+  if(error)return <p className="down">{error} <button className="btn sm" onClick={refresh}>重试</button></p>;
+  if(!data)return <p className="dim">正在读取采集记录…</p>;
+  const latest=Array.from(new Map(data.events.map(e=>[e.trial,e])).values()).reverse();
+  const active=latest.find(e=>e.trial===chosen)??latest.find(e=>e.title===title)??(!title?latest[0]:undefined);
+  const events=data.events.filter(e=>e.trial===active?.trial);
+  const subject=active?.title || title;
+  const rows=subject?readings(data.snapshots,subject):[];
+  const posts=d.snapshot?.posts??[];
+  const index=posts.findIndex(p=>p.title===subject);
+  const ratio=d.vsUsual[index]?.ratio;
+  const match=d.contents.filter(c=>c.title===subject);
+  const works=ctx.today?.cycle?.work.filter(w=>w.accountId===a.id && w.title===subject)??[];
+  const work=works.length===1?works[0]:undefined;
+  const why=work?.evidence || work?.brief || (match.length===1?match[0].brief:"");
+  const open=active && (active.verdict==="test"||active.verdict==="extend");
+  const saved=active && "【"+verdicts[active.verdict]+"】"+active.title+" · "+active.hypothesis+"。观察结果："+active.note;
+  const remembered=d.memories.some(m=>m.text===saved);
+  async function save(verdict:Decision["verdict"]){
+    wait(true);
+    try{
+      const id=await record(a.id,verdict==="test"?{title:name,hypothesis:idea,verdict}:{trial:active?.trial,previous:active?.id,note,verdict});
+      if(verdict==="test"){choose(id);write("");rename("");create(false)}
+      annotate("");refresh();ctx.toast("已记录，现有任务安排保持不变");
+    }catch(e){ctx.toast(String(e),true);refresh()}finally{wait(false)}
+  }
+  async function remember(){
+    if(!saved||!active)return;
+    wait(true);
+    try{await loop.addMemory(a.id,active.verdict==="keep"?"pattern":"lesson",saved);reload();ctx.refresh();ctx.toast("已写入本号记忆")}
+    catch(e){ctx.toast(String(e),true)}finally{wait(false)}
+  }
+  const pick=(e:Decision)=>{choose(e.trial);annotate("");create(false)};
+  return <section className="card lab" id="experiments">
+    <div className="op-heading"><h3>增长与试验</h3><span className="sp"/>
+      <button className="btn sm" onClick={()=>{rename(subject);create(!creating)}}>{creating?"收起":"＋ 记录试验"}</button>
+    </div>
+    {creating && <div className="insight">
+      <label>内容或改变的动作<input value={name} placeholder="例如，把早餐教程改成清单" onChange={e=>rename(e.target.value)}/></label>
+      <label>为什么尝试，准备比较什么<textarea value={idea} placeholder="只换首图，比较接下来两篇的收藏比" onChange={e=>write(e.target.value)}/></label>
+      <button className="btn sm pri" disabled={busy||!name.trim()||!idea.trim()} onClick={()=>save("test")}>记下假设</button>
+    </div>}
+    <Growth data={data} select={pick} activity={[
+      ...(ctx.today?.cycle?.work??[]).filter(w=>w.accountId===a.id && w.submittedAt && w.runId)
+        .map(w=>({id:"work-"+w.id,at:w.submittedAt!,label:(w.verification?"已核实公开":"已提交")+" · "+(w.title||w.topic),open:()=>ctx.trace(w.runId)})),
+      ...(ctx.today?.cycle?.reviews??[]).filter(r=>r.accountId===a.id && r.runId)
+        .map(r=>({id:"review-"+r.id,at:r.at,label:"复盘 · "+(r.action||r.strategy),open:()=>ctx.trace(r.runId)})),
+    ]}/>
+    <div className="op-actions">{latest.map(e=><button className={"btn sm "+(active?.trial===e.trial?"pri":"")} key={e.id} disabled={busy} onClick={()=>pick(e)}>{e.title} · {verdicts[e.verdict]}</button>)}</div>
+    {subject && <div className="lab-record">
+      <h3>{subject}</h3>
+      <p>为什么发 · {why||active?.hypothesis||"未记录原始意图，可补充后续试验假设。"}</p>
+      {index>=0 && <p>比平时 · {ratio==null?"样本不足":ratio+" 倍"} {work?.lesson}</p>}
+      {!!rows.length && <details open><summary>按标题匹配的历史读数 · {rows.length} 次</summary>
+        <table><thead><tr><th>实际采集时间</th><th>赞</th><th>藏</th><th>评</th></tr></thead>
+          <tbody>{rows.map(({at,post:p})=><tr key={at}><td>{when(at)}</td><td>{p.likes??"—"}</td><td>{p.saves??"—"}</td><td>{p.comments??"—"}</td></tr>)}</tbody></table>
+        <small>同一快照中重名的作品不计入。跨时间重名时请对照平台核实。</small>
+      </details>}
+      {work?.metrics.map((m,i)=><p key={i}>{when(m.at)} · {m.source} · 赞 {m.likes} · 藏 {m.saves} · 评 {m.comments}</p>)}
+      {events.map(e=><div className="lab-record" key={e.id}><small>{when(e.at)} · {verdicts[e.verdict]}</small>
+        <p>{e.verdict==="test"?e.hypothesis:""} {e.note}</p></div>)}
+      {open && <><label>记录对照结果与下一步<textarea value={note} placeholder="例如，两篇收藏比都提高了，下周继续使用相同结构" onChange={e=>annotate(e.target.value)}/></label>
+        <div className="op-actions">{(["extend","keep","stop"] as const).map(v=><button key={v} disabled={busy||!note.trim()} className="btn sm" onClick={()=>save(v)}>{verdicts[v]}</button>)}</div></>}
+      <div className="op-actions">
+        {active && !open && <button disabled={busy||remembered} className="btn sm pri" onClick={remember}>{remembered?"已写入本号记忆":active.verdict==="stop"?"记为教训":"记为可复用规律"}</button>}
+        <button className="btn sm" onClick={()=>ctx.openChat({key:"post:"+a.id+":trial:"+(active?.id||subject),title:subject+" · 下一轮",accountId:a.id,
+          evidence:[index>=0?postDiscussion(d,index).evidence:"",why,active?.hypothesis,active?.note,active&&verdicts[active.verdict]].filter(Boolean).join("\n"),
+          prompt:"结合已有记录，拟定下一轮内容计划，列明保留和调整的变量，先给我看。"})}>带着结果讨论下一轮</button>
+      </div>
+    </div>}
+  </section>
+}

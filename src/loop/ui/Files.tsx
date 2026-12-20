@@ -4,11 +4,12 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ago, loop, PhoneEntry, PhoneFile, Transfer } from "../api";
-import type { Ctx } from "../LoopApp";
+import type { Ctx, FilesOptions } from "../LoopApp";
 import { Sheet } from "./Sheet";
 import { MOD } from "./Clip";
+import { Icon } from "./icons";
 
-const ICON: Record<string, string> = { image: "🖼", video: "🎬", doc: "📄", folder: "📁" };
+const ICON: Record<string, "image" | "folder" | "file"> = { image: "image", video: "image", doc: "file", folder: "folder" };
 export const fsize = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 const kindOf = (name: string) => (/\.(jpe?g|png|webp|gif|heic|bmp)$/i.test(name) ? "image" : /\.(mp4|mov|3gp|mkv|webm|m4v)$/i.test(name) ? "video" : "doc");
 
@@ -68,7 +69,7 @@ export async function sendToPhone(ctx: Ctx, phoneId: string, files: string[]) {
   try {
     const ts = await loop.transferSend(phoneId, files);
     addTransfers(ts);
-    ctx.toast(`开始传到手机 · ${ts.length} 个文件 · 进度在标题栏「⇅」里`);
+    ctx.toast(`开始传到手机 · ${ts.length} 个文件 · 进度在标题栏的传输状态里`);
   } catch (e) {
     ctx.toast(String(e), true);
   }
@@ -89,7 +90,7 @@ export function TransferChip({ ctx }: { ctx: Ctx }) {
   const { pct } = totals(going);
   return (
     <button className="tbb" title="正在互传的文件" onClick={() => ctx.files(going[0].phoneId)}>
-      ⇅ {going.length} 个文件 {pct}%<span className="tb-prog"><i style={{ width: `${pct}%` }} /></span>
+      <Icon name="upload" size={15} />{going.length} 个文件 {pct}%<span className="tb-prog"><i style={{ width: `${pct}%` }} /></span>
     </button>
   );
 }
@@ -98,10 +99,10 @@ function Row({ t, onReveal }: { t: Transfer; onReveal: (t: Transfer) => void }) 
   const pct = t.size ? Math.min(100, Math.round(((t.status === "done" ? t.size : t.done) / t.size) * 100)) : t.status === "done" ? 100 : 0;
   const rate = bps(t.id);
   const left = rate > 0 ? Math.max(0, (t.size - t.done) / rate) : null;
-  const dir = t.direction === "up" ? `→ ${t.phoneName || "手机"}` : `← ${t.phoneName || "手机"}`;
+  const dir = t.direction === "up" ? `发送到 ${t.phoneName || "手机"}` : `来自 ${t.phoneName || "手机"}`;
   return (
     <div className={`xf ${t.status}`}>
-      <span className="xf-ic">{ICON[t.folder ? "folder" : kindOf(t.name)]}</span>
+      <span className="xf-ic"><Icon name={ICON[t.folder ? "folder" : kindOf(t.name)]} size={19} /></span>
       <div className="xf-main">
         <div className="xf-top">
           <span className="xf-nm" title={t.direction === "up" ? t.remotePath : t.localPath}>{t.name}</span>
@@ -117,7 +118,7 @@ function Row({ t, onReveal }: { t: Transfer; onReveal: (t: Transfer) => void }) 
           </>
         ) : (
           <div className="xf-meta dim">
-            {t.status === "done" ? <span className="up">✓ 完成</span> : t.status === "cancelled" ? "已取消" : <span className="down">✕ 失败：{t.error || "未知原因"}</span>}
+            {t.status === "done" ? <span className="up"><Icon name="check" size={14}/> 完成</span> : t.status === "cancelled" ? "已取消" : <span className="down"><Icon name="close" size={14}/> 失败：{t.error || "未知原因"}</span>}
             {" · "}{t.folder ? `文件夹 · ${t.files} 个文件 · ` : ""}{fsize(t.size)} · {ago(t.endedAt ?? t.createdAt)}
           </div>
         )}
@@ -137,11 +138,13 @@ const crumbs = (path: string) => {
 };
 
 /** 手机 → 电脑: browse the phone's folders (or its recent files), pick files and folders. */
-function PhoneBrowser({ ctx, phoneId, sel, setSel }: { ctx: Ctx; phoneId: string; sel: Map<string, PhoneEntry>; setSel: (m: Map<string, PhoneEntry>) => void }) {
+function PhoneBrowser({ ctx, phoneId, sel, setSel, gallery = false }: { ctx: Ctx; phoneId: string; sel: Map<string, PhoneEntry>; setSel: (m: Map<string, PhoneEntry>) => void; gallery?: boolean }) {
   const [path, setPath] = useState("recent");
   const [list, setList] = useState<PhoneEntry[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
+  const [view, setView] = useState<"gallery" | "files">(gallery ? "gallery" : "files");
+  const [previews, setPreviews] = useState<Record<string, string>>({});
   const p = ctx.phones.find((x) => x.id === phoneId);
   const load = (to = path) => {
     setList(null); setErr(null);
@@ -156,6 +159,12 @@ function PhoneBrowser({ ctx, phoneId, sel, setSel }: { ctx: Ctx; phoneId: string
   };
   const go = (to: string) => { setPath(to); load(to); };
   useEffect(() => { load(); }, [phoneId]);
+  useEffect(() => {
+    if (path !== "recent" || !p?.serial || !list) return;
+    const photos = list.filter((x) => x.kind === "image").slice(0, 24);
+    Promise.all(photos.map(async (x) => [x.path, await loop.phoneFilePreview(p.serial, x.path).catch(() => "")] as const))
+      .then((xs) => setPreviews((old) => ({ ...old, ...Object.fromEntries(xs.filter(([, src]) => src)) })));
+  }, [list, path, p?.serial]);
   const shown = (list ?? []).filter((x) => hidden || !x.name.startsWith("."));
   const toggle = (x: PhoneEntry) => { const m = new Map(sel); m.has(x.path) ? m.delete(x.path) : m.set(x.path, x); setSel(m); };
   const allOn = shown.length > 0 && shown.every((x) => sel.has(x.path));
@@ -163,6 +172,8 @@ function PhoneBrowser({ ctx, phoneId, sel, setSel }: { ctx: Ctx; phoneId: string
   return (
     <div className="step">
       <div className="pb-places">
+        {gallery && <button className={`chip ${view === "gallery" ? "on" : ""}`} onClick={() => { setView("gallery"); if (path !== "recent") go("recent"); }}>相册</button>}
+        {gallery && <button className={`chip ${view === "files" ? "on" : ""}`} onClick={() => setView("files")}>文件</button>}
         {PLACES.map(([l, to]) => <button key={to} className={`chip ${path === to || (to !== "recent" && to !== "/sdcard" && path.startsWith(to)) ? "on" : ""}`} onClick={() => go(to)}>{l}</button>)}
         <span style={{ flex: 1 }} />
         <label className="pb-hid"><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} />显示隐藏文件</label>
@@ -172,33 +183,55 @@ function PhoneBrowser({ ctx, phoneId, sel, setSel }: { ctx: Ctx; phoneId: string
         {path === "recent" ? <span className="dim">最近 30 天的照片、截图和下载</span> : crumbs(path).map(([l, to], i, a) => (
           <span key={to} className="pb-cr">
             {i < a.length - 1 ? <button className="lnk" onClick={() => go(to)}>{l}</button> : <b>{l}</b>}
-            {i < a.length - 1 && <span className="dim">›</span>}
+            {i < a.length - 1 && <span className="dim"><Icon name="chevronDown" size={13} /></span>}
           </span>
         ))}
         <span style={{ flex: 1 }} />
-        {path !== "recent" && path !== "/sdcard" && <button className="btn sm gh" onClick={() => go(path.replace(/\/[^/]+$/, ""))}>↑ 上一级</button>}
+        {path !== "recent" && path !== "/sdcard" && <button className="btn sm gh" onClick={() => go(path.replace(/\/[^/]+$/, ""))}>上一级</button>}
         {shown.length > 0 && <button className="btn sm gh" onClick={toggleAll}>{allOn ? "取消全选" : "全选"}</button>}
       </div>
-      <div className="flist pb-list">
+      {view === "gallery" && path === "recent" ? <div className="phone-gallery">
+        <div className="phone-gallery-head"><span>最近相册素材</span><small>最近 30 天 · 点选后直接加入当前对话</small></div>
+        {list === null && <div className="dim pb-e">读取中…</div>}
+        {list && galleryItems(list, hidden).length === 0 && <div className="dim pb-e">最近没有照片或视频</div>}
+        <div className="phone-gallery-grid">
+          {galleryItems(list ?? [], hidden).map((x) => {
+            const on = sel.has(x.path);
+            return <button key={x.path} className={`phone-photo ${on ? "on" : ""}`} onClick={() => toggleEntry(x)} title={on ? "取消选择" : "选择素材"}>
+              <span className="phone-photo-preview">{previews[x.path] ? <img src={previews[x.path]} alt="" /> : <Icon name="image" size={22} />}</span>
+              <span className="phone-photo-name">{x.name}</span>
+              {on && <b className="phone-photo-check"><Icon name="check" size={14}/></b>}
+            </button>;
+          })}
+        </div>
+      </div> : <div className="flist pb-list">
         {list === null && <div className="dim pb-e">读取中…</div>}
         {err && <div className="down pb-e">{err}</div>}
         {list && !err && shown.length === 0 && <div className="dim pb-e">{path === "recent" ? "手机上最近没有新文件" : "这个文件夹是空的"}</div>}
         {shown.map((x) => {
           const on = sel.has(x.path);
           return (
-            <div key={x.path} className={`fi ${on ? "on" : ""} ${x.dir ? "dir" : ""}`} onClick={() => (x.dir ? go(x.path) : toggle(x))} title={x.dir ? "打开文件夹" : "选中 / 取消"}>
-              <span className="ck" onClick={(e) => { e.stopPropagation(); toggle(x); }} title={x.dir ? "选中整个文件夹" : ""}>{on ? "✓" : ""}</span>
-              <span>{ICON[x.kind]}</span>
+            <div key={x.path} className={`fi ${on ? "on" : ""} ${x.dir ? "dir" : ""}`} onClick={() => (x.dir ? go(x.path) : toggleEntry(x))} title={x.dir ? "打开文件夹" : "选中 / 取消"}>
+              <span className="ck" onClick={(e) => { e.stopPropagation(); toggle(x); }} title={x.dir ? "选中整个文件夹" : ""}>{on ? <Icon name="check" size={13}/> : null}</span>
+              <span><Icon name={ICON[x.kind]} size={18} /></span>
               <span className="nm">{x.name}{path === "recent" && <small>{x.path.replace("/sdcard/", "").replace(/\/[^/]+$/, "")}</small>}</span>
               <span className="dim mono" style={{ fontSize: 11 }}>{x.dir ? "文件夹" : fsize(x.size)}</span>
               <span className="dim" style={{ fontSize: 11 }}>{ago(x.modified * 1000)}</span>
-              {x.dir ? <span className="dim pb-go">›</span> : <span />}
+              {x.dir ? <span className="dim pb-go"><Icon name="chevronDown" size={14} /></span> : <span />}
             </div>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
+
+  function toggleEntry(x: PhoneEntry) {
+    const m = new Map(sel); m.has(x.path) ? m.delete(x.path) : m.set(x.path, x); setSel(m);
+  }
+}
+
+function galleryItems(list: PhoneEntry[], hidden: boolean) {
+  return list.filter((x) => !x.dir && (x.kind === "image" || x.kind === "video") && (hidden || !x.name.startsWith(".")));
 }
 
 /**
@@ -206,15 +239,32 @@ function PhoneBrowser({ ctx, phoneId, sel, setSel }: { ctx: Ctx; phoneId: string
  * phone's folders to copy files and folders over; what is going (progress, speed, cancel) and
  * this phone's 互传记录.
  */
-export function FilesSheet({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onClose: () => void }) {
+export function FilesSheet({ ctx, phoneId, options, onClose }: { ctx: Ctx; phoneId: string; options?: FilesOptions; onClose: () => void }) {
   const p = ctx.phones.find((x) => x.id === phoneId);
-  const [tab, setTab] = useState<"send" | "pull" | "log">("send");
+  const importing = options?.mode === "import" && !!options.onImported;
+  const [tab, setTab] = useState<"send" | "pull" | "log">(importing ? "pull" : "send");
   const [sel, setSel] = useState<Map<string, PhoneEntry>>(new Map());
   const [drop, setDrop] = useState(false);
+  const [importBatch, setImportBatch] = useState<string | null>(null);
   const all = useTransfers();
   const mine = useMemo(() => all.filter((t) => t.phoneId === phoneId), [all, phoneId]);
   const going = mine.filter(active);
   const done = mine.filter((t) => !active(t));
+  const imported = useRef(options?.onImported);
+  imported.current = options?.onImported;
+  useEffect(() => {
+    if (!importBatch || !imported.current) return;
+    const rows = mine.filter((t) => t.batch === importBatch);
+    if (!rows.length || rows.some(active)) return;
+    setImportBatch(null);
+    const paths = rows.filter((t) => t.status === "done" && t.localPath).map((t) => t.localPath);
+    if (paths.length) {
+      imported.current(paths);
+      ctx.toast(`已添加到当前对话 · ${paths.length} 个文件`);
+    } else {
+      ctx.toast("手机文件没有成功导入", true);
+    }
+  }, [all, importBatch, mine, ctx]);
   // Files dropped anywhere on the window while this sheet is open go to the phone.
   const pRef = useRef(p);
   pRef.current = p;
@@ -245,7 +295,12 @@ export function FilesSheet({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: strin
       const ts = await loop.transferPull(p.id, xs.map((x) => ({ path: x.path, size: x.size, dir: x.dir })));
       addTransfers(ts);
       setSel(new Map());
-      ctx.toast(`开始复制到电脑 · ${ts.length} 项 · 放在「下载/Loop」`);
+      if (importing && ts[0]) {
+        setImportBatch(ts[0].batch);
+        ctx.toast(`正在导入当前对话 · ${ts.length} 项`);
+      } else {
+        ctx.toast(`开始复制到电脑 · ${ts.length} 项 · 放在「下载/Loop」`);
+      }
     } catch (e) {
       ctx.toast(String(e), true);
     }
@@ -254,19 +309,19 @@ export function FilesSheet({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: strin
   const g = totals(going);
   const nDirs = picked.filter((x) => x.dir).length;
   return (
-    <Sheet icon="⇅" title={`和 ${p.name} 互传文件`} sub={`图片、视频、文档、整个文件夹都可以 · 文字用 ${MOD}C / ${MOD}V`} width={780} onClose={onClose}
+    <Sheet icon={importing ? "＋" : "⇅"} title={importing ? `从 ${p.name} 添加到当前对话` : `和 ${p.name} 互传文件`} sub={importing ? "选中的文件会直接挂到这条消息，不需要再去下载目录查找" : `图片、视频、文档、整个文件夹都可以 · 文字用 ${MOD}C / ${MOD}V`} width={780} onClose={onClose}
       foot={<>
-        <span className="nt">传到手机的在手机「下载/Loop」；传到电脑的在「下载/Loop」</span><span className="sp" />
+        <span className="nt">{importing ? (importBatch ? "导入完成后会自动出现在对话输入区" : "手机文件会先复制到电脑，再自动加入当前消息") : "传到手机的在手机「下载/Loop」；传到电脑的在「下载/Loop」"}</span><span className="sp" />
         {tab === "pull" && sel.size > 0 && <>
           <button className="btn gh" onClick={() => setSel(new Map())}>清除选择</button>
-          <button className="btn pri" onClick={pull}>复制 {picked.length} 项到电脑{nDirs ? `（含 ${nDirs} 个文件夹）` : ""}</button>
+          <button className="btn pri" onClick={pull}>{importing ? "添加" : "复制"} {picked.length} 项{importing ? "到当前对话" : "到电脑"}{nDirs ? `（含 ${nDirs} 个文件夹）` : ""}</button>
         </>}
         <button className="btn gh" onClick={onClose}>关闭</button>
       </>}
     >
       <div className="seg" style={{ marginBottom: 14 }}>
-        <button className={tab === "send" ? "on" : ""} onClick={() => setTab("send")}>电脑 → 手机</button>
-        <button className={tab === "pull" ? "on" : ""} onClick={() => setTab("pull")}>手机 → 电脑</button>
+        {!importing && <button className={tab === "send" ? "on" : ""} onClick={() => setTab("send")}>电脑到手机</button>}
+        <button className={tab === "pull" ? "on" : ""} onClick={() => setTab("pull")}>{importing ? "手机素材" : "手机到电脑"}</button>
         <button className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>互传记录{done.length ? ` · ${done.length}` : ""}</button>
       </div>
 
@@ -286,7 +341,7 @@ export function FilesSheet({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: strin
         </div>
       )}
 
-      {tab === "pull" && <PhoneBrowser ctx={ctx} phoneId={p.id} sel={sel} setSel={setSel} />}
+      {tab === "pull" && <PhoneBrowser ctx={ctx} phoneId={p.id} sel={sel} setSel={setSel} gallery={importing} />}
 
       {tab === "log" && (
         <div className="step">

@@ -6,10 +6,25 @@
   --orange: #FF5A1F; --red: #F0605D; --amber: #F2C14E; --mint: #7FE0B5; --blue: #8FB3FF; --violet: #C3A6FF;
   --sans: Inter, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --text-xs: 11px; --text-sm: 12px; --text-body: 13.5px; --text-lg: 16px; --text-xl: 20px; --text-display: 26px;
+  --page-title-size: 24px; --section-title-size: 20px; --card-title-size: 15px;
+  --page-title-weight: 600; --section-title-weight: 600; --card-title-weight: 600;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-7: 32px;
+  --icon-xs: 14px; --icon-sm: 17px; --icon-md: 20px; --icon-lg: 24px;
+  --card-radius: 13px; --card-pad: 14px; --layout-gap: 12px;
+  --radius-control: 9px; --radius-control-sm: 7px; --radius-label: 6px; --radius-pill: 999px;
+  --gradient-value: linear-gradient(135deg, color-mix(in srgb, var(--blue) 20%, transparent), color-mix(in srgb, var(--panel) 84%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
+  --gradient-positive: linear-gradient(135deg, color-mix(in srgb, var(--mint) 18%, transparent), color-mix(in srgb, var(--panel) 84%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
+  --gradient-warning: linear-gradient(135deg, color-mix(in srgb, var(--orange) 21%, transparent), color-mix(in srgb, var(--panel) 84%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
+  --gradient-danger: linear-gradient(135deg, color-mix(in srgb, var(--red) 19%, transparent), color-mix(in srgb, var(--panel) 84%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
 }
 .loop.light {
   --bg: #F5F3EE; --panel: #FFFFFF; --panel2: #F0EDE7; --panel3: #E6E2D9;
   --line: rgba(23,22,15,.08); --line2: rgba(23,22,15,.15);
   --fg: #17160F; --fg2: rgba(23,22,15,.72); --fg3: rgba(23,22,15,.62); --fg4: rgba(23,22,15,.42);
   --mint: #15996A; --blue: #3B6BDB; --amber: #B98200;
+  --gradient-value: linear-gradient(135deg, color-mix(in srgb, var(--blue) 15%, transparent), color-mix(in srgb, var(--panel) 88%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
+  --gradient-positive: linear-gradient(135deg, color-mix(in srgb, var(--mint) 13%, transparent), color-mix(in srgb, var(--panel) 88%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
+  --gradient-warning: linear-gradient(135deg, color-mix(in srgb, var(--orange) 14%, transparent), color-mix(in srgb, var(--panel) 88%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
+  --gradient-danger: linear-gradient(135deg, color-mix(in srgb, var(--red) 13%, transparent), color-mix(in srgb, var(--panel) 88%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
 }

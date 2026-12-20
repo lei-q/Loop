@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { loop, onChanged, type MobileStatus, type PairOffer, type PairPending, type PairedDevice, type RelayConfig } from "../../api";
+import { loop, onChanged, dateTimeLabel, type MobileStatus, type PairOffer, type PairPending, type PairedDevice, type RelayConfig } from "../../api";
 import { SectionHead } from "../../ui/kit";
 import type { Ctx } from "../../LoopApp";
 
-const when = (t: number) => new Date(t).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const when = (t: number) => dateTimeLabel(t);
 
 /**
  * 手机 App: pair the Loop app on a phone with this computer. A QR code (one use, five minutes) holds
@@ -63,8 +63,8 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
       {st?.configured && (
         <div className="card set-card">
           <div className="row2" style={{ gap: 18, flexWrap: "wrap" }}>
-            <span className={st.online ? "up" : "dim"}>{st.online ? "● 已连上中继" : "○ 没连上中继，正在重试"}</span>
-            <span className={st.keepAwake.on ? "up" : "dim"}>{st.keepAwake.on ? "● 防睡眠已开启" : st.keepAwake.error ? `○ 防睡眠失败：${st.keepAwake.error}` : st.devices === 0 ? "○ 防睡眠没开（还没有配对的手机）" : "○ 防睡眠没开"}</span>
+            <span className={st.online ? "up status-mark" : "dim status-mark"}><span className={`pd ${st.online ? "ok" : "rest"}`} />{st.online ? "已连上中继" : "没连上中继，正在重试"}</span>
+            <span className={st.keepAwake.on ? "up status-mark" : "dim status-mark"}><span className={`pd ${st.keepAwake.on ? "ok" : "rest"}`} />{st.keepAwake.on ? "防睡眠已开启" : st.keepAwake.error ? `防睡眠失败：${st.keepAwake.error}` : st.devices === 0 ? "防睡眠没开（还没有配对的手机）" : "防睡眠没开"}</span>
           </div>
           <div className="src">有手机配对后，Loop 会阻止这台电脑自动睡眠，手机才连得上它；屏幕仍会照常熄灭。笔记本合上盖子还是会睡眠：要让手机一直连得上，请保持开盖（或接电源和外接显示器）。电脑掉线、而且很快有任务要跑时，中继会提醒你。</div>
         </div>

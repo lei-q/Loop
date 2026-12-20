@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { Icon, IconGlyph } from "./icons";
 
 /** A switch. Reads as one control with a label for screen readers; the click doesn't reach the card behind it. */
 export function Toggle({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
@@ -31,9 +32,9 @@ export function Drawer({ icon, title, sub, onClose, foot, children, width = 480 
     <div className="kdr-veil" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <aside className="kdr" style={{ width }} role="dialog" aria-label={title}>
         <header className="kdr-h">
-          {icon != null && <span className="kdr-ic">{icon}</span>}
+          {icon != null && <span className="kdr-ic">{typeof icon === "string" ? <IconGlyph value={icon} size={19} /> : icon}</span>}
           <div className="kdr-t"><h2>{title}</h2>{sub && <div className="sub">{sub}</div>}</div>
-          <button className="btn gh sm" onClick={onClose} aria-label="关闭">✕</button>
+          <button className="btn gh sm" onClick={onClose} aria-label="关闭"><Icon name="close" size={17} /></button>
         </header>
         <div className="kdr-b">{children}</div>
         {foot && <footer className="kdr-f">{foot}</footer>}

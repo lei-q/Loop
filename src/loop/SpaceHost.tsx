@@ -2,8 +2,9 @@ import React, { lazy, Suspense } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { SpaceManifest, SpaceProps } from "../../spaces/sdk";
 import type { Ctx } from "./LoopApp";
-import { loop, type AccountView } from "./api";
-import { platformName } from "./ui/Platform";
+import { loop, snapshots, type AccountView } from "./api";
+import { avatarSrc, platformSrc, platformName } from "./ui/Platform";
+import { cycle, phase } from "./cycle";
 import { select } from "./pages/chatStore";
 
 const entries = import.meta.glob<{ default: React.ComponentType<SpaceProps> }>("../../spaces/*/index.tsx");
@@ -34,6 +35,10 @@ const publish: Omit<NonNullable<SpaceProps["publish"]>, "openThread"> = {
     const files = await open({ multiple: true, filters: [{ name: "图片或视频", extensions: ["jpg", "jpeg", "png", "webp", "mp4", "mov"] }] });
     return files ?? [];
   },
+  preview:loop.localMediaPreview,
+  scheduled: [],
+  schedule: loop.schedulePosts,
+  cancelSchedule: loop.cancelScheduledPost,
   check: loop.checkPost,
   submit: loop.publishPost,
   async status({ threadId, taskId }) {
@@ -51,35 +56,82 @@ class SpaceError extends React.Component<React.PropsWithChildren, { failed: bool
   }
 }
 
-export function SpaceHost({ id, ctx, accounts, tab, tick }: {
-  id: string; ctx: Ctx; accounts: AccountView[]; tab?: string; tick: number;
+export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
+  chatDraft?:NonNullable<SpaceProps["adapt"]>["chatDraft"]; id: string; ctx: Ctx; accounts: AccountView[]; tab?: string; tick: number;
 }) {
   const module = modules.get(id);
+  if (!ctx.installed.includes(id)) return <p>请先安装此空间。</p>;
   if (!module) return <p className="page">此版本未包含该空间。</p>;
   const { Page, manifest } = module;
   const { capabilities } = manifest;
   const props: SpaceProps = { manifest, tab, revision: tick, toast: ctx.toast, refresh: ctx.refresh };
+  if(capabilities.includes("insights"))props.insights={
+    async submit(account,key,kind,title,evidence){await cycle.signal(id,account,key,kind,title,evidence);ctx.refresh()},
+    today:()=>ctx.go({page:"today"}),
+    discuss:(accountId,title,evidence)=>ctx.openChat({key:id+"."+accountId+"."+title,title,accountId,evidence}),
+  };
+  if(capabilities.includes("monitor"))props.monitor={
+    reviews:ctx.today?.cycle?.reviews??[],
+    plans:ctx.today?.cycle?.plans??[],
+    async configure(settings){
+      const plan=await cycle.plan(settings);
+      ctx.refresh();
+      return plan;
+    },
+  };
+  if(capabilities.includes("adapt")){
+    const approved=ctx.today?.cycle?.work.filter(w=>w.state==="approved")??[];
+    props.adapt={
+      chatDraft:id==="broadcast"?chatDraft:undefined,
+      approved:approved.map(({id,accountId,title,revision})=>({id,accountId,title,revision})),
+      async load(id){
+        const w=approved.find(v=>v.id===id);
+        if(!w)throw Error("审核版本已变更");
+        const {title,body,tags,files,revision}=await cycle.seed(w);
+        return {title,body,tags,files,revision};
+      }
+    }
+  }
   if (capabilities.includes("devices")) props.devices = ctx.phones.map(({ id, name, region, running, next }) => ({ id, name, region, running, next }));
-  if (capabilities.includes("analytics")) props.analytics = { live: loop.live, posts: loop.posts };
-  if (capabilities.includes("calendar")) props.calendar = loop.calendar;
+  if (capabilities.includes("analytics")) props.analytics = { live: loop.live, posts: () => snapshots.posts(ctx.today) };
+  if (capabilities.includes("calendar")) props.calendar = from => snapshots.calendar(ctx.today, from);
   if (capabilities.includes("comments")) props.comments = { send: loop.sendDraft, drop: loop.dropDraft };
   if (capabilities.includes("skills")) props.skills = { list: () => loop.skills(id), run: loop.runSkillNow };
   if (capabilities.includes("tasks")) props.tasks = { create: ctx.newTask };
   if (capabilities.includes("navigation")) props.navigation = {
-    account: (id, tab) => ctx.go({ page: "acct", id, tab }), previewPhone: ctx.pip,
+    account: (id, tab, title) => ctx.go({ page: "acct", id, tab, focus:title?"post:"+title:undefined }), previewPhone: ctx.pip,
   };
   if (capabilities.includes("accounts")) {
     props.accounts = accounts.map(a => ({
-      phoneId: a.phoneId, personaName: a.personaName, followers: a.followers, delta: a.delta,
+      followersAt:a.followersAt,comparedAt:a.comparedAt,goal:a.goal,topic:a.topic ?? "",
+      phoneId: a.phoneId, personaId: a.personaId, personaName: a.personaName, followers: a.followers, delta: a.delta,
       status: a.status, statusNote: a.statusNote, replyTrust: a.replyTrust,
-      id: a.id, handle: a.handle, platform: a.platform, platformName: platformName(a.platform),
+      id: a.id, handle: a.handle, platform: a.platform, platformName: platformName(a.platform), platformIcon: platformSrc(a.platform), avatar:avatarSrc(a.id),
       phone: ctx.phones.find(p => p.id === a.phoneId)?.name ?? a.phoneId,
+      region: ctx.phones.find(p => p.id === a.phoneId)?.region ?? "cn",
       blocked: ["bad", "paused"].includes(a.status) ? a.statusNote || "账号不可用" : "",
     }));
     props.addAccount = () => ctx.addAccount();
   }
   if (capabilities.includes("publish")) props.publish = {
-    ...publish, openThread(thread) { select(thread); ctx.go({ page: "chat" }); },
+    ...publish,
+    scheduled: ctx.scheduled,
+    async schedule(copies,at,origin) { await loop.schedulePosts(copies,at,origin); ctx.refresh(); },
+    async cancelSchedule(id) { await loop.cancelScheduledPost(id); ctx.refresh(); },
+    receipts:ctx.today?.cycle?.work.filter(w=>w.taskId&&w.threadId).map(w=>({
+      accountId:w.accountId,threadId:w.threadId,taskId:w.taskId!,label:[w.handle,w.title||w.topic].join(" · "),submittedAt:w.submittedAt??w.updatedAt,fingerprint:"",
+    })),
+    async status(receipt){
+      const result=await publish.status(receipt);
+      const w=ctx.today?.cycle?.work.find(w=>w.taskId===receipt.taskId);
+      return {...result,detail:w?.verification?"已核实公开 · "+phase[w.state]:result.detail};
+    },
+    async submit(post,fingerprint,origin){
+      const jobs=await loop.publishPost(post,fingerprint,origin);
+      ctx.refresh();
+      return jobs;
+    },
+    openThread(thread) { select(thread); ctx.go({ page: "chat" }); },
   };
   return <SpaceError><Suspense fallback={<p className="page">正在打开空间…</p>}><Page {...props} /></Suspense></SpaceError>;
 }

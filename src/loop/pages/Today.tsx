@@ -1,217 +1,314 @@
-import { platformBadge, platformName } from "../ui/Platform";
-import { useEffect, useRef, useState } from "react";
-import { AccountView, AskView, ago, DraftView, fans, loop, signed, skillTitle, STATUS, TodayView } from "../api";
+import { dailyBrief, attentionRank } from "../brief";
+import { TRUST } from "../api";
+import { useEffect, useState } from "react";
+import { dateLabel, skillTitle, type AccountDetail, type AccountView, type AskView, type DraftView, type TodayView, ago, fans, signed, STATUS, loop } from "../api";
+import { featured, goalProgress, postDiscussion, participation, when, workStatus } from "../operations";
 import type { Ctx } from "../LoopApp";
-import { Screen } from "../ui/Screen";
+import { Avatar, platformName } from "../ui/Platform";
 import { Sheet } from "../ui/Sheet";
+import { Icon } from "../ui/icons";
+import { AccountLink } from "../ui/AccountLink";
+import { useSessionDraft } from "../useSessionDraft";
+import { Progress } from "./Progress";
 
-const HUMAN = ["verify", "pay", "face", "login"];
-
-/**
- * The phone picture on a 需要你 card: the phone as it is now, the same live picture as the dock's (refreshed every 3 s),
- * click to open the phone window. The picture saved when Loop asked is not the card's face: a cloud phone's saved
- * screenshot comes out black, and the card may be read long after it was taken. It stays reachable (`AskShot`).
- */
-function AskThumb({ ctx, phoneId, serial }: { ctx: Ctx; phoneId: string | null; serial: string | null }) {
-  return <div className={`thumb ${phoneId ? "need" : ""}`} onClick={() => phoneId && ctx.pip(phoneId)}>{serial && <Screen serial={serial} thumb={3000} />}</div>;
-}
-
-/** 「当时的画面」: what the phone showed when the task asked, kept with the ask (`payload.shot`). */
 function AskShot({ ask }: { ask: AskView }) {
   const path: string | undefined = ask.payload?.shot;
   const [src, setSrc] = useState<string | null>(null);
   const [big, setBig] = useState(false);
   useEffect(() => {
-    if (!path) return;
+    setSrc(null); if (!path) return;
     let alive = true;
     loop.stepShot(path).then((s) => alive && setSrc(s)).catch(() => alive && setSrc(null));
     return () => { alive = false; };
   }, [path]);
   if (!path || !src) return null;
-  return (
-    <>
-      <button className="btn gh" onClick={() => setBig(true)}>当时的画面</button>
-      {big && (
-        <Sheet icon="▯" title="当时手机上的画面" sub={`${ago(ask.payload.shotAt ?? ask.createdAt)} · ${ask.title}`} width={420} onClose={() => setBig(false)}>
-          <img className="ask-shot" src={src} alt="当时手机上的画面" />
-        </Sheet>
-      )}
-    </>
-  );
+  return <><button className="shot-thumb" onClick={() => setBig(true)} title="放大当时的画面"><img src={src} alt="当时的画面"/></button>{big && <Sheet icon="▯" title="当时手机上的画面" sub={`${ago(ask.payload.shotAt ?? ask.createdAt)} · ${ask.title}`} width={420} onClose={() => setBig(false)}><img className="ask-shot" src={src} alt="当时手机上的画面" /></Sheet>}</>;
 }
 
-/** 今天 (UI_SPEC §6): one sentence, 需要你 (left), accounts (right), 刚刚处理完. */
-export function Today({ ctx, data }: { ctx: Ctx; data: TodayView | null }) {
-  if (!data) return <div className="page dim">…</div>;
-  const replies = data.drafts.filter((d) => d.kind === "reply");
-  const captions = data.drafts.filter((d) => d.kind === "caption");
-  const phoneOf = (id: string | null) => ctx.phones.find((p) => p.id === id);
-  const empty = data.asks.length === 0 && data.drafts.length === 0;
-  return (
-    <div className="page">
-      <p className="lead">{data.sentence}</p>
-      <div className="today">
-        <section className="needs">
-          <h4 className="h4">需要你</h4>
-          {empty && <div className="card empty-state">都处理好了</div>}
-          {data.asks.map((a) => {
-            const p = phoneOf(a.phoneId);
-            const human = HUMAN.includes(a.kind);
-            return (
-              <div key={a.id} className={`card ask ${human ? "human" : ""}`}>
-                <AskThumb ctx={ctx} phoneId={p?.id ?? null} serial={p?.serial ?? null} />
-                <div>
-                  <div className="from"><span className="pd or" />{p ? `手机 ${p.name}` : ""}{a.handle ? ` · ${a.handle}` : ""}</div>
-                  <div className="ti">{a.title}</div>
-                  {a.body && <div className="one">{a.body}</div>}
-                  <div className="acts">
-                    {a.payload?.shot && <AskShot ask={a} />}
-                    {human && p && <button className="btn or" onClick={async () => { await loop.takeover(p.id, true); ctx.pip(p.id); ctx.refresh(); }}>{a.kind === "pay" ? "我来付款" : a.kind === "login" ? "去登录" : "去输入"}</button>}
-                    {!human && a.kind === "suggest" && a.payload?.memoryId && (
-                      <>
-                        <button className="btn pri" onClick={async () => { try { await loop.memoryConfirm(a.payload.memoryId); ctx.toast(a.payload.proposal ? "改好了" : "记住了"); } catch (e) { ctx.toast(String(e), true); } ctx.refresh(); }}>{a.payload.proposal ? (a.payload.proposal.op === "retire" ? "对，不用了" : "好，改") : "对，记住"}</button>
-                        <button className="btn gh" onClick={async () => { try { await loop.memoryReject(a.payload.memoryId); } catch (e) { ctx.toast(String(e), true); } ctx.refresh(); }}>{a.payload.proposal ? "保持原样" : "不对"}</button>
-                      </>
-                    )}
-                    {!human && a.kind === "suggest" && a.payload?.job_id && (
-                      <button className="btn pri" onClick={async () => { await loop.setTrust(a.payload.job_id, a.payload.to); await loop.closeAsk(a.id, true); ctx.toast("已改成抽查 20%"); ctx.refresh(); }}>好，改成抽查</button>
-                    )}
-                    {!human && a.kind !== "suggest" && <button className="btn pri" onClick={async () => { await loop.closeAsk(a.id, true); ctx.refresh(); }}>知道了</button>}
-                    {!human && !a.payload?.memoryId && <button className="btn gh" onClick={() => ctx.go({ page: "chat" })}>聊聊再定</button>}
-                    {!a.payload?.memoryId && <button className="btn gh" onClick={async () => { await loop.closeAsk(a.id, false); ctx.refresh(); }}>不要了</button>}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-          {replies.length > 0 && <ConfirmStream ctx={ctx} drafts={replies} />}
-          {captions.map((d) => (
-            <div key={d.id} className="card ask">
-              <div className="thumb" />
-              <div>
-                <div className="from"><span className="pd" style={{ background: "var(--amber)" }} />{d.handle} · 发一条</div>
-                <div className="ti">{d.context?.title ?? "文案等你确认"}</div>
-                <div className="one">{d.text.slice(0, 60)}…</div>
-                <div className="acts"><button className="btn pri" onClick={() => ctx.go({ page: "acct", id: d.accountId, tab: "content" })}>去确认</button></div>
-              </div>
-            </div>
-          ))}
-        </section>
-        <section>
-          <h4 className="h4">账号</h4>
-          <AccountList ctx={ctx} accounts={data.accounts} />
-          <div className="src">数据每天 07:30、19:30 更新</div>
-        </section>
+
+export function Spark({ data }: { data: (number | null)[] }) { const v = data.filter((x): x is number => x != null); if (v.length < 2) return <svg width="64" height="22" />; const min = Math.min(...v), max = Math.max(...v), span = max - min || 1; const pts = data.map((x, i) => (x == null ? null : `${(i / (data.length - 1)) * 62 + 1},${21 - ((x - min) / span) * 20}`)).filter(Boolean).join(" "); return <svg width="64" height="22"><polyline points={pts} fill="none" stroke={v[v.length - 1] >= v[0] ? "var(--orange)" : "var(--red)"} strokeWidth="1.4" /></svg>; }
+
+type TodayMood = "anxious" | "listening" | "joyful" | "pleased" | "bright";
+
+function moodForToday(data: TodayView, count: number, issues: AccountView[], missed: number) {
+  if (missed || (data.failed24h ?? 0) > 0) return "anxious" as const;
+  if (issues.length) return "listening" as const;
+  if (count) return "listening" as const;
+  if (data.accounts.some(a => a.status === "hot" || (a.delta ?? 0) > 0)) return "joyful" as const;
+  if ((data.done24h ?? 0) > 0) return "pleased" as const;
+  return "bright" as const;
+}
+
+function TodayMoodFace({ mood, day }: { mood: TodayMood; day: number }) {
+  const variant = Math.abs(day) % 3;
+  const eyes = mood === "joyful" || mood === "pleased"
+    ? variant === 1 ? <><path d="M8 18q4 5 8 0"/><path d="M36 18q4 5 8 0"/></>
+      : <><path d="M8 17q4-5 8 0"/><path d="M36 17q4-5 8 0"/></>
+    : <><circle cx="12" cy="17" r={mood === "anxious" ? 4.8 : 3.8}/><circle cx="40" cy="17" r={mood === "anxious" ? 4.8 : 3.8}/></>;
+  const brows = mood === "anxious" ? <><path d="m6 8 13 3"/><path d="m46 8-13 3"/></>
+
+    : <><path d="m7 9 11-1"/><path d="m33 8 11 1"/></>;
+  const mouth = mood === "anxious" ? <path d="M19 34q7-6 14 0"/>
+    : mood === "listening" ? <ellipse cx="26" cy="33" rx={variant === 2 ? 5 : 3.5} ry={variant === 2 ? 6 : 4}/>
+    : <path d="M18 31q8 9 16 0"/>;
+  return <svg className={`today-mood today-mood-${mood}`} viewBox="0 0 52 44" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={`Loop 今天是${mood === "anxious" ? "担心" : mood === "listening" ? "倾听" : mood === "joyful" ? "开心" : mood === "pleased" ? "满意" : "有好主意"}的表情`}>
+    {mood === "bright" && <><path d="M26 2v5M7 12l4 3M45 12l-4 3" stroke="var(--mint)"/></>}
+    {brows}{eyes}{mouth}
+    {mood === "anxious" && variant === 2 && <path d="M46 26q3 4 0 8" stroke="var(--blue)"/>}
+  </svg>;
+}
+
+function OperationsReview({ ctx, data }: { ctx: Ctx; data: TodayView }) {
+  type ReviewMode = "on-demand" | "daily" | "issues" | "silent";
+  const [mode, setMode] = useState<ReviewMode>(() => {
+    const saved = localStorage.getItem("loop.review-mode");
+    return saved === "daily" || saved === "issues" || saved === "silent" ? saved : "on-demand";
+  });
+  const {headline,issues}=dailyBrief(data);
+  const failed=data.failed24h;
+  if (mode==="silent" || (mode==="issues" && !failed && !issues.length)) return null;
+  const review=headline+" "+data.sentence;
+  return <details className={`ops-review report-card ${failed || issues.length ? "has-alert" : ""}`} id="review" open={mode === "daily"}>
+    <summary><span><span className="review-check"><Icon name="check" size={13}/></span><b>运营回顾</b><small>过去 24 小时 · {data.done24h ?? "—"} 项工作已完成</small></span><em>按需查看</em></summary>
+    <div className="review-body">
+      <p>{review}</p>
+      <div className="review-breakdown">
+        <span><b>{data.done24h ?? "—"}</b><small>完成</small></span>
+        <span><b>{failed ?? "—"}</b><small>失败</small></span>
+        <span><b>{participation(data).total}</b><small>等你确认</small></span>
       </div>
-      {data.recent.length > 0 && (
-        <div className="recent">
-          刚刚处理完：
-          {data.recent.map((r) => (
-            <span key={r.id} style={{ cursor: "pointer" }} onClick={() => ctx.trace(r.id)}>
-              <b>{skillTitle(r.skillId)}</b> {r.handle ?? ""} · {ago(r.endedAt ?? r.startedAt ?? Date.now())}
-            </span>
-          ))}
-        </div>
-      )}
+      <div className="review-actions">
+        <button className="btn sm" onClick={() => document.getElementById("progress")?.scrollIntoView({ behavior: "smooth", block: "start" })}>查看完整记录</button>
+        <button className="plain review-discuss" onClick={() => ctx.openChat({ key: "ops.review", title: "过去 24 小时运营回顾", evidence: review })}>让 Loop 解释</button>
+        <label className="review-mode">汇报方式
+          <select value={mode} onChange={(e) => { const next = e.target.value as ReviewMode; setMode(next); localStorage.setItem("loop.review-mode", next); }}>
+            <option value="on-demand">按需查看</option>
+            <option value="daily">每天打开</option>
+            <option value="issues">只看异常</option>
+            <option value="silent">静默记录</option>
+          </select>
+        </label>
+      </div>
     </div>
-  );
+  </details>;
 }
 
-/** 确认流 (UI_SPEC §5.5): one card, one row per draft, Enter sends and moves on. */
-function ConfirmStream({ ctx, drafts }: { ctx: Ctx; drafts: DraftView[] }) {
-  const [texts, setTexts] = useState<Record<string, string>>({});
-  const [cur, setCur] = useState(0);
-  const refs = useRef<(HTMLTextAreaElement | null)[]>([]);
-  useEffect(() => {
-    setTexts(Object.fromEntries(drafts.map((d) => [d.id, texts[d.id] ?? d.text])));
-    if (cur >= drafts.length) setCur(Math.max(0, drafts.length - 1));
-  }, [drafts.map((d) => d.id).join()]);
-  useEffect(() => refs.current[cur]?.focus(), [cur, drafts.length]);
-  const send = async (i: number) => {
-    const d = drafts[i];
+const human = ["verify","pay","face","login"];
+export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
+  const [busy,setBusy]=useState(false);
+  const [later,setLater]=useSessionDraft("snooze."+a.id,false);
+  const p=ctx.phones.find(x=>x.id===a.phoneId);
+  const held=p && ctx.taken.includes(p.id);
+  const payload=a.payload ?? {};
+  const memory=payload.memoryId;
+  const proposal=payload.proposal;
+  const job=payload.job_id;
+  const account=ctx.today?.accounts.find(x=>x.id===a.accountId);
+  const act=async(fn:()=>Promise<unknown>)=>{
+    if(busy) return;
+    setBusy(true);
+    try {await fn(); ctx.refresh()} catch(e){ctx.toast(String(e),true)} finally {setBusy(false)}
+  };
+  const talk=(prompt?:string)=>ctx.openChat({
+    key:"ask:"+a.id+(prompt || ""), accountId:a.accountId ?? undefined,
+    title:[a.handle,a.title].filter(Boolean).join(" · "), prompt,
+    evidence:[a.body,proposal?.text,account && platformName(account.platform),account?.statusNote,p?.name,when(a.createdAt)].filter(Boolean).join(" · ")
+  });
+  const needsDevice=human.includes(a.kind);
+  const agree=async()=>{
+    if(memory && !proposal) return loop.memoryConfirm(memory);
+    if(memory && proposal?.op==="retire") await loop.deleteMemory(memory);
+    else if(memory && proposal?.op==="update") await loop.memoryUpdate(memory,proposal.text);
+    else if(job && ["sample","confirm","auto"].includes(payload.to)) await loop.setTrust(job,payload.to);
+    else throw new Error("请在原工作中确认此建议");
+    await loop.closeAsk(a.id,true);
+  };
+  return <article className="inbox-item" data-risk={needsDevice}>
+    {payload.shot && <AskShot ask={a}/>}
+    <div><small>{!account && (a.accountId ? <AccountLink ctx={ctx} id={a.accountId} label={a.handle ?? "账号"}/> : (a.handle ?? p?.name ?? "Loop"))}{!account && " · "}{needsDevice?"等待人工处理":a.kind==="suggest"?"建议":"等待确认"} · {ago(a.createdAt)}</small>
+      <h3>{account && a.kind==="login" && a.title.startsWith(platformName(account.platform)) ? a.title.slice(platformName(account.platform).length).trim()||a.title : a.title}</h3>{!later && <div className="copy">{a.body}</div>}
+
+    </div>
+    <div className="op-actions">
+      {later ? <button className="btn sm" onClick={()=>setLater(false)}>继续处理</button> : <>
+      {payload.content_id && payload.plannedAt && a.accountId ? <>
+        <button className="btn sm" onClick={()=>ctx.go({page:"acct",id:a.accountId!,tab:"content"})}>查看排期</button>
+        <button className="btn sm" disabled={busy} onClick={()=>act(()=>loop.closeAsk(a.id,false))}>已读</button>
+      </> : needsDevice && p ? <>
+        <button className="btn sm or" disabled={busy} onClick={()=>act(async()=>{
+          if(!held) await loop.takeover(p.id,true);
+          ctx.pip(p.id);
+        })}>{held?"查看画面":a.kind==="login"?"去登录":"人工操作手机"}</button>
+        {held && <button disabled={busy} className="btn sm" onClick={()=>act(()=>loop.takeover(p.id,false))}>交还 Loop</button>}
+      </> : (memory || job) ? <>
+        <button className="btn sm pri" disabled={busy} onClick={()=>act(agree)}>同意</button>
+        <button className="btn sm" onClick={()=>talk("帮我调整这项建议，确认前先别执行。")}>调整</button>
+        <button className="btn sm" disabled={busy} onClick={()=>act(()=>memory && !proposal ? loop.memoryReject(memory) : loop.closeAsk(a.id,false))}>拒绝</button>
+      </> : a.kind==="suggest" ? <>
+        <button className="btn sm pri" onClick={()=>talk("请根据这条建议生成草稿，先给我审核。")}>让 Loop 生成</button>
+        <button className="btn sm" onClick={()=>talk("我来配合创作，请列出需要我提供的资料。")}>我来配合</button>
+        <button className="btn sm" disabled={busy} onClick={()=>act(()=>loop.closeAsk(a.id,false))}>暂不采纳</button>
+      </> : <>
+        {p && <button className="btn sm" onClick={()=>ctx.pip(p.id)}>查看手机</button>}
+        <button className="btn sm" disabled={busy} onClick={()=>{if(confirm("确认已处理此项，并允许相关等待任务继续？")) void act(()=>loop.closeAsk(a.id,true))}}>已处理并继续</button>
+      </>}
+      <button className="btn sm gh" onClick={()=>talk()}>讨论</button>
+      <button className="btn sm gh" onClick={()=>setLater(true)}>稍后</button>
+      </>}
+    </div>
+  </article>
+}
+
+export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
+  const [text,edit]=useSessionDraft("reply."+d.id,d.text);
+  const [busy,setBusy]=useState(false);
+  const reply=d.kind==="reply", comment=d.context?.comment;
+  const submit=async(send:boolean,from?:HTMLTextAreaElement)=>{
+    if(send && !text.trim()) return;
+    const fields=Array.from(from?.closest(".reply-flow")?.querySelectorAll<HTMLTextAreaElement>("textarea")??[]);
+    const next=from && fields[fields.indexOf(from)+1];
+    if(busy) return;
+    const reason=send ? "" : prompt("确认不回复？可填写原因作为今后的规则，取消则保留草稿。");
+    if(reason===null) return;
+    setBusy(true);
     try {
-      const text = texts[d.id];
-      await loop.sendDraft(d.id, text !== d.text ? text : undefined);
-      ctx.toast(`已排进发送 · ${d.context?.comment?.user ?? ""}`);
+      if(send) await loop.sendDraft(d.id,text===d.text ? undefined : text);
+      else await loop.dropDraft(d.id,reason || undefined);
+      ctx.toast(send?(text===d.text?"已排队，等待发送":"已按修改稿排队，等待发送"):"已放弃本条回复");
+      if(next && document.activeElement===from) next.focus();
       ctx.refresh();
-    } catch (e) {
-      ctx.toast(String(e), true);
-    }
+    } catch(e){ctx.toast(String(e),true);setBusy(false)}
   };
-  const drop = async (i: number) => {
-    const reason = prompt("为什么不发？写一句会变成这个号的规矩（可以不写）") ?? undefined;
-    await loop.dropDraft(drafts[i].id, reason || undefined);
-    ctx.refresh();
+  const title=reply?"评论回复":"内容审核";
+  return <article className="inbox-item">
+    <div><small>{d.accountId ? <AccountLink ctx={ctx} id={d.accountId} label={d.handle}/> : d.handle} · {title} · {ago(d.createdAt)}</small>
+      <h3>{reply ? [comment?.user, comment?.text || "原评论暂不可用"].filter(Boolean).join(" · ") : d.text}</h3>
+      {reply && <textarea aria-label={"回复 "+(comment?.user ?? d.handle)} rows={2} value={text} readOnly={busy} onKeyDown={e=>{
+        if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229){
+          e.preventDefault();
+          if(!e.repeat) void submit(true,e.currentTarget);
+        }
+      }} onChange={e=>edit(e.target.value)}/>}
+    </div>
+    <div className="op-actions">
+      {reply ? <>
+        <button className="btn sm pri" disabled={!text.trim() || busy} onClick={()=>submit(true)}>发送</button>
+        <button className="btn sm" disabled={busy} onClick={()=>submit(false)}>不回复</button>
+      </> : <button className="btn sm pri" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"content",focus:"content-"+d.context?.content_id})}>审核文案</button>}
+      <button className="btn sm gh" onClick={()=>ctx.openChat({key:"draft:"+d.id,accountId:d.accountId,title:d.handle+" · "+title,
+        evidence:[comment?.user,comment?.text,reply?text:d.text,when(d.createdAt)].filter(Boolean).join("\n")})}>讨论</button>
+    </div>
+  </article>
+}
+
+function SingleSummary({ctx,a}:{ctx:Ctx;a:AccountView}) {
+  const [detail,setDetail]=useState<AccountDetail>();
+  useEffect(()=>{
+    let active=true;
+    loop.account(a.id).then(d=>{if(active)setDetail(d)}).catch(()=>{if(active)setDetail(undefined)});
+    return ()=>{active=false};
+  },[a.id,ctx.today?.updatedAt]);
+  if(!detail) return null;
+  const best=featured(detail), goal=detail.persona?.goal;
+  const latest=[...detail.runs].reverse().find(x=>x.endedAt);
+  return <div className="op-block card">
+    <div className="op-line"><b>运营目标</b> {goal || "尚未设置"} <small>{goalProgress(goal,a.followers)}</small></div>
+    <div className="op-line"><b>近 7 天粉丝</b> {a.trend.map(x=>x?.toLocaleString() ?? "—").join(" · ")}</div>
+    {best && detail.snapshot?.posts[best.index] && <button className="plain op-line" onClick={()=>ctx.openChat(postDiscussion(detail,best.index))}>
+      「{best.title}」赞评藏为其余内容中位数的 {best.ratio} 倍 · 讨论</button>}
+    {latest && <button className="plain op-line" onClick={()=>ctx.trace(latest.id)}>{when(latest.endedAt)} {skillTitle(latest.skillId)} · {ctx.today?.cycle?.work.some(w=>w.runId===latest.id&&w.verification)?"已核实公开":workStatus(latest)}</button>}
+  </div>
+}
+
+function Roster({ctx,accounts}:{ctx:Ctx;accounts:AccountView[]}) {
+  const [filter,set]=useState("");
+  const sorted=[...accounts].sort((a,b)=>attentionRank(a)-attentionRank(b) || Math.abs(b.delta??0)-Math.abs(a.delta??0));
+  const visible=sorted.filter(a=>[a.handle,platformName(a.platform),a.personaName,a.statusNote].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
+  return <aside id="performance" className="card roster">
+    <div className="op-heading"><h2>账号</h2><small>{accounts.length}</small><span className="sp"/>
+      {ctx.installed.includes("ops") && <button className="plain" onClick={()=>ctx.go({page:"space",id:"ops",tab:"accounts"})}>横向对比</button>}
+      <button className="plain" onClick={()=>ctx.go({page:"acct"})}>管理</button>
+    </div>
+    {accounts.length>6 && <input type="search" aria-label="筛选账号" value={filter} placeholder="按账号、平台或状态筛选" onChange={e=>set(e.target.value)}/>}
+    {visible.map(a=>{
+      const name=ctx.phones.find(p=>p.id===a.phoneId)?.name;
+      const status=a.status==="hot"?"互动增长":attentionRank(a)===0?STATUS[a.status]:a.needsYou?a.needsYou+" 件待办":(a.delta??0)<0?"粉丝下降":a.replyTrust?TRUST[a.replyTrust]:STATUS[a.status];
+      return <button className="roster-row" key={a.id} data-rank={attentionRank(a)} onClick={()=>ctx.go({page:"acct",id:a.id})}
+        title={[a.handle,a.statusNote,goalProgress(a.goal,a.followers)||a.goal,a.followersAt?"采集于 "+when(a.followersAt):"暂无采集时间"].filter(Boolean).join(" · ")}>
+        <i/><Avatar a={a} size={28}/>
+        <span><b>{a.handle}</b><small>{name || platformName(a.platform)} · {a.statusNote || (a.followersAt?ago(a.followersAt)+"更新":"待采集")}</small></span>
+        <strong>{fans(a.followers)}<small className={(a.delta??0)<0?"down":"up"}>{signed(a.delta)}</small></strong>
+        <Spark data={a.trend}/><em>{status||"观察中"}</em>
+      </button>;
+    })}
+    {!visible.length && <p className="dim">没有匹配的账号</p>}
+    <div className="roster-foot">粉丝数与约 24 小时前对比 · 近 7 天走势</div>
+    {accounts.length===1 && <SingleSummary ctx={ctx} a={accounts[0]}/>}
+  </aside>;
+}
+
+import { CycleCard, desktop } from "../ui/CycleCard";
+export function Today({ctx,data,tick}:{ctx:Ctx;data:TodayView|null;tick:number}) {
+  if(!data) return <div className="page dim">正在读取运营记录…</div>;
+  const {summary,lead,news,count,result,issues}=dailyBrief(data);
+  const progress=()=>ctx.go({page:"today",focus:"progress"});
+  const missed=ctx.scheduled.filter(p=>p.error).length;
+  const mood=moodForToday(data,count,issues,missed);
+  const day=Math.floor(new Date(data.updatedAt).setHours(0,0,0,0)/86400000);
+  const asks=[...data.asks].sort((a,b)=>Number(human.includes(b.kind))-Number(human.includes(a.kind)));
+  const actions={...desktop(ctx),grouped:true};
+  const card=(id:string)=>{
+    const w=data.cycle?.work.find(w=>w.id===id||w.draftId===id);
+    return w?<CycleCard w={w} actions={actions}/>:null;
   };
-  return (
-    <div className="card confirm" style={{ padding: "12px 16px" }}>
-      <div className="row2" style={{ marginBottom: 6 }}>
-        <span className="pd" style={{ background: "var(--amber)" }} />
-        <b className="h3">{drafts.length} 条回复等你确认</b>
-        <span className="dim" style={{ fontSize: 12 }}>回车发送，可以直接改字</span>
+  const replies=data.drafts.filter(d=>d.kind==="reply");
+  const entries=[...asks.map(a=>({id:a.id,owner:a.accountId,row:card(a.id)??<AskRow ctx={ctx} ask={a}/> })),
+    ...data.drafts.filter(d=>d.kind!=="reply").map(d=>({id:d.id,owner:d.accountId,row:card(d.id)??<DraftRow ctx={ctx} d={d}/> }))];
+  const groups=new Map<string,typeof entries>();
+  for (const item of entries) {
+    const key=item.owner || "other";
+    if(!groups.has(key)) groups.set(key,[]);
+    groups.get(key)!.push(item);
+  }
+  return <div className="page daily">
+    <header>
+      <h1 className="lead"><span className="today-title-line"><TodayMoodFace mood={mood} day={day}/><span>{summary}{lead && <button className="plain" onClick={()=>ctx.go({page:"acct",id:lead.id})}>{lead.handle} {news}</button>}
+        <br/>{count?<><span style={{color:"var(--orange)"}}>{count} 件事</span>需要你决定。</>:issues.length?"先检查异常账号。":missed?"有排期未执行。":"待办已清空。"}
+        {result && <span className="dim">过去 24 小时{result}。</span>}</span></span>
+      </h1>
+      <div className="op-heading brief-sub">
+        <span>{dateLabel(data.updatedAt)} {when(data.updatedAt).slice(-5)} 更新</span>
+        <button className="plain" onClick={ctx.refresh}>刷新</button>
       </div>
-      {drafts.map((d, i) => (
-        <div key={d.id} className={`row ${i === cur ? "cur" : ""}`} onClick={() => setCur(i)}>
-          <div className="who">{d.handle}<br />「{d.context?.comment?.user}」</div>
-          <div>
-            <div className="orig">{d.context?.comment?.text}</div>
-            <textarea
-              ref={(el) => { refs.current[i] = el; }}
-              value={texts[d.id] ?? d.text}
-              onChange={(e) => setTexts({ ...texts, [d.id]: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send(i);
-                }
-              }}
-            />
-          </div>
-          <div className="row2">
-            <button className="btn sm pri" onClick={() => send(i)}>发送</button>
-            <button className="btn sm gh" onClick={() => drop(i)}>不发</button>
-          </div>
+    </header>
+    <div className="desk">
+    <div id="participate" tabIndex={-1}>
+      {!count && <div className="card all-clear" role="status"><b><Icon name="check" size={14}/> {missed || issues.length || data.failed24h?"待办已清空":"都处理好了"}</b>
+        {missed || issues.length || data.failed24h?<button className="plain" onClick={progress}>查看异常与执行记录</button>:"有事再叫你。"}</div>}
+      {!!missed && <button className="btn sm" onClick={progress}>{missed} 条分发排期未执行 · 查看原因</button>}
+      {[...groups].map(([key,items])=>{
+        const a=data.accounts.find(x=>x.id===key);
+        const phone=ctx.phones.find(x=>x.id===a?.phoneId);
+        const row=(item:typeof entries[number])=><div key={item.id}>{item.row}</div>;
+        return <div className="card inbox account-work" key={key} id={"todo-"+key} tabIndex={-1}>
+          {a&&<div className="work-head">
+            <button className="plain work-account account-link" onClick={()=>ctx.go({page:"acct",id:key})}>
+              <Avatar a={a} size={32}/><span><b>{a.handle}</b><small>{[a.personaName!==a.handle.replace(/^@/,"")&&a.personaName,phone?.name].filter((x,i,xs)=>x&&xs.indexOf(x)===i).join(" · ")}</small></span>
+            </button><span className="sp"/><small>{items.length} 件事</small>
+          </div>}
+          {items.map(row)}
         </div>
-      ))}
+      })}
+      {replies.length>0 && <div className="card inbox account-work reply-flow">
+        <div className="work-head"><b>{replies.length} 条回复等你确认</b><span className="sp"/><small>回车发送并跳到下一条 · Shift + 回车换行</small></div>
+        {replies.map((d,i)=><div key={d.id} tabIndex={-1}
+          id={!groups.has(d.accountId)&&replies.findIndex(r=>r.accountId===d.accountId)===i?"todo-"+d.accountId:undefined}>
+          <DraftRow ctx={ctx} d={d}/></div>)}
+      </div>}
+      <Progress ctx={ctx} tick={tick} data={data}/>
+      <OperationsReview ctx={ctx} data={data}/>
     </div>
-  );
-}
-
-export function Spark({ data }: { data: (number | null)[] }) {
-  const v = data.filter((x): x is number => x != null);
-  if (v.length < 2) return <svg width="64" height="22" />;
-  const min = Math.min(...v), max = Math.max(...v), span = max - min || 1;
-  const pts = data.map((x, i) => (x == null ? null : `${(i / (data.length - 1)) * 62 + 1},${21 - ((x - min) / span) * 20}`)).filter(Boolean).join(" ");
-  const up = v[v.length - 1] >= v[0];
-  return <svg width="64" height="22"><polyline points={pts} fill="none" stroke={up ? "var(--mint)" : "var(--amber)"} strokeWidth="1.4" /></svg>;
-}
-
-export function AccountList({ ctx, accounts }: { ctx: Ctx; accounts: AccountView[] }) {
-  const loud = accounts.filter((a) => a.status === "hot" || a.status === "bad" || a.status === "paused" || a.needsYou > 0);
-  const calm = accounts.filter((a) => !loud.includes(a));
-  const row = (a: AccountView, quiet: boolean) => (
-    <div key={a.id} className={`acct ${quiet ? "calm" : ""}`} onClick={() => ctx.go({ page: "acct", id: a.id })}>
-      <span className={`pd ${a.status === "hot" || a.needsYou ? "or" : a.status === "bad" || a.status === "paused" ? "bad" : a.status === "new" ? "rest" : "ok"}`} />
-      <div className="ava">{a.personaName.slice(0, 1) || "号"}<span className="pf">{platformBadge(a.platform)}</span></div>
-      <div style={{ minWidth: 0 }}>
-        <div className="nm">{a.handle}</div>
-        <div className="sub">{a.statusNote || a.personaName}</div>
-      </div>
-      <div className="num">{fans(a.followers)}<div className={`delta ${a.delta && a.delta > 0 ? "up" : a.delta && a.delta < 0 ? "down" : "dim"}`}>{signed(a.delta)}</div></div>
-      <Spark data={a.trend} />
-      <div style={{ textAlign: "right" }}>
-        {a.status !== "ok" ? <span className={`st ${a.status}`}>{a.status === "hot" ? STATUS.hot : a.status === "new" ? (a.platform === "xhs" ? STATUS.new : platformName(a.platform)) : (a.statusNote.split("：")[0].slice(0, 8) || STATUS[a.status] || a.status)}</span>
-          : a.needsYou ? <span className="st need">{a.needsYou} 条等你</span>
-          : <span className="dim" style={{ fontSize: 11 }}>{a.replyTrust === "auto" ? "放心交给它" : a.replyTrust === "sample" ? "抽查 20%" : "先给我看"}</span>}
-      </div>
+    <Roster ctx={ctx} accounts={data.accounts}/>
     </div>
-  );
-  return (
-    <div className="card accts">
-      {loud.map((a) => row(a, false))}
-      {loud.length > 0 && calm.length > 0 && <div className="div" />}
-      {calm.map((a) => row(a, true))}
-      {accounts.length === 0 && <div className="empty-state">还没有账号</div>}
-    </div>
-  );
+  </div>;
 }

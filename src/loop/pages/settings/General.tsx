@@ -106,7 +106,7 @@ export function General({ ctx }: { ctx: Ctx }) {
 
   return (
     <>
-      <SectionHead title="模型" sub="哪件事交给哪个模型，改完下一次调用就生效" />
+      <SectionHead title="自定义模型" sub="哪件事交给哪个模型，改完下一次调用就生效" />
       <div className="card set-card">
         <h4 className="h4">用哪个模型</h4>
         <div className="caps">{st ? primary.map(modelRow) : <div className="dim">读取中…</div>}</div>

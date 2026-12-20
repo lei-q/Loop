@@ -23,6 +23,11 @@ function NotInTauri() {
 }
 
 async function start() {
+  if (location.search.includes("visual-lab") || location.search.includes("visual-final")) {
+    const { default: FinalConcept } = await import("./concept/FinalConcept");
+    ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<FinalConcept />);
+    return;
+  }
   // Dev only: `/?mock` renders the UI with sample data in a plain browser.
   const mock = !isTauri() && import.meta.env.DEV && location.search.includes("mock");
   if (mock) (await import("./loop/mock")).installMock();

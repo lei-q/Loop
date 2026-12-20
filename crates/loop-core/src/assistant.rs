@@ -475,7 +475,7 @@ fn persona_of(store: &Store, a: &crate::view::AccountView) -> Result<Value> {
     // Other accounts sharing this persona: a change reaches them too.
     let shared: Vec<String> = crate::view::accounts(store)?
         .into_iter()
-        .filter(|x| x.persona_id == a.persona_id && x.id != a.id)
+        .filter(|x| a.persona_id != "dev" && x.persona_id == a.persona_id && x.id != a.id)
         .map(|x| x.handle)
         .collect();
     p["sharedWith"] = json!(shared);
@@ -766,6 +766,20 @@ pub fn tool(
             let phones = crate::view::phones(store)?;
             let mut v = account_row(store, &a, &phones)?;
             v["goal"] = json!(goal_of(store, &a.id));
+            // Bounded, account-specific evidence. Never include local paths or raw tool calls.
+            {
+                let c = store.conn();
+                let mut q = c.prepare("SELECT updated_at,state,substr(json_extract(data,'$.topic'),1,100),
+                    substr(json_extract(data,'$.feedback'),1,180),substr(json_extract(data,'$.lesson'),1,220)
+                    FROM cycle_work WHERE account_id=?1 AND state IN ('reviewed','declined','closed')
+                    ORDER BY updated_at DESC LIMIT 6")?;
+                let past=q.query_map([&a.id], |r|Ok(json!({
+                    "at":r.get::<_,i64>(0)?, "status":r.get::<_,String>(1)?,
+                    "topic":r.get::<_,Option<String>>(2)?, "feedback":r.get::<_,Option<String>>(3)?,
+                    "result":r.get::<_,Option<String>>(4)?
+                })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v["recentDecisions"]=json!(past);
+            }
             v["persona"] = persona_of(store, &a)?;
             v["memories"] = json!(crate::view::memories(store, &a.id)?
                 .into_iter()
@@ -916,6 +930,22 @@ pub fn tool(
         "update_job" => update_job(store, skills_dir, args),
         "stop_job" => stop_job(store, args),
         "run_skill" => run_skill(store, skills_dir, args),
+        "update_persona" if args["goal"].is_string() => {
+            if ["name","voice","rules","add_rules","bio","append_bio"].iter().any(|k| !args[*k].is_null()) {
+                bail!("目标需单独确认，请与其他人设修改分开提交");
+            }
+            let a = resolve_account(store, s(args,"account").unwrap_or(""))?;
+            let goal = args["goal"].as_str().unwrap_or_default().trim();
+            let before = goal_of(store, &a.id);
+            if goal.is_empty() || goal.chars().count() > 500 { bail!("目标需为 1 到 500 字") }
+            if goal==before { bail!("目标没有变化") }
+            let proposal=Change {
+                kind:"goal_proposal".into(),label:format!("{} 的目标待确认",a.handle),
+                account_id:a.id,handle:a.handle,before:json!(before),after:json!(goal),
+                memory_id:None,undone:false,
+            };
+            Ok(json!({"ok":true, "pending":true,"note":"尚未保存，请用户在对话卡片中确认。","change":proposal}))
+        }
         "update_persona" => update_persona(store, args).map(|c| json!({ "ok": true, "change": c })),
         "add_memory" => {
             let a = resolve_account(store, s(args, "account").unwrap_or(""))?;
@@ -1451,19 +1481,17 @@ fn update_persona(store: &Store, args: &Value) -> Result<Change> {
             format!("{}\n\n{more}", bio.trim_end())
         };
     }
-    let goal = s(args, "goal")
-        .map(String::from)
-        .unwrap_or_else(|| goal0.clone());
+    let goal = &goal0;
     let before = json!({ "name": get("name"), "voice": get("voice"), "rules": rules0, "bio": get("bio"), "goal": goal0 });
-    let after = json!({ "name": name, "voice": voice, "rules": rules, "bio": bio, "goal": goal });
+    let mut after = json!({ "name": name, "voice": voice, "rules": rules, "bio": bio, "goal": goal });
     if before == after {
         bail!("人设没有变化（给的内容和现在一样）");
     }
-    store.set_persona(&a.id, &name, &voice, &rules, Some(&bio))?;
-    store.conn().execute(
-        "UPDATE account SET goal=?2 WHERE id=?1",
-        params![a.id, goal],
-    )?;
+    store.update_persona(&a.id, &name, &voice, &rules, Some(&bio))?;
+    if a.persona_id != "dev" {
+        after["personaId"] = json!(a.persona_id);
+    }
+
     let what: Vec<&str> = [
         ("name", "名字"),
         ("voice", "性格"),
@@ -1491,6 +1519,12 @@ fn update_persona(store: &Store, args: &Value) -> Result<Change> {
 pub fn undo(store: &Store, c: &Change) -> Result<()> {
     match c.kind.as_str() {
         "persona" => {
+            if let Some(id) = c.after["personaId"].as_str() {
+                let current = resolve_account(store, &c.account_id)?;
+                if current.persona_id != id {
+                    bail!("该账号已切换人设，无法撤销原人设的修改");
+                }
+            }
             let b = &c.before;
             let rules: Vec<String> = b["rules"]
                 .as_array()
@@ -1500,17 +1534,19 @@ pub fn undo(store: &Store, c: &Change) -> Result<()> {
                         .collect()
                 })
                 .unwrap_or_default();
-            store.set_persona(
+            store.update_persona(
                 &c.account_id,
                 b["name"].as_str().unwrap_or(""),
                 b["voice"].as_str().unwrap_or(""),
                 &rules,
                 Some(b["bio"].as_str().unwrap_or("")),
             )?;
-            store.conn().execute(
-                "UPDATE account SET goal=?2 WHERE id=?1",
-                params![c.account_id, b["goal"].as_str().unwrap_or("")],
-            )?;
+            if b["goal"] != c.after["goal"] {
+                store.conn().execute(
+                    "UPDATE account SET goal=?2 WHERE id=?1 AND goal=?3",
+                    params![c.account_id, b["goal"].as_str().unwrap_or(""),c.after["goal"].as_str().unwrap_or("")],
+                )?;
+            }
         }
         "job" => {
             let b = &c.before;

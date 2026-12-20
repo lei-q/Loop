@@ -800,15 +800,15 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     expect(turn.reports).toBeUndefined();
   });
 
-  test("publish_post schedules at once only when the user's own words said publish; otherwise it is a draft", async () => {
+  test("publish_post always requires review and separate authorization even on an explicit chat request", async () => {
     const post = async (said: string, publish_now: boolean | undefined) => {
       const calls: [string, any][] = [];
       const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T1", said });
       const r = await tools.publish_post.execute?.({ account: "@树语", title: "周末去公园", body: "阳光很好", publish_now }, opts);
       return { sent: calls[0][1], r };
     };
-    // Asked, and the model says so: confirmed on the spot.
-    expect((await post("这个视频写个文案，立即发布", true)).sent).toMatchObject({ confirm_now: true, _thread: "T1", account: "@树语" });
+    // Chat intent cannot bypass the two operator confirmations.
+    expect((await post("这个视频写个文案，立即发布", true)).sent).toMatchObject({ confirm_now: false, _thread: "T1", account: "@树语" });
     // The model wants to publish, the user never said it: a draft, and the model is told why.
     const unasked = await post("给这个视频写个文案", true);
     expect(unasked.sent.confirm_now).toBe(false);
@@ -1061,6 +1061,18 @@ describe("对话 on pi-agent-core", () => {
     expect(JSON.stringify(turns[0].content)).not.toContain("此刻的情况");
     expect(JSON.stringify(turns[2].content)).toContain("此刻的情况");
     expect(r.costCny).toBeGreaterThan(0);
+  });
+
+  test("dynamic-ui sends widget code back separately from the answer text", async () => {
+    const { core, route } = faux();
+    const widget = '<style>:root{color:green}</style><div data-dynamic-ui-widget data-template="comparison-cards">ok</div>';
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("PureShowWidget", { widget_code: widget })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("图已经放在回答旁边。"),
+    ]);
+    const r = await chatPi({} as any, req("做一个对比图"), "chat", async () => ({}), undefined, route);
+    expect(r.text).toBe("图已经放在回答旁边。");
+    expect((r as any).widgetCode).toBe(widget);
   });
 
   test("a provider error before any tool is tried again; after a tool it is not", async () => {
@@ -1424,7 +1436,7 @@ describe("promises Loop can't keep", () => {
   test("the sentence goes, the answer says once what can't be done yet", () => {
     const t = "存储剩 12G / 128G，还够用。长期低于 10G 我再提醒你（这个得你自己在手机上清）。网络正常。";
     expect(guardPromises(t)).toBe("存储剩 12G / 128G，还够用。网络正常。\n（提醒这类事我现在还做不到。）");
-    expect(guardPromises("每 2 小时跑一次。想改成直接发或者换个频率，跟我说一声就行。")).toContain("「账号 → 交代的事」");
+    expect(guardPromises("每 2 小时跑一次。想改成直接发或者换个频率，跟我说一声就行。")).toContain("「账号 → 工作记录」");
     expect(guardPromises("下次我帮你对比下这两条的封面。")).toContain("到时候跟我说一声");
     expect(guardPromises("我会一直盯着这个号的数据。")).toBe("（持续盯着某件事我现在还做不到。）");
   });

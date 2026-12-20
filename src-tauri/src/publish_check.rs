@@ -181,6 +181,9 @@ fn inspect_app(snapshot: &Snapshot, package: &str, media: Option<&str>, row: &mu
 
 pub async fn evaluate(state: &AppState, post: &Post) -> Result<(Report, Vec<Target>), String> {
     let engine = &state.engine;
+    if !loop_core::spaces::available(&engine.store,"broadcast","publish").map_err(|e|e.to_string())? {
+        return Err("请先安装全平台发帖空间".into());
+    }
     let targets = social::inspect(&engine.store, post).map_err(|e| e.to_string())?;
     let phones = loop_core::view::phones(&engine.store).map_err(|e| e.to_string())?;
     let configured = config::load(&engine.paths.settings)

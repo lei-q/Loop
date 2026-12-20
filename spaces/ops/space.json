@@ -7,8 +7,8 @@
   "color": "#FF5A1F",
   "iconPath": "M4 15V9M8 15V5M12 15v-4M16 15V7",
   "order": 10,
-  "desc": "小红书专属运营流程",
-  "features": ["账号一览与内容表现", "实时评论与确认", "运营日历与可用流程"],
-  "capabilities": ["accounts", "devices", "analytics", "calendar", "skills", "tasks", "comments", "navigation"],
-  "skillPrefixes": ["xhs."]
+  "desc": "按平台、人设、区域和主题比较账号表现，让 Loop 持续执行和复盘",
+  "features": ["多视角账号比较", "数据监测与目标复盘", "国内外和跨平台对照", "策略讨论与运营计划"],
+  "capabilities": ["accounts", "devices", "analytics", "calendar", "skills", "tasks", "comments", "navigation", "insights", "monitor"],
+  "skillPrefixes": ["xhs.", "douyin.", "kuaishou.", "bilibili.", "weibo.", "wechat.", "channels.", "zhihu.", "toutiao.", "douban.", "qq.", "tiktok.", "instagram.", "facebook.", "threads.", "x.", "youtube.", "linkedin.", "pinterest.", "reddit.", "bluesky.", "mastodon."]
 }

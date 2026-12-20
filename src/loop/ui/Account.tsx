@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { AccountState, credits, loop, Order } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Sheet } from "./Sheet";
+import { Icon } from "./icons";
 
 /**
  * Loop 账号: one store for the whole app (title bar, 账单与用量, 模型设置), refreshed by
@@ -146,7 +147,7 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
             <label><input type="checkbox" checked={marketing} onChange={(e) => setMarketing(e.target.checked)} />接收活动和优惠消息</label>
           </div>
         )}
-        <div className="acct-links"><a onClick={() => go("login")}>← 已有账号，去登录</a></div>
+        <div className="acct-links"><a onClick={() => go("login")}>已有账号，去登录</a></div>
       </div>
     );
     const ready = challenge && code.length === 6 && pwOk(pw) && (forgot || agree);
@@ -239,7 +240,7 @@ export function RechargeSheet({ ctx, onClose, onPaid }: { ctx: Ctx; onClose: () 
       )}
       {pay && (
         <div className="rc-pay">
-          {st === "paid" ? <div className="rc-ok">✓ 支付成功，{pay.order.credits} 积分已到账</div>
+          {st === "paid" ? <div className="rc-ok"><Icon name="check" size={14}/> 支付成功，{pay.order.credits} 积分已到账</div>
             : st === "closed" ? <div className="down">订单已关闭（超时或已取消），请重新下单</div>
             : <>
               <div className="rc-qr" dangerouslySetInnerHTML={{ __html: pay.qrSvg ?? "" }} />

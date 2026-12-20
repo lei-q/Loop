@@ -13,6 +13,7 @@ mod idle;
 mod idle_feedback;
 mod keep_awake;
 mod live;
+mod cycle_cmds;
 mod loop_cmds;
 mod memory_cmds;
 mod pair_cmds;
@@ -199,6 +200,7 @@ pub fn run() {
             };
             // Phones reach this computer through the relay, when one is configured (relay_link.rs).
             relay_link::start(state.clone());
+            phone_task_cmds::start_post_queue(state.clone());
             app.manage(state);
             account_cmds::start(app.handle());
             Ok(())
@@ -255,6 +257,9 @@ pub fn run() {
             commands::run_skill,
             publish_check::loop_check_post,
             phone_task_cmds::loop_publish_post,
+            phone_task_cmds::loop_schedule_posts,
+            phone_task_cmds::loop_scheduled_posts,
+            phone_task_cmds::loop_cancel_scheduled_post,
             phone_task_cmds::loop_errand_start,
             phone_task_cmds::loop_errands,
             phone_task_cmds::loop_thread_plan,
@@ -339,7 +344,20 @@ pub fn run() {
             memory_cmds::loop_charter_set,
             loop_cmds::loop_flag_step,
             loop_cmds::loop_set_persona,
+            loop_cmds::loop_assign_persona,
+            loop_cmds::loop_change_persona_links,
+            loop_cmds::loop_set_account_topic,
             loop_cmds::loop_add_account,
+            cycle_cmds::loop_cycle_plan,
+            cycle_cmds::loop_cycle_act,
+            cycle_cmds::loop_cycle_preview,
+            cycle_cmds::loop_local_media_preview,
+            cycle_cmds::loop_cycle_upload,
+            cycle_cmds::loop_cycle_history,
+            cycle_cmds::loop_cycle_signal,
+            cycle_cmds::loop_cycle_seed,
+            cycle_cmds::loop_cycle_generate,
+            cycle_cmds::loop_cycle_schedule,
             loop_cmds::loop_new_post,
             loop_cmds::loop_confirm_post,
             loop_cmds::loop_cancel_post,
@@ -355,9 +373,18 @@ pub fn run() {
             loop_cmds::loop_posts,
             loop_cmds::loop_calendar,
             loop_cmds::loop_threads,
+            loop_cmds::loop_projects,
+            loop_cmds::loop_project_create,
+            loop_cmds::loop_project_update,
+            loop_cmds::loop_project_delete,
+            loop_cmds::loop_thread_project,
+            loop_cmds::loop_resolve_goal,
             loop_cmds::loop_messages,
             loop_cmds::loop_new_thread,
             loop_cmds::loop_delete_thread,
+            loop_cmds::loop_evolution,
+            loop_cmds::loop_experiment,
+            loop_cmds::loop_guided_plan,
             loop_cmds::loop_action_done,
             loop_cmds::loop_chat,
             loop_cmds::loop_chat_skills,
@@ -365,6 +392,7 @@ pub fn run() {
             loop_cmds::loop_clip_from_phone,
             loop_cmds::loop_files_to_phone,
             loop_cmds::loop_phone_files,
+            loop_cmds::loop_phone_file_preview,
             loop_cmds::loop_files_from_phone,
             settings_cmds::loop_cloud_status,
             settings_cmds::loop_set_cloud_keys,

@@ -1,0 +1,125 @@
+import { useEffect, useState } from "react";
+import type { Ctx, Nav } from "../LoopApp";
+import { loop, type AppInfo, type PhoneApp, STATUS } from "../api";
+import { views, packageOf, type View, type Selection } from "../operations";
+import platforms from "../platforms.json";
+import { AppIcon, platformName } from "../ui/Platform";
+import { Accounts } from "./Accounts";
+import { Phones } from "./Phones";
+import { Icon } from "../ui/icons";
+
+type Inventory = { apps?: PhoneApp[]; support?: AppInfo[]; error?: string };
+type Props = {ctx: Ctx; view: View; selected: Selection; nav: Nav; tick: number};
+
+export function Management({view, selected, ctx, nav, tick}: Props) {
+  const [q, setQ] = useState("");
+  const [version, setVersion] = useState(0);
+  const [devices, setDevices] = useState<Record<string,Inventory>>({});
+  const [states, setStates] = useState<Record<string,string>>({});
+  const keys = JSON.stringify(ctx.phones.map(p=>[p.id,p.serial]));
+  useEffect(() => {
+    let active = true;
+    loop.listDevices().then(list => {
+      if (active) setStates(Object.fromEntries(list.map(d=>[d.serial,d.online ? "在线" : d.state==="unauthorized" ? "未授权" : "离线"])));
+    }).catch(()=>{if(active) setStates({})});
+    return ()=>{active=false};
+  }, [keys, tick, version]);
+  // Only scan packages when looking at apps. A failed scan must not imply "not installed".
+  useEffect(() => {
+    if (view !== "apps") return;
+    let active = true;
+    setDevices({});
+    const queue = [...ctx.phones];
+    const scan = async () => {
+      while (active && queue.length) {
+        const p = queue.shift()!;
+        const result: Inventory = {};
+        try { result.apps = await loop.phoneApps(p.id); }
+        catch (e) { result.error = String(e); }
+        if (!active) return;
+        try { result.support = (await loop.phoneInfo(p.id)).apps; } catch { /* no compatibility evidence */ }
+        if (active) setDevices(old=>({...old,[p.id]:result}));
+      }
+    };
+    void scan(); void scan();
+    return ()=>{active=false};
+  }, [view,keys,version]);
+  const accounts = ctx.today?.accounts ?? [];
+  const needle = q.trim().toLowerCase();
+  const matches = (...parts: (string|undefined)[]) => parts.join(" ").toLowerCase().includes(needle);
+  const filtered = accounts.filter(a=>matches(a.handle, a.personaName,platformName(a.platform),ctx.phones.find(p=>p.id===a.phoneId)?.name));
+  const phoneMatches = ctx.phones.filter(p=>matches(p.name,p.model ?? "",p.city ?? "") || filtered.some(a=>a.phoneId===p.id));
+  const installed = Object.values(devices).flatMap(d=>d.apps ?? []);
+  const all = [...new Set([...(selected.app?.startsWith("app:") ? [selected.app] : []), ...accounts.map(a=>a.platform), ...platforms.filter(p=>installed.some(x=>x.package===p.package)).map(p=>p.id)])];
+  const nameOf=(id:string)=>installed.find(x=>x.package===packageOf(id))?.name || platformName(id);
+  const ids = all.filter(id=>matches(nameOf(id),packageOf(id)) || filtered.some(a=>a.platform===id));
+  const app = ids.find(id=>id===selected.app) ?? ids[0];
+  const members = accounts.filter(a=>a.platform===app);
+  const phoneState = (id:string) => {
+    const phone = ctx.phones.find(p=>p.id===id);
+    return phone?.waitingBack ? "连接中断" : states[phone?.serial ?? ""] ?? "连接待核实";
+  };
+  const open = (mode:View, id?:string) => {setQ("");ctx.go({page:mode,id});};
+  const currentAccount = filtered.find(a=>a.id===selected.account) ?? filtered[0];
+  const currentPhone = phoneMatches.find(p=>p.id===selected.phone) ?? phoneMatches[0];
+  const switchView = (mode: View) => {
+    const a = view==="acct" ? currentAccount : view==="apps" ? members.find(m=>m.id===selected.account) ?? members[0] :
+      accounts.find(m=>m.phoneId===currentPhone?.id && m.id===selected.account) ?? accounts.find(m=>m.phoneId===currentPhone?.id);
+    const device = view==="apps" && app ? ctx.phones.find(p=>devices[p.id]?.apps?.some(x=>x.package===packageOf(app))) : undefined;
+    open(mode,mode==="acct" ? a?.id : mode==="apps" ? a?.platform : a?.phoneId ?? device?.id);
+  };
+  const addDevice = view==="phones" || !ctx.phones.length;
+  const scopeHint = view === "acct" ? (ctx.today?.accounts.length??0)+" 个账号" : view === "phones" ? "管理执行环境、连接状态和身份归属" : "查看 App 安装版本与流程兼容性";
+  return <section className="management">
+    <div className="manager-head">
+      <div className="manager-context"><b>{views[view]}</b><small>{scopeHint}</small></div>
+      <div className="seg" aria-label="管理视图">{(Object.keys(views) as View[]).map(v=>
+        <button key={v} className={view===v?"on":""} aria-pressed={view===v} onClick={()=>switchView(v)}>{views[v]}</button>)}</div>
+      <input type="search" placeholder="搜索账号、应用或设备" aria-label="搜索管理对象" value={q} onChange={e=>setQ(e.target.value)}/>
+      <span className="sp"/>
+      {view==="apps" && <button className="btn sm" onClick={()=>setVersion(n=>n+1)}>刷新安装状态</button>}
+      <button className="btn sm" onClick={()=>addDevice ? ctx.addPhone() : ctx.addAccount(view==="apps" ? selected.phone : undefined)}><Icon name="plus" size={14}/> {addDevice ? "添加手机" : "添加账号"}</button>
+    </div>
+    <div className="manager-body">
+    {view==="acct" && !accounts.length && <div className="page setup-gate">
+      <h1>接入第一个账号</h1>
+      <p>可以先查看手机和 App，接入账号后再查看内容和任务。</p>
+      <button className="btn pri" onClick={()=>ctx.go({page:"first"})}>开始接入</button>
+    </div>}
+    {view==="acct" && !!accounts.length && !filtered.length && <p className="page dim">没有匹配的账号</p>}
+    {view==="acct" && !!filtered.length && <Accounts key={currentAccount?.id} ctx={ctx} id={currentAccount?.id} list={filtered} tick={tick} tab={nav.tab} focus={nav.focus} connection={phoneState(currentAccount?.phoneId ?? "")}/>}
+    {view==="phones" && (phoneMatches.length ? <Phones ctx={ctx} id={currentPhone?.id} tab={nav.tab} tick={tick} visible={phoneMatches.map(p=>p.id)} connection={phoneState}/> : <p className="page dim">{ctx.phones.length ? "没有匹配的手机" : "添加手机后，可在这里查看连接状态和任务。"}</p>)}
+    {view==="apps" && <div className="acctpage">
+      <aside className="acctlist">{ids.map(id=><button key={id} className={"a "+(app===id?"on":"")} onClick={()=>open("apps",id)}>
+        <AppIcon size={30} id={id} name={nameOf(id)}/><span className="sp"/><small>{accounts.filter(a=>a.platform===id).length} 个账号</small></button>)}</aside>
+      {app ? <div className="page app-view">
+        <h2><AppIcon size={30} id={app} name={nameOf(app)}/></h2>
+        <p className="dim">{members.length} 个绑定账号 · {new Set(members.map(a=>a.phoneId)).size} 部关联手机 · {packageOf(app)}</p>
+        <h3>绑定账号</h3>
+        {members.map(a=><div className="op-line" key={a.id}>
+          <button className="plain account-link" onClick={()=>open("acct",a.id)}>{a.handle} </button>
+          <button className="plain" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>{ctx.phones.find(p=>p.id===a.phoneId)?.name ?? a.phoneId} </button>
+          <span className="dim">{a.statusNote || STATUS[a.status] || a.status}</span>
+          <span className="sp"/><button className="btn sm" onClick={()=>ctx.pip(a.phoneId)}>核实登录身份</button>
+        </div>)}
+        {!members.length && <p className="dim">此 App 暂无绑定账号</p>}
+        <h3>安装状态与可用流程</h3>
+        <p className="dim">绑定记录与安装信息无法确认当前登录身份，操作前请查看手机。</p>
+        {ctx.phones.map(p=>{
+          const inv = devices[p.id], pkg = packageOf(app);
+          const item = inv?.apps?.find(x=>x.package===pkg);
+          const info = inv?.support?.find(x=>x.package===pkg);
+          return <div className="op-line" key={p.id}>
+            <button className="plain" onClick={()=>open("phones",p.id)}>{p.name} </button><small>{phoneState(p.id)}</small>
+            <span title={inv?.error}>{!inv ? "正在读取…" : !inv.apps ? "安装状态未知" : item ? "已安装 "+item.version : "未检测到"}</span>
+            {item && <span className="dim">{info?.verified==null ? "版本未验证" : info.verified ? "版本已验证" : "版本待检查"} · {info?.skills.join("、") || "暂无匹配流程"}</span>}
+            <span className="sp"/><button className="btn sm" onClick={()=>ctx.go({page:"phones", id:p.id, tab:"apps"})}>应用管理</button>
+          </div>;
+        })}
+      </div> : <p className="page dim">{!ctx.phones.length ? "添加手机后，即可检查 App 版本和安装状态。" :
+        ctx.phones.some(p=>!devices[p.id]) ? "正在读取安装状态…" :
+        ctx.phones.some(p=>devices[p.id]?.error) ? "部分手机无法读取安装状态，请检查连接后刷新。" : "暂无匹配的社媒应用"}</p>}
+    </div>}
+    </div>
+  </section>;
+}

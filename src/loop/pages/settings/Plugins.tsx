@@ -4,6 +4,7 @@ import { CardGrid, Drawer, SectionHead, Tag, Toggle } from "../../ui/kit";
 import { ImportSheet } from "./ImportSheet";
 import { InstallSheet } from "./InstallSheet";
 import type { Ctx } from "../../LoopApp";
+import { Icon } from "../../ui/icons";
 
 /**
  * 插件: a bundle of skills, MCP servers and hooks, installed and switched as one (the same
@@ -29,7 +30,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
     <>
       <SectionHead title="插件" sub={list ? `共 ${list.length} 个。一个插件把技能、MCP 和 hook 打成一包，一起装、一起开关。格式和 Claude Code 的插件一样。` : "读取中…"}>
         <button className="btn gh" onClick={() => setImporting(true)}>从 Claude Code 导入</button>
-        <button className="btn pri" onClick={() => setInstalling(true)}>＋ 安装</button>
+        <button className="btn pri" onClick={() => setInstalling(true)}><Icon name="plus" size={15}/> 安装</button>
       </SectionHead>
       {list && (
         <CardGrid>
@@ -39,7 +40,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
               <div key={p.id} className={`sk ${p.enabled ? "" : "off"}`} onClick={() => setDetail(p.id)} role="button" tabIndex={0}
                 onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setDetail(p.id))}>
                 <div className="sk-h">
-                  <span className="sk-ic">⬡</span>
+                  <span className="sk-ic"><Icon name="plugin" size={17}/></span>
                   <span className="sk-n">{p.name}{p.version && <span className="dim plg-v"> {p.version}</span>}</span>
                   <Toggle on={p.enabled} onChange={(v) => act(() => loop.pluginSetEnabled(p.id, v))} label={p.enabled ? `关掉「${p.name}」` : `打开「${p.name}」`} />
                 </div>
@@ -54,7 +55,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
             );
           })}
           <button className="sk add" onClick={() => setInstalling(true)}>
-            <span className="sk-plus">＋</span><span>安装一个插件</span><span className="dim">文件夹、.zip 或 GitHub 地址</span>
+            <span className="sk-plus"><Icon name="plus" size={17}/></span><span>安装一个插件</span><span className="dim">文件夹、.zip 或 GitHub 地址</span>
           </button>
         </CardGrid>
       )}
@@ -70,7 +71,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
           {cur.description && <div className="kdr-p">{cur.description}</div>}
           {cur.needsApproval && !cur.approvedAt && (
             <div className="kdr-sec">
-              <div className="inst-warn">⚠ 这个插件带了要在你电脑上运行的程序（下面标出的 MCP 和 hook），还没有你的同意，所以不会运行。它们能读写你的文件、联网，只允许你信任的来源。</div>
+              <div className="inst-warn"><Icon name="warning" size={14}/> 这个插件带了要在你电脑上运行的程序（下面标出的 MCP 和 hook），还没有你的同意，所以不会运行。它们能读写你的文件、联网，只允许你信任的来源。</div>
               <button className="btn pri" style={{ marginTop: 10 }} onClick={() => act(() => loop.pluginApprove(cur.id), "已允许运行")}>我看过了，允许运行</button>
             </div>
           )}

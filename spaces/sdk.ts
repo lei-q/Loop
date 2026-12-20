@@ -11,7 +11,7 @@ export interface SpaceManifest {
   order?: number;
   iconPath?: string;
   skillPrefixes?: string[];
-  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation")[];
+  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt")[];
 }
 
 export interface SpaceAccount {
@@ -19,10 +19,20 @@ export interface SpaceAccount {
   handle: string;
   platform: string;
   platformName: string;
+  platformIcon?: string;
+  avatar?: string;
   phone: string;
+  region: "cn" | "gl";
   blocked: string;
   phoneId: string;
+  /** Stable person/group identity. Missing values must not be guessed by spaces. */
+  personaId: string;
   personaName: string;
+  /** Explicit content or market series used for cross-region comparison. */
+  topic: string;
+  goal?:string;
+  followersAt?:number|null;
+  comparedAt?:number|null;
   followers: number | null;
   delta: number | null;
   status: string;
@@ -30,6 +40,13 @@ export interface SpaceAccount {
   replyTrust: string | null;
 }
 
+export interface ScheduledPost {
+  id: string;
+  accountId: string;
+  title: string;
+  plannedAt: number;
+  error: string | null;
+}
 export interface Post {
   accountIds: string[];
   title: string;
@@ -69,6 +86,39 @@ export interface SpaceDevice {
   next: string | null;
 }
 
+export interface MonitorPlan {
+  accountId: string;
+  revision: number;
+  skillId?: string;
+  phoneId: string;
+  handle: string;
+  goal: string;
+  focus: string;
+  enabled: boolean;
+  collect: boolean;
+  hours: number;
+  nextAt: number;
+  lastRun: string;
+  reason: string;
+  baseline: number | null;
+  strategy: string;
+  failures: number;
+  startedAt: number;
+  target?: number | null;
+  awaitingData?: boolean;
+}
+
+export interface MonitorSettings {
+  accountId: string;
+  revision: number;
+  goal: string;
+  focus: string;
+  hours: number;
+  collect: boolean;
+  enabled: boolean;
+  target?: number | null;
+}
+
 export interface SpaceProps {
   manifest: Readonly<SpaceManifest>;
   tab?: string;
@@ -84,14 +134,34 @@ export interface SpaceProps {
     run(skillId: string, phoneId: string, accountId: string, params: Record<string, string>): Promise<string>;
   };
   tasks?: { create(skill?: string, kind?: "rep" | "pub"): void };
-  navigation?: { account(id: string, tab?: string): void; previewPhone(id: string): void };
+  navigation?: { account(id: string, tab?: string, title?:string): void; previewPhone(id: string): void };
   accounts?: readonly SpaceAccount[];
   addAccount?: () => void;
+  insights?: {
+    submit(accountId:string,key:string,kind:"idea"|"alert"|"strategy",title:string,evidence:string):Promise<void>;
+    today():void;
+    discuss(accountId:string,title:string,evidence:string):void;
+  };
+  monitor?: {
+    reviews: readonly {accountId:string;at:number;strategy:string;action:string;readAt?:number|null;fresh?:boolean;value?:number|null;delta?:number|null}[];
+    plans: readonly MonitorPlan[];
+    configure(settings: MonitorSettings): Promise<MonitorPlan>;
+  };
+  adapt?: {
+    chatDraft?: {id:string;accountId:string;title:string;body:string;files:string[]};
+    approved: readonly {id:string;accountId:string;title:string;revision:number}[];
+    load(id:string):Promise<{title:string;body:string;tags:string;files:string[];revision:number}>;
+  };
   publish?: {
+    receipts?:readonly (PostReceipt&{label:string;submittedAt:number;fingerprint:string})[];
     pickMedia(): Promise<string[]>;
+    preview?(path:string):Promise<string>;
     /** 只读。逐账号展示结果；存在 blocked 时不能提交，review 需人工核对。 */
+    schedule(copies: {post:Post;fingerprint:string}[], at:number, origin?:string):Promise<void>;
+    scheduled: readonly ScheduledPost[];
+    cancelSchedule(id:string):Promise<void>;
     check(post: Post): Promise<PostCheck>;
-    submit(post: Post, fingerprint: string): Promise<PostReceipt[]>;
+    submit(post: Post, fingerprint: string, origin?:string): Promise<PostReceipt[]>;
     status(receipt: PostReceipt): Promise<{ state: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped"; detail: string }>;
     openThread(threadId: string): void;
   };

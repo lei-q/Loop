@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { CapView, JsonMode, loop, ModelInfo, PhoneEngineSettingsView, Price, Protocol, SettingsView } from "../api";
 import { Sheet } from "./Sheet";
 import { Dropdown, DropItem } from "./Dropdown";
+import { Icon } from "./icons";
 
 const CUSTOM = "__custom";
 const ZERO: Price = { input: 0, cachedInput: 0, output: 0 };
@@ -62,7 +63,7 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
   const providerItems: DropItem[] = [
     ...st.catalog.map((b) => ({ value: b.id, label: b.name, tag: st.providers[b.id]?.keySet ? "已填密钥" : undefined, note: b.note || undefined, group: "官方接口" })),
     ...customs.map(([id, p]) => ({ value: id, label: p.name || id, tag: p.keySet ? "已填密钥" : undefined, note: p.baseUrl || undefined, group: "你加的" })),
-    { value: CUSTOM, label: "＋ 自定义", note: "任意 OpenAI / Anthropic 兼容接口", group: "其他" },
+    { value: CUSTOM, label: "自定义", note: "任意 OpenAI / Anthropic 兼容接口", group: "其他" },
   ];
   const keyHint = pid !== CUSTOM && st.providers[pid]?.keySet ? st.providers[pid].keyHint : "";
 
@@ -182,7 +183,7 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
         <span className="hint" style={{ marginTop: -6 }}>{JSON_HINT[json]}</span>
         {pid !== CUSTOM && st.providers[pid]?.managedBy ? (
           <label>API 密钥
-            <div className="managed-key">✓ 由 Loop 账号 {st.providers[pid].managedBy} 自动提供 · 用量从账号积分里扣<span className="mono dim">{keyHint}</span></div>
+            <div className="managed-key"><Icon name="check" size={14}/> 由 Loop 账号 {st.providers[pid].managedBy} 自动提供 · 用量从账号积分里扣<span className="mono dim">{keyHint}</span></div>
             <span className="hint">登录状态下不能手动改：余额、积分不足提醒和账单都按这个账号算。要用别的密钥，先在「账单」里退出登录。</span>
           </label>
         ) : (

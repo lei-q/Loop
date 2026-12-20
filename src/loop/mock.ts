@@ -11,10 +11,10 @@ const day0 = new Date(); day0.setHours(0, 0, 0, 0);
 const at = (h: number, m = 0) => day0.getTime() + h * H + m * 60_000;
 
 const accounts = [
-  { id: "a2", handle: "@小鹿的厨房", platform: "xhs", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "hot", statusNote: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", followers: 86400, followersAt: now - 2 * H, delta: 1204, trend: [80100, 81000, 82300, 83000, 84100, 85200, 86400], needsYou: 3, replyTrust: "sample" },
-  { id: "shuyu", handle: "@树语", platform: "xhs", phoneId: "A", personaId: "p1", personaName: "树语", status: "ok", statusNote: "", followers: 9, followersAt: now - 3 * H, delta: 1, trend: [8, 8, 8, 8, 8, 8, 9], needsYou: 0, replyTrust: "confirm" },
-  { id: "a3", handle: "@猫与书房", platform: "xhs", phoneId: "C", personaId: "p3", personaName: "猫与书房", status: "bad", statusNote: "登录失效", followers: 9820, followersAt: now - 20 * H, delta: -12, trend: [9900, 9880, 9860, 9850, 9840, 9832, 9820], needsYou: 1, replyTrust: "auto" },
-  { id: "a4", handle: "@小鹿厨房日常", platform: "douyin", phoneId: "B", personaId: "p2", personaName: "小鹿", status: "new", statusNote: "", followers: 312, followersAt: now - 5 * H, delta: 18, trend: [200, 230, 250, 270, 290, 300, 312], needsYou: 0, replyTrust: "confirm" },
+  { id: "a2", handle: "@小鹿的厨房", platform: "xhs", phoneId: "B", personaId: "p2", personaName: "小鹿", topic: "周末早午餐", status: "hot", statusNote: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", followers: 86400, followersAt: now - 2 * H, delta: 1204, weekDelta: 6590, previousWeekDelta: 4800, trend: [80100, 81000, 82300, 83000, 84100, 85200, 86400], needsYou: 3, replyTrust: "sample" },
+  { id: "shuyu", handle: "@树语", platform: "xhs", phoneId: "A", personaId: "p1", personaName: "树语", topic: "", status: "ok", statusNote: "", followers: 9, followersAt: now - 3 * H, delta: 1, trend: [8, 8, 8, 8, 8, 8, 9], needsYou: 0, replyTrust: "confirm" },
+  { id: "a3", handle: "@猫与书房", platform: "xhs", phoneId: "C", personaId: "p3", personaName: "猫与书房", topic: "", status: "bad", statusNote: "登录失效", followers: 9820, followersAt: now - 20 * H, delta: -12, trend: [9900, 9880, 9860, 9850, 9840, 9832, 9820], needsYou: 1, replyTrust: "auto" },
+  { id: "a4", handle: "@小鹿厨房日常", platform: "douyin", phoneId: "B", personaId: "p2", personaName: "小鹿", topic: "周末早午餐", status: "new", statusNote: "", followers: 312, followersAt: now - 5 * H, delta: 18, trend: [200, 230, 250, 270, 290, 300, 312], needsYou: 0, replyTrust: "confirm" },
 ];
 const phones = [
   { id: "A", name: "树语", region: "cn", serial: "172.25.58.1:5555", city: "上海", exitIp: "101.88.x.x", timezone: "Asia/Shanghai", quietFrom: "00:30", quietTo: "07:00", persona: "树语", accounts: ["@树语"], running: "养号", next: "读数据", needsYou: 0, model: "PFTM20" },
@@ -28,6 +28,7 @@ const runs = [
   { id: "r4", skillId: "xhs.publish", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", status: "done", priority: 10, plannedAt: at(11), startedAt: at(11), endedAt: at(11, 2), error: null, costCny: 0, steps: 37 },
   { id: "r5", skillId: "xhs.warmup", accountId: "shuyu", handle: "@树语", phoneId: "A", status: "done", priority: 40, plannedAt: at(14), startedAt: at(14), endedAt: at(14, 15), error: null, costCny: 0, steps: 120 },
   { id: "r6", skillId: "xhs.reply_comments", accountId: "a3", handle: "@猫与书房", phoneId: "C", status: "failed", priority: 20, plannedAt: at(10), startedAt: at(10, 1), endedAt: at(10, 2), error: "需要重新登录", costCny: 0, steps: 6 },
+  { id: "u1", skillId: "xhs.warmup", accountId: "shuyu", handle: "@树语", phoneId: "A", status: "running", priority: 40, plannedAt: now-600000, startedAt: now-300000, endedAt: null, error: null, costCny: 0, steps: 37 },
   { id: "r7", skillId: "xhs.read_stats", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", status: "queued", priority: 30, plannedAt: at(19, 30), startedAt: null, endedAt: null, error: null, costCny: 0, steps: 0 },
 ];
 const today = {
@@ -38,30 +39,56 @@ const today = {
   ],
   drafts: [
     { id: "d1", kind: "reply", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { comment: { user: "阿花", text: "看饿了！求酱汁配方" } }, text: "下周就出酱汁教程～先收藏不迷路", createdAt: now - 30 * 60_000 },
-    { id: "d2", kind: "reply", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { comment: { user: "小王", text: "盘子好好看" } }, text: "谢谢喜欢，是在一家小店淘的～", createdAt: now - 20 * 60_000 },
+    { id: "d3", kind: "caption", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { content_id: "c1" }, text: "周末野餐的三明治", createdAt: now - H },
+    { id: "d2", kind: "reply", accountId: "shuyu", handle: "@树语", phoneId: "A", context: { comment: { user: "小王", text: "盘子好好看" } }, text: "谢谢喜欢，是在一家小店淘的～", createdAt: now - 20 * 60_000 },
   ],
   accounts,
   recent: runs.filter((r) => r.status === "done").reverse(),
   updatedAt: now,
 };
+const samplePost = { id: "c1", accountId: "a2", kind: "image", title: "周末野餐的三明治", body: "早上起来做了三种三明治……\n#周末 #野餐", media: ["/a.jpg", "/b.jpg"], status: "draft", plannedAt: null as number | null, brief: "周末野餐" };
+const sampleReview = today.drafts.find(x=>x.id==="d3")!;
+const learned:Record<string,{id:string;kind:string;source:string;text:string;createdAt:number}[]>={};
+const removedMemory=new Set<string>();
+const experiments:Record<string,import("./evolution").Decision[]>={};
+const personas: Record<string, {voice:string;rules:string[];bio?:string}> = {
+  p2: {voice:"记录孩子和生活的日常，语气温柔随和", rules:["不露脸"]},
+};
+const goals: Record<string, string> = {};
+function personaFor(id:string) {
+  const a = accounts.find(x => x.id === id);
+  if (!a) return null;
+  return {id:a.personaId, name:a.personaName, goal:goals[id] ?? "", ...(personas[a.personaId] ?? {voice:"", rules:[]})};
+}
 const detail = (id: string) => ({
   account: accounts.find((a) => a.id === id) ?? null,
   jobs: [
-    { id: "j1", skillId: "xhs.reply_comments", schedule: "every 2h jitter 15m", priority: 20, trust: id === "a2" ? "sample" : "confirm", enabled: true, nextAt: now + H, runs30d: 41, ok30d: 40, lastAt: now - H, params: {} },
+    { id: "j1", agreeStreak: 17, promoteAfter: 30, skillId: "xhs.reply_comments", schedule: "every 2h jitter 15m", priority: 20, trust: id === "a2" ? "sample" : "confirm", enabled: true, nextAt: now + H, runs30d: 41, ok30d: 40, lastAt: now - H, params: {} },
     { id: "j2", skillId: "xhs.read_stats", schedule: "at 07:30,19:30 jitter 10m", priority: 30, trust: "auto", enabled: true, nextAt: at(19, 30), runs30d: 30, ok30d: 30, lastAt: now - 3 * H, params: {} },
     { id: "j3", skillId: "xhs.warmup", schedule: "at 12:00,18:00 jitter 30m", priority: 40, trust: "confirm", enabled: true, nextAt: at(14) + 86400000, runs30d: 12, ok30d: 12, lastAt: at(14, 15), params: {} },
   ],
-  runs: runs.filter((r) => r.accountId === id),
+  runs: runs.filter((r) => r.accountId === id).map(r=>({...r,methods:r.startedAt?"auto,vision":null})),
   memories: [
-    { id: "m1", kind: "rule", source: "you", text: "不聊价格和购买", createdAt: now - 86400000 },
-    { id: "m2", kind: "lesson", source: "you", text: "回复不像这个人：她说话更平实，少用感叹和表情", createdAt: now - H },
-  ],
-  persona: { id: "p", name: accounts.find((a) => a.id === id)?.personaName ?? "", voice: "记录孩子和生活的日常，语气温柔随和", rules: ["不露脸"] },
-  snapshot: { at: now - 3 * H, followers: 9, posts: [
-    { title: "去吹海风看云海，把周末交给大好河山🌊", likes: 12, saves: 3, comments: 2 }, { title: "谁家小孩这么玩？？", likes: 2, saves: 0, comments: 0 },
-    { title: "看看大山里的夏天🍃", likes: 1, saves: 1, comments: 0 }, { title: "几个小朋友在商场玩捉迷藏", likes: 3, saves: 0, comments: 1 } ] },
-  vsUsual: [{ title: "", engagement: 17, ratio: 6.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 4, ratio: 1.6 }],
-  contents: [{ id: "c1", accountId: id, kind: "image", title: "周末野餐的三明治", body: "早上起来做了三种三明治……\n#周末 #野餐", media: ["/a.jpg", "/b.jpg"], status: "draft", plannedAt: null, brief: "周末野餐" }],
+    ...(learned[id]??[]),
+    ...(id === "a2" ? [{ id: "m1", kind: "rule", source: "you", text: "不聊价格和购买", createdAt: now - 86400000 },
+    { id: "m2", kind: "lesson", source: "you", text: "回复不像这个人：她说话更平实，少用感叹和表情", createdAt: now - H }] : []),
+  ].filter(m=>!removedMemory.has(m.id)),
+  persona: personaFor(id),
+  snapshot: id==="a2"?{at:now-600000,followers:86400,posts:[
+    {title:"周末早午餐",likes:820,saves:1490,comments:96},
+    {title:"一人食便当",likes:285,saves:260,comments:28},
+    {title:"冰箱里的常备酱汁",likes:320,saves:240,comments:16},
+    {title:"三分钟香蕉松饼",likes:310,saves:200,comments:34}
+  ]}:{ at: now - 3 * H, followers: accounts.find(x=>x.id===id)?.followers??null, posts: [
+    { title: "去吹海风看云海，把周末交给大好河山", likes: 12, saves: 3, comments: 2 }, { title: "谁家小孩这么玩？？", likes: 2, saves: 0, comments: 0 },
+    { title: "看看大山里的夏天", likes: 1, saves: 1, comments: 0 }, { title: "几个小朋友在商场玩捉迷藏", likes: 3, saves: 0, comments: 1 } ] },
+  vsUsual: id==="a2"?[
+    {title:"周末早午餐",engagement:2406,ratio:4.2},
+    {title:"一人食便当",engagement:573,ratio:1},
+    {title:"冰箱里的常备酱汁",engagement:576,ratio:1},
+    {title:"三分钟香蕉松饼",engagement:544,ratio:0.9}
+  ]:[{ title: "", engagement: 17, ratio: 6.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 2, ratio: 0.8 }, { title: "", engagement: 4, ratio: 1.6 }],
+  contents: id === "a2" ? [samplePost] : [],
 });
 const ns = { usedAi: false, aiModel: null, aiMs: 0, aiCalls: 0, costCny: 0, confidence: null };
 const trace = [
@@ -107,7 +134,7 @@ let adbSt: any = { phase: adbMode ? "missing" : "found", path: adbMode ? null : 
 // First run: `/?mock&first` (no phones, no accounts). `&devices=none|unauth|offline` sets what adb
 // sees (default one USB phone); `&keys=0` = no cloud AK / SK yet. `__mockDevices([...])` changes it live.
 const q0 = new URLSearchParams(location.search);
-if (q0.has("first")) { accounts.splice(0); phones.splice(0); }
+if (q0.has("first")) { accounts.splice(0); phones.splice(0); today.asks = []; today.drafts = []; today.recent = []; }
 let cloudKeys = q0.get("keys") !== "0";
 const DEV_SETS: Record<string, any[]> = {
   none: [],
@@ -238,6 +265,7 @@ let mockSkills: any[] = [
   { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"], source: "builtin", path: "/Applications/Loop.app/skills/ai/web-search.md", enabled: true, instructions: "先搜再答，附上来源……" },
   { id: "xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/xhs-copy.md", enabled: true, instructions: "按人设写……" },
   { id: "review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/review.md", enabled: true, instructions: "用真实数据复盘……" },
+  { id: "dynamic-ui", name: "dynamic-ui", description: "在文字回答旁边内联展示图表、架构图、交互 demo 或对比分析", icon: "▦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/dynamic-ui/SKILL.md", enabled: true, instructions: "用紧凑的可视化内容让回答更清晰……" },
   { id: "user:weekly-plan", name: "周计划", description: "用户要排下周发什么、什么时候发时用：按账号最近的数据和人设，排一份下周的发布计划", icon: "◷", tools: [], source: "user", path: "/Users/me/.loop/skills/weekly-plan/SKILL.md", enabled: true, instructions: "这一轮用户要一份下周的发布计划……" },
 ];
 let mockMcp: any[] = [
@@ -276,10 +304,11 @@ const mockCatalog = Object.values(import.meta.glob<import("../../spaces/sdk").Sp
   .map(m => ({ ...m, available: true, apps: [], skillPrefixes: m.skillPrefixes ?? [] }));
 const mockInstalled = () => mockCatalog.map(m => m.id).filter(id => !localStorage.getItem(`mock.hidden.${id}`));
 let mockThreads = [
-  { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[] },
-  { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[] },
+  { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[], projectId: "p1" },
+  { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[], projectId: "p1" },
   { id: "t3", title: "搜周末去哪儿", sub: "搜哪个城市的？", createdAt: now - 20 * 60000, lastAt: now - 60000, refs: [] as string[] },
 ];
+let mockProjects = [{ id: "p1", name: "账号增长", description: "持续提升小红书账号的内容和互动表现", createdAt: now - 7 * H, updatedAt: now - 30 * 60000, threadCount: 2 }];
 // 交代一件事 (thread t3): a card started, Loop asking on the way; a second card not started yet.
 let mockErrands: any[] = [{
   id: "err1", threadId: "t3", messageId: "m31", phoneId: "A", goal: "在小红书搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数整理给我", app: "com.xingin.xhs", allow: [],
@@ -344,7 +373,40 @@ let idleLearningView: {
   remainingToday: null,
   learned: [{ id: 1, at: Date.now() - 30 * 60 * 1000, phoneId: "C", app: "com.xingin.xhs", playbookId: "pb-demo", taskText: "在小红书搜索“咖啡豆”，记下前三个笔记标题", reasons: ["stale"], outcome: "success", change: "复验通过", costCny: 0.12, durationMs: 48000 }],
 };
+import type { Board, Work } from "./cycle";
+const mockWork=(id:string,topic:string,evidence:string,accountId="a2"):Work=>{
+ const x=accounts.find(x=>x.id===accountId)!;
+ return {id,topic,evidence,accountId,handle:x.handle,phoneId:x.phoneId,platform:x.platform,revision:1,
+  state:"idea",files:[],brief:"",body:"",tags:"",title:"",threadId:"",runId:"",source:"mock",space:"ops",parent:"",
+  mode:"",instructions:"",verification:"",candidate:"",metrics:[],lesson:"",feedback:"",error:"",snoozeUntil:0,
+  updatedAt:now,history:[{state:"idea",at:now-H,note:"来自作品对比"}]};
+};
+const board:Board={plans:[],reviews:[],work:[
+ ...(accounts.length ? [
+   mockWork("w1","一份酱汁，搭配三种早餐","《周末早午餐》互动为平时的 4.2 倍，近期有读者询问酱汁配方。"),
+   {...mockWork("w2",samplePost.brief,"你发起的图文创作"),state:"review",contentId:"c1",draftId:"d3",title:samplePost.title,body:samplePost.body,files:["a.jpg","b.jpg"],suggestedAt:now+H*2},
+   {...mockWork("w3","阳台种植笔记","手机任务已执行，等待平台确认。","shuyu"),state:"verify",submittedAt:now-H},
+ ] : [])]};
+const mockPhotos:Record<string,string>={};
+function findWork(id:string,revision:number){
+ const w=board.work.find(w=>w.id===id);
+ if(!w||w.revision!==revision)throw Error("工作已更新");
+ return w;
+}
+function mockSave(w:Work,state:string){
+ w.state=state;w.updatedAt=Date.now();w.revision++;
+ w.history.push({state,at:w.updatedAt,note:"演示 · "+state});return {...w}
+}
+let scheduledPosts: import("../../spaces/sdk").ScheduledPost[] = [];
 const handlers: Record<string, (a: any) => any> = {
+  loop_scheduled_posts: () => structuredClone(scheduledPosts),
+  loop_schedule_posts: ({copies,at}) => {
+    if (!(at > Date.now())) throw Error("发布时间已过");
+    scheduledPosts.push(...copies.map(({post}: {post:import("../../spaces/sdk").Post},i:number)=>({
+      id:"mock-"+Date.now()+"-"+i, accountId:post.accountIds[0], plannedAt:at, title:post.title||post.body.slice(0,40), error:null,
+    })));
+  },
+  loop_cancel_scheduled_post: ({id}) => {scheduledPosts=scheduledPosts.filter(p=>p.id!==id)},
   loop_settings: () => ({ ...settingsView }),
   loop_idle_learning: () => idleLearningView,
   loop_set_idle_learning: ({ config }) => (idleLearningView = { ...idleLearningView, config: { ...idleLearningView.config, ...config } }),
@@ -444,11 +506,68 @@ const handlers: Record<string, (a: any) => any> = {
   remote_status: () => (q0.has("unpaired") ? { paired: false, hostName: null, name: null, selfId: null, status: null } : { paired: true, hostName: "我的 Mac", name: "我的手机", selfId: "me123", status: { state: q0.has("offline") ? "host-offline" : "online" } }),
   remote_pair: async () => { await new Promise((r) => setTimeout(r, 800)); return "我的 Mac"; }, remote_forget: () => null,
   loop_takeover_holders: () => [...mockTaken].map((id) => ({ phoneId: id, client: { id: "me123", name: "我的手机" }, since: Date.now() })), loop_takeover_steal: (a: any) => { mockTaken.add(a.phoneId); return null; },
-  loop_today: () => today, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
+  loop_today: () => structuredClone({...today,cycle:board,updatedAt:Date.now(),
+    done24h:today.recent.length, failed24h:accounts.length ? runs.filter(r=>r.status==="failed").length : 0,
+    asks:[...today.asks,...board.work.filter(w=>["waiting","idea","verify","failed","alert","strategy","followup"].includes(w.state)&&w.snoozeUntil<=Date.now()).map(w=>({id:w.id,accountId:w.accountId,handle:w.handle,phoneId:w.phoneId,title:w.topic,kind:"suggest",payload:{cycleId:w.id},createdAt:w.updatedAt}))],
+    drafts:[...today.drafts.filter(d=>d.kind!=="caption"),...board.work.filter(w=>["approved","review"].includes(w.state)).map(w=>({...sampleReview,id:w.draftId,accountId:w.accountId,text:w.body,handle:w.handle,context:{content_id:w.contentId}}))]}),
+  loop_cycle_history:({accountId})=>board.work.filter(w=>w.accountId===accountId),
+  loop_cycle_signal:({accountId,kind,title,evidence,key})=>{if(!board.work.some(w=>w.id===key))board.work.unshift({...mockWork(key,title,evidence,accountId),state:kind})},
+  loop_cycle_act:({change:c})=>{
+    const w=findWork(c.id,c.revision);
+    if(c.action==="topic"){
+      if(!mockThreads.some(t=>t.id===w.threadId)){
+        w.threadId="preview-"+w.id+"-"+Date.now();
+        mockThreads.unshift({id:w.threadId,title:w.title||w.topic,sub:"",createdAt:Date.now(),lastAt:Date.now(),refs:[w.accountId]});
+      }
+      return w;
+    }
+    w.snoozeUntil=0;
+    switch(c.action){
+      case "thread":w.threadId=c.text;return w;
+      case "assist":case "auto":w.instructions="请补充一张实拍图和做法，确认后由 LOOP 起草。";w.mode=c.action;return mockSave(w,"waiting");
+      case "supply":w.brief=c.text;break;
+      case "remove":w.files.splice(c.index,1);break;
+      case "edit":case "approve":Object.assign(w,{title:c.title,body:c.body,tags:c.tags});return mockSave(w,c.action==="approve"?"approved":"review");
+      case "decline":case "close":w.feedback=c.text;return mockSave(w,c.action==="close"?"closed":"declined");
+      case "adjust":w.topic=c.text;return mockSave(w,"waiting");
+      case "later":w.snoozeUntil=Date.now()+4*H;break;
+      case "verify":w.verification=c.text;return mockSave(w,"tracking");
+      case "notPublic":case "moderating":w.snoozeUntil=Date.now()+(c.action==="moderating"?1:4)*H;w.error=c.action==="moderating"?"平台审核中":"暂时无法核实公开";return mockSave(w,"verify");
+      case "private":case "rejected":w.error=c.action==="private"?"仅自己可见":"平台拒绝发布";return mockSave(w,"failed");
+      case "measure":w.metrics.push({...c,source:"手动记录",at:Date.now()});w.lesson="根据互动调整下一轮选题。";return mockSave(w,"reviewed");
+    }
+    return mockSave(w,w.state);
+  },
+  loop_cycle_plan:({settings:x})=>{const a=accounts.find(a=>a.id===x.accountId);if(a&&x.enabled)Object.assign(a,{goal:x.goal});board.plans=[...board.plans.filter(p=>p.accountId!==x.accountId),{...x,revision:x.revision+1,nextAt:Date.now()+x.hours*H,reason:x.enabled?"":"手动暂停"}]},
+  loop_cycle_seed:({id,revision})=>findWork(id,revision),
+  loop_cycle_upload:({part:p})=>{
+    const token=p.token||"img"+Date.now();mockPhotos[token]=(mockPhotos[token]||"")+p.data;
+    if(atob(mockPhotos[token]).length<p.size)return {token};
+    const w=findWork(p.id,p.revision);const name=token+"-"+p.name;
+    mockPhotos[name]="data:image/jpeg;base64,"+mockPhotos[token];w.files.push(name);return {work:mockSave(w,"waiting")};
+  },
+  loop_local_media_preview:({path})=>mockPhotos[path]||'',
+  loop_cycle_preview:({id,index})=>mockPhotos[board.work.find(w=>w.id===id)!.files[index]]||"-",
+  loop_cycle_generate:({id,revision})=>{const w=findWork(id,revision);w.title=w.topic;w.body=w.brief||"用同一份酱汁搭配三种早餐，试试不同口感。";w.tags="#早餐";w.contentId="post-"+id;w.draftId="draft-"+id;w.suggestedAt=Date.now()+H;return mockSave(w,"review")},
+  loop_cycle_schedule:({id,revision,at})=>{const w=findWork(id,revision);if(w.state!=="approved")throw Error("请先审核");w.plannedAt=at||Date.now();mockSave(w,"queued");return {plannedAt:w.plannedAt}},
+  loop_confirm_post: ({draftId,at,title,body}) => {
+    today.drafts=today.drafts.filter(x=>x.id!==draftId);
+    Object.assign(samplePost,{status:"scheduled",plannedAt:at ?? Date.now(),title:title ?? samplePost.title,body:body ?? samplePost.body});
+    return {plannedAt:samplePost.plannedAt,slippedMs:0};
+  },
+  loop_cancel_post: ({contentId}) => {
+    const w=board.work.find(w=>w.contentId===contentId&&w.state==="queued");if(w)return mockSave(w,"review");
+    if(contentId!==samplePost.id || samplePost.status!=="scheduled") throw new Error("没有可取消的排期");
+    Object.assign(samplePost,{status:"draft",plannedAt:null});
+    today.drafts.push({...sampleReview,id:"review-"+Date.now(),createdAt:Date.now(),text:samplePost.body});
+  },
+  loop_send_draft: ({id}) => { today.drafts = today.drafts.filter(d=>d.id!==id); },
+  loop_drop_draft: ({id}) => { today.drafts = today.drafts.filter(d=>d.id!==id); },
+  loop_close_ask: ({id}) => { today.asks = today.asks.filter(a=>a.id!==id); }, loop_accounts: () => accounts, loop_account: (a) => detail(a.id),
   loop_phone_runs: () => runs, loop_trace: () => trace,
   loop_patch_set: (a: any) => { const t: any = trace.find((x: any) => x.patch?.id === a.id); if (t) t.patch = { ...t.patch, status: a.status }; return null; },
   loop_step_shot: () => "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="270" height="480"><rect width="270" height="480" fill="#eee"/><rect x="30" y="180" width="210" height="120" rx="12" fill="#fff" stroke="#bbb"/><text x="135" y="225" font-size="13" text-anchor="middle">允许“小红书”发送通知？</text><text x="135" y="275" font-size="14" text-anchor="middle" fill="#1a73e8">允许</text></svg>'),
-  loop_test_vision: async () => { await new Promise((r) => setTimeout(r, 600)); return { answered: true, ok: true, model: modelCap("locate").route?.model, ms: 2410, reason: "编号 5 是「我」", costCny: 0.0031 }; }, loop_takeover_state: () => [...mockTaken], loop_takeover: (a: any) => { a.take ? mockTaken.add(a.phoneId) : mockTaken.delete(a.phoneId); return null; }, loop_usage: () => usage,
+  loop_test_vision: async () => { await new Promise((r) => setTimeout(r, 600)); return { answered: true, ok: true, model: modelCap("locate").route?.model, ms: 2410, reason: "编号 5 是「我」", costCny: 0.0031 }; }, loop_takeover_state: () => [...mockTaken], loop_takeover: (a: any) => { if (a.take) mockTaken.add(a.phoneId); else { mockTaken.delete(a.phoneId); today.asks = today.asks.filter(x=>x.phoneId!==a.phoneId || !["login","verify","pay","face"].includes(x.kind)); } return null; }, loop_usage: () => usage,
   loop_set_space: ({ id, on }: { id: string; on: boolean }) => {
     if (on) localStorage.removeItem(`mock.hidden.${id}`);
     else localStorage.setItem(`mock.hidden.${id}`, "1");
@@ -456,6 +575,8 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_spaces: () => ({ installed: mockInstalled(), catalog: mockCatalog }),
   loop_skills: () => [
+    { id: "xhs.morning_check", title: "晨检", app: "com.xingin.xhs", version: 2, about: "检查小红书登录状态", schedule: "at 07:00", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
+    { id: "xhs.read_stats", title: "读数据", app: "com.xingin.xhs", version: 1, about: "采集互动数据", schedule: "at 07:30,19:30", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
     { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40, params: [] },
     { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1, params: [] },
     { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 12:00,18:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0, params: [] } ,
@@ -466,7 +587,7 @@ const handlers: Record<string, (a: any) => any> = {
     comments: [{ draftId: "d1", user: "阿花", text: "看饿了！求酱汁配方", reply: "下周就出酱汁教程～先收藏不迷路", status: "pending", at: now - 600000 }, { draftId: "d9", user: "Momo", text: "第二次翻车太真实了", reply: "失败是这个厨房的传统（认真脸）", status: "sent", at: now - 1200000 }] }],
   loop_posts: () => [
     { accountId: "a2", handle: "@小鹿的厨房", title: "周末早午餐", likes: 820, comments: 96, saves: 1490, saveRatio: 1.82, vsUsual: 4.2, delta: 340, readAt: now - 600000, brief: "周末 brunch", publishedAt: now - 2 * H },
-    { accountId: "shuyu", handle: "@树语", title: "去吹海风看云海，把周末交给大好河山🌊", likes: 12, comments: 2, saves: 3, saveRatio: 0.25, vsUsual: 6.8, delta: 1, readAt: now - 3 * H, brief: null, publishedAt: null },
+    { accountId: "shuyu", handle: "@树语", title: "去吹海风看云海，把周末交给大好河山", likes: 12, comments: 2, saves: 3, saveRatio: 0.25, vsUsual: 6.8, delta: 1, readAt: now - 3 * H, brief: null, publishedAt: null },
     { accountId: "shuyu", handle: "@树语", title: "谁家小孩这么玩？？", likes: 2, comments: 0, saves: 0, saveRatio: 0, vsUsual: 0.8, delta: 0, readAt: now - 3 * H, brief: null, publishedAt: null } ],
   loop_calendar: () => [
     { accountId: "shuyu", at: at(7, 22), kind: "morning_check", title: "晨检", status: "done", phoneId: "A" },
@@ -475,12 +596,19 @@ const handlers: Record<string, (a: any) => any> = {
     { accountId: "a2", at: at(10), kind: "publish", title: "周末早午餐", status: "published", phoneId: "B" },
     { accountId: "a2", at: at(19, 30) + 86400000, kind: "read_stats", title: "读数据", status: "planned", phoneId: "B" } ],
   loop_threads: () => mockThreads,
+  loop_projects: () => mockProjects.map((p) => ({ ...p, threadCount: mockThreads.filter((t: any) => t.projectId === p.id).length })),
+  loop_project_create: (a: any) => { const p = { id: `p${Date.now()}`, name: String(a.name), description: String(a.description || ""), createdAt: Date.now(), updatedAt: Date.now(), threadCount: 0 }; mockProjects.unshift(p); return p.id; },
+  loop_project_update: (a: any) => { const p = mockProjects.find((x) => x.id === a.id); if (p) Object.assign(p, { name: a.name, description: a.description, updatedAt: Date.now() }); return null; },
+  loop_project_delete: (a: any) => { mockProjects = mockProjects.filter((x) => x.id !== a.id); mockThreads.forEach((t: any) => { if (t.projectId === a.id) delete t.projectId; }); return null; },
+  loop_thread_project: (a: any) => { const t = mockThreads.find((x: any) => x.id === a.threadId) as any; if (t) t.projectId = a.projectId || undefined; return null; },
   loop_check_post: ({ post }: { post: import("../../spaces/sdk").Post }) => ({
-    fingerprint: "mock-only",
+    fingerprint: "mock-only-"+JSON.stringify(post),
     rows: post.accountIds.map(accountId => {
-      const { platform, handle } = accounts.find(a => a.id === accountId)!;
+      const account = accounts.find(a => a.id === accountId)!;
+      const { platform, handle } = account;
       const blocked = platform === "weibo" ? ["请先在手机上处理隐私协议"]
         : platform === "instagram" && !post.files.length ? ["此平台的普通帖子需要图片或视频"]
+        : account.status === "bad" ? [account.statusNote || "账号不可用"]
         : [];
       return { accountId, handle, platform, blocked, review: blocked.length ? [] : ["演示模式，请核对手机上的登录账号"] };
     }),
@@ -522,7 +650,70 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_skill_titles: () => [{ id: "mine.t1", title: "搜周末去哪儿", removed: false }],
   loop_delete_skill: () => ({ jobs: 0, runs: 0 }),
-  loop_run_skill_now: () => "run_mock",
+  loop_run_skill_now: (a:any) => {
+    const id=handlers.loop_plan_run({...a,at:Date.now()});
+    const acc=accounts.find(x=>x.id===a.accountId);
+    if(["xhs.read_stats","xhs.morning_check"].includes(a.skillId)){
+      const start=Date.now();
+      setTimeout(()=>{
+        mockRuns=mockRuns.filter(r=>r.id!==id);
+        runs.push({...runs[0],id,accountId:a.accountId,phoneId:a.phoneId,skillId:a.skillId,handle:acc?.handle??"",status:"done",plannedAt:start,startedAt:start,endedAt:Date.now(),error:null});
+      },900);
+    }
+    return id;
+  },
+  loop_assign: (a:any) => {
+    const account=accounts.find(x=>x.id===a.accountId)!;
+    const job=mockJobs.find(x=>x.accountId===a.accountId && x.skillId===a.skillId);
+    const item={id:job?.id ?? "job"+Date.now(), phoneId:account.phoneId,handle:account.handle, ...a,enabled:true,nextAt:null};
+    mockJobs=[...mockJobs.filter(j=>j!==job),item];
+    if(a.now || a.schedule.startsWith("every ")) handlers.loop_plan_run({...a,at:Date.now()});
+    return item.id;
+  },
+  loop_add_memory: ({accountId,kind,text})=>{
+    const id=crypto.randomUUID();
+    (learned[accountId]??=[]).unshift({id,text,kind,source:"you",createdAt:Date.now()});
+    return id;
+  },
+  loop_delete_memory: ({id})=>{removedMemory.add(id)},
+  loop_evolution: ({accountId})=>{
+    const a=accounts.find(x=>x.id===accountId)!;
+    const facts=detail(a.id).memories.map(m=>({
+      ...m,at:m.createdAt,account:a.id,platform:a.platform,handle:a.handle
+    }));
+    const snapshots=a.trend.map((followers,i)=>({at:now-(6-i)*86400000,followers,posts:i===6?detail(a.id).snapshot.posts:[]}));
+    if(a.id==="a2"){
+      snapshots.splice(-1,0,{at:now-H,followers:85920,posts:[{title:"周末早午餐",likes:360,saves:490,comments:46}]});
+      snapshots[snapshots.length-1].at=now-600000;
+      const extra=[
+        ["identity","【身份】分享家常早餐的上班族"],
+        ["audience","【和观众】平时做饭时间有限的新手"],
+        ["pattern","【审美】自然光，桌面简单，保留食物质感"],
+        ["example","酱汁怎么调？","明天就发教程！","明天整理成步骤发出来～"],
+        ["example","能用空气炸锅吗？","当然可以！","可以的，记得留意上色"],
+        ["example","没黄油怎么办？","换成橄榄油就行！","换成橄榄油也可以"],
+      ].map(([kind,text,draft,finalText],i)=>({id:"practice"+i,at:now-(14-2*i)*86400000,account:a.id,handle:a.handle,platform:a.platform,kind,source:"you",text,draft,finalText,quote:draft?text:undefined}));
+      return structuredClone({facts:[...extra,...facts],events:experiments[accountId]??[],snapshots});
+    }
+    return structuredClone({facts,events:experiments[accountId]??[],snapshots});
+  },
+  loop_experiment: ({accountId,entry})=>{
+    const list=experiments[accountId]??=[], id=crypto.randomUUID();
+    const previous=list.find(x=>x.id===entry.previous);
+    list.push({...previous,note:"",...entry,id,trial:entry.trial??id,at:Date.now()});
+    return id;
+  },
+  loop_guided_plan: ({accountId,skillId,schedule,projectId,detail})=>{
+    const a=accounts.find(x=>x.id===accountId)!;
+    const id="preview-plan-"+Date.now(),at=Date.now();
+    const title=handlers.loop_skills({}).find((s:any)=>s.id===skillId).title;
+    mockThreads.unshift({id,title:title+" · "+a.handle,sub:"请核对执行计划",createdAt:at,lastAt:at,refs:[accountId],projectId});
+    mockExtraMsgs[id]=["我想安排"+title+"。","用哪个账号？希望什么时候执行？",a.handle+" · "+title+" · "+(schedule==="manual"?"仅这一次":schedule)+(detail?" · "+detail:""),"请核对执行范围和审核方式，确认后我再安排。"].map((text,i)=>({
+      id:id+i,role:i%2?"loop":"user",text,meta:null,at:at+i,action:i===3?{kind:"assign",skillId,accountId,schedule,guidedDetail:detail}:null,
+    }));
+    return id;
+  },
+  loop_action_done: (a:any) => { completedActions.add(a.messageId); },
   loop_messages: (a: any) => a.threadId.startsWith("demo-post-") ? [{id:a.threadId,role:"loop",text:"演示模式，未实际发布", at:Date.now(),action:null,meta:null}] : (a.threadId === "t3" ? mockT3().map((m) => (m.id === "m34" && mockErrands[1] ? { ...m, action: { ...m.action, errandId: mockErrands[1].id } } : m)) : a.threadId === "t2" ? [
     { id: "m5", role: "user", text: "按这个整理一份下周的发布计划", action: null, meta: { skills: ["写文档"], files: ["上周数据.csv"] }, at: now - 2 * H },
     { id: "m6", role: "loop", text: "# 下周发布计划\n\n这份计划按 @树语 上周的数据排，目标是把收藏率拉回 1.5 以上。\n\n## 安排\n\n| 日期 | 账号 | 主题 |\n|---|---|---|\n| 周二 | @树语 | 海边看云 |\n| 周四 | @小鹿的厨房 | **15 分钟早餐** |\n\n## 下一步\n\n1. 周一前准备 9 张图\n2. 用 `回评论` 保持每 2 小时一次\n\n来源：[小红书创作中心](https://creator.xiaohongshu.com)", action: null, meta: null, at: now - 2 * H + 9000 } ] : [
@@ -541,7 +732,30 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "m8", role: "loop", text: "已写进 @树语 的人设（原来人物背景是空的，名字、性格、底线没动）。\n\n**要点**：28 岁，杭州，前幼师；周末带娃去海边、山里，随手拍不修图；回评论温和、不争辩。", action: null, meta: null, at: now - H + 80000,
       steps: ["查看 @树语 的人设、记忆和数据", "修改 @树语 的人设"],
       changes: mockChanges } ]),
-  loop_chat: (a: any) => { (window as any).__lastChat = a; return { threadId: a.threadId || "t1", messageId: "m3", text: "收到", action: null }; },
+  loop_chat: (a: any) => {
+    (window as any).__lastChat = a;
+    const threadId = a.threadId || "preview-"+Date.now();
+    const question = String(a.text).split("\n\n【关联资料")[0];
+    if (!a.threadId) mockThreads.unshift({ id: threadId, title: question.slice(0, 16), sub: "演示", createdAt: Date.now(), lastAt: Date.now(), refs: [], projectId: a.projectId || undefined });
+    const list = mockExtraMsgs[threadId] ??= [];
+    list.push({id:"m"+ ++mockMsgId,role:"user",text:a.text,action:null,meta:{files:(a.files||[]).map((p:string)=>p.split(/[\\/]/).pop()),localFiles:a.files},at:Date.now()});
+    const account=accounts.find(x=>question.includes(x.handle)) ?? accounts.find(x=>a.mentions?.some((m:any)=>m.kind==="account"&&m.id===x.id)) ?? accounts[1];
+    const action=/回(复)?评论/.test(question) ? {kind:"assign",skillId:"xhs.reply_comments",accountId:account.id,
+      schedule:question.includes("一次性")?"manual":"every 2h",label:"演示回复安排"} : null;
+    const text=action ? "演示计划，请核对后再确认。" : "演示模式，未调用模型或操作手机。";
+    const messageId="m"+ ++mockMsgId;
+    const goal=question.match(/(?:运营目标|目标是|设置目标)[：: ]*(.+)/)?.[1];
+    const changes=goal?[{kind:"goal_proposal",accountId:account.id,handle:account.handle,before:("goal" in account?account.goal:""),after:goal,label:"确认目标"}]:[];
+    list.push({id:messageId,role:"loop",text,action,changes,at:Date.now()});
+    return {threadId,messageId,text,action};
+  },
+  loop_resolve_goal:({messageId,index,accept})=>{
+    const c=Object.values(mockExtraMsgs).flat().find((m:any)=>m.id===messageId)?.changes?.[index];
+    if(c?.kind!=="goal_proposal") throw Error("提议已处理");
+    const a=accounts.find(x=>x.id===c.accountId);
+    if(accept&&a)Object.assign(a,{goal:c.after});
+    c.kind=accept?"goal_confirmed":"goal_declined";
+  },
   loop_chat_undo: (a: any) => { mockChanges = mockChanges.map((c, i) => (i === a.index ? { ...c, undone: true } : c)); return mockChanges[a.index].label; },
   loop_delete_thread: (a: any) => { mockThreads = mockThreads.filter((t) => t.id !== a.threadId); return null; },
   // 思考: ?think=no / ?think=always / ?think=unknown try the other cases.
@@ -671,6 +885,38 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_rename_phone: (a: any) => { const p = phones.find((x: any) => x.id === a.phoneId); if (!a.name.trim()) throw "手机名称不能为空"; if (p) p.name = a.name; return null; },
   loop_rename_account: (a: any) => { const x = accounts.find((y: any) => y.id === a.accountId); if (x) x.handle = a.handle; return null; },
+  loop_set_persona: (a: any) => {
+    const x = accounts.find((y: any) => y.id === a.accountId);
+    if (!x) return null;
+    const personaId = x.personaId === "dev" ? "p_"+x.id : x.personaId;
+    personas[personaId] = { voice:a.voice, rules:a.rules, bio:a.bio };
+    goals[x.id] = a.goal ?? goals[x.id] ?? "";
+    accounts.forEach((y: any) => { if (y.personaId === personaId) { y.personaName = a.name; } });
+    x.personaId = personaId; x.personaName = a.name;
+    return null;
+  },
+  loop_change_persona_links: ({ accountId, personaId, changes }: {accountId:string;personaId:string;changes:[string,string][]}) => {
+    const source = accounts.find(x => x.id === accountId && x.personaId === personaId);
+    if (!source) throw "人设已变化，请刷新后重试";
+    const updates = changes.map(([id, previous]) => {
+      const account = accounts.find(x => x.id === id && x.personaId === previous);
+      if (!account) throw "账号或人设已变化，请重新选择";
+      return { account, detach: previous === personaId };
+    });
+    for (const { account, detach } of updates) {
+      account.personaId = detach ? crypto.randomUUID() : personaId;
+      account.personaName = source.personaName;
+      if (detach) personas[account.personaId] = { ...personas[personaId] };
+    }
+    return null;
+  },
+  loop_assign_persona: (a: any) => {
+    const x = accounts.find((y: any) => y.id === a.accountId);
+    const source = accounts.find((y: any) => y.personaId === a.personaId);
+    if (x && source) { x.personaId = source.personaId; x.personaName = source.personaName; }
+    return null;
+  },
+  loop_set_account_topic: (a: any) => { const x = accounts.find((y: any) => y.id === a.accountId); if (x) x.topic = String(a.topic ?? "").trim(); return null; },
   loop_footprint: (a: any) => (a.kind === "phone"
     ? { accounts: accounts.filter((x: any) => x.phoneId === a.id).map((x: any) => x.handle), runs: 126, snapshots: 28, memories: 9, contents: 4, busy: false }
     : { accounts: [accounts.find((x: any) => x.id === a.id)?.handle ?? "?"], runs: 63, snapshots: 14, memories: 6, contents: 2, busy: false }),
@@ -680,7 +926,7 @@ const handlers: Record<string, (a: any) => any> = {
     timezone: "Asia/Shanghai", carrier: a.phoneId === "A" ? "" : "中国移动", battery: 86, charging: true, storageTotal: 241916936192, storageFree: 213352579072, screen: "720x1612", network: "wifi",
     proxy: a.phoneId === "B" ? "192.168.9.2:7890" : "", localIp: "192.168.9.30", wifiName: "callfans-FG",
     apps: [
-      { package: "com.xingin.xhs", name: "小红书", region: "cn", version: "8.63.1", skills: ["回评论", "读数据", "发布", "养号", "晨检"], verifiedRange: ">=8.0", verified: true },
+      { package: "com.xingin.xhs", name: "小红书", region: "cn", version: a.phoneId==="A"?"8.64.0":"8.63.1", skills: ["回评论", "读数据", "发布", "养号", "晨检"], verifiedRange: ">=8.0", verified: true },
       { package: "com.tencent.mm", name: "微信", region: "cn", version: "8.0.80", skills: [], verifiedRange: "", verified: null } ] }),
   loop_diagnose: async (a: any) => {
     await new Promise((r) => setTimeout(r, 900));
@@ -715,7 +961,7 @@ const handlers: Record<string, (a: any) => any> = {
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
     const daily = Array.from({ length: 30 }, (_, i) => ({ start: day0.getTime() - (29 - i) * 86400000, costCny: i < 6 ? 0 : +(0.4 + Math.sin(i / 3) * 0.25 + (i === 29 ? 0.9 : 0)).toFixed(3), calls: 40 + i * 3 }));
     const row = (key: string, label: string, calls: number, cost: number, ms: number) => ({ key, label, calls, tokensIn: calls * 1800, tokensOut: calls * 220, costCny: cost, ms });
-    return { monthStart: day0.getTime() - 19 * 86400000, monthDays: 30, month: row("", "", 1863, 12.84, 3_100_000), today: row("", "", 132, 1.62, 240_000), lastMonth: row("", "", 2410, 15.3, 0), projectedCny: 20.27,
+    return { completed:{"xhs.reply_comments":40,"xhs.read_stats":30,"xhs.warmup":12}, monthStart: day0.getTime() - 19 * 86400000, monthDays: 30, month: row("", "", 1863, 12.84, 3_100_000), today: row("", "", 132, 1.62, 240_000), lastMonth: row("", "", 2410, 15.3, 0), projectedCny: 20.27,
       byCap: [row("locate", "看懂屏幕 · 找按钮、App 改版后自动适应", 920, 5.31, 1_800_000), row("reply", "写回复 · 回评论", 760, 3.02, 900_000), row("chat", "对话", 41, 2.9, 300_000), row("caption", "写文案 · 发布", 12, 1.61, 100_000)],
       byAccount: [row("shuyu", "@树语", 980, 6.1, 0), row("a2", "@小鹿的厨房", 702, 3.8, 0), row("", "对话和其他（不属于某个号）", 41, 2.9, 0)],
       byModel: [row("uhub-optic-plus", "uhub-optic-plus", 920, 5.31, 0), row("uhub-muse-lite", "uhub-muse-lite", 760, 3.02, 0), row("claude-sonnet-5-5", "claude-sonnet-5-5", 53, 4.51, 0)],
@@ -765,12 +1011,12 @@ const handlers: Record<string, (a: any) => any> = {
   loop_audio_state: () => ({ serial: (window as any).__audio ?? null, error: null }),
   loop_assigned: (a: any) => {
     const keep = (x: any) => (!a.accountId || x.accountId === a.accountId) && (!a.phoneId || x.phoneId === a.phoneId);
-    return { jobs: mockJobs.filter(keep), upcoming: mockRuns.filter(keep), paused: mockPaused.filter((p) => !a.accountId || p.id === a.accountId) };
+    return { oneOffs:mockErrands.filter(keep).map(({id,threadId,phoneId,goal,status,createdAt})=>({id,threadId,phoneId,title:goal,status,createdAt,accountId:null})), jobs: mockJobs.filter(keep), upcoming: mockRuns.filter(keep), paused: mockPaused.filter((p) => !a.accountId || p.id === a.accountId) };
   },
   loop_hold_run: (a: any) => { mockRuns = mockRuns.map((r) => (r.id === a.runId ? { ...r, held: a.held, blocked: a.held ? "你暂停了" : null } : r)); return null; },
   loop_cancel_run: (a: any) => { const r = mockRuns.find((x) => x.id === a.runId); if (r?.status === "running") throw "正在做，取消不了：等它做完，或者接管这部手机"; mockRuns = mockRuns.filter((x) => x.id !== a.runId); return null; },
   loop_delay_run: (a: any) => { mockRuns = mockRuns.map((r) => (r.id === a.runId ? { ...r, plannedAt: a.at, held: false, blocked: null } : r)); return null; },
-  loop_plan_run: (a: any) => { const acc = accounts.find((x: any) => x.id === a.accountId); mockRuns = [...mockRuns, { id: `rp${Date.now()}`, jobId: null, accountId: a.accountId, handle: acc?.handle ?? "", phoneId: acc?.phoneId ?? "A", skillId: a.skillId, status: "queued", held: false, manual: a.at <= Date.now() + 60000, plannedAt: a.at, startedAt: null, blocked: null }]; return "rp"; },
+  loop_plan_run: (a: any) => { const acc = accounts.find((x: any) => x.id === a.accountId); mockRuns = [...mockRuns, { id: `rp${Date.now()}`, jobId: null, accountId: a.accountId, handle: acc?.handle ?? "", phoneId: acc?.phoneId ?? "A", skillId: a.skillId, status: "queued", held: false, manual: a.at <= Date.now() + 60000, plannedAt: a.at, startedAt: null, blocked: null }]; return mockRuns[mockRuns.length-1].id; },
   loop_set_job_enabled: (a: any) => { mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, enabled: a.enabled } : j)); return null; },
   loop_set_job_schedule: (a: any) => { if (!/^(manual|every \d+[mh]|at [\d:,]+)( jitter \d+m)?$/.test(a.schedule)) throw "节奏写得不对"; mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, schedule: a.schedule } : j)); return null; },
   loop_delete_job: (a: any) => { mockJobs = mockJobs.filter((j) => j.id !== a.jobId); return null; },
@@ -795,6 +1041,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_phone_files: () => [
     { path: "/sdcard/DCIM/Camera/IMG_20261117.jpg", name: "IMG_20261117.jpg", size: 2_400_000, modified: Math.round(now / 1000) - 3600, kind: "image" },
     { path: "/sdcard/Download/报价单.pdf", name: "报价单.pdf", size: 180_000, modified: Math.round(now / 1000) - 86400, kind: "doc" } ],
+  loop_phone_file_preview: () => "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='320' height='240' fill='%233d4b48'/%3E%3Ccircle cx='80' cy='80' r='28' fill='%23b9d8c8'/%3E%3Cpath d='M0 210 100 120l70 55 48-38 102 73H0z' fill='%237aa896'/%3E%3C/svg%3E",
   // `/?mock&ticket=<base64 json>`: a real one-time WebRTC ticket for checking the cloud screen.
   // `/?mock&ticket=…` (one ticket) or `&tickets=<url>` (a fresh one per call, local check only).
   loop_cloud_ticket: async () => {
@@ -830,7 +1077,10 @@ const handlers: Record<string, (a: any) => any> = {
     if (!ph) throw `没有这部手机：${a.serial}`;
     if (accounts.some(x => x.handle === a.handle && x.platform === a.platform && x.phoneId === ph.id)) throw "同平台账号已存在";
     const id = `acc${accounts.length + 1}`;
-    accounts.push({ id, handle: a.handle, platform: a.platform ?? "xhs", phoneId: ph.id, personaId: "p", personaName: a.persona, status: "new", statusNote: "", followers: null as any, followersAt: null as any, delta: null as any, trend: [], needsYou: 0, replyTrust: "confirm" });
+    const personaId = a.personaId || "p_"+id;
+    if (!a.personaId) personas[personaId] = {voice:a.voice, rules:a.rules};
+    const personaName = a.personaId ? (accounts.find((x: any) => x.personaId === a.personaId)?.personaName ?? a.persona) : a.persona;
+    accounts.push({ id, handle: a.handle, platform: a.platform ?? "xhs", phoneId: ph.id, personaId, personaName, topic: "", status: "new", statusNote: "", followers: null as any, followersAt: null as any, delta: null as any, trend: [], needsYou: 0, replyTrust: "confirm" });
     ph.accounts.push(a.handle);
     (window as any).__mockEmit?.("loop://changed", null);
     return id;
@@ -872,9 +1122,12 @@ function mockTurn(threadId: string, key: string, question: string | null, parts:
 }
 const MOCK_ANSWER = ["好的，", "我看了一下", "@树语 最近的数据：", "\n\n- 粉丝 +1,204", "\n- 互动是平时的 4.2 倍", "\n\n要我接着回评论吗？"];
 (window as any).__mockRemoteTurn = (threadId = "t1") => mockTurn(threadId, `remote${Date.now()}`, "（电脑上问的）最近数据怎么样？", MOCK_ANSWER, true);
+const completedActions = new Set<string>();
+const baseMessages = handlers.loop_messages;
+handlers.loop_messages = (a: any) => [
+  ...(a.threadId.startsWith("preview-") ? [] : baseMessages(a)), ...(mockExtraMsgs[a.threadId] ?? [])
+].map(m=>completedActions.has(m.id) ? {...m,action:{...m.action,done:true}} : m);
 if (location.pathname.includes("mobile")) {
-  const baseMessages = handlers.loop_messages;
-  handlers.loop_messages = (a: any) => [...baseMessages(a), ...(mockExtraMsgs[a.threadId] ?? [])];
   handlers.loop_chat_inflight = (a: any) => (mockInflight && mockInflight.threadId === a.threadId ? { ...mockInflight } : null);
   handlers.loop_chat = async (a: any) => {
     (window as any).__lastChat = a;
@@ -901,7 +1154,8 @@ export function installMock() {
     invoke: async (cmd: string, args: any) => {
       if (cmd === "plugin:event|listen") { listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]); return args.handler; }
       if (cmd.startsWith("plugin:event")) return n;
-      if (cmd === "plugin:dialog|open" && args?.options?.filters?.some((f: any) => f.extensions.includes("json"))) return "/mock/models.json";
+      if (cmd === "plugin:dialog|open" && args?.options?.filters?.some((f: any) => f.extensions.length===1 && f.extensions.includes("json"))) return "/mock/models.json";
+      if (cmd==="plugin:dialog|open" && args?.options?.filters?.some((f:any)=>f.extensions?.includes("mov"))) return ["/mock/封面.png","/mock/配图.jpg"];
       // The file picker returns two sample files.
       if (cmd === "plugin:dialog|open") return args?.options?.multiple ? ["/Users/me/Desktop/封面.png", "/Users/me/Documents/上周数据.csv"] : "/Users/me/Desktop/封面.png";
       const h = handlers[cmd];

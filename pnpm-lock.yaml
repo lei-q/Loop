@@ -29,6 +29,9 @@ importers:
       '@vmaos/webrtc-sdk':
         specifier: 0.3.2
         version: 0.3.2
+      eventemitter3:
+        specifier: 5.0.1
+        version: 5.0.1
       jsqr:
         specifier: ^1.4.0
         version: 1.4.0

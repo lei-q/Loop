@@ -869,6 +869,24 @@ async fn a_skill_that_ran_through_before_is_not_rewritten() {
 }
 
 #[tokio::test]
+async fn one_off_browse_keeps_duration_and_does_not_replace_schedule() {
+    let e = env(("00:00", "00:00"));
+    let skill = Skill::parse("id: xhs.warmup\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: { result: { ok: true } }\n").unwrap();
+    crate::spaces::assign(&e.store, "a1", "xhs.warmup", "every 3h", None, json!({"topics":["旅行"]})).unwrap();
+    let queue = |p: Value| queue_once(&e.store, &skill, "B", Some("a1"), &p, None);
+    assert!(queue(json!({"run_seconds":"9"})).is_err());
+    assert!(queue(json!({"run_seconds":"90","like":true})).is_err());
+    let id = queue(json!({"run_seconds":"90"})).unwrap();
+    let params: String = e.store.conn().query_row(
+        "SELECT params FROM run WHERE id=?1 AND job_id IS NULL", [&id], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&params).unwrap(), json!({"run_seconds":90}));
+    let jobs = crate::view::jobs(&e.store, "a1").unwrap();
+    assert_eq!(jobs[0].schedule, "every 3h");
+    assert_eq!(jobs[0].params, json!({"topics":["旅行"]}));
+}
+
+#[tokio::test]
 async fn sma_routes_existing_warmup_before_skill_loading_and_retains_schedule() {
     let e = env(("00:00", "00:00"));
     let calls = Arc::new(Mutex::new(Vec::new()));

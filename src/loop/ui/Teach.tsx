@@ -162,7 +162,7 @@ function TeachReview({ ctx, onBack, onSaved }: { ctx: Ctx; onBack: () => void; o
         <button className="btn pri" disabled={busy || !yaml} onClick={save}>{busy ? "…" : "保存为流程"}</button>
       </>}>
       <div className="step">
-        <div className="lab">叫什么<small>以后在「交代一件事」里按这个名字找到它</small></div>
+        <div className="lab">叫什么<small>以后可以在对话里用这个名字调用</small></div>
         <input className="tin" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="例如：擦亮闲鱼宝贝、关注第一个推荐的人" />
       </div>
       <div className="step">

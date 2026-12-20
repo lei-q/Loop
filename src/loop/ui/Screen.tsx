@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { control, ControlMsg } from "../../lib/api";
 import { loop } from "../api";
+import { Icon } from "./icons";
 import { FeedState, reconnect, watch } from "../../lib/hub";
 import { CloudScreen } from "./CloudScreen";
 
@@ -117,7 +118,7 @@ function AdbScreen({ serial, interactive = false, thumb = 0, onHelp }: { serial:
           <span>{state === "connecting" ? (slow ? "连不上" : "连接中…") : "离线"}</span>
           {(slow || state === "off") && !thumb && msg && <small>{msg.slice(0, 60)}</small>}
           {(slow || state === "off") && (
-            <span role="button" tabIndex={0} className="btn sm" onClick={(e) => { e.stopPropagation(); setSlow(false); reconnect(serial); }}>{thumb ? "↻" : "重连"}</span>
+            <span role="button" tabIndex={0} className="btn sm" onClick={(e) => { e.stopPropagation(); setSlow(false); reconnect(serial); }}>{thumb ? <Icon name="refresh" size={15}/> : "重连"}</span>
           )}
           {(slow || state === "off") && !thumb && onHelp && (
             <span role="button" tabIndex={0} className="btn sm gh" onClick={(e) => { e.stopPropagation(); onHelp(); }}>连接排查</span>

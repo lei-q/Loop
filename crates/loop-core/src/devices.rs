@@ -229,8 +229,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Give an account its own persona (name, voice, bottom lines; 人物背景 when `bio` is
-    /// given, else the one it had).
+    /// Give a new or restored account an independent persona.
     pub fn set_persona(
         &self,
         account_id: &str,
@@ -239,12 +238,24 @@ impl Store {
         rules: &[String],
         bio: Option<&str>,
     ) -> Result<()> {
-        let pid = format!("p_{account_id}");
-        let c = self.conn();
+        let mut pid = format!("p_{account_id}");
+        let mut c = self.conn();
+        let c = c.transaction()?;
+        // A previous persona may still be used by other accounts after relinking.
+        if c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM account WHERE persona_id=?1 AND id!=?2)",
+            params![pid, account_id], |r| r.get::<_, bool>(0),
+        )? {
+            pid = crate::runlog::new_id("p");
+        }
         let bio = match bio {
             Some(b) => b.trim().to_string(),
             None => c
-                .query_row("SELECT p.bio FROM account a JOIN persona p ON p.id = a.persona_id WHERE a.id=?1", params![account_id], |r| r.get(0))
+                .query_row(
+                    "SELECT p.bio FROM account a JOIN persona p ON p.id = a.persona_id WHERE a.id=?1",
+                    params![account_id],
+                    |r| r.get(0),
+                )
                 .unwrap_or_default(),
         };
         c.execute(
@@ -257,6 +268,108 @@ impl Store {
             params![account_id, pid],
         )?;
         anyhow::ensure!(n == 1, "no account {account_id}");
+        c.commit()?;
+        Ok(())
+    }
+
+    /// Update the persona shared by this account and any accounts explicitly attached to it.
+    /// The legacy `dev` persona is split out first because it was only a placeholder created
+    /// before an account received its real persona.
+    pub fn update_persona(
+        &self,
+        account_id: &str,
+        name: &str,
+        voice: &str,
+        rules: &[String],
+        bio: Option<&str>,
+    ) -> Result<()> {
+        let c = self.conn();
+        let (current, old_bio): (String, String) = c.query_row(
+            "SELECT a.persona_id, coalesce(p.bio, '')
+             FROM account a LEFT JOIN persona p ON p.id = a.persona_id
+             WHERE a.id=?1 AND a.removed_at IS NULL",
+            params![account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let bio = bio.map(|b| b.trim().to_string()).unwrap_or(old_bio);
+        if current == "dev" {
+            drop(c);
+            return self.set_persona(account_id, name, voice, rules, Some(&bio));
+        } else {
+            let n = c.execute(
+                "UPDATE persona SET name=?2, voice=?3, rules=?4, bio=?5 WHERE id=?1",
+                params![current, name, voice, serde_json::to_string(rules)?, bio],
+            )?;
+            anyhow::ensure!(n == 1, "账号的人设不存在");
+        }
+        Ok(())
+    }
+
+    /// Attach an account to an existing persona chosen by the user.
+    pub fn assign_persona(&self, account_id: &str, persona_id: &str) -> Result<()> {
+        let c = self.conn();
+        let exists: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM persona WHERE id=?1 AND id != 'dev')",
+            params![persona_id],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(exists, "找不到要复用的人设");
+        let n = c.execute(
+            "UPDATE account SET persona_id=?2 WHERE id=?1 AND removed_at IS NULL",
+            params![account_id, persona_id],
+        )?;
+        anyhow::ensure!(n == 1, "找不到账号");
+        Ok(())
+    }
+
+    /// Each change contains the account and its expected current persona.
+    /// Joining shares the selected persona. Leaving copies only the persona fields.
+    pub fn change_persona_links(
+        &self,
+        account_id: &str,
+        persona_id: &str,
+        changes: &[(String, String)],
+    ) -> Result<()> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1 AND persona_id=?2
+             AND persona_id!='dev' AND removed_at IS NULL)",
+            params![account_id, persona_id],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(current, "人设已变化，请刷新后重试");
+        for (id, previous) in changes {
+            let next = if previous == persona_id {
+                let copy = crate::runlog::new_id("p");
+                tx.execute(
+                    "INSERT INTO persona(id,name,voice,rules,bio)
+                     SELECT ?1,name,voice,rules,bio FROM persona WHERE id=?2",
+                    params![copy, persona_id],
+                )?;
+                copy
+            } else {
+                persona_id.to_owned()
+            };
+            let n = tx.execute(
+                "UPDATE account SET persona_id=?1 WHERE id=?2 AND persona_id=?3 AND removed_at IS NULL",
+                params![next, id, previous],
+            )?;
+            anyhow::ensure!(n == 1, "账号或人设已变化，请重新选择");
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Save the stable content or market series label used by operations comparisons.
+    pub fn set_account_topic(&self, account_id: &str, topic: &str) -> Result<()> {
+        let topic = topic.trim();
+        anyhow::ensure!(topic.chars().count() <= 120, "运营主题不能超过 120 个字");
+        let n = self.conn().execute(
+            "UPDATE account SET topic=?2 WHERE id=?1 AND removed_at IS NULL",
+            params![account_id, topic],
+        )?;
+        anyhow::ensure!(n == 1, "找不到账号");
         Ok(())
     }
 
@@ -302,5 +415,80 @@ mod tests {
         assert_eq!(all["abc"].tags, vec!["抖音".to_string()]);
         s.delete_device_meta("abc").unwrap();
         assert!(s.device_metas().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persona_links_preserve_account_data_and_detach_independently() {
+        let s = Store::memory().unwrap();
+        let create = |name: &str| {
+            let id = s.add_platform_account("phone", "cn", name, "xhs").unwrap();
+            s.set_persona(&id, name, "温柔", &["不露脸".into()], Some("背景")).unwrap();
+            id
+        };
+        let (a, b, c) = (create("甲"), create("乙"), create("丙"));
+        let persona = |id: &str| -> String {
+            s.conn().query_row("SELECT persona_id FROM account WHERE id=?1", [id], |r| r.get(0)).unwrap()
+        };
+        let (pa, pb, pc) = (persona(&a), persona(&b), persona(&c));
+        assert_ne!(pa, pb);
+        crate::assistant::set_goal(&s, &b, "本号目标").unwrap();
+        crate::memory::add(&s, &b, "rule", "you", "仅乙", serde_json::json!({})).unwrap();
+        let join = [(b.clone(), pb.clone()), (c.clone(), pc.clone())];
+        assert!(s.change_persona_links(&a, &pa, &[join[0].clone(), (c.clone(), "stale".into())]).is_err());
+        assert_eq!(persona(&b), pb);
+        s.change_persona_links(&a, &pa, &join).unwrap();
+        assert_eq!(persona(&b), pa);
+        assert_eq!(persona(&c), pa);
+        assert_eq!(crate::evolution::history(&s, &a).unwrap()["facts"], serde_json::json!([]));
+        assert_eq!(crate::evolution::history(&s, &b).unwrap()["facts"][0]["text"], "仅乙");
+        s.change_persona_links(&a, &pa, &[(a.clone(), pa.clone()), (b.clone(), pa.clone())]).unwrap();
+        assert_ne!(persona(&a), persona(&b));
+        assert_ne!(persona(&b), pa);
+        assert_eq!(persona(&c), pa);
+        assert_eq!(s.persona_json(&persona(&b)).unwrap()["bio"], "背景");
+        s.update_persona(&b, "独立", "简洁", &[], None).unwrap();
+        s.set_persona(&a, "重新添加", "", &[], None).unwrap();
+        assert_eq!(s.persona_json(&pa).unwrap()["name"], "甲");
+        assert_eq!(crate::assistant::goal_of(&s, &b), "本号目标");
+        assert_eq!(crate::view::memories(&s, &b).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn accounts_can_share_a_persona_across_platforms() {
+        let s = Store::memory().unwrap();
+        let first = s
+            .add_platform_account("phone-cn", "cn", "@同一人设的小红书", "xhs")
+            .unwrap();
+        s.set_persona(
+            &first,
+            "同一人设",
+            "温柔",
+            &["不露脸".to_string()],
+            None,
+        )
+        .unwrap();
+        let second = s
+            .add_platform_account("phone-gl", "gl", "@同一人设的海外号", "youtube")
+            .unwrap();
+        s.assign_persona(&second, &format!("p_{first}")).unwrap();
+        s.update_persona(&second, "同一人设", "克制", &[], None)
+            .unwrap();
+        s.set_account_topic(&first, "周末早午餐").unwrap();
+
+        let rows: Vec<(String, String, String)> = s
+            .conn()
+            .prepare("SELECT persona_id, p.name, topic FROM account a JOIN persona p ON p.id=a.persona_id ORDER BY a.rowid")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (format!("p_{first}"), "同一人设".into(), "周末早午餐".into()),
+                (format!("p_{first}"), "同一人设".into(), "".into())
+            ]
+        );
     }
 }

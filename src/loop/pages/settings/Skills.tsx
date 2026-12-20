@@ -4,6 +4,7 @@ import { CardGrid, Drawer, SectionHead, Tag, Toggle } from "../../ui/kit";
 import { ImportSheet } from "./ImportSheet";
 import { InstallSheet } from "./InstallSheet";
 import type { Ctx } from "../../LoopApp";
+import { Icon } from "../../ui/icons";
 
 type Filter = "all" | "on" | "mine";
 const FILTERS: [Filter, string][] = [["all", "全部"], ["on", "已开启"], ["mine", "我加的"]];
@@ -47,7 +48,7 @@ export function Skills({ ctx }: { ctx: Ctx }) {
       <SectionHead title="技能" sub={list ? `共 ${list.length} 个，${on} 个开着。对话里输入「/」手动选；不选时，Loop 看到合适的事会按描述自己拿来用。` : "读取中…"}>
         <input className="set-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索技能" aria-label="搜索技能" />
         <div className="dd set-dd" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setMenu(false); }}>
-          <button className="btn pri" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu}>＋ 安装 ▾</button>
+          <button className="btn pri" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu}><Icon name="plus" size={15}/> 安装 <Icon name={menu ? "chevronUp" : "chevronDown"} size={14}/></button>
           {menu && (
             <div className="dd-pop set-menu" role="menu">
               <button role="menuitem" className="dd-it" onClick={() => { setMenu(false); setInstalling(true); }}><div className="dd-l">从文件、链接或粘贴安装</div><div className="dd-n">文件夹、.md、.zip、GitHub 地址</div></button>
@@ -67,7 +68,7 @@ export function Skills({ ctx }: { ctx: Ctx }) {
             <div key={k.id} className={`sk ${k.enabled ? "" : "off"}`} onClick={() => setDetail(k.id)} role="button" tabIndex={0}
               onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setDetail(k.id))}>
               <div className="sk-h">
-                <span className="sk-ic">{k.icon}</span>
+                <span className="sk-ic"><Icon name="skills" size={17}/></span>
                 <span className="sk-n">{k.name}</span>
                 <Toggle on={k.enabled} onChange={(v) => setEnabled(k, v)} label={k.enabled ? `关掉「${k.name}」` : `打开「${k.name}」`} />
               </div>
@@ -81,7 +82,7 @@ export function Skills({ ctx }: { ctx: Ctx }) {
           ))}
           {filter !== "on" && !q.trim() && (
             <button className="sk add" onClick={() => setInstalling(true)}>
-              <span className="sk-plus">＋</span>
+              <Icon name="plus" size={14} />
               <span>安装一个技能</span>
               <span className="dim">文件、链接、粘贴都行</span>
             </button>

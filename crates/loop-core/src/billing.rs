@@ -116,6 +116,8 @@ pub struct Day {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BillingView {
+    /// Completed runs by workflow. Manual time saved is a user-provided estimate.
+    pub completed: std::collections::BTreeMap<String, i64>,
     pub month_start: i64,
     pub month_days: u32,
     pub month: Row,
@@ -255,7 +257,16 @@ pub fn view(store: &Store, offset_min: i64) -> Result<BillingView> {
     } else {
         vec![]
     };
+    let completed = {
+        let c = store.conn();
+        let mut stmt = c.prepare(
+            "SELECT skill_id, count(*) FROM run WHERE status='done' AND ended_at BETWEEN ?1 AND ?2 GROUP BY skill_id",
+        )?;
+        stmt.query_map(params![ms, now], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
     Ok(BillingView {
+        completed,
         month_start: ms,
         month_days: days,
         projected_cny: month.cost_cny / elapsed_days * days as f64,
@@ -348,7 +359,14 @@ mod tests {
         )
         .unwrap();
         record_call(&s, None, None, None, "chat", "claude", None, 0.30, 9000).unwrap();
+        s.conn().execute(
+            "INSERT INTO run(id,account_id,phone_id,skill_id,skill_version,priority,status,ended_at)
+             VALUES ('ok','a1','B','xhs.read_stats',1,1,'done',?1),
+                    ('fail','a1','B','xhs.read_stats',1,1,'failed',?1)",
+            params![now_ms()],
+        ).unwrap();
         let v = view(&s, 480).unwrap();
+        assert_eq!(v.completed.get("xhs.read_stats"), Some(&1));
         assert!((v.month.cost_cny - 0.33).abs() < 1e-9 && v.month.calls == 3);
         assert_eq!(v.by_cap[0].key, "chat");
         assert_eq!(v.by_cap[0].label, "对话");

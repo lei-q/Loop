@@ -570,6 +570,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
             {
                 continue;
             }
+            if matches!(next.skill_id.as_str(),"xhs.read_stats"|"xhs.publish")
+                && !crate::cycle::can_start(&self.store, &next.id, now)? {
+                continue;
+            }
             self.start(phone, next);
         }
         Ok(())
@@ -1153,7 +1157,14 @@ pub fn queue_once(
     if let Some(account) = account_id {
         crate::social::check_skill(store, account, &skill.id)?;
     }
-    let bound = skill.bind(params)?;
+    // 单次纯浏览保留用户确认的时长，不为它覆盖已有的重复日程。
+    let bound = if skill.id == "xhs.warmup" && params.get("run_seconds").is_some() {
+        let seconds = crate::sma::queued(&skill.id, params)
+            .context("纯浏览不支持搜索或互动参数")??;
+        std::collections::BTreeMap::from([("run_seconds".to_owned(), json!(seconds))])
+    } else {
+        skill.bind(params)?
+    };
     let id = new_id("run");
     store.conn().execute(
         "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, manual, params, thread_id)

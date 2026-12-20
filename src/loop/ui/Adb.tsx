@@ -4,6 +4,7 @@ import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AdbState, loop } from "../api";
 import { Sheet } from "./Sheet";
+import { Icon } from "./icons";
 
 /** Live adb state (`loop://adb` events from the checker / installer). */
 export function useAdb(): [AdbState | null, (s: AdbState) => void] {
@@ -71,7 +72,7 @@ function ManualSteps({ s, onToast }: { s: AdbState; onToast: (m: string, bad?: b
       </li>
       <li>
         <b>解压</b>下载的 zip，得到一个 <span className="mono">platform-tools</span> 文件夹
-        <div className="dim">{mac ? "双击 zip 就会解压" : win ? "右键 zip →「全部解压缩」" : "unzip platform-tools-latest-linux.zip"}</div>
+        <div className="dim">{mac ? "双击 zip 就会解压" : win ? "右键 zip，选择「全部解压缩」" : "unzip platform-tools-latest-linux.zip"}</div>
       </li>
       <li>
         <b>把整个 platform-tools 文件夹放进</b> <span className="mono">{home}</span>
@@ -82,7 +83,7 @@ function ManualSteps({ s, onToast }: { s: AdbState; onToast: (m: string, bad?: b
       </li>
       {mac && (
         <li>
-          如果提示「无法打开 adb，因为无法验证开发者」：打开 <b>系统设置 → 隐私与安全性</b>，在下方点「仍要打开」
+          如果提示「无法打开 adb，因为无法验证开发者」，打开 <b>系统设置中的隐私与安全性</b>，在下方点「仍要打开」
         </li>
       )}
       {win && (
@@ -116,7 +117,7 @@ export function AdbSheet({ onClose, onToast }: { onClose: () => void; onToast: (
   return (
     <Sheet icon="⌁" title={found ? "adb 已就绪" : "安装 adb"} sub="Loop 通过 adb 连接和操作手机" width={620} onClose={close}
       foot={<>
-        <span className="dim" style={{ fontSize: 12, marginRight: "auto" }}>{found ? "" : "关掉也没关系：以后在 设置 → adb 里还能装"}</span>
+        <span className="dim" style={{ fontSize: 12, marginRight: "auto" }}>{found ? "" : "关掉也没关系，以后在设置中还能安装 adb"}</span>
         {!found && !busy(s) && <button className="btn" onClick={() => loop.adbInstall()}>{failed ? "再试一次自动安装" : "自动安装"}</button>}
         <button className={`btn ${found ? "pri" : "gh"}`} onClick={close}>{found ? "完成" : "关闭"}</button>
       </>}>
@@ -124,7 +125,7 @@ export function AdbSheet({ onClose, onToast }: { onClose: () => void; onToast: (
         {s.phase === "checking" && <p className="dim">正在检查这台电脑上的 adb…</p>}
         {found && (
           <div className="adb-ok">
-            <span className="up">✓</span>
+            <span className="up"><Icon name="check" size={14}/></span>
             <div><div>adb {s.version}</div><div className="dim mono" style={{ fontSize: 12 }}>{s.path}</div></div>
             <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => pickAdb(onToast)}>换一个 adb…</button>
           </div>
@@ -145,7 +146,7 @@ export function AdbSheet({ onClose, onToast }: { onClose: () => void; onToast: (
           </div>
         )}
         {!found && !busy(s) && !failed && !manual && (
-          <button className="btn sm gh" style={{ marginTop: 10 }} onClick={() => setManual(true)}>我想自己装 →</button>
+          <button className="btn sm gh" style={{ marginTop: 10 }} onClick={() => setManual(true)}>我想自己安装</button>
         )}
         {!found && showManual && <ManualSteps s={s} onToast={onToast} />}
       </div>

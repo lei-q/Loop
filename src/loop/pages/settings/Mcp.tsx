@@ -6,6 +6,7 @@ import { AddMcpSheet, commandLine } from "./AddMcpSheet";
 import { AuditSheet } from "./AuditSheet";
 import { ImportSheet } from "./ImportSheet";
 import type { Ctx } from "../../LoopApp";
+import { Icon } from "../../ui/icons";
 
 const LEVELS: RiskLevel[] = ["read", "write", "exec"];
 const LEVEL_NOTE: Record<RiskLevel, string> = { read: "只看不改，直接放行", write: "会改东西，每次问你", exec: "会运行或删除，每次问你" };
@@ -36,11 +37,11 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
       <SectionHead title="MCP" sub={data ? `共 ${data.servers.length} 个，${on} 个在用。MCP 让对话用上别的工具：文件、笔记、网页、你自己的服务。只读的直接用，会写入或运行的每次先问你。` : "读取中…"}>
         <button className="btn gh" onClick={() => setImporting(true)}>从 Claude Code 导入</button>
         <button className="btn gh" onClick={() => setAudit(true)}>调用记录</button>
-        <button className="btn pri" onClick={() => setAdding("new")}>＋ 添加</button>
+        <button className="btn pri" onClick={() => setAdding("new")}><Icon name="plus" size={15}/> 添加</button>
       </SectionHead>
       {data?.harness === "ai-sdk" && (
         <div className="inst-warn row2">
-          <span>⚠ 对话现在用的是旧版引擎，MCP 只在 pi 引擎下生效。</span>
+          <span><Icon name="warning" size={14}/> 对话现在用的是旧版引擎，MCP 只在 pi 引擎下生效。</span>
           <span style={{ flex: 1 }} />
           <button className="btn sm" onClick={() => act(() => loop.setHarness("pi"), "对话改用 pi 引擎").then(() => {})}>切到 pi</button>
         </div>
@@ -53,7 +54,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
               <div key={s.name} className={`sk ${s.enabled ? "" : "off"}`} onClick={() => setDetail(s.name)} role="button" tabIndex={0}
                 onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setDetail(s.name))}>
                 <div className="sk-h">
-                  <span className="sk-ic">◈</span>
+                  <span className="sk-ic"><Icon name="mcp" size={17}/></span>
                   <span className="sk-n">{s.name}</span>
                   {s.origin
                     ? <span className="dim hk-n" title="跟着插件一起开关">跟着插件</span>
@@ -69,7 +70,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
             );
           })}
           <button className="sk add" onClick={() => setAdding("new")}>
-            <span className="sk-plus">＋</span><span>添加一个 MCP</span><span className="dim">粘贴配置或一行命令</span>
+            <span className="sk-plus"><Icon name="plus" size={17}/></span><span>添加一个 MCP</span><span className="dim">粘贴配置或一行命令</span>
           </button>
         </CardGrid>
       )}
@@ -80,7 +81,7 @@ export function Mcp({ ctx }: { ctx: Ctx }) {
             {data.always.map((a) => (
               <span key={`${a.server}/${a.tool}`} className="chip mcp-al">
                 {a.server} · {a.tool}
-                <button aria-label={`收回「${a.tool}」`} title="收回：下次用到会再问你" onClick={() => act(() => loop.permissionRemove(a.server, a.tool), "收回了")}>✕</button>
+                <button aria-label={`收回「${a.tool}」`} title="收回：下次用到会再问你" onClick={() => act(() => loop.permissionRemove(a.server, a.tool), "收回了")}><Icon name="close" size={14}/></button>
               </span>
             ))}
           </div>
@@ -123,14 +124,14 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
         <h4 className="h4">{s.url ? "地址" : "启动命令"}</h4>
         <div className="mono kdr-path">{commandLine(s)}</div>
         {!s.url && s.commandPath && <div className="dim inst-m">找到了：{s.commandPath}</div>}
-        {!s.url && !s.commandFound && <div className="inst-warn" style={{ marginTop: 8 }}>⚠ 找不到「{s.command}」。它没有装，或者不在 Loop 能找到的位置：装好后点「重新连接」，或在「编辑」里写完整路径。</div>}
+        {!s.url && !s.commandFound && <div className="inst-warn" style={{ marginTop: 8 }}><Icon name="warning" size={14}/> 找不到「{s.command}」。它没有装，或者不在 Loop 能找到的位置：装好后点「重新连接」，或在「编辑」里写完整路径。</div>}
         {Object.keys(pairs).length > 0 && <div className="dim inst-m" style={{ marginTop: 6 }}>{Object.keys(s.env).length ? "环境变量" : "请求头"}：{Object.keys(pairs).join("、")}（已保存，不显示内容）</div>}
       </div>
       {!s.approvedAt && !mine ? (
-        <div className="kdr-sec"><div className="inst-warn">⚠ 这个插件的程序还没有你的同意，所以不会启动。去「插件」页看过命令后允许。</div></div>
+        <div className="kdr-sec"><div className="inst-warn"><Icon name="warning" size={14}/> 这个插件的程序还没有你的同意，所以不会启动。去「插件」页看过命令后允许。</div></div>
       ) : !s.approvedAt ? (
         <div className="kdr-sec">
-          <div className="inst-warn">⚠ 还没有你的同意，所以不会启动。允许后，Loop 会在你的电脑上运行上面这条命令；它能读写你的文件、联网。只允许你信任的来源。</div>
+          <div className="inst-warn"><Icon name="warning" size={14}/> 还没有你的同意，所以不会启动。允许后，Loop 会在你的电脑上运行上面这条命令；它能读写你的文件、联网。只允许你信任的来源。</div>
           <button className="btn pri" style={{ marginTop: 10 }} onClick={() => act(() => loop.mcpApprove(s.name), "已允许运行")}>我看过了，允许运行</button>
         </div>
       ) : (
@@ -145,7 +146,7 @@ function Detail({ ctx, s, onClose, onEdit, act }: { ctx: Ctx; s: McpServerView; 
         <div className="kdr-sec">
           <div className="row2"><h4 className="h4" style={{ margin: 0 }}>工具</h4><span style={{ flex: 1 }} /><button className="btn sm" disabled={testing || !s.enabled} onClick={run}>{testing ? "连接中…" : test ? "再测一次" : "测试连接"}</button></div>
           {!test && !testing && <div className="dim inst-m" style={{ marginTop: 6 }}>点「测试连接」看它有哪些工具，并可以逐个调整风险级别。</div>}
-          {test && !test.ok && <div className="inst-warn" style={{ marginTop: 8 }}>⚠ {test.error}</div>}
+          {test && !test.ok && <div className="inst-warn" style={{ marginTop: 8 }}><Icon name="warning" size={14}/> {test.error}</div>}
           {test?.ok && (
             <div className="mcp-tools">
               {test.tools.map((t) => (

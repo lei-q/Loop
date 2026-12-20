@@ -1,14 +1,19 @@
+import { cycle } from "./cycle";
 import { SpaceHost, spaceCatalog } from "./SpaceHost";
 import React, { useCallback, useEffect, useState } from "react";
 import "./loop.css";
+import "./operations.css";
+import "./workspace.css";
+import "./brief.css";
+import { participation, related, views, type View, type Selection, type Discussion } from "./operations";
+import { Management } from "./pages/Management";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { loop, onChanged, PhoneView, setSkillNames, setSmaSpecs, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/Pip";
 import { TeachPanel } from "./ui/Teach";
 import { Trace } from "./ui/Trace";
 import { Today } from "./pages/Today";
-import { Accounts } from "./pages/Accounts";
-import { Phones } from "./pages/Phones";
+
 import { Chat } from "./pages/Chat";
 import { Settings } from "./pages/Settings";
 import { Billing } from "./pages/Billing";
@@ -18,7 +23,7 @@ import { Screen } from "./ui/Screen";
 import { Logo } from "./ui/Logo";
 import { flashStage } from "./ui/stage";
 import { FilesSheet, TransferChip } from "./ui/Files";
-import { useChat } from "./pages/chatStore";
+import { discuss, useChat } from "./pages/chatStore";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { SpaceStore } from "./pages/SpaceStore";
@@ -26,12 +31,22 @@ import { UpdateDialog, useUpdate } from "./ui/Update";
 import { SmaEnvSheet, useSmaEnv } from "./ui/SmaEnv";
 import { AdbSheet, useAdb } from "./ui/Adb";
 import { ApprovalDock } from "./ui/Approval";
+import { QuickSheet } from "./ui/Guided";
+import { TopCommandBar } from "./ui/TopCommandBar";
+import { Icon, type IconName } from "./ui/icons";
 
-export type Nav = { page: "today" | "acct" | "chat" | "phones" | "settings" | "billing" | "first" | "dev" | "space"; id?: string; tab?: string };
+export type Nav = { chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "apps" | "acct" | "chat" | "phones" | "settings" | "billing" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
 
-type SheetState = { kind: "sma" } | { kind: "adb" } | { kind: "files"; phoneId: string } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
+export interface FilesOptions {
+  mode?: "transfer" | "import";
+  onImported?: (paths: string[]) => void;
+}
+type SheetState = { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
 
 export interface Ctx {
+  scheduled: Awaited<ReturnType<typeof loop.scheduledPosts>>;
+  installed:string[];
+  store:()=>void;
   go: (n: Nav) => void;
   pip: (phoneId: string) => void;
   trace: (runId: string) => void;
@@ -39,34 +54,26 @@ export interface Ctx {
   phones: PhoneView[];
   taken: string[];
   refresh: () => void;
-  /** 交代一件事 / 添加手机 / 添加账号 */
+  today: TodayView | null;
   newTask: (skill?: string, kind?: NewKind) => void;
   addPhone: () => void;
   addAccount: (phoneId?: string) => void;
   /** 传文件 with a phone */
-  files: (phoneId: string) => void;
+  files: (phoneId: string, options?: FilesOptions) => void;
   /** 安装 / 更换 adb */
   adb: () => void;
   sma: ReturnType<typeof useSmaEnv>;
   openSma: () => void;
+  /** 从当前工作区召回 Loop 对话，可带账号上下文 */
+  openChat: (context?: Discussion) => void;
+  theme: "dark" | "light";
+  setTheme: (theme: "dark" | "light") => void;
+  railCompact: boolean;
+  setRailCompact: (compact: boolean) => void;
 }
 
-// Rail icons: doc/loop.html ICON (22×22, stroke 1.3).
-const ICONS: Record<string, string> = {
-  today: '<circle cx="11" cy="11" r="7.5"/><path d="M11 6.5V11l3 2"/>',
-  acct: '<circle cx="11" cy="7.5" r="3.5"/><path d="M4 18c0-3 3-5.5 7-5.5s7 2.5 7 5.5"/>',
-  chat: '<path d="M3.5 5.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6l-4 3.5v-3.5h-1a2 2 0 0 1-2-2z"/><path d="M7.5 8.5h7M7.5 11.5h4"/>',
-  phones: '<rect x="6" y="2" width="10" height="18" rx="2.4"/><path d="M10 17h2"/>',
-};
-const RailIcon = ({ k }: { k: string }) => (
-  <svg width="23" height="23" viewBox="0 0 22 22" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" dangerouslySetInnerHTML={{ __html: ICONS[k] }} />
-);
-const SettingsIcon = () => (
-  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.3"><circle cx="10" cy="10" r="2.6" /><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7" /></svg>
-);
-const BillIcon = () => (
-  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.3"><rect x="2.5" y="4.5" width="15" height="11" rx="2" /><path d="M2.5 8h15M6 12.5h3" /></svg>
-);
+const railIcons: Record<string, IconName> = { today: "today", acct: "account", chat: "chat", apps: "apps", phones: "phone" };
+const RailIcon = ({ k, size = 23 }: { k: string; size?: number }) => <Icon name={railIcons[k] ?? "spark"} size={size} />;
 
 /** Drag the window from empty parts of the title bar (double-click maximises, like a native bar). */
 const dragWindow = (e: React.MouseEvent) => {
@@ -78,13 +85,33 @@ const dragWindow = (e: React.MouseEvent) => {
 
 export default function LoopApp() {
   const [nav, setNav] = useState<Nav>({ page: "today" });
+  const [chatOpen, setChatOpen] = useState(false);
+  const [view, setView] = useState<View>(() => {
+    const last = localStorage.getItem("loop.view");
+    return last === "phones" || last === "apps" ? last : "acct";
+  });
+  const [selection, setSelection] = useState<Selection>({});
+  const [pinned, setPinned] = useState(() => localStorage.getItem("loop.dock") === "pinned");
+  const [peek, setPeek] = useState(false);
+  const pinDock = (on: boolean) => {
+    setPinned(on);
+    localStorage.setItem("loop.dock", on ? "pinned" : "off");
+  };
+  const [loadError, setLoadError] = useState("");
+  const request = React.useRef(0);
   const [phones, setPhones] = useState<PhoneView[]>([]);
+  const [scheduled,setScheduled] = useState<Ctx["scheduled"]>([]);
   const [taken, setTaken] = useState<string[]>([]);
   const [today, setToday] = useState<TodayView | null>(null);
   const [pip, setPip] = useState<string | null>(null);
   const [trace, setTrace] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
+  const [railCompact, setRailCompactState] = useState(() => localStorage.getItem("loop.rail") === "compact");
+  const setRailCompact = (compact: boolean) => {
+    setRailCompactState(compact);
+    localStorage.setItem("loop.rail", compact ? "compact" : "comfortable");
+  };
   const [tick, setTick] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [upd] = useUpdate();
@@ -113,86 +140,175 @@ export default function LoopApp() {
 
   // The skills the user saved are called by their names everywhere (not `mine.t…`).
   const [, setNames] = useState(0);
+  const lastNames = React.useRef(0);
   const refresh = useCallback(() => {
-    loop.skillTitles().then((l) => { if (setSkillNames(l)) setNames((n) => n + 1); }).catch(() => {});
-    loop.phones().then(setPhones).catch(() => {});
-    loop.takeoverState().then(setTaken).catch(() => {});
-    loop.today().then(setToday).catch(() => {});
-    setTick((t) => t + 1);
+    const now = Date.now();
+    if (now - lastNames.current > 60000) {
+      lastNames.current = now;
+      loop.skillTitles().then((l) => { if (setSkillNames(l)) setNames((n) => n + 1); }).catch(() => {});
+    }
+    const version = ++request.current;
+    loop.scheduledPosts().then(list => { if (version===request.current) setScheduled(list); }).catch(e => setToast({msg:"排期读取失败 · "+String(e),err:true}));
+    loop.phones().then(list => { if (version === request.current) setPhones(list); }).catch(() => {});
+    loop.takeoverState().then(list => { if (version === request.current) setTaken(list); }).catch(() => {});
+    loop.today().then(data => {
+      if (version === request.current) { setToday(data); setLoadError(""); setTick(t => t + 1); }
+    }).catch(e => { if (version === request.current) setLoadError(String(e)); });
   }, []);
   useEffect(() => {
     refresh();
-    return onChanged(refresh, 8000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = onChanged(() => {
+      if (!timer && !document.hidden) timer = setTimeout(() => { timer = undefined; refresh(); }, 160);
+    }, 30000);
+    const resume = () => { if (!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange", resume);
+    return () => { stop(); clearTimeout(timer); document.removeEventListener("visibilitychange", resume); };
+
   }, [refresh]);
   useEffect(() => {
     // First run: no accounts yet.
-    if (today && today.accounts.length === 0 && nav.page === "today") setNav({ page: "first" });
+    if (today && today.accounts.length === 0 && !participation(today).total && nav.page === "today") setNav({ page: "first" });
   }, [today]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3400);
     return () => clearTimeout(t);
   }, [toast]);
+  const navigate = (next: Nav) => {
+    setChatOpen(false);
+    setPeek(false);
+    if (next.page === "apps" || next.page === "acct" || next.page === "phones") {
+      const mode = next.page;
+      const prev = { ...selection };
+      if (next.phoneId) { prev.phone = next.phoneId; prev.account = undefined; }
+      if (next.accountId) prev.account = next.accountId;
+      const selected = related(mode, next.id, prev, today?.accounts ?? [], phones);
+      setSelection(selected);
+      setView(mode);
+      localStorage.setItem("loop.view", mode);
+    }
+    setNav(next.page === "today" && today?.accounts.length === 0 && !participation(today).total ? {page:"first"} : next);
+  };
+  const openChatDrawer = async (context?: Discussion) => {
+    if (context) {
+      if(context.key.startsWith("cycle:")){
+        const id=context.key.slice(6);
+        const work=today?.cycle?.work.find(w=>w.id===id);
+        if(work){
+          try{
+            const linked=await cycle.act(work,"topic");
+            context={...context,threadId:linked.threadId};
+            refresh();
+          }catch(e){setToast({msg:String(e),err:true});refresh();return}
+        }
+      }
+      discuss(context);
+      if (context.key.startsWith("guided:") || context.key.startsWith("cycle:") || context.key.startsWith("account:") || context.key.startsWith("post:") || context.key.startsWith("ops.")) {
+        navigate({ page: "chat" });
+        return;
+      }
+    }
+    if (nav.page !== "chat") setChatOpen(true);
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("[data-loop-composer]")?.focus());
+  };
+  useEffect(() => {
+    const target = nav.focus && document.getElementById(nav.focus);
+    if (target) {
+      for (let el=target.parentElement;el;el=el.parentElement) if(el instanceof HTMLDetailsElement)el.open=true;
+      target.scrollIntoView({block:"center"});
+      target.focus({preventScroll:true});
+    }
+    else document.querySelector(".main")?.scrollTo(0,0);
+  }, [nav]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       // Esc goes to the phone (返回) while typing into a taken-over phone.
       if (e.key === "Escape" && !(e.target as HTMLElement)?.closest?.("textarea[aria-label='输入到手机']")) {
         setPip(null);
         setTrace(null);
+        setChatOpen(false);
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        setSheet({ kind: "new" });
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="n" && !document.querySelector("dialog[open], .sheet2")) {
+        e.preventDefault();setSheet({kind:"quick"});
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+      if ((e.ctrlKey || e.metaKey) && ["j","k"].includes(e.key.toLowerCase()) && !document.querySelector("dialog[open]")) {
         e.preventDefault();
-        setNav({ page: "chat" });
+        openChatDrawer();
       }
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, []);
+  }, [nav.page]);
   useEffect(() => localStorage.setItem("loop-theme", theme), [theme]);
 
+  const counts = today && participation(today);
   const ctx: Ctx = {
+    scheduled,
+    installed:spaces.installed,store:()=>setSheet({kind:'spaces'}),
     go: n => {
-      if (n.page !== "space") return setNav(n);
+      if (n.page !== "space") return navigate(n);
       const id = n.id ?? spaces.installed[0];
-      if (id && spaces.installed.includes(id)) setNav({ ...n, id });
+      if (id && spaces.installed.includes(id)) navigate({ ...n, id });
       else setSheet({ kind: "spaces" });
     },
     // A phone already shown big on this page flashes instead of opening a second mirror.
     pip: (id: string) => { if (!flashStage(id)) setPip(id); },
     trace: setTrace,
     toast: (msg, err) => setToast({ msg, err }),
-    phones,
+    today,
+    phones: phones.map(p => ({...p, needsYou: counts?.phones.get(p.id) ?? 0})),
     taken,
     refresh,
-    newTask: (skill, newKind) => setSheet({ kind: "new", skill, newKind }),
+    newTask: (skill, newKind) => {
+      if (newKind === "pub" && spaces.installed.includes("broadcast")) navigate({page:"space", id:"broadcast",tab:"compose"});
+      else setSheet({ kind: "new", skill, newKind });
+    },
     addPhone: () => setSheet({ kind: "phone" }),
     addAccount: (phoneId) => setSheet({ kind: "account", phoneId }),
-    files: (phoneId) => setSheet({ kind: "files", phoneId }),
+    files: (phoneId, options) => setSheet({ kind: "files", phoneId, options }),
     adb: () => setSheet({ kind: "adb" }),
     sma,
     openSma: () => setSheet({ kind: "sma" }),
+    openChat: openChatDrawer,
+    theme,
+    setTheme,
+    railCompact,
+    setRailCompact,
   };
   const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
   const curSpace = nav.page === "space" ? mySpaces.find((c) => c.id === nav.id) : undefined;
-  const needCount = (today?.asks.length ?? 0) + (today?.drafts.length ?? 0);
-  const hideDock = nav.page === "phones" || nav.page === "first";
+  const needCount = counts?.total ?? 0;
+  const hideDock = !pinned && !peek;
+  const toggleDock = () => {
+    if (pinned) pinDock(false);
+    setPeek(hideDock);
+  };
+  const fullScreenChat = nav.page === "chat";
   const acct = useAccount();
-  const items: [Nav["page"], string][] = [["today", "今天"], ["acct", "账号"], ["chat", "对话"], ["phones", "手机"]];
+  const items: [Nav["page"], string][] = [["today", "今天"], ["chat", "对话"], ["acct", views.acct]];
 
   return (
-    <div className={`loop ${theme}`}>
+    <div className={`loop ${theme} ${railCompact ? "rail-compact" : ""}`} data-page={nav.page}>
       <div className="tb" onMouseDown={dragWindow}>
         <div className="logo"><Logo size={20} />Loop</div>
-        <div className="status">
-          {today ? <><span className={`pd ${needCount ? "or" : "ok"}`} /><b>{needCount ? `${needCount} 件事需要你` : "都处理好了"}</b> · {phones.length} 部手机 · {today.accounts.length} 个号</> : "…"}
-        </div>
+        <TopCommandBar
+          today={today}
+          phones={phones}
+          needCount={needCount}
+          onOpenChat={() => openChatDrawer()}
+          onProgress={()=>navigate({page:"today",focus:"progress"})}
+          onGoToday={() => navigate({ page: "today", focus: "participate" })}
+          onOpenPhone={(id) => setPip(id)}
+          onTrace={setTrace}
+        />
+        <button className="tbb teach-entry" onClick={()=>setSheet({kind:"teach"})}><Icon name="play" size={14}/>示范给它看</button>
+        <button className="btn sm pri quick-entry" onClick={()=>setSheet({kind:"quick"})}><Icon name="plus" size={15}/>交代一件事 <span className="kbd">Ctrl N</span></button>
         <TransferChip ctx={ctx} />
-        {acct?.outOfCredits && <button className="tbb warn" title="用 Loop 官方的模型调用被拒绝了" onClick={() => setNav({ page: "billing" })}>积分不足 · 去充值</button>}
-        <button className="tbb pri" onClick={() => setSheet({ kind: "new" })}>＋ 交代一件事 <span className="kbd">⌘N</span></button>
+        <button className="tbb dock-trigger" aria-expanded={!hideDock} onClick={toggleDock}>
+          <RailIcon k="phones" size={16}/>{hideDock ? "展开手机" : "收起手机"} · {phones.length}
+        </button>
+        {acct?.outOfCredits && <button className="tbb warn" title="用 Loop 官方的模型调用被拒绝了" onClick={() => navigate({ page: "billing" })}>积分不足 · 去充值</button>}
         {upd && ["available", "downloading", "ready"].includes(upd.phase) && (
           <button className="tbb" title="新版本" onClick={() => setUpdOpen(true)}>
             <span className="pd ok" />{upd.phase === "available" ? `新版本 ${upd.version}` : upd.phase === "downloading" ? <>下载中 {upd.progress != null ? `${Math.round(upd.progress * 100)}%` : ""}<span className="tb-prog"><i style={{ width: `${(upd.progress ?? 0) * 100}%` }} /></span></> : "空闲时更新"}
@@ -202,10 +318,10 @@ export default function LoopApp() {
           <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="M7 1.6a5.4 5.4 0 0 1 0 10.8z" fill="currentColor" /></svg>
         </button>
       </div>
-      <div className={`frame ${hideDock ? "nodock" : ""}`}>
+      <div className={`frame ${hideDock ? "nodock" : ""} ${fullScreenChat ? "chat-mode" : ""}`}>
         <nav className="rail">
           {items.map(([p, label]) => (
-            <button key={p} className={`it ${nav.page === p ? "on" : ""}`} onClick={() => setNav({ page: p })}>
+            <button key={p} title={label} className={`it ${(nav.page === p || (p === "acct" && nav.page === view)) ? "on" : ""}`} onClick={() => navigate({ page: p })}>
               <RailIcon k={p} />
               {label}
               {p === "today" && needCount > 0 && <span className="badge">{needCount}</span>}
@@ -215,46 +331,58 @@ export default function LoopApp() {
           <div className="sep" />
           <div className="slb">空间</div>
           {mySpaces.map((sp) => (
-            <button key={sp.id} title={sp.name} className={`it ${nav.page === "space" && nav.id === sp.id ? "on" : ""}`} onClick={() => setNav({ page: "space", id: sp.id })}>
+            <button key={sp.id} title={sp.name} className={`it ${nav.page === "space" && nav.id === sp.id ? "on" : ""}`} onClick={() => navigate({ page: "space", id: sp.id })}>
               <span className="sq" style={{ background: `color-mix(in srgb, ${sp.color} 18%, transparent)`, color: sp.color }}>
                 <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" >{sp.iconPath ? <path d={sp.iconPath} /> : <circle cx="10" cy="10" r="5" />}</svg>
               </span>
               {sp.short}
             </button>
           ))}
-          <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}>＋</button>
+          <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}><Icon name="plus" size={21}/></button>
           <div className="grow" />
-          <button className={`it ${nav.page === "billing" ? "on" : ""}`} onClick={() => setNav({ page: "billing" })}><BillIcon />账单
+          <button className={`it ${nav.page === "billing" ? "on" : ""}`} onClick={() => navigate({ page: "billing" })}><Icon name="billing" size={22} />账单
             {acct?.outOfCredits && <span className="rdot" title="Loop 官方积分不足" />}
           </button>
-          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => setNav({ page: "settings" })}><SettingsIcon />设置
+          <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => navigate({ page: "settings" })}><Icon name="settings" size={22} />设置
             {adbBad && <span className="rdot" title="没有 adb，连不上手机" />}
           </button>
         </nav>
         <main className="main">
-          {nav.page === "today" && <Today ctx={ctx} data={today} />}
-          {nav.page === "acct" && <Accounts ctx={ctx} id={nav.id} tab={nav.tab} tick={tick} />}
-          {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} mention={nav.id} />}
-          {nav.page === "phones" && <Phones ctx={ctx} id={nav.id} tab={nav.tab === "sched" ? "sched" : undefined} tick={tick} />}
+          {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><details><summary>查看原因</summary><code>{loadError}</code></details></div>}
+          {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} />}
+          {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
+          {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} />}
           {nav.page === "settings" && <Settings ctx={ctx} tab={nav.tab} />}
           {nav.page === "billing" && <Billing ctx={ctx} />}
           {nav.page === "first" && <FirstRun ctx={ctx} />}
-          {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id} id={curSpace.id} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
+          {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id+(nav.tab?.startsWith("seed:")?nav.tab:nav.chatDraft?.id??"")} id={curSpace.id} chatDraft={nav.chatDraft} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
         </main>
+        {chatOpen && nav.page !== "chat" && (
+          <>
+            <div className="chat-veil" onClick={() => setChatOpen(false)} />
+            <aside className="chat-drawer">
+              <div className="chat-drawer-head"><b>和 Loop 讨论</b><button className="btn sm gh" onClick={()=>navigate({page:"chat"})}>展开对话</button><button className="ibtn" onClick={() => setChatOpen(false)} aria-label="关闭对话"><Icon name="close" size={17} /></button></div>
+              <div className="chat-drawer-chat"><Chat ctx={ctx} data={today} tick={tick} /></div>
+            </aside>
+          </>
+        )}
         {!hideDock && (
           <aside className="dock">
-            <span className="lb">手机</span>
-            {phones.map((p, i) => {
+            <button className="btn sm dock-pin" aria-pressed={pinned} title={pinned?"取消固定，切换页面时收起":"固定手机栏，切换页面时保持展开"}
+              onClick={()=>{setPeek(true);pinDock(!pinned)}}>{pinned ? "取消固定" : "固定"}</button>
+            {ctx.phones.map((p, i) => {
               const need = p.needsYou > 0 || taken.includes(p.id);
               return (
-                <button key={p.id} className={`ph ${pip === p.id ? "on" : ""} ${need ? "need" : ""} ${p.waitingBack ? "lost" : ""}`} onClick={() => ctx.pip(p.id)} title={`${p.name} · ${p.region === "cn" ? "国内" : "海外"}${p.waitingBack ? " · 断了，在等它回来" : p.running ? ` · 正在${p.running}` : ""}`}>
+                <div key={p.id} className="dock-phone">
+                <button className={`ph ${pip === p.id ? "on" : ""} ${need ? "need" : ""} ${p.waitingBack ? "lost" : ""}`} onClick={() => ctx.pip(p.id)} title={p.name}>
                   <div className="mini"><Screen serial={p.serial} thumb={3000} /></div>
                   <span className="st2" />
-                  <span className="lbl"><b>{String.fromCharCode(65 + i)}</b><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span></span>
+                  <span className="lbl"><b>{String.fromCharCode(65 + i)}</b></span>
                 </button>
+                </div>
               );
             })}
-            <button className="ph add" onClick={ctx.addPhone} title="添加一部手机"><div className="mini">＋</div><span className="lbl">添加</span></button>
+            <button className="ph add" onClick={ctx.addPhone} title="添加一部手机"><div className="mini"><Icon name="plus" size={20}/></div><span className="lbl">添加</span></button>
           </aside>
         )}
       </div>
@@ -269,13 +397,14 @@ export default function LoopApp() {
       {sheet?.kind === "new" && <NewTask ctx={ctx} kind={sheet.newKind} skill={sheet.skill} onClose={() => setSheet(null)} />}
       {sheet?.kind === "sma" && <SmaEnvSheet ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}
-      {sheet?.kind === "files" && <FilesSheet ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "files" && <FilesSheet ctx={ctx} phoneId={sheet.phoneId} options={sheet.options} onClose={() => setSheet(null)} />}
+      {(sheet?.kind==="quick" || sheet?.kind==="teach") && <QuickSheet ctx={ctx} close={()=>setSheet(null)} teach={sheet.kind==="teach"}/>}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}
       {updOpen && upd && upd.version && <UpdateDialog s={upd} onClose={closeUpd} />}
       <ApprovalDock toast={ctx.toast} />
-      {toast && <div className={`toast ${toast.err ? "err" : ""}`}>{toast.msg}</div>}
+      {toast && <div className={`toast ${toast.err ? "err" : ""}`}><Icon name={toast.err ? "warning" : "check"} size={15}/>{toast.msg}</div>}
     </div>
   );
 }

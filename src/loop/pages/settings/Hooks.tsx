@@ -5,6 +5,7 @@ import { SectionHead, Tag, Toggle } from "../../ui/kit";
 import { Sheet } from "../../ui/Sheet";
 import { ImportSheet } from "./ImportSheet";
 import type { Ctx } from "../../LoopApp";
+import { Icon } from "../../ui/icons";
 
 const TOOL_EVENTS = ["PreToolUse", "PostToolUse"];
 const TEMPLATES: { name: string; hook: Pick<HookDef, "event" | "matcher" | "command"> }[] = [
@@ -48,12 +49,12 @@ export function Hooks({ ctx }: { ctx: Ctx }) {
     <>
       <SectionHead title="Hook" sub="在对话的某个时刻自动运行一条命令：拦下某类操作、存一份记录、给模型补充信息。写法和 Claude Code 的 hook 一样，那边的脚本可以直接用。">
         <button className="btn gh" onClick={() => setImporting(true)}>从 Claude Code 导入</button>
-        <button className="btn pri" onClick={() => setEdit(blank)}>＋ 添加</button>
+        <button className="btn pri" onClick={() => setEdit(blank)}><Icon name="plus" size={15}/> 添加</button>
       </SectionHead>
       {data?.harness === "ai-sdk" && (
-        <div className="inst-warn row2"><span>⚠ 对话现在用的是旧版引擎，hook 只在 pi 引擎下生效。</span><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => act(() => loop.setHarness("pi"), "对话改用 pi 引擎")}>切到 pi</button></div>
+        <div className="inst-warn row2"><span><Icon name="warning" size={14}/> 对话现在用的是旧版引擎，hook 只在 pi 引擎下生效。</span><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => act(() => loop.setHarness("pi"), "对话改用 pi 引擎")}>切到 pi</button></div>
       )}
-      <div className="inst-warn">⚠ Hook 用你的身份运行，能读写你电脑上的一切。只加你看得懂、信得过的命令。</div>
+      <div className="inst-warn"><Icon name="warning" size={14}/> Hook 用你的身份运行，能读写你电脑上的一切。只加你看得懂、信得过的命令。</div>
       {data && (
         <div className="card set-card">
           <h4 className="h4">我的 hook <span className="dim">{data.hooks.length}</span></h4>
@@ -67,7 +68,7 @@ export function Hooks({ ctx }: { ctx: Ctx }) {
           <div className="hk-list">{data.pluginHooks.map((h) => row(h, false))}</div>
         </div>
       )}
-      <div className="src">命令从标准输入收到这次事件的 JSON（hook_event_name、tool_name、tool_input…）。退出码 2 = 拦下，其他非 0 只提醒；hook 说「允许」不算数，该问你的还是会问你。每次运行都记在「MCP → 调用记录」里。</div>
+      <div className="src">命令从标准输入收到这次事件的 JSON（hook_event_name、tool_name、tool_input…）。退出码 2 = 拦下，其他非 0 只提醒；hook 说「允许」不算数，该问你的还是会问你。每次运行都记在 MCP 的调用记录里。</div>
       {edit && <HookSheet ctx={ctx} hook={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); load(); }} />}
       {importing && <ImportSheet ctx={ctx} kinds={["hook"]} onClose={() => setImporting(false)} onDone={() => { setImporting(false); load(); }} />}
     </>

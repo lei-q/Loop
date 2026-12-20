@@ -1,0 +1,259 @@
+.cycle {
+  font-size: 13px;
+  color: var(--fg);
+  line-height: 1.6;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.cycle.cy-card,
+.cycle.cy-plan,
+.cycle.cy-follow {
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel);
+}
+.cycle.cy-follow:empty {
+  display: none;
+}
+.inbox .cy-card {
+  border: none;
+}
+.cy-card:focus,
+.cycle :focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+.cy-meta,
+.cy-line,
+.cy-media {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.cy-meta,
+.cycle small,
+.cy-history {
+  font-size: 12px;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+.cycle small {
+  display: block;
+  margin: 5px 0;
+}
+.cy-meta > b {
+  color: var(--mint);
+  font-weight: 600;
+}
+.cy-meta time {
+  margin-left: auto;
+}
+.cycle h4,
+.cycle h3 {
+  margin: 6px 0;
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.cycle p {
+  white-space: pre-line;
+  margin: 6px 0;
+  color: var(--fg2);
+  line-height: 1.65;
+}
+.cycle fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.cy-box,
+.cy-report,
+.cycle p.cy-copy {
+  border-radius: 9px;
+  background: var(--panel2);
+  padding: 12px;
+  margin: 10px 0;
+}
+.cycle p.cy-copy {
+  white-space: pre-wrap;
+  color: var(--fg);
+}
+.cycle p.cy-caution {
+  color: var(--amber);
+}
+.cy-line,
+.cy-media {
+  margin: 10px 0;
+}
+.cycle label:not(.cy-upload) {
+  display: grid;
+  gap: 4px;
+  margin-top: 7px;
+  min-width: 0;
+  color: var(--fg2);
+}
+.cycle input:not([type="checkbox"]),
+.cycle textarea,
+.cycle select {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 8px 10px;
+  color: var(--fg);
+  font: inherit;
+  user-select: text;
+}
+.cycle textarea {
+  resize: vertical;
+}
+.cycle input[type="number"] {
+  max-width: 110px;
+}
+.cycle label.cy-consent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cycle button,
+.cycle .cy-upload,
+.cycle summary {
+  cursor: pointer;
+  font: inherit;
+  line-height: 1.5;
+  white-space: normal;
+}
+.cycle button,
+.cycle .cy-upload {
+  background: var(--panel2);
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  color: var(--fg);
+  padding: 6px 11px;
+  min-height: 33px;
+}
+.cycle button:hover,
+.cycle .cy-upload:hover,
+.cycle summary:hover {
+  background: var(--panel3);
+}
+.cycle button.primary {
+  color: var(--bg);
+  background: var(--fg);
+  font-weight: 600;
+}
+.cycle button.primary:hover {
+  opacity: 0.85;
+}
+.cycle button:disabled,
+.cycle fieldset:disabled .cy-upload {
+  opacity: 0.5;
+  cursor: default;
+}
+.cycle .cy-minor button {
+  background: none;
+  border: none;
+  padding: 3px 4px;
+  color: var(--fg2);
+  font-size: 12px;
+}
+.cycle .cy-minor button:hover {
+  color: var(--fg);
+  text-decoration: underline;
+}
+.cy-upload {
+  position: relative;
+  overflow: hidden;
+}
+.cy-upload input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.cy-file {
+  display: grid;
+  gap: 3px;
+  width: 114px;
+}
+.cy-file button {
+  min-width: 0;
+  font-size: 12px;
+}
+.cy-file img {
+  width: 100%;
+  max-height: 106px;
+  object-fit: contain;
+}
+.cy-file span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cy-file dialog {
+  border: none;
+  background: var(--panel);
+  border-radius: 10px;
+  max-width: 94vw;
+  padding: 10px;
+}
+.cy-file dialog::backdrop {
+  background: #000a;
+}
+.cy-file dialog img {
+  display: block;
+  max-width: 86vw;
+  max-height: 76vh;
+  margin: 0 auto 10px;
+}
+.cycle summary {
+  padding: 8px 0;
+  color: var(--fg2);
+}
+.cycle details + details,
+.cy-history {
+  border-top: 1px solid var(--line);
+}
+.cy-history time {
+  color: var(--fg3);
+}
+.m-page .cycle {
+  font-size: 14px;
+}
+.m-page > .cycle {
+  margin: 10px 0;
+}
+.m-page .cycle button,
+.m-page .cycle .cy-upload,
+.m-page .cycle summary {
+  min-height: 42px;
+  font-size: 14px;
+}
+.m-page .cycle input,
+.m-page .cycle textarea {
+  font-size: 16px;
+}
+.m-page .cycle.cy-card,
+.m-page .cycle.cy-plan,
+.m-page .cycle.cy-follow {
+  padding: 12px;
+}
+.m-page .cycle .cycle {
+  border: none;
+  padding: 6px 0;
+}
+.cy-chat {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel2);
+}
+.cy-chat .cy-line {
+  margin: 3px 0;
+}

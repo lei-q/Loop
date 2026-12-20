@@ -21,7 +21,7 @@ export function Env({ ctx }: { ctx: Ctx }) {
         <SmaEnvCard ctx={ctx} />
       <div className="card set-card">
         <h4 className="h4">云机（vmaos）<span className="dim" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>选填 · 只有用云手机才需要</span></h4>
-        <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>用自己的手机（USB / 无线）可以跳过这一项。云机是放在云端的远程手机：这里填一次账号的 AK / SK，之后在「手机 → 添加一部手机 → 云机」里只填云机编号，Loop 就用这组密钥替你连上它。</div>
+        <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>用自己的手机（USB / 无线）可以跳过这一项。云机是放在云端的远程手机：这里填一次账号的 AK / SK，之后在手机页面添加云机时只填云机编号，Loop 就用这组密钥替你连上它。</div>
         <div className="row2" style={{ marginBottom: 10 }}>
           <span className={cloud?.configured ? "up" : "dim"}>{cloud?.configured ? `已配置 · AK ${cloud.accessKey}` : "还没配置"}</span>
         </div>
@@ -33,7 +33,7 @@ export function Env({ ctx }: { ctx: Ctx }) {
             catch (e) { ctx.toast(String(e), true); }
           }}>保存</button>
         </div>
-        <div className="src">AK / SK 只保存在这台电脑的 {path} 里，由 Loop 后台签名取连接票据；界面里拿到的只有一次性票据。保存后到「手机 → 添加一部手机 → 云机」添加。</div>
+        <div className="src">AK / SK 只保存在这台电脑的 {path} 里，由 Loop 后台签名取连接票据；界面里拿到的只有一次性票据。保存后到手机页面添加云机。</div>
       </div>
       </div>
     </>

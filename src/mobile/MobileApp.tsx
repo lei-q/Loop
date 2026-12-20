@@ -46,7 +46,7 @@ export default function MobileApp() {
 
   const link = statusText(st.status, st.hostName);
   const down = st.status?.state === "host-offline" || st.status?.state === "reconnecting" || st.status?.state === "unpaired";
-  const ctx: MCtx = { toast: toast.show, tick, offline: down, selfId: st.selfId, bump: () => setTick((n) => n + 1) };
+  const ctx: MCtx = { pick, toast: toast.show, tick, offline: down, selfId: st.selfId, bump: () => setTick((n) => n + 1) };
   return (
     <div className="m-app">
       {link.tone !== "ok" && (
@@ -75,4 +75,4 @@ export default function MobileApp() {
   );
 }
 
-export interface MCtx { toast: (msg: string, err?: boolean) => void; tick: number; offline: boolean; selfId: string | null; bump: () => void }
+export interface MCtx { pick:(tab:TabId)=>void; toast: (msg: string, err?: boolean) => void; tick: number; offline: boolean; selfId: string | null; bump: () => void }

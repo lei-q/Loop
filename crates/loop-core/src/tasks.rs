@@ -62,7 +62,20 @@ pub struct PausedAccount {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OneOff {
+    pub id: String,
+    pub account_id: Option<String>,
+    pub phone_id: String,
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Assigned {
+    pub one_offs: Vec<OneOff>,
     pub jobs: Vec<JobTask>,
     pub upcoming: Vec<RunTask>,
     /// Accounts in scope the orchestrator paused (their work waits until resumed).
@@ -166,7 +179,23 @@ pub fn assigned(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    // A thread may mention several accounts. Only attribute work with an explicit target.
+    let mut st = c.prepare(
+        "SELECT e.id, json_extract(m.refs,'$.publishAccount'), e.phone_id, e.thread_id,
+                CASE WHEN json_extract(m.refs,'$.publishAccount') IS NULL THEN substr(e.goal,1,90)
+                     ELSE t.title END, e.status, e.created_at
+         FROM errand e JOIN thread t ON t.id=e.thread_id LEFT JOIN message m ON m.id=e.message_id
+         WHERE (?1 IS NULL OR json_extract(m.refs,'$.publishAccount')=?1)
+           AND (?2 IS NULL OR e.phone_id=?2)
+           AND (e.status IN ('running','asking','need_you','paused') OR e.ended_at>=?3)
+         ORDER BY e.ended_at IS NOT NULL, e.created_at DESC LIMIT 100",
+    )?;
+    let one_offs = st.query_map(params![account_id,phone_id,since], |r| Ok(OneOff {
+        id:r.get(0)?, account_id:r.get(1)?, phone_id:r.get(2)?, thread_id:r.get(3)?,
+        title:r.get(4)?, status:r.get(5)?, created_at:r.get(6)?,
+    }))?.collect::<Result<Vec<_>,_>>()?;
     Ok(Assigned {
+        one_offs,
         jobs,
         upcoming,
         paused,
@@ -206,16 +235,20 @@ pub fn cancel_run(store: &Store, run_id: &str) -> Result<()> {
         _ => bail!("这件事已经结束了"),
     }
     let now = now_ms();
-    let c = store.conn();
-    c.execute(
-        "UPDATE run SET status='cancelled', ended_at=?2, error='你取消了', held=0 WHERE id=?1",
+    let mut conn = store.conn();
+    let c = conn.transaction()?;
+    let changed = c.execute(
+        "UPDATE run SET status='cancelled', ended_at=?2, error='你取消了', held=0 WHERE id=?1 AND status IN ('queued','yielded','waiting')",
         params![run_id, now],
     )?;
+    ensure!(changed == 1, "执行状态已变化，请刷新后再试");
     // A「需要你」waiting on it is moot now.
     c.execute(
         "UPDATE ask SET status='dismissed', resolved_at=?2 WHERE run_id=?1 AND status='open'",
         params![run_id, now],
     )?;
+    crate::publish::restore_after_cancel(&c, run_id, now)?;
+    c.commit()?;
     Ok(())
 }
 
@@ -229,10 +262,18 @@ pub fn delay_run(store: &Store, run_id: &str, at: i64) -> Result<()> {
     }
     ensure!(at > now_ms() - 60_000, "时间已经过了");
     ensure!(at < now_ms() + 30 * 86_400_000, "最多延后 30 天");
-    store.conn().execute(
-        "UPDATE run SET planned_at=?2, held=0 WHERE id=?1",
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let changed = tx.execute(
+        "UPDATE run SET planned_at=?2, held=0 WHERE id=?1 AND status IN ('queued','yielded')",
         params![run_id, at],
     )?;
+    ensure!(changed == 1, "执行状态已变化，请刷新后再试");
+    tx.execute(
+        "UPDATE content SET planned_at=?2 WHERE run_id=?1 AND status='scheduled'",
+        params![run_id, at],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 

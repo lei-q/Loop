@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
+import { participation } from "../../loop/operations";
 import { loop, type PhoneView, type TakeoverHolder } from "../../loop/api";
 import type { MCtx } from "../MobileApp";
 import { words } from "../Toast";
 import { Live } from "../LiveScreen";
+import { AppIcon } from "../../loop/ui/Platform";
 
 /** 手机: the phones Loop runs, and who has taken each over. One screen holds a phone at a time. */
 export function Phones({ ctx }: { ctx: MCtx }) {
   const [phones, setPhones] = useState<PhoneView[] | null>(null);
   const [holders, setHolders] = useState<TakeoverHolder[]>([]);
+  const [today, setToday] = useState<Awaited<ReturnType<typeof loop.today>> | null>(null);
   const [watching, setWatching] = useState<string | null>(null);
   const load = useCallback(() => {
-    Promise.all([loop.phones(), loop.takeoverHolders()]).then(([p, h]) => { setPhones(p); setHolders(h); }).catch((e) => ctx.toast(words(e), true));
+    Promise.all([loop.phones(), loop.takeoverHolders(), loop.today().catch(()=>null)]).then(([p, h, todayData]) => { const counts = todayData && participation(todayData).phones; setPhones(p.map(x=>({...x,needsYou:counts?.get(x.id) ?? 0}))); setHolders(h); setToday(todayData); }).catch((e) => ctx.toast(words(e), true));
   }, [ctx]);
   useEffect(() => { load(); }, [ctx.tick]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!phones) return <div className="m-center dim">…</div>;
@@ -27,6 +30,9 @@ export function Phones({ ctx }: { ctx: MCtx }) {
         return (
           <div key={p.id} className="m-card">
             <div className="m-title">{p.name}<span className="m-note dim"> · {p.region === "cn" ? "国内" : "海外"}</span></div>
+            {!!today?.accounts.filter((a) => a.phoneId === p.id).length && <div className="m-phone-apps" aria-label="已登录的平台">
+              {[...new Set(today!.accounts.filter((a) => a.phoneId === p.id).map((a) => a.platform))].map((platform) => <span key={platform}><AppIcon id={platform} size={20}/></span>)}
+            </div>}
             <div className="m-note dim">{p.running ? `正在${p.running}` : p.next ? `下一件：${p.next}` : "空闲"}{p.needsYou ? ` · ${p.needsYou} 件等你` : ""}</div>
             {h && <div className="m-note warn">{mine ? "你正在接管" : `「${h.client.name}」正在接管`}</div>}
             <div className="m-acts">

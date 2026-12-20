@@ -2,3 +2,4 @@
 {"id": "T-004", "finished": "2026-12-16T18:43:46", "files": 0, "diff_lines": 0, "scope_requests": 1, "ever_violated": false, "first_pass": true}
 {"id": "T-003", "finished": "2026-12-16T19:08:13", "files": 1, "diff_lines": 105, "scope_requests": 1, "ever_violated": false, "first_pass": true}
 {"id": "T-005", "finished": "2026-12-16T19:38:08", "files": 9, "diff_lines": 99, "scope_requests": 1, "ever_violated": false, "first_pass": true}
+{"id": "T-009", "finished": "2026-12-19T22:22:11", "files": 4, "diff_lines": 175, "scope_requests": 0, "ever_violated": false, "first_pass": false}

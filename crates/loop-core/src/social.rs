@@ -40,6 +40,12 @@ pub fn platform(id: &str) -> Result<Platform> {
 
 pub fn check_skill(store: &Store, account: &str, skill: &str) -> Result<()> {
     ensure!(!skill.starts_with("sma.") || skill == crate::sma::BROWSE_JOB, "只允许安排 SMA 小红书纯浏览");
+    if skill.starts_with("xhs.") {
+        ensure!(
+            crate::spaces::available(store, "ops", "skills")?,
+            "请先安装社媒运营空间"
+        );
+    }
     if skill.starts_with("xhs.") || skill == crate::sma::BROWSE_JOB {
         let ok: bool = store.conn().query_row(
             "SELECT platform='xhs' FROM account WHERE id=?1",
@@ -144,14 +150,48 @@ fn targets(conn: &rusqlite::Connection, post: &Post) -> Result<Vec<Target>> {
     Ok(result)
 }
 
+pub mod queue;
+
 /// 写入前在同一个事务中复核身份和重复任务，不接受预检后变更的账号。
 pub fn prepare_checked(store: &Store, post: &Post, checked: &[Target]) -> Result<Vec<Receipt>> {
+    prepare_linked(store, post, checked, None)
+}
+
+pub fn prepare_linked(
+    store: &Store,
+    post: &Post,
+    checked: &[Target],
+    origin: Option<&str>,
+) -> Result<Vec<Receipt>> {
+    prepare(store, post, checked, origin, None)
+}
+
+fn prepare(
+    store: &Store,
+    post: &Post,
+    checked: &[Target],
+    origin: Option<&str>,
+    scheduled: Option<&str>,
+) -> Result<Vec<Receipt>> {
     use crate::runlog::{new_id, now_ms};
     use rusqlite::params;
     use serde_json::json;
     validate(post)?;
     let mut conn = store.conn();
     let tx = conn.transaction()?;
+    ensure!(
+        crate::spaces::has(&tx, "broadcast", "publish")?,
+        "请先安装全平台发帖空间"
+    );
+    // Cancellation and dispatch race on the same row. Roll back the claim on any failure.
+    if scheduled.is_none() && let Some(key)=origin {
+        let pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE origin=?1 AND error IS NULL)",[key],|r|r.get(0))?;
+        ensure!(!pending,"这篇内容已有排期，请先核对发布记录");
+    }
+    if let Some(id) = scheduled {
+        ensure!(tx.execute("DELETE FROM broadcast_queue WHERE id=?1 AND error IS NULL AND planned_at<=?2",
+            params![id, now_ms()])? == 1, "排期已取消或尚未到期");
+    }
     let current = targets(&tx, post)?;
     ensure!(current == checked, "发布账号已变更，请重新检查");
     let mut jobs = Vec::new();
@@ -164,6 +204,7 @@ pub fn prepare_checked(store: &Store, post: &Post, checked: &[Target]) -> Result
     } in current
     {
         ensure!(blocked.is_empty(), "{handle}：{blocked}");
+        ensure!(!queue::pending(&tx, &id, post)?, "同一版本已有排期，请先核对记录");
         let app = platform(&key)?;
         let label = format!("发帖 · {} {handle}", app.name);
         let (task, thread, message) = (new_id("err"), new_id("thr"), new_id("msg"));
@@ -191,14 +232,16 @@ pub fn prepare_checked(store: &Store, post: &Post, checked: &[Target]) -> Result
             params![message, thread, label, action.to_string(), now],
         )?;
         tx.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![task,thread,message,phone,goal,app.package,action["allow"].to_string(),now])?;
-        jobs.push(Receipt {
+        let receipt = Receipt {
             account_id: id.clone(),
             thread_id: thread,
             task_id: task,
             phone,
             handle,
             platform: key,
-        });
+        };
+        crate::cycle::register_receipt(&tx, post, &receipt, origin)?;
+        jobs.push(receipt);
     }
     tx.commit()?;
     Ok(jobs)

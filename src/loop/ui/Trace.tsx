@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { loop, TraceStep } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Dropdown } from "./Dropdown";
+import { Icon } from "./icons";
 
 const METHOD: Record<string, string> = { auto: "自动", vision: "看屏幕", ai: "Loop 写", human: "你" };
 const REASONS: [string, string][] = [["wrong_place", "点错了位置"], ["misread", "理解错了内容"], ["not_like_me", "回复不像这个人"], ["should_not", "不该做这一步"]];
@@ -56,7 +57,7 @@ export function Trace({ ctx, runId, onClose }: { ctx: Ctx; runId: string; onClos
           <button className={!onlyOdd ? "on" : ""} onClick={() => setOnlyOdd(false)}>每一步</button>
           <button className={onlyOdd ? "on" : ""} onClick={() => setOnlyOdd(true)}>只看异常</button>
         </div>
-        <button className="btn sm gh" onClick={onClose}>✕</button>
+        <button className="btn sm gh" onClick={onClose} aria-label="关闭"><Icon name="close" size={17}/></button>
       </div>
       {shown.map((s) => (
         <div key={s.seq}>

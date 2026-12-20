@@ -17,10 +17,24 @@ pub struct ThreadView {
     pub id: String,
     pub title: String,
     pub sub: String,
+    pub plan_status: Option<String>,
+    pub last_message_id: Option<String>,
     pub created_at: i64,
     pub last_at: i64,
     /// Account ids this thread is about (from「在对话里聊它」/ actions).
     pub refs: Vec<String>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub thread_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +53,8 @@ pub struct MessageView {
     pub steps: Value,
     /// On Loop's, when 思考 was on: `{ timeline: [{t:"think",text}|{t:"step",label}], ms }`.
     pub thinking: Value,
+    /// Optional inline widget rendered in an isolated iframe by the chat UI.
+    pub widget: Option<String>,
     /// On Loop's: what it looked up on the way as it was asked and answered (`ToolRecord`s of the
     /// model process), put back in the next turns' history as tool calls and results. Not shown.
     #[serde(skip)]
@@ -84,19 +100,28 @@ pub fn loop_refs(
 pub fn threads(store: &Store) -> Result<Vec<ThreadView>> {
     let c = store.conn();
     let mut st = c.prepare(
-        "SELECT t.id, t.title, t.refs, t.created_at,
-           coalesce((SELECT max(at) FROM message m WHERE m.thread_id = t.id), t.created_at),
-           coalesce((SELECT text FROM message m WHERE m.thread_id = t.id ORDER BY at DESC, rowid DESC LIMIT 1), '')
-         FROM thread t ORDER BY 5 DESC",
+        "SELECT t.id, t.title, t.refs, t.created_at, t.project_id,
+           coalesce(m.at,t.created_at) AS last_at, coalesce(m.text,''), m.id,
+           CASE WHEN m.role='loop' AND json_valid(m.refs) THEN
+             CASE WHEN json_extract(m.refs,'$.kind') IN ('assign','plan') THEN
+               CASE WHEN json_extract(m.refs,'$.done')=1 THEN '计划已提交' ELSE '计划待核对' END
+             END
+           END
+         FROM thread t LEFT JOIN message m ON m.rowid=(
+           SELECT rowid FROM message WHERE thread_id=t.id ORDER BY at DESC, rowid DESC LIMIT 1
+         ) ORDER BY last_at DESC, t.rowid DESC",
     )?;
     let rows = st.query_map([], |r| {
-        let last: String = r.get(5)?;
+        let last: String = r.get(6)?;
         Ok(ThreadView {
             id: r.get(0)?,
             title: r.get(1)?,
             refs: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
             created_at: r.get(3)?,
-            last_at: r.get(4)?,
+            project_id: r.get(4)?,
+            last_at: r.get(5)?,
+            last_message_id: r.get(7)?,
+            plan_status: r.get(8)?,
             sub: last.chars().take(24).collect(),
         })
     })?;
@@ -113,6 +138,15 @@ pub fn recent_user_texts(store: &Store, thread_id: &str) -> Result<Vec<String>> 
 }
 
 pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
+    read_messages(store, thread_id, false)
+}
+
+/// Local attachment references must never go into model context or relay messages.
+pub fn desktop_messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
+    read_messages(store, thread_id, true)
+}
+
+fn read_messages(store: &Store, thread_id: &str, desktop: bool) -> Result<Vec<MessageView>> {
     let c = store.conn();
     let mut st = c.prepare(
         "SELECT id, role, text, refs, at FROM message WHERE thread_id=?1 ORDER BY at, rowid",
@@ -125,11 +159,22 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
         } else {
             refs.get("tools").cloned().unwrap_or(Value::Null)
         };
+        let widget = if role == "loop" {
+            refs.get("widget").and_then(Value::as_str).map(str::to_owned)
+        } else {
+            None
+        };
         // The same column holds Loop's proposed action, or the user's attachments ({"meta": …}).
         let (action, meta, changes, steps, thinking) = if role == "user" {
             (
                 Value::Null,
-                refs.get("meta").cloned().unwrap_or(Value::Null),
+                {
+                    let mut meta = refs.get("meta").cloned().unwrap_or(Value::Null);
+                    if desktop && meta.is_object() && refs["localFiles"].is_array() {
+                        meta["localFiles"] = refs["localFiles"].clone();
+                    }
+                    meta
+                },
                 Value::Null,
                 Value::Null,
                 Value::Null,
@@ -147,6 +192,7 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
             changes,
             steps,
             thinking,
+            widget,
             tools,
             at: r.get(4)?,
         })
@@ -154,10 +200,118 @@ pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Resolve the exact proposal the user saw. Replays and stale goals cannot overwrite a later edit.
+pub fn resolve_goal(store:&Store, message_id:&str, index:usize, accept:bool) -> Result<()> {
+    let mut c=store.conn();
+    let tx=c.transaction()?;
+    let raw:String=tx.query_row("SELECT refs FROM message WHERE id=?1 AND role='loop'",[message_id],|r|r.get(0))?;
+    let mut refs:Value=serde_json::from_str(&raw)?;
+    let change=refs.get_mut("changes").and_then(|v|v.get_mut(index))
+        .ok_or_else(||anyhow::anyhow!("找不到目标提议"))?;
+    anyhow::ensure!(change["kind"]=="goal_proposal" && change["undone"]!=true,"该提议已处理");
+    if accept {
+        let next=change["after"].as_str().unwrap_or_default().trim();
+        anyhow::ensure!(!next.is_empty() && next.chars().count()<=500,"目标无效");
+        anyhow::ensure!(tx.execute("UPDATE account SET goal=?1 WHERE id=?2 AND removed_at IS NULL AND goal=?3",
+            params![next,change["accountId"].as_str(),change["before"].as_str()])?==1,"目标已变更，请重新核对");
+    }
+    change["kind"]=json!(if accept {"goal_confirmed"}else{"goal_declined"});
+    change["label"]=json!(if accept {format!("已确认目标 · {}",change["after"].as_str().unwrap_or(""))}else{"未采用目标".to_string()});
+    tx.execute("UPDATE message SET refs=?2 WHERE id=?1", params![message_id, refs.to_string()])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Persist a guided conversation atomically. Only the confirmation card may
+/// submit its action later. This function never changes the scheduler.
+pub fn guided_plan(
+    store: &Store,
+    account_id: &str,
+    skill: &str,
+    schedule: &str,
+    detail: &str,
+    project: Option<&str>,
+) -> Result<String> {
+    anyhow::ensure!(
+        matches!(skill, "xhs.warmup" | "xhs.reply_comments" | "xhs.read_stats" | "xhs.morning_check"),
+        "请重新选择内置动作"
+    );
+    anyhow::ensure!(!schedule.is_empty(), "请选择时间");
+    crate::schedule::Schedule::parse(schedule)?;
+    let detail = detail.trim();
+    let description = match (skill,detail) {
+        (_, "") => String::new(),
+        ("xhs.warmup", _) => format!(" · 搜索话题 {detail}"),
+        ("xhs.read_stats" | "xhs.reply_comments", _) => {
+            anyhow::ensure!(detail.parse::<u32>().is_ok_and(|n| (1..=50).contains(&n)), "每次请选 1 至 50 条");
+            format!(" · 每次最多 {detail} 条")
+        }
+        _ => anyhow::bail!("该流程不接受附加条件"),
+    };
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let handle: String = tx.query_row(
+        "SELECT handle FROM account WHERE id=?1 AND platform='xhs' AND removed_at IS NULL",
+        [account_id], |r| r.get(0),
+    ).optional()?.ok_or_else(||anyhow::anyhow!("请选择已绑定的小红书账号"))?;
+    let tid = new_id("thr");
+    let title = crate::view::skill_title(skill);
+    let when = if schedule == "manual" { "仅这一次".into() } else { crate::assistant::schedule_text(schedule) };
+    let at = now_ms();
+    tx.execute(
+        "INSERT INTO thread(id,title,refs,created_at,project_id) VALUES (?1,?2,?3,?4,?5)",
+        params![tid, format!("{title} · {handle}"), json!([account_id]).to_string(), at, project],
+    )?;
+    let action = json!({"kind":"assign","accountId":account_id,"skillId":skill,"schedule":schedule,"guidedDetail":detail});
+    let turns = [
+        ("user", format!("我想安排{title}。"), Value::Null),
+        ("loop", "用哪个账号？希望什么时候执行？".into(), Value::Null),
+        ("user", format!("{handle} · {title} · {when}{description}"), Value::Null),
+        ("loop", "请核对执行范围和审核方式，确认后我再安排。".into(), action),
+    ];
+    for (i,(role,text,refs)) in turns.into_iter().enumerate() {
+        tx.execute("INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![new_id("msg"),tid,role,text,refs.to_string(),at+i as i64])?;
+    }
+    tx.commit()?;
+    Ok(tid)
+}
+
+#[test]
+fn guided_card_is_only_a_proposal() {
+    let s = Store::memory().unwrap();
+    s.conn().execute_batch("INSERT INTO persona(id,name) VALUES ('p','测试');
+        INSERT INTO phone(id,name,region,endpoint,persona_id) VALUES ('B','手机','cn','adb:one','p');
+        INSERT INTO account(id,phone_id,persona_id,platform,handle,status) VALUES ('a','B','p','xhs','@甲','ok');").unwrap();
+    assert!(guided_plan(&s,"a","xhs.publish","manual","",None).is_err());
+    assert!(guided_plan(&s,"a","xhs.warmup","bad","",None).is_err());
+    assert!(guided_plan(&s,"missing","xhs.warmup","manual","",None).is_err());
+    let id = guided_plan(&s,"a","xhs.reply_comments","every 2h","12",None).unwrap();
+    let msgs=messages(&s,&id).unwrap();
+    assert_eq!(msgs.len(),4);
+    assert_eq!(msgs[3].action["guidedDetail"],"12");
+    assert!(guided_plan(&s,"a","xhs.reply_comments","manual","-1",None).is_err());
+    assert_eq!(msgs[3].action["schedule"],"every 2h");
+    assert_eq!(threads(&s).unwrap()[0].plan_status.as_deref(), Some("计划待核对"));
+    action_done(&s, &msgs[3].id).unwrap();
+    assert_eq!(threads(&s).unwrap()[0].plan_status.as_deref(), Some("计划已提交"));
+    assert!(crate::view::jobs(&s,"a").unwrap().is_empty());
+    assert!(crate::view::runs(&s,None,None,0).unwrap().is_empty());
+}
+
 pub fn new_thread(store: &Store, title: &str, refs: &[String]) -> Result<String> {
+    new_thread_in_project(store, title, refs, None)
+}
+
+pub fn new_thread_in_project(
+    store: &Store,
+    title: &str,
+    refs: &[String],
+    project_id: Option<&str>,
+) -> Result<String> {
     let id = new_id("thr");
     store.conn().execute(
-        "INSERT INTO thread(id, title, refs, created_at) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO thread(id, title, refs, created_at, project_id) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             id,
             if title.trim().is_empty() {
@@ -166,10 +320,126 @@ pub fn new_thread(store: &Store, title: &str, refs: &[String]) -> Result<String>
                 title.trim()
             },
             serde_json::to_string(refs)?,
-            now_ms()
+            now_ms(),
+            project_id,
         ],
     )?;
     Ok(id)
+}
+
+pub fn projects(store: &Store) -> Result<Vec<ProjectView>> {
+    let c = store.conn();
+    let mut st = c.prepare(
+        "SELECT p.id, p.name, p.description, p.created_at, p.updated_at,
+                (SELECT count(*) FROM thread t WHERE t.project_id = p.id)
+           FROM chat_project p ORDER BY p.updated_at DESC, p.created_at DESC",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(ProjectView {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            description: r.get(2)?,
+            created_at: r.get(3)?,
+            updated_at: r.get(4)?,
+            thread_count: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn create_project(store: &Store, name: &str, description: &str) -> Result<String> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "项目名称不能为空");
+    anyhow::ensure!(name.chars().count() <= 40, "项目名称最多 40 个字");
+    let id = new_id("prj");
+    let now = now_ms();
+    store.conn().execute(
+        "INSERT INTO chat_project(id, name, description, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![id, name, description.trim(), now],
+    )?;
+    Ok(id)
+}
+
+pub fn update_project(store: &Store, id: &str, name: &str, description: &str) -> Result<()> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "项目名称不能为空");
+    store.conn().execute(
+        "UPDATE chat_project SET name=?2, description=?3, updated_at=?4 WHERE id=?1",
+        params![id, name, description.trim(), now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn delete_project(store: &Store, id: &str) -> Result<()> {
+    store.conn().execute("DELETE FROM chat_project WHERE id=?1", params![id])?;
+    Ok(())
+}
+
+pub fn set_thread_project(store: &Store, thread_id: &str, project_id: Option<&str>) -> Result<()> {
+    if let Some(project_id) = project_id {
+        let exists: bool = store.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_project WHERE id=?1)",
+            params![project_id],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(exists, "项目不存在");
+    }
+    store.conn().execute(
+        "UPDATE thread SET project_id=?2 WHERE id=?1",
+        params![thread_id, project_id],
+    )?;
+    if let Some(project_id) = project_id {
+        store.conn().execute(
+            "UPDATE chat_project SET updated_at=?2 WHERE id=?1",
+            params![project_id, now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn thread_project(store: &Store, thread_id: &str) -> Result<Option<String>> {
+    Ok(store
+        .conn()
+        .query_row(
+            "SELECT project_id FROM thread WHERE id=?1",
+            params![thread_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// A small, bounded project memory block. It is built from project description and
+/// topic summaries, so switching topics keeps the shared context without replaying every message.
+pub fn project_context(store: &Store, project_id: Option<&str>, current_thread: &str) -> Result<Value> {
+    let Some(project_id) = project_id else { return Ok(Value::Null) };
+    let c = store.conn();
+    let project: Option<(String, String)> = c
+        .query_row(
+            "SELECT name, description FROM chat_project WHERE id=?1",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((name, description)) = project else { return Ok(Value::Null) };
+    let mut st = c.prepare(
+        "SELECT title, summary,
+                (SELECT text FROM message m WHERE m.thread_id=t.id ORDER BY at DESC, rowid DESC LIMIT 1)
+           FROM thread t
+          WHERE t.project_id=?1 AND t.id<>?2
+          ORDER BY coalesce((SELECT max(at) FROM message m WHERE m.thread_id=t.id), t.created_at) DESC
+          LIMIT 12",
+    )?;
+    let topics = st
+        .query_map(params![project_id, current_thread], |r| {
+            let summary: Option<String> = r.get(1)?;
+            let latest: Option<String> = r.get(2)?;
+            Ok(json!({
+                "title": r.get::<_, String>(0)?,
+                "summary": summary.filter(|x| !x.trim().is_empty()).or(latest).unwrap_or_default(),
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({ "name": name, "description": description, "topics": topics }))
 }
 
 pub fn rename(store: &Store, thread_id: &str, title: &str) -> Result<()> {
@@ -232,12 +502,37 @@ pub fn set_tools(store: &Store, message_id: &str, tools: &Value) -> Result<()> {
     Ok(())
 }
 
-/// A skill for the chat model (not an operations skill): `skills/ai/<id>.md`, Markdown with a
-/// small front matter (`name`, `description`, `icon`, `tools: web_search, fetch_page`). Its body
-/// is added to the model's instructions for the turn it is picked in.
+/// Store a model-generated inline widget separately from the answer text.
+pub fn set_widget(store: &Store, message_id: &str, widget: Option<&str>) -> Result<()> {
+    let Some(widget) = widget.map(str::trim).filter(|x| !x.is_empty()) else {
+        return Ok(());
+    };
+    anyhow::ensure!(widget.len() <= 500_000, "widget 太大");
+    let raw: String = store.conn().query_row(
+        "SELECT refs FROM message WHERE id=?1 AND role='loop'",
+        params![message_id],
+        |r| r.get(0),
+    )?;
+    let mut refs: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !refs.is_object() || refs.get("kind").is_some() {
+        refs = json!({ "action": refs, "changes": [], "steps": [] });
+    }
+    refs["widget"] = json!(widget);
+    store.conn().execute(
+        "UPDATE message SET refs=?2 WHERE id=?1",
+        params![message_id, refs.to_string()],
+    )?;
+    Ok(())
+}
+
+/// A skill for the chat model (not an operations skill): `skills/ai/<id>.md` or
+/// `skills/ai/<id>/SKILL.md`, Markdown with a small front matter (`name`, `description`, `icon`,
+/// `tools: web_search, fetch_page`). Its body is added to the model's instructions for the turn it
+/// is picked in.
 /// A chat skill: instructions the 对话 follows when it is picked with「/」or the model loads it
-/// (`use_skill`), maybe with tools. Bundled ones are `skills/ai/*.md`; the user's own live in
-/// `~/.loop/skills/` as `*.md` or `<folder>/SKILL.md` (the Agent Skills layout).
+/// (`use_skill`), maybe with tools. Bundled ones are `skills/ai/*.md` or
+/// `skills/ai/<folder>/SKILL.md`; the user's own live in `~/.loop/skills/` as `*.md` or
+/// `<folder>/SKILL.md` (the Agent Skills layout).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSkill {
@@ -1090,8 +1385,9 @@ mod tests {
         assert_eq!(v.steps[0], "查看 @树语 的人设");
         action_done(&s, &m).unwrap();
         assert_eq!(messages(&s, &t).unwrap()[0].action["done"], true);
+        assert_eq!(s.persona_json("p").unwrap()["bio"], "杭州的幼师");
         undo_change(&s, &m, 0).unwrap();
-        assert_eq!(s.persona_json("p_a1").unwrap()["bio"], "");
+        assert_eq!(s.persona_json("p").unwrap()["bio"], "");
         assert_eq!(messages(&s, &t).unwrap()[0].changes[0]["undone"], true);
         assert!(undo_change(&s, &m, 0).is_err(), "only once");
         // Without changes or steps the column stays the plain action (older rows look the same).
@@ -1183,6 +1479,15 @@ mod tests {
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
+        let dynamic = ks.iter().find(|k| k.id == "dynamic-ui").expect("bundled dynamic-ui skill");
+        assert_eq!(dynamic.name, "dynamic-ui");
+        assert_eq!(dynamic.source, "builtin");
+        let dynamic_dir = std::path::Path::new(&dynamic.path).parent().unwrap();
+        assert_eq!(dynamic_dir.file_name().and_then(|x| x.to_str()), Some("dynamic-ui"));
+        assert!(dynamic.instructions.contains("PureShowWidget"));
+        assert!(skill_files(dynamic_dir)
+            .iter()
+            .any(|f| f == "templates/manifest.json"));
         assert!(
             ai_skills_from(&dir, None, false)
                 .iter()

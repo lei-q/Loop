@@ -422,6 +422,20 @@ impl Engine {
                 e.ensure_cloud_phones().await;
             }
         });
+        // No open page is required for reviews and authorized collection.
+        let e = engine.clone();
+        tauri::async_runtime::spawn(async move {
+            while !e.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let host = e.clone();
+                match tokio::task::spawn_blocking(move || {
+                    loop_core::cycle::tick(&host.store, loop_core::runlog::now_ms())
+                }).await {
+                    Ok(Ok(())) => (),
+                    other => log::warn!("operator review: {other:?}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
         // 整理记忆 (Loop's「做梦」): once a day at night, or after a day and a half without one.
         let e = engine.clone();
         tauri::async_runtime::spawn(async move {

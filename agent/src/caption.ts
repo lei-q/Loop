@@ -2,6 +2,7 @@
  * `caption`: write a Xiaohongshu title + body for a post, in the account's voice, from the
  * user's brief and (optionally) the images. The user always confirms before publishing.
  */
+import { editorial } from "./social-operations";
 import { Output } from "ai";
 import { streamJson } from "./model-stream";
 import { z } from "zod";
@@ -31,6 +32,7 @@ const Answer = z.object({
 
 export const CAPTION_SYSTEM = `你替一位小红书创作者写笔记的标题和正文，会以本人身份发布（发布前本人会确认，可以改）。
 
+${editorial} 只交付稿件，创作依据写入 reason。
 要求：
 - 标题不超过 20 个字，具体、有画面感，不标题党，不用「震惊」「必看」这类词。
 - 正文 80–300 字，口语化，像本人在分享：先说具体的事和感受，再给一点有用的信息或互动问题。分 2–4 段，可用少量表情。

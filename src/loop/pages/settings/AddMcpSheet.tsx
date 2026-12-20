@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { loop, McpServerInput, McpServerView } from "../../api";
 import { Sheet } from "../../ui/Sheet";
 import type { Ctx } from "../../LoopApp";
+import { Icon } from "../../ui/icons";
 
 type Mode = "paste" | "form";
 const MASK = "••••••";
@@ -15,7 +16,7 @@ const EXAMPLE = `{
 }`;
 
 const lines = (t: string) => t.split("\n").map((l) => l.trim()).filter(Boolean);
-/** `KEY=VALUE` lines → a map (a line without "=" is an error the user can fix). */
+/** Parse `KEY=VALUE` lines into a map. A line without "=" is an error the user can fix. */
 function parsePairs(t: string, what: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const l of lines(t)) {
@@ -120,7 +121,7 @@ export function AddMcpSheet({ ctx, existing, names, onDone, onClose }: { ctx: Ct
           <div className="inst-list">
             {found.map((f, i) => (
               <div key={i} className="inst-it on mcp-found">
-                <span className="inst-ic">◈</span>
+                <span className="inst-ic"><Icon name="mcp" size={17}/></span>
                 <span className="inst-tx">
                   <span className="inst-n">
                     <input className="mcp-name" value={f.name} onChange={(e) => renameFound(i, e.target.value)} aria-label="名字" />

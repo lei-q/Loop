@@ -2,20 +2,21 @@ import type { Ctx } from "../LoopApp";
 import { loop, type SpaceDef } from "../api";
 import { Sheet } from "../ui/Sheet";
 
-/** 空间商店 (prototype `#spSheet`). A space is only a view: removing it loses nothing. */
+/** 空间商店 (prototype `#spSheet`). Installed capabilities are also available outside their pages. */
 export function SpaceStore({ ctx, installed, catalog, onChange, onClose }: {
   ctx: Ctx; installed: string[]; catalog: SpaceDef[]; onChange: (l: string[]) => void; onClose: () => void;
 }) {
   const set = async (s: SpaceDef, on: boolean) => {
     try {
       onChange(await loop.setSpace(s.id, on));
+      ctx.refresh();
       ctx.toast(on ? `已安装「${s.name}」空间 · 已出现在左侧` : `已移除「${s.name}」· 数据都还在`);
     } catch (e) {
       ctx.toast(String(e), true);
     }
   };
   return (
-    <Sheet icon="◆" title="空间" sub="为一个垂直场景打包好的流程和工作台。不装它 Loop 照样能做；装了它，这类事有专属的工作台。" width={860} onClose={onClose}>
+    <Sheet icon="◆" title="空间" sub="安装后，LOOP 可在「今天」和「对话」中使用相应能力。进入空间可做专业分析与微调。" width={860} onClose={onClose}>
       {!catalog.length && <p className="dim">此版本未打包业务空间，仍可使用对话、手机和任务。</p>}
       <div className="spc">
         {catalog.map((s) => {
@@ -34,7 +35,7 @@ export function SpaceStore({ ctx, installed, catalog, onChange, onClose }: {
           );
         })}
       </div>
-      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>空间只是一层视图：它用的流程、账号和记忆是同一套。移除空间不会丢任何数据。</div>
+      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>移除会保留账号、草稿和记录。移除社媒运营会暂停持续复盘和计划内待采集任务。已单独授权的日程和已提交的发布请在「今天」管理。</div>
     </Sheet>
   );
 }

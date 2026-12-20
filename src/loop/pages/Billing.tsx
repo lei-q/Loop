@@ -1,6 +1,8 @@
+import { ReturnLedger } from "../ui/ReturnLedger";
 import { useEffect, useState } from "react";
-import { BillingView, Budget, CreditEntry, Credits, credits, loop, onChanged, Order } from "../api";
+import { BillingView, Budget, CreditEntry, Credits, credits, dateTimeLabel, loop, onChanged, Order } from "../api";
 import type { Ctx } from "../LoopApp";
+import { Icon } from "../ui/icons";
 import { AccountSheet, channelName, RechargeSheet, refreshAccount, useAccount } from "../ui/Account";
 
 const yuan = (n: number) => (n === 0 ? "¥0" : n < 0.01 ? `¥${n.toFixed(4)}` : n < 100 ? `¥${n.toFixed(2)}` : `¥${n.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`);
@@ -35,7 +37,7 @@ export function Billing({ ctx }: { ctx: Ctx }) {
         <>
           {(v.anomaly || v.cappedAccounts.length > 0) && (
             <div className="lockn warn" style={{ marginBottom: 14 }}>
-              {v.anomaly ? `⚠ 今天的 AI 花费是前 7 天平均的 ${v.anomaly} 倍。` : ""}
+              {v.anomaly ? <><Icon name="warning" size={14}/> 今天的 AI 花费是前 7 天平均的 {v.anomaly} 倍。</> : ""}
               {v.cappedAccounts.length ? ` ${v.cappedAccounts.join("、")} 今天的预算已用完，明天自动恢复。` : ""}
             </div>
           )}
@@ -47,6 +49,7 @@ export function Billing({ ctx }: { ctx: Ctx }) {
               <small>{v.budget.monthlyCny ? <span className="bil-bar"><i style={{ width: `${Math.min(100, (v.month.costCny / v.budget.monthlyCny) * 100)}%` }} /></span> : "在下面设置"}</small></div>
           </div>
 
+          <ReturnLedger key={v.monthStart} v={v}/>
           <h2 className="bill-s"><small>01</small>AI 用量 · 按调用计费</h2>
           <table className="bill-t">
             <thead><tr><th>用在</th><th className="r">次数</th><th className="r">Token（入 / 出）</th><th className="r">模型耗时</th><th className="r">每次约</th><th className="r">本月</th></tr></thead>
@@ -58,7 +61,7 @@ export function Billing({ ctx }: { ctx: Ctx }) {
             </tbody>
             {v.byCap.length > 0 && <tfoot><tr><td><b>合计</b></td><td className="r">{v.month.calls.toLocaleString()}</td><td className="r mono">{tok(v.month.tokensIn)} / {tok(v.month.tokensOut)}</td><td className="r">{secs(v.month.ms)}</td><td /><td className="r"><b>{yuan(v.month.costCny)}</b></td></tr></tfoot>}
           </table>
-          <div className="src">按「设置 → 用哪个模型」里的价格估算；用 Loop 官方时以账号的积分流水为准。</div>
+          <div className="src">按「设置中的模型」里的价格估算；使用 Loop 官方模型时以账号的积分流水为准。</div>
 
           <div className="bill-2">
             <div>
@@ -80,7 +83,7 @@ export function Billing({ ctx }: { ctx: Ctx }) {
               <thead><tr><th>手机</th><th>区域</th><th>云机编号</th><th>连接</th></tr></thead>
               <tbody>{v.cloudPhones.map((p) => (
                 <tr key={p.id}><td>{p.name}</td><td>{p.region === "cn" ? "国内" : "海外"}</td><td className="mono">{p.code}</td>
-                  <td className="dim">{p.endsAt ? `本次会话到 ${new Date(p.endsAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}，到期前自动续上` : "未连接"}{p.sessions && p.sessions > 1 ? ` · Loop 这次启动后续了 ${p.sessions - 1} 次` : ""}</td></tr>
+                  <td className="dim">{p.endsAt ? `本次会话到 ${dateTimeLabel(p.endsAt)}，到期前自动续上` : "未连接"}{p.sessions && p.sessions > 1 ? ` · Loop 这次启动后续了 ${p.sessions - 1} 次` : ""}</td></tr>
               ))}</tbody>
             </table>
           ) : <div className="dim bill-e">没有云手机。云手机的租用费在云手机平台结算，不在这里扣。</div>}
@@ -111,7 +114,7 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
   if (!a.loggedIn) {
     return (
       <div className="card acct-card">
-        <div className="acct-av">◎</div>
+        <div className="acct-av"><Icon name="account" size={22}/></div>
         <div style={{ flex: 1 }}>
           <b>登录 Loop 账号，用积分付 AI 费用</b>
           <div className="dim">登录后 Loop 官方的模型自动可用，不用自己找 Key；用多少扣多少积分，随时充值。不登录也可以在「设置」里填自己的 Key。</div>
@@ -128,7 +131,7 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
       <div style={{ flex: 1, minWidth: 0 }}>
         <b>{a.displayName || a.username}</b><span className="dim"> · {a.phone || a.email || a.username}</span>
         <div className="dim acct-key">
-          {a.key === "ok" ? "✓ Loop 官方模型已接上，用量从积分里扣" : a.key === "pending" ? (a.keyError || "正在接上 Loop 官方模型…") : a.key === "error" ? <span className="down">模型密钥没拿到：{a.keyError} <a onClick={() => loop.accountKey().then(() => ctx.toast("已重新获取")).catch((e) => ctx.toast(String(e), true))}>重试</a></span> : ""}
+          {a.key === "ok" ? <><Icon name="check" size={14}/> Loop 官方模型已接上，用量从积分里扣</> : a.key === "pending" ? (a.keyError || "正在接上 Loop 官方模型…") : a.key === "error" ? <span className="down">模型密钥没拿到：{a.keyError} <a onClick={() => loop.accountKey().then(() => ctx.toast("已重新获取")).catch((e) => ctx.toast(String(e), true))}>重试</a></span> : ""}
         </div>
         {(a.outOfCredits || low) && <div className="down acct-key">{a.outOfCredits ? "积分不足，用 Loop 官方的模型调用被拒绝了。" : "积分快用完了。"}充值后自动恢复。</div>}
       </div>

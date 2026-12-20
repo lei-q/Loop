@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Icon } from "./icons";
 
 export interface DropItem {
   value: string;
@@ -50,7 +51,7 @@ export function Dropdown({ value, items, onChange, placeholder = "选择…", si
     <div className={`dd ${size ?? ""} ${open ? "open" : ""} ${up ? "up" : ""} ${className}`} ref={box} style={style}>
       <button type="button" className="dd-btn" disabled={disabled} onClick={() => setOpen(!open)} onKeyDown={key}>
         <span className="dd-cur">{cur ? <>{cur.label}{cur.tag && <span className="dd-tag">{cur.tag}</span>}</> : <span className="dim">{placeholder}</span>}</span>
-        <span className="dd-car" aria-hidden>⌄</span>
+        <span className="dd-car" aria-hidden><Icon name={open ? "chevronUp" : "chevronDown"} size={15} /></span>
       </button>
       {open && (
         <div className="dd-pop" role="listbox">
@@ -65,7 +66,7 @@ export function Dropdown({ value, items, onChange, placeholder = "选择…", si
                   onMouseEnter={() => setHi(i)} onMouseDown={(e) => { e.preventDefault(); pick(x.value); }}>
                   <div className="dd-l"><span>{x.label}</span>{x.tag && <span className="dd-tag">{x.tag}</span>}</div>
                   {x.note && <div className="dd-n">{x.note}</div>}
-                  {x.value === value && <span className="dd-ck" aria-hidden>✓</span>}
+                  {x.value === value && <span className="dd-ck" aria-hidden><Icon name="check" size={13}/></span>}
                 </div>
               </React.Fragment>
             );

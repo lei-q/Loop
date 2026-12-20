@@ -6,6 +6,7 @@ import type { Ctx } from "../LoopApp";
 import { Logo } from "./Logo";
 import { Sheet } from "./Sheet";
 import { Diagnose } from "./Diagnose";
+import { Icon } from "./icons";
 
 /**
  * What adb sees, kept fresh: every `ms` while shown, and right away once adb is installed
@@ -150,7 +151,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
         const on = serial === d.serial && (kind === "usb" || !addr);
         return (
           <button key={d.serial} className={`pk ${on ? "on" : ""} ${hint ? "bad" : ""}`} onClick={() => { setSerial(d.serial); setAddr(""); }}>
-            <span className="ck">{on ? "✓" : ""}</span>{d.model ?? "手机"}<span className="mono dim" style={{ fontSize: 11 }}>{d.serial}</span>
+            <span className="ck">{on ? <Icon name="check" size={13}/> : null}</span>{d.model ?? "手机"}<span className="mono dim" style={{ fontSize: 11 }}>{d.serial}</span>
             {hint && <span className="pk-hint">{hint}</span>}
           </button>
         );
@@ -164,7 +165,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
         <div className="dirn" style={{ background: "color-mix(in srgb, var(--orange) 10%, var(--panel2))", display: "block", lineHeight: 1.75, width: "100%" }}>
           <b>手机插上线不会自己提示</b>，要先在手机上打开「USB 调试」：
           <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-            <li>设置 → 关于手机 → 连续点 7 次「版本号」（出现「已进入开发者模式」）</li>
+            <li>打开手机设置中的关于手机，连续点 7 次「版本号」（出现「已进入开发者模式」）</li>
             <li>回到设置，进入「开发者选项」，打开「USB 调试」</li>
             <li>用能传数据的线连电脑，手机弹出「允许 USB 调试吗？」时勾选「一律允许」，点「允许」</li>
           </ol>
@@ -268,7 +269,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       onAdded={(id) => { onClose(); ctx.go({ page: "phones", id }); }}
       frame={(body, button, why) => (
         <Sheet
-          icon="📱" title="添加一部手机" sub={`已有 ${ctx.phones.length} 部 · USB、WiFi 或云手机的 adb 地址都可以`} width={780} onClose={onClose}
+          icon="▯" title="添加一部手机" sub={`已有 ${ctx.phones.length} 部 · USB、WiFi 或云手机的 adb 地址都可以`} width={780} onClose={onClose}
           foot={<>
             <span className="nt">{why ?? "区域添加后不可更改：它决定了时区、作息和能用的 App"}</span><span className="sp" />
             <button className="btn gh" onClick={onClose}>取消</button>
@@ -276,7 +277,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
           </>}
         >
           {body}
-          <div className="dirn"><span className="ava"><Logo size={14} /></span><span>添加后，在这部手机上登录社媒账号，再到「账号」里把账号放进这部手机。一部手机一个人设，可以放同一个人设的多个号。</span></div>
+          <div className="dirn"><span className="ava"><Logo size={14} /></span><span>添加后，在这部手机上登录社媒账号，再到「账号」里把账号放进这部手机。每个账号默认使用独立人设。</span></div>
         </Sheet>
       )}
     />
@@ -290,16 +291,19 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
   const [platform, setPlatform] = useState("xhs");
   const [handle, setHandle] = useState("");
   const [persona, setPersona] = useState("");
+  const [personaId, setPersonaId] = useState("");
   const [voice, setVoice] = useState("");
   const [rules, setRules] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (p?.persona && !persona) setPersona(p.persona); }, [phone]);
+  const personaChoices = [...new Map((ctx.today?.accounts ?? [])
+    .filter((x) => x.personaId && x.personaId !== "dev" && x.personaName)
+    .map((x) => [x.personaId, { id: x.personaId, name: x.personaName, handle: x.handle }])).values()];
   const go = async () => {
     if (!p) return;
     setBusy(true);
     try {
-      const id = await loop.addAccount(p.id, p.region, handle.trim(), persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean), platform);
-      ctx.toast(platform !== "xhs" ? "账号已添加，可在发帖空间选择" : "已添加 · Loop 开始干活，回复会先给你看");
+      const id = await loop.addAccount(p.id, p.region, handle.trim(), persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean), platform, personaId || undefined);
+      ctx.toast(platform !== "xhs" ? "账号已添加，可在分发空间选择" : "已添加 · Loop 开始干活，回复会先给你看");
       ctx.refresh();
       onClose();
       ctx.go({ page: "acct", id });
@@ -323,7 +327,7 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
         <div className="pick">
           {ctx.phones.map((x) => (
             <button key={x.id} className={`pk ${phone === x.id ? "on" : ""}`} onClick={() => { if (phone !== x.id) { setPhone(x.id); setPlatform("xhs"); } }}>
-              <span className="ck">{phone === x.id ? "✓" : ""}</span>{x.name}<span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
+              <span className="ck">{phone === x.id ? <Icon name="check" size={13}/> : null}</span>{x.name}<span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
               {x.accounts.length > 0 && <span className="dim" style={{ fontSize: 11 }}>{x.accounts.length} 个号</span>}
             </button>
           ))}
@@ -336,10 +340,16 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
         <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
       </div>
       <div className="step">
-        <div className="lab">3 · 告诉 Loop 这是谁<small>{p?.persona ? `这部手机的人设是「${p.persona}」，同一部手机建议用同一个人设` : "一部手机一个人设"}</small></div>
-        <input className="tin" value={persona} onChange={(e) => setPersona(e.target.value)} placeholder="人设名字" />
-        <input className="tin" value={voice} onChange={(e) => setVoice(e.target.value)} placeholder="一句话性格，例如：记录生活和出游的日常，语气温柔随和" />
-        <input className="tin" value={rules} onChange={(e) => setRules(e.target.value)} placeholder="底线，用；分开，例如：不露脸；不聊价格和购买" />
+        <div className="lab">3 · 告诉 Loop 这是谁<small>默认创建独立人设，也可以关联已有的人设</small></div>
+        {personaChoices.length > 0 && <select className="tin" value={personaId || "__new__"} onChange={(e) => { const id = e.target.value === "__new__" ? "" : e.target.value; setPersonaId(id); setPersona(personaChoices.find((x) => x.id === id)?.name ?? ""); }}>
+          <option value="__new__">创建新的人设</option>
+          {personaChoices.map((x) => <option key={x.id} value={x.id}>关联「{x.name}」 · {x.handle}</option>)}
+        </select>}
+        <input className="tin" value={persona} disabled={!!personaId} onChange={(e) => setPersona(e.target.value)} placeholder="人设名字" />
+        {personaId && <small className="dim">关联后只共享人设，账号记忆和目标各自独立。</small>}
+        <input className="tin" value={voice} disabled={!!personaId} onChange={(e) => setVoice(e.target.value)} placeholder="一句话性格，例如：记录生活和出游的日常，语气温柔随和" />
+        <input className="tin" value={rules} disabled={!!personaId} onChange={(e) => setRules(e.target.value)} placeholder="底线，用；分开，例如：不露脸；不聊价格和购买" />
+        {personaId && <small className="dim">共享人设的性格和底线请到账号的“人设与记忆”统一修改。</small>}
       </div>
     </Sheet>
   );

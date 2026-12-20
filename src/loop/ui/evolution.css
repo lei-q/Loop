@@ -1,0 +1,31 @@
+.portrait {margin:12px 0 16px}
+.portrait .op-heading {margin-bottom:10px;align-items:center}
+.portrait h3,.lab h3 {margin:0 0 6px;font-weight:550;font-size:16px}
+.portrait small,.lab small {font-size:12px;line-height:1.6;color:var(--fg3)}
+.portrait .op-heading strong {display:block;font-size:24px;font-weight:500}
+.portrait-grid {display:grid;grid-template-columns:minmax(280px,.9fr) minmax(320px,1.1fr);align-items:start;gap:14px}
+.orbit {padding:10px 14px 14px}
+.orbit>svg {display:block;width:100%;max-height:360px;margin:0 auto;font-size:13px}
+.orbit g {cursor:pointer}
+.orbit g:hover text:first-of-type {fill:var(--orange)}
+.orbit g path {transition:fill .25s}
+.orbit input {accent-color:var(--fg);flex:1;min-width:50px}
+.portrait-notes {line-height:1.7;overflow-wrap:anywhere;padding:0}
+.portrait-notes p {margin:4px 0 8px}
+.portrait-notes .insight {margin:10px 0;padding:11px 12px}
+.lab :is(input,textarea) {display:block;background:var(--bg);color:var(--fg);font:inherit;border:1px solid var(--line2);border-radius:7px;width:100%;padding:8px 10px;margin:6px 0 12px;resize:vertical}
+.evidence {max-height:245px;overflow:auto}
+.evidence>div {border-top:1px solid var(--line);padding:8px 0}
+.lab {padding:16px;margin-bottom:18px;line-height:1.65;overflow-wrap:anywhere}
+.lab details {margin:12px 0}
+.lab summary {cursor:pointer}
+.lab .op-actions {margin:10px 0}
+.lab-graph {width:100%;max-height:160px;display:block}
+.lab-graph g {cursor:pointer}
+.lab-record {padding:10px 0;border-top:1px solid var(--line)}
+.lab-record p {margin:6px 0}
+.lab-record b {font-weight:550}
+.lab table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.lab :is(td,th) {text-align:left;font-weight:400;border-bottom:1px solid var(--line);padding:8px}
+.lab th {color:var(--fg3)}
+@media(max-width:1120px){.portrait-grid {grid-template-columns:1fr}}

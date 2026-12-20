@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { DiagCheck, loop } from "../api";
+import { Icon, type IconName } from "./icons";
 
-const MARK: Record<string, string> = { ok: "✓", warn: "!", fail: "✕", skip: "–" };
+const MARK: Record<string, IconName> = { ok: "check", warn: "warning", fail: "close", skip: "clock" };
 
 /**
  * 连接排查: one click runs every check between Loop and the phone (adb, 授权, 画面, 触控 …)
@@ -34,7 +35,7 @@ export function Diagnose({ serial, brand, auto = false, manual = true }: { seria
         <div className="dgn-list">
           {checks.map((c) => (
             <div key={c.key} className={`dgn-it ${c.status}`}>
-              <span className="dgn-mk">{MARK[c.status]}</span>
+              <span className="dgn-mk"><Icon name={MARK[c.status]} size={14}/></span>
               <div className="dgn-tx">
                 <div className="dgn-t">{c.title}<span className="dim">{c.detail}</span></div>
                 {c.fix.length > 0 && <ol className="dgn-fix">{c.fix.map((f, i) => <li key={i}>{f}</li>)}</ol>}
@@ -62,7 +63,7 @@ export function Manual({ brand, only }: { brand?: string; only?: string[] }) {
     <div className="man">
       <div className="man-title">调试手册</div>
       {sec("usb", "① 用 USB 线连接", <ol>
-        <li>手机「设置 → 关于手机」，连续点「版本号」7 次，打开开发者选项</li>
+        <li>打开手机设置中的关于手机，连续点「版本号」7 次，打开开发者选项</li>
         <li>「开发者选项」里打开「USB 调试」</li>
         <li>用能传数据的线（不是只能充电的线）直接插电脑，尽量不要经过扩展坞</li>
         <li>手机弹出「USB 用于」时选「传输文件」</li>
@@ -71,7 +72,7 @@ export function Manual({ brand, only }: { brand?: string; only?: string[] }) {
       </ol>)}
       {sec("wifi", "② 用无线连接", <ol>
         <li>最稳的办法：先按 ① 用 USB 连上，在「添加手机」里选中它点「改用无线连接」：Loop 把它固定在 5555 端口并填好地址，之后可以拔线（手机重启后要再做一次）</li>
-        <li>只用「无线调试」（Android 11+）：开发者选项 →「无线调试」→「使用配对码配对设备」，按提示配对；配对后在「IP 地址和端口」里看到的地址才是连接地址，每次打开无线调试端口都会变</li>
+        <li>只用「无线调试」（Android 11+）。在开发者选项中打开无线调试，再选择使用配对码配对设备。配对后在「IP 地址和端口」里看到的地址才是连接地址，每次打开无线调试端口都会变</li>
         <li>手机和电脑必须在同一个 Wi‑Fi；公司 / 酒店网络常常不让设备互相访问，换手机热点试试</li>
         <li>手机长时间锁屏会断开无线调试：接管前先点亮屏幕</li>
       </ol>)}

@@ -1,5 +1,5 @@
 //! 每天早上一句话 (MVP «Loop»): built from facts in the store, not invented by a model, e.g.
-//! 「3 个号，2 个照常。@树语 正在爆，Loop 已接管评论区。2 件事需要你，其余夜里都处理好了。」
+//! 「3 个号，2 个照常。@树语 互动增长较快，建议关注评论。2 件事需要你，其余夜里都处理好了。」
 //! A model can later rephrase it (cap `summary`), but the numbers always come from here.
 
 use crate::Store;
@@ -100,7 +100,7 @@ pub fn one_line(f: &DayFacts) -> String {
     }
     parts.push(format!("{} 个号，{} 个照常。", f.accounts, f.normal));
     for h in &f.hot {
-        parts.push(format!("{h} 正在爆，Loop 已接管评论区。"));
+        parts.push(format!("{h} 互动增长较快，建议关注评论。"));
     }
     if !f.bad.is_empty() {
         parts.push(format!("{} 需要看一下。", f.bad.join("、")));
@@ -111,7 +111,7 @@ pub fn one_line(f: &DayFacts) -> String {
         done.push(format!("回了 {} 条评论", f.replies_sent));
     }
     if f.posts_published > 0 {
-        done.push(format!("发了 {} 篇", f.posts_published));
+        done.push(format!("提交了 {} 篇，公开状态请看工作记录", f.posts_published));
     }
     if f.followers_delta != 0 {
         let sign = if f.followers_delta > 0 { "+" } else { "−" };
@@ -151,7 +151,7 @@ mod tests {
         };
         assert_eq!(
             one_line(&f),
-            "16 个号，10 个照常。@小鹿的厨房 正在爆，Loop 已接管评论区。5 件事需要你，其余都处理好了：回了 41 条评论。"
+            "16 个号，10 个照常。@小鹿的厨房 互动增长较快，建议关注评论。5 件事需要你，其余都处理好了：回了 41 条评论。"
         );
         let calm = DayFacts {
             accounts: 3,
@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(f.hot, vec!["@a1"]);
         assert_eq!(
             one_line(&f),
-            "2 个号，1 个照常。@a1 正在爆，Loop 已接管评论区。1 件事需要你，其余都处理好了：回了 1 条评论，粉丝 +12。"
+            "2 个号，1 个照常。@a1 互动增长较快，建议关注评论。1 件事需要你，其余都处理好了：回了 1 条评论，粉丝 +12。"
         );
     }
 }

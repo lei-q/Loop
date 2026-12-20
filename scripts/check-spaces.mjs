@@ -3,7 +3,7 @@ import { join, resolve, dirname, sep } from 'node:path';
 import ts from 'typescript';
 
 const text = s => typeof s === 'string' && s.trim().length > 0;
-const capabilities = new Set(['accounts', 'publish', 'devices', 'analytics', 'skills', 'tasks', 'comments', 'calendar', 'navigation']);
+const capabilities = new Set(['accounts', 'publish', 'devices', 'analytics', 'skills', 'tasks', 'comments', 'calendar', 'navigation', 'insights', 'monitor', 'adapt']);
 
 // 静态检查源代码的依赖方向，不是隔离不可信代码的沙箱。
 function checkImports(root, dir = root) {

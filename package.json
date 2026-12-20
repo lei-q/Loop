@@ -1,13 +1,13 @@
 {
   "name": "echo-hand",
   "private": true,
-  "version": "0.2.9",
+  "version": "0.2.10",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri-dev.mjs",
     "build:agent": "sh scripts/build-agent.sh",
     "release": "sh scripts/build-agent.sh && tauri build"
   },
@@ -19,6 +19,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "@vmaos/webrtc-sdk": "0.3.2",
+    "eventemitter3": "5.0.1",
     "jsqr": "^1.4.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

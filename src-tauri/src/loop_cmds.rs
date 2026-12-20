@@ -16,10 +16,14 @@ fn e(err: anyhow::Error) -> String {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodayView {
+    cycle: Value,
     sentence: String,
     asks: Vec<view::AskView>,
     drafts: Vec<view::DraftView>,
     accounts: Vec<view::AccountView>,
+    /// Complete counts for the rolling day, independent of the display sample.
+    done_24h: i64,
+    failed_24h: i64,
     /// 刚刚处理完: recent finished runs, newest first.
     recent: Vec<view::RunView>,
     updated_at: i64,
@@ -38,11 +42,15 @@ pub fn today_impl(state: &AppState) -> R<TodayView> {
     let mut recent: Vec<view::RunView> = view::runs(s, None, None, since)
         .map_err(e)?
         .into_iter()
-        .filter(|r| r.status == "done")
+        .filter(|r| r.status == "done" && r.ended_at.is_some_and(|at| at >= since))
         .collect();
-    recent.reverse();
+    recent.sort_by_key(|r| std::cmp::Reverse(r.ended_at));
     recent.truncate(8);
+    loop_core::cycle::sync_drafts(s).map_err(e)?;
     Ok(TodayView {
+        cycle: loop_core::cycle::board(s).map_err(e)?,
+        done_24h: facts.runs_done,
+        failed_24h: facts.runs_failed,
         sentence: loop_core::summary::one_line(&facts),
         asks: view::asks(s).map_err(e)?,
         drafts: view::drafts(s).map_err(e)?,
@@ -216,6 +224,9 @@ pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<St
 
 /// `loop_drop_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn drop_draft_impl(state: &AppState, id: String, reason: Option<String>) -> R<()> {
+    if state.engine.store.draft_kind(&id).map_err(e)?=="caption"{
+        return Err("请在今天按当前审核版本撤回文案".into());
+    }
     loop_core::memory::drop_draft(&state.engine.store, &id, reason.as_deref())
         .map(|_| ())
         .map_err(e)
@@ -228,6 +239,9 @@ pub fn loop_close_ask(state: State<'_, AppState>, id: String, done: bool) -> R<(
 
 /// `loop_close_ask` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn close_ask_impl(state: &AppState, id: String, done: bool) -> R<()> {
+    if loop_core::cycle::get(&state.engine.store,&id).is_ok(){
+        return Err("请回到今天处理这条运营工作".into())
+    }
     view::close_ask(&state.engine.store, &id, done).map_err(e)
 }
 
@@ -398,12 +412,71 @@ pub fn set_persona_impl(
     goal: Option<String>,
 ) -> R<()> {
     let s = &state.engine.store;
-    s.set_persona(&account_id, &name, &voice, &rules, bio.as_deref())
+    s.update_persona(&account_id, &name, &voice, &rules, bio.as_deref())
         .map_err(e)?;
     if let Some(g) = goal {
         loop_core::assistant::set_goal(s, &account_id, &g).map_err(e)?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn loop_set_account_topic(
+    state: State<'_, AppState>,
+    account_id: String,
+    topic: String,
+) -> R<()> {
+    set_account_topic_impl(&state, account_id, topic)
+}
+
+#[tauri::command]
+pub fn loop_assign_persona(
+    state: State<'_, AppState>,
+    account_id: String,
+    persona_id: String,
+) -> R<()> {
+    assign_persona_impl(&state, account_id, persona_id)
+}
+
+#[tauri::command]
+pub fn loop_change_persona_links(
+    state: State<'_, AppState>,
+    account_id: String,
+    persona_id: String,
+    changes: Vec<(String, String)>,
+) -> R<()> {
+    change_persona_links_impl(&state, account_id, persona_id, changes)
+}
+
+pub fn change_persona_links_impl(
+    state: &AppState,
+    account_id: String,
+    persona_id: String,
+    changes: Vec<(String, String)>,
+) -> R<()> {
+    state
+        .engine
+        .store
+        .change_persona_links(&account_id, &persona_id, &changes)
+        .map_err(e)
+}
+
+/// `loop_assign_persona` without Tauri for the host dispatch table.
+pub fn assign_persona_impl(state: &AppState, account_id: String, persona_id: String) -> R<()> {
+    state
+        .engine
+        .store
+        .assign_persona(&account_id, &persona_id)
+        .map_err(e)
+}
+
+/// `loop_set_account_topic` without Tauri for the host dispatch table.
+pub fn set_account_topic_impl(state: &AppState, account_id: String, topic: String) -> R<()> {
+    state
+        .engine
+        .store
+        .set_account_topic(&account_id, &topic)
+        .map_err(e)
 }
 
 /// 添加手机 + 第一个号 (首次使用). The phone id is the adb serial.
@@ -417,9 +490,10 @@ pub fn loop_add_account(
     voice: String,
     rules: Vec<String>,
     platform: Option<String>,
+    persona_id: Option<String>,
 ) -> R<String> {
     add_account_impl(
-        &state, serial, region, handle, persona, voice, rules, platform,
+        &state, serial, region, handle, persona, voice, rules, platform, persona_id,
     )
 }
 
@@ -433,14 +507,19 @@ pub fn add_account_impl(
     voice: String,
     rules: Vec<String>,
     platform: Option<String>,
+    persona_id: Option<String>,
 ) -> R<String> {
     let s = &state.engine.store;
     let platform = platform.as_deref().unwrap_or("xhs");
     let id = s
         .add_platform_account(&serial, &region, &handle, platform)
         .map_err(e)?;
-    s.set_persona(&id, &persona, &voice, &rules, None)
-        .map_err(e)?;
+    if let Some(persona_id) = persona_id.filter(|id| !id.trim().is_empty()) {
+        s.assign_persona(&id, persona_id.trim()).map_err(e)?;
+    } else {
+        s.set_persona(&id, &persona, &voice, &rules, None)
+            .map_err(e)?;
+    }
     if platform != "xhs" {
         return Ok(id);
     }
@@ -487,18 +566,10 @@ pub async fn loop_new_post(
     new_post_impl(&state, account_id, brief, files).await
 }
 
-/// `loop_new_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub async fn new_post_impl(
-    state: &AppState,
-    account_id: String,
-    brief: String,
-    files: Vec<String>,
-) -> R<Value> {
+pub(crate) async fn write_caption(state: &AppState, account_id: &str, brief: &str, files: &[String], kind: &str) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
-    let content_id = loop_core::publish::create(s, &account_id, &files, &brief).map_err(e)?;
-    let c = loop_core::publish::get(s, &content_id).map_err(e)?;
-    let ctx = loop_core::memory::reply_context(s, &account_id, &brief).map_err(e)?;
+    let ctx = loop_core::memory::reply_context(s, account_id, brief).map_err(e)?;
     let images: Vec<String> = files
         .iter()
         .take(4)
@@ -512,7 +583,7 @@ pub async fn new_post_impl(
     let req = json!({
         "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
         "rules": ctx.rules, "memories": ctx.memories, "charterWords": ctx.charter_words, "examples": [],
-        "brief": brief, "images": images, "kind": c.kind, "accountId": account_id,
+        "brief": brief, "images": images, "kind": kind, "accountId": account_id,
     });
     use loop_core::agent::Agent as _;
     let t0 = std::time::Instant::now();
@@ -522,7 +593,7 @@ pub async fn new_post_impl(
             serde_json::from_value(res["usage"].clone()).ok();
         let _ = loop_core::runlog::record_call(
             s,
-            Some(&account_id),
+            Some(account_id),
             None,
             None,
             "caption",
@@ -532,6 +603,21 @@ pub async fn new_post_impl(
             t0.elapsed().as_millis() as u64,
         );
     }
+    Ok(res)
+}
+
+/// `loop_new_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+pub async fn new_post_impl(
+    state: &AppState,
+    account_id: String,
+    brief: String,
+    files: Vec<String>,
+) -> R<Value> {
+    let engine = state.engine.clone();
+    let s = &engine.store;
+    let content_id = loop_core::publish::create(s, &account_id, &files, &brief).map_err(e)?;
+    let c = loop_core::publish::get(s, &content_id).map_err(e)?;
+    let res = write_caption(state, &account_id, &brief, &files, &c.kind).await?;
     let draft = loop_core::publish::propose_caption(
         s,
         &content_id,
@@ -557,26 +643,13 @@ pub async fn loop_confirm_post(
 
 /// `loop_confirm_post` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn confirm_post_impl(
-    state: &AppState,
-    draft_id: String,
-    title: Option<String>,
-    body: Option<String>,
-    at: Option<i64>,
+    _state: &AppState,
+    _draft_id: String,
+    _title: Option<String>,
+    _body: Option<String>,
+    _at: Option<i64>,
 ) -> R<Value> {
-    let engine = state.engine.clone();
-    let s = &engine.store;
-    let sch = loop_core::publish::confirm(s, &draft_id, title.as_deref(), body.as_deref(), at)
-        .map_err(e)?;
-    let c = loop_core::publish::get(s, &sch.content_id).map_err(e)?;
-    let serial = s.phone_serial_of(&c.account_id).map_err(e)?;
-    let dev = loop_device::device::Device::new(serial, state.mgr.clone());
-    let files: Vec<std::path::PathBuf> = c.media.iter().map(Into::into).collect();
-    let paths = dev
-        .push_media(loop_core::publish::DEVICE_DIR, &files)
-        .await
-        .map_err(e)?;
-    loop_core::publish::set_device_media(s, &sch.content_id, &paths).map_err(e)?;
-    Ok(json!(sch))
+    Err("请刷新「今天」，先确认内容，再核对当前版本并授权发布".into())
 }
 
 #[tauri::command]
@@ -884,12 +957,62 @@ pub fn threads_impl(state: &AppState) -> R<Vec<loop_core::chat::ThreadView>> {
     loop_core::chat::threads(&state.engine.store).map_err(e)
 }
 
+pub fn projects_impl(state: &AppState) -> R<Vec<loop_core::chat::ProjectView>> {
+    loop_core::chat::projects(&state.engine.store).map_err(e)
+}
+
+pub fn project_create_impl(state: &AppState, name: String, description: String) -> R<String> {
+    loop_core::chat::create_project(&state.engine.store, &name, &description).map_err(e)
+}
+
+pub fn project_update_impl(state: &AppState, id: String, name: String, description: String) -> R<()> {
+    loop_core::chat::update_project(&state.engine.store, &id, &name, &description).map_err(e)
+}
+
+pub fn project_delete_impl(state: &AppState, id: String) -> R<()> {
+    loop_core::chat::delete_project(&state.engine.store, &id).map_err(e)
+}
+
+pub fn thread_project_impl(state: &AppState, thread_id: String, project_id: Option<String>) -> R<()> {
+    loop_core::chat::set_thread_project(&state.engine.store, &thread_id, project_id.as_deref()).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_projects(state: State<'_, AppState>) -> R<Vec<loop_core::chat::ProjectView>> {
+    loop_core::chat::projects(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_project_create(state: State<'_, AppState>, name: String, description: String) -> R<String> {
+    loop_core::chat::create_project(&state.engine.store, &name, &description).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_project_update(state: State<'_, AppState>, id: String, name: String, description: String) -> R<()> {
+    loop_core::chat::update_project(&state.engine.store, &id, &name, &description).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_project_delete(state: State<'_, AppState>, id: String) -> R<()> {
+    loop_core::chat::delete_project(&state.engine.store, &id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_thread_project(state: State<'_, AppState>, thread_id: String, project_id: Option<String>) -> R<()> {
+    loop_core::chat::set_thread_project(&state.engine.store, &thread_id, project_id.as_deref()).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_resolve_goal(state:State<'_,AppState>,message_id:String,index:usize,accept:bool)->R<()>{
+    loop_core::chat::resolve_goal(&state.engine.store,&message_id,index,accept).map_err(e)
+}
+
 #[tauri::command]
 pub fn loop_messages(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> R<Vec<loop_core::chat::MessageView>> {
-    messages_impl(&state, thread_id)
+    loop_core::chat::desktop_messages(&state.engine.store, &thread_id).map_err(e)
 }
 
 /// `loop_messages` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
@@ -918,6 +1041,26 @@ pub fn delete_thread_impl(state: &AppState, thread_id: String) -> R<()> {
 }
 
 #[tauri::command]
+pub fn loop_evolution(state: State<'_, AppState>, account_id:String) -> R<Value> {
+    loop_core::evolution::history(&state.engine.store, &account_id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_experiment(state: State<'_, AppState>, account_id:String, entry:Value) -> R<String> {
+    loop_core::evolution::record(&state.engine.store, &account_id, entry).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_guided_plan(
+    state: State<'_, AppState>, account_id: String, skill_id: String, schedule: String, detail:String, project_id: Option<String>
+) -> R<String> {
+    if !skills_impl(&state, String::new())?.iter().any(|s| s.id == skill_id) {
+        return Err("当前流程不可用，请重新选择".into());
+    }
+    loop_core::chat::guided_plan(&state.engine.store, &account_id, &skill_id, &schedule, &detail, project_id.as_deref()).map_err(e)
+}
+
+#[tauri::command]
 pub fn loop_action_done(state: State<'_, AppState>, message_id: String) -> R<()> {
     action_done_impl(&state, message_id)
 }
@@ -927,7 +1070,7 @@ pub fn action_done_impl(state: &AppState, message_id: String) -> R<()> {
     loop_core::chat::action_done(&state.engine.store, &message_id).map_err(e)
 }
 
-/// The chat model's skills (`skills/ai/*.md`) for the「/」picker.
+/// The chat model's skills (`skills/ai/*.md` and `skills/ai/<folder>/SKILL.md`) for the「/」picker.
 #[tauri::command]
 pub fn loop_chat_skills(state: State<'_, AppState>) -> R<Vec<loop_core::chat::AiSkill>> {
     chat_skills_impl(&state)
@@ -961,10 +1104,21 @@ pub struct Mention {
     id: String,
 }
 
+/// A file selected in the Loop mobile app. It is decoded into a short-lived staging directory
+/// on the host, then uses the same attachment and chat pipeline as a desktop-selected file.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatUpload {
+    pub name: String,
+    pub media_type: Option<String>,
+    pub data: String,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatInput {
     thread_id: String,
+    project_id: Option<String>,
     text: String,
     mentions: Option<Vec<Mention>>,
     skills: Option<Vec<String>>,
@@ -1003,6 +1157,7 @@ pub async fn loop_chat(state: State<'_, AppState>, request: tauri::ipc::Request<
     chat_impl(
         &state,
         input.thread_id,
+        input.project_id,
         input.text,
         input.mentions,
         input.skills,
@@ -1013,11 +1168,74 @@ pub async fn loop_chat(state: State<'_, AppState>, request: tauri::ipc::Request<
     .await
 }
 
+/// Mobile chat with files. The mobile UI cannot send a host path, so it sends base64 data through
+/// the encrypted relay. Keep the decoded files in a private short-lived directory while the
+/// normal chat pipeline reads them, then remove them when the turn has been stored.
+pub async fn chat_upload_impl(
+    state: &AppState,
+    thread_id: String,
+    project_id: Option<String>,
+    text: String,
+    mentions: Option<Vec<Mention>>,
+    skills: Option<Vec<String>>,
+    uploads: Vec<ChatUpload>,
+    stream_key: Option<String>,
+    thinking: Option<String>,
+) -> R<Value> {
+    use base64::Engine as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    if uploads.is_empty() {
+        return Err("没有选文件".into());
+    }
+    if uploads.len() > 10 {
+        return Err("每条消息最多 10 个附件".into());
+    }
+    let total_b64: usize = uploads.iter().map(|x| x.data.len()).sum();
+    if total_b64 > 42 * 1024 * 1024 {
+        return Err("附件总大小不能超过 30 MB".into());
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("loop-mobile-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建附件暂存区失败：{e}"))?;
+    let mut paths = Vec::with_capacity(uploads.len());
+    for (i, upload) in uploads.iter().enumerate() {
+        let name = std::path::Path::new(&upload.name)
+            .file_name()
+            .and_then(|x| x.to_str())
+            .filter(|x| !x.is_empty())
+            .unwrap_or("attachment");
+        let path = dir.join(format!("{i}-{name}"));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&upload.data)
+            .map_err(|e| format!("附件解码失败：{e}"))?;
+        std::fs::write(&path, bytes).map_err(|e| format!("写入附件失败：{e}"))?;
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    let result = chat_impl(
+        state,
+        thread_id,
+        project_id,
+        text,
+        mentions,
+        skills,
+        Some(paths),
+        stream_key,
+        thinking,
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(dir);
+    result
+}
+
 /// `loop_chat` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_impl(
     state: &AppState,
     thread_id: String,
+    project_id: Option<String>,
     text: String,
     mentions: Option<Vec<Mention>>,
     skills: Option<Vec<String>>,
@@ -1103,7 +1321,7 @@ pub async fn chat_impl(
         text.clone()
     };
     let tid = if fresh {
-        loop_core::chat::new_thread(s, &title_src.chars().take(12).collect::<String>(), &[])
+        loop_core::chat::new_thread_in_project(s, &title_src.chars().take(12).collect::<String>(), &[], project_id.as_deref())
             .map_err(e)?
     } else {
         thread_id
@@ -1114,7 +1332,7 @@ pub async fn chat_impl(
     let _inflight = stream_key
         .as_deref()
         .map(|k| engine.chats.begin_notify(k, &tid, &engine.bus));
-    let meta = json!({ "meta": {
+    let meta = json!({ "localFiles": files, "meta": {
         "skills": picked.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
         // The frames of one video are listed once, under the video's name.
         "files": attachments.iter().map(|a| a.get("from").unwrap_or(&a["name"]).clone()).fold(Vec::<Value>::new(), |mut v, n| { if !v.contains(&n) { v.push(n); } v }),
@@ -1150,6 +1368,7 @@ pub async fn chat_impl(
         stream_key.as_deref(),
         thinking.as_deref(),
         None,
+        project_id.as_deref(),
     )
     .map_err(e)?;
     let t = run_turn(&engine, &tid, fresh, req).await;
@@ -1159,7 +1378,7 @@ pub async fn chat_impl(
     let t = t?;
     let _ = loop_core::wake::add_cost(s, &tid, t.cost);
     Ok(
-        json!({ "threadId": tid, "messageId": t.mid, "text": t.reply, "action": t.action, "changes": t.changes, "steps": t.steps, "thinking": t.thought }),
+        json!({ "threadId": tid, "messageId": t.mid, "text": t.reply, "action": t.action, "changes": t.changes, "steps": t.steps, "thinking": t.thought, "widget": t.widget }),
     )
 }
 
@@ -1231,6 +1450,7 @@ pub(crate) fn chat_request(
     stream_key: Option<&str>,
     thinking: Option<&str>,
     wake: Option<Value>,
+    project_id: Option<&str>,
 ) -> anyhow::Result<Value> {
     let s = &engine.store;
     let phones = view::phones(s)?;
@@ -1275,6 +1495,10 @@ pub(crate) fn chat_request(
     }
     let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
     if let Some(args) = local_sma.as_mut() { args["_thread"] = json!(tid); }
+    let project_id = project_id
+        .map(str::to_owned)
+        .or_else(|| loop_core::chat::thread_project(s, tid).ok().flatten());
+    let project = loop_core::chat::project_context(s, project_id.as_deref(), tid).unwrap_or(Value::Null);
     Ok(json!({
         "messages": history, "sma": sma, "smaDirect":local_sma, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
@@ -1292,6 +1516,7 @@ pub(crate) fn chat_request(
         "threadId": tid,
         // A long topic: what it was about before the messages the model sees.
         "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, tid).ok().and_then(|x| x.0) } else { None },
+        "project": project,
         "thinking": thinking,
         // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
         "mcp": chat_ext.0,
@@ -1310,6 +1535,7 @@ pub(crate) struct Turned {
     pub changes: Vec<loop_core::assistant::Change>,
     pub steps: Vec<String>,
     pub thought: Value,
+    pub widget: Option<String>,
     /// What the model call cost (yuan).
     pub cost: f64,
 }
@@ -1354,7 +1580,7 @@ pub(crate) async fn run_turn(
     } else {
         engine.agent.call("chat", req).await
     };
-    let (reply, mut action, changes, steps, thought) = match chat {
+    let (reply, mut action, changes, steps, thought, widget) = match chat {
         Ok(r) => {
             tool_log = r["toolLog"].clone();
             trace = (
@@ -1399,6 +1625,7 @@ pub(crate) async fn run_turn(
                 changes,
                 steps,
                 r["thinking"].clone(),
+                r["widgetCode"].as_str().map(str::to_owned),
             )
         }
         Err(err) => {
@@ -1409,6 +1636,7 @@ pub(crate) async fn run_turn(
                 vec![],
                 vec![],
                 Value::Null,
+                None,
             )
         }
     };
@@ -1457,6 +1685,7 @@ pub(crate) async fn run_turn(
             changes,
             steps,
             thought,
+            widget,
             cost: trace.2,
         });
     }
@@ -1469,6 +1698,7 @@ pub(crate) async fn run_turn(
     )
     .map_err(e)?;
     let _ = loop_core::chat::set_tools(s, &mid, &tool_log);
+    let _ = loop_core::chat::set_widget(s, &mid, widget.as_deref());
     if !trace.0.is_null()
         && let Err(err) =
             loop_core::runlog::record_chat_trace(s, tid, &mid, &trace.1, trace.2, &trace.0)
@@ -1514,6 +1744,7 @@ pub(crate) async fn run_turn(
         changes,
         steps,
         thought,
+        widget,
         cost: trace.2,
     })
 }
@@ -1656,6 +1887,34 @@ pub async fn loop_phone_files(
 ) -> R<Vec<loop_device::device::PhoneFile>> {
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
     d.recent_files(60).await.map_err(e)
+}
+
+/// A small data URL for the in-Loop phone album. Only files under /sdcard are accepted and the
+/// preview is capped so opening the album does not pull full-size videos or huge originals.
+#[tauri::command]
+pub async fn loop_phone_file_preview(
+    serial: String,
+    path: String,
+) -> R<String> {
+    loop_device::device::check_phone_path(&path).map_err(e)?;
+    let bytes = loop_device::adb::run_bytes(&["-s", &serial, "exec-out", "cat", &path])
+        .await
+        .map_err(e)?;
+    if bytes.len() > 6 * 1024 * 1024 {
+        return Err("照片太大，暂时无法预览".into());
+    }
+    use base64::Engine as _;
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "heic" => "image/heic",
+        "bmp" => "image/bmp",
+        _ => return Err("这个文件没有图片预览".into()),
+    };
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 /// Phone → computer files: into ~/Downloads/Loop; returns the local paths.

@@ -522,8 +522,7 @@ async fn push_media(h: &PhoneHost, args: &Value) -> Result<Value> {
     }))
 }
 
-/// Write a post for an account: a draft for the user's yes, or (`confirm_now`, which the model process gives only when the
-/// user's words asked to publish) scheduled at once with the media on the phone.
+/// Chat can create a draft. Approval and scheduling require separate operator actions.
 async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
     let account =
         loop_core::assistant::resolve_account(&h.store, arg(args, "account").unwrap_or(""))?;
@@ -536,10 +535,6 @@ async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
         .iter()
         .map(|f| f.to_string_lossy().into_owned())
         .collect();
-    let confirm_now = args
-        .get("confirm_now")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let post = loop_core::publish::post_from_chat(
         &h.store,
         &account.id,
@@ -548,26 +543,13 @@ async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
         title,
         body,
     )?;
-    if !confirm_now {
-        return Ok(json!({
-            "ok": true, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
-            "note": "已经存成草稿，放在「今天」里等用户确认，他点了确认才会发。回复里把标题和正文写给他看，说清楚要他确认；不要说已经发布。",
-        }));
+    loop_core::cycle::sync_drafts(&h.store)?;
+    if let Some(thread) = arg(args, "_thread") {
+        loop_core::cycle::link_caption(&h.store, &post.content_id, thread)?;
     }
-    // The user's words said publish: the media goes onto the phone first (the run reads it from there). If that fails the draft
-    // stays, waiting for the user's yes like any other (confirming it pushes the media again).
-    let serial = h.store.phone_serial_of(&account.id)?;
-    let paths = Device::new(serial, h.mirrors.clone())
-        .push_media(loop_core::publish::DEVICE_DIR, &files)
-        .await
-        .map_err(|x| {
-            anyhow!("素材推不到手机，笔记没有排上（草稿还在「今天」里，等用户确认）：{x:#}")
-        })?;
-    let sch = loop_core::publish::confirm(&h.store, &post.draft_id, None, None, None)?;
-    loop_core::publish::set_device_media(&h.store, &post.content_id, &paths)?;
     Ok(json!({
-        "ok": true, "account": account.handle, "contentId": post.content_id, "published": false, "scheduled": true, "plannedAt": sch.planned_at,
-        "note": "已经排上，Loop 会在手机上发出去（同一部手机上的发布至少错开 20 分钟，时间会顺延）。发出后在「今天」里能看到结果。回复里说「已经排上了」，不要说已经发出去。",
+        "ok": true, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
+        "note": "草稿已存入本话题。请用户先审核内容，再核对账号、素材和时间并单独确认发布。尚未排期。",
     }))
 }
 

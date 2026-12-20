@@ -5,8 +5,8 @@
 //! the user confirms (可改字) → the content is scheduled on its phone, at least 20 minutes
 //! from any other publish on that phone (a slip over 30 minutes is reported) → a publish run
 //! posts it (the submit is a commit, so the gateway only lets it through with the token) →
-//! for 2 hours the account is read every 10 minutes; engagement over 3× the account's usual
-//! pace marks it「爆了」and speeds up comment replies.
+//! already authorized reads can flag unusual engagement for two hours. This does not
+//! change collection or comment schedules.
 
 use crate::Store;
 use crate::orchestrator::PRIO_PUBLISH;
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 pub const MIN_GAP_MS: i64 = 20 * 60_000;
 pub const SLIP_NOTICE_MS: i64 = 30 * 60_000;
 pub const WATCH_MS: i64 = 2 * 3_600_000;
-pub const WATCH_EVERY: &str = "every 10m";
+
 /// Engagement pace over this multiple of usual → 爆了.
 pub const HOT_RATIO: f64 = 3.0;
 /// Where media goes on the phone (shows up in the gallery after a media scan).
@@ -41,8 +41,10 @@ pub struct Content {
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Content> {
-    store
-        .conn()
+    read_content(&store.conn(), id)
+}
+fn read_content(db: &rusqlite::Connection, id: &str) -> Result<Content> {
+    db
         .query_row(
             "SELECT id, account_id, kind, title, body, media, device_media, brief, status, planned_at FROM content WHERE id=?1",
             params![id],
@@ -117,8 +119,8 @@ pub fn propose_caption(store: &Store, content_id: &str, title: &str, body: &str)
 }
 
 /// The phone an account lives on, with its time zone offset.
-fn phone_of(store: &Store, account_id: &str) -> Result<String> {
-    Ok(store.conn().query_row(
+fn phone_of(db: &rusqlite::Connection, account_id: &str) -> Result<String> {
+    Ok(db.query_row(
         "SELECT phone_id FROM account WHERE id=?1",
         params![account_id],
         |r| r.get(0),
@@ -128,8 +130,10 @@ fn phone_of(store: &Store, account_id: &str) -> Result<String> {
 /// Earliest slot ≥ `want` that keeps MIN_GAP from every other scheduled / published post on
 /// the same phone (any account: same phone = same IP and device).
 pub fn slot(store: &Store, phone_id: &str, want: i64, exclude: &str) -> Result<i64> {
+    next_slot(&store.conn(), phone_id, want, exclude)
+}
+fn next_slot(c: &rusqlite::Connection, phone_id: &str, want: i64, exclude: &str) -> Result<i64> {
     let taken: Vec<i64> = {
-        let c = store.conn();
         let mut st = c.prepare(
             "SELECT coalesce(ct.published_at, ct.planned_at) FROM content ct JOIN account a ON a.id = ct.account_id
              WHERE a.phone_id = ?1 AND ct.id != ?2 AND ct.status IN ('scheduled','published') AND coalesce(ct.published_at, ct.planned_at) IS NOT NULL",
@@ -168,8 +172,9 @@ pub fn confirm(
     body_edit: Option<&str>,
     want_at: Option<i64>,
 ) -> Result<Scheduled> {
-    let (account_id, context, text): (String, String, String) = store
-        .conn()
+    let mut db = store.conn();
+    let tx = db.transaction()?;
+    let (account_id, context, text): (String, String, String) = tx
         .query_row(
             "SELECT account_id, context, text FROM draft WHERE id=?1 AND kind='caption' AND status='pending'",
             params![draft_id],
@@ -195,51 +200,73 @@ pub fn confirm(
     ensure!(title.chars().count() <= 20, "标题最多 20 个字");
     ensure!(body.chars().count() <= 1000, "正文最多 1000 个字");
     let changed = body != text || title != ctx["title"].as_str().unwrap_or_default();
-    store.conn().execute(
-        "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1",
+    // Older entry points cannot edit or submit a draft managed by the review flow.
+    let tracked: Option<String> = tx
+        .query_row(
+            "SELECT data FROM cycle_work WHERE content_id=?1",
+            [&content_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(data) = tracked {
+        let w: crate::cycle::Work = serde_json::from_str(&data)?;
+        ensure!(w.state=="preparing" && !changed && w.planned_at==want_at && w.draft_id.as_deref()==Some(draft_id) &&
+            w.account_id==account_id && w.title==title && tx.query_row("SELECT EXISTS(SELECT 1 FROM account WHERE id=?1 AND phone_id=?2 AND handle=?3 AND platform=?4 AND removed_at IS NULL AND status NOT IN ('paused','bad'))",params![account_id,w.phone_id,w.handle,w.platform],|r|r.get::<_,bool>(0))?,
+            "请在「今天」确认当前内容和发布计划");
+        w.check_files()?;
+    }
+    let claimed = tx.execute(
+        "UPDATE draft SET status=?2, final_text=?3 WHERE id=?1 AND status='pending'",
         params![draft_id, if changed { "edited" } else { "sent" }, body],
     )?;
-    if changed {
-        let ex = json!({ "comment": format!("（文案）{}", ctx["brief"].as_str().unwrap_or_default()), "draft": text, "finalText": body });
-        crate::memory::add(
-            store,
-            &account_id,
-            "example",
-            "you",
-            &format!("文案：{title}"),
-            ex,
-        )?;
-    }
-    let phone = phone_of(store, &account_id)?;
+    ensure!(claimed == 1, "这份文案已处理，请刷新后查看");
+    let phone = phone_of(&tx, &account_id)?;
     let want = want_at.unwrap_or_else(now_ms);
-    let at = slot(store, &phone, want, &content_id)?;
-    store.conn().execute(
+    let at = next_slot(&tx, &phone, want, &content_id)?;
+    tx.execute(
         "UPDATE content SET title=?2, body=?3, status='scheduled', planned_at=?4 WHERE id=?1",
         params![content_id, title, body, at],
     )?;
-    let run_id = queue_publish(store, &content_id, &account_id, &phone, at)?;
+    let run_id = queue_publish(&tx, &content_id, &account_id, &phone, at)?;
     let slipped = at - want;
     let notice = if slipped > SLIP_NOTICE_MS {
         let id = new_id("ask");
-        let fmt = |t: i64| {
-            let s = (t / 1000 + 8 * 3600).rem_euclid(86_400);
-            format!("{:02}:{:02}", s / 3600, s / 60 % 60)
-        };
-        store.conn().execute(
+        let (before, after): (String, String) = tx.query_row(
+            "SELECT strftime('%Y-%m-%d %H:%M', ?1/1000, 'unixepoch', '+8 hours'),
+                    strftime('%Y-%m-%d %H:%M', ?2/1000, 'unixepoch', '+8 hours')",
+            params![want, at],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        tx.execute(
             "INSERT INTO ask(id, kind, account_id, phone_id, title, body, payload) VALUES (?1, 'decide', ?2, ?3, ?4, ?5, ?6)",
             params![
                 id,
                 account_id,
                 phone,
-                format!("「{title}」顺延到 {}", fmt(at)),
-                format!("原定 {} → 顺延 {}：同一部手机上的发布至少错开 20 分钟。", fmt(want), fmt(at)),
-                json!({ "content_id": content_id }).to_string()
+                format!("「{title}」排期已顺延"),
+                format!("原定 {before}，顺延至 {after}（UTC+8）。同一部手机上的发布至少错开 20 分钟。"),
+                json!({ "content_id": content_id, "requestedAt": want, "plannedAt": at }).to_string()
             ],
         )?;
         Some(id)
     } else {
         None
     };
+    tx.commit()?;
+    drop(db);
+    if changed {
+        let ex = json!({ "comment": format!("（文案）{}", ctx["brief"].as_str().unwrap_or_default()), "draft": text, "finalText": body });
+        if let Err(err) = crate::memory::add(
+            store,
+            &account_id,
+            "example",
+            "you",
+            &format!("文案：{title}"),
+            ex,
+        ) {
+            log::warn!("could not record edit: {err}");
+        }
+    }
     Ok(Scheduled {
         content_id,
         planned_at: at,
@@ -250,24 +277,24 @@ pub fn confirm(
 }
 
 fn queue_publish(
-    store: &Store,
+    tx: &rusqlite::Connection,
     content_id: &str,
     account_id: &str,
     phone_id: &str,
     at: i64,
 ) -> Result<String> {
-    let c = get(store, content_id)?;
+    let c = read_content(tx, content_id)?;
     let id = new_id("run");
     // The publish run reads its post from the checkpoint (like a confirmed reply).
     let send = json!({ "send": { "target": content_id, "content": {
         "id": c.id, "title": c.title, "body": c.body, "kind": c.kind, "count": c.media.len(), "device_media": c.device_media,
     } } });
-    store.conn().execute(
+    tx.execute(
         "INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint)
          VALUES (?1, ?2, ?3, 'xhs.publish', 0, ?4, 'queued', ?5, ?6)",
         params![id, account_id, phone_id, PRIO_PUBLISH, at, send.to_string()],
     )?;
-    store.conn().execute(
+    tx.execute(
         "UPDATE content SET run_id=?2 WHERE id=?1",
         params![content_id, id],
     )?;
@@ -308,19 +335,7 @@ pub fn published(store: &Store, content_id: &str) -> Result<()> {
         "UPDATE content SET status='published', published_at=?2, watch_until=?3 WHERE id=?1",
         params![content_id, now, now + WATCH_MS],
     )?;
-    // Watch: read stats every 10 minutes for 2 hours (a dedicated job, removed afterwards).
-    let job = crate::orchestrator::ensure_job(
-        store,
-        &c.account_id,
-        "xhs.read_stats",
-        WATCH_EVERY,
-        crate::orchestrator::PRIO_READ - 5,
-        crate::policy::Trust::Auto,
-    );
-    match job {
-        Ok(_) => {}
-        Err(e) => log::warn!("could not start the after-publish watch: {e:#}"),
-    }
+    // Observe already authorized reads only. Publishing does not grant recurring access.
     Ok(())
 }
 
@@ -345,11 +360,6 @@ pub fn check_hot(store: &Store, account_id: &str) -> Result<Option<f64>> {
             "UPDATE content SET watch_until=NULL WHERE id=?1",
             params![content_id],
         )?;
-        // Back to the normal schedule.
-        store.conn().execute(
-            "UPDATE job SET schedule='at 07:30,19:30 jitter 10m', priority=?2, next_at=NULL WHERE account_id=?1 AND skill_id='xhs.read_stats' AND schedule=?3",
-            params![account_id, crate::orchestrator::PRIO_READ, WATCH_EVERY],
-        )?;
         let st: String = store.conn().query_row(
             "SELECT status FROM account WHERE id=?1",
             params![account_id],
@@ -360,13 +370,22 @@ pub fn check_hot(store: &Store, account_id: &str) -> Result<Option<f64>> {
                 "UPDATE account SET status='ok', status_note='' WHERE id=?1",
                 params![account_id],
             )?;
-            set_reply_pace(store, account_id, false)?;
         }
         return Ok(None);
     }
     let Some(snap) = crate::stats::latest(store, account_id)? else {
         return Ok(None);
     };
+    if snap.at < published_at
+        || snap
+            .posts
+            .iter()
+            .filter(|p| p.title.trim() == title.trim())
+            .count()
+            != 1
+    {
+        return Ok(None);
+    }
     let Some(post) = snap.posts.iter().find(|p| p.title.trim() == title.trim()) else {
         return Ok(None);
     };
@@ -392,32 +411,20 @@ pub fn check_hot(store: &Store, account_id: &str) -> Result<Option<f64>> {
             params![account_id],
             |r| r.get(0),
         )?;
-        if st != "hot" {
+        if st == "ok" {
             store.conn().execute(
                 "UPDATE account SET status='hot', status_note=?2 WHERE id=?1",
                 params![
                     account_id,
-                    format!("「{title}」互动是平时的 {:.1} 倍 · 接管中", ratio)
+                    format!(
+                        "「{title}」互动速度约为日常均速的 {:.1} 倍，建议关注评论",
+                        ratio
+                    )
                 ],
             )?;
-            set_reply_pace(store, account_id, true)?;
         }
     }
     Ok(Some(ratio))
-}
-
-/// 爆了: replies every 10 minutes, ahead of reads; otherwise every 2 hours.
-fn set_reply_pace(store: &Store, account_id: &str, hot: bool) -> Result<()> {
-    let (sched, prio) = if hot {
-        ("every 10m", crate::orchestrator::PRIO_REPLY - 5)
-    } else {
-        ("every 2h", crate::orchestrator::PRIO_REPLY)
-    };
-    store.conn().execute(
-        "UPDATE job SET schedule=?2, priority=?3, next_at=CASE WHEN ?4 THEN ?5 ELSE NULL END WHERE account_id=?1 AND skill_id LIKE '%reply_comments'",
-        params![account_id, sched, prio, hot, now_ms()],
-    )?;
-    Ok(())
 }
 
 pub fn list(store: &Store, account_id: Option<&str>) -> Result<Vec<Content>> {
@@ -435,11 +442,49 @@ pub fn cancel(store: &Store, content_id: &str) -> Result<()> {
     if c.status == "published" {
         bail!("已经发布，不能取消（请在小红书里删除）");
     }
-    store.conn().execute(
-        "UPDATE content SET status='draft', planned_at=NULL WHERE id=?1",
-        params![content_id],
+    let run: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT run_id FROM content WHERE id=?1 AND status='scheduled'",
+            [content_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    crate::tasks::cancel_run(store, &run.context("这篇内容没有待执行的排期")?)
+}
+
+/// Both the schedule and content views cancel through tasks::cancel_run. Keep the
+/// original approval as history and create a fresh review with the final edits.
+pub(crate) fn restore_after_cancel(
+    tx: &rusqlite::Transaction<'_>,
+    run: &str,
+    now: i64,
+) -> Result<()> {
+    let content: Option<String> = tx
+        .query_row(
+            "SELECT id FROM content WHERE run_id=?1 AND status='scheduled'",
+            [run],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(id) = content else { return Ok(()) };
+    tx.execute(
+        "UPDATE ask SET status='dismissed',resolved_at=?2 WHERE status='open' AND json_extract(payload,'$.content_id')=?1",
+        params![id, now],
     )?;
-    store.conn().execute("UPDATE run SET status='cancelled' WHERE id=(SELECT run_id FROM content WHERE id=?1) AND status IN ('queued','yielded')", params![content_id])?;
+    tx.execute(
+        "INSERT INTO draft(id, account_id, kind, context, text)
+         SELECT ?2, account_id, 'caption', json_object('content_id',id,'title',title,'brief',brief), body
+         FROM content WHERE id=?1 AND NOT EXISTS (
+            SELECT 1 FROM draft WHERE kind='caption' AND status='pending' AND json_extract(context,'$.content_id')=?1
+         )",
+        params![id, new_id("dr")],
+    )?;
+    tx.execute(
+        "UPDATE content SET status='draft', planned_at=NULL, run_id=NULL WHERE id=?1",
+        [id],
+    )?;
     Ok(())
 }
 

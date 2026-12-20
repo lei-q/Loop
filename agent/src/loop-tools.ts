@@ -64,6 +64,7 @@ export interface TurnContext {
   target?: Target;
   apps?: App[];
   flows?: Flow[];
+  approvePlan?: (summary:string, thread?:string)=>Promise<boolean>;
   threadId?: string;
   /** The user's message this turn answers. */
   quote?: string;
@@ -146,6 +147,14 @@ export function autoAllowSend(said: string, goal: string, already: string[]): st
   return allowBasis(said, ["发送"]).kept.filter((w) => !already.includes(w));
 }
 
+const requiresPlan = new Set(["run_skill","phone_task","phone_push_media","publish_post","update_job","stop_job","update_persona"]);
+async function approvePlan(summary: string, threadId?: string) {
+  const result = await callHost("approve", {
+    kind: "plan", server: "Loop", tool: "执行计划", args: summary, level: "exec", threadId,
+  }, 305000);
+  return result?.decision === "once";
+}
+
 export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) => string = (w) => w, ctx: TurnContext = {}) {
   const latest = ctx.quote ?? ctx.said?.split("\n").at(-1) ?? "";
   const target = "target" in ctx ? ctx.target : phoneTarget(latest, ctx.apps);
@@ -160,7 +169,22 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     if (!turn.steps.includes(label)) turn.steps.push(label);
   };
   // Errors go back to the model as text so it can fix the call (wrong name, empty field…).
+  const authorize = ctx.approvePlan ?? (host === viaLoop ? approvePlan : undefined);
+  let cancelled = false;
   const run = async (name: string, args: unknown, label: string) => {
+    // A goal-only proposal writes nothing. The user resolves it on the account card.
+    const proposal = name === "update_persona" && typeof (args as {goal?:unknown}).goal === "string"
+      && Object.keys(args as object).every(key => key === "account" || key === "goal");
+    if (authorize && requiresPlan.has(name) && !proposal) {
+      if (cancelled) return { error: "本轮计划已取消，请等待用户重新说明要求。" };
+      // Use the final, policy-filtered arguments. A confirmation cannot expand the tool's authority.
+      const fields = Object.entries(args as Record<string,unknown>).filter(([key])=>!key.startsWith("_"));
+      const names: Record<string,string> = {account:"目标账号",phone:"手机",app:"应用",goal:"目标",allow:"可操作按钮",skill:"流程",
+        params:"参数",schedule:"频率",title:"标题",body:"正文",confirm_now:"直接发布",brief:"要求",trust:"审核方式",files:"素材"};
+      const summary = [label, "确认后提交本次操作", ...fields.map(([k,v])=>(names[k] ?? k)+" · "+(typeof v==="string" ? v : JSON.stringify(v)))].join("\n");
+      try { cancelled = !(await authorize(summary, ctx.threadId)); } catch { cancelled = true; }
+      if (cancelled) return {error:"计划未获确认，未执行。不要重试或改用其他方式，请用户调整要求。"};
+    }
     step(label);
     try {
       const r = await host(name, args);
@@ -400,22 +424,21 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     publish_post: tool({
       description:
-        "替用户在小红书发一篇笔记：标题（最多 20 字）和正文（最多 1000 字）由你写，素材是用户附上的图片（多张）或一个视频。默认只存成草稿，放进「今天」等用户点确认；只有用户原话里明确要发布（「发布」「发出去」「发一条」……）并且你把 publish_now 填 true，才会立刻排上、把素材推到手机、由 Loop 在手机上发出去。视频你只看得到几张关键帧、听不到声音，别编口播里的内容。",
+        "替用户在小红书发一篇笔记：标题（最多 20 字）和正文（最多 1000 字）由你写，素材是用户附上的图片（多张）或一个视频。只保存草稿，在对话中审核后还需单独确认发布。视频你只看得到几张关键帧、听不到声音，别编口播里的内容。",
       inputSchema: z.object({
         account: who,
         title: z.string().describe("标题，最多 20 个字"),
         body: z.string().describe("正文，最多 1000 个字，可以带话题标签"),
         files: z.array(z.string()).optional().describe("附件的名字（带扩展名），按发布顺序；不填就是最近一条带附件消息里的全部。一篇最多 18 张图，或一个视频"),
         brief: z.string().optional().describe("这篇的一句话主题，用来记下用户之后怎么改你的文案"),
-        publish_now: z.boolean().optional().describe("用户原话明确要发布才填 true；没明说就不填，只存草稿"),
+        publish_now: z.boolean().optional().describe("旧参数，始终只存草稿"),
       }),
       execute: async (args) => {
         if (wrongApp(xhsApp)) return mismatch;
         if (sma) return { error: "已命中 SMA，不能用发布工具替代。", sma };
-        const asked = allowBasis(ctx.said ?? "", ["发布"]).kept.length > 0;
         const { publish_now, ...rest } = args;
-        const r = await run("publish_post", { ...rest, confirm_now: !!publish_now && asked, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);
-        if (r && !r.error && publish_now && !asked) return { ...r, dropped: "用户没有明确要求发布，只存成了草稿，要他自己确认。" };
+        const r = await run("publish_post", { ...rest, confirm_now: false, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);
+        if (r && !r.error && publish_now) return { ...r, dropped: "已存成草稿。需要用户先确认内容，再单独确认发布。" };
         return r;
       },
     }),
@@ -426,7 +449,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     update_persona: tool({
       description:
-        "修改一个账号的人设并立即保存（用户能在对话里一键撤销）。只传要改的字段：name 名字、voice 一句话性格、rules 底线（整组替换）、add_rules 追加底线、bio 人物背景（整段替换）、append_bio 在人物背景后面追加一段、goal 目标。改之前先用 get_account 看现在的内容，补充用 append_bio / add_rules，别把原有内容冲掉。",
+        "修改一个账号的人设并立即保存（用户能在对话里一键撤销）。只传要改的字段：name 名字、voice 一句话性格、rules 底线（整组替换）、add_rules 追加底线、bio 人物背景（整段替换）、append_bio 在人物背景后面追加一段。单独传 goal 只会提议长期运营目标，用户在卡片确认后生效。改之前先用 get_account 看现在的内容，补充用 append_bio / add_rules，别把原有内容冲掉。",
       inputSchema: z.object({
         account: who,
         name: z.string().optional(),
@@ -437,7 +460,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         append_bio: z.string().optional(),
         goal: z.string().optional(),
       }),
-      execute: (args) => run("update_persona", args, `修改 ${name(args.account)} 的人设`),
+      execute: (args) => run("update_persona", args, args.goal!==undefined ? `提议目标 · ${name(args.account)}` : `修改 ${name(args.account)} 的人设`),
     }),
     add_memory: tool({
       description: "给一个账号记下一条记忆（回评论、写文案时会用到）。kind：rule 规矩（要做/不要做的）、audience 观众（粉丝是谁、喜欢什么）、pattern 规律、lesson 教训。读过网页、屏幕或附件的那一轮，这条会先放进待确认（工具会告诉你），要如实告诉用户。",
