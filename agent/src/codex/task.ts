@@ -2,11 +2,12 @@ import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { callHost } from "../host";
+import { fetchPage, webSearch } from "../web";
 import { CodexAppServer, codexProviderConfig, type AppServerRequest } from "./app-server";
 
 export type ComputerTaskRequest = {
   taskId: string; goal: string; workdir: string; executable: string; model: string; baseUrl: string; apiKey: string;
-  contextWindow?: number; readOnly?: boolean; network?: boolean; resumeThreadId?: string;
+  contextWindow?: number; readOnly?: boolean; network?: boolean; resumeThreadId?: string; webResearch?: boolean;
 };
 export type ComputerEvent = { taskId: string; kind: string; text?: string; payload?: unknown };
 
@@ -15,23 +16,87 @@ const active = new Map<string, Active>();
 const starting = new Set<string>();
 const stopping = new Set<string>();
 
+/** The exec-policy amendment Codex proposes for a lasting "always allow": either a top-level
+ * field (newer protocol) or one entry of `availableDecisions` (array or object). */
+export function execpolicyAmendment(params: any): string[] | null {
+  const direct = params?.proposedExecpolicyAmendment;
+  if (Array.isArray(direct) && direct.length > 0) return direct;
+  const available = params?.availableDecisions;
+  const choices = Array.isArray(available) ? available : available ? [available] : [];
+  for (const c of choices) {
+    const amendment = c && typeof c === "object" ? c.acceptWithExecpolicyAmendment?.execpolicy_amendment : null;
+    if (Array.isArray(amendment) && amendment.length > 0) return amendment;
+  }
+  return null;
+}
+
 export function approvalResponse(method: string, decision: any, params: any): unknown {
   const d = decision?.decision;
   if (method === "item/permissions/requestApproval") {
     const allowed = d === "once" || d === "thread" || d === "always";
-    return { permissions: allowed ? (params.permissions ?? { network: null, fileSystem: null }) : { network: null, fileSystem: null }, scope: d === "thread" || d === "always" ? "session" : "turn", strictAutoReview: false };
+    return { permissions: allowed ? (params?.permissions ?? { network: null, fileSystem: null }) : { network: null, fileSystem: null }, scope: d === "thread" || d === "always" ? "session" : "turn", strictAutoReview: false };
+  }
+  if (method === "item/fileChange/requestApproval") {
+    // File changes have no exec-policy amendment: only accept / acceptForSession / decline / cancel.
+    return { decision: d === "thread" || d === "always" ? "acceptForSession" : d === "once" ? "accept" : "decline" };
   }
   // Newer Codex versions offer a durable exec-policy amendment. Returning
   // acceptForSession only covers the current session and makes the same
-  // command prompt again on the next turn.
+  // command prompt again on the next turn. The response's decision is the
+  // nested variant: { acceptWithExecpolicyAmendment: { execpolicy_amendment: [...] } }.
   if (d === "always") {
-    const amendment = params?.availableDecisions?.acceptWithExecpolicyAmendment?.execpolicy_amendment;
-    if (Array.isArray(amendment) && amendment.length > 0) {
-      return { decision: "acceptWithExecpolicyAmendment", execpolicy_amendment: amendment };
-    }
+    const amendment = execpolicyAmendment(params);
+    if (amendment) return { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } } };
     return { decision: "acceptForSession" };
   }
   return d === "thread" ? { decision: "acceptForSession" } : d === "once" ? { decision: "accept" } : { decision: "decline" };
+}
+
+/** Loop's read-only web tools, handed to Codex as dynamic tools so lookups don't need a GUI browser. */
+export const CODEX_WEB_TOOLS = [
+  {
+    type: "function",
+    name: "web_search",
+    description: "在网上搜索，返回标题、网址和摘要。用 2–3 个具体的关键词，词之间用空格隔开（如「小红书 限流 原因」）；短查询更准。查资料优先用它，不要为了查网页去启动或操控本机浏览器。",
+    inputSchema: { type: "object", properties: { query: { type: "string", description: "搜索关键词" } }, required: ["query"], additionalProperties: false },
+  },
+  {
+    type: "function",
+    name: "fetch_page",
+    description: "打开一个网址，返回网页标题和正文（最多约 6000 字）。只能打开 http/https 的公网地址。不知道网址时先用 web_search。",
+    inputSchema: { type: "object", properties: { url: { type: "string", description: "完整网址，http 或 https 开头" } }, required: ["url"], additionalProperties: false },
+  },
+] as const;
+
+export const CODEX_DEVELOPER_INSTRUCTIONS =
+  "需要上网查资料时，用 Loop 提供的 web_search 和 fetch_page 工具，不要用 osascript 或其他方式驱动本机浏览器；只有用户明确要求操作本机界面时才驱动浏览器。只在工作目录内改动文件，结束时用中文汇报做了什么、产物在哪里。";
+
+export type DynamicToolResponse = { contentItems: { type: "inputText"; text: string }[]; success: boolean };
+
+/** Answer an `item/tool/call` from Codex (currently only Loop's read-only web tools). */
+export async function dynamicToolResponse(name: string, args: unknown): Promise<DynamicToolResponse> {
+  let input: any = args;
+  if (typeof input === "string") {
+    try { input = JSON.parse(input); } catch { input = {}; }
+  }
+  const ok = (text: string): DynamicToolResponse => ({ contentItems: [{ type: "inputText", text }], success: true });
+  const fail = (text: string): DynamicToolResponse => ({ contentItems: [{ type: "inputText", text }], success: false });
+  try {
+    if (name === "web_search") {
+      const query = typeof input?.query === "string" ? input.query : "";
+      if (!query.trim()) return fail("缺少搜索关键词 query");
+      const results = await webSearch(query);
+      return ok(results.length ? JSON.stringify(results) : "没有搜到结果，换个说法再试");
+    }
+    if (name === "fetch_page") {
+      const url = typeof input?.url === "string" ? input.url : "";
+      if (!url.trim()) return fail("缺少网址 url");
+      return ok(JSON.stringify(await fetchPage(url)));
+    }
+    return fail(`不支持的工具：${name}`);
+  } catch (e) {
+    return fail(`出错：${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 
@@ -51,20 +116,44 @@ export function codexThreadConfig(cfg: ReturnType<typeof codexProviderConfig>, n
   };
 }
 
+export function codexThreadStartParams(req: Pick<ComputerTaskRequest, "model" | "workdir" | "readOnly" | "network" | "webResearch">, cfg: ReturnType<typeof codexProviderConfig>) {
+  const web = req.webResearch !== false;
+  return {
+    model: req.model,
+    cwd: req.workdir,
+    sandbox: req.readOnly ? "read-only" : "workspace-write",
+    approvalPolicy: "on-request",
+    config: codexThreadConfig(cfg, !!req.network),
+    developerInstructions: CODEX_DEVELOPER_INSTRUCTIONS,
+    ...(web ? { dynamicTools: CODEX_WEB_TOOLS } : {}),
+  };
+}
+
 export async function runComputerTask(req: ComputerTaskRequest, emit: (e: ComputerEvent) => void, env: Record<string, string> = {}): Promise<void> {
   const abort = new AbortController();
   starting.add(req.taskId);
   const wasStopped = () => abort.signal.aborted || stopping.has(req.taskId);
   const cfg = codexProviderConfig({ id: "loop", model: req.model, baseUrl: req.baseUrl, apiKey: req.apiKey, contextWindow: req.contextWindow });
+  // Once Codex reads a web page, later calls may be steered by that untrusted text: ask each time.
+  let tainted = false;
   const onRequest = async (r: AppServerRequest) => {
     if (r.method.endsWith("requestApproval") || r.method === "item/permissions/requestApproval") {
       event(req.taskId, "approval", r.params, emit);
-      const decision = await callHost("computer_approval", { taskId: req.taskId, kind: r.method, params: r.params });
-    return approvalResponse(r.method, decision, r.params);
+      const decision = await callHost("computer_approval", { taskId: req.taskId, kind: r.method, params: r.params, ...(tainted ? { tainted: true } : {}) }, 5 * 60_000 + 5_000);
+      return approvalResponse(r.method, decision, r.params);
+    }
+    if (r.method === "item/tool/call") {
+      const p = r.params ?? {};
+      const name = typeof p.tool === "string" ? p.tool : "";
+      if (name === "web_search" || name === "fetch_page") {
+        tainted = true;
+        event(req.taskId, "dynamicTool", { text: name, tool: name, arguments: p.arguments }, emit);
+      }
+      return dynamicToolResponse(name, p.arguments);
     }
     if (r.method === "item/tool/requestUserInput") {
       event(req.taskId, "question", r.params, emit);
-      const answer = await callHost("computer_question", { taskId: req.taskId, params: r.params });
+      const answer = await callHost("computer_question", { taskId: req.taskId, params: r.params }, 5 * 60_000 + 5_000);
       return answer?.response ?? { answers: {} };
     }
     event(req.taskId, "request", r.params, emit);
@@ -93,13 +182,7 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
   try {
     const info = await server.start();
     if (wasStopped()) throw new Error("用户停止了任务");
-    const threadId = req.resumeThreadId || await server.startThread({
-      model: req.model,
-      cwd: req.workdir,
-      sandbox: req.readOnly ? "read-only" : "workspace-write",
-      approvalPolicy: "on-request",
-      config: codexThreadConfig(cfg, !!req.network),
-    });
+    const threadId = req.resumeThreadId || await server.startThread(codexThreadStartParams(req, cfg));
     if (wasStopped()) throw new Error("用户停止了任务");
     const turnId = await server.startTurn(threadId, `${req.goal}\n\n只在工作目录内工作：${req.workdir}。用中文汇报进度和结果。`);
     if (wasStopped()) throw new Error("用户停止了任务");

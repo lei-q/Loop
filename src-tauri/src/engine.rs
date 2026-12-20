@@ -273,6 +273,8 @@ pub struct Engine {
     /// Questions waiting for the user (a tool wants to write or run something), by id.
     pub approvals: Approvals,
     pub computer_questions: Approvals,
+    /// Loop topics (对话 thread ids) whose Codex computer approvals are allowed for this topic.
+    pub computer_threads: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Phones watching a phone's screen, one live view each (`live.rs`).
     pub rtc: Arc<loop_rtc::RtcHost>,
     /// Phone tasks the 对话 registered in a turn and that start when its reply is stored (`phone_tools.rs`).
@@ -374,6 +376,7 @@ impl Engine {
             holders: Default::default(),
             approvals: Arc::default(),
             computer_questions: Arc::default(),
+            computer_threads: Arc::default(),
             rtc: loop_rtc::RtcHost::new(crate::live::ice_config()),
             pending_errands: Arc::default(),
             thread_files: Arc::default(),
@@ -663,6 +666,7 @@ impl Engine {
         let phone_host = self.phone_host();
         let computer_agent = self.agent.clone();
         let computer_questions = self.computer_questions.clone();
+        let computer_threads = self.computer_threads.clone();
         let computer_store = self.store.clone();
         let computer_settings = self.paths.settings.clone();
         let computer_bus = self.bus.clone();
@@ -679,6 +683,7 @@ impl Engine {
                 let phone_host = phone_host.clone();
                 let computer_agent = computer_agent.clone();
                 let computer_questions = computer_questions.clone();
+                let computer_threads = computer_threads.clone();
                 let computer_store = computer_store.clone();
                 let computer_settings = computer_settings.clone();
                 let computer_bus = computer_bus.clone();
@@ -719,6 +724,7 @@ impl Engine {
                     if method == "computer_approval" {
                         let mut card = params;
                         let raw = card["params"].clone();
+                        let tainted = card["tainted"].as_bool().unwrap_or(false);
                         card["kind"] = serde_json::json!("computer");
                         card["server"] = serde_json::json!("Codex");
                         card["tool"] = serde_json::json!("computer");
@@ -730,7 +736,28 @@ impl Engine {
                             .get("threadId")
                             .cloned()
                             .unwrap_or(serde_json::Value::Null);
-                        return ask_user(&bus, &approvals, &settings, card).await;
+                        // The Loop 话题 this task belongs to (not the short-lived Codex thread).
+                        let loop_thread = card["taskId"].as_str().and_then(|id| {
+                            loop_core::computer_task::get(&computer_store, id)
+                                .ok()
+                                .map(|t| t.thread_id)
+                        });
+                        if let Some(decision) = auto_computer_decision(
+                            &computer_settings,
+                            &computer_threads,
+                            loop_thread.as_deref(),
+                            tainted,
+                        ) {
+                            return Ok(serde_json::json!({ "decision": decision }));
+                        }
+                        let answer = ask_user(&bus, &approvals, &computer_settings, card).await?;
+                        if !tainted
+                            && answer["decision"].as_str() == Some("thread")
+                            && let Some(t) = loop_thread
+                        {
+                            computer_threads.lock().unwrap().insert(t);
+                        }
+                        return Ok(answer);
                     }
                     if method == "approve" {
                         return ask_user(&bus, &approvals, &settings, params).await;
@@ -792,6 +819,33 @@ impl Engine {
             }
         }
     }
+}
+
+/// A Codex computer approval the user already answered for good（设置里的「始终允许」）or for
+/// this Loop topic（「这个话题都允许」）: no card, straight back with the same decision.
+/// Tainted calls (after Codex read a web page) always ask again.
+fn auto_computer_decision(
+    settings: &std::path::Path,
+    threads: &Arc<Mutex<std::collections::HashSet<String>>>,
+    loop_thread: Option<&str>,
+    tainted: bool,
+) -> Option<&'static str> {
+    if tainted {
+        return None;
+    }
+    let s = loop_core::settings::load(settings).unwrap_or_default();
+    if loop_core::ext_mcp::always(&s)
+        .iter()
+        .any(|a| a["server"] == "Codex" && a["tool"] == "computer")
+    {
+        return Some("always");
+    }
+    if let Some(t) = loop_thread
+        && threads.lock().unwrap().contains(t)
+    {
+        return Some("thread");
+    }
+    None
 }
 
 /// A tool wants to write or run something: put a card in front of the user and wait for the answer
@@ -1012,5 +1066,21 @@ mod approval_tests {
         .unwrap();
         assert_eq!(r, json!({ "decision": "deny" }));
         assert!(approvals.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn computer_approvals_are_auto_answered_after_always_or_for_the_same_topic() {
+        let threads: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+        let path = settings_file("computer-always");
+        assert_eq!(auto_computer_decision(&path, &threads, Some("t1"), false), None);
+        loop_core::ext_mcp::add_always(&path, "Codex", "computer").unwrap();
+        assert_eq!(auto_computer_decision(&path, &threads, Some("t1"), false), Some("always"));
+        // Something read from a web page: ask again.
+        assert_eq!(auto_computer_decision(&path, &threads, Some("t1"), true), None);
+
+        let other = settings_file("computer-thread");
+        threads.lock().unwrap().insert("t2".into());
+        assert_eq!(auto_computer_decision(&other, &threads, Some("t2"), false), Some("thread"));
+        assert_eq!(auto_computer_decision(&other, &threads, Some("t3"), false), None);
     }
 }

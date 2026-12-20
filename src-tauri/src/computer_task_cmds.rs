@@ -25,12 +25,13 @@ pub fn create_and_start(agent: Arc<AgentSlot>, store: Arc<loop_core::Store>, set
     })?;
     let id = computer_task::create(&store, thread, goal, workdir.unwrap_or(""), if read_only { "read-only" } else { "workspace-write" }, network, Some(&route.model))?;
     let base = provider.base_url.clone(); let key = provider.api_key.clone(); let model = route.model.clone(); let ctx = route.context_window;
+    let web_research = st.web_research();
     let dir = if workdir.unwrap_or("").trim().is_empty() { settings_path.parent().unwrap_or_else(|| Path::new(".")).join("workspace").join(&id) } else { PathBuf::from(workdir.unwrap()) };
     std::fs::create_dir_all(&dir)?;
     bus.emit("computer-task", computer_task::get(&store, &id)?);
     let task_id = id.clone(); let task_goal = goal.to_owned(); let task_store = store.clone(); let task_bus = bus.clone();
     tauri::async_runtime::spawn(async move {
-        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"contextWindow":ctx,"readOnly":read_only,"network":network});
+        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"contextWindow":ctx,"readOnly":read_only,"network":network,"webResearch":web_research});
         if let Err(err) = agent.call("computer_task_start", params).await { let _ = computer_task::set_status(&task_store, &task_id, "failed", None, Some(&err.to_string())); if let Ok(t) = computer_task::get(&task_store, &task_id) { task_bus.emit("computer-task", t); } }
     });
     Ok(json!({"ok":true,"computerTaskId":id,"goal":goal,"status":"queued"}))

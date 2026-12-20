@@ -227,6 +227,7 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
         holders: Default::default(),
         approvals: Default::default(),
         computer_questions: Default::default(),
+        computer_threads: Default::default(),
         rtc: loop_rtc::RtcHost::new(crate::live::ice_config()),
         pending_errands: Default::default(),
         thread_files: Default::default(),
