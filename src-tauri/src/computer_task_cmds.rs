@@ -11,6 +11,12 @@ pub fn create_and_start(agent: Arc<AgentSlot>, store: Arc<loop_core::Store>, set
     let provider = st.providers.get(&route.provider).ok_or_else(|| anyhow::anyhow!("电脑任务服务商不存在"))?;
     anyhow::ensure!(route.protocol == "openai", "电脑任务需要支持 Responses API 的 OpenAI 兼容服务商");
     anyhow::ensure!(!provider.api_key.is_empty(), "电脑任务服务商还没有 API Key");
+    // Computer tasks must use the managed Codex runtime. Falling back to a bare
+    // `codex` lookup works in a developer shell but fails in the packaged app,
+    // where PATH usually does not contain the CLI and the browser task exits
+    // before it can do any work.
+    let executable = crate::codex_setup::current().path
+        .ok_or_else(|| anyhow::anyhow!("Codex 运行程序尚未安装，请先在设置中安装 Codex"))?;
     let id = computer_task::create(&store, thread, goal, workdir.unwrap_or(""), if read_only { "read-only" } else { "workspace-write" }, network, Some(&route.model))?;
     let base = provider.base_url.clone(); let key = provider.api_key.clone(); let model = route.model.clone(); let ctx = route.context_window;
     let dir = if workdir.unwrap_or("").trim().is_empty() { settings_path.parent().unwrap_or_else(|| Path::new(".")).join("workspace").join(&id) } else { PathBuf::from(workdir.unwrap()) };
@@ -18,7 +24,6 @@ pub fn create_and_start(agent: Arc<AgentSlot>, store: Arc<loop_core::Store>, set
     bus.emit("computer-task", computer_task::get(&store, &id)?);
     let task_id = id.clone(); let task_goal = goal.to_owned(); let task_store = store.clone(); let task_bus = bus.clone();
     tauri::async_runtime::spawn(async move {
-        let executable = crate::codex_setup::current().path.unwrap_or_else(|| "codex".into());
         let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"contextWindow":ctx,"readOnly":read_only,"network":network});
         if let Err(err) = agent.call("computer_task_start", params).await { let _ = computer_task::set_status(&task_store, &task_id, "failed", None, Some(&err.to_string())); if let Ok(t) = computer_task::get(&task_store, &task_id) { task_bus.emit("computer-task", t); } }
     });

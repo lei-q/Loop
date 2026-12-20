@@ -40,6 +40,9 @@ export class CodexAppServer {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private lines: ReturnType<typeof createInterface> | null = null;
+  // Keep a small diagnostic tail. Codex writes startup and turn failures to stderr,
+  // and dropping that stream turns every crash into the opaque "exited (1)" error.
+  private stderrTail = "";
 
   constructor(private readonly executable: string, private readonly env: Record<string, string> = {}, private readonly onRequest?: (request: AppServerRequest) => Promise<unknown>, private readonly onNotification?: (message: RpcMessage) => void, private readonly onClose?: (error: Error) => void) {}
 
@@ -54,10 +57,19 @@ export class CodexAppServer {
     this.child = child;
     // Codex writes diagnostics to stderr. Drain it so a long-running task cannot
     // block once the pipe's buffer fills. Protocol output remains stdout only.
-    child.stderr.resume();
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-8_000);
+    });
     this.lines = createInterface({ input: child.stdout });
     this.lines.on("line", (line) => this.receive(line));
-    child.once("exit", (code, signal) => { const error = new Error(`Codex app-server 已退出（${code ?? signal ?? "unknown"}）`); this.close(error); this.onClose?.(error); });
+    child.once("exit", (code, signal) => {
+      const status = code ?? signal ?? "unknown";
+      const detail = this.stderrTail.trim();
+      const error = new Error(`Codex app-server 已退出（${status}）${detail ? `：${detail}` : ""}`);
+      this.close(error);
+      this.onClose?.(error);
+    });
     child.once("error", (e) => { this.close(e); this.onClose?.(e); });
     const init = await this.request("initialize", {
       clientInfo: { name: "loop", title: "Loop", version: "0.1.46" },

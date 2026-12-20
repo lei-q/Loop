@@ -38,6 +38,15 @@ done
   return path;
 }
 
+function exitingServer(stderr: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "loop-codex-exit-"));
+  dirs.push(dir);
+  const path = join(dir, "codex");
+  writeFileSync(path, "#!/bin/sh\nprintf '%s\\n' '" + stderr + "' >&2\nexit 1\n");
+  chmodSync(path, 0o755);
+  return path;
+}
+
 describe("CodexAppServer", () => {
   test("initializes the app-server and reports its version", async () => {
     const server = new CodexAppServer(fakeServer());
@@ -55,6 +64,9 @@ describe("CodexAppServer", () => {
   });
   test("probe always closes the child process", async () => {
     await expect(probeCodex(fakeServer())).resolves.toMatchObject({ serverVersion: "test-server" });
+  });
+  test("includes stderr when app-server exits", async () => {
+    await expect(probeCodex(exitingServer("browser bootstrap failed"))).rejects.toThrow("browser bootstrap failed");
   });
   test("rejects a thread response without an id", async () => {
     const server = new CodexAppServer(protocolServer('{"jsonrpc":"2.0","id":2,"result":{"thread":{}}}'));

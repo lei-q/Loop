@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { callHost } from "../host";
 import { CodexAppServer, codexProviderConfig, type AppServerRequest } from "./app-server";
@@ -64,6 +65,7 @@ export async function runComputerTask(req: ComputerTaskRequest, emit: (e: Comput
   let answer = "";
   const done = new Promise<void>((resolve, reject) => { finish = (ok, message) => ok ? resolve() : reject(new Error(message ?? "Codex 回合失败")); });
   const isolatedHome = env.CODEX_HOME || join(homedir(), ".loop", "codex", "home");
+  mkdirSync(isolatedHome, { recursive: true });
   const server = new CodexAppServer(req.executable, { ...env, ...cfg.env, CODEX_HOME: isolatedHome }, onRequest, (message) => {
     if (message.method) {
       event(req.taskId, message.method, message.params, emit);
