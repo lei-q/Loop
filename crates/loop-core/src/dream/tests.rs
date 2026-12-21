@@ -231,6 +231,17 @@ fn one_tidy_up_can_be_undone() {
     );
 }
 
+#[test]
+fn accepting_a_stale_proposal_is_idempotent() {
+    let s = Store::memory().unwrap();
+    let id = mem(&s, Scope::User, "preference", "you", "回答简短");
+
+    // A second client can resolve the ask between rendering Today and the
+    // click. The retry from the stale card should succeed harmlessly.
+    accept_proposal(&s, &id).unwrap();
+    assert_eq!(memory::get(&s, &id).unwrap().unwrap().status, "active");
+}
+
 /// The model for a tidy-up: answers `dream` with fixed operations.
 struct Dreamer(Value);
 impl Agent for Dreamer {

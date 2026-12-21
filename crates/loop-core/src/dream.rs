@@ -453,7 +453,18 @@ pub fn proposal(store: &Store, memory_id: &str) -> Result<Option<(String, Value)
 
 /// The user said yes to a proposed change of something they said.
 pub fn accept_proposal(store: &Store, memory_id: &str) -> Result<()> {
-    let (ask, p) = proposal(store, memory_id)?.ok_or_else(|| anyhow!("没有等着确认的改动"))?;
+    let Some((ask, p)) = proposal(store, memory_id)? else {
+        // The Today view can briefly outlive the ask row after another client
+        // (or a refresh) has already resolved it. Treat an already-finalized
+        // memory as an idempotent confirmation instead of surfacing a stale
+        // card error. Pending memories still need their own confirmation path.
+        if memory::get(store, memory_id)?
+            .is_some_and(|m| matches!(m.status.as_str(), "active" | "archived" | "rejected"))
+        {
+            return Ok(());
+        }
+        return Err(anyhow!("没有等着确认的改动"));
+    };
     match p["op"].as_str() {
         Some("retire") => {
             memory::set_status(store, memory_id, "archived", "you", "你同意不再用", None)?;
