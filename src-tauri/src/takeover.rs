@@ -162,6 +162,13 @@ pub fn set(
             .store
             .resolve_human_asks(phone)
             .map_err(|e| format!("{e:#}"))?;
+        // Releasing a phone is the hand-off point for a run that was waiting on
+        // this phone.  Kick the scheduler immediately instead of waiting for
+        // the next periodic tick.
+        engine
+            .orch
+            .tick(loop_core::runlog::now_ms())
+            .map_err(|e| format!("{e:#}"))?;
     }
     announce(engine, phone);
     Ok(())

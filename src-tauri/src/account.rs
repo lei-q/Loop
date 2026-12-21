@@ -60,6 +60,9 @@ struct Saved {
     key_id: String,
     /// The Loop 官方 key the user had typed in before logging in; put back on logout.
     manual_key: String,
+    /// Optional credentials used to re-authenticate after the refresh token expires.
+    remember_credentials: bool,
+    password: String,
 }
 
 /// What the UI shows.
@@ -459,7 +462,7 @@ impl Account {
             )
             .await?;
         let username = r["username"].as_str().unwrap_or(&form.identifier);
-        self.login(username, &form.password, true).await
+        self.login(username, &form.password, true, false).await
     }
 
     pub async fn forgot_start(&self, identifier: &str) -> Result<Value> {
@@ -520,7 +523,7 @@ impl Account {
     ///
     /// The consumer login page now has a required「同意服务条款与隐私政策」checkbox
     /// (`oc_consent`); `accepted` is the user's own tick on Loop's form, passed on as is.
-    pub async fn login(&self, username: &str, password: &str, accepted: bool) -> Result<Login> {
+    pub async fn login(&self, username: &str, password: &str, accepted: bool, _remember: bool) -> Result<Login> {
         anyhow::ensure!(
             !username.trim().is_empty() && !password.is_empty(),
             "填上账号和密码"
@@ -597,6 +600,15 @@ impl Account {
             // Another kind of page (update password, verify email, OTP): let the window do it.
             (None, _) => Ok(Login::Window),
         }
+    }
+
+    pub fn remember_credentials(&self, username: &str, password: &str, remember: bool) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        saved.remember_credentials = remember;
+        saved.username = username.trim().to_string();
+        saved.password = if remember { password.to_string() } else { String::new() };
+        drop(saved);
+        self.save()
     }
 
     /// Exchange the code for tokens and load the account.
@@ -677,6 +689,21 @@ impl Account {
             if status == 400 || status == 401 {
                 // Session over (30 days idle / 180 days / logged out elsewhere): sign out here.
                 drop(g);
+                let credentials = {
+                    let s = self.saved.lock().unwrap();
+                    (s.remember_credentials, s.username.clone(), s.password.clone())
+                };
+                if credentials.0 && !credentials.1.is_empty() && !credentials.2.is_empty() {
+                    match std::pin::Pin::from(Box::new(self.login(&credentials.1, &credentials.2, true, true))).await {
+                        Ok(Login::Done) => {
+                            let access = self.access.lock().await;
+                            if let Some(a) = access.as_ref() {
+                                return Ok(a.token.clone());
+                            }
+                        }
+                        Ok(Login::Window) | Err(_) => {}
+                    }
+                }
                 self.forget();
                 bail!("登录已过期，请重新登录 Loop 账号");
             }
@@ -1212,7 +1239,7 @@ mod tests {
         let a = Account::new(dir.clone(), dir.join("settings.json"));
         println!("documents: {}", a.documents().await.unwrap());
         let e = a
-            .login("loop-probe-nonexistent-x9", "Wrong-pass-123", true)
+            .login("loop-probe-nonexistent-x9", "Wrong-pass-123", true, false)
             .await
             .err()
             .map(|e| e.to_string());

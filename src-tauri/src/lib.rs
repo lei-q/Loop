@@ -459,6 +459,7 @@ pub fn run() {
             account_cmds::loop_register_start,
             account_cmds::loop_register_complete,
             account_cmds::loop_login,
+            account_cmds::loop_remember_login_credentials,
             account_cmds::loop_login_window,
             account_cmds::loop_logout,
             account_cmds::loop_forgot_start,

@@ -84,13 +84,27 @@ pub async fn loop_login(
     username: String,
     password: String,
     accepted: bool,
+    remember: bool,
 ) -> R<Value> {
     let r = state
         .account
-        .login(&username, &password, accepted)
+        .login(&username, &password, accepted, remember)
         .await
         .map_err(e)?;
+    if matches!(r, Login::Done | Login::Window) {
+        state.account.remember_credentials(&username, &password, remember).map_err(e)?;
+    }
     finish_login(&app, &state.account, r, &username)
+}
+
+#[tauri::command]
+pub fn loop_remember_login_credentials(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+    remember: bool,
+) -> R<()> {
+    state.account.remember_credentials(&username, &password, remember).map_err(e)
 }
 
 fn finish_login(app: &AppHandle, account: &Arc<Account>, r: Login, hint: &str) -> R<Value> {

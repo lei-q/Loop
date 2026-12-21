@@ -80,6 +80,8 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
   // The login page asks for the same tick every time; remember the user's own earlier one.
   const [loginAgree, setLoginAgree] = useState(() => localStorage.getItem("loop-login-consent") === "1");
   const tickLogin = (v: boolean) => { setLoginAgree(v); localStorage.setItem("loop-login-consent", v ? "1" : "0"); };
+  const [rememberLogin, setRememberLogin] = useState(() => localStorage.getItem("loop-login-remember") !== "0");
+  const tickRememberLogin = (v: boolean) => { setRememberLogin(v); localStorage.setItem("loop-login-remember", v ? "1" : "0"); };
   const [marketing, setMarketing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -89,7 +91,7 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
   const a = useAccount();
   useEffect(() => { if (tab === "register" && !docs) loop.accountDocuments().then(setDocs).catch(() => {}); }, [tab]);
   // Logged in (here or in the login window): done.
-  useEffect(() => { if (a?.loggedIn) { ctx.toast(`已登录 Loop 账号 ${a.displayName || a.username}`); onClose(); } }, [a?.loggedIn]);
+  useEffect(() => { if (a?.loggedIn) { if (waitWindow && id && pw) void loop.rememberLoginCredentials(id, pw, rememberLogin); ctx.toast(`已登录 Loop 账号 ${a.displayName || a.username}`); onClose(); } }, [a?.loggedIn]);
   useEffect(() => {
     const un = listen<string>("loop://account-error", (e) => { setErr(e.payload); setWaitWindow(false); });
     return () => { un.then((f) => f()).catch(() => {}); };
@@ -118,13 +120,14 @@ export function AccountSheet({ ctx, initial = "login", onClose }: { ctx: Ctx; in
       <div className="form">
         <label>手机号或邮箱<input autoFocus value={id} onChange={(e) => setId(e.target.value)} placeholder="13800138000 或 name@example.com" autoComplete="username" /></label>
         <label>密码<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password"
-          onKeyDown={(e) => { if (e.key === "Enter" && id && pw && loginAgree) run(async () => loggedIn(await loop.login(id, pw, loginAgree))); }} /></label>
+          onKeyDown={(e) => { if (e.key === "Enter" && id && pw && loginAgree) run(async () => loggedIn(await loop.login(id, pw, loginAgree, rememberLogin))); }} /></label>
         <div className="acct-agree"><label><input type="checkbox" checked={loginAgree} onChange={(e) => tickLogin(e.target.checked)} /><AgreeText /></label></div>
+        <label className="acct-agree"><input type="checkbox" checked={rememberLogin} onChange={(e) => tickRememberLogin(e.target.checked)} />记住账号密码，登录过期后自动登录</label>
         <div className="acct-links"><a onClick={() => go("forgot")}>忘记密码</a><span className="sp" />还没有账号？<a onClick={() => go("register")}>注册一个</a></div>
       </div>
     );
     foot = <><span className="nt">账号由 Loop 账号中心提供，和 Callfans 旗下其他产品通用</span><span className="sp" /><button className="btn gh" onClick={onClose}>取消</button>
-      <button className="btn pri" disabled={busy || !id.trim() || !pw || !loginAgree} title={!loginAgree ? "先勾选同意《服务条款》和《隐私政策》" : undefined} onClick={() => run(async () => loggedIn(await loop.login(id, pw, loginAgree)))}>{busy ? "登录中…" : "登录"}</button></>;
+      <button className="btn pri" disabled={busy || !id.trim() || !pw || !loginAgree} title={!loginAgree ? "先勾选同意《服务条款》和《隐私政策》" : undefined} onClick={() => run(async () => loggedIn(await loop.login(id, pw, loginAgree, rememberLogin)))}>{busy ? "登录中…" : "登录"}</button></>;
   } else {
     const forgot = tab === "forgot";
     body = (

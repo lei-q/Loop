@@ -950,6 +950,7 @@ mod tests {
             "loop_plugin_install_commit",
             "loop_set_cloud_keys",
             "loop_login",
+            "loop_remember_login_credentials",
             "loop_logout",
             // A phone must never pair, approve or remove phones.
             "loop_mobile_status",

@@ -520,7 +520,8 @@ export const loop = {
   registerStart: (identifier: string, accepted: boolean) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier, accepted }),
   registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean, accepted: boolean) =>
     invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing, accepted }),
-  login: (username: string, password: string, accepted: boolean) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password, accepted }),
+  login: (username: string, password: string, accepted: boolean, remember: boolean) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password, accepted, remember }),
+  rememberLoginCredentials: (username: string, password: string, remember: boolean) => invoke("loop_remember_login_credentials", { username, password, remember }),
   loginWindow: (hint?: string) => invoke("loop_login_window", { hint }),
   logout: () => invoke("loop_logout"),
   forgotStart: (identifier: string) => invoke<{ challengeId: string; resendAfterSeconds: number }>("loop_forgot_start", { identifier }),
