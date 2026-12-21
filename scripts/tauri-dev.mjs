@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 function stopPreviousDevInstance() {
@@ -33,8 +34,8 @@ function stopPreviousDevInstance() {
 const args = process.argv.slice(2);
 if (args[0] === 'dev') stopPreviousDevInstance();
 
-const cli = realpathSync.native(resolve('node_modules/.bin/tauri.cmd'));
-const child = spawn(cli, args, { stdio: 'inherit', windowsHide: false, shell: true });
+const cli = createRequire(import.meta.url).resolve('@tauri-apps/cli/tauri.js');
+const child = spawn(process.execPath, [cli, ...args], { stdio: 'inherit' });
 child.once('exit', (code, signal) => {
   process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 1);
 });

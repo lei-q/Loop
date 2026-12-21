@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 const dev = () => import('./dev.mjs');
+
+test('Tauri launcher forwards build arguments to the installed CLI', () => {
+  const help = execFileSync(process.execPath, ['scripts/tauri-dev.mjs', 'build', '--help'], {
+    cwd: new URL('../', import.meta.url),
+    encoding: 'utf8',
+  });
+  assert.match(help, /--bundles/);
+});
 
 test('pnpm dev uses the compatibility launcher', () => {
   assert.equal(pkg.scripts.dev, 'node scripts/dev.mjs');
