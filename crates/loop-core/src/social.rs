@@ -231,7 +231,16 @@ fn prepare(
             "INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,'loop',?3,?4,?5)",
             params![message, thread, label, action.to_string(), now],
         )?;
-        tx.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![task,thread,message,phone,goal,app.package,action["allow"].to_string(),now])?;
+        let script = crate::sma::Script::publisher(&app.package, crate::sma::media_kind(&post.files));
+        let brief = if let Some(script) = script {
+            let endpoint: String = tx.query_row("SELECT endpoint FROM phone WHERE id=?1", [&phone], |r| r.get(0))?;
+            let serial = endpoint.split_once(':').map_or(endpoint.as_str(), |(_, value)| value);
+            let params = crate::sma::publication(script, post.title.trim(), post.body.trim(), post.files.len(), &format!("LoopPost-{task}"));
+            Some(json!({"job":{"script":script,"account":id,"phone":phone,"_thread":thread,
+                "params":params,"allow":["发布"]},"serial":serial,"handle":handle,"broadcast":true}).to_string())
+        } else { None };
+        let mode = if brief.is_some() { "sma" } else { "do" };
+        tx.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,mode,brief) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![task,thread,message,phone,goal,app.package,action["allow"].to_string(),now,mode,brief])?;
         let receipt = Receipt {
             account_id: id.clone(),
             thread_id: thread,
@@ -312,7 +321,14 @@ mod tests {
             .unwrap();
         let jobs = prepare(&s, &post).unwrap();
         assert_eq!(jobs.len(), 2);
+        let xhs = crate::phone_task::get(&s, &jobs[0].task_id).unwrap();
+        assert_eq!(xhs.mode, "sma");
+        let spec: serde_json::Value = serde_json::from_str(xhs.brief.as_deref().unwrap()).unwrap();
+        assert_eq!(spec["job"]["script"], "xhs/base/xhs_text_publisher");
+        assert_eq!(spec["job"]["params"]["body"], post.body);
+        assert!(spec["job"]["params"].get("folder_name").is_none());
         let task = crate::phone_task::get(&s, &jobs[1].task_id).unwrap();
+        assert_eq!(task.mode, "do");
         assert_eq!(task.app.as_deref(), Some("com.ss.android.ugc.aweme"));
         assert_eq!(task.allow, ["发布"]);
         assert!(task.goal.contains("我的周末"));

@@ -1,3 +1,4 @@
+mod business;
 pub(crate) mod catalog;
 pub(crate) mod routes;
 mod runner;
@@ -23,7 +24,9 @@ use tokio_util::sync::CancellationToken;
 fn account(store: &Store, r: &Request) -> Result<AccountView> {
     let accounts = loop_core::view::accounts(store)?;
     let mut matched = accounts.into_iter().filter(|a| {
-        a.platform == r.script.platform()
+        (a.platform == r.script.platform()
+            || (r.script.spec().kind == "send"
+                && loop_core::social::platform(&a.platform).is_ok_and(|p| p.package == r.app())))
             && (a.id == r.account
                 || a.handle.trim_start_matches('@') == r.account.trim_start_matches('@'))
     });
@@ -31,33 +34,62 @@ fn account(store: &Store, r: &Request) -> Result<AccountView> {
         .next()
         .context("未找到该平台的绑定账号，请从 list_accounts 选择账号 ID")?;
     ensure!(matched.next().is_none(), "有多个同名账号，请指定账号 ID");
-    ensure!(a.status != "paused", "账号已暂停，不能执行 SMA");
+    ensure!(
+        !matches!(a.status.as_str(), "paused" | "bad" | "need"),
+        "请检查账号状态和登录"
+    );
+    let mut buttons = r.allow.clone();
+    if r.allow.iter().any(|w| w == "修改资料" || w == "修改权限") {
+        buttons.extend(["保存".into(), "确认".into()]);
+    }
+    if r.script.is_publish() {
+        buttons.extend([
+            "发笔记".into(),
+            "发表".into(),
+            "发布笔记".into(),
+            "提交".into(),
+        ]);
+    }
+    if r.allow.iter().any(|w| w == "评论") {
+        buttons.extend(["发送".into(), "发表".into()]);
+    }
+    if r.allow.iter().any(|w| w == "点赞") {
+        buttons.push("赞".into());
+    }
+    for button in buttons {
+        if let Some((_, reason)) =
+            loop_core::charter::refuses_button(store, &button, Some(r.app()))?
+        {
+            anyhow::bail!("SMA 已被公约阻止：{reason}");
+        }
+    }
+    if !r.allow.is_empty() {
+        let params = serde_json::to_value(&r.params)?;
+        for word in loop_core::charter::words_for(store, &a.id)? {
+            ensure!(
+                !params
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter_map(Value::as_str)
+                    .any(|v| v.contains(&word)),
+                "内容包含账号公约禁用的词"
+            );
+        }
+    }
     if let Some(phone) = &r.phone {
         ensure!(
             loop_core::assistant::resolve_phone(store, phone)?.id == a.phone_id,
             "手机与账号绑定不一致"
         );
     }
-    if r.script == catalog::Script::Comment {
-        for button in ["点赞", "赞", "评论", "发送", "发表"] {
-            if let Some((_, reason)) =
-                loop_core::charter::refuses_button(store, button, Some(r.script.app()))?
-            {
-                anyhow::bail!("SMA 已被公约阻止：{reason}");
-            }
-        }
-        let text = r.params.comment_list.as_deref().unwrap_or_default();
-        for word in loop_core::charter::words_for(store, &a.id)? {
-            ensure!(!text.contains(&word), "评论包含账号公约禁用的词");
-        }
-    }
     Ok(a)
 }
 
 /// 这里只提议。回复落库并且用户确认后，才可申请手机使用权。
 pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
-    let mut r: Request = serde_json::from_value(args.clone()).context("SMA 参数不匹配")?;
-    r.validate()?;
+    let (mut r, files) = business::proposal(host, args)?;
+    let hashes = business::fingerprints(&files)?;
     let a = account(&host.store, &r)?;
     let p = loop_core::assistant::resolve_phone(&host.store, &a.phone_id)?;
     ensure!(
@@ -74,12 +106,23 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
     r.account = a.id;
     r.phone = Some(p.id.clone());
     let goal = format!("SMA · {} · {}", r.script.title(), a.handle);
-    let details = format!(
+    let mut details = format!(
         "手机：{}，请确认当前登录账号是 {}。\n{}\n本次允许 Appium 在缺失时安装手机辅助组件。",
         p.name,
         a.handle,
         r.details()
     );
+    if !files.is_empty() {
+        details.push_str("\n按顺序发布附件：");
+        for path in &files {
+            details.push_str(&format!(
+                "\n{}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+    } else if r.script.id() == "xhs/base/xhs_text_publisher" {
+        details.push_str("\n使用小红书「写文字」生成文字卡片，正文也会显示在卡片上。");
+    }
     let mut pending = host.pending.lock().unwrap();
     let mine = pending.entry(r.thread.clone()).or_default();
     ensure!(
@@ -92,10 +135,10 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
         &host.store,
         &r.thread,
         &p.id,
-        r.script.app(),
+        r.app(),
         &goal,
         &details,
-        &json!({"job":r,"serial":p.serial,"handle":a.handle}),
+        &json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes}),
     )?;
     mine.push(id.clone());
     Ok(
@@ -105,35 +148,57 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
 
 fn binding(store: &Store, task: &PhoneTask, serial: &str) -> Result<Request> {
     let spec: Value = serde_json::from_str(task.brief.as_deref().context("缺少 SMA 参数")?)?;
-    let request: Request = serde_json::from_value(spec["job"].clone())?;
+    let mut request: Request = serde_json::from_value(spec["job"].clone())?;
     request.validate()?;
     let a = account(store, &request)?;
     ensure!(
         a.id == request.account
             && a.phone_id == task.phone_id
             && request.thread == task.thread_id
-            && task.app.as_deref() == Some(request.script.app())
+            && task.app.as_deref() == Some(request.app())
             && spec["serial"] == serial
             && spec["handle"] == a.handle,
         "手机或账号绑定已变更，请重新登记 SMA 任务"
     );
+    request.expected_handle = a.handle;
     Ok(request)
 }
 
 pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Result<()> {
     let store = &engine.store;
     let job = binding(store, task, serial)?;
-    let source = job.script.source(&sma_setup::root().join("script"))?;
-    let rt = sma_setup::runtime()?;
     let held = engine.orch.takeover(&task.phone_id);
     ensure!(!held.is_held(), "用户正在接管这部手机");
-    let mut session = TaskSession::begin(
-        store,
-        &task.id,
-        job.script.app(),
-        0.,
-        crate::engine::BUDGET_TZ_MIN,
-    )?;
+    let rt = sma_setup::runtime()?;
+    let source = job.script.source(&sma_setup::root().join("script"))?;
+    if task.origin == "chat" && job.script.is_publish() && job.script.spec().media != "text" {
+        let spec: Value = serde_json::from_str(task.brief.as_deref().context("缺少发布信息")?)?;
+        let files: Vec<std::path::PathBuf> = serde_json::from_value(spec["files"].clone())?;
+        let folder = job.params.business["folder_name"]
+            .as_str()
+            .context("缺少相册")?;
+        ensure!(
+            files.len()
+                == job.params.business["images_nums"]
+                    .as_u64()
+                    .unwrap_or_default() as usize
+                && spec["hashes"] == json!(business::fingerprints(&files)?),
+            "附件已变化，请重新确认"
+        );
+        let device = loop_device::device::Device::new(serial.to_owned(), engine.mirrors.clone());
+        device
+            .push_media(&format!("/sdcard/Pictures/{folder}"), &files)
+            .await?;
+        ensure!(
+            spec["hashes"] == json!(business::fingerprints(&files)?),
+            "上传期间附件有变化，请重新确认"
+        );
+        binding(store, task, serial)?;
+    }
+
+    ensure!(!held.is_held(), "用户正在接管这部手机");
+    let mut session =
+        TaskSession::begin(store, &task.id, job.app(), 0., crate::engine::BUDGET_TZ_MIN)?;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let control = session.control(tx);
     let stop = CancellationToken::new();
@@ -155,7 +220,7 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
             serial,
             &source,
             stop.clone(),
-            true,
+            task.origin == "chat",
             Some(engine.agent.clone()),
             progress,
         );
@@ -170,7 +235,8 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
     let outcome = match result {
         Err(e) if e.is::<runner::CleanupFailed>() => Err(e),
         _ if stop.is_cancelled() => Ok(json!({"outcome":"aborted"})),
-        Ok(summary) => Ok(json!({"outcome":"success","acceptedClaims":[summary]})),
+        Ok(output) => business::save_snapshot(store, &output)
+            .map(|_| json!({"outcome":"success","acceptedClaims":[output.summary]})),
         Err(e) => Err(e),
     };
     session.finish(outcome)

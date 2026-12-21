@@ -2,7 +2,9 @@ use super::catalog::Script;
 pub(crate) use loop_core::sma::ScriptSpec;
 
 pub(crate) fn all() -> Vec<ScriptSpec> {
-    loop_core::sma::all_specs().to_vec()
+    loop_core::sma::scripts()
+        .map(|s| s.spec().clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -11,7 +13,7 @@ mod tests {
     #[test]
     fn all_catalog_scripts_have_specs() {
         let specs = all();
-        assert_eq!(specs.len(), super::super::catalog::SCRIPTS.len());
+        assert_eq!(specs.len(), loop_core::sma::scripts().count());
         assert!(
             specs
                 .iter()

@@ -5,14 +5,9 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub use loop_core::sma::Script;
-pub const SCRIPTS: [Script; 6] = [
-    Script::Comment,
-    Script::Browse,
-    Script::DouyinBrowse,
-    Script::KuaishouBrowse,
-    Script::BilibiliBrowse,
-    Script::WeiboBrowse,
-];
+pub fn scripts() -> impl Iterator<Item = Script> {
+    loop_core::sma::scripts().filter(|s| s.source_id() == s.id())
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -35,10 +30,10 @@ pub(crate) fn read_manifest(dir: &Path) -> Result<Option<BundleManifest>> {
         "SMA bundle 缺少版本"
     );
     ensure!(
-        manifest.scripts.len() == SCRIPTS.len(),
+        manifest.scripts.len() == scripts().count(),
         "SMA bundle 脚本清单不完整"
     );
-    for script in SCRIPTS {
+    for script in scripts() {
         let id = script.id();
         let hash = manifest.scripts.get(id).context("SMA bundle 缺少脚本")?;
         ensure!(
@@ -61,27 +56,14 @@ pub(crate) trait ScriptFile {
 }
 impl ScriptFile for Script {
     fn source(self, dir: &Path) -> Result<String> {
-        let expected = match self {
-            Self::Comment => "c2ec2ae1bba23d545b182d5becedf98a408f36e05235fdc71f919bd6a712a1de",
-            Self::Browse => "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
-            Self::DouyinBrowse => {
-                "644960aad5c122381eb76595a56b9d666c78d74729d60fd0fb28f8791882bc2a"
-            }
-            Self::KuaishouBrowse => {
-                "21e08d9ca65721f09782b387b63ce7251fa4d3d8b9b61663ed4d271193a92545"
-            }
-            Self::BilibiliBrowse => {
-                "bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5"
-            }
-            Self::WeiboBrowse => "dad2454eef8afc9ac07e9c050f55b954dce9b05c443e20baa31dda845f456ece",
-        };
-        let path = dir.join(format!("{}.py", self.id()));
+        let expected = &self.spec().sha256;
+        let path = dir.join(format!("{}.py", self.source_id()));
         let err = "SMA 内置脚本缺失或校验失败";
         let meta = path.metadata().context(err)?;
         ensure!(meta.is_file() && meta.len() < 128 * 1024, "{err}");
         let data = std::fs::read(path).context(err)?;
         ensure!(
-            format!("{:x}", Sha256::digest(&data)) == expected,
+            format!("{:x}", Sha256::digest(&data)) == *expected,
             "脚本版本不匹配，{err}"
         );
         Ok(String::from_utf8(data)?)
@@ -99,10 +81,13 @@ pub struct Request {
     pub thread: String,
     #[serde(default)]
     pub allow: Vec<String>,
+    #[serde(skip)]
+    pub expected_handle: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Params {
+    #[serde(flatten)]
+    pub business: serde_json::Map<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_url_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,12 +119,34 @@ pub fn safe_serial(serial: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 impl Request {
+    pub fn app(&self) -> &str {
+        if self.script.spec().kind == "send" {
+            return self
+                .params
+                .business
+                .get("package")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+        }
+        self.script.app()
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.thread.trim().is_empty() && !self.account.trim().is_empty(),
             "需要明确的话题和已绑定账号"
         );
         let p = &self.params;
+        let spec = self.script.spec();
+        ensure!(
+            self.allow.len() == spec.gates.len()
+                && spec.gates.iter().all(|gate| self.allow.contains(gate)),
+            "请明确授权：{}",
+            spec.gates.join("、")
+        );
+        if !spec.browse && self.script != Script::Comment {
+            return super::business::validate(self);
+        }
+        ensure!(p.business.is_empty(), "不支持额外参数");
         match self.script {
             Script::Comment => {
                 ensure!(
@@ -162,11 +169,7 @@ impl Request {
                     "请提供一条不超过 200 字的单行评论原文"
                 );
             }
-            Script::Browse
-            | Script::DouyinBrowse
-            | Script::KuaishouBrowse
-            | Script::BilibiliBrowse
-            | Script::WeiboBrowse => {
+            _ => {
                 ensure!(
                     self.allow.is_empty()
                         && p.target_url_list.is_none()
@@ -182,17 +185,22 @@ impl Request {
         Ok(())
     }
     pub fn details(&self) -> String {
+        if !self.script.is_browse() && self.script != Script::Comment {
+            let params = serde_json::to_value(&self.params).unwrap_or_default();
+            return format!(
+                "{}\n授权动作：{}\n参数：{}",
+                self.script.title(),
+                self.allow.join("、"),
+                params
+            );
+        }
         match self.script {
             Script::Comment => format!(
                 "先点赞，再发送一条评论。\n作品：{}\n评论：{}",
                 self.params.target_url_list.as_deref().unwrap_or_default(),
                 self.params.comment_list.as_deref().unwrap_or_default()
             ),
-            Script::Browse
-            | Script::DouyinBrowse
-            | Script::KuaishouBrowse
-            | Script::BilibiliBrowse
-            | Script::WeiboBrowse => format!(
+            _ => format!(
                 "浏览推荐页 {} 秒，不搜索、不点赞、不收藏、不关注。",
                 self.params.run_seconds.unwrap_or_default()
             ),
@@ -322,7 +330,12 @@ mod tests {
             "variables",
         ] {
             a["params"][k] = json!(1);
-            assert!(serde_json::from_value::<Request>(a.clone()).is_err());
+            assert!(
+                serde_json::from_value::<Request>(a.clone())
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
             a["params"].as_object_mut().unwrap().remove(k);
         }
         a["script"] = json!("../../other.py");

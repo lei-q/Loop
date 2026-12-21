@@ -73,7 +73,7 @@ impl ModelGateway {
         let stop = CancellationToken::new();
         let own_stop = stop.clone();
         let parent_stop = cancel.clone();
-        let app = job.script.app().to_owned();
+        let app = job.app().to_owned();
         let account = job.account.clone();
         let run_id = format!("sma-heal-{}", job.thread);
         let auth = token.clone();
@@ -155,6 +155,26 @@ async fn serve_model_request(
     }
     let body: Value = serde_json::from_slice(&buf[header_end..header_end + length])
         .context("模型网关 JSON 无效")?;
+    if body["model"] == "loop-sma-text" {
+        let messages = body["messages"].as_array().context("缺少文本消息")?;
+        ensure!(messages.iter().all(|m| m["content"].is_string()), "仅接受文本");
+        let mut prompt = serde_json::to_string(messages)?;
+        let function = body["tools"].get(0).map(|tool| &tool["function"]);
+        if let Some(schema) = function.map(|f| &f["parameters"]).or_else(|| body.pointer("/response_format/json_schema/schema")) {
+            prompt.push_str(&format!("\n只输出符合以下 schema 的 JSON：{schema}"));
+        }
+        ensure!(prompt.len() <= 128 * 1024, "SMA 文本请求过长");
+        let answer = agent.sma_text(account, run_id, prompt).await?;
+        let choice = if let Some(f) = function {
+            let _: Value = serde_json::from_str(&answer)?;
+            json!({"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+                "tool_calls":[{"id":"sma_result","type":"function","function":{"name":f["name"],"arguments":answer}}]}})
+        } else {
+            json!({"index":0,"finish_reason":"stop","message":{"role":"assistant","content":answer}})
+        };
+        return send_completion(stream, json!({"id":"sma-text","object":"chat.completion","model":"loop-sma-text",
+            "created":loop_core::runlog::now_ms()/1000,"choices":[choice]})).await;
+    }
     let mut text = String::new();
     let mut screenshot = None;
     for message in body["messages"].as_array().into_iter().flatten().rev() {
@@ -198,6 +218,10 @@ async fn serve_model_request(
         Err(error) => gateway_healing_error(&error),
     };
     let response = json!({"id":"sma-healing","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":serde_json::to_string(&content)?},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0}});
+    send_completion(stream, response).await
+}
+
+async fn send_completion(stream: &mut tokio::net::TcpStream, response: Value) -> Result<()> {
     let bytes = serde_json::to_vec(&response)?;
     stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).as_bytes()).await?;
     stream.write_all(&bytes).await?;
@@ -329,6 +353,9 @@ fn result(job: &Request, dir: &Path) -> Result<String> {
     );
     let data: Value = serde_json::from_slice(&fs::read(path)?).context(unconfirmed)?;
     let records = data["records"].as_array().context(unconfirmed)?;
+    if !job.script.is_browse() && job.script != Script::Comment {
+        return super::business::verify(job, records, unconfirmed);
+    }
     ensure!(records.len() == 1, "{unconfirmed}");
     let has = |key: &str| {
         data["fields"]
@@ -347,11 +374,7 @@ fn result(job: &Request, dir: &Path) -> Result<String> {
             );
             Ok("SMA 记录了 1 条评论发送操作；平台是否展示、点赞是否生效尚未核实。".into())
         }
-        Script::Browse
-        | Script::DouyinBrowse
-        | Script::KuaishouBrowse
-        | Script::BilibiliBrowse
-        | Script::WeiboBrowse => {
+        _ => {
             let rounds = r["rounds"].as_u64().context(unconfirmed)?;
             ensure!(has("rounds") && rounds > 0, "{unconfirmed}");
             let swipes = r["swipes"].as_u64().context(unconfirmed)?;
@@ -370,12 +393,12 @@ fn result(job: &Request, dir: &Path) -> Result<String> {
     }
 }
 
-fn target_package(script: Script, _serial: &str) -> &'static str {
+fn target_package<'a>(job: &'a Request, _serial: &str) -> &'a str {
     #[cfg(test)]
     if _serial == "emulator-5584" && std::env::var_os("SMA_TEST_ENV").is_some() {
         return "com.android.settings";
     }
-    script.app()
+    job.app()
 }
 
 async fn python(
@@ -405,7 +428,7 @@ async fn python(
             .any(|l| l.trim().strip_prefix("package:") == Some(p))
     };
     ensure!(
-        installed(target_package(job.script, serial)),
+        installed(target_package(job, serial)),
         "目标应用未安装或已停用"
     );
     let reuse = installed("io.appium.uiautomator2.server")
@@ -414,7 +437,7 @@ async fn python(
         allow_install || reuse,
         "手机缺少 UiAutomator2 辅助组件，请先通过对话确认一次 SMA 任务完成安装"
     );
-    let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account});
+    let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account,"spec":job.script.spec(),"expectedHandle":job.expected_handle});
     let config = dir.join("local.json");
     let gateway_url = gateway.map(|g| g.url.as_str()).unwrap_or("");
     let gateway_token = gateway.map(|g| g.token.as_str()).unwrap_or("");
@@ -422,7 +445,8 @@ async fn python(
         &config,
         serde_json::to_vec(&json!({
             "RUNTIME_MODE":"local", "NOTIFY_ENABLED":false, "LIVE_BOARD_ALL":false, "PROXY_ENABLED":false,
-            "LLM_TEXT_MODEL_NAME":"", "LLM_TEXT_BASE_URL":"", "LLM_TEXT_API_KEY":"",
+            "LLM_TEXT_MODEL_NAME":if gateway.is_some() { "loop-sma-text" } else { "" },
+            "LLM_TEXT_BASE_URL":gateway_url,"LLM_TEXT_API_KEY":gateway_token,
             "LLM_VISION_MODEL_NAME":if gateway.is_some() { "loop-sma-triage" } else { "" },
             "LLM_VISION_BASE_URL":gateway_url, "LLM_VISION_API_KEY":gateway_token,
             "LLM_TYPESAFE_MODEL_NAME":"", "LLM_TYPESAFE_BASE_URL":"", "LLM_TYPESAFE_API_KEY":"",
@@ -503,7 +527,9 @@ async fn python(
             }
         }
     };
-    let limit = Duration::from_secs(240 + u64::from(job.params.run_seconds.unwrap_or_default()));
+    let overhead = if job.script.is_browse() {240} else {900};
+    let duration = job.params.run_seconds.map(u64::from).or_else(|| job.params.business.get("duration").and_then(Value::as_u64)).unwrap_or_default();
+    let limit = Duration::from_secs(overhead + duration);
     let outcome = tokio::select! {
         biased;
         _=cancel.cancelled()=>Err(anyhow::anyhow!("已停止")),
@@ -534,7 +560,12 @@ pub async fn execute(
         None,
         progress,
     )
-    .await
+    .await.map(|out| out.summary)
+}
+
+pub struct Execution {
+    pub summary: String,
+    pub snapshot: Option<loop_core::stats::Snapshot>,
 }
 
 pub async fn execute_with_agent(
@@ -546,7 +577,7 @@ pub async fn execute_with_agent(
     allow_install: bool,
     agent: Option<Arc<AgentSlot>>,
     mut progress: impl FnMut(&str),
-) -> Result<String> {
+) -> Result<Execution> {
     job.validate()?;
     ensure!(safe_serial(serial), "设备地址格式不支持");
     let work = Work::new()?;
@@ -603,7 +634,12 @@ pub async fn execute_with_agent(
         });
         return Err(CleanupFailed.into());
     }
-    outcome
+    let summary = outcome?;
+    let snapshot = if job.script == Script::Metrics {
+        let data: Value = serde_json::from_slice(&fs::read(work.0.join("result.json"))?)?;
+        Some(super::business::snapshot(job, &data)?)
+    } else {None};
+    Ok(Execution {summary, snapshot})
 }
 
 #[cfg(test)]
@@ -624,6 +660,40 @@ mod tests {
         assert!(scripts.iter().all(|script| script.is_browse()
             && !script.app().is_empty()
             && !script.platform().is_empty()));
+    }
+
+    #[test]
+    fn publish_requires_exact_receipt_and_permission() {
+        let work = Work::new().unwrap();
+        for script in loop_core::sma::scripts().filter(|s| s.is_publish()) {
+            let spec = script.spec();
+            let params = loop_core::sma::publication(script, "标题", "正文", 1, "LoopPost-err_1");
+            let mut job: Request = serde_json::from_value(json!({
+                "script":script,"account":"a","_thread":"t","params":params,"allow":["发布"]
+            })).unwrap();
+            job.validate().unwrap();
+            let kind = match spec.media.as_str() {
+                "video" => "视频", "image" => "图文", "text" if spec.platform == "xhs" => "文字", _ => "文章"
+            };
+            let mut row = json!({"action":"publish","result":"发布成功","content_type":kind});
+            match spec.platform.as_str() {
+                "xhs"|"douyin"|"tiktok" => {row["title"]=json!("标题");row["content"]=json!("正文");}
+                "app:com.kuaishou.nebula" if spec.media == "image" => {row["title"]=json!("标题");row["content"]=json!("正文");}
+                "bilibili" => {row["title"]=json!("标题");row["description"]=json!("正文");}
+                "threads" => row=json!({"published":true,"content":"标题\n正文"}),
+                _ => row["content"]=json!("标题\n正文"),
+            }
+            let write = |rows:Value| fs::write(work.0.join("result.json"), json!({"records":rows}).to_string()).unwrap();
+            write(json!([row]));
+            assert!(result(&job,&work.0).is_ok(), "{}",script.id());
+            job.params.business.insert("body".into(),json!("被改写"));
+            assert!(result(&job,&work.0).is_err());
+            job.params.business.insert("body".into(),json!("正文"));
+            write(json!([row,row]));
+            assert!(result(&job,&work.0).is_err());
+            job.allow.clear();
+            assert!(job.validate().is_err());
+        }
     }
 
     #[test]

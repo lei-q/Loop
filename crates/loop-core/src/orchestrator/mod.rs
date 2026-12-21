@@ -613,7 +613,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             let matched = me.sma_match(&run);
             let is_sma = matched.is_some();
             let result = match matched {
-                Some(seconds) => me.execute_sma(&phone, &run, seconds, yield_flag).await,
+                Some(job) => me.execute_sma(&phone, &run, job, yield_flag).await,
                 None => me.execute(&phone, &run, yield_flag).await,
             };
             if let Err(e) = &result {

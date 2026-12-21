@@ -215,7 +215,18 @@ pub async fn evaluate(state: &AppState, post: &Post) -> Result<(Report, Vec<Targ
         if !t.blocked.is_empty() {
             row.blocked.push(t.blocked.clone());
         }
-        if !configured {
+        if let Some(script) = loop_core::sma::Script::publisher(&app.package, loop_core::sma::media_kind(&post.files)) {
+            let hint = crate::sma::routes::hint(script);
+            if hint["ready"] != true {
+                row.blocked.push(format!("请先在环境设置中准备 SMA「{}」", script.title()));
+            }
+            if script.spec().needs.iter().any(|k| k == "title") && post.title.trim().is_empty() {
+                row.blocked.push("该发布流程需要标题".into());
+            }
+            if script.spec().platform == "xhs" && script.spec().media == "text" {
+                row.review.push("SMA 将使用小红书「写文字」生成文字卡片，正文也会显示在卡片上".into());
+            }
+        } else if !configured {
             row.blocked.push("请在设置中配置手机操作模型".into());
         }
         if media.is_none() && matches!(t.platform.as_str(), "instagram" | "channels" | "pinterest")

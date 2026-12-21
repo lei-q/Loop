@@ -1,6 +1,6 @@
 # SMA 流程集成方案（sma_autoui）
 
-> 状态：P0 读屏交接已验证；P1a 环境引导、P1b 手动执行器已实现（2026-12-18）。小红书 60 秒纯浏览已在指定 Android 15 设备通过 Runner 验收。P2 已为首批两个脚本接入强制路由，小红书自然指令和定时分流均有真机证据（定时收尾读屏修复后单独复核，见 7.2）；未验证原生窗口点击、抖音发送及全新机器安装。见第 4、5、7、12 节。
+> 当前集成以 [共享注册表](../sma_script_specs.json) 为准。上游 83 个业务脚本中，注册充值由人工处理。其余 82 个脚本随包分发，前台发送要求核对绑定应用、收件人和原文。小红书文字卡片、关键词养号、点赞养号复用上游脚本，分别绑定参数、授权和回执。历史真机验收见下文。
 > 组件来源：<https://gitee.com/callfans/sma_autoui>（本地 `~/PycharmProjects/sma_autoui`，wheel `dist/sma_autoui-1.5.0-py3-none-any.whl`，脚本在 `script/`）。
 
 ## 1. 目标与定位
@@ -115,7 +115,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 
 ## 6. P2：命中即走 SMA
 
-[内置路由表](../crates/loop-core/src/sma_routes.yaml)随宿主编译，只有已审核的脚本 ID 能进入执行器。由 [Rust 匹配器](../crates/loop-core/src/sma.rs)判断平台、动作、必要特征和排除条件。**运行环境是否就绪、能否立即抽齐参数，不影响能力是否命中。** 新增脚本需同步审核指纹、参数、动作和结果校验；仅把 `.py` 放进目录不会自动获得执行权。
+[内置路由表](../sma_script_specs.json)随宿主编译，只有已审核的脚本 ID 能进入执行器。由 [Rust 匹配器](../crates/loop-core/src/sma.rs)判断平台、动作、必要特征和排除条件。**运行环境是否就绪、能否立即抽齐参数，不影响能力是否命中。** 新增脚本需同步审核指纹、参数、动作和结果校验；仅把 `.py` 放进目录不会自动获得执行权。
 
 | 用户指令或任务 | 行为 |
 |---|---|
@@ -168,7 +168,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 | **P0 验证**（1–2 天） | ① 在 Loop 管理的手机上手动跑 `douyin_comment.py`，确认 Loop 暂停读界面后 Appium 会话正常；② `RUNTIME_MODE=local` 不连库、不上传；③ 拿到 `关键结果.json`；④ 在一台全新 mac 上走通 Python 3.12 → venv → wheel → Appium → driver → `driver doctor`，确认是否需要 JAVA_HOME、全程耗时 | 共存可行、环境链路清单定稿 |
 | **P1a 环境引导** | `sma_setup/` + `SmaEnv.tsx` + 设置页卡片 + 首次运行页入口 | 全新机器能按引导装好环境 |
 | **P1b 执行** | `sma/runner.rs`、`catalog.rs`、`run_sma` 工具，先接 2–3 个脚本（抖音评论、小红书养号） | 对话中手动 `run_sma` 跑通，有结果回报 |
-| **P2 命中与优先级** | `sma_routes.yaml`、`prepare_task` 命中、`phone_task` 硬拦截、定时任务 `sma.*` | 命中即走 SMA，有测试覆盖 |
+| **P2 命中与优先级** | `sma_script_specs.json`、`prepare_task` 命中、`phone_task` 硬拦截、定时任务 `sma.*` | 命中即走 SMA，有测试覆盖 |
 | **P3 运营** | bundle 更新通道（随 Loop 发版或单独下载）、LLM 自愈走 Loop 网关、更多脚本路由 | — |
 
 ### P3 进展：更多脚本路由
@@ -181,7 +181,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 
 **已接入 `weibo/weibo_nurturing`（微博限时纯浏览）。** 状态：代码与单元测试通过，**尚未真机验收**。
 
-- 路由：`sma_routes.yaml` 第三条；`goal()` 改为同平台多条路由各自按关键词、排除词、必需词筛选，恰好一条命中才算（评论与浏览共用「抖音」别名，不再被当成歧义）。
+- 路由：`sma_script_specs.json` 中的抖音浏览规则；`goal()` 改为同平台多条路由各自按关键词、排除词、必需词筛选，恰好一条命中才算（评论与浏览共用「抖音」别名，不再被当成歧义）。
 - 固定为纯浏览：搜索/点赞/关注（脚本里的 `collect_action_prob` 实际驱动关注）概率全部归零；桥接层禁用 `tap_by_adb`、定位自愈和非上滑，前台必须是抖音。该脚本的 `driver.report` 为空，桥接层挂了空实现，否则首次滑动即崩溃。
 - 结果校验与小红书同口径：`rounds>0` 且成功上滑 `>0`。
 - 范围限制：仅一次性对话执行；**不接入定时任务**（现有 `xhs.warmup` 日程只对应小红书，抖音浏览不借用）。
@@ -240,7 +240,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 - 现有 5 个浏览脚本（小红书、抖音、快手、B 站、微博）共用同一套 Python 执行生命周期；抖音评论仍保留独立的评论契约，因为它是提交动作，不属于浏览 ScriptSpec。
 - `Script`/路由/白名单/bundle/结果校验/UI 映射已覆盖 6 个脚本；新增 `all_browse_scripts_have_a_script_spec` 测试防止以后增加脚本却漏掉规格。
 - 桌面端环境面板通过 `loop_sma_specs` 动态显示已导入脚本标题，技能标题也优先读取宿主规格。Agent 的 `run_sma` 参数枚举、目标 App 校验、脚本类型和步骤文案从同一份 `SMA_SPECS` 派生，新增脚本不会再要求分别维护这些映射。
-- `sma_script_specs.json` 是 Rust、Agent 和浏览器 mock 共用的唯一 ScriptSpec 元数据源；`crates/loop-core/src/sma_routes.yaml` 仅保留 Rust 自然语言命中所需的 aliases、keywords、exclude 和 require_any 规则。
+- `sma_script_specs.json` 是 Rust、Agent 和浏览器 mock 共用的唯一 ScriptSpec 元数据源；`phrases` 保存原有的自然语言匹配规则。发布按应用包名和素材类型选择。打包命令会检查未登记的 `run_flow` 和内容指纹，`source` 引用已有脚本的执行配置只复制一次。
 - 本次只抽取执行逻辑，没有改变现有脚本业务函数或真机行为；微博仍未真机验收。
 
 ## 11. 待定

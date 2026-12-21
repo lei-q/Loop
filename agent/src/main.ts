@@ -19,7 +19,8 @@ import { runComputerTask, stopComputerTask, steerComputerTask } from "./codex/ta
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
-import { Router } from "./router";
+import { Router, cost } from "./router";
+import { streamJson } from "./model-stream";
 import { explainError } from "./retry";
 import { thinkingCaps } from "./thinking";
 import { mcp, type ServerCfg } from "./ext/mcp";
@@ -38,6 +39,14 @@ export function handlers(router: Router): Record<string, Handler> {
         ]),
       ),
     locate: (p: LocateRequest) => locate(router, p),
+    // Text-only business inference. No Loop tools or conversation history are exposed.
+    sma_text: async (p: { prompt: string }) => {
+      const { model, route } = router.model("chat");
+      const res = await streamJson({ model, prompt: p.prompt, maxOutputTokens: 4096 });
+      const usage = { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens,
+        cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens };
+      return { text: res.text, model: route.model, usage, costCny: cost(route.price, usage) };
+    },
     triage: (p: TriageRequest) => triage(router, p),
     explore_step: (p: ExploreStepRequest) => exploreStep(router, p),
     errand_step: (p: ErrandStepRequest) => errandStep(router, p),

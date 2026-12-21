@@ -30,6 +30,7 @@ pub const BUDGET_TZ_MIN: i64 = 480;
 
 /// Requests that make a model call (and so spend).
 const SPENDING: &[&str] = &[
+    "sma_text",
     "triage",
     "reply",
     "caption",
@@ -52,6 +53,15 @@ impl AgentSlot {
             key_refused: Default::default(),
             wake: tokio::sync::Notify::new(),
         }
+    }
+    pub(crate) async fn sma_text(&self, account: &str, run_id: &str, prompt: String) -> anyhow::Result<String> {
+        let start = std::time::Instant::now();
+        let result = self.call("sma_text", serde_json::json!({"accountId":account,"prompt":prompt})).await?;
+        let usage = serde_json::from_value(result["usage"].clone())?;
+        loop_core::runlog::record_call(&self.store, Some(account), Some(run_id), None, "chat",
+            result["model"].as_str().unwrap_or_default(), Some(&usage), result["costCny"].as_f64().unwrap_or_default(),
+            start.elapsed().as_millis() as u64)?;
+        Ok(result["text"].as_str().ok_or_else(||anyhow::anyhow!("SMA 文本模型结果为空"))?.to_owned())
     }
     pub fn credits_out_at(&self) -> i64 {
         self.credits_out.load(std::sync::atomic::Ordering::Relaxed)

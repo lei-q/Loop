@@ -105,7 +105,11 @@ fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core:
                         }
                         let task = phone_task::get(s, id).map_err(e)?;
                         if task.status == "running" && job.still_bound(s).map_err(e)? {
-                            drive_with_engine(&engine, &gw, &task, id).await;
+                            if task.mode == "sma" {
+                                crate::sma::drive(&engine, &task, gw.serial()).await.map_err(e)?;
+                            } else {
+                                drive_with_engine(&engine, &gw, &task, id).await;
+                            }
                         } else {
                             return Err("账号或任务状态已变更".to_owned());
                         }

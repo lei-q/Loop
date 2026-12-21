@@ -1491,6 +1491,12 @@ pub(crate) fn chat_request(
     let mut local_sma = None;
     let mut sma = None;
     if wake.is_none() && let Some((script, text)) = crate::sma::routes::original(s, tid)? {
+        let script = if script.is_publish() && !attachments.is_empty() && !text.contains("纯文字") && !text.contains("只发文字") {
+            let files = engine.thread_files.lock().unwrap();
+            files.get(tid).and_then(|list| crate::phone_tools::pick_media(list, &[]).ok())
+                .and_then(|paths| loop_core::sma::Script::publisher(script.app(), loop_core::sma::media_kind(&paths)))
+                .unwrap_or(script)
+        } else { script };
         let mut hint = crate::sma::routes::hint(script);
         if script.is_browse() {
             hint["runSeconds"] = json!(loop_core::sma::duration(&text));

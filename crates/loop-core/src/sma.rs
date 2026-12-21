@@ -4,25 +4,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::LazyLock;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Script {
-    #[serde(rename = "douyin/douyin_comment")]
-    Comment,
-    #[serde(rename = "xhs/base/xhs_ces_nurturing")]
-    Browse,
-    #[serde(rename = "douyin/douyin_nurturing")]
-    DouyinBrowse,
-    #[serde(rename = "ks/ks_nurturing")]
-    KuaishouBrowse,
-    #[serde(rename = "bilibili/bili_nurturing")]
-    BilibiliBrowse,
-    #[serde(rename = "weibo/weibo_nurturing")]
-    WeiboBrowse,
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Script(&'static str);
+
+impl<'de> Deserialize<'de> for Script {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(d)?;
+        Self::find(&id).ok_or_else(|| serde::de::Error::custom("未登记或仅限人工处理的 SMA 脚本"))
+    }
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
-    pub id: Script,
     #[serde(skip_serializing)]
     aliases: Vec<String>,
     #[serde(skip_serializing)]
@@ -32,8 +26,10 @@ pub struct Route {
     #[serde(skip_serializing)]
     require_any: Vec<String>,
 }
-static ROUTES: LazyLock<Vec<Route>> = LazyLock::new(|| {
-    serde_norway::from_str(include_str!("sma_routes.yaml")).expect("内置 SMA 路由表")
+static ROUTES: LazyLock<Vec<(Script, &'static Route)>> = LazyLock::new(|| {
+    scripts()
+        .filter_map(|script| Some((script, script.spec().phrases.as_ref()?)))
+        .collect()
 });
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ScriptSpec {
@@ -47,6 +43,13 @@ pub struct ScriptSpec {
     pub browse: bool,
     pub kind: String,
     pub label: String,
+    pub media: String,
+    pub flow: String,
+    pub fields: Value,
+    pub sha256: String,
+    pub source: Option<String>,
+    #[serde(skip_serializing)]
+    phrases: Option<Route>,
 }
 static SPECS: LazyLock<Vec<ScriptSpec>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../sma_script_specs.json"))
@@ -55,36 +58,52 @@ static SPECS: LazyLock<Vec<ScriptSpec>> = LazyLock::new(|| {
 pub fn all_specs() -> &'static [ScriptSpec] {
     &SPECS
 }
+pub fn scripts() -> impl Iterator<Item = Script> {
+    all_specs()
+        .iter()
+        .filter(|s| s.kind != "manual")
+        .map(|s| Script(&s.id))
+}
+
+#[allow(non_upper_case_globals)]
 impl Script {
-    pub fn route(self) -> &'static Route {
-        ROUTES
-            .iter()
-            .find(|r| r.id == self)
-            .expect("SMA 脚本缺少路由")
+    pub const Comment: Self = Self("douyin/douyin_comment");
+    pub const Browse: Self = Self("xhs/base/xhs_ces_nurturing");
+    pub const DouyinBrowse: Self = Self("douyin/douyin_nurturing");
+    pub const KuaishouBrowse: Self = Self("ks/ks_nurturing");
+    pub const BilibiliBrowse: Self = Self("bilibili/bili_nurturing");
+    pub const WeiboBrowse: Self = Self("weibo/weibo_nurturing");
+    pub fn find(id: &str) -> Option<Self> {
+        scripts().find(|s| s.id() == id)
     }
+    pub fn publisher(app: &str, media: &str) -> Option<Self> {
+        scripts().find(|s| {
+            s.app() == app
+                && s.spec().kind == "publish"
+                && s.spec().media == media
+                && !s.id().ends_with("coolapk_image_publisher")
+        })
+    }
+    pub fn source_id(self) -> &'static str {
+        self.spec().source.as_deref().unwrap_or(self.id())
+    }
+    pub fn is_publish(self) -> bool {
+        self.spec().kind == "publish"
+    }
+    pub const Metrics: Self = Self("xhs/collect/xhs_metrics_tsdb_scraper");
+    pub const Keyword: Self = Self("xhs/base/xhs_keyword_nurturing");
+    pub const Like: Self = Self("xhs/base/xhs_like_nurturing");
     pub fn spec(self) -> &'static ScriptSpec {
-        SPECS.iter().find(|s| s.id == self.id()).expect("SMA 脚本缺少共享规格")
+        SPECS
+            .iter()
+            .find(|s| s.id == self.id())
+            .expect("SMA 脚本缺少共享规格")
     }
     pub fn id(self) -> &'static str {
-        match self {
-            Self::Comment => "douyin/douyin_comment",
-            Self::Browse => "xhs/base/xhs_ces_nurturing",
-            Self::DouyinBrowse => "douyin/douyin_nurturing",
-            Self::KuaishouBrowse => "ks/ks_nurturing",
-            Self::BilibiliBrowse => "bilibili/bili_nurturing",
-            Self::WeiboBrowse => "weibo/weibo_nurturing",
-        }
+        self.0
     }
-    /// 限时纯浏览类脚本共用时长参数和校验。
     pub fn is_browse(self) -> bool {
-        matches!(
-            self,
-            Self::Browse
-                | Self::DouyinBrowse
-                | Self::KuaishouBrowse
-                | Self::BilibiliBrowse
-                | Self::WeiboBrowse
-        )
+        self.spec().browse
     }
     pub fn app(self) -> &'static str {
         &self.spec().app
@@ -162,44 +181,113 @@ fn contains(text: &str, words: &[String]) -> bool {
     words.iter().any(|w| text.contains(w.as_str()))
 }
 
+mod business;
+pub use business::{media_kind, publication};
+
 /// app 为明确包名；前台指令由调用方标记，不能凭历史账号猜测应用。
 pub fn goal(text: &str, app: Option<&str>) -> Option<Script> {
     let lower = text.trim().to_ascii_lowercase();
     let text = QUOTED.replace_all(&lower, "");
-    if text.is_empty() || SKIP.is_match(&text) || text.matches("https://").count() > 1 {
+    let command = text
+        .replace("修改昵称", "编辑资料")
+        .replace("修改简介", "编辑资料")
+        .replace("修改资料", "编辑资料")
+        .replace("健康检查", "健康检测")
+        .replace("快手极速版", "快手");
+    if text.is_empty() || SKIP.is_match(&command) || text.matches("https://").count() > 1 {
         return None;
     }
-    let named: Vec<&Route> = ROUTES
+    if let Some(hit) = business::business_goal(&text, app) {
+        return Some(hit);
+    }
+    if text.contains("极速版") {
+        return None;
+    }
+    let named: Vec<_> = ROUTES
         .iter()
-        .filter(|r| contains(&text, &r.aliases))
+        .filter(|(_, r)| contains(&text, &r.aliases))
         .collect();
-    // 提到多个平台就无法判断目标；同一平台的多条路由由下面的语义检查区分。
-    if named.iter().any(|r| r.id.platform() != named[0].id.platform()) {
+    if named
+        .iter()
+        .any(|(s, _)| s.platform() != named[0].0.platform())
+    {
         return None;
     }
-    let pool: Vec<&Route> = match app.filter(|a| !a.is_empty()) {
-        Some(pkg) => ROUTES
-            .iter()
-            .filter(|r| r.id.app() == pkg && (named.is_empty() || named.iter().any(|n| n.id == r.id)))
-            .collect(),
-        None => named,
-    };
     let action = NEGATIVE.replace_all(&text, "");
-    let mut fit = pool.into_iter().filter(|route| {
-        contains(&action, &route.keywords)
+    let mut fit = ROUTES.iter().filter(|(script, route)| {
+        let selected = named.iter().any(|(s, _)| s == script);
+        let target = match app.filter(|a| !a.is_empty()) {
+            Some(pkg) => script.app() == pkg && (named.is_empty() || selected),
+            None => selected,
+        };
+        target
+            && contains(&action, &route.keywords)
             && !contains(&action, &route.exclude)
             && (contains(&action, &route.require_any)
-                || (route.id.is_browse() && DURATION.is_match(&action)))
-            && !(route.id.is_browse() && COUNT.is_match(&action))
+                || (script.is_browse() && DURATION.is_match(&action)))
+            && !(script.is_browse() && COUNT.is_match(&action))
     });
-    let route = fit.next()?;
-    if fit.next().is_some() {
-        return None;
-    }
-    Some(route.id)
+    let (script, _) = fit.next()?;
+    fit.next().is_none().then_some(*script)
 }
 
 /// 同一套规则处理手动、计划和日常。不能把用户启用的搜索或互动丢掉后冒充命中。
+pub fn warmup(params: &Value) -> Option<(Script, Value)> {
+    let map = params.as_object()?;
+    if map
+        .keys()
+        .any(|k| !matches!(k.as_str(), "topics" | "like" | "follow" | "run_seconds"))
+    {
+        return None;
+    }
+    let flag = |value: &Value| match value {
+        Value::Null => Some(false),
+        Value::Bool(b) => Some(*b),
+        _ => match value
+            .as_str()
+            .map(str::to_lowercase)
+            .unwrap_or_else(|| value.to_string())
+            .trim()
+        {
+            "true" | "yes" | "y" | "on" | "1" | "是" | "开" | "开启" => Some(true),
+            "false" | "no" | "n" | "off" | "0" | "否" | "不" | "不要" | "关" | "关闭" | "" => {
+                Some(false)
+            }
+            _ => None,
+        },
+    };
+    // The upstream flow has no follow action. Keep that workflow intact.
+    if flag(&params["follow"])? {
+        return None;
+    }
+    let like = flag(&params["like"])?;
+    let topics: Vec<_> = match &params["topics"] {
+        Value::String(s) => s.split(['、', ',', '，']).collect(),
+        Value::Array(items) => items.iter().map(Value::as_str).collect::<Option<_>>()?,
+        Value::Null => vec![],
+        _ => return None,
+    };
+    let keywords = topics
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if keywords.is_empty() && !like {
+        return None;
+    }
+    let seconds = match params.get("run_seconds") {
+        Some(Value::String(s)) => serde_json::json!(s.parse::<u32>().unwrap_or(0)),
+        Some(v) => v.clone(),
+        None => serde_json::json!(DEFAULT_SECONDS),
+    };
+    Some((
+        if like { Script::Like } else { Script::Keyword },
+        serde_json::json!({"run_seconds":seconds,"search_keywords":keywords}),
+    ))
+}
+
 pub fn queued(skill: &str, params: &Value) -> Option<anyhow::Result<u32>> {
     if skill != BROWSE_JOB && skill != "xhs.warmup" {
         return None;
@@ -259,7 +347,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn routes_cover_exactly_the_reviewed_scripts() {
+    fn legacy_phrase_rules_bind_to_registered_scripts() {
         assert_eq!(ROUTES.len(), 6);
         for s in [
             Script::Comment,
@@ -269,7 +357,7 @@ mod tests {
             Script::BilibiliBrowse,
             Script::WeiboBrowse,
         ] {
-            assert_eq!(s.route().id, s);
+            assert!(ROUTES.iter().any(|(script, _)| *script == s));
             assert_eq!(json!(s), s.id());
         }
         assert_eq!(Script::Comment.spec().gates, ["点赞", "评论"]);
@@ -345,7 +433,7 @@ mod tests {
             assert_eq!(goal(text, None), Some(Script::Comment), "{text}");
         }
         for text in [
-            "小红书搜美食养号",
+            "小红书搜美食养号并关注",
             "小红书养号，关注作者",
             "小红书浏览 5 篇笔记",
             "小红书刷首页并点赞",

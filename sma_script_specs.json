@@ -1,27 +1,222 @@
 [
   {
+    "id": "bilibili/bili_nurturing",
+    "title": "B站限时浏览",
+    "app": "tv.danmaku.bili",
+    "platform": "bilibili",
+    "intent": "browse",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [],
+    "browse": true,
+    "kind": "browse",
+    "label": "准备 SMA B站限时浏览",
+    "media": "",
+    "flow": "BilibiliNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "bd4ec5b3a8e4637ebf587f55d661d2b1efae98eb1b5a2c7545d6f137fbeff6b5",
+    "phrases": {
+      "aliases": [
+        "b站",
+        "哔哩哔哩",
+        "bilibili",
+        "bili_nurturing"
+      ],
+      "keywords": [
+        "纯浏览",
+        "浏览",
+        "刷",
+        "养号",
+        "养护",
+        "bili_nurturing"
+      ],
+      "require_any": [
+        "养号",
+        "养护",
+        "纯浏览",
+        "推荐流",
+        "刷b站",
+        "刷哔哩哔哩",
+        "浏览b站",
+        "bili_nurturing"
+      ],
+      "exclude": [
+        "搜",
+        "关键词",
+        "话题",
+        "指定",
+        "作者",
+        "粉丝",
+        "点赞",
+        "点个赞",
+        "关注",
+        "收藏",
+        "评论",
+        "互动",
+        "直播",
+        "私信",
+        "主页",
+        "详情",
+        "点开",
+        "点进",
+        "最近",
+        "阅读量",
+        "数据",
+        "统计",
+        "整理",
+        "摘要",
+        "总结",
+        "采集",
+        "截图",
+        "下载",
+        "分享",
+        "转发",
+        "发布",
+        "发帖",
+        "某个",
+        "https://",
+        "http://",
+        "刷新",
+        "刷一下页面",
+        "下滑",
+        "上滑",
+        "购物",
+        "购买",
+        "订单",
+        "支付"
+      ]
+    }
+  },
+  {
     "id": "douyin/douyin_comment",
     "title": "抖音点赞并评论",
     "app": "com.ss.android.ugc.aweme",
     "platform": "douyin",
     "intent": "comment",
-    "needs": ["target_url_list", "comment_list"],
-    "gates": ["点赞", "评论"],
+    "needs": [
+      "target_url_list",
+      "comment_list"
+    ],
+    "gates": [
+      "点赞",
+      "评论"
+    ],
     "browse": false,
     "kind": "comment",
-    "label": "准备 SMA 抖音点赞并评论"
-  },
-  {
-    "id": "xhs/base/xhs_ces_nurturing",
-    "title": "小红书限时浏览",
-    "app": "com.xingin.xhs",
-    "platform": "xhs",
-    "intent": "browse",
-    "needs": ["run_seconds"],
-    "gates": [],
-    "browse": true,
-    "kind": "browse",
-    "label": "准备 SMA 小红书限时浏览"
+    "label": "准备 SMA 抖音点赞并评论",
+    "media": "",
+    "flow": "DouyinCommenter",
+    "fields": {
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "comment_list": {
+        "help": "评论内容（换行分隔多条）",
+        "required": true,
+        "type": "str"
+      }
+    },
+    "sha256": "c2ec2ae1bba23d545b182d5becedf98a408f36e05235fdc71f919bd6a712a1de",
+    "phrases": {
+      "aliases": [
+        "抖音",
+        "douyin",
+        "douyin_comment"
+      ],
+      "keywords": [
+        "评论",
+        "留言",
+        "douyin_comment"
+      ],
+      "require_any": [
+        "douyin.com/",
+        "作品",
+        "视频",
+        "发评论",
+        "发表评论",
+        "点赞",
+        "点个赞",
+        "留言",
+        "douyin_comment",
+        "评论：",
+        "评论:"
+      ],
+      "exclude": [
+        "回复评论",
+        "回评论",
+        "回一条评论",
+        "楼中楼",
+        "查评论",
+        "看评论",
+        "读评论",
+        "评论区",
+        "评论数",
+        "评论数据",
+        "删评论",
+        "搜索",
+        "关键词",
+        "直播间",
+        "采集",
+        "私信",
+        "转发",
+        "关注作者",
+        "批量",
+        "多个视频",
+        "只写",
+        "帮我写",
+        "起草",
+        "拟一条",
+        "草稿",
+        "先给我看",
+        "分享",
+        "微信",
+        "回覆",
+        "看看",
+        "只读",
+        "读一下",
+        "高赞评论",
+        "热门评论",
+        "最新评论",
+        "几条评论",
+        "给评论点赞",
+        "评论点赞",
+        "查看",
+        "翻看",
+        "读取",
+        "整理",
+        "总结",
+        "点赞数",
+        "别人评论",
+        "评论内容是什么",
+        "只点赞",
+        "不留言",
+        "不要留言"
+      ]
+    }
   },
   {
     "id": "douyin/douyin_nurturing",
@@ -29,11 +224,111 @@
     "app": "com.ss.android.ugc.aweme",
     "platform": "douyin",
     "intent": "browse",
-    "needs": ["run_seconds"],
+    "needs": [
+      "run_seconds"
+    ],
     "gates": [],
     "browse": true,
     "kind": "browse",
-    "label": "准备 SMA 抖音限时浏览"
+    "label": "准备 SMA 抖音限时浏览",
+    "media": "",
+    "flow": "DouyinNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "关注行为概率（百分比，当前复用 collect_action_prob 字段）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "644960aad5c122381eb76595a56b9d666c78d74729d60fd0fb28f8791882bc2a",
+    "phrases": {
+      "aliases": [
+        "抖音",
+        "douyin",
+        "douyin_nurturing"
+      ],
+      "keywords": [
+        "纯浏览",
+        "浏览",
+        "刷",
+        "养号",
+        "养护",
+        "douyin_nurturing"
+      ],
+      "require_any": [
+        "养号",
+        "养护",
+        "纯浏览",
+        "推荐流",
+        "刷抖音",
+        "浏览抖音",
+        "刷视频",
+        "douyin_nurturing"
+      ],
+      "exclude": [
+        "搜",
+        "关键词",
+        "话题",
+        "指定",
+        "作者",
+        "粉丝",
+        "点赞",
+        "点个赞",
+        "关注",
+        "收藏",
+        "评论",
+        "互动",
+        "直播",
+        "私信",
+        "主页",
+        "详情",
+        "点开",
+        "点进",
+        "最近",
+        "阅读量",
+        "数据",
+        "统计",
+        "整理",
+        "摘要",
+        "总结",
+        "采集",
+        "截图",
+        "下载",
+        "分享",
+        "转发",
+        "发布",
+        "发帖",
+        "某个",
+        "https://",
+        "http://",
+        "刷新",
+        "刷一下页面",
+        "下滑",
+        "上滑",
+        "购物",
+        "购买",
+        "订单",
+        "支付",
+        "极速版",
+        "商城",
+        "团购"
+      ]
+    }
   },
   {
     "id": "ks/ks_nurturing",
@@ -41,23 +336,112 @@
     "app": "com.kuaishou.nebula",
     "platform": "kuaishou",
     "intent": "browse",
-    "needs": ["run_seconds"],
+    "needs": [
+      "run_seconds"
+    ],
     "gates": [],
     "browse": true,
     "kind": "browse",
-    "label": "准备 SMA 快手限时浏览"
-  },
-  {
-    "id": "bilibili/bili_nurturing",
-    "title": "B站限时浏览",
-    "app": "tv.danmaku.bili",
-    "platform": "bilibili",
-    "intent": "browse",
-    "needs": ["run_seconds"],
-    "gates": [],
-    "browse": true,
-    "kind": "browse",
-    "label": "准备 SMA B站限时浏览"
+    "label": "准备 SMA 快手限时浏览",
+    "media": "",
+    "flow": "KuaishouNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "21e08d9ca65721f09782b387b63ce7251fa4d3d8b9b61663ed4d271193a92545",
+    "phrases": {
+      "aliases": [
+        "快手",
+        "kuaishou",
+        "ks",
+        "ks_nurturing"
+      ],
+      "keywords": [
+        "纯浏览",
+        "浏览",
+        "刷",
+        "养号",
+        "养护",
+        "ks_nurturing"
+      ],
+      "require_any": [
+        "养号",
+        "养护",
+        "纯浏览",
+        "推荐流",
+        "刷快手",
+        "浏览快手",
+        "刷视频",
+        "ks_nurturing"
+      ],
+      "exclude": [
+        "搜",
+        "关键词",
+        "话题",
+        "指定",
+        "作者",
+        "粉丝",
+        "点赞",
+        "点个赞",
+        "关注",
+        "收藏",
+        "评论",
+        "互动",
+        "直播",
+        "私信",
+        "主页",
+        "详情",
+        "点开",
+        "点进",
+        "最近",
+        "阅读量",
+        "数据",
+        "统计",
+        "整理",
+        "摘要",
+        "总结",
+        "采集",
+        "截图",
+        "下载",
+        "分享",
+        "转发",
+        "发布",
+        "发帖",
+        "某个",
+        "https://",
+        "http://",
+        "刷新",
+        "刷一下页面",
+        "下滑",
+        "上滑",
+        "购物",
+        "购买",
+        "订单",
+        "支付",
+        "极速版",
+        "商城",
+        "团购"
+      ]
+    }
   },
   {
     "id": "weibo/weibo_nurturing",
@@ -65,10 +449,3762 @@
     "app": "com.sina.weibo",
     "platform": "weibo",
     "intent": "browse",
-    "needs": ["run_seconds"],
+    "needs": [
+      "run_seconds"
+    ],
     "gates": [],
     "browse": true,
     "kind": "browse",
-    "label": "准备 SMA 微博限时浏览"
+    "label": "准备 SMA 微博限时浏览",
+    "media": "",
+    "flow": "WeiboNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞概率（百分比）",
+        "type": "float"
+      },
+      "search_action_prob": {
+        "help": "搜索概率（百分比）",
+        "type": "float"
+      },
+      "follow_action_prob": {
+        "help": "关注概率（百分比，保留参数，当前流程未实现关注）",
+        "type": "float"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "dad2454eef8afc9ac07e9c050f55b954dce9b05c443e20baa31dda845f456ece",
+    "phrases": {
+      "aliases": [
+        "微博",
+        "weibo",
+        "weibo_nurturing"
+      ],
+      "keywords": [
+        "纯浏览",
+        "浏览",
+        "刷",
+        "养号",
+        "养护",
+        "weibo_nurturing"
+      ],
+      "require_any": [
+        "养号",
+        "养护",
+        "纯浏览",
+        "推荐流",
+        "刷微博",
+        "浏览微博",
+        "weibo_nurturing"
+      ],
+      "exclude": [
+        "搜",
+        "关键词",
+        "话题",
+        "指定",
+        "作者",
+        "粉丝",
+        "点赞",
+        "点个赞",
+        "关注",
+        "收藏",
+        "评论",
+        "互动",
+        "直播",
+        "私信",
+        "主页",
+        "详情",
+        "点开",
+        "点进",
+        "最近",
+        "阅读量",
+        "数据",
+        "统计",
+        "整理",
+        "摘要",
+        "总结",
+        "采集",
+        "截图",
+        "下载",
+        "分享",
+        "转发",
+        "发布",
+        "发帖",
+        "某个",
+        "https://",
+        "http://",
+        "刷新",
+        "刷一下页面",
+        "下滑",
+        "上滑",
+        "购物",
+        "购买",
+        "订单",
+        "支付"
+      ]
+    }
+  },
+  {
+    "id": "xhs/base/xhs_ces_nurturing",
+    "title": "小红书限时浏览",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "browse",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [],
+    "browse": true,
+    "kind": "browse",
+    "label": "准备 SMA 小红书限时浏览",
+    "media": "",
+    "flow": "XHSNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值（不同平台不一样）",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否采集热门帖子（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "enable_ai_agent": {
+        "help": "启用AI Agent（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "only_follow_page": {
+        "help": "仅关注页模式",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
+    "phrases": {
+      "aliases": [
+        "小红书",
+        "xhs",
+        "xhs_ces_nurturing"
+      ],
+      "keywords": [
+        "纯浏览",
+        "浏览",
+        "刷",
+        "养号",
+        "养护",
+        "xhs_ces_nurturing"
+      ],
+      "require_any": [
+        "养号",
+        "养护",
+        "纯浏览",
+        "推荐流",
+        "刷首页",
+        "刷小红书",
+        "浏览首页",
+        "xhs_ces_nurturing"
+      ],
+      "exclude": [
+        "搜",
+        "关键词",
+        "话题",
+        "指定",
+        "作者",
+        "粉丝",
+        "点赞",
+        "点个赞",
+        "关注",
+        "收藏",
+        "评论",
+        "互动",
+        "直播",
+        "私信",
+        "主页",
+        "详情",
+        "点开",
+        "点进",
+        "最近",
+        "阅读量",
+        "数据",
+        "统计",
+        "整理",
+        "摘要",
+        "总结",
+        "采集",
+        "截图",
+        "下载",
+        "分享",
+        "转发",
+        "发布",
+        "发帖",
+        "某个",
+        "笔记链接",
+        "https://",
+        "http://",
+        "刷新",
+        "刷一下页面",
+        "下滑",
+        "上滑",
+        "购物",
+        "购买",
+        "订单",
+        "支付"
+      ]
+    }
+  },
+  {
+    "id": "bilibili/bili_video_publisher",
+    "title": "B站发布视频",
+    "app": "tv.danmaku.bili",
+    "platform": "bilibili",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files",
+      "title"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA B站发布视频",
+    "media": "video",
+    "flow": "BilibiliVideoPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "视频文件夹名",
+        "type": "str"
+      },
+      "text": {
+        "help": "稿件标题",
+        "required": true,
+        "type": "str"
+      },
+      "description": {
+        "help": "视频简介（可选，支持换行）",
+        "type": "str"
+      },
+      "file": {
+        "help": "素材文件路径（保留参数）",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "ab80f63c9ed605a4ff6f93497e31f8bac6e3bae60c64cbed33fcbe503bf59635"
+  },
+  {
+    "id": "coolapk/collect/coolapk_metrics_tsdb_scraper",
+    "title": "酷安采集作品指标",
+    "app": "com.coolapk.market",
+    "platform": "app:com.coolapk.market",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 酷安采集作品指标",
+    "media": "",
+    "flow": "CoolapkMetricsTsdbScraper",
+    "fields": {
+      "analyze_n_posts": {
+        "help": "需要分析的作品数量",
+        "type": "int"
+      }
+    },
+    "sha256": "1ded51447607ac36a8e1ffbfbaa6023e85681dc1339180aa841cec0ce6d3b5fb"
+  },
+  {
+    "id": "coolapk/coolapk_hot_rank_leads",
+    "title": "酷安采集热榜线索",
+    "app": "com.coolapk.market",
+    "platform": "app:com.coolapk.market",
+    "intent": "lead",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "lead",
+    "label": "准备 SMA 酷安采集热榜线索",
+    "media": "",
+    "flow": "CoolapkDataScraper",
+    "fields": {},
+    "sha256": "7b916e6fcd0b43643d9425b7bc7096625b29e859d128104e5bb3d0f996368619"
+  },
+  {
+    "id": "coolapk/coolapk_image_publisher",
+    "title": "酷安发布酷图",
+    "app": "com.coolapk.market",
+    "platform": "app:com.coolapk.market",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 酷安发布酷图",
+    "media": "image",
+    "flow": "CoolapkImagePublisher",
+    "fields": {
+      "text": {
+        "help": "正文内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "folder_name": {
+        "help": "相册文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "选择图片数量",
+        "type": "int"
+      },
+      "file": {
+        "help": "文件路径",
+        "type": "str"
+      }
+    },
+    "sha256": "8ba4b0b5dd8c759a5bfbe963bc5fe148b86ca56433363e174dfecc9fdef19f3f"
+  },
+  {
+    "id": "coolapk/coolapk_nested_comment",
+    "title": "酷安楼中楼评论",
+    "app": "com.coolapk.market",
+    "platform": "app:com.coolapk.market",
+    "intent": "reply",
+    "needs": [
+      "target_url_list",
+      "comment_match_keywords",
+      "comment_list"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "reply",
+    "label": "准备 SMA 酷安楼中楼评论",
+    "media": "",
+    "flow": "CoolapkNestedComment",
+    "fields": {
+      "comment_list": {
+        "help": "二级评论内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "comment_match_keywords": {
+        "help": "评论匹配关键词（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "comment_max_retries": {
+        "help": "评论最大重复次数",
+        "type": "int"
+      },
+      "max_reply_count": {
+        "help": "最大评论次数",
+        "type": "int"
+      },
+      "enable_like_collect": {
+        "help": "是否点赞收藏",
+        "type": "int"
+      }
+    },
+    "sha256": "ab9db367c6a3a2055724e7a6689cf9e1bfb96542cef5572221aa71d3e2a9de5f"
+  },
+  {
+    "id": "coolapk/coolapk_nurturing",
+    "title": "酷安互动养号",
+    "app": "com.coolapk.market",
+    "platform": "app:com.coolapk.market",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞",
+      "收藏"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA 酷安互动养号",
+    "media": "",
+    "flow": "CoolapkNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "float"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "float"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "float"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "dc1510a4d13aa79e012c7df17240ed093f9215cac599e8f089a57520ed05329c"
+  },
+  {
+    "id": "coolapk/coolapk_post_publisher",
+    "title": "酷安发布图文",
+    "app": "com.coolapk.market",
+    "platform": "app:com.coolapk.market",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 酷安发布图文",
+    "media": "image",
+    "flow": "CoolapkPostPublisher",
+    "fields": {
+      "text": {
+        "help": "正文内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "folder_name": {
+        "help": "相册文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "选择图片数量",
+        "type": "int"
+      },
+      "enable_nine_group": {
+        "help": "图片是否使用九宫格发布",
+        "type": "int"
+      },
+      "file": {
+        "help": "文件路径",
+        "type": "str"
+      }
+    },
+    "sha256": "1cec57af02d4346a103da856b94397fbfae0f261e30614539dc10abf1722e573"
+  },
+  {
+    "id": "coolapk/coolapk_video_comment",
+    "title": "酷安作品评论",
+    "app": "com.coolapk.market",
+    "platform": "app:com.coolapk.market",
+    "intent": "comment",
+    "needs": [
+      "target_url_list",
+      "comment_list"
+    ],
+    "gates": [
+      "点赞",
+      "收藏",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "comment",
+    "label": "准备 SMA 酷安作品评论",
+    "media": "",
+    "flow": "CoolapkVideoComment",
+    "fields": {
+      "comment_list": {
+        "help": "评论内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      }
+    },
+    "sha256": "132126abcc2031ba06c1b0dbe1dea4aae609f354111be90a05fcd4e8247336df"
+  },
+  {
+    "id": "custom/generic_send",
+    "title": "当前应用通用发送",
+    "app": "foreground",
+    "platform": "foreground",
+    "intent": "send",
+    "needs": [
+      "content",
+      "recipient"
+    ],
+    "gates": [
+      "发送"
+    ],
+    "browse": false,
+    "kind": "send",
+    "label": "准备 SMA 当前应用通用发送",
+    "media": "",
+    "flow": "GenericSend",
+    "fields": {
+      "content": {
+        "help": "要发送的内容，多条用 | 分隔",
+        "required": true,
+        "type": "str"
+      },
+      "package": {
+        "help": "目标包名；留空则自动读取当前前台 App",
+        "type": "str"
+      },
+      "input_hint": {
+        "help": "输入框提示文案，用于定位（可选）",
+        "type": "str"
+      },
+      "input_ratio": {
+        "help": "输入框坐标兜底，格式 x,y，取值 0~1，例如 0.5,0.93",
+        "type": "str"
+      },
+      "send_mode": {
+        "help": "发送方式",
+        "choices": {
+          "enter": "回车发送",
+          "button": "点击发送按钮"
+        },
+        "type": "str"
+      },
+      "send_button_text": {
+        "help": "发送按钮文案（send_mode=button 时使用）",
+        "type": "str"
+      },
+      "interval": {
+        "help": "多条内容之间的间隔秒数，默认 6s",
+        "type": "float"
+      },
+      "recipient": {
+        "type": "str",
+        "help": "当前会话顶部的收件人名称"
+      }
+    },
+    "sha256": "8a0b244c52752b982918502b7cd677b3412d032642b74c1d1efbd0a4c7598e47"
+  },
+  {
+    "id": "doubao/doubao_geo_search",
+    "title": "豆包品牌问答分析",
+    "app": "com.larus.nova",
+    "platform": "app:com.larus.nova",
+    "intent": "question",
+    "needs": [
+      "geo_object"
+    ],
+    "gates": [
+      "发送"
+    ],
+    "browse": false,
+    "kind": "question",
+    "label": "准备 SMA 豆包品牌问答分析",
+    "media": "",
+    "flow": "DoubaoGeoSearch",
+    "fields": {
+      "geo_object": {
+        "help": "GEO 对象信息（多行）：建议写品牌、品类、核心卖点、目标人群、竞品，AI 据此设计检测用例",
+        "type": "str"
+      },
+      "case_count": {
+        "help": "AI 设计多少条检测用例",
+        "type": "int"
+      },
+      "follow_ups": {
+        "help": "连续追问用例最多追问几轮",
+        "type": "int"
+      },
+      "answer_timeout": {
+        "help": "单次回答最长等待秒数",
+        "type": "int"
+      }
+    },
+    "sha256": "d9a667a23c028248896d946c8e535390a1071b1dee4da5e76bae64eff6271787"
+  },
+  {
+    "id": "douyin/douyin_image_publisher",
+    "title": "抖音发布图文",
+    "app": "com.ss.android.ugc.aweme",
+    "platform": "douyin",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 抖音发布图文",
+    "media": "image",
+    "flow": "DouyinImagePublisher",
+    "fields": {
+      "folder_name": {
+        "help": "图片文件夹名称",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "要发布的图片数量",
+        "required": true,
+        "type": "int"
+      },
+      "post_title": {
+        "help": "作品标题",
+        "type": "str"
+      },
+      "text": {
+        "help": "作品描述文本",
+        "required": true,
+        "type": "str"
+      },
+      "file": {
+        "help": "图片文件路径",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "10224de18ed609cac5806639effc5f9ec19eb85a732047c6fb28d659c75f5479"
+  },
+  {
+    "id": "douyin/douyin_nested_comment",
+    "title": "抖音楼中楼评论",
+    "app": "com.ss.android.ugc.aweme",
+    "platform": "douyin",
+    "intent": "reply",
+    "needs": [
+      "target_url_list",
+      "comment_match_keywords",
+      "text"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "reply",
+    "label": "准备 SMA 抖音楼中楼评论",
+    "media": "",
+    "flow": "DouyinNestedComment",
+    "fields": {
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "text": {
+        "help": "二级评论内容（换行分隔多条）",
+        "type": "str"
+      },
+      "comment_match_keywords": {
+        "help": "评论匹配关键词（换行分隔）",
+        "type": "str"
+      },
+      "max_reply_count": {
+        "help": "最大评论次数（0=不限）",
+        "type": "int"
+      }
+    },
+    "sha256": "b1ad8f7f395d9f7e368228cf3e74f7cdda1793bcce931131678a70ae350c5ff4"
+  },
+  {
+    "id": "douyin/douyin_post_publisher",
+    "title": "抖音发布视频",
+    "app": "com.ss.android.ugc.aweme",
+    "platform": "douyin",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 抖音发布视频",
+    "media": "video",
+    "flow": "DouyinPostPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "视频文件夹名称",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "要发布的视频数量",
+        "min": 1,
+        "max": 20,
+        "type": "int"
+      },
+      "post_title": {
+        "help": "视频标题",
+        "type": "str"
+      },
+      "text": {
+        "help": "视频描述文本",
+        "required": true,
+        "type": "str"
+      },
+      "file": {
+        "help": "视频文件路径",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "1e4b61a93d453f800ecb1e28d4e6430de9ac34cd78fd8925bc19d9765be3342b"
+  },
+  {
+    "id": "everleagues/everleagues_signup_recharge",
+    "title": "Everleagues注册充值",
+    "app": "com.android.chrome",
+    "platform": "app:com.android.chrome",
+    "intent": "manual",
+    "needs": [
+      "email",
+      "first_name",
+      "last_name",
+      "f2e_code"
+    ],
+    "gates": [
+      "注册",
+      "付款"
+    ],
+    "browse": false,
+    "kind": "manual",
+    "label": "准备 SMA Everleagues注册充值",
+    "media": "",
+    "flow": "EverleaguesSignupRecharge",
+    "fields": {
+      "email": {
+        "help": "注册邮箱",
+        "required": true,
+        "type": "str"
+      },
+      "first_name": {
+        "help": "名（First Name）",
+        "required": true,
+        "type": "str"
+      },
+      "last_name": {
+        "help": "姓（Last Name）",
+        "required": true,
+        "type": "str"
+      },
+      "signup_url": {
+        "help": "注册页链接",
+        "type": "str"
+      },
+      "f2e_code": {
+        "help": "该邮箱对应的 F2e 码",
+        "required": true,
+        "type": "str"
+      },
+      "verify_api_url": {
+        "help": "F2e 解码平台接口地址（返回验证码）",
+        "type": "str"
+      },
+      "code_timeout": {
+        "help": "轮询验证码的最长等待秒数",
+        "type": "int"
+      },
+      "code_interval": {
+        "help": "轮询验证码的间隔秒数",
+        "type": "int"
+      },
+      "org_name": {
+        "help": "组织名称（页面要求时填写）",
+        "type": "str"
+      },
+      "card_holder": {
+        "help": "持卡人姓名",
+        "type": "str"
+      },
+      "card_number": {
+        "help": "卡号",
+        "type": "str"
+      },
+      "card_expiry": {
+        "help": "有效期，格式 MM/YY",
+        "type": "str"
+      },
+      "card_cvc": {
+        "help": "安全码 CVC",
+        "type": "str"
+      },
+      "billing_street": {
+        "help": "账单地址街道",
+        "type": "str"
+      },
+      "billing_city": {
+        "help": "城市",
+        "type": "str"
+      },
+      "billing_state": {
+        "help": "州/省",
+        "type": "str"
+      },
+      "billing_zip": {
+        "help": "邮编",
+        "type": "str"
+      },
+      "billing_country": {
+        "help": "国家",
+        "type": "str"
+      },
+      "recharge_amount": {
+        "help": "充值金额（留空则使用页面默认档位）",
+        "type": "str"
+      },
+      "success_timeout": {
+        "help": "等待充值成功提示的秒数",
+        "type": "int"
+      }
+    },
+    "sha256": "1f71b9480a7151cab77c7b72c8669f36fefdc8e0070dc1bec69636f478157002",
+    "reason": "需要人工注册、验证码和支付确认"
+  },
+  {
+    "id": "fb/base/fb_ces_nurturing",
+    "title": "Facebook互动养号",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA Facebook互动养号",
+    "media": "",
+    "flow": "FacebookNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "search_action_prob": {
+        "help": "搜索概率（百分比）",
+        "type": "int"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否收集热帖",
+        "type": "bool"
+      }
+    },
+    "sha256": "1f0aede2f7eb50574d9128d17af013620405ff3c4e622ccc293335f36d39ff13"
+  },
+  {
+    "id": "fb/base/fb_comment",
+    "title": "Facebook点赞并评论",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "comment",
+    "needs": [
+      "target_url_list",
+      "comment_list"
+    ],
+    "gates": [
+      "点赞",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "comment",
+    "label": "准备 SMA Facebook点赞并评论",
+    "media": "",
+    "flow": "FacebookComment",
+    "fields": {
+      "text": {
+        "help": "评论文本（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      }
+    },
+    "sha256": "405710d1da9cdc339e3505c62820b6879dc75cb68d0c05091914a504b1a1aad8"
+  },
+  {
+    "id": "fb/base/fb_post_publisher",
+    "title": "Facebook发布图文",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA Facebook发布图文",
+    "media": "image",
+    "flow": "FacebookPostPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "文件夹名称",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "图片数量",
+        "type": "int"
+      },
+      "file": {
+        "help": "文件信息(JSON)",
+        "type": "str"
+      },
+      "text": {
+        "help": "帖子文本内容",
+        "type": "str"
+      }
+    },
+    "sha256": "45b06eb0a4e2700573f4647ed12b3c12b64a8610f6f433cb902520fe0cc2d78a"
+  },
+  {
+    "id": "fb/collect/fb_commit_user_collect",
+    "title": "Facebook采集评论用户",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "collect",
+    "needs": [
+      "target_url_list"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Facebook采集评论用户",
+    "media": "",
+    "flow": "FacebookLinkCommentCollect",
+    "fields": {
+      "target_url_list": {
+        "help": "目标链接（Post 或 Reels，多个链接换行分隔）",
+        "required": true,
+        "type": "str"
+      }
+    },
+    "sha256": "c5dd2ac241fc9b741bb2c8e09c53e67904b1fcb01ac30d73d32c9bdb7058e934"
+  },
+  {
+    "id": "fb/collect/fb_page_search_collect",
+    "title": "Facebook采集公共主页",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "collect",
+    "needs": [
+      "search_keywords"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Facebook采集公共主页",
+    "media": "",
+    "flow": "FacebookPageSearchCollect",
+    "fields": {
+      "search_keywords": {
+        "help": "搜索关键词列表（换行分隔，逐个搜索并采集 Pages）",
+        "type": "str"
+      },
+      "max_scrolls": {
+        "help": "单个关键词最大滚动次数",
+        "type": "int"
+      },
+      "max_empty_scrolls": {
+        "help": "连续无新结果行的滚动次数（达到则结束该关键词滚动）",
+        "type": "int"
+      },
+      "max_pages": {
+        "help": "单个关键词最大采集主页数（0=不限制）",
+        "type": "int"
+      }
+    },
+    "sha256": "c2fc4f68b36937640bcb7eb2648fb17361425f9ee62ff4ce19533ad151d29310"
+  },
+  {
+    "id": "fb/collect/fb_profile_posts_collect",
+    "title": "Facebook采集主页帖子",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "collect",
+    "needs": [
+      "profile_links"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Facebook采集主页帖子",
+    "media": "",
+    "flow": "FacebookProfilePostsCollect",
+    "fields": {
+      "profile_links": {
+        "help": "主页分享链接（换行分隔，逐个采集）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值",
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "最大滚动次数",
+        "type": "int"
+      }
+    },
+    "sha256": "674fd859d559253737e0a11d4f80c0f1a97595bacd8d5e44dd90e931521ecba0"
+  },
+  {
+    "id": "fb/collect/fb_reels_search_collect",
+    "title": "Facebook采集短视频",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "collect",
+    "needs": [
+      "search_keywords"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Facebook采集短视频",
+    "media": "",
+    "flow": "FacebookReelsSearchCollector",
+    "fields": {
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔，逐个采集）",
+        "type": "str"
+      },
+      "max_scrolls": {
+        "help": "单个关键词最大滚动次数",
+        "type": "int"
+      },
+      "sort_by": {
+        "help": "排序",
+        "choices": {
+          "0": "默认 Relevance",
+          "1": "Most recent"
+        },
+        "type": "int"
+      },
+      "date_posted": {
+        "help": "时间范围",
+        "choices": {
+          "0": "默认 Any Date",
+          "1": "Today",
+          "2": "This week",
+          "3": "This month"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "a2695568999e7bb81dcfd986d00670d981d75ad0c77a0f851bffa7a3aa2dd5a9"
+  },
+  {
+    "id": "fb/msg/fb_bulk_dm",
+    "title": "Facebook批量私信",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "dm",
+    "needs": [
+      "message_list",
+      "user_name_list"
+    ],
+    "gates": [
+      "发送"
+    ],
+    "browse": false,
+    "kind": "dm",
+    "label": "准备 SMA Facebook批量私信",
+    "media": "",
+    "flow": "FacebookBulkDM",
+    "fields": {
+      "user_name_list": {
+        "help": "目标用户名列表（换行分隔，逐个搜索并私信）",
+        "type": "str"
+      },
+      "message_list": {
+        "help": "私信话术列表（换行分隔，每次随机选一条）",
+        "type": "str"
+      }
+    },
+    "sha256": "db370d40c777f625d26eb9653181b4fb8764c8302863348b60a7e9e48d861519"
+  },
+  {
+    "id": "fb/msg/fb_lead_mining",
+    "title": "Facebook挖掘线索",
+    "app": "com.facebook.katana",
+    "platform": "facebook",
+    "intent": "lead",
+    "needs": [
+      "target_url_list"
+    ],
+    "gates": [
+      "点赞",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "lead",
+    "label": "准备 SMA Facebook挖掘线索",
+    "media": "",
+    "flow": "FBLeadMining",
+    "fields": {
+      "target_url_list": {
+        "help": "目标 Post/Reels 链接（多个换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "persona": {
+        "help": "人设设定：影响回复的语言风格，如：重度使用 AI 工具的开发者，语气随意具体；为空用内置 AI 老用户人设",
+        "type": "str"
+      },
+      "comment_goal": {
+        "help": "评论行为目标设定：影响有价值评论判定与回复目的，为空用内置转化目标",
+        "type": "str"
+      },
+      "lead_topic": {
+        "help": "线索主题（作为 AI 相关性判定的关键词，如 'Claude API 封号'）；为空回退 comment_goal",
+        "type": "str"
+      },
+      "meme_prob": {
+        "help": "配图概率（0~100）：每条回复随机按此百分比决定是否生图附图（0=完全不配图、100=每条都配）；生图失败自动降级为纯文本",
+        "type": "int"
+      },
+      "meme_folder": {
+        "help": "表情包推送到设备的相册目录名（/sdcard/<folder>），需与 App 选图面板里的文件夹名一致",
+        "type": "str"
+      }
+    },
+    "sha256": "dd13d50878c27e104430292f720ae4a585d09e75f6b45187374be0c4fa9d2d45"
+  },
+  {
+    "id": "ins/collect/ins_metrics_tsdb_scraper",
+    "title": "Instagram采集作品指标",
+    "app": "com.instagram.android",
+    "platform": "instagram",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Instagram采集作品指标",
+    "media": "",
+    "flow": "INSMetricsTsdbScraper",
+    "fields": {
+      "analyze_n_posts": {
+        "help": "需要分析的作品数量",
+        "type": "int"
+      }
+    },
+    "sha256": "2858766a01367fedcb381c4977c40076c4e9b7837ab5e85c278ca6bba480175a"
+  },
+  {
+    "id": "ins/ins_nurturing",
+    "title": "Instagram互动养号",
+    "app": "com.instagram.android",
+    "platform": "instagram",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA Instagram互动养号",
+    "media": "",
+    "flow": "INSNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "float"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "float"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "21a69615dd01167886c5bfd6e01b5d3b4c09963748c2d1600b6497ba9506eb30"
+  },
+  {
+    "id": "ins/ins_post_publisher",
+    "title": "Instagram发布图文",
+    "app": "com.instagram.android",
+    "platform": "instagram",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA Instagram发布图文",
+    "media": "image",
+    "flow": "INSPostPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "文件夹名称",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "图片/视频数量",
+        "type": "int"
+      },
+      "text": {
+        "help": "描述内容",
+        "type": "str"
+      },
+      "file": {
+        "help": "文件信息",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "240e3aa273ad0bd6dd4728a23f92e992d255e1d08506e6094d3074df1bed269d"
+  },
+  {
+    "id": "ins/ins_post_reel_comment",
+    "title": "Instagram作品评论",
+    "app": "com.instagram.android",
+    "platform": "instagram",
+    "intent": "comment",
+    "needs": [
+      "target_url_list",
+      "comment_list"
+    ],
+    "gates": [
+      "点赞",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "comment",
+    "label": "准备 SMA Instagram作品评论",
+    "media": "",
+    "flow": "INSRealPostComment",
+    "fields": {
+      "comment_list": {
+        "help": "评论文本（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      }
+    },
+    "sha256": "fecc6083acb533c97fed6bada379a8a668df0a1a409885cef80f277f8497ef26"
+  },
+  {
+    "id": "ins/ins_reel_publisher",
+    "title": "Instagram发布视频",
+    "app": "com.instagram.android",
+    "platform": "instagram",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA Instagram发布视频",
+    "media": "video",
+    "flow": "INSReelPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "文件夹名称",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "图片/视频数量",
+        "type": "int"
+      },
+      "text": {
+        "help": "描述内容",
+        "type": "str"
+      },
+      "file": {
+        "help": "文件信息",
+        "type": "str"
+      }
+    },
+    "sha256": "6f91d8172c23d80371f2421f96ab0519ab9df1cd85a58fe9598d9d17713a9d28"
+  },
+  {
+    "id": "ks/ks_image_publisher",
+    "title": "快手极速版发布图文",
+    "app": "com.kuaishou.nebula",
+    "platform": "app:com.kuaishou.nebula",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files",
+      "title"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 快手极速版发布图文",
+    "media": "image",
+    "flow": "KuaishouImagePublisher",
+    "fields": {
+      "folder_name": {
+        "help": "图片文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "选择图片数量",
+        "required": true,
+        "type": "int"
+      },
+      "text": {
+        "help": "作品标题",
+        "required": true,
+        "type": "str"
+      },
+      "content": {
+        "help": "作品正文/描述",
+        "type": "str"
+      },
+      "file": {
+        "help": "素材文件路径（保留参数）",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "6bd170323fcc133fade845adf1667fb3656840442e4428413175ba7f17229ee9"
+  },
+  {
+    "id": "ks/ks_video_publisher",
+    "title": "快手极速版发布视频",
+    "app": "com.kuaishou.nebula",
+    "platform": "app:com.kuaishou.nebula",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 快手极速版发布视频",
+    "media": "video",
+    "flow": "KuaishouPostPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "视频文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "选择视频数量",
+        "required": true,
+        "type": "int"
+      },
+      "text": {
+        "help": "作品正文/描述",
+        "required": true,
+        "type": "str"
+      },
+      "file": {
+        "help": "素材文件路径（保留参数）",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "a386b7fcd675d693fea876c1c7bf9bdc8c1bd9675e0fac307b9cce0255540f26"
+  },
+  {
+    "id": "reddit/reddit_smart_nurturing",
+    "title": "Reddit智能养号",
+    "app": "com.reddit.frontpage",
+    "platform": "reddit",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA Reddit智能养号",
+    "media": "",
+    "flow": "RedditSmartNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒），到点后停止（默认 600）",
+        "type": "int"
+      },
+      "persona": {
+        "help": "人设设定：影响回复的语言风格，如：喜欢科技和日常讨论的普通用户，语气自然；为空用内置英文人设",
+        "type": "str"
+      },
+      "comment_goal": {
+        "help": "评论行为目标设定：评论要达成什么目的与方向，为空则仅受人设约束",
+        "type": "str"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）：命中时进入板块搜索，否则留在 Home 随机浏览",
+        "type": "int"
+      },
+      "comment_action_prob": {
+        "help": "评论行为概率（百分比）：命中时尝试评论",
+        "type": "int"
+      },
+      "reply_action_prob": {
+        "help": "回复行为概率（百分比）：命中时尝试回复评论",
+        "type": "int"
+      },
+      "subreddits": {
+        "help": "要浏览的 Reddit 板块（换行或逗号分隔，如 AskReddit,technology）；为空时只在 Home 页随机浏览，不进搜索",
+        "type": "str"
+      },
+      "max_posts_per_subreddit": {
+        "help": "每个板块最多查看并尝试回复的帖子数（默认 5）",
+        "type": "int"
+      }
+    },
+    "sha256": "dd54014679f08428352c92003943c2a592791e17b2bc1484af311432ec78746a"
+  },
+  {
+    "id": "threads/threads_publisher",
+    "title": "Threads发布文字",
+    "app": "com.instagram.barcelona",
+    "platform": "threads",
+    "intent": "publish",
+    "needs": [
+      "body"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA Threads发布文字",
+    "media": "text",
+    "flow": "ThreadsPublisher",
+    "fields": {
+      "content": {
+        "help": "帖子正文，支持换行（多段正文用换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "topics": {
+        "help": "话题词，换行或逗号分隔，可选；自动追加为 #话题 形式",
+        "type": "str"
+      },
+      "publish": {
+        "help": "True=填写后点击发布；False=只填好内容停在编辑页，便于人工确认",
+        "type": "bool"
+      }
+    },
+    "sha256": "e74b397a8829df167c27c076581505d34d79e4cb48bf71045d38048718eca01f"
+  },
+  {
+    "id": "threads/threads_search_collect",
+    "title": "Threads搜索采集",
+    "app": "com.instagram.barcelona",
+    "platform": "threads",
+    "intent": "collect",
+    "needs": [
+      "keywords"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA Threads搜索采集",
+    "media": "",
+    "flow": "ThreadsSearchCollector",
+    "fields": {
+      "keywords": {
+        "help": "搜索关键词，换行或逗号分隔，逐个采集",
+        "required": true,
+        "type": "str"
+      },
+      "max_posts": {
+        "help": "每个关键词最多采集条数",
+        "min": 1,
+        "max": 200,
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "每个关键词最多下滑屏数",
+        "min": 1,
+        "max": 100,
+        "type": "int"
+      }
+    },
+    "sha256": "49788119c28d84b6a44634717e8521053352c3aca973a4ceddfae25ba1077526"
+  },
+  {
+    "id": "threads/threads_smart_nurturing",
+    "title": "Threads智能养号",
+    "app": "com.instagram.barcelona",
+    "platform": "threads",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA Threads智能养号",
+    "media": "",
+    "flow": "ThreadsSmartNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值（不同平台不一样）",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否采集热门帖子（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "enable_ai_agent": {
+        "help": "启用AI Agent（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "persona": {
+        "help": "人设设定：影响评论的语言风格，如：喜欢摄影和咖啡的自由职业者，语气轻松幽默；为空用内置默认人设",
+        "type": "str"
+      },
+      "comment_goal": {
+        "help": "评论行为目标设定：评论要达成什么目的与方向，为空则仅受人设约束",
+        "type": "str"
+      },
+      "browse_goal": {
+        "help": "浏览行为目标设定：要与什么样的内容互动，AI 按其生成关键词并判定帖子是否值得评论，为空则随机互动",
+        "type": "str"
+      }
+    },
+    "sha256": "fd2a5686a39844de343bd118164c1bc1135308c518ad8766584d634054d5ba71"
+  },
+  {
+    "id": "tiktok/base/tiktok_account_health_check",
+    "title": "TikTok账号健康检查",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "health",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "health",
+    "label": "准备 SMA TikTok账号健康检查",
+    "media": "",
+    "flow": "TikTokAccountHealthCheck",
+    "fields": {
+      "max_scrolls": {
+        "help": "Studio 页面最大滚动次数",
+        "type": "int"
+      },
+      "analysis_wait": {
+        "help": "点击 Account check 后等待分析的秒数",
+        "type": "int"
+      },
+      "no_issue_keyword": {
+        "help": "无风险判定关键词",
+        "type": "str"
+      }
+    },
+    "sha256": "f548d57daa948187784204ad13d561b36e559a656b59f295d07a1f18c83ba42e"
+  },
+  {
+    "id": "tiktok/base/tiktok_article_search",
+    "title": "TikTok查找指定作品",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "article",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "article",
+    "label": "准备 SMA TikTok查找指定作品",
+    "media": "",
+    "flow": "TikTokArticleSearch",
+    "fields": {
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "content_match_keyword": {
+        "help": "内容过滤关键词（换行分隔）",
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "type": "str"
+      },
+      "action": {
+        "help": "操作类型",
+        "choices": {
+          "0": "停留",
+          "1": "点赞",
+          "2": "收藏",
+          "4": "随机"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "2ea803ea0e525dc420d8888bf8604ef1a2477eb11c2f6287f83bb08be96c91dc"
+  },
+  {
+    "id": "tiktok/base/tiktok_ces_nurturing",
+    "title": "TikTok互动养号",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞",
+      "收藏",
+      "关注"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA TikTok互动养号",
+    "media": "",
+    "flow": "TikTokNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值（不同平台不一样）",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否采集热门帖子（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "enable_ai_agent": {
+        "help": "启用AI Agent（0=关闭, 1=开启）",
+        "type": "int"
+      }
+    },
+    "sha256": "f8b3b0fbe0a94fd687e401cbe0c43a818afcb0f684550aada6970fcd8daf8393"
+  },
+  {
+    "id": "tiktok/base/tiktok_cold_start",
+    "title": "TikTok冷启动养号",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "nurture",
+    "needs": [
+      "duration"
+    ],
+    "gates": [
+      "点赞",
+      "收藏"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA TikTok冷启动养号",
+    "media": "",
+    "flow": "TikTokColdStart",
+    "fields": {
+      "duration": {
+        "help": "运行时长（秒），默认 900-1200 随机",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（%），默认 5-10 随机",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（%），默认 5-10 随机",
+        "type": "int"
+      }
+    },
+    "sha256": "ae171b4a8f979dd1ba23e271bb2c2482c070811d3c82b5d3f0b848264fe28c27"
+  },
+  {
+    "id": "tiktok/base/tiktok_intent_comment_leads",
+    "title": "TikTok采集意向评论",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "lead",
+    "needs": [
+      "target_url_list"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "lead",
+    "label": "准备 SMA TikTok采集意向评论",
+    "media": "",
+    "flow": "TikTokIntentCommentScraper",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值（不同平台不一样）",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否采集热门帖子（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "enable_ai_agent": {
+        "help": "是否启用 AI 代理",
+        "type": "int"
+      },
+      "target_url_list": {
+        "help": "目标链接（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "comment_match_keywords": {
+        "help": "评论匹配关键词（换行分隔）",
+        "type": "str"
+      },
+      "enable_commit_filter": {
+        "help": "是否启用评论过滤",
+        "type": "int"
+      }
+    },
+    "sha256": "561645636b7948d2ace1373ecd4a978436b5a052e715b69e172f00958e3fa1e8"
+  },
+  {
+    "id": "tiktok/base/tiktok_nested_comment",
+    "title": "TikTok楼中楼评论",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "reply",
+    "needs": [
+      "target_url_list",
+      "comment_match_keywords",
+      "comment_list"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "reply",
+    "label": "准备 SMA TikTok楼中楼评论",
+    "media": "",
+    "flow": "TikTokNestedComment",
+    "fields": {
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "comment_list": {
+        "help": "二级评论内容（换行分隔）",
+        "type": "str"
+      },
+      "comment_match_keywords": {
+        "help": "评论匹配关键词（换行分隔）",
+        "type": "str"
+      },
+      "comment_max_retries": {
+        "help": "最大重试次数",
+        "type": "int"
+      },
+      "max_reply_count": {
+        "help": "最大评论次数",
+        "type": "int"
+      }
+    },
+    "sha256": "5737a0715d595ed0ede6f6cfd7285175b5812e811ede9a89ddfa8cec31de3f1e"
+  },
+  {
+    "id": "tiktok/base/tiktok_post_publisher",
+    "title": "TikTok发布视频",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA TikTok发布视频",
+    "media": "video",
+    "flow": "TikTokPostPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "素材文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "图片/视频数量",
+        "type": "int"
+      },
+      "text": {
+        "help": "标题",
+        "type": "str"
+      },
+      "content": {
+        "help": "正文",
+        "type": "str"
+      },
+      "ai_generated_tag": {
+        "help": "AI 生成内容标识",
+        "type": "int"
+      },
+      "is_draft": {
+        "help": "是否保存草稿",
+        "choices": {
+          "0": "发布",
+          "1": "草稿"
+        },
+        "type": "int"
+      },
+      "shop_link_keywords": {
+        "help": "商品链接关键词",
+        "type": "str"
+      },
+      "file": {
+        "help": "素材文件信息（保留参数）",
+        "type": "str"
+      }
+    },
+    "sha256": "86b6cf64f76c35b7dfe7cee3743cebc85924c398f34d2a7db8bcddf76fba48fb"
+  },
+  {
+    "id": "tiktok/base/tiktok_profile_editor",
+    "title": "TikTok编辑个人资料",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "profile",
+    "needs": [],
+    "gates": [
+      "修改资料"
+    ],
+    "browse": false,
+    "kind": "profile",
+    "label": "准备 SMA TikTok编辑个人资料",
+    "media": "",
+    "flow": "TikTokProfileEditor",
+    "fields": {
+      "text": {
+        "help": "显示名称",
+        "type": "str"
+      },
+      "bio": {
+        "help": "个人简介",
+        "type": "str"
+      },
+      "folder_name": {
+        "help": "头像素材文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "头像图片数量",
+        "type": "int"
+      },
+      "file": {
+        "help": "素材文件信息（保留参数）",
+        "type": "str"
+      }
+    },
+    "sha256": "cd54a5048a557ceaac80ea56521eded24f1cb2c0bc896633b64e886085a9776c"
+  },
+  {
+    "id": "tiktok/base/tiktok_video_comment",
+    "title": "TikTok作品评论",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "comment",
+    "needs": [
+      "target_url_list",
+      "comment_list"
+    ],
+    "gates": [
+      "点赞",
+      "收藏",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "comment",
+    "label": "准备 SMA TikTok作品评论",
+    "media": "",
+    "flow": "TikTokVideoComment",
+    "fields": {
+      "comment_list": {
+        "help": "评论模板（换行分隔）",
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标视频链接（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "max_repeat": {
+        "help": "每条评论最大重复次数",
+        "type": "int"
+      },
+      "images_nums": {
+        "help": "图片数量（保留参数）",
+        "type": "int"
+      },
+      "folder_name": {
+        "help": "文件夹名（保留参数）",
+        "type": "str"
+      },
+      "file": {
+        "help": "素材文件信息（保留参数）",
+        "type": "str"
+      }
+    },
+    "sha256": "767199fc0b9fc6005924c7e6e326c7f9acbe22b302c0df374f90e8a4b0c7122a"
+  },
+  {
+    "id": "tiktok/collect/tiktok_metrics_tsdb_scraper",
+    "title": "TikTok采集作品指标",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA TikTok采集作品指标",
+    "media": "",
+    "flow": "TikTokMetricsTsdbScraper",
+    "fields": {
+      "analyze_n_posts": {
+        "help": "需要分析的作品数量",
+        "type": "int"
+      }
+    },
+    "sha256": "89282157d84997b8746f97348569a11360188d8bbce4d38a94f1a9c210c15bda"
+  },
+  {
+    "id": "tiktok/live/close_app",
+    "title": "TikTok关闭应用",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "close",
+    "needs": [],
+    "gates": [
+      "关闭应用"
+    ],
+    "browse": false,
+    "kind": "close",
+    "label": "准备 SMA TikTok关闭应用",
+    "media": "",
+    "flow": "CloseApp",
+    "fields": {
+      "project_id": {
+        "help": "直播间/项目 ID",
+        "type": "str"
+      },
+      "target_url": {
+        "help": "直播间链接地址",
+        "type": "str"
+      },
+      "anchor_id": {
+        "help": "目标主播 anchor_id",
+        "type": "str"
+      },
+      "anchor_name": {
+        "help": "目标主播昵称",
+        "type": "str"
+      }
+    },
+    "sha256": "5b874c2d3fbfec77a8a233603433a0fa9c1f6635a91c7b30d8fcbc4d60dbb735"
+  },
+  {
+    "id": "tiktok/live/tiktok_join_live",
+    "title": "TikTok进入直播间",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "join",
+    "needs": [
+      "target_url"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "join",
+    "label": "准备 SMA TikTok进入直播间",
+    "media": "",
+    "flow": "TikTokJoinLive",
+    "fields": {
+      "project_id": {
+        "help": "直播间/项目 ID",
+        "type": "str"
+      },
+      "target_url": {
+        "help": "直播间链接地址",
+        "type": "str"
+      },
+      "anchor_id": {
+        "help": "目标主播 anchor_id",
+        "type": "str"
+      },
+      "anchor_name": {
+        "help": "目标主播昵称（用于进入后校验）",
+        "type": "str"
+      },
+      "event_mode": {
+        "help": "事件模式",
+        "choices": {
+          "ONE_TIME_TASK": "单次任务",
+          "LONG_STAY": "长时间停留"
+        },
+        "type": "str"
+      },
+      "entry_mode": {
+        "help": "进入模式",
+        "choices": {
+          "NATURAL_ENTRY": "自然进入",
+          "DIRECT_ENTRY": "直接进入",
+          "SEARCH_ENTRY": "搜索进入",
+          "SMART_MIXED": "智能混合"
+        },
+        "type": "str"
+      }
+    },
+    "sha256": "4e3d2301785f9edd251ed79dac522103832b06872c195e37c76937a3e6c5711a"
+  },
+  {
+    "id": "tiktok/live/tiktok_live_comment",
+    "title": "TikTok直播评论",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "live_comment",
+    "needs": [
+      "target_url",
+      "dispatch_content"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "live_comment",
+    "label": "准备 SMA TikTok直播评论",
+    "media": "",
+    "flow": "TikTokLiveComment",
+    "fields": {
+      "project_id": {
+        "help": "直播间/项目 ID",
+        "type": "str"
+      },
+      "target_url": {
+        "help": "直播间链接地址",
+        "type": "str"
+      },
+      "anchor_id": {
+        "help": "要搜索的 anchor_id",
+        "type": "str"
+      },
+      "anchor_name": {
+        "help": "目标主播昵称（用于进入后校验）",
+        "type": "str"
+      },
+      "dispatch_content": {
+        "help": "评论内容（多条用分隔符分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "dispatch_interval": {
+        "help": "多条评论发送间隔秒数，默认 8s",
+        "type": "float"
+      },
+      "event_mode": {
+        "help": "事件模式",
+        "choices": {
+          "ONE_TIME_TASK": "单次任务",
+          "LONG_STAY": "长时间停留"
+        },
+        "type": "str"
+      },
+      "entry_mode": {
+        "help": "进入模式",
+        "choices": {
+          "NATURAL_ENTRY": "自然进入",
+          "DIRECT_ENTRY": "直接进入",
+          "SEARCH_ENTRY": "搜索进入",
+          "SMART_MIXED": "智能混合"
+        },
+        "type": "str"
+      }
+    },
+    "sha256": "076ff69c2e2ba0a42ab96bedce3413c28f41bb1b4541c3feae0eab3b96860f1d"
+  },
+  {
+    "id": "tiktok/live/tiktok_live_comment_leads",
+    "title": "TikTok采集直播评论",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "lead",
+    "needs": [
+      "target_url"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "lead",
+    "label": "准备 SMA TikTok采集直播评论",
+    "media": "",
+    "flow": "TikTokLiveCommentLeads",
+    "fields": {
+      "project_id": {
+        "help": "直播间/项目 ID",
+        "type": "str"
+      },
+      "target_url": {
+        "help": "直播间链接地址",
+        "type": "str"
+      },
+      "anchor_id": {
+        "help": "要搜索的 anchor_id",
+        "type": "str"
+      },
+      "anchor_name": {
+        "help": "目标主播昵称（用于进入后校验）",
+        "type": "str"
+      },
+      "event_mode": {
+        "help": "事件模式",
+        "choices": {
+          "ONE_TIME_TASK": "单次任务",
+          "LONG_STAY": "长时间停留"
+        },
+        "type": "str"
+      },
+      "entry_mode": {
+        "help": "进入模式",
+        "choices": {
+          "NATURAL_ENTRY": "自然进入",
+          "DIRECT_ENTRY": "直接进入",
+          "SEARCH_ENTRY": "搜索进入",
+          "SMART_MIXED": "智能混合"
+        },
+        "type": "str"
+      },
+      "scan_interval": {
+        "help": "每轮扫描间隔秒数（默认30秒）",
+        "type": "int"
+      }
+    },
+    "sha256": "0737ce734fda519d9be420c78685813bd3d09eb27cc70c62e3d35c743d298bd0"
+  },
+  {
+    "id": "tiktok/live/tiktok_live_like",
+    "title": "TikTok直播点赞",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "live_like",
+    "needs": [
+      "target_url",
+      "like_count"
+    ],
+    "gates": [
+      "点赞"
+    ],
+    "browse": false,
+    "kind": "live_like",
+    "label": "准备 SMA TikTok直播点赞",
+    "media": "",
+    "flow": "TikTokLiveLike",
+    "fields": {
+      "project_id": {
+        "help": "直播间/项目 ID",
+        "type": "str"
+      },
+      "target_url": {
+        "help": "直播间链接地址",
+        "type": "str"
+      },
+      "anchor_id": {
+        "help": "要搜索的 anchor_id",
+        "type": "str"
+      },
+      "anchor_name": {
+        "help": "目标主播昵称（用于进入后校验）",
+        "type": "str"
+      },
+      "like_count": {
+        "help": "点赞次数，默认 10",
+        "type": "int"
+      },
+      "event_mode": {
+        "help": "事件模式",
+        "choices": {
+          "ONE_TIME_TASK": "单次任务",
+          "LONG_STAY": "长时间停留"
+        },
+        "type": "str"
+      },
+      "entry_mode": {
+        "help": "进入模式",
+        "choices": {
+          "NATURAL_ENTRY": "自然进入",
+          "DIRECT_ENTRY": "直接进入",
+          "SEARCH_ENTRY": "搜索进入",
+          "SMART_MIXED": "智能混合"
+        },
+        "type": "str"
+      }
+    },
+    "sha256": "6dc79d1dfdfa02fca233b0554a13e04a826132a0ed30b0f69f6a5b4e8ce1e156"
+  },
+  {
+    "id": "tiktok/live/tiktok_live_nurturing",
+    "title": "TikTok直播养号",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "live_browse",
+    "needs": [
+      "search_keywords",
+      "run_seconds"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "live_browse",
+    "label": "准备 SMA TikTok直播养号",
+    "media": "",
+    "flow": "TikTokLiveNurturing",
+    "fields": {
+      "search_keywords": {
+        "help": "搜索关键词（多个用换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "run_seconds": {
+        "help": "总运行时长 (秒)，默认 3600",
+        "type": "int"
+      },
+      "min_stay_seconds": {
+        "help": "单个直播间最短停留秒数，默认 180",
+        "type": "int"
+      },
+      "max_stay_seconds": {
+        "help": "单个直播间最长停留秒数，默认 900",
+        "type": "int"
+      },
+      "rooms_per_search": {
+        "help": "同一搜索词下进入的直播间数量（默认3）",
+        "type": "int"
+      },
+      "max_browse_rooms": {
+        "help": "停留前随机浏览的直播间个数上限，默认 3",
+        "type": "int"
+      }
+    },
+    "sha256": "ba52b68fd0e8a893799baf24834dccc268f0d35a935a763ff27ee94348868489"
+  },
+  {
+    "id": "tiktok/live/tiktok_live_online_user_leads",
+    "title": "TikTok采集在线观众",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "lead",
+    "needs": [
+      "target_url"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "lead",
+    "label": "准备 SMA TikTok采集在线观众",
+    "media": "",
+    "flow": "TikTokLiveOnlineUserLeads",
+    "fields": {
+      "project_id": {
+        "help": "直播间/项目 ID",
+        "type": "str"
+      },
+      "target_url": {
+        "help": "直播间链接地址",
+        "type": "str"
+      },
+      "anchor_id": {
+        "help": "要搜索的 anchor_id",
+        "type": "str"
+      },
+      "anchor_name": {
+        "help": "目标主播昵称（用于进入后校验）",
+        "type": "str"
+      },
+      "event_mode": {
+        "help": "事件模式",
+        "choices": {
+          "ONE_TIME_TASK": "单次任务",
+          "LONG_STAY": "长时间停留"
+        },
+        "type": "str"
+      },
+      "entry_mode": {
+        "help": "进入模式",
+        "choices": {
+          "NATURAL_ENTRY": "自然进入",
+          "DIRECT_ENTRY": "直接进入",
+          "SEARCH_ENTRY": "搜索进入",
+          "SMART_MIXED": "智能混合"
+        },
+        "type": "str"
+      }
+    },
+    "sha256": "c286747541e5396bc5845b006abbc43bb6552a56f3d79ba1802b2756473cd570"
+  },
+  {
+    "id": "tiktok/live/tiktok_realtime_viewer_monitor",
+    "title": "TikTok监测直播人数",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "monitor",
+    "needs": [
+      "target_url"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "monitor",
+    "label": "准备 SMA TikTok监测直播人数",
+    "media": "",
+    "flow": "TikTokRealtimeViewerMonitor",
+    "fields": {
+      "project_id": {
+        "help": "直播间/项目 ID",
+        "type": "str"
+      },
+      "target_url": {
+        "help": "直播间链接地址",
+        "type": "str"
+      },
+      "anchor_id": {
+        "help": "要搜索的 anchor_id",
+        "type": "str"
+      },
+      "anchor_name": {
+        "help": "目标主播昵称（用于进入后校验）",
+        "type": "str"
+      },
+      "event_mode": {
+        "help": "事件模式",
+        "choices": {
+          "ONE_TIME_TASK": "单次任务",
+          "LONG_STAY": "长时间停留"
+        },
+        "type": "str"
+      },
+      "entry_mode": {
+        "help": "进入模式",
+        "choices": {
+          "NATURAL_ENTRY": "自然进入",
+          "DIRECT_ENTRY": "直接进入",
+          "SEARCH_ENTRY": "搜索进入",
+          "SMART_MIXED": "智能混合"
+        },
+        "type": "str"
+      }
+    },
+    "sha256": "fec9c8e6b3ccd1bd5c57d7164d9490009eafb6281c2430069c4b82e6eae808fa"
+  },
+  {
+    "id": "tiktok/msg/tiktok_bulk_dm",
+    "title": "TikTok批量私信",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "dm",
+    "needs": [
+      "message_list",
+      "user_id_list"
+    ],
+    "gates": [
+      "发送"
+    ],
+    "browse": false,
+    "kind": "dm",
+    "label": "准备 SMA TikTok批量私信",
+    "media": "",
+    "flow": "TikTokBulkDM",
+    "fields": {
+      "user_id_list": {
+        "help": "用户 ID 列表（换行分隔）",
+        "type": "str"
+      },
+      "message_list": {
+        "help": "私信话术列表（换行分隔）",
+        "type": "str"
+      }
+    },
+    "sha256": "a0cb95c644443017906fd88f428987acd53b3007182941e08e395dd75c1108a3"
+  },
+  {
+    "id": "tiktok/msg/tiktok_group_chat_scraper",
+    "title": "TikTok采集群聊",
+    "app": "com.zhiliaoapp.musically",
+    "platform": "tiktok",
+    "intent": "collect",
+    "needs": [
+      "group_names"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA TikTok采集群聊",
+    "media": "",
+    "flow": "TikTokGroupChatScraper",
+    "fields": {
+      "group_names": {
+        "help": "群名称（换行分隔）",
+        "type": "str"
+      },
+      "time_interval_days": {
+        "help": "采集时间范围（天）",
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "最大滚动次数",
+        "type": "int"
+      }
+    },
+    "sha256": "93a5f6c7c24b040a9ebac9da07367563b6a5ba1425f0cfae036a6cffbe4ea082"
+  },
+  {
+    "id": "weibo/collect/weibo_metrics_tsdb_scraper",
+    "title": "微博采集作品指标",
+    "app": "com.sina.weibo",
+    "platform": "weibo",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 微博采集作品指标",
+    "media": "",
+    "flow": "WeiboMetricsTsdbScraper",
+    "fields": {
+      "analyze_n_posts": {
+        "help": "需要分析的作品数量",
+        "type": "int"
+      }
+    },
+    "sha256": "c972f71820ab313db4b00b03e3dfd563013e09ae4dbd79701db1256c0a302aa6"
+  },
+  {
+    "id": "weibo/weibo_nested_comment",
+    "title": "微博楼中楼评论",
+    "app": "com.sina.weibo",
+    "platform": "weibo",
+    "intent": "reply",
+    "needs": [
+      "target_url_list",
+      "comment_match_keywords",
+      "comment_list"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "reply",
+    "label": "准备 SMA 微博楼中楼评论",
+    "media": "",
+    "flow": "WeiboVideoNestedComment",
+    "fields": {
+      "comment_list": {
+        "help": "二级评论内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标链接列表，多个链接换行分隔",
+        "type": "str"
+      },
+      "comment_match_keywords": {
+        "help": "评论匹配关键词，多个关键词换行分隔",
+        "type": "str"
+      },
+      "comment_max_retries": {
+        "help": "最大重复次数",
+        "type": "int"
+      },
+      "max_reply_count": {
+        "help": "最大评论次数",
+        "type": "int"
+      },
+      "enable_like_collect": {
+        "help": "是否点赞收藏",
+        "type": "int"
+      }
+    },
+    "sha256": "9782cf367268dc4968fe10082cb8b00e627612a7947652be2770318ae0ec050c"
+  },
+  {
+    "id": "weibo/weibo_post_publisher",
+    "title": "微博发布图文",
+    "app": "com.sina.weibo",
+    "platform": "weibo",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 微博发布图文",
+    "media": "image",
+    "flow": "WeiboPostPublisher",
+    "fields": {
+      "text": {
+        "help": "正文内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "folder_name": {
+        "help": "相册文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "选择图片数量",
+        "type": "int"
+      },
+      "file": {
+        "help": "文件路径",
+        "type": "str"
+      }
+    },
+    "sha256": "660029272a9ce2636c7b5e30a4b960a085992adf57e4586a3086d1c61ea7971f"
+  },
+  {
+    "id": "weibo/weibo_text_publisher",
+    "title": "微博发布文字",
+    "app": "com.sina.weibo",
+    "platform": "weibo",
+    "intent": "publish",
+    "needs": [
+      "body"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 微博发布文字",
+    "media": "text",
+    "flow": "WeiboTextPublisher",
+    "fields": {
+      "text": {
+        "help": "正文内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      }
+    },
+    "sha256": "a0c258ee4ccdc281e8c9f84ed4dcafc1895f5553404a4220715960a92cb38867"
+  },
+  {
+    "id": "weibo/weibo_video_comment",
+    "title": "微博作品评论",
+    "app": "com.sina.weibo",
+    "platform": "weibo",
+    "intent": "comment",
+    "needs": [
+      "target_url_list",
+      "comment_list"
+    ],
+    "gates": [
+      "点赞",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "comment",
+    "label": "准备 SMA 微博作品评论",
+    "media": "",
+    "flow": "WeiboVideoComment",
+    "fields": {
+      "comment_list": {
+        "help": "评论内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      }
+    },
+    "sha256": "1d11cc52d963ac47a4f44ab50c0d0c5e353716183d4754809605ba56c5f9698f"
+  },
+  {
+    "id": "weibo/weibo_video_publisher",
+    "title": "微博发布视频",
+    "app": "com.sina.weibo",
+    "platform": "weibo",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 微博发布视频",
+    "media": "video",
+    "flow": "WeiboVideoPublisher",
+    "fields": {
+      "text": {
+        "help": "正文内容（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "folder_name": {
+        "help": "相册文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "选择视频数量",
+        "type": "int"
+      },
+      "file": {
+        "help": "文件路径",
+        "type": "str"
+      }
+    },
+    "sha256": "4e0cade66bf8a064f07cfcb9609dbaad334a493e3115409a00392c8218c298a3"
+  },
+  {
+    "id": "x/x_nurturing",
+    "title": "X互动养号",
+    "app": "com.twitter.android",
+    "platform": "x",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞",
+      "关注",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA X互动养号",
+    "media": "",
+    "flow": "XNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值（不同平台不一样）",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否采集热门帖子（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "enable_ai_agent": {
+        "help": "启用AI Agent（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "domain": {
+        "help": "领域名称（相关性判定用，为空则不限定领域）",
+        "type": "str"
+      },
+      "persona": {
+        "help": "人设设定：影响AI回复的语言风格，如：关注科技与创业的投资人，语气专业但随和；为空用内置默认人设",
+        "type": "str"
+      },
+      "relevance_threshold": {
+        "help": "相关性阈值(%)，AI判定文章与领域关键词的相关性分数超过该值才评论",
+        "type": "int"
+      },
+      "comment_goal": {
+        "help": "评论行为目标设定：AI回复要达成的目的与方向，为空则仅受人设约束",
+        "type": "str"
+      },
+      "browse_goal": {
+        "help": "浏览行为目标设定：要与什么样的内容互动，未配置搜索词时由AI按其生成搜索词，为空则进入时间线浏览模式",
+        "type": "str"
+      }
+    },
+    "sha256": "a28293245faf8410051c2bfb7b11cb4b400d2b189315c3597c945b2bb9aecd6e"
+  },
+  {
+    "id": "xhs/base/xhs_article_search",
+    "title": "小红书查找指定作品",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "article",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "article",
+    "label": "准备 SMA 小红书查找指定作品",
+    "media": "",
+    "flow": "XHSArticleSearch",
+    "fields": {
+      "target_url": {
+        "help": "目标文章链接（单个）",
+        "type": "str"
+      },
+      "action": {
+        "help": "操作类型",
+        "choices": {
+          "0": "停留",
+          "1": "点赞",
+          "2": "收藏",
+          "3": "评论"
+        },
+        "type": "int"
+      },
+      "author_user_id": {
+        "help": "主页进入模式：小红书号",
+        "type": "str"
+      },
+      "article_title": {
+        "help": "主页进入模式：目标笔记标题",
+        "type": "str"
+      },
+      "title_match_threshold": {
+        "help": "标题相似度阈值（百分比，默认 30）",
+        "type": "int"
+      },
+      "dispatch_content": {
+        "help": "评论内容（单条），动作 3 使用",
+        "type": "str"
+      },
+      "project_id": {
+        "help": "项目 ID：文章数据上报 Redis key 的命名空间；为空则只采集不上报",
+        "type": "str"
+      },
+      "project_name": {
+        "help": "项目名称",
+        "type": "str"
+      },
+      "event_id": {
+        "help": "事件 ID",
+        "type": "str"
+      },
+      "event_name": {
+        "help": "事件名称",
+        "type": "str"
+      }
+    },
+    "sha256": "4410047101c0f9b880a92035837fc4165da6b798701fd1531f569b4ca07c2839"
+  },
+  {
+    "id": "xhs/base/xhs_comments_check",
+    "title": "小红书查验评论",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "check",
+    "needs": [
+      "target_url",
+      "comment_text"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "check",
+    "label": "准备 SMA 小红书查验评论",
+    "media": "",
+    "flow": "XHSCommentsCheck",
+    "fields": {
+      "target_url": {
+        "help": "帖子链接；与「主页链接+文章标题」二选一",
+        "type": "str"
+      },
+      "author_url": {
+        "help": "作者主页链接（配合文章标题使用）",
+        "type": "str"
+      },
+      "article_title": {
+        "help": "文章标题（配合主页链接使用）",
+        "type": "str"
+      },
+      "title_match_threshold": {
+        "help": "标题相似度阈值（百分比，默认 60）",
+        "type": "int"
+      },
+      "comment_text": {
+        "help": "需要查验的评论内容，多条按换行分隔",
+        "required": true,
+        "type": "str"
+      },
+      "comment_match_threshold": {
+        "help": "评论相似度阈值（百分比，默认 60；完全包含时直接命中）",
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "评论区最多下滑屏数",
+        "type": "int"
+      }
+    },
+    "sha256": "dc81e2e1b20b26c110e15bfb4e7cb0475236f27a9fef403704483075e785186f"
+  },
+  {
+    "id": "xhs/base/xhs_nested_comment",
+    "title": "小红书楼中楼评论",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "reply",
+    "needs": [
+      "target_url_list",
+      "comment_match_keywords",
+      "comment_list"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "reply",
+    "label": "准备 SMA 小红书楼中楼评论",
+    "media": "",
+    "flow": "XHSNestedComment",
+    "fields": {
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "comment_list": {
+        "help": "二级评论内容,换行分隔多条",
+        "required": true,
+        "type": "str"
+      },
+      "comment_match_keywords": {
+        "help": "评论匹配关键词（换行分隔）",
+        "type": "str"
+      },
+      "comment_max_retries": {
+        "help": "评论最大重复次数（0=不限制）",
+        "type": "int"
+      },
+      "max_reply_count": {
+        "help": "最大评论次数（0=无限制）",
+        "type": "int"
+      },
+      "enable_like_collect": {
+        "help": "是否点赞收藏",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "4c6c74f9b8c489784f6c1483b172d16ea908c0cc5e6fe685a00548c01cdcca57"
+  },
+  {
+    "id": "xhs/base/xhs_note_and_video_comment",
+    "title": "小红书笔记评论",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "comment",
+    "needs": [
+      "target_url_list",
+      "comment_list"
+    ],
+    "gates": [
+      "点赞",
+      "收藏",
+      "评论"
+    ],
+    "browse": false,
+    "kind": "comment",
+    "label": "准备 SMA 小红书笔记评论",
+    "media": "",
+    "flow": "XHSVideoComment",
+    "fields": {
+      "target_url_list": {
+        "help": "目标链接列表（换行分隔）",
+        "required": true,
+        "type": "str"
+      },
+      "comment_list": {
+        "help": "评论内容，换行分隔多条",
+        "required": true,
+        "type": "str"
+      },
+      "file": {
+        "help": "图片评论文件",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "8110df640242f9ae7be70fdb9cf982fa1c3b5e433edd341c6884493ae4cdec6e"
+  },
+  {
+    "id": "xhs/base/xhs_note_publisher",
+    "title": "小红书发布图文",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files",
+      "title"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 小红书发布图文",
+    "media": "image",
+    "flow": "XHSNotePublisher",
+    "fields": {
+      "folder_name": {
+        "help": "图片文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "图片数量",
+        "required": true,
+        "min": 1,
+        "max": 18,
+        "type": "int"
+      },
+      "group_name": {
+        "help": "关联的群名称",
+        "type": "str"
+      },
+      "text": {
+        "help": "标题",
+        "required": true,
+        "type": "str"
+      },
+      "content": {
+        "help": "正文",
+        "required": true,
+        "type": "str"
+      },
+      "enable_bgm": {
+        "help": "是否启用BGM",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
+      },
+      "draft": {
+        "help": "是否保存草稿",
+        "choices": {
+          "0": "发布",
+          "1": "草稿"
+        },
+        "type": "int"
+      },
+      "file": {
+        "help": "素材文件路径（保留参数）",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "e6cad486aaa5d77fe268f8aa9903e4d2ec5d6738cb1cc011c5c2be09bf4844f7"
+  },
+  {
+    "id": "xhs/base/xhs_public_opinion",
+    "title": "小红书分析舆情",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "analysis",
+    "needs": [
+      "target_url"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "analysis",
+    "label": "准备 SMA 小红书分析舆情",
+    "media": "",
+    "flow": "XHSPublicOpinion",
+    "fields": {
+      "target_url": {
+        "help": "目标文章链接（单个）",
+        "type": "str"
+      },
+      "author_user_id": {
+        "help": "主页进入模式：小红书号",
+        "type": "str"
+      },
+      "article_title": {
+        "help": "主页进入模式：目标文章标题",
+        "type": "str"
+      },
+      "title_match_threshold": {
+        "help": "标题相似度阈值（百分比，默认 30）",
+        "type": "int"
+      },
+      "sentiment_requirement": {
+        "help": "自定义舆情分析要求（如：重点关注负面口碑/价格讨论），为空则用默认分析框架",
+        "type": "str"
+      }
+    },
+    "sha256": "1ae875b89c4fb097796a45678f92b95d8df35da753cdab2fadd5a0237e022379"
+  },
+  {
+    "id": "xhs/base/xhs_video_publisher",
+    "title": "小红书发布视频",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "publish",
+    "needs": [
+      "body",
+      "files",
+      "title"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 小红书发布视频",
+    "media": "video",
+    "flow": "XHSVideoPublisher",
+    "fields": {
+      "folder_name": {
+        "help": "视频文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "视频数量",
+        "type": "int"
+      },
+      "text": {
+        "help": "标题",
+        "required": true,
+        "type": "str"
+      },
+      "content": {
+        "help": "正文",
+        "required": true,
+        "type": "str"
+      },
+      "enable_bgm": {
+        "help": "是否启用BGM",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
+      },
+      "draft": {
+        "help": "是否保存草稿",
+        "choices": {
+          "0": "发布",
+          "1": "草稿"
+        },
+        "type": "int"
+      },
+      "file": {
+        "help": "素材文件路径（保留参数）",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "6dfcea6a39fc6e08081e5de10b6c9bcf73a0bb236812424387de0f17bef87cac"
+  },
+  {
+    "id": "xhs/collect/xhs_author_notes_collect",
+    "title": "小红书采集作者笔记",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "collect",
+    "needs": [
+      "author_id"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 小红书采集作者笔记",
+    "media": "",
+    "flow": "XHSAuthorNotesCollector",
+    "fields": {
+      "author_id": {
+        "help": "作者小红书号或主页链接",
+        "required": true,
+        "type": "str"
+      },
+      "max_notes": {
+        "help": "最多采集作品数",
+        "min": 1,
+        "max": 200,
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "主页最多下滑屏数",
+        "min": 1,
+        "max": 100,
+        "type": "int"
+      },
+      "collect_content": {
+        "help": "是否进入每篇详情取正文（关闭则只采卡片上可见的信息，速度快）",
+        "choices": {
+          "1": "开启",
+          "0": "关闭"
+        },
+        "type": "int"
+      },
+      "collect_link": {
+        "help": "是否获取作品链接（分享→复制链接）；关闭可减少弹窗操作、提速",
+        "choices": {
+          "1": "开启",
+          "0": "关闭"
+        },
+        "type": "int"
+      },
+      "deep_parse": {
+        "help": "是否对图片/视频画面做 AI 深度解析（摘要+画面文字）；默认关闭",
+        "choices": {
+          "1": "开启",
+          "0": "关闭"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "9bfd01e5082533f9394f0b90158a0a6b109d72f4fdbb454d77e23b91c80cd4b5"
+  },
+  {
+    "id": "xhs/collect/xhs_content_collect",
+    "title": "小红书采集笔记",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 小红书采集笔记",
+    "media": "",
+    "flow": "XHSContentCollect",
+    "fields": {
+      "mode": {
+        "help": "采集方式：keyword=关键词搜索，feed=自然流（首页）",
+        "choices": {
+          "keyword": "关键词搜索",
+          "feed": "自然流（首页）"
+        },
+        "type": "str"
+      },
+      "search_keywords": {
+        "help": "搜索/筛选关键词，换行分隔；keyword 模式必填，feed 模式留空表示不过滤",
+        "type": "str"
+      },
+      "days": {
+        "help": "发布时间范围，仅 keyword 模式生效",
+        "choices": {
+          "1": "一天内",
+          "7": "一周内",
+          "180": "半年内"
+        },
+        "min": 1,
+        "max": 180,
+        "type": "int"
+      },
+      "max_notes": {
+        "help": "最多采集篇数",
+        "min": 1,
+        "max": 50,
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "最多下滑屏数",
+        "min": 1,
+        "max": 50,
+        "type": "int"
+      },
+      "collect_link": {
+        "help": "是否获取作品链接（分享→复制链接）；关闭可减少弹窗操作、提速",
+        "choices": {
+          "1": "开启",
+          "0": "关闭"
+        },
+        "type": "int"
+      },
+      "deep_parse": {
+        "help": "是否对图片/视频画面做 AI 深度解析（摘要+画面文字）；默认关闭",
+        "choices": {
+          "1": "开启",
+          "0": "关闭"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "f6052b120c1d7fb82f7bfa47b196a9aade6bcddfa077dccecb6f0aa8a92039eb"
+  },
+  {
+    "id": "xhs/collect/xhs_creator_hot_topics",
+    "title": "小红书采集创作者热点",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 小红书采集创作者热点",
+    "media": "",
+    "flow": "XHSCreatorHotTopicsCollector",
+    "fields": {
+      "max_topics": {
+        "help": "每个榜单最多采集话题数（热点、热门话题各算各的）",
+        "min": 1,
+        "max": 200,
+        "type": "int"
+      },
+      "max_scrolls": {
+        "help": "每个榜单最多下滑屏数",
+        "min": 1,
+        "max": 50,
+        "type": "int"
+      }
+    },
+    "sha256": "685693150c00692e3af07c48afc336f4a4ffe10ee5d0ddaac9d8c563260defa4"
+  },
+  {
+    "id": "xhs/collect/xhs_group_chat_scraper",
+    "title": "小红书采集群聊",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "collect",
+    "needs": [
+      "group_names"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 小红书采集群聊",
+    "media": "",
+    "flow": "XHSGroupChatScraper",
+    "fields": {
+      "group_names": {
+        "help": "群名称（换行分隔）",
+        "type": "str"
+      },
+      "time_interval_minutes": {
+        "help": "采集时间范围（天）",
+        "type": "int"
+      }
+    },
+    "sha256": "5de0da251dda25d967809634ba00ae985ed891263da5abc0db8d7aff0a668a53"
+  },
+  {
+    "id": "xhs/collect/xhs_metrics_tsdb_scraper",
+    "title": "小红书采集作品指标",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "collect",
+    "needs": [],
+    "gates": [],
+    "browse": false,
+    "kind": "collect",
+    "label": "准备 SMA 小红书采集作品指标",
+    "media": "",
+    "flow": "XHSMetricsTsdbScraper",
+    "fields": {
+      "analyze_n_posts": {
+        "help": "需要分析的作品数量",
+        "type": "int"
+      }
+    },
+    "sha256": "3acdd2f6a6698f15eebf3f004b2418b5a6ec02f793e85c494f8df4d3175dfac5"
+  },
+  {
+    "id": "xhs/live/xhs_live_commit",
+    "title": "小红书直播评论",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "live_comment",
+    "needs": [
+      "target_url",
+      "comment_list"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "live_comment",
+    "label": "准备 SMA 小红书直播评论",
+    "media": "",
+    "flow": "XHSLiveCommit",
+    "fields": {
+      "target_url": {
+        "help": "直播间链接",
+        "required": true,
+        "type": "str"
+      },
+      "comment_list": {
+        "help": "评论列表（换行分隔）",
+        "type": "str"
+      },
+      "min_interval": {
+        "help": "最小评论间隔（秒）",
+        "type": "int"
+      },
+      "max_interval": {
+        "help": "最大评论间隔（秒）",
+        "type": "int"
+      }
+    },
+    "sha256": "cf68e2d75775b234b4353c20089cbd8575c6f624bef3201d6615088d741e97eb"
+  },
+  {
+    "id": "xhs/msg/xhs_smart_nurturing",
+    "title": "小红书智能养号",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "评论"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA 小红书智能养号",
+    "media": "",
+    "flow": "XHSSmartNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长上限（秒）：兜底保险丝，到时跳过剩余关键词（默认 1800）",
+        "type": "int"
+      },
+      "persona": {
+        "help": "人设设定：影响回复的语言风格，如：重度使用 AI 工具的开发者，语气随意具体；为空用内置 AI 老用户人设",
+        "type": "str"
+      },
+      "browse_goal": {
+        "help": "浏览行为目标设定：影响 AI 搜索词的生成，为空用内置挖线索目标",
+        "type": "str"
+      },
+      "comment_goal": {
+        "help": "评论行为目标设定：影响有价值评论判定与回复目的，为空用内置转化目标",
+        "type": "str"
+      },
+      "meme_prob": {
+        "help": "配图概率（0~100）：每条回复随机按此百分比决定是否生图附图（0=完全不配图、100=每条都配）；生图失败自动降级为纯文本",
+        "type": "int"
+      },
+      "meme_folder": {
+        "help": "表情包推送到设备的相册目录名（/sdcard/<folder>），需与 App 选图面板里的文件夹名一致",
+        "type": "str"
+      },
+      "max_notes_per_keyword": {
+        "help": "每关键词搜索结果数量上限：对每个搜索关键词，随机生成的笔记数量上限",
+        "type": "int"
+      },
+      "max_replies_per_note": {
+        "help": "每笔记评论数量上限：对每个笔记，随机生成的评论数量上限",
+        "type": "int"
+      }
+    },
+    "sha256": "9d629f2f5896bd7f8f87abed920d9f82ae0368f484eab9a1376d6705529b2744"
+  },
+  {
+    "id": "xhs/xhs_permission_setter",
+    "title": "小红书作品设为仅自己可见",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "privacy",
+    "needs": [
+      "hide_recent_n_posts"
+    ],
+    "gates": [
+      "修改权限"
+    ],
+    "browse": false,
+    "kind": "privacy",
+    "label": "准备 SMA 小红书作品设为仅自己可见",
+    "media": "",
+    "flow": "XHSPermissionSetter",
+    "fields": {
+      "hide_recent_n_posts": {
+        "help": "需要隐藏最近 N 条作品（0 表示全部）",
+        "type": "int"
+      }
+    },
+    "sha256": "2b223fd7c41604861f0e8e2e867994521adf75438198fc3d7c9763406264ea9e"
+  },
+  {
+    "id": "xhs/xhs_profile_editor",
+    "title": "小红书编辑个人资料",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "profile",
+    "needs": [],
+    "gates": [
+      "修改资料"
+    ],
+    "browse": false,
+    "kind": "profile",
+    "label": "准备 SMA 小红书编辑个人资料",
+    "media": "",
+    "flow": "XHSProfileEditor",
+    "fields": {
+      "text": {
+        "help": "昵称",
+        "type": "str"
+      },
+      "introduce": {
+        "help": "简介",
+        "type": "str"
+      },
+      "file": {
+        "help": "头像图片文件（保留参数）",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "f44adacfb766f0f9e19c3f90cbb89ba61cd7cd831c8e0916eac804f92c508740"
+  },
+  {
+    "id": "xhs/base/xhs_text_publisher",
+    "title": "小红书发布文字",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "publish",
+    "needs": [
+      "body"
+    ],
+    "gates": [
+      "发布"
+    ],
+    "browse": false,
+    "kind": "publish",
+    "label": "准备 SMA 小红书发布文字",
+    "media": "text",
+    "flow": "XHSNotePublisher",
+    "fields": {
+      "folder_name": {
+        "help": "图片文件夹名",
+        "type": "str"
+      },
+      "images_nums": {
+        "help": "图片数量",
+        "required": true,
+        "min": 1,
+        "max": 18,
+        "type": "int"
+      },
+      "group_name": {
+        "help": "关联的群名称",
+        "type": "str"
+      },
+      "text": {
+        "help": "标题",
+        "required": true,
+        "type": "str"
+      },
+      "content": {
+        "help": "正文",
+        "required": true,
+        "type": "str"
+      },
+      "enable_bgm": {
+        "help": "是否启用BGM",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
+      },
+      "draft": {
+        "help": "是否保存草稿",
+        "choices": {
+          "0": "发布",
+          "1": "草稿"
+        },
+        "type": "int"
+      },
+      "file": {
+        "help": "素材文件路径（保留参数）",
+        "type": "Optional[str]"
+      }
+    },
+    "sha256": "e6cad486aaa5d77fe268f8aa9903e4d2ec5d6738cb1cc011c5c2be09bf4844f7",
+    "source": "xhs/base/xhs_note_publisher"
+  },
+  {
+    "id": "xhs/base/xhs_keyword_nurturing",
+    "title": "小红书关键词养号",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "nurture",
+    "needs": [
+      "search_keywords",
+      "run_seconds"
+    ],
+    "gates": [],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA 小红书关键词养号",
+    "media": "",
+    "flow": "XHSNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值（不同平台不一样）",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否采集热门帖子（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "enable_ai_agent": {
+        "help": "启用AI Agent（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "only_follow_page": {
+        "help": "仅关注页模式",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
+    "source": "xhs/base/xhs_ces_nurturing"
+  },
+  {
+    "id": "xhs/base/xhs_like_nurturing",
+    "title": "小红书点赞养号",
+    "app": "com.xingin.xhs",
+    "platform": "xhs",
+    "intent": "nurture",
+    "needs": [
+      "run_seconds"
+    ],
+    "gates": [
+      "点赞"
+    ],
+    "browse": false,
+    "kind": "nurture",
+    "label": "准备 SMA 小红书点赞养号",
+    "media": "",
+    "flow": "XHSNurturing",
+    "fields": {
+      "run_seconds": {
+        "help": "运行时长（秒）",
+        "type": "int"
+      },
+      "like_action_prob": {
+        "help": "点赞行为概率（百分比）",
+        "type": "int"
+      },
+      "collect_action_prob": {
+        "help": "收藏行为概率（百分比）",
+        "type": "int"
+      },
+      "follow_action_prob": {
+        "help": "关注行为概率（百分比）",
+        "type": "int"
+      },
+      "search_action_prob": {
+        "help": "搜索行为概率（百分比）",
+        "type": "int"
+      },
+      "search_keywords": {
+        "help": "搜索关键词（换行分隔）",
+        "type": "str"
+      },
+      "score_threshold": {
+        "help": "热帖评分阈值（不同平台不一样）",
+        "type": "int"
+      },
+      "collect_hot_post": {
+        "help": "是否采集热门帖子（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "enable_ai_agent": {
+        "help": "启用AI Agent（0=关闭, 1=开启）",
+        "type": "int"
+      },
+      "only_follow_page": {
+        "help": "仅关注页模式",
+        "choices": {
+          "0": "关闭",
+          "1": "开启"
+        },
+        "type": "int"
+      }
+    },
+    "sha256": "ffbfc26595332f3d09b49e2c3d03fad5b4629288cfc46d25d1836aea4fc3b0c6",
+    "source": "xhs/base/xhs_ces_nurturing"
   }
 ]

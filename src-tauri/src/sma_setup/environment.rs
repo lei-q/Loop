@@ -93,7 +93,7 @@ impl Environment {
             self.choose("wheel", assets.join(WHEEL)).await?;
         }
         let scripts = self.root.join("script");
-        if !catalog::SCRIPTS.iter().all(|s| s.source(&scripts).is_ok()) {
+        if !catalog::scripts().all(|s| s.source(&scripts).is_ok()) {
             self.choose("scripts", assets.join("script")).await?;
         }
         Ok(())
@@ -124,7 +124,7 @@ impl Environment {
             fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
             let mut imported = 0;
             let result = (|| {
-                for script in catalog::SCRIPTS {
+                for script in catalog::scripts() {
                     let source = script.source(&path).map_err(|e| e.to_string())?;
                     let target = staging.join(format!("{}.py", script.id()));
                     fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -293,8 +293,7 @@ impl Environment {
     }
     pub async fn scan(&self) -> View {
         let mut view = View::default();
-        view.scripts = crate::sma::catalog::SCRIPTS
-            .into_iter()
+        view.scripts = loop_core::sma::scripts()
             .filter(|s| s.source(&self.root.join("script")).is_ok())
             .map(|s| s.id().to_owned())
             .collect();

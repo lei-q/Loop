@@ -18,6 +18,9 @@ def load_script(job):
     module.__file__ = str(Path.cwd() / 'business.py')
     sys.modules[module.__name__] = module
     exec(compile(job['source'].lstrip('\ufeff'), module.__file__, 'exec'), module.__dict__)
+    # X's business class reads the pre-1.5 name of the agent switch.
+    if hasattr(module, 'XNurturingParams') and not hasattr(module.XNurturingParams, 'use_agent'):
+        module.XNurturingParams.use_agent = False
     return module
 
 
@@ -43,7 +46,7 @@ def ensure_xhs_home(driver):
     import time
     if home_selected(driver):
         return
-    for node in driver.driver.find_elements('xpath', '//*[@text="首页"]'):
+    for node in driver.driver.find_elements('xpath', '//*[@text="首页" or @content-desc="首页"]'):
         node.click()
         break
     time.sleep(1.5)
@@ -158,6 +161,287 @@ def ensure_browse_entry(driver, spec):
     checks[entry](driver)
 
 
+def business_params(spec, supplied):
+    p = supplied.copy()
+    fields = spec['fields']
+    kind = spec['kind']
+    if kind == 'publish':
+        title = p.pop('title', '')
+        body = p.pop('body')
+        if 'post_title' in fields:
+            p.update(post_title=title, text=body)
+        elif 'description' in fields:
+            p.update(text=title, description=body)
+        elif 'text' in fields and 'content' in fields:
+            p.update(text=title, content=body)
+        else:
+            p['content' if 'content' in fields else 'text'] = (title + '\n' if title else '') + body
+    elif kind == 'comment' and 'text' in fields:
+        p['text'] = p.pop('comment_list')
+    elif kind == 'article':
+        p['action'] = 0
+    elif spec['flow'] == 'XHSNurturing':
+        p.update(like_action_prob=15 if '点赞' in spec['gates'] else 0,
+                 collect_action_prob=0, follow_action_prob=0, only_follow_page=0,
+                 search_action_prob=50 if p.get('search_keywords') else 0,
+                 enable_ai_agent=0, collect_hot_post=0)
+    elif kind == 'reply':
+        p['max_reply_count'] = 1
+    elif kind == 'profile':
+        p['images_nums'] = 0
+    if 'meme_prob' in fields:
+        p['meme_prob'] = 0
+    return {k: v for k, v in p.items() if k in fields}
+
+
+class Evidence:
+    def __init__(self):
+        self.events = []
+        self.rows = []
+
+    def record(self, action=None, subject=None, result=None, **kwargs):
+        if isinstance(result, tuple):
+            result = result[0]
+        if isinstance(result, str):
+            self.events.append(result)
+
+    def attach(self, driver):
+        driver.report = self
+        # SMA 1.5 drops non-display fields (action/result) on flush. Capture
+        # exactly what the business flow submitted before that projection.
+        report = driver.key_result
+        add = report.add
+
+        def capture(**row):
+            add(**row)
+            self.rows.append({k: v for k, v in row.items() if isinstance(v, (str, bool, int, float))})
+        report.add = capture
+
+    def verify(self, spec, flow, params):
+        import re
+        kind = spec['kind']
+        events = self.events
+        if kind in ('publish', 'collect', 'lead', 'check', 'question', 'analysis', 'reply', 'comment'):
+            if not self.rows:
+                raise RuntimeError('no business record')
+            return self.rows
+        if kind == 'nurture':
+            ok = max(getattr(flow, k, 0) for k in ('view_count', 'total_scanned')) > 0
+            if spec['flow'] == 'TikTokNurturing':
+                ok = f"达到设定时长 {params['run_seconds']} 秒" in events
+        elif kind == 'profile':
+            ok = all(not params.get(k) or params[k] in flow.driver.driver.page_source
+                     for k in ('text', 'bio', 'introduce'))
+        elif kind == 'privacy':
+            ok = events.count('权限已保存') == params['hide_recent_n_posts']
+        elif kind == 'article':
+            ok = any(v in ('已进入笔记详情', '已完成本轮互动') or v.startswith('点赞 ') for v in events)
+        elif kind == 'send':
+            ok = events.count('已发送') == 1 and '共发送 1 条' in events
+        elif kind == 'dm':
+            ok = sum(v in ('已发送', '私信已发送') for v in events) == 1
+        elif kind == 'health':
+            ok = isinstance(flow.result.get('has_issue'), bool) and 'risk_level' in flow.result
+        elif kind == 'live_comment':
+            ok = events.count('已发送') == 1
+        elif kind == 'live_like':
+            ok = f"已完成 {params['like_count']} 次点赞" in events
+        elif kind == 'join':
+            ok = '已进入目标直播间' in events
+        elif kind in ('live_browse', 'monitor'):
+            ok = any(re.fullmatch(r'共(?:浏览 [1-9]\d* 个直播间|上报 [1-9]\d* 次)', v) for v in events)
+        elif kind == 'close':
+            ok = flow.driver.driver.current_package != spec['app']
+        else:
+            ok = False
+        if not ok:
+            raise RuntimeError('business result unconfirmed')
+        return [dict(flow=spec['flow'], verified=True)]
+
+
+def unique_element(driver, xpath):
+    from selenium.webdriver.support.ui import WebDriverWait
+    def resolve(session):
+        found = [el for el in session.find_elements('xpath', xpath) if el.is_displayed()]
+        return found[0] if len(found) == 1 else False
+    return WebDriverWait(driver.driver, 8).until(resolve)
+
+
+def check_xhs_identity(driver, expected):
+    import xml.etree.ElementTree as ET
+    from selenium.webdriver.support.ui import WebDriverWait
+    handle = expected.strip().lstrip('@')
+    if not handle:
+        raise RuntimeError('missing account')
+    unique_element(driver, '//*[@content-desc="我" or @text="我"]').click()
+    def matches(session):
+        tree = ET.fromstring(session.page_source)
+        names = set()
+        profile = False
+        for node in tree.iter():
+            for key in ('text', 'content-desc'):
+                label = node.get(key, '').strip()
+                if label in ('编辑资料', '编辑主页', '编辑个人资料'):
+                    profile = True
+                for prefix in ('头像,', '头像，', '小红书号：', '小红书号:'):
+                    if label.startswith(prefix):
+                        names.add(label.removeprefix(prefix).strip().lstrip('@'))
+                if node.get('resource-id', '').split('/')[-1] in ('user_name', 'nickname', 'profile_username'):
+                    names.add(label.lstrip('@'))
+        return profile and handle in names
+    WebDriverWait(driver.driver, 10).until(matches)
+    ensure_xhs_home(driver)
+
+
+def xhs_publish(flow, spec, params):
+    # The upstream submit method may tap twice and dismiss a declaration.
+    # Submit only once, after reading back the exact confirmed fields.
+    from selenium.webdriver.support.ui import WebDriverWait
+    driver = flow.driver
+    flow.login_checker.ensure_logged_in()
+    flow._open_publish_page()
+    media = spec['media']
+    if media == 'text':
+        unique_element(driver, '//*[@text="写文字" or @content-desc="写文字"]').click()
+        card = unique_element(driver, '//android.widget.EditText')
+        card.send_keys(params['content'])
+        if card.text != params['content']:
+            raise RuntimeError('card mismatch')
+        for _ in range(2):
+            unique_element(driver, '//*[@text="下一步"]').click()
+            driver.random_wait(2)
+    else:
+        flow._select_album()
+        if media == 'video':
+            flow._choose_videos()
+            flow._confirm_selected_videos()
+            flow._skip_background_music()
+            flow._choose_cover()
+            flow._confirm_cover()
+        else:
+            flow._choose_images()
+            flow._confirm_selected_images()
+            flow._skip_background_music()
+    if flow.text:
+        title = unique_element(driver, '//android.widget.EditText[contains(@text,"标题") or contains(@hint,"标题")]')
+        title.send_keys(flow.text)
+    body = unique_element(driver, '//android.widget.EditText[contains(@text,"描述") or contains(@hint,"描述") or contains(@text,"正文") or contains(@hint,"正文")]')
+    body.send_keys(flow.content)
+    button = unique_element(driver, '//*[@text="发笔记" or @text="发布"]')
+    fields = [e.text for e in driver.driver.find_elements('class name', 'android.widget.EditText')]
+    if driver.driver.current_package != spec['app'] or body.text != flow.content or (flow.text and title.text != flow.text):
+        raise RuntimeError('post mismatch')
+    if len(fields) != 2 or not button.is_enabled():
+        raise RuntimeError('unexpected editor')
+    button.click()
+    def submitted(session):
+        if session.current_package != spec['app']:
+            return False
+        return session.find_elements('xpath', '//*[@text="发布成功" or @text="笔记发布成功"]') or (
+            not session.find_elements('class name', 'android.widget.EditText') and home_selected(driver))
+    WebDriverWait(driver.driver, 90).until(submitted)
+    driver.key_result.add(action='publish', result='发布成功', title=flow.text, content=flow.content,
+                          content_type={'text': '文字', 'video': '视频', 'image': '图文'}[media])
+
+
+def run_business(mod, driver, job):
+    spec = job['spec']
+    params = business_params(spec, job['params'])
+    events = Evidence()
+    events.attach(driver)
+    driver._locator.healing = None
+    # Album lifecycle belongs to the host. No global media cleanup or retries.
+    mod.cleanup_media_files = lambda *args, **kwargs: None
+    flow = getattr(mod, spec['flow'])(driver=driver, job_id=job['id'], account_id=job['account'], **params)
+    followers = None
+    if spec['flow'] == 'XHSMetricsTsdbScraper':
+        mod.tsdb.write_user_info = lambda **kwargs: False
+        mod.post_metrics_store.write_post_metrics = lambda **kwargs: False
+        collect = flow._collect_user_info
+        def observed_profile():
+            nonlocal followers
+            user = collect()
+            # Upstream defaults missing counts to zero. Only persist visible counts.
+            for el in driver.driver.find_elements('xpath', '//android.widget.Button[contains(@content-desc,"粉丝")]'):
+                raw = el.get_attribute('content-desc').replace('粉丝', '').strip()
+                if raw and any(c.isdigit() for c in raw):
+                    followers = mod.parse_social_number(raw)
+            return user
+        flow._collect_user_info = observed_profile
+    if spec['kind'] == 'publish' and spec['platform'] == 'xhs':
+        check_xhs_identity(driver, job['expectedHandle'])
+        xhs_publish(flow, spec, params)
+    elif spec['kind'] == 'send':
+        recipient = job['params']['recipient']
+        def verify_chat():
+            session = driver.driver
+            if session.current_package != params['package']:
+                raise RuntimeError('app changed')
+            top = session.get_window_size()['height'] * 0.2
+            labels = session.find_elements('class name', 'android.widget.TextView')
+            if not any(el.text == recipient and el.rect['y'] < top for el in labels):
+                raise RuntimeError('recipient mismatch')
+        verify_chat()
+        entry = unique_element(driver, '//android.widget.EditText')
+        if entry.text and entry.text != entry.get_attribute('hint'):
+            raise RuntimeError('existing draft')
+        flow._find_input = lambda: entry
+        flow.send_mode = 'button'
+        def send_once():
+            verify_chat()
+            if entry.text != params['content']:
+                raise RuntimeError('message mismatch')
+            unique_element(driver, '//*[@text="发送" or @content-desc="发送" or @text="Send"]').click()
+            return True
+        flow._click_send = send_once
+        flow.run_flow()
+        if entry.text and entry.text != entry.get_attribute('hint'):
+            raise RuntimeError('message unconfirmed')
+    elif spec['flow'] == 'XHSVideoComment':
+        flow.login_checker.ensure_logged_in()
+        flow._open_link(params['target_url_list'])
+        if driver.driver.current_package != spec['app']:
+            raise RuntimeError('link mismatch')
+        flow._leave_comment(params['comment_list'])
+    elif spec['kind'] == 'close':
+        driver.driver.terminate_app(spec['app'])
+    else:
+        if spec['flow'] == 'WeiboVideoPublisher':
+            flow.text = params['text']
+        if spec['flow'] == 'TikTokLiveComment':
+            flow._pre_comment_interaction = lambda: None
+        if spec['flow'] == 'TikTokLiveNurturing':
+            flow._send_emoji = lambda: None
+        if spec['flow'] == 'TikTokLiveLike':
+            def exact_likes():
+                for _ in range(params['like_count']):
+                    if driver.driver.current_package != spec['app']:
+                        raise RuntimeError('foreground changed')
+                    flow._like_once()
+                driver.record('直播间点赞', result=f"已完成 {params['like_count']} 次点赞")
+            flow._like_live = exact_likes
+        if spec['flow'] == 'XHSNurturing':
+            ensure_xhs_home(driver)
+            # CES scores may otherwise raise both like and save probabilities.
+            flow._adjust_interaction_probability = lambda score: None
+            if not params.get('search_keywords'):
+                flow.search_keywords_list = ['']
+        if spec['flow'] == 'XHSProfileEditor':
+            flow._edit_avatar = lambda: unique_element(driver, '//*[@text="编辑资料" or @text="编辑主页"]').click()
+        if spec['kind'] == 'publish' and spec['platform'] in ('instagram', 'bilibili'):
+            # These scripts otherwise select the newest item in the whole gallery.
+            method = '_choose_video' if spec['platform'] == 'bilibili' else '_select_media'
+            select = getattr(flow, method)
+            def select_album():
+                unique_element(driver, '//*[@text="Recents" or @text="最近项目" or @text="全部" or @text="全部视频"]').click()
+                unique_element(driver, f'//*[@text="{params["folder_name"]}"]').click()
+                select()
+            setattr(flow, method, select_album)
+        flow.run_flow()
+    rows = events.verify(spec, flow, params)
+    Path('result.json').write_text(json.dumps({'records': rows, 'followers': followers}, ensure_ascii=False), encoding='utf-8')
+
+
 def execute(job):
     sys.addaudithook(local_only)
     from sma_autoui.config import Config
@@ -170,9 +454,16 @@ def execute(job):
         raise RuntimeError('local required')
     mod = load_script(job)
     comment = job['script'] == 'douyin/douyin_comment'
-    browse = not comment
+    business = job.get('spec')
+    browse = not comment and (not business or business['browse'])
     spec = browse_spec(job['script']) if browse else None
-    platform = Platform.DOUYIN if comment else spec[0]
+    if browse:
+        platform = spec[0]
+    elif comment:
+        platform = Platform.DOUYIN
+    else:
+        platform = next(p for p in Platform if p.package == business['app']) if business['kind'] != 'send' else types.SimpleNamespace(
+            package=job['params']['package'], activity=None, app_name='foreground')
     serial = job['serial']
     caps = dict(platformName='Android', automationName='UiAutomator2', udid=serial,
                 deviceName=serial, systemPort=job['systemPort'], adbPort=5037,
@@ -180,6 +471,10 @@ def execute(job):
                 noReset=True, fullReset=False, skipUnlock=True, skipLogcatCapture=True,
                 skipDeviceInitialization=True, disableSuppressAccessibilityService=True,
                 skipServerInstallation=job['reuseServer'], newCommandTimeout=90)
+    if business and business['kind'] == 'send':
+        caps.pop('appPackage')
+        caps.pop('appActivity')
+        caps['autoLaunch'] = False
     driver = Driver(Device(serial, 5037), job['url'], job['id'], caps,
                     app_name=platform.app_name, task_name='Loop SMA', auto_recover=False)
     params = dict(job['params'], job_id=job['id'], account_id=job['account'])
@@ -192,7 +487,7 @@ def execute(job):
                 raise RuntimeError('open failed')
             return True
         driver.browser.open_url_in_app = checked_open
-    else:
+    elif browse:
         flow = browse_flow(mod, driver, params, spec)
         class Report:
             def record(self, *args, **kwargs):
@@ -224,6 +519,9 @@ def execute(job):
             raise RuntimeError('unexpected foreground app')
         if browse:
             ensure_browse_entry(driver, spec)
+        if not browse and not comment:
+            run_business(mod, driver, job)
+            return
         flow.run_flow()
         report = driver.key_result
         if not comment:

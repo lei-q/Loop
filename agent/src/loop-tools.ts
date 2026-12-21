@@ -51,10 +51,10 @@ const OTHERS_WORDS = new Set(["phone_screen"]);
 export interface SmaMatch {
   id: SmaScript;
   app: string; title: string; needs: string[]; gates: string[]; ready: boolean;
-  runSeconds?: number | null; repeating?: boolean;
+  runSeconds?: number | null; repeating?: boolean; media?: string; intent?: string;
 }
 
-export const SMA_SPECS = sharedSpecs as readonly { id: string; app: string; kind: "browse" | "comment"; label: string; title: string; platform: string; intent: string; needs: string[]; gates: string[]; browse: boolean }[];
+export const SMA_SPECS = sharedSpecs.filter(spec => spec.kind !== "manual");
 type SmaScript = (typeof SMA_SPECS)[number]["id"];
 export const SMA_XHS_BROWSE = SMA_SPECS.find((spec) => spec.app === xhsApp && spec.kind === "browse")!.id;
 const SMA_SCRIPT_IDS = SMA_SPECS.map(({ id }) => id) as unknown as [SmaScript, ...SmaScript[]];
@@ -79,10 +79,12 @@ export interface TurnContext {
  * words that count.
  */
 const ASKED_AS: Record<string, string[]> = {
-  发布: ["发布", "发出去", "发出", "发一条", "发一篇", "发帖"],
+  发布: ["发布", "发出去", "发出", "发一条", "发一篇", "发帖", "发笔记", "发图文", "发视频", "发文字", "投稿"],
   发表: ["发表", "发出去"],
   发笔记: ["发笔记", "发出去"],
   发送: ["发送", "发给", "发出去", "发消息", "发信息", "发个信息", "发条信息", "发条消息", "发个消息", "发私信", "私信", "打招呼", "打个招呼"],
+  修改资料: ["修改资料", "修改昵称", "修改简介", "编辑个人资料", "编辑资料"],
+  修改权限: ["修改权限", "设为仅自己可见", "隐藏最近"],
   关注: ["关注"],
   回关: ["回关", "关注"],
   点赞: ["点赞", "点个赞", "点个小红心"],
@@ -260,19 +262,15 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: (args) => run("stop_job", args, args.skill ? `停掉 ${args.account ? name(args.account) + " 的" : ""}${args.skill}` : "停掉定时任务"),
     }),
     run_sma: tool({
-      description: "宿主命中 SMA 时必须使用此工具，不要求用户说出脚本名。也可显式指定脚本。抖音必须同时授权点赞和评论，一个链接一条原文；小红书和抖音浏览仅支持限时纯浏览。返回的是待确认卡片，不能宣称已执行。",
+      description: "按本轮 SMA 的 needs、fields 和 gates 登记确认卡。发布传 title、body，图文或视频用 files 指定用户附件名数组。评论传 target_url_list、comment_list，限时纯浏览传 run_seconds。其余按登记字段填写。",
       inputSchema: z.object({
         script: z.enum(SMA_SCRIPT_IDS),
         account: who, phone: z.string().optional(),
-        params: z.object({
-          target_url_list: z.string().optional().describe("单个 https://www.douyin.com/video/数字 或 https://v.douyin.com/ 短链接"),
-          comment_list: z.string().optional().describe("单条评论原文"),
-          run_seconds: z.number().int().min(10).max(1800).optional().describe("纯浏览秒数"),
-        }).strict(),
+        params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
       }).strict(),
       execute: async (args) => {
         if (turn.tainted || !ctx.threadId) return { error: "不能从系统通知或外部内容启动 SMA。" };
-        if (!sma && !/sma|douyin_comment|douyin_nurturing|xhs_ces_nurturing|ks_nurturing|bili_nurturing|weibo_nurturing/i.test(ctx.said ?? latest)) {
+        if (!sma && !/sma/i.test(ctx.said ?? latest) && !(ctx.said ?? latest).includes(args.script)) {
           return { error: "请先用 prepare_task 核对目标应用和用户原话，命中后再执行。" };
         }
         if (sma?.repeating) return { error: "用户要安排重复任务，不要直接执行一次。" };
@@ -280,15 +278,23 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (sma?.runSeconds != null && sma.runSeconds !== args.params.run_seconds) return { error: `请保留用户指定的 ${sma.runSeconds} 秒` };
         const spec = SMA_BY_ID[args.script];
         const comment = spec.kind === "comment";
-        if (wrongApp(spec.app)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
+        if (sma?.app !== spec.app && wrongApp(spec.app)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
         const said = ctx.said ?? latest;
         // 评论原文里的「点赞」不是授权，去掉原文再按用户指令核对。
-        const basis = comment && args.params.comment_list ? said.replace(args.params.comment_list, "") : said;
-        const { kept, dropped } = allowBasis(basis, comment ? ["点赞", "评论"] : []);
-        if (comment && sma && (!args.params.target_url_list || !args.params.comment_list || !said.includes(args.params.target_url_list) || !said.includes(args.params.comment_list))) {
-          return { error: "请用户提供单个抖音作品链接和评论原文，不能改写或猜测。" };
+        let basis = said;
+        for (const key of ["comment_list", "message_list", "dispatch_content", "body", "text"]) {
+          const value = args.params[key];
+          if (typeof value === "string" && value) basis = basis.replace(value, "");
         }
-        if (dropped.length) return { error: "此脚本固定先点赞再评论，请先确认用户允许两个动作。" };
+        const { kept, dropped } = allowBasis(basis, spec.gates);
+        if (comment && sma && ![args.params.target_url_list, args.params.comment_list].every(v => typeof v === "string" && v && said.includes(v))) {
+          return { error: "请用户提供单个作品链接和评论原文，不能改写或猜测。" };
+        }
+        if (spec.kind === "publish" && NOT_PUBLISHING.test(basis)) return { error: "请先核对发布意图。" };
+        if (spec.gates.some(gate => ["不要", "禁止", "不许", "别", "不"].some(prefix => basis.includes(prefix + gate)))) {
+          return {error: "用户限制了该脚本的动作，请核对后再执行。"};
+        }
+        if (dropped.length) return { error: "请先确认用户允许：" + dropped.join("、") };
         const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, spec.label);
         if (result?.ok) turn.reports = true;
         return result;
@@ -435,7 +441,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       }),
       execute: async (args) => {
         if (wrongApp(xhsApp)) return mismatch;
-        if (sma) return { error: "已命中 SMA，不能用发布工具替代。", sma };
+        if (sma && !(sma.intent === "publish" && sma.app === xhsApp)) return { error: "已命中 SMA，不能用发布工具替代。", sma };
         const { publish_now, ...rest } = args;
         const r = await run("publish_post", { ...rest, confirm_now: false, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);
         if (r && !r.error && publish_now) return { ...r, dropped: "已存成草稿。需要用户先确认内容，再单独确认发布。" };

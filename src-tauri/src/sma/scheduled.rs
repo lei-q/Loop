@@ -1,7 +1,7 @@
 //! 排程不创建对话任务，也不再次申请已被调度器占用的手机。
 use super::{
     account,
-    catalog::{Params, Request, Script, ScriptFile},
+    catalog::{Request, Script, ScriptFile},
     runner, sma_setup,
 };
 use crate::engine::AgentSlot;
@@ -28,17 +28,14 @@ pub(crate) async fn browse_with_agent(
     run: BrowseRun,
     agent: Option<Arc<AgentSlot>>,
 ) -> Result<String> {
-    let job = Request {
-        script: Script::Browse,
+    let mut job = Request {
+        expected_handle: String::new(),
+        script: run.script,
         account: run.account.clone(),
         phone: Some(run.phone.clone()),
         thread: run.id.clone(),
-        allow: vec![],
-        params: Params {
-            run_seconds: Some(run.seconds),
-            target_url_list: None,
-            comment_list: None,
-        },
+        allow: run.script.spec().gates.clone(),
+        params: serde_json::from_value(run.params.clone())?,
     };
     job.validate()?;
     let interrupt = || {
@@ -57,6 +54,7 @@ pub(crate) async fn browse_with_agent(
     };
     let source = job.script.source(&sma_setup::root().join("script"))?;
     let a = account(&store, &job)?;
+    job.expected_handle = a.handle.clone();
     let p = loop_core::assistant::resolve_phone(&store, &run.phone)?;
     ensure!(
         a.id == run.account
@@ -83,10 +81,12 @@ pub(crate) async fn browse_with_agent(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    tokio::select! {biased;
+    let output = tokio::select! {biased;
         _=watch=>{token.cancel();work.await},
         result=&mut work=>result,
-    }
+    }?;
+    super::business::save_snapshot(&store, &output)?;
+    Ok(output.summary)
 }
 
 /// 显式验收：生产调度循环、真实时钟和脚本；独立的临时库仅有一台手机和一条日程。

@@ -38,6 +38,15 @@ impl<'a> TaskSession<'a> {
             },
             None,
         )?;
+        if task.mode == "sma" && let Some(brief) = &task.brief {
+            let binding: Value = serde_json::from_str(brief)?;
+            if let Some(script) = binding["job"]["script"].as_str().and_then(crate::sma::Script::find) {
+                store.conn().execute(
+                    "UPDATE run SET sma_script=?2, account_id=?3 WHERE id=?1",
+                    params![log.run_id, script.id(), binding["job"]["account"].as_str()],
+                )?;
+            }
+        }
         task.run_id = Some(log.run_id.clone());
         task.steps.clear();
         task.history.clear();

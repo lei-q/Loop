@@ -9,8 +9,18 @@ pub(crate) fn hint(script: Script) -> Value {
     let state = sma_setup::loop_sma_env_state();
     let ready = state.ready() && state.scripts.iter().any(|s| s == script.id());
     let spec = script.spec();
+    let fields = if script.is_publish()
+        || script.is_browse()
+        || spec.kind == "comment"
+        || spec.kind == "send"
+    {
+        json!({})
+    } else {
+        spec.fields.clone()
+    };
     json!({"id":script,"app":spec.app,"title":spec.title,"intent":spec.intent,
-        "needs":spec.needs,"gates":spec.gates,"ready":ready,"required":true})
+        "needs":spec.needs,"gates":spec.gates,"ready":ready,"required":true,
+        "media":spec.media,"fields":fields})
 }
 
 pub(crate) fn redirect(script: Script) -> Value {
@@ -81,6 +91,14 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
         Some(tid) => original(&host.store, tid)?,
         None => None,
     };
+    // Saving a draft has no device side effects, including when the user requested a schedule.
+    if name == "publish_post"
+        && original
+            .as_ref()
+            .is_some_and(|(s, _)| s.is_publish() && s.platform() == "xhs")
+    {
+        return Ok(None);
+    }
     if let Some((script, text)) = &original
         && repeating(text)
     {
@@ -89,23 +107,58 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
         ));
     }
     if name == "run_sma" {
-        if let Some((script, text)) = original {
-            ensure!(
-                args["script"] == script.id(),
-                "请按用户原意使用 {}",
-                script.id()
-            );
-            if script == Script::Comment {
-                let params = &args["params"];
-                for field in ["target_url_list", "comment_list"] {
+        let requested = args["script"]
+            .as_str()
+            .and_then(Script::find)
+            .ok_or_else(|| anyhow::anyhow!("未登记的 SMA 脚本"))?;
+        if matches!(
+            requested.spec().kind.as_str(),
+            "comment" | "reply" | "dm" | "live_comment" | "send"
+        ) {
+            let said = match &original {
+                Some((_, text)) => text.clone(),
+                None => loop_core::chat::recent_user_texts(
+                    &host.store,
+                    args["_thread"].as_str().unwrap_or_default(),
+                )?
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            };
+            for field in [
+                "target_url_list",
+                "target_url",
+                "comment_list",
+                "message_list",
+                "user_name_list",
+                "user_id_list",
+                "dispatch_content",
+                "text",
+                "recipient",
+                "content",
+            ] {
+                if let Some(value) = args["params"][field].as_str() {
                     ensure!(
-                        params[field]
-                            .as_str()
-                            .is_some_and(|v| !v.is_empty() && text.contains(v)),
-                        "请提供用户原话中的作品链接及评论内容"
+                        !value.is_empty() && said.contains(value),
+                        "请使用原话中的目标与原文"
                     );
                 }
             }
+        }
+        if let Some((script, text)) = original {
+            ensure!(
+                args["script"] == script.id()
+                    || (script.is_publish()
+                        && script.spec().media == "text"
+                        && !text.contains("纯文字")
+                        && !text.contains("只发文字")
+                        && args["script"]
+                            .as_str()
+                            .and_then(Script::find)
+                            .is_some_and(|s| s.is_publish() && s.app() == script.app())),
+                "请按用户原意使用 {}",
+                script.id()
+            );
             if script.is_browse()
                 && let Some(seconds) = sma::duration(&text)
             {
@@ -123,6 +176,18 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
         .as_ref()
         .map(|v| v.0)
         .or_else(|| sma::goal(goal, app));
+    if name == "run_skill" && matched.is_none() {
+        let params = &args["params"];
+        match args["skill"].as_str() {
+            Some("xhs.read_stats") => return Ok(Some(redirect(Script::Metrics))),
+            Some("xhs.warmup") => {
+                if let Some((script, _)) = sma::warmup(params) {
+                    return Ok(Some(redirect(script)));
+                }
+            }
+            _ => (),
+        }
+    }
     let warmup = name == "run_skill"
         && args["skill"] == "xhs.warmup"
         && sma::queued("xhs.warmup", args.get("params").unwrap_or(&json!({}))).is_some();
@@ -378,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_requires_sma_without_setup_and_skips_foreground_and_search() {
+    fn prepare_requires_sma_for_keywords_and_skips_foreground() {
         let value = prepare("小红书浏览60秒", &json!({})).unwrap();
         assert_eq!(value["sma"]["id"], Script::Browse.id());
         assert_eq!(value["sma"]["required"], true);
@@ -389,7 +454,10 @@ mod tests {
             json!(["点赞", "评论"])
         );
         assert!(prepare("抖音作品评论", &json!({"app":null})).is_none());
-        assert!(prepare("小红书搜美食养号", &json!({})).is_none());
+        assert_eq!(
+            prepare("小红书搜美食养号", &json!({})).unwrap()["sma"]["id"],
+            Script::Keyword.id()
+        );
     }
 }
 

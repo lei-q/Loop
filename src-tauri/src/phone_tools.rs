@@ -487,7 +487,7 @@ pub fn pick_media(attached: &[(String, PathBuf)], names: &[String]) -> Result<Ve
         .collect()
 }
 
-fn files_of(h: &PhoneHost, args: &Value) -> Result<Vec<PathBuf>> {
+pub(crate) fn files_of(h: &PhoneHost, args: &Value) -> Result<Vec<PathBuf>> {
     let thread = arg(args, "_thread").ok_or_else(|| anyhow!("这条消息不在任何话题里"))?;
     let names: Vec<String> = args
         .get("files")

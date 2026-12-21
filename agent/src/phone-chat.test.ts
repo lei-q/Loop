@@ -205,6 +205,21 @@ describe("SMA 手动执行", () => {
 });
 
 describe("SMA 最高优先级", () => {
+  test("小红书图文只把确认内容和附件名称交给发布脚本", async () => {
+    const {core,route} = faux();
+    const script = "xhs/base/xhs_note_publisher";
+    const args = {script,account:"a1",params:{title:"周末",body:"去公园",files:["a.jpg"]}};
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("run_sma", args)], {stopReason:"toolUse"}),
+      fauxAssistantMessage("请确认执行。"),
+    ]);
+    const calls: unknown[] = [];
+    const sma = {id:script,app:"com.xingin.xhs",intent:"publish",title:"小红书发布图文",needs:["title","body","files"],gates:["发布"],ready:true};
+    await chatPi({} as never,{...base,sma,messages:[{role:"user",text:"小红书发布图文，标题周末，正文去公园"}]},"chat",async(n,a)=>{
+      calls.push([n,a]);return {ok:true,status:"asking"};
+    },undefined,route);
+    expect(calls).toEqual([["run_sma",{...args,allow:["发布"],_thread:"T1"}]]);
+  });
   const browse = { id: "xhs/base/xhs_ces_nurturing", app: "com.xingin.xhs", title: "小红书限时浏览", needs: ["run_seconds"], gates: [], ready: true, runSeconds: 60 } as const;
   const request = (): ChatRequest => ({ ...base, sma: { ...browse, needs: [...browse.needs], gates: [] }, skills: [{id:"xhs.warmup",title:"养号"}], messages: [{ role: "user", text: "在小红书纯浏览60秒" }] });
   test("不提组件名，模型误选流程和逐步操作后只能登记 SMA", async () => {

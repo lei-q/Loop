@@ -964,10 +964,15 @@ async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
 }
 
 #[tokio::test]
-async fn sma_does_not_take_keyword_or_interaction_runs() {
+async fn sma_preserves_keywords_and_likes_and_leaves_follow_to_the_skill() {
     let e = env(("00:00", "00:00"));
     e.orch
-        .set_sma_executor(Arc::new(|_| panic!("不应替换搜索或互动")));
+        .set_sma_executor(Arc::new(|run| {
+            if run.script == crate::sma::Script::Keyword {
+                assert_eq!(run.params["search_keywords"], "猫");
+            } else {assert_eq!(run.script, crate::sma::Script::Like);}
+            Box::pin(async {Ok("完成".into())})
+        }));
     let skill=Skill::parse("id: xhs.warmup\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: { result: { ok: true } }\n").unwrap();
     e.orch
         .skills
@@ -986,7 +991,31 @@ async fn sma_does_not_take_keyword_or_interaction_runs() {
         wait_idle(&e.orch).await;
         assert_eq!(status(&e.store, &run), "done");
     }
-    assert_eq!(e.phones_made.load(Ordering::SeqCst), 3);
+    assert_eq!(e.phones_made.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn sma_publish_uses_the_confirmed_album_once() {
+    let e = env(("00:00", "00:00"));
+    let image = std::env::temp_dir().join(format!("{}.jpg", crate::runlog::new_id("sma")));
+    std::fs::write(&image, b"fixture").unwrap();
+    let id = crate::publish::create(&e.store, "a1", &[image.to_string_lossy().into_owned()], "周末").unwrap();
+    let draft = crate::publish::propose_caption(&e.store, &id, "标题", "正文").unwrap();
+    let folder = format!("LoopPost-{id}");
+    crate::publish::set_device_media(&e.store, &id, &[format!("/sdcard/Pictures/{folder}/001.jpg")]).unwrap();
+    let scheduled = crate::publish::confirm(&e.store, &draft, None, None, None).unwrap();
+    e.orch.set_sma_executor(Arc::new(move |run| {
+        assert_eq!(run.script.id(), "xhs/base/xhs_note_publisher");
+        assert_eq!(run.params["folder_name"], folder);
+        assert_eq!(run.params["body"], "正文");
+        Box::pin(async { Ok("已提交".into()) })
+    }));
+    e.orch.tick(scheduled.planned_at + 1).unwrap();
+    wait_idle(&e.orch).await;
+    std::fs::remove_file(image).unwrap();
+    assert_eq!(status(&e.store, &scheduled.run_id), "done");
+    assert_eq!(crate::publish::get(&e.store, &id).unwrap().status, "published");
+    assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
 }
 
 #[test]
