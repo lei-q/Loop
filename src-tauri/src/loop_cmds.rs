@@ -248,7 +248,15 @@ pub fn close_ask_impl(state: &AppState, id: String, done: bool) -> R<()> {
 /// Take a phone over (`take`) or hand it back. Refused while another screen holds it:
 /// that one hands it back, or this one uses `loop_takeover_steal`.
 #[tauri::command]
-pub fn loop_takeover(state: State<'_, AppState>, phone_id: String, take: bool) -> R<()> {
+pub fn loop_takeover(
+    state: State<'_, AppState>,
+    phone_id: String,
+    take: bool,
+    temporary: Option<bool>,
+) -> R<()> {
+    if !take && temporary == Some(true) {
+        return crate::takeover::end_setup(&state.engine, &phone_id);
+    }
     takeover_impl(&state, phone_id, take, &Client::desktop())
 }
 
@@ -2304,6 +2312,96 @@ pub async fn phone_apps_impl(state: &AppState, phone_id: String) -> R<Vec<Value>
         .await
         .map_err(|x| format!("读不到手机上的 App：{x:#}"))?;
     Ok(apps.into_iter().map(|a| json!({ "package": a.package, "name": loop_core::devinfo::app_name(&a.package), "version": a.version })).collect())
+}
+
+// Desktop setup only. Look up one package, including preinstalled apps, without
+// enumerating every app and reading its version on each installation poll.
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum SocialAction {
+    Check,
+    Open,
+    Store,
+}
+
+fn social_command(platform: &str, action: SocialAction) -> R<(String, String)> {
+    let pkg = loop_core::social::platform(platform).map_err(e)?.package;
+    let command = match action {
+        SocialAction::Check => format!("pm list packages --user current {pkg}"),
+        SocialAction::Open => format!(
+            "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg}"
+        ),
+        SocialAction::Store => {
+            format!("am start -a android.intent.action.VIEW -d 'market://details?id={pkg}'")
+        }
+    };
+    Ok((pkg, command))
+}
+
+fn social_result(pkg: &str, action: SocialAction, output: &str) -> R<bool> {
+    if output
+        .lines()
+        .any(|l| l.trim().starts_with("Error") || l.contains("Exception"))
+    {
+        return Err(output.trim().into());
+    }
+    Ok(!matches!(action, SocialAction::Check)
+        || output
+            .lines()
+            .any(|l| l.trim().strip_prefix("package:") == Some(pkg)))
+}
+
+#[tauri::command]
+pub async fn loop_social_app(
+    state: State<'_, AppState>,
+    phone_id: String,
+    platform: String,
+    action: SocialAction,
+) -> R<bool> {
+    let (pkg, cmd) = social_command(&platform, action)?;
+    let phone = phone_of(&state, &phone_id)?;
+    if let Some(holder) = state.engine.holders.holder(&phone_id)
+        && holder.client != Client::desktop()
+    {
+        return Err(format!(
+            "{} 正在操作手机，请先交还控制权",
+            holder.client.name
+        ));
+    }
+    let output = loop_device::adb::run_serial(&phone.serial, &["shell", &cmd])
+        .await
+        .map_err(e)?;
+    social_result(&pkg, action, &output)
+}
+
+#[cfg(test)]
+mod social_app_tests {
+    use super::*;
+
+    #[test]
+    fn matches_exact_package_and_handles_android_errors() {
+        let (pkg, check) = social_command("xhs", SocialAction::Check).unwrap();
+        assert_eq!(check, "pm list packages --user current com.xingin.xhs");
+        assert!(!social_result(&pkg, SocialAction::Check, "package:com.xingin.xhs.lite").unwrap());
+        assert!(social_result(&pkg, SocialAction::Check, "package:com.xingin.xhs\r\n").unwrap());
+        assert!(
+            social_result(
+                &pkg,
+                SocialAction::Store,
+                "Starting: ...\nError: unable to resolve Intent"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn only_uses_validated_platform_packages() {
+        assert!(social_command("app:com.fake;id", SocialAction::Open).is_err());
+        let (_, store) = social_command("channels", SocialAction::Store).unwrap();
+        assert!(store.ends_with("'market://details?id=com.tencent.mm'"));
+        let (_, open) = social_command("wechat", SocialAction::Open).unwrap();
+        assert!(open.ends_with("-p com.tencent.mm"));
+    }
 }
 
 /// Install an APK from this computer on the phone. Returns adb's answer.

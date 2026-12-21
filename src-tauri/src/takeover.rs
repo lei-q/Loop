@@ -167,6 +167,16 @@ pub fn set(
     Ok(())
 }
 
+/// Closing setup or changing phones does not acknowledge pending human tasks.
+pub fn end_setup(engine: &Engine, phone: &str) -> Result<(), String> {
+    engine
+        .holders
+        .release(phone, &Client::desktop())
+        .map_err(|h| h.message())?;
+    back_to_loop(engine, vec![phone.to_owned()]);
+    Ok(())
+}
+
 /// A phone's screen went away (its connection ended, or it was forgotten): what it held goes back to Loop.
 /// Unlike handing back by hand, this leaves the 「需要你」 items on those phones open: nobody handled them.
 pub fn drop_client(engine: &Engine, client_id: &str) {

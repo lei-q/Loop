@@ -65,7 +65,7 @@ function Overview({ ctx, name, tab, tick }: { ctx: Ops; name: string; tab?: stri
         <Metric label="Loop 正在托管" value={`${activeSkills.length} 个流程`} note={activeSkills.length ? "账号正在按计划执行" : "还没有交给 Loop 的日常"} />
         <Metric label="近 30 天执行" value={runs ? `${Math.round((ok / runs) * 100)}%` : "—"} note={runs ? `${runs} 次运行 · ${ok} 次成功` : "还没有运行记录"} tone={runs && ok / runs < .8 ? "warn" : "ok"} />
       </div>}
-      <main className="ops-body">
+      <main className="ops-body" key={t}>
         {t === "overview" && <Dashboard ctx={ctx} accounts={accounts} skills={skills} pending={pending} risk={risk} onOpen={nav} />}
         {t === "monitor" && <Monitoring ctx={ctx} accounts={accounts} skills={skills} />}
         {t === "accounts" && <AccountStrategies ctx={ctx} accounts={accounts} />}

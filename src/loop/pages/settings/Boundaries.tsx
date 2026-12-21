@@ -11,10 +11,17 @@ import type { Ctx } from "../../LoopApp";
  */
 export function Boundaries({ ctx }: { ctx: Ctx }) {
   const [data, setData] = useState<BoundariesView | null>(null);
+  const [custom, setCustom] = useState(false);
   useEffect(() => { loop.boundaries().then(setData).catch((e) => ctx.toast(String(e), true)); }, []);
   return (
     <>
-      <SectionHead title="边界" sub="Loop 绝不会做的事。内置的写在代码里，技能、设置、记忆和模型都改不了，所以只能看；最下面是你自己立的公约" />
+      <SectionHead title="自动执行与授权" sub="内置规则始终生效。你也可以在「我的公约」中添加限制。">
+        <div className="seg">
+          <button className={!custom ? "on" : ""} aria-pressed={!custom} onClick={() => setCustom(false)}>内置规则</button>
+          <button className={custom ? "on" : ""} aria-pressed={custom} onClick={() => setCustom(true)}>我的公约</button>
+        </div>
+      </SectionHead>
+      <div className="boundary-grid" hidden={custom}>
       {!data && <div className="dim">读取中…</div>}
       {data && !data.modelSide && <div className="card set-card dim">模型进程还没起来，下面少了关于回复、承诺和「读过别人写的内容之后」的几项，过一会儿再打开这一页。</div>}
       {data?.groups.map((g) => {
@@ -32,7 +39,8 @@ export function Boundaries({ ctx }: { ctx: Ctx }) {
           </div>
         );
       })}
-      <Charters ctx={ctx} />
+      </div>
+      <div hidden={!custom}><Charters ctx={ctx} /></div>
     </>
   );
 }

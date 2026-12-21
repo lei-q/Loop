@@ -1,7 +1,7 @@
 .day-event.plain {display:grid;grid-template-columns:54px 1fr auto;text-align:left;width:100%;gap:10px;border-bottom:1px solid var(--line);padding:14px 0}
 .day-event small {display:block;color:var(--fg3);margin-top:6px}
 .daily .roster input {width:100%;margin-bottom:8px}
-.loop .daily {max-width:1420px; margin:auto; padding:20px clamp(18px,3vw,52px) 42px;}
+.loop .page.daily {height:100%; display:grid; grid-template-rows:auto minmax(0,1fr); max-width:1640px; margin:auto; padding:18px clamp(18px,2vw,36px);}
 .daily .lead {font-size:var(--page-title-size); line-height:1.35; font-weight:var(--page-title-weight); margin:0 0 8px; letter-spacing:-.03em}
 .daily .today-title-line {display:flex; align-items:flex-start; gap:10px}
 .daily .today-title-line > span {min-width:0}
@@ -13,7 +13,13 @@
 .daily .lead .plain {font:inherit;color:var(--orange);text-align:left}
 .daily .brief-sub {font-size:12px;color:var(--fg3);gap:14px; margin-bottom:19px}
 .daily .desk {display:grid; grid-template-columns:minmax(0,1.34fr) minmax(355px,1fr);align-items:start; gap:16px}
-.daily .desk>* {min-width:0}
+.daily .desk {min-height:0;align-items:stretch}
+.daily .desk>* {min-width:0;min-height:0;overflow:auto}
+.daily .desk .roster {position:static;max-height:none}
+.daily .desk #progress {margin:0}
+.daily #progress .op-heading, .daily #progress .seg {flex-wrap:wrap}
+.daily #progress select {max-width:100%}
+.day-summary .ops-review > summary, .day-summary .ops-review > summary > span {flex-wrap:wrap;gap:6px}
 .daily .card {background:var(--panel);border:1px solid var(--line);border-radius:13px}
 .daily .account-work {margin-bottom:9px}
 .daily .work-head {padding:10px 14px 8px}
@@ -38,7 +44,7 @@
 .daily .all-clear b {font-size:20px;color:var(--mint)}
 .daily .brief-tally {display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;color:var(--fg3);font-size:12px;padding:10px 2px}
 .daily .brief-tally .plain {font-size:12px}
-.daily .roster {position:sticky;top:14px;padding:14px;max-height:calc(100vh - 90px);overflow-y:auto}
+.daily .roster {padding:14px}
 .roster .roster-row {background:transparent; border:none; color:var(--fg); display:grid;grid-template-columns:6px 29px minmax(65px,1fr) auto 64px minmax(58px,auto); gap:9px;text-align:left;align-items:center;padding:8px 3px; width:100%;border-radius:6px;cursor:pointer;font-size:13px}
 .roster .roster-row:hover {background:var(--panel2)}
 .roster-row>span {min-width:0}
@@ -53,7 +59,6 @@
 .roster-row[data-rank="3"] {--tone:var(--mint)}
 .roster .op-heading {margin-bottom:8px}
 .roster .roster-foot {padding:10px 0 0;margin-top:6px;border-top:1px solid var(--line);font-size:11px;color:var(--fg3)}
-.daily #progress {margin:18px 0}
 .daily .work-head .work-account {min-width:0}
 .daily .review-actions {flex-wrap:wrap}
 .daily .brief-tally .down {color:var(--red)}

@@ -93,7 +93,8 @@
 .ops-measures meter { width:75px; }
 
 /* Operations redesign: the space is for cross-account decisions, while detail pages own execution. */
-.ops-redesign { max-width: 1440px; margin: 0 auto; padding: 20px 30px 38px; }
+.ops-redesign { max-width: 1640px; height:100%; margin: 0 auto; padding: 16px 24px; }
+.ops-redesign > :is(.ops-hero,.ops-nav,.ops-metrics) { flex-shrink:0; }
 .ops-redesign .ops-hero { display:flex; align-items:flex-end; justify-content:space-between; gap:24px; }
 .ops-redesign .ops-eyebrow { display:flex; align-items:center; gap:10px; color:var(--fg3); font-size:12px; margin-bottom:10px; }
 .ops-redesign .ops-eyebrow .pk2 { color:var(--fg2); }
@@ -109,7 +110,8 @@
 .ops-redesign .ops-metric strong { display:block; margin:4px 0 2px; font-size:24px; font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:-.03em; }
 .ops-redesign .ops-metric.warn strong { color:var(--amber); }
 .ops-redesign .ops-metric.ok strong { color:var(--mint); }
-.ops-redesign .ops-body { margin-top:12px; }
+.ops-redesign .ops-body { margin-top:12px; min-height:0; overflow:auto; }
+.ops-redesign .ops-compare-row, .ops-redesign .ops-compare-head { min-width:0; gap:8px; }
 .ops-dashboard,.ops-strategies,.ops-review,.ops-plan,.ops-workflows { display:grid; gap:10px; }
 .ops-dashboard-grid { display:grid; grid-template-columns:1.15fr .85fr; gap:10px; align-items:start; }
 .ops-dashboard-grid.bottom { grid-template-columns:1.15fr .85fr; }
@@ -192,3 +194,30 @@
 .ops-redesign .ops-monitor-list { gap:10px; }
 .ops-redesign .ops-monitor-card { padding:14px; }
 .ops-redesign .ops-monitor-meta { margin:11px 0 9px; gap:10px; }
+
+/* Keep the workspace context and metrics visible while browsing detailed lists. */
+@media (min-width: 1100px) and (max-height: 1100px) {
+  .ops-redesign .ops-hero, .ops-hero > div, .ops-dashboard .ops-panel-head > div {
+    display:flex; align-items:center; gap:12px;
+  }
+  .ops-redesign .ops-eyebrow, .ops-redesign .ops-hero p, .ops-dashboard .ops-panel-head h2 { margin:0; }
+  .ops-redesign .ops-nav, .ops-redesign .ops-metrics { margin-top:8px; }
+  .ops-redesign .ops-metric { display:grid; grid-template-columns:auto 1fr; align-items:center; gap:0 10px; padding:8px 12px; }
+  .ops-redesign .ops-metric strong { margin:0; text-align:right; }
+  .ops-redesign .ops-metric small { grid-column:1/-1; }
+  .ops-dashboard .ops-panel, .ops-dashboard .ops-monitor-callout { padding:10px 12px; }
+  .ops-dashboard .ops-monitor-callout h2, .ops-dashboard .ops-monitor-callout .ops-kicker { display:inline; margin-right:8px; }
+  .ops-dashboard .ops-panel-head { margin-bottom:6px; }
+  .ops-dashboard .ops-attention-row, .ops-dashboard .ops-plan-list button { padding-block:4px; }
+  .ops-dashboard .ops-account-card { padding:8px 10px; }
+  .ops-dashboard .ops-account-numbers, .ops-dashboard .ops-account-note { margin-top:3px; }
+  .ops-dashboard .ops-guidance h2 { margin:2px 0 4px; }
+  .ops-dashboard .ops-guidance p { margin-bottom:6px; }
+  .ops-dashboard .ops-guidance :is(h2,.ops-kicker) { display:inline; margin-right:8px; }
+  .ops-redesign .ops-monitoring { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:10px; }
+  .ops-monitoring .ops-section-intro, .ops-monitoring .ops-monitor-list { grid-column:1/-1; }
+  .ops-monitoring .ops-section-intro > div { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .ops-monitoring .ops-section-intro :is(p,h2) { margin:0; }
+  .ops-monitoring .ops-monitor-list { grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); }
+  .ops-monitoring .ops-monitor-card { min-width:0; }
+}

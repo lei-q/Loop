@@ -134,6 +134,7 @@ let adbSt: any = { phase: adbMode ? "missing" : "found", path: adbMode ? null : 
 // First run: `/?mock&first` (no phones, no accounts). `&devices=none|unauth|offline` sets what adb
 // sees (default one USB phone); `&keys=0` = no cloud AK / SK yet. `__mockDevices([...])` changes it live.
 const q0 = new URLSearchParams(location.search);
+const mockInstalls = new Map<string, number>();
 if (q0.has("first")) { accounts.splice(0); phones.splice(0); today.asks = []; today.drafts = []; today.recent = []; }
 let cloudKeys = q0.get("keys") !== "0";
 const DEV_SETS: Record<string, any[]> = {
@@ -948,6 +949,17 @@ const handlers: Record<string, (a: any) => any> = {
       { key: "input", title: "电脑点不了手机", status: "fail", detail: "手机拒绝了电脑发来的点按（系统安全限制）", fix: ["OPPO / 一加 / 真我：开发者选项拉到最底部 →「禁止权限监控」打开", "改完拔插一次 USB 线，再点「开始排查」"] }];
   },
   loop_reboot_phone: () => null,
+  loop_pair_pending: () => [],
+  loop_paired_devices: () => [],
+  loop_social_app: ({phoneId, platform, action}: {phoneId:string; platform:string; action:string}) => {
+    const key = phoneId + ":" + platform;
+    if (action === "store") {
+      if (q0.has("noStore")) throw "无法打开商店";
+      mockInstalls.set(key, Date.now() + 2200);
+    }
+    return action !== "check" || ["xhs","channels","wechat"].includes(platform) ||
+      (mockInstalls.get(key) ?? Infinity) <= Date.now();
+  },
   loop_phone_apps: async () => { await new Promise((r) => setTimeout(r, 500)); return [
     { package: "com.xingin.xhs", name: "小红书", version: "8.63.1" }, { package: "com.tencent.mm", name: "微信", version: "8.0.80" },
     { package: "com.github.metacubex.clash.meta", name: "Clash Meta", version: "2.11.2" }, { package: "com.example.tool", name: "", version: "1.0" } ]; },

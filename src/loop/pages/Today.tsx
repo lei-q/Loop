@@ -78,7 +78,7 @@ function OperationsReview({ ctx, data }: { ctx: Ctx; data: TodayView }) {
         <span><b>{participation(data).total}</b><small>等你确认</small></span>
       </div>
       <div className="review-actions">
-        <button className="btn sm" onClick={() => document.getElementById("progress")?.scrollIntoView({ behavior: "smooth", block: "start" })}>查看完整记录</button>
+        <button className="btn sm" onClick={() => ctx.go({page:"today",focus:"progress"})}>查看完整记录</button>
         <button className="plain review-discuss" onClick={() => ctx.openChat({ key: "ops.review", title: "过去 24 小时运营回顾", evidence: review })}>让 Loop 解释</button>
         <label className="review-mode">汇报方式
           <select value={mode} onChange={(e) => { const next = e.target.value as ReviewMode; setMode(next); localStorage.setItem("loop.review-mode", next); }}>
@@ -248,7 +248,7 @@ function Roster({ctx,accounts}:{ctx:Ctx;accounts:AccountView[]}) {
 }
 
 import { CycleCard, desktop } from "../ui/CycleCard";
-export function Today({ctx,data,tick}:{ctx:Ctx;data:TodayView|null;tick:number}) {
+export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:number;records:boolean}) {
   if(!data) return <div className="page dim">正在读取运营记录…</div>;
   const {summary,lead,news,count,result,issues}=dailyBrief(data);
   const progress=()=>ctx.go({page:"today",focus:"progress"});
@@ -277,12 +277,16 @@ export function Today({ctx,data,tick}:{ctx:Ctx;data:TodayView|null;tick:number})
         {result && <span className="dim">过去 24 小时{result}。</span>}</span></span>
       </h1>
       <div className="op-heading brief-sub">
+        <div className="seg">
+          <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {count}</button>
+          <button className={records ? "on" : ""} aria-pressed={records} onClick={progress}>任务与记录</button>
+        </div>
         <span>{dateLabel(data.updatedAt)} {when(data.updatedAt).slice(-5)} 更新</span>
         <button className="plain" onClick={ctx.refresh}>刷新</button>
       </div>
     </header>
     <div className="desk">
-    <div id="participate" tabIndex={-1}>
+    <div id="participate" hidden={records} tabIndex={-1}>
       {!count && <div className="card all-clear" role="status"><b><Icon name="check" size={14}/> {missed || issues.length || data.failed24h?"待办已清空":"都处理好了"}</b>
         {missed || issues.length || data.failed24h?<button className="plain" onClick={progress}>查看异常与执行记录</button>:"有事再叫你。"}</div>}
       {!!missed && <button className="btn sm" onClick={progress}>{missed} 条分发排期未执行 · 查看原因</button>}
@@ -305,10 +309,12 @@ export function Today({ctx,data,tick}:{ctx:Ctx;data:TodayView|null;tick:number})
           id={!groups.has(d.accountId)&&replies.findIndex(r=>r.accountId===d.accountId)===i?"todo-"+d.accountId:undefined}>
           <DraftRow ctx={ctx} d={d}/></div>)}
       </div>}
-      <Progress ctx={ctx} tick={tick} data={data}/>
+    </div>
+    {records && <Progress ctx={ctx} tick={tick} data={data}/>}
+    <div className="day-summary">
+      <Roster ctx={ctx} accounts={data.accounts}/>
       <OperationsReview ctx={ctx} data={data}/>
     </div>
-    <Roster ctx={ctx} accounts={data.accounts}/>
     </div>
   </div>;
 }

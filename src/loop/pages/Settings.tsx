@@ -54,7 +54,7 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
           {TABS.filter(t=>advanced.includes(t.id)).map(entry)}
         </details>
       </nav>
-      <div className="set-main">
+      <div className="set-main" key={cur}>
         {cur === "home" && <>
           <SectionHead title="常用设置" />
           <section className="card set-card" aria-labelledby="appearance-title">

@@ -1,126 +1,142 @@
 import { PlatformPicker, platformName } from "../ui/Platform";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { loop } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Dropdown } from "../ui/Dropdown";
 import { AdbInline } from "../ui/Adb";
 import { AddPhoneForm } from "../ui/AddSheets";
 import { Manual } from "../ui/Diagnose";
+import { LoginPhone, useLoginControl } from "../ui/LoginPhone";
+import { Icon } from "../ui/icons";
+import { Logo } from "../ui/Logo";
+import type { PhoneView } from "../api";
 
-type Way = "usb" | "wifi" | "cloud";
-const WAYS: [Way, string, string][] = [
-  ["usb", "USB 线", "手机用数据线插在这台电脑上"],
-  ["wifi", "同一个 Wi‑Fi", "手机和电脑连同一个 Wi‑Fi，或填云手机平台给的 adb 地址"],
-  ["cloud", "云手机（vmaos）", "用 vmaos 平台上的云手机，不需要实体手机"],
-];
+const ways = [
+  ["usb", "USB 数据线", "用数据线连接电脑和安卓手机，在手机上允许 USB 调试。"],
+  ["wifi", "Wi-Fi", "使用同一 Wi-Fi 下的手机地址，或云手机平台提供的 ADB 地址。"],
+  ["cloud", "云手机", "使用 vmaos 云手机，无需连接实体设备。"],
+] as const;
+type Way = typeof ways[number][0];
+const steps = ["连接手机", "登录账号", "确认接入"];
 
-/**
- * 首次使用 (MVP flow 1): 连上一部手机（USB / Wi‑Fi / 云手机，都在这一页）→ 在手机上登录社媒账号
- * → 告诉 Loop 你是谁. Phones come from `ctx.phones`; a phone added here is picked right away.
- */
-export function FirstRun({ ctx }: { ctx: Ctx }) {
+function Connect({ ctx, select }: { ctx: Ctx; select: (id: string) => void }) {
   const [way, setWay] = useState<Way>("usb");
-  const [phone, setPhone] = useState(ctx.phones[0]?.id ?? "");
-  const [platform, setPlatform] = useState("xhs");
+  const [existing, setExisting] = useState(ctx.phones[0]?.id ?? "");
+  return <AddPhoneForm key={way} ctx={ctx} kind={way} compact onAdded={select}
+    frame={(body, button, why, help, busy) => <>
+      <section className="fr-panel">
+        <h2>连接一部手机</h2>
+        {!!ctx.phones.length && <div className="row2">
+          <Dropdown value={existing} onChange={setExisting} placeholder="选择已有手机"
+            items={ctx.phones.map(p => ({value:p.id, label:p.name, note:p.model ?? p.id}))}/>
+          <button className="btn" disabled={busy || !existing} onClick={() => select(existing)}>使用已有手机</button>
+        </div>}
+        <div className="seg" role="group" aria-label="连接方式">
+          {ways.map(([id, name]) => <button key={id} disabled={busy} className={way === id ? "on" : ""}
+            aria-pressed={way === id} onClick={() => setWay(id)}>{name}</button>)}
+        </div>
+        <p>{ways.find(w => w[0] === way)![2]}</p>
+        <div className="fr-fields">{body}</div>
+        <footer><span>{why}</span>{button}</footer>
+      </section>
+      <aside className="fr-panel fr-guide">
+        <h2>连接指引</h2>
+        <AdbInline onOpen={ctx.adb}/>
+        {help}
+        {way === "cloud" ? <ol>
+          <li>在 vmaos 平台创建云手机，确认设备已开机。</li>
+          <li>首次使用时，在左侧保存平台提供的 AK 和 SK。</li>
+          <li>在「资产 · 云机」中复制云机编号，填入左侧并连接。</li>
+        </ol> : <Manual initial={way} only={way === "usb" ? ["usb", "brand"] : ["wifi", "usb"]}/>}
+        <p>连接后，右侧会显示手机画面。选好平台，Loop 会帮你安装应用。</p>
+      </aside>
+    </>}/>;
+}
+
+function Login({ ctx, phone, change, dragWindow }: {
+  ctx: Ctx; phone: PhoneView; change: () => void; dragWindow: React.MouseEventHandler;
+}) {
+  const [platform, setPlatform] = useState("");
+  const [installed, setInstalled] = useState(false);
   const [handle, setHandle] = useState("");
   const [persona, setPersona] = useState("");
   const [voice, setVoice] = useState("");
   const [rules, setRules] = useState("");
   const [busy, setBusy] = useState(false);
-  const [changePhone, setChangePhone] = useState(false);
   const [review, setReview] = useState(false);
-  const p = ctx.phones.find((x) => x.id === phone);
-  // Phones that show up later (added in another window, or the list was still loading) get picked too.
-  const picked = useRef(!!phone);
-  useEffect(() => {
-    if (!picked.current && ctx.phones[0]) { setPhone(ctx.phones[0].id); picked.current = true; }
-  }, [ctx.phones]);
-  const use = (id: string) => {
-    if (phone !== id) { setPlatform("xhs"); setHandle(""); setPersona(""); setVoice(""); setRules(""); }
-    setPhone(id); picked.current = true; setChangePhone(false); setReview(false);
-  };
-  const step = !p || changePhone ? 1 : review ? 3 : 2;
-
-  const why = busy ? null
-    : !phone ? (ctx.phones.length ? "先在第 1 步选一部手机" : "先在第 1 步连上一部手机")
-    : !p ? "手机列表刷新中…"
-    : !platform ? "请选择平台"
-    : !handle.trim() ? "在第 2 步填上账号名"
-    : null;
+  const control = useLoginControl(phone.id);
+  const canContinue = control.active && installed && !!platform && !!handle.trim() && !busy;
   const go = async () => {
-    if (!p) return;
+    if (!canContinue) return;
     setBusy(true);
     try {
-      // 云机使用稳定的手机 ID，而不是临时隧道地址。
-      const id = await loop.addAccount(p.id, p.region, handle.trim(), persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean), platform);
-      ctx.toast(platform !== "xhs" ? "账号已添加，可在分发空间选择" : "好了 · Loop 开始干活，回复会先给你看");
+      const id = await loop.addAccount(phone.id, phone.region, handle.trim(), persona.trim() || handle.trim(),
+        voice, rules.split(/[;；]/).map(x => x.trim()).filter(Boolean), platform);
+      ctx.toast(platform !== "xhs" ? "账号已添加，可在分发空间选择" : "账号已添加，回复会先交给你审核");
       ctx.refresh();
       ctx.go({ page: "acct", id });
     } catch (e) {
       ctx.toast(String(e), true);
-    } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <div className="first first-workspace">
-      <div className="first-hero">
-        <div className="op-heading"><span className="eyebrow">首次接入 · {step} / 3</span><span className="sp"/>
-          <button className="btn sm gh" onClick={()=>ctx.go({page:"chat"})}>先和 Loop 聊聊 </button></div>
-        <h1>{["连接一部手机","接入社媒账号","确认托管安排"][step-1]}</h1>
-        <div className="first-progress"><i style={{width:step*100/3+"%"}}/></div>
-      </div>
-      {step === 1 && <>
-      {!!ctx.phones.length && <div className="fr-pick">
-        <Dropdown value={phone} onChange={use} placeholder="选择已有手机"
-          items={ctx.phones.map(x=>({value:x.id,label:x.name,note:x.model??x.id}))}/>
-        {p && <button className="btn" onClick={()=>use(p.id)}>使用这部手机</button>}
-      </div>}
-      <div className="card fr-s1">
-        <div className="fr-h">
-          <div className="n">1</div><b>连上一部手机</b>
-          <span className="dim" style={{ fontSize: 12 }}>任选一种连接方式</span>
-          <span style={{ flex: 1 }} />
-          {ctx.phones.length > 0 && <span className="up" style={{ fontSize: 12 }}>已有 {ctx.phones.length} 部手机</span>}
-        </div>
-        <AdbInline onOpen={ctx.adb} />
-        <div className="tabs fr-tabs">
-          {WAYS.map(([k, t]) => <button key={k} className={way === k ? "on" : ""} onClick={() => setWay(k)}>{t}</button>)}
-        </div>
-        <div className="fr-way dim">{WAYS.find((w) => w[0] === way)![2]}</div>
-        {way === "usb" && (
-          <div className="fr-usb">
-            <Manual only={["usb", "brand"]} />
-          </div>
-        )}
-        {way === "wifi" && <Manual only={["wifi"]} />}
-        {/* Only the open way's form is mounted: its device list polls adb every 3 s. */}
-        <AddPhoneForm key={way} ctx={ctx} kind={way} compact onAdded={use} onPick={use} />
-      </div></>}
-      {p && step !== 1 && <div className="card fr-s1">
-        <div className="op-heading"><b>{p.name}</b><span className="dim">{p.region==="cn"?"国内":"海外"}</span>
-          <span className="sp"/><button className="plain" disabled={busy} onClick={()=>setChangePhone(true)}>更换手机</button></div>
-        {step===2 ? <>
-          <div className="op-heading">在手机上登录，确认平台和账号名。<span className="sp"/>
-            <button className="btn sm" onClick={()=>ctx.pip(p.id)}>打开手机画面</button>
-          </div>
-          <PlatformPicker key={phone} phone={phone} value={platform} change={setPlatform}/>
-          <input value={handle} onChange={e=>setHandle(e.target.value)} placeholder="@你的账号"/>
-          <button className="btn pri" disabled={!!why} onClick={()=>setReview(true)}>下一步</button>
+  return <>
+    <Header ctx={ctx} step={review ? 3 : 2} dragWindow={dragWindow} busy={busy}/>
+    <div className="fr-grid fr-login">
+      <section className="fr-panel">
+        {review ? <>
+          <h2>确认托管安排</h2>
+          <h3>{platformName(platform)} · {handle.trim()}</h3>
+          <p>{platform === "xhs" ? "每天 07:20 晨检，07:30 和 19:30 读取数据。每两小时查看评论，回复先交给你审核。首次采集完成后可在账号页查看结果。" : "仅绑定账号，方便在分发空间选择。不会自动开启巡检和评论回复。"}</p>
+          <h3>人设与回复偏好 <small>选填</small></h3>
+          <label>人设名字<input value={persona} onChange={e => setPersona(e.target.value)} placeholder={handle.trim()}/></label>
+          <label>回复风格<input value={voice} onChange={e => setVoice(e.target.value)} placeholder="用一句话描述性格和语气"/></label>
+          <label>回复底线<input value={rules} onChange={e => setRules(e.target.value)} placeholder="多条用分号隔开"/></label>
+          <footer>
+            <button className="btn" disabled={busy} onClick={() => setReview(false)}>上一步</button>
+            <button className="btn pri" disabled={!canContinue} onClick={go}>{busy ? "接入中…" : "确认接入"}</button>
+          </footer>
         </> : <>
-          <b>{platformName(platform)} · {handle.trim()}</b>
-          <p>{platform==="xhs" ? "每天 07:20 晨检，07:30 和 19:30 读取数据。每两小时查看评论，回复先交给你审核。首次采集完成后可在账号页查看结果。" : "仅绑定账号，方便在分发空间选择。不会自动开启巡检和评论回复。"}</p>
-          <details><summary>人设与回复偏好（选填）</summary><div className="form">
-            <input value={persona} onChange={e=>setPersona(e.target.value)} placeholder="人设名字"/>
-            <input value={voice} onChange={e=>setVoice(e.target.value)} placeholder="一句话性格"/>
-            <input value={rules} onChange={e=>setRules(e.target.value)} placeholder="底线，用；分开"/>
-          </div></details>
-          <div className="op-heading"><button className="btn" disabled={busy} onClick={()=>setReview(false)}>上一步</button>
-            <span className="sp"/><button className="btn pri" disabled={!!why || busy} onClick={go}>{busy?"接入中…":"确认接入"}</button>
-          </div>
+          <h2>选择要登录的平台</h2>
+          <p>Loop 会检查对应的应用。请在右侧手机上完成安装和登录。</p>
+          <PlatformPicker phone={phone.id} value={platform} expanded ready={setInstalled} disabled={!control.active}
+            change={id => { setPlatform(id); setHandle(""); }}/>
+          <label>账号名<input disabled={!installed} value={handle} onChange={e => setHandle(e.target.value)} placeholder="登录成功后填写 @账号名"/></label>
+          <footer><button className="btn" onClick={change}>更换手机</button>
+            <button className="btn pri" disabled={!canContinue} onClick={() => setReview(true)}>下一步</button>
+          </footer>
         </>}
-      </div>}
+      </section>
+      <LoginPhone phone={phone} control={control} onHelp={change}/>
     </div>
-  );
+  </>;
+}
+
+function Header({ ctx, step, dragWindow, busy }: {
+  ctx: Ctx; step: number; dragWindow: React.MouseEventHandler; busy?: boolean;
+}) {
+  return <header className="fr-header" onMouseDown={dragWindow}>
+    <h1><Logo size={24}/>首次接入</h1>
+    <ol aria-label="配置进度">{steps.map((s, i) =>
+      <li key={s} aria-current={step === i + 1 ? "step" : undefined} className={i < step - 1 ? "done" : ""}>
+        <span>{i < step - 1 ? <Icon name="check" size={14}/> : i + 1}</span>{s}
+      </li>)}</ol>
+    <button className="btn sm gh" disabled={busy} onClick={() => ctx.go({ page:"chat" })}>先和 Loop 聊聊</button>
+  </header>;
+}
+
+export function FirstRun({ ctx, dragWindow }: { ctx: Ctx; dragWindow: React.MouseEventHandler }) {
+  // undefined resumes an existing setup, null explicitly requests a different phone.
+  const [selected, select] = useState<string | null>();
+  const id = selected === undefined ? ctx.phones[0]?.id : selected;
+  const phone = ctx.phones.find(p => p.id === id);
+  return <div className="first-workspace">
+    {phone ? <Login key={phone.id} ctx={ctx} phone={phone} change={() => select(null)} dragWindow={dragWindow}/> : <>
+      <Header ctx={ctx} step={1} dragWindow={dragWindow}/>
+      {selected ? <div role="status">正在刷新手机列表… <button className="btn sm" onClick={ctx.refresh}>重试</button>
+        <button className="btn sm gh" onClick={() => select(null)}>返回选择设备</button></div>
+        : <div className="fr-grid"><Connect ctx={ctx} select={select}/></div>}
+    </>}
+  </div>;
 }

@@ -402,6 +402,8 @@ export const loop = {
   diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
   rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),
   phoneApps: (phoneId: string) => invoke<PhoneApp[]>("loop_phone_apps", { phoneId }),
+  socialApp: (phoneId: string, platform: string, action: "check" | "open" | "store") =>
+    invoke<boolean>("loop_social_app", { phoneId, platform, action }),
   installApk: (phoneId: string, path: string) => invoke<string>("loop_install_apk", { phoneId, path }),
   uninstallApp: (phoneId: string, pkg: string) => invoke("loop_uninstall_app", { phoneId, package: pkg }),
   /** host empty = turn the proxy off. Returns the proxy now set ("" = none). */
@@ -457,6 +459,7 @@ export const loop = {
   dropDraft: (id: string, reason?: string) => invoke("loop_drop_draft", { id, reason }),
   closeAsk: (id: string, done: boolean) => invoke("loop_close_ask", { id, done }),
   takeover: (phoneId: string, take: boolean) => invoke("loop_takeover", { phoneId, take }),
+  endSetup: (phoneId: string) => invoke("loop_takeover", { phoneId, take: false, temporary: true }),
   takeoverState: () => invoke<string[]>("loop_takeover_state"),
   /** 抢回: take a phone another screen (your phone, or this computer) is holding. */
   takeoverSteal: (phoneId: string) => invoke("loop_takeover_steal", { phoneId }),

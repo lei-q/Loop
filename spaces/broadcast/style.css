@@ -237,7 +237,11 @@
 .bc-space .plain { min-height: 28px; padding: 4px 9px; border: 1px solid var(--line); }
 .bc-space .account-link { color: var(--fg); }
 .bc-account-link { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.bc-space { padding-top:20px; padding-bottom:32px; }
+.bc-space { padding-top:20px; padding-bottom:16px; max-width:1560px; height:100%; overflow:auto; }
+.bc-space:has(> .bc-compose) { display:flex; flex-direction:column; }
+.bc-space > .bc-header { flex:none; }
+.bc-space .bc-compose { min-height:0; grid-template-rows:minmax(0,1fr); }
+.bc-compose > :is(.bc-editor,.bc-destinations) { max-height:100%; overflow:auto; }
 .bc-compose { grid-template-columns: minmax(0, 1.15fr) minmax(300px, .85fr); gap:16px; align-items:start; }
 .bc-editor, .bc-destinations { gap:11px; padding:16px; border-radius:13px; }
 .bc-tools { gap:6px; }

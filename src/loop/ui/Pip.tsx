@@ -55,7 +55,9 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
         <button type="button" className="ibtn" title={big ? "缩小" : "放大"} onClick={toggleBig}><Ico d={big ? I.shrink : I.expand} size={15} /></button>
         <button type="button" className="ibtn" title="关闭" onClick={onClose}><Ico d={I.close} size={16} /></button>
       </div>
-      <div className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
+      <div className="phone-fit">
+        <div className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
+      </div>
       <div className="ft">
         <WaitBack phone={p} />
         <div className="say">

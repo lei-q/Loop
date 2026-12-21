@@ -50,18 +50,18 @@ export function Diagnose({ serial, brand, auto = false, manual = true }: { seria
 }
 
 /** 调试手册 (also doc/DEVICE_DEBUG.md): the steps by hand, for when the checks can't run. */
-export function Manual({ brand, only }: { brand?: string; only?: string[] }) {
+export function Manual({ brand, only, initial }: { brand?: string; only?: string[]; initial?: string }) {
   const b = (brand ?? "").toLowerCase();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(initial ?? null);
   const sec = (id: string, title: string, body: React.ReactNode) => only && !only.includes(id) ? null : (
     <div className={`man-s ${open === id ? "on" : ""}`}>
-      <button className="man-h" onClick={() => setOpen(open === id ? null : id)}><span>{title}</span><span className="dim">{open === id ? "收起" : "展开"}</span></button>
+      <button className="man-h" aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)}><span>{initial ? title.slice(2) : title}</span><span className="dim">{open === id ? "收起" : "展开"}</span></button>
       {open === id && <div className="man-b">{body}</div>}
     </div>
   );
   return (
     <div className="man">
-      <div className="man-title">调试手册</div>
+      {!initial && <div className="man-title">调试手册</div>}
       {sec("usb", "① 用 USB 线连接", <ol>
         <li>打开手机设置中的关于手机，连续点「版本号」7 次，打开开发者选项</li>
         <li>「开发者选项」里打开「USB 调试」</li>

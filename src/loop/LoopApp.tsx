@@ -5,6 +5,7 @@ import "./loop.css";
 import "./operations.css";
 import "./workspace.css";
 import "./brief.css";
+import "./setup.css";
 import { participation, related, views, type View, type Selection, type Discussion } from "./operations";
 import { Management } from "./pages/Management";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -166,10 +167,10 @@ export default function LoopApp() {
     return () => { stop(); clearTimeout(timer); document.removeEventListener("visibilitychange", resume); };
 
   }, [refresh]);
-  useEffect(() => {
-    // First run: no accounts yet.
-    if (today && today.accounts.length === 0 && !participation(today).total && nav.page === "today") setNav({ page: "first" });
-  }, [today]);
+  // Resolve the initial route before mounting workspace chrome or a pinned phone dock.
+  const setup = nav.page === "first" || (nav.page === "today" && !!today &&
+    today.accounts.length === 0 && !participation(today).total);
+  const loading = nav.page === "today" && !today && !loadError;
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3400);
@@ -188,7 +189,7 @@ export default function LoopApp() {
       setView(mode);
       localStorage.setItem("loop.view", mode);
     }
-    setNav(next.page === "today" && today?.accounts.length === 0 && !participation(today).total ? {page:"first"} : next);
+    setNav(next);
   };
   const openChatDrawer = async (context?: Discussion) => {
     if (context) {
@@ -223,6 +224,7 @@ export default function LoopApp() {
   }, [nav]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (setup || loading) return;
       // Esc goes to the phone (返回) while typing into a taken-over phone.
       if (e.key === "Escape" && !(e.target as HTMLElement)?.closest?.("textarea[aria-label='输入到手机']")) {
         setPip(null);
@@ -239,7 +241,7 @@ export default function LoopApp() {
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [nav.page]);
+  }, [nav.page, setup, loading]);
   useEffect(() => localStorage.setItem("loop-theme", theme), [theme]);
 
   const counts = today && participation(today);
@@ -289,7 +291,10 @@ export default function LoopApp() {
   const items: [Nav["page"], string][] = [["today", "今天"], ["chat", "对话"], ["acct", views.acct]];
 
   return (
-    <div className={`loop ${theme} ${railCompact ? "rail-compact" : ""}`} data-page={nav.page}>
+    <div className={`loop ${theme} ${railCompact ? "rail-compact" : ""}`} data-page={setup ? "first" : nav.page}>
+      {loading ? <main aria-busy="true" /> : setup ? (
+        <main className="setup"><FirstRun ctx={ctx} dragWindow={dragWindow} /></main>
+      ) : <>
       <div className="tb" onMouseDown={dragWindow}>
         <div className="logo"><Logo size={20} />Loop</div>
         <TopCommandBar
@@ -349,12 +354,11 @@ export default function LoopApp() {
         </nav>
         <main className="main">
           {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><details><summary>查看原因</summary><code>{loadError}</code></details></div>}
-          {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} />}
+          {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} records={nav.focus === "progress"} />}
           {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
           {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} />}
           {nav.page === "settings" && <Settings ctx={ctx} tab={nav.tab} />}
           {nav.page === "billing" && <Billing ctx={ctx} />}
-          {nav.page === "first" && <FirstRun ctx={ctx} />}
           {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id+(nav.tab?.startsWith("seed:")?nav.tab:nav.chatDraft?.id??"")} id={curSpace.id} chatDraft={nav.chatDraft} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
         </main>
         {chatOpen && nav.page !== "chat" && (
@@ -386,7 +390,8 @@ export default function LoopApp() {
           </aside>
         )}
       </div>
-      {pip && <Pip ctx={ctx} phoneId={pip} onClose={() => setPip(null)} />}
+      </>}
+      {!setup && pip && <Pip ctx={ctx} phoneId={pip} onClose={() => setPip(null)} />}
       <TeachPanel ctx={ctx} />
       {trace && (
         <>
@@ -402,7 +407,7 @@ export default function LoopApp() {
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}
-      {updOpen && upd && upd.version && <UpdateDialog s={upd} onClose={closeUpd} />}
+      {!setup && !loading && updOpen && upd && upd.version && <UpdateDialog s={upd} onClose={closeUpd} />}
       <ApprovalDock toast={ctx.toast} />
       {toast && <div className={`toast ${toast.err ? "err" : ""}`}><Icon name={toast.err ? "warning" : "check"} size={15}/>{toast.msg}</div>}
     </div>

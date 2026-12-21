@@ -78,15 +78,11 @@
 .loop .dock-trigger svg { width:16px; height:16px; }
 .loop .dock-trigger[aria-expanded=true], .loop .dock-pin[aria-pressed=true] { color:var(--orange); }
 .loop .dock .dock-pin { position:sticky; top:0; z-index:2; background:var(--panel); font-size:11px; padding:5px 7px; }
-.project-fold > summary,.set-more > summary,.first-workspace summary { cursor:pointer; color:var(--fg2); padding:10px; font-size:13px; }
+.project-fold > summary,.set-more > summary { cursor:pointer; color:var(--fg2); padding:10px; font-size:13px; }
 .set-more button { width:100%; }
 .chat-welcome { text-align:center; margin:clamp(22px,12vh,160px) auto 0; line-height:1.7; }
 .chat-welcome h2 { font-size:22px; font-weight:550; margin:10px 0; }
 .chat-welcome p { color:var(--fg2); font-size:14px; }
-.loop .first-workspace { max-width:760px; margin:0 auto; padding:clamp(22px,6vh,70px) 24px; }
-.first-workspace .first-hero { margin-bottom:20px; }
-.first-workspace .first-hero h1 { margin-top:14px; }
-.first-workspace .fr-s1 { line-height:1.7; }
 .loop .ops-today #participate { margin-top:16px; }
 .loop .ops-today .work-head { padding:10px 18px; }
 .loop .ops-today .work-head .work-account { gap:12px; }

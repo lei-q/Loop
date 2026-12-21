@@ -18,12 +18,16 @@ const when = (iso: string) => { const d = new Date(iso); return `${d.getMonth() 
  * (it deducts them; Loop only reads).
  */
 export function Billing({ ctx }: { ctx: Ctx }) {
+  const [section, setSection] = useState("投入与产出");
   const [v, setV] = useState<BillingView | null>(null);
   const [sheet, setSheet] = useState<"login" | "register" | "recharge" | null>(null);
   const load = () => loop.billing().then(setV).catch((e) => ctx.toast(String(e), true));
   useEffect(() => onChanged(load, 30000), []);
   useEffect(() => { load(); }, []);
   const a = useAccount();
+  const sections = ["投入与产出", "AI 用量", "账号与模型", "云手机", "预算与提醒"];
+  if (a?.loggedIn) sections.push("积分记录");
+  const current = sections.includes(section) ? section : sections[0];
   return (
     <div className="page bill">
       <div className="bill-h">
@@ -46,55 +50,66 @@ export function Billing({ ctx }: { ctx: Ctx }) {
             <div><span>今天</span><b>{yuan(v.today.costCny)}</b><small>{v.today.calls} 次 · 模型耗时 {secs(v.today.ms)}</small></div>
             <div><span>上个月</span><b>{yuan(v.lastMonth.costCny)}</b><small>{v.lastMonth.calls.toLocaleString()} 次调用</small></div>
             <div><span>本月预算</span><b>{v.budget.monthlyCny ? yuan(v.budget.monthlyCny) : "不限"}</b>
-              <small>{v.budget.monthlyCny ? <span className="bil-bar"><i style={{ width: `${Math.min(100, (v.month.costCny / v.budget.monthlyCny) * 100)}%` }} /></span> : "在下面设置"}</small></div>
+              <small>{v.budget.monthlyCny ? <span className="bil-bar"><i style={{ width: `${Math.min(100, (v.month.costCny / v.budget.monthlyCny) * 100)}%` }} /></span> : "在预算与提醒中设置"}</small></div>
           </div>
 
-          <ReturnLedger key={v.monthStart} v={v}/>
-          <h2 className="bill-s"><small>01</small>AI 用量 · 按调用计费</h2>
-          <table className="bill-t">
-            <thead><tr><th>用在</th><th className="r">次数</th><th className="r">Token（入 / 出）</th><th className="r">模型耗时</th><th className="r">每次约</th><th className="r">本月</th></tr></thead>
-            <tbody>
-              {v.byCap.map((r) => (
-                <tr key={r.key}><td>{r.label}</td><td className="r">{r.calls.toLocaleString()}</td><td className="r mono">{tok(r.tokensIn)} / {tok(r.tokensOut)}</td><td className="r">{secs(r.ms)}</td><td className="r">{yuan(r.calls ? r.costCny / r.calls : 0)}</td><td className="r"><b>{yuan(r.costCny)}</b></td></tr>
-              ))}
-              {v.byCap.length === 0 && <tr><td colSpan={6} className="dim">这个月还没有用过模型</td></tr>}
-            </tbody>
-            {v.byCap.length > 0 && <tfoot><tr><td><b>合计</b></td><td className="r">{v.month.calls.toLocaleString()}</td><td className="r mono">{tok(v.month.tokensIn)} / {tok(v.month.tokensOut)}</td><td className="r">{secs(v.month.ms)}</td><td /><td className="r"><b>{yuan(v.month.costCny)}</b></td></tr></tfoot>}
-          </table>
-          <div className="src">按「设置中的模型」里的价格估算；使用 Loop 官方模型时以账号的积分流水为准。</div>
-
-          <div className="bill-2">
-            <div>
-              <h2 className="bill-s"><small>02</small>按账号看用量</h2>
-              <Shares rows={v.byAccount} total={v.month.costCny} />
-            </div>
-            <div>
-              <h2 className="bill-s"><small>03</small>按模型</h2>
-              <Shares rows={v.byModel} total={v.month.costCny} mono />
-            </div>
+          <div className="tabs" role="group" aria-label="账单明细">
+            {sections.map(label => <button key={label} className={current === label ? "on" : ""}
+              aria-pressed={current === label} onClick={() => setSection(label)}>{label}</button>)}
           </div>
-
-          <h2 className="bill-s"><small>04</small>近 30 天</h2>
-          <Daily days={v.daily} />
-
-          <h2 className="bill-s"><small>05</small>云手机</h2>
-          {v.cloudPhones.length ? (
-            <table className="bill-t">
-              <thead><tr><th>手机</th><th>区域</th><th>云机编号</th><th>连接</th></tr></thead>
-              <tbody>{v.cloudPhones.map((p) => (
-                <tr key={p.id}><td>{p.name}</td><td>{p.region === "cn" ? "国内" : "海外"}</td><td className="mono">{p.code}</td>
-                  <td className="dim">{p.endsAt ? `本次会话到 ${dateTimeLabel(p.endsAt)}，到期前自动续上` : "未连接"}{p.sessions && p.sessions > 1 ? ` · Loop 这次启动后续了 ${p.sessions - 1} 次` : ""}</td></tr>
-              ))}</tbody>
-            </table>
-          ) : <div className="dim bill-e">没有云手机。云手机的租用费在云手机平台结算，不在这里扣。</div>}
-
-          <h2 className="bill-s"><small>06</small>预算与提醒</h2>
-          <BudgetForm ctx={ctx} b={v.budget} onSaved={load} />
+          <div className="bill-detail">
+            <div hidden={current !== "投入与产出"}>
+              <ReturnLedger key={v.monthStart} v={v}/>
+              <h2 className="bill-s">近 30 天</h2>
+              <Daily days={v.daily} />
+            </div>
+            <div hidden={current !== "AI 用量"}>
+              <h2 className="bill-s">AI 用量 · 按调用计费</h2>
+              <table className="bill-t">
+                <thead><tr><th>用在</th><th className="r">次数</th><th className="r">Token（入 / 出）</th><th className="r">模型耗时</th><th className="r">每次约</th><th className="r">本月</th></tr></thead>
+                <tbody>
+                  {v.byCap.map((r) => (
+                    <tr key={r.key}><td>{r.label}</td><td className="r">{r.calls.toLocaleString()}</td><td className="r mono">{tok(r.tokensIn)} / {tok(r.tokensOut)}</td><td className="r">{secs(r.ms)}</td><td className="r">{yuan(r.calls ? r.costCny / r.calls : 0)}</td><td className="r"><b>{yuan(r.costCny)}</b></td></tr>
+                  ))}
+                  {v.byCap.length === 0 && <tr><td colSpan={6} className="dim">这个月还没有用过模型</td></tr>}
+                </tbody>
+                {v.byCap.length > 0 && <tfoot><tr><td><b>合计</b></td><td className="r">{v.month.calls.toLocaleString()}</td><td className="r mono">{tok(v.month.tokensIn)} / {tok(v.month.tokensOut)}</td><td className="r">{secs(v.month.ms)}</td><td /><td className="r"><b>{yuan(v.month.costCny)}</b></td></tr></tfoot>}
+              </table>
+              <div className="src">按「设置中的模型」里的价格估算；使用 Loop 官方模型时以账号的积分流水为准。</div>
+            </div>
+            <div hidden={current !== "账号与模型"}>
+              <div className="bill-2">
+                <div>
+                  <h2 className="bill-s">按账号看用量</h2>
+                  <Shares rows={v.byAccount} total={v.month.costCny} />
+                </div>
+                <div>
+                  <h2 className="bill-s">按模型</h2>
+                  <Shares rows={v.byModel} total={v.month.costCny} mono />
+                </div>
+              </div>
+            </div>
+            <div hidden={current !== "云手机"}>
+              <h2 className="bill-s">云手机</h2>
+              {v.cloudPhones.length ? (
+                <table className="bill-t">
+                  <thead><tr><th>手机</th><th>区域</th><th>云机编号</th><th>连接</th></tr></thead>
+                  <tbody>{v.cloudPhones.map((p) => (
+                    <tr key={p.id}><td>{p.name}</td><td>{p.region === "cn" ? "国内" : "海外"}</td><td className="mono">{p.code}</td>
+                      <td className="dim">{p.endsAt ? `本次会话到 ${dateTimeLabel(p.endsAt)}，到期前自动续上` : "未连接"}{p.sessions && p.sessions > 1 ? ` · Loop 这次启动后续了 ${p.sessions - 1} 次` : ""}</td></tr>
+                  ))}</tbody>
+                </table>
+              ) : <div className="dim bill-e">没有云手机。云手机的租用费在云手机平台结算，不在这里扣。</div>}
+            </div>
+            <div hidden={current !== "预算与提醒"}>
+              <h2 className="bill-s">预算与提醒</h2>
+              <BudgetForm ctx={ctx} b={v.budget} onSaved={load} />
+            </div>
+            {current === "积分记录" && <CreditHistory ctx={ctx}/>}
+          </div>
         </>
       )}
       {!v && <div className="dim">读取中…</div>}
-
-      {a?.loggedIn && <CreditHistory ctx={ctx} />}
 
       {(sheet === "login" || sheet === "register") && <AccountSheet ctx={ctx} initial={sheet} onClose={() => setSheet(null)} />}
       {sheet === "recharge" && <RechargeSheet ctx={ctx} onClose={() => { setSheet(null); refreshAccount(); }} onPaid={() => { refreshAccount(); }} />}
@@ -220,7 +235,7 @@ function CreditHistory({ ctx }: { ctx: Ctx }) {
   }, [tab]);
   return (
     <>
-      <h2 className="bill-s"><small>07</small>积分记录
+      <h2 className="bill-s">积分记录
         <span className="seg seg-sm" style={{ marginLeft: 12 }}>
           <button className={tab === "ledger" ? "on" : ""} onClick={() => setTab("ledger")}>流水</button>
           <button className={tab === "orders" ? "on" : ""} onClick={() => setTab("orders")}>充值订单</button>

@@ -231,8 +231,10 @@ function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(
         <>
           <div className="pc">
             <div className="pc-h"><span className={`pd ${teaching ? "rd" : p.needsYou || taken ? "or" : ""}`} />{status}</div>
-            <div ref={stage} className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`} style={{ width: 280 }}>
-              <div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} /></div>
+            <div className="phone-fit">
+              <div ref={stage} className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}>
+                <div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} /></div>
+              </div>
             </div>
             <div className="pc-ctl">
               {teaching ? <div className="teach-on"><span className="rec" />示范中 · 在画面上做一遍，右边的面板记着每一步</div> : (

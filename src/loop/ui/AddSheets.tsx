@@ -1,4 +1,5 @@
 import { PlatformPicker } from "../ui/Platform";
+import { LoginPhone, useLoginControl } from "./LoginPhone";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "../transport";
 import { AdbState, LiveDevice, loop } from "../api";
@@ -48,7 +49,7 @@ const REGIONS = [["cn", "国内", "中国大陆生态", [["时区", "Asia/Shangh
  */
 export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, frame }: {
   ctx: Ctx; kind?: AddKind; compact?: boolean; onAdded: (id: string) => void; onPick?: (phoneId: string) => void;
-  frame?: (body: React.ReactNode, button: React.ReactNode, why: string | null) => React.ReactNode;
+  frame?: (body: React.ReactNode, button: React.ReactNode, why: string | null, help: React.ReactNode, busy: boolean) => React.ReactNode;
 }) {
   const { devs: live, err: liveErr, scan } = useLiveDevices();
   const [serial, setSerial] = useState("");
@@ -98,7 +99,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
     setBusy(true);
     try {
       const id = kind === "cloud" ? await loop.addCloudPhone(code.trim(), region, name) : await loop.addPhone(target, region, name);
-      ctx.toast(`已添加手机 ${name || id} · 接着在它上面登录社媒账号、添加账号`);
+      if (!compact) ctx.toast(`已添加手机 ${name || id} · 接着在它上面登录社媒账号、添加账号`);
       ctx.refresh();
       setAdded(name || cur?.model || target || code.trim());
       setHelp(false);
@@ -125,9 +126,9 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
 
   const regionStep = compact ? (
     <div className="row2">
-      <span className="dim" style={{ fontSize: 12.5 }}>区域</span>
+      <span className="dim" style={{ fontSize: "var(--text-sm)" }}>区域</span>
       <div className="seg">{REGIONS.map(([k, t, s]) => <button key={k} className={region === k ? "on" : ""} title={s} onClick={() => setRegion(k)}>{t}</button>)}</div>
-      <span className="dim" style={{ fontSize: 11.5 }}>添加后不能改：它决定了时区、作息和能用的 App</span>
+      <span className="dim" style={{ fontSize: "var(--text-sm)" }}>区域决定时区、作息和可用应用，添加后不能更改</span>
     </div>
   ) : (
     <div className="step">
@@ -151,17 +152,17 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
         const on = serial === d.serial && (kind === "usb" || !addr);
         return (
           <button key={d.serial} className={`pk ${on ? "on" : ""} ${hint ? "bad" : ""}`} onClick={() => { setSerial(d.serial); setAddr(""); }}>
-            <span className="ck">{on ? <Icon name="check" size={13}/> : null}</span>{d.model ?? "手机"}<span className="mono dim" style={{ fontSize: 11 }}>{d.serial}</span>
+            <span className="ck">{on ? <Icon name="check" size={13}/> : null}</span>{d.model ?? "手机"}<span className="mono dim" style={{ fontSize: "var(--text-xs)" }}>{d.serial}</span>
             {hint && <span className="pk-hint">{hint}</span>}
           </button>
         );
       })}
       {devs.length === 0 && (
-        <span className="dim" style={{ fontSize: 12.5 }}>
+        <span className="dim" style={{ fontSize: "var(--text-sm)" }}>
           {added ? `已添加「${added}」。还有别的手机就再插上，会出现在这里` : live === null && !liveErr ? "正在查找…" : liveErr ? "现在查不了手机（adb 还没就绪），装好后会自动再找" : kind === "usb" ? "还没看到新手机：插上 USB 线，在手机上允许「USB 调试」，这里每 3 秒自动刷新" : "没找到新手机：用 USB 连上并在手机上允许「USB 调试」，或在下面填地址"}
         </span>
       )}
-      {devs.length === 0 && !added && live !== null && !liveErr && (
+      {!compact && devs.length === 0 && !added && live !== null && !liveErr && (
         <div className="dirn" style={{ background: "color-mix(in srgb, var(--orange) 10%, var(--panel2))", display: "block", lineHeight: 1.75, width: "100%" }}>
           <b>手机插上线不会自己提示</b>，要先在手机上打开「USB 调试」：
           <ol style={{ margin: "4px 0 0", paddingLeft: 18 }}>
@@ -180,7 +181,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
       <div className="lab">{n(2)}云机编号<small>在云机平台「资产 · 云机」里能看到，例如 P10001</small></div>
       {cloudOk === false && (
         <div className="keys">
-          <div className="dim" style={{ fontSize: 12.5 }}>先填云机平台的 AK / SK：只存在这台电脑上，由 Loop 后台签名，界面里拿不到。</div>
+          <div className="dim" style={{ fontSize: "var(--text-sm)" }}>填写云机平台密钥，密钥只保存在这台电脑上。</div>
           <div className="keys-row">
             <input className="tin" value={ak} onChange={(e) => setAk(e.target.value)} placeholder="Access Key（AK）" />
             <input className="tin" type="password" value={sk} onChange={(e) => setSk(e.target.value)} placeholder="Secret Key（SK）" />
@@ -192,35 +193,35 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
         <div className="pick">
           {cloudPhones.map((p) => (
             <button key={p.id} className="pk" onClick={() => onPick(p.id)}>
-              <span className="ck" />{p.name}<span className="mono dim" style={{ fontSize: 11 }}>{p.cloud}</span><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>
-              <span className="dim" style={{ fontSize: 11 }}>已添加 · 用这部</span>
+              <span className="ck" />{p.name}<span className="mono dim" style={{ fontSize: "var(--text-xs)" }}>{p.cloud}</span><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>
+              <span className="dim" style={{ fontSize: "var(--text-xs)" }}>已添加 · 用这部</span>
             </button>
           ))}
         </div>
       )}
       <input className="tin" value={code} disabled={cloudOk === false} onChange={(e) => setCode(e.target.value)} placeholder={cloudOk === false ? "填好 AK / SK 后再填云机编号" : "云机编号"} />
-      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>Loop 会为它建 ADB 会话和 SSH 隧道（每次最长 2 天，到期自动续建），然后像自有手机一样跑流程；画面走 WebRTC。</div>
+      <div className="dim" style={{ fontSize: "var(--text-sm)", lineHeight: 1.5 }}>Loop 会自动续建云手机连接。</div>
     </div>
   ) : kind === "wifi" ? (
     <div className="step">
       <div className="lab">{n(2)}手机的地址<small>手机和电脑在同一个 Wi‑Fi；云手机平台给的 adb 地址也可以</small></div>
       <input className="tin" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="例如 192.168.1.23:5555" />
       <div className="row2" style={{ flexWrap: "wrap" }}>
-        <span className="dim" style={{ fontSize: 12 }}>最稳：先用 USB 线连上，再让它改用无线（之后可以拔线）</span>
+        <span className="dim" style={{ fontSize: "var(--text-sm)" }}>最稳：先用 USB 线连上，再让它改用无线（之后可以拔线）</span>
         {usbOnline.map((d) => (
           <button key={d.serial} className="btn sm" disabled={busy} title="让这部手机改用 Wi‑Fi 连接（端口 5555），之后可以拔掉线；手机重启后要再用 USB 连一次" onClick={() => toWifi(d.serial)}>
             {d.model ?? d.serial} 改用无线
           </button>
         ))}
-        {usbOnline.length === 0 && <span className="dim2" style={{ fontSize: 12 }}>（现在没有 USB 连着的手机）</span>}
+        {usbOnline.length === 0 && <span className="dim2" style={{ fontSize: "var(--text-sm)" }}>（现在没有 USB 连着的手机）</span>}
         <span style={{ flex: 1 }} />
         <button className="btn sm gh" onClick={() => setHelp(!help)}>{help ? "收起排查" : "连不上？一步步排查"}</button>
       </div>
-      {help && <Diagnose serial={addr.trim()} manual={!compact} />}
+      {help && !compact && <Diagnose serial={addr.trim()} />}
     </div>
   ) : (
     <div className="step">
-      <div className="lab">{n(2)}选手机<small>{kind === "usb" ? "用 USB 线连在这台电脑上的" : "连在这台电脑上、还没添加的"}</small><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={scan}>重新查找</button></div>
+      <div className="lab">{n(2)}选择设备<small>{kind === "usb" ? "已连接到这台电脑" : "连在这台电脑上、还没添加的"}</small><span style={{ flex: 1 }} /><button className="btn sm gh" onClick={scan}>重新查找</button></div>
       {deviceList}
       {kind === "own" && <input className="tin" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="或填 WiFi / 云手机的 adb 地址，例如 192.168.1.23:5555" />}
       <div className="row2">
@@ -229,7 +230,7 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
         )}
         <button className="btn sm gh" onClick={() => setHelp(!help)}>{help ? "收起排查" : "连不上？一步步排查"}</button>
       </div>
-      {help && <Diagnose serial={target} manual={!compact} />}
+      {help && !compact && <Diagnose serial={target} />}
     </div>
   );
 
@@ -244,15 +245,15 @@ export function AddPhoneForm({ ctx, kind: fixedKind, compact, onAdded, onPick, f
       )}
       {source}
       <div className="step">
-        <div className="lab">{n(3)}叫它什么<small>选填，例如「运营机 B」</small></div>
-        <input className="tin" value={name} onChange={(e) => setName(e.target.value)} placeholder="手机名字" />
+        <div className="lab">{n(3)}手机名称<small>选填，例如「运营机 B」</small></div>
+        <input className="tin" value={name} onChange={(e) => setName(e.target.value)} placeholder="默认使用设备名称" />
       </div>
     </>
   );
   const button = (
-    <button className="btn pri" disabled={!!why || busy} onClick={go}>{busy ? (kind === "cloud" ? "建立隧道中…" : "连接中…") : "添加"}</button>
+    <button className="btn pri" disabled={!!why || busy} onClick={go}>{busy ? (kind === "cloud" ? "建立隧道中…" : "连接中…") : compact ? "连接手机" : "添加"}</button>
   );
-  if (frame) return <>{frame(body, button, why)}</>;
+  if (frame) return <>{frame(body, button, why, compact && help && <Diagnose serial={target} manual={false} />, busy)}</>;
   return (
     <div className="apf">
       {body}
@@ -288,7 +289,10 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: string; onClose: () => void }) {
   const [phone, setPhone] = useState(phoneId ?? ctx.phones[0]?.id ?? "");
   const p = ctx.phones.find((x) => x.id === phone);
-  const [platform, setPlatform] = useState("xhs");
+  const [platform, setPlatform] = useState("");
+  const [installed, setInstalled] = useState(false);
+  const [showPhone, setShowPhone] = useState(false);
+  const control = useLoginControl(showPhone ? p?.id : undefined);
   const [handle, setHandle] = useState("");
   const [persona, setPersona] = useState("");
   const [personaId, setPersonaId] = useState("");
@@ -315,41 +319,47 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
   };
   return (
     <Sheet
-      icon="＋" title="添加账号" sub="选一部手机 · 在手机上登录好 · 告诉 Loop 这是谁" width={760} onClose={onClose}
+      icon="＋" title="添加账号" sub="选择手机和平台，在手机上登录后填写账号名" width={showPhone ? 1120 : 760} onClose={onClose}
       foot={<>
         <span className="nt">{platform === "xhs" ? "默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）" : "仅绑定账号，不开启小红书专属流程"}</span><span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
-        <button className="btn pri" disabled={!p || !platform || !handle.trim() || busy} onClick={go}>添加</button>
+        <button className="btn pri" disabled={!p || !platform || !installed || !handle.trim() || busy} onClick={go}>添加</button>
       </>}
     >
-      <div className="step">
-        <div className="lab">1 · 放进哪部手机<small>账号在哪部手机上登录，就选哪部</small></div>
-        <div className="pick">
-          {ctx.phones.map((x) => (
-            <button key={x.id} className={`pk ${phone === x.id ? "on" : ""}`} onClick={() => { if (phone !== x.id) { setPhone(x.id); setPlatform("xhs"); } }}>
-              <span className="ck">{phone === x.id ? <Icon name="check" size={13}/> : null}</span>{x.name}<span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
-              {x.accounts.length > 0 && <span className="dim" style={{ fontSize: 11 }}>{x.accounts.length} 个号</span>}
-            </button>
-          ))}
-          {ctx.phones.length === 0 && <span className="dim">还没有手机，先到「手机」里添加</span>}
+      <div className="account-setup">
+        <div className="account-fields">
+          <div className="step">
+            <div className="lab">1 · 放进哪部手机<small>账号在哪部手机上登录，就选哪部</small></div>
+            <div className="pick">
+              {ctx.phones.map((x) => (
+                <button key={x.id} className={`pk ${phone === x.id ? "on" : ""}`} onClick={() => { if (phone !== x.id) { setPhone(x.id); setPlatform(""); setInstalled(false); setHandle(""); } }}>
+                  <span className="ck">{phone === x.id ? <Icon name="check" size={13}/> : null}</span>{x.name}<span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
+                  {x.accounts.length > 0 && <span className="dim" style={{ fontSize: "var(--text-xs)" }}>{x.accounts.length} 个号</span>}
+                </button>
+              ))}
+              {ctx.phones.length === 0 && <span className="dim">还没有手机，先到「手机」里添加</span>}
+            </div>
+          </div>
+          <div className="step">
+            <div className="lab">2 · 选择登录平台<small>请在手机上完成登录</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => setShowPhone(!showPhone)}>{showPhone ? "收起手机画面" : "打开手机画面"}</button></>}</div>
+            <PlatformPicker key={phone} phone={phone} value={platform} ready={setInstalled} disabled={busy || (showPhone && !control.active)}
+              change={id => { setPlatform(id); setHandle(""); }} />
+            <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
+          </div>
+          <div className="step">
+            <div className="lab">3 · 告诉 Loop 这是谁<small>默认创建独立人设，也可以关联已有的人设</small></div>
+            {personaChoices.length > 0 && <select className="tin" value={personaId || "__new__"} onChange={(e) => { const id = e.target.value === "__new__" ? "" : e.target.value; setPersonaId(id); setPersona(personaChoices.find((x) => x.id === id)?.name ?? ""); }}>
+              <option value="__new__">创建新的人设</option>
+              {personaChoices.map((x) => <option key={x.id} value={x.id}>关联「{x.name}」 · {x.handle}</option>)}
+            </select>}
+            <input className="tin" value={persona} disabled={!!personaId} onChange={(e) => setPersona(e.target.value)} placeholder="人设名字" />
+            {personaId && <small className="dim">关联后只共享人设，账号记忆和目标各自独立。</small>}
+            <input className="tin" value={voice} disabled={!!personaId} onChange={(e) => setVoice(e.target.value)} placeholder="一句话性格，例如：记录生活和出游的日常，语气温柔随和" />
+            <input className="tin" value={rules} disabled={!!personaId} onChange={(e) => setRules(e.target.value)} placeholder="底线，用；分开，例如：不露脸；不聊价格和购买" />
+            {personaId && <small className="dim">共享人设的性格和底线请到账号的“人设与记忆”统一修改。</small>}
+          </div>
         </div>
-      </div>
-      <div className="step">
-        <div className="lab">2 · 在这部手机上登录账号<small>密码不经过 Loop，登录好后填账号名</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => ctx.pip(p.id)}>打开手机画面</button></>}</div>
-        <PlatformPicker key={phone} phone={phone} value={platform} change={setPlatform} />
-        <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
-      </div>
-      <div className="step">
-        <div className="lab">3 · 告诉 Loop 这是谁<small>默认创建独立人设，也可以关联已有的人设</small></div>
-        {personaChoices.length > 0 && <select className="tin" value={personaId || "__new__"} onChange={(e) => { const id = e.target.value === "__new__" ? "" : e.target.value; setPersonaId(id); setPersona(personaChoices.find((x) => x.id === id)?.name ?? ""); }}>
-          <option value="__new__">创建新的人设</option>
-          {personaChoices.map((x) => <option key={x.id} value={x.id}>关联「{x.name}」 · {x.handle}</option>)}
-        </select>}
-        <input className="tin" value={persona} disabled={!!personaId} onChange={(e) => setPersona(e.target.value)} placeholder="人设名字" />
-        {personaId && <small className="dim">关联后只共享人设，账号记忆和目标各自独立。</small>}
-        <input className="tin" value={voice} disabled={!!personaId} onChange={(e) => setVoice(e.target.value)} placeholder="一句话性格，例如：记录生活和出游的日常，语气温柔随和" />
-        <input className="tin" value={rules} disabled={!!personaId} onChange={(e) => setRules(e.target.value)} placeholder="底线，用；分开，例如：不露脸；不聊价格和购买" />
-        {personaId && <small className="dim">共享人设的性格和底线请到账号的“人设与记忆”统一修改。</small>}
+        {showPhone && p && <LoginPhone key={phone} control={control} phone={p}/>}
       </div>
     </Sheet>
   );

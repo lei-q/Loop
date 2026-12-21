@@ -13,6 +13,7 @@ const codexLabels = { missing: "未安装", downloading: "下载中", extracting
 
 export function General({ ctx }: { ctx: Ctx }) {
   const desktop = getTransport() === tauriTransport;
+  const [section, setSection] = useState("模型配置");
   const [st, setSt] = useState<SettingsView | null>(null);
   const [engine, setEngine] = useState<PhoneEngineSettingsView | null>(null);
   const [engineError, setEngineError] = useState("");
@@ -106,8 +107,12 @@ export function General({ ctx }: { ctx: Ctx }) {
 
   return (
     <>
-      <SectionHead title="自定义模型" sub="哪件事交给哪个模型，改完下一次调用就生效" />
-      <div className="card set-card">
+      <SectionHead title="自定义模型" sub="哪件事交给哪个模型，改完下一次调用就生效">
+        {desktop && <div className="seg">{["模型配置", "空闲学习", "更多选项"].map(name =>
+          <button key={name} className={section === name ? "on" : ""} aria-pressed={section === name} onClick={() => setSection(name)}>{name}</button>
+        )}</div>}
+      </SectionHead>
+      <div className="card set-card" hidden={section !== "模型配置"}>
         <h4 className="h4">用哪个模型</h4>
         <div className="caps">{st ? primary.map(modelRow) : <div className="dim">读取中…</div>}</div>
         {desktop && (engineError || engine?.error) && <p className="down" role="alert">手机操作：{engineError || engine?.error}</p>}
@@ -145,8 +150,8 @@ export function General({ ctx }: { ctx: Ctx }) {
         </div>}
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
       </div>
-      {desktop && <div className="card set-card"><IdleLearningCard toast={ctx.toast} /></div>}
-      {desktop && st && <details className="card set-card model-more">
+      {desktop && <div className="card set-card" hidden={section !== "空闲学习"}><IdleLearningCard toast={ctx.toast} /></div>}
+      {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>
         <summary>高级设置</summary>
         <div className="caps">{modelRow("locate")}</div>
         <div className="row2">
@@ -157,7 +162,7 @@ export function General({ ctx }: { ctx: Ctx }) {
         {vision && <div className={`vision-test ${vision.ok ? "up" : "down"}`}>{vision.text}</div>}
       </details>}
       {edit && st && <ModelSheet cap={edit} st={st} engine={engine} onSaved={(v) => { setSt(v); setVision(null); if (desktop) load(); }} onClose={() => setEdit(null)} toast={ctx.toast} />}
-      {desktop && st && <details className="card set-card model-more">
+      {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>
         <summary>开发者</summary>
         {engine && <PhoneEngineCard settings={engine} onChange={setEngine} toast={ctx.toast} />}
         <div className="row2">

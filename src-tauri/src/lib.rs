@@ -435,6 +435,7 @@ pub fn run() {
             loop_cmds::loop_phone_ls,
             loop_cmds::loop_chat_undo,
             loop_cmds::loop_phone_apps,
+            loop_cmds::loop_social_app,
             loop_cmds::loop_install_apk,
             loop_cmds::loop_uninstall_app,
             loop_cmds::loop_set_phone_proxy,

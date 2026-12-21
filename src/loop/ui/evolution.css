@@ -16,7 +16,7 @@
 .lab :is(input,textarea) {display:block;background:var(--bg);color:var(--fg);font:inherit;border:1px solid var(--line2);border-radius:7px;width:100%;padding:8px 10px;margin:6px 0 12px;resize:vertical}
 .evidence {max-height:245px;overflow:auto}
 .evidence>div {border-top:1px solid var(--line);padding:8px 0}
-.lab {padding:16px;margin-bottom:18px;line-height:1.65;overflow-wrap:anywhere}
+.card.lab {padding:16px;margin-bottom:18px;line-height:1.65;overflow-wrap:anywhere}
 .lab details {margin:12px 0}
 .lab summary {cursor:pointer}
 .lab .op-actions {margin:10px 0}
