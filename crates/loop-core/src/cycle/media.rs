@@ -139,7 +139,13 @@ pub fn preview_file_fast(path: &Path) -> Result<String> {
     ensure!(path.is_file(), "素材文件不可用");
     let size = path.metadata()?.len();
     ensure!(size < 80 * 1024 * 1024, "文件过大，请在本机查看");
-    let mime = match path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+    let mime = match path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
         "webp" => "image/webp",
@@ -149,7 +155,10 @@ pub fn preview_file_fast(path: &Path) -> Result<String> {
         "webm" => "video/webm",
         _ => anyhow::bail!("不支持预览这种素材格式"),
     };
-    Ok(format!("data:{mime};base64,{}", STANDARD.encode(std::fs::read(path)?)))
+    Ok(format!(
+        "data:{mime};base64,{}",
+        STANDARD.encode(std::fs::read(path)?)
+    ))
 }
 
 #[cfg(test)]
@@ -165,12 +174,16 @@ mod fast_preview_tests {
         std::fs::write(&image, b"image bytes").unwrap();
         std::fs::write(&video, b"video bytes").unwrap();
 
-        assert!(preview_file_fast(&image)
-            .unwrap()
-            .starts_with("data:image/jpeg;base64,"));
-        assert!(preview_file_fast(&video)
-            .unwrap()
-            .starts_with("data:video/mp4;base64,"));
+        assert!(
+            preview_file_fast(&image)
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
+        assert!(
+            preview_file_fast(&video)
+                .unwrap()
+                .starts_with("data:video/mp4;base64,")
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -72,8 +72,7 @@ impl IdleLearning {
 
     /// 这一轮空闲窗口最多跑几条：不超过 `max_per_window`，也不超过今天剩余额度。
     pub fn batch_limit(&self, usage: &Usage) -> usize {
-        usize::try_from(self.remaining_today(usage).min(self.max_per_window))
-            .unwrap_or(usize::MAX)
+        usize::try_from(self.remaining_today(usage).min(self.max_per_window)).unwrap_or(usize::MAX)
     }
 }
 
@@ -215,7 +214,8 @@ pub fn write_scope_manifest(
         accounts: accounts.to_vec(),
     };
     let path = dir.join(MANIFEST);
-    fs::write(&path, serde_json::to_vec(&manifest)?).with_context(|| format!("写 {}", path.display()))
+    fs::write(&path, serde_json::to_vec(&manifest)?)
+        .with_context(|| format!("写 {}", path.display()))
 }
 
 /// 列出 `phone-engine/` 下所有带清单的分区；读不了或格式不对的目录跳过。
@@ -317,23 +317,63 @@ mod tests {
             daily_limit: 5,
             ..IdleLearning::default()
         };
-        assert_eq!(capped.remaining_today(&Usage { count: 2, ..Usage::default() }), 3);
-        assert_eq!(capped.remaining_today(&Usage { count: 5, ..Usage::default() }), 0);
-        assert_eq!(capped.remaining_today(&Usage { count: 9, ..Usage::default() }), 0);
+        assert_eq!(
+            capped.remaining_today(&Usage {
+                count: 2,
+                ..Usage::default()
+            }),
+            3
+        );
+        assert_eq!(
+            capped.remaining_today(&Usage {
+                count: 5,
+                ..Usage::default()
+            }),
+            0
+        );
+        assert_eq!(
+            capped.remaining_today(&Usage {
+                count: 9,
+                ..Usage::default()
+            }),
+            0
+        );
 
         let costly = IdleLearning {
             daily_cost_cny: 1.0,
             ..IdleLearning::default()
         };
-        assert!(costly.remaining_today(&Usage { cost_cny: 0.4, ..Usage::default() }) > 0);
-        assert_eq!(costly.remaining_today(&Usage { cost_cny: 1.0, ..Usage::default() }), 0);
+        assert!(
+            costly.remaining_today(&Usage {
+                cost_cny: 0.4,
+                ..Usage::default()
+            }) > 0
+        );
+        assert_eq!(
+            costly.remaining_today(&Usage {
+                cost_cny: 1.0,
+                ..Usage::default()
+            }),
+            0
+        );
 
         let timed = IdleLearning {
             daily_minutes: 10,
             ..IdleLearning::default()
         };
-        assert_eq!(timed.remaining_today(&Usage { minutes: 10.0, ..Usage::default() }), 0);
-        assert!(timed.remaining_today(&Usage { minutes: 9.5, ..Usage::default() }) > 0);
+        assert_eq!(
+            timed.remaining_today(&Usage {
+                minutes: 10.0,
+                ..Usage::default()
+            }),
+            0
+        );
+        assert!(
+            timed.remaining_today(&Usage {
+                minutes: 9.5,
+                ..Usage::default()
+            }) > 0
+        );
     }
 
     #[test]

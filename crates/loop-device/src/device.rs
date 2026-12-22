@@ -22,7 +22,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const DUMP_TIMEOUT: Duration = Duration::from_secs(12);
 const SCREENCAP_TIMEOUT: Duration = Duration::from_secs(8);
 const DUMP_FILE: &str = "/data/local/tmp/loop-ui.xml";
-const PASTE_SETTLE: Duration = Duration::from_millis(400);
 /// ADBKeyboard (github.com/senzhk/ADBKeyBoard): an input method that types text received by
 /// broadcast. The most reliable way to enter Chinese; some apps' fields ignore both
 /// `input text` and clipboard paste (e.g. Xiaohongshu's reply box).
@@ -160,6 +159,21 @@ impl Device {
 
     async fn shell(&self, cmd: &str) -> Result<String> {
         adb::run_serial(&self.serial, &["shell", cmd]).await
+    }
+
+    async fn paste_via_shell_clipboard(&self, text: &str, owner: &str) -> Result<()> {
+        if text.contains('\0') {
+            bail!("text contains NUL");
+        }
+        let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+        self.shell(&format!(
+            "service call clipboard 2 i32 1 s16 {} s16 {} >/dev/null 2>&1; input keyevent 279",
+            quote(text),
+            quote(owner)
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        Ok(())
     }
 
     pub async fn info(&self) -> Result<DeviceInfo> {
@@ -486,6 +500,16 @@ impl Device {
     pub async fn act(&self, action: &Action) -> Result<ActResult> {
         let start = Instant::now();
         let mut via = None;
+        let wake = match action {
+            // Preserve explicit lock / power-key actions.
+            Action::Key { code } if *code == 26 || *code == 223 => false,
+            Action::Stop { .. } => false,
+            _ => true,
+        };
+        if wake {
+            // A phone may sleep normally. Any real device action wakes it first.
+            let _ = self.shell("input keyevent 224").await;
+        }
         match action {
             Action::Tap { x, y } => {
                 self.shell(&format!("input tap {x} {y}")).await?;
@@ -501,7 +525,62 @@ impl Device {
                     .await?;
             }
             Action::Text { text } => {
-                if self.type_with_adb_ime(text).await? {
+                // Send Unicode through one input path only for QQ/TIM. Retrying a
+                // successful paste after their custom field hides its value from
+                // UiAutomator duplicates the text in the search box.
+                let session = self.mirrors.ensure(&self.serial).await.ok();
+                let custom_editor = self
+                    .foreground()
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|activity| activity.split('/').next().map(str::to_owned))
+                    .is_some_and(|package| {
+                        matches!(package.as_str(), "com.tencent.mobileqq" | "com.tencent.tim")
+                    });
+                let mut pasted = false;
+                if let Some(session) = &session {
+                    if !pasted && session.paste_text(text).await.is_ok() {
+                        if custom_editor {
+                            // QQ/TIM do not expose the pasted value through
+                            // UiAutomator. The clipboard ack is the single
+                            // success signal for this custom editor.
+                            pasted = true;
+                            via = Some("paste");
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(180)).await;
+                            if let Ok(tree) = self.ui_dump_full().await {
+                                pasted = tree.nodes.iter().any(|node| {
+                                    node.class.ends_with("EditText")
+                                        && node.enabled
+                                        && node.text == *text
+                                });
+                            }
+                        }
+                    }
+                }
+                if !pasted && !text.is_ascii() {
+                    let owner = self
+                        .foreground()
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|activity| activity.split('/').next().map(str::to_owned))
+                        .unwrap_or_else(|| "com.android.shell".into());
+                    if self.paste_via_shell_clipboard(text, &owner).await.is_ok() {
+                        pasted = true;
+                        via = Some("paste");
+                    }
+                }
+                if pasted {
+                    if via.is_none() {
+                        via = Some("paste");
+                    }
+                } else if let Some(session) = &session {
+                    session.inject_text(text).await?;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    via = Some("scrcpy-text");
+                } else if self.type_with_adb_ime(text).await? {
                     via = Some("ime");
                 } else if let Some(escaped) = input_text_arg(text) {
                     self.shell(&format!("input text {escaped}")).await?;
@@ -513,9 +592,6 @@ impl Device {
                         .await
                         .context("start session for paste")?;
                     session.paste_text(text).await?;
-                    // paste_text only queues the message; give the device time to apply it so the
-                    // next observe sees the text (and a short-lived caller doesn't drop it).
-                    tokio::time::sleep(PASTE_SETTLE).await;
                     via = Some("paste");
                 }
             }

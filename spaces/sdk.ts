@@ -136,6 +136,7 @@ export interface SpaceProps {
     mirror(phoneId: string): import("react").ReactNode;
     defaultAvatarStyle?(id: string): import("react").CSSProperties;
     read(phoneId: string): Promise<ConversationScreen | null>;
+    open(screen: ConversationScreen): Promise<void>;
     write(expected: ConversationScreen, text: string, send: boolean): Promise<"placed" | "tapped">;
     appName(pkg: string): string;
   };

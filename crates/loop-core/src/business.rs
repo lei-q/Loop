@@ -6,8 +6,8 @@ type R<T> = Result<T, String>;
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
     pub phone_id: String,
-    package: String,
-    title: String,
+    pub package: String,
+    pub title: String,
     lines: Vec<Line>,
     pub focused: bool,
     pub empty: bool,
@@ -47,7 +47,14 @@ fn message_label(n: &Node) -> bool {
         regex::Regex::new(r"^(?:(?:昨天|今天|前天|星期[一二三四五六日]|周[一二三四五六日]|\d{1,2}月\d{1,2}日)\s*)?(?:上午|下午|中午|晚上|凌晨|早上)?\s*\d{1,2}[:：]\d{2}(?:\s*[AP]M)?$").unwrap()
     });
     let text = label(n);
-    !avatar(n) && !CLOCK.is_match(text)
+    // QQ can expose a malformed UTF-8-to-UTF-16 conversion as strings such as
+    // `<%ĀĀÕ><$ÿĀ>...`. They are visible accessibility artifacts, not message
+    // content. Exclude the extended mojibake range so the model does not build
+    // a reply from it.
+    let mojibake = text
+        .chars()
+        .any(|c| ('\u{0100}'..='\u{024F}').contains(&c) || ('\u{00C0}'..='\u{00FF}').contains(&c));
+    !avatar(n) && !CLOCK.is_match(text) && !mojibake
 }
 
 // Never include editable field contents in a returned snapshot.
@@ -109,6 +116,8 @@ pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
                 && !in_list(tree, n)
                 && !(n.bounds.right < root.left + root.width() / 5
                     && label(n).chars().all(|c| c.is_ascii_digit() || c == '+'))
+                && !(package == "com.tencent.mm"
+                    && label(n).chars().all(|c| c.is_ascii_digit() || c == '+'))
                 && label(n).chars().count() <= 80
         })
         .ok_or("读不到会话标题，请在投屏中核对")?;
@@ -155,7 +164,7 @@ pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
         }
     }
     if lines.is_empty() {
-        return Err("没有可读的会话正文，请使用投屏查看".into());
+        return Err("当前会话暂无可读消息，暂时无法生成上下文回复".into());
     }
     Ok((
         Conversation {
@@ -174,21 +183,33 @@ pub fn same_chat(before: &Conversation, after: &Conversation) -> bool {
     // The keyboard may hide older lines. Require every message still visible
     // in both snapshots to agree, including the latest message and its side.
     let overlap = before.lines.len().min(after.lines.len());
-    before.phone_id == after.phone_id
-        && before.package == after.package
-        && before.title == after.title
+    same_recipient(before, after)
         && overlap > 0
         && before.lines[before.lines.len() - overlap..]
             == after.lines[after.lines.len() - overlap..]
 }
 
+/// A new incoming message is a valid update to the same conversation. Writes
+/// protect the recipient identity without requiring the message tail to remain
+/// byte-for-byte unchanged since the draft was generated.
+pub fn same_recipient(before: &Conversation, after: &Conversation) -> bool {
+    before.phone_id == after.phone_id
+        && before.package == after.package
+        && before.title == after.title
+}
+
 pub fn send_button(tree: &UiTree, input: &Node) -> R<(i32, i32)> {
     let mut found = None;
     for node in &tree.nodes {
+        let id = node.short_id().to_ascii_lowercase();
+        let known_send_id = ["send", "send_btn", "btn_send", "message_send"]
+            .iter()
+            .any(|part| id == *part || id.ends_with(part));
+        let send_label = label(node).eq_ignore_ascii_case("send") || label(node) == "发送";
         if node.package != input.package
             || !node.enabled
             || node.bounds.is_empty()
-            || !(label(node) == "发送" || label(node).eq_ignore_ascii_case("send"))
+            || !(send_label || known_send_id)
         {
             continue;
         }
@@ -268,7 +289,9 @@ mod tests {
         assert!(same_chat(&full, &cropped));
         assert!(!same_chat(&full, &inspect(&tree, "b").unwrap().0));
         tree.nodes[2].text = "新消息".into();
-        assert!(!same_chat(&full, &inspect(&tree, "a").unwrap().0));
+        let updated = inspect(&tree, "a").unwrap().0;
+        assert!(!same_chat(&full, &updated));
+        assert!(same_recipient(&full, &updated));
         full.lines[0].text = "不同的历史".into();
         let mut other = inspect(&chat(), "a").unwrap().0;
         other.lines.insert(
@@ -296,6 +319,22 @@ mod tests {
         let (s, i) = inspect(&tree, "a").unwrap();
         assert_eq!(s.lines.len(), 1);
         assert_eq!(send_button(&tree, i).unwrap(), (895, 1550));
+    }
+
+    #[test]
+    fn accepts_send_button_resource_ids_when_the_app_hides_the_label() {
+        let tree = UiTree::parse(
+            r#"<hierarchy><node package="chat.app" bounds="[0,0][1000,2000]">
+        <node package="chat.app" text="王总" bounds="[300,50][600,120]"/>
+        <node package="chat.app" text="交期？" bounds="[30,300][300,400]"/>
+        <node package="chat.app" class="android.widget.EditText" bounds="[30,1500][800,1600]"/>
+        <node package="chat.app" resource-id="chat.app:id/send_btn" class="android.widget.ImageButton"
+          clickable="true" bounds="[810,1500][980,1600]"/>
+        </node></hierarchy>"#,
+        )
+        .unwrap();
+        let (_, input) = inspect(&tree, "a").unwrap();
+        assert_eq!(send_button(&tree, input).unwrap(), (895, 1550));
     }
     #[test]
     fn restricts_to_conversation_and_unique_action() {

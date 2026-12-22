@@ -320,7 +320,7 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
       <div className="card account-persona-card">
         <div className="row2">
           <h3>人设</h3><span className="sp"/>
-          {accounts.length > 1 && a.personaId !== "dev" && <button className="btn sm" disabled={busy || edited} title={edited ? "请先保存修改" : undefined} onClick={() => setLinking(true)}>关联账号</button>}
+          {accounts.length > 1 && a.personaId !== "dev" && <button className="btn sm" disabled={busy || edited} title={edited ? "请先保存修改" : undefined} onClick={() => setLinking(true)}>关联其他账号</button>}
         </div>
         <p className="dim">{linked.length ? "与 " + linked.map(x => x.handle).join("、") + " 共用，修改人设会同步生效。" : a.personaId === "dev" ? "保存后可关联其他账号。" : "仅此账号使用。"}</p>
         {linking && <PersonaLinks a={a} accounts={accounts} onClose={() => setLinking(false)}

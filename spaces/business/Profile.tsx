@@ -22,8 +22,8 @@ export function Profile({c,show,count}:{c:Contact;show:(ids:string[])=>void;coun
  const path=(a:(number|null)[])=>a.flatMap((v,i)=>v==null?[]:[x(i)+","+y(v)]).join(" ");
  const event=c.events.filter(([i])=>i<=day).pop();
  return <>
- <div className="who"><Avatar p={c} size={46} tie={!c.screen}/><div><h2>{c.name}</h2><div className="sub">{c.screen?"会话标题 · "+c.org+" · 信息待核实":c.full+" · "+c.org+" · "+c.role}</div><div className="sub">{c.screen?c.tie:"工作号 "+c.tie} · {c.since}</div></div></div>
- {c.screen&&<div className="note">只根据当前会话可见文字整理，未读取或补填你的个人资料。未知项保持待核实。</div>}
+ <div className="who"><Avatar p={c} size={46} tie={!c.screen}/><div><h2>{c.name}</h2><div className="sub">{c.screen?"会话标题 · "+c.org:c.full+" · "+c.org+" · "+c.role}</div><div className="sub">{c.screen?c.tie:"工作号 "+c.tie} · {c.since}</div></div></div>
+ {c.screen&&<div className="note">这里只展示当前聊天里出现的信息，未读取或补填你的个人资料。</div>}
  <div className="tags"><Tag tag={c.stage==null?["gr",c.kind]:["bl",STAGES[c.stage]]}/>{c.type&&<Tag tag={["vi",c.type]}/>}<Tag tag={["gr",c.value]}/>{!c.screen&&<Tag tag={c.status}/>}</div>
  <div className="port">{port?.s.map((s,i)=>typeof s==="string"?s:<span key={i} className={day<8&&port.d===day?"nw":""}>{ev(...s)}</span>)??"当天还没有会话记录"}</div>
  <div className="now">{day===8?<><div className="k"><span className="pd or"/>{c.screen?"最近一次读取":"此刻他在想"}</div><div className="t">{ev(c.intent.t,c.intent.ev)}</div>{!c.screen&&<div className="cf">把握<div className="bar"><i style={{width:c.intent.c*100+"%"}}/></div>{Math.round(c.intent.c*100)}%</div>}</>:<><div className="k">回到 {date(day)}</div><div className="t">那时你对他的了解就这么多。拖回今天，看此刻他在想什么。</div><div className="cf">意向温度 {c.temp[day]??"—"} · 信任 {c.trust[day]??"—"}</div></>}</div>
@@ -36,7 +36,7 @@ export function Profile({c,show,count}:{c:Contact;show:(ids:string[])=>void;coun
  {!!c.facts.length&&<div className="sec">关键信息</div>}
  {c.facts.map(([k,t,ids,conflict])=><div key={k} className={"fact"+(conflict?" cf":"")}><span className="k">{k}</span><span className="v">{ev(t,ids)} {conflict&&<Tag tag={["am","前后不一致"]}/>}</span></div>)}
  {c.orgMap&&<><div className="sec">鼎盛科技里的人</div><div className="org"><div className="n un">陈总 · 拍板 · 你没接触过</div><div className="ln"/><div className="row2"><div className="n me2"><Avatar p={c} size={22}/>李经理 · 采购 · 在聊</div><div className="n un">财务 · 还不知道是谁</div></div></div></>}
- <div className="sec">来自 {count} 条{c.screen?"可见文字":"消息"} · 虚线的句子点开看原话</div>
+ <div className="sec">来自 {count} 条{c.screen?"可见文字":"消息"} · 需要时点证据查看原文</div>
  <div className="trend pnl" style={{padding:12}}><div className="line"><h3>关系走势</h3><button className="btn gh sm" disabled={first===8} onClick={()=>{setDay(first);replay(true)}}>▶ 回放</button></div>
  <svg viewBox="0 0 300 112" height="112"><path d="M6 60H294" stroke="var(--line2)" strokeDasharray="2 3"/>
  <polyline points={path(c.trust)} stroke="var(--blue)" strokeDasharray="3 3" fill="none" strokeWidth="1.4"/><polyline points={path(c.temp)} stroke="var(--fg)" fill="none" strokeWidth="1.8"/>

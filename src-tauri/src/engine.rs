@@ -56,14 +56,35 @@ impl AgentSlot {
             wake: tokio::sync::Notify::new(),
         }
     }
-    pub(crate) async fn sma_text(&self, account: &str, run_id: &str, prompt: String) -> anyhow::Result<String> {
+    pub(crate) async fn sma_text(
+        &self,
+        account: &str,
+        run_id: &str,
+        prompt: String,
+    ) -> anyhow::Result<String> {
         let start = std::time::Instant::now();
-        let result = self.call("sma_text", serde_json::json!({"accountId":account,"prompt":prompt})).await?;
+        let result = self
+            .call(
+                "sma_text",
+                serde_json::json!({"accountId":account,"prompt":prompt}),
+            )
+            .await?;
         let usage = serde_json::from_value(result["usage"].clone())?;
-        loop_core::runlog::record_call(&self.store, Some(account), Some(run_id), None, "chat",
-            result["model"].as_str().unwrap_or_default(), Some(&usage), result["costCny"].as_f64().unwrap_or_default(),
-            start.elapsed().as_millis() as u64)?;
-        Ok(result["text"].as_str().ok_or_else(||anyhow::anyhow!("SMA 文本模型结果为空"))?.to_owned())
+        loop_core::runlog::record_call(
+            &self.store,
+            Some(account),
+            Some(run_id),
+            None,
+            "chat",
+            result["model"].as_str().unwrap_or_default(),
+            Some(&usage),
+            result["costCny"].as_f64().unwrap_or_default(),
+            start.elapsed().as_millis() as u64,
+        )?;
+        Ok(result["text"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("SMA 文本模型结果为空"))?
+            .to_owned())
     }
     pub fn credits_out_at(&self) -> i64 {
         self.credits_out.load(std::sync::atomic::Ordering::Relaxed)
@@ -478,7 +499,9 @@ impl Engine {
                 let host = e.clone();
                 match tokio::task::spawn_blocking(move || {
                     loop_core::cycle::tick(&host.store, loop_core::runlog::now_ms())
-                }).await {
+                })
+                .await
+                {
                     Ok(Ok(())) => (),
                     other => log::warn!("operator review: {other:?}"),
                 }
@@ -857,13 +880,26 @@ impl Engine {
                     }
                     if name == "computer_task" {
                         return crate::computer_task_cmds::create_and_start(
-                            computer_agent.clone(), computer_store.clone(), computer_settings.clone(),
+                            computer_agent.clone(),
+                            computer_store.clone(),
+                            computer_settings.clone(),
                             args["_thread"].as_str().unwrap_or_default(),
-                            args["goal"].as_str().unwrap_or_default(), args["folder"].as_str(),
-                            args["readOnly"].as_bool().unwrap_or(false), args["network"].as_bool().unwrap_or(false), computer_bus.clone());
+                            args["goal"].as_str().unwrap_or_default(),
+                            args["folder"].as_str(),
+                            args["readOnly"].as_bool().unwrap_or(false),
+                            args["network"].as_bool().unwrap_or(false),
+                            computer_bus.clone(),
+                        );
                     }
                     if name == "computer_task_stop" {
-                        return crate::computer_task_cmds::stop(computer_agent.clone(), computer_store.clone(), computer_bus.clone(), args["id"].as_str().unwrap_or_default()).await.map(|_| serde_json::json!({"ok":true}));
+                        return crate::computer_task_cmds::stop(
+                            computer_agent.clone(),
+                            computer_store.clone(),
+                            computer_bus.clone(),
+                            args["id"].as_str().unwrap_or_default(),
+                        )
+                        .await
+                        .map(|_| serde_json::json!({"ok":true}));
                     }
                     if name == "delegate" {
                         let thread = args["_thread"].as_str().unwrap_or_default();
@@ -1143,15 +1179,30 @@ mod approval_tests {
     fn computer_approvals_are_auto_answered_after_always_or_for_the_same_topic() {
         let threads: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
         let path = settings_file("computer-always");
-        assert_eq!(auto_computer_decision(&path, &threads, Some("t1"), false), None);
+        assert_eq!(
+            auto_computer_decision(&path, &threads, Some("t1"), false),
+            None
+        );
         loop_core::ext_mcp::add_always(&path, "Codex", "computer").unwrap();
-        assert_eq!(auto_computer_decision(&path, &threads, Some("t1"), false), Some("always"));
+        assert_eq!(
+            auto_computer_decision(&path, &threads, Some("t1"), false),
+            Some("always")
+        );
         // Something read from a web page: ask again.
-        assert_eq!(auto_computer_decision(&path, &threads, Some("t1"), true), None);
+        assert_eq!(
+            auto_computer_decision(&path, &threads, Some("t1"), true),
+            None
+        );
 
         let other = settings_file("computer-thread");
         threads.lock().unwrap().insert("t2".into());
-        assert_eq!(auto_computer_decision(&other, &threads, Some("t2"), false), Some("thread"));
-        assert_eq!(auto_computer_decision(&other, &threads, Some("t3"), false), None);
+        assert_eq!(
+            auto_computer_decision(&other, &threads, Some("t2"), false),
+            Some("thread")
+        );
+        assert_eq!(
+            auto_computer_decision(&other, &threads, Some("t3"), false),
+            None
+        );
     }
 }

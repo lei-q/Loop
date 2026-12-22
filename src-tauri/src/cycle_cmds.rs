@@ -168,7 +168,13 @@ pub async fn schedule(h: &AppState, id: String, revision: i64, at: Option<i64>) 
         let device = loop_device::device::Device::new(serial.clone(), h.mgr.clone());
         let files: Vec<std::path::PathBuf> = w.files.iter().map(Into::into).collect();
         let paths = device
-            .push_media(&format!("/sdcard/Pictures/LoopPost-{}", w.content_id.as_deref().ok_or("缺少内容")?), &files)
+            .push_media(
+                &format!(
+                    "/sdcard/Pictures/LoopPost-{}",
+                    w.content_id.as_deref().ok_or("缺少内容")?
+                ),
+                &files,
+            )
             .await
             .map_err(e)?;
         if paths.len() != files.len() || s.phone_serial_of(&w.account_id).map_err(e)? != serial {

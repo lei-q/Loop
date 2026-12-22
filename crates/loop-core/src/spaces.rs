@@ -183,7 +183,9 @@ pub fn ledger(k: &SkillCard) -> Value {
 
 /// Default schedule / trust for a skill when it is handed to an account.
 pub fn defaults(skill_id: &str) -> (&'static str, Trust) {
-    if skill_id == crate::sma::BROWSE_JOB { return defaults("xhs.warmup"); }
+    if skill_id == crate::sma::BROWSE_JOB {
+        return defaults("xhs.warmup");
+    }
     match skill_id.rsplit('.').next().unwrap_or("") {
         "morning_check" => ("at 07:20 jitter 10m", Trust::Auto),
         "read_stats" => ("at 07:30,19:30 jitter 10m", Trust::Auto),
@@ -344,14 +346,22 @@ pub fn assign(
     trust: Option<Trust>,
     params_json: Value,
 ) -> Result<String> {
-    if !params_json.is_null() && let Some(seconds) = crate::sma::queued(skill_id, &params_json) { seconds?; }
+    if !params_json.is_null()
+        && let Some(seconds) = crate::sma::queued(skill_id, &params_json)
+    {
+        seconds?;
+    }
     // 旧的纯浏览日常与新的 SMA 日常是同一个安排；不能在两个 ID 下各跑一遍。
     // 有关键词或互动的日常属于另一种能力，不覆盖它的参数。
     let mut skill_id = skill_id;
     if skill_id == crate::sma::BROWSE_JOB {
         let jobs = crate::view::jobs(store, account_id)?;
-        if !jobs.iter().any(|j| j.skill_id == skill_id) && jobs.iter().any(|j|
-            j.skill_id == "xhs.warmup" && crate::sma::queued(&j.skill_id,&j.params).is_some_and(|s|s.is_ok())) {
+        if !jobs.iter().any(|j| j.skill_id == skill_id)
+            && jobs.iter().any(|j| {
+                j.skill_id == "xhs.warmup"
+                    && crate::sma::queued(&j.skill_id, &j.params).is_some_and(|s| s.is_ok())
+            })
+        {
             skill_id = "xhs.warmup";
         }
     }
@@ -523,7 +533,9 @@ mod tests {
         let mut expected = Vec::new();
         for entry in std::fs::read_dir(root).unwrap() {
             let dir = entry.unwrap();
-            if dir.file_type().unwrap().is_dir() && !dir.file_name().to_string_lossy().starts_with('.') {
+            if dir.file_type().unwrap().is_dir()
+                && !dir.file_name().to_string_lossy().starts_with('.')
+            {
                 let raw = std::fs::read(dir.path().join("space.json")).unwrap();
                 let space: SpaceDef = serde_json::from_slice(&raw).unwrap();
                 expected.push((space.id, space.capabilities));
@@ -859,7 +871,13 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
         })?
         .collect::<Result<_, _>>()?
     };
-    let calendar_kind = |skill:&str| if skill==crate::sma::BROWSE_JOB {"warmup".to_owned()} else {skill.rsplit('.').next().unwrap_or("").to_owned()};
+    let calendar_kind = |skill: &str| {
+        if skill == crate::sma::BROWSE_JOB {
+            "warmup".to_owned()
+        } else {
+            skill.rsplit('.').next().unwrap_or("").to_owned()
+        }
+    };
     let runs: Vec<CalItem> = {
         let mut st = c.prepare(
             "SELECT r.account_id, coalesce(r.started_at, r.planned_at), r.skill_id, r.status, r.phone_id FROM run r

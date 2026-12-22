@@ -50,6 +50,7 @@ export function conversationBridge(ctx: Ctx): NonNullable<SpaceProps["conversati
       return phone ? <Mirror key={id} ctx={ctx} phone={phone}/> : null;
     },
     read: phoneId => invoke("loop_business_read", {phoneId}),
+    open: screen => invoke("loop_business_open", {screen}),
     write: (expected, text, send) => invoke("loop_business_write", {expected,text,send}),
   };
 }

@@ -523,7 +523,13 @@ impl Account {
     ///
     /// The consumer login page now has a required「同意服务条款与隐私政策」checkbox
     /// (`oc_consent`); `accepted` is the user's own tick on Loop's form, passed on as is.
-    pub async fn login(&self, username: &str, password: &str, accepted: bool, _remember: bool) -> Result<Login> {
+    pub async fn login(
+        &self,
+        username: &str,
+        password: &str,
+        accepted: bool,
+        _remember: bool,
+    ) -> Result<Login> {
         anyhow::ensure!(
             !username.trim().is_empty() && !password.is_empty(),
             "填上账号和密码"
@@ -602,11 +608,20 @@ impl Account {
         }
     }
 
-    pub fn remember_credentials(&self, username: &str, password: &str, remember: bool) -> Result<()> {
+    pub fn remember_credentials(
+        &self,
+        username: &str,
+        password: &str,
+        remember: bool,
+    ) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
         saved.remember_credentials = remember;
         saved.username = username.trim().to_string();
-        saved.password = if remember { password.to_string() } else { String::new() };
+        saved.password = if remember {
+            password.to_string()
+        } else {
+            String::new()
+        };
         drop(saved);
         self.save()
     }
@@ -691,10 +706,21 @@ impl Account {
                 drop(g);
                 let credentials = {
                     let s = self.saved.lock().unwrap();
-                    (s.remember_credentials, s.username.clone(), s.password.clone())
+                    (
+                        s.remember_credentials,
+                        s.username.clone(),
+                        s.password.clone(),
+                    )
                 };
                 if credentials.0 && !credentials.1.is_empty() && !credentials.2.is_empty() {
-                    match std::pin::Pin::from(Box::new(self.login(&credentials.1, &credentials.2, true, true))).await {
+                    match std::pin::Pin::from(Box::new(self.login(
+                        &credentials.1,
+                        &credentials.2,
+                        true,
+                        true,
+                    )))
+                    .await
+                    {
                         Ok(Login::Done) => {
                             let access = self.access.lock().await;
                             if let Some(a) = access.as_ref() {

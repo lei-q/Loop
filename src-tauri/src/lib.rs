@@ -2,9 +2,11 @@ mod account;
 mod account_cmds;
 mod adb_setup;
 mod bus;
-mod commands;
+mod business;
 mod codex_setup;
+mod commands;
 mod computer_task_cmds;
+mod cycle_cmds;
 mod diagnose;
 mod dispatch;
 mod engine;
@@ -13,20 +15,18 @@ mod idle;
 mod idle_feedback;
 mod keep_awake;
 mod live;
-mod cycle_cmds;
 mod loop_cmds;
 mod memory_cmds;
 mod pair_cmds;
 mod phone_engine_settings;
 mod phone_task_cmds;
-mod publish_check;
 mod phone_tools;
+mod publish_check;
 mod relay_link;
 mod settings_cmds;
 mod sma;
 mod sma_setup;
 mod takeover;
-mod business;
 mod teach_cmds;
 mod transfer;
 mod tray;
@@ -160,7 +160,8 @@ pub fn run() {
                                     && let Some(engine) = wake_engine.upgrade()
                                 {
                                     tauri::async_runtime::spawn(crate::wake_run::computer_over(
-                                        engine, id.to_owned(),
+                                        engine,
+                                        id.to_owned(),
                                     ));
                                 }
                                 let _ = handle.emit(&format!("loop://{}", ev.name), &ev.payload);
@@ -450,6 +451,7 @@ pub fn run() {
             loop_cmds::loop_audio,
             loop_cmds::loop_audio_state,
             business::loop_business_read,
+            business::loop_business_open,
             business::loop_business_draft,
             business::loop_business_write,
             teach_cmds::loop_teach_start,

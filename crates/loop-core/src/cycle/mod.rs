@@ -266,9 +266,15 @@ pub fn link_caption(s: &Store, content_id: &str, thread: &str) -> Result<()> {
         "SELECT data FROM cycle_work WHERE content_id=?1 AND EXISTS(SELECT 1 FROM thread WHERE id=?2)",
         params![content_id, thread], |r| r.get(0))?;
     let mut w = decode(data)?;
-    ensure!(w.thread_id.is_empty() || w.thread_id == thread, "稿件已关联其他话题");
+    ensure!(
+        w.thread_id.is_empty() || w.thread_id == thread,
+        "稿件已关联其他话题"
+    );
     w.thread_id = thread.to_owned();
-    tx.execute("UPDATE cycle_work SET data=?2 WHERE id=?1", params![w.id, serde_json::to_string(&w)?])?;
+    tx.execute(
+        "UPDATE cycle_work SET data=?2 WHERE id=?1",
+        params![w.id, serde_json::to_string(&w)?],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -281,7 +287,7 @@ pub fn board(s: &Store) -> Result<Value> {
         LEFT JOIN broadcast_queue q ON q.origin=w.id||':'||w.revision AND q.account_id=w.account_id
         AND q.error IS NULL AND w.state='approved' JOIN account a ON w.account_id=a.id WHERE a.removed_at IS NULL AND (w.state NOT IN ('reviewed','closed','declined') OR w.id IN (SELECT id FROM cycle_work ORDER BY updated_at DESC LIMIT 100)) ORDER BY updated_at DESC")?;
     let works = st
-        .query_map([], |r| Ok((r.get(0)?, r.get::<_,Option<i64>>(1)?)))?
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?)))?
         .map(|r| {
             let (data, planned_at) = r?;
             let mut w = decode(data)?.visible();
@@ -359,10 +365,19 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
         )?;
         if !exists {
             w.thread_id = new_id("thr");
-            let name = if w.title.is_empty() { &w.topic } else { &w.title };
+            let name = if w.title.is_empty() {
+                &w.topic
+            } else {
+                &w.title
+            };
             tx.execute(
                 "INSERT INTO thread(id,title,refs,created_at) VALUES (?1,?2,?3,?4)",
-                params![w.thread_id, name.chars().take(48).collect::<String>(), json!([w.account_id]).to_string(), now],
+                params![
+                    w.thread_id,
+                    name.chars().take(48).collect::<String>(),
+                    json!([w.account_id]).to_string(),
+                    now
+                ],
             )?;
             tx.execute(
                 "UPDATE cycle_work SET data=?2 WHERE id=?1",
@@ -392,7 +407,10 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
         return Ok(w);
     }
     if w.state == "approved" {
-        ensure!(!has_schedule(&tx, &w)?, "这篇内容已有排期，请先在发帖记录取消");
+        ensure!(
+            !has_schedule(&tx, &w)?,
+            "这篇内容已有排期，请先在发帖记录取消"
+        );
     }
     let allowed: &[&str] = match a.action.as_str() {
         "auto" | "assist" => &["idea", "waiting"],
@@ -521,11 +539,20 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
         "notPublic" | "moderating" => {
             let pending = a.action == "moderating";
             w.snooze_until = now + if pending { H } else { 4 * H };
-            w.error = if pending {"平台审核中"} else {"暂时无法核实公开"} .into();
+            w.error = if pending {
+                "平台审核中"
+            } else {
+                "暂时无法核实公开"
+            }
+            .into();
             w.save(&tx, "verify", "等待再次核实，不重复发布", now)?;
         }
         "private" | "rejected" => {
-            let why = if a.action=="private" {"仅自己可见"} else {"平台拒绝发布"};
+            let why = if a.action == "private" {
+                "仅自己可见"
+            } else {
+                "平台拒绝发布"
+            };
             w.error = format!("{why} {text}").trim().into();
             w.save(&tx, "failed", why, now)?;
         }
@@ -653,16 +680,19 @@ pub fn finish_generation(
     })
 }
 
-fn has_schedule(c:&Connection,w:&Work)->Result<bool> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE origin=?1 AND error IS NULL)",
-        [format!("{}:{}",w.id,w.revision)],|r|r.get(0))?)
+fn has_schedule(c: &Connection, w: &Work) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE origin=?1 AND error IS NULL)",
+        [format!("{}:{}", w.id, w.revision)],
+        |r| r.get(0),
+    )?)
 }
 
 pub fn reserve(s: &Store, id: &str, rev: i64, at: Option<i64>) -> Result<Work> {
     let now = now_ms();
     ensure!(at.is_none_or(|t| t > now), "请选择将来的日期");
     change(s, id, rev, &["approved"], |c, w| {
-        ensure!(!has_schedule(c,w)?, "这篇内容已有排期");
+        ensure!(!has_schedule(c, w)?, "这篇内容已有排期");
         w.check_files()?;
         ensure!(
             crate::spaces::has(c, "ops", "skills")?,
@@ -749,7 +779,11 @@ pub(crate) fn can_start(s: &Store, run: &str, now: i64) -> Result<bool> {
 }
 
 /// A source post already distributed on its owning account must not remain publishable.
-pub(crate) fn checked_source(tx:&Connection, origin:Option<&str>, account:&str)->Result<Option<Work>> {
+pub(crate) fn checked_source(
+    tx: &Connection,
+    origin: Option<&str>,
+    account: &str,
+) -> Result<Option<Work>> {
     let source = origin.map(|key| -> Result<Work> {
         let (id,rev)=key.rsplit_once(':').context("缺少审核版本")?;
         let w=load(tx,id)?;

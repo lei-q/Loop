@@ -171,12 +171,9 @@ fn idle_learning_view(
     state: &AppState,
     config: loop_core::idle::IdleLearning,
 ) -> R<IdleLearningView> {
-    let today_start = loop_core::billing::day_start(
-        loop_core::runlog::now_ms(),
-        crate::engine::BUDGET_TZ_MIN,
-    );
-    let usage =
-        loop_core::idle::usage_since(&state.engine.store, today_start).map_err(e)?;
+    let today_start =
+        loop_core::billing::day_start(loop_core::runlog::now_ms(), crate::engine::BUDGET_TZ_MIN);
+    let usage = loop_core::idle::usage_since(&state.engine.store, today_start).map_err(e)?;
     let mut learned =
         loop_core::idle::learned_since(&state.engine.store, today_start).map_err(e)?;
     learned.reverse();
@@ -722,14 +719,62 @@ mod tests {
     fn idle_learning_settings_require_sane_bounds() {
         use loop_core::idle::IdleLearning;
         assert!(valid_idle_learning(&IdleLearning::default()).is_ok());
-        assert!(valid_idle_learning(&IdleLearning { max_per_window: 0, ..Default::default() }).is_err());
-        assert!(valid_idle_learning(&IdleLearning { max_per_window: 11, ..Default::default() }).is_err());
-        assert!(valid_idle_learning(&IdleLearning { daily_cost_cny: -1.0, ..Default::default() }).is_err());
-        assert!(valid_idle_learning(&IdleLearning { daily_cost_cny: f64::NAN, ..Default::default() }).is_err());
-        assert!(valid_idle_learning(&IdleLearning { daily_limit: 1000, ..Default::default() }).is_err());
-        assert!(valid_idle_learning(&IdleLearning { daily_minutes: 1441, ..Default::default() }).is_err());
-        assert!(valid_idle_learning(&IdleLearning { stale_days: Some(0), ..Default::default() }).is_err());
-        assert!(valid_idle_learning(&IdleLearning { stale_days: Some(366), ..Default::default() }).is_err());
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                max_per_window: 0,
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                max_per_window: 11,
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                daily_cost_cny: -1.0,
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                daily_cost_cny: f64::NAN,
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                daily_limit: 1000,
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                daily_minutes: 1441,
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                stale_days: Some(0),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            valid_idle_learning(&IdleLearning {
+                stale_days: Some(366),
+                ..Default::default()
+            })
+            .is_err()
+        );
         let tuned = IdleLearning {
             enabled: false,
             max_per_window: 2,

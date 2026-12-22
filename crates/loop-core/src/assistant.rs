@@ -255,13 +255,20 @@ fn update_job(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resu
             merged.insert(k.clone(), v.clone());
         }
         let merged = Value::Object(merged);
-        let bound = if job.skill_id == crate::sma::BROWSE_JOB || (job.skill_id == "xhs.warmup" && merged.get("run_seconds").is_some() && crate::sma::queued(&job.skill_id,&merged).is_some()) {
+        let bound = if job.skill_id == crate::sma::BROWSE_JOB
+            || (job.skill_id == "xhs.warmup"
+                && merged.get("run_seconds").is_some()
+                && crate::sma::queued(&job.skill_id, &merged).is_some())
+        {
             let seconds = crate::sma::queued(&job.skill_id, &merged).expect("SMA 纯浏览")?;
             json!({"run_seconds":seconds})
         } else {
-            let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(skills_dir, &job.skill_id))?;
-            let mut merged=merged;
-            if job.skill_id=="xhs.warmup" && !obj.contains_key("run_seconds") {
+            let skill = crate::skill::Skill::load(&crate::orchestrator::skill_path(
+                skills_dir,
+                &job.skill_id,
+            ))?;
+            let mut merged = merged;
+            if job.skill_id == "xhs.warmup" && !obj.contains_key("run_seconds") {
                 merged.as_object_mut().unwrap().remove("run_seconds");
             }
             serde_json::to_value(skill.bind(&merged)?)?
@@ -778,7 +785,7 @@ pub fn tool(
                     "topic":r.get::<_,Option<String>>(2)?, "feedback":r.get::<_,Option<String>>(3)?,
                     "result":r.get::<_,Option<String>>(4)?
                 })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                v["recentDecisions"]=json!(past);
+                v["recentDecisions"] = json!(past);
             }
             v["persona"] = persona_of(store, &a)?;
             v["memories"] = json!(crate::view::memories(store, &a.id)?
@@ -931,20 +938,34 @@ pub fn tool(
         "stop_job" => stop_job(store, args),
         "run_skill" => run_skill(store, skills_dir, args),
         "update_persona" if args["goal"].is_string() => {
-            if ["name","voice","rules","add_rules","bio","append_bio"].iter().any(|k| !args[*k].is_null()) {
+            if ["name", "voice", "rules", "add_rules", "bio", "append_bio"]
+                .iter()
+                .any(|k| !args[*k].is_null())
+            {
                 bail!("目标需单独确认，请与其他人设修改分开提交");
             }
-            let a = resolve_account(store, s(args,"account").unwrap_or(""))?;
+            let a = resolve_account(store, s(args, "account").unwrap_or(""))?;
             let goal = args["goal"].as_str().unwrap_or_default().trim();
             let before = goal_of(store, &a.id);
-            if goal.is_empty() || goal.chars().count() > 500 { bail!("目标需为 1 到 500 字") }
-            if goal==before { bail!("目标没有变化") }
-            let proposal=Change {
-                kind:"goal_proposal".into(),label:format!("{} 的目标待确认",a.handle),
-                account_id:a.id,handle:a.handle,before:json!(before),after:json!(goal),
-                memory_id:None,undone:false,
+            if goal.is_empty() || goal.chars().count() > 500 {
+                bail!("目标需为 1 到 500 字")
+            }
+            if goal == before {
+                bail!("目标没有变化")
+            }
+            let proposal = Change {
+                kind: "goal_proposal".into(),
+                label: format!("{} 的目标待确认", a.handle),
+                account_id: a.id,
+                handle: a.handle,
+                before: json!(before),
+                after: json!(goal),
+                memory_id: None,
+                undone: false,
             };
-            Ok(json!({"ok":true, "pending":true,"note":"尚未保存，请用户在对话卡片中确认。","change":proposal}))
+            Ok(
+                json!({"ok":true, "pending":true,"note":"尚未保存，请用户在对话卡片中确认。","change":proposal}),
+            )
         }
         "update_persona" => update_persona(store, args).map(|c| json!({ "ok": true, "change": c })),
         "add_memory" => {
@@ -1483,7 +1504,8 @@ fn update_persona(store: &Store, args: &Value) -> Result<Change> {
     }
     let goal = &goal0;
     let before = json!({ "name": get("name"), "voice": get("voice"), "rules": rules0, "bio": get("bio"), "goal": goal0 });
-    let mut after = json!({ "name": name, "voice": voice, "rules": rules, "bio": bio, "goal": goal });
+    let mut after =
+        json!({ "name": name, "voice": voice, "rules": rules, "bio": bio, "goal": goal });
     if before == after {
         bail!("人设没有变化（给的内容和现在一样）");
     }
@@ -1544,7 +1566,11 @@ pub fn undo(store: &Store, c: &Change) -> Result<()> {
             if b["goal"] != c.after["goal"] {
                 store.conn().execute(
                     "UPDATE account SET goal=?2 WHERE id=?1 AND goal=?3",
-                    params![c.account_id, b["goal"].as_str().unwrap_or(""),c.after["goal"].as_str().unwrap_or("")],
+                    params![
+                        c.account_id,
+                        b["goal"].as_str().unwrap_or(""),
+                        c.after["goal"].as_str().unwrap_or("")
+                    ],
                 )?;
             }
         }

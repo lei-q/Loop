@@ -335,7 +335,13 @@ mod tests {
     #[test]
     fn package_path_is_platform_specific() {
         let platform = if cfg!(windows) { "win32" } else { os() };
-        assert_eq!(package_url(), format!("https://registry.npmjs.org/@openai/codex/-/codex-{CODEX_VERSION}-{platform}-{}.tgz", arch()));
+        assert_eq!(
+            package_url(),
+            format!(
+                "https://registry.npmjs.org/@openai/codex/-/codex-{CODEX_VERSION}-{platform}-{}.tgz",
+                arch()
+            )
+        );
     }
     #[test]
     fn polling_does_not_clear_install_progress_or_failure() {

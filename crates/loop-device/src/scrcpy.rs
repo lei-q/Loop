@@ -96,6 +96,8 @@ pub struct Session {
     last_packet: std::sync::atomic::AtomicI64,
     /// Phone clipboard changes (text), for phone → computer copy.
     clipboard_tx: broadcast::Sender<String>,
+    /// scrcpy acknowledges clipboard and clipboard-paste control messages.
+    clipboard_ack: broadcast::Sender<u64>,
 }
 
 fn now_ms() -> i64 {
@@ -218,7 +220,29 @@ impl Session {
             *g += 1;
             *g
         };
-        self.send(control::set_clipboard_paste(seq, s)).await
+        let mut acks = self.clipboard_ack.subscribe();
+        self.send(control::set_clipboard_paste(seq, s)).await?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match acks.recv().await {
+                    Ok(n) if n == seq => return Ok(()),
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(anyhow!("手机投屏控制已断开"));
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow!("手机没有确认收到输入，请重新点一下输入框后再试"))?
+    }
+
+    /// Inject text through scrcpy's InputConnection path. This is useful for
+    /// apps whose search field ignores clipboard paste while still accepting
+    /// normal text injection.
+    pub async fn inject_text(&self, s: &str) -> Result<()> {
+        self.send(control::text(s)).await
     }
 }
 
@@ -470,6 +494,7 @@ impl SessionManager {
             cancel: cancel.clone(),
             last_packet: std::sync::atomic::AtomicI64::new(now_ms()),
             clipboard_tx: broadcast::channel(16).0,
+            clipboard_ack: broadcast::channel(16).0,
         });
 
         let (control_read, control_write) = control.into_split();
@@ -639,8 +664,14 @@ async fn device_messages(mut r: tokio::net::tcp::OwnedReadHalf, session: Arc<Ses
         }
         while let Some((msg, used)) = control::parse_device_msg(&buf) {
             buf.drain(..used);
-            if let control::DeviceMsg::Clipboard(text) = msg {
-                let _ = session.clipboard_tx.send(text);
+            match msg {
+                control::DeviceMsg::Clipboard(text) => {
+                    let _ = session.clipboard_tx.send(text);
+                }
+                control::DeviceMsg::AckClipboard(seq) => {
+                    let _ = session.clipboard_ack.send(seq);
+                }
+                control::DeviceMsg::Other => {}
             }
         }
         if buf.len() > 1 << 20 {

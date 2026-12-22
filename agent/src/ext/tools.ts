@@ -112,7 +112,7 @@ const sourceOf = (m: ToolMeta) => (m.server === LOCAL_SERVER ? "local" : `mcp:${
  * Loop's own tools have their own undo. `tainted`: the turn starts out tainted (a wake-up turn
  * begins with what a task read off a screen).
  */
-export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; threadId?: string; ask?: Asker; scope?: "chat" | "errand"; hooks?: HookDef[]; tainted?: boolean; onTaint?: () => void }): Guard {
+export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; threadId?: string; ask?: Asker; scope?: "chat" | "errand"; hooks?: HookDef[]; tainted?: boolean; readOnly?: boolean; onTaint?: () => void }): Guard {
   const ask = o.ask ?? askLoop;
   const scope = o.scope ?? "chat";
   const hooks = o.hooks ?? [];
@@ -129,6 +129,7 @@ export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; thr
       }
       const m = metas.get(name);
       if (!m) return undefined;
+      if (o.readOnly && m.level !== "read") return { block: true, reason: "当前专业 Agent 只允许读取外部工具，不能执行写入或执行类调用。" };
       let how: string = check({ server: m.server, tool: m.tool, level: m.level, threadId: o.threadId, always: o.always, tainted });
       if (how === "ask") {
         // A hook may want to know someone is waiting for the user (to ping a phone, say).

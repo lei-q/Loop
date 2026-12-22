@@ -3,7 +3,8 @@ import type { Ctx, Nav } from "../LoopApp";
 import { loop, type AppInfo, type PhoneApp, STATUS } from "../api";
 import { views, packageOf, type View, type Selection } from "../operations";
 import platforms from "../platforms.json";
-import { AppIcon, platformName } from "../ui/Platform";
+import { platformName } from "../ui/Platform";
+import { AppBindings } from "./AppBindings";
 import { Accounts } from "./Accounts";
 import { Phones } from "./Phones";
 import { Icon } from "../ui/icons";
@@ -50,11 +51,18 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
   const filtered = accounts.filter(a=>matches(a.handle, a.personaName,platformName(a.platform),ctx.phones.find(p=>p.id===a.phoneId)?.name));
   const phoneMatches = ctx.phones.filter(p=>matches(p.name,p.model ?? "",p.city ?? "") || filtered.some(a=>a.phoneId===p.id));
   const installed = Object.values(devices).flatMap(d=>d.apps ?? []);
-  const all = [...new Set([...(selected.app?.startsWith("app:") ? [selected.app] : []), ...accounts.map(a=>a.platform), ...platforms.filter(p=>installed.some(x=>x.package===p.package)).map(p=>p.id)])];
-  const nameOf=(id:string)=>installed.find(x=>x.package===packageOf(id))?.name || platformName(id);
-  const ids = all.filter(id=>matches(nameOf(id),packageOf(id)) || filtered.some(a=>a.platform===id));
-  const app = ids.find(id=>id===selected.app) ?? ids[0];
-  const members = accounts.filter(a=>a.platform===app);
+  const all = [...new Set([...accounts.map(a=>a.platform), ...(selected.app?.startsWith("app:") ? [selected.app] : []), ...platforms.filter(p=>installed.some(x=>x.package===p.package)).map(p=>p.id)])];
+  const nameOf=(id:string)=>id.startsWith("app:") ? installed.find(x=>x.package===packageOf(id))?.name || platformName(id) : platformName(id);
+  const matchedApps = new Set(all.filter(id=>matches(nameOf(id),packageOf(id))));
+  const matchedAccounts = new Set(filtered);
+  const bindings = accounts.filter(a=>matchedAccounts.has(a) || matchedApps.has(a.platform));
+  const counts = new Map<string, number>();
+  for (const a of bindings) counts.set(a.platform, (counts.get(a.platform) ?? 0) + 1);
+  const choices = all.map((id,index)=>({id,index,count:counts.get(id) ?? 0}))
+    .filter(({id,count})=>matchedApps.has(id) || count);
+  // The shared selection always has a default app. Only an explicit target filters the graph.
+  const app = choices.find(option=>option.id===nav.id)?.id;
+  const members = app ? bindings.filter(a=>a.platform===app) : bindings;
   const phoneState = (id:string) => {
     const phone = ctx.phones.find(p=>p.id===id);
     return phone?.waitingBack ? "连接中断" : states[phone?.serial ?? ""] ?? "连接待核实";
@@ -66,10 +74,15 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
     const a = view==="acct" ? currentAccount : view==="apps" ? members.find(m=>m.id===selected.account) ?? members[0] :
       accounts.find(m=>m.phoneId===currentPhone?.id && m.id===selected.account) ?? accounts.find(m=>m.phoneId===currentPhone?.id);
     const device = view==="apps" && app ? ctx.phones.find(p=>devices[p.id]?.apps?.some(x=>x.package===packageOf(app))) : undefined;
-    open(mode,mode==="acct" ? a?.id : mode==="apps" ? a?.platform : a?.phoneId ?? device?.id);
+    if (mode==="apps") {
+      setQ("");
+      ctx.go({page:"apps",accountId:a?.id,phoneId:a?.phoneId});
+      return;
+    }
+    open(mode,mode==="acct" ? a?.id : a?.phoneId ?? device?.id);
   };
   const addDevice = view==="phones" || !ctx.phones.length;
-  const scopeHint = view === "acct" ? (ctx.today?.accounts.length??0)+" 个账号" : view === "phones" ? "管理执行环境、连接状态和身份归属" : "查看 App 安装版本与流程兼容性";
+  const scopeHint = view === "acct" ? (ctx.today?.accounts.length??0)+" 个账号" : view === "phones" ? "管理执行环境、连接状态和身份归属" : "点选 App 查看绑定关系和安装状态";
   return <section className="management">
     <div className="manager-head">
       <div className="manager-context"><b>{views[view]}</b><small>{scopeHint}</small></div>
@@ -89,20 +102,22 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
     {view==="acct" && !!accounts.length && !filtered.length && <p className="page dim">没有匹配的账号</p>}
     {view==="acct" && !!filtered.length && <Accounts key={currentAccount?.id} ctx={ctx} id={currentAccount?.id} list={filtered} tick={tick} tab={nav.tab} focus={nav.focus} connection={phoneState(currentAccount?.phoneId ?? "")}/>}
     {view==="phones" && (phoneMatches.length ? <Phones ctx={ctx} id={currentPhone?.id} tab={nav.tab} tick={tick} visible={phoneMatches.map(p=>p.id)} connection={phoneState}/> : <p className="page dim">{ctx.phones.length ? "没有匹配的手机" : "添加手机后，可在这里查看连接状态和任务。"}</p>)}
-    {view==="apps" && <div className="acctpage">
-      <aside className="acctlist">{ids.map(id=><button key={id} className={"a "+(app===id?"on":"")} onClick={()=>open("apps",id)}>
-        <AppIcon size={30} id={id} name={nameOf(id)}/><span className="sp"/><small>{accounts.filter(a=>a.platform===id).length} 个账号</small></button>)}</aside>
-      {app ? <div className="page app-view">
-        <h2><AppIcon size={30} id={app} name={nameOf(app)}/></h2>
-        <p className="dim">{members.length} 个绑定账号 · {new Set(members.map(a=>a.phoneId)).size} 部关联手机 · {packageOf(app)}</p>
-        <h3>绑定账号</h3>
+    {view==="apps" && <div className="page app-view">
+      {choices.length ? <AppBindings ctx={ctx} choices={choices} active={app} visible={members} nameOf={nameOf}
+        phoneState={phoneState} select={id=>ctx.go({page:"apps",id})}/> :
+        <p className="dim">{!ctx.phones.length ? "添加手机后，即可检查 App 版本和安装状态。" :
+          ctx.phones.some(p=>!devices[p.id]) ? "正在读取安装状态…" :
+          ctx.phones.some(p=>devices[p.id]?.error) ? "部分手机无法读取安装状态，请检查连接后刷新。" : "暂无匹配的社媒应用"}</p>}
+      {app && <>
+        <h2 className="app-summary">{nameOf(app)}</h2>
+        <p className="dim">{packageOf(app)}</p>
+        {!!members.length && <h3>绑定账号</h3>}
         {members.map(a=><div className="op-line" key={a.id}>
           <button className="plain account-link" onClick={()=>open("acct",a.id)}>{a.handle} </button>
           <button className="plain" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>{ctx.phones.find(p=>p.id===a.phoneId)?.name ?? a.phoneId} </button>
           <span className="dim">{a.statusNote || STATUS[a.status] || a.status}</span>
           <span className="sp"/><button className="btn sm" onClick={()=>ctx.pip(a.phoneId)}>核实登录身份</button>
         </div>)}
-        {!members.length && <p className="dim">此 App 暂无绑定账号</p>}
         <h3>安装状态与可用流程</h3>
         <p className="dim">绑定记录与安装信息无法确认当前登录身份，操作前请查看手机。</p>
         {ctx.phones.map(p=>{
@@ -116,9 +131,7 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
             <span className="sp"/><button className="btn sm" onClick={()=>ctx.go({page:"phones", id:p.id, tab:"apps"})}>应用管理</button>
           </div>;
         })}
-      </div> : <p className="page dim">{!ctx.phones.length ? "添加手机后，即可检查 App 版本和安装状态。" :
-        ctx.phones.some(p=>!devices[p.id]) ? "正在读取安装状态…" :
-        ctx.phones.some(p=>devices[p.id]?.error) ? "部分手机无法读取安装状态，请检查连接后刷新。" : "暂无匹配的社媒应用"}</p>}
+      </>}
     </div>}
     </div>
   </section>;

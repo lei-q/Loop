@@ -389,7 +389,11 @@ const board:Board={plans:[],reviews:[],work:[
    {...mockWork("w2",samplePost.brief,"你发起的图文创作"),state:"review",contentId:"c1",draftId:"d3",title:samplePost.title,body:samplePost.body,files:["a.jpg","b.jpg"],suggestedAt:now+H*2},
    {...mockWork("w3","阳台种植笔记","手机任务已执行，等待平台确认。","shuyu"),state:"verify",submittedAt:now-H},
  ] : [])]};
-const mockPhotos:Record<string,string>={};
+// Match the mock file picker with a landscape cover and a portrait slide.
+const mockPhotos:Record<string,string>={
+  "/mock/封面.png": "/output/LOOP-VI/04-Campaign/release-1920x1080.svg",
+  "/mock/配图.jpg": "/output/LOOP-VI/04-Campaign/intro-1080x1440.svg",
+};
 function findWork(id:string,revision:number){
  const w=board.work.find(w=>w.id===id);
  if(!w||w.revision!==revision)throw Error("工作已更新");

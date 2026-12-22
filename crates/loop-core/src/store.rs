@@ -172,6 +172,41 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         tx.commit()?;
         log::info!("store migrated to v{version} ({name})");
     }
+    // Older development databases may have advanced the schema version before
+    // the corresponding columns and tables were added to the release migrations.
+    if conn.table_exists(None, "errand")? {
+        let cols = conn
+            .prepare("PRAGMA table_info(errand)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !cols.iter().any(|x| x == "account_id") {
+            conn.execute_batch("ALTER TABLE errand ADD COLUMN account_id TEXT REFERENCES account(id) ON DELETE SET NULL; CREATE INDEX IF NOT EXISTS errand_account ON errand(account_id, created_at);")?;
+        }
+    }
+    if conn.table_exists(None, "computer_task")? {
+        let cols = conn
+            .prepare("PRAGMA table_info(computer_task)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !cols.iter().any(|x| x == "intent_id") {
+            conn.execute_batch("ALTER TABLE computer_task ADD COLUMN intent_id TEXT REFERENCES task_intent(id) ON DELETE SET NULL; CREATE INDEX IF NOT EXISTS computer_task_intent ON computer_task(intent_id);")?;
+        }
+    }
+    if conn.table_exists(None, "cycle_work")? {
+        let cols = conn
+            .prepare("PRAGMA table_info(cycle_work)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !cols.iter().any(|x| x == "intent_id") {
+            conn.execute_batch("ALTER TABLE cycle_work ADD COLUMN intent_id TEXT REFERENCES task_intent(id) ON DELETE SET NULL; CREATE INDEX IF NOT EXISTS cycle_work_intent ON cycle_work(intent_id);")?;
+        }
+    }
+    if !conn.table_exists(None, "broadcast_queue")? {
+        conn.execute_batch(include_str!("migrations/0026_broadcast_queue.sql"))?;
+    }
+    if !conn.table_exists(None, "agent_profile")? {
+        conn.execute_batch(include_str!("migrations/0034_agent_profiles.sql"))?;
+    }
     Ok(())
 }
 

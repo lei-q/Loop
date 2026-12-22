@@ -571,8 +571,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
             {
                 continue;
             }
-            if matches!(next.skill_id.as_str(),"xhs.read_stats"|"xhs.publish")
-                && !crate::cycle::can_start(&self.store, &next.id, now)? {
+            if matches!(next.skill_id.as_str(), "xhs.read_stats" | "xhs.publish")
+                && !crate::cycle::can_start(&self.store, &next.id, now)?
+            {
                 continue;
             }
             self.start(phone, next);
@@ -822,9 +823,13 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 )?;
                 if let Some(acc) = &run.account_id {
                     if run.skill_id.ends_with(".profile_sync") {
-                        if let Err(e) = crate::profile::save_run(&self.store, &run.id, acc, result) {
-                            log::warn!("profile sync was read but could not be saved for {acc}: {e:#}");
-                            let _ = crate::profile::mark_failed(&self.store, acc, &format!("{e:#}"));
+                        if let Err(e) = crate::profile::save_run(&self.store, &run.id, acc, result)
+                        {
+                            log::warn!(
+                                "profile sync was read but could not be saved for {acc}: {e:#}"
+                            );
+                            let _ =
+                                crate::profile::mark_failed(&self.store, acc, &format!("{e:#}"));
                         }
                     }
                     // read_stats style results become a snapshot.
@@ -949,7 +954,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
         // Started from 对话: the user was just told it failed and can say what to do; no quiet retry.
         // A retry without the approved target would turn a single reply into a fresh scan.
         let single_reply = run.skill_id == "xhs.reply_comments"
-            && run.checkpoint.as_ref().is_some_and(|c| c.get("send").is_some());
+            && run
+                .checkpoint
+                .as_ref()
+                .is_some_and(|c| c.get("send").is_some());
         if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
@@ -1174,8 +1182,8 @@ pub fn queue_once(
     }
     // 单次纯浏览保留用户确认的时长，不为它覆盖已有的重复日程。
     let bound = if skill.id == "xhs.warmup" && params.get("run_seconds").is_some() {
-        let seconds = crate::sma::queued(&skill.id, params)
-            .context("纯浏览不支持搜索或互动参数")??;
+        let seconds =
+            crate::sma::queued(&skill.id, params).context("纯浏览不支持搜索或互动参数")??;
         std::collections::BTreeMap::from([("run_seconds".to_owned(), json!(seconds))])
     } else {
         skill.bind(params)?

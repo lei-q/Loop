@@ -134,7 +134,9 @@ pub fn recent_user_texts(store: &Store, thread_id: &str) -> Result<Vec<String>> 
     let mut stmt = c.prepare(
         "SELECT text FROM message WHERE thread_id=?1 AND role='user' ORDER BY at DESC, rowid DESC LIMIT 2",
     )?;
-    Ok(stmt.query_map([thread_id], |row| row.get(0))?.collect::<Result<_, _>>()?)
+    Ok(stmt
+        .query_map([thread_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 pub fn messages(store: &Store, thread_id: &str) -> Result<Vec<MessageView>> {
@@ -160,7 +162,9 @@ fn read_messages(store: &Store, thread_id: &str, desktop: bool) -> Result<Vec<Me
             refs.get("tools").cloned().unwrap_or(Value::Null)
         };
         let widget = if role == "loop" {
-            refs.get("widget").and_then(Value::as_str).map(str::to_owned)
+            refs.get("widget")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
         } else {
             None
         };
@@ -201,23 +205,52 @@ fn read_messages(store: &Store, thread_id: &str, desktop: bool) -> Result<Vec<Me
 }
 
 /// Resolve the exact proposal the user saw. Replays and stale goals cannot overwrite a later edit.
-pub fn resolve_goal(store:&Store, message_id:&str, index:usize, accept:bool) -> Result<()> {
-    let mut c=store.conn();
-    let tx=c.transaction()?;
-    let raw:String=tx.query_row("SELECT refs FROM message WHERE id=?1 AND role='loop'",[message_id],|r|r.get(0))?;
-    let mut refs:Value=serde_json::from_str(&raw)?;
-    let change=refs.get_mut("changes").and_then(|v|v.get_mut(index))
-        .ok_or_else(||anyhow::anyhow!("找不到目标提议"))?;
-    anyhow::ensure!(change["kind"]=="goal_proposal" && change["undone"]!=true,"该提议已处理");
+pub fn resolve_goal(store: &Store, message_id: &str, index: usize, accept: bool) -> Result<()> {
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let raw: String = tx.query_row(
+        "SELECT refs FROM message WHERE id=?1 AND role='loop'",
+        [message_id],
+        |r| r.get(0),
+    )?;
+    let mut refs: Value = serde_json::from_str(&raw)?;
+    let change = refs
+        .get_mut("changes")
+        .and_then(|v| v.get_mut(index))
+        .ok_or_else(|| anyhow::anyhow!("找不到目标提议"))?;
+    anyhow::ensure!(
+        change["kind"] == "goal_proposal" && change["undone"] != true,
+        "该提议已处理"
+    );
     if accept {
-        let next=change["after"].as_str().unwrap_or_default().trim();
-        anyhow::ensure!(!next.is_empty() && next.chars().count()<=500,"目标无效");
-        anyhow::ensure!(tx.execute("UPDATE account SET goal=?1 WHERE id=?2 AND removed_at IS NULL AND goal=?3",
-            params![next,change["accountId"].as_str(),change["before"].as_str()])?==1,"目标已变更，请重新核对");
+        let next = change["after"].as_str().unwrap_or_default().trim();
+        anyhow::ensure!(!next.is_empty() && next.chars().count() <= 500, "目标无效");
+        anyhow::ensure!(
+            tx.execute(
+                "UPDATE account SET goal=?1 WHERE id=?2 AND removed_at IS NULL AND goal=?3",
+                params![
+                    next,
+                    change["accountId"].as_str(),
+                    change["before"].as_str()
+                ]
+            )? == 1,
+            "目标已变更，请重新核对"
+        );
     }
-    change["kind"]=json!(if accept {"goal_confirmed"}else{"goal_declined"});
-    change["label"]=json!(if accept {format!("已确认目标 · {}",change["after"].as_str().unwrap_or(""))}else{"未采用目标".to_string()});
-    tx.execute("UPDATE message SET refs=?2 WHERE id=?1", params![message_id, refs.to_string()])?;
+    change["kind"] = json!(if accept {
+        "goal_confirmed"
+    } else {
+        "goal_declined"
+    });
+    change["label"] = json!(if accept {
+        format!("已确认目标 · {}", change["after"].as_str().unwrap_or(""))
+    } else {
+        "未采用目标".to_string()
+    });
+    tx.execute(
+        "UPDATE message SET refs=?2 WHERE id=?1",
+        params![message_id, refs.to_string()],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -233,45 +266,82 @@ pub fn guided_plan(
     project: Option<&str>,
 ) -> Result<String> {
     anyhow::ensure!(
-        matches!(skill, "xhs.warmup" | "xhs.reply_comments" | "xhs.read_stats" | "xhs.morning_check"),
+        matches!(
+            skill,
+            "xhs.warmup" | "xhs.reply_comments" | "xhs.read_stats" | "xhs.morning_check"
+        ),
         "请重新选择内置动作"
     );
     anyhow::ensure!(!schedule.is_empty(), "请选择时间");
     crate::schedule::Schedule::parse(schedule)?;
     let detail = detail.trim();
-    let description = match (skill,detail) {
+    let description = match (skill, detail) {
         (_, "") => String::new(),
         ("xhs.warmup", _) => format!(" · 搜索话题 {detail}"),
         ("xhs.read_stats" | "xhs.reply_comments", _) => {
-            anyhow::ensure!(detail.parse::<u32>().is_ok_and(|n| (1..=50).contains(&n)), "每次请选 1 至 50 条");
+            anyhow::ensure!(
+                detail.parse::<u32>().is_ok_and(|n| (1..=50).contains(&n)),
+                "每次请选 1 至 50 条"
+            );
             format!(" · 每次最多 {detail} 条")
         }
         _ => anyhow::bail!("该流程不接受附加条件"),
     };
     let mut conn = store.conn();
     let tx = conn.transaction()?;
-    let handle: String = tx.query_row(
-        "SELECT handle FROM account WHERE id=?1 AND platform='xhs' AND removed_at IS NULL",
-        [account_id], |r| r.get(0),
-    ).optional()?.ok_or_else(||anyhow::anyhow!("请选择已绑定的小红书账号"))?;
+    let handle: String = tx
+        .query_row(
+            "SELECT handle FROM account WHERE id=?1 AND platform='xhs' AND removed_at IS NULL",
+            [account_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| anyhow::anyhow!("请选择已绑定的小红书账号"))?;
     let tid = new_id("thr");
     let title = crate::view::skill_title(skill);
-    let when = if schedule == "manual" { "仅这一次".into() } else { crate::assistant::schedule_text(schedule) };
+    let when = if schedule == "manual" {
+        "仅这一次".into()
+    } else {
+        crate::assistant::schedule_text(schedule)
+    };
     let at = now_ms();
     tx.execute(
         "INSERT INTO thread(id,title,refs,created_at,project_id) VALUES (?1,?2,?3,?4,?5)",
-        params![tid, format!("{title} · {handle}"), json!([account_id]).to_string(), at, project],
+        params![
+            tid,
+            format!("{title} · {handle}"),
+            json!([account_id]).to_string(),
+            at,
+            project
+        ],
     )?;
     let action = json!({"kind":"assign","accountId":account_id,"skillId":skill,"schedule":schedule,"guidedDetail":detail});
     let turns = [
         ("user", format!("我想安排{title}。"), Value::Null),
         ("loop", "用哪个账号？希望什么时候执行？".into(), Value::Null),
-        ("user", format!("{handle} · {title} · {when}{description}"), Value::Null),
-        ("loop", "请核对执行范围和审核方式，确认后我再安排。".into(), action),
+        (
+            "user",
+            format!("{handle} · {title} · {when}{description}"),
+            Value::Null,
+        ),
+        (
+            "loop",
+            "请核对执行范围和审核方式，确认后我再安排。".into(),
+            action,
+        ),
     ];
-    for (i,(role,text,refs)) in turns.into_iter().enumerate() {
-        tx.execute("INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![new_id("msg"),tid,role,text,refs.to_string(),at+i as i64])?;
+    for (i, (role, text, refs)) in turns.into_iter().enumerate() {
+        tx.execute(
+            "INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                new_id("msg"),
+                tid,
+                role,
+                text,
+                refs.to_string(),
+                at + i as i64
+            ],
+        )?;
     }
     tx.commit()?;
     Ok(tid)
@@ -283,20 +353,26 @@ fn guided_card_is_only_a_proposal() {
     s.conn().execute_batch("INSERT INTO persona(id,name) VALUES ('p','测试');
         INSERT INTO phone(id,name,region,endpoint,persona_id) VALUES ('B','手机','cn','adb:one','p');
         INSERT INTO account(id,phone_id,persona_id,platform,handle,status) VALUES ('a','B','p','xhs','@甲','ok');").unwrap();
-    assert!(guided_plan(&s,"a","xhs.publish","manual","",None).is_err());
-    assert!(guided_plan(&s,"a","xhs.warmup","bad","",None).is_err());
-    assert!(guided_plan(&s,"missing","xhs.warmup","manual","",None).is_err());
-    let id = guided_plan(&s,"a","xhs.reply_comments","every 2h","12",None).unwrap();
-    let msgs=messages(&s,&id).unwrap();
-    assert_eq!(msgs.len(),4);
-    assert_eq!(msgs[3].action["guidedDetail"],"12");
-    assert!(guided_plan(&s,"a","xhs.reply_comments","manual","-1",None).is_err());
-    assert_eq!(msgs[3].action["schedule"],"every 2h");
-    assert_eq!(threads(&s).unwrap()[0].plan_status.as_deref(), Some("计划待核对"));
+    assert!(guided_plan(&s, "a", "xhs.publish", "manual", "", None).is_err());
+    assert!(guided_plan(&s, "a", "xhs.warmup", "bad", "", None).is_err());
+    assert!(guided_plan(&s, "missing", "xhs.warmup", "manual", "", None).is_err());
+    let id = guided_plan(&s, "a", "xhs.reply_comments", "every 2h", "12", None).unwrap();
+    let msgs = messages(&s, &id).unwrap();
+    assert_eq!(msgs.len(), 4);
+    assert_eq!(msgs[3].action["guidedDetail"], "12");
+    assert!(guided_plan(&s, "a", "xhs.reply_comments", "manual", "-1", None).is_err());
+    assert_eq!(msgs[3].action["schedule"], "every 2h");
+    assert_eq!(
+        threads(&s).unwrap()[0].plan_status.as_deref(),
+        Some("计划待核对")
+    );
     action_done(&s, &msgs[3].id).unwrap();
-    assert_eq!(threads(&s).unwrap()[0].plan_status.as_deref(), Some("计划已提交"));
-    assert!(crate::view::jobs(&s,"a").unwrap().is_empty());
-    assert!(crate::view::runs(&s,None,None,0).unwrap().is_empty());
+    assert_eq!(
+        threads(&s).unwrap()[0].plan_status.as_deref(),
+        Some("计划已提交")
+    );
+    assert!(crate::view::jobs(&s, "a").unwrap().is_empty());
+    assert!(crate::view::runs(&s, None, None, 0).unwrap().is_empty());
 }
 
 pub fn new_thread(store: &Store, title: &str, refs: &[String]) -> Result<String> {
@@ -371,7 +447,9 @@ pub fn update_project(store: &Store, id: &str, name: &str, description: &str) ->
 }
 
 pub fn delete_project(store: &Store, id: &str) -> Result<()> {
-    store.conn().execute("DELETE FROM chat_project WHERE id=?1", params![id])?;
+    store
+        .conn()
+        .execute("DELETE FROM chat_project WHERE id=?1", params![id])?;
     Ok(())
 }
 
@@ -410,8 +488,14 @@ pub fn thread_project(store: &Store, thread_id: &str) -> Result<Option<String>> 
 
 /// A small, bounded project memory block. It is built from project description and
 /// topic summaries, so switching topics keeps the shared context without replaying every message.
-pub fn project_context(store: &Store, project_id: Option<&str>, current_thread: &str) -> Result<Value> {
-    let Some(project_id) = project_id else { return Ok(Value::Null) };
+pub fn project_context(
+    store: &Store,
+    project_id: Option<&str>,
+    current_thread: &str,
+) -> Result<Value> {
+    let Some(project_id) = project_id else {
+        return Ok(Value::Null);
+    };
     let c = store.conn();
     let project: Option<(String, String)> = c
         .query_row(
@@ -420,7 +504,9 @@ pub fn project_context(store: &Store, project_id: Option<&str>, current_thread: 
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((name, description)) = project else { return Ok(Value::Null) };
+    let Some((name, description)) = project else {
+        return Ok(Value::Null);
+    };
     let mut st = c.prepare(
         "SELECT title, summary,
                 (SELECT text FROM message m WHERE m.thread_id=t.id ORDER BY at DESC, rowid DESC LIMIT 1)
@@ -1486,15 +1572,23 @@ mod tests {
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
-        let dynamic = ks.iter().find(|k| k.id == "dynamic-ui").expect("bundled dynamic-ui skill");
+        let dynamic = ks
+            .iter()
+            .find(|k| k.id == "dynamic-ui")
+            .expect("bundled dynamic-ui skill");
         assert_eq!(dynamic.name, "dynamic-ui");
         assert_eq!(dynamic.source, "builtin");
         let dynamic_dir = std::path::Path::new(&dynamic.path).parent().unwrap();
-        assert_eq!(dynamic_dir.file_name().and_then(|x| x.to_str()), Some("dynamic-ui"));
+        assert_eq!(
+            dynamic_dir.file_name().and_then(|x| x.to_str()),
+            Some("dynamic-ui")
+        );
         assert!(dynamic.instructions.contains("PureShowWidget"));
-        assert!(skill_files(dynamic_dir)
-            .iter()
-            .any(|f| f == "templates/manifest.json"));
+        assert!(
+            skill_files(dynamic_dir)
+                .iter()
+                .any(|f| f == "templates/manifest.json")
+        );
         assert!(
             ai_skills_from(&dir, None, false)
                 .iter()

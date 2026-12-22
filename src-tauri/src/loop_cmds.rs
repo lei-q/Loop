@@ -224,7 +224,7 @@ pub fn loop_drop_draft(state: State<'_, AppState>, id: String, reason: Option<St
 
 /// `loop_drop_draft` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn drop_draft_impl(state: &AppState, id: String, reason: Option<String>) -> R<()> {
-    if state.engine.store.draft_kind(&id).map_err(e)?=="caption"{
+    if state.engine.store.draft_kind(&id).map_err(e)? == "caption" {
         return Err("请在今天按当前审核版本撤回文案".into());
     }
     loop_core::memory::drop_draft(&state.engine.store, &id, reason.as_deref())
@@ -239,8 +239,8 @@ pub fn loop_close_ask(state: State<'_, AppState>, id: String, done: bool) -> R<(
 
 /// `loop_close_ask` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn close_ask_impl(state: &AppState, id: String, done: bool) -> R<()> {
-    if loop_core::cycle::get(&state.engine.store,&id).is_ok(){
-        return Err("请回到今天处理这条运营工作".into())
+    if loop_core::cycle::get(&state.engine.store, &id).is_ok() {
+        return Err("请回到今天处理这条运营工作".into());
     }
     view::close_ask(&state.engine.store, &id, done).map_err(e)
 }
@@ -576,7 +576,12 @@ pub fn add_account_impl(
     Ok(id)
 }
 
-fn queue_profile_sync(state: &AppState, account_id: &str, phone_id: &str, platform: &str) -> anyhow::Result<String> {
+fn queue_profile_sync(
+    state: &AppState,
+    account_id: &str,
+    phone_id: &str,
+    platform: &str,
+) -> anyhow::Result<String> {
     let profile_id = format!("{platform}.profile_sync");
     let profile_path = loop_core::orchestrator::skill_path(&state.engine.paths.skills, &profile_id);
     if !profile_path.exists() {
@@ -585,7 +590,14 @@ fn queue_profile_sync(state: &AppState, account_id: &str, phone_id: &str, platfo
     let s = &state.engine.store;
     loop_core::profile::mark_pending(s, account_id)?;
     let profile_skill = loop_core::skill::Skill::load(&profile_path)?;
-    loop_core::orchestrator::queue_once(s, &profile_skill, phone_id, Some(account_id), &json!({}), None)
+    loop_core::orchestrator::queue_once(
+        s,
+        &profile_skill,
+        phone_id,
+        Some(account_id),
+        &json!({}),
+        None,
+    )
 }
 
 #[tauri::command]
@@ -595,10 +607,16 @@ pub fn loop_refresh_account_profile(state: State<'_, AppState>, account_id: Stri
 
 /// Queue the platform-specific, read-only profile collector again.
 pub fn refresh_account_profile_impl(state: &AppState, account_id: String) -> R<String> {
-    let account = loop_core::view::accounts(&state.engine.store).map_err(e)?.into_iter()
-        .find(|a| a.id == account_id).ok_or_else(|| "找不到这个账号".to_string())?;
-    let id = queue_profile_sync(state, &account.id, &account.phone_id, &account.platform).map_err(e)?;
-    if id.is_empty() { return Err(format!("暂不支持{}的账号资料抓取", account.platform)); }
+    let account = loop_core::view::accounts(&state.engine.store)
+        .map_err(e)?
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| "找不到这个账号".to_string())?;
+    let id =
+        queue_profile_sync(state, &account.id, &account.phone_id, &account.platform).map_err(e)?;
+    if id.is_empty() {
+        return Err(format!("暂不支持{}的账号资料抓取", account.platform));
+    }
     Ok(id)
 }
 
@@ -612,7 +630,13 @@ pub async fn loop_new_post(
     new_post_impl(&state, account_id, brief, files).await
 }
 
-pub(crate) async fn write_caption(state: &AppState, account_id: &str, brief: &str, files: &[String], kind: &str) -> R<Value> {
+pub(crate) async fn write_caption(
+    state: &AppState,
+    account_id: &str,
+    brief: &str,
+    files: &[String],
+    kind: &str,
+) -> R<Value> {
     let engine = state.engine.clone();
     let s = &engine.store;
     let ctx = loop_core::memory::reply_context(s, account_id, brief).map_err(e)?;
@@ -882,10 +906,16 @@ pub fn assign_impl(
     // 空参数在更新日程时表示保留旧参数，须查看合并后的真实能力，不能把搜索任务当成纯浏览。
     if skill_id == "xhs.warmup" || skill_id == loop_core::sma::BROWSE_JOB {
         let effective = if params.is_null() {
-            view::jobs(&state.engine.store,&account_id).map_err(e)?.into_iter()
-                .find(|j|j.skill_id==skill_id).map(|j|j.params).unwrap_or_else(||json!({}))
-        } else {params.clone()};
-        if let Some(seconds)=loop_core::sma::queued(&skill_id,&effective) {
+            view::jobs(&state.engine.store, &account_id)
+                .map_err(e)?
+                .into_iter()
+                .find(|j| j.skill_id == skill_id)
+                .map(|j| j.params)
+                .unwrap_or_else(|| json!({}))
+        } else {
+            params.clone()
+        };
+        if let Some(seconds) = loop_core::sma::queued(&skill_id, &effective) {
             seconds.map_err(e)?;
             if crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] != true {
                 return Err("此任务需要 SMA 纯浏览。Loop 会自动准备 SMA 环境，请稍后重试。".into());
@@ -1011,7 +1041,12 @@ pub fn project_create_impl(state: &AppState, name: String, description: String) 
     loop_core::chat::create_project(&state.engine.store, &name, &description).map_err(e)
 }
 
-pub fn project_update_impl(state: &AppState, id: String, name: String, description: String) -> R<()> {
+pub fn project_update_impl(
+    state: &AppState,
+    id: String,
+    name: String,
+    description: String,
+) -> R<()> {
     loop_core::chat::update_project(&state.engine.store, &id, &name, &description).map_err(e)
 }
 
@@ -1019,8 +1054,13 @@ pub fn project_delete_impl(state: &AppState, id: String) -> R<()> {
     loop_core::chat::delete_project(&state.engine.store, &id).map_err(e)
 }
 
-pub fn thread_project_impl(state: &AppState, thread_id: String, project_id: Option<String>) -> R<()> {
-    loop_core::chat::set_thread_project(&state.engine.store, &thread_id, project_id.as_deref()).map_err(e)
+pub fn thread_project_impl(
+    state: &AppState,
+    thread_id: String,
+    project_id: Option<String>,
+) -> R<()> {
+    loop_core::chat::set_thread_project(&state.engine.store, &thread_id, project_id.as_deref())
+        .map_err(e)
 }
 
 #[tauri::command]
@@ -1029,12 +1069,21 @@ pub fn loop_projects(state: State<'_, AppState>) -> R<Vec<loop_core::chat::Proje
 }
 
 #[tauri::command]
-pub fn loop_project_create(state: State<'_, AppState>, name: String, description: String) -> R<String> {
+pub fn loop_project_create(
+    state: State<'_, AppState>,
+    name: String,
+    description: String,
+) -> R<String> {
     loop_core::chat::create_project(&state.engine.store, &name, &description).map_err(e)
 }
 
 #[tauri::command]
-pub fn loop_project_update(state: State<'_, AppState>, id: String, name: String, description: String) -> R<()> {
+pub fn loop_project_update(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    description: String,
+) -> R<()> {
     loop_core::chat::update_project(&state.engine.store, &id, &name, &description).map_err(e)
 }
 
@@ -1044,13 +1093,23 @@ pub fn loop_project_delete(state: State<'_, AppState>, id: String) -> R<()> {
 }
 
 #[tauri::command]
-pub fn loop_thread_project(state: State<'_, AppState>, thread_id: String, project_id: Option<String>) -> R<()> {
-    loop_core::chat::set_thread_project(&state.engine.store, &thread_id, project_id.as_deref()).map_err(e)
+pub fn loop_thread_project(
+    state: State<'_, AppState>,
+    thread_id: String,
+    project_id: Option<String>,
+) -> R<()> {
+    loop_core::chat::set_thread_project(&state.engine.store, &thread_id, project_id.as_deref())
+        .map_err(e)
 }
 
 #[tauri::command]
-pub fn loop_resolve_goal(state:State<'_,AppState>,message_id:String,index:usize,accept:bool)->R<()>{
-    loop_core::chat::resolve_goal(&state.engine.store,&message_id,index,accept).map_err(e)
+pub fn loop_resolve_goal(
+    state: State<'_, AppState>,
+    message_id: String,
+    index: usize,
+    accept: bool,
+) -> R<()> {
+    loop_core::chat::resolve_goal(&state.engine.store, &message_id, index, accept).map_err(e)
 }
 
 #[tauri::command]
@@ -1087,23 +1146,39 @@ pub fn delete_thread_impl(state: &AppState, thread_id: String) -> R<()> {
 }
 
 #[tauri::command]
-pub fn loop_evolution(state: State<'_, AppState>, account_id:String) -> R<Value> {
+pub fn loop_evolution(state: State<'_, AppState>, account_id: String) -> R<Value> {
     loop_core::evolution::history(&state.engine.store, &account_id).map_err(e)
 }
 
 #[tauri::command]
-pub fn loop_experiment(state: State<'_, AppState>, account_id:String, entry:Value) -> R<String> {
+pub fn loop_experiment(state: State<'_, AppState>, account_id: String, entry: Value) -> R<String> {
     loop_core::evolution::record(&state.engine.store, &account_id, entry).map_err(e)
 }
 
 #[tauri::command]
 pub fn loop_guided_plan(
-    state: State<'_, AppState>, account_id: String, skill_id: String, schedule: String, detail:String, project_id: Option<String>
+    state: State<'_, AppState>,
+    account_id: String,
+    skill_id: String,
+    schedule: String,
+    detail: String,
+    project_id: Option<String>,
 ) -> R<String> {
-    if !skills_impl(&state, String::new())?.iter().any(|s| s.id == skill_id) {
+    if !skills_impl(&state, String::new())?
+        .iter()
+        .any(|s| s.id == skill_id)
+    {
         return Err("当前流程不可用，请重新选择".into());
     }
-    loop_core::chat::guided_plan(&state.engine.store, &account_id, &skill_id, &schedule, &detail, project_id.as_deref()).map_err(e)
+    loop_core::chat::guided_plan(
+        &state.engine.store,
+        &account_id,
+        &skill_id,
+        &schedule,
+        &detail,
+        project_id.as_deref(),
+    )
+    .map_err(e)
 }
 
 #[tauri::command]
@@ -1367,8 +1442,13 @@ pub async fn chat_impl(
         text.clone()
     };
     let tid = if fresh {
-        loop_core::chat::new_thread_in_project(s, &title_src.chars().take(12).collect::<String>(), &[], project_id.as_deref())
-            .map_err(e)?
+        loop_core::chat::new_thread_in_project(
+            s,
+            &title_src.chars().take(12).collect::<String>(),
+            &[],
+            project_id.as_deref(),
+        )
+        .map_err(e)?
     } else {
         thread_id
     };
@@ -1528,29 +1608,54 @@ pub(crate) fn chat_request(
     // 用存库的原话预选，既不依赖模型是否先调用 prepare_task，也不使用附件/通知文本。
     let mut local_sma = None;
     let mut sma = None;
-    if wake.is_none() && let Some((script, text)) = crate::sma::routes::original(s, tid)? {
-        let script = if script.is_publish() && !attachments.is_empty() && !text.contains("纯文字") && !text.contains("只发文字") {
+    if wake.is_none()
+        && let Some((script, text)) = crate::sma::routes::original(s, tid)?
+    {
+        let script = if script.is_publish()
+            && !attachments.is_empty()
+            && !text.contains("纯文字")
+            && !text.contains("只发文字")
+        {
             let files = engine.thread_files.lock().unwrap();
-            files.get(tid).and_then(|list| crate::phone_tools::pick_media(list, &[]).ok())
-                .and_then(|paths| loop_core::sma::Script::publisher(script.app(), loop_core::sma::media_kind(&paths)))
+            files
+                .get(tid)
+                .and_then(|list| crate::phone_tools::pick_media(list, &[]).ok())
+                .and_then(|paths| {
+                    loop_core::sma::Script::publisher(
+                        script.app(),
+                        loop_core::sma::media_kind(&paths),
+                    )
+                })
                 .unwrap_or(script)
-        } else { script };
+        } else {
+            script
+        };
         let mut hint = crate::sma::routes::hint(script);
         if script.is_browse() {
             hint["runSeconds"] = json!(loop_core::sma::duration(&text));
             hint["repeating"] = json!(crate::sma::routes::repeating(&text));
-            if attachments.is_empty() && picked.is_empty() && text == history.last().and_then(|m|m["text"].as_str()).unwrap_or_default() {
-                local_sma = crate::sma::routes::direct_browse(s,&text,mentioned)?;
+            if attachments.is_empty()
+                && picked.is_empty()
+                && text
+                    == history
+                        .last()
+                        .and_then(|m| m["text"].as_str())
+                        .unwrap_or_default()
+            {
+                local_sma = crate::sma::routes::direct_browse(s, &text, mentioned)?;
             }
         }
-        sma=Some(hint);
+        sma = Some(hint);
     }
     let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
-    if let Some(args) = local_sma.as_mut() { args["_thread"] = json!(tid); }
+    if let Some(args) = local_sma.as_mut() {
+        args["_thread"] = json!(tid);
+    }
     let project_id = project_id
         .map(str::to_owned)
         .or_else(|| loop_core::chat::thread_project(s, tid).ok().flatten());
-    let project = loop_core::chat::project_context(s, project_id.as_deref(), tid).unwrap_or(Value::Null);
+    let project =
+        loop_core::chat::project_context(s, project_id.as_deref(), tid).unwrap_or(Value::Null);
     Ok(json!({
         "messages": history, "sma": sma, "smaDirect":local_sma, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
@@ -1616,15 +1721,28 @@ pub(crate) async fn run_turn(
     let mut failed = false;
     let route = req["sma"].clone();
     let chat = if route["ready"] == false {
-        Ok(json!({"text":format!("这件事由「{}」执行。Loop 会自动准备 SMA 环境，请稍后重试。",route["title"].as_str().unwrap_or("SMA")),
-            "action":{"kind":"open","page":"sma","label":"查看环境"},"steps":["匹配 SMA 流程"]}))
-    } else if route["intent"] == "browse" && route["runSeconds"].as_u64().is_some_and(|n|!(10..=1800).contains(&n)) {
+        Ok(
+            json!({"text":format!("这件事由「{}」执行。Loop 会自动准备 SMA 环境，请稍后重试。",route["title"].as_str().unwrap_or("SMA")),
+            "action":{"kind":"open","page":"sma","label":"查看环境"},"steps":["匹配 SMA 流程"]}),
+        )
+    } else if route["intent"] == "browse"
+        && route["runSeconds"]
+            .as_u64()
+            .is_some_and(|n| !(10..=1800).contains(&n))
+    {
         Ok(json!({"text":"小红书纯浏览每次支持 10 到 1800 秒，请指定范围内的时长。"}))
-    } else if route["intent"] == "browse" && route["runSeconds"].is_null() && route["repeating"] == false {
-        Ok(json!({"text":"小红书纯浏览不搜索、不点赞、不收藏、不关注。这次浏览多久？请回复 10 到 1800 秒，例如「60 秒」。"}))
-    } else if req["smaDirect"].is_object() && req["hooks"].as_array().is_none_or(|h|h.is_empty()) {
+    } else if route["intent"] == "browse"
+        && route["runSeconds"].is_null()
+        && route["repeating"] == false
+    {
+        Ok(
+            json!({"text":"小红书纯浏览不搜索、不点赞、不收藏、不关注。这次浏览多久？请回复 10 到 1800 秒，例如「60 秒」。"}),
+        )
+    } else if req["smaDirect"].is_object() && req["hooks"].as_array().is_none_or(|h| h.is_empty()) {
         let answer = match crate::sma::propose(&engine.phone_host(), &req["smaDirect"]) {
-            Ok(v) if v["ok"]==true => "已匹配小红书限时浏览，请核对账号和时长后确认执行。".to_owned(),
+            Ok(v) if v["ok"] == true => {
+                "已匹配小红书限时浏览，请核对账号和时长后确认执行。".to_owned()
+            }
             Ok(v) => v["error"].as_str().unwrap_or("SMA 暂不可用").to_owned(),
             Err(e) => e.to_string(),
         };
@@ -1947,10 +2065,7 @@ pub async fn loop_phone_files(
 /// A small data URL for the in-Loop phone album. Only files under /sdcard are accepted and the
 /// preview is capped so opening the album does not pull full-size videos or huge originals.
 #[tauri::command]
-pub async fn loop_phone_file_preview(
-    serial: String,
-    path: String,
-) -> R<String> {
+pub async fn loop_phone_file_preview(serial: String, path: String) -> R<String> {
     loop_device::device::check_phone_path(&path).map_err(e)?;
     let bytes = loop_device::adb::run_bytes(&["-s", &serial, "exec-out", "cat", &path])
         .await
@@ -1969,7 +2084,10 @@ pub async fn loop_phone_file_preview(
         "bmp" => "image/bmp",
         _ => return Err("这个文件没有图片预览".into()),
     };
-    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    Ok(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 /// Phone → computer files: into ~/Downloads/Loop; returns the local paths.

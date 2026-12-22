@@ -293,7 +293,10 @@ pub(super) fn learn(c: &Connection, w: &mut Work, m: Outcome) -> Result<()> {
         .last()
         .map(|last| format!("，较上次 {:+}", sum - last.sum()))
         .unwrap_or_default();
-    w.lesson = format!("赞评藏合计 {sum}{trend}，{comparison}。赞 {}、藏 {}、评论 {}。",m.likes,m.saves,m.comments);
+    w.lesson = format!(
+        "赞评藏合计 {sum}{trend}，{comparison}。赞 {}、藏 {}、评论 {}。",
+        m.likes, m.saves, m.comments
+    );
     w.metrics.push(m);
     w.error.clear();
     if w.metrics.len() > 90 {

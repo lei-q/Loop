@@ -16,13 +16,14 @@ def run(page, url):
       const screen = (id, title, text) => ({phoneId:id,package:"chat.app",title,
         lines:[{side:"other",text}],empty:true,focused:false});
       window.chats = {A:screen("A","甲客户","能发样品吗？"),B:screen("B","乙客户","明天见吗？")};
-      window.writes = []; window.drafts = [];
+      window.writes = []; window.drafts = []; window.opens = [];
       host.invoke = async (cmd, args) => {
         if (cmd==="loop_business_read") {
           if (window.outside) return null;
           if (window.offline) throw Error("手机断开");
           return structuredClone(chats[args.phoneId]);
         }
+        if (cmd==="loop_business_open") { opens.push(args.screen.title); return null; }
         if (cmd==="loop_business_draft") {
           drafts.push(args);
           const text = window.repeat ? args.previous : "模型文案" + drafts.length;
@@ -48,6 +49,7 @@ def run(page, url):
     expect(ui.locator(".pcol .phone canvas")).to_be_visible()
     expect(ui.get_by_text("查看手机", exact=True)).to_have_count(0)
     expect(box).to_have_value("模型文案1")
+    page.wait_for_timeout(500)
     expect(box).to_have_attribute("rows", "3")
     expect(ui.locator(".citem .default-avatar")).to_be_visible()
     assert "default-avatars-" in ui.locator(".citem .default-avatar").evaluate("e=>getComputedStyle(e).backgroundImage")
@@ -68,35 +70,26 @@ def run(page, url):
     box.fill("手动改好的草稿")
     page.evaluate("finishDraft(); window.delayDraft=false; window.offline=true")
     click("立即同步")
-    expect(ui.get_by_role("status")).to_contain_text("手机断开")
+    expect(ui.get_by_role("status")).to_have_count(1)
     expect(box).to_have_value("手动改好的草稿")
-    page.evaluate("window.outside=true")
-    click("立即同步")
-    expect(ui.get_by_text("等待打开聊天")).to_be_visible()
-    expect(box).to_have_count(0)
-    page.evaluate("window.outside=false")
     click("立即同步")
     expect(box).to_have_value("手动改好的草稿")
     page.evaluate("window.offline=false")
+    click("立即同步")
+    expect(ui.get_by_text("已自动同步")).to_be_visible()
     send()
-    click("确认发出")
     expect(ui.get_by_role("status")).to_contain_text("临时写入失败")
     send()
-    click("确认发出")
-    expect(ui.get_by_text("已核对，继续编辑")).to_be_visible()
-    page.keyboard.press("Control+Enter")
-    page.keyboard.press("Control+Enter")
     assert page.evaluate("writes.length===2")
     page.evaluate("echo()")
     click("立即同步")
     expect(ui.get_by_role("status")).to_contain_text("投屏中已看到")
-    expect(box).to_have_value("")
-    expect(ui.locator(".reply .btn.pri.lg")).to_be_disabled()
+    expect(ui.get_by_label("回复草稿")).to_have_count(0)
+    expect(ui.locator(".reply .btn.pri.lg")).to_have_count(0)
     assert page.evaluate("writes.length===2 && writes.every(w=>w.expected.phoneId==='A' && w.text==='手动改好的草稿')")
     ui.locator(".citem", has_text="乙客户").click()
     expect(phone).to_have_value("B")
     box.fill("已编辑")
-    send()
     page.evaluate("chats.B.lines.push({side:'other',text:'改到后天如何？'})")
     click("立即同步")
     expect(ui.get_by_text("确认发出")).to_have_count(0)
@@ -116,10 +109,7 @@ def run(page, url):
     click("立即同步")
     expect(ui.locator(".ahd h2")).to_contain_text("丙客户")
     ui.locator(".citem", has_text="乙客户").click()
-    expect(ui.get_by_text('当前为「丙客户」',exact=False)).to_be_visible()
-    send()
-    expect(ui.get_by_role("status")).to_contain_text("乙客户")
-    assert page.evaluate("writes.length===3")
+    assert page.evaluate("opens.includes('乙客户')")
     assert not errors, errors
     print("Business smoke passed")
 

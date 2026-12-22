@@ -14,8 +14,17 @@ type DraftState={pick?:number;edits?:Record<number,string>;generated?:boolean;pl
 type Bridge=NonNullable<SpaceProps["conversation"]>;
 type Props=SpaceProps & {bridge:Bridge};
 const storage="loop.business.captures.v1";
+function validCapture(screen:ConversationScreen){
+ const title=screen.title.trim();
+ return title.length>1&&!/^(?:我的|对方)?资料卡$/.test(title)&&!/^\d{1,3}(?::\d{2})?$/.test(title);
+}
 function load():History{
- try{return JSON.parse(localStorage.getItem(storage)??"{}")??{}}catch{return {}}
+ try{
+   const raw=JSON.parse(localStorage.getItem(storage)??"{}")??{};
+   return Object.fromEntries(Object.entries(raw).map(([id,rows])=>[
+     id,(rows as History[string]).filter(row=>validCapture(row.screen))
+   ]).filter(([,rows])=>rows.length)) as History;
+ }catch{return {}}
 }
 
 function followup(m:Customer):Contact{
@@ -54,7 +63,10 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
    return {book,rows};
  },[preview,history,devices,extra,bridge]);
  const [panel,setPanel]=useState<Panel>(tab==="today"||tab==="map"?tab:"chat");
- const [cur,select]=useState(Object.keys(book)[0]??"");
+ // A live space must start from the phone's current screen. Reusing the first
+ // stored conversation here can open an unrelated historical chat before the
+ // first read has completed.
+ const [cur,select]=useState(preview?(Object.keys(book)[0]??""):"");
  const [phoneId,phone]=useState(book[cur]?.screen?.phoneId??devices[0]?.id??"");
  const device=devices.find(p=>p.id===phoneId)??devices[0];
  const [mapSel,setMap]=useState(preview?"zhao":cur);
@@ -67,10 +79,12 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
  const [input,type]=useState("");
  const [notice,note]=useState("");
  const [syncError,setSyncError]=useState("");
- const [outside,setOutside]=useState(false);
  const [modelBusy,generating]=useState("");
  const modelSeq=useRef(0);
  const readSeq=useRef(0);
+ const readReady=useRef(new Set<string>());
+ const opening=useRef("");
+ const openFailed=useRef(new Set<string>());
  const pinned=useRef("");
  const timer=useRef(0);
  const historyRef=useRef(history);
@@ -93,6 +107,7 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
  const sender=tie?.n??device?.name;
  const level=d?.lv===3||payment.test(text)?3:d?.lv===2||commitment.test(text)?2:1;
  const [active,setActive]=useState("");
+ const liveReady=preview||!c?.screen||active===cur&&!syncError;
  const frozen=!!busy;
  useEffect(()=>{badge?.(waiting.length)},[waiting.length]);
  useEffect(()=>()=>{clearTimeout(timer.current);readSeq.current++;modelSeq.current++},[]);
@@ -103,13 +118,31 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
  function reset(){
    ask(null);alternatives(false);take(false);type("");mark([]);draw(null);note("");
  }
+ function startOpen(id:string,screen:ConversationScreen){
+   if(preview||opening.current===id||openFailed.current.has(id))return;
+   opening.current=id;
+   note("正在打开"+bridge.appName(screen.package)+"并进入「"+screen.title+"」…");
+   void bridge.open(screen).then(()=>{
+     if(opening.current===id){
+       opening.current="";
+       note("");
+       void sync(screen.phoneId,true);
+     }
+   }).catch(e=>{
+     if(opening.current===id)opening.current="";
+     openFailed.current.add(id);
+     note("无法进入「"+screen.title+"」："+String(e));
+   });
+ }
  function open(id:string){
    if(frozen)return;
+   openFailed.current.delete(id);
    reset();select(id);setPanel("chat");type(drafts[id]?.placed??"");
    if(book[id]?.screen){
-     if(id===cur&&panel==="chat"){pinned.current=id;void sync(book[id].screen!.phoneId);return}
+     if(id===cur&&panel==="chat"&&active===id){pinned.current=id;void sync(book[id].screen!.phoneId);return}
      pinned.current=id;curRef.current=id;readSeq.current++;
-     setSyncError("");setOutside(false);setActive("");phone(book[id].screen!.phoneId);
+     setSyncError("");phone(book[id].screen!.phoneId);
+     startOpen(id,book[id].screen!);
    }
  }
  function switchPanel(p:Panel){
@@ -176,7 +209,8 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
      const next={...before,[id]:[...records.slice(0,-1),{...prev,screen}]};
      historyRef.current=next;save(next);
    }
-   setSyncError("");setOutside(false);setActive(id);
+   setSyncError("");setActive(id);
+   if(id===curRef.current)note("");
    if(id!==curRef.current)ask(null);
    if(choose||pinned.current===id)pinned.current="";
    if(!pinned.current&&curRef.current!==id){
@@ -202,14 +236,21 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
    try{
      const screen=await bridge.read(id);
      if(seq!==readSeq.current)return;
+     readReady.current.add(id);
      if(!screen){
-       setActive("");setOutside(true);setSyncError("");ask(null);return;
+       setActive("");setSyncError("");ask(null);
+       if(c?.screen&&curRef.current===cur&&!opening.current){
+         window.setTimeout(()=>{
+           if(curRef.current===cur&&!opening.current&&!openFailed.current.has(cur))startOpen(cur,c.screen!);
+         },1200);
+       }
+       return;
      }
      if(screen.phoneId!==id)return;
      applyScreen(screen,choose);
    }catch(e){
      if(seq!==readSeq.current)return;
-     setSyncError(String(e));setOutside(false);setActive("");
+     setSyncError(String(e));setActive("");
    }
  }
  async function read(){
@@ -229,10 +270,15 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
    const id=window.setInterval(poll,4000);
    return()=>{readSeq.current++;window.clearInterval(id)};
  },[preview,device?.id,panel,cur,ds.pending]);
+ useEffect(()=>{
+   if(preview||panel!=="chat"||!device?.id||!readReady.current.has(device.id)||!c?.screen||active===cur||opening.current===cur||openFailed.current.has(cur))return;
+   startOpen(cur,c.screen);
+ },[preview,panel,cur,active,device?.id]);
  function finish(x:string,custom=false){
    const edited=x!==d?.x;
    const t="09:"+String(43+Object.keys(sent).length);
-   update(s=>({...s,sent:{...s.sent,[cur]:{x,t,edited,prom:!custom&&(!edited||commitment.test(x))?d?.prom:undefined}}}));
+   const liveDraft=c?.screen?{pending:x,edits:{[i]:x}}:{};
+   update(s=>({...s,sent:{...s.sent,[cur]:{x,t,edited,prom:!custom&&(!edited||commitment.test(x))?d?.prom:undefined}},drafts:{...s.drafts,[cur]:{...s.drafts[cur],...liveDraft}}}));
    take(false);type("");ask(null);setBusy(null);toast("已从"+sender+" 发给"+c.name);
  }
  function cancel(){
@@ -252,11 +298,11 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
      try{
        const result=await bridge.write(c.screen,x,!place&&level!==3);
        if(result==="tapped"){
-         changeDraft({pending:x,edits:{[i]:x}});
+         finish(x);
        }else note("已放进手机输入框，请在投屏中核对并亲自发送。");
      }catch(e){
-       note(String(e));
-       void sync(device.id);
+       const error=String(e);
+       void sync(device.id).finally(()=>note(error));
      }
      finally{
        busyRef.current=null;setBusy(null);
@@ -272,15 +318,15 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
  }
  function send(){
    if(!d||!text.trim()||frozen||manual||sent[cur]||ds.placed||ds.pending)return;
-   if(c.screen&&(outside||(active&&active!==cur))){
-     ask(null);note("请在投屏里打开「"+c.name+"」，Loop 会自动同步。");return
+   if(c.screen&&(active!==cur||syncError)){
+     ask(null);note(active!==cur?"手机还没有进入这个会话，正在自动切换，请稍候。":syncError);
+     return
    }
    invalidateModel();note("");
    if(c.screen&&/[\r\n]/.test(text.trim())){
      note("手机发送仅支持单行，请删除换行后再发送。");return
    }
    if(level===3){ask("manual");return}
-   if(level===2&&prompt!=="confirm"){ask("confirm");return}
    void begin();
  }
  useEffect(()=>{
@@ -303,9 +349,9 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
  }
  function reply(){
    const s=sent[cur];
+   if(s)return <><div className="lb2">已回复</div><div className="done">✓ {s.t} 从{sender} 发出<div>{s.edited?"你改过的地方我记住了，下次会更像你。":""}{s.prom&&"「"+s.prom+"」我记下了，到时提醒你。"}一直没回的话，我会备好跟进。</div></div></>;
    if(ds.pending)return <div className="note">已点击发送，正在核对投屏。暂未看到这条回复，请勿重复发送。
     <div className="acts"><button className="btn sm" disabled={frozen} onClick={()=>{changeDraft({pending:undefined});note("请核对投屏，确认消息没有发出后再重试。")}}>已核对，继续编辑</button></div></div>;
-   if(s)return <><div className="lb2">已回复</div><div className="done">✓ {s.t} 从{sender} 发出<div>{s.edited?"你改过的地方我记住了，下次会更像你。":""}{s.prom&&"「"+s.prom+"」我记下了，到时提醒你。"}一直没回的话，我会备好跟进。</div></div></>;
    if(manual)return <div className="note">已接管手机，请在手机输入框编辑并按发送。<div className="acts"><button className="btn sm" onClick={()=>take(false)}>交还给 Loop</button></div></div>;
    if(c.noDraft&&!ds.generated&&tail?.side!=="me")return <><div className="lb2">对方有情绪，这条我只给要点，措辞你来定</div>
     <ol className="pts">{c.noDraft.pts.map(p=><li key={p}>{p}</li>)}</ol>
@@ -316,10 +362,10 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
     <textarea aria-label="回复草稿" rows={3} placeholder={answered?"可以继续补充…":"输入回复…"} value={text} readOnly={frozen||!!ds.placed} onChange={e=>{invalidateModel();ask(null);changeDraft({edits:{...ds.edits,[i]:e.target.value}})}}/>
     {!answered&&<div className="why2">{c.screen&&ds.fallback&&!modelBusy&&!ds.edits?"模型未返回新内容，当前为本地草稿。":c.screen&&ds.model&&!ds.fallback?"根据当前会话生成，请核对内容。":d.why}</div>}
     {busy==="typing"||busy==="write"?<div className="acts"><span className="pd"/>正在手机上输入…{preview&&<button className="btn gh sm" onClick={cancel}>取消</button>}</div>:
-    prompt==="confirm"?<div className="note">{text!==d.x?"内容已修改，请核实收件人、金额和承诺。":d.cf}{c.screen&&<div>{device?.name} · {c.org} · {c.name}</div>}<div className="acts"><button className="btn pri sm" onClick={send}>确认发出</button><button className="btn gh sm" onClick={()=>ask(null)}>再改改</button></div></div>:
+    prompt==="confirm"?<div className="note">{text!==d.x?"内容已修改，请核实收件人、金额和承诺。":d.cf}{c.screen&&<><div>{device?.name} · {c.org} · {c.name}</div><div>发送前请核对应用、联系人和正文。</div></>}<div className="acts"><button className="btn pri sm" onClick={send}>确认发出</button><button className="btn gh sm" onClick={()=>ask(null)}>再改改</button></div></div>:
     ds.placed?<div className="note rd">已放进手机输入框，你在手机上按发送就行。<div className="acts"><button className="btn or sm" onClick={()=>take(true)}>接管手机</button></div></div>:
     prompt==="manual"?<div className="note rd">{d.lk??"涉及款项，请在手机上自己按发送。"}<div className="acts"><button className="btn sm" onClick={()=>begin(true)}>放进手机输入框</button><button className="btn gh sm" onClick={()=>ask(null)}>算了</button></div></div>:
-    <div className="acts"><button className="btn pri lg" disabled={!text.trim()||frozen} onClick={send}>发送 <span className="kbd">Ctrl ↵</span></button>
+    <div className="acts"><button className="btn pri lg" disabled={!text.trim()||frozen||!liveReady} onClick={send}>发送 <span className="kbd">Ctrl ↵</span></button>
     {(choices.length>1||c.screen)&&<button className="btn gh" disabled={frozen} onClick={rethink}>{answered?"帮我补充":alt?"收起":"换个思路"}</button>}
     {c.screen&&ds.previous&&<button className="btn gh sm" onClick={()=>{invalidateModel();changeDraft({previous:undefined,model:undefined,edits:{[i]:ds.previous!}})}}>恢复上一稿</button>}<span className="from">从{sender} 发</span></div>}
     {alt&&!frozen&&<div className="alt">{choices.map((x,j)=>j!==i&&<button key={j} className="it" onClick={()=>{changeDraft({pick:j});ask(null);alternatives(false)}}><b>{x.k}</b>{ds.edits?.[j]??x.x}</button>)}</div>}</>
@@ -351,24 +397,23 @@ function Workspace({bridge,assistant,devices=[],tab,manifest,badge,toast,insight
  <Phone key={cur} c={c} sent={sent[cur]} time={clock()} marks={marks} input={input} typing={busy==="typing"} manual={manual} edit={type} send={()=>finish(input.trim(),true)} toggle={()=>take(!manual)}/></>:<>
  <div className="ptop source"><span>当前手机</span>
  {devices.length===1?<b>{device.name}</b>:<select aria-label="选择手机" value={device.id} disabled={frozen} onChange={e=>{
-   readSeq.current++;pinned.current="";phone(e.target.value);select("");setActive("");setSyncError("");setOutside(false);reset()
+   readSeq.current++;pinned.current="";phone(e.target.value);select("");setActive("");setSyncError("");reset()
  }}>{devices.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
  <span className="lbl">{book[active]?.org}</span></div>
  {bridge.mirror(device.id)}
- <div className="syncbar"><span className={active?"pd":"pd or"}/>{outside?"等待打开聊天":syncError?"同步未完成":active?"已自动同步":"正在同步…"}<button className="btn gh sm" disabled={frozen} onClick={read}>{busy==="read"?"同步中…":"立即同步"}</button></div></>}
+ <div className="syncbar"><span className={active===cur?"pd":"pd or"}/>{syncError?"同步未完成":active===cur?"已自动同步":opening.current?"正在进入会话":"正在同步…"}<button className="btn gh sm" disabled={frozen} onClick={read}>{busy==="read"?"同步中…":"立即同步"}</button></div></>}
  </div>
  <div className="assist" key={cur}>
  {!notice&&syncError&&<div role="status" className="note">{syncError}</div>}
  {!c?<><h2>打开要回复的会话</h2><div className="play">在手机上打开任意聊天应用中的对话，Loop 会自动同步当前会话。</div><p className="sec">只读取当前屏幕可见的文字。每个会话在本机保留最近 9 个读屏日的记录，可随时清除。</p></>:<>
  <div className="ahd"><Avatar p={c} size={40} tie={preview}/><div><h2>{c.name} <span className="lbl">{c.org}</span></h2><div className="sub">{c.summary??summaries[cur]}</div></div>
  <button className="btn gh sm more" onClick={()=>draw({profile:cur})}>看档案 →</button></div>
- {outside?<div className="note">这是历史会话。请在手机上打开「{c.name}」，Loop 会自动同步，已编辑的草稿会保留。</div>:<>
- <div className="hint3"><div className="ln"><span className="k">{c.screen?(active===cur?"当前上下文":"历史会话"):"在想"}</span><span><Evidence value={[c.intent.t,c.intent.ev]} show={show}/></span></div>
+ <div className="hint3"><div className="ln"><span className="k">{c.screen?(active===cur?"当前上下文":opening.current?"正在进入":"等待同步"):"在想"}</span><span><Evidence value={[c.intent.t,c.intent.ev]} show={show}/></span></div>
  {mine&&<div className="ln"><span className="k">别踩</span><span><Evidence value={[mine[0]+"："+mine[1],mine[2]]} show={show}/></span></div>}
  <div className="ln"><span className="k">记得</span><span><Evidence value={c.reminder??reminders[cur]} show={show}/></span></div></div>
- {c.screen&&active&&active!==cur&&<div className="note">已切到{device.name}，请在投屏中打开「{c.name}」。当前为「{book[active]?.name}」。</div>}
+ {c.screen&&active&&active!==cur&&<div className="note">正在把手机切到「{c.name}」，当前手机仍显示「{book[active]?.name}」。</div>}
  {notice&&<div role="status" className="note">{notice}</div>}
- <div className="reply">{reply()}</div></>}</>}
+ <div className="reply">{reply()}</div></>}
  </div></div>}
  <aside className={"biz-drawer"+(drawer?" on":"")+(drawer?.review?" wide":"")} aria-hidden={!drawer} inert={!drawer}>
  <div className="dhd">{profile?profile.name+" 的档案":preview?"每周复盘 · 11 月 23 日 – 29 日":"每周复盘"}<button className="btn gh sm x" onClick={()=>draw(null)}>关闭 <span className="kbd">Esc</span></button></div>

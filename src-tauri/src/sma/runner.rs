@@ -157,10 +157,16 @@ async fn serve_model_request(
         .context("模型网关 JSON 无效")?;
     if body["model"] == "loop-sma-text" {
         let messages = body["messages"].as_array().context("缺少文本消息")?;
-        ensure!(messages.iter().all(|m| m["content"].is_string()), "仅接受文本");
+        ensure!(
+            messages.iter().all(|m| m["content"].is_string()),
+            "仅接受文本"
+        );
         let mut prompt = serde_json::to_string(messages)?;
         let function = body["tools"].get(0).map(|tool| &tool["function"]);
-        if let Some(schema) = function.map(|f| &f["parameters"]).or_else(|| body.pointer("/response_format/json_schema/schema")) {
+        if let Some(schema) = function
+            .map(|f| &f["parameters"])
+            .or_else(|| body.pointer("/response_format/json_schema/schema"))
+        {
             prompt.push_str(&format!("\n只输出符合以下 schema 的 JSON：{schema}"));
         }
         ensure!(prompt.len() <= 128 * 1024, "SMA 文本请求过长");
@@ -172,8 +178,12 @@ async fn serve_model_request(
         } else {
             json!({"index":0,"finish_reason":"stop","message":{"role":"assistant","content":answer}})
         };
-        return send_completion(stream, json!({"id":"sma-text","object":"chat.completion","model":"loop-sma-text",
-            "created":loop_core::runlog::now_ms()/1000,"choices":[choice]})).await;
+        return send_completion(
+            stream,
+            json!({"id":"sma-text","object":"chat.completion","model":"loop-sma-text",
+            "created":loop_core::runlog::now_ms()/1000,"choices":[choice]}),
+        )
+        .await;
     }
     let mut text = String::new();
     let mut screenshot = None;
@@ -527,8 +537,13 @@ async fn python(
             }
         }
     };
-    let overhead = if job.script.is_browse() {240} else {900};
-    let duration = job.params.run_seconds.map(u64::from).or_else(|| job.params.business.get("duration").and_then(Value::as_u64)).unwrap_or_default();
+    let overhead = if job.script.is_browse() { 240 } else { 900 };
+    let duration = job
+        .params
+        .run_seconds
+        .map(u64::from)
+        .or_else(|| job.params.business.get("duration").and_then(Value::as_u64))
+        .unwrap_or_default();
     let limit = Duration::from_secs(overhead + duration);
     let outcome = tokio::select! {
         biased;
@@ -560,7 +575,8 @@ pub async fn execute(
         None,
         progress,
     )
-    .await.map(|out| out.summary)
+    .await
+    .map(|out| out.summary)
 }
 
 pub struct Execution {
@@ -638,8 +654,10 @@ pub async fn execute_with_agent(
     let snapshot = if job.script == Script::Metrics {
         let data: Value = serde_json::from_slice(&fs::read(work.0.join("result.json"))?)?;
         Some(super::business::snapshot(job, &data)?)
-    } else {None};
-    Ok(Execution {summary, snapshot})
+    } else {
+        None
+    };
+    Ok(Execution { summary, snapshot })
 }
 
 #[cfg(test)]
@@ -670,27 +688,46 @@ mod tests {
             let params = loop_core::sma::publication(script, "标题", "正文", 1, "LoopPost-err_1");
             let mut job: Request = serde_json::from_value(json!({
                 "script":script,"account":"a","_thread":"t","params":params,"allow":["发布"]
-            })).unwrap();
+            }))
+            .unwrap();
             job.validate().unwrap();
             let kind = match spec.media.as_str() {
-                "video" => "视频", "image" => "图文", "text" if spec.platform == "xhs" => "文字", _ => "文章"
+                "video" => "视频",
+                "image" => "图文",
+                "text" if spec.platform == "xhs" => "文字",
+                _ => "文章",
             };
             let mut row = json!({"action":"publish","result":"发布成功","content_type":kind});
             match spec.platform.as_str() {
-                "xhs"|"douyin"|"tiktok" => {row["title"]=json!("标题");row["content"]=json!("正文");}
-                "app:com.kuaishou.nebula" if spec.media == "image" => {row["title"]=json!("标题");row["content"]=json!("正文");}
-                "bilibili" => {row["title"]=json!("标题");row["description"]=json!("正文");}
-                "threads" => row=json!({"published":true,"content":"标题\n正文"}),
-                _ => row["content"]=json!("标题\n正文"),
+                "xhs" | "douyin" | "tiktok" => {
+                    row["title"] = json!("标题");
+                    row["content"] = json!("正文");
+                }
+                "app:com.kuaishou.nebula" if spec.media == "image" => {
+                    row["title"] = json!("标题");
+                    row["content"] = json!("正文");
+                }
+                "bilibili" => {
+                    row["title"] = json!("标题");
+                    row["description"] = json!("正文");
+                }
+                "threads" => row = json!({"published":true,"content":"标题\n正文"}),
+                _ => row["content"] = json!("标题\n正文"),
             }
-            let write = |rows:Value| fs::write(work.0.join("result.json"), json!({"records":rows}).to_string()).unwrap();
+            let write = |rows: Value| {
+                fs::write(
+                    work.0.join("result.json"),
+                    json!({"records":rows}).to_string(),
+                )
+                .unwrap()
+            };
             write(json!([row]));
-            assert!(result(&job,&work.0).is_ok(), "{}",script.id());
-            job.params.business.insert("body".into(),json!("被改写"));
-            assert!(result(&job,&work.0).is_err());
-            job.params.business.insert("body".into(),json!("正文"));
-            write(json!([row,row]));
-            assert!(result(&job,&work.0).is_err());
+            assert!(result(&job, &work.0).is_ok(), "{}", script.id());
+            job.params.business.insert("body".into(), json!("被改写"));
+            assert!(result(&job, &work.0).is_err());
+            job.params.business.insert("body".into(), json!("正文"));
+            write(json!([row, row]));
+            assert!(result(&job, &work.0).is_err());
             job.allow.clear();
             assert!(job.validate().is_err());
         }
@@ -1292,7 +1329,6 @@ async fn sma_real_bilibili_browse_once() -> Result<()> {
     Ok(())
 }
 
-
 /// 微博限时纯浏览真机验收：只在显式指定测试机并授权后执行。
 #[cfg(test)]
 #[tokio::test]
@@ -1302,18 +1338,32 @@ async fn sma_real_weibo_browse_once() -> Result<()> {
     let serial = std::env::var("SMA_BROWSE_SERIAL")?;
     ensure!(safe_serial(&serial) && serial != "emulator-5584");
     let account = std::env::var("SMA_BROWSE_ACCOUNT")?;
-    let job: Request = serde_json::from_value(json!({"script":"weibo/weibo_nurturing","account":account,"_thread":"acceptance","params":{"run_seconds":60}}))?;
-    let source = job.script.source(Path::new(&std::env::var_os("SMA_TEST_SCRIPT").context("script")?))?;
+    let job: Request = serde_json::from_value(
+        json!({"script":"weibo/weibo_nurturing","account":account,"_thread":"acceptance","params":{"run_seconds":60}}),
+    )?;
+    let source = job.script.source(Path::new(
+        &std::env::var_os("SMA_TEST_SCRIPT").context("script")?,
+    ))?;
     let python = PathBuf::from(std::env::var_os("SMA_TEST_ENV").context("python")?);
     let pkgs = adb::run_serial(&serial, &["shell", "pm", "list", "packages", "-e"]).await?;
-    for pkg in ["com.sina.weibo", "io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test"] {
-        ensure!(pkgs.lines().any(|l| l.trim() == format!("package:{pkg}")), "缺少 {pkg}");
+    for pkg in [
+        "com.sina.weibo",
+        "io.appium.uiautomator2.server",
+        "io.appium.uiautomator2.server.test",
+    ] {
+        ensure!(
+            pkgs.lines().any(|l| l.trim() == format!("package:{pkg}")),
+            "缺少 {pkg}"
+        );
     }
     let confirmed = std::env::var("SMA_BROWSE_CONFIRM").as_deref() == Ok("browse-once-60s");
     let inspect = |xml: &str| -> Result<()> {
         let tree = UiTree::parse(xml)?;
         let app = tree.nodes.iter().any(|n| n.package == "com.sina.weibo");
-        let profile = tree.nodes.iter().any(|n| n.package == "com.sina.weibo" && (n.desc.contains('我') || n.text == "我"));
+        let profile = tree
+            .nodes
+            .iter()
+            .any(|n| n.package == "com.sina.weibo" && (n.desc.contains('我') || n.text == "我"));
         let home = tree.nodes.iter().any(|n| {
             n.package == "com.sina.weibo"
                 && (n.text == "首页" || n.desc.starts_with("首页"))
@@ -1321,23 +1371,52 @@ async fn sma_real_weibo_browse_once() -> Result<()> {
         });
         let blocked = loop_core::policy::detect_human_only(&tree, &[]).is_some();
         eprintln!("微博={app} 我标签={profile} 首页选中={home} 需人工处理={blocked}");
-        ensure!(app && profile && home && !blocked, "未确认微博首页，不执行滑动");
+        ensure!(
+            app && profile && home && !blocked,
+            "未确认微博首页，不执行滑动"
+        );
         Ok(())
     };
     let before = reader::dump(&serial).await?;
     let precheck = inspect(&before);
-    if precheck.is_err() || !confirmed { reader::stop(&serial).await; precheck?; eprintln!("仅检查，不执行"); return Ok(()); }
+    if precheck.is_err() || !confirmed {
+        reader::stop(&serial).await;
+        precheck?;
+        eprintln!("仅检查，不执行");
+        return Ok(());
+    }
     let t = std::time::Instant::now();
-    let run = execute(crate::sma_setup::test_runtime(python), &job, &serial, &source, CancellationToken::new(), false, |label| eprintln!("{:.2}s {label}", t.elapsed().as_secs_f64())).await;
+    let run = execute(
+        crate::sma_setup::test_runtime(python),
+        &job,
+        &serial,
+        &source,
+        CancellationToken::new(),
+        false,
+        |label| eprintln!("{:.2}s {label}", t.elapsed().as_secs_f64()),
+    )
+    .await;
     eprintln!("{:.2}s 结果：{run:?}", t.elapsed().as_secs_f64());
-    if run.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) { return run.map(|_| ()); }
+    if run.as_ref().is_err_and(|e| e.is::<CleanupFailed>()) {
+        return run.map(|_| ());
+    }
     let returned = std::time::Instant::now();
     let after = reader::dump(&serial).await;
-    eprintln!("归还后读屏 {}ms，界面树变化={}", returned.elapsed().as_millis(), after.as_ref().is_ok_and(|xml| *xml != before));
+    eprintln!(
+        "归还后读屏 {}ms，界面树变化={}",
+        returned.elapsed().as_millis(),
+        after.as_ref().is_ok_and(|xml| *xml != before)
+    );
     reader::stop(&serial).await;
     run?;
     let after = UiTree::parse(&after?)?;
-    ensure!(after.nodes.iter().any(|n| n.package == "com.sina.weibo"), "归还后前台不是微博");
-    ensure!(loop_core::policy::detect_human_only(&after, &[]).is_none(), "归还后出现需人工处理页面");
+    ensure!(
+        after.nodes.iter().any(|n| n.package == "com.sina.weibo"),
+        "归还后前台不是微博"
+    );
+    ensure!(
+        loop_core::policy::detect_human_only(&after, &[]).is_none(),
+        "归还后出现需人工处理页面"
+    );
     Ok(())
 }

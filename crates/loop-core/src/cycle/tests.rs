@@ -54,7 +54,10 @@ fn opening_a_workspace_preserves_revision_and_reuses_a_live_topic() {
     crate::chat::delete(&s, &first.thread_id).unwrap();
     let next = open();
     assert_ne!(next.thread_id, first.thread_id);
-    assert_eq!(act(&s, input(&w, "assist")).unwrap().thread_id, next.thread_id);
+    assert_eq!(
+        act(&s, input(&w, "assist")).unwrap().thread_id,
+        next.thread_id
+    );
 }
 
 #[test]
@@ -247,20 +250,29 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     assert!(prepare_linked(&s, &p, &checked, Some(&format!("{}:0", w.id))).is_err());
     assert_eq!(crate::view::drafts(&s).unwrap()[0].id, draft.draft_id);
     use crate::social::queue;
-    let copy = queue::CopyRequest { post: p, fingerprint:"test".into() };
-    queue::schedule(&s,std::slice::from_ref(&copy),now_ms()+60_000,Some(&key)).unwrap();
+    let copy = queue::CopyRequest {
+        post: p,
+        fingerprint: "test".into(),
+    };
+    queue::schedule(
+        &s,
+        std::slice::from_ref(&copy),
+        now_ms() + 60_000,
+        Some(&key),
+    )
+    .unwrap();
     assert!(crate::view::drafts(&s).unwrap().is_empty());
-    assert_eq!(board(&s).unwrap()["work"][0]["state"],"queued");
-    assert!(reserve(&s,&w.id,w.revision,None).is_err());
-    queue::cancel(&s,&queue::list(&s).unwrap()[0].id).unwrap();
+    assert_eq!(board(&s).unwrap()["work"][0]["state"], "queued");
+    assert!(reserve(&s, &w.id, w.revision, None).is_err());
+    queue::cancel(&s, &queue::list(&s).unwrap()[0].id).unwrap();
     assert_eq!(crate::view::drafts(&s).unwrap()[0].id, draft.draft_id);
-    let p=copy.post;
+    let p = copy.post;
     let receipt = prepare_linked(&s, &p, &checked, Some(&key))
         .unwrap()
         .remove(0);
-    let tasks=crate::tasks::assigned(&s,None,None).unwrap().one_offs;
-    assert_eq!(tasks[0].id,receipt.task_id);
-    assert_eq!(tasks[0].account_id.as_deref(),Some("a"));
+    let tasks = crate::tasks::assigned(&s, None, None).unwrap().one_offs;
+    assert_eq!(tasks[0].id, receipt.task_id);
+    assert_eq!(tasks[0].account_id.as_deref(), Some("a"));
     assert!(prepare_linked(&s, &p, &checked, Some(&key)).is_err());
     assert!(crate::view::drafts(&s).unwrap().is_empty());
     tick(&s, now_ms()).unwrap();
@@ -431,46 +443,70 @@ fn replaced_media_or_unreviewed_draft_cannot_be_scheduled() {
 
 #[test]
 fn conversation_workspace_is_local_and_goal_confirmation_is_versioned() {
-    use crate::{chat,assistant};
-    let s=setup();
-    let thread=chat::new_thread(&s,"目标",&[]).unwrap();
-    let meta=json!({"meta":{"files":["a.png"]},"localFiles":["/local/a.png"]});
-    chat::add_message(&s,&thread,"user","附件",&meta).unwrap();
-    assert_eq!(chat::desktop_messages(&s,&thread).unwrap()[0].meta["localFiles"][0],"/local/a.png");
-    assert!(chat::messages(&s,&thread).unwrap()[0].meta["localFiles"].is_null());
-    let other=chat::new_thread(&s,"其他话题",&[]).unwrap();
-    assert!(chat::desktop_messages(&s,&other).unwrap().is_empty());
-    let propose=|goal:&str|{
-        let res=assistant::tool(&s,std::path::Path::new("."),"update_persona",&json!({"account":"a","goal":goal})).unwrap();
-        assert_eq!(res["pending"],true);
-        chat::add_message(&s,&thread,"loop","请确认",&json!({"changes":[res["change"]]})).unwrap()
+    use crate::{assistant, chat};
+    let s = setup();
+    let thread = chat::new_thread(&s, "目标", &[]).unwrap();
+    let meta = json!({"meta":{"files":["a.png"]},"localFiles":["/local/a.png"]});
+    chat::add_message(&s, &thread, "user", "附件", &meta).unwrap();
+    assert_eq!(
+        chat::desktop_messages(&s, &thread).unwrap()[0].meta["localFiles"][0],
+        "/local/a.png"
+    );
+    assert!(chat::messages(&s, &thread).unwrap()[0].meta["localFiles"].is_null());
+    let other = chat::new_thread(&s, "其他话题", &[]).unwrap();
+    assert!(chat::desktop_messages(&s, &other).unwrap().is_empty());
+    let propose = |goal: &str| {
+        let res = assistant::tool(
+            &s,
+            std::path::Path::new("."),
+            "update_persona",
+            &json!({"account":"a","goal":goal}),
+        )
+        .unwrap();
+        assert_eq!(res["pending"], true);
+        chat::add_message(
+            &s,
+            &thread,
+            "loop",
+            "请确认",
+            &json!({"changes":[res["change"]]}),
+        )
+        .unwrap()
     };
-    let first=propose("测试选题");
-    let stale=propose("提高收藏");
-    assert_eq!(assistant::goal_of(&s,"a"),"");
-    chat::resolve_goal(&s,&first,0,true).unwrap();
-    assert_eq!(assistant::goal_of(&s,"a"),"测试选题");
-    assert!(chat::resolve_goal(&s,&first,0,true).is_err());
-    assert!(chat::resolve_goal(&s,&stale,0,true).is_err());
-    chat::resolve_goal(&s,&stale,0,false).unwrap();
-    assert_eq!(assistant::goal_of(&s,"a"),"测试选题");
+    let first = propose("测试选题");
+    let stale = propose("提高收藏");
+    assert_eq!(assistant::goal_of(&s, "a"), "");
+    chat::resolve_goal(&s, &first, 0, true).unwrap();
+    assert_eq!(assistant::goal_of(&s, "a"), "测试选题");
+    assert!(chat::resolve_goal(&s, &first, 0, true).is_err());
+    assert!(chat::resolve_goal(&s, &stale, 0, true).is_err());
+    chat::resolve_goal(&s, &stale, 0, false).unwrap();
+    assert_eq!(assistant::goal_of(&s, "a"), "测试选题");
 }
 
 #[test]
 fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
-    let s=setup();
-    let mut w=Work::new(&s.conn(),"a","result:1".into(),"ops","标题".into(),"依据".into()).unwrap();
-    w.save(&s.conn(),"verify","等待确认",now_ms()).unwrap();
-    let pending=act(&s,input(&w,"moderating")).unwrap();
-    assert_eq!(pending.state,"verify");
-    assert!(pending.snooze_until>now_ms());
+    let s = setup();
+    let mut w = Work::new(
+        &s.conn(),
+        "a",
+        "result:1".into(),
+        "ops",
+        "标题".into(),
+        "依据".into(),
+    )
+    .unwrap();
+    w.save(&s.conn(), "verify", "等待确认", now_ms()).unwrap();
+    let pending = act(&s, input(&w, "moderating")).unwrap();
+    assert_eq!(pending.state, "verify");
+    assert!(pending.snooze_until > now_ms());
     assert!(crate::view::asks(&s).unwrap().is_empty());
-    tick(&s,pending.snooze_until+1).unwrap();
-    let w=get(&s,&w.id).unwrap();
-    assert_eq!(w.snooze_until,0);
+    tick(&s, pending.snooze_until + 1).unwrap();
+    let w = get(&s, &w.id).unwrap();
+    assert_eq!(w.snooze_until, 0);
     assert!(w.verification.is_empty());
-    assert_eq!(crate::view::asks(&s).unwrap().len(),1);
-    let private=act(&s,input(&w,"private")).unwrap();
-    assert_eq!(private.state,"failed");
+    assert_eq!(crate::view::asks(&s).unwrap().len(), 1);
+    let private = act(&s, input(&w, "private")).unwrap();
+    assert_eq!(private.state, "failed");
     assert!(private.error.contains("仅自己可见"));
 }

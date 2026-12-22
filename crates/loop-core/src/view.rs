@@ -156,7 +156,9 @@ pub struct MemoryView {
 /// 交代一件事 / 示范 by the name they were given (also after they were deleted: the runs they
 /// left keep their name).
 pub fn skill_title(skill_id: &str) -> String {
-    if skill_id == crate::sma::BROWSE_JOB {return "SMA · 小红书限时浏览".into();}
+    if skill_id == crate::sma::BROWSE_JOB {
+        return "SMA · 小红书限时浏览".into();
+    }
     if skill_id.starts_with("mine.") {
         return crate::teach::title_of(skill_id).unwrap_or_else(|| "我存的流程".into());
     }
@@ -277,7 +279,8 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
         let weekly = |weeks: i64| {
             let (end, _) = latest.filter(|(at, _)| (0..24 * hour).contains(&(now - at)))?;
             let target = end - weeks * 7 * 24 * hour;
-            snaps.iter()
+            snaps
+                .iter()
                 .filter(|(at, f)| f.is_some() && (at - target).abs() <= 12 * hour)
                 .min_by_key(|(at, _)| (at - target).abs())
                 .and_then(|(_, f)| *f)
@@ -316,7 +319,10 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
                 (Some((_, Some(a))), Some((_, Some(b)))) => Some(a - b),
                 _ => None,
             },
-            week_delta: latest.and_then(|(_, f)| f).zip(weekly(1)).map(|(a, b)| a - b),
+            week_delta: latest
+                .and_then(|(_, f)| f)
+                .zip(weekly(1))
+                .map(|(a, b)| a - b),
             previous_week_delta: weekly(1).zip(weekly(2)).map(|(a, b)| a - b),
             trend,
             needs_you: needs,
@@ -630,8 +636,15 @@ mod tests {
             "INSERT INTO snapshot(account_id, at, followers) VALUES ('a1', ?1, 6), ('a1', ?2, 4)",
             params![now - 7 * 86_400_000, now - 14 * 86_400_000],
         ).unwrap();
-        let measured = accounts(&s).unwrap().into_iter().find(|a| a.id == "a1").unwrap();
-        assert_eq!((measured.week_delta, measured.previous_week_delta), (Some(5), Some(2)));
+        let measured = accounts(&s)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "a1")
+            .unwrap();
+        assert_eq!(
+            (measured.week_delta, measured.previous_week_delta),
+            (Some(5), Some(2))
+        );
         assert_eq!(jobs(&s, "a1").unwrap()[0].agree_streak, 0);
         assert_eq!(*a1.trend.last().unwrap(), Some(11));
         assert_eq!(a1.reply_trust.as_deref(), Some("confirm"));

@@ -105,18 +105,61 @@ use crate::{account_cmds, ext_cmds, memory_cmds, settings_cmds, teach_cmds};
 static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
     vec![
         // 今天
-        cmd!("loop_cycle_act", Allow, |h, a {change:loop_core::cycle::Change}| cy::act(&h,a.change)),
-        cmd!("loop_cycle_plan", Confirm, |h, a {settings:cy::Settings}| cy::plan(&h,a.settings)),
-        cmd!("loop_cycle_upload", Allow, |h, a {part:loop_core::cycle::media::Chunk}| cy::upload(&h,a.part).await),
-        cmd!("loop_cycle_preview", Allow, |h, a {id:String,index:usize}| cy::preview(&h,a.id,a.index).await),
-        cmd!("loop_cycle_generate", Confirm, |h, a {id:String,revision:i64}| cy::generate(&h,a.id,a.revision).await),
+        cmd!(
+            "loop_cycle_act",
+            Allow,
+            |h,
+             a {
+                 change: loop_core::cycle::Change,
+             }| cy::act(&h, a.change)
+        ),
+        cmd!(
+            "loop_cycle_plan",
+            Confirm,
+            |h,
+             a {
+                 settings: cy::Settings,
+             }| cy::plan(&h, a.settings)
+        ),
+        cmd!(
+            "loop_cycle_upload",
+            Allow,
+            |h,
+             a {
+                 part: loop_core::cycle::media::Chunk,
+             }| cy::upload(&h, a.part).await
+        ),
+        cmd!(
+            "loop_cycle_preview",
+            Allow,
+            |h,
+             a {
+                 id: String,
+                 index: usize,
+             }| cy::preview(&h, a.id, a.index).await
+        ),
+        cmd!(
+            "loop_cycle_generate",
+            Confirm,
+            |h,
+             a {
+                 id: String,
+                 revision: i64,
+             }| cy::generate(&h, a.id, a.revision).await
+        ),
         cmd!("loop_cycle_schedule", Confirm, |h, a {id:String,revision:i64,at:Option<i64>}| cy::schedule(&h,a.id,a.revision,a.at).await),
         cmd!("loop_today", Allow, |h| c::today_impl(&h)),
         cmd!("loop_phones", Allow, |h| c::phones_impl(&h)),
         cmd!("loop_accounts", Allow, |h| c::accounts_impl(&h)),
-        cmd!("loop_set_account_topic", Allow, |h, a { account_id: String, topic: String }| {
-            c::set_account_topic_impl(&h, a.account_id, a.topic)
-        }),
+        cmd!(
+            "loop_set_account_topic",
+            Allow,
+            |h,
+             a {
+                 account_id: String,
+                 topic: String,
+             }| { c::set_account_topic_impl(&h, a.account_id, a.topic) }
+        ),
         cmd!(
             "loop_account",
             Allow,
@@ -179,9 +222,28 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         // 对话
         cmd!("loop_threads", Allow, |h| c::threads_impl(&h)),
         cmd!("loop_projects", Allow, |h| c::projects_impl(&h)),
-        cmd!("loop_project_create", Allow, |h, a { name: String, description: String }| c::project_create_impl(&h, a.name, a.description)),
-        cmd!("loop_project_update", Allow, |h, a { id: String, name: String, description: String }| c::project_update_impl(&h, a.id, a.name, a.description)),
-        cmd!("loop_project_delete", Allow, |h, a { id: String }| c::project_delete_impl(&h, a.id)),
+        cmd!(
+            "loop_project_create",
+            Allow,
+            |h,
+             a {
+                 name: String,
+                 description: String,
+             }| c::project_create_impl(&h, a.name, a.description)
+        ),
+        cmd!(
+            "loop_project_update",
+            Allow,
+            |h,
+             a {
+                 id: String,
+                 name: String,
+                 description: String,
+             }| c::project_update_impl(&h, a.id, a.name, a.description)
+        ),
+        cmd!("loop_project_delete", Allow, |h, a { id: String }| {
+            c::project_delete_impl(&h, a.id)
+        }),
         cmd!("loop_thread_project", Allow, |h, a { thread_id: String, project_id: Option<String> }| c::thread_project_impl(&h, a.thread_id, a.project_id)),
         cmd!("loop_messages", Allow, |h, a { thread_id: String }| {
             c::messages_impl(&h, a.thread_id)
@@ -579,7 +641,15 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         ),
         cmd!("loop_set_persona", Allow, |h, a { account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String> }| c::set_persona_impl(&h, a.account_id, a.name, a.voice, a.rules, a.bio, a.goal)),
         cmd!("loop_change_persona_links", Allow, |h, a { account_id: String, persona_id: String, changes: Vec<(String, String)> }| c::change_persona_links_impl(&h, a.account_id, a.persona_id, a.changes)),
-        cmd!("loop_assign_persona", Allow, |h, a { account_id: String, persona_id: String }| c::assign_persona_impl(&h, a.account_id, a.persona_id)),
+        cmd!(
+            "loop_assign_persona",
+            Allow,
+            |h,
+             a {
+                 account_id: String,
+                 persona_id: String,
+             }| c::assign_persona_impl(&h, a.account_id, a.persona_id)
+        ),
         cmd!(
             "loop_rename_phone",
             Allow,
@@ -755,7 +825,11 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| c::set_budget_impl(&h, a.budget)
         ),
         cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>, platform: Option<String>, persona_id: Option<String> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules, a.platform, a.persona_id)),
-        cmd!("loop_refresh_account_profile", Allow, |h, a { account_id: String }| c::refresh_account_profile_impl(&h, a.account_id)),
+        cmd!(
+            "loop_refresh_account_profile",
+            Allow,
+            |h, a { account_id: String }| c::refresh_account_profile_impl(&h, a.account_id)
+        ),
         cmd!(
             "loop_add_phone",
             Confirm,
@@ -1100,7 +1174,7 @@ mod tests {
 
     #[test]
     fn a_phone_cannot_name_files_on_the_computer() {
-        assert_eq!(level("loop_new_post"),Remote::Deny);
+        assert_eq!(level("loop_new_post"), Remote::Deny);
         assert!(serde_json::from_value::<loop_core::cycle::media::Chunk>(serde_json::json!({
             "id":"w","revision":1,"offset":0,"size":4,"name":"photo.jpg","data":"YWJjZA==","path":"C:/file"
         })).is_err());

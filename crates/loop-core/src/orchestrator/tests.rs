@@ -872,15 +872,32 @@ async fn a_skill_that_ran_through_before_is_not_rewritten() {
 async fn one_off_browse_keeps_duration_and_does_not_replace_schedule() {
     let e = env(("00:00", "00:00"));
     let skill = Skill::parse("id: xhs.warmup\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: { result: { ok: true } }\n").unwrap();
-    crate::spaces::assign(&e.store, "a1", "xhs.warmup", "every 3h", None, json!({"topics":["旅行"]})).unwrap();
+    crate::spaces::assign(
+        &e.store,
+        "a1",
+        "xhs.warmup",
+        "every 3h",
+        None,
+        json!({"topics":["旅行"]}),
+    )
+    .unwrap();
     let queue = |p: Value| queue_once(&e.store, &skill, "B", Some("a1"), &p, None);
     assert!(queue(json!({"run_seconds":"9"})).is_err());
     assert!(queue(json!({"run_seconds":"90","like":true})).is_err());
     let id = queue(json!({"run_seconds":"90"})).unwrap();
-    let params: String = e.store.conn().query_row(
-        "SELECT params FROM run WHERE id=?1 AND job_id IS NULL", [&id], |r| r.get(0)
-    ).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&params).unwrap(), json!({"run_seconds":90}));
+    let params: String = e
+        .store
+        .conn()
+        .query_row(
+            "SELECT params FROM run WHERE id=?1 AND job_id IS NULL",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&params).unwrap(),
+        json!({"run_seconds":90})
+    );
     let jobs = crate::view::jobs(&e.store, "a1").unwrap();
     assert_eq!(jobs[0].schedule, "every 3h");
     assert_eq!(jobs[0].params, json!({"topics":["旅行"]}));
@@ -966,13 +983,14 @@ async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
 #[tokio::test]
 async fn sma_preserves_keywords_and_likes_and_leaves_follow_to_the_skill() {
     let e = env(("00:00", "00:00"));
-    e.orch
-        .set_sma_executor(Arc::new(|run| {
-            if run.script == crate::sma::Script::Keyword {
-                assert_eq!(run.params["search_keywords"], "猫");
-            } else {assert_eq!(run.script, crate::sma::Script::Like);}
-            Box::pin(async {Ok("完成".into())})
-        }));
+    e.orch.set_sma_executor(Arc::new(|run| {
+        if run.script == crate::sma::Script::Keyword {
+            assert_eq!(run.params["search_keywords"], "猫");
+        } else {
+            assert_eq!(run.script, crate::sma::Script::Like);
+        }
+        Box::pin(async { Ok("完成".into()) })
+    }));
     let skill=Skill::parse("id: xhs.warmup\napp: com.xingin.xhs\nversion: 1\nsteps:\n  - finish: { result: { ok: true } }\n").unwrap();
     e.orch
         .skills
@@ -999,10 +1017,21 @@ async fn sma_publish_uses_the_confirmed_album_once() {
     let e = env(("00:00", "00:00"));
     let image = std::env::temp_dir().join(format!("{}.jpg", crate::runlog::new_id("sma")));
     std::fs::write(&image, b"fixture").unwrap();
-    let id = crate::publish::create(&e.store, "a1", &[image.to_string_lossy().into_owned()], "周末").unwrap();
+    let id = crate::publish::create(
+        &e.store,
+        "a1",
+        &[image.to_string_lossy().into_owned()],
+        "周末",
+    )
+    .unwrap();
     let draft = crate::publish::propose_caption(&e.store, &id, "标题", "正文").unwrap();
     let folder = format!("LoopPost-{id}");
-    crate::publish::set_device_media(&e.store, &id, &[format!("/sdcard/Pictures/{folder}/001.jpg")]).unwrap();
+    crate::publish::set_device_media(
+        &e.store,
+        &id,
+        &[format!("/sdcard/Pictures/{folder}/001.jpg")],
+    )
+    .unwrap();
     let scheduled = crate::publish::confirm(&e.store, &draft, None, None, None).unwrap();
     e.orch.set_sma_executor(Arc::new(move |run| {
         assert_eq!(run.script.id(), "xhs/base/xhs_note_publisher");
@@ -1014,7 +1043,10 @@ async fn sma_publish_uses_the_confirmed_album_once() {
     wait_idle(&e.orch).await;
     std::fs::remove_file(image).unwrap();
     assert_eq!(status(&e.store, &scheduled.run_id), "done");
-    assert_eq!(crate::publish::get(&e.store, &id).unwrap().status, "published");
+    assert_eq!(
+        crate::publish::get(&e.store, &id).unwrap().status,
+        "published"
+    );
     assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
 }
 

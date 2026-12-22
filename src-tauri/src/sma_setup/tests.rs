@@ -136,10 +136,7 @@ async fn import_and_revalidate_scripts() {
     }
     assert!(env.choose("scripts", dir.clone()).await.is_err());
     env.prepare_bundle(&assets).await.unwrap();
-    assert!(
-        crate::sma::catalog::scripts()
-            .all(|s| s.source(&dir).is_ok())
-    );
+    assert!(crate::sma::catalog::scripts().all(|s| s.source(&dir).is_ok()));
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -112,10 +112,18 @@ fn hot_when_new_post_outpaces_usual_and_watch_ends() {
     let (c, d) = draft(&s, "a1", &f);
     confirm(&s, &d, None, None, None).unwrap();
     published(&s, &c).unwrap();
-    let watch: i64 = s.conn().query_row(
-        "SELECT COUNT(*) FROM job WHERE account_id='a1' AND skill_id='xhs.read_stats'",
-        [], |r| r.get(0)).unwrap();
-    assert_eq!(watch, 0, "publishing must not start an unauthorized stats job");
+    let watch: i64 = s
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM job WHERE account_id='a1' AND skill_id='xhs.read_stats'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        watch, 0,
+        "publishing must not start an unauthorized stats job"
+    );
     // Usual posts ~48 engagement/day = 2/hour; the new one has 40 in its first 15 min.
     let post = |t: &str, likes| PostStat {
         title: t.into(),

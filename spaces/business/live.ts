@@ -61,18 +61,17 @@ export function liveContact(rows:Capture[],app:string,phone:string,now=Date.now(
    const idx=8-Math.round((Date.UTC(today.getFullYear(),today.getMonth(),today.getDate())-Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()))/86400000);
    if(idx<0||idx>8)continue;
    const v=estimate(r.screen);series[idx]=v.temp;events.push([idx,STAGES[v.stage]]);
-   const text=r.screen.lines[r.screen.lines.length-1].text;
-   ports.push({d:idx,s:["最近可见原话「", r.at===at?[text,[msgs[msgs.length-1].id]]:text,"」"]});
+    ports.push({d:idx,s:["当前会话已更新", r.at===at?["已用于生成本次回复",[msgs[msgs.length-1].id]]:"已用于历史会话"]});
  }
  const col=["#cfe3d8","#6f9c86"];
  const care:Contact["care"]=hits.map(([label,re])=>{const ids=msgs.filter(m=>re.test(m.x)).map(m=>m.id);return [label,Math.min(1,ids.length/3),ids]});
  const time=new Date(at).toLocaleString();
- const c:Contact={screen,name,org:app,full:"未知",role:"待核实",kind:"未分类",type:"",stage,tie:phone,since:time,value:"金额待核实",col,
-   wait:incoming?"待核对":undefined,follow:incoming?undefined:"等对方回复",status:["bl",STAGES[stage]],last,
+  const c:Contact={screen,name,org:app,full:"未提供",role:"未提及",kind:"未分类",type:"",stage,tie:phone,since:time,value:"未提及金额",col,
+   wait:incoming?"待你回复":undefined,follow:incoming?undefined:"等对方回复",status:["bl",STAGES[stage]],last,
    temp:series,trust:Array(9).fill(null),events,msgs,ports:ports.length?ports:[{d:8,s:[last]}],
-   intent:{t:focus?"可见话题 · "+focus[0]:"最近消息 · "+incomingText,c:0,ev:[incomingMsg.id]},
+    intent:{t:focus?"可见话题 · "+focus[0]:"最近会话已更新",c:0,ev:[incomingMsg.id]},
    care,mines:financial?[["涉及款项","核实后亲自发送",[msgs[msgs.length-1].id]]]:[],
-   play:base.why,gaps:[],facts:care.map(([label,,ids])=>[label,msgs.find(m=>m.id===ids[0])!.x,ids]),
+    play:base.why,gaps:[],facts:care.map(([label,,ids])=>[label,"已从当前会话识别",ids]),
    summary:phone+" · "+STAGES[stage]+"（按可见文字估计）",reminder:["核对投屏中的联系人与登录身份",[]],
    drafts:[base,{...base,k:"换个角度",x:alternative}],
    noDraft:complaint?{why:"先处理问题",pts:["先回应对方的感受","确认需要解决的问题","核实处理时间后再承诺"],gen:base}:undefined};

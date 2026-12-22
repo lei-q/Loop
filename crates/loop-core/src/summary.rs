@@ -111,7 +111,10 @@ pub fn one_line(f: &DayFacts) -> String {
         done.push(format!("回了 {} 条评论", f.replies_sent));
     }
     if f.posts_published > 0 {
-        done.push(format!("提交了 {} 篇，公开状态请看工作记录", f.posts_published));
+        done.push(format!(
+            "提交了 {} 篇，公开状态请看工作记录",
+            f.posts_published
+        ));
     }
     if f.followers_delta != 0 {
         let sign = if f.followers_delta > 0 { "+" } else { "−" };

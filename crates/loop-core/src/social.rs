@@ -44,7 +44,10 @@ pub fn platform(id: &str) -> Result<Platform> {
 }
 
 pub fn check_skill(store: &Store, account: &str, skill: &str) -> Result<()> {
-    ensure!(!skill.starts_with("sma.") || skill == crate::sma::BROWSE_JOB, "只允许安排 SMA 小红书纯浏览");
+    ensure!(
+        !skill.starts_with("sma.") || skill == crate::sma::BROWSE_JOB,
+        "只允许安排 SMA 小红书纯浏览"
+    );
     if skill.starts_with("xhs.") {
         ensure!(
             crate::spaces::available(store, "ops", "skills")?,
@@ -189,13 +192,24 @@ fn prepare(
         "请先安装全平台发帖空间"
     );
     // Cancellation and dispatch race on the same row. Roll back the claim on any failure.
-    if scheduled.is_none() && let Some(key)=origin {
-        let pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE origin=?1 AND error IS NULL)",[key],|r|r.get(0))?;
-        ensure!(!pending,"这篇内容已有排期，请先核对发布记录");
+    if scheduled.is_none()
+        && let Some(key) = origin
+    {
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE origin=?1 AND error IS NULL)",
+            [key],
+            |r| r.get(0),
+        )?;
+        ensure!(!pending, "这篇内容已有排期，请先核对发布记录");
     }
     if let Some(id) = scheduled {
-        ensure!(tx.execute("DELETE FROM broadcast_queue WHERE id=?1 AND error IS NULL AND planned_at<=?2",
-            params![id, now_ms()])? == 1, "排期已取消或尚未到期");
+        ensure!(
+            tx.execute(
+                "DELETE FROM broadcast_queue WHERE id=?1 AND error IS NULL AND planned_at<=?2",
+                params![id, now_ms()]
+            )? == 1,
+            "排期已取消或尚未到期"
+        );
     }
     let current = targets(&tx, post)?;
     ensure!(current == checked, "发布账号已变更，请重新检查");
@@ -209,7 +223,10 @@ fn prepare(
     } in current
     {
         ensure!(blocked.is_empty(), "{handle}：{blocked}");
-        ensure!(!queue::pending(&tx, &id, post)?, "同一版本已有排期，请先核对记录");
+        ensure!(
+            !queue::pending(&tx, &id, post)?,
+            "同一版本已有排期，请先核对记录"
+        );
         let app = platform(&key)?;
         let label = format!("发帖 · {} {handle}", app.name);
         let (task, thread, message) = (new_id("err"), new_id("thr"), new_id("msg"));
@@ -236,14 +253,31 @@ fn prepare(
             "INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,'loop',?3,?4,?5)",
             params![message, thread, label, action.to_string(), now],
         )?;
-        let script = crate::sma::Script::publisher(&app.package, crate::sma::media_kind(&post.files));
+        let script =
+            crate::sma::Script::publisher(&app.package, crate::sma::media_kind(&post.files));
         let brief = if let Some(script) = script {
-            let endpoint: String = tx.query_row("SELECT endpoint FROM phone WHERE id=?1", [&phone], |r| r.get(0))?;
-            let serial = endpoint.split_once(':').map_or(endpoint.as_str(), |(_, value)| value);
-            let params = crate::sma::publication(script, post.title.trim(), post.body.trim(), post.files.len(), &format!("LoopPost-{task}"));
-            Some(json!({"job":{"script":script,"account":id,"phone":phone,"_thread":thread,
-                "params":params,"allow":["发布"]},"serial":serial,"handle":handle,"broadcast":true}).to_string())
-        } else { None };
+            let endpoint: String =
+                tx.query_row("SELECT endpoint FROM phone WHERE id=?1", [&phone], |r| {
+                    r.get(0)
+                })?;
+            let serial = endpoint
+                .split_once(':')
+                .map_or(endpoint.as_str(), |(_, value)| value);
+            let params = crate::sma::publication(
+                script,
+                post.title.trim(),
+                post.body.trim(),
+                post.files.len(),
+                &format!("LoopPost-{task}"),
+            );
+            Some(
+                json!({"job":{"script":script,"account":id,"phone":phone,"_thread":thread,
+                "params":params,"allow":["发布"]},"serial":serial,"handle":handle,"broadcast":true})
+                .to_string(),
+            )
+        } else {
+            None
+        };
         let mode = if brief.is_some() { "sma" } else { "do" };
         tx.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,mode,brief) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![task,thread,message,phone,goal,app.package,action["allow"].to_string(),now,mode,brief])?;
         let receipt = Receipt {

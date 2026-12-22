@@ -123,7 +123,14 @@ pub fn configure(
                 && matches!(focus, "followers" | "engagement" | "comments" | "saves"),
             "不支持的指标或复盘频率"
         );
-        let (phone_id,handle,platform):(String,String,String)=tx.query_row("SELECT phone_id,handle,platform FROM account WHERE id=?1 AND removed_at IS NULL",[account],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.context("账号不存在或已移除")?;
+        let (phone_id, handle, platform): (String, String, String) = tx
+            .query_row(
+                "SELECT phone_id,handle,platform FROM account WHERE id=?1 AND removed_at IS NULL",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .context("账号不存在或已移除")?;
         let skill_id = format!("{platform}.read_stats");
         ensure!(
             target.is_none_or(|n| (1..=1_000_000_000_000).contains(&n)),
@@ -195,7 +202,10 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
         return pause(c, &mut p, "目标或账号绑定已经变更，请重新确认范围", now);
     }
     if p.skill_id.is_empty() {
-        let platform: String = c.query_row("SELECT platform FROM account WHERE id=?1", [id], |r| r.get(0))?;
+        let platform: String =
+            c.query_row("SELECT platform FROM account WHERE id=?1", [id], |r| {
+                r.get(0)
+            })?;
         p.skill_id = format!("{platform}.read_stats");
     }
     if !ok {
@@ -279,7 +289,7 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
     } else if !due {
         action = "已用最新采集结果完成复盘";
     } else if p.collect {
-            let busy:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM job WHERE account_id=?1 AND skill_id=?2 AND enabled=1 AND schedule<>'manual')
+        let busy:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM job WHERE account_id=?1 AND skill_id=?2 AND enabled=1 AND schedule<>'manual')
       OR EXISTS(SELECT 1 FROM run WHERE account_id=?1 AND skill_id=?2 AND status IN ('queued','yielded','waiting','running'))",params![id, p.skill_id],|r|r.get(0))?;
         if !busy {
             let run = new_id("run");

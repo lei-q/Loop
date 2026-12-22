@@ -52,7 +52,10 @@ const publish: Omit<NonNullable<SpaceProps["publish"]>, "openThread"> = {
 
 class SpaceError extends React.Component<React.PropsWithChildren, { failed: boolean }> {
   state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
+  static getDerivedStateFromError(error: unknown) {
+    console.error("space render failed", error);
+    return { failed: true };
+  }
   render() {
     return this.state.failed ? <p className="page">空间加载失败，请检查空间版本后重新打开。</p> : this.props.children;
   }

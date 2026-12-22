@@ -244,7 +244,8 @@ impl Store {
         // A previous persona may still be used by other accounts after relinking.
         if c.query_row(
             "SELECT EXISTS(SELECT 1 FROM account WHERE persona_id=?1 AND id!=?2)",
-            params![pid, account_id], |r| r.get::<_, bool>(0),
+            params![pid, account_id],
+            |r| r.get::<_, bool>(0),
         )? {
             pid = crate::runlog::new_id("p");
         }
@@ -422,26 +423,41 @@ mod tests {
         let s = Store::memory().unwrap();
         let create = |name: &str| {
             let id = s.add_platform_account("phone", "cn", name, "xhs").unwrap();
-            s.set_persona(&id, name, "温柔", &["不露脸".into()], Some("背景")).unwrap();
+            s.set_persona(&id, name, "温柔", &["不露脸".into()], Some("背景"))
+                .unwrap();
             id
         };
         let (a, b, c) = (create("甲"), create("乙"), create("丙"));
         let persona = |id: &str| -> String {
-            s.conn().query_row("SELECT persona_id FROM account WHERE id=?1", [id], |r| r.get(0)).unwrap()
+            s.conn()
+                .query_row("SELECT persona_id FROM account WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap()
         };
         let (pa, pb, pc) = (persona(&a), persona(&b), persona(&c));
         assert_ne!(pa, pb);
         crate::assistant::set_goal(&s, &b, "本号目标").unwrap();
         crate::memory::add(&s, &b, "rule", "you", "仅乙", serde_json::json!({})).unwrap();
         let join = [(b.clone(), pb.clone()), (c.clone(), pc.clone())];
-        assert!(s.change_persona_links(&a, &pa, &[join[0].clone(), (c.clone(), "stale".into())]).is_err());
+        assert!(
+            s.change_persona_links(&a, &pa, &[join[0].clone(), (c.clone(), "stale".into())])
+                .is_err()
+        );
         assert_eq!(persona(&b), pb);
         s.change_persona_links(&a, &pa, &join).unwrap();
         assert_eq!(persona(&b), pa);
         assert_eq!(persona(&c), pa);
-        assert_eq!(crate::evolution::history(&s, &a).unwrap()["facts"], serde_json::json!([]));
-        assert_eq!(crate::evolution::history(&s, &b).unwrap()["facts"][0]["text"], "仅乙");
-        s.change_persona_links(&a, &pa, &[(a.clone(), pa.clone()), (b.clone(), pa.clone())]).unwrap();
+        assert_eq!(
+            crate::evolution::history(&s, &a).unwrap()["facts"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            crate::evolution::history(&s, &b).unwrap()["facts"][0]["text"],
+            "仅乙"
+        );
+        s.change_persona_links(&a, &pa, &[(a.clone(), pa.clone()), (b.clone(), pa.clone())])
+            .unwrap();
         assert_ne!(persona(&a), persona(&b));
         assert_ne!(persona(&b), pa);
         assert_eq!(persona(&c), pa);
@@ -459,14 +475,8 @@ mod tests {
         let first = s
             .add_platform_account("phone-cn", "cn", "@同一人设的小红书", "xhs")
             .unwrap();
-        s.set_persona(
-            &first,
-            "同一人设",
-            "温柔",
-            &["不露脸".to_string()],
-            None,
-        )
-        .unwrap();
+        s.set_persona(&first, "同一人设", "温柔", &["不露脸".to_string()], None)
+            .unwrap();
         let second = s
             .add_platform_account("phone-gl", "gl", "@同一人设的海外号", "youtube")
             .unwrap();

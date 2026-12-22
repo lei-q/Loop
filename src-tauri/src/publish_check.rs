@@ -181,7 +181,9 @@ fn inspect_app(snapshot: &Snapshot, package: &str, media: Option<&str>, row: &mu
 
 pub async fn evaluate(state: &AppState, post: &Post) -> Result<(Report, Vec<Target>), String> {
     let engine = &state.engine;
-    if !loop_core::spaces::available(&engine.store,"broadcast","publish").map_err(|e|e.to_string())? {
+    if !loop_core::spaces::available(&engine.store, "broadcast", "publish")
+        .map_err(|e| e.to_string())?
+    {
         return Err("请先安装全平台发帖空间".into());
     }
     let targets = social::inspect(&engine.store, post).map_err(|e| e.to_string())?;
@@ -215,16 +217,20 @@ pub async fn evaluate(state: &AppState, post: &Post) -> Result<(Report, Vec<Targ
         if !t.blocked.is_empty() {
             row.blocked.push(t.blocked.clone());
         }
-        if let Some(script) = loop_core::sma::Script::publisher(&app.package, loop_core::sma::media_kind(&post.files)) {
+        if let Some(script) =
+            loop_core::sma::Script::publisher(&app.package, loop_core::sma::media_kind(&post.files))
+        {
             let hint = crate::sma::routes::hint(script);
             if hint["ready"] != true {
-                row.blocked.push(format!("请先在环境设置中准备 SMA「{}」", script.title()));
+                row.blocked
+                    .push(format!("请先在环境设置中准备 SMA「{}」", script.title()));
             }
             if script.spec().needs.iter().any(|k| k == "title") && post.title.trim().is_empty() {
                 row.blocked.push("该发布流程需要标题".into());
             }
             if script.spec().platform == "xhs" && script.spec().media == "text" {
-                row.review.push("SMA 将使用小红书「写文字」生成文字卡片，正文也会显示在卡片上".into());
+                row.review
+                    .push("SMA 将使用小红书「写文字」生成文字卡片，正文也会显示在卡片上".into());
             }
         } else if !configured {
             row.blocked.push("请在设置中配置手机操作模型".into());

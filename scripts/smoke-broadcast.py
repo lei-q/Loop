@@ -1,0 +1,209 @@
+"""Run against a local Vite server with the mock host. Never submit a post."""
+import sys
+from playwright.sync_api import sync_playwright, expect
+
+
+def run(page, url):
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url.rstrip("/") + "/?mock")
+    page.locator(".rail").wait_for()
+    page.evaluate("""() => {
+      if (!window.__mockEmit) throw Error("Only runs in a mock host");
+      const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
+      window.checkedPosts = [];
+      host.invoke = async (cmd, args) => {
+        if (cmd === "loop_publish_post" || cmd === "loop_schedule_posts") throw Error("Unexpected submission");
+        if (cmd === "loop_check_post") window.checkedPosts.push(args.post);
+        if (cmd === "plugin:dialog|open") return ["wide.png","tall.png","square.png"];
+        if (cmd === "loop_local_media_preview") {
+          const [w,h] = args.path==="wide.png"?[1600,900]:args.path==="tall.png"?[900,1600]:[1080,1080];
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="teal"/></svg>`;
+          return "data:image/svg+xml,"+encodeURIComponent(svg);
+        }
+        return invoke(cmd,args);
+      };
+    }""")
+    page.locator('.rail [title="全平台分发"]').click()
+    ui = page.locator(".bc-space")
+
+    def click(name):
+        ui.get_by_role("button", name=name).first.click()
+
+    title = "镰仓，等一列开往海边的电车"
+    body = "在镰仓高校前站下车。\n\n" + "沿着海边走一会儿。" * 18
+    ui.get_by_label("原稿标题").fill(title)
+    ui.get_by_label("原稿正文").fill(body)
+    expect(ui.locator(".bc-meta")).not_to_contain_text("视频")
+    # The text-only preview must have room for the body even with a title.
+    assert ui.locator(".bc-text .bc-caption").first.evaluate(
+        "el => el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) * 3")
+    click("列表视图")
+    assert ui.locator(".bc-summary span").first.evaluate(
+        "el => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) * 2 + 1")
+    click("网格视图")
+    click("放大预览 小红书")
+    expect(ui.locator(".bc-expanded-preview .bc-caption")).to_contain_text(body)
+    click("关闭预览")
+    click("添加图片或视频")
+    click("下一份素材")
+    click("设为封面")
+    click("放大素材")
+    full = ui.locator(".bc-lightbox[open] img")
+    for name in ["tall.png", "square.png", "wide.png"]:
+        expect(full).to_have_attribute("alt", name)
+        assert full.evaluate("e => getComputedStyle(e).objectFit==='contain'")
+        ui.locator(".bc-lightbox[open] .bc-next").click()
+    click("关闭素材")
+    click("发布范围")
+    scope = ui.locator(".bc-scope-dialog")
+    expect(scope.locator("input:disabled")).to_have_count(1)
+    click("全选可用账号")
+    scope.get_by_role("button", name="取消", exact=True).click()
+    expect(ui.locator(".bc-actions .primary")).to_be_disabled()
+    click("发布范围")
+    expect(scope.locator(":checked")).to_have_count(0)
+    click("全选可用账号")
+    click("应用发布范围")
+    click("一键预览")
+    expect(ui.locator(".bc-original")).to_have_count(0)
+    expect(ui.locator(".bc-grid .bc-card")).to_have_count(3)
+    expect(ui.locator(".bc-rail")).to_have_count(1)
+    expect(ui.locator(".bc-note")).to_have_count(2)
+    click("海外")
+    expect(ui.locator(".bc-card")).to_have_count(0)
+    expect(ui.locator(".bc-actions .primary")).to_contain_text("3")
+    click("全部")
+    click("展开原稿")
+    expect(ui.get_by_label("原稿正文")).to_have_value(body)
+    for width in [1920, 1440, 1280, 1024, 840, 720]:
+        page.set_viewport_size({"width": width, "height": 860})
+        page.evaluate("() => new Promise(r => requestAnimationFrame(()=>requestAnimationFrame(r)))")
+        assert ui.evaluate("""el => {
+          const left = el.querySelector('.bc-original').getBoundingClientRect();
+          const first = el.querySelector('.bc-card').getBoundingClientRect();
+          return left.right < first.left && Math.abs(left.top-first.top)<1 &&
+            el.scrollWidth<=el.clientWidth &&
+            [...el.querySelectorAll('.bc-card,.bc-post,.bc-card-foot,.bc-card-head,textarea')]
+              .every(e=>e.scrollWidth<=e.clientWidth+1 && e.scrollHeight<=e.clientHeight+1);
+        }"""), width
+    page.set_viewport_size({"width": 1280, "height": 860})
+    click("微调")
+    ui.locator(".bc-form").get_by_label("正文").fill("只修改第一个账号")
+    click("保存微调")
+    click("一键预览")
+    click("检查并发布")
+    expect(ui.locator(".bc-check-row")).to_have_count(3)
+    posts = page.evaluate("checkedPosts")
+    assert len({post["accountIds"][0] for post in posts}) == 3
+    assert all(post["files"] == ["tall.png", "wide.png", "square.png"] for post in posts)
+    assert sum("只修改第一个账号" in post["body"] for post in posts) == 1
+    assert sum(body in post["body"] for post in posts) == 2
+    submit = ui.get_by_role("button", name="确认发布 · 3")
+    expect(submit).to_be_disabled()
+    for ack in ui.locator(".bc-review input").all():
+        ack.check()
+    expect(submit).to_be_enabled()
+    ui.locator(".bc-check-row .bc-target-row input").first.uncheck()
+    expect(ui.get_by_role("button", name="确认发布 · 2")).to_be_disabled()
+    click("重新检查")
+    expect(ui.locator(".bc-review input")).to_have_count(2)
+    expect(ui.locator(".bc-review input:checked")).to_have_count(0)
+    click("返回修改")
+    click("发布范围")
+    click("编辑人设")
+    expect(page.locator(".account-persona-card")).to_be_visible()
+    assert not errors, errors
+    print("Broadcast smoke passed")
+
+
+def check_platform_wall(page, url):
+    """Exercise all eight prototype surfaces with long handles and real mock media."""
+    page.set_default_timeout(8000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url.rstrip("/") + "/?mock")
+    page.locator(".rail").wait_for()
+    page.evaluate("""() => {
+      if (!window.__mockEmit) throw Error("Only runs in a mock host");
+      const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
+      const platforms = ["instagram","tiktok","youtube","x","threads","xhs","douyin","bilibili"];
+      host.invoke = async (cmd, args) => {
+        if (cmd === "loop_publish_post" || cmd === "loop_schedule_posts") throw Error("Unexpected submission");
+        const result = await invoke(cmd, args);
+        if (cmd === "loop_today") {
+          result.accounts = platforms.map((platform,i) => ({
+            ...result.accounts[0], platform, id:"target"+i, phoneId:i<5?"C":"A",
+            handle:i===0?"@lan.onfilm.collections_kamakura_2026":"@lan"+i,
+            personaId:i<5?"p1":"p2", personaName:i<5?"旅行影像":"旅行指南"
+          }));
+        }
+        return result;
+      };
+      window.__mockEmit("loop://changed",null);
+    }""")
+    page.locator('.rail [title="全平台分发"]').click()
+    ui = page.locator(".bc-space")
+    expect(ui.locator(".bc-card")).to_have_count(8)
+    ui.get_by_label("原稿标题").fill("镰仓，等一列开往海边的电车")
+    ui.get_by_label("原稿正文").fill("在镰仓高校前站下车。\n\n沿着海边走了一会儿。")
+    ui.get_by_role("button", name="添加图片或视频").click()
+    expect(ui.locator(".bc-original > .bc-gallery > .bc-stage img")).to_be_visible()
+    ui.get_by_role("button", name="一键预览").click()
+    ui.get_by_role("button", name="全选可用账号").click()
+    ui.get_by_role("button", name="应用并预览").click()
+    expect(ui.locator(".bc-grid .bc-visual img")).to_have_count(8)
+    assert ui.locator(".bc-grid .bc-post").evaluate_all("""posts => posts.map(el =>
+      [...el.classList].find(name=>name!=="bc-post"))""") == [
+        "bc-feed", "bc-reel", "bc-video", "bc-timeline",
+        "bc-timeline", "bc-note", "bc-reel", "bc-video",
+    ]
+    expect(ui.locator(".bc-rail")).to_have_count(2)
+    expect(ui.locator(".bc-interactions")).to_have_count(3)
+    for expanded in (False, True):
+        if expanded:
+            ui.get_by_role("button", name="展开原稿").click()
+        for width in (1680, 1280, 960, 720):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+            assert ui.evaluate("""el => {
+              const cards = [...el.querySelectorAll('.bc-grid .bc-card')];
+              const rect = (card,selector)=>card.querySelector(selector).getBoundingClientRect();
+              const wall = el.querySelector('.bc-wall').clientWidth;
+              const columns = wall<450?1:wall<690?2:wall<932?3:4;
+              if (cards.filter(c=>c.offsetTop===cards[0].offsetTop).length!==columns) return false;
+              if (el.scrollWidth>el.clientWidth) return false;
+              return cards.every((card,i)=>{
+                const post = rect(card,'.bc-post'), media=rect(card,'.bc-visual');
+                const first = cards[i-i%columns];
+                if (Math.abs(post.top-rect(first,'.bc-post').top)>1 ||
+                    Math.abs(rect(card,'.bc-card-foot').top-rect(first,'.bc-card-foot').top)>1 ||
+                    media.height<40 || card.scrollWidth>card.clientWidth+1) return false;
+                if (card.querySelector('.bc-rail')) {
+                  const rail=rect(card,'.bc-rail'), copy=rect(card,'.bc-reel-copy');
+                  return rail.left>=copy.right && rail.right<=post.right && rail.bottom<=post.bottom;
+                }
+                if (card.querySelector('.bc-interactions') && rect(card,'.bc-interactions').top<media.bottom-1) return false;
+                if (card.querySelector('.bc-timeline')) return rect(card,'.bc-caption').bottom<=media.top+1;
+                if (card.querySelector('.bc-note')) return rect(card,'.bc-note-title').top>=media.bottom-1;
+                return true;
+              });
+            }"""), (expanded, width)
+    page.set_viewport_size({"width": 1280, "height": 860})
+    ui.get_by_role("button", name="海外").click()
+    expect(ui.locator(".bc-card")).to_have_count(5)
+    ui.get_by_role("button", name="国内").click()
+    expect(ui.locator(".bc-card")).to_have_count(3)
+    expect(ui.locator(".bc-actions .primary")).to_contain_text("8")
+    assert not errors, errors
+    print("Eight-platform layout passed")
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="msedge")
+        base = sys.argv[1] if len(sys.argv)>1 else "http://localhost:5173"
+        run(browser.new_page(), base)
+        check_platform_wall(browser.new_page(), base)
+        browser.close()

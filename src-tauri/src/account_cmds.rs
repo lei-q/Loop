@@ -92,7 +92,10 @@ pub async fn loop_login(
         .await
         .map_err(e)?;
     if matches!(r, Login::Done | Login::Window) {
-        state.account.remember_credentials(&username, &password, remember).map_err(e)?;
+        state
+            .account
+            .remember_credentials(&username, &password, remember)
+            .map_err(e)?;
     }
     finish_login(&app, &state.account, r, &username)
 }
@@ -104,7 +107,10 @@ pub fn loop_remember_login_credentials(
     password: String,
     remember: bool,
 ) -> R<()> {
-    state.account.remember_credentials(&username, &password, remember).map_err(e)
+    state
+        .account
+        .remember_credentials(&username, &password, remember)
+        .map_err(e)
 }
 
 fn finish_login(app: &AppHandle, account: &Arc<Account>, r: Login, hint: &str) -> R<Value> {

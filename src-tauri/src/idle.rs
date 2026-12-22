@@ -67,7 +67,9 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             3,
             queue_limit,
             cfg.stale_days,
-            feedback.as_ref().map(|f| f as &dyn engine_host::IdleFeedback),
+            feedback
+                .as_ref()
+                .map(|f| f as &dyn engine_host::IdleFeedback),
         )
         .await?;
         if let Err(e) = house.curator {
@@ -84,7 +86,9 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             Some(Err(e)) => log::warn!("idle feedback: {e}"),
             Some(Ok(report)) if report["ran"] == true => log::info!(
                 "idle feedback: uploaded={} pending={} installed={} warnings={}",
-                report["uploads"]["uploaded"], report["outbox"]["pending"], report["installed"],
+                report["uploads"]["uploaded"],
+                report["outbox"]["pending"],
+                report["installed"],
                 report["warnings"].as_array().map_or(0, Vec::len)
             ),
             _ => {}
@@ -103,7 +107,13 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             if !phone_idle(engine, &part.phone_id) {
                 break; // 用户回来了：剩下的留给下一个空闲窗口
             }
-            if job.trial_skill_id.is_some() && (job.app != part.app || !feedback.as_ref().and_then(|f| f.config()).is_some_and(|v| v["skillTrials"] == true)) {
+            if job.trial_skill_id.is_some()
+                && (job.app != part.app
+                    || !feedback
+                        .as_ref()
+                        .and_then(|f| f.config())
+                        .is_some_and(|v| v["skillTrials"] == true))
+            {
                 continue;
             }
             run_one(engine, &config, &part, &job).await;
@@ -222,7 +232,7 @@ async fn run_one(
                 "aborted" => "技能复验已中止",
                 _ => "技能复验未通过，保留候选",
             };
-            (outcome,change.to_owned(),cost)
+            (outcome, change.to_owned(), cost)
         }
         Ok(summary) => verdict(summary),
         Err(e) => {
@@ -256,9 +266,7 @@ fn verdict(summary: &serde_json::Value) -> (String, String, f64) {
     if run == "aborted" {
         return (String::from("aborted"), String::from("已中止"), cost);
     }
-    let recorded = summary
-        .get("reuseFeedback")
-        .and_then(|r| r.get("recorded"));
+    let recorded = summary.get("reuseFeedback").and_then(|r| r.get("recorded"));
     let (outcome, change) = match recorded {
         Some(serde_json::Value::String(s)) if s == "success" => ("success", "复验通过"),
         Some(serde_json::Value::String(s)) if s == "failure" => ("fail", "复验失败"),
@@ -310,11 +318,15 @@ mod tests {
         }));
         assert_eq!((o.as_str(), c.as_str()), ("success", "跑完，未计入流程"));
         // 中止不记在流程头上
-        let (o, c, _) = verdict(&json!({ "outcome": "aborted", "reuseFeedback": { "recorded": "failure" } }));
+        let (o, c, _) =
+            verdict(&json!({ "outcome": "aborted", "reuseFeedback": { "recorded": "failure" } }));
         assert_eq!((o.as_str(), c.as_str()), ("aborted", "已中止"));
         // 旧引擎没有回写事件：运行成功也不能说成复验通过
         let (o, c, _) = verdict(&json!({ "outcome": "success" }));
-        assert_eq!((o.as_str(), c.as_str()), ("success", "运行成功，未回写流程"));
+        assert_eq!(
+            (o.as_str(), c.as_str()),
+            ("success", "运行成功，未回写流程")
+        );
         let (o, c, _) = verdict(&json!({ "outcome": "fail" }));
         assert_eq!((o.as_str(), c.as_str()), ("fail", "复验失败"));
     }
