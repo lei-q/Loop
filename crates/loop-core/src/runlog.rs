@@ -147,6 +147,10 @@ impl<'s> RunLog<'s> {
         self.save_named(&format!("{:04}.png", self.seq + 1), png)
     }
 
+    pub(crate) fn save_comment(&self, png: &[u8]) -> Option<String> {
+        self.save_named(&format!("comment-{:04}.png", self.seq + 1), png)
+    }
+
     fn save_named(&self, name: &str, png: &[u8]) -> Option<String> {
         let dir = self.runs_dir.as_ref()?.join(&self.run_id);
         std::fs::create_dir_all(&dir).ok()?;

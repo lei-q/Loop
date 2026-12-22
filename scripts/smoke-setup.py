@@ -84,7 +84,7 @@ def run(browser, url):
     page.wait_for_selector(".fr-stage .navbar")
     page.wait_for_function("document.querySelector('.fr-stage canvas')?.height === 800")
     assert not page.locator(".app-marks [aria-pressed=true]").count()
-    assert not page.evaluate("calls.some(([cmd]) => ['loop_phone_apps','loop_social_app'].includes(cmd))")
+    assert not page.evaluate("calls.some(([cmd]) => ['loop_phone_apps','loop_login_apps','loop_social_app'].includes(cmd))")
     for width, height in [minimum, (1440, 900), (1920, 1080), (1600, 800), minimum]:
         page.set_viewport_size(dict(width=width, height=height))
         fits()
@@ -148,6 +148,51 @@ def run(browser, url):
             page.locator(".brief-sub").get_by_text("任务与记录").click()
             page.wait_for_selector("#progress")
         elif name == "账号":
+            click("添加账号")
+            sheet = page.locator(".sheet2")
+            sheet.get_by_role("button", name="酷安", exact=True).click()
+            sheet.get_by_text("酷安 已安装").wait_for()
+            sheet.get_by_placeholder("@账号名", exact=True).fill("@cool")
+            sheet.get_by_placeholder("人设名字").fill("测试人设")
+            page.mouse.click(4, 4)
+            assert sheet.get_by_placeholder("@账号名", exact=True).input_value() == "@cool"
+            assert sheet.get_by_placeholder("人设名字").input_value() == "测试人设"
+            click("重新扫描")
+            sheet.get_by_role("button", name="酷安", pressed=True).wait_for()
+            sheet.get_by_role("button", name="添加", exact=True).click()
+            sheet.wait_for(state="detached")
+            assert page.evaluate("calls.some(([c,a]) => c==='loop_add_account' && a.platform==='app:com.coolapk.market' && a.handle==='@cool')")
+            # Restore the baseline account count for subsequent workspace layout checks.
+            visit("")
+            page.locator(".rail").get_by_text("账号").first.click()
+            click("添加账号")
+            sheet.locator(".pick .pk").nth(1).click()
+            sheet.get_by_role("button", name="QQ", exact=True).click()
+            sheet.get_by_text("QQ 已安装").wait_for()
+            assert not sheet.get_by_role("button", name="酷安", exact=True).count()
+            assert page.evaluate("calls.some(([c,a]) => c==='loop_social_app' && a.phoneId==='B' && a.platform==='qq')")
+            click("全部应用与平台")
+            sheet.get_by_label("搜索应用或输入包名").fill("community")
+            sheet.locator(".login-results button").click()
+            sheet.get_by_text("org.example.community 已安装").wait_for()
+            click("取消")
+            page.evaluate("""() => {
+              const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
+              host.invoke = (cmd, args) => {
+                if (cmd !== 'loop_login_apps') return invoke(cmd, args);
+                host.invoke = invoke;
+                return Promise.reject('offline');
+              };
+            }""")
+            click("添加账号")
+            sheet.get_by_text("扫描失败", exact=False).wait_for()
+            click("全部应用与平台")
+            sheet.get_by_label("搜索应用或输入包名").fill("org.example.other")
+            click("检查应用 org.example.other")
+            sheet.get_by_text("手机上还没有org.example.other").wait_for()
+            click("重新扫描")
+            sheet.get_by_role("button", name="酷安", exact=True).wait_for()
+            click("取消")
             click("添加账号")
             click("打开手机画面")
             page.wait_for_selector(".fr-stage .navbar")

@@ -99,6 +99,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ),
     ("0026_broadcast_queue", include_str!("migrations/0026_broadcast_queue.sql")),
     ("0027_experiments", include_str!("migrations/0027_experiments.sql")),
+    ("0028_account_profile", include_str!("migrations/0028_account_profile.sql")),
+    ("0029_reply_rules", include_str!("migrations/0029_reply_rules.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -143,7 +145,7 @@ impl Store {
 fn migrate(conn: &mut Connection) -> Result<()> {
     let mut current: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     // 本地运营工作区开发版从 v23 开始建 cycle_work，缺少正式版的两次迁移。
-    if (23..=27).contains(&current)
+    if (23..=SCHEMA_VERSION - 2).contains(&current)
         && conn.table_exists(None, "cycle_work")?
         && !conn.table_exists(None, "computer_task")?
     {
@@ -187,6 +189,7 @@ mod tests {
                 assert!(db.table_exists(None, table).unwrap());
             }
             db.prepare("SELECT sma_script FROM run").unwrap();
+            db.prepare("SELECT reply_rules FROM job").unwrap();
         }
     }
 

@@ -209,9 +209,18 @@ impl Device {
     /// (it is stopped before it returns an error, so it does not hold the phone's accessibility connection),
     /// `uiautomator dump` is used as before.
     pub async fn ui_dump(&self) -> Result<UiTree> {
+        self.ui_dump_mode(crate::reader::DumpMode::Compressed).await
+    }
+
+    /// Include message text even when the app excludes it from compressed trees.
+    pub async fn ui_dump_full(&self) -> Result<UiTree> {
+        self.ui_dump_mode(crate::reader::DumpMode::Full).await
+    }
+
+    async fn ui_dump_mode(&self, mode: crate::reader::DumpMode) -> Result<UiTree> {
         let _permit = crate::reader::read_permit(&self.serial)?;
         if crate::reader::enabled() {
-            match crate::reader::dump_with_permit(&self.serial).await {
+            match crate::reader::dump_with_permit(&self.serial, mode).await {
                 Ok(xml) => match UiTree::parse(&xml) {
                     Ok(t) => return Ok(t),
                     Err(e) => {
@@ -225,7 +234,7 @@ impl Device {
                 Err(e) => log::debug!("screen reader on {}: {e:#}", self.serial),
             }
         }
-        self.ui_dump_uiautomator().await
+        self.ui_dump_uiautomator(mode).await
     }
 
     /// Dump the UI hierarchy to a file and read it back in one adb round trip.
@@ -235,10 +244,14 @@ impl Device {
     /// (a playing video) `uiautomator` prints `ERROR: could not get idle state.` and still exits 0, so a plain
     /// `dump && cat` read back whatever the last good dump had left there, an old screen taken for the current one.
     /// Now a failed dump leaves nothing to read, and its own message is what comes back.
-    async fn ui_dump_uiautomator(&self) -> Result<UiTree> {
+    async fn ui_dump_uiautomator(&self, mode: crate::reader::DumpMode) -> Result<UiTree> {
+        let flags = match mode {
+            crate::reader::DumpMode::Full => "",
+            crate::reader::DumpMode::Compressed => "--compressed",
+        };
         let fut = async {
             let out = self
-                .shell(&format!("rm -f {DUMP_FILE}; uiautomator dump --compressed {DUMP_FILE}; cat {DUMP_FILE} 2>/dev/null"))
+                .shell(&format!("rm -f {DUMP_FILE}; uiautomator dump {flags} {DUMP_FILE}; cat {DUMP_FILE} 2>/dev/null"))
                 .await
                 .context("uiautomator dump")?;
             let xml = extract_xml(&out)

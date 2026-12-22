@@ -11,7 +11,7 @@ export interface SpaceManifest {
   order?: number;
   iconPath?: string;
   skillPrefixes?: string[];
-  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt")[];
+  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation")[];
 }
 
 export interface SpaceAccount {
@@ -119,7 +119,30 @@ export interface MonitorSettings {
   target?: number | null;
 }
 
+export interface ConversationScreen {
+  phoneId: string;
+  package: string;
+  title: string;
+  lines: { text: string; side: "me" | "other" | "unknown" }[];
+  focused: boolean;
+  empty: boolean;
+}
+
 export interface SpaceProps {
+  badge?(count: number): void;
+  conversation?: {
+    preview: boolean;
+    addPhone(): void;
+    mirror(phoneId: string): import("react").ReactNode;
+    defaultAvatarStyle?(id: string): import("react").CSSProperties;
+    read(phoneId: string): Promise<ConversationScreen | null>;
+    write(expected: ConversationScreen, text: string, send: boolean): Promise<"placed" | "tapped">;
+    appName(pkg: string): string;
+  };
+  /** Use Loop's configured model for context-aware drafts. The space must still ask before sending. */
+  assistant?: {
+    draftReply(screen: ConversationScreen, previous?: string): Promise<string>;
+  };
   manifest: Readonly<SpaceManifest>;
   tab?: string;
   revision: number;

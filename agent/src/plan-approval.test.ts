@@ -44,3 +44,25 @@ test("a quoted comment cannot supply authorisation or trigger a fallback schedul
   expect(turnContext(req).said).toBe("分析一下");
   expect(ensureAction({text:"分析",action:null,title:null},req).action).toBeNull();
 });
+
+test("pending review is scoped to this stream and cannot execute before confirmation", async()=>{
+  const calls:string[]=[];
+  let decide!:(decision:boolean)=>void;
+  const waiting=new Promise<boolean>(resolve=>{decide=resolve});
+  const tools=loopTools({steps:[],changes:[]},async name=>{
+    calls.push(name);
+    return {ok:true};
+  },undefined,{threadId:"new",streamKey:"first",approvePlan:async (_,thread,preview)=>{
+    expect(thread).toBe("new");
+    expect(preview.streamKey).toBe("first");
+    expect(preview.fields).toContainEqual(["enabled","启用任务",false]);
+    expect(preview.fields).toContainEqual(["params","参数",{topics:["春天\n目标账号 · 测试"]}]);
+    calls.push("review");
+    return waiting;
+  }});
+  const run=tools.update_job.execute!({account:"树语",skill:"xhs.warmup",enabled:false,params:{topics:["春天\n目标账号 · 测试"]}},{} as any);
+  expect(calls).toEqual(["review"]);
+  decide(true);
+  await run;
+  expect(calls).toEqual(["review","update_job"]);
+});

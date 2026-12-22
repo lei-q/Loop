@@ -701,6 +701,9 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_new_post", Deny, |h, a { account_id: String, brief: String, files: Vec<String> }| c::new_post_impl(&h, a.account_id, a.brief, a.files).await),
         cmd!("loop_phone_power", Allow, |h, a { serial: String, long: Option<bool> }| c::phone_power_impl(&h, a.serial, a.long).await),
         cmd!("loop_confirm_post", Confirm, |h, a { draft_id: String, title: Option<String>, body: Option<String>, at: Option<i64> }| c::confirm_post_impl(&h, a.draft_id, a.title, a.body, a.at).await),
+        cmd!("loop_set_reply_rules", Confirm, |h, a { job_id: String, rules: Vec<loop_core::tasks::ReplyRule> }| {
+            loop_core::tasks::set_reply_rules(&h.engine.store, &a.job_id, a.rules).map_err(|e| e.to_string())
+        }),
         cmd!(
             "loop_set_trust",
             Confirm,
@@ -752,6 +755,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| c::set_budget_impl(&h, a.budget)
         ),
         cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>, platform: Option<String>, persona_id: Option<String> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules, a.platform, a.persona_id)),
+        cmd!("loop_refresh_account_profile", Allow, |h, a { account_id: String }| c::refresh_account_profile_impl(&h, a.account_id)),
         cmd!(
             "loop_add_phone",
             Confirm,
@@ -1025,6 +1029,7 @@ mod tests {
             "loop_cycle_schedule",
             "loop_cycle_plan",
             "loop_set_trust",
+            "loop_set_reply_rules",
             "loop_patch_set",
             "loop_set_budget",
             "loop_delete_job",

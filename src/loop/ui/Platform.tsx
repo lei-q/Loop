@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { loop } from "../api";
 import platforms from "../platforms.json";
+import socialApps from "../socialApps.json";
+
+const socialNames: Record<string, string> = socialApps;
+const validPackage = (pkg: string) => /^[a-zA-Z]\w*(\.[a-zA-Z]\w*)+$/.test(pkg) && pkg.length <= 255;
 
 export function platformName(id: string) {
-  return platforms.find(p => p.id === id)?.name ?? id.replace(/^app:/, "");
+  const pkg = id.replace(/^app:/, "");
+  return platforms.find(p => p.id === id)?.name ?? socialNames[pkg] ?? pkg;
 }
 
 // Brand silhouettes from Simple Icons (CC0, @iconify-json/simple-icons 1.2.107).
 // Channels and Toutiao use local fallback marks. No network requests for account identities.
 import marks from "../appMarks.json";
-import type { AccountView } from "../api";
+import type { AccountView, PhoneApp } from "../api";
 
 export function platformSrc(id: string) {
   const key = platforms.find(p => p.id===id || p.package===id.replace(/^app:/,""))?.id;
@@ -39,24 +44,39 @@ export async function changeAvatar(id:string,file?:File) {
   }
   window.dispatchEvent(new Event("loop-avatar"));
 }
-export function Avatar({a,size=38}:{a:AccountView;size?:number}) {
-  const src=useSyncExternalStore(listen,()=>avatarSrc(a.id));
+const defaultAvatarSheets = ["/default-avatars-a.png", "/default-avatars-b.png"];
+
+export function defaultAvatarStyle(id: string) {
+  const hash = Array.from(id).reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 17);
+  const slot = hash % 50;
+  const position = (index: number) => (((6 * (index + .5) / 5) - .5) / 5 * 100).toFixed(2) + "%";
+  return {
+    backgroundImage: `url(${defaultAvatarSheets[Math.floor(slot / 25)]})`,
+    backgroundPosition: `${position(slot % 5)} ${position(Math.floor((slot % 25) / 5))}`,
+  };
+}
+
+export function Avatar({a,size=38,showPlatform=true}:{a:AccountView;size?:number;showPlatform?:boolean}) {
+  const localSrc=useSyncExternalStore(listen,()=>avatarSrc(a.id));
+  const src=a.avatarData || localSrc || undefined;
   const hue=Array.from(a.id).reduce((n,c)=>(n*31+c.charCodeAt(0))%360,77);
   return <span className="account-face" style={{width:size,height:size,background:"hsl("+hue+" 34% 32%)",fontSize:size*.42}}>
-    {src?<img alt="" src={src}/>:Array.from(a.handle.replace(/^@/,""))[0]||"?"}
-    <AppIcon id={a.platform} size={Math.round(size*.52)}/>
+    {src?<img alt="" src={src}/>:<span className="default-avatar" aria-hidden="true" style={defaultAvatarStyle(a.id)}/>}
+    {showPlatform && <AppIcon id={a.platform} size={Math.round(size*.52)}/>}
   </span>
 }
 
-// Pick the account first. Never enumerate a phone's installed apps during setup.
-export function PlatformPicker({ phone, value, change, ready, disabled, expanded }: {
+type PickerProps = {
   phone: string; value: string; change: (id: string) => void;
-  ready: (installed: boolean) => void; disabled?: boolean; expanded?: boolean;
-}) {
+  ready: (installed: boolean) => void; disabled?: boolean;
+};
+
+// First-run setup keeps its single-package checks. Scan only in Add Account.
+export function PlatformPicker({ phone, value, change, ready, disabled, expanded }: PickerProps & { expanded?: boolean }) {
   const [other, setOther] = useState(value.startsWith("app:"));
   const [pkg, setPkg] = useState(other ? value.slice(4) : "");
   const known = platforms.find(p => p.package === pkg.trim());
-  const valid = /^[a-zA-Z]\w*(\.[a-zA-Z]\w*)+$/.test(pkg.trim()) && pkg.trim().length <= 255;
+  const valid = validPackage(pkg.trim());
   const pick = (id: string) => {
     if (id !== value) { ready(false); change(id); }
     setOther(!id || id.startsWith("app:"));
@@ -77,15 +97,101 @@ export function PlatformPicker({ phone, value, change, ready, disabled, expanded
   </div>;
 }
 
+type LoginApp = Pick<PhoneApp, "package" | "name">;
+
+// WeChat has two distinct account types. Keep both and never create a
+// duplicate app:<package> identity for a built-in platform.
+const catalog = [...platforms, ...Object.entries(socialNames).map(([pkg, name]) =>
+  ({ id: "app:" + pkg, name, package: pkg }))];
+const catalogPackages = new Set(catalog.map(a => a.package));
+
+function loginChoices(apps: LoginApp[]) {
+  const installed = new Set(apps.map(a => a.package));
+  const social = catalog.filter(p => installed.has(p.package));
+  const others = apps.filter(a => !catalogPackages.has(a.package) && validPackage(a.package))
+    .map(a => ({ ...a, id: "app:" + a.package, name: a.name || a.package }))
+    .sort((a, b) => a.name.localeCompare(b.name, "zh"));
+  const presets = catalog.filter(p => !installed.has(p.package));
+  return { installed, social, all: [...social, ...others, ...presets] };
+}
+
+export function AccountPlatformPicker({ phone, value, change, ready, disabled }: PickerProps) {
+  const [apps, setApps] = useState<LoginApp[] | null>();
+  const [refresh, setRefresh] = useState(0);
+  const [more, setMore] = useState(false);
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (!phone) return;
+    let active = true;
+    setApps(undefined);
+    // Avoid starting ADB scans for phones skipped while switching quickly.
+    const timer = window.setTimeout(async () => {
+      try {
+        const list = await loop.loginApps(phone);
+        if (active) setApps(list);
+      } catch {
+        if (active) setApps(null);
+      }
+    }, 100);
+    return () => { active = false; clearTimeout(timer); };
+  }, [phone, refresh]);
+  const { installed, social, all } = useMemo(() => loginChoices(apps ?? []), [apps]);
+  if (!phone) return null;
+  const selected = all.find(a => a.id === value);
+  const term = query.trim().toLowerCase();
+  const matches = (a: LoginApp) => (a.name + " " + a.package).toLowerCase().includes(term);
+  const results = all.filter(matches);
+  const manual = validPackage(query.trim()) && !results.some(a => a.package === query.trim());
+  const choose = (id: string) => {
+    if (id !== value) { ready(false); change(id); }
+    setMore(false);
+    setQuery("");
+  };
+  const status = apps === undefined ? "正在扫描手机应用…" : apps === null ? "扫描失败，请检查手机连接或手动选择平台" :
+    more ? "全部应用与平台" : social.length ? "已安装的社媒应用" : "未识别到常用社媒，可从全部应用中选择";
+  return <div className="social-picker login-apps">
+    <div className="app-action">
+      <span role="status">{status}</span>
+      <button className="btn sm gh" type="button" disabled={disabled || apps === undefined}
+        onClick={() => { ready(false); setRefresh(n => n + 1); }}>重新扫描</button>
+      <button className="btn sm" type="button" aria-expanded={more}
+        onClick={() => setMore(!more)}>{more ? "收起" : "全部应用与平台"}</button>
+    </div>
+    {more ? <>
+      <input className="tin" type="search" aria-label="搜索应用或输入包名" placeholder="搜索应用名称，或输入安卓包名"
+        value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => {
+          if (e.key === "Escape") { e.stopPropagation(); setMore(false); setQuery(""); }
+        }}/>
+      <div className="login-results" role="group" aria-label="全部应用与平台">
+        {results.map(a => <button type="button" key={a.id} disabled={disabled} aria-pressed={value === a.id}
+          onClick={() => choose(a.id)}>
+          <span>{a.name}{a.name !== a.package && <small>{a.package}</small>}</span>
+          <small>{installed.has(a.package) ? "已安装" : "检查应用"}</small>
+        </button>)}
+        {manual && <button type="button" disabled={disabled} onClick={() => choose("app:" + query.trim())}>检查应用 {query.trim()}</button>}
+        {!results.length && !manual && <small>没有匹配的应用，可输入完整包名检查。</small>}
+      </div>
+    </> : <div className="app-marks" role="group" aria-label="社媒平台">
+      {(social.length ? social : apps === undefined ? [] : platforms).map(a =>
+        <button type="button" key={a.id} disabled={disabled} title={a.package} aria-label={a.name}
+          aria-pressed={value === a.id} onClick={() => choose(a.id)}>
+          {!a.id.startsWith("app:") && <AppIcon id={a.id} size={20}/>}{a.name}
+        </button>)}
+    </div>}
+    {value && <AppSetup key={refresh + ":" + value} phone={phone} platform={value} appName={selected?.name}
+      ready={ready} disabled={disabled}/>}
+  </div>;
+}
+
 type Phase = "checking" | "missing" | "waiting" | "installing" | "installed" | "opened" | "error";
 
-function AppSetup({ phone, platform, ready, disabled }: {
-  phone: string; platform: string; ready: (installed: boolean) => void; disabled?: boolean;
+function AppSetup({ phone, platform, appName, ready, disabled }: {
+  phone: string; platform: string; appName?: string; ready: (installed: boolean) => void; disabled?: boolean;
 }) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [error, setError] = useState("");
   const active = useRef(false);
-  const name = platform === "channels" || platform === "wechat" ? "微信" : platform === "qq" ? "QQ" : platformName(platform);
+  const name = platform === "channels" || platform === "wechat" ? "微信" : appName || platformName(platform);
   const run = (action: "open" | "store" | "check") => loop.socialApp(phone, platform, action);
   const launch = async () => {
     setError("");

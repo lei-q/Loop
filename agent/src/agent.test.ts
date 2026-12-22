@@ -441,6 +441,21 @@ test("reply guard blocks contact info and empty replies", () => {
   expect(parseReply('{"action":"skip","reason":"表情"}').action).toBe("skip");
 });
 
+test("商务改写只使用可见消息和旧稿，不启用工具", async () => {
+  const router = new Router({ LOOP_MODEL_REPLY: "qwen:qwen-plus", LOOP_KEY_QWEN: "k" });
+  const model = new MockLanguageModelV4({ doStream: async () => mockText("请问您需要\n哪种规格？") });
+  router.model = cap => ({ model, route: router.route(cap) });
+  const input = { screen: { lines: [{ text: "有样品吗", side: "other" }], title: "私人标题" }, previous: "我先确认一下" };
+  const result = await handlers(router).business_draft(input);
+  expect(result).toMatchObject({ text: "请问您需要 哪种规格？", cap: "reply" });
+  const call = model.doStreamCalls[0];
+  const prompt = JSON.stringify(call.prompt);
+  expect(prompt).toContain("有样品吗");
+  expect(prompt).toContain(input.previous);
+  expect(prompt).not.toContain("私人标题");
+  expect(call.tools?.length ?? 0).toBe(0);
+});
+
 describe("流式回评论", () => {
   const request = {
     persona: { name: "店主", voice: "自然", rules: [] }, account: { handle: "@店主" },
@@ -462,6 +477,17 @@ describe("流式回评论", () => {
     router.model = () => ({ model, route: router.route("reply") });
     return { router, model };
   }
+
+  test("固定回复只放行原文，继续检查公约和风险", async () => {
+    const req = { ...request, approvedReply: "主页店铺里有", comment: { ...request.comment, postTitle: "秋日穿搭" } };
+    expect(buildReplyPrompt(req)).toContain("秋日穿搭");
+    for (const [text, charterWords, action] of [
+      ["主页店铺里有", [], "reply"], ["主页店铺里有", ["店铺"], "ask"], ["保证有货", [], "ask"],
+    ] as [string, string[], "reply" | "ask"][]) {
+      const { router } = fixture([JSON.stringify({action:"reply",text})], "stop");
+      expect((await replyCall(router, {...req, charterWords})).action).toBe(action);
+    }
+  });
 
   test("截断的 ask 保留原因，不产生可发送的回复", async () => {
     const sensitive = "买家询问的商品与店铺主营品类不符，无法确认购买方式";

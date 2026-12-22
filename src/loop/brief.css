@@ -1,7 +1,7 @@
 .day-event.plain {display:grid;grid-template-columns:54px 1fr auto;text-align:left;width:100%;gap:10px;border-bottom:1px solid var(--line);padding:14px 0}
 .day-event small {display:block;color:var(--fg3);margin-top:6px}
 .daily .roster input {width:100%;margin-bottom:8px}
-.loop .page.daily {height:100%; display:grid; grid-template-rows:auto minmax(0,1fr); max-width:1640px; margin:auto; padding:18px clamp(18px,2vw,36px);}
+.loop .page.daily {height:100%; display:grid; grid-template-rows:auto minmax(0,1fr); max-width:1640px; margin:auto; padding:var(--page-top) var(--page-inline) var(--page-bottom);}
 .daily .lead {font-size:var(--page-title-size); line-height:1.35; font-weight:var(--page-title-weight); margin:0 0 8px; letter-spacing:-.03em}
 .daily .today-title-line {display:flex; align-items:flex-start; gap:10px}
 .daily .today-title-line > span {min-width:0}
@@ -11,8 +11,8 @@
 .daily .today-mood-pleased {color:var(--mint)}
 .daily .today-mood-bright {color:var(--mint)}
 .daily .lead .plain {font:inherit;color:var(--orange);text-align:left}
-.daily .brief-sub {font-size:12px;color:var(--fg3);gap:14px; margin-bottom:19px}
-.daily .desk {display:grid; grid-template-columns:minmax(0,1.34fr) minmax(355px,1fr);align-items:start; gap:16px}
+.daily .brief-sub {font-size:12px;color:var(--fg3);gap:var(--section-head-gap); margin-bottom:var(--content-gap)}
+.daily .desk {display:grid; grid-template-columns:minmax(0,1.34fr) minmax(355px,1fr);align-items:start; gap:var(--column-gap)}
 .daily .desk {min-height:0;align-items:stretch}
 .daily .desk>* {min-width:0;min-height:0;overflow:auto}
 .daily .desk .roster {position:static;max-height:none}
@@ -21,7 +21,7 @@
 .daily #progress select {max-width:100%}
 .day-summary .ops-review > summary, .day-summary .ops-review > summary > span {flex-wrap:wrap;gap:6px}
 .daily .card {background:var(--panel);border:1px solid var(--line);border-radius:13px}
-.daily .account-work {margin-bottom:9px}
+.daily .account-work {margin-bottom:var(--row-gap)}
 .daily .work-head {padding:10px 14px 8px}
 .daily .inbox-item {padding:9px 14px 12px;gap:9px;grid-template-columns:minmax(0,1fr)}
 .daily .inbox-item .op-actions {justify-content:start;max-width:none;gap:7px}
@@ -116,3 +116,24 @@
 .loop .msgs .execution label {display:flex;align-items:center;gap:6px;line-height:1.5}
 .loop .msgs .execution label input[type=checkbox] {width:14px;height:14px;margin:0;flex-shrink:0}
 .loop .msgs .execution .plan-step small {display:block;color:var(--fg2)}
+
+.comment-source { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:9px }
+.comment-source>div:first-child { flex:1 1 210px; min-width:0; overflow-wrap:anywhere }
+.comment-account { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; font-size:13px; font-weight:600 }
+.comment-account small { font-weight:400 }
+.comment-post,.comment-quote { margin:4px 0; font-size:13px; color:var(--fg2) }
+.comment-quote { padding-left:8px; border-left:2px solid var(--line) }
+.loop .comment-source h3 { margin:5px 0; font-size:15px; color:var(--fg); font-weight:400 }
+.loop .comment-source .comment-reason { color:var(--orange) }
+.comment-shot { display:grid; justify-items:center; width:min(218px,100%); padding:0; border:1px solid var(--line); border-radius:9px; background:var(--bg); cursor:zoom-in; overflow:hidden }
+.comment-shot img,.comment-original { display:block; width:100%; max-height:65vh; object-fit:contain }
+.comment-shot span { font-size:11px; padding:3px; color:var(--fg2) }
+.reply-rules { display:grid; gap:14px; font-size:13px; line-height:1.6 }
+.reply-rules p { margin:0; color:var(--fg2) }
+.reply-rules fieldset { min-width:0; display:grid; gap:10px; border-radius:10px; border:1px solid var(--line); padding:12px }
+.reply-rules textarea { display:block; box-sizing:border-box; width:100%; resize:vertical; padding:8px; margin-top:4px; font:inherit; background:var(--bg); color:var(--fg); border-radius:8px; border:1px solid var(--line) }
+.reply-rules button { justify-self:start }
+
+.comment-shot.has-cover { width:80px }
+.comment-cover { position:relative; overflow:hidden; width:100%; aspect-ratio:1 }
+.comment-cover img { position:absolute; max-width:none; max-height:none; height:auto }

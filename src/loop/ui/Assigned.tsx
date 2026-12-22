@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Assigned, hhmm, JobTask, loop, RunTask, schedText, SkillCard, SkillParam, skillTitle, TRUST } from "../api";
+import { type ReplyRule, Assigned, hhmm, JobTask, loop, RunTask, schedText, SkillCard, SkillParam, skillTitle, TRUST } from "../api";
 import type { Ctx } from "../LoopApp";
 import { workStatus } from "../operations";
 import { Sheet } from "./Sheet";
@@ -193,6 +193,7 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
   const [a, setA] = useState<Assigned | null>(null);
   const [skills, setSkills] = useState<SkillCard[]>([]);
   const [editing, setEditing] = useState<JobTask | null>(null);
+  const [rulesJob, setRulesJob] = useState<JobTask | null>(null);
   const [deleting, setDeleting] = useState<JobTask | null>(null);
   const [planSkill, setPlanSkill] = useState("");
   const [planAcct, setPlanAcct] = useState(accountId ?? "");
@@ -237,6 +238,7 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
     );
   };
   const jobRow = (j: JobTask) => {
+    const trustLabel = (t:string)=>j.skillId==="xhs.reply_comments" && t==="auto" ? "仅匹配时自动发" : TRUST[t];
     const rate = j.runs30d ? Math.round((j.ok30d / j.runs30d) * 100) : null;
     return (
       <div key={j.id} className={`jb ${j.enabled ? "" : "off"}`}>
@@ -253,10 +255,11 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
             ? <button className="btn sm gh" onClick={() => act(() => loop.setJobEnabled(j.id, false), "已暂停这件日常 · 排着的也一起撤了")}>暂停</button>
             : <button className="btn sm gh" onClick={() => act(() => loop.setJobEnabled(j.id, true), "已恢复")}>恢复</button>}
           <button className="btn sm gh danger" onClick={() => setDeleting(j)}>删除</button>
+          {j.skillId==="xhs.reply_comments" && <button className="btn sm" onClick={()=>setRulesJob(j)}>自动回复规则 · {j.replyRules?.length ?? 0}</button>}
           {trustable(j.skillId) && (
             <div className="ladder sm">
               {(["confirm", "sample", "auto"] as const).map((t) => (
-                <button key={t} className={j.trust === t ? `on ${t}` : ""} onClick={() => act(() => loop.setTrust(j.id, t), `已改成「${TRUST[t]}」`)}>{TRUST[t]}</button>
+                <button key={t} className={j.trust === t ? `on ${t}` : ""} onClick={() => act(() => loop.setTrust(j.id, t), `已改成「${trustLabel(t)}」`)}>{trustLabel(t)}</button>
               ))}
             </div>
           )}
@@ -267,6 +270,7 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
   const plannable = skills.filter((s) => !/publish/.test(s.id));
   return (
     <div className="asg">
+      {rulesJob && <ReplyRulesEditor ctx={ctx} job={rulesJob} onClose={()=>setRulesJob(null)} onSaved={()=>{load();ctx.refresh()}}/>}
       {a.paused.map((p) => (
         <div key={p.id} className="asg-paused">
           <span><Icon name="clock" size={16}/></span>
@@ -309,4 +313,46 @@ export function AssignedPanel({ ctx, accountId, phoneId, tick }: { ctx: Ctx; acc
       )}
     </div>
   );
+}
+
+
+export function ReplyRulesEditor({ctx,job,onClose,onSaved,seed}:{
+  ctx:Ctx; job:JobTask; onClose:()=>void; onSaved:()=>void; seed?:ReplyRule
+}) {
+  const blank = {questions:[""],answer:""};
+  const [rows,setRows]=useState<ReplyRule[]>(()=>{
+    const rules=job.replyRules??[];
+    if(!seed) return rules.length ? rules : [blank];
+    const key=(q:string)=>q.trim().replace(/[？?!！。]+$/u,"").trimEnd().toLowerCase();
+    const match=rules.find(r=>r.questions.some(q=>key(q)===key(seed.questions[0])));
+    return [...rules.filter(r=>r!==match),match??seed];
+  });
+  const [busy,setBusy]=useState(false);
+  const update=(i:number,patch:Partial<ReplyRule>)=>setRows(rs=>rs.map((r,k)=>k===i?{...r,...patch}:r));
+  const save=async()=>{
+    const rules=rows.map(r=>({questions:r.questions.map(q=>q.trim()).filter(Boolean),answer:r.answer.trim()}));
+    if(rules.some(r=>!r.questions.length||!r.answer)) return ctx.toast("请补全问法和回复，或移除空白规则",true);
+    setBusy(true);
+    try {
+      await loop.setReplyRules(job.id,rules);
+      ctx.toast("已保存规则，下次巡检生效");
+      onSaved(); onClose();
+    } catch(e) {ctx.toast(String(e),true);setBusy(false)}
+  };
+  return <Sheet icon="✎" title={job.handle+" · 自动回复规则"} width={560} onClose={onClose}
+    sub="仅用于这个账号所有笔记下的直接评论。不同问法每行一个，忽略末尾问号、句号和感叹号。"
+    foot={<><button className="btn" onClick={onClose}>取消</button>
+      <button className="btn pri" disabled={busy} onClick={save}>保存规则</button></>}>
+    <div className="reply-rules">
+      <p>{job.trust==="confirm"?"当前每条先给你看。要启用自动发送，请在账号「执行 → 回评论」选择「仅匹配时自动发」。":job.trust==="sample"?"匹配后抽查 20%，其余自动发送。":"匹配后按固定原文自动发送。"} 未匹配、涉及风险或缺少笔记信息的评论交给你判断。保存规则不会发送当前草稿。</p>
+      {rows.map((r,i)=><fieldset key={i} disabled={busy}>
+        <legend>问答 {i+1}</legend>
+        <label>完整问法<textarea autoFocus={!!seed && i===rows.length-1} rows={3} value={r.questions.join("\n")}
+          placeholder={"怎么买\n在哪里拍\n这套衣服怎么买呀"} onChange={e=>update(i,{questions:e.target.value.split("\n")})}/></label>
+        <label>固定回复<textarea rows={2} value={r.answer} placeholder="填写已确认、适用于所有笔记的答案" onChange={e=>update(i,{answer:e.target.value})}/></label>
+        <button className="btn sm gh danger" onClick={()=>setRows(rs=>rs.filter((_,k)=>k!==i))}>移除这条规则</button>
+      </fieldset>)}
+      <button className="btn sm" disabled={busy} onClick={()=>setRows(rs=>[...rs,blank])}>＋ 添加问答</button>
+    </div>
+  </Sheet>
 }

@@ -1,5 +1,6 @@
 import { dailyBrief, attentionRank } from "../brief";
-import { TRUST } from "../api";
+import { ReplyRulesEditor } from "../ui/Assigned";
+import { TRUST, type JobTask } from "../api";
 import { useEffect, useState } from "react";
 import { dateLabel, skillTitle, type AccountDetail, type AccountView, type AskView, type DraftView, type TodayView, ago, fans, signed, STATUS, loop } from "../api";
 import { featured, goalProgress, postDiscussion, participation, when, workStatus } from "../operations";
@@ -159,12 +160,48 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
   </article>
 }
 
+function CommentShot({d}:{d:DraftView}) {
+  const path=d.context?.shot;
+  const [src,setSrc]=useState<string>();
+  const [open,setOpen]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    setSrc(undefined);
+    if(path) loop.stepShot(path).then(s=>{if(live)setSrc(s)}).catch(()=>{if(live)setSrc("")});
+    return ()=>{live=false};
+  },[path]);
+  if(!path || src==="") return <small>{path?"截图已不可用":"未留存截图"}</small>;
+  if(!src) return <small>正在读取截图…</small>;
+  const c=d.context.comment, cover=d.context.cover;
+  return <>
+    <button className={cover?.size>0?"comment-shot has-cover":"comment-shot"} onClick={()=>setOpen(true)} title="放大原评论截图">
+      {cover?.size>0 ? <div className="comment-cover">
+        <img src={src} alt="原笔记封面" style={{width:100*cover.width/cover.size+"%",left:-100*cover.x/cover.size+"%",top:-100*cover.y/cover.size+"%"}}/>
+      </div> : <img src={src} alt={d.handle+" · "+c.user+" 的评论截图"}/>}
+      <span>原评论截图</span>
+    </button>
+    {open && <Sheet icon="▯" title={d.handle+" · "+(c.postTitle||"原评论截图")}
+      sub={when(d.context.shotAt||d.createdAt)+" 采集 · "+c.user+" · "+c.text} width={760} onClose={()=>setOpen(false)}>
+      <img className="comment-original" src={src} alt="采集时的原评论卡片"/>
+    </Sheet>}
+  </>;
+}
+
 export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
   const [text,edit]=useSessionDraft("reply."+d.id,d.text);
   const [busy,setBusy]=useState(false);
   const reply=d.kind==="reply", comment=d.context?.comment;
+  const [job,setJob]=useState<JobTask>();
+  const makeRule=async()=>{
+    try {
+      const a=await loop.assigned(d.accountId,null);
+      const j=a.jobs.find(j=>j.skillId==="xhs.reply_comments");
+      if(j) setJob(j);
+      else ctx.toast("请先为该账号添加回评论任务",true);
+    } catch(e){ctx.toast(String(e),true)}
+  };
   const submit=async(send:boolean,from?:HTMLTextAreaElement)=>{
-    if(send && !text.trim()) return;
+    if(send && (!text.trim() || d.context?.needsSource)) return;
     const fields=Array.from(from?.closest(".reply-flow")?.querySelectorAll<HTMLTextAreaElement>("textarea")??[]);
     const next=from && fields[fields.indexOf(from)+1];
     if(busy) return;
@@ -181,9 +218,20 @@ export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
   };
   const title=reply?"评论回复":"内容审核";
   return <article className="inbox-item">
-    <div><small>{d.accountId ? <AccountLink ctx={ctx} id={d.accountId} label={d.handle}/> : d.handle} · {title} · {ago(d.createdAt)}</small>
-      <h3>{reply ? [comment?.user, comment?.text || "原评论暂不可用"].filter(Boolean).join(" · ") : d.text}</h3>
-      {reply && <textarea aria-label={"回复 "+(comment?.user ?? d.handle)} rows={2} value={text} readOnly={busy} onKeyDown={e=>{
+    <div>
+      {reply ? <div className="comment-source">
+        <div>
+          <div className="comment-account"><AccountLink ctx={ctx} id={d.accountId} label={d.handle}/>
+            <small>{comment?.note || title} · {comment?.time ? "采集时显示 "+comment.time : ago(d.createdAt)}</small></div>
+          {comment?.postTitle ? <div className="comment-post">《{comment.postTitle}》</div> :
+            !(comment?.hasCover && d.context?.shot) && <div className="comment-post">未识别到笔记标题</div>}
+          <h3><b>{comment?.user || "未知用户"}</b>　{comment?.text || "原评论暂不可用"}</h3>
+          {comment?.quote && <div className="comment-quote">{comment.quote}</div>}
+          <small className="comment-reason">{d.context?.needsSource?"旧草稿 · 下次巡检会尝试补充来源":d.context?.reviewReason || "待你确认"}</small>
+        </div>
+        <CommentShot key={d.context?.shot} d={d}/>
+      </div> : <><small><AccountLink ctx={ctx} id={d.accountId} label={d.handle}/> · {title} · {ago(d.createdAt)}</small><h3>{d.text}</h3></>}
+      {reply && <textarea placeholder="写下你的回复" aria-label={"回复 "+(comment?.user ?? d.handle)} rows={2} value={text} readOnly={busy} onKeyDown={e=>{
         if(e.key==="Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229){
           e.preventDefault();
           if(!e.repeat) void submit(true,e.currentTarget);
@@ -192,11 +240,15 @@ export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
     </div>
     <div className="op-actions">
       {reply ? <>
-        <button className="btn sm pri" disabled={!text.trim() || busy} onClick={()=>submit(true)}>发送</button>
+        {d.context?.needsSource ?
+          <button className="btn sm" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"jobs"})}>去执行巡检</button> :
+          <button className="btn sm pri" disabled={!text.trim() || busy} onClick={()=>submit(true)}>发送</button>}
         <button className="btn sm" disabled={busy} onClick={()=>submit(false)}>不回复</button>
+        {comment?.text && <button className="btn sm gh" disabled={busy} onClick={makeRule}>设为问答</button>}
       </> : <button className="btn sm pri" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"content",focus:"content-"+d.context?.content_id})}>审核文案</button>}
       <button className="btn sm gh" onClick={()=>ctx.openChat({key:"draft:"+d.id,accountId:d.accountId,title:d.handle+" · "+title,
-        evidence:[comment?.user,comment?.text,reply?text:d.text,when(d.createdAt)].filter(Boolean).join("\n")})}>讨论</button>
+        evidence:[comment?.postTitle,comment?.note,comment?.user,comment?.text,comment?.quote,d.context?.reviewReason,reply?text:d.text,when(d.createdAt)].filter(Boolean).join("\n")})}>讨论</button>
+      {job && <ReplyRulesEditor ctx={ctx} job={job} seed={{questions:[comment.text],answer:text}} onClose={()=>setJob(undefined)} onSaved={()=>ctx.refresh()}/>}
     </div>
   </article>
 }
@@ -280,6 +332,7 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
         <div className="seg">
           <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {count}</button>
           <button className={records ? "on" : ""} aria-pressed={records} onClick={progress}>任务与记录</button>
+          {ctx.installed.includes("business") && <button onClick={()=>ctx.go({page:"space",id:"business",tab:"today"})}>商务跟进</button>}
         </div>
         <span>{dateLabel(data.updatedAt)} {when(data.updatedAt).slice(-5)} 更新</span>
         <button className="plain" onClick={ctx.refresh}>刷新</button>

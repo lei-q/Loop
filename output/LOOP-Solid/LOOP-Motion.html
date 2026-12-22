@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LOOP 03 · 从一圈到无限</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px MiSans,"Microsoft YaHei",sans-serif;--accent:#7FE0B5;color:#F2F4EF;background:#090B0C}main{max-width:1510px;margin:auto;padding:0 4vw 40px}header,.row,.swatches,nav,.track,.left{display:flex;align-items:center;justify-content:space-between;gap:14px}header{padding:23px 0;border-bottom:1px solid #323536}#logo{display:flex}#logo svg{width:128px;height:auto}small,output,.tag{font:13px Consolas,monospace;letter-spacing:.07em}small{color:#bfc1bf}i{background:var(--accent);display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:10px}
+.stage{position:relative}canvas{display:block;width:100%;height:clamp(375px,56vh,800px)}.chapter{position:absolute;top:28px;left:0;pointer-events:none}h1{font-size:clamp(20px,2.2vw,34px);font-weight:550;letter-spacing:-.025em;margin:6px 0 0}.tag{color:var(--accent)}.track{padding:14px 0 24px;border-bottom:1px solid #323536}button,input,select{font:inherit;color:inherit;cursor:pointer}button,select{border:1px solid #3b3e3d;background:#090B0C;padding:10px 17px;border-radius:60px}button:hover,select:hover{border-color:var(--accent)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:4px}button[aria-pressed=true],button.main{color:#090b0c;background:var(--accent);border-color:transparent}button{white-space:nowrap}nav{gap:7px;justify-content:flex-start;flex-wrap:wrap}#play{border:none;padding:0 6px;height:38px;min-width:42px}input[type=range]{min-width:40px;width:100%;flex:1;accent-color:var(--accent);height:4px}output{min-width:114px;text-align:right}.row{padding-top:25px;flex-wrap:wrap}#colors{display:flex;gap:14px;align-items:center}#colors button,.wheel{width:26px;height:26px;border:3px solid #090B0C;padding:0;outline:1px solid transparent}#colors button[aria-pressed=true]{outline:1px solid var(--accent)}.wheel{position:relative;overflow:hidden;background:conic-gradient(#fbc89e,#df86e2,#81bffa,#81e1aa,#fbc89e);border-radius:100%}.wheel input{position:absolute;opacity:0;width:100%;height:100%;inset:0}.wheel:focus-within{outline:2px solid var(--accent)}.panel{border-top:1px solid #323536;margin-top:32px;display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:25px;padding-top:30px}h2{font-weight:500;font-size:22px;margin:0}p{color:#bfc1bf;font-size:14px;line-height:1.8;margin:9px 0}#sample svg{display:block;width:80%;height:auto}#sample{display:grid;place-items:center;height:180px;background:#111415;border-radius:10px}.left{justify-content:flex-start;flex-wrap:wrap;margin-top:18px}
+@media(max-width:790px){.chapter{position:static;padding-top:20px}canvas{height:clamp(245px,62vw,420px)}.panel{grid-template-columns:1fr}main{padding:0 5vw 25px}header small{font-size:11px}#logo svg{width:99px}button,select{padding:9px 13px;font-size:14px}#colors{gap:10px}#colors button,.wheel{width:32px;height:32px}#sample{height:140px}.row{gap:22px}nav{gap:6px}.track{gap:6px}output{font-size:12px}}
+</style><main>
+<header><div id="logo" aria-label="LOOP"></div><small><i></i>MOTION STUDY &nbsp; / &nbsp; 03</small></header>
+<div class="stage"><div class="chapter"><span class="tag" id="tag">01 &nbsp; / &nbsp; INFINITY</span><h1 id="title">从一圈到无限</h1></div><canvas width="1920" height="1080" aria-label="圆点抬起，环随之弯曲，展开成无限曲线"></canvas></div>
+<div class="track"><button type="button" id="play">暂停</button><input id="progress" type="range" min="0" max="10" step="0.001" value="0" aria-label="播放进度"><output id="time"></output></div>
+<div class="row"><nav aria-label="动态模式"></nav><div class="swatches"><div id="colors"></div><label class="wheel"><input id="custom" type="color" value="#7fe0b5" aria-label="自定义产品色"></label><small id="hex"></small></div></div>
+<div class="panel"><div id="sample"></div><section><h2>静态标志</h2><p>圆点停在最高处，内环朝它收拢。选择产品色后，可以导出透明底标志。</p><div class="left"><select id="variant" aria-label="导出版本"><option value="lockup">横版组合</option><option value="mark">标准图标</option><option value="micro">小尺寸图标</option><option value="app">应用图标</option></select><button id="svg">存为 SVG</button><button class="main" id="png">存为 PNG</button></div></section></div>
+</main>
+<script>
+const PI=Math.PI,T=PI*2,{sin,cos,exp,pow,sqrt,abs,max,min}=Math
+const black='#090B0C',white='#F2F4EF',mint='#7FE0B5'
+const mix=(a,b,f)=>a+(b-a)*f, clamp=v=>min(1,max(0,v)),smooth=v=>clamp(v)**2*(3-2*clamp(v)), step=(a,b,t)=>smooth((t-a)/(b-a))
+const fmt=v=>+v.toFixed(2)
+const family=['#7FE0B5','#8FB3FF','#C3A6FF','#F2C14E','#FFA1BD'],light=['#15996A','#3B6BDB','#8152CA','#B98200','#CB416E']
+function point(angle,r){return [sin(angle)*r,-cos(angle)*r]}
+function rotate(x,y,r){return [x*cos(r)-y*sin(r),x*sin(r)+y*cos(r)]}
+function circle(x,y,r,f){return '<circle cx="'+fmt(x)+'" cy="'+fmt(y)+'" r="'+fmt(r)+'" fill="'+f+'"/>'}
+function path(pts){return pts.map((p,i)=>(i?'L':'M')+fmt(p[0])+' '+fmt(p[1])).join('')+'Z'}
+function ticks(open,phase=0,spin=0){
+ let a=[]
+ for(let k=0;k<20;k++){
+ let theta=T*(k+0.5)/20+spin, q=(1+cos(theta-phase))/2
+ let wave=pow(q,7)
+ let w=mix(59,57-30*wave,open),h=mix(59,53-16*wave,open),r=430+open*(14*wave-4)
+ a.push({theta,r,w,h,rx:open*9})
+ }
+ return a
+}
+function loopPoints(p,angle=0,mini=false){
+ let a=[],b=[],N=180,begin=mix(.012,.414,p),stretch=mini?1.41:1
+ for(let i=0;i<=N;i++){
+ const t=begin+(T-2*begin)*i/N,dist=min(t,T-t)-begin
+ const tip=exp(-dist*3.6), pull=exp(-dist*2.9)
+ const base=240+p*(51*pull-7*cos(t))
+ const weight=mix(32.5,39-6*cos(t),p)*(1-.84*p*tip)*(mini?1.22:1)
+ a.push(point(t+angle,stretch*(base+weight)))
+ b.push(point(t+angle,stretch*(base-weight)))
+ }
+ return a.concat(b.reverse())
+}
+function svgMark(opts={}){
+ const {accent=mint,fg=white,angle=0,p=1,mini=false}=opts
+ const a=mini?[]:ticks(p,angle)
+ const dot=point(angle,(240+p*56)*(mini?1.41:1))
+ return '<g transform="translate(500 500)"><g fill="'+fg+'">'+a.map(({theta,r,w,h,rx})=>'<rect x="'+fmt(-w/2)+'" y="'+fmt(-r-h/2)+'" width="'+fmt(w)+'" height="'+fmt(h)+'" rx="'+fmt(rx)+'" transform="rotate('+fmt(theta*180/PI)+')"/>').join('')+'<path d="'+path(loopPoints(p,angle,mini))+'"/></g>'+circle(...dot,mini?118:85,accent)+'</g>'
+}
+function wrap(body,w=1000,h=1000){return '<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'">'+body+'</svg>'}
+function word(fg=white){return '<g transform="translate(1140 195) scale(6.1)" fill="'+fg+'"><path fill-rule="evenodd" d="M0 0H22V80H65V100H0Z M291 0H335A35 35 0 0 1 335 70H313V100H291Z M313 20V50H334A15 15 0 0 0 334 20Z"/><g stroke="'+fg+'" fill="none" stroke-width="21"><circle cx="118" cy="50" r="41.5"/><circle cx="229" cy="50" r="41.5"/></g></g>'}
+function asset(type,accent,fg=white){
+ const body=svgMark({accent,fg,mini:type==='micro'})
+ if(type==='app')return wrap('<rect width="1000" height="1000" rx="220" fill="'+black+'"/><g transform="translate(106 106) scale(.788)">'+body+'</g>')
+ if(type==='lockup')return wrap(body+word(fg),3400,1000)
+ return wrap(body)
+}
+function trace(ctx,pts,close=true){
+ ctx.beginPath();ctx.moveTo(...pts[0]);for(let j=1;j<pts.length;j++)ctx.lineTo(...pts[j]);if(close)ctx.closePath()
+}
+function disk(ctx,x,y,r,color){
+ ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,T);ctx.fill()
+}
+function tint(hex,v){
+ const rgb=hex.slice(1).match(/../g).map(s=>parseInt(s,16))
+ const peak=rgb.indexOf(max(...rgb)),bottom=rgb.indexOf(min(...rgb))
+ const mids=rgb.map((c,i)=>c*(i===peak?.86:i===bottom?.21:1.06))
+ const channel=(c,i)=>v>1?mix(c,249,min(1,v-1)):v<.68?mix([2,10,11][i],mids[i],max(0,v)/.68):mix(mids[i],c,(v-.68)/.32)
+ return '#'+rgb.map((c,i)=>min(255,Math.round(channel(c,i))).toString(16).padStart(2,'0')).join('')
+}
+function curve(t,phase){
+ const c=cos(t),s=sin(t)
+ const a=590+16*sin(phase),b=333+13*cos(phase)
+ const x=a*s/(1+.28*c*c),y=b*sin(2*t)/(1+.39*c*c)
+ return rotate(x,y,-.216+.048*sin(phase*.93))
+}
+function ribbon(fold,turn,pass,phase,accent,ctx=null,under=null){
+ let svg='',seg=180
+ const f=step(.075,1,fold),develop=step(.51,.9,fold)
+ const loc=t=>{
+  let [x,y]=curve(t,phase), angle=t-pass+turn
+  return [mix(240*sin(angle),x,f),mix(-240*cos(angle),y,f)]
+ }
+ function surface(t){
+  const [x,y]=loc(t),[a,b]=loc(t+.001),[c,d]=loc(t-.001),dx=a-c,dy=b-d
+  const len=sqrt(dx*dx+dy*dy+.000001)
+  const blade=cos(2*t+.92*sin(phase)+.48)
+  const r=mix(38,112+24*blade+13*cos(3*t+.5*phase),f)*min(1,len/.43)
+  return [x,y,dy*r/len,-dx*r/len,t]
+ }
+ const head=loc(pass), factor=step(.01,.4,fold)
+ const grad=(stops,id)=>{
+  let coords=[-640,148,640,-148]
+  const samples=[]
+  for(let i=0;i<stops.length-1;i++){
+   let [x0,y0]=stops[i],[x1,y1]=stops[i+1]
+   let [xA,yA]=stops[i-1]||stops[i],[xB,yB]=stops[i+2]||stops[i+1]
+   let m0=(y1-yA)*(x1-x0)/(x1-xA),m1=(yB-y0)*(x1-x0)/(xB-x0)
+   for(let j=0;j<4;j++){
+    let p=j/4
+    samples.push([mix(x0,x1,p),mix(y0,y1,smooth(p))+m0*p*(1-p)**2-m1*p*p*(1-p)])
+   }
+  }
+  samples.push(stops[stops.length-1]);stops=samples
+  if(ctx){let g=ctx.createLinearGradient(...coords);for(let [k,v] of stops)g.addColorStop(k,tint(accent,v));return g}
+  svg+='<defs><linearGradient gradientUnits="userSpaceOnUse" x1="-640" x2="640" y1="148" y2="-148" id="rib'+id+'">'+stops.map(([k,v])=>'<stop offset="'+k+'" stop-color="'+tint(accent,v)+'"/>').join('')+'</linearGradient></defs>'
+  return 'url(#rib'+id+')'
+ }
+ const shape=(points,col,alpha)=>{
+  if(ctx){ctx.globalAlpha=alpha;ctx.fillStyle=col;trace(ctx,points);ctx.fill()}
+  else svg+='<path d="'+path(points)+'" fill="'+col+'" opacity="'+fmt(alpha)+'"/>'
+ }
+ for(let face=0;face<2;face++){
+  if(face&&under){ctx.globalAlpha=1;under(head)}
+  let pts=[]
+  for(let i=0;i<=seg;i++){
+   let t=PI*(i/seg+face-.5)
+   if(!face) t+=.048*(2*i/seg-1)
+   pts.push(surface(t))
+  }
+  const align=u=>{
+   if(!face)return
+   for(let k=0;k<6;k++){
+    const extra=(.055*u-.019)*develop*(1-k/6)
+    pts[k]=surface(PI*(.5+k/seg)-extra)
+    pts[seg-k]=surface(PI*(1.5-k/seg)+extra)
+   }
+  }
+  align(0)
+  const strip=(l,r)=>pts.map(([x,y,n,m])=>[x+l*n,y+l*m]).concat(pts.slice().reverse().map(([x,y,n,m])=>[x+r*n,y+r*m]))
+  const sway=.043*sin(phase)
+
+
+  const alpha=step(0,.13,fold)
+  const slice=(a,b)=>pts.map(([x,y,n,m,t])=>{const u=a(t);return [x+u*n,y+u*m]}).concat(pts.slice().reverse().map(([x,y,n,m,t])=>{const u=b(t);return [x+u*n,y+u*m]}))
+  const stops=(z,id)=>{
+   let c=.5+.5*z
+   let edge=.13*z+.072*cos(z*PI)
+   const left=.68+edge,right=.64+edge
+   const shared=[[0,left-.24],[.118,left-.014],[.142,left]],tail=[[.858,right],[.882,right-.018],[1,right-.29]]
+   const base=face?[[.215,.78+.18*z],[.31,.99+.32*z],[.49+sway,1.27+.45*z],[.64,1.13+.47*z],[.77,.90+.22*z]]:[[.245,.66+.32*z],[.33,.31+.19*z],[.415,.1+.05*z],[.53,.03],[.6,.14+.08*z],[.72,.63+.29*z],[.8,.72+.25*z]]
+   return grad(shared.concat(base,tail).map(([k,v])=>[k,mix(1,v,develop)]),face+'a'+id)
+  }
+  shape(strip(-1,1),stops(-1,0),alpha)
+  const lanes=develop===0?1:ctx?(globalThis.master?132:50):82
+  for(let i=1;i<lanes;i++){
+   let u=i/lanes;align(u)
+   shape(slice(t=>-1+2*u+sin(u*PI)*.44*cos(t)*sin(2*t+.88*phase),t=>1),stops(2*i/(lanes-1)-1,i),develop)
+  }
+ }
+ if(ctx)ctx.globalAlpha=1
+ return {svg,head}
+}
+function state(time,mode){
+ let t=(time%10+10)%10, p=1,turn=0,fold=0,phase=0,spin=0,pulse=0
+ if(mode==='film'){
+ p=step(.16,1.55,t)*(1-step(8.62,9.89,t))
+ turn=T*step(1.14,3.84,t)+T*(.707*step(4.25,5.95,t)+.293*step(6.98,8.75,t))
+ fold=step(2.19,4.24,t)*(1-step(6.08,8.19,t))
+ phase=(t-4.23)*1.14
+ spin=T/20*2*step(1.33,3.9,t)+T/20*2*step(6.05,8.7,t)
+ pulse=sin(PI*step(.05,1.58,t))*.35
+ }else if(mode==='orbit'){turn=T*(time/3.4);spin=turn/10}
+ else if(mode==='open'){fold=1;phase=1.5*sin(T*time/10);t=4.23+time}
+ else if(mode==='rest'){p=.88+.12*cos(time*T/4);pulse=.48*sin(time*T/4)}
+ else if(mode==='original')p=0
+ return {p,turn,fold,phase,spin,pulse,t}
+}
+function scene(ctx,time,accent=mint,mode='film',fg=white,bg=black,clear=true){
+ const {p,turn,fold,phase,spin,pulse,t}=state(time,mode)
+ const W=ctx.canvas.width,H=ctx.canvas.height
+ ctx.save();ctx.clearRect(0,0,W,H)
+ if(clear){ctx.fillStyle=bg;ctx.fillRect(0,0,W,H)}
+ ctx.translate(W*.5,H*.5)
+ const compact=min(H*.61,W*.72)/1000,spread=min(W/1800,H/1250)
+ let sc=mix(compact,spread,fold)
+ ctx.scale(sc,sc)
+ const flow=step(0,.13,fold), fade=step(0,.145,fold)
+ ctx.fillStyle=fg
+ if(fade<1){
+  ctx.globalAlpha=1-fade
+  for(let {theta,r,w,h,rx} of ticks(p,turn,spin)){
+   ctx.save();ctx.rotate(theta);ctx.beginPath();ctx.roundRect(-w/2,-r-h/2-107*fade,w,h,rx);ctx.fill();ctx.restore()
+  }
+  trace(ctx,loopPoints(p,turn));ctx.fill()
+  ctx.globalAlpha=1
+ }
+ let behind=false;let [dx,dy]=point(turn,240+56*p+10*pulse)
+ if(fold>0){
+  const pass=mode==='open'?T*time/10:-1.15+T*step(3.43,6.94,t)
+  behind=cos(pass)>.45&&fold>.84
+  const {head}=ribbon(fold,turn,pass,phase,accent,ctx,behind?([x,y])=>{disk(ctx,x,y,55,bg);disk(ctx,x,y,41,accent)}:null)
+  dx=mix(dx,head[0],flow);dy=mix(dy,head[1],flow)
+ }
+ if(behind){ctx.restore();return}
+ const radius=mix(85+5*pulse,41,fold)
+ if(fold>0){ctx.globalAlpha=step(.01,.17,fold);disk(ctx,dx,dy,radius+14*step(.04,.6,fold),bg);ctx.globalAlpha=1}
+ disk(ctx,dx,dy,radius,accent)
+ ctx.restore()
+}
+
+
+
+const $=id=>document.getElementById(id),cv=document.querySelector('canvas'),ctx=cv.getContext('2d'),progress=$('progress')
+const modes=[['film','完整动效','从一圈到无限','INFINITY',10],['rest','呼吸','圆点轻轻悬起','BREATHE',4],['orbit','运行','轨道跟随圆点','ORBIT',3.4],['open','展开','让圆环展开','EXPAND',10],['still','定格','引力','GRAVITY',1]]
+let index=0,seconds=0,accent=mint,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,last=performance.now()
+function redraw(){
+  const [, , , ,duration]=modes[index]
+  progress.value=seconds
+  $('time').textContent=seconds.toFixed(2)+' / '+duration.toFixed(2)+' s'
+  if(index===4) $("time").textContent="STATIC";scene(ctx,seconds,accent,modes[index][0])
+}
+function resize(){
+ let r=min(2.5,Math.max(1.5,window.devicePixelRatio||1));cv.width=Math.round(cv.clientWidth*r);cv.height=Math.round(cv.clientHeight*r);redraw()
+}
+function toggle(value){playing=value;last=performance.now();$('play').textContent=playing?'暂停':'播放'}
+function mode(i){
+ index=i;seconds=0;const [key,name,label,en,duration]=modes[i]
+ $('title').textContent=label;$('tag').textContent='0'+(i+1)+'  /  '+en
+ document.querySelectorAll('nav button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j))
+ progress.max=duration
+ const still=key==='still'
+ progress.disabled=still;$('play').disabled=still
+ toggle(!still);redraw()
+ if(still){$('play').textContent='定格';$('time').textContent='STATIC'}
+}
+function sample(){
+ let type=$('variant').value
+ $('sample').innerHTML=asset(type,accent)
+ if(type!=='lockup')$('sample').querySelector('svg').style.width='125px'
+}
+function paint(v){
+ accent=v.toUpperCase();document.body.style.setProperty('--accent',accent.match(/[0-9a-f]{2}/ig).reduce((a,v,i)=>a+[.299,.587,.114][i]*parseInt(v,16),0)<135?white:accent)
+ $('logo').innerHTML=asset('lockup',accent);$('hex').textContent=accent;$('custom').value=accent
+ document.querySelectorAll('#colors button').forEach((b,i)=>b.setAttribute('aria-pressed',family[i]===accent))
+ sample();redraw()
+}
+modes.forEach((m,i)=>{let b=document.createElement('button');b.textContent=m[1];b.onclick=()=>mode(i);document.querySelector('nav').append(b)})
+family.forEach((f,i)=>{let b=document.createElement('button');b.style.background=f;b.setAttribute('aria-label',['薄荷绿','蓝','紫','琥珀','玫瑰粉'][i]);b.onclick=()=>paint(f);$('colors').append(b)})
+$('play').onclick=()=>toggle(!playing)
+progress.oninput=()=>{toggle(false);seconds=+progress.value;redraw()}
+$('custom').oninput=()=>paint($('custom').value);$('variant').onchange=sample
+function save(blob,name){
+ let a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000)
+}
+async function download(format){
+ const type=$('variant').value,blob=new Blob([asset(type,accent)],{type:'image/svg+xml'}),name='LOOP-'+type+'-'+accent.slice(1)+'.'+format
+ if(format==='svg'){save(blob,name);return}
+ let img=new Image(),url=URL.createObjectURL(blob);img.src=url
+ await img.decode();const c=document.createElement('canvas')
+ c.width=img.naturalWidth;c.height=img.naturalHeight;c.getContext('2d').drawImage(img,0,0);c.toBlob(b=>save(b,name));URL.revokeObjectURL(url)
+}
+$('svg').onclick=()=>download('svg');$('png').onclick=()=>download('png')
+function frame(now){if(playing){seconds=(seconds+min(100,max(0,now-last))/1000)%modes[index][4];redraw()}last=now;requestAnimationFrame(frame)}
+let auto=playing;paint(mint);mode(0);toggle(auto);if(!auto){seconds=1.42;redraw()}
+new ResizeObserver(resize).observe(cv);resize();requestAnimationFrame(frame)
+</script></html>
+

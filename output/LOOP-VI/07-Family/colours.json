@@ -1,0 +1,27 @@
+{
+  "01": {
+    "name": "Mint",
+    "onDark": "#7FE0B5",
+    "onLight": "#15996A"
+  },
+  "02": {
+    "name": "Blue",
+    "onDark": "#8FB3FF",
+    "onLight": "#3B6BDB"
+  },
+  "03": {
+    "name": "Violet",
+    "onDark": "#C3A6FF",
+    "onLight": "#8152CA"
+  },
+  "04": {
+    "name": "Amber",
+    "onDark": "#F2C14E",
+    "onLight": "#B98200"
+  },
+  "05": {
+    "name": "Rose",
+    "onDark": "#FFA1BD",
+    "onLight": "#CB416E"
+  }
+}

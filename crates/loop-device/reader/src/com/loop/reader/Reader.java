@@ -30,7 +30,7 @@ import java.nio.charset.StandardCharsets;
  * switch on) and lives exactly as long as its stdin: when the computer closes the pipe, or adb drops, it
  * exits and the accessibility connection is released.
  *
- * Protocol, one request per line on stdin: `dump`, `ping`, `quit`.
+ * Protocol, one request per line on stdin: `dump`, `dump-full`, `ping`, `quit`.
  * Every answer starts a line with `LRD ` (anything else on stdout is noise and is skipped):
  *   `LRD READY 1`          once, when connected
  *   `LRD OK <n>` + "\n" + n bytes (UTF-8) + "\n"
@@ -74,10 +74,10 @@ public final class Reader {
                     break;
                 } else if (cmd.equals("ping")) {
                     reply(out, "LRD OK 0\n");
-                } else if (cmd.equals("dump")) {
+                } else if (cmd.equals("dump") || cmd.equals("dump-full")) {
                     byte[] xml;
                     try {
-                        xml = dump();
+                        xml = dump(cmd.equals("dump-full"));
                     } catch (Throwable t) {
                         reply(out, "LRD ERR dump: " + describe(t));
                         continue;
@@ -147,8 +147,15 @@ public final class Reader {
         }
     }
 
-    /** The active window as `uiautomator dump --compressed` writes it; null when there is none. */
-    static byte[] dump() {
+    /** Some apps mark all message bubbles as unimportant. Set the mode per request
+     * so a full read never changes the next regular dump on this connection. */
+    static byte[] dump(boolean full) {
+        AccessibilityServiceInfo info = ua.getServiceInfo();
+        int flag = AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+        if (info != null && ((info.flags & flag) != 0) != full) {
+            info.flags ^= flag;
+            ua.setServiceInfo(info);
+        }
         AccessibilityNodeInfo root = ua.getRootInActiveWindow();
         if (root == null) return null;
         deadline = System.currentTimeMillis() + BUDGET_MS;

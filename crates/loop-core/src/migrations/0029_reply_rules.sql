@@ -1,0 +1,1 @@
+ALTER TABLE job ADD COLUMN reply_rules TEXT NOT NULL DEFAULT '[]';

@@ -2,7 +2,10 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     // 与 Vite 共用清单；只嵌入元数据，不编译、执行空间中的任何脚本。
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spaces");
+    // A cached build script can have been compiled in another checkout.
+    // Resolve the source directory when Cargo runs it, not when rustc builds it.
+    println!("cargo:rerun-if-env-changed=LOOP_SPACE_CATALOG");
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../spaces");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut manifests = Vec::new();
     for entry in fs::read_dir(root).expect("缺少 spaces 目录") {

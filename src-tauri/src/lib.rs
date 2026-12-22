@@ -26,6 +26,7 @@ mod settings_cmds;
 mod sma;
 mod sma_setup;
 mod takeover;
+mod business;
 mod teach_cmds;
 mod transfer;
 mod tray;
@@ -282,6 +283,7 @@ pub fn run() {
             loop_cmds::loop_close_ask,
             loop_cmds::loop_takeover,
             loop_cmds::loop_takeover_state,
+            loop_cmds::loop_set_reply_rules,
             loop_cmds::loop_set_trust,
             loop_cmds::loop_run_job,
             loop_cmds::loop_delete_memory,
@@ -348,6 +350,7 @@ pub fn run() {
             loop_cmds::loop_change_persona_links,
             loop_cmds::loop_set_account_topic,
             loop_cmds::loop_add_account,
+            loop_cmds::loop_refresh_account_profile,
             cycle_cmds::loop_cycle_plan,
             cycle_cmds::loop_cycle_act,
             cycle_cmds::loop_cycle_preview,
@@ -435,6 +438,7 @@ pub fn run() {
             loop_cmds::loop_phone_ls,
             loop_cmds::loop_chat_undo,
             loop_cmds::loop_phone_apps,
+            loop_cmds::loop_login_apps,
             loop_cmds::loop_social_app,
             loop_cmds::loop_install_apk,
             loop_cmds::loop_uninstall_app,
@@ -445,6 +449,9 @@ pub fn run() {
             loop_cmds::loop_save_docx,
             loop_cmds::loop_audio,
             loop_cmds::loop_audio_state,
+            business::loop_business_read,
+            business::loop_business_draft,
+            business::loop_business_write,
             teach_cmds::loop_teach_start,
             teach_cmds::loop_teach_event,
             teach_cmds::loop_teach_undo,

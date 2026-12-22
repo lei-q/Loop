@@ -231,6 +231,7 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
         .filter(|t| !t.is_empty())
         .unwrap_or(&d.text)
         .to_string();
+    anyhow::ensure!(!final_text.trim().is_empty(), "请先填写回复");
     let changed = final_text != d.text;
     let comment = d.context["comment"]["text"]
         .as_str()
@@ -291,7 +292,7 @@ pub fn confirm(store: &Store, draft_id: &str, edited: Option<&str>) -> Result<De
         Some((job_id, skill_id, priority, phone_id)) => {
             let id = new_id("run");
             // The send run gets the confirmed target and the final text as parameters.
-            let params_json = json!({ "send": { "target": target, "text": final_text, "comment": d.context["comment"] } });
+            let params_json = json!({ "send": { "target": target, "text": final_text, "comment": d.context["comment"], "draftId": draft_id } });
             store.conn().execute(
                 "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint)
                  VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 'queued', ?7, ?8)",

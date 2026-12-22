@@ -807,7 +807,9 @@ impl Agent for Writer {
             .to_string();
         self.0.lock().unwrap().push(format!("{method}:{text}"));
         Box::pin(async move {
-            Ok(if text.contains("多少钱") {
+            Ok(if let Some(answer) = params["approvedReply"].as_str() {
+                json!({ "action":"reply","text":answer,"reason":"固定问答" })
+            } else if text.contains("多少钱") {
                 json!({ "action": "ask", "sensitive": "询价", "text": null, "reason": "询价", "costCny": 0.001, "model": "w" })
             } else if text.starts_with('[') {
                 json!({ "action": "skip", "text": null, "reason": "表情", "costCny": 0.001, "model": "w" })
@@ -1722,4 +1724,192 @@ fn step_paths_drop_foreach_numbers() {
         "steps[5].do[1].prepare[0]"
     );
     assert_eq!(crate::runlog::normalize_path("steps[3]"), "steps[3]");
+}
+
+#[tokio::test]
+async fn xhs_notification_review_and_rule_routing() {
+    let mut skill =
+        Skill::parse(include_str!("../../../../skills/xhs/reply_comments.yaml")).unwrap();
+    skill
+        .steps
+        .retain(|s| matches!(s, Step::Foreach(_) | Step::Finish(_)));
+    let Step::Foreach(f) = &mut skill.steps[0] else {
+        panic!()
+    };
+    f.scroll = None;
+    let s = store_with_account();
+    s.conn().execute_batch(
+        "INSERT INTO skill(id, app) VALUES ('xhs.reply_comments','x');
+         INSERT INTO job(id,account_id,skill_id,schedule,priority,trust) VALUES ('j','a1','xhs.reply_comments','every 2h',20,'auto');").unwrap();
+    let rules = vec![crate::tasks::ReplyRule {
+        questions: vec!["怎么买".into(), "哪里拍".into()],
+        answer: "请看主页店铺".into(),
+    }];
+    crate::tasks::set_reply_rules(&s, "j", rules.clone()).unwrap();
+    assert!(crate::tasks::set_reply_rules(&s, "j", [rules.clone(), rules].concat()).is_err());
+    assert_eq!(
+        crate::tasks::assigned(&s, Some("a1"), None).unwrap().jobs[0]
+            .reply_rules
+            .len(),
+        1
+    );
+    let writer = Writer(Default::default());
+    let dir = std::env::temp_dir().join(crate::runlog::new_id("test-comment"));
+    let make_card = |text: &str, title: &str| {
+        screen(&[
+            ("无机盐", "", [170, 270, 360, 330], true),
+            ("评论了你的笔记", "", [170, 350, 490, 390], false),
+            ("6天前", "", [510, 350, 630, 390], false),
+            (text, "", [170, 410, 610, 470], false),
+            ("", title, [920, 270, 1040, 390], true),
+            ("回复", "", [205, 525, 310, 570], false),
+        ])
+    };
+    let mut png = std::io::Cursor::new(vec![]);
+    let mut frame = image::RgbImage::new(1080, 640);
+    for x in 920..980 {
+        for y in 270..390 {
+            frame.put_pixel(x, y, image::Rgb([255, 0, 0]));
+        }
+    }
+    frame.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let scan = |screens: Vec<String>, trust: Trust, resume: Option<Value>| {
+        let (s, skill, dir, writer, png) = (&s, &skill, &dir, &writer, png.get_ref().clone());
+        async move {
+            let phone = FakePhone::new(&screens);
+            *phone.screenshot.lock().unwrap() = Some(png);
+            let gw = Gateway::new(phone, Takeover::default(), skill.commit_buttons(), vec![]);
+            let log = RunLog::start(
+                s,
+                NewRun {
+                    phone_id: "B",
+                    account_id: Some("a1"),
+                    job_id: Some("j"),
+                    skill_id: &skill.id,
+                    skill_version: skill.version,
+                    priority: 20,
+                },
+                Some(dir),
+            )
+            .unwrap();
+            let out = Runtime::new(
+                &gw,
+                writer,
+                log,
+                skill,
+                RunOptions {
+                    trust,
+                    resume,
+                    ..Default::default()
+                },
+            )
+            .run()
+            .await;
+            let actions = std::mem::take(&mut *gw.phone_ref().actions.lock().unwrap());
+            (out, actions)
+        }
+    };
+    for (text, title) in [
+        ("多少钱", "笔记：春装"),
+        ("多少钱", "笔记：秋装"),
+        ("怎么买，三代能用吗", "笔记：春装"),
+        ("[赞R]", "笔记：春装"),
+    ] {
+        let (out, actions) = scan(vec![make_card(text, title)], Trust::Auto, None).await;
+        assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+        assert!(actions.is_empty());
+    }
+    let drafts = crate::view::drafts(&s).unwrap();
+    assert_eq!(drafts.len(), 3);
+    let d = drafts
+        .iter()
+        .find(|d| d.context["comment"]["postTitle"] == "秋装")
+        .unwrap();
+    assert_eq!(d.context["reviewReason"], "询价");
+    assert_eq!(d.context["comment"]["time"], "6天前");
+    assert!(d.text.is_empty());
+    let shot = image::open(d.context["shot"].as_str().unwrap()).unwrap();
+    assert_eq!(shot.height(), 330);
+    assert!(crate::memory::confirm(&s, &d.id, None).is_err());
+    let sent = crate::memory::confirm(&s, &d.id, Some("看商品页")).unwrap();
+    let cp: String = s
+        .conn()
+        .query_row(
+            "SELECT checkpoint FROM run WHERE id=?1",
+            [sent.send_run.unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (out, actions) = scan(
+        vec![make_card("多少钱", "笔记：春装")],
+        Trust::Auto,
+        Some(serde_json::from_str(&cp).unwrap()),
+    )
+    .await;
+    assert!(matches!(out, Outcome::Failed { .. }) && actions.is_empty());
+    assert!(
+        crate::view::drafts(&s)
+            .unwrap()
+            .iter()
+            .any(|r| r.id == d.id && r.text == "看商品页")
+    );
+    // Bring forward old drafts with full-text evidence, retaining the owner's original draft.
+    s.conn().execute_batch(r#"
+        INSERT INTO run(id,job_id,account_id,phone_id,skill_id,skill_version,priority,status) VALUES('old','j','a1','B','xhs.reply_comments',4,20,'done');
+        INSERT INTO commit_log(id,run_id,account_id,kind,target,decision) VALUES('old-c','old','a1','reply','无机盐|旧留言','queued_confirm');
+        INSERT INTO draft(id,account_id,commit_id,kind,context,text) VALUES('old-d','a1','old-c','reply','{"comment":{"user":"无机盐","text":"旧留言"}}','旧草稿');
+    "#).unwrap();
+    let old = || {
+        crate::view::drafts(&s)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.id == "old-d")
+            .unwrap()
+    };
+    assert_eq!(old().context["needsSource"], true);
+    let legacy = make_card("旧留言", "笔记：冬装");
+    let (_, actions) = scan(vec![legacy.clone()], Trust::Auto, None).await;
+    assert!(actions.is_empty());
+    assert_eq!(old().context["comment"]["postTitle"], "冬装");
+    assert!(old().context["shot"].is_string());
+    assert_eq!(old().text, "旧草稿");
+    crate::memory::drop_draft(&s, "old-d", None).unwrap();
+    let before = writer.0.lock().unwrap().len();
+    scan(vec![legacy], Trust::Auto, None).await;
+    assert_eq!(writer.0.lock().unwrap().len(), before);
+    let (_, actions) = scan(
+        vec![make_card("哪里拍", "笔记：秋装")],
+        Trust::Confirm,
+        None,
+    )
+    .await;
+    assert!(actions.is_empty());
+    assert!(
+        crate::view::drafts(&s)
+            .unwrap()
+            .iter()
+            .any(|d| d.context["reviewReason"] == "已匹配问答 · 逐条确认")
+    );
+    let auto = make_card("怎么买？", "笔记：春装");
+    let (out, actions) = scan(
+        vec![auto.clone(), make_card("怎么买？", "笔记：秋装")],
+        Trust::Auto,
+        None,
+    )
+    .await;
+    assert!(matches!(out, Outcome::Failed { .. }), "{out:?}");
+    assert!(actions.iter().all(|a| matches!(a, Action::Keyboard { .. })));
+    let edit = screen(&[
+        ("请看主页店铺", "", [0, 1700, 800, 1780], false),
+        ("发送", "", [900, 1700, 1060, 1780], true),
+    ])
+    .replacen("android.widget.TextView", "android.widget.EditText", 1);
+    let (out, actions) = scan(vec![auto.clone(), auto, edit], Trust::Auto, None).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Tap { x: 980, y: 1740 }))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

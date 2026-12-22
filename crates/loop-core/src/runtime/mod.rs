@@ -4,6 +4,8 @@
 //! When a selector stops matching, the vision fallback asks the agent to locate the step's
 //! `intent`; on success the action runs and a reviewable selector patch is recorded.
 
+mod comments;
+
 use crate::agent::{Agent, LocateRequest};
 use crate::gateway::{GateError, Gateway};
 use crate::phone::Phone;
@@ -118,6 +120,7 @@ pub struct Runtime<'a, P: Phone, A: Agent> {
     vars: BTreeMap<String, Value>,
     vision_used: u32,
     obs: Option<Observation>,
+    comment_frame: Option<image::DynamicImage>,
     /// Current `foreach` element (innermost loop) and collected outputs per loop.
     item: Option<Node>,
     /// Text labels just above the current element (closest first), as `item.above1..`,
@@ -181,6 +184,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             vars,
             vision_used: 0,
             obs: None,
+            comment_frame: None,
             item: None,
             item_above: vec![],
             item_inner: None,
@@ -386,7 +390,8 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
     }
 
     async fn look(&mut self) -> Result<&UiTree, StepError> {
-        let mode = if self.opts.screenshots {
+        self.comment_frame = None;
+        let mode = if self.opts.screenshots || self.skill.id == "xhs.reply_comments" {
             ObserveMode::Both
         } else {
             ObserveMode::Tree
@@ -1439,6 +1444,31 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                         .fail(path, "", "tap_item 只能用在 foreach 里", el(t0))
                         .await);
                 };
+                if self.skill.id == "xhs.reply_comments" && self.vars.contains_key("notification") {
+                    // The list can move during generation or while switching keyboards.
+                    let expected = self.lookup("notification.target");
+                    let tree = self.look().await?.clone();
+                    let frame = self
+                        .obs
+                        .as_ref()
+                        .and_then(|o| o.screenshot.as_deref())
+                        .and_then(|png| image::load_from_memory(png).ok());
+                    let matches = tree
+                        .nodes
+                        .iter()
+                        .filter(|n| n.text == "回复" && !n.clickable)
+                        .filter(|n| {
+                            comments::notification(&tree, n, frame.as_ref())
+                                .is_some_and(|c| c["target"] == expected)
+                        })
+                        .collect::<Vec<_>>();
+                    if matches.len() != 1 || matches[0].bounds != item.bounds {
+                        self.restore_unsent().map_err(StepError::Other)?;
+                        return Ok(self
+                            .fail(path, "核对评论", "原笔记或评论位置已变化，未发送", el(t0))
+                            .await);
+                    }
+                }
                 let (x, y) = item.bounds.center();
                 let action = if t.long {
                     Action::LongPress { x, y, ms: None }
@@ -1673,7 +1703,12 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     return Ok(Flow::Next);
                 }
                 if !target.is_empty()
-                    && (self.log.is_done(&target).map_err(StepError::Other)?
+                    && ((self.skill.id == "xhs.reply_comments"
+                        && self.vars.contains_key("notification")
+                        && self
+                            .prior_reply(&target, &input)
+                            .map_err(StepError::Other)?)
+                        || self.log.is_done(&target).map_err(StepError::Other)?
                         || self.log.is_pending(&target).map_err(StepError::Other)?)
                 {
                     self.vars.insert(
@@ -1704,7 +1739,21 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             .to_string();
                         let ctx = crate::memory::reply_context(self.log.store(), &acc, &comment)
                             .map_err(StepError::Other)?;
+                        let approved = if self.skill.id == "xhs.reply_comments"
+                            && comments::eligible(&input)
+                        {
+                            crate::tasks::reply_answer(
+                                self.log.store(),
+                                self.run_id(),
+                                &comment,
+                                self.opts.trust,
+                            )
+                            .map_err(StepError::Other)?
+                        } else {
+                            None
+                        };
                         json!({
+                            "approvedReply": approved,
                             "persona": ctx.persona,
                             "account": { "handle": ctx.handle, "goal": ctx.goal },
                             "rules": ctx.rules,
@@ -1717,8 +1766,9 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     }
                     other => return Err(StepError::Other(anyhow!("unknown llm cap {other}"))),
                 };
+                let reviewed_answer = params["approvedReply"].clone();
                 let t_ai = Instant::now();
-                let res = match self.agent.call(&l.cap, params).await {
+                let mut res = match self.agent.call(&l.cap, params).await {
                     Ok(r) => r,
                     Err(e) => {
                         // Still an AI step in the trace: the call, how long it waited, why it failed.
@@ -1750,6 +1800,19 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     }
                     None => self.log.ai_failed(ai_ms),
                 }
+                if self.skill.id == "xhs.reply_comments" && res.is_object() {
+                    // A rule added while the model was working was not checked by this call.
+                    res["ruleChecked"] =
+                        json!(reviewed_answer.is_string() && reviewed_answer == res["text"]);
+                    if res["action"] == "skip" && input["hasPost"] == true && !target.is_empty() {
+                        self.log
+                            .mark_done(
+                                &target,
+                                &json!({"comment":input,"action":"skip","reason":res["reason"]}),
+                            )
+                            .map_err(StepError::Other)?;
+                    }
+                }
                 let summary = format!(
                     "{}：{}",
                     res.get("action").and_then(|a| a.as_str()).unwrap_or("?"),
@@ -1774,6 +1837,23 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 });
             }
             Step::Finish(f) => {
+                if self.skill.id == "xhs.reply_comments"
+                    && self
+                        .opts
+                        .resume
+                        .as_ref()
+                        .is_some_and(|r| r.get("send").is_some())
+                {
+                    self.restore_unsent().map_err(StepError::Other)?;
+                    return Ok(self
+                        .fail(
+                            path,
+                            "核对评论",
+                            "没找到与审核记录一致的原评论，未发送",
+                            el(t0),
+                        )
+                        .await);
+                }
                 let result = self.render_value(&f.result);
                 self.record(step_record(
                     path,
@@ -1817,6 +1897,14 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             },
             _ => None,
         };
+        if r.read_as == ReadAs::Bounds {
+            return node.map(|n| {
+                json!(format!(
+                    "[{},{}][{},{}]",
+                    n.bounds.left, n.bounds.top, n.bounds.right, n.bounds.bottom
+                ))
+            });
+        }
         let mut text = node.map(|n| {
             if n.text.trim().is_empty() {
                 n.desc
@@ -1839,6 +1927,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
             (Some(t), ReadAs::Count) => parse_count(&t)
                 .or_else(|| crate::selector::count_in(&t))
                 .map(|v| json!(v)),
+            (Some(_), ReadAs::Bounds) => None,
             (None, _) => None,
         }
     }
@@ -1963,8 +2052,25 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 }
                 self.dismiss_popup(path, false).await?;
                 let tree = self.look_retry().await?;
+                let notifications =
+                    self.skill.id == "xhs.reply_comments" && f.key == "{notification.target}";
+                if notifications && self.comment_frame.is_none() {
+                    self.comment_frame = self
+                        .obs
+                        .as_ref()
+                        .and_then(|o| o.screenshot.as_deref())
+                        .and_then(|png| image::load_from_memory(png).ok());
+                }
                 let mut next = None;
                 for n in items_sel.find_all(&tree) {
+                    if notifications {
+                        let Some(card) =
+                            comments::notification(&tree, n, self.comment_frame.as_ref())
+                        else {
+                            continue;
+                        };
+                        self.vars.insert("notification".into(), card);
+                    }
                     // 直播弹幕、长按钮描述不是笔记。搜索结果才允许用长标题兜底。
                     if self.skill.id == "xhs.warmup" {
                         let card = [&n.text, &n.desc]
@@ -2116,7 +2222,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
 
     async fn commit(&mut self, c: &CommitStep, path: &str, t0: Instant) -> Result<Flow, StepError> {
         let target = self.render(&c.target);
-        let payload = self.render_value(&c.payload);
+        let mut payload = self.render_value(&c.payload);
         let el = || t0.elapsed().as_millis() as u64;
         if !target.is_empty() && self.log.is_done(&target).map_err(StepError::Other)? {
             self.record(step_record(
@@ -2136,7 +2242,34 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                 || (!target.is_empty()
                     && (self.opts.confirmed.contains(&target)
                         || self.confirmed_send(&target).is_some()));
-        let decision = decide_commit(self.opts.trust, confirmed, rand::random::<f64>());
+        let xhs_reply = self.skill.id == "xhs.reply_comments" && c.kind == "reply";
+        let mut trust = self.opts.trust;
+        if xhs_reply && !confirmed {
+            let approved = crate::tasks::reply_answer(
+                self.log.store(),
+                self.run_id(),
+                payload["comment"]["text"].as_str().unwrap_or_default(),
+                self.opts.trust,
+            )
+            .map_err(StepError::Other)?;
+            if let Some(reason) = comments::review(&payload, approved.as_deref()) {
+                trust = Trust::Confirm;
+                payload["reviewReason"] = json!(reason);
+                if payload["action"] != "reply" || !payload["sensitive"].is_null() {
+                    payload["text"] = json!("");
+                }
+            } else {
+                payload["reviewReason"] = json!(if trust == Trust::Sample {
+                    "已匹配问答 · 抽查"
+                } else {
+                    "已匹配问答 · 逐条确认"
+                });
+            }
+        }
+        let decision = decide_commit(trust, confirmed, rand::random::<f64>());
+        if xhs_reply && !decision.allowed() {
+            self.attach_card(&mut payload);
+        }
         let commit_id = self
             .log
             .commit(&c.kind, &target, &payload, decision.as_str())

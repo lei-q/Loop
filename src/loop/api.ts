@@ -11,6 +11,7 @@ export interface AccountView {
   id: string; handle: string; platform: string; phoneId: string; personaId: string; personaName: string;
   status: string; statusNote: string; followers: number | null; followersAt: number | null; delta: number | null;
   trend: (number | null)[]; needsYou: number; replyTrust: string | null;
+  profileBio?: string; avatarData?: string | null; profileUpdatedAt?: number | null; profileStatus?: "pending" | "ok" | "error" | string; profileError?: string | null;
 }
 export interface PhoneView {
   timezoneOffsetMin?:number;
@@ -164,7 +165,8 @@ export interface LiveDevice { serial: string; online: boolean; model: string | n
 /** One step of 连接排查. */
 export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
 /** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
-export interface JobTask { id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
+export interface ReplyRule { questions: string[]; answer: string }
+export interface JobTask { replyRules?: ReplyRule[]; id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
 export interface RunTask { id: string; jobId: string | null; accountId: string | null; handle: string | null; phoneId: string; skillId: string; status: "queued" | "yielded" | "waiting" | "running"; held: boolean; manual: boolean; plannedAt: number | null; startedAt: number | null; blocked: string | null }
 export interface OneOff { id:string; accountId:string|null; phoneId:string; threadId:string; title:string; status:PhoneTask["status"]; createdAt:number }
 export interface Assigned { oneOffs?:OneOff[]; jobs: JobTask[]; upcoming: RunTask[]; paused: { id: string; handle: string; note: string }[] }
@@ -402,6 +404,7 @@ export const loop = {
   diagnose: (serial: string) => invoke<DiagCheck[]>("loop_diagnose", { serial }),
   rebootPhone: (phoneId: string) => invoke("loop_reboot_phone", { phoneId }),
   phoneApps: (phoneId: string) => invoke<PhoneApp[]>("loop_phone_apps", { phoneId }),
+  loginApps: (phoneId: string) => invoke<Pick<PhoneApp, "package" | "name">[]>("loop_login_apps", { phoneId }),
   socialApp: (phoneId: string, platform: string, action: "check" | "open" | "store") =>
     invoke<boolean>("loop_social_app", { phoneId, platform, action }),
   installApk: (phoneId: string, path: string) => invoke<string>("loop_install_apk", { phoneId, path }),
@@ -482,6 +485,7 @@ export const loop = {
   pairAnswer: (from: string, approve: boolean) => invoke<PairedDevice | null>("loop_pair_answer", { from, approve }),
   pairedDevices: () => invoke<PairedDevice[]>("loop_paired_devices"),
   pairRevoke: (deviceId: string) => invoke("loop_pair_revoke", { deviceId }),
+  setReplyRules: (jobId: string, rules: ReplyRule[]) => invoke("loop_set_reply_rules", { jobId, rules }),
   setTrust: (jobId: string, trust: string) => invoke("loop_set_trust", { jobId, trust }),
   runJob: (jobId: string) => invoke<string>("loop_run_job", { jobId }),
   deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
@@ -507,6 +511,7 @@ export const loop = {
   setAccountTopic: (accountId: string, topic: string) => invoke("loop_set_account_topic", { accountId, topic }),
   addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[], platform = "xhs", personaId?: string) =>
     invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules, platform, personaId: personaId ?? null }),
+  refreshAccountProfile: (accountId: string) => invoke<string>("loop_refresh_account_profile", { accountId }),
   newPost: (accountId: string, brief: string, files: string[]) => invoke<any>("loop_new_post", { accountId, brief, files }),
   confirmPost: (draftId: string, title?: string, body?: string, at?: number) => invoke<any>("loop_confirm_post", { draftId, title, body, at }),
   cancelPost: (contentId: string) => invoke("loop_cancel_post", { contentId }),
@@ -612,7 +617,9 @@ export interface McpList { servers: McpServerView[]; always: { server: string; t
 export interface McpTool { name: string; title: string; description: string; level: RiskLevel; serverLevel: RiskLevel }
 export type McpTest = { ok: true; tools: McpTool[] } | { ok: false; error: string };
 /** A tool wants to write or run something: the user answers (`closed`: the question is over). */
-export interface Approval { id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean; questions?: { id: string; header: string; question: string; isOther?: boolean; isSecret?: boolean; options?: { label: string; description: string }[] | null }[] }
+export interface Approval {
+  preview?: { label:string; fields:[string,string,unknown][]; streamKey?:string };
+  id: string; kind?: string; server: string; tool: string; level: RiskLevel; args: string; threadId?: string; tainted?: boolean; closed?: boolean; questions?: { id: string; header: string; question: string; isOther?: boolean; isSecret?: boolean; options?: { label: string; description: string }[] | null }[] }
 export type ApprovalAnswer = "once" | "thread" | "always" | "deny";
 export interface AuditRow {
   ts: number; thread: string; scope: "chat" | "errand"; source: string; tool: string; level: RiskLevel | string;

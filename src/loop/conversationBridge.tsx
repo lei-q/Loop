@@ -1,0 +1,55 @@
+import { useEffect, useState } from "react";
+import type { SpaceProps } from "../../spaces/sdk";
+import type { Ctx } from "./LoopApp";
+import { loop, type PhoneView } from "./api";
+import { invoke } from "./transport";
+import { Screen } from "./ui/Screen";
+import { useIdleRelease } from "./ui/Clip";
+import { TakeoverControls } from "./ui/NavBar";
+import { defaultAvatarStyle } from "./ui/Platform";
+import platforms from "./platforms.json";
+
+function Mirror({ctx, phone}: {ctx: Ctx; phone: PhoneView}) {
+  const [mine, setMine] = useState(false);
+  const held = ctx.taken.includes(phone.id);
+  useEffect(() => {
+    let active = true;
+    if (held) loop.takeoverHolders().then(list => {
+      if (active) setMine(list.some(h => h.phoneId === phone.id && h.client.id === "desktop"));
+    }).catch(() => { if (active) setMine(false); });
+    else setMine(false);
+    return () => { active = false; };
+  }, [phone.id, held, ctx.taken]);
+  const interactive = held && mine;
+  useIdleRelease(ctx, phone.id, interactive);
+  async function toggle() {
+    try {
+      await loop.takeover(phone.id, !interactive);
+      ctx.refresh();
+    } catch (err) { ctx.toast(String(err), true); }
+  }
+  return <>
+    <div className="phone"><div className="scr">
+      <Screen serial={phone.serial} cloud={phone.cloud} quality={phone.quality} interactive={interactive}/>
+    </div></div>
+    {interactive && <TakeoverControls serial={phone.serial} cloud={phone.cloud} autoType={false} />}
+    <div className="pbot"><span className="pd"/>{interactive ? "你在操作 · Loop 已暂停" : held ? "手机使用中" : "实时投屏"}
+      <button className="btn sm" onClick={toggle}>{interactive ? "交还给 Loop" : "接管"}</button>
+    </div>
+  </>;
+}
+
+export function conversationBridge(ctx: Ctx): NonNullable<SpaceProps["conversation"]> {
+  return {
+    preview: import.meta.env.DEV && "__mockEmit" in window,
+    addPhone: ctx.addPhone,
+    defaultAvatarStyle,
+    appName: pkg => pkg === "com.tencent.mm" ? "微信" : platforms.find(p => p.package === pkg)?.name ?? pkg,
+    mirror(id) {
+      const phone = ctx.phones.find(p => p.id === id);
+      return phone ? <Mirror key={id} ctx={ctx} phone={phone}/> : null;
+    },
+    read: phoneId => invoke("loop_business_read", {phoneId}),
+    write: (expected, text, send) => invoke("loop_business_write", {expected,text,send}),
+  };
+}

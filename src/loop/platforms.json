@@ -9,7 +9,7 @@
   {"id": "zhihu", "name": "知乎", "package": "com.zhihu.android"},
   {"id": "toutiao", "name": "今日头条", "package": "com.ss.android.article.news"},
   {"id": "douban", "name": "豆瓣", "package": "com.douban.frodo"},
-  {"id": "qq", "name": "QQ空间", "package": "com.tencent.mobileqq"},
+  {"id": "qq", "name": "QQ", "package": "com.tencent.mobileqq"},
   {"id": "tiktok", "name": "TikTok", "package": "com.zhiliaoapp.musically"},
   {"id": "instagram", "name": "Instagram", "package": "com.instagram.android"},
   {"id": "facebook", "name": "Facebook", "package": "com.facebook.katana"},

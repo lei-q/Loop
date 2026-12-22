@@ -70,6 +70,11 @@ pub struct AccountView {
     pub needs_you: i64,
     /// Trust of the reply job, shown as the mode in the list.
     pub reply_trust: Option<String>,
+    pub profile_bio: String,
+    pub avatar_data: Option<String>,
+    pub profile_updated_at: Option<i64>,
+    pub profile_status: String,
+    pub profile_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -240,11 +245,11 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
     let mut out = vec![];
     for (id, goal) in ids {
         let c = store.conn();
-        let (handle, platform, phone_id, persona_id, persona_name, status, note, topic): (String, String, String, String, String, String, String, String) = c.query_row(
-            "SELECT a.handle, a.platform, a.phone_id, a.persona_id, coalesce(p.name, ''), a.status, a.status_note, coalesce(a.topic, '')
+        let (handle, platform, phone_id, persona_id, persona_name, status, note, topic, profile_bio, avatar_data, profile_updated_at, profile_status, profile_error): (String, String, String, String, String, String, String, String, String, Option<String>, Option<i64>, String, Option<String>) = c.query_row(
+            "SELECT a.handle, a.platform, a.phone_id, a.persona_id, coalesce(p.name, ''), a.status, a.status_note, coalesce(a.topic, ''), coalesce(a.profile_bio, ''), a.avatar_data, a.profile_updated_at, coalesce(a.profile_status, 'pending'), a.profile_error
              FROM account a LEFT JOIN persona p ON p.id = a.persona_id WHERE a.id = ?1",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)),
         )?;
         let snaps: Vec<(i64, Option<i64>)> = {
             let mut st = c.prepare(
@@ -316,6 +321,11 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
             trend,
             needs_you: needs,
             reply_trust: trust,
+            profile_bio,
+            avatar_data,
+            profile_updated_at,
+            profile_status,
+            profile_error,
         });
     }
     // 异常和等你的在上面，正常的在下面 (UI_SPEC §5.6).
@@ -357,8 +367,12 @@ pub fn asks(store: &Store) -> Result<Vec<AskView>> {
 pub fn drafts(store: &Store) -> Result<Vec<DraftView>> {
     let c = store.conn();
     let mut st = c.prepare(
-        "SELECT d.id, d.kind, d.account_id, a.handle, a.phone_id, d.context, d.text, d.created_at
-         FROM draft d JOIN account a ON a.id = d.account_id WHERE d.status = 'pending'
+        "SELECT d.id, d.kind, d.account_id, a.handle, a.phone_id,
+           CASE WHEN r.skill_id='xhs.reply_comments' AND json_extract(d.context,'$.comment.note') IS NULL
+             THEN json_set(d.context,'$.needsSource',json('true')) ELSE d.context END,d.text, d.created_at
+         FROM draft d JOIN account a ON a.id = d.account_id
+         LEFT JOIN commit_log c ON c.id=d.commit_id LEFT JOIN run r ON r.id=c.run_id
+         WHERE d.status = 'pending'
            AND NOT EXISTS (SELECT 1 FROM cycle_work w JOIN broadcast_queue q
              ON q.origin=w.id||':'||w.revision AND q.account_id=w.account_id
              WHERE q.error IS NULL AND w.state='approved' AND json_extract(w.data,'$.draftId')=d.id)

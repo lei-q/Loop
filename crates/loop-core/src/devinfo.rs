@@ -127,7 +127,6 @@ pub const APP_NAMES: &[(&str, &str)] = &[
     ("com.autonavi.minimap", "高德地图"),
     ("com.baidu.searchbox", "百度"),
     ("com.ss.android.article.news", "今日头条"),
-    ("com.ss.android.ugc.aweme.lite", "抖音极速版"),
     ("com.lemon.lv", "剪映"),
     ("com.xt.retouch", "醒图"),
     ("com.mt.mtxx.mtxx", "美图秀秀"),
@@ -138,16 +137,19 @@ pub const APP_NAMES: &[(&str, &str)] = &[
     ("com.google.android.youtube", "YouTube"),
     ("com.facebook.katana", "Facebook"),
     ("com.twitter.android", "X"),
-    ("org.telegram.messenger", "Telegram"),
     ("com.github.kr328.clash", "Clash"),
     ("com.github.metacubex.clash.meta", "Clash Meta"),
     ("com.v2ray.ang", "v2rayNG"),
-    ("com.tencent.wework", "企业微信"),
     ("com.alibaba.android.rimet", "钉钉"),
     ("com.ss.android.lark", "飞书"),
-    ("com.kuaishou.nebula", "快手极速版"),
-    ("com.xingin.xhs.lite", "小红书极速版"),
 ];
+
+// Additional social apps keep their app:<package> account IDs.
+static SOCIAL_APPS: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../src/loop/socialApps.json"))
+            .expect("社媒应用清单格式错误")
+    });
 
 /// A friendly name for a package (known apps), else "".
 pub fn app_name(pkg: &str) -> String {
@@ -157,6 +159,7 @@ pub fn app_name(pkg: &str) -> String {
         .chain(APP_NAMES.iter().copied())
         .find(|(p, _)| *p == pkg)
         .map(|(_, n)| n.to_string())
+        .or_else(|| SOCIAL_APPS.get(pkg).cloned())
         .unwrap_or_default()
 }
 

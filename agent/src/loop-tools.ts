@@ -64,7 +64,8 @@ export interface TurnContext {
   target?: Target;
   apps?: App[];
   flows?: Flow[];
-  approvePlan?: (summary:string, thread?:string)=>Promise<boolean>;
+  streamKey?: string;
+  approvePlan?: (summary:string, thread:string | undefined, preview:PlanPreview)=>Promise<boolean>;
   threadId?: string;
   /** The user's message this turn answers. */
   quote?: string;
@@ -150,9 +151,10 @@ export function autoAllowSend(said: string, goal: string, already: string[]): st
 }
 
 const requiresPlan = new Set(["run_skill","phone_task","phone_push_media","publish_post","update_job","stop_job","update_persona"]);
-async function approvePlan(summary: string, threadId?: string) {
+type PlanPreview = { label:string; fields:[string,string,unknown][]; streamKey?:string };
+async function approvePlan(summary: string, threadId:string | undefined, preview:PlanPreview) {
   const result = await callHost("approve", {
-    kind: "plan", server: "Loop", tool: "执行计划", args: summary, level: "exec", threadId,
+    kind: "plan", server: "Loop", tool: "执行计划", args: summary, level: "exec", threadId, preview,
   }, 305000);
   return result?.decision === "once";
 }
@@ -180,11 +182,12 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     if (authorize && requiresPlan.has(name) && !proposal) {
       if (cancelled) return { error: "本轮计划已取消，请等待用户重新说明要求。" };
       // Use the final, policy-filtered arguments. A confirmation cannot expand the tool's authority.
-      const fields = Object.entries(args as Record<string,unknown>).filter(([key])=>!key.startsWith("_"));
+      const fields = Object.entries(args as Record<string,unknown>).filter(([key,value])=>!key.startsWith("_") && value!==undefined);
       const names: Record<string,string> = {account:"目标账号",phone:"手机",app:"应用",goal:"目标",allow:"可操作按钮",skill:"流程",
+        explore:"只读摸索",research:"先查教程",step:"步骤",name:"名字",job_id:"任务编号",enabled:"启用任务",voice:"语气",bio:"人物背景",append_bio:"补充背景",rules:"底线",add_rules:"补充底线",
         params:"参数",schedule:"频率",title:"标题",body:"正文",confirm_now:"直接发布",brief:"要求",trust:"审核方式",files:"素材"};
       const summary = [label, "确认后提交本次操作", ...fields.map(([k,v])=>(names[k] ?? k)+" · "+(typeof v==="string" ? v : JSON.stringify(v)))].join("\n");
-      try { cancelled = !(await authorize(summary, ctx.threadId)); } catch { cancelled = true; }
+      try { cancelled = !(await authorize(summary, ctx.threadId, {label, fields:fields.map(([key,value])=>[key,names[key]??key,value]), streamKey:ctx.streamKey})); } catch { cancelled = true; }
       if (cancelled) return {error:"计划未获确认，未执行。不要重试或改用其他方式，请用户调整要求。"};
     }
     step(label);
@@ -237,7 +240,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     update_job: tool({
       description:
-        "修改一个账号已有的一条定时任务（日常），立即生效（用户可在对话里一键撤销）。先用 list_jobs 或 get_account 看现在的安排；没有这件日常时不要调用它——新安排一条要用 assign 按钮。" +
+        "修改一个账号已有的一条定时任务（日常），用户确认后生效（用户可在对话里一键撤销）。先用 list_jobs 或 get_account 看现在的安排；没有这件日常时不要调用它——新安排一条要用 assign 按钮。" +
         "account + skill（流程 id 或名字）定位；只传要改的字段：" +
         "schedule 节奏（`at 12:00,18:30 jitter 40m` 每天这几个点、每次最多晚 40 分钟；`every 2h jitter 15m` 每几小时/分钟、每次最多晚 15 分钟；`manual` 只在交代时做）、" +
         "enabled 开关、trust 信任级别（confirm 每条先给我看 / sample 抽查 20% / auto 放心交给它）、params 参数（只写要改的那几个，例如 {\"topics\": [\"Zsiga\"]}，会按流程的参数表检查）。",
@@ -455,7 +458,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     update_persona: tool({
       description:
-        "修改一个账号的人设并立即保存（用户能在对话里一键撤销）。只传要改的字段：name 名字、voice 一句话性格、rules 底线（整组替换）、add_rules 追加底线、bio 人物背景（整段替换）、append_bio 在人物背景后面追加一段。单独传 goal 只会提议长期运营目标，用户在卡片确认后生效。改之前先用 get_account 看现在的内容，补充用 append_bio / add_rules，别把原有内容冲掉。",
+        "修改一个账号的人设，确认后保存（用户能在对话里一键撤销）。只传要改的字段：name 名字、voice 一句话性格、rules 底线（整组替换）、add_rules 追加底线、bio 人物背景（整段替换）、append_bio 在人物背景后面追加一段。单独传 goal 只会提议长期运营目标，用户在卡片确认后生效。改之前先用 get_account 看现在的内容，补充用 append_bio / add_rules，别把原有内容冲掉。",
       inputSchema: z.object({
         account: who,
         name: z.string().optional(),

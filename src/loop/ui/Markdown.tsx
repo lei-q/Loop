@@ -1,3 +1,4 @@
+import { readableReply } from "../replyBlocks";
 import React from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -18,7 +19,7 @@ function marked(t: string, key: number): React.ReactNode[] {
 
 export function Markdown({ text, names = [] }: { text: string; names?: string[] }) {
   NAMES = [...new Set(names.filter(Boolean).map((n) => `@${n.replace(/^@/, "")}`))].sort((a, b) => b.length - a.length);
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = readableReply(text).replace(/\r\n/g, "\n").split("\n");
   const out: React.ReactNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -69,7 +70,12 @@ export function Markdown({ text, names = [] }: { text: string; names?: string[] 
       i++;
       continue;
     }
-    if (l.trim()) out.push(<p key={out.length} style={{ margin: "0 0 6px" }}>{inline(l)}</p>);
+    const note=l.replace(/^\*\*([^*：:]+)(?:\*\*[：:]|[：:]\*\*)/,"$1：")
+      .match(/^(结论|建议|请确认|待确认|需要你确认|注意|风险)[：:]\s*(.+)$/);
+    if (note) {
+      const tone=/确认/.test(note[1])?"ask":/注意|风险/.test(note[1])?"warn":"key";
+      out.push(<div key={out.length} className={"md-note "+tone}><strong>{note[1]}</strong> {inline(note[2])}</div>);
+    } else if (l.trim()) out.push(<p key={out.length} style={{ margin: "0 0 6px" }}>{inline(l)}</p>);
     i++;
   }
   return <>{out}</>;

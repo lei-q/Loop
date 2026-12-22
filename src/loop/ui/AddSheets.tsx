@@ -1,4 +1,4 @@
-import { PlatformPicker } from "../ui/Platform";
+import { AccountPlatformPicker } from "./Platform";
 import { LoginPhone, useLoginControl } from "./LoginPhone";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "../transport";
@@ -319,7 +319,7 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
   };
   return (
     <Sheet
-      icon="＋" title="添加账号" sub="选择手机和平台，在手机上登录后填写账号名" width={showPhone ? 1120 : 760} onClose={onClose}
+      icon="＋" title="添加账号" sub="选择手机和平台，在手机上登录后填写账号名" width={showPhone ? 1120 : 760} onClose={onClose} closeOnBackdrop={false}
       foot={<>
         <span className="nt">{platform === "xhs" ? "默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）" : "仅绑定账号，不开启小红书专属流程"}</span><span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
@@ -342,8 +342,8 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
           </div>
           <div className="step">
             <div className="lab">2 · 选择登录平台<small>请在手机上完成登录</small>{p && <><span style={{ flex: 1 }} /><button className="btn sm" onClick={() => setShowPhone(!showPhone)}>{showPhone ? "收起手机画面" : "打开手机画面"}</button></>}</div>
-            <PlatformPicker key={phone} phone={phone} value={platform} ready={setInstalled} disabled={busy || (showPhone && !control.active)}
-              change={id => { setPlatform(id); setHandle(""); }} />
+            <AccountPlatformPicker key={phone} phone={phone} value={platform} ready={setInstalled} disabled={busy || (showPhone && !control.active)}
+              change={id => { setPlatform(id); if (platform) setHandle(""); }} />
             <input className="tin" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@账号名" />
           </div>
           <div className="step">

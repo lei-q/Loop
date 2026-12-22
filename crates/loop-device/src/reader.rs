@@ -81,11 +81,17 @@ pub async fn exclusive(serial: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
 /// more**: the caller may use `uiautomator dump`.
 pub async fn dump(serial: &str) -> Result<String> {
     let _permit = read_permit(serial)?;
-    dump_with_permit(serial).await
+    dump_with_permit(serial, DumpMode::Compressed).await
 }
 
-pub(crate) async fn dump_with_permit(serial: &str) -> Result<String> {
-    slot(serial).dump(|| start(serial)).await
+#[derive(Clone, Copy)]
+pub(crate) enum DumpMode {
+    Compressed,
+    Full,
+}
+
+pub(crate) async fn dump_with_permit(serial: &str, mode: DumpMode) -> Result<String> {
+    slot(serial).dump(mode, || start(serial)).await
 }
 
 /// Stop the reader of this phone (before something else needs the accessibility connection).
@@ -258,30 +264,33 @@ impl Client {
     }
 
     /// One read.
-    async fn dump(&mut self) -> Result<String> {
+    async fn dump(&mut self, mode: DumpMode) -> Result<String> {
         let t = self.read_timeout;
-        tokio::time::timeout(t, self.dump_inner())
+        tokio::time::timeout(t, self.dump_inner(mode))
             .await
             .map_err(|_| anyhow!("the screen reader did not answer in {} s", t.as_secs()))?
     }
 
-    async fn request_dump(&mut self) -> Result<String> {
+    async fn request_dump(&mut self, mode: DumpMode) -> Result<String> {
         self.stdin
-            .write_all(b"dump\n")
+            .write_all(match mode {
+                DumpMode::Compressed => b"dump\n",
+                DumpMode::Full => b"dump-full\n",
+            })
             .await
             .context("ask the screen reader")?;
         self.stdin.flush().await.context("ask the screen reader")?;
         self.line().await
     }
 
-    async fn dump_inner(&mut self) -> Result<String> {
-        let mut head = self.request_dump().await?;
+    async fn dump_inner(&mut self, mode: DumpMode) -> Result<String> {
+        let mut head = self.request_dump(mode).await?;
         // UiAutomation 已连接但活动窗口可能还未挂载。复用当前连接只重读一次；
         // 重新启动 reader 可能每次都读到同一个空首帧。仍受外层 read_timeout 限制。
         if head == "ERR dump: no active window" {
             tokio::time::sleep(Duration::from_millis(400)).await;
             if let Ok(reply) =
-                tokio::time::timeout(Duration::from_secs(2), self.request_dump()).await
+                tokio::time::timeout(Duration::from_secs(2), self.request_dump(mode)).await
             {
                 head = reply?;
             }
@@ -365,7 +374,7 @@ impl Slot {
 
     /// One read, starting the program with `start` when none is running. Whatever goes wrong, the program is gone
     /// before this returns `Err`.
-    async fn dump<F, Fut>(self: &Arc<Self>, start: F) -> Result<String>
+    async fn dump<F, Fut>(self: &Arc<Self>, mode: DumpMode, start: F) -> Result<String>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Client>>,
@@ -402,7 +411,7 @@ impl Slot {
             }
         }
         let live = st.live.as_mut().expect("just started");
-        match live.client.dump().await {
+        match live.client.dump(mode).await {
             Ok(xml) => {
                 live.last_used = Instant::now();
                 Ok(xml)
@@ -482,6 +491,7 @@ mod tests {
     const GOOD: &str = r#"echo "a warning that is not ours"; echo "LRD READY 1"; n=0
 while read l; do case "$l" in
   dump) n=$((n+1)); printf 'LRD OK 10\n<h n="%s"/>\n' "$n" ;;
+  dump-full) printf 'LRD OK 7\n<full/>\n' ;;
   ping) echo "LRD OK 0" ;;
   quit) exit 0 ;;
 esac; done"#;
@@ -495,9 +505,10 @@ esac; done"#;
     #[tokio::test]
     async fn reads_what_the_program_answers_and_skips_lines_that_are_not_its_own() {
         let mut c = good().await.unwrap();
-        assert_eq!(c.dump().await.unwrap(), "<h n=\"1\"/>");
+        assert_eq!(c.dump(DumpMode::Compressed).await.unwrap(), "<h n=\"1\"/>");
+        assert_eq!(c.dump(DumpMode::Full).await.unwrap(), "<full/>");
         assert_eq!(
-            c.dump().await.unwrap(),
+            c.dump(DumpMode::Compressed).await.unwrap(),
             "<h n=\"2\"/>",
             "the same program answers again"
         );
@@ -518,7 +529,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         )
         .await
         .unwrap();
-        let xml = c.dump().await.unwrap();
+        let xml = c.dump(DumpMode::Compressed).await.unwrap();
         let _ = std::fs::remove_file("/tmp/loop-reader-test-body.txt");
         assert_eq!(xml.len(), 300_000 + "\n界面\n".len(), "{}", xml.len());
         assert!(xml.contains("\n界面\n") && xml.starts_with("aaa") && xml.ends_with("bbb"));
@@ -535,10 +546,10 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
             Client::start(fake(script), Duration::from_secs(5), Duration::from_secs(5))
                 .await
                 .unwrap();
-        assert_eq!(client.dump().await.unwrap(), "<h/>");
+        assert_eq!(client.dump(DumpMode::Compressed).await.unwrap(), "<h/>");
         assert!(
             client
-                .dump()
+                .dump(DumpMode::Compressed)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -554,7 +565,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         let mut c = Client::start(fake(script), Duration::from_secs(5), Duration::from_secs(5))
             .await
             .unwrap();
-        let e = c.dump().await.unwrap_err().to_string();
+        let e = c.dump(DumpMode::Compressed).await.unwrap_err().to_string();
         assert!(e.contains("no active window"), "{e}");
     }
 
@@ -565,7 +576,13 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         let mut c = Client::start(fake(dies), Duration::from_secs(5), Duration::from_secs(5))
             .await
             .unwrap();
-        assert!(c.dump().await.unwrap_err().to_string().contains("ended"));
+        assert!(
+            c.dump(DumpMode::Compressed)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("ended")
+        );
         let silent = r#"echo "LRD READY 1"; read l; sleep 30"#;
         let mut c = Client::start(
             fake(silent),
@@ -576,7 +593,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         .unwrap();
         let t = Instant::now();
         assert!(
-            c.dump()
+            c.dump(DumpMode::Compressed)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -640,7 +657,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         let flaky = r#"echo "LRD READY 1"; read l; echo "LRD ERR dump: no active window"; while read l; do :; done"#;
         let s = starts.clone();
         let e = slot
-            .dump(|| async move {
+            .dump(DumpMode::Compressed, || async move {
                 s.fetch_add(1, Ordering::Relaxed);
                 Client::start(fake(flaky), Duration::from_secs(5), Duration::from_secs(5)).await
             })
@@ -654,7 +671,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         // The next read starts a fresh one.
         let s = starts.clone();
         assert_eq!(
-            slot.dump(|| async move {
+            slot.dump(DumpMode::Compressed, || async move {
                 s.fetch_add(1, Ordering::Relaxed);
                 good().await
             })
@@ -666,7 +683,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         // And a running one is reused, not started again.
         let s = starts.clone();
         assert_eq!(
-            slot.dump(|| async move {
+            slot.dump(DumpMode::Compressed, || async move {
                 s.fetch_add(1, Ordering::Relaxed);
                 good().await
             })
@@ -696,7 +713,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         for _ in 0..3 {
             let s = starts.clone();
             let e = slot
-                .dump(|| async move {
+                .dump(DumpMode::Compressed, || async move {
                     s.fetch_add(1, Ordering::Relaxed);
                     Client::start(
                         fake(refuses),
@@ -717,7 +734,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         tokio::time::sleep(Duration::from_millis(450)).await;
         let s = starts.clone();
         let _ = slot
-            .dump(|| async move {
+            .dump(DumpMode::Compressed, || async move {
                 s.fetch_add(1, Ordering::Relaxed);
                 Client::start(
                     fake(refuses),
@@ -736,7 +753,7 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
         tokio::time::sleep(Duration::from_millis(450)).await;
         let s = starts.clone();
         assert!(
-            slot.dump(|| async move {
+            slot.dump(DumpMode::Compressed, || async move {
                 s.fetch_add(1, Ordering::Relaxed);
                 good().await
             })
@@ -750,10 +767,10 @@ n=$(wc -c < /tmp/loop-reader-test-body.txt); printf "LRD OK %s\n" "$n"; cat /tmp
     #[tokio::test]
     async fn a_program_left_alone_is_stopped_and_one_in_use_is_not() {
         let slot = Slot::new(Duration::from_millis(300));
-        slot.dump(good).await.unwrap();
+        slot.dump(DumpMode::Compressed, good).await.unwrap();
         // Used again before the time is up: still there.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        slot.dump(good).await.unwrap();
+        slot.dump(DumpMode::Compressed, good).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(slot.running().await, "used 200 ms ago");
         // Left alone: gone.

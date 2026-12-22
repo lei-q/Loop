@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "id": "business",
+  "version": "1.0.0",
+  "name": "商务",
+  "short": "商务",
+  "color": "#C3A6FF",
+  "iconPath": "M3 6.5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3.5a2 2 0 0 1-2 2H8l-3 2.5v-2.5a2 2 0 0 1-2-2zM13 8h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2v2l-2.5-2H10",
+  "order": 5,
+  "desc": "跨手机和聊天应用处理会话，回看客户档案、关系走势和每周复盘。",
+  "features": ["会话与回复草稿", "原话溯源", "客户地图", "承诺提醒与每周复盘"],
+  "capabilities": ["insights", "devices", "conversation"]
+}

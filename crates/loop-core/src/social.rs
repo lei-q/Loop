@@ -31,9 +31,14 @@ pub fn platform(id: &str) -> Result<Platform> {
             && !PLATFORMS.iter().any(|p| p.package == package),
         "请选择有效的社媒平台"
     );
+    let name = crate::devinfo::app_name(package);
     Ok(Platform {
         id: id.into(),
-        name: package.into(),
+        name: if name.is_empty() {
+            package.into()
+        } else {
+            name
+        },
         package: package.into(),
     })
 }
@@ -259,6 +264,35 @@ fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scanned_accounts_keep_platform_and_package_identity() {
+        let store = Store::memory().unwrap();
+        for (id, name, package) in [
+            ("qq", "QQ", "com.tencent.mobileqq"),
+            ("app:com.coolapk.market", "酷安", "com.coolapk.market"),
+            (
+                "app:org.example.community",
+                "org.example.community",
+                "org.example.community",
+            ),
+        ] {
+            let account = store.add_platform_account("P", "cn", "@test", id).unwrap();
+            let saved: String = store
+                .conn()
+                .query_row(
+                    "SELECT platform FROM account WHERE id=?1",
+                    [&account],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(saved, id);
+            let app = platform(&saved).unwrap();
+            assert_eq!(app.name, name);
+            assert_eq!(app.package, package);
+        }
+        assert!(platform("app:com.tencent.mobileqq").is_err());
+    }
 
     #[test]
     fn preflight_does_not_enqueue_and_rejects_changed_binding() {

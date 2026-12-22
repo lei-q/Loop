@@ -690,7 +690,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
             phone_id: phone.id.clone(),
             trust: run.trust,
             vars,
-            screenshots: self.cfg.screenshots,
+            // Profile sync needs one real screen frame to crop the platform avatar. Other runs
+            // keep the existing screenshot policy.
+            screenshots: self.cfg.screenshots || run.skill_id.ends_with(".profile_sync"),
             yield_flag: Some(yield_flag),
             resume: run.checkpoint.clone(),
             ..Default::default()
@@ -818,6 +820,12 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     params![run.id],
                 )?;
                 if let Some(acc) = &run.account_id {
+                    if run.skill_id.ends_with(".profile_sync") {
+                        if let Err(e) = crate::profile::save_run(&self.store, &run.id, acc, result) {
+                            log::warn!("profile sync was read but could not be saved for {acc}: {e:#}");
+                            let _ = crate::profile::mark_failed(&self.store, acc, &format!("{e:#}"));
+                        }
+                    }
                     // read_stats style results become a snapshot.
                     if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
                         let posts: Vec<crate::stats::PostStat> = posts
@@ -908,6 +916,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
         let Some(acc) = &run.account_id else {
             return Ok(());
         };
+        if run.skill_id.ends_with(".profile_sync") {
+            crate::profile::mark_failed(&self.store, acc, reason)?;
+        }
         // Consecutive failed runs of this account (most recent first, stop at the first success).
         let recent: Vec<String> = {
             let c = self.store.conn();
@@ -935,7 +946,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
             return Ok(());
         }
         // Started from 对话: the user was just told it failed and can say what to do; no quiet retry.
-        if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() {
+        // A retry without the approved target would turn a single reply into a fresh scan.
+        let single_reply = run.skill_id == "xhs.reply_comments"
+            && run.checkpoint.as_ref().is_some_and(|c| c.get("send").is_some());
+        if retry && attempt < MAX_ATTEMPTS && run.thread_id.is_none() && !single_reply {
             let delay = RETRY_DELAYS_MS[(attempt - 1).clamp(0, 1) as usize];
             let id = new_id("run");
             self.store.conn().execute(

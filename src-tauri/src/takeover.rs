@@ -176,9 +176,13 @@ pub fn set(
 
 /// Closing setup or changing phones does not acknowledge pending human tasks.
 pub fn end_setup(engine: &Engine, phone: &str) -> Result<(), String> {
+    end_temporary(engine, phone, &Client::desktop())
+}
+
+pub fn end_temporary(engine: &Engine, phone: &str, client: &Client) -> Result<(), String> {
     engine
         .holders
-        .release(phone, &Client::desktop())
+        .release(phone, client)
         .map_err(|h| h.message())?;
     back_to_loop(engine, vec![phone.to_owned()]);
     Ok(())

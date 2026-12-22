@@ -90,6 +90,26 @@
 .account-fields .app-marks button { border-radius: var(--radius-control-sm); }
 .account-fields .step { gap: var(--space-2); }
 .account-fields .app-marks button[aria-pressed=true] { border-color: var(--fg); }
+.login-apps { display: grid; gap: 8px; min-width: 0; width: 100%; }
+.login-apps .app-marks button {
+  display: flex; align-items: center; gap: 6px; border-color: var(--line);
+  padding: 6px 10px; font-size: var(--text-sm);
+}
+.login-apps .app-marks:empty { display: none; }
+.login-results {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 4px; max-height: 180px; overflow: auto;
+}
+.login-results button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: var(--panel2); color: var(--fg); padding: 7px 10px; text-align: left;
+  border-radius: var(--radius-control-sm); border: 1px solid transparent;
+  font-size: var(--text-sm); cursor: pointer; overflow-wrap: anywhere;
+}
+.login-results button:hover { background: var(--panel3); }
+.login-results button[aria-pressed=true] { border-color: var(--fg); }
+.login-results small { display: block; font-size: var(--text-xs); }
+.login-results button > small { flex: none; }
 @media (max-height: 820px) {
   .fr-panel, .fr-fields { gap: var(--space-3); }
   .fr-panel { padding: var(--space-5); }

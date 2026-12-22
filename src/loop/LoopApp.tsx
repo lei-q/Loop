@@ -6,6 +6,7 @@ import "./operations.css";
 import "./workspace.css";
 import "./brief.css";
 import "./setup.css";
+import "./conversation.css";
 import { participation, related, views, type View, type Selection, type Discussion } from "./operations";
 import { Management } from "./pages/Management";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -24,14 +25,14 @@ import { Screen } from "./ui/Screen";
 import { Logo } from "./ui/Logo";
 import { flashStage } from "./ui/stage";
 import { FilesSheet, TransferChip } from "./ui/Files";
-import { discuss, useChat } from "./pages/chatStore";
+import { discuss, pendingIn, useChat } from "./pages/chatStore";
 import { NewKind, NewTask } from "./ui/NewTask";
 import { AddAccount, AddPhone } from "./ui/AddSheets";
 import { SpaceStore } from "./pages/SpaceStore";
 import { UpdateDialog, useUpdate } from "./ui/Update";
 import { SmaEnvSheet, useSmaEnv } from "./ui/SmaEnv";
 import { AdbSheet, useAdb } from "./ui/Adb";
-import { ApprovalDock } from "./ui/Approval";
+import { ApprovalDock, useApproval } from "./ui/Approval";
 import { QuickSheet } from "./ui/Guided";
 import { TopCommandBar } from "./ui/TopCommandBar";
 import { Icon, type IconName } from "./ui/icons";
@@ -45,6 +46,7 @@ export interface FilesOptions {
 type SheetState = { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
 
 export interface Ctx {
+  spaceBadge?: (id: string, count: number) => void;
   scheduled: Awaited<ReturnType<typeof loop.scheduledPosts>>;
   installed:string[];
   store:()=>void;
@@ -245,7 +247,9 @@ export default function LoopApp() {
   useEffect(() => localStorage.setItem("loop-theme", theme), [theme]);
 
   const counts = today && participation(today);
+  const [badges, setBadges] = useState<Record<string, number>>({});
   const ctx: Ctx = {
+    spaceBadge: (id, count) => setBadges(prev => prev[id] === count ? prev : {...prev, [id]: count}),
     scheduled,
     installed:spaces.installed,store:()=>setSheet({kind:'spaces'}),
     go: n => {
@@ -287,6 +291,14 @@ export default function LoopApp() {
     setPeek(hideDock);
   };
   const fullScreenChat = nav.page === "chat";
+  const approval=useApproval(ctx.toast);
+  const card=approval?.cur;
+  // On the first turn the host has already assigned a thread id, but the UI
+  // only knows the stream key until the reply finishes.
+  const stream=card?.preview?.streamKey;
+  const inThread=card?.threadId===chat.sel || (stream && pendingIn(chat.sel).includes(chat.pending[stream]));
+  const review=approval && card?.kind==="plan" && inThread && !setup && !loading && (fullScreenChat || chatOpen)
+    ? approval : null;
   const acct = useAccount();
   const items: [Nav["page"], string][] = [["today", "今天"], ["chat", "对话"], ["acct", views.acct]];
 
@@ -341,6 +353,7 @@ export default function LoopApp() {
                 <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" >{sp.iconPath ? <path d={sp.iconPath} /> : <circle cx="10" cy="10" r="5" />}</svg>
               </span>
               {sp.short}
+              {!!badges[sp.id] && <span className="badge">{badges[sp.id]}</span>}
             </button>
           ))}
           <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}><Icon name="plus" size={21}/></button>
@@ -356,7 +369,7 @@ export default function LoopApp() {
           {loadError && <div role="alert" className="load-warning">{today ? "Loop 暂时没有刷新成功，先显示上次结果。" : "Loop 暂时还没拿到今天的结果。"} <button className="btn sm" onClick={refresh}>重试</button><details><summary>查看原因</summary><code>{loadError}</code></details></div>}
           {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} records={nav.focus === "progress"} />}
           {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
-          {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} />}
+          {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} review={review} />}
           {nav.page === "settings" && <Settings ctx={ctx} tab={nav.tab} />}
           {nav.page === "billing" && <Billing ctx={ctx} />}
           {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id+(nav.tab?.startsWith("seed:")?nav.tab:nav.chatDraft?.id??"")} id={curSpace.id} chatDraft={nav.chatDraft} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
@@ -366,7 +379,7 @@ export default function LoopApp() {
             <div className="chat-veil" onClick={() => setChatOpen(false)} />
             <aside className="chat-drawer">
               <div className="chat-drawer-head"><b>和 Loop 讨论</b><button className="btn sm gh" onClick={()=>navigate({page:"chat"})}>展开对话</button><button className="ibtn" onClick={() => setChatOpen(false)} aria-label="关闭对话"><Icon name="close" size={17} /></button></div>
-              <div className="chat-drawer-chat"><Chat ctx={ctx} data={today} tick={tick} /></div>
+              <div className="chat-drawer-chat"><Chat ctx={ctx} data={today} tick={tick} review={review} /></div>
             </aside>
           </>
         )}
@@ -408,7 +421,7 @@ export default function LoopApp() {
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}
       {!setup && !loading && updOpen && upd && upd.version && <UpdateDialog s={upd} onClose={closeUpd} />}
-      <ApprovalDock toast={ctx.toast} />
+      {approval && !review && <ApprovalDock request={approval} />}
       {toast && <div className={`toast ${toast.err ? "err" : ""}`}><Icon name={toast.err ? "warning" : "check"} size={15}/>{toast.msg}</div>}
     </div>
   );

@@ -30,6 +30,7 @@ pub struct JobTask {
     pub runs_30d: i64,
     pub ok_30d: i64,
     pub params: Value,
+    pub reply_rules: Vec<ReplyRule>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +83,63 @@ pub struct Assigned {
     pub paused: Vec<PausedAccount>,
 }
 
+/// Only the owner-facing editor writes these. Job params and model output cannot add rules.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct ReplyRule {
+    pub questions: Vec<String>,
+    pub answer: String,
+}
+
+fn question_key(text: &str) -> String {
+    text.trim()
+        .trim_end_matches(['？', '?', '！', '!', '。'])
+        .trim_end()
+        .to_lowercase()
+}
+
+pub fn set_reply_rules(store: &Store, job: &str, mut rules: Vec<ReplyRule>) -> Result<()> {
+    let mut keys = std::collections::HashSet::new();
+    for rule in &mut rules {
+        rule.answer = rule.answer.trim().to_owned();
+        ensure!(
+            !rule.questions.is_empty() && !rule.answer.is_empty(),
+            "请填写问法和回复"
+        );
+        ensure!(rule.answer.chars().count() <= 120, "回复最多 120 字");
+        for q in &mut rule.questions {
+            *q = q.trim().to_owned();
+            let key = question_key(q);
+            ensure!(!key.is_empty() && keys.insert(key), "问法为空或重复「{q}」");
+        }
+    }
+    let changed = store.conn().execute(
+        "UPDATE job SET reply_rules=?2 WHERE id=?1 AND skill_id='xhs.reply_comments'",
+        params![job, serde_json::to_string(&rules)?],
+    )?;
+    ensure!(changed == 1, "未找到回评论任务");
+    Ok(())
+}
+
+pub(crate) fn reply_answer(
+    store: &Store,
+    run: &str,
+    text: &str,
+    trust: crate::policy::Trust,
+) -> Result<Option<String>> {
+    let raw: Option<String> = store.conn().query_row(
+        "SELECT j.reply_rules FROM run r JOIN job j ON j.id=r.job_id AND j.account_id=r.account_id
+         AND j.skill_id=r.skill_id WHERE r.id=?1 AND j.skill_id='xhs.reply_comments' AND j.enabled=1
+         AND (?2='confirm' OR j.trust=?2)",
+        params![run,serde_json::to_value(trust)?.as_str()], |r| r.get(0)
+    ).optional()?;
+    let key = question_key(text);
+    let rules: Vec<ReplyRule> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))?;
+    Ok(rules
+        .into_iter()
+        .find(|r| r.questions.iter().any(|q| question_key(q) == key))
+        .map(|r| r.answer))
+}
+
 /// Everything given to one account, or to every account on one phone (neither = all).
 pub fn assigned(
     store: &Store,
@@ -94,7 +152,7 @@ pub fn assigned(
         "SELECT j.id, j.account_id, a.handle, a.phone_id, j.skill_id, j.schedule, j.trust, j.enabled, j.next_at, j.params,
            (SELECT count(*) FROM run r WHERE r.job_id = j.id AND r.status IN ('done','failed') AND r.ended_at >= ?3),
            (SELECT count(*) FROM run r WHERE r.job_id = j.id AND r.status = 'done' AND r.ended_at >= ?3),
-           (SELECT max(ended_at) FROM run r WHERE r.job_id = j.id)
+           (SELECT max(ended_at) FROM run r WHERE r.job_id = j.id), j.reply_rules
          FROM job j JOIN account a ON a.id = j.account_id
          WHERE a.removed_at IS NULL AND (?1 IS NULL OR j.account_id = ?1) AND (?2 IS NULL OR a.phone_id = ?2)
          ORDER BY a.created_at, j.priority",
@@ -115,6 +173,7 @@ pub fn assigned(
                 runs_30d: r.get(10)?,
                 ok_30d: r.get(11)?,
                 last_at: r.get(12)?,
+                reply_rules: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or_default(),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -190,10 +249,19 @@ pub fn assigned(
            AND (e.status IN ('running','asking','need_you','paused') OR e.ended_at>=?3)
          ORDER BY e.ended_at IS NOT NULL, e.created_at DESC LIMIT 100",
     )?;
-    let one_offs = st.query_map(params![account_id,phone_id,since], |r| Ok(OneOff {
-        id:r.get(0)?, account_id:r.get(1)?, phone_id:r.get(2)?, thread_id:r.get(3)?,
-        title:r.get(4)?, status:r.get(5)?, created_at:r.get(6)?,
-    }))?.collect::<Result<Vec<_>,_>>()?;
+    let one_offs = st
+        .query_map(params![account_id, phone_id, since], |r| {
+            Ok(OneOff {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                phone_id: r.get(2)?,
+                thread_id: r.get(3)?,
+                title: r.get(4)?,
+                status: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Assigned {
         one_offs,
         jobs,

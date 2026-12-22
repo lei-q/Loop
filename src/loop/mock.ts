@@ -39,7 +39,7 @@ const today = {
     { id: "k2", kind: "decide", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", title: "「阿杰」的评论需要你看一下", body: "这个锅在哪买的？多少钱（询价）", payload: {}, createdAt: now - 2 * H },
   ],
   drafts: [
-    { id: "d1", kind: "reply", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { comment: { user: "阿花", text: "看饿了！求酱汁配方" } }, text: "下周就出酱汁教程～先收藏不迷路", createdAt: now - 30 * 60_000 },
+    { id: "d1", kind: "reply", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { reviewReason:"未匹配已设置的问答", comment: { user: "阿花", text: "看饿了！求酱汁配方", note:"评论了你的笔记", postTitle:"周末野餐的三明治", time:"4分钟前" } }, text: "下周就出酱汁教程～先收藏不迷路", createdAt: now - 30 * 60_000 },
     { id: "d3", kind: "caption", accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", context: { content_id: "c1" }, text: "周末野餐的三明治", createdAt: now - H },
     { id: "d2", kind: "reply", accountId: "shuyu", handle: "@树语", phoneId: "A", context: { comment: { user: "小王", text: "盘子好好看" } }, text: "谢谢喜欢，是在一家小店淘的～", createdAt: now - 20 * 60_000 },
   ],
@@ -952,13 +952,19 @@ const handlers: Record<string, (a: any) => any> = {
   loop_reboot_phone: () => null,
   loop_pair_pending: () => [],
   loop_paired_devices: () => [],
+  loop_login_apps: ({phoneId}: {phoneId:string}) => [
+    { package: "com.xingin.xhs", name: "小红书" }, { package: "com.tencent.mm", name: "微信" },
+    { package: "com.tencent.mobileqq", name: "QQ" }, { package: "org.example.community", name: "" },
+    ...(phoneId === "A" ? [{ package: "com.coolapk.market", name: "酷安" }] : []),
+  ],
   loop_social_app: ({phoneId, platform, action}: {phoneId:string; platform:string; action:string}) => {
     const key = phoneId + ":" + platform;
     if (action === "store") {
       if (q0.has("noStore")) throw "无法打开商店";
       mockInstalls.set(key, Date.now() + 2200);
     }
-    return action !== "check" || ["xhs","channels","wechat"].includes(platform) ||
+    return action !== "check" || ["xhs","channels","wechat","qq","app:org.example.community"].includes(platform) ||
+      (phoneId === "A" && platform === "app:com.coolapk.market") ||
       (mockInstalls.get(key) ?? Infinity) <= Date.now();
   },
   loop_phone_apps: async () => { await new Promise((r) => setTimeout(r, 500)); return [
@@ -1030,6 +1036,8 @@ const handlers: Record<string, (a: any) => any> = {
   loop_cancel_run: (a: any) => { const r = mockRuns.find((x) => x.id === a.runId); if (r?.status === "running") throw "正在做，取消不了：等它做完，或者接管这部手机"; mockRuns = mockRuns.filter((x) => x.id !== a.runId); return null; },
   loop_delay_run: (a: any) => { mockRuns = mockRuns.map((r) => (r.id === a.runId ? { ...r, plannedAt: a.at, held: false, blocked: null } : r)); return null; },
   loop_plan_run: (a: any) => { const acc = accounts.find((x: any) => x.id === a.accountId); mockRuns = [...mockRuns, { id: `rp${Date.now()}`, jobId: null, accountId: a.accountId, handle: acc?.handle ?? "", phoneId: acc?.phoneId ?? "A", skillId: a.skillId, status: "queued", held: false, manual: a.at <= Date.now() + 60000, plannedAt: a.at, startedAt: null, blocked: null }]; return mockRuns[mockRuns.length-1].id; },
+  loop_set_reply_rules: ({jobId,rules}) => { mockJobs=mockJobs.map(j=>j.id===jobId?{...j,replyRules:rules}:j); },
+  loop_set_trust: ({jobId,trust}) => { mockJobs=mockJobs.map(j=>j.id===jobId?{...j,trust}:j); },
   loop_set_job_enabled: (a: any) => { mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, enabled: a.enabled } : j)); return null; },
   loop_set_job_schedule: (a: any) => { if (!/^(manual|every \d+[mh]|at [\d:,]+)( jitter \d+m)?$/.test(a.schedule)) throw "节奏写得不对"; mockJobs = mockJobs.map((j) => (j.id === a.jobId ? { ...j, schedule: a.schedule } : j)); return null; },
   loop_delete_job: (a: any) => { mockJobs = mockJobs.filter((j) => j.id !== a.jobId); return null; },

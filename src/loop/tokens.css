@@ -12,6 +12,11 @@
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-7: 32px;
   --icon-xs: 14px; --icon-sm: 17px; --icon-md: 20px; --icon-lg: 24px;
   --card-radius: 13px; --card-pad: 14px; --layout-gap: 12px;
+  --page-top: 24px; --page-bottom: 32px; --page-inline: 28px;
+  --section-gap: 24px; --section-head-gap: 10px; --column-gap: 16px; --row-gap: 12px; --content-gap: 16px; --page-nav-gap: 20px; --sidebar-gap: 32px;
+  --control-height-lg: 36px; --control-height: 32px; --control-height-sm: 26px; --control-height-nav: 38px; --control-height-context: 56px;
+  --control-min-width: 72px; --control-min-width-sm: 56px; --control-select-min-width: 96px; --control-min-width-context: 214px; --icon-button-size: 28px;
+  --menu-radius: 12px; --menu-item-radius: 8px; --menu-item-height: 36px; --menu-min-width: 180px; --menu-max-width: 360px;
   --radius-control: 9px; --radius-control-sm: 7px; --radius-label: 6px; --radius-pill: 999px;
   --gradient-value: linear-gradient(135deg, color-mix(in srgb, var(--blue) 20%, transparent), color-mix(in srgb, var(--panel) 84%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));
   --gradient-positive: linear-gradient(135deg, color-mix(in srgb, var(--mint) 18%, transparent), color-mix(in srgb, var(--panel) 84%, transparent) 56%, color-mix(in srgb, var(--fg) 5%, transparent));

@@ -33,6 +33,7 @@ const SPENDING: &[&str] = &[
     "sma_text",
     "triage",
     "reply",
+    "business_draft",
     "caption",
     "chat",
     "explore_step",

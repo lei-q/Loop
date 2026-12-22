@@ -6,10 +6,20 @@
 .app-marks [aria-pressed=true] { border-color:var(--orange); background:var(--panel2); }
 .account-face { position:relative; display:inline-grid; place-items:center; border-radius:50%; color:white; font-weight:550; flex:none; margin:0 5px 3px 0; }
 .account-face>img:first-child:not(.app-mark) { width:100%; height:100%; border-radius:50%; object-fit:cover; }
+.default-avatar { position:absolute; inset:0; border-radius:50%; background-repeat:no-repeat; background-size:600% 600%; }
 .account-face>.app-mark { position:absolute; bottom:-3px; right:-5px; box-shadow:0 0 0 2px var(--panel); border-radius:26%; }
 .account-face>.app-fallback { position:absolute; bottom:-4px; max-width:62px; background:var(--panel2); color:var(--fg); border-radius:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .avatar-pick { cursor:pointer; }
 .avatar-pick:hover { filter:brightness(1.2); }
+.account-device-meta { display:flex; align-items:center; gap:4px; font-size:12px; white-space:nowrap; }
+.account-device-meta .plain { min-width:0; padding-inline:3px; }
+.account-device-meta .app-mark { display:block; }
+.profile-refresh { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; color:var(--fg2); }
+.profile-refresh:hover:not(:disabled) { background:var(--panel2); color:var(--fg); }
+.profile-refresh:disabled { opacity:.45; }
+.account-profile-meta { display:grid; gap:4px; padding-bottom:14px; margin-bottom:14px; border-bottom:1px solid var(--line); }
+.account-profile-meta small { color:var(--fg2); font-size:11px; }
+.account-profile-meta span { color:var(--fg); line-height:1.5; }
 .account-work { margin-bottom:16px; overflow:hidden; }
 .work-head,.work-account,.ws-heading { display:flex; align-items:center; gap:13px; }
 .work-head { background:var(--panel2); padding:13px 20px; }

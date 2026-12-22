@@ -382,6 +382,7 @@ pub enum ReadAs {
     #[default]
     Text,
     Count,
+    Bounds,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

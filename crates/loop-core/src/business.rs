@@ -1,0 +1,315 @@
+//! Extract only the visible conversation from a device snapshot.
+use loop_device::uitree::{Node, UiTree};
+use serde::{Deserialize, Serialize};
+type R<T> = Result<T, String>;
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub phone_id: String,
+    package: String,
+    title: String,
+    lines: Vec<Line>,
+    pub focused: bool,
+    pub empty: bool,
+}
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Line {
+    text: String,
+    side: String,
+}
+
+fn label(n: &Node) -> &str {
+    if n.text.trim().is_empty() {
+        n.desc.trim()
+    } else {
+        n.text.trim()
+    }
+}
+
+fn avatar(n: &Node) -> bool {
+    let desc = n.desc.trim();
+    n.text.trim().is_empty() && (desc.ends_with("的资料卡") || desc.ends_with("的头像"))
+}
+
+fn in_list(tree: &UiTree, n: &Node) -> bool {
+    let mut parent = n.parent;
+    while let Some(p) = parent.and_then(|i| tree.nodes.get(i)) {
+        if matches!(p.short_class(), "RecyclerView" | "ListView") {
+            return true;
+        }
+        parent = p.parent;
+    }
+    false
+}
+
+fn message_label(n: &Node) -> bool {
+    static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:(?:昨天|今天|前天|星期[一二三四五六日]|周[一二三四五六日]|\d{1,2}月\d{1,2}日)\s*)?(?:上午|下午|中午|晚上|凌晨|早上)?\s*\d{1,2}[:：]\d{2}(?:\s*[AP]M)?$").unwrap()
+    });
+    let text = label(n);
+    !avatar(n) && !CLOCK.is_match(text)
+}
+
+// Never include editable field contents in a returned snapshot.
+pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
+    let package = tree.package().ok_or("读不到前台应用")?;
+    if tree.nodes.iter().any(|n| n.password) {
+        return Err("当前页面包含密码框，无法读取".into());
+    }
+    let root = tree.root_bounds();
+    let visible = |n: &&Node| {
+        n.package == package
+            && !n.bounds.is_empty()
+            && n.bounds.top >= root.top
+            && n.bounds.bottom <= root.bottom
+    };
+    let mut inputs = tree
+        .nodes
+        .iter()
+        .filter(visible)
+        .filter(|n| n.class.ends_with("EditText") && n.enabled);
+    let input = inputs
+        .next()
+        .ok_or("请在手机上打开文字聊天，Loop 会自动同步")?;
+    if inputs.next().is_some() || input.bounds.center().1 < root.top + root.height() / 3 {
+        return Err("无法确定唯一的聊天输入框，请接管操作".into());
+    }
+    let mut texts: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(visible)
+        .filter(|n| {
+            n.has_label()
+                && n.bounds.bottom <= input.bounds.top
+                && !n.class.ends_with("EditText")
+                && !n.class.ends_with("Button")
+                && !n.class.ends_with("ImageView")
+                && !matches!(
+                    label(n),
+                    "返回"
+                        | "更多"
+                        | "Back"
+                        | "More"
+                        | "搜索"
+                        | "Search"
+                        | "我的资料卡"
+                        | "查看资料卡"
+                        | "对方资料卡"
+                        | "聊天设置"
+                )
+        })
+        .collect();
+    texts.sort_by_key(|n| n.bounds.top);
+    let qq = matches!(package, "com.tencent.mobileqq" | "com.tencent.tim");
+    let title = texts
+        .iter()
+        .find(|n| {
+            n.bounds.top < root.top + root.height() / 5
+                && !n.text.trim().is_empty()
+                && !in_list(tree, n)
+                && !(n.bounds.right < root.left + root.width() / 5
+                    && label(n).chars().all(|c| c.is_ascii_digit() || c == '+'))
+                && label(n).chars().count() <= 80
+        })
+        .ok_or("读不到会话标题，请在投屏中核对")?;
+    let avatars: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(visible)
+        .filter(|n| avatar(n))
+        .collect();
+    let mut lines = Vec::new();
+    for n in texts.iter().filter(|n| {
+        n.bounds.top >= title.bounds.bottom
+            && message_label(n)
+            && (!qq || (in_list(tree, n) && !n.text.trim().is_empty()))
+    }) {
+        let left = n.bounds.left - root.left;
+        let right = root.right - n.bounds.right;
+        let margin = root.width() / 20;
+        // A long bubble can span the whole row. Its adjacent avatar is a
+        // better indication of the author than the two nearly equal margins.
+        let adjacent = avatars.iter().find(|a| {
+            (n.bounds.top..n.bounds.bottom).contains(&a.bounds.center().1)
+                && (a.bounds.right <= n.bounds.left || a.bounds.left >= n.bounds.right)
+        });
+        let side = if let Some(a) = adjacent {
+            if a.bounds.left >= n.bounds.right {
+                "me"
+            } else {
+                "other"
+            }
+        } else if left > right + margin {
+            "me"
+        } else if right > left + margin {
+            "other"
+        } else {
+            "unknown"
+        };
+        let text = label(n);
+        if !text.is_empty() && text.len() <= 8192 {
+            lines.push(Line {
+                text: text.to_owned(),
+                side: side.into(),
+            });
+        }
+    }
+    if lines.is_empty() {
+        return Err("没有可读的会话正文，请使用投屏查看".into());
+    }
+    Ok((
+        Conversation {
+            phone_id: id.into(),
+            package: package.into(),
+            title: label(title).into(),
+            lines,
+            focused: input.focused,
+            empty: input.text.is_empty(),
+        },
+        input,
+    ))
+}
+
+pub fn same_chat(before: &Conversation, after: &Conversation) -> bool {
+    // The keyboard may hide older lines. Require every message still visible
+    // in both snapshots to agree, including the latest message and its side.
+    let overlap = before.lines.len().min(after.lines.len());
+    before.phone_id == after.phone_id
+        && before.package == after.package
+        && before.title == after.title
+        && overlap > 0
+        && before.lines[before.lines.len() - overlap..]
+            == after.lines[after.lines.len() - overlap..]
+}
+
+pub fn send_button(tree: &UiTree, input: &Node) -> R<(i32, i32)> {
+    let mut found = None;
+    for node in &tree.nodes {
+        if node.package != input.package
+            || !node.enabled
+            || node.bounds.is_empty()
+            || !(label(node) == "发送" || label(node).eq_ignore_ascii_case("send"))
+        {
+            continue;
+        }
+        // Some apps put the accessible label inside a clickable container.
+        let button = if node.clickable {
+            node
+        } else if let Some(parent) = node.parent.and_then(|i| tree.nodes.get(i)) {
+            parent
+        } else {
+            continue;
+        };
+        let b = &button.bounds;
+        if !button.enabled
+            || !button.clickable
+            || button.package != input.package
+            || b.is_empty()
+            || b.left < input.bounds.right
+            || !(input.bounds.top..=input.bounds.bottom).contains(&b.center().1)
+        {
+            continue;
+        }
+        if found.is_some() {
+            return Err("发送按钮不唯一".into());
+        }
+        found = Some(b.center());
+    }
+    found.ok_or_else(|| "未找到发送按钮".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn chat() -> UiTree {
+        UiTree::parse(r#"<hierarchy><node package="chat.app" bounds="[0,0][1000,2000]">
+        <node package="chat.app" text="王总" bounds="[300,50][600,120]"/>
+        <node package="chat.app" text="交期？" bounds="[30,300][300,400]"/>
+        <node package="chat.app" class="android.widget.EditText" text="私人草稿" focused="true" bounds="[30,1500][800,1600]"/>
+        <node package="chat.app" text="发送" clickable="true" bounds="[810,1500][980,1600]"/>
+        </node></hierarchy>"#).unwrap()
+    }
+    #[test]
+    fn qq_uses_bubbles_and_avatar_positions_not_profile_labels_or_presence() {
+        let tree = UiTree::parse(&r#"<hierarchy><node package="qq" bounds="[0,0][1260,2590]">
+          <node package="qq" text="6" bounds="[40,152][110,206]"/>
+          <node package="qq" text="客户" bounds="[241,154][541,222]"/>
+          <node package="qq" text="在线" bounds="[241,228][385,266]"/>
+          <node package="qq" class="androidx.recyclerview.widget.RecyclerView" bounds="[0,287][1260,1625]">
+            <node package="qq" text="下午2:15" bounds="[482,294][778,370]"/>
+            <node package="qq" content-desc="客户的资料卡" bounds="[37,600][163,726]"/>
+            <node package="qq" text="请看这份报价" bounds="[163,575][1083,768]"/>
+            <node package="qq" text="我来确认" bounds="[177,768][1097,1150]"/>
+            <node package="qq" content-desc="我的资料卡" bounds="[1097,793][1223,919]"/>
+          </node>
+          <node package="qq" class="android.widget.EditText" bounds="[182,1644][959,1776]"/>
+        </node></hierarchy>"#.replace("qq", "com.tencent.mobileqq")).unwrap();
+        let (s, _) = inspect(&tree, "a").unwrap();
+        assert_eq!(s.title, "客户");
+        assert_eq!(s.lines.len(), 2);
+        assert_eq!(s.lines[0].side, "other");
+        assert_eq!(s.lines[1].side, "me");
+        assert_eq!(s.lines[1].text, "我来确认");
+    }
+
+    #[test]
+    fn keyboard_changes_may_crop_history_but_never_change_recipient_or_tail() {
+        let mut tree = chat();
+        let mut full = inspect(&tree, "a").unwrap().0;
+        full.lines.insert(
+            0,
+            Line {
+                text: "旧消息".into(),
+                side: "me".into(),
+            },
+        );
+        tree.nodes[3].focused = false;
+        let cropped = inspect(&tree, "a").unwrap().0;
+        assert!(same_chat(&full, &cropped));
+        assert!(!same_chat(&full, &inspect(&tree, "b").unwrap().0));
+        tree.nodes[2].text = "新消息".into();
+        assert!(!same_chat(&full, &inspect(&tree, "a").unwrap().0));
+        full.lines[0].text = "不同的历史".into();
+        let mut other = inspect(&chat(), "a").unwrap().0;
+        other.lines.insert(
+            0,
+            Line {
+                text: "旧消息".into(),
+                side: "me".into(),
+            },
+        );
+        assert!(!same_chat(&full, &other));
+    }
+    #[test]
+    fn ignores_profile_controls_and_accepts_a_nested_send_label() {
+        let tree = UiTree::parse(
+            r#"<hierarchy><node package="chat.app" bounds="[0,0][1000,2000]">
+        <node package="chat.app" text="王总" bounds="[300,50][600,120]"/>
+        <node package="chat.app" text="交期？" bounds="[30,300][300,400]"/>
+        <node package="chat.app" content-desc="我的资料卡" bounds="[800,500][900,600]"/>
+        <node package="chat.app" class="android.widget.EditText" bounds="[30,1300][800,1600]"/>
+        <node package="chat.app" clickable="true" bounds="[810,1500][980,1600]">
+        <node package="chat.app" text="Send" bounds="[830,1520][960,1580]"/>
+        </node></node></hierarchy>"#,
+        )
+        .unwrap();
+        let (s, i) = inspect(&tree, "a").unwrap();
+        assert_eq!(s.lines.len(), 1);
+        assert_eq!(send_button(&tree, i).unwrap(), (895, 1550));
+    }
+    #[test]
+    fn restricts_to_conversation_and_unique_action() {
+        let mut tree = chat();
+        let (s, i) = inspect(&tree, "a").unwrap();
+        assert_eq!(s.lines.len(), 1);
+        assert_eq!(s.lines[0].text, "交期？");
+        assert!(!s.empty);
+        assert_eq!(send_button(&tree, i).unwrap(), (895, 1550));
+        tree.nodes.push(tree.nodes[4].clone());
+        assert!(send_button(&tree, &tree.nodes[3]).is_err());
+        tree.nodes[1].text = "李总".into();
+        assert!(!same_chat(&s, &inspect(&tree, "a").unwrap().0));
+        tree.nodes[3].password = true;
+        assert!(inspect(&tree, "a").is_err());
+    }
+}

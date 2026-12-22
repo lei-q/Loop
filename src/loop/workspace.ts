@@ -1,4 +1,5 @@
 import type { MessageView } from "./api";
+import { readableReply } from "./replyBlocks";
 import type { Work } from "./cycle";
 
 export const leaf = (p:string) => p.split(/[\\/]/).pop() || p;
@@ -28,9 +29,10 @@ export function workspace(messages:MessageView[], works:Work[], saved:Record<str
       });
     } else {
       const exports=saved[m.id]||[];
-      if(isDocument(m.text)||Object.prototype.hasOwnProperty.call(saved,m.id)){
+      const text=readableReply(m.text);
+      if(isDocument(text)||Object.prototype.hasOwnProperty.call(saved,m.id)){
         const id="doc:"+m.id;
-        files.set(id,{...base,id,name:docFileName(m.text,new Date(m.at)),text:m.text,origin:"Loop"});
+        files.set(id,{...base,id,name:docFileName(text,new Date(m.at)),text,origin:"Loop"});
       }
       for(const p of exports){
         const id="path:"+p;

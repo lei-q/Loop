@@ -2,7 +2,8 @@ import React, { useEffect } from "react";
 import { Icon, IconGlyph } from "./icons";
 
 /** Centered sheet (UI_SPEC §5): header with icon, scrolling body, footer with actions. Esc closes. */
-export function Sheet({ icon, title, sub, width = 820, onClose, foot, children }: {
+export function Sheet({ icon, title, sub, width = 820, onClose, closeOnBackdrop = true, foot, children }: {
+  closeOnBackdrop?: boolean;
   icon: React.ReactNode; title: string; sub?: string; width?: number; onClose: () => void; foot?: React.ReactNode; children: React.ReactNode;
 }) {
   useEffect(() => {
@@ -11,7 +12,7 @@ export function Sheet({ icon, title, sub, width = 820, onClose, foot, children }
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
   return (
-    <div className="sheet2" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="sheet2" onMouseDown={(e) => closeOnBackdrop && e.target === e.currentTarget && onClose()}>
       <div className="sbox" style={{ width }}>
         <div className="shd">
           <span className="sic">{typeof icon === "string" ? <IconGlyph value={icon} size={19} /> : icon}</span>

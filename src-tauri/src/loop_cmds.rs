@@ -309,6 +309,15 @@ pub fn takeover_state_impl(state: &AppState) -> R<Vec<String>> {
 }
 
 #[tauri::command]
+pub fn loop_set_reply_rules(
+    state: State<'_, AppState>,
+    job_id: String,
+    rules: Vec<loop_core::tasks::ReplyRule>,
+) -> R<()> {
+    loop_core::tasks::set_reply_rules(&state.engine.store, &job_id, rules).map_err(e)
+}
+
+#[tauri::command]
 pub fn loop_set_trust(state: State<'_, AppState>, job_id: String, trust: String) -> R<()> {
     set_trust_impl(&state, job_id, trust)
 }
@@ -528,6 +537,9 @@ pub fn add_account_impl(
         s.set_persona(&id, &persona, &voice, &rules, None)
             .map_err(e)?;
     }
+    // The first profile collection is a read-only run on the phone. It is queued here so the
+    // same behavior applies to the first-run page and the later "add account" sheet.
+    queue_profile_sync(state, &id, &serial, platform).map_err(e)?;
     if platform != "xhs" {
         return Ok(id);
     }
@@ -561,6 +573,32 @@ pub fn add_account_impl(
         Trust::Confirm,
     )
     .map_err(e)?;
+    Ok(id)
+}
+
+fn queue_profile_sync(state: &AppState, account_id: &str, phone_id: &str, platform: &str) -> anyhow::Result<String> {
+    let profile_id = format!("{platform}.profile_sync");
+    let profile_path = loop_core::orchestrator::skill_path(&state.engine.paths.skills, &profile_id);
+    if !profile_path.exists() {
+        return Ok(String::new());
+    }
+    let s = &state.engine.store;
+    loop_core::profile::mark_pending(s, account_id)?;
+    let profile_skill = loop_core::skill::Skill::load(&profile_path)?;
+    loop_core::orchestrator::queue_once(s, &profile_skill, phone_id, Some(account_id), &json!({}), None)
+}
+
+#[tauri::command]
+pub fn loop_refresh_account_profile(state: State<'_, AppState>, account_id: String) -> R<String> {
+    refresh_account_profile_impl(&state, account_id)
+}
+
+/// Queue the platform-specific, read-only profile collector again.
+pub fn refresh_account_profile_impl(state: &AppState, account_id: String) -> R<String> {
+    let account = loop_core::view::accounts(&state.engine.store).map_err(e)?.into_iter()
+        .find(|a| a.id == account_id).ok_or_else(|| "找不到这个账号".to_string())?;
+    let id = queue_profile_sync(state, &account.id, &account.phone_id, &account.platform).map_err(e)?;
+    if id.is_empty() { return Err(format!("暂不支持{}的账号资料抓取", account.platform)); }
     Ok(id)
 }
 
@@ -2320,6 +2358,31 @@ pub async fn phone_apps_impl(state: &AppState, phone_id: String) -> R<Vec<Value>
     Ok(apps.into_iter().map(|a| json!({ "package": a.package, "name": loop_core::devinfo::app_name(&a.package), "version": a.version })).collect())
 }
 
+// Account setup needs launcher entries (including preinstalled apps), without
+// a separate dumpsys version lookup for each package.
+#[tauri::command]
+pub async fn loop_login_apps(state: State<'_, AppState>, phone_id: String) -> R<Vec<Value>> {
+    let phone = phone_of(&state, &phone_id)?;
+    let query = "cmd package query-activities --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+    let output = loop_device::adb::run_serial(&phone.serial, &["shell", query])
+        .await
+        .map_err(e)?;
+    login_apps(&output)
+}
+
+fn login_apps(output: &str) -> R<Vec<Value>> {
+    let packages = loop_device::device::parse_launcher_activities(output);
+    if packages.is_empty()
+        && !matches!(output.trim(), "No activities found" | "0 activities found:")
+    {
+        return Err("无法读取手机的应用列表".into());
+    }
+    Ok(packages
+        .into_iter()
+        .map(|pkg| json!({ "package": pkg, "name": loop_core::devinfo::app_name(&pkg) }))
+        .collect())
+}
+
 // Desktop setup only. Look up one package, including preinstalled apps, without
 // enumerating every app and reading its version on each installation poll.
 #[derive(serde::Deserialize, Clone, Copy)]
@@ -2383,6 +2446,21 @@ pub async fn loop_social_app(
 #[cfg(test)]
 mod social_app_tests {
     use super::*;
+
+    #[test]
+    fn login_apps_include_custom_and_preinstalled_launchers_once() {
+        let apps = login_apps(
+            "4 activities found:\r\ncom.coolapk.market/.Main\r\ncom.coolapk.market/.Other\r\ncom.tencent.mobileqq/.Main\r\norg.example.community/.Main",
+        ).unwrap();
+        assert_eq!(apps.len(), 3);
+        assert_eq!(apps[0]["name"], "酷安");
+        assert_eq!(apps[1]["name"], "QQ");
+        assert_eq!(apps[2]["package"], "org.example.community");
+        assert!(login_apps("Error: unknown command").is_err());
+        assert!(login_apps("No activities found").unwrap().is_empty());
+        let (pkg, _) = social_command("app:com.coolapk.market", SocialAction::Open).unwrap();
+        assert_eq!(pkg, "com.coolapk.market");
+    }
 
     #[test]
     fn matches_exact_package_and_handles_android_errors() {

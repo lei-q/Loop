@@ -6,10 +6,10 @@ id: xhs.reply_comments
 title: 回评论
 app: com.xingin.xhs
 app_versions: ">=8.0"
-version: 4
+version: 5
 can:
   - "打开「消息 → 评论和@」，逐条读评论并按账号人设写回复，最多 limit 条（默认 20）"
-  - "回复放行后才点「发送」；默认每条先给你看"
+  - "过滤无须回复的互动，只有匹配账号问答的笔记评论可按权限自动发，其余附原卡片审核"
 cannot:
   - "处理私信，或主动去别人帖子下评论；发带图的回复"
 params:
@@ -50,40 +50,21 @@ steps:
       count: "{limit}"
       checkpoint: true
       scroll: { max_swipes: 3, ratio: 0.5 }
-      # 同一张卡片里「回复」上方的文字（近 → 远）：评论内容、「评论了你的笔记」、时间、标签、昵称。
-      # item.above1 = 评论内容，item.author = 卡片里可点击的昵称（旁边的「你的粉丝」标签不可点）；
-      # key 不含「4分钟前」这种会变的时间。
-      key: "{item.author}|{item.above1}"
+      # 宿主从同一帧提取昵称、原文、来源与封面。定位键包含全文和笔记标识。
+      key: "{notification.target}"
       intent: 每条评论下面的「回复」
       do:
-        - parse:
-            from: "{item.author}|{item.above1}|{item.above}"
-            regex: "^(?P<user>[^|]*)\\|(?P<text>[^|]*)\\|(?P<all>.*)$"
-            into: c
-        # 只处理评论 / 回复 / @，跳过「赞了你的评论」之类
-        - parse:
-            from: "{c.all}"
-            regex: "(?P<kind>评论了你的笔记|回复了你的评论|在评论中@了你|@了你)"
-            into: k
-            optional: true
-        - if: { var: k, set: false, then: [ next ] }
         - llm:
             cap: reply
-            input: { user: "{c.user}", text: "{c.text}", note: "{k.kind}" }
+            input: "{notification.comment}"
             into: r
-            target: "{c.user}|{c.text|head:20}"
-        - if:
-            var: r.action
-            equals: ask
-            then:
-              # 用户看到这张卡时可能已经隔了几个小时：标题和正文自己要说清是谁、说了什么、为什么要他定。
-              - ask: { kind: decide, title: "「{c.user|default:有位用户}」{k.kind}，要你定怎么回", body: "评论内容：{c.text|default:（没读到评论内容）}。为什么交给你：{r.sensitive|default:模型拿不准}。", continue: true }
-              - next
+            target: "{notification.target}"
         - if: { var: r.action, equals: skip, then: [ next ] }
+        # 需要本人判断的也进入可编辑的回复队列，由宿主强制审核。
         - commit:
             kind: reply
-            target: "{c.user}|{c.text|head:20}"
-            payload: { text: "{r.text}", comment: { user: "{c.user}", text: "{c.text}" } }
+            target: "{notification.target}"
+            payload: { text: "{r.text}", comment: "{notification.comment}", reason: "{r.reason}", sensitive: "{r.sensitive}", action: "{r.action}", ruleChecked: "{r.ruleChecked}" }
             intent: 回复框右边的「发送」
             prepare:
               # 小红书在切换输入法时会关掉回复框，所以先切到 ADBKeyboard 再打开回复框

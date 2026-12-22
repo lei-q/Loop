@@ -6,6 +6,8 @@ import { loop, snapshots, type AccountView } from "./api";
 import { avatarSrc, platformSrc, platformName } from "./ui/Platform";
 import { cycle, phase } from "./cycle";
 import { select } from "./pages/chatStore";
+import { invoke } from "./transport";
+import { conversationBridge } from "./conversationBridge";
 
 const entries = import.meta.glob<{ default: React.ComponentType<SpaceProps> }>("../../spaces/*/index.tsx");
 const manifests = import.meta.glob<SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" });
@@ -65,6 +67,11 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   const { Page, manifest } = module;
   const { capabilities } = manifest;
   const props: SpaceProps = { manifest, tab, revision: tick, toast: ctx.toast, refresh: ctx.refresh };
+  props.badge = count => ctx.spaceBadge?.(id, count);
+  if (id === "business" && capabilities.includes("conversation")) props.conversation = conversationBridge(ctx);
+  if (id === "business" && capabilities.includes("conversation")) props.assistant = {
+    draftReply: (screen, previous) => invoke<string>("loop_business_draft", { screen, previous }),
+  };
   if(capabilities.includes("insights"))props.insights={
     async submit(account,key,kind,title,evidence){await cycle.signal(id,account,key,kind,title,evidence);ctx.refresh()},
     today:()=>ctx.go({page:"today"}),

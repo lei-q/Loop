@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
@@ -32,6 +33,18 @@ function stopPreviousDevInstance() {
 }
 
 const args = process.argv.slice(2);
+// Separate checkouts can share Cargo's target directory, even when restored
+// manifests have older timestamps than the previous build.
+if (args[0] === 'dev' || args[0] === 'build') {
+  const root = resolve(import.meta.dirname, '../spaces');
+  const hash = createHash('sha256').update(root);
+  const dirs = readdirSync(root, { withFileTypes: true })
+    .filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name).sort();
+  for (const dir of dirs) {
+    hash.update('\0').update(dir).update('\0').update(readFileSync(resolve(root, dir, 'space.json')));
+  }
+  process.env.LOOP_SPACE_CATALOG = hash.digest('hex');
+}
 if (args[0] === 'dev') stopPreviousDevInstance();
 
 const cli = createRequire(import.meta.url).resolve('@tauri-apps/cli/tauri.js');

@@ -518,6 +518,27 @@ mod tests {
     }
 
     #[test]
+    fn embedded_catalog_matches_current_checkout() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spaces");
+        let mut expected = Vec::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let dir = entry.unwrap();
+            if dir.file_type().unwrap().is_dir() && !dir.file_name().to_string_lossy().starts_with('.') {
+                let raw = std::fs::read(dir.path().join("space.json")).unwrap();
+                let space: SpaceDef = serde_json::from_slice(&raw).unwrap();
+                expected.push((space.id, space.capabilities));
+            }
+        }
+        let mut actual: Vec<_> = catalog()
+            .iter()
+            .map(|space| (space.id.clone(), space.capabilities.clone()))
+            .collect();
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected, "桌面端空间清单与当前源码不一致");
+    }
+
+    #[test]
     fn spaces_default_and_toggle() {
         let s = mem();
         let ids: Vec<_> = catalog().iter().map(|space| space.id.clone()).collect();

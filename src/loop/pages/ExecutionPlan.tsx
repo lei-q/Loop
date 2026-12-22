@@ -39,8 +39,10 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
   const planRef=useRef<HTMLElement>(null);
   useEffect(()=>{
     const node=planRef.current, list=node?.closest(".msgs");
-    if(!catalog || !node || !list || action.guidedDetail==null)return;
-    if(node.closest(".msg")===list.querySelector(".msg:last-child"))node.scrollIntoView({block:"nearest"});
+    if(!catalog || !node || !list || node.closest(".msg")!==list.lastElementChild)return;
+    if(node.getBoundingClientRect().top < list.getBoundingClientRect().bottom) {
+      node.scrollIntoView({block:node.offsetHeight+32>list.clientHeight?"start":"nearest"});
+    }
   },[catalog]);
   if(cancelled) return <p className="dim">{submitted.length ? "已取消剩余步骤，已执行的安排保持不变" : "已取消计划"}</p>;
   if(done || action.done) return <button className="plain up" onClick={()=>ctx.go({page:"today",focus:"progress"})}>计划已提交 · 查看任务与记录 </button>;
@@ -92,9 +94,11 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
     } catch(e){setError(String(e))} finally {setBusy(false);ctx.refresh()}
   };
   return <section ref={planRef} className="execution card op-block">
+    <div className="plan-kicker">待核对 · {submitted.length ? "已提交 "+submitted.length+" 项" : "尚未执行"}</div>
     <h3>执行计划 · {steps.length} 项</h3>
     {catalog ? steps.map(({a,p,skill,schedule,trust,invalid,id,job,params,browse,seconds},i)=><div className="plan-step" key={i}>
-      <b>{a ? <AccountLink ctx={ctx} id={a.id} label={a.handle}/> : "账号待确认"} · {browse ? "SMA 纯浏览 · 每次 "+seconds+" 秒" : skill?.title} · {p?.name}</b>
+      <b>{steps.length>1 && (i+1)+". "}{browse ? "SMA 纯浏览 · 每次 "+seconds+" 秒" : skill?.title || "流程待确认"}</b>
+      <div>{a ? <AccountLink ctx={ctx} id={a.id} label={a.handle}/> : "账号待确认"}{p && " · "+p.name}</div>
       {invalid ? <div className="down">{invalid}</div> : <>
         <div>{schedule==="manual" ? "仅本次" : schedText(schedule)} · {first(schedule,p!.timezone,p!.timezoneOffsetMin)}
           {schedule.includes(" jitter ") && "，随机顺延 "+schedule.split(" jitter ")[1]}</div>
@@ -111,7 +115,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
     {omitted.length>0 && <p className="down">这些账号没有列入计划：{omitted.map(x=>x.handle).join("、")}。请核对工作范围。</p>}
     {calendarRule && <p className="down">当前流程只支持每天定点或间隔执行，不能限制到指定星期或月份。请调整计划。</p>}
     {conditional && <p className="down">原要求包含附加条件。该计划只能设置流程和频率，无法新增分情况处理的规则。请先在账号的人设与记忆中核对规则。</p>}
-    {fixed && <label><input type="checkbox" disabled={busy || !!submitted.length} checked={extra} onChange={e=>setExtra(e.target.checked)}/> 定点任务现在额外执行一次</label>}
+    {fixed && <label><input type="checkbox" disabled={busy || !!submitted.length} checked={extra} onChange={e=>{setExtra(e.target.checked);accept(false)}}/> 定点任务现在额外执行一次</label>}
     <p className="dim">仅执行以上流程，未列出的附加要求不会生效。时间受设备作息和排队影响，调用模型可能产生费用。</p>
     {instruction && <details><summary>对照原要求</summary>{instruction}</details>}
     <label><input type="checkbox" disabled={busy} checked={accepted} onChange={e=>accept(e.target.checked)}/> 已核对目标、时间和实际执行范围</label>

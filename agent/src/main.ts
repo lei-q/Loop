@@ -3,6 +3,7 @@
  * Methods: ping, routes, locate, triage, explore_step, reply, caption, chat. stdout carries protocol only; logs go to stderr.
  */
 import { aliases, type AliasesRequest } from "./aliases";
+import { businessDraft, type BusinessDraft } from "./business";
 import { caption, type CaptionRequest } from "./caption";
 import { chat, type ChatRequest } from "./chat";
 import { dream, type DreamRequest } from "./dream";
@@ -56,6 +57,7 @@ export function handlers(router: Router): Record<string, Handler> {
     errand_lessons: (p: ErrandLessonsRequest) => errandLessons(router, p),
     errand_playbook: (p: ErrandPlaybookRequest) => errandPlaybook(router, p),
     reply: (p: ReplyRequest) => reply(router, p),
+    business_draft: (p: BusinessDraft) => businessDraft(router, p),
     caption: (p: CaptionRequest) => caption(router, p),
     chat: (p: ChatRequest) => chat(router, p),
     dream: (p: DreamRequest) => dream(router, p),

@@ -12,6 +12,7 @@ import { goalProgress, postDiscussion, when, workStatus } from "../operations";
 import { Spark } from "./Today";
 import { RemoveSheet, Rename } from "../ui/Manage";
 import { AssignedPanel } from "../ui/Assigned";
+import { Icon } from "../ui/icons";
 
 const TABS: [string, string][] = [["ov", "概况"], ["content", "内容"], ["jobs", "执行"], ["mem", "人设与记忆"]];
 const KIND: Record<string, string> = { rule: "规矩", audience: "观众", pattern: "规律", lesson: "教训" };
@@ -22,6 +23,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus }: { ctx:
   const [detail, setD] = useState<AccountDetail | null>(null);
   const [t, setT] = useState(tab ?? "ov");
   const [removing, setRemoving] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
   const cur = id ?? list[0]?.id;
   const d = detail?.account?.id===cur ? detail : null;
   useEffect(() => {
@@ -42,6 +44,17 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus }: { ctx:
   const rename = async (handle: string) => {
     try { await loop.renameAccount(cur!, handle); ctx.toast(`已改名为「${handle}」`); reload(); ctx.refresh(); }
     catch (e) { ctx.toast(String(e), true); throw e; }
+  };
+  const refreshProfile = async () => {
+    if (!a || profileBusy) return;
+    setProfileBusy(true);
+    try {
+      await loop.refreshAccountProfile(a.id);
+      ctx.toast("已开始更新账号资料");
+      reload();
+      ctx.refresh();
+    } catch (e) { ctx.toast(String(e), true); }
+    finally { setProfileBusy(false); }
   };
   const pending = ctx.today?.drafts.filter(x=>x.accountId===cur && x.kind==="caption").length ?? 0;
   return (
@@ -66,8 +79,9 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus }: { ctx:
         {!a || !d ? <div className="dim">选一个账号</div> : (
           <>
             <div className="row2">
-              <label className="avatar-pick" title="更换本机头像"><Avatar a={a} size={44}/><input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(f)void changeAvatar(a.id,f).catch(()=>ctx.toast("头像保存失败",true));e.target.value=""}}/></label>
-              <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="dim" style={{ fontSize: 12 }}><button className="plain" onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={17}/></button> / <button className="plain" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button> · {connection}</div></div>
+              <label className="avatar-pick" title="更换本机头像"><Avatar a={a} size={44} showPlatform={false}/><input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(f)void changeAvatar(a.id,f).catch(()=>ctx.toast("头像保存失败",true));e.target.value=""}}/></label>
+              <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="account-device-meta dim"><button className="plain" onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={22}/></button><span aria-hidden="true">/</span><button className="plain" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button><span aria-hidden="true">·</span><span>{connection}</span></div></div>
+              <button className="plain profile-refresh" disabled={profileBusy} title={a.profileStatus === "error" ? (a.profileError || "更新账号资料") : "更新平台头像和简介"} aria-label="更新平台头像和简介" onClick={refreshProfile}><Icon name="refresh" size={16}/></button>
               <span style={{ flex: 1 }} />
               {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote?.replace("接管中","建议关注评论") || (a.status === "new" && a.platform !== "xhs" ? "已绑定" : STATUS[a.status])}</span>}
               {a.status === "paused" && <button className="btn sm pri" onClick={async () => { try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
@@ -125,6 +139,10 @@ function Overview({ ctx, a, goal }: { ctx: Ctx; a: AccountView; goal?: string })
   };
   return <div className="op-stack">
     <section className="op-block card account-summary">
+      {(a.profileBio || a.profileStatus === "pending" || a.profileStatus === "error") && <div className="account-profile-meta">
+        <small>{a.profileStatus === "pending" ? "正在读取平台资料…" : a.profileStatus === "error" ? (a.profileError || "平台资料读取失败") : "平台简介"}</small>
+        {a.profileBio && <span>{a.profileBio}</span>}
+      </div>}
       <div className="op-stats">
         <div><small>粉丝</small><strong>{fans(a.followers)}</strong></div>
         <div><small>较约 24 小时前</small><strong>{signed(a.delta)}</strong></div>
