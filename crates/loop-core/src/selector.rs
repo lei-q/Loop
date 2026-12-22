@@ -699,6 +699,15 @@ mod tests {
             Some(Selector::text("应用"))
         );
     }
+
+    #[test]
+    fn desc_contains_matches_xhs_home_variants() {
+        let tree = UiTree::parse(
+            r#"<hierarchy><node text="" content-desc="首页，按钮" clickable="true" selected="true" bounds="[0,1800][200,1900]"/></hierarchy>"#,
+        )
+        .unwrap();
+        assert!(Selector { desc_contains: Some("首页".into()), ..Default::default() }.find(&tree).is_some());
+    }
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ recover:
 steps:
   - launch: { fresh: true }
   - wait:
-      any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
+      any: [{ desc_contains: 首页 }, { text: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
       timeout: 20s
       intent: 小红书首页或登录页
   - if:

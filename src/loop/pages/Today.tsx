@@ -94,6 +94,12 @@ function OperationsReview({ ctx, data }: { ctx: Ctx; data: TodayView }) {
 }
 
 const human = ["verify","pay","face","login"];
+function AskBody({ ask, needsDevice }: { ask: AskView; needsDevice: boolean }) {
+  if (!ask.body) return null;
+  if (!needsDevice || ask.body.length <= 240) return <div className="copy">{ask.body}</div>;
+  const summary = ask.body.replace(/\s+/g, " ").trim();
+  return <div className="copy ask-body"><span>{summary.slice(0, 240)}…</span><details><summary>查看完整说明</summary><p>{ask.body}</p></details></div>;
+}
 export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
   const [busy,setBusy]=useState(false);
   const [later,setLater]=useSessionDraft("snooze."+a.id,false);
@@ -126,7 +132,7 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
   return <article className="inbox-item" data-risk={needsDevice}>
     {payload.shot && <AskShot ask={a}/>}
     <div><small>{!account && (a.accountId ? <AccountLink ctx={ctx} id={a.accountId} label={a.handle ?? "账号"}/> : (a.handle ?? p?.name ?? "Loop"))}{!account && " · "}{needsDevice?"等待人工处理":a.kind==="suggest"?"建议":"等待确认"} · {ago(a.createdAt)}</small>
-      <h3>{account && a.kind==="login" && a.title.startsWith(platformName(account.platform)) ? a.title.slice(platformName(account.platform).length).trim()||a.title : a.title}</h3>{!later && <div className="copy">{a.body}</div>}
+      <h3>{account && a.kind==="login" && a.title.startsWith(platformName(account.platform)) ? a.title.slice(platformName(account.platform).length).trim()||a.title : a.title}</h3>{!later && <AskBody ask={a} needsDevice={needsDevice}/>}
 
     </div>
     <div className="op-actions">
@@ -162,19 +168,19 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
 export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
   const [text,edit]=useSessionDraft("reply."+d.id,d.text);
   const [busy,setBusy]=useState(false);
+  const [dropOpen,setDropOpen]=useState(false);
+  const [dropReason,setDropReason]=useState("");
   const reply=d.kind==="reply", comment=d.context?.comment;
   const submit=async(send:boolean,from?:HTMLTextAreaElement)=>{
     if(send && !text.trim()) return;
     const fields=Array.from(from?.closest(".reply-flow")?.querySelectorAll<HTMLTextAreaElement>("textarea")??[]);
     const next=from && fields[fields.indexOf(from)+1];
     if(busy) return;
-    const reason=send ? "" : prompt("确认不回复？可填写原因作为今后的规则，取消则保留草稿。");
-    if(reason===null) return;
+    if(!send) { setDropOpen(true); return; }
     setBusy(true);
     try {
       if(send) await loop.sendDraft(d.id,text===d.text ? undefined : text);
-      else await loop.dropDraft(d.id,reason || undefined);
-      ctx.toast(send?(text===d.text?"已排队，等待发送":"已按修改稿排队，等待发送"):"已放弃本条回复");
+      ctx.toast(text===d.text?"已排队，等待发送":"已按修改稿排队，等待发送");
       if(next && document.activeElement===from) next.focus();
       ctx.refresh();
     } catch(e){ctx.toast(String(e),true);setBusy(false)}
@@ -193,7 +199,15 @@ export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
     <div className="op-actions">
       {reply ? <>
         <button className="btn sm pri" disabled={!text.trim() || busy} onClick={()=>submit(true)}>发送</button>
-        <button className="btn sm" disabled={busy} onClick={()=>submit(false)}>不回复</button>
+        {dropOpen ? <div className="drop-draft">
+          <input aria-label="不回复原因" placeholder="可填写原因（选填）" value={dropReason} disabled={busy} onChange={e=>setDropReason(e.target.value)} />
+          <button className="btn sm" disabled={busy} onClick={async()=>{
+            setBusy(true);
+            try { await loop.dropDraft(d.id,dropReason.trim() || undefined); ctx.toast("已放弃本条回复"); ctx.refresh(); }
+            catch(e){ ctx.toast(String(e),true); setBusy(false); }
+          }}>确认不回复</button>
+          <button className="btn sm gh" disabled={busy} onClick={()=>{setDropOpen(false);setDropReason("")}}>取消</button>
+        </div> : <button className="btn sm" disabled={busy} onClick={()=>submit(false)}>不回复</button>}
       </> : <button className="btn sm pri" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"content",focus:"content-"+d.context?.content_id})}>审核文案</button>}
       <button className="btn sm gh" onClick={()=>ctx.openChat({key:"draft:"+d.id,accountId:d.accountId,title:d.handle+" · "+title,
         evidence:[comment?.user,comment?.text,reply?text:d.text,when(d.createdAt)].filter(Boolean).join("\n")})}>讨论</button>
