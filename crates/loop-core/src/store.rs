@@ -163,8 +163,77 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", current)?;
         tx.commit()?;
     }
+    // Some pre-release builds advanced user_version to 31 without applying
+    // the task_intent migration. Recreate the missing base tables before the
+    // next numbered migration tries to add task_intent.summary.
+    if current >= 31 && !conn.table_exists(None, "task_intent")? {
+        conn.execute_batch(
+            "CREATE TABLE task_intent (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+                goal TEXT NOT NULL,
+                account_id TEXT REFERENCES account(id) ON DELETE SET NULL,
+                phone_id TEXT REFERENCES phone(id) ON DELETE SET NULL,
+                app TEXT,
+                status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','planning','running','waiting','completed','failed','cancelled')),
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                result TEXT,
+                error TEXT
+            );
+            CREATE INDEX task_intent_queue ON task_intent(status, created_at);
+            CREATE TABLE task_plan_step (
+                id TEXT PRIMARY KEY,
+                intent_id TEXT NOT NULL REFERENCES task_intent(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','running','completed','failed','blocked')),
+                evidence TEXT,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(intent_id, seq)
+            );",
+        )?;
+        if conn.table_exists(None, "errand")? {
+            let cols = conn
+                .prepare("PRAGMA table_info(errand)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if !cols.iter().any(|x| x == "intent_id") {
+                conn.execute_batch("ALTER TABLE errand ADD COLUMN intent_id TEXT REFERENCES task_intent(id) ON DELETE SET NULL; CREATE INDEX IF NOT EXISTS errand_intent ON errand(intent_id);")?;
+            }
+        }
+    }
+    if current >= 32 && conn.table_exists(None, "task_intent")? {
+        let cols = conn
+            .prepare("PRAGMA table_info(task_intent)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !cols.iter().any(|x| x == "summary") {
+            conn.execute_batch("ALTER TABLE task_intent ADD COLUMN summary TEXT; CREATE INDEX IF NOT EXISTS task_intent_summary ON task_intent(updated_at);")?;
+        }
+    }
     for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = i as u32 + 1;
+        if version == 37 && conn.table_exists(None, "account")? {
+            let cols = conn
+                .prepare("PRAGMA table_info(account)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if cols.iter().any(|x| x == "profile_bio") {
+                conn.pragma_update(None, "user_version", version)?;
+                continue;
+            }
+        }
+        if version == 38 && conn.table_exists(None, "job")? {
+            let cols = conn
+                .prepare("PRAGMA table_info(job)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if cols.iter().any(|x| x == "reply_rules") {
+                conn.pragma_update(None, "user_version", version)?;
+                continue;
+            }
+        }
         let tx = conn.transaction()?;
         tx.execute_batch(sql)
             .with_context(|| format!("migration {name}"))?;
@@ -233,6 +302,28 @@ mod tests {
             db.prepare("SELECT sma_script FROM run").unwrap();
             db.prepare("SELECT reply_rules FROM job").unwrap();
         }
+    }
+
+    #[test]
+    fn repairs_version_31_database_missing_task_intent() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for (_, sql) in MIGRATIONS.iter().take(29) {
+            db.execute_batch(sql).unwrap();
+        }
+        db.execute_batch(MIGRATIONS[36].1).unwrap();
+        db.execute_batch(MIGRATIONS[37].1).unwrap();
+        db.pragma_update(None, "user_version", 31).unwrap();
+        migrate(&mut db).unwrap();
+        assert!(db.table_exists(None, "task_intent").unwrap());
+        assert!(db.table_exists(None, "task_event").unwrap());
+        assert!(db
+            .prepare("SELECT summary FROM task_intent")
+            .is_ok());
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
     }
 
     #[test]
