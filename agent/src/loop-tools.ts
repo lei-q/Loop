@@ -286,7 +286,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           const value = args.params[key];
           if (typeof value === "string" && value) basis = basis.replace(value, "");
         }
-        const { kept, dropped } = allowBasis(basis, spec.gates);
+        const browseLike = spec.kind === "browse" && /点赞|点个赞|喜欢/.test(basis);
+        const { kept, dropped } = allowBasis(basis, browseLike ? ["点赞"] : spec.gates);
+        if (browseLike && kept.includes("点赞")) {
+          args.params = { ...args.params, like_action_prob: 100 };
+        }
         if (comment && sma && ![args.params.target_url_list, args.params.comment_list].every(v => typeof v === "string" && v && said.includes(v))) {
           return { error: "请用户提供单个作品链接和评论原文，不能改写或猜测。" };
         }
@@ -298,6 +302,18 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, spec.label);
         if (result?.ok) turn.reports = true;
         return result;
+      },
+    }),
+    delegate: tool({
+      description: "把一个专业工作交给内置 Agent。只能委派一层，子 Agent 返回结构化成果，LOOP 负责验收和汇总。简单任务自己完成，只有需要独立专业上下文时才委派。",
+      inputSchema: z.object({
+        agent: z.enum(["content", "operations", "analytics"]).describe("专业 Agent id"),
+        goal: z.string().describe("交付目标，写清需要产出的成果和验收标准"),
+        input: z.record(z.string(), z.any()).optional().describe("给专业 Agent 的结构化输入"),
+      }),
+      execute: async (args) => {
+        if (turn.tainted || !ctx.threadId) return { error: "不能从系统通知或外部内容启动 Agent 委派。" };
+        return run("delegate", { ...args, _thread: ctx.threadId }, `委派给 ${args.agent}：${args.goal.slice(0, 20)}`);
       },
     }),
     run_skill: tool({
@@ -355,6 +371,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       inputSchema: z.object({
         goal: z.string().describe("整件事，一两句中文，带上用户给的关键词、数量、原文"),
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
+        account: z.string().optional().describe("具体平台账号名或 id；用户明确指定账号时必须填写，不能用手机上的全部账号代替"),
         app: z.string().optional().describe("用户指定的目标 App 包名，不确定就用 get_phone 查；当前软件或页面省略，不要套用历史包名"),
         allow: z.array(z.string()).optional().describe("用户原话里明确要它点的收不回的按钮（发布、发送、关注、点赞……）。用户没明说的不要放：放了就等于替用户决定"),
         brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),

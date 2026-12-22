@@ -241,6 +241,10 @@ async fn drive_with_engine(
     start: &PhoneTask,
     id: &str,
 ) {
+    if let Some(intent_id) = start.intent_id.as_deref() {
+        let _ = loop_core::task_intent::claim(&engine.store, intent_id);
+        let _ = loop_core::task_intent::mark_running(&engine.store, intent_id);
+    }
     if let Some(script) = loop_core::sma::goal(&start.goal,start.app.as_deref()) {
         let _ = phone_task::fail(&engine.store,id,&format!("请改用 SMA「{}」重新确认，不会用旧任务执行",script.title()));
         return;
@@ -280,7 +284,8 @@ async fn drive_with_engine(
         // 单次审计不复用。经验按手机、应用及宿主关联账号分区，换绑定即换目录。
         let out = engine.paths.runs.join(format!("engine-{id}")).join(loop_core::runlog::new_id("attempt"));
         let mut accounts: Vec<_> = loop_core::view::accounts(&engine.store)?.into_iter()
-            .filter(|a| a.phone_id == start.phone_id).map(|a| a.id).collect();
+            .filter(|a| a.phone_id == start.phone_id && start.account_id.as_deref().is_none_or(|id| id == a.id))
+            .map(|a| a.id).collect();
         accounts.sort();
         let scope = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&start.phone_id, &app, &accounts))?));
         let data = engine.paths.runs.with_file_name("phone-engine").join(&scope);
@@ -304,11 +309,12 @@ async fn drive_with_engine(
             None => start.goal.clone(),
         };
         let device = loop_core::engine_host::single_dispatch(Device::new(gw.serial(), engine.mirrors.clone()));
-        let result = tokio::select! {
+            let account_scope = start.account_id.as_deref().unwrap_or(&scope);
+            let result = tokio::select! {
             biased;
             _ = control => Ok(json!({"outcome":"aborted"})),
             result = loop_core::engine_host::run_phone_task(device, gw.takeover().clone(), &root, &out, routes,
-                &goal, &app, steps, &scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore", &start.allow) => result,
+                &goal, &app, steps, account_scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore", &start.allow) => result,
         };
         session.into_inner().unwrap().finish(result)
     }.await;

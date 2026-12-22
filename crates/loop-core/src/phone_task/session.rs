@@ -30,7 +30,7 @@ impl<'a> TaskSession<'a> {
             store,
             NewRun {
                 phone_id: &task.phone_id,
-                account_id: None,
+                account_id: task.account_id.as_deref(),
                 job_id: None,
                 skill_id: "errand",
                 skill_version: 0,
@@ -48,6 +48,9 @@ impl<'a> TaskSession<'a> {
             }
         }
         task.run_id = Some(log.run_id.clone());
+        if let Some(intent_id) = task.intent_id.as_deref() {
+            crate::task_intent::mark_running(store, intent_id)?;
+        }
         task.steps.clear();
         task.history.clear();
         task.status = "running".into();
@@ -255,7 +258,18 @@ impl<'a> TaskSession<'a> {
                 task.status = status.into();
                 let claims = crate::engine_host::claims(&summary);
                 // 子目标声明先于最终核验到达，核验未通过时不能把声明当成任务结果。
-                task.result = (status == "done" && !claims.is_empty()).then_some(claims);
+                task.result = (status == "done" && !claims.is_empty()).then_some(claims.clone());
+                if let Some(intent_id) = task.intent_id.as_deref() {
+                    let evidence = if claims.is_empty() {
+                        "引擎没有提供可核验的完成证据".to_owned()
+                    } else { claims.clone() };
+                    let passed = status == "done" && !claims.is_empty();
+                    crate::task_intent::verify(self.store, intent_id, passed, &evidence)?;
+                    if !passed && status == "done" {
+                        task.status = "failed".into();
+                        task.error = Some(evidence);
+                    }
+                }
                 if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
                     task.error = raw_error.as_deref().map(plain_failure);
@@ -265,6 +279,9 @@ impl<'a> TaskSession<'a> {
                 task.status = "failed".into();
                 raw_error = Some(format!("{error:#}"));
                 task.error = raw_error.as_deref().map(plain_failure);
+                if let Some(intent_id) = task.intent_id.as_deref() {
+                    crate::task_intent::set_result(self.store, intent_id, "failed", None, task.error.as_deref())?;
+                }
             }
         }
         let run_status = if task.status == "stopped" {

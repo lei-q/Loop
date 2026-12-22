@@ -61,6 +61,7 @@ pub struct Work {
     pub history: Vec<Event>,
     pub updated_at: i64,
     pub snooze_until: i64,
+    pub intent_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
@@ -187,6 +188,10 @@ impl Work {
         ON CONFLICT(id) DO UPDATE SET state=excluded.state,revision=excluded.revision,content_id=excluded.content_id,task_id=excluded.task_id,data=excluded.data,updated_at=excluded.updated_at WHERE revision=?10",
         params![self.id,self.account_id,self.source,self.state,self.revision,self.content_id,self.task_id,serde_json::to_string(self)?,at,previous])?;
         ensure!(n == 1, "其他设备刚更新了这项工作");
+        if let Some(intent_id) = self.intent_id.as_deref() {
+            let status = match state { "closed" => "completed", "declined" | "failed" => "failed", _ => "running" };
+            crate::task_intent::set_result_conn(c, intent_id, status, Some(&self.evidence), (!matches!(status, "completed")).then_some(&self.error))?;
+        }
         // Caption reviews already have a draft. Never count that same decision twice.
         if matches!(
             state,
@@ -811,5 +816,12 @@ pub(crate) fn register_receipt(
         .collect();
     w.task_id = Some(receipt.task_id.clone());
     w.creation_thread_id = std::mem::replace(&mut w.thread_id, receipt.thread_id.clone());
+    if w.intent_id.is_none() && !w.thread_id.is_empty() {
+        let intent_id = new_id("intent");
+        let now_intent = now_ms();
+        tx.execute("INSERT INTO task_intent(id,thread_id,goal,account_id,phone_id,app,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)", params![intent_id, w.thread_id, w.topic, w.account_id, w.phone_id, w.platform, now_intent])?;
+        tx.execute("INSERT INTO task_plan_step(id,intent_id,seq,description,updated_at) VALUES (?1,?2,1,?3,?4)", params![new_id("step"), intent_id, w.topic, now_intent])?;
+        w.intent_id = Some(intent_id);
+    }
     w.save(tx, "queued", "逐账号检查通过，已创建手机任务", now)
 }

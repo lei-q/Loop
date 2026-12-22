@@ -1665,7 +1665,10 @@ pub(crate) async fn run_turn(
     let mut cards: Vec<(String, Value)> = vec![];
     for id in &registered {
         if failed {
-            let _ = loop_core::phone_task::stop(s, id);
+            // The intent is durable work. A failed chat response must not cancel
+            // a task that was already registered by the user. Startup dispatch
+            // and the durable queue will pick it up.
+            if let Ok(x) = loop_core::phone_task::get(s, id) { cards.push((id.clone(), task_card(&x))); }
         } else if let Ok(x) = loop_core::phone_task::get(s, id) {
             cards.push((id.clone(), task_card(&x)));
         }

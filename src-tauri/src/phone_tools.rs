@@ -164,6 +164,11 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     }
     let p = pick_phone(&h.store, args)?;
     check_phone_in(&h.store, &h.orch, &p.id)?;
+    let account = args.get("account").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
+        .map(|who| loop_core::assistant::resolve_account(&h.store, who)).transpose()?;
+    if let Some(a) = &account {
+        anyhow::ensure!(a.phone_id == p.id, "账号「{}」不在手机「{}」上", a.handle, p.name);
+    }
     let asked_research = args
         .get("research")
         .and_then(Value::as_bool)
@@ -234,6 +239,7 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     let id = phone_task::create_from_chat(
         &h.store,
         thread,
+        account.as_ref().map(|a| a.id.as_str()),
         &p.id,
         goal,
         app,

@@ -28,7 +28,24 @@ import { levelOf } from "./ext/policy";
 
 type Handler = (params: any) => Promise<unknown>;
 
+function agentDelegate(router: Router, p: { role?: string; goal?: string; input?: unknown; skills?: string[]; plugins?: string[] }): Promise<unknown> {
+  const role = p.role ?? "专业助手";
+  const input = JSON.stringify(p.input ?? {});
+  return (async () => {
+    const { model, route } = router.model("chat");
+    const res = await streamJson({ model, prompt: `你是${role}。只完成给定专业目标，返回严格 JSON。目标：${p.goal ?? ""}\n输入：${input}\n输出字段：status, summary, artifacts, evidence, warnings, recommendations。不要执行未授权的副作用。`, maxOutputTokens: 4096 });
+    try {
+      const parsed = JSON.parse(res.text);
+      if (!parsed || typeof parsed !== "object" || !["completed", "failed"].includes(parsed.status) || typeof parsed.summary !== "string") {
+        return { status: "failed", summary: "Agent 返回结果缺少结构化字段", artifacts: [], evidence: [], warnings: [res.text], recommendations: [] };
+      }
+      return { artifacts: [], evidence: [], warnings: [], recommendations: [], ...parsed };
+    } catch { return { status: "failed", summary: "Agent 返回的 JSON 无法解析", artifacts: [], evidence: [], warnings: [res.text], recommendations: [] }; }
+  })();
+}
+
 export function handlers(router: Router): Record<string, Handler> {
+  const routerForDelegate = router;
   return {
     ping: async () => ({ ok: true, version: "0.1.0" }),
     routes: async () =>
@@ -61,6 +78,10 @@ export function handlers(router: Router): Record<string, Handler> {
     dream: (p: DreamRequest) => dream(router, p),
     aliases: (p: AliasesRequest) => aliases(router, p),
     summary: (p: SummaryRequest) => summarize(router, p),
+    agent_delegate: (p: any) => {
+      const role = p.role ?? p.agentId ?? "专业助手";
+      return agentDelegate(router, { ...p, role });
+    },
     // 设置 → 边界: what the code holds the model to (the gateway's words come from the Rust side).
     boundaries: async () => boundaries(),
     // 设置 → MCP: connect once and list what the server offers, each tool with its level.

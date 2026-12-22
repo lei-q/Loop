@@ -636,6 +636,7 @@ impl Tunnels {
             let mut t = g.take().unwrap();
             let _ = adb::disconnect(&serial).await;
             let _ = t.child.kill().await;
+            let _ = t.child.wait().await;
             prefer = Some(t.local_port);
             dropped = t.closed.load(std::sync::atomic::Ordering::SeqCst)
                 || t.refused.load(std::sync::atomic::Ordering::SeqCst);
@@ -649,7 +650,7 @@ impl Tunnels {
             self.open_session(client, phone_code, old).await?
         };
         // A tunnel left from before (Loop restarted) still holds the port: end it first, so the
-        // phone keeps its adb serial.
+        // phone keeps its adb serial. This must happen before port selection.
         kill_stray(phone_code);
         let local_port = port_or_free(prefer, PORT_WAIT).await?;
         let serial = format!("127.0.0.1:{local_port}");

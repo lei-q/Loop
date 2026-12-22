@@ -11,6 +11,7 @@ use loop_device::scrcpy::SessionManager;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use serde_json::Value;
 
 /// Model process that can be (re)started after the user edits settings. Every model call
 /// goes through here, so the budgets (账单与用量) are checked here.
@@ -340,6 +341,12 @@ impl Engine {
             Box::new(Device::new(serial, m.clone())) as Box<dyn Phone>
         });
         let agent = Arc::new(AgentSlot::new(store.clone()));
+        if let Err(e) = loop_core::agent_profile::install_builtin(&store) {
+            log::warn!("built-in Agent profiles unavailable: {e:#}");
+        }
+        if let Err(e) = loop_core::agent_profile::recover(&store) {
+            log::warn!("Agent runs recover failed: {e:#}");
+        }
         prune_runs(&paths.runs, 14);
         let cfg = Config {
             skills_dir: paths.skills.clone(),
@@ -347,7 +354,7 @@ impl Engine {
             ..Default::default()
         };
         // 交代的事 that were going when Loop quit are stopped (their card offers 接着做).
-        if let Err(e) = loop_core::phone_task::recover(&store) {
+        if let Err(e) = loop_core::phone_task::recover_for_dispatch(&store) {
             log::warn!("errand recover: {e:#}");
         }
         // The App 经验库 once counted every failure against every note it was shown: count again from the tasks themselves.
@@ -393,6 +400,37 @@ impl Engine {
             turns: Default::default(),
             wake_queue: Default::default(),
         });
+        for task in loop_core::phone_task::pending_intents(&engine.store).unwrap_or_default() {
+            crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), task.id);
+        }
+        let agent_engine = engine.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                if agent_engine.stop.load(std::sync::atomic::Ordering::SeqCst) { break; }
+                for (run_id, intent_id, _agent_id) in loop_core::agent_profile::queued(&agent_engine.store).unwrap_or_default() {
+                    let store = agent_engine.store.clone();
+                    let agent = agent_engine.agent.clone();
+                    tokio::spawn(async move {
+                        let outcome = async {
+                            anyhow::ensure!(loop_core::agent_profile::claim(&store, &run_id)?, "Agent 任务已经被领取");
+                            let request = loop_core::agent_profile::request(&store, &run_id)?;
+                            let goal = loop_core::task_intent::goal(&store, &intent_id)?;
+                            let value = Agent::call(&*agent, "agent_delegate", serde_json::json!({"agentId":request.agent_id,"role":request.role,"goal":goal,"input":request.input,"skills":request.skills,"plugins":request.plugins,"memoryScopes":request.memory_scopes,"permissions":request.permissions})).await?;
+                            let result: loop_core::agent_profile::ResultEnvelope = serde_json::from_value(value)?;
+                            loop_core::agent_profile::finish(&store, &run_id, &result)?;
+                            Ok::<(), anyhow::Error>(())
+                        }.await;
+                        if let Err(error) = outcome {
+                            let failed = loop_core::agent_profile::ResultEnvelope { status:"failed".into(), summary:error.to_string(), artifacts:vec![], evidence:vec![], warnings:vec![], recommendations:vec![] };
+                            let _ = loop_core::agent_profile::finish(&store, &run_id, &failed);
+                        }
+                    });
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        });
+        // Claim durable chat errands after every startup. The database is the
+        // queue, so a lost chat turn or process-local pending map cannot lose work.
         tauri::async_runtime::spawn(async move {
             if let Err(e) = orch.serve(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
@@ -825,6 +863,14 @@ impl Engine {
                     }
                     if name == "computer_task_stop" {
                         return crate::computer_task_cmds::stop(computer_agent.clone(), computer_store.clone(), computer_bus.clone(), args["id"].as_str().unwrap_or_default()).await.map(|_| serde_json::json!({"ok":true}));
+                    }
+                    if name == "delegate" {
+                        let thread = args["_thread"].as_str().unwrap_or_default();
+                        let agent_id = args["agent"].as_str().unwrap_or_default();
+                        let goal = args["goal"].as_str().unwrap_or_default();
+                        let intent = loop_core::task_intent::create(&store, thread, goal, None, None, None)?;
+                        let run_id = loop_core::agent_profile::delegate(&store, &intent, agent_id, args.get("input").cloned().unwrap_or(Value::Null), None)?;
+                        return Ok(serde_json::json!({"ok":true,"intentId":intent,"agentRunId":run_id,"status":"queued"}));
                     }
                     tokio::task::spawn_blocking(move || {
                         loop_core::assistant::tool(&store, &skills, &name, &args)

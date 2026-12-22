@@ -307,7 +307,7 @@ mod tests {
         let (s, t) = store();
         set(&s, &t, &steps(&["读数据", "发布"])).unwrap();
         let id =
-            crate::phone_task::create_from_chat(&s, &t, "fake", "读数据", None, &[], "", false)
+            crate::phone_task::create_from_chat(&s, &t, None, "fake", "读数据", None, &[], "", false)
                 .unwrap();
         attach_errand(&s, &t, 1, &id).unwrap();
         let doing = get(&s, &t).unwrap();
