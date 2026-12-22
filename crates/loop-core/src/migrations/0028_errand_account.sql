@@ -1,0 +1,2 @@
+-- The idempotent upgrade is applied by Store::migrate because old workspace
+-- databases may have a partial migration history.

@@ -14,6 +14,7 @@
 //! - **Crash recovery**: runs left `running` by a previous process are re-queued on start.
 
 mod sma;
+pub mod context;
 pub use sma::{BrowseExecutor, BrowseRun};
 
 use crate::Store;

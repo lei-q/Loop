@@ -145,7 +145,9 @@ def browse_flow(mod, driver, params, spec):
                      collect_action_prob=0, search_action_prob=0)
     if class_name == 'XHSNurturing':
         overrides.update(only_follow_page=0, enable_ai_agent=0, collect_hot_post=0)
-    flow = cls(driver=driver, **params, **overrides)
+    merged = dict(overrides)
+    merged.update(params)
+    flow = cls(driver=driver, **merged)
     if block_cards:
         if hasattr(flow, '_watch_random_video'):
             flow._watch_random_video = lambda *args, **kwargs: None

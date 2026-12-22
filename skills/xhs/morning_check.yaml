@@ -25,7 +25,7 @@ recover:
 steps:
   - launch: { fresh: true }
   - wait:
-      any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }, { text: 同意 }]
+      any: [{ desc_contains: 首页 }, { text: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }, { text: 同意 }]
       timeout: 20s
       intent: 小红书首页或登录页
   - if:
@@ -33,7 +33,7 @@ steps:
       then:
         # 产品决定：代为同意隐私协议（步骤日志里会记下这一下）
         - tap: { sel: { text_regex: "^同意" }, intent: 代为同意隐私协议：弹窗里的「同意」, timeout: 3s }
-        - wait: { any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }], timeout: 10s, intent: 同意后进入小红书首页或登录页 }
+        - wait: { any: [{ desc_contains: 首页 }, { text: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }], timeout: 10s, intent: 同意后进入小红书首页或登录页 }
   - if:
       any: [{ text: 登录 }, { text_contains: 手机号登录 }, { text_contains: 一键登录 }]
       then:

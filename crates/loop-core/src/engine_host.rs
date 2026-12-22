@@ -1317,6 +1317,9 @@ async fn run_engine<P: Phone>(
         "modelRoutes":routes, "dataDir":data_dir,
     });
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"allow":allow,"origin":origin_name,"budget":{"maxSteps":max_steps}});
+    if !account.is_empty() {
+        start["accountId"] = json!(account);
+    }
     if let RunOrigin::Revalidation { playbook_id, trial_skill_id, .. } = &origin {
         if let Some(id) = trial_skill_id { start["trialSkillId"] = json!(id); }
         start["playbookId"] = json!(playbook_id);

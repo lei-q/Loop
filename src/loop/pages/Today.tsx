@@ -190,6 +190,8 @@ function CommentShot({d}:{d:DraftView}) {
 export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
   const [text,edit]=useSessionDraft("reply."+d.id,d.text);
   const [busy,setBusy]=useState(false);
+  const [dropOpen,setDropOpen]=useState(false);
+  const [dropReason,setDropReason]=useState("");
   const reply=d.kind==="reply", comment=d.context?.comment;
   const [job,setJob]=useState<JobTask>();
   const makeRule=async()=>{
@@ -200,18 +202,19 @@ export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
       else ctx.toast("请先为该账号添加回评论任务",true);
     } catch(e){ctx.toast(String(e),true)}
   };
-  const submit=async(send:boolean,from?:HTMLTextAreaElement)=>{
+  const submit=async(send:boolean,from?:HTMLTextAreaElement,reasonOverride?:string)=>{
     if(send && (!text.trim() || d.context?.needsSource)) return;
     const fields=Array.from(from?.closest(".reply-flow")?.querySelectorAll<HTMLTextAreaElement>("textarea")??[]);
     const next=from && fields[fields.indexOf(from)+1];
     if(busy) return;
-    const reason=send ? "" : prompt("确认不回复？可填写原因作为今后的规则，取消则保留草稿。");
+    const reason=send ? "" : reasonOverride ?? prompt("确认不回复？可填写原因作为今后的规则，取消则保留草稿。");
     if(reason===null) return;
     setBusy(true);
     try {
       if(send) await loop.sendDraft(d.id,text===d.text ? undefined : text);
       else await loop.dropDraft(d.id,reason || undefined);
       ctx.toast(send?(text===d.text?"已排队，等待发送":"已按修改稿排队，等待发送"):"已放弃本条回复");
+      if(!send){setDropOpen(false);setDropReason("");}
       if(next && document.activeElement===from) next.focus();
       ctx.refresh();
     } catch(e){ctx.toast(String(e),true);setBusy(false)}
@@ -243,7 +246,11 @@ export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
         {d.context?.needsSource ?
           <button className="btn sm" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"jobs"})}>去执行巡检</button> :
           <button className="btn sm pri" disabled={!text.trim() || busy} onClick={()=>submit(true)}>发送</button>}
-        <button className="btn sm" disabled={busy} onClick={()=>submit(false)}>不回复</button>
+        {dropOpen ? <div className="drop-draft">
+          <input aria-label="不回复原因" placeholder="可填写原因（选填）" value={dropReason} disabled={busy} onChange={e=>setDropReason(e.target.value)} />
+          <button className="btn sm" disabled={busy} onClick={()=>submit(false,undefined,dropReason.trim())}>确认不回复</button>
+          <button className="btn sm gh" disabled={busy} onClick={()=>{setDropOpen(false);setDropReason("")}}>取消</button>
+        </div> : <button className="btn sm" disabled={busy} onClick={()=>setDropOpen(true)}>不回复</button>}
         {comment?.text && <button className="btn sm gh" disabled={busy} onClick={makeRule}>设为问答</button>}
       </> : <button className="btn sm pri" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"content",focus:"content-"+d.context?.content_id})}>审核文案</button>}
       <button className="btn sm gh" onClick={()=>ctx.openChat({key:"draft:"+d.id,accountId:d.accountId,title:d.handle+" · "+title,

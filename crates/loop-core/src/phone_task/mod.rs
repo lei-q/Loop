@@ -107,6 +107,8 @@ pub struct PhoneTask {
     pub thread_id: String,
     pub message_id: String,
     pub phone_id: String,
+    pub account_id: Option<String>,
+    pub intent_id: Option<String>,
     pub goal: String,
     pub app: Option<String>,
     pub allow: Vec<String>,
@@ -153,7 +155,7 @@ impl PhoneTask {
     }
 }
 
-const COLS: &str = "id, thread_id, message_id, phone_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
+const COLS: &str = "id, thread_id, message_id, phone_id, account_id, intent_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
     let j = |i: usize| -> rusqlite::Result<Value> {
@@ -162,7 +164,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
             .unwrap_or(Value::Null))
     };
     let id: String = r.get(0)?;
-    let skill_id: Option<String> = r.get(16)?;
+    let skill_id: Option<String> = r.get(18)?;
     // Only when it can tell (the user's skill folder is known): a file that is no longer there.
     let skill_removed = skill_id
         .as_deref()
@@ -175,25 +177,12 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
         thread_id: r.get(1)?,
         message_id: r.get(2)?,
         phone_id: r.get(3)?,
-        goal: r.get(4)?,
-        app: r.get(5)?,
-        allow: serde_json::from_value(j(6)?).unwrap_or_default(),
-        status: r.get(7)?,
-        history: serde_json::from_value(j(8)?).unwrap_or_default(),
-        steps: serde_json::from_value(j(9)?).unwrap_or_default(),
-        question: Some(j(10)?).filter(|v| !v.is_null()),
-        answer: r.get(11)?,
-        result: r.get(12)?,
-        error: r.get(13)?,
-        run_id: r.get(14)?,
-        cost_cny: r.get(15)?,
-        skill_id: r.get(16)?,
-        skill_title: r.get(17)?,
-        created_at: r.get(18)?,
-        ended_at: r.get(19)?,
-        origin: r.get(20)?,
-        brief: r.get(21)?,
-        mode: r.get(22)?,
+        account_id: r.get(4)?, intent_id: r.get(5)?, goal: r.get(6)?, app: r.get(7)?,
+        allow: serde_json::from_value(j(8)?).unwrap_or_default(), status: r.get(9)?,
+        history: serde_json::from_value(j(10)?).unwrap_or_default(), steps: serde_json::from_value(j(11)?).unwrap_or_default(),
+        question: Some(j(12)?).filter(|v| !v.is_null()), answer: r.get(13)?, result: r.get(14)?, error: r.get(15)?,
+        run_id: r.get(16)?, cost_cny: r.get(17)?, skill_id: r.get(18)?, skill_title: r.get(19)?,
+        created_at: r.get(20)?, ended_at: r.get(21)?, origin: r.get(22)?, brief: r.get(23)?, mode: r.get(24)?,
     })
 }
 
@@ -236,6 +225,13 @@ pub fn create(
     app: Option<&str>,
     allow: &[String],
 ) -> Result<String> {
+    create_for_account(store, thread_id, message_id, None, phone_id, goal, app, allow)
+}
+
+pub fn create_for_account(
+    store: &Store, thread_id: &str, message_id: &str, account_id: Option<&str>,
+    phone_id: &str, goal: &str, app: Option<&str>, allow: &[String],
+) -> Result<String> {
     if goal.trim().is_empty() {
         bail!("要做的事是空的");
     }
@@ -245,8 +241,8 @@ pub fn create(
         .collect();
     let id = new_id("err");
     store.conn().execute(
-        "INSERT INTO errand(id, thread_id, message_id, phone_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![id, thread_id, message_id, phone_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), serde_json::to_string(&allow)?, now_ms()],
+        "INSERT INTO errand(id, thread_id, message_id, phone_id, account_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![id, thread_id, message_id, phone_id, account_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), serde_json::to_string(&allow)?, now_ms()],
     )?;
     Ok(id)
 }
@@ -257,6 +253,7 @@ pub fn create(
 pub fn create_from_chat(
     store: &Store,
     thread_id: &str,
+    account_id: Option<&str>,
     phone_id: &str,
     goal: &str,
     app: Option<&str>,
@@ -266,7 +263,9 @@ pub fn create_from_chat(
 ) -> Result<String> {
     // Exploring only reads: whatever the 对话 allowed is not carried over.
     let allow: &[String] = if explore { &[] } else { allow };
-    let id = create(store, thread_id, "", phone_id, goal, app, allow)?;
+    let id = create_for_account(store, thread_id, "", account_id, phone_id, goal, app, allow)?;
+    let intent_id = crate::task_intent::create(store, thread_id, goal, account_id, Some(phone_id), app)?;
+    crate::task_intent::attach_errand(store, &intent_id, &id)?;
     store.conn().execute(
         "UPDATE errand SET origin='chat', brief=?2, mode=?3 WHERE id=?1",
         params![
@@ -377,6 +376,9 @@ pub fn record_engine_run(
     cost_cny: f64,
 ) -> Result<()> {
     let mut e = get(store, id)?;
+    if let Some(intent_id) = e.intent_id.as_deref() {
+        crate::task_intent::mark_running(store, intent_id)?;
+    }
     e.steps = steps.to_vec();
     e.status = status.to_owned();
     e.cost_cny = cost_cny;
@@ -386,7 +388,11 @@ pub fn record_engine_run(
     if matches!(status, "done" | "failed" | "stopped") {
         e.ended_at = Some(crate::runlog::now_ms());
     }
-    save(store, &e)
+    save(store, &e)?;
+    if let Some(intent_id) = e.intent_id.as_deref() {
+        crate::task_intent::set_result(store, intent_id, status, e.result.as_deref(), e.error.as_deref())?;
+    }
+    Ok(())
 }
 
 fn save(store: &Store, e: &PhoneTask) -> Result<()> {
@@ -424,6 +430,33 @@ pub fn recover(store: &Store) -> Result<usize> {
         params![now_ms()],
     )?;
     Ok(n)
+}
+
+/// Requeue unfinished chat work after a restart.
+pub fn recover_for_dispatch(store: &Store) -> Result<usize> {
+    let n = store.conn().execute(
+        "UPDATE errand SET status='running', run_id=NULL, error=NULL, ended_at=NULL WHERE status IN ('running','paused') AND origin='chat'",
+        [],
+    )?;
+    store.conn().execute(
+        "UPDATE run SET status='failed', error='Loop 重启后重新排队', ended_at=?1 WHERE skill_id IN ('errand','explore') AND status='running'",
+        params![now_ms()],
+    )?;
+    Ok(n)
+}
+
+/// Durable dispatcher candidates.
+pub fn pending_for_dispatch(store: &Store) -> Result<Vec<PhoneTask>> {
+    let conn = store.conn();
+    let mut st = conn.prepare(&format!("SELECT {COLS} FROM errand WHERE status='running' AND run_id IS NULL ORDER BY created_at"))?;
+    Ok(st.query_map([], from_row)?.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Return only durable intents whose phone adapter has not been completed.
+pub fn pending_intents(store: &Store) -> Result<Vec<PhoneTask>> {
+    let conn = store.conn();
+    let mut st = conn.prepare(&format!("SELECT {COLS} FROM errand WHERE intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning','running')) AND status IN ('running','paused') ORDER BY created_at"))?;
+    Ok(st.query_map([], from_row)?.collect::<Result<Vec<_>, _>>()?)
 }
 
 // ---- 和正在做的事说话 ----

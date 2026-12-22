@@ -1,0 +1,1 @@
+-- Applied idempotently by Store::migrate after the base cycle_work table exists.

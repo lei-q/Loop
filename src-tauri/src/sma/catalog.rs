@@ -1,6 +1,7 @@
 //! 首批已审阅脚本的白名单。目录和文件来自用户选择，绝不接受模型传路径或 CLI 参数。
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -137,16 +138,23 @@ impl Request {
         );
         let p = &self.params;
         let spec = self.script.spec();
+        let required_gates = spec.gates.join("、");
+        let browse_like = spec.browse && p.business.get("like_action_prob").is_some();
         ensure!(
-            self.allow.len() == spec.gates.len()
-                && spec.gates.iter().all(|gate| self.allow.contains(gate)),
+            (browse_like && self.allow.iter().any(|gate| gate == "点赞"))
+                || (self.allow.len() == spec.gates.len() && spec.gates.iter().all(|gate| self.allow.contains(gate))),
             "请明确授权：{}",
-            spec.gates.join("、")
+            if browse_like { "点赞" } else { required_gates.as_str() }
         );
         if !spec.browse && self.script != Script::Comment {
             return super::business::validate(self);
         }
-        ensure!(p.business.is_empty(), "不支持额外参数");
+        let like_probability = p.business.get("like_action_prob").and_then(Value::as_u64);
+        if let Some(probability) = like_probability {
+            ensure!((1..=100).contains(&probability), "点赞概率须为 1 至 100");
+            ensure!(self.allow.iter().any(|w| w == "点赞"), "启用点赞必须明确允许点赞");
+        }
+        ensure!(p.business.keys().all(|key| key == "like_action_prob"), "不支持额外参数");
         match self.script {
             Script::Comment => {
                 ensure!(

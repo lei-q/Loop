@@ -66,12 +66,23 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     }
     // The task's own money counts against the chain, woken or not.
     let _ = wake::add_cost(&engine.store, &x.thread_id, x.cost_cny);
+    if let Some(intent_id) = x.intent_id.as_deref() {
+        if let Ok(Some(summary)) = loop_core::task_intent::summary(&engine.store, intent_id) {
+            log::info!("task intent {intent_id} finalized: {summary}");
+            let _ = loop_core::task_intent::summarize(&engine.store, intent_id, &summary, &summary);
+        }
+    }
     engine.wake_queue.push(&x.thread_id, Ended::PhoneTask(id));
     settle(engine, x.thread_id).await;
 }
 
 pub async fn computer_over(engine: Arc<Engine>, id: String) {
     let Ok(x) = loop_core::computer_task::get(&engine.store, &id) else { return; };
+    if let Some(intent_id) = x.intent_id.as_deref() {
+        if let Ok(Some(summary)) = loop_core::task_intent::summary(&engine.store, intent_id) {
+            let _ = loop_core::task_intent::summarize(&engine.store, intent_id, &summary, &summary);
+        }
+    }
     if x.status == "stopped" { return; }
     engine.wake_queue.push(&x.thread_id, Ended::ComputerTask(id));
     settle(engine, x.thread_id).await;

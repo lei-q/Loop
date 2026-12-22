@@ -99,8 +99,15 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ),
     ("0026_broadcast_queue", include_str!("migrations/0026_broadcast_queue.sql")),
     ("0027_experiments", include_str!("migrations/0027_experiments.sql")),
-    ("0028_account_profile", include_str!("migrations/0028_account_profile.sql")),
-    ("0029_reply_rules", include_str!("migrations/0029_reply_rules.sql")),
+    ("0028_errand_account", include_str!("migrations/0028_errand_account.sql")),
+    ("0029_task_intent", include_str!("migrations/0029_task_intent.sql")),
+    ("0030_task_summary", include_str!("migrations/0030_task_summary.sql")),
+    ("0031_task_events", include_str!("migrations/0031_task_events.sql")),
+    ("0032_computer_intent", include_str!("migrations/0032_computer_intent.sql")),
+    ("0033_cycle_intent", include_str!("migrations/0033_cycle_intent.sql")),
+    ("0034_agent_profiles", include_str!("migrations/0034_agent_profiles.sql")),
+    ("0035_account_profile", include_str!("migrations/0035_account_profile.sql")),
+    ("0036_reply_rules", include_str!("migrations/0036_reply_rules.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -275,3 +282,5 @@ mod tests {
         assert_eq!(s.device_metas().unwrap()["10.0.0.2:5555"].alias, "一号机");
     }
 }
+
+

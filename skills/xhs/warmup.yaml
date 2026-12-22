@@ -38,7 +38,7 @@ steps:
       any: [{ desc: 评论输入框 }, { desc: 关闭直播间 }, { text: 退出直播间 }]
       then: [ back ]
   - wait:
-      any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
+      any: [{ desc_contains: 首页 }, { text: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
       timeout: 20s
       intent: 小红书首页或登录页
   - if:
@@ -102,6 +102,6 @@ steps:
                   then:
                     - commit: { kind: follow, target: "follow|{item.text|head:20}{item.desc|head:20}", intent: 作者旁边的「关注」, confirmable: false }
         - back
-        - wait: { any: [{ desc: 首页 }, { desc: 返回 }, { label_regex: "^(笔记|视频) " }], timeout: 5s, optional: true }
+        - wait: { any: [{ desc_contains: 首页 }, { desc: 返回 }, { label_regex: "^(笔记|视频) " }], timeout: 5s, optional: true }
         - sleep: { time: 1s, jitter: 3s }
   - finish: {}

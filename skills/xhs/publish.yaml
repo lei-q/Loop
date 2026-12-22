@@ -25,7 +25,7 @@ popups:
 steps:
   - launch: { fresh: true }
   - wait:
-      any: [{ desc: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
+      any: [{ desc_contains: 首页 }, { text: 首页 }, { text: 登录 }, { text_contains: 手机号登录 }]
       timeout: 20s
       intent: 小红书首页或登录页
   - if:
@@ -69,5 +69,5 @@ steps:
       target: "{post.id}"
       payload: { title: "{post.title}" }
       intent: 页面底部或右上角的「发笔记」
-      assert: { any: [{ desc: 首页 }, { text_contains: 发布成功 }, { text_contains: 笔记已发布 }], timeout: 30s }
+      assert: { any: [{ desc_contains: 首页 }, { text_contains: 发布成功 }, { text_contains: 笔记已发布 }], timeout: 30s }
   - finish: {}

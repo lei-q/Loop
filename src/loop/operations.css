@@ -145,6 +145,11 @@
 .inbox-item[data-risk=true]:before { background:var(--red); }
 .inbox-item :is(h3,.copy) { overflow-wrap:anywhere; white-space:pre-line; user-select:text; }
 .inbox-item .copy { color:var(--fg2); }
+.inbox-item .ask-body details { margin-top:6px; color:var(--fg3); }
+.inbox-item .ask-body details summary { cursor:pointer; user-select:none; }
+.inbox-item .ask-body details p { margin:6px 0 0; white-space:pre-line; }
+.inbox-item .drop-draft { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.inbox-item .drop-draft input { min-width:180px; max-width:260px; }
 .inbox-item textarea { width:100%; resize:vertical; display:block; line-height:1.5; }
 .inbox-item .op-actions { justify-content:flex-end; gap:8px; max-width:315px; }
 .performance { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr)); }

@@ -1191,6 +1191,13 @@ pub fn context(store: &Store) -> Result<String> {
         format!("今天一句话：{}", crate::summary::one_line(&facts)),
     ];
     out.extend(crate::memory::context_lines(store, now)?);
+    // All planners receive the same asset/work snapshot. Keep this seam here so
+    // chat does not silently diverge from phone, computer, or cycle planners.
+    let orchestration = crate::orchestrator::context::read(store, None)?;
+    out.push(format!(
+        "统一资产与工作快照：{}",
+        serde_json::to_string(&orchestration)?
+    ));
     let accounts = crate::view::accounts(store)?;
     let phones = crate::view::phones(store)?;
     for a in &accounts {
