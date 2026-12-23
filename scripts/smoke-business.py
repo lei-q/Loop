@@ -16,25 +16,35 @@ def run(page, url):
       const screen = (id, title, text) => ({phoneId:id,package:"chat.app",title,
         lines:[{side:"other",text}],empty:true,focused:false});
       window.chats = {A:screen("A","甲客户","能发样品吗？"),B:screen("B","乙客户","明天见吗？")};
-      window.writes = []; window.drafts = []; window.opens = [];
+      window.writes = []; window.drafts = []; window.opens = []; window.hosts=[]; window.stops=[]; window.reads=0;
       host.invoke = async (cmd, args) => {
         if (cmd==="loop_business_read") {
+          window.reads++;
           if (window.outside) return null;
           if (window.offline) throw Error("手机断开");
           return structuredClone(chats[args.phoneId]);
         }
-        if (cmd==="loop_business_open") { opens.push(args.screen.title); return null; }
+        if (cmd==="loop_business_open") {
+          opens.push(args.screen.title);
+          if(window.delayOpen) await new Promise(resolve=>window.finishOpen=resolve);
+          return structuredClone(chats[args.screen.phoneId]);
+        }
+        if(cmd==="loop_business_host"){hosts.push(args);return 'session-'+hosts.length}
+        if(cmd==="loop_business_stop_hosting"){stops.push(args.session);return}
         if (cmd==="loop_business_draft") {
           drafts.push(args);
-          const text = window.repeat ? args.previous : "模型文案" + drafts.length;
+          if(window.modelFail)throw Error("模型不可用");
+          const text = window.replyOverride || (window.repeat ? args.previous : "模型文案" + drafts.length);
           if(window.delayDraft) await new Promise(resolve=>window.finishDraft=resolve);
           return text;
         }
         if (cmd==="loop_business_write") {
           writes.push(args);
+          if(window.delayWrite) await new Promise(resolve=>window.finishWrite=resolve);
           if (writes.length===1) throw Error("临时写入失败");
           const s=chats[args.expected.phoneId];
           if (s.title!==args.expected.title) throw Error("收件人不一致");
+          if(window.conflict && !args.replace)return "conflict:version1";
           if(args.send)window.echo=()=>s.lines.push({side:"me",text:args.text});
           return args.send?"tapped":"placed";
         }
@@ -49,7 +59,7 @@ def run(page, url):
     expect(ui.locator(".pcol .phone canvas")).to_be_visible()
     expect(ui.get_by_text("查看手机", exact=True)).to_have_count(0)
     expect(box).to_have_value("模型文案1")
-    page.wait_for_timeout(500)
+    expect(ui.get_by_role("progressbar")).to_have_count(0)
     expect(box).to_have_attribute("rows", "3")
     expect(ui.locator(".citem .default-avatar")).to_be_visible()
     assert "default-avatars-" in ui.locator(".citem .default-avatar").evaluate("e=>getComputedStyle(e).backgroundImage")
@@ -61,16 +71,26 @@ def run(page, url):
     phone = ui.get_by_label("选择手机")
     phone.select_option("B")
     expect(ui.locator(".ahd h2")).to_contain_text("乙客户")
+    page.evaluate("window.delayOpen=true")
     ui.locator(".citem", has_text="甲客户").click()
+    expect(ui.get_by_role("progressbar")).to_have_accessible_name("正在进入「甲客户」")
+    expect(phone).to_be_disabled()
+    expect(ui.locator(".citem").first).to_be_disabled()
+    expect(ui.locator(".mirror-content")).to_have_attribute("inert","")
+    page.keyboard.press("Control+Enter")
+    assert page.evaluate("opens.length===1 && !writes.length")
+    page.evaluate("window.readsAtOpen=reads;window.delayOpen=false;finishOpen()")
+    expect(phone).to_be_enabled()
     expect(phone).to_have_value("A")
     expect(ui.locator(".ahd h2")).to_contain_text("甲客户")
+    assert page.evaluate("reads===readsAtOpen")
     page.evaluate("window.delayDraft=true")
     click("换个思路")
     page.wait_for_function("typeof window.finishDraft==='function'")
     box.fill("手动改好的草稿")
     page.evaluate("finishDraft(); window.delayDraft=false; window.offline=true")
     click("立即同步")
-    expect(ui.get_by_role("status")).to_have_count(1)
+    expect(ui.get_by_role("status")).to_contain_text("手机断开")
     expect(box).to_have_value("手动改好的草稿")
     click("立即同步")
     expect(box).to_have_value("手动改好的草稿")
@@ -78,15 +98,27 @@ def run(page, url):
     click("立即同步")
     expect(ui.get_by_text("已自动同步")).to_be_visible()
     send()
-    expect(ui.get_by_role("status")).to_contain_text("临时写入失败")
+    expect(ui.get_by_role("alert")).to_contain_text("临时写入失败")
+    click("立即同步")
+    expect(ui.get_by_role("alert")).to_contain_text("临时写入失败")
+    page.evaluate("window.delayWrite=true")
     send()
+    expect(ui.get_by_role("progressbar")).to_have_accessible_name("正在写入并发送回复")
+    page.keyboard.press("Control+Enter")
+    page.evaluate("window.delayWrite=false;finishWrite()")
+    expect(ui.get_by_role("progressbar")).to_have_accessible_name("正在检查聊天记录")
+    expect(ui.locator(".done")).to_have_count(0)
+    page.keyboard.press("Control+Enter")
     assert page.evaluate("writes.length===2")
     page.evaluate("echo()")
-    click("立即同步")
-    expect(ui.get_by_role("status")).to_contain_text("投屏中已看到")
+    expect(ui.get_by_role("status")).to_contain_text("聊天记录中已看到")
+    expect(ui.locator(".done")).to_contain_text("已回复")
     expect(ui.get_by_label("回复草稿")).to_have_count(0)
     expect(ui.locator(".reply .btn.pri.lg")).to_have_count(0)
     assert page.evaluate("writes.length===2 && writes.every(w=>w.expected.phoneId==='A' && w.text==='手动改好的草稿')")
+    page.evaluate("chats.A.lines.push({side:'other',text:'还有蓝色吗？'})")
+    click("立即同步")
+    expect(box).to_have_value("模型文案5")
     ui.locator(".citem", has_text="乙客户").click()
     expect(phone).to_have_value("B")
     box.fill("已编辑")
@@ -109,7 +141,120 @@ def run(page, url):
     click("立即同步")
     expect(ui.locator(".ahd h2")).to_contain_text("丙客户")
     ui.locator(".citem", has_text="乙客户").click()
-    assert page.evaluate("opens.includes('乙客户')")
+    expect(ui.get_by_role("status")).to_contain_text("没有进入所选会话")
+    expect(ui.get_by_role("button",name="核对手机当前会话")).to_be_enabled()
+    expect(ui.get_by_role("button",name="发送 Ctrl")).to_have_count(0)
+    assert page.evaluate("opens.filter(x=>x==='乙客户').length===2 && writes.length===3")
+    page.evaluate("chats.B.title='乙客户'")
+    click("重新进入会话")
+    expect(ui.get_by_text("已自动同步")).to_be_visible()
+    box.fill("测试超时")
+    send()
+    expect(ui.get_by_role("progressbar")).to_be_visible()
+    expect(ui.get_by_role("alert")).to_contain_text("发送结果未知",timeout=13000)
+    expect(ui.locator(".done")).to_have_count(0)
+    page.keyboard.press("Control+Enter")
+    assert page.evaluate("writes.length===4")
+    page.evaluate("echo()")
+    click("立即同步")
+    expect(ui.locator(".done")).to_contain_text("已回复")
+    page.evaluate("chats.B.title='空会话'; chats.B.lines=[]; chats.B.empty=false; window.conflict=true")
+    click("立即同步")
+    expect(ui.locator(".ahd h2")).to_contain_text("空会话")
+    expect(box).to_have_value("")
+    box.fill("你好，先确认一下。")
+    send()
+    expect(ui.get_by_role("alert")).to_contain_text("另一份草稿")
+    page.keyboard.press("Control+Enter")
+    assert page.evaluate("writes.length===5 && !writes[4].replace")
+    click("保留手机草稿")
+    expect(box).to_have_value("你好，先确认一下。")
+    send()
+    click("替换并发送")
+    assert page.evaluate("writes.length===7 && writes[6].replace==='version1' && writes[6].text===writes[5].text")
+    page.evaluate("chats.B.empty=true; echo()")
+    expect(ui.locator(".done")).to_contain_text("已回复")
+    page.evaluate("chats.B.title='已有会话';chats.B.lines=[{side:'me',text:'已回复'}]")
+    click("立即同步")
+    expect(box).to_have_value("")
+    page.evaluate("""() => {
+        window.preInboxDrafts=drafts.length;
+        Object.assign(chats.B,{package:"com.tencent.mm", title:"微信（1 5）", lines:[{side:"other",text:"列表预览"}]});
+    }""")
+    click("立即同步")
+    expect(ui.get_by_role("button",name="核对手机当前会话")).to_be_enabled()
+    expect(ui.locator(".citem",has_text="微信（1 5）")).to_have_count(0)
+    assert page.evaluate("drafts.length===preInboxDrafts")
+    page.evaluate("chats.B.title='甲、'; chats.B.lines=[{side:'other',text:'你好'}]")
+    click("核对手机当前会话")
+    expect(ui.locator(".ahd h2")).to_contain_text("甲、")
+    expect(box).to_have_value("模型文案"+str(page.evaluate("preInboxDrafts+1")))
+    expect(ui.get_by_role("button",name="发送 Ctrl")).to_be_enabled()
+    assert page.evaluate("writes.length===7 && drafts.at(-1).screen.lines[0].text==='你好'")
+    # Continue on the same phone across cropped views and multiple replies.
+    page.evaluate("window.conflict=false")
+    def start():
+        click("Loop 托管")
+        expect(ui.get_by_text("确认开启自动发送")).to_be_visible()
+        click("确认开启自动发送")
+        expect(ui.get_by_text("Loop 托管中",exact=True)).to_be_visible()
+    def incoming(msg, sync=True):
+        page.evaluate("msg=>chats.B.lines.push({side:'other',text:msg})", msg)
+        if sync:
+            click("立即同步")
+    start()
+    assert page.evaluate("writes.length===7 && hosts[0].limit===3")
+    for n in range(3):
+        incoming("可以做蓝色吗"+str(n), sync=False)
+        expect(ui.locator(".host-bar")).to_contain_text("秒后发送")
+        page.wait_for_function("n=>writes.length===8+n",arg=n,timeout=6500)
+        assert page.evaluate("writes.at(-1).session==='session-1' && drafts.at(-1).managed && writes.at(-1).send")
+        page.evaluate("echo();chats.B.lines=chats.B.lines.slice(-2)")
+        expect(ui.locator(".done")).to_be_visible()
+    assert page.evaluate("stops.includes('session-1') && drafts.at(-1).screen.lines.length===6")
+    expect(ui.get_by_text("已完成 3 轮托管",exact=False)).to_be_visible()
+    click("继续补充")
+    expect(box).to_have_value("")
+    box.fill("再补充一句")
+    send()
+    page.evaluate("echo()")
+    expect(ui.locator(".done")).to_be_visible()
+    assert page.evaluate("writes.length===11 && !writes.at(-1).session")
+    start()
+    incoming("可以先付款吗？")
+    expect(ui.locator(".host-reason")).to_contain_text("金额")
+    assert page.evaluate("writes.length===11 && stops.includes('session-2')")
+    start()
+    incoming("想看看搭配")
+    expect(ui.locator(".host-bar")).to_contain_text("秒后发送")
+    page.evaluate("window.replacedDraft=drafts.length")
+    incoming("另外还有绿色吗")
+    expect(box).to_have_value("模型文案"+str(page.evaluate("replacedDraft+1")))
+    expect(ui.locator(".host-bar")).to_contain_text("秒后发送")
+    click("停止托管")
+    expect(ui.locator(".host-bar")).not_to_contain_text("秒后发送")
+    start()
+    page.evaluate("window.modelFail=true")
+    incoming("要大号的")
+    expect(ui.locator(".host-reason")).to_contain_text("模型")
+    page.evaluate("window.modelFail=false")
+    start()
+    page.evaluate("window.replyOverride='【交给本人】'")
+    incoming("再看看黑色的")
+    expect(ui.locator(".host-reason")).to_contain_text("需要你处理")
+    page.evaluate("window.replyOverride='再补充一句'")
+    start()
+    incoming("还有什么颜色")
+    expect(ui.locator(".host-reason")).to_contain_text("重复")
+    page.evaluate("window.replyOverride=''")
+    start()
+    incoming("收到的货损坏了")
+    expect(ui.locator(".host-reason")).to_contain_text("本人")
+    start()
+    page.evaluate("chats.B.title='另外的联系人'")
+    click("立即同步")
+    expect(ui.locator(".ahd h2")).to_contain_text("另外的联系人")
+    assert page.evaluate("writes.length===11 && stops.length===8")
     assert not errors, errors
     print("Business smoke passed")
 

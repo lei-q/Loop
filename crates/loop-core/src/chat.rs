@@ -11,6 +11,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub mod usage;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadView {
@@ -645,6 +647,9 @@ pub struct AiSkill {
     /// Where it came from besides the folder: a plugin's name, empty for the user's own.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub origin: String,
+    /// Populated only in settings, never included in the model's skill catalog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<usage::Usage>,
 }
 
 impl AiSkill {
@@ -869,6 +874,7 @@ pub fn parse_ai_skill(id: &str, src: &str) -> Option<AiSkill> {
         path: String::new(),
         enabled: true,
         origin: String::new(),
+        usage: None,
     };
     // YAML first (multi-line descriptions, lists); a line at a time when it isn't valid YAML.
     match serde_norway::from_str::<serde_norway::Value>(head) {
@@ -1829,7 +1835,7 @@ pub fn needs_summary(store: &Store, thread_id: &str) -> Result<bool> {
 }
 
 /// Write a new summary of a topic: the previous one plus the messages after it, through the
-/// model. What it saw about the user becomes guesses waiting for a yes (at most three wait).
+/// model. Only indexed decisions in the new messages count as evidence.
 pub async fn summarize<A: crate::agent::Agent>(
     store: &Store,
     agent: &A,
@@ -1871,28 +1877,14 @@ pub async fn summarize<A: crate::agent::Agent>(
         "UPDATE thread SET summary=?2, summary_at=?3, summary_upto=?4 WHERE id=?1",
         params![thread_id, summary, now_ms(), total],
     )?;
-    for n in r["aboutUser"].as_array().cloned().unwrap_or_default() {
-        let (Some(kind), Some(text)) = (n["kind"].as_str(), n["text"].as_str()) else {
+    for d in r["decisions"].as_array().into_iter().flatten().take(8) {
+        let Some(index) = d["message"].as_u64().and_then(|v| v.checked_sub(1)) else {
             continue;
         };
-        if !["preference", "fact"].contains(&kind)
-            || crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len()
-                >= crate::assistant::PENDING_MAX
+        if let Some(m) = all.iter().skip(upto as usize).nth(index as usize)
+            && m.role == "user"
         {
-            continue;
-        }
-        let m = crate::memory::NewMemory {
-            scope: crate::memory::Scope::User,
-            kind,
-            source: "loop",
-            status: "pending",
-            text,
-            meta: json!({ "via": "summary", "evidence": { "thread": thread_id } }),
-            ..Default::default()
-        };
-        let a = crate::memory::add_new(store, &m, "loop", "话题摘要里看出来的")?;
-        if a.existing.is_none() {
-            crate::memory::ask_to_confirm(store, &a.id)?;
+            crate::memory::observations::observe(store, &m.id, d)?;
         }
     }
     Ok(summary)
@@ -1966,14 +1958,15 @@ mod summary_tests {
                 let n = p["messages"].as_array().map(|v| v.len()).unwrap_or(0);
                 Ok(
                     json!({ "summary": format!("聊了 @树语 每 2 小时回评论（{n} 条新消息；上一版：{}）", p["previous"].as_str().unwrap_or("无")),
-                    "aboutUser": [{ "kind": "preference", "text": "习惯深夜看数据" }, { "kind": "weird", "text": "x" }], "model": "m", "costCny": 0.001 }),
+                    "aboutUser": [{ "kind": "preference", "text": "习惯深夜看数据" }],
+                    "decisions": ([1,2,3,99]).map(|message| json!({"message":message,"scene":"汇报账号数据","axis":"格式","option":"表格"})), "model": "m", "costCny": 0.001 }),
                 )
             })
         }
     }
 
     #[tokio::test]
-    async fn a_topic_is_summarized_every_eight_messages_and_its_guesses_wait_for_a_yes() {
+    async fn summary_counts_only_new_user_choices_and_ignores_legacy_guesses() {
         let s = Store::memory().unwrap();
         let t = new_thread(&s, "回评论节奏", &[]).unwrap();
         for i in 0..7 {
@@ -1981,7 +1974,7 @@ mod summary_tests {
                 &s,
                 &t,
                 if i % 2 == 0 { "user" } else { "loop" },
-                &format!("第 {i} 条"),
+                &format!("第 {i} 条，用表格"),
                 &Value::Null,
             )
             .unwrap();
@@ -1996,15 +1989,22 @@ mod summary_tests {
         );
         assert!(!needs_summary(&s, &t).unwrap(), "up to date");
         let pending = crate::memory::list(&s, crate::memory::Scope::User, &["pending"]).unwrap();
-        assert_eq!(pending.len(), 1, "the odd kind is skipped");
-        assert!(
-            crate::view::asks(&s)
+        assert!(pending.is_empty());
+        assert!(crate::view::asks(&s).unwrap().is_empty());
+        let count = || {
+            s.conn()
+                .query_row("SELECT count(*) FROM preference_observation", [], |r| {
+                    r.get::<_, i64>(0)
+                })
                 .unwrap()
-                .iter()
-                .any(|a| a.title.contains("深夜看数据"))
+        };
+        assert_eq!(
+            count(),
+            2,
+            "only two user messages, not the assistant or out-of-range index"
         );
         for i in 8..16 {
-            add_message(&s, &t, "user", &format!("第 {i} 条"), &Value::Null).unwrap();
+            add_message(&s, &t, "user", &format!("第 {i} 条，用表格"), &Value::Null).unwrap();
         }
         let again = summarize(&s, &Summarizer, &t).await.unwrap();
         assert!(
@@ -2016,8 +2016,12 @@ mod summary_tests {
                 .unwrap()
                 .len(),
             1,
-            "the same guess is not asked twice"
+            "the same choice is not asked twice"
         );
+        assert_eq!(count(), 5);
+        let asks = crate::view::asks(&s).unwrap();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].title, "以后汇报账号数据时，默认用表格展示吗？");
     }
 
     #[test]

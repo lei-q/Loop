@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { Ctx } from "../LoopApp";
 import { General } from "./settings/General";
 import { Skills } from "./settings/Skills";
+import { needsReview } from "./settings/skillUsage";
+import { loop } from "../api";
 import { Mcp } from "./settings/Mcp";
 import { Plugins } from "./settings/Plugins";
 import { Hooks } from "./settings/Hooks";
@@ -36,8 +38,19 @@ const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t);
  */
 export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
   const [cur, setCur] = useState<TabId>(() => (valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "home"));
+  const [reviewSkills, setReviewSkills] = useState(false);
+  const [idleCount, setIdleCount] = useState(0);
+  useEffect(() => {
+    if (cur !== "home") return;
+    let active = true;
+    setIdleCount(0);
+    loop.skillsAll(true).then(list => {
+      if (active) setIdleCount(list.filter(needsReview).length);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [cur]);
   useEffect(() => { if (valid(tab)) setCur(tab); }, [tab]);
-  const pick = (t: TabId) => { setCur(t); localStorage.setItem(KEY, t); };
+  const pick = (t: TabId, review = false) => { setReviewSkills(review); setCur(t); localStorage.setItem(KEY, t); };
   const advanced = ["general","skills","mcp","plugins","hooks"];
   const entry = (t: typeof TABS[number]) => (
     <button key={t.id} className={cur === t.id ? "on" : ""} aria-current={cur === t.id ? "page" : undefined} onClick={() => pick(t.id)}>
@@ -57,6 +70,11 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
       <div className="set-main" key={cur}>
         {cur === "home" && <>
           <SectionHead title="常用设置" />
+          {idleCount > 0 && <div className="sk-reminder">
+            <Icon name="skills" size={17} />
+            <span>{idleCount} 个已开启的技能连续 30 天未调用</span>
+            <button className="btn sm" onClick={() => pick("skills", true)}>查看并整理</button>
+          </div>}
           <section className="card set-card" aria-labelledby="appearance-title">
             <h3 className="h4" id="appearance-title">界面</h3>
             <div className="set-preference">
@@ -86,7 +104,7 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
           </section>
         </>}
         {cur === "general" && <General ctx={ctx} />}
-        {cur === "skills" && <Skills ctx={ctx} />}
+        {cur === "skills" && <Skills ctx={ctx} review={reviewSkills} />}
         {cur === "mcp" && <Mcp ctx={ctx} />}
         {cur === "plugins" && <Plugins ctx={ctx} />}
         {cur === "hooks" && <Hooks ctx={ctx} />}

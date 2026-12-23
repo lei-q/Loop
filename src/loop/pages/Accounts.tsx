@@ -1,3 +1,6 @@
+import { BrowserAccount } from "./BrowserAccount";
+import type { BrowserState } from "../browser";
+import { PublishZone } from "../ui/PublishZone";
 import { Experiments } from "../ui/Experiments";
 import { Portrait } from "../ui/Portrait";
 import { CycleCard, GoalPlan, desktop } from "../ui/CycleCard";
@@ -19,7 +22,7 @@ const KIND: Record<string, string> = { rule: "规矩", audience: "观众", patte
 const SRC: Record<string, string> = { you: "你说", data: "数据", loop: "Loop" };
 
 /** 账号 (UI_SPEC §6): grouped list on the left, one account's home on the right. */
-export function Accounts({ ctx, id, tab, tick, list, connection, focus }: { ctx: Ctx; id?: string; tab?: string; tick: number; list: AccountView[]; connection:string; focus?:string }) {
+export function Accounts({ ctx, id, tab, tick, list, connection, focus, web }: { ctx: Ctx; web?:BrowserState; id?: string; tab?: string; tick: number; list: AccountView[]; connection:string; focus?:string }) {
   const [detail, setD] = useState<AccountDetail | null>(null);
   const [t, setT] = useState(tab ?? "ov");
   const [removing, setRemoving] = useState(false);
@@ -66,7 +69,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus }: { ctx:
             {xs.map((x) => (
               <button key={x.id} className={`a ${x.id === cur ? "on" : ""}`} onClick={() => ctx.go({ page: "acct", id: x.id, tab: t })}>
                 <Avatar a={x}/>
-                <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: 11 }}>{x.followers != null && `${fans(x.followers)} 粉丝`}</div></div>
+                <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13 }}>{x.handle}</div><div className="dim" style={{ fontSize: 11 }}>{[x.followers!=null?fans(x.followers)+" 粉丝":"",web?.bindings.some(b=>b.accountId===x.id&&b.valid)?"浏览器":""].filter(Boolean).join(" · ")}</div></div>
                 {x.needsYou > 0 && <span className="badge">{x.needsYou}</span>}
               </button>
             ))}
@@ -88,6 +91,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus }: { ctx:
               <button className="btn sm" onClick={() => ctx.openChat({key:"account:"+a.id,title:a.handle,accountId:a.id,evidence:[platformName(a.platform),a.statusNote, "粉丝 "+fans(a.followers),"目标 "+(a.goal||d.persona?.goal||"未设置"),...d.runs.slice(-3).map(x=>skillTitle(x.skillId)+" "+workStatus(x))].join(" · ")})}>讨论账号</button>
               <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
             </div>
+            <BrowserAccount ctx={ctx} web={web} platform={a.platform} account={a}/>
             {removing && (
               <RemoveSheet kind="account" id={a.id} name={a.handle} toast={ctx.toast} onClose={() => setRemoving(false)}
                 onDone={() => { loop.accounts().then((l) => { ctx.go({ page: "acct", id: l.find((x) => x.id !== a.id)?.id }); }); ctx.refresh(); }} />
@@ -151,6 +155,7 @@ function Overview({ ctx, a, goal }: { ctx: Ctx; a: AccountView; goal?: string })
         </div>
         <div><small>近 7 天趋势</small>{a.trend.filter(n => n != null).length > 1 ? <Spark data={a.trend}/> : <strong>—</strong>}</div>
       </div>
+      <PublishZone a={a} ctx={ctx} key={a.id}/>
       {goal && <div className="account-goal"><small>运营目标</small><span>{goal}</span>{progress && <b>{progress}</b>}</div>}
       <div className="row2">
         <small>{a.followersAt ? "更新于 " + when(a.followersAt) : "暂无粉丝数据"}</small>

@@ -1,3 +1,5 @@
+import { browser, useBrowser } from "./browser";
+import { planTime, publishLabel } from "./publishTime";
 import React, { lazy, Suspense } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { SpaceManifest, SpaceProps } from "../../spaces/sdk";
@@ -38,6 +40,7 @@ const publish: Omit<NonNullable<SpaceProps["publish"]>, "openThread"> = {
     return files ?? [];
   },
   preview:loop.localMediaPreview,
+  planTime, publishLabel,
   scheduled: [],
   schedule: loop.schedulePosts,
   cancelSchedule: loop.cancelScheduledPost,
@@ -64,6 +67,7 @@ class SpaceError extends React.Component<React.PropsWithChildren, { failed: bool
 export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   chatDraft?:NonNullable<SpaceProps["adapt"]>["chatDraft"]; id: string; ctx: Ctx; accounts: AccountView[]; tab?: string; tick: number;
 }) {
+  const {data:web}=useBrowser(tick, id==="broadcast"||id==="ops");
   const module = modules.get(id);
   if (!ctx.installed.includes(id)) return <p>请先安装此空间。</p>;
   if (!module) return <p className="page">此版本未包含该空间。</p>;
@@ -73,7 +77,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   props.badge = count => ctx.spaceBadge?.(id, count);
   if (id === "business" && capabilities.includes("conversation")) props.conversation = conversationBridge(ctx);
   if (id === "business" && capabilities.includes("conversation")) props.assistant = {
-    draftReply: (screen, previous) => invoke<string>("loop_business_draft", { screen, previous }),
+    draftReply: (screen, previous, managed) => invoke<string>("loop_business_draft", { screen, previous, managed }),
   };
   if(capabilities.includes("insights"))props.insights={
     async submit(account,key,kind,title,evidence){await cycle.signal(id,account,key,kind,title,evidence);ctx.refresh()},
@@ -114,12 +118,15 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   };
   if (capabilities.includes("accounts")) {
     props.accounts = accounts.map(a => ({
+      browser: web?.bindings.filter(b=>b.valid && b.handle===a.handle && b.platform===a.platform && b.accountId===a.id)
+        .map(b=>({id:b.id,identity:b.identity,global:!!web.sites.find(s=>s.id===a.platform)?.global,samples:b.samples}))[0],
+      country: a.country, publishZone: a.publishZone || ctx.phones.find(p => p.id === a.phoneId)?.timezone,
       followersAt:a.followersAt,comparedAt:a.comparedAt,goal:a.goal,topic:a.topic ?? "",
       phoneId: a.phoneId, personaId: a.personaId, personaName: a.personaName, followers: a.followers, delta: a.delta,
       status: a.status, statusNote: a.statusNote, replyTrust: a.replyTrust,
       id: a.id, handle: a.handle, platform: a.platform, platformName: platformName(a.platform), platformIcon: platformSrc(a.platform), avatar:avatarSrc(a.id),
       phone: ctx.phones.find(p => p.id === a.phoneId)?.name ?? a.phoneId,
-      region: ctx.phones.find(p => p.id === a.phoneId)?.region ?? "cn",
+      region: a.country ? (a.country === "CN" ? "cn" : "gl") : ctx.phones.find(p => p.id === a.phoneId)?.region ?? "cn",
       blocked: ["bad", "paused"].includes(a.status) ? a.statusNote || "账号不可用" : "",
     }));
     props.addAccount = () => ctx.addAccount();
@@ -127,7 +134,19 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   if (capabilities.includes("publish")) props.publish = {
     ...publish,
     scheduled: ctx.scheduled,
-    async schedule(copies,at,origin) { await loop.schedulePosts(copies,at,origin); ctx.refresh(); },
+    browserJobs:web?.jobs,
+    browserResults:web?.results,
+    async recoverLink(task,url){
+      try { await browser(url===undefined?{op:"recover",task}:{op:"confirmLink",task,url}) }
+      finally {ctx.refresh()}
+    },
+    async browserAction(task,action){
+      try {
+        if(action==="done"||action==="cancel")return await browser({op:"resolve",task,published:action==="done"});
+        return await browser<string>({op:action,task});
+      } finally {ctx.refresh()}
+    },
+    async schedule(copies,origin) { await loop.schedulePosts(copies,origin); ctx.refresh(); },
     async cancelSchedule(id) { await loop.cancelScheduledPost(id); ctx.refresh(); },
     receipts:ctx.today?.cycle?.work.filter(w=>w.taskId&&w.threadId).map(w=>({
       accountId:w.accountId,threadId:w.threadId,taskId:w.taskId!,label:[w.handle,w.title||w.topic].join(" · "),submittedAt:w.submittedAt??w.updatedAt,fingerprint:"",

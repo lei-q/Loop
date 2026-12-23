@@ -73,6 +73,10 @@ pub async fn loop_publish_post(
 }
 
 fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core::social::Receipt>)-> Vec<loop_core::social::Receipt> {
+    if post.browser_binding.is_some() {
+        state.engine.bus.emit("changed", ());
+        return jobs;
+    }
     let mut queues = std::collections::HashMap::new();
     for job in &jobs {
         queues
@@ -136,12 +140,12 @@ fn start_posts(state:&AppState,post:&loop_core::social::Post,jobs:Vec<loop_core:
 use loop_core::social::queue;
 
 #[tauri::command]
-pub async fn loop_schedule_posts(state: State<'_, AppState>, copies: Vec<queue::CopyRequest>, at:i64, origin:Option<String>) -> R<()> {
+pub async fn loop_schedule_posts(state: State<'_, AppState>, copies: Vec<queue::CopyRequest>, origin:Option<String>) -> R<()> {
     for copy in &copies {
         let (report, _) = crate::publish_check::evaluate(&state, &copy.post).await?;
         report.verify(&copy.fingerprint)?;
     }
-    queue::schedule(&state.engine.store,&copies,at,origin.as_deref()).map_err(e)?;
+    queue::schedule(&state.engine.store,&copies,origin.as_deref()).map_err(e)?;
     state.engine.bus.emit("changed", ());
     Ok(())
 }
@@ -168,9 +172,9 @@ pub fn start_post_queue(state: AppState) {
                         if loop_core::runlog::now_ms()-due.planned_at > 15*60_000 {
                             return Err("已错过发布时间，请重新确认排期".to_string());
                         }
-                        let post=&due.request.post;
+                        let post=&due.post;
                         let (report,targets)=crate::publish_check::evaluate(&state,post).await?;
-                        report.verify(&due.request.fingerprint)?;
+                        report.verify(&due.fingerprint)?;
                         let jobs=queue::dispatch(store,&due,&targets).map_err(e)?;
                         start_posts(&state,post,jobs);
                         Ok::<(),String>(())
@@ -204,6 +208,7 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
         let Ok(start) = phone_task::get(s, &id) else {
             return;
         };
+        if start.mode == "browser" { return; }
         let phone = start.phone_id.clone();
         let gw = match take_phone(&engine, &phone).await {
             Ok(g) => g,
@@ -440,6 +445,7 @@ pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
     if x.is_over() {
         return Err("这件事已经结束了".into());
     }
+    if x.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
     if x.mode == "sma" {
         if x.status != "asking" {
             return Err("SMA 已在执行，请使用停止按钮".into());
@@ -475,6 +481,7 @@ pub fn loop_errand_continue(state: State<'_, AppState>, id: String) -> R<()> {
 pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     let engine = state.engine.clone();
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
+    if x.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
     if x.mode == "sma" {
         return Err("SMA 不支持重放，请重新登记并确认".into());
     }
@@ -500,6 +507,7 @@ pub fn loop_errand_stop(state: State<'_, AppState>, id: String) -> R<()> {
 /// `loop_errand_stop` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn errand_stop_impl(state: &AppState, id: String) -> R<()> {
     let s = &state.engine.store;
+    if phone_task::get(s,&id).map_err(e)?.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
     if !phone_task::stop(s, &id).map_err(e)? {
         refresh(&state.engine.bus, s, &id);
     }

@@ -270,3 +270,8 @@
   .bc-space { padding:16px 12px; }
   .bc-editor-layout { grid-template-columns:minmax(0,1fr); }
 }
+
+.bc-action-dialog { width:min(420px,94vw); }
+.bc-action-dialog .bc-dialog-body { color:var(--fg2); line-height:1.7; overflow-wrap:anywhere; }
+.bc-action-dialog .btn.danger { color:var(--red); }
+.bc-plan { color:var(--fg2); font-variant-numeric:tabular-nums; }

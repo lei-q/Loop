@@ -396,7 +396,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             teach_cmds::teach_save_impl(&h, a.yaml)
         }),
         // ---- ext_cmds ----
-        cmd!("loop_skills_all", Allow, |h| ext_cmds::skills_all_impl(&h)),
+        cmd!("loop_skills_all", Allow, |h, a { summary_only: Option<bool> }| ext_cmds::skills_all_impl(&h, a.summary_only)),
         cmd!(
             "loop_skill_set_enabled",
             Allow,
@@ -487,8 +487,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
                  enabled: bool,
              }| ext_cmds::hook_set_enabled_impl(&h, a.id, a.enabled)
         ),
-        cmd!("loop_skill_delete", Confirm, |_h, a { id: String }| {
-            ext_cmds::skill_delete_impl(a.id)
+        cmd!("loop_skill_delete", Confirm, |h, a { id: String }| {
+            ext_cmds::skill_delete_impl(&h, a.id)
         }),
         cmd!("loop_mcp_remove", Confirm, |h, a { name: String }| {
             ext_cmds::mcp_remove_impl(&h, a.name).await

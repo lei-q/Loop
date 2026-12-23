@@ -9,7 +9,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// One screen that talks to the host: this app's window, or a paired phone.
+/// A local window, a temporary local operation, or a paired phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Client {
@@ -19,12 +19,26 @@ pub struct Client {
 }
 
 impl Client {
+    const DESKTOP: &'static str = "desktop";
+    const BUSINESS: &'static str = "business-write";
+
     /// This app's own window.
     pub fn desktop() -> Self {
         Client {
-            id: "desktop".into(),
+            id: Self::DESKTOP.into(),
             name: "电脑".into(),
         }
+    }
+
+    pub fn business() -> Self {
+        Client {
+            id: Self::BUSINESS.into(),
+            name: "商务回复".into(),
+        }
+    }
+
+    fn uses_relay(&self) -> bool {
+        !matches!(self.id.as_str(), Self::DESKTOP | Self::BUSINESS)
     }
 }
 
@@ -108,10 +122,9 @@ impl Holders {
         self.release_where(|h| h.client.id == client_id)
     }
 
-    /// Let go of everything held by a screen other than this app's own window. Returns the phones.
+    /// Relay reconnects must not free a local operation between paste and send.
     pub fn release_remote(&self) -> Vec<String> {
-        let desktop = Client::desktop().id;
-        self.release_where(|h| h.client.id != desktop)
+        self.release_where(|h| h.client.uses_relay())
     }
 
     fn release_where(&self, gone: impl Fn(&Holder) -> bool) -> Vec<String> {
@@ -314,6 +327,32 @@ mod tests {
         assert_eq!(gone, vec!["a", "b"]);
         assert_eq!(h.holder("c").unwrap().client, Client::desktop());
         assert!(h.release_remote().is_empty(), "nothing left to free");
+    }
+
+    #[test]
+    fn relay_disconnect_during_business_write_keeps_the_same_local_holder() {
+        let h = Holders::default();
+        let business = Client::business();
+        h.acquire("a", &business, false, 1).unwrap();
+        let writing = h.holder("a").unwrap();
+        h.acquire("b", &phone(), false, 2).unwrap();
+        assert_eq!(h.release_remote(), vec!["b"]);
+        assert!(h.release_remote().is_empty());
+        assert_eq!(h.holder("a"), Some(writing));
+        h.release("a", &business).unwrap();
+        assert!(h.holder("a").is_none());
+    }
+
+    #[test]
+    fn real_takeover_still_interrupts_business_and_survives_its_cleanup() {
+        let h = Holders::default();
+        let business = Client::business();
+        h.acquire("a", &business, false, 1).unwrap();
+        let writing = h.holder("a").unwrap();
+        h.acquire("a", &Client::desktop(), true, 2).unwrap();
+        assert_ne!(h.holder("a"), Some(writing));
+        assert!(h.release("a", &business).is_err());
+        assert_eq!(h.holder("a").unwrap().client, Client::desktop());
     }
 
     #[test]

@@ -73,6 +73,8 @@ async function run(args) {
     // Preserve the junction, but resolve pnpm's package links before running Node.
     flags.push('--preserve-symlinks', '--preserve-symlinks-main');
     const fromDom = createRequire(realpathSync.native('node_modules/react-dom/package.json'));
+    const fromTemporal = createRequire(realpathSync.native('node_modules/@js-temporal/polyfill/package.json'));
+    env.LOOP_DEV_JSBI = join(root, relative(project, fromTemporal.resolve('jsbi')));
     env.LOOP_DEV_SCHEDULER = join(root, relative(project, fromDom.resolve('scheduler')));
   }
   const cli = relative(project, realpathSync.native('node_modules/vite/bin/vite.js'));

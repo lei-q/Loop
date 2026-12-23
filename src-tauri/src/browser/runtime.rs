@@ -1,0 +1,295 @@
+//! One owned child per network. No connection to an existing browser or arbitrary endpoint.
+use anyhow::{Result, anyhow, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    net::TcpStream,
+    process::{Child, Command},
+    time::{sleep, timeout},
+};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+pub fn executable() -> Option<PathBuf> {
+    let mut paths = Vec::new();
+    for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(dir) = std::env::var_os(key) {
+            for bin in [
+                "Google/Chrome/Application/chrome.exe",
+                "Microsoft/Edge/Application/msedge.exe",
+            ] {
+                paths.push(PathBuf::from(&dir).join(bin));
+            }
+        }
+    }
+    paths.extend(
+        [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+        ]
+        .map(PathBuf::from),
+    );
+    paths.into_iter().find(|p| p.is_file())
+}
+
+pub fn proxy(value: &str) -> Result<String> {
+    let value = value.trim();
+    let (scheme, address) = value
+        .split_once("://")
+        .ok_or_else(|| anyhow!("请填写协议、服务器和端口"))?;
+    ensure!(
+        matches!(scheme, "http" | "https" | "socks5")
+            && address
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)),
+        "只支持单个 HTTP、HTTPS 或 SOCKS5 代理，不要填写密码或回退规则"
+    );
+    let (host, port) = address
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow!("缺少端口"))?;
+    ensure!(
+        !host.is_empty() && port.parse::<u16>().is_ok_and(|v| v > 0),
+        "代理端口无效"
+    );
+    let parsed = tauri::Url::parse(value).map_err(|_| anyhow!("代理地址无效"))?;
+    ensure!(parsed.host_str().is_some(), "代理地址无效");
+    Ok(value.to_owned())
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub struct Browser {
+    child: Child,
+    socket: Socket,
+    seq: u64,
+    tabs: HashMap<String, String>,
+    pub owner: String,
+    pub network: String,
+}
+impl Browser {
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+    pub async fn start(dir: &Path, owner: &str, network: &str) -> Result<Self> {
+        let bin = executable().ok_or_else(|| anyhow!("未找到 Chrome 或 Edge，请先安装"))?;
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let port_file = dir.join("DevToolsActivePort");
+        let previous = std::fs::read_to_string(&port_file).ok();
+        let mut cmd = Command::new(bin);
+        cmd.arg(format!("--user-data-dir={}", dir.display())).args([
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode",
+            "--disable-sync",
+            "--disable-extensions",
+            "--disable-background-networking",
+        ]);
+        if network.is_empty() {
+            cmd.arg("--no-proxy-server");
+        } else {
+            cmd.arg(format!("--proxy-server={}", proxy(network)?))
+                .args([
+                    "--proxy-bypass-list=<-loopback>",
+                    "--disable-quic",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                ]);
+        }
+        #[cfg(test)]
+        cmd.args(["--headless=new", "--disable-gpu"]);
+        let mut child = cmd
+            .arg("about:blank")
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        for _ in 0..100 {
+            sleep(Duration::from_millis(100)).await;
+            ensure!(
+                child.try_wait()?.is_none(),
+                "专用目录已被占用，请关闭旧的 LOOP 浏览器后重试"
+            );
+            let Ok(info) = std::fs::read_to_string(&port_file) else {
+                continue;
+            };
+            if previous.as_ref() == Some(&info) {
+                continue;
+            }
+            let mut lines = info.lines();
+            let Some(port) = lines.next().and_then(|x| x.parse::<u16>().ok()) else {
+                continue;
+            };
+            let Some(path) = lines
+                .next()
+                .and_then(|x| x.strip_prefix("/devtools/browser/"))
+            else {
+                continue;
+            };
+            ensure!(
+                path.len() == 36 && path.chars().all(|c| c.is_ascii_hexdigit() || c == '-'),
+                "浏览器启动信息异常"
+            );
+            if let Ok(Ok((socket, _))) = timeout(
+                Duration::from_secs(2),
+                connect_async(format!("ws://127.0.0.1:{port}/devtools/browser/{path}")),
+            )
+            .await
+            {
+                return Ok(Self {
+                    child,
+                    socket,
+                    seq: 0,
+                    tabs: HashMap::new(),
+                    owner: owner.into(),
+                    network: network.into(),
+                });
+            }
+        }
+        bail!("浏览器启动超时，请检查 Chrome 或 Edge")
+    }
+    pub async fn close(mut self) {
+        let _ = timeout(
+            Duration::from_secs(2),
+            self.call(None, "Browser.close", json!({})),
+        )
+        .await;
+        if timeout(Duration::from_secs(3), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+        }
+    }
+    async fn call(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        self.seq += 1;
+        let id = self.seq;
+        let mut request = json!({"id":id,"method":method,"params":params});
+        if let Some(s) = session {
+            request["sessionId"] = json!(s)
+        }
+        timeout(Duration::from_secs(12), async {
+            self.socket
+                .send(Message::Text(request.to_string().into()))
+                .await?;
+            while let Some(msg) = self.socket.next().await {
+                if let Message::Text(t) = msg? {
+                    let data: Value = serde_json::from_str(&t)?;
+                    if data["id"] == id {
+                        ensure!(
+                            data.get("error").is_none(),
+                            "页面已关闭或操作不可用，请重新打开页面"
+                        );
+                        return Ok(data["result"].clone());
+                    }
+                }
+            }
+            bail!("浏览器连接已关闭")
+        })
+        .await
+        .map_err(|_| anyhow!("浏览器未响应，请核实当前页面"))?
+    }
+    pub async fn open(&mut self, key: &str, url: &str) -> Result<()> {
+        let result = self
+            .call(None, "Target.createTarget", json!({"url":url}))
+            .await?;
+        let id = result["targetId"]
+            .as_str()
+            .ok_or_else(|| anyhow!("无法打开页面"))?;
+        self.tabs.insert(key.into(), id.into());
+        Ok(())
+    }
+    pub async fn background(&mut self, url: &str) -> Result<String> {
+        let result = self
+            .call(
+                None,
+                "Target.createTarget",
+                json!({"url":url,"background":true}),
+            )
+            .await?;
+        let id = result["targetId"]
+            .as_str()
+            .ok_or_else(|| anyhow!("无法打开检查页"))?;
+        let key = format!("background:{id}");
+        self.tabs.insert(key.clone(), id.into());
+        Ok(key)
+    }
+    pub async fn close_background(&mut self, key: &str) {
+        if key.starts_with("background:")
+            && let Some(id) = self.tabs.remove(key)
+        {
+            let _ = self
+                .call(None, "Target.closeTarget", json!({"targetId":id}))
+                .await;
+        }
+    }
+    pub async fn attach(&mut self, key: &str) -> Result<String> {
+        let id = self
+            .tabs
+            .get(key)
+            .ok_or_else(|| anyhow!("请先从 LOOP 打开相应页面"))?
+            .clone();
+        let r = self
+            .call(
+                None,
+                "Target.attachToTarget",
+                json!({"targetId":id,"flatten":true}),
+            )
+            .await?;
+        Ok(r["sessionId"]
+            .as_str()
+            .ok_or_else(|| anyhow!("页面已关闭"))?
+            .into())
+    }
+    pub async fn detach(&mut self, s: &str) {
+        let _ = self
+            .call(None, "Target.detachFromTarget", json!({"sessionId":s}))
+            .await;
+    }
+    pub async fn eval(&mut self, s: &str, script: &str) -> Result<Value> {
+        let r = self
+            .call(
+                Some(s),
+                "Runtime.evaluate",
+                json!({"expression":script,"returnByValue":true,"awaitPromise":true}),
+            )
+            .await?;
+        ensure!(
+            r.get("exceptionDetails").is_none(),
+            "页面状态已变化，请重新核对"
+        );
+        Ok(r["result"]["value"].clone())
+    }
+    pub async fn files(&mut self, s: &str, script: &str, files: &[PathBuf]) -> Result<()> {
+        let r = self
+            .call(
+                Some(s),
+                "Runtime.evaluate",
+                json!({"expression":script,"awaitPromise":true}),
+            )
+            .await?;
+        let obj = r["result"]["objectId"]
+            .as_str()
+            .filter(|_| r["result"]["subtype"] == "node")
+            .ok_or_else(|| anyhow!("未识别匹配的上传框，请在网页选择图文或视频分区并手动上传"))?;
+        self.call(
+            Some(s),
+            "DOM.setFileInputFiles",
+            json!({"objectId":obj,"files":files}),
+        )
+        .await?;
+        Ok(())
+    }
+}

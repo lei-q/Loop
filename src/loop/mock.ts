@@ -270,6 +270,18 @@ let mockSkills: any[] = [
   { id: "dynamic-ui", name: "dynamic-ui", description: "在文字回答旁边内联展示图表、架构图、交互 demo 或对比分析", icon: "▦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/dynamic-ui/SKILL.md", enabled: true, instructions: "用紧凑的可视化内容让回答更清晰……" },
   { id: "user:weekly-plan", name: "周计划", description: "用户要排下周发什么、什么时候发时用：按账号最近的数据和人设，排一份下周的发布计划", icon: "◷", tools: [], source: "user", path: "/Users/me/.loop/skills/weekly-plan/SKILL.md", enabled: true, instructions: "这一轮用户要一份下周的发布计划……" },
 ];
+function sampleUsage(calls7d = 0, calls30d = 0, total = 0, idleDays = 0) {
+  return { calls7d, calls30d, total, idleDays, firstSeenAt: now - (total ? 90 : idleDays) * 24 * H,
+    lastUsedAt: total ? now - idleDays * 24 * H : null };
+}
+const mockUsage: Record<string, ReturnType<typeof sampleUsage>> = {
+  "write-doc": sampleUsage(2, 7, 28, 2),
+  "web-search": sampleUsage(9, 32, 60, 0),
+  "xhs-copy": sampleUsage(0, 2, 8, 18),
+  review: sampleUsage(0, 0, 0, 32),
+  "dynamic-ui": sampleUsage(),
+  "user:weekly-plan": sampleUsage(0, 0, 4, 46),
+};
 let mockMcp: any[] = [
   { name: "filesystem", description: "", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/Users/me/Documents"], cwd: "", url: "", env: {}, headers: {}, enabled: true, chat: true, errand: false, approvedAt: 1795000000000, tools: { append_file: "exec" }, commandFound: true, commandPath: "/opt/homebrew/bin/npx" },
   { name: "notes", description: "", command: "uvx", args: ["notes-mcp", "--db", "~/notes.db"], cwd: "", url: "", env: { NOTES_TOKEN: "••••••" }, headers: {}, enabled: true, chat: true, errand: false, approvedAt: null, tools: {}, commandFound: false, commandPath: null },
@@ -406,10 +418,10 @@ function mockSave(w:Work,state:string){
 let scheduledPosts: import("../../spaces/sdk").ScheduledPost[] = [];
 const handlers: Record<string, (a: any) => any> = {
   loop_scheduled_posts: () => structuredClone(scheduledPosts),
-  loop_schedule_posts: ({copies,at}) => {
-    if (!(at > Date.now())) throw Error("发布时间已过");
-    scheduledPosts.push(...copies.map(({post}: {post:import("../../spaces/sdk").Post},i:number)=>({
-      id:"mock-"+Date.now()+"-"+i, accountId:post.accountIds[0], plannedAt:at, title:post.title||post.body.slice(0,40), error:null,
+  loop_schedule_posts: ({copies}: {copies: import("../../spaces/sdk").ScheduledCopy[]}) => {
+    if (copies.some(c => !(c.plannedAt > Date.now()))) throw Error("发布时间已过");
+    scheduledPosts.push(...copies.map(({post, plannedAt, publishZone},i)=>({
+      id:"mock-"+Date.now()+"-"+i, accountId:post.accountIds[0], plannedAt, publishZone, title:post.title||post.body.slice(0,40), error:null,
     })));
   },
   loop_cancel_scheduled_post: ({id}) => {scheduledPosts=scheduledPosts.filter(p=>p.id!==id)},
@@ -607,6 +619,11 @@ const handlers: Record<string, (a: any) => any> = {
   loop_project_update: (a: any) => { const p = mockProjects.find((x) => x.id === a.id); if (p) Object.assign(p, { name: a.name, description: a.description, updatedAt: Date.now() }); return null; },
   loop_project_delete: (a: any) => { mockProjects = mockProjects.filter((x) => x.id !== a.id); mockThreads.forEach((t: any) => { if (t.projectId === a.id) delete t.projectId; }); return null; },
   loop_thread_project: (a: any) => { const t = mockThreads.find((x: any) => x.id === a.threadId) as any; if (t) t.projectId = a.projectId || undefined; return null; },
+  loop_browser: ({action}: {action:{op:string}}) => {
+    if(action.op==="alerts")return [];
+    if(action.op!=="list") throw Error("演示模式不会操作真实浏览器");
+    return {installed:true,proxy:"",jobs:[],results:[],sites:["xhs","douyin","bilibili","channels","youtube","instagram","x"].map((id,i)=>({id,global:i>=4})),bindings:[{id:"demo-web",accountId:"a2",handle:accounts[0].handle,platform:"xhs",identity:"演示账号",valid:true,samples:[],health:"online",detail:"已核对登录身份",checkedAt:now,intervalMin:0}]};
+  },
   loop_check_post: ({ post }: { post: import("../../spaces/sdk").Post }) => ({
     fingerprint: "mock-only-"+JSON.stringify(post),
     rows: post.accountIds.map(accountId => {
@@ -757,6 +774,10 @@ const handlers: Record<string, (a: any) => any> = {
       changes: mockChanges } ]),
   loop_chat: (a: any) => {
     (window as any).__lastChat = a;
+    for (const k of mockSkills.filter(k => k.enabled && a.skills?.includes(k.id))) {
+      const u = mockUsage[k.id] ??= sampleUsage();
+      u.calls7d++; u.calls30d++; u.total++; u.lastUsedAt = Date.now(); u.idleDays = 0;
+    }
     const threadId = a.threadId || "preview-"+Date.now();
     const question = String(a.text).split("\n\n【关联资料")[0];
     if (!a.threadId) mockThreads.unshift({ id: threadId, title: question.slice(0, 16), sub: "演示", createdAt: Date.now(), lastAt: Date.now(), refs: [], projectId: a.projectId || undefined });
@@ -790,10 +811,11 @@ const handlers: Record<string, (a: any) => any> = {
     return { support: "yes", alwaysOn: false, levels: true, model: "claude-haiku-5-5", protocol: "anthropic" };
   },
   loop_chat_skills: () => mockSkills.filter((k) => k.enabled).map(({ instructions, ...k }) => k),
-  loop_skills_all: () => mockSkills,
+  loop_skills_all: () => mockSkills.map(k => ({ ...k, usage: mockUsage[k.id] ?? sampleUsage() })),
   loop_skill_set_enabled: (a: any) => { const k = mockSkills.find((x) => x.id === a.id); if (k) k.enabled = a.enabled; return null; },
   loop_skill_delete: (a: any) => {
     if (!a.id.startsWith("user:")) throw "内置技能不能删除，可以在列表里把它关掉";
+    delete mockUsage[a.id];
     mockSkills = mockSkills.filter((x) => x.id !== a.id); return null;
   },
   // Install: the text "bad" fails, "zip"/a path with .zip shows a pack of two, anything else one skill.
@@ -938,6 +960,11 @@ const handlers: Record<string, (a: any) => any> = {
     const source = accounts.find((y: any) => y.personaId === a.personaId);
     if (x && source) { x.personaId = source.personaId; x.personaName = source.personaName; }
     return null;
+  },
+  loop_set_publish_zone: ({accountId, country, zone}) => {
+    const account = accounts.find(a => a.id === accountId);
+    if (!account) throw Error("找不到账号");
+    Object.assign(account, {country: country || null, publishZone: zone || null});
   },
   loop_set_account_topic: (a: any) => { const x = accounts.find((y: any) => y.id === a.accountId); if (x) x.topic = String(a.topic ?? "").trim(); return null; },
   loop_footprint: (a: any) => (a.kind === "phone"

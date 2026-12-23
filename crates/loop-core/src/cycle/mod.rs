@@ -40,6 +40,9 @@ pub struct Work {
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_files: Vec<(u64, u128)>,
+    // Keep the approved revision and original media for later time zones in this batch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broadcast_source: Option<(i64, Vec<String>)>,
     pub title: String,
     pub body: String,
     pub tags: String,
@@ -149,6 +152,7 @@ impl Work {
     pub fn visible(&self) -> Self {
         let mut item = self.clone();
         item.approved_files.clear();
+        item.broadcast_source = None;
         item.files = item
             .files
             .iter()
@@ -815,20 +819,27 @@ pub(crate) fn checked_source(
     tx: &Connection,
     origin: Option<&str>,
     account: &str,
+    scheduled: bool,
 ) -> Result<Option<Work>> {
     let source = origin.map(|key| -> Result<Work> {
         let (id,rev)=key.rsplit_once(':').context("缺少审核版本")?;
-        let w=load(tx,id)?;
-        w.check(tx,rev.parse()?,&["approved"])?;
+        let mut w = load(tx, id)?;
+        let rev = rev.parse()?;
+        // Only a claimed queue row can follow an already dispatched owner.
+        if scheduled && w.account_id != account && w.task_id.is_some()
+            && let Some((approved, files)) = &w.broadcast_source
+            && *approved == rev
+        {
+            w.check(tx, w.revision, &["queued", "verify", "tracking", "reviewed", "followup", "failed", "closed"])?;
+            w.files = files.clone();
+        } else {
+            w.check(tx, rev, &["approved"])?;
+        }
         w.check_files()?;
         ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM account a JOIN account b ON a.persona_id=b.persona_id WHERE a.id=?1 AND b.id=?2 AND a.persona_id<>'')",params![w.account_id,account],|r|r.get::<_,bool>(0))?,"账号已不属于原稿的人设组");
         Ok(w)
     }).transpose()?;
     if let Some(parent) = &source {
-        ensure!(
-            matches!(parent.state.as_str(), "approved"),
-            "来源内容尚未审核或已失效"
-        );
         let duplicate:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM cycle_work WHERE account_id=?1 AND (id=?2 OR json_extract(data,'$.parent')=?2) AND task_id IS NOT NULL AND state NOT IN ('closed','declined'))",params![account,parent.id],|r|r.get(0))?;
         ensure!(!duplicate, "该账号已提交这篇内容，请先核对原任务");
     }
@@ -841,15 +852,19 @@ pub(crate) fn register_receipt(
     post: &crate::social::Post,
     receipt: &crate::social::Receipt,
     origin: Option<&str>,
+    scheduled: bool,
 ) -> Result<()> {
     let now = now_ms();
-    let source = checked_source(tx, origin, &receipt.account_id)?;
+    let source = checked_source(tx, origin, &receipt.account_id, scheduled)?;
     let mut w = if let Some(p) = source
         .as_ref()
         .filter(|p| p.account_id == receipt.account_id)
     {
         p.check(tx, p.revision, &["approved"])?;
         let mut p = p.clone();
+        if scheduled {
+            p.broadcast_source = Some((p.revision, p.files.clone()));
+        }
         if let Some(d) = p.draft_id.take() {
             drop_review(tx, &d)?;
         }
@@ -887,5 +902,5 @@ pub(crate) fn register_receipt(
             Some(&w.account_id), Some(&w.phone_id), Some(&w.platform))?;
         w.intent_id = Some(intent_id);
     }
-    w.save(tx, "queued", "逐账号检查通过，已创建手机任务", now)
+    w.save(tx, "queued", if post.browser_binding.is_some() { "浏览器发帖待核实，请打开分发空间" } else { "逐账号检查通过，已创建手机任务" }, now)
 }

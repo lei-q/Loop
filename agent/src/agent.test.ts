@@ -456,6 +456,25 @@ test("商务改写只使用可见消息和旧稿，不启用工具", async () =>
   expect(call.tools?.length ?? 0).toBe(0);
 });
 
+test("商务托管只给模型最近 32 条消息，并允许交还本人", async () => {
+  const router = new Router({ LOOP_MODEL_REPLY: "qwen:qwen-plus", LOOP_KEY_QWEN: "k" });
+  const model = new MockLanguageModelV4({ doStream: async () => mockText("【交给本人】") });
+  router.model = cap => ({ model, route: router.route(cap) });
+  const lines = Array.from({ length: 33 }, (_, i) => ({
+    text: i === 0 ? "已过期内容" : "消息" + i,
+    side: i % 2 ? "me" : "other",
+  }));
+  const result = await handlers(router).business_draft({ screen: { lines }, managed: true });
+  expect(result).toMatchObject({ text: "【交给本人】" });
+  const call = model.doStreamCalls[0];
+  const prompt = JSON.stringify(call.prompt);
+  expect(prompt).toContain("【交给本人】");
+  expect(prompt).not.toContain("已过期内容");
+  expect(prompt).toContain("消息32");
+  expect(prompt.match(/speaker/g)?.length).toBe(32);
+  expect(call.tools?.length ?? 0).toBe(0);
+});
+
 describe("流式回评论", () => {
   const request = {
     persona: { name: "店主", voice: "自然", rules: [] }, account: { handle: "@店主" },
@@ -1282,9 +1301,11 @@ describe("remembering the user", () => {
       return { ok: true };
     }, (w) => w, { threadId: "thr1", quote: "以后别用 emoji" });
     await tools.remember_about_user.execute({ kind: "preference", text: "不要 emoji", stated: true }, {} as any);
-    await tools.remember_about_user.execute({ kind: "preference", text: "晚上看数据", stated: false }, {} as any);
+    const decision = { scene: "写评论草稿", axis: "语气", option: "轻松" };
+    await tools.remember_about_user.execute({ kind: "preference", text: "这次语气轻松点", stated: false, decision }, {} as any);
     expect(calls[0]).toEqual(["remember_about_user", { kind: "preference", text: "不要 emoji", stated: true, _thread: "thr1", _quote: "以后别用 emoji" }]);
-    expect(turn.steps).toEqual(["记下关于你的一条", "记下一条待你确认的"]);
+    expect(calls[1][1].decision).toEqual(decision);
+    expect(turn.steps).toEqual(["记下关于你的一条"]);
   });
 
   test("the system prompt says how to use and correct what is remembered", () => {
@@ -1316,9 +1337,10 @@ import { buildSummaryPrompt, parseSummary } from "./summary";
 
 describe("topic summaries and recall", () => {
   test("a summary answer is read leniently; odd notes are dropped", () => {
-    const r = parseSummary('{"summary":"聊了养号","aboutUser":[{"kind":"preference","text":"深夜看数据"},{"kind":"mood","text":"x"},{"kind":"fact"}]}');
+    const valid = { message: 1, scene: "汇报数据", axis: "格式", option: "表格" } as const;
+    const r = parseSummary(JSON.stringify({ summary: "聊了养号", decisions: [valid, { ...valid, message: 0 }, { ...valid, axis: "配合程度" }], aboutUser: [{kind:"preference",text:"回应简短"}] }));
     expect(r.summary).toBe("聊了养号");
-    expect(r.aboutUser).toEqual([{ kind: "preference", text: "深夜看数据" }]);
+    expect(r.decisions).toEqual([valid]);
     expect(parseSummary('{"summary":null}').summary).toBe("");
     expect(buildSummaryPrompt({ title: "t", today: "2026-11-25", messages: [{ role: "user", text: "明天发" }] })).toContain("今天：2026-11-25");
   });

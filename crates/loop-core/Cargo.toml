@@ -21,3 +21,6 @@ image.workspace = true
 docx-rs = "0.4.22"
 pulldown-cmark = "0.13.6"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }

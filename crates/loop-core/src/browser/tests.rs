@@ -1,0 +1,162 @@
+use super::*;
+use crate::social::{inspect, prepare_checked, queue};
+fn fixture() -> (Store, Post) {
+    let s = Store::memory().unwrap();
+    let id = s.add_phone_account("A", "cn", "@主号").unwrap();
+    let binding = bind(&s, "owner", "xhs", &id, "uid123").unwrap();
+    (
+        s,
+        Post {
+            account_ids: vec![id],
+            browser_binding: Some(binding),
+            title: "标题".into(),
+            body: "测试".into(),
+            files: vec![],
+        },
+    )
+}
+#[test]
+fn monitoring_is_opt_in_and_alerts_are_deduplicated() -> Result<()> {
+    let (s, p) = fixture();
+    let id = p.browser_binding.unwrap();
+    let t = now_ms();
+    assert!(!due(&s, "owner", t)?);
+    assert!(schedule(&s, "owner", &id, 1).is_err());
+    assert!(schedule(&s, "other", &id, 30).is_err());
+    schedule(&s, "owner", &id, 30)?;
+    let b = bindings(&s, "owner")?.remove(0);
+    assert!(reserve(&s, "owner", &b, t)?);
+    assert!(!reserve(&s, "owner", &b, t)?);
+    assert!(!due(&s, "owner", t + 1799999)?);
+    assert!(due(&s, "owner", t + 1800000)?);
+    record_check(&s, "owner", &b, "expired", "登录已失效")?;
+    let alert = alerts(&s, "owner")?.remove(0);
+    assert!(alerts(&s, "other")?.is_empty());
+    assert!(acknowledge(&s, "other", &id, &alert).is_err());
+    acknowledge(&s, "owner", &id, &alert)?;
+    record_check(&s, "owner", &b, "expired", "登录已失效")?;
+    assert!(alerts(&s, "owner")?.is_empty());
+    record_check(&s, "owner", &b, "network", "网络异常")?;
+    assert!(acknowledge(&s, "owner", &id, &alert).is_err());
+    assert!(alerts(&s, "owner")?[0].ends_with("网络异常"));
+    let m = BTreeMap::from([("粉丝".to_string(), "23".to_string())]);
+    assert!(auto_sample(&s, "owner", &b, "近 7 天", &m).is_err());
+    record_check(&s, "owner", &b, "online", "已核对")?;
+    assert!(alerts(&s, "owner")?.is_empty());
+    auto_sample(&s, "owner", &b, "近 7 天", &m)?;
+    auto_sample(&s, "owner", &b, "近 7 天", &BTreeMap::new())?;
+    let current = &bindings(&s, "owner")?[0];
+    assert_eq!(current.samples.len(), 1);
+    assert!(current.samples[0].automatic);
+    assert!(current.sample_note.contains("未保存"));
+    schedule(&s, "owner", &id, 0)?;
+    assert!(auto_sample(&s, "owner", &b, "近 7 天", &m).is_err());
+    unbind(&s, "owner", &id)?;
+    assert!(record_check(&s, "owner", &b, "expired", "过期").is_err());
+    Ok(())
+}
+#[test]
+fn result_candidates_are_owner_scoped_and_survive_unbinding() -> Result<()> {
+    let (s, p) = fixture();
+    let task = &prepare_checked(&s, &p, &inspect(&s, &p)?)?[0].task_id;
+    let url = Some("https://www.xiaohongshu.com/explore/abc");
+    assert!(link_result(&s, "owner", task, url, false).is_err());
+    assert!(crate::phone_task::stop(&s, task).is_err());
+    resolve(&s, "owner", task, true)?;
+    assert!(link_result(&s, "other", task, url, true).is_err());
+    link_result(&s, "owner", task, url, false)?;
+    let row = &results(&s, "owner")?[0];
+    assert_eq!(row.candidate.as_deref(), url);
+    assert!(row.link.is_none());
+    link_result(&s, "owner", task, url, true)?;
+    assert!(link_result(&s, "owner", task, url, true).is_err());
+    unbind(&s, "owner", p.browser_binding.as_ref().unwrap())?;
+    let new = bind(&s, "owner", "xhs", &p.account_ids[0], "new")?;
+    let row = &results(&s, "owner")?[0];
+    assert_ne!(row.binding, new);
+    assert_eq!(row.link.as_deref(), url);
+    assert!(results(&s, "other")?.is_empty());
+    Ok(())
+}
+#[test]
+fn single_platform_binding_is_scoped_and_generation_pinned() {
+    let (s, p) = fixture();
+    let other = s.add_phone_account("B", "cn", "@副号").unwrap();
+    assert!(bind(&s, "owner", "xhs", &other, "uid456").is_err());
+    assert!(bind(&s, "owner", "douyin", &other, "uid456").is_err());
+    assert!(bindings(&s, "user2").unwrap().is_empty());
+    let b = p.browser_binding.as_ref().unwrap();
+    let pre = inspect(&s, &p).unwrap();
+    assert!(unbind(&s, "user2", b).is_err());
+    unbind(&s, "owner", b).unwrap();
+    bind(&s, "owner", "xhs", &p.account_ids[0], "uid123").unwrap();
+    assert!(prepare_checked(&s, &p, &pre).is_err());
+}
+#[test]
+fn schedule_and_user_hand_off_do_not_replay_on_phone() {
+    let (s, mut p) = fixture();
+    let binding = p.browser_binding.take().unwrap();
+    let mut copy = queue::CopyRequest {
+        planned_at: now_ms() + 90000,
+        publish_zone: "Asia/Shanghai".into(),
+        post: serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap(),
+        fingerprint: "fp".into(),
+    };
+    copy.post.browser_binding = Some(binding.clone());
+    queue::schedule(&s, &[copy], None).unwrap();
+    assert!(queue::list(&s).unwrap()[0].browser);
+    assert!(prepare_checked(&s, &p, &inspect(&s, &p).unwrap()).is_err());
+    s.conn()
+        .execute("UPDATE broadcast_queue SET planned_at=0", [])
+        .unwrap();
+    let due = queue::next(&s).unwrap().unwrap();
+    let r = queue::dispatch(&s, &due, &inspect(&s, &due.post).unwrap()).unwrap();
+    let task = &r[0].task_id;
+    assert_eq!(crate::phone_task::get(&s, task).unwrap().mode, "browser");
+    assert!(jobs(&s, "other").unwrap().is_empty());
+    assert_eq!(jobs(&s, "owner").unwrap().len(), 1);
+    assert!(!inspect(&s, &p).unwrap()[0].blocked.is_empty());
+    assert!(unbind(&s, "owner", &binding).is_err());
+    claim(&s, "owner", task).unwrap();
+    assert!(claim(&s, "owner", task).is_err());
+    assert!(resolve(&s, "other", task, true).is_err());
+    resolve(&s, "owner", task, true).unwrap();
+    assert!(resolve(&s, "owner", task, false).is_err());
+    assert_eq!(crate::phone_task::get(&s, task).unwrap().status, "done");
+    assert!(
+        inspect(&s, &p).unwrap()[0]
+            .blocked
+            .contains("已在浏览器提交")
+    );
+    p.body.push_str("新版");
+    assert!(inspect(&s, &p).unwrap()[0].blocked.is_empty());
+}
+#[test]
+fn changed_files_are_not_uploaded_and_samples_remain_separate() {
+    let (s, mut p) = fixture();
+    let b = p.browser_binding.as_deref().unwrap();
+    let id = &p.account_ids[0];
+    let metrics = BTreeMap::from([("曝光量".into(), "12,345".into())]);
+    sample(&s, b, id, "作品 A · 近 7 天", &metrics).unwrap();
+    let results = bindings(&s, "owner").unwrap();
+    assert_eq!(results[0].samples[0].metrics, metrics);
+    assert!(bindings(&s, "other").unwrap().is_empty());
+    let file = std::env::temp_dir().join(format!("{}.jpg", new_id("media-test")));
+    std::fs::write(&file, b"selected").unwrap();
+    p.files.push(file.clone());
+    let r = prepare_checked(&s, &p, &inspect(&s, &p).unwrap()).unwrap();
+    std::fs::write(&file, b"different-file").unwrap();
+    assert!(claim(&s, "owner", &r[0].task_id).is_err());
+    assert!(!jobs(&s, "owner").unwrap()[0].attempted);
+    resolve(&s, "owner", &r[0].task_id, false).unwrap();
+    assert!(inspect(&s, &p).unwrap()[0].blocked.is_empty());
+    std::fs::remove_file(file).unwrap();
+    unbind(&s, "owner", b).unwrap();
+    assert_eq!(
+        s.conn()
+            .query_row("SELECT count(*) FROM browser_sample", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

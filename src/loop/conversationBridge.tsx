@@ -29,9 +29,11 @@ function Mirror({ctx, phone}: {ctx: Ctx; phone: PhoneView}) {
     } catch (err) { ctx.toast(String(err), true); }
   }
   return <>
-    <div className="phone"><div className="scr">
-      <Screen serial={phone.serial} cloud={phone.cloud} quality={phone.quality} interactive={interactive}/>
-    </div></div>
+    <div className="phone-fit">
+      <div className="phone"><div className="scr">
+        <Screen serial={phone.serial} cloud={phone.cloud} quality={phone.quality} interactive={interactive}/>
+      </div></div>
+    </div>
     {interactive && <TakeoverControls serial={phone.serial} cloud={phone.cloud} autoType={false} />}
     <div className="pbot"><span className="pd"/>{interactive ? "你在操作 · Loop 已暂停" : held ? "手机使用中" : "实时投屏"}
       <button className="btn sm" onClick={toggle}>{interactive ? "交还给 Loop" : "接管"}</button>
@@ -51,6 +53,9 @@ export function conversationBridge(ctx: Ctx): NonNullable<SpaceProps["conversati
     },
     read: phoneId => invoke("loop_business_read", {phoneId}),
     open: screen => invoke("loop_business_open", {screen}),
-    write: (expected, text, send) => invoke("loop_business_write", {expected,text,send}),
+    held: id => ctx.taken.includes(id),
+    host: (screen,limit) => invoke("loop_business_host", {screen,limit}),
+    stopHosting: session => invoke("loop_business_stop_hosting", {session}),
+    write: (expected, text, send, replace, session) => invoke("loop_business_write", {expected,text,send,replace,session}),
   };
 }

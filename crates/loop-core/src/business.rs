@@ -1,8 +1,11 @@
 //! Extract only the visible conversation from a device snapshot.
+pub mod phone;
+#[cfg(windows)]
+mod wechat;
 use loop_device::uitree::{Node, UiTree};
 use serde::{Deserialize, Serialize};
 type R<T> = Result<T, String>;
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
     pub phone_id: String,
@@ -12,7 +15,7 @@ pub struct Conversation {
     pub focused: bool,
     pub empty: bool,
 }
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Line {
     text: String,
     side: String,
@@ -42,6 +45,12 @@ fn in_list(tree: &UiTree, n: &Node) -> bool {
     false
 }
 
+fn wechat_inbox(title: &str) -> bool {
+    static HEADER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^微信(?:[（(][0-9]+\+?[）)])?$").unwrap());
+    HEADER.is_match(&title.split_whitespace().collect::<String>())
+}
+
 fn message_label(n: &Node) -> bool {
     static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^(?:(?:昨天|今天|前天|星期[一二三四五六日]|周[一二三四五六日]|\d{1,2}月\d{1,2}日)\s*)?(?:上午|下午|中午|晚上|凌晨|早上)?\s*\d{1,2}[:：]\d{2}(?:\s*[AP]M)?$").unwrap()
@@ -49,16 +58,23 @@ fn message_label(n: &Node) -> bool {
     let text = label(n);
     // QQ can expose a malformed UTF-8-to-UTF-16 conversion as strings such as
     // `<%ĀĀÕ><$ÿĀ>...`. They are visible accessibility artifacts, not message
-    // content. Exclude the extended mojibake range so the model does not build
-    // a reply from it.
-    let mojibake = text
-        .chars()
-        .any(|c| ('\u{0100}'..='\u{024F}').contains(&c) || ('\u{00C0}'..='\u{00FF}').contains(&c));
+    // content. Keep normal accented words in both incoming and outgoing text.
+    let mojibake = text.contains("<%Ā") || text.contains("<$ÿ");
     !avatar(n) && !CLOCK.is_match(text) && !mojibake
 }
 
 // Never include editable field contents in a returned snapshot.
 pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
+    let (chat, input) = inspect_editor(tree, id)?;
+    if chat.lines.is_empty() {
+        return Err("当前会话暂无可读消息，暂时无法生成上下文回复".into());
+    }
+    Ok((chat, input))
+}
+
+/// Focusing an editor can push every readable bubble off-screen. The title
+/// and unique editor are still required throughout the write.
+pub fn inspect_editor<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
     let package = tree.package().ok_or("读不到前台应用")?;
     if tree.nodes.iter().any(|n| n.password) {
         return Err("当前页面包含密码框，无法读取".into());
@@ -121,6 +137,9 @@ pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
                 && label(n).chars().count() <= 80
         })
         .ok_or("读不到会话标题，请在投屏中核对")?;
+    if package == "com.tencent.mm" && wechat_inbox(label(title)) {
+        return Err("当前是微信会话列表，请打开具体的聊天。".into());
+    }
     let avatars: Vec<_> = tree
         .nodes
         .iter()
@@ -142,7 +161,11 @@ pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
             (n.bounds.top..n.bounds.bottom).contains(&a.bounds.center().1)
                 && (a.bounds.right <= n.bounds.left || a.bounds.left >= n.bounds.right)
         });
-        let side = if let Some(a) = adjacent {
+        let side = if package == "com.tencent.mm" && n.id == "wechat-outgoing" {
+            "me"
+        } else if package == "com.tencent.mm" && n.id == "wechat-incoming" {
+            "other"
+        } else if let Some(a) = adjacent {
             if a.bounds.left >= n.bounds.right {
                 "me"
             } else {
@@ -163,9 +186,6 @@ pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
             });
         }
     }
-    if lines.is_empty() {
-        return Err("当前会话暂无可读消息，暂时无法生成上下文回复".into());
-    }
     Ok((
         Conversation {
             phone_id: id.into(),
@@ -177,6 +197,39 @@ pub fn inspect<'a>(tree: &'a UiTree, id: &str) -> R<(Conversation, &'a Node)> {
         },
         input,
     ))
+}
+
+impl Conversation {
+    // The following turn must still show the previous dispatch, even when the
+    // keyboard has cropped away the message that prompted it.
+    pub fn expect_reply(mut self, text: &str) -> Self {
+        self.lines.push(Line {
+            text: text.into(),
+            side: "me".into(),
+        });
+        self
+    }
+}
+
+/// Require a new incoming bubble anchored in the last confirmed viewport.
+/// Scrolling or re-reading an old snapshot must not trigger automatic replies.
+pub fn new_incoming(before: &Conversation, after: &Conversation) -> bool {
+    if !same_recipient(before, after)
+        || !after.empty
+        || !after.lines.last().is_some_and(|line| line.side == "other")
+    {
+        return false;
+    }
+    if before.lines.is_empty() {
+        return after.lines.iter().all(|l| l.side == "other");
+    }
+    let common = before.lines.len().min(after.lines.len());
+    let overlap = (1..=common)
+        .rev()
+        .find(|&n| before.lines[before.lines.len() - n..] == after.lines[..n]);
+    overlap.is_some_and(|n| {
+        n < after.lines.len() && after.lines[n..].iter().all(|l| l.side == "other")
+    })
 }
 
 pub fn same_chat(before: &Conversation, after: &Conversation) -> bool {
@@ -202,9 +255,11 @@ pub fn send_button(tree: &UiTree, input: &Node) -> R<(i32, i32)> {
     let mut found = None;
     for node in &tree.nodes {
         let id = node.short_id().to_ascii_lowercase();
-        let known_send_id = ["send", "send_btn", "btn_send", "message_send"]
-            .iter()
-            .any(|part| id == *part || id.ends_with(part));
+        let known_send_id = matches!(
+            id.as_str(),
+            "send" | "send_btn" | "btn_send" | "message_send"
+        );
+
         let send_label = label(node).eq_ignore_ascii_case("send") || label(node) == "发送";
         if node.package != input.package
             || !node.enabled
@@ -242,6 +297,15 @@ pub fn send_button(tree: &UiTree, input: &Node) -> R<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inbox_counts_are_not_chat_recipients() {
+        for title in ["微信", "微信（1 5）", "微信(99+)", "微信 （ 12 ）"] {
+            assert!(wechat_inbox(title));
+        }
+        for title in ["微信团队", "微信支付", "客户群（15）", "坤、"] {
+            assert!(!wechat_inbox(title));
+        }
+    }
     fn chat() -> UiTree {
         UiTree::parse(r#"<hierarchy><node package="chat.app" bounds="[0,0][1000,2000]">
         <node package="chat.app" text="王总" bounds="[300,50][600,120]"/>
@@ -249,6 +313,47 @@ mod tests {
         <node package="chat.app" class="android.widget.EditText" text="私人草稿" focused="true" bounds="[30,1500][800,1600]"/>
         <node package="chat.app" text="发送" clickable="true" bounds="[810,1500][980,1600]"/>
         </node></hierarchy>"#).unwrap()
+    }
+    #[test]
+    fn hosting_needs_a_new_incoming_turn_after_the_last_confirmed_reply() {
+        let mut before = inspect(&chat(), "p").unwrap().0;
+        before.empty = true;
+        assert!(!new_incoming(&before, &before));
+        let mut next = before.clone();
+        next.lines.push(Line {
+            text: "蓝色".into(),
+            side: "other".into(),
+        });
+        assert!(new_incoming(&before, &next));
+        next.empty = false;
+        assert!(!new_incoming(&before, &next));
+        next.empty = true;
+        next.title.push('乙');
+        assert!(!new_incoming(&before, &next));
+        next.title = before.title.clone();
+        for side in ["unknown", "me"] {
+            let mut interrupted = next.clone();
+            interrupted.lines.insert(
+                before.lines.len(),
+                Line {
+                    text: "中途插入".into(),
+                    side: side.into(),
+                },
+            );
+            assert!(!new_incoming(&before, &interrupted));
+        }
+        let dispatched = next.clone().expect_reply("请问尺寸呢？");
+        assert!(!new_incoming(&dispatched, &next));
+        let mut cropped = dispatched.clone();
+        cropped.lines = cropped.lines.split_off(next.lines.len());
+        assert!(!new_incoming(&dispatched, &cropped));
+        cropped.lines.push(Line {
+            text: "大号".into(),
+            side: "other".into(),
+        });
+        assert!(new_incoming(&dispatched, &cropped));
+        cropped.lines.remove(0);
+        assert!(!new_incoming(&dispatched, &cropped));
     }
     #[test]
     fn qq_uses_bubbles_and_avatar_positions_not_profile_labels_or_presence() {
@@ -336,6 +441,20 @@ mod tests {
         let (_, input) = inspect(&tree, "a").unwrap();
         assert_eq!(send_button(&tree, input).unwrap(), (895, 1550));
     }
+    #[test]
+    fn keyboard_can_hide_messages_but_the_editor_and_action_are_still_identifiable() {
+        let mut tree = chat();
+        let before = inspect(&tree, "a").unwrap().0;
+        tree.nodes[2].text.clear();
+        assert!(inspect(&tree, "a").is_err());
+        let (after, field) = inspect_editor(&tree, "a").unwrap();
+        assert!(same_recipient(&before, &after));
+        assert_eq!(send_button(&tree, field).unwrap(), (895, 1550));
+        tree.nodes[4].id = "app:id/resend".into();
+        tree.nodes[4].text.clear();
+        assert!(send_button(&tree, &tree.nodes[3]).is_err());
+    }
+
     #[test]
     fn restricts_to_conversation_and_unique_action() {
         let mut tree = chat();

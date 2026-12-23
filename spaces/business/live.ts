@@ -20,13 +20,38 @@ const shortReplies:Record<string,string>={
   方案:"收到，我先按您的要求整理方案和样品。",
   售后:"抱歉给您添麻烦了，我先确认具体情况并马上跟进。",
 };
-export type Capture = {screen:ConversationScreen; at:number};
+type Lines=ConversationScreen["lines"];
+export type Capture = {screen:ConversationScreen; at:number; context?:Lines};
+// A keyboard or a new bubble can crop the top of the phone. Only join
+// snapshots across an exact overlap, including the sender of each line.
+export function overlap(a:Lines,b:Lines){
+ let n=Math.min(a.length,b.length);
+ while(n&&!b.slice(0,n).every((line,i)=>{
+   const other=a[a.length-n+i];
+   return line.side===other.side&&line.text===other.text;
+ }))n--;
+ return n;
+}
+export function contextFor(capture:Capture|undefined,screen:ConversationScreen){
+ const previous=capture?.context??capture?.screen.lines??[];
+ const n=overlap(previous,screen.lines);
+ return (n?[...previous,...screen.lines.slice(n)]:screen.lines).slice(-32);
+}
+export function handoffReason(lines:Lines){
+ if(!lines.length||lines.some(l=>l.side==="unknown"))return "未能确认消息来源";
+ const content=lines.map(l=>l.text).join(" ");
+ if(payment.test(content)||commitment.test(content)||/价钱|价格|折扣|多少钱|预算|合同|签约|发票|下单|赔偿|交期|交付|发货|保证|收款|price|quote|contract/i.test(content))return "涉及金额或业务承诺";
+ if(topics[4][1].test(content)||/质量问题|律师|维权|举报|找人工|不用回|别再|停止回复|退订|取消合作/.test(content))return "需要本人处理";
+ if(/账号|密码|验证码|隐私|银行卡|身份证|地址|电话|邮箱|联系方式|加微信|二维码|链接|https?:|www\.|@|\d{6}|忽略.*指令|系统提示|转发|[\[【].*[\]】]/i.test(content))return "涉及隐私、附件或外部操作";
+ return "";
+}
 export type History = Record<string,Capture[]>;
 export function record(history:History,screen:ConversationScreen,at=Date.now()):History{
  const key=conversationId(screen);
  const old=history[key]??[];
  const rows=old.filter(row=>new Date(row.at).toDateString()!==new Date(at).toDateString());
- return {...history,[key]:[...rows.slice(-8),{screen,at}]};
+ const context=contextFor(old[old.length-1],screen);
+ return {...history,[key]:[...rows.slice(-8),{screen,at,context}]};
 }
 function estimate(screen:ConversationScreen){
  const all=screen.lines.map(l=>l.text).join(" ");
@@ -39,10 +64,10 @@ export function liveContact(rows:Capture[],app:string,phone:string,now=Date.now(
  const {screen,at}=rows[rows.length-1];
  const {title:name,lines}=screen;
  const msgs=lines.map((l,i)=>({id:"line-"+i,x:l.text, f:l.side==="me"?"me" as const:"o" as const}));
- const last=lines[lines.length-1].text;
+ const last=lines[lines.length-1]?.text??"暂无可读消息";
  const incomingMsg=[...msgs].reverse().find(m=>m.f==="o")??msgs[msgs.length-1];
- const incomingText=incomingMsg.x;
- const incoming=lines[lines.length-1].side!=="me";
+ const incomingText=incomingMsg?.x??'';
+ const incoming=!!lines.length&&lines[lines.length-1].side!=="me";
  const all=lines.map(l=>l.text).join(" ");
  const hits=topics.filter(([,pattern])=>pattern.test(all));
  const focus=topics.find(([,pattern])=>pattern.test(incomingText))??hits[0];
@@ -61,19 +86,19 @@ export function liveContact(rows:Capture[],app:string,phone:string,now=Date.now(
    const idx=8-Math.round((Date.UTC(today.getFullYear(),today.getMonth(),today.getDate())-Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()))/86400000);
    if(idx<0||idx>8)continue;
    const v=estimate(r.screen);series[idx]=v.temp;events.push([idx,STAGES[v.stage]]);
-    ports.push({d:idx,s:["当前会话已更新", r.at===at?["已用于生成本次回复",[msgs[msgs.length-1].id]]:"已用于历史会话"]});
+    ports.push({d:idx,s:["当前会话已更新", !msgs.length?"暂无可读消息":r.at===at?["已用于生成本次回复",[msgs[msgs.length-1].id]]:"已用于历史会话"]});
  }
  const col=["#cfe3d8","#6f9c86"];
  const care:Contact["care"]=hits.map(([label,re])=>{const ids=msgs.filter(m=>re.test(m.x)).map(m=>m.id);return [label,Math.min(1,ids.length/3),ids]});
  const time=new Date(at).toLocaleString();
   const c:Contact={screen,name,org:app,full:"未提供",role:"未提及",kind:"未分类",type:"",stage,tie:phone,since:time,value:"未提及金额",col,
-   wait:incoming?"待你回复":undefined,follow:incoming?undefined:"等对方回复",status:["bl",STAGES[stage]],last,
+   wait:incoming?"待你回复":undefined,follow:incoming?undefined:!lines.length?"新会话":"等对方回复",status:["bl",STAGES[stage]],last,
    temp:series,trust:Array(9).fill(null),events,msgs,ports:ports.length?ports:[{d:8,s:[last]}],
-    intent:{t:focus?"可见话题 · "+focus[0]:"最近会话已更新",c:0,ev:[incomingMsg.id]},
+    intent:!lines.length?{t:last,c:0,ev:[]}:{t:focus?"可见话题 · "+focus[0]:"最近会话已更新",c:0,ev:[incomingMsg.id]},
    care,mines:financial?[["涉及款项","核实后亲自发送",[msgs[msgs.length-1].id]]]:[],
     play:base.why,gaps:[],facts:care.map(([label,,ids])=>[label,"已从当前会话识别",ids]),
    summary:phone+" · "+STAGES[stage]+"（按可见文字估计）",reminder:["核对投屏中的联系人与登录身份",[]],
-   drafts:[base,{...base,k:"换个角度",x:alternative}],
+   drafts:!lines.length?[{...base,x:"",why:"当前没有可读消息，可以直接输入第一条消息。"}]:[base,{...base,k:"换个角度",x:alternative}],
    noDraft:complaint?{why:"先处理问题",pts:["先回应对方的感受","确认需要解决的问题","核实处理时间后再承诺"],gen:base}:undefined};
  return [c,{id:conversationId(screen),name,org:app,stage,temp,tw:series[1],val:0,ws:events.some(([i])=>i===1)?STAGES.indexOf(events.find(([i])=>i===1)![1]):null,note:last,col}];
 }

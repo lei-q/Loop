@@ -110,6 +110,11 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0036_reply_rules", include_str!("migrations/0036_reply_rules.sql")),
     ("0037_snapshot_run", include_str!("migrations/0037_snapshot_run.sql")),
     ("0038_plan_origin", include_str!("migrations/0038_plan_origin.sql")),
+    ("0039_publish_zone", include_str!("migrations/0039_publish_zone.sql")),
+    ("0040_browser", include_str!("migrations/0040_browser.sql")),
+    ("0041_preference_observation", include_str!("migrations/0041_preference_observation.sql")),
+    ("0042_browser_monitor", include_str!("migrations/0042_browser_monitor.sql")),
+    ("0043_chat_skill_usage", include_str!("migrations/0043_chat_skill_usage.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -225,6 +230,23 @@ fn migrate(conn: &mut Connection) -> Result<()> {
             conn.execute_batch("ALTER TABLE task_intent ADD COLUMN summary TEXT; CREATE INDEX IF NOT EXISTS task_intent_summary ON task_intent(updated_at);")?;
         }
     }
+    // Older pre-release databases may lack the queue that the zone migration extends.
+    if current >= 28 && !conn.table_exists(None, "broadcast_queue")? {
+        conn.execute_batch(include_str!("migrations/0026_broadcast_queue.sql"))?;
+    }
+    // Browser previews applied the five publish migrations directly after v38,
+    // before main added snapshot_run and plan_origin at versions 39 and 40.
+    if (39..=43).contains(&current)
+        && conn.prepare("SELECT publish_zone FROM account").is_ok()
+        && conn.prepare("SELECT run_id FROM snapshot").is_err()
+    {
+        let tx = conn.transaction()?;
+        tx.execute_batch(include_str!("migrations/0037_snapshot_run.sql"))?;
+        tx.execute_batch(include_str!("migrations/0038_plan_origin.sql"))?;
+        current += 2;
+        tx.pragma_update(None, "user_version", current)?;
+        tx.commit()?;
+    }
     for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = i as u32 + 1;
         if version == 37 && conn.table_exists(None, "account")? {
@@ -254,6 +276,26 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         tx.commit()?;
         log::info!("store migrated to v{version} ({name})");
     }
+    // Early browser monitor builds recorded the same user_version without the
+    // two publication snapshots. Check the schema, even at the latest version.
+    if conn.table_exists(None, "browser_post")? {
+        let tx = conn.transaction()?;
+        let mut changed = false;
+        for field in ["platform", "handle"] {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('browser_post') WHERE name=?1)",
+                [field], |r| r.get(0),
+            )?;
+            if !exists {
+                tx.execute(&format!("ALTER TABLE browser_post ADD COLUMN {field} TEXT"), [])?;
+                changed = true;
+            }
+        }
+        if changed {
+            tx.execute_batch(include_str!("migrations/browser_post_backfill.sql"))?;
+        }
+        tx.commit()?;
+    }
     // Older development databases may have advanced the schema version before
     // the corresponding columns and tables were added to the release migrations.
     if conn.table_exists(None, "errand")? {
@@ -282,9 +324,6 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         if !cols.iter().any(|x| x == "intent_id") {
             conn.execute_batch("ALTER TABLE cycle_work ADD COLUMN intent_id TEXT REFERENCES task_intent(id) ON DELETE SET NULL; CREATE INDEX IF NOT EXISTS cycle_work_intent ON cycle_work(intent_id);")?;
         }
-    }
-    if !conn.table_exists(None, "broadcast_queue")? {
-        conn.execute_batch(include_str!("migrations/0026_broadcast_queue.sql"))?;
     }
     if !conn.table_exists(None, "agent_profile")? {
         conn.execute_batch(include_str!("migrations/0034_agent_profiles.sql"))?;
@@ -337,6 +376,56 @@ mod tests {
                 .unwrap(),
             SCHEMA_VERSION
         );
+    }
+
+    #[test]
+    fn upgrades_main_and_browser_preview_databases() -> Result<()> {
+        for (start, count) in [(38, 0), (38, 1), (38, 2), (40, 1), (40, 2), (40, 3), (40, 4), (40, 5)] {
+            let mut db = Connection::open_in_memory()?;
+            for (_, sql) in MIGRATIONS[..38].iter().chain(&MIGRATIONS[start..start + count]) {
+                db.execute_batch(sql)?;
+            }
+            db.pragma_update(None, "user_version", 38 + count)?;
+            migrate(&mut db)?;
+            migrate(&mut db)?;
+            db.prepare("SELECT run_id FROM snapshot")?;
+            db.prepare("SELECT origin_thread FROM job")?;
+            db.prepare("SELECT origin_thread FROM run")?;
+            db.prepare("SELECT publish_zone FROM account")?;
+            db.prepare("SELECT platform, handle FROM browser_post")?;
+            db.prepare("SELECT skill_id FROM chat_skill_usage")?;
+            assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?, SCHEMA_VERSION);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repairs_early_browser_monitor_without_advancing_version() -> Result<()> {
+        for missing in [&["platform","handle"][..], &["platform"], &["handle"]] {
+            let mut db = Connection::open_in_memory()?;
+            migrate(&mut db)?;
+            db.execute_batch("PRAGMA foreign_keys=OFF;
+                INSERT INTO browser_binding(id,owner,platform,account_id,handle,identity,checked_at)
+                    VALUES('b','u','xhs','a','creator','uid',0);
+                INSERT INTO browser_post(task,owner,binding,post,handle,link) VALUES
+                    ('t','u','b','{}','original','https://example.test/work'),
+                    ('old','u','unbound','{}',NULL,NULL),
+                    ('other','else','b','{}',NULL,NULL);")?;
+            for field in missing {
+                db.execute(&format!("ALTER TABLE browser_post DROP COLUMN {field}"), [])?;
+            }
+            assert!(db.prepare("SELECT p.platform,p.handle FROM browser_post p").is_err());
+            migrate(&mut db)?;
+            migrate(&mut db)?;
+            let row:(String,String,String) = db.query_row(
+                "SELECT p.platform,p.handle,p.link FROM browser_post p WHERE task='t'", [],
+                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            let expected = if missing.contains(&"handle") { "creator" } else { "original" };
+            assert_eq!(row, ("xhs".into(),expected.into(),"https://example.test/work".into()));
+            assert_eq!(db.query_row("SELECT count(*) FROM browser_post WHERE task!='t' AND platform IS NULL AND handle IS NULL",[], |r| r.get::<_,i64>(0))?,2);
+            assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,u32>(0))?, SCHEMA_VERSION);
+        }
+        Ok(())
     }
 
     #[test]

@@ -18,6 +18,7 @@ impl<'a> TaskSession<'a> {
     pub fn begin(store: &'a Store, id: &str, package: &str, rate: f64, tz: i64) -> Result<Self> {
         let (_active, ctl) = Active::new(id)?;
         let mut task = get(store, id)?;
+        anyhow::ensure!(task.mode != "browser", "浏览器任务不能交给手机执行");
         if task.mode == "sma" {
             anyhow::ensure!(
                 task.status == "running" && task.run_id.is_none(),

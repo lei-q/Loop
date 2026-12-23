@@ -48,6 +48,8 @@ pub struct WaitingBack {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
+    pub country: Option<String>,
+    pub publish_zone: Option<String>,
     pub goal: String,
     pub topic: String,
     pub compared_at: Option<i64>,
@@ -248,11 +250,11 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
     let mut out = vec![];
     for (id, goal) in ids {
         let c = store.conn();
-        let (handle, platform, phone_id, persona_id, persona_name, status, note, topic, profile_bio, avatar_data, profile_updated_at, profile_status, profile_error): (String, String, String, String, String, String, String, String, String, Option<String>, Option<i64>, String, Option<String>) = c.query_row(
-            "SELECT a.handle, a.platform, a.phone_id, a.persona_id, coalesce(p.name, ''), a.status, a.status_note, coalesce(a.topic, ''), coalesce(a.profile_bio, ''), a.avatar_data, a.profile_updated_at, coalesce(a.profile_status, 'pending'), a.profile_error
-             FROM account a LEFT JOIN persona p ON p.id = a.persona_id WHERE a.id = ?1",
+        let (handle, platform, phone_id, persona_id, persona_name, status, note, topic, profile_bio, avatar_data, profile_updated_at, profile_status, profile_error, country, publish_zone): (String, String, String, String, String, String, String, String, String, Option<String>, Option<i64>, String, Option<String>, Option<String>, Option<String>) = c.query_row(
+            "SELECT a.handle, a.platform, a.phone_id, a.persona_id, coalesce(p.name, ''), a.status, a.status_note, coalesce(a.topic, ''), coalesce(a.profile_bio, ''), a.avatar_data, a.profile_updated_at, coalesce(a.profile_status, 'pending'), a.profile_error, a.country, coalesce(a.publish_zone, ph.timezone)
+             FROM account a LEFT JOIN phone ph ON ph.id = a.phone_id LEFT JOIN persona p ON p.id = a.persona_id WHERE a.id = ?1",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?)),
         )?;
         let snaps: Vec<(i64, Option<i64>)> = {
             let mut st = c.prepare(
@@ -303,6 +305,8 @@ pub fn accounts(store: &Store) -> Result<Vec<AccountView>> {
         let trust: Option<String> =
             c.query_row("SELECT trust FROM job WHERE account_id=?1 AND skill_id LIKE '%reply_comments' LIMIT 1", params![id], |r| r.get(0)).ok();
         out.push(AccountView {
+            country,
+            publish_zone,
             goal,
             topic,
             compared_at: day_ago.map(|(at, _)| at),

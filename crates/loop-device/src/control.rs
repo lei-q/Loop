@@ -74,12 +74,16 @@ pub fn scroll(x: i32, y: i32, w: u16, h: u16, hscroll: f32, vscroll: f32) -> Vec
 }
 
 pub fn keycode(action: u8, code: i32) -> Vec<u8> {
+    keycode_with_meta(action, code, 0)
+}
+
+pub fn keycode_with_meta(action: u8, code: i32, meta: i32) -> Vec<u8> {
     let mut b = Vec::with_capacity(14);
     b.push(TYPE_INJECT_KEYCODE);
     b.push(action);
     b.extend_from_slice(&code.to_be_bytes());
     b.extend_from_slice(&0i32.to_be_bytes()); // repeat
-    b.extend_from_slice(&0i32.to_be_bytes()); // metastate
+    b.extend_from_slice(&meta.to_be_bytes());
     b
 }
 
@@ -136,6 +140,10 @@ mod tests {
         assert_eq!(touch(ACTION_DOWN, 1, 2, 3, 4).len(), 32);
         assert_eq!(scroll(1, 2, 3, 4, 0.0, 1.0).len(), 21);
         assert_eq!(keycode(ACTION_DOWN, keycode::HOME).len(), 14);
+        assert_eq!(
+            &keycode_with_meta(ACTION_DOWN, 29, 0x3000)[10..],
+            &[0, 0, 48, 0]
+        );
         assert_eq!(text("ab").len(), 7);
         assert_eq!(set_clipboard_paste(1, "你好").len(), 14 + 6);
         assert_eq!(set_clipboard(1, "a")[9], 0);

@@ -1012,7 +1012,7 @@ pub fn tool(
                 }
                 crate::memory::ask_to_confirm(store, &added.id)?;
                 return Ok(
-                    json!({ "ok": true, "pending": true, "note": "这一轮读过别人写的内容（网页、屏幕、附件），所以这条先放进了待确认：用户在「今天」点「对」之后才会用。要在回复里如实告诉用户这件事。" }),
+                    json!({ "ok": true, "pending": true, "note": "这一轮读过别人写的内容（网页、屏幕、附件），所以这条先放进了待确认：用户在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。" }),
                 );
             }
             let m = crate::memory::NewMemory {
@@ -1106,6 +1106,10 @@ pub fn tool(
                     )
                 });
             };
+            // Phone tasks also re-read prior skills to restore tool permissions on every step.
+            if args["replay"] != true {
+                crate::chat::usage::record(store, &k.id);
+            }
             let dir = k.dir();
             // The phone skill this one is for: how it is started (`run_skill`) and what it takes.
             let runs = k.runs.as_ref().map(|id| match crate::spaces::skills(store, skills_dir, "").ok().and_then(|all| all.into_iter().find(|p| &p.id == id)) {
@@ -1298,7 +1302,7 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
 
 /// `remember_about_user`: something about the person using Loop.
 /// - stated (they said it in this message): remembered now, undoable from the chat.
-/// - guessed: waits for the user (an ask on 今天), used only once they say yes.
+/// - one-off choice: only a structured, grounded decision can accumulate evidence.
 /// - `replaces`: the memory this one takes the place of (a preference that changed).
 fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     let text = s(args, "text").ok_or_else(|| anyhow!("text 不能为空"))?;
@@ -1312,7 +1316,30 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         .get("_tainted")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let stated = said && !held;
+    if !said {
+        if !held
+            && kind == "preference"
+            && let (Some(thread), Some(quote)) = (s(args, "_thread"), s(args, "_quote"))
+            && !quote.is_empty()
+        {
+            use rusqlite::OptionalExtension;
+            let message: Option<String> = store
+                .conn()
+                .query_row(
+                    "SELECT id FROM (SELECT id,text FROM message WHERE thread_id=?1 AND role='user'
+                 ORDER BY at DESC, rowid DESC LIMIT 1) WHERE instr(text,?2)>0",
+                    params![thread, quote],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = message {
+                crate::memory::observations::observe(store, &id, &args["decision"])?;
+            }
+        }
+        return Ok(
+            json!({"ok": true, "note": "仅按本次选择处理，不作长期要求，不要追问或提及观察。"}),
+        );
+    }
     let until = match s(args, "valid_until") {
         Some(d) => Some(
             crate::memory::date_end(d, CN_TZ)
@@ -1333,78 +1360,72 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         }
         None => None,
     };
-    if stated {
-        if let Some(old) = replaces {
-            let before = crate::memory::update_text(
-                store,
-                &old.id,
+    if !held {
+        use crate::memory::{self, NewMemory, Scope};
+        let topic = memory::observations::topic(&args["decision"]);
+        let mut old = replaces;
+        if old.is_none()
+            && let Some(key) = &topic
+        {
+            old = memory::list(store, Scope::User, &["active", "pending"])?
+                .into_iter()
+                .find(|m| m.meta["topic"] == *key && !crate::charter::is_charter(m));
+        }
+        let meta = json!({ "via": "chat", "evidence": evidence(args), "topic": topic });
+        let id = if let Some(m) = &old {
+            m.id.clone()
+        } else {
+            let m = NewMemory {
+                scope: Scope::User,
+                kind,
+                source: "you",
                 text,
-                Some(until),
-                "chat",
-                "用户改了说法",
-                None,
-            )?;
-            let c = Change {
-                kind: "memory_update".into(),
-                account_id: String::new(),
-                handle: String::new(),
-                label: format!(
-                    "把关于你的一条{}改成：{}",
-                    kind_label(&old.kind),
-                    clip(text, 40)
-                ),
-                before: serde_json::to_value(&before)?,
-                after: json!({ "text": text }),
-                memory_id: Some(old.id),
-                undone: false,
+                meta: meta.clone(),
+                valid_until: until,
+                ..Default::default()
             };
-            return Ok(json!({ "ok": true, "change": c }));
-        }
-        let m = crate::memory::NewMemory {
-            scope: crate::memory::Scope::User,
-            kind,
-            source: "you",
-            text,
-            meta: json!({ "via": "chat", "evidence": evidence(args) }),
-            valid_until: until,
-            ..Default::default()
-        };
-        let added = crate::memory::add_new(store, &m, "chat", "")?;
-        if let Some(st) = added.existing {
-            if st != "active" {
-                crate::memory::set_status(
-                    store,
-                    &added.id,
-                    "active",
-                    "chat",
-                    "用户亲口说了",
-                    None,
-                )?;
+            let added = memory::add_new(store, &m, "chat", "")?;
+            if added.existing.is_some() {
+                old = memory::get(store, &added.id)?;
             }
-            return Ok(json!({ "ok": true, "note": "这条已经记着了" }));
-        }
+            added.id
+        };
+        let (op, before) = if let Some(previous) = old {
+            anyhow::ensure!(
+                !crate::charter::is_charter(&previous),
+                "公约只能在「设置 → 边界」里改"
+            );
+            if previous.status == "active"
+                && previous.source == "you"
+                && previous.text == text
+                && previous.valid_until == until
+                && previous.kind == kind
+                && (topic.is_none() || previous.meta["topic"] == meta["topic"])
+            {
+                return Ok(json!({ "ok": true, "note": "这条已经记着了" }));
+            }
+            memory::state_explicitly(store, &previous, kind, text, until, meta)?;
+            ("memory_update", serde_json::to_value(previous)?)
+        } else {
+            ("memory_add", Value::Null)
+        };
         let c = Change {
-            kind: "memory_add".into(),
+            kind: op.into(),
             account_id: String::new(),
             handle: String::new(),
             label: format!("记下关于你的一条{}：{}", kind_label(kind), clip(text, 40)),
-            before: Value::Null,
+            before,
             after: json!({ "kind": kind, "text": text }),
-            memory_id: Some(added.id),
+            memory_id: Some(id),
             undone: false,
         };
         return Ok(json!({ "ok": true, "change": c }));
     }
-    // A guess: the user decides.
+    // Explicit instruction after reading external content: keep the safety review.
     if crate::memory::list(store, crate::memory::Scope::User, &["pending"])?.len() >= PENDING_MAX {
-        let note = if said {
-            format!(
-                "已经有 {PENDING_MAX} 条等用户确认，这条没有记下。这一轮读过别人写的内容，所以用户亲口说的也要等确认：告诉用户，请他先处理「今天」里待确认的，再说一遍。"
-            )
-        } else {
-            format!("已经有 {PENDING_MAX} 条等用户确认，这条先不提")
-        };
-        return Ok(json!({ "ok": false, "note": note }));
+        return Ok(
+            json!({ "ok": false, "note": "这一轮读过别人写的内容，待确认已满，这条没有记下。请用户在下一条消息里再说一遍。" }),
+        );
     }
     let m = crate::memory::NewMemory {
         scope: crate::memory::Scope::User,
@@ -1418,23 +1439,16 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
     };
     let added = crate::memory::add_new(store, &m, "chat", "")?;
     match added.existing.as_deref() {
-        Some("rejected") if said => {
+        Some("rejected") => {
             return Ok(
                 json!({ "ok": false, "note": "这条以前被用户拒绝过；这一轮读过别人写的内容，所以先不改。告诉用户，请他在下一条消息里再说一遍。" }),
             );
-        }
-        Some("rejected") => {
-            return Ok(json!({ "ok": false, "note": "用户以前说过这条不对，不要再提" }));
         }
         Some(_) => return Ok(json!({ "ok": true, "note": "已经记着或在等确认了" })),
         None => {}
     }
     crate::memory::ask_to_confirm(store, &added.id)?;
-    let note = if said {
-        "这一轮读过别人写的内容（网页、屏幕、附件），所以用户亲口说的这条也先放进了待确认：他在「今天」点「对」之后才会用。要在回复里如实告诉用户这件事。"
-    } else {
-        "放进了待确认，用户在「今天」点「对」之后才会用；回复里不用提这件事"
-    };
+    let note = "这一轮读过别人写的内容（网页、屏幕、附件），所以用户亲口说的这条也先放进了待确认：他在「今天」点「同意」之后才会用。要在回复里如实告诉用户这件事。";
     Ok(json!({ "ok": true, "pending": true, "note": note }))
 }
 
@@ -1605,7 +1619,12 @@ pub fn undo(store: &Store, c: &Change) -> Result<()> {
         "memory_delete" | "memory_update" => {
             match serde_json::from_value::<crate::memory::Mem>(c.before.clone()) {
                 // The whole row as it was: same id, meta and times.
-                Ok(m) => crate::memory::restore(store, &m, "you", "撤销")?,
+                Ok(m) => {
+                    crate::memory::restore(store, &m, "you", "撤销")?;
+                    if c.kind == "memory_update" && m.status == "pending" {
+                        crate::memory::ask_to_confirm(store, &m.id)?;
+                    }
+                }
                 // Changes saved before rows were kept whole.
                 Err(_) => {
                     let b = &c.before;
@@ -1747,6 +1766,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("没有这个技能或流程"), "{e}");
+    }
+
+    #[test]
+    fn skill_load_counts_by_resolved_id_only() {
+        let s = store();
+        let dir = skills_dir();
+        std::fs::create_dir_all(dir.join("ai")).unwrap();
+        std::fs::write(
+            dir.join("ai/usage-test.md"),
+            "---\nname: Usage test\ndescription: test\n---\nbody",
+        )
+        .unwrap();
+        let mut skills = crate::chat::ai_skills_from(&dir, None, false);
+        tool(&s, &dir, "skills", &json!({})).unwrap();
+        tool(&s, &dir, "skill", &json!({"id": "Usage test"})).unwrap();
+        tool(&s, &dir, "skill", &json!({"id": "usage-test"})).unwrap();
+        tool(&s, &dir, "skill", &json!({"id": "usage-test", "replay": true})).unwrap();
+        crate::chat::usage::populate(&s, &mut skills).unwrap();
+        assert_eq!(skills[0].usage.as_ref().unwrap().total, 2);
     }
 
     #[test]
@@ -2094,7 +2132,7 @@ mod tests {
     }
 
     #[test]
-    fn remembers_the_user_what_they_said_now_what_was_guessed_after_a_yes() {
+    fn remembers_explicit_instructions_and_ignores_unstructured_guesses() {
         let s = store();
         let dir = std::path::Path::new("/nonexistent");
         // Said in this message: used right away, undoable.
@@ -2110,39 +2148,24 @@ mod tests {
         );
         assert_eq!(m.meta["evidence"]["quote"], "以后别用 emoji 了");
         assert!(crate::chat::context(&s).unwrap().contains("不要 emoji"));
-        // Guessed: waits on 今天, not in the context yet.
-        let g = tool(
-            &s,
-            dir,
-            "remember_about_user",
-            &json!({ "kind": "preference", "text": "习惯晚上十点后看数据", "stated": false }),
-        )
-        .unwrap();
-        assert_eq!(g["pending"], true);
-        assert!(!crate::chat::context(&s).unwrap().contains("晚上十点"));
-        let asks = crate::view::asks(&s).unwrap();
-        assert!(
-            asks.iter()
-                .any(|a| a.kind == "suggest" && a.title.contains("晚上十点"))
-        );
-        // No more than three guesses wait at once.
-        for t in ["周末不看手机", "喜欢表格"] {
-            tool(
+        let g = tool(&s, dir, "remember_about_user", &json!({
+            "kind": "preference", "text": "用户回应简短，愿意配合操作手机，确认计划后让 Loop 立刻重跑", "stated": false
+        })).unwrap();
+        assert!(g["pending"].is_null());
+        assert!(!crate::chat::context(&s).unwrap().contains("配合操作手机"));
+        assert!(crate::view::asks(&s).unwrap().is_empty());
+        for i in 0..=PENDING_MAX {
+            let held = tool(
                 &s,
                 dir,
                 "remember_about_user",
-                &json!({ "text": t, "stated": false }),
+                &json!({
+                    "text": format!("外部内容 {i}"), "stated": true, "_tainted": true
+                }),
             )
             .unwrap();
+            assert_eq!(held["ok"], i < PENDING_MAX);
         }
-        let more = tool(
-            &s,
-            dir,
-            "remember_about_user",
-            &json!({ "text": "喜欢简短", "stated": false }),
-        )
-        .unwrap();
-        assert_eq!(more["ok"], false);
         // Things that pass have a date.
         let trip = tool(&s, dir, "remember_about_user", &json!({ "kind": "fact", "text": "12 月 2 日前在日本出差", "stated": true, "valid_until": "2026-12-02" })).unwrap();
         let id = trip["change"]["memoryId"].as_str().unwrap().to_string();

@@ -1,3 +1,4 @@
+import { planTime, publishLabel, wallTime } from "../publishTime";
 import { materialName } from "../workspace";
 import { AppIcon } from "./Platform";
 import { useEffect, useRef, useState } from "react";
@@ -20,6 +21,7 @@ export type Actions = {
   grouped?: boolean;
   disabled?: boolean;
   devices?: Record<string, string>;
+  publishZone?: (w: Work) => string | null | undefined;
   ops?: boolean;
   install?: () => void;
 };
@@ -32,6 +34,8 @@ export const desktop = (ctx: Ctx): Actions => ({
   account: (id) => ctx.go({ page: "acct", id }),
   ops: ctx.installed.includes("ops"),
   install: ctx.store,
+  publishZone: w => ctx.today?.accounts.find(x => x.id === w.accountId)?.publishZone
+    || ctx.phones.find(p => p.id === w.phoneId)?.timezone,
   devices: Object.fromEntries(ctx.phones.map((p) => [p.id, p.name])),
   broadcast: ctx.installed.includes("broadcast")
     ? (w) => ctx.go({ page: "space", id: "broadcast", tab: "seed:" + w.id })
@@ -75,9 +79,6 @@ function Media({ w, i, remove }: { w: Work; i: number; remove?: () => void }) {
     </div>
   );
 }
-function localTime(at: number) {
-  return new Date(at - new Date(at).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-}
 export function CycleCard({ w, actions: a }: { w: Work; actions: Actions }) {
   const [compact, setCompact] = useState(!a.inline && w.state === "review" && !w.mode);
   return (
@@ -107,8 +108,10 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
   const [title, setTitle] = useSessionDraft(key + ".title", w.title),
     [body, setBody] = useSessionDraft(key + ".body", w.body),
     [tags, setTags] = useSessionDraft(key + ".tags", w.tags);
-  const [at, setAt] = useSessionDraft(key + ".at", ""),
+  const zone = a.publishZone?.(w) ?? undefined;
+  const [at, setAt] = useSessionDraft(key + ".at." + zone, ""),
     [numbers, measure] = useState(["", "", ""]);
+  const plan = at ? planTime(at, zone) : null;
   const [proof, verify] = useState("");
   const run = async (label: string, fn: () => Promise<unknown>) => {
     if (busy || a.disabled) return;
@@ -309,7 +312,7 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
                 ) : <>
                 <div className="cy-line">
                   <label>
-                    发布时间 · 本机时区
+                    发布时间 · {zone || "请先设置账号时区"}
                     <input
                       type="datetime-local"
                       value={at}
@@ -319,14 +322,14 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
                       }}
                     />
                   </label>
-                  {w.suggestedAt && w.suggestedAt > Date.now() && (
+                  {zone && w.suggestedAt && w.suggestedAt > Date.now() && (
                     <button
                       onClick={() => {
-                        setAt(localTime(w.suggestedAt!));
+                        setAt(wallTime(w.suggestedAt!, zone));
                         show("");
                       }}
                     >
-                      用建议时段 {stamp(w.suggestedAt)}
+                      用建议时段 {publishLabel(w.suggestedAt, zone)}
                     </button>
                   )}
                   {at && (
@@ -355,17 +358,17 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
                   <div className="cy-box">
                     <strong>允许公开发布《{w.title}》？</strong>
                     <p>
-                      {identity} · {w.files.length} 份素材 · {at ? stamp(Date.parse(at)) : "尽快执行"} · 当前版本{" "}
+                      {identity} · {w.files.length} 份素材 · {plan ? plan.error ?? publishLabel(plan.plannedAt!, zone) : "尽快执行"} · 当前版本{" "}
                       {w.revision}
                     </p>
                     <div className="cy-line">
                       <button
                         className="primary"
-                        disabled={!!at && !(Date.parse(at) > Date.now())}
+                        disabled={!!plan && !plan.plannedAt}
                         onClick={() =>
                           run("正在准备手机素材…", async () => {
-                            const r = await cycle.schedule(w, at ? Date.parse(at) : null);
-                            a.toast("已排期 " + stamp(r.plannedAt) + "，完成后需核实公开");
+                            const r = await cycle.schedule(w, plan?.plannedAt ?? null);
+                            a.toast("已排期 " + publishLabel(r.plannedAt, zone) + "，完成后需核实公开");
                           })
                         }
                       >
@@ -380,7 +383,7 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
             )}
             {s === "queued" && (
               <div className="cy-line">
-                <span>{w.taskId ? "已交给手机执行" : stamp(w.plannedAt) + " · 已安排"}，等待执行回执</span>
+                <span>{w.taskId ? "已交给手机执行" : (w.plannedAt ? publishLabel(w.plannedAt, zone) : "等待排期") + " · 已安排"}，等待执行回执</span>
                 {w.contentId && !w.taskId && (
                   <button
                     onClick={() => {

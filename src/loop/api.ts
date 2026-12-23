@@ -2,10 +2,11 @@ import { snapshotReader } from "./snapshot";
 import { normalizeToday } from "./operations";
 import type { SkillCard, LiveView, PostRow, CalItem } from "../../spaces/sdk";
 export type { SkillParam, SkillCard, LiveComment, LiveView, PostRow, CalItem } from "../../spaces/sdk";
-import type { ScheduledPost, Post, PostCheck, PostReceipt } from "../../spaces/sdk";
+import type { ScheduledCopy, ScheduledPost, Post, PostCheck, PostReceipt } from "../../spaces/sdk";
 import { getTransport, invoke, listen, tauriTransport } from "./transport";
 
 export interface AccountView {
+  country?: string | null; publishZone?: string | null;
   weekDelta?: number|null; previousWeekDelta?:number|null;
   comparedAt?:number|null; goal?:string; topic?:string;
   id: string; handle: string; platform: string; phoneId: string; personaId: string; personaName: string;
@@ -128,6 +129,10 @@ export interface MessageView {
   /** Model-generated inline visualization, rendered in a sandboxed iframe. */
   widget?: string | null;
 }
+export interface SkillUsage {
+  firstSeenAt: number; lastUsedAt: number | null; idleDays: number;
+  total: number; calls7d: number; calls30d: number;
+}
 /** A skill for the chat model, picked with「/」(skills/ai/*.md). */
 export interface AiSkill {
   id: string; name: string; description: string; icon: string; tools: string[]; source: "builtin" | "user" | "plugin"; path: string;
@@ -137,6 +142,7 @@ export interface AiSkill {
   origin?: string;
   /** The full text (settings page only). */
   instructions?: string;
+  usage?: SkillUsage;
 }
 /** Where to install an extension from: a path on this computer, a link, or pasted text. */
 export interface InstallSource { kind: "path" | "url" | "text"; value: string }
@@ -344,7 +350,7 @@ export const loop = {
   chatThinking: () => invoke<ThinkingCaps>("loop_chat_thinking"),
   openSkillsDir: () => invoke<string>("loop_open_skills_dir"),
   /** Every chat skill with its switch and full text (settings page). */
-  skillsAll: () => invoke<AiSkill[]>("loop_skills_all"),
+  skillsAll: (summaryOnly = false) => invoke<AiSkill[]>("loop_skills_all", { summaryOnly }),
   skillSetEnabled: (id: string, enabled: boolean) => invoke("loop_skill_set_enabled", { id, enabled }),
   skillDelete: (id: string) => invoke("loop_skill_delete", { id }),
   /** Step one of installing: look inside, save nothing. */
@@ -445,8 +451,8 @@ export const loop = {
   updateConfirm: () => invoke("loop_update_confirm"),
   updateCancel: () => invoke("loop_update_cancel"),
   scheduledPosts: () => invoke<ScheduledPost[]>("loop_scheduled_posts"),
-  schedulePosts: (copies:{post:Post; fingerprint:string}[],at:number,origin?:string) =>
-    invoke<void>("loop_schedule_posts",{copies,at,origin}),
+  schedulePosts: (copies:ScheduledCopy[],origin?:string) =>
+    invoke<void>("loop_schedule_posts",{copies,origin}),
   cancelScheduledPost: (id:string) => invoke<void>("loop_cancel_scheduled_post",{id}),
   checkPost: (post: Post) => invoke<PostCheck>("loop_check_post", { post }),
   localMediaPreview:(path:string)=>invoke<string>("loop_local_media_preview",{path}),
@@ -516,6 +522,8 @@ export const loop = {
   changePersonaLinks: (accountId: string, personaId: string, changes: [string, string][]) =>
     invoke("loop_change_persona_links", { accountId, personaId, changes }),
   assignPersona: (accountId: string, personaId: string) => invoke("loop_assign_persona", { accountId, personaId }),
+  setPublishZone: (accountId: string, country: string, zone: string) =>
+    invoke<void>("loop_set_publish_zone", { accountId, country, zone }),
   setAccountTopic: (accountId: string, topic: string) => invoke("loop_set_account_topic", { accountId, topic }),
   addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[], platform = "xhs", personaId?: string) =>
     invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules, platform, personaId: personaId ?? null }),

@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@js-temporal/polyfill':
+        specifier: ^0.5.1
+        version: 0.5.1
       '@tauri-apps/api':
         specifier: ^2
         version: 2.12.5
@@ -29,6 +32,9 @@ importers:
       '@vmaos/webrtc-sdk':
         specifier: 0.3.2
         version: 0.3.2
+      countries-and-timezones:
+        specifier: ^3.13.0
+        version: 3.13.0
       eventemitter3:
         specifier: 5.0.1
         version: 5.0.1
@@ -71,6 +77,10 @@ packages:
 
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
+
+  '@js-temporal/polyfill@0.5.1':
+    resolution: {integrity: sha512-hloP58zRVCRSpgDxmqCWJNlizAlUgJFqG2ypq79DCvyv9tHjRYMDOcPFjzfl/A1/YxDvRCZz8wvZvmapQnKwFQ==}
+    engines: {node: '>=12'}
 
   '@napi-rs/wasm-runtime@1.2.6':
     resolution: {integrity: sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw==}
@@ -310,6 +320,10 @@ packages:
   '@vmaos/webrtc-sdk@0.3.2':
     resolution: {integrity: sha512-x1tlHJBR407uJOAGE2Ijp4pprHl6eH4VNLYhIUgvj8iXfI6Lp3sSrBnxPw9u2tKrupC6rXkOlyRQSPp2Dh0Bzw==}
 
+  countries-and-timezones@3.13.0:
+    resolution: {integrity: sha512-UuI5HJQXDCCb0tyKKz6kLmPhQtek9C9Wqemp1IvagIWwqW1pnX6/Miel5JvkJooKtdpTLZD459NKI9g9S5qgeQ==}
+    engines: {node: '>=8.x', npm: '>=5.x'}
+
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
 
@@ -333,6 +347,9 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  jsbi@4.3.2:
+    resolution: {integrity: sha512-9fqMSQbhJykSeii05nxKl4m6Eqn2P6rOlYiS+C5Dr/HPIU/7yZxu5qzbs40tgaFORiw2Amd0mirjxatXYMkIew==}
 
   jsqr@1.4.0:
     resolution: {integrity: sha512-dxLob7q65Xg2DvstYkRpkYtmKm2sPJ9oFhrhmudT1dZvNFFTlroai3AWSpLey/w5vMcLBXRgOJsbXpdN9HzU/A==}
@@ -521,6 +538,10 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
+  '@js-temporal/polyfill@0.5.1':
+    dependencies:
+      jsbi: 4.3.2
+
   '@napi-rs/wasm-runtime@1.2.6(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)':
     dependencies:
       '@emnapi/core': 2.0.0-beta.2
@@ -675,6 +696,8 @@ snapshots:
     dependencies:
       eventemitter3: 5.0.1
 
+  countries-and-timezones@3.13.0: {}
+
   csstype@3.2.3: {}
 
   detect-libc@2.1.2: {}
@@ -687,6 +710,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  jsbi@4.3.2: {}
 
   jsqr@1.4.0: {}
 

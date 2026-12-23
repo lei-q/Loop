@@ -27,7 +27,7 @@ export function Today({ ctx }: { ctx: MCtx }) {
     try { await fn(); if (done) ctx.toast(done); load(); } catch (e) { ctx.toast(words(e), true); } finally { setBusy(null); }
   };
   const count = participation(d).total;
-  const actions:Actions={devices:Object.fromEntries((d.cycle?.devices||[]).map(p=>[p.id,p.name])),ops:d.cycle?.monitor,disabled:ctx.offline,toast:ctx.toast,refresh:load,phone:w=>setWatch(w.phoneId),talk:w=>{discuss(discussion(w));ctx.pick("chats")}};
+  const actions:Actions={publishZone:w=>d.accounts.find(a=>a.id===w.accountId)?.publishZone,devices:Object.fromEntries((d.cycle?.devices||[]).map(p=>[p.id,p.name])),ops:d.cycle?.monitor,disabled:ctx.offline,toast:ctx.toast,refresh:load,phone:w=>setWatch(w.phoneId),talk:w=>{discuss(discussion(w));ctx.pick("chats")}};
   const card=(id:string)=>{
     const w=d.cycle?.work.find(w=>w.id===id||w.draftId===id);
     return w?<CycleCard key={w.id} w={w} actions={actions}/>:null;

@@ -127,6 +127,13 @@ fn what_the_user_said_is_asked_about_never_changed_and_the_rest_is_applied() {
         Op {
             op: "add".into(),
             scope: Some("loop".into()),
+            kind: Some("lesson".into()),
+            text: Some("用户愿意配合解锁手机".into()),
+            ..Default::default()
+        },
+        Op {
+            op: "add".into(),
+            scope: Some("loop".into()),
             text: Some("铭铭这部云机重启后要等 30 秒才连得上".into()),
             reason: "日志".into(),
             ..Default::default()
@@ -139,7 +146,7 @@ fn what_the_user_said_is_asked_about_never_changed_and_the_rest_is_applied() {
     let st = apply(&s, &ops, "b1").unwrap();
     assert_eq!(
         (st.merged, st.asked, st.added, st.skipped),
-        (1, 1, 2, 2),
+        (1, 1, 1, 4),
         "{st:?}"
     );
     assert_eq!(
@@ -153,6 +160,7 @@ fn what_the_user_said_is_asked_about_never_changed_and_the_rest_is_applied() {
         "not changed without the user"
     );
     let asks = crate::view::asks(&s).unwrap();
+    assert!(!asks.iter().any(|x| x.title.contains("配合解锁")));
     assert!(
         asks.iter()
             .any(|x| x.title.contains("回答简短") && x.title.contains("回答写详细一点")),
@@ -160,8 +168,8 @@ fn what_the_user_said_is_asked_about_never_changed_and_the_rest_is_applied() {
         asks.iter().map(|x| &x.title).collect::<Vec<_>>()
     );
     assert!(
-        asks.iter().any(|x| x.title.contains("晚上十点")),
-        "a new guess about the user is asked too"
+        !asks.iter().any(|x| x.title.contains("晚上十点")),
+        "a summary cannot manufacture a new user preference"
     );
     assert_eq!(
         memory::list(&s, Scope::Loop, &["active"]).unwrap().len(),

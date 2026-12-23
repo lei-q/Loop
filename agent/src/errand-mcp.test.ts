@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { errandMcpNote, errandMessages, errandStepPi, type ErrandStepRequest } from "./errand";
+import { errandMcpNote, errandMessages, errandStepPi, loadedSkills, type ErrandStepRequest } from "./errand";
 import { checkUnattended } from "./ext/policy";
 
 const STUB = join(import.meta.dir, "ext", "stub-server.ts");
@@ -166,6 +166,8 @@ describe("交代一件事 with a hand-over from the 对话", () => {
     // Reading it is a step like any other: it stays in the conversation under its own name.
     const m = errandMessages(req({ brief, history: [{ action: r.action, result: r.action.result ?? "" }] }));
     expect(m[1]).toMatchObject({ role: "call", name: "use_skill", args: { id: "user:猫咪周报" } });
+    await loadedSkills([{ action: r.action, result: r.action.result ?? "" }]);
+    expect(asked[1]).toEqual({ name: "skill", args: { id: "user:猫咪周报", replay: true } });
   });
 
   test("a task with no skills listed has no use_skill tool", async () => {
