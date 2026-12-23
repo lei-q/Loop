@@ -308,11 +308,56 @@ async fn desktop_browser_workflow() -> Result<()> {
         .await
         .is_err()
     );
+    let watch = || Action::Watch {
+        platform: "douyin".into(),
+    };
+    assert_eq!(call(watch()).await?["status"], "closed");
     call(Action::Open {
         platform: "douyin".into(),
     })
     .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(call(watch()).await?["identity"], "demo");
+    {
+        let mut lock = slot(false).lock().await;
+        let b = lock.as_mut().unwrap();
+        let session = b.attach("douyin").await?;
+        b.eval(
+            &session,
+            "document.querySelector('header').innerText='抖音号：switched'",
+        )
+        .await?;
+        b.detach(&session).await;
+    }
+    call(Action::Open {
+        platform: "douyin".into(),
+    })
+    .await?;
+    assert_eq!(call(watch()).await?["identity"], "switched");
+    let add = |who: &str| Action::Add {
+        platform: "douyin".into(),
+        identity: who.into(),
+        handle: "浏览器专用".into(),
+    };
+    assert!(call(add("demo")).await.is_err());
+    call(add("switched")).await?;
+    let added = call(Action::List).await?;
+    assert_eq!(added["bindings"][0]["standalone"], true);
+    call(Action::Unbind {
+        id: added["bindings"][0]["id"].as_str().unwrap().into(),
+    })
+    .await?;
+    {
+        let mut lock = slot(false).lock().await;
+        let b = lock.as_mut().unwrap();
+        let session = b.attach("douyin").await?;
+        b.eval(
+            &session,
+            "document.querySelector('header').innerText='抖音号：demo'",
+        )
+        .await?;
+        b.detach(&session).await;
+    }
     call(Action::Bind {
         platform: "douyin".into(),
         account: account.clone(),

@@ -506,6 +506,18 @@ describe("流式回评论", () => {
     return { router, model };
   }
 
+  test("业务资料只提取当前附件，不带聊天历史或执行工具", async () => {
+    for (const mediaType of ["application/pdf","image/png"]) {
+      const {router,model}=fixture(["单价 399 元"],"stop");
+      const result=await handlers(router).reference_extract({mediaType,data:"YWJj",messages:[{text:"其他账号的历史"}]});
+      expect(result).toMatchObject({text:"单价 399 元"});
+      const call=model.doStreamCalls[0];
+      expect(JSON.stringify(call.prompt)).not.toContain("其他账号的历史");
+      expect(call.prompt.at(-1)?.content).toContainEqual(expect.objectContaining({mediaType,data:{type:"data",data:"YWJj"}}));
+      expect(call.tools?.length??0).toBe(0);
+    }
+  });
+
   test("固定回复只放行原文，继续检查公约和风险", async () => {
     const req = { ...request, approvedReply: "主页店铺里有", comment: { ...request.comment, postTitle: "秋日穿搭" } };
     expect(buildReplyPrompt(req)).toContain("秋日穿搭");
@@ -1298,6 +1310,24 @@ describe("结构化模型流", () => {
     await expect(streamJson({ model: empty, prompt: "hi" })).rejects.toThrow("没有返回内容");
     const failed = new MockLanguageModelV4({ doStream: async () => { throw new Error("boom"); } });
     await expect(streamJson({ model: failed, prompt: "hi" })).rejects.toThrow("boom");
+  });
+});
+
+describe("account-scoped memory", () => {
+  test("all retrieval and write tools carry the real thread, never a model-chosen thread", async () => {
+    const calls: any[] = [];
+    const tools: any = loopTools({steps:[],changes:[]},async (name,args)=>{calls.push([name,args]);return { ok:true };}, x=>x, {threadId:"real"});
+    for(const [tool,input] of Object.entries({
+      get_account:{account:"a"},search_memory:{query:"价格"},recall:{query:"价格"},
+      add_memory:{account:"a",kind:"lesson",text:"只在甲号"},delete_memory:{memory_id:"m"}
+    })) await tools[tool].execute({...input,_thread:"another"},{});
+    expect(calls.map(([name])=>name)).toEqual(["account","search_memory","recall","add_memory","delete_memory"]);
+    for(const [,args] of calls) expect(args._thread).toBe("real");
+  });
+  test("the selected reference reaches both reply and caption prompts",()=>{
+    const context={persona:{name:"甲",voice:"轻松",rules:[]},account:{handle:"甲"},rules:[],memories:[],examples:[],references:["《价格》399 元"]};
+    expect(buildReplyPrompt({...context,comment:{user:"访客",text:"多少钱"}})).toContain("《价格》399 元");
+    expect(buildCaptionPrompt({...context,brief:"优惠",kind:"image"})).toContain("《价格》399 元");
   });
 });
 
@@ -2325,7 +2355,7 @@ describe("做法（playbook）: explore, write it down, correct it", () => {
     const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a as Record<string, unknown>]); return { ok: true }; }, (w) => w, { threadId: "T1", said: "给我点一杯奶茶" });
     await tools.prepare_task.execute?.({ goal: "给我点一杯奶茶" }, opts);
     await tools.phone_task.execute?.({ goal: "摸清怎么点奶茶", explore: true, allow: ["提交订单"] }, opts);
-    expect(calls[0]).toEqual(["prepare_task", { goal: "给我点一杯奶茶" }]);
+    expect(calls[0]).toEqual(["prepare_task", { goal: "给我点一杯奶茶", _thread: "T1" }]);
     expect(calls[1][0]).toBe("phone_task");
     expect(calls[1][1]).toMatchObject({ explore: true, _thread: "T1" });
     // The rule that says when is in what the model reads.

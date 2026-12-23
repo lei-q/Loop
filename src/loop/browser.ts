@@ -4,7 +4,7 @@ import type { BrowserJob, BrowserSample, BrowserResult } from "../../spaces/sdk"
 
 export type Site = { id:string; global:boolean };
 export type Binding = {
-  id:string; accountId:string; handle:string; platform:string; valid:boolean;
+  standalone?:boolean; id:string; accountId:string; handle:string; platform:string; valid:boolean;
   identity:string; checkedAt:number;
   health:string; detail:string; intervalMin:number; nextCheck:number;
   alert:string|null; sampleNote:string; lastSample:number|null; samples:BrowserSample[];
@@ -19,7 +19,8 @@ type Action =
   | {op:"confirmLink";task:string;url:string}
   | {op:"setProxy";value:string}
   | {op:"close";global:boolean}
-  | {op:"open"|"probe";platform:string}
+  | {op:"open"|"probe"|"watch";platform:string}
+  | {op:"add";platform:string;identity:string;handle:string}
   | {op:"bind";account:string;platform:string;identity:string}
   | {op:"unbind"|"analytics"|"read";id:string}
   | {op:"save";id:string;scope:string;metrics:Record<string,string>}

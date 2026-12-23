@@ -391,8 +391,8 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
     if a.action == "topic" {
         w.check(&tx, a.revision, &[&w.state])?;
         let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM thread WHERE id=?1)",
-            [&w.thread_id],
+            "SELECT EXISTS(SELECT 1 FROM thread WHERE id=?1 AND memory_account=?2)",
+            params![w.thread_id,w.account_id],
             |r| r.get(0),
         )?;
         if !exists {
@@ -403,12 +403,13 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
                 &w.title
             };
             tx.execute(
-                "INSERT INTO thread(id,title,refs,created_at) VALUES (?1,?2,?3,?4)",
+                "INSERT INTO thread(id,title,refs,created_at,memory_account) VALUES (?1,?2,?3,?4,?5)",
                 params![
                     w.thread_id,
                     name.chars().take(48).collect::<String>(),
                     json!([w.account_id]).to_string(),
-                    now
+                    now,
+                    w.account_id
                 ],
             )?;
             tx.execute(
@@ -424,8 +425,8 @@ pub fn act(s: &Store, a: Change) -> Result<Work> {
         ensure!(
             w.thread_id.is_empty()
                 && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM thread WHERE id=?1)",
-                    [text],
+                    "SELECT EXISTS(SELECT 1 FROM thread WHERE id=?1 AND memory_account=?2)",
+                    params![text,w.account_id],
                     |r| r.get::<_, bool>(0)
                 )?,
             "话题已关联或不存在"

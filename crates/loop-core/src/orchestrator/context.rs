@@ -37,29 +37,78 @@ pub struct OrchestratorContext {
 /// Build the planner snapshot in one place. `account_id` narrows account state
 /// without hiding the inventory of available phones.
 pub fn read(store: &Store, account_id: Option<&str>) -> Result<OrchestratorContext> {
-    let phones = view::phones(store)?;
+    let mut phones = view::phones(store)?;
+    for phone in &mut phones {
+        phone.persona = None;
+        if account_id.is_some() {
+            phone.accounts.clear();
+            phone.running = None;
+            phone.next = None;
+        }
+    }
     let all = view::accounts(store)?;
     let since = crate::runlog::now_ms() - 30 * 86_400_000;
-    let accounts = all.into_iter()
-        .filter(|a| account_id.is_none_or(|id| a.id == id))
-        .map(|account| Ok(AccountSnapshot {
-            memories: memory::list(store, memory::Scope::Account, &["active"])?
-                .into_iter().filter(|m| m.account_id.as_deref() == Some(account.id.as_str())).collect(),
-            recent_runs: view::runs(store, None, Some(&account.id), since)?,
-            account,
-        }))
+    let accounts = all
+        .into_iter()
+        .filter(|a| account_id == Some(a.id.as_str()))
+        .map(|account| {
+            Ok(AccountSnapshot {
+                memories: memory::account_rows(store, &account.id)?
+                    .into_iter()
+                    .take(32)
+                    .collect(),
+                recent_runs: view::runs(store, None, Some(&account.id), since)?,
+                account,
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
-    let user_memories = memory::list(store, memory::Scope::User, &["active"])?;
-    let loop_memories = memory::list(store, memory::Scope::Loop, &["active"])?;
+    let user_memories = if account_id.is_none() {
+        memory::list(store, memory::Scope::User, &["active"])?
+            .into_iter()
+            .filter(|m| {
+                m.account_id.is_none()
+                    && m.persona_id.is_none()
+                    && m.valid_until.is_none_or(|t| t > crate::runlog::now_ms())
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    let loop_memories = if account_id.is_none() {
+        memory::list(store, memory::Scope::Loop, &["active"])?
+            .into_iter()
+            .filter(|m| {
+                m.account_id.is_none()
+                    && m.persona_id.is_none()
+                    && m.valid_until.is_none_or(|t| t > crate::runlog::now_ms())
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     let conn = store.conn();
     let mut st = conn.prepare(
-        "SELECT id, thread_id, phone_id, goal, status, account_id FROM errand WHERE status IN ('running','asking','need_you','paused') ORDER BY created_at",
+        "SELECT id, thread_id, phone_id, goal, status, account_id FROM errand WHERE account_id IS ?1 AND status IN ('running','asking','need_you','paused') ORDER BY created_at",
     )?;
-    let active_work = st.query_map([], |r| Ok(ActiveWork {
-        id: r.get(0)?, thread_id: r.get(1)?, phone_id: r.get(2)?, goal: r.get(3)?,
-        status: r.get(4)?, account_id: r.get(5)?,
-    }))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(OrchestratorContext { phones, accounts, active_work, user_memories, loop_memories })
+    let active_work = st
+        .query_map([account_id], |r| {
+            Ok(ActiveWork {
+                id: r.get(0)?,
+                thread_id: r.get(1)?,
+                phone_id: r.get(2)?,
+                goal: r.get(3)?,
+                status: r.get(4)?,
+                account_id: r.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(OrchestratorContext {
+        phones,
+        accounts,
+        active_work,
+        user_memories,
+        loop_memories,
+    })
 }
 
 pub fn prompt_block(store: &Store, account_id: Option<&str>) -> Result<String> {

@@ -83,7 +83,7 @@ export function TopCommandBar({ today, phones, needCount, onOpenChat, onGoToday,
   }, []);
 
   return <div className="top-command" ref={root}>
-    <button className={`status jump-summary top-status ${tone}`} aria-expanded={panel === "status"} onClick={() => setPanel(panel === "status" ? null : "status")}>
+    <button className={`top-status ${tone}`} title={summary} aria-expanded={panel === "status"} onClick={() => setPanel(panel === "status" ? null : "status")}>
       <span className={`pd ${tone === "need" ? "need" : tone === "running" ? "or" : "ok"}`} />
       <span className="top-status-copy"><b>{summary}</b></span>
       <span className="top-status-caret"><Icon name={panel === "status" ? "chevronUp" : "chevronDown"} size={15} /></span>
@@ -91,7 +91,7 @@ export function TopCommandBar({ today, phones, needCount, onOpenChat, onGoToday,
     <button className="tbb top-command-trigger" onClick={() => { setPanel(null); onOpenChat(); }}>
       问 Loop <span className="kbd">{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}K</span>
     </button>
-    {panel && <div className="top-popover status-popover" onClick={e=>{if ((e.target as HTMLElement).closest("button")) setPanel(null)}}>
+    {panel && <div className="top-popover status-popover" role="region" aria-label="Loop 工作状态" data-nodrag="" onClick={e=>{if ((e.target as HTMLElement).closest("button")) setPanel(null)}}>
         <div className="top-popover-heading"><div><span className="top-eyebrow">LOOP 工作状态</span><b>{needCount > 0 ? `今天有 ${needCount} 件事需要你` : activeRuns.length ? `Loop 正在执行 ${activeRuns.length} 件工作` : hasAttention?"有工作需要检查":"现在没有需要介入的事"}</b></div><span className={`top-live-dot ${tone}`} /></div>
         <div className="top-status-grid">
           <button className={needCount ? "attention" : ""} onClick={onGoToday}><strong>{needCount}</strong><span>待你处理</span></button>
@@ -111,7 +111,7 @@ export function TopCommandBar({ today, phones, needCount, onOpenChat, onGoToday,
         </section> : null}
         {!hasAttention && !today?.asks.length && !today?.drafts.length && !activeRuns.length && !phoneIssues.length && !issueAccounts.length && <div className="top-empty-state"><span><Icon name="check" size={22}/></span><div><b>现在没有需要介入的事</b><small>Loop 会继续照看账号，有变化时在这里告诉你</small></div></div>}
         {waiting > 0 && <div className="top-footnote">另有 {waiting} 项等待手机或人工条件满足</div>}
-        <button className="top-command-open" onClick={onGoToday}>{attentionTotal > visibleAttention ? `查看全部待处理 · 还有 ${attentionTotal - visibleAttention} 件` : "打开今天的工作台"} <span></span></button>
+        <button className="top-command-open" onClick={onGoToday}>{attentionTotal > visibleAttention ? `查看全部待处理 · 还有 ${attentionTotal - visibleAttention} 件` : "打开今天的工作台"}</button>
     </div>}
   </div>;
 }

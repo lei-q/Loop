@@ -126,7 +126,29 @@ pub async fn loop_business_draft(
     device(&state, &screen.phone_id)?;
     let engine = &state.engine;
     let start = std::time::Instant::now();
-    let request = serde_json::json!({ "screen": screen, "previous": previous, "managed": managed.unwrap_or(false) });
+    // No guessing by display name or by phone alone. Ambiguous apps get screen-only drafts.
+    let matching: Vec<_> = loop_core::view::accounts(&engine.store)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|a| {
+            a.phone_id == screen.phone_id
+                && loop_core::social::platform(&a.platform)
+                    .is_ok_and(|p| p.package == screen.package)
+        })
+        .collect();
+    let account = if let [a] = matching.as_slice() {
+        Some(
+            loop_core::memory::reply_context(
+                &engine.store,
+                &a.id,
+                &serde_json::to_string(&screen).unwrap_or_default(),
+            )
+            .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    let request = serde_json::json!({ "account":account, "screen": screen, "previous": previous, "managed": managed.unwrap_or(false) });
     let result = engine
         .agent
         .call("business_draft", request)

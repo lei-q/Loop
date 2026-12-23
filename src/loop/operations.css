@@ -1,8 +1,8 @@
 /* Shared operational surfaces */
-.loop .plain, .loop .jump-summary, .loop .acctlist button.a {
+.loop .plain, .loop .acctlist button.a {
   appearance: none; background: none; border: 0; padding: 0; color: inherit; text-align: left; cursor: pointer;
 }
-.loop .plain:hover, .loop .jump-summary:hover { color: var(--mint); }
+.loop .plain:hover { color: var(--mint); }
 .loop .plain { font-size: 13px; }
 .loop .op-line, .manager-head, .op-actions, .op-heading {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;

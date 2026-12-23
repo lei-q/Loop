@@ -65,11 +65,26 @@ pub fn record(store: &Store, e: &PhoneTask, apps: &[String]) -> Result<bool> {
 /// Up to `limit` earlier ways of doing a goal like this one, most alike first (newest first among equals). With `app`, only
 /// those done in that app.
 pub fn similar(store: &Store, goal: &str, app: Option<&str>, limit: usize) -> Result<Vec<Trace>> {
+    similar_for(store, goal, app, limit, None)
+}
+
+/// A successful trace includes literal goals and step labels, not just generic gestures.
+pub fn similar_for(
+    store: &Store,
+    goal: &str,
+    app: Option<&str>,
+    limit: usize,
+    account: Option<&str>,
+) -> Result<Vec<Trace>> {
     let c = store.conn();
-    let mut st =
-        c.prepare("SELECT goal, apps, steps FROM errand_trace ORDER BY created_at DESC LIMIT ?1")?;
+    let mut st = c.prepare(
+        "SELECT t.goal, t.apps, t.steps FROM errand_trace t
+        JOIN errand e ON e.id=t.errand_id JOIN thread h ON h.id=e.thread_id
+        WHERE coalesce(e.account_id,h.memory_account) IS ?2
+        ORDER BY t.created_at DESC LIMIT ?1",
+    )?;
     let rows: Vec<(String, String, String)> = st
-        .query_map(params![LOOKED_AT], |r| {
+        .query_map(params![LOOKED_AT, account], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<Result<_, _>>()?;

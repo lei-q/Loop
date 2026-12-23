@@ -109,7 +109,7 @@ function loginChoices(apps: LoginApp[]) {
   const installed = new Set(apps.map(a => a.package));
   const social = catalog.filter(p => installed.has(p.package));
   const others = apps.filter(a => !catalogPackages.has(a.package) && validPackage(a.package))
-    .map(a => ({ ...a, id: "app:" + a.package, name: a.name || "其他应用" }))
+    .map(a => ({ ...a, id: "app:" + a.package, name: a.name || a.package }))
     .sort((a, b) => a.name.localeCompare(b.name, "zh"));
   const presets = catalog.filter(p => !installed.has(p.package));
   return { installed, social, all: [...social, ...others, ...presets] };
@@ -178,7 +178,7 @@ export function AccountPlatformPicker({ phone, value, change, ready, disabled }:
           {!a.id.startsWith("app:") && <AppIcon id={a.id} size={20}/>}{a.name}
         </button>)}
     </div>}
-    {value && <AppSetup key={refresh + ":" + value} phone={phone} platform={value} appName={selected?.name}
+    {value && <AppSetup key={refresh + ":" + value} phone={phone} platform={value} appName={selected?.name ?? (value.startsWith("app:") ? value.slice(4) : undefined)}
       ready={ready} disabled={disabled}/>}
   </div>;
 }

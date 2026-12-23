@@ -43,6 +43,7 @@ pub struct Example {
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct ReplyContext {
     pub persona: Persona,
+    pub references: Vec<String>,
     pub handle: String,
     pub goal: String,
     pub rules: Vec<String>,
@@ -81,10 +82,11 @@ pub fn delete(store: &Store, memory_id: &str) -> Result<()> {
 /// Build the reply context. `comment` drives the full-text search for related lessons.
 pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<ReplyContext> {
     // Before the connection is held below: the 公约 are read through the same one.
+    let references = crate::references::excerpts(store, account_id, comment)?;
     let charter_words = crate::charter::words_for(store, account_id).unwrap_or_default();
     let c = store.conn();
     let (handle, goal, persona_id): (String, String, String) = c.query_row(
-        "SELECT handle, goal, persona_id FROM account WHERE id=?1",
+        "SELECT handle, goal, persona_id FROM account WHERE id=?1 AND removed_at IS NULL",
         params![account_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -101,7 +103,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
     };
 
     let mut stmt = c.prepare(
-        "SELECT text FROM memory WHERE kind='rule' AND status='active' AND (account_id=?1 OR (account_id IS NULL AND persona_id=?2)) ORDER BY created_at",
+        "SELECT text FROM memory WHERE kind='rule' AND status='active' AND (valid_until IS NULL OR valid_until > unixepoch('subsec')*1000) AND (account_id=?1 OR (account_id IS NULL AND persona_id=?2 AND persona_id!='dev')) ORDER BY created_at",
     )?;
     let rules: Vec<String> = stmt
         .query_map(params![account_id, persona_id], |r| r.get(0))?
@@ -130,6 +132,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
         .filter_map(|m| serde_json::from_str(&m).ok())
         .collect();
     Ok(ReplyContext {
+        references,
         persona,
         handle,
         goal,

@@ -122,6 +122,7 @@ function Header({ ctx, step, dragWindow, busy }: {
       <li key={s} aria-current={step === i + 1 ? "step" : undefined} className={i < step - 1 ? "done" : ""}>
         <span>{i < step - 1 ? <Icon name="check" size={14}/> : i + 1}</span>{s}
       </li>)}</ol>
+    <button className="btn sm" disabled={busy} onClick={()=>ctx.go({page:"phones",tab:"browser"})}>用浏览器添加账号</button>
     <button className="btn sm gh" disabled={busy} onClick={() => ctx.go({ page:"chat" })}>先和 Loop 聊聊</button>
   </header>;
 }

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { BillingView, Budget, CreditEntry, Credits, credits, dateTimeLabel, loop, onChanged, Order } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Icon } from "../ui/icons";
+import { SectionHead } from "../ui/kit";
 import { AccountSheet, channelName, RechargeSheet, refreshAccount, useAccount } from "../ui/Account";
 
 const yuan = (n: number) => (n === 0 ? "¥0" : n < 0.01 ? `¥${n.toFixed(4)}` : n < 100 ? `¥${n.toFixed(2)}` : `¥${n.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`);
@@ -29,11 +30,8 @@ export function Billing({ ctx }: { ctx: Ctx }) {
   if (a?.loggedIn) sections.push("积分记录");
   const current = sections.includes(section) ? section : sections[0];
   return (
-    <div className="page bill">
-      <div className="bill-h">
-        <span className="bill-ic">¥</span>
-        <div><h1 className="h1">账单与用量</h1><div className="dim">Loop 软件免费 · 只收云手机和 AI 用量</div></div>
-      </div>
+    <div className="bill">
+      <SectionHead title="账单与用量" sub="Loop 软件免费 · 只收云手机和 AI 用量" />
 
       <AccountCard ctx={ctx} openSheet={setSheet} />
 
@@ -75,7 +73,7 @@ export function Billing({ ctx }: { ctx: Ctx }) {
                 </tbody>
                 {v.byCap.length > 0 && <tfoot><tr><td><b>合计</b></td><td className="r">{v.month.calls.toLocaleString()}</td><td className="r mono">{tok(v.month.tokensIn)} / {tok(v.month.tokensOut)}</td><td className="r">{secs(v.month.ms)}</td><td /><td className="r"><b>{yuan(v.month.costCny)}</b></td></tr></tfoot>}
               </table>
-              <div className="src">按「设置中的模型」里的价格估算；使用 Loop 官方模型时以账号的积分流水为准。</div>
+              <div className="src">按「高级设置 → 自定义模型」中的价格估算。使用 Loop 官方模型时以账号的积分流水为准。</div>
             </div>
             <div hidden={current !== "账号与模型"}>
               <div className="bill-2">
@@ -132,7 +130,7 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
         <div className="acct-av"><Icon name="account" size={22}/></div>
         <div style={{ flex: 1 }}>
           <b>登录 Loop 账号，用积分付 AI 费用</b>
-          <div className="dim">登录后 Loop 官方的模型自动可用，不用自己找 Key；用多少扣多少积分，随时充值。不登录也可以在「设置」里填自己的 Key。</div>
+          <div className="dim">登录后即可使用 Loop 官方模型，按用量扣积分，随时充值。也可以在「高级设置 → 自定义模型」里填自己的 Key。</div>
         </div>
         <button className="btn gh" onClick={() => openSheet("register")}>注册</button>
         <button className="btn pri" onClick={() => openSheet("login")}>登录</button>

@@ -73,8 +73,10 @@ pub fn schedule(
         );
         let id = &post.account_ids[0];
         let zone: String = tx.query_row(
-            "SELECT coalesce(a.publish_zone,p.timezone) FROM account a JOIN phone p ON p.id=a.phone_id WHERE a.id=?1",
-            [id], |r| r.get(0),
+            "SELECT coalesce(a.publish_zone,p.timezone) FROM account a JOIN phone p ON p.id=a.phone_id WHERE a.id=?1
+             UNION ALL SELECT CASE WHEN platform IN ('weibo','xhs','douyin','channels','zhihu','bilibili','kuaishou') THEN 'Asia/Shanghai' ELSE 'UTC' END
+             FROM browser_binding WHERE id=?1 AND id=?2 AND account_id IS NULL",
+            params![id,post.browser_binding], |r| r.get(0),
         )?;
         ensure!(zone == copy.publish_zone && !zone.is_empty(), "账号时区已变化，请重新核对排期");
         ensure!(!pending(&tx, id, post)?, "同一版本已有排期");

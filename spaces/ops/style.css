@@ -208,3 +208,23 @@
 .ops-redesign :is(.ops-lens-tabs button, .ops-group-filter button) { min-width:var(--control-min-width-sm); min-height:var(--control-height-sm); display:inline-flex; align-items:center; justify-content:center; }
 .ops-redesign :is(.ops-panel, .ops-persona, .ops-monitor-card, .ops-compare-guide) { text-align:left; }
 .ops-redesign :is(.ops-panel-head, .ops-section-intro, .ops-monitor-card-head, .ops-compare-guide) > :is(div, p) { min-width:0; }
+
+/* Fit the compact desktop overview while preserving scroll for long account lists. */
+@media (max-height: 900px) {
+  @container (min-width: 1000px) {
+    .ops-dashboard { gap:8px; }
+    .ops-dashboard .ops-plan-date { width:96px; white-space:nowrap; }
+    .ops-dashboard .ops-panel-head { margin-bottom:4px; }
+    .ops-dashboard .ops-panel, .ops-dashboard .ops-monitor-callout { padding-block:7px; }
+    .ops-dashboard .ops-attention-row, .ops-dashboard .ops-plan-list button { padding-block:3px; }
+    .ops-dashboard :is(.ops-attention-row > span:nth-child(2), .ops-plan-list button > span:last-child) {
+      display:flex; align-items:baseline; gap:8px;
+    }
+    .ops-dashboard :is(.ops-attention-row, .ops-plan-list) b { flex-shrink:0; max-width:60%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .ops-dashboard .ops-account-card { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; }
+    .ops-dashboard .ops-account-numbers { display:grid; gap:0; text-align:right; margin-top:0; }
+    .ops-dashboard .ops-account-numbers strong { font-size:16px; }
+    .ops-dashboard .ops-account-note { grid-column:1/-1; margin-top:0; }
+    .ops-redesign .ops-monitor-card { padding-block:10px; }
+  }
+}

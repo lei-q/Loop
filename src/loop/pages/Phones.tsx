@@ -61,7 +61,7 @@ function usage(p: PhoneView, runs: RunView[], day0: number) {
 }
 
 /** 手机 (prototype `#v-phones`, UI_SPEC §6): 日程 (timelines, usage) and 设备. */
-export function Phones({ ctx, id, tab: want, tick, visible, connection,focus,accountId }: { ctx: Ctx; focus?:string; accountId?:string; id?: string; tab?: string; tick: number; visible: string[]; connection:(id:string)=>string }) {
+export function Phones({ ctx, id, tab: want, tick, visible, connection,focus,accountId,query }: { ctx: Ctx; query?:string; focus?:string; accountId?:string; id?: string; tab?: string; tick: number; visible: string[]; connection:(id:string)=>string }) {
   // Given a phone: its 设备 page, unless the caller asked for the 日程 (the picture-in-picture's 日程 button).
   const tab = want === "browser" ? "browser" : want === "sched" ? "sched" : "dev";
   const [runs, setRuns] = useState<RunView[]>([]);
@@ -81,7 +81,7 @@ export function Phones({ ctx, id, tab: want, tick, visible, connection,focus,acc
         </div>
         <div className="seg"><button className={tab === "sched" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"sched"})}>日程</button><button className={tab === "dev" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"dev"})}>设备</button><button className={tab === "browser" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"browser"})}>浏览器</button></div>
       </div>
-      {tab === "browser" ? <Browsers ctx={ctx} tick={tick} focus={focus} accountId={accountId}/> : tab === "sched"
+      {tab === "browser" ? <Browsers query={query} ctx={ctx} tick={tick} focus={focus} accountId={accountId}/> : tab === "sched"
         ? <Schedule ctx={ctx} runs={runs} day0={day0} cur={cur} setSel={setSel} />
         : <Devices key={cur + ":" + want} ctx={ctx} sel={cur} setSel={setSel} visible={visible} initial={want} />}
     </div>

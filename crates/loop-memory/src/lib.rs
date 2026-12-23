@@ -120,8 +120,18 @@ fn mem_row(r: &rusqlite::Row) -> rusqlite::Result<Mem> {
 }
 
 pub fn account_lessons(c: &rusqlite::Connection, account_id: &str) -> Result<Vec<Mem>> {
-    let mut stmt = c.prepare(&format!("SELECT {MEM_COLS} FROM memory WHERE account_id=?1 AND status='active' AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 500"))?;
+    let mut stmt = c.prepare(&format!("SELECT {MEM_COLS} FROM memory WHERE account_id=?1 AND status='active' AND (valid_until IS NULL OR valid_until > unixepoch('subsec')*1000) AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 500"))?;
     Ok(stmt.query_map([account_id], mem_row)?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Read the account partition before building a planner or maintenance request.
+pub fn account_rows(store: &Store, account: &str) -> Result<Vec<Mem>> {
+    let c = store.conn();
+    let mut st = c.prepare(&format!(
+        "SELECT {MEM_COLS} FROM memory WHERE account_id=?1
+        AND kind!='example' AND status='active' AND (valid_until IS NULL OR valid_until>?2)
+        ORDER BY updated_at DESC"))?;
+    Ok(st.query_map(params![account,now_ms()],mem_row)?.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Mem>> {
@@ -438,7 +448,7 @@ pub fn history(store: &Store, id: &str) -> Result<Vec<(i64, String, String, Stri
     Ok(v)
 }
 
-/// Search active memories in every scope (excluding examples), best match first (`retrieval::rank`: what the memory says, its
+/// Search only the selected account or unowned global memories, best match first (`retrieval::rank`: what the memory says, its
 /// topic and the questions it was written to answer). A query with nothing to match by but one character is a plain
 /// substring match, newest first.
 pub fn search(
@@ -455,7 +465,8 @@ pub fn search(
         .map(|x| format!("m.{x}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let filter = "m.status='active' AND m.kind != 'example' AND (?1 IS NULL OR m.account_id = ?1)";
+    let filter = "m.status='active' AND m.kind != 'example' AND (m.valid_until IS NULL OR m.valid_until > unixepoch('subsec')*1000)
+        AND m.account_id IS ?1 AND (?1 IS NOT NULL OR (m.persona_id IS NULL AND m.scope NOT IN ('account','persona')))";
     if !retrieval::has_terms(q) {
         let mut st = c.prepare(&format!("SELECT {cols} FROM memory m WHERE m.text LIKE '%' || ?2 || '%' AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
         return Ok(st
@@ -663,7 +674,7 @@ pub fn context_lines(store: &Store, now: i64) -> Result<Vec<String>> {
             m.id
         )
     };
-    let fresh = |m: &&Mem| m.valid_until.is_none_or(|t| t > now);
+    let fresh = |m: &&Mem| m.account_id.is_none() && m.persona_id.is_none() && m.valid_until.is_none_or(|t| t > now);
     let user = list(store, Scope::User, &["active"])?;
     let lessons = list(store, Scope::Loop, &["active"])?;
     let mut out = vec![];

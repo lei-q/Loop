@@ -91,6 +91,7 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
     let (mut r, files) = business::proposal(host, args)?;
     let hashes = business::fingerprints(&files)?;
     let a = account(&host.store, &r)?;
+    ensure!(loop_core::chat::memory_account(&host.store,&r.thread)?.is_none_or(|id|id==a.id),"任务账号与当前话题不符，请另开话题");
     let p = loop_core::assistant::resolve_phone(&host.store, &a.phone_id)?;
     ensure!(
         p.id == a.phone_id && catalog::safe_serial(&p.serial),

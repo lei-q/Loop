@@ -194,7 +194,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }
     if (label) step(label);
     try {
-      const r = await host(name, args);
+      const scoped = ["prepare_task","accounts","account","phones","phone","search_memory","remember_about_user","update_persona","add_memory","delete_memory","recall","list_jobs","update_job","stop_job"].includes(name);
+      const r = await host(name, scoped && ctx.threadId ? { ...(args as object), _thread: ctx.threadId } : args);
       if (r?.sma?.required && !sma) sma = r.sma;
       if (OTHERS_WORDS.has(name)) turn.tainted = true;
       if (r?.change) turn.changes.push(r.change as Change);
@@ -226,7 +227,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: ({ phone }) => run("phone", { phone }, `查看手机 ${name(phone)}`),
     }),
     search_memory: tool({
-      description: "在所有记忆里按关键词找：关于用户的、Loop 自己的经验、各账号的（可只找一个账号的）。返回每条的 id、范围、来源、多久前记的。",
+      description: "按当前话题身份检索。普通话题只查通用记忆，账号话题只查该账号的记忆和授权业务资料。返回每条的 id、范围、来源、多久前记的。",
       inputSchema: z.object({ query: z.string(), account: who.optional() }),
       execute: ({ query, account }) => run("search_memory", { query, account }, `在记忆里找「${query}」`),
     }),
@@ -496,7 +497,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: (args) => run("add_memory", { ...args, ...evidence, ...(turn.tainted ? { _tainted: true } : {}) }, `给 ${name(args.account)} 记下一条记忆`),
     }),
     recall: tool({
-      description: "在以前的对话话题和所有记忆里找：用户说「上次」「之前聊过」「那个……」时先用它。返回相关话题（标题、多久前、聊了什么）和相关记忆。",
+      description: "在相同身份的历史话题和记忆里找：用户说「上次」「之前聊过」「那个……」时先用它。返回相关话题（标题、多久前、聊了什么）和相关记忆。",
       inputSchema: z.object({ query: z.string().describe("1–3 个关键词，空格隔开") }),
       execute: ({ query }) => run("recall", { query, _thread: ctx.threadId ?? null }, `翻以前的对话找「${query.slice(0, 20)}」`),
     }),

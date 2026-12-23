@@ -1,0 +1,171 @@
+.memory-center {
+  display: grid;
+  grid-template-columns: 202px minmax(0, 1fr);
+  gap: 22px;
+  min-height: 396px;
+  font-size: 13px;
+}
+.memory-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-right: 1px solid var(--line);
+  padding-right: 14px;
+  overflow: auto;
+  max-height: 64vh;
+}
+.memory-nav button,
+.ref-card {
+  border: 0;
+  background: none;
+  color: var(--fg2);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.memory-nav button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 8px;
+}
+.memory-nav button > span:not(.account-face),
+.ref-card span,
+.ref-accounts label > span:not(.account-face) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.memory-nav button > span:not(.account-face) {
+  flex: 1;
+}
+.memory-nav .account-face,
+.ref-accounts .account-face {
+  flex: none;
+}
+.memory-content .mem > div + div {
+  border-top: 1px solid var(--line);
+}
+.memory-nav button:hover,
+.ref-card:hover,
+.ref-accounts label:hover {
+  background: var(--panel2);
+}
+.memory-nav button.on {
+  color: var(--mint);
+  background: color-mix(in srgb, var(--mint) 11%, transparent);
+}
+.memory-nav > small {
+  padding: 15px 10px 4px;
+  color: var(--fg3);
+}
+.memory-center .mem .m {
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
+  padding: 13px 0;
+}
+.memory-content,
+.ref-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+}
+.memory-content h3,
+.memory-content p {
+  margin: 0;
+}
+.memory-content small,
+.ref-card span {
+  color: var(--fg3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.memory-content input:not([type="checkbox"]),
+.memory-content textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--fg);
+  font: inherit;
+}
+.memory-content textarea {
+  line-height: 1.65;
+  resize: vertical;
+}
+.ref-empty,
+.ref-card {
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  padding: 16px;
+}
+.ref-empty {
+  color: var(--fg3);
+  text-align: center;
+  padding: 34px 10px;
+  border-style: dashed;
+  line-height: 1.8;
+}
+.ref-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+.ref-card b {
+  color: var(--fg);
+}
+.ref-card span,
+.ref-card small:last-child {
+  grid-column: 1/-1;
+}
+.ref-accounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
+  max-height: 160px;
+  overflow: auto;
+  gap: 5px;
+}
+.ref-accounts label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 8px;
+  cursor: pointer;
+  min-width: 0;
+  border: 1px solid var(--line);
+}
+.ref-accounts label:has(:checked) {
+  border-color: var(--mint);
+}
+.ref-accounts input {
+  accent-color: var(--mint);
+}
+.ref-error {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 740px) {
+  .memory-center {
+    grid-template-columns: 1fr;
+  }
+  .memory-nav {
+    flex-direction: row;
+    border: 0;
+  }
+  .memory-nav > * {
+    flex: none;
+    white-space: nowrap;
+  }
+  .memory-center .mem .m {
+    grid-template-columns: 1fr;
+  }
+  .memory-nav > small {
+    display: none;
+  }
+}

@@ -274,7 +274,7 @@ pub fn import(store: &Store, path: &Path) -> Result<usize> {
             .and_then(|t| t["refs"].as_array())
             .cloned()
             .unwrap_or_default();
-        tx.execute("INSERT INTO thread(id,title,refs,created_at,project_id) VALUES(?1,?2,?3,?4,(SELECT id FROM chat_project WHERE id=?5)) ON CONFLICT(id) DO NOTHING",
+        tx.execute("INSERT INTO thread(id,title,refs,created_at,project_id,memory_account) VALUES(?1,?2,?3,?4,(SELECT id FROM chat_project WHERE id=?5),CASE WHEN json_array_length(?3)=1 THEN json_extract(?3,'$[0]') END) ON CONFLICT(id) DO NOTHING",
             params![tid,title,serde_json::to_string(&refs)?,thread.and_then(|t|t["createdAt"].as_i64()).unwrap_or(at),thread.and_then(|t|t["projectId"].as_str())])?;
         count += tx.execute("INSERT INTO message(id,thread_id,role,text,refs,at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO NOTHING",
             params![text(message,"id")?,tid,text(message,"role")?,text(message,"content")?,message_refs(message).to_string(),at])?;

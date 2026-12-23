@@ -52,15 +52,18 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
   const needle = q.trim().toLowerCase();
   const matches = (...parts: (string|undefined)[]) => parts.join(" ").toLowerCase().includes(needle);
   const filtered = accounts.filter(a=>matches(a.handle, a.personaName,platformName(a.platform),ctx.phones.find(p=>p.id===a.phoneId)?.name));
+  const standalone=web?.bindings.filter(b=>b.standalone)??[];
+  const independent=standalone.filter(b=>matches(b.handle,b.identity,platformName(b.platform)));
+  const count=accounts.length+standalone.length;
   const phoneMatches = ctx.phones.filter(p=>matches(p.name,p.model ?? "",p.city ?? "") || filtered.some(a=>a.phoneId===p.id));
   const installed = Object.values(devices).flatMap(d=>d.apps ?? []);
-  const all = [...new Set([...accounts.map(a=>a.platform), ...(selected.app?.startsWith("app:") ? [selected.app] : []), ...platforms.filter(p=>installed.some(x=>x.package===p.package)).map(p=>p.id)])];
+  const all = [...new Set([...standalone.map(b=>b.platform),...accounts.map(a=>a.platform), ...(selected.app?.startsWith("app:") ? [selected.app] : []), ...platforms.filter(p=>installed.some(x=>x.package===p.package)).map(p=>p.id)])];
   const nameOf=(id:string)=>id.startsWith("app:") ? installed.find(x=>x.package===packageOf(id))?.name || "其他应用" : platformName(id);
   const matchedApps = new Set(all.filter(id=>matches(nameOf(id),packageOf(id))));
   const matchedAccounts = new Set(filtered);
   const bindings = accounts.filter(a=>matchedAccounts.has(a) || matchedApps.has(a.platform));
   const counts = new Map<string, number>();
-  for (const a of bindings) counts.set(a.platform, (counts.get(a.platform) ?? 0) + 1);
+  for (const a of [...bindings,...independent]) counts.set(a.platform, (counts.get(a.platform) ?? 0) + 1);
   const choices = all.map((id,index)=>({id,index,count:counts.get(id) ?? 0}))
     .filter(({id,count})=>matchedApps.has(id) || count);
   // The shared selection always has a default app. Only an explicit target filters the graph.
@@ -84,29 +87,27 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
     }
     open(mode,mode==="acct" ? a?.id : a?.phoneId ?? device?.id);
   };
-  const addDevice = view==="phones" || !ctx.phones.length;
-  const scopeHint = view === "acct" ? (ctx.today?.accounts.length??0)+" 个账号" : view === "phones" ? "管理执行环境、连接状态和身份归属" : "点选 App 查看绑定关系和安装状态";
+  const addDevice = view==="phones" && nav.tab!=="browser";
+  const scopeHint = view === "acct" ? count+" 个账号" : view === "phones" ? nav.tab==="browser"?"独立账号与手机关联":"管理执行环境、连接状态和身份归属" : "点选 App 查看绑定关系和安装状态";
   return <section className="management">
     <div className="manager-head">
-      <div className="manager-context"><b>{views[view]}</b><small>{scopeHint}</small></div>
+      <div className="manager-context"><b>{view==="phones"&&nav.tab==="browser"?"浏览器账号":views[view]}</b><small>{scopeHint}</small></div>
       <div className="seg" aria-label="管理视图">{(Object.keys(views) as View[]).map(v=>
         <button key={v} className={view===v?"on":""} aria-pressed={view===v} onClick={()=>switchView(v)}>{views[v]}</button>)}</div>
       <input type="search" placeholder="搜索账号、应用或设备" aria-label="搜索管理对象" value={q} onChange={e=>setQ(e.target.value)}/>
       <span className="sp"/>
       {view==="apps" && <button className="btn sm" onClick={()=>setVersion(n=>n+1)}>刷新安装状态</button>}
-      {view==="phones" && nav.tab==="browser" && ctx.phones.length>0 ?
-        <button className="btn sm" onClick={()=>ctx.addAccount(selected.phone,nav.focus)}><Icon name="plus" size={14}/> 添加手机账号</button> :
-      <button className="btn sm" onClick={()=>addDevice ? ctx.addPhone() : ctx.addAccount(view==="apps" ? selected.phone : undefined)}><Icon name="plus" size={14}/> {addDevice ? "添加手机" : "添加账号"}</button>}
+      <button className="btn sm" onClick={()=>addDevice ? ctx.addPhone() : ctx.addAccount(view==="apps" ? selected.phone : undefined)}><Icon name="plus" size={14}/> {addDevice ? "添加手机" : "添加账号"}</button>
     </div>
     <div className="manager-body">
-    {view==="acct" && !accounts.length && <div className="page setup-gate">
+    {view==="acct" && !count && <div className="page setup-gate">
       <h1>接入第一个账号</h1>
       <p>可以先查看手机和 App，接入账号后再查看内容和任务。</p>
-      <button className="btn pri" onClick={()=>ctx.go({page:"first"})}>开始接入</button>
+      <button className="btn pri" onClick={()=>ctx.addAccount()}>添加第一个账号</button>
     </div>}
-    {view==="acct" && !!accounts.length && !filtered.length && <p className="page dim">没有匹配的账号</p>}
-    {view==="acct" && !!filtered.length && <Accounts web={web} key={currentAccount?.id} ctx={ctx} id={currentAccount?.id} list={filtered} tick={tick} tab={nav.tab} focus={nav.focus} connection={phoneState(currentAccount?.phoneId ?? "")}/>}
-    {view==="phones" && (phoneMatches.length || nav.tab==="browser" ? <Phones ctx={ctx} focus={nav.focus} accountId={nav.accountId} id={currentPhone?.id} tab={nav.tab} tick={tick} visible={phoneMatches.map(p=>p.id)} connection={phoneState}/> : <p className="page dim">{ctx.phones.length ? "没有匹配的手机" : "添加手机后，可在这里查看连接状态和任务。"}</p>)}
+    {view==="acct" && !!count && !filtered.length && !independent.length && <p className="page dim">没有匹配的账号</p>}
+    {view==="acct" && !!(filtered.length||independent.length) && <Accounts independent={independent} activeWeb={nav.id} web={web} key={currentAccount?.id} ctx={ctx} id={currentAccount?.id} list={filtered} tick={tick} tab={nav.tab} focus={nav.focus} connection={phoneState(currentAccount?.phoneId ?? "")}/>}
+    {view==="phones" && (phoneMatches.length || nav.tab==="browser" ? <Phones ctx={ctx} query={needle} focus={nav.focus} accountId={nav.accountId} id={currentPhone?.id} tab={nav.tab} tick={tick} visible={phoneMatches.map(p=>p.id)} connection={phoneState}/> : <p className="page dim">{ctx.phones.length ? "没有匹配的手机" : "添加手机后，可在这里查看连接状态和任务。"}</p>)}
     {view==="apps" && <div className="page app-view">
       {choices.length ? <AppBindings web={web} ctx={ctx} choices={choices} active={app} visible={members} nameOf={nameOf}
         phoneState={phoneState} select={id=>ctx.go({page:"apps",id})}/> :

@@ -23,6 +23,30 @@ pub struct MonitorPlan {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     RecoverHost,
+    SaveReference {
+        doc: crate::references::Reference,
+        original: Option<String>,
+    },
+    RemoveReference {
+        id: String,
+        revision: i64,
+    },
+    SaveIdea {
+        key: Option<String>,
+        at: i64,
+        links: Vec<String>,
+        note: String,
+    },
+    ChangeIdea {
+        id: i64,
+        action: String,
+        value: String,
+    },
+    CachePreview {
+        id: i64,
+        at: i64,
+        cover: Option<String>,
+    },
     CheckBudget {
         account: Option<String>,
     },
@@ -113,11 +137,35 @@ impl Command {
                     pending.into_iter().map(|task| task.id).collect::<Vec<_>>()
                 ))
             }
+            Self::SaveReference { doc, original } => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let bytes = original.map(|data| STANDARD.decode(data)).transpose()?;
+                Ok(json!(crate::references::save(store, doc, bytes)?))
+            }
+            Self::RemoveReference { id, revision } => {
+                crate::references::remove(store, &id, revision)?;
+                Ok(Value::Null)
+            }
+            Self::SaveIdea {
+                key,
+                at,
+                links,
+                note,
+            } => Ok(json!(store.save_idea(key.as_deref(), at, &links, &note)?)),
+            Self::ChangeIdea { id, action, value } => {
+                store.change_idea(id, &action, &value)?;
+                Ok(Value::Null)
+            }
+            Self::CachePreview { id, at, cover } => {
+                Ok(json!(store.cache_idea_preview(id, at, cover.as_deref())?))
+            }
             Self::CheckBudget { account } => {
                 billing::check(store, account.as_deref(), billing::BUDGET_TZ_MIN)?;
                 Ok(Value::Null)
             }
-            Self::Assistant { name, args } => crate::assistant::tool(store, skills, &name, &args),
+            Self::Assistant { name, args } => {
+                crate::assistant::chat_tool(store, skills, &name, &args)
+            }
             Self::ConfirmPlan { plan, browse_ready } => {
                 execution_plan::submit(store, skills, plan, || browse_ready)
             }

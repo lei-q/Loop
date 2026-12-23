@@ -16,6 +16,52 @@ fn fixture() -> (Store, Post) {
     )
 }
 #[test]
+fn independent_account_has_no_phone_or_phone_actions() -> Result<()> {
+    let s = Store::memory()?;
+    let id = add_browser_account(&s, "owner", "weibo", "456", "小蓝")?;
+    assert!(add_browser_account(&s, "owner", "weibo", "123", "小白").is_err());
+    let row = bindings(&s, "owner")?.remove(0);
+    assert!(row.standalone && row.valid && row.account_id == id);
+    assert!(bindings(&s, "other")?.is_empty());
+    assert!(crate::view::phones(&s)?.is_empty());
+    sample(
+        &s,
+        &id,
+        &id,
+        "主页",
+        &BTreeMap::from([("粉丝".into(), "111".into())]),
+    )?;
+    let mut post = Post {
+        account_ids: vec![id.clone()],
+        browser_binding: None,
+        title: "测试".into(),
+        body: "hello".into(),
+        files: vec![],
+    };
+    assert!(inspect(&s, &post).is_err());
+    post.browser_binding = Some(id.clone());
+    let copy = queue::CopyRequest {
+        post: serde_json::from_value(serde_json::to_value(&post)?)?,
+        planned_at: now_ms() + 60_000,
+        publish_zone: "Asia/Shanghai".into(),
+        fingerprint: "test".into(),
+    };
+    queue::schedule(&s, &[copy], None)?;
+    s.conn()
+        .execute("UPDATE broadcast_queue SET planned_at=0", [])?;
+    let due = queue::next(&s)?.unwrap();
+    let jobs = queue::dispatch(&s, &due, &inspect(&s, &post)?)?;
+    assert_eq!(jobs[0].phone, "");
+    let task = &jobs[0].task_id;
+    assert!(unbind(&s, "owner", &id).is_err());
+    claim(&s, "owner", task)?;
+    resolve(&s, "owner", task, true)?;
+    assert_eq!(results(&s, "owner")?[0].handle, "小蓝");
+    unbind(&s, "owner", &id)?;
+    assert!(inspect(&s, &post).is_err());
+    Ok(())
+}
+#[test]
 fn monitoring_is_opt_in_and_alerts_are_deduplicated() -> Result<()> {
     let (s, p) = fixture();
     let id = p.browser_binding.unwrap();

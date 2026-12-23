@@ -35,7 +35,7 @@ export function SpaceStore({ ctx, installed, catalog, onChange, onClose }: {
           );
         })}
       </div>
-      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>移除会保留账号、草稿和记录。移除社媒运营会暂停持续复盘和计划内待采集任务。已单独授权的日程和已提交的发布请在「今天」管理。</div>
+      <div className="dim" style={{ fontSize: 12, lineHeight: 1.6 }}>移除会保留账号、草稿和记录。移除创意仅隐藏橱窗，要停止收录请在「设置 → 飞书收录」断开连接。移除社媒运营会暂停持续复盘和计划内待采集任务。已单独授权的日程和已提交的发布请在「今天」管理。</div>
     </Sheet>
   );
 }

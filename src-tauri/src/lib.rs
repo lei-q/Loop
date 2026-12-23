@@ -7,6 +7,7 @@ mod business;
 mod codex_setup;
 mod commands;
 mod computer_task_cmds;
+mod creative;
 mod cycle_cmds;
 mod core_worker;
 mod diagnose;
@@ -37,6 +38,7 @@ mod tray;
 mod updates;
 mod wake_run;
 
+use anyhow::Context;
 use commands::AppState;
 use loop_core::Store;
 use loop_device::{adb, scrcpy::SessionManager, ws};
@@ -118,8 +120,14 @@ pub fn run() {
                 log::warn!("SMA 环境检查：{e}");
             }
             let engine = tauri::async_runtime::block_on(engine::Engine::start(
-                store.clone(), mgr.clone(), paths, db,
+                store.clone(), mgr.clone(), paths, db.clone(),
             ))?;
+            app.manage(creative::Inbox::start(
+                db.with_added_extension("feishu.json"),
+                engine.core.clone().context("核心进程未启动")?,
+                store.clone(),
+                engine.bus.clone(),
+            ));
             idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
@@ -264,6 +272,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             dispatch::loop_rpc,
+            creative::creative_items,
+            creative::creative_feishu,
             loop_cmds::loop_chat_inflight,
             loop_cmds::loop_takeover_steal,
             loop_cmds::loop_takeover_holders,
@@ -380,6 +390,11 @@ pub fn run() {
             settings_cmds::loop_reset_locate,
             settings_cmds::loop_idle_learning,
             settings_cmds::loop_set_idle_learning,
+            memory_cmds::loop_references,
+            memory_cmds::loop_reference_save,
+            memory_cmds::loop_reference_original,
+            memory_cmds::loop_reference_remove,
+            memory_cmds::loop_reference_extract,
             memory_cmds::loop_memories,
             memory_cmds::loop_memory_add,
             memory_cmds::loop_memory_update,
