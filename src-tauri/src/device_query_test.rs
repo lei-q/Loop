@@ -116,7 +116,46 @@ async fn device_query_chat_acceptance() -> anyhow::Result<()> {
         assert!(observed.info.battery.is_some() && observed.info.storage_free.is_some());
     }
     assert!(loop_core::task_intent::queued(&reopened)?.is_empty());
-    eprintln!("Verified {count} live phones, persisted chat and refreshed assets");
+    for (request, extension) in [
+        ("把刚才的结果整理成一份 Word 报告", "docx"),
+        ("导出为 Markdown 文件", "md"),
+    ] {
+        let response = chat_impl(
+            &state,
+            tid.to_owned(),
+            None,
+            request.to_owned(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            response["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(reply)),
+            "报告没有使用上次保存的测量值"
+        );
+        let desktop = loop_core::chat::desktop_messages(&reopened, tid)?;
+        let last = desktop.last().unwrap();
+        let path = std::path::Path::new(last.meta["localFiles"][0].as_str().unwrap());
+        assert_eq!(path.extension().unwrap(), extension);
+        assert!(path.starts_with(home.join("workspace/reports")));
+        let data = std::fs::read(path)?;
+        if extension == "docx" {
+            assert!(data.starts_with(b"PK"));
+        } else {
+            anyhow::ensure!(String::from_utf8(data)?.contains(reply));
+        }
+        let remote = loop_core::chat::messages(&reopened, tid)?;
+        assert!(remote.last().unwrap().meta.is_null());
+    }
+    eprintln!(
+        "Verified {count} live phones, persisted chat, refreshed assets and both report formats"
+    );
     drop(reopened);
     drop(state);
     drop(engine);

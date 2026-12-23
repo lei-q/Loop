@@ -1733,11 +1733,16 @@ pub(crate) async fn run_turn(
     let mut tool_log = Value::Null;
     let mut failed = false;
     let route = req["sma"].clone();
-    let local = loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, || engine.skill_files())
+    let root = engine.paths.settings.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let local = loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, root, || engine.skill_files())
         .await
         .map_err(e)?;
+    let mut observation = None;
+    let mut report = None;
     let chat = if let Some(answer) = local {
-        Ok(answer)
+        observation = answer.observation;
+        report = answer.file;
+        Ok(answer.body)
     } else if route["ready"] == false {
         Ok(
             json!({"text":format!("这件事由「{}」执行。Loop 会自动准备 SMA 环境，请稍后重试。",route["title"].as_str().unwrap_or("SMA")),
@@ -1880,14 +1885,17 @@ pub(crate) async fn run_turn(
             cost: trace.2,
         });
     }
-    let mid = loop_core::chat::add_message(
-        s,
-        tid,
-        "loop",
-        &reply,
-        &loop_core::chat::loop_refs(&action, &changes, &steps, &thought),
-    )
-    .map_err(e)?;
+    let mut refs = loop_core::chat::loop_refs(&action, &changes, &steps, &thought);
+    if let Some(observation) = observation {
+        refs["deviceObservation"] = json!(observation);
+    }
+    if let Some(path) = &report {
+        refs["reportFile"] = json!(path);
+    }
+    let mid = loop_core::chat::add_message(s, tid, "loop", &reply, &refs).map_err(|error| {
+        if let Some(path) = &report { let _ = std::fs::remove_file(path); }
+        e(error)
+    })?;
     let _ = loop_core::chat::set_tools(s, &mid, &tool_log);
     let _ = loop_core::chat::set_widget(s, &mid, widget.as_deref());
     if !trace.0.is_null()

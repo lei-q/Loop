@@ -44,3 +44,10 @@ test("display friendly material names without changing local attachment paths",(
   expect(materialName("img1797731762684-选题封面.jpg")).toBe("选题封面.jpg");
   expect(materialName("img123-甘露.jpg")).toBe("img123-甘露.jpg");
 });
+
+test("desktop-generated reports are available after reopening without a local cache",()=>{
+  const messages=[{id:"receipt",role:"loop",text:"# 手机状态报告",at:5,meta:{localFiles:["/workspace/reports/手机状态报告.docx"]}}] as MessageView[];
+  const files=workspace(messages,[]);
+  expect(files.find(item=>item.path)?.name).toBe("手机状态报告.docx");
+  expect(files.every(item=>item.message==="receipt")).toBe(true);
+});

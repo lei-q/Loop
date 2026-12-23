@@ -16,6 +16,110 @@ static QUERY: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
+static REPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"(?i)^(?P<query>.*?)(?:，|,|然后|并且|并|再|顺便)*(?:请)?(?:帮我)?(?:把|将)?(?:刚才的|刚刚的|上次的|这些|这个)?(?:查询结果|检查结果|结果|数据|手机状态)?(?:在电脑上)?(?:整理成|生成|导出为|导出|保存为|写成)(?:一份|一个)?(?:手机状态)?(?P<format>word|docx|markdown|md)?(?:文档|报告|文件)(?:到电脑上)?[。！!？?]?$"
+).unwrap()
+});
+
+/// Only locally produced observations may be reused in a follow-up. A model
+/// reply, pasted context or another thread can never become a device reading.
+fn previous_observation(store: &Store, thread: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(store
+        .conn()
+        .query_row(
+            "SELECT json_extract(refs,'$.deviceObservation') FROM message
+         WHERE thread_id=?1 AND role='loop' ORDER BY at DESC,rowid DESC LIMIT 1",
+            [thread],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+pub struct Reply {
+    pub body: Value,
+    pub observation: Option<String>,
+    pub file: Option<std::path::PathBuf>,
+}
+
+fn write_report(root: &std::path::Path, markdown: &str, word: bool) -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    let data = if word {
+        crate::docx::markdown_to_docx(markdown)?
+    } else {
+        markdown.as_bytes().to_vec()
+    };
+    let dir = root.join("workspace").join("reports");
+    std::fs::create_dir_all(&dir)?;
+    let ext = if word { "docx" } else { "md" };
+    let name = format!("手机状态报告-{}.{ext}", crate::runlog::new_id("report"));
+    let path = dir.join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    let result = (|| -> Result<()> {
+        file.write_all(&data)?;
+        file.sync_all()?;
+        drop(file);
+        let saved = std::fs::read(&path)?;
+        ensure!(saved == data, "报告回读不一致");
+        if word {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved))?;
+            ensure!(
+                archive.by_name("word/document.xml")?.size() > 0,
+                "文档正文为空"
+            );
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+async fn deliver(
+    observation: String,
+    report: Option<bool>,
+    root: &std::path::Path,
+    fresh: bool,
+) -> Result<Reply> {
+    let mut steps = if fresh {
+        vec!["核对已登记手机", "读取并核验设备当前状态"]
+    } else {
+        vec!["读取本话题上次采集结果"]
+    };
+    let mut text = observation.clone();
+    let mut file = None;
+    if let Some(word) = report {
+        let markdown = format!("# 手机状态报告\n\n{observation}");
+        let root = root.to_owned();
+        let content = markdown.clone();
+        match tokio::task::spawn_blocking(move || write_report(&root, &content, word)).await? {
+            Ok(path) => {
+                let format = if word { "Word" } else { "Markdown" };
+                text = format!("{markdown}\n\n{format} 文件已保存到电脑，可在话题工作区打开。");
+                steps.push("在电脑上生成并回读报告");
+                file = Some(path);
+            }
+            Err(_) => text = format!("{markdown}\n\n报告保存失败，可从话题工作区手动导出。"),
+        }
+    }
+    Ok(Reply {
+        body: json!({"text":text,"steps":steps}),
+        observation: Some(observation),
+        file,
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Fields {
     battery: bool,
@@ -177,8 +281,9 @@ pub async fn answer(
     mirrors: Arc<SessionManager>,
     thread: &str,
     req: &Value,
+    root: &std::path::Path,
     load_skills: impl FnOnce() -> Vec<crate::skill::Skill>,
-) -> Result<Option<Value>> {
+) -> Result<Option<Reply>> {
     if !req["wake"].is_null()
         || !req["sma"].is_null()
         || ["hooks", "attachments", "aiSkills", "mentions"]
@@ -194,16 +299,38 @@ pub async fn answer(
         return Ok(None);
     }
     let text = last["text"].as_str().unwrap_or_default();
-    if !QUERY.is_match(&text.split_whitespace().collect::<String>()) {
+    if text.contains("【关联资料") {
         return Ok(None);
     }
-    let Some((fields, phones)) = plan(text, &view::phones(store)?) else {
+    let compact = text.split_whitespace().collect::<String>();
+    let output = REPORT.captures(&compact);
+    let report = output.as_ref().map(|captures| {
+        !captures
+            .name("format")
+            .is_some_and(|v| matches!(v.as_str().to_ascii_lowercase().as_str(), "md" | "markdown"))
+    });
+    let query = output
+        .as_ref()
+        .map(|c| c.name("query").unwrap().as_str())
+        .unwrap_or(&compact);
+    if query.is_empty() && report.is_some() {
+        let Some(previous) = previous_observation(store, thread)? else {
+            return Ok(None);
+        };
+        return Ok(Some(deliver(previous, report, root, false).await?));
+    }
+    if !QUERY.is_match(query) {
+        return Ok(None);
+    }
+    let Some((fields, phones)) = plan(query, &view::phones(store)?) else {
         return Ok(None);
     };
     if phones.is_empty() {
-        return Ok(Some(
-            json!({"text":"还没有登记手机，请先在手机页面添加设备。"}),
-        ));
+        return Ok(Some(Reply {
+            body: json!({"text":"还没有登记手机，请先在手机页面添加设备。"}),
+            observation: None,
+            file: None,
+        }));
     }
     let skills = Arc::new(load_skills());
     let mut pending = tokio::task::JoinSet::new();
@@ -237,9 +364,8 @@ pub async fn answer(
         results[index] = format!("{} · {detail}", phone.name);
     }
     let title = format!("已核实 {verified}/{} 台手机", results.len());
-    Ok(Some(
-        json!({"text":format!("{title}\n\n{}",results.join("\n\n")),"steps":["核对已登记手机","读取设备当前状态",title]}),
-    ))
+    let observation = format!("{title}\n\n{}", results.join("\n\n"));
+    Ok(Some(deliver(observation, report, root, true).await?))
 }
 
 #[cfg(test)]
@@ -297,6 +423,41 @@ mod tests {
             Some(37)
         );
         assert!(task_intent::queued(&db)?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn report_uses_the_previous_local_observation_from_this_thread_only() -> Result<()> {
+        let db = Store::memory()?;
+        let a = crate::chat::new_thread(&db, "设备", &[])?;
+        let b = crate::chat::new_thread(&db, "其他", &[])?;
+        let reading = "蓝莓手机 · 电量 37%";
+        crate::chat::add_message(
+            &db,
+            &a,
+            "loop",
+            reading,
+            &json!({"steps":[],"deviceObservation":reading}),
+        )?;
+        assert_eq!(previous_observation(&db, &a)?.as_deref(), Some(reading));
+        assert!(previous_observation(&db, &b)?.is_none());
+        crate::chat::add_message(&db, &a, "loop", "其他话题", &Value::Null)?;
+        assert!(previous_observation(&db, &a)?.is_none());
+        let parsed = REPORT
+            .captures("查看所有手机电量，然后生成一份Word报告")
+            .unwrap();
+        assert_eq!(&parsed["query"], "查看所有手机电量");
+        assert_eq!(
+            &REPORT.captures("把刚才的结果整理成一份Word报告").unwrap()["query"],
+            ""
+        );
+        let root = std::env::temp_dir().join(crate::runlog::new_id("report-test"));
+        let doc = write_report(&root, reading, true)?;
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&doc)?)?;
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("word/document.xml")?, &mut xml)?;
+        assert!(xml.contains(reading));
+        drop(archive);
+        std::fs::remove_dir_all(root)?;
         Ok(())
     }
 }

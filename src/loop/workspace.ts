@@ -28,7 +28,7 @@ export function workspace(messages:MessageView[], works:Work[], saved:Record<str
         files.set(id,{...base,id,name:leaf(p),path:paths?.length?p:undefined,origin:"你"});
       });
     } else {
-      const exports=saved[m.id]||[];
+      const exports=[...(m.meta?.localFiles ?? []), ...(saved[m.id] ?? [])];
       const text=readableReply(m.text);
       if(isDocument(text)||Object.prototype.hasOwnProperty.call(saved,m.id)){
         const id="doc:"+m.id;

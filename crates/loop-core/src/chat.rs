@@ -185,8 +185,11 @@ fn read_messages(store: &Store, thread_id: &str, desktop: bool) -> Result<Vec<Me
                 Value::Null,
             )
         } else {
+            let meta = if desktop && refs["deviceObservation"].is_string() && refs["reportFile"].is_string() {
+                json!({"localFiles":[refs["reportFile"]]})
+            } else { Value::Null };
             let (a, c, st, th) = split_loop_refs(refs);
-            (a, Value::Null, c, st, th)
+            (a, meta, c, st, th)
         };
         Ok(MessageView {
             id: r.get(0)?,
