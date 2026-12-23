@@ -72,7 +72,7 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   ```
   模型配置用环境变量：`LOOP_MODEL_<用途>=provider:model`、`LOOP_KEY_<PROVIDER>`、`LOOP_PROVIDER_<PROVIDER>=<OpenAI 兼容地址>`；Anthropic 用 `ANTHROPIC_API_KEY`。`LOOP_MODEL_LOCATE=stub:text` 是离线的文字匹配替身，只用于联调。
 - `src-tauri/`：桌面端薄壳（命令转发、窗口）
-- `src/lib/stream.ts`：Annex-B → AVCC 转换 + WebCodecs 解码，落后时跳到下一个关键帧
+- `src/lib/stream.ts`：通过 WebCodecs 解码 Annex-B 视频，优先使用硬件加速。同一手机的多个视图共享解码器，只有缩略图可见时由 Rust 服务筛选关键帧。
 - 设备列表里的 👁 打开 Observe 调试页：截图、模型看到的 UI 树文本、各环节耗时，点截图或节点即在手机上点按
 
 产品与技术文档见 `doc/`（`TECH_DESIGN.md`、`IMPL_PLAN.md`、`MVP.md`）。W0 实测记录见 `doc/W0_REPORT.md` … `doc/W8_REPORT.md`。

@@ -13,15 +13,14 @@ export interface StreamMeta {
 
 export interface StreamCallbacks {
   onMeta?: (m: StreamMeta) => void;
-  onSize?: (w: number, h: number) => void;
   onError?: (msg: string) => void;
   onEnded?: () => void;
-  /** Called after each frame is drawn onto the canvas. */
-  onPaint?: () => void;
+  /** The receiver owns the frame until it is replaced or detached. */
+  onFrame: (frame: VideoFrame) => void;
 }
 
 /**
- * Receives the device's H.264 stream over WebSocket and paints it onto a canvas with WebCodecs.
+ * Receives the device's H.264 stream over WebSocket and decodes it with WebCodecs.
  * Drops to the next keyframe whenever the decoder or the socket falls behind, so a busy grid
  * of 30 phones degrades to lower fps instead of growing latency.
  */
@@ -33,42 +32,69 @@ export class DeviceStream {
   private config: Uint8Array | null = null;
   private waitKey = true;
   private closed = false;
-  private w = 0;
-  private h = 0;
-  private ctx: CanvasRenderingContext2D;
+  private generation = 0;
+  private retries = 0;
+  private retry?: ReturnType<typeof setTimeout>;
+  private hardware = true;
 
-  constructor(private serial: string, private canvas: HTMLCanvasElement, private cb: StreamCallbacks) {
-    this.ctx = canvas.getContext("2d", { alpha: false })!;
-    this.open();
+  constructor(private serial: string, private preview: boolean, private cb: StreamCallbacks) {
+    void this.open();
   }
 
   private async open() {
-    let url: string;
+    const generation = ++this.generation;
     try {
-      url = await wsUrl(`/video/${encodeURIComponent(this.serial)}`);
+      const url = await wsUrl('/video/' + encodeURIComponent(this.serial));
+      if (this.closed || generation !== this.generation) return;
+      const initial = this.preview;
+      const ws = new WebSocket(url + (initial ? '&preview=1' : ''));
+      this.ws = ws;
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        if (ws !== this.ws) return;
+        if (initial !== this.preview) ws.send(this.preview ? 'preview' : 'live');
+      };
+      ws.onmessage = (e) => {
+        if (ws !== this.ws) return;
+        if (typeof e.data === 'string') return this.onText(e.data);
+        this.onPacket(new Uint8Array(e.data));
+      };
+      ws.onclose = () => {
+        if (ws !== this.ws) return;
+        this.disconnect();
+        this.cb.onEnded?.();
+        this.scheduleRetry();
+      };
     } catch {
-      setTimeout(() => !this.closed && this.open(), 2000);
-      return;
+      if (generation === this.generation) this.scheduleRetry();
     }
+  }
+
+  private scheduleRetry() {
     if (this.closed) return;
-    const ws = new WebSocket(url);
-    ws.binaryType = "arraybuffer";
-    ws.onmessage = (e) => {
-      if (typeof e.data === "string") return this.onText(e.data);
-      this.onPacket(new Uint8Array(e.data));
-    };
-    ws.onclose = () => {
-      if (this.closed) return;
-      this.live = false;
-      this.cb.onEnded?.();
-      // MVP: a dropped stream recovers within 10 s. Reconnect with a short backoff.
-      const wait = Math.min(8000, 1000 * 2 ** this.retries++);
-      setTimeout(() => !this.closed && this.open(), wait);
-    };
-    ws.onopen = () => {
-      this.retries = 0;
-    };
-    this.ws = ws;
+    const wait = Math.min(8000, 1000 * 2 ** this.retries++);
+    this.retry = setTimeout(() => void this.open(), wait);
+  }
+
+  setPreview(preview: boolean) {
+    if (this.preview === preview) return;
+    this.preview = preview;
+    if (!preview) this.waitKey = true;
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(preview ? 'preview' : 'live');
+  }
+
+  private disconnect() {
+    this.generation++;
+    clearTimeout(this.retry);
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    if (this.decoder && this.decoder.state !== 'closed') this.decoder.close();
+    this.decoder = null;
+    this.config = null;
+    this.codec = null;
+    this.waitKey = true;
+    this.lastAsk = 0;
   }
 
   /** Ask the phone for a fresh keyframe (after a decoder error or a lag). */
@@ -82,14 +108,11 @@ export class DeviceStream {
 
   /** Drop the connection and start over now (the 重连 button). */
   reconnect() {
+    if (this.closed) return;
+    this.disconnect();
     this.retries = 0;
-    if (this.ws && this.ws.readyState <= WebSocket.OPEN) this.ws.close();
-    else this.open();
+    void this.open();
   }
-
-  private retries = 0;
-  /** False after a disconnect until the first frame of the new connection. */
-  private live = false;
 
   private onText(s: string) {
     const m = JSON.parse(s);
@@ -103,6 +126,7 @@ export class DeviceStream {
   }
 
   private onPacket(p: Uint8Array) {
+    if (p.length <= 9) return;
     const flags = p[0];
     const pts = Number(new DataView(p.buffer, p.byteOffset + 1, 8).getBigUint64(0));
     const data = p.subarray(9);
@@ -113,10 +137,13 @@ export class DeviceStream {
     const dec = this.decoder;
     if (!dec || dec.state !== "configured") return;
     if (dec.decodeQueueSize > 20) {
+      if (!this.waitKey) this.askKey();
       this.waitKey = true;
-      this.askKey();
+      if (!key) return;
+      // Discard the backlog, then decode this keyframe with a fresh reference chain.
+      this.createDecoder();
     }
-    if (this.waitKey && !key) return;
+    if ((this.waitKey || this.preview) && !key) return;
     this.waitKey = false;
     // The decoder runs in Annex-B mode and needs SPS/PPS in the stream. Many encoders repeat
     // them before every keyframe; others (MediaTek's c2.mtk.avc.encoder on OPPO / vivo / Xiaomi,
@@ -124,7 +151,7 @@ export class DeviceStream {
     // config in front of a keyframe that lacks it, or those phones never show a picture.
     const chunk = key && this.config && !hasParamSets(data) ? concat(this.config, data) : data;
     try {
-      dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: pts, data: chunk }));
+      this.decoder?.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: pts, data: chunk }));
     } catch (e) {
       console.warn("decode", this.serial, e);
       this.waitKey = true;
@@ -147,38 +174,39 @@ export class DeviceStream {
   private createDecoder() {
     if (!this.codec) return;
     if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
-    this.decoder = new VideoDecoder({
-      output: (frame) => this.paint(frame),
-      error: (e) => {
-        // On a still screen no keyframe comes by itself; ask the encoder for one. The decoder
-        // is rebuilt when it arrives (see onPacket).
-        console.warn("decoder error", this.serial, e);
+    if (typeof VideoDecoder === "undefined") {
+      this.cb.onError?.("当前系统缺少 H.264 视频解码支持");
+      return;
+    }
+    const decoder = new VideoDecoder({
+      output: frame => {
+        if (this.decoder !== decoder) return frame.close();
+        this.retries = 0;
+        this.cb.onFrame(frame);
+      },
+      error: () => {
+        if (this.decoder !== decoder) return;
+        this.hardware = false;
         this.waitKey = true;
         this.askKey();
       },
     });
-    this.decoder.configure({ codec: this.codec, optimizeForLatency: true });
+    this.decoder = decoder;
     this.waitKey = true;
-  }
-
-  private paint(frame: VideoFrame) {
-    const w = frame.displayWidth;
-    const h = frame.displayHeight;
-    if (w !== this.w || h !== this.h || !this.live) {
-      this.w = this.canvas.width = w;
-      this.h = this.canvas.height = h;
-      this.live = true;
-      this.cb.onSize?.(w, h);
+    try {
+      decoder.configure({ codec: this.codec, optimizeForLatency: true,
+        hardwareAcceleration: this.hardware ? "prefer-hardware" : "no-preference" });
+    } catch {
+      if (this.hardware) {
+        this.hardware = false;
+        this.createDecoder();
+      } else this.cb.onError?.("系统无法解码这台手机的视频");
     }
-    this.ctx.drawImage(frame, 0, 0);
-    frame.close();
-    this.cb.onPaint?.();
   }
 
   close() {
     this.closed = true;
-    this.ws?.close();
-    if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+    this.disconnect();
   }
 }
 

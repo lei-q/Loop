@@ -75,7 +75,7 @@ pub struct SessionInfo {
     pub height: u32,
 }
 
-pub type Packet = Arc<Vec<u8>>;
+pub type Packet = tokio_tungstenite::tungstenite::Bytes;
 
 #[derive(Default)]
 struct Gop {
@@ -607,7 +607,7 @@ async fn video_reader(mut sock: TcpStream, session: Arc<Session>) {
                     session.set_size(w as u16, h as u16);
                 }
             }
-            let pkt: Packet = Arc::new(buf);
+            let pkt = Packet::from(buf);
 
             let mut gop = session.gop.lock().unwrap();
             if is_config {

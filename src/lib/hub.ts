@@ -1,92 +1,137 @@
-import { DeviceStream } from "./stream";
+import { DeviceStream, type StreamMeta } from "./stream";
 
-/**
- * One video connection and one decoder per phone, shared by every place that shows it (dock,
- * 今天, 账号, 画中画, 手机). Each frame is decoded once into an offscreen canvas and copied to the
- * visible ones; a canvas that attaches later gets the last frame at once.
- *
- * - Thumbnails (`every`) copy the latest frame at most once per interval (the dock: every 3 s).
- * - The server sends a fresh keyframe when a viewer attaches or a decoder breaks, and ends a
- *   stalled stream; this side reconnects on its own and offers `reconnect()` for the 重连 button.
- */
-export type FeedState = "connecting" | "live" | "off";
-type Sink = { canvas: HTMLCanvasElement; onState: (s: FeedState, msg?: string) => void; every: number; last: number };
+export type FeedState = "connecting" | "live" | "off" | "ended";
+type Sink = {
+  canvas: HTMLCanvasElement;
+  onState: (state: FeedState, message?: string) => void;
+  onMeta?: (meta: StreamMeta) => void;
+  every: number;
+  visible: boolean;
+  last: number;
+  painted?: VideoFrame;
+};
 
+// The wall, dock and full-size screens share one decoder. Draw from the same
+// native frame instead of copying through a full-size intermediate canvas.
 class Feed {
-  private src = document.createElement("canvas");
-  private stream: DeviceStream;
   private sinks = new Set<Sink>();
+  private stream?: DeviceStream;
+  private latest?: VideoFrame;
   private state: FeedState = "connecting";
-  private msg?: string;
-  private linger: ReturnType<typeof setTimeout> | null = null;
-  private timer: ReturnType<typeof setInterval>;
+  private message?: string;
+  private meta?: StreamMeta;
+  private animation?: number;
+  private timer?: ReturnType<typeof setTimeout>;
 
-  constructor(serial: string, private onIdle: () => void) {
-    this.stream = new DeviceStream(serial, this.src, {
-      onPaint: () => this.paint(false),
-      onError: (m) => this.set("off", m),
-      onEnded: () => this.set("connecting"),
+  constructor(private serial: string) {
+    document.addEventListener("visibilitychange", this.sync);
+  }
+
+  private set(state: FeedState, message?: string) {
+    if (state === this.state && message === this.message) return;
+    this.state = state;
+    this.message = message;
+    for (const sink of this.sinks) sink.onState(state, message);
+  }
+
+  private sync = () => {
+    const visible = [...this.sinks].filter(s => s.visible && !document.hidden);
+    if (!visible.length) {
+      this.stream?.close();
+      this.stream = undefined;
+      this.latest?.close();
+      this.latest = undefined;
+      this.meta = undefined;
+      clearTimeout(this.timer);
+      if (this.animation !== undefined) cancelAnimationFrame(this.animation);
+      this.animation = undefined;
+      this.set("connecting");
+      return;
+    }
+    const preview = visible.every(s => s.every >= 3000);
+    if (this.stream) this.stream.setPreview(preview);
+    else this.stream = new DeviceStream(this.serial, preview, {
+      onMeta: meta => {
+        this.meta = meta;
+        for (const sink of this.sinks) sink.onMeta?.(meta);
+      },
+      onFrame: frame => {
+        this.latest?.close();
+        this.latest = frame;
+        this.schedule();
+      },
+      onError: message => this.set("off", message),
+      onEnded: () => {
+        this.latest?.close();
+        this.latest = undefined;
+        if (this.state !== "off") this.set("ended");
+      },
     });
-    // Thumbnails refresh on their own clock even when no new frame comes (still screen).
-    this.timer = setInterval(() => this.paint(true), 1000);
-  }
+    if (this.latest) this.schedule();
+  };
 
-  private set(s: FeedState, msg?: string) {
-    if (s === this.state && msg === this.msg) return;
-    this.state = s;
-    this.msg = msg;
-    this.sinks.forEach((k) => k.onState(s, msg));
-  }
+  private schedule = () => {
+    if (this.animation === undefined) this.animation = requestAnimationFrame(this.paint);
+  };
 
-  private paint(tick: boolean) {
-    const { width: w, height: h } = this.src;
-    if (!w || !h) return;
-    if (!tick) this.set("live");
-    const now = Date.now();
-    for (const s of this.sinks) {
-      if (s.every > 0 ? now - s.last >= s.every : !tick) this.copy(s, w, h, now);
+  private paint = (now: number) => {
+    this.animation = undefined;
+    const frame = this.latest;
+    if (!frame) return;
+    const { displayWidth: w, displayHeight: h } = frame;
+    let wait = Infinity;
+    clearTimeout(this.timer);
+    for (const sink of this.sinks) {
+      if (!sink.visible || sink.painted === frame) continue;
+      const delay = sink.last + sink.every - now;
+      if (delay > 0) {
+        wait = Math.min(wait, delay);
+        continue;
+      }
+      const canvas = sink.canvas;
+      const scale = sink.every ? Math.min(1, 240 / h) : 1;
+      const width = Math.round(w * scale), height = Math.round(h * scale);
+      if (canvas.width !== width || canvas.height !== height || !sink.painted) {
+        canvas.width = width;
+        canvas.height = height;
+        applyShape(canvas.parentElement, w, h);
+      }
+      canvas.getContext("2d", { alpha: false })?.drawImage(frame, 0, 0, width, height);
+      sink.painted = frame;
+      sink.last = now;
     }
-  }
+    if (Number.isFinite(wait)) this.timer = setTimeout(this.schedule, wait);
+    this.set("live");
+  };
 
-  private copy(s: Sink, w: number, h: number, now: number) {
-    const c = s.canvas;
-    // Thumbnails are drawn small: keep their backing store small too.
-    const scale = s.every > 0 ? Math.min(1, 240 / h) : 1;
-    const cw = Math.round(w * scale), ch = Math.round(h * scale);
-    if (c.width !== cw || c.height !== ch) {
-      c.width = cw;
-      c.height = ch;
-      // The frame around the picture takes the phone's own shape (see `.phone .scr`): a fixed
-      // shape left black bars of different widths on the sides and at the top and bottom.
-      applyShape(c.parentElement, w, h);
-    }
-    c.getContext("2d", { alpha: false })?.drawImage(this.src, 0, 0, cw, ch);
-    s.last = now;
-  }
-
-  attach(s: Sink) {
-    if (this.linger) clearTimeout(this.linger);
-    this.linger = null;
-    this.sinks.add(s);
-    s.onState(this.state, this.msg);
-    if (this.src.width) this.copy(s, this.src.width, this.src.height, Date.now());
-  }
-
-  detach(s: Sink) {
-    this.sinks.delete(s);
-    // Keep the connection a little while: switching pages detaches and re-attaches at once.
-    if (this.sinks.size === 0) this.linger = setTimeout(() => this.close(), 15000);
+  attach(sink: Sink) {
+    this.sinks.add(sink);
+    sink.onState(this.state, this.message);
+    if (this.meta) sink.onMeta?.(this.meta);
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
+      if (!this.sinks.has(sink)) return;
+      sink.visible = entries[entries.length - 1].isIntersecting;
+      this.sync();
+    });
+    observer?.observe(sink.canvas);
+    sink.visible = !observer;
+    this.sync();
+    return () => {
+      observer?.disconnect();
+      this.sinks.delete(sink);
+      this.sync();
+      if (!this.sinks.size) {
+        document.removeEventListener("visibilitychange", this.sync);
+        feeds.delete(this.serial);
+      }
+    };
   }
 
   reconnect() {
+    this.latest?.close();
+    this.latest = undefined;
     this.set("connecting");
-    this.stream.reconnect();
-  }
-
-  close() {
-    clearInterval(this.timer);
-    this.stream.close();
-    this.onIdle();
+    this.stream?.reconnect();
   }
 }
 
@@ -102,22 +147,15 @@ export function applyShape(frame: HTMLElement | null, w: number, h: number) {
 
 const feeds = new Map<string, Feed>();
 
-/**
- * Show `serial` on `canvas` until the returned function is called. `every` > 0 makes it a
- * thumbnail refreshed at most once per `every` ms.
- */
-export function watch(serial: string, canvas: HTMLCanvasElement, onState: (s: FeedState, msg?: string) => void, every = 0): () => void {
-  let f = feeds.get(serial);
-  if (!f) {
-    f = new Feed(serial, () => feeds.delete(serial));
-    feeds.set(serial, f);
+export function watch(serial: string, canvas: HTMLCanvasElement, onState: Sink["onState"], every = 0, onMeta?: Sink["onMeta"]) {
+  let feed = feeds.get(serial);
+  if (!feed) {
+    feed = new Feed(serial);
+    feeds.set(serial, feed);
   }
-  const sink: Sink = { canvas, onState, every, last: 0 };
-  f.attach(sink);
-  return () => f!.detach(sink);
+  return feed.attach({canvas, onState, onMeta, every, visible: false, last: -Infinity});
 }
 
-/** Drop and re-open the phone's stream now. */
 export function reconnect(serial: string) {
   feeds.get(serial)?.reconnect();
 }

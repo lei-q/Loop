@@ -83,7 +83,7 @@ export const api = {
 
 let cfg: Promise<{ port: number; token: string }> | null = null;
 export function wsUrl(path: string): Promise<string> {
-  cfg ??= api.serverConfig();
+  cfg ??= api.serverConfig().catch(error => { cfg = null; throw error; });
   return cfg.then(({ port, token }) => `ws://127.0.0.1:${port}${path}?token=${token}`);
 }
 

@@ -27,7 +27,7 @@ function AdbScreen({ serial, interactive = false, thumb = 0, onHelp }: { serial:
     setState("connecting");
     // Shared per phone (see lib/hub): the last frame shows at once, even on a still screen.
     // `thumb` > 0: a thumbnail refreshed every `thumb` ms (the dock).
-    return watch(serial, ref.current, (s, m) => { setState(s); setMsg(m); }, thumb);
+    return watch(serial, ref.current, (s, m) => { setState(s === "ended" ? "connecting" : s); setMsg(m); }, thumb);
   }, [serial, thumb]);
   // Still not live after 8 s: offer a manual reconnect (it also keeps retrying by itself).
   useEffect(() => {
@@ -42,15 +42,15 @@ function AdbScreen({ serial, interactive = false, thumb = 0, onHelp }: { serial:
   useEffect(() => {
     setDark(false);
     if (state !== "live" || thumb) return;
+    const probe = document.createElement("canvas");
+    probe.width = probe.height = 16;
+    const g = probe.getContext("2d", { willReadFrequently: true });
+    if (!g) return;
     let n = 0;
     const t = setInterval(() => {
       const c = ref.current;
-      if (!c || !c.width || !c.height) return;
+      if (document.hidden || !c || !c.width || !c.height) return;
       try {
-        const probe = document.createElement("canvas");
-        probe.width = probe.height = 16;
-        const g = probe.getContext("2d", { willReadFrequently: true });
-        if (!g) return;
         g.drawImage(c, 0, 0, 16, 16);
         const px = g.getImageData(0, 0, 16, 16).data;
         let max = 0;

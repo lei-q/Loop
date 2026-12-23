@@ -4,7 +4,7 @@
 //! `/control?token=..`        JSON messages; each carries a list of target serials, which is
 //!                            how "one-to-many" sync control fans a gesture out to many phones.
 
-use crate::scrcpy::SessionManager;
+use crate::scrcpy::{FLAG_CONFIG, FLAG_KEY, SessionManager};
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -66,6 +66,7 @@ async fn handle(
     token: String,
 ) -> Result<()> {
     let mut path = String::new();
+    let mut preview = false;
     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
         let uri = req.uri().to_string();
         if query_param(&uri, "token").as_deref() != Some(token.as_str()) {
@@ -73,6 +74,7 @@ async fn handle(
             *r.status_mut() = StatusCode::FORBIDDEN;
             return Err(r);
         }
+        preview = query_param(&uri, "preview").as_deref() == Some("1");
         path = req.uri().path().to_string();
         Ok(resp)
     })
@@ -80,7 +82,7 @@ async fn handle(
 
     if let Some(serial) = path.strip_prefix("/video/") {
         let serial = urlencoding::decode(serial)?.into_owned();
-        video(ws, mgr, serial).await
+        video(ws, mgr, serial, preview).await
     } else if path == "/control" {
         control_loop(ws, mgr).await
     } else {
@@ -90,7 +92,34 @@ async fn handle(
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
+/// A thumbnail can skip inter frames. Returning to full video requires a new
+/// keyframe because the decoder no longer has the encoder's reference frames.
+struct VideoMode {
+    preview: bool,
+    wait_key: bool,
+    dirty: bool,
+}
+
+impl VideoMode {
+    fn accepts(&mut self, flags: u8) -> bool {
+        if flags & FLAG_CONFIG != 0 {
+            self.wait_key = true;
+            return true;
+        }
+        if flags & FLAG_KEY != 0 {
+            self.wait_key = false;
+            self.dirty = false;
+            return true;
+        }
+        if self.preview {
+            self.dirty = true;
+            return false;
+        }
+        !self.wait_key
+    }
+}
+
+async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String, preview: bool) -> Result<()> {
     let (mut tx, mut rx) = ws.split();
     let session = match mgr.ensure(&serial).await {
         Ok(s) => s,
@@ -104,9 +133,19 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
     tx.send(Message::Text(meta.to_string().into())).await?;
 
     let (snapshot, mut packets) = session.subscribe();
+    let mut mode = VideoMode {
+        preview,
+        wait_key: true,
+        dirty: false,
+    };
     for p in snapshot {
-        tx.send(Message::Binary(p.to_vec().into())).await?;
+        if mode.accepts(p[0]) {
+            tx.send(Message::Binary(p)).await?;
+        }
     }
+    let mut refresh = tokio::time::interval(std::time::Duration::from_secs(3));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    refresh.tick().await;
     // A fresh keyframe for this viewer (the cached one can be minutes old on a still screen).
     let _ = session.request_keyframe().await;
     loop {
@@ -116,7 +155,11 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
             // (which starts a fresh session).
             _ = session.ended() => break,
             p = packets.recv() => match p {
-                Ok(p) => tx.send(Message::Binary(p.to_vec().into())).await?,
+                Ok(p) => {
+                    if mode.accepts(p[0]) {
+                        tx.send(Message::Binary(p)).await?;
+                    }
+                }
                 Err(RecvError::Lagged(n)) => {
                     // Viewer too slow: skip ahead to the next keyframe on the client side.
                     log::warn!("viewer of {serial} lagged {n} packets");
@@ -124,8 +167,23 @@ async fn video(ws: Ws, mgr: Arc<SessionManager>, serial: String) -> Result<()> {
                 }
                 Err(RecvError::Closed) => break,
             },
+            // A phone may stop drawing just after a delta frame. Request one
+            // final still so its preview does not freeze on an older keyframe.
+            _ = refresh.tick() => {
+                if mode.wait_key || (mode.preview && mode.dirty) {
+                    let _ = session.request_keyframe().await;
+                }
+            }
             m = rx.next() => match m {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(Message::Text(t))) if t.as_str() == "preview" => {
+                    mode.preview = true;
+                }
+                Some(Ok(Message::Text(t))) if t.as_str() == "live" && mode.preview => {
+                    mode.preview = false;
+                    mode.wait_key = true;
+                    let _ = session.request_keyframe().await;
+                }
                 // The viewer's decoder broke: send a new keyframe.
                 Some(Ok(Message::Text(t))) if t.as_str() == "key" => { let _ = session.request_keyframe().await; }
                 _ => {}
@@ -203,4 +261,33 @@ async fn control_loop(mut ws: Ws, mgr: Arc<SessionManager>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnails_drop_deltas_and_live_resumes_on_a_keyframe() {
+        let mut mode = VideoMode {
+            preview: true,
+            wait_key: true,
+            dirty: false,
+        };
+        assert!(mode.accepts(FLAG_CONFIG));
+        assert!(mode.accepts(FLAG_KEY));
+        for _ in 0..60 {
+            assert!(!mode.accepts(0));
+        }
+        assert!(mode.dirty);
+        assert!(mode.accepts(FLAG_KEY));
+        assert!(!mode.dirty);
+        mode.preview = false;
+        mode.wait_key = true;
+        assert!(!mode.accepts(0));
+        assert!(mode.accepts(FLAG_KEY));
+        assert!(mode.accepts(0));
+        assert!(mode.accepts(FLAG_CONFIG));
+        assert!(!mode.accepts(0));
+    }
 }

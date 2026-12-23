@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { control, ControlMsg, KEY } from "../lib/api";
-import { DeviceStream, StreamMeta } from "../lib/stream";
+import type { StreamMeta } from "../lib/stream";
+import { reconnect, watch } from "../lib/hub";
 
 interface Props {
   serial: string;
@@ -28,23 +29,16 @@ export function DeviceScreen({ serial, targets, keyboard, className, onMeta }: P
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState<"connecting" | "live" | "error" | "ended">("connecting");
   const [error, setError] = useState("");
-  const [retry, setRetry] = useState(0);
   const down = useRef(false);
 
   useEffect(() => {
     const canvas = canvasRef.current!;
     setStatus("connecting");
-    const s = new DeviceStream(serial, canvas, {
-      onMeta: (m) => onMeta?.(m),
-      onSize: () => setStatus("live"),
-      onError: (msg) => {
-        setError(msg);
-        setStatus("error");
-      },
-      onEnded: () => setStatus((st) => (st === "error" ? st : "ended")),
-    });
-    return () => s.close();
-  }, [serial, retry]);
+    return watch(serial, canvas, (state, message) => {
+      if (state === "off") setError(message ?? "");
+      setStatus(state === "off" ? "error" : state);
+    }, 0, onMeta);
+  }, [serial, onMeta]);
 
   const send = (m: ControlMsg) => control.send(targets(), m);
 
@@ -111,7 +105,7 @@ export function DeviceScreen({ serial, targets, keyboard, className, onMeta }: P
           {status === "connecting" && <span>连接中…</span>}
           {status === "error" && <span className="err" title={error}>投屏失败：{error}</span>}
           {status === "ended" && <span>已断开</span>}
-          {status !== "connecting" && <button onClick={() => setRetry((r) => r + 1)}>重连</button>}
+          {status !== "connecting" && <button onClick={() => reconnect(serial)}>重连</button>}
         </div>
       )}
     </div>

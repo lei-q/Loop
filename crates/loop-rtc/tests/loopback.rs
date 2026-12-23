@@ -20,7 +20,7 @@ use webrtc::peer_connection::{
 use webrtc::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use webrtc::runtime::default_runtime;
 
-type Packet = Arc<Vec<u8>>;
+use loop_device::scrcpy::Packet;
 
 const SPS: &[u8] = &[0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0xda, 0x05, 0x07, 0xe8];
 const PPS: &[u8] = &[0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80];
@@ -29,7 +29,7 @@ fn pkt(flags: u8, pts_us: u64, data: &[u8]) -> Packet {
     let mut v = vec![flags];
     v.extend_from_slice(&pts_us.to_be_bytes());
     v.extend_from_slice(data);
-    Arc::new(v)
+    Packet::from(v)
 }
 fn config() -> Packet {
     pkt(1, 0, &[SPS, PPS].concat())
