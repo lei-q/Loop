@@ -118,6 +118,68 @@ def run(page, url):
     print("Broadcast smoke passed")
 
 
+def check_account_time(page, url):
+    page.set_default_timeout(7000)
+    page.goto(url.rstrip("/") + "/?mock")
+    page.locator(".rail").wait_for()
+    page.evaluate("""() => {
+      if (!window.__mockEmit) throw Error("Only runs in a mock host");
+      const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
+      host.invoke = async (cmd, args) => {
+        if (cmd === "loop_publish_post") throw Error("Unexpected submission");
+        if (cmd === "loop_schedule_posts") window.batch = args.copies;
+        return invoke(cmd,args);
+      };
+    }""")
+    page.locator('.rail [title="账号"]').click()
+    page.locator(".acctlist").get_by_text("@小鹿的厨房", exact=True).click()
+    page.get_by_role("button", name="设置发布时区").click()
+    page.get_by_label("搜索国家或地区").fill("美国")
+    page.locator(".zone-list").get_by_role("button", name="美国", exact=True).click()
+    save = page.locator(".sft").get_by_role("button", name="保存", exact=True)
+    expect(save).to_be_disabled()
+    page.locator(".zone-list").get_by_text("America/New_York", exact=True).click()
+    save.click()
+    expect(page.locator(".account-zone")).to_contain_text("America/New_York")
+    page.locator('.rail [title="全平台分发"]').click()
+    ui = page.locator(".bc-space")
+    def click(name):
+        ui.get_by_role("button", name=name).first.click()
+    body = ui.get_by_label("原稿正文")
+    body.fill("跨时区测试")
+    click("新建帖子")
+    expect(ui.get_by_role("dialog", name="新建帖子？")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(body).to_have_value("跨时区测试")
+    click("新建帖子")
+    click("清空并新建")
+    expect(body).to_have_value("")
+    body.fill("跨时区测试")
+    click("发布范围")
+    click("全选可用账号")
+    click("应用发布范围")
+    ui.get_by_label("发布时间", exact=True).select_option("timed")
+    clock = ui.get_by_label("定时发布时间")
+    clock.fill("2030-03-10T02:30")
+    click("检查并发布")
+    expect(ui.locator(".bc-check-row .error")).to_contain_text("夏令时")
+    click("返回修改")
+    clock.fill("2030-07-01T09:00")
+    click("检查并发布")
+    expect(ui.locator(".bc-plan")).to_have_count(3)
+    for ack in ui.locator(".bc-review input").all():
+        ack.check()
+    click("确认定时发布")
+    expect(ui.locator(".bc-log-row").filter(has_text="America/New_York")).to_have_count(1)
+    times = page.evaluate("batch.map(c=>[c.publishZone,new Date(c.plannedAt).toISOString()])")
+    assert times.count(["America/New_York", "2030-07-01T13:00:00.000Z"]) == 1, times
+    assert times.count(["Asia/Shanghai", "2030-07-01T01:00:00.000Z"]) == 2, times
+    click("取消排期")
+    expect(ui.get_by_role("dialog", name="取消这条排期？")).to_be_visible()
+    click("确认取消排期")
+    expect(ui.locator(".bc-log").first.locator(".bc-log-row")).to_have_count(2)
+    print("Account time and new-post dialog passed")
+
 def check_platform_wall(page, url):
     """Exercise all eight prototype surfaces with long handles and real mock media."""
     page.set_default_timeout(8000)
@@ -204,6 +266,7 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
         base = sys.argv[1] if len(sys.argv)>1 else "http://localhost:5173"
+        check_account_time(browser.new_page(timezone_id="Pacific/Honolulu"), base)
         run(browser.new_page(), base)
         check_platform_wall(browser.new_page(), base)
         browser.close()

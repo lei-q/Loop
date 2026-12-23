@@ -519,6 +519,7 @@ pub fn stop(store: &Store, id: &str) -> Result<bool> {
         return Ok(true);
     }
     let mut e = get(store, id)?;
+    anyhow::ensure!(e.mode != "browser","请在分发空间核实浏览器发布结果");
     if !e.is_over() {
         e.status = "stopped".into();
         e.question = None;

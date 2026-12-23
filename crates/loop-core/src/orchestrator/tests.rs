@@ -211,30 +211,30 @@ async fn takeover_interrupts_and_holds_the_queue() {
     tick_until(&e.orch, move || status(&store, &slow) == "done").await;
 }
 
+// UTC 17:00 is 01:00 the next day on the fixture phone (Asia/Shanghai).
+const SHANGHAI_ONE_AM: i64 = 17 * 3_600_000;
+
 #[tokio::test]
 async fn quiet_hours_defer_runs() {
-    let e = env(("00:00", "23:59"));
+    let e = env(("23:00", "07:00"));
     let r = e
         .orch
         .enqueue(None, "a1", "B", "t.quick", PRIO_READ, 0)
         .unwrap();
-    e.orch.tick(now_ms()).unwrap();
+    e.orch.tick(SHANGHAI_ONE_AM).unwrap();
     assert!(e.orch.is_idle());
     let planned: i64 = e
         .store
         .conn()
         .query_row("SELECT planned_at FROM run WHERE id=?1", [&r], |r| r.get(0))
         .unwrap();
-    assert!(
-        planned > now_ms(),
-        "deferred to the end of the quiet window"
-    );
+    assert_eq!(planned, SHANGHAI_ONE_AM + 6 * 3_600_000);
     assert_eq!(e.phones_made.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn manual_run_ignores_quiet_hours_and_replaces_the_deferred_one() {
-    let e = env(("00:00", "23:59"));
+    let e = env(("23:00", "07:00"));
     let job = ensure_job(
         &e.store,
         "a1",
@@ -248,13 +248,15 @@ async fn manual_run_ignores_quiet_hours_and_replaces_the_deferred_one() {
         .orch
         .enqueue(Some(&job), "a1", "B", "t.quick", PRIO_READ, 0)
         .unwrap();
-    e.orch.tick(now_ms()).unwrap();
+    e.orch.tick(SHANGHAI_ONE_AM).unwrap();
     assert!(e.orch.is_idle(), "scheduled run waits for the morning");
     let manual = e.orch.trigger(&job).unwrap();
     assert_eq!(status(&e.store, &deferred), "cancelled");
-    let store = e.store.clone();
-    let m = manual.clone();
-    tick_until(&e.orch, move || status(&store, &m) == "done").await;
+    // trigger uses the real clock. Put its run at the same simulated quiet minute.
+    e.store.conn().execute("UPDATE run SET planned_at=?1 WHERE id=?2", params![SHANGHAI_ONE_AM,manual]).unwrap();
+    e.orch.execute_queued(SHANGHAI_ONE_AM).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store,&manual),"done");
 }
 
 #[tokio::test]

@@ -9,7 +9,10 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CopyRequest {
+    pub planned_at: i64,
+    pub publish_zone: String,
     pub post: Post,
     pub fingerprint: String,
 }
@@ -17,6 +20,8 @@ pub struct CopyRequest {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scheduled {
+    pub browser: bool,
+    pub publish_zone: Option<String>,
     pub id: String,
     pub account_id: String,
     pub planned_at: i64,
@@ -26,20 +31,20 @@ pub struct Scheduled {
 
 pub struct Due {
     pub id: String,
-    pub request: CopyRequest,
+    pub post: Post,
+    pub fingerprint: String,
     pub planned_at: i64,
     origin: Option<String>,
 }
 
 pub(super) fn pending(c: &Connection, account: &str, post: &Post) -> Result<bool> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE account_id=?1 AND post=?2 AND error IS NULL)",
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE account_id=?1 AND json_remove(post,'$.browserBinding')=json_remove(?2,'$.browserBinding') AND error IS NULL)",
         params![account, serde_json::to_string(post)?], |r| r.get(0))?)
 }
 
 pub fn schedule(
     store: &Store,
     copies: &[CopyRequest],
-    at: i64,
     origin: Option<&str>,
 ) -> Result<()> {
     ensure!(!copies.is_empty(), "请选择平台");
@@ -49,7 +54,6 @@ pub fn schedule(
         crate::spaces::has(&tx, "broadcast", "publish")?,
         "发帖空间不可用"
     );
-    ensure!(at > now_ms(), "发布时间已过，请重新选择");
     if let Some(key) = origin {
         let scheduled: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM broadcast_queue WHERE origin=?1 AND error IS NULL)",
@@ -60,6 +64,7 @@ pub fn schedule(
     }
     let mut seen = std::collections::HashSet::new();
     for copy in copies {
+        ensure!(copy.planned_at > now_ms(), "发布时间已过，请重新选择");
         let post = &copy.post;
         super::validate(post)?;
         ensure!(
@@ -67,12 +72,17 @@ pub fn schedule(
             "请逐账号核对，不能重复选择"
         );
         let id = &post.account_ids[0];
+        let zone: String = tx.query_row(
+            "SELECT coalesce(a.publish_zone,p.timezone) FROM account a JOIN phone p ON p.id=a.phone_id WHERE a.id=?1",
+            [id], |r| r.get(0),
+        )?;
+        ensure!(zone == copy.publish_zone && !zone.is_empty(), "账号时区已变化，请重新核对排期");
         ensure!(!pending(&tx, id, post)?, "同一版本已有排期");
-        crate::cycle::checked_source(&tx, origin, id)?;
+        crate::cycle::checked_source(&tx, origin, id, false)?;
         let targets = super::targets(&tx, post)?;
         ensure!(targets[0].blocked.is_empty(), "账号不可用");
-        tx.execute("INSERT INTO broadcast_queue(id,account_id,post,fingerprint,origin,planned_at) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![new_id("pub"),id,serde_json::to_string(post)?,copy.fingerprint,origin,at])?;
+        tx.execute("INSERT INTO broadcast_queue(id,account_id,post,fingerprint,origin,planned_at,publish_zone) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![new_id("pub"),id,serde_json::to_string(post)?,copy.fingerprint,origin,copy.planned_at,zone])?;
     }
     tx.commit()?;
     Ok(())
@@ -80,7 +90,7 @@ pub fn schedule(
 
 pub fn list(store: &Store) -> Result<Vec<Scheduled>> {
     let c = store.conn();
-    let mut stmt=c.prepare("SELECT id,account_id,planned_at,coalesce(nullif(json_extract(post,'$.title'),''),substr(json_extract(post,'$.body'),1,40)),error FROM broadcast_queue ORDER BY planned_at,rowid")?;
+    let mut stmt=c.prepare("SELECT id,account_id,planned_at,coalesce(nullif(json_extract(post,'$.title'),''),substr(json_extract(post,'$.body'),1,40)),error,publish_zone,json_extract(post,'$.browserBinding') IS NOT NULL FROM broadcast_queue ORDER BY planned_at,rowid")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Scheduled {
@@ -89,6 +99,8 @@ pub fn list(store: &Store) -> Result<Vec<Scheduled>> {
                 planned_at: r.get(2)?,
                 title: r.get(3)?,
                 error: r.get(4)?,
+                publish_zone: r.get(5)?,
+                browser: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -114,10 +126,8 @@ pub fn next(store: &Store) -> Result<Option<Due>> {
     };
     Ok(Some(Due {
         id: r.get(0)?,
-        request: CopyRequest {
-            post: serde_json::from_str(&r.get::<_, String>(1)?)?,
-            fingerprint: r.get(2)?,
-        },
+        post: serde_json::from_str(&r.get::<_, String>(1)?)?,
+        fingerprint: r.get(2)?,
         origin: r.get(3)?,
         planned_at: r.get(4)?,
     }))
@@ -134,7 +144,7 @@ pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
 pub fn dispatch(store: &Store, due: &Due, targets: &[Target]) -> Result<Vec<Receipt>> {
     prepare(
         store,
-        &due.request.post,
+        &due.post,
         targets,
         due.origin.as_deref(),
         Some(&due.id),
@@ -144,9 +154,12 @@ pub fn dispatch(store: &Store, due: &Due, targets: &[Target]) -> Result<Vec<Rece
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn copy(id: &str) -> CopyRequest {
+    fn copy(id: &str, at: i64) -> CopyRequest {
         CopyRequest {
+            planned_at: at,
+            publish_zone: "Asia/Shanghai".into(),
             post: Post {
+                browser_binding: None,
                 account_ids: vec![id.into()],
                 title: "标题".into(),
                 body: "正文".into(),
@@ -161,13 +174,20 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let account = store.add_phone_account("P", "cn", "@测试").unwrap();
         let at = now_ms() + 60000;
-        schedule(&store, &[copy(&account)], at, None).unwrap();
+        store.set_publish_zone(&account, "JP", "Asia/Tokyo").unwrap();
+        let mut post = copy(&account, at);
+        post.publish_zone = "Asia/Tokyo".into();
+        schedule(&store, &[post], None).unwrap();
         drop(store);
         let reopened = Store::open(&path).unwrap();
         let scheduled = list(&reopened).unwrap();
         assert_eq!(scheduled.len(), 1);
         assert_eq!(scheduled[0].planned_at, at);
         assert_eq!(scheduled[0].account_id, account);
+        assert_eq!(scheduled[0].publish_zone.as_deref(), Some("Asia/Tokyo"));
+        let accounts = crate::view::accounts(&reopened).unwrap();
+        assert_eq!(accounts[0].country.as_deref(), Some("JP"));
+        assert_eq!(accounts[0].publish_zone.as_deref(), Some("Asia/Tokyo"));
         cancel(&reopened, &scheduled[0].id).unwrap();
         drop(reopened);
         assert!(list(&Store::open(&path).unwrap()).unwrap().is_empty());
@@ -179,8 +199,8 @@ mod tests {
         let s = Store::memory().unwrap();
         let a = s.add_phone_account("P", "cn", "@测试").unwrap();
         let at = now_ms() + 60000;
-        assert!(schedule(&s, &[copy(&a)], at, Some("unknown:1")).is_err());
-        schedule(&s, &[copy(&a)], at, None).unwrap();
+        assert!(schedule(&s, &[copy(&a, at)], Some("unknown:1")).is_err());
+        schedule(&s, &[copy(&a, at)], None).unwrap();
         s.conn()
             .execute("UPDATE broadcast_queue SET planned_at=0", [])
             .unwrap();
@@ -188,7 +208,31 @@ mod tests {
         fail(&s, &due.id, "检查失败").unwrap();
         assert!(next(&s).unwrap().is_none());
         assert_eq!(list(&s).unwrap()[0].error.as_deref(), Some("检查失败"));
-        schedule(&s, &[copy(&a)], at, None).unwrap();
+        schedule(&s, &[copy(&a, at)], None).unwrap();
+    }
+
+    #[test]
+    fn batch_uses_each_account_zone_and_rejects_stale_or_past_times_atomically() {
+        let s = Store::memory().unwrap();
+        let a = s.add_phone_account("A", "cn", "@上海").unwrap();
+        let b = s.add_phone_account("B", "cn", "@纽约").unwrap();
+        s.set_publish_zone(&b, "US", "America/New_York").unwrap();
+        let accounts = crate::view::accounts(&s).unwrap();
+        let ny = accounts.iter().find(|x| x.id == b).unwrap();
+        assert_eq!(ny.country.as_deref(), Some("US"));
+        assert_eq!(ny.publish_zone.as_deref(), Some("America/New_York"));
+        let at = now_ms() + 60_000;
+        let later = at + 12 * 3_600_000;
+        assert!(schedule(&s, &[copy(&a, at), copy(&b, later)], None).is_err());
+        let ny_copy = |t| CopyRequest { publish_zone: "America/New_York".into(), ..copy(&b, t) };
+        assert!(schedule(&s, &[copy(&a, at), ny_copy(0)], None).is_err());
+        assert!(list(&s).unwrap().is_empty());
+        schedule(&s, &[ny_copy(later), copy(&a, at)], None).unwrap();
+        s.set_publish_zone(&b, "", "").unwrap();
+        let rows = list(&s).unwrap();
+        assert_eq!(rows[0].planned_at, at);
+        assert_eq!(rows[1].planned_at, later);
+        assert_eq!(rows[1].publish_zone.as_deref(), Some("America/New_York"));
     }
 
     #[test]
@@ -196,21 +240,21 @@ mod tests {
         let s = Store::memory().unwrap();
         let a = s.add_phone_account("P", "cn", "@测试").unwrap();
         let at = now_ms() + 60000;
-        assert!(schedule(&s, &[copy(&a)], 0, None).is_err());
-        assert!(schedule(&s, &[copy(&a), copy(&a)], at, None).is_err());
+        assert!(schedule(&s, &[copy(&a, 0)], None).is_err());
+        assert!(schedule(&s, &[copy(&a, at), copy(&a, at)], None).is_err());
         assert!(list(&s).unwrap().is_empty());
-        schedule(&s, &[copy(&a)], at, None).unwrap();
-        assert!(schedule(&s, &[copy(&a)], at, None).is_err());
+        schedule(&s, &[copy(&a, at)], None).unwrap();
+        assert!(schedule(&s, &[copy(&a, at)], None).is_err());
         assert!(next(&s).unwrap().is_none());
-        let targets = super::super::inspect(&s, &copy(&a).post).unwrap();
-        assert!(super::super::prepare_checked(&s, &copy(&a).post, &targets).is_err());
+        let targets = super::super::inspect(&s, &copy(&a, at).post).unwrap();
+        assert!(super::super::prepare_checked(&s, &copy(&a, at).post, &targets).is_err());
         s.conn()
             .execute("UPDATE broadcast_queue SET planned_at=0", [])
             .unwrap();
         let item = next(&s).unwrap().unwrap();
         cancel(&s, &item.id).unwrap();
         assert!(dispatch(&s, &item, &targets).is_err());
-        schedule(&s, &[copy(&a)], at, None).unwrap();
+        schedule(&s, &[copy(&a, at)], None).unwrap();
         s.conn()
             .execute("UPDATE broadcast_queue SET planned_at=0", [])
             .unwrap();

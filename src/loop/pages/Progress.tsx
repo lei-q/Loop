@@ -1,3 +1,4 @@
+import { publishLabel } from "../publishTime";
 import { useEffect, useState } from "react";
 import { dateLabel, loop, snapshots, type Assigned, type CalItem, type RunView, type TodayView, skillTitle, schedText } from "../api";
 import { workStatus, workOrigin, when } from "../operations";
@@ -110,7 +111,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
           .slice(0,full?undefined:3).map(p=>
           <div className="op-line" key={p.id}>
             <b><AccountLink ctx={ctx} id={p.accountId} label={data.accounts.find(a=>a.id===p.accountId)?.handle || "已移除账号"}/> · {p.title}</b>
-            <small>{when(p.plannedAt)}</small><span className="sp"/>
+            <small>{publishLabel(p.plannedAt, p.publishZone)}</small><span className="sp"/>
             {p.error ? <span className="down">{userFacingError(p.error)} <details><summary>查看原因</summary><code>{p.error}</code></details></span> : "已排期"}
             <button className="plain" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log"})}>分发记录</button>
             <button className="btn sm" disabled={acting} onClick={()=>{

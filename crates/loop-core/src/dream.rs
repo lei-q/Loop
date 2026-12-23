@@ -6,8 +6,8 @@
 //! 2. The model reads the memories (with id, source, age, how often used) and what was talked
 //!    about since the last tidy-up, and proposes operations: merge, update, retire, add, fix_date.
 //! 3. Loop checks each one. What the user said (`source = you`) is never changed here: the
-//!    change becomes a question on 今天 instead. Anything new (about the user, or a lesson of
-//!    Loop's own) waits for the user's yes too. The rest is applied, each change a version in
+//!    change becomes a question on 今天 instead. Only new procedural lessons of
+//!    Loop's own wait for the user's yes too. The rest is applied, each change a version in
 //!    this tidy-up's batch, so one tidy-up (or one change) can be undone.
 //! 4. Apart from that, the model writes for memories that have none the other ways they may be asked after (`meta.aliases`,
 //!    what `retrieval` finds a memory by when the words differ: 「点奶茶」 for a note about 喜茶). Derived from the text, so
@@ -148,7 +148,7 @@ pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
     let mut mems: Vec<Mem> = vec![];
     for sc in [Scope::User, Scope::Loop, Scope::Account, Scope::App] {
         mems.extend(
-            memory::list(store, sc, &["active", "pending"])?
+            memory::list(store, sc, &["active"])?
                 .into_iter()
                 .filter(|m| !crate::charter::is_charter(m)),
         );
@@ -243,7 +243,7 @@ fn ask_change(store: &Store, m: &Mem, op: &Op) -> Result<()> {
 /// Step 3: check and apply what the model proposed.
 pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
     let mut st = Stats::default();
-    let mine = |m: &Mem| m.source == "you";
+    let mine = |m: &Mem| m.source == "you" || m.scope == "user";
     for op in ops {
         let reason = op.reason.trim();
         match op.op.as_str() {
@@ -252,11 +252,7 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                     .ids
                     .iter()
                     .filter_map(|id| memory::get(store, id).ok().flatten())
-                    .filter(|m| {
-                        m.status != "archived"
-                            && m.status != "rejected"
-                            && !crate::charter::is_charter(m)
-                    })
+                    .filter(|m| m.status == "active" && !crate::charter::is_charter(m))
                     .collect();
                 let Some(text) = text_of(op) else {
                     st.skipped += 1;
@@ -321,8 +317,7 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                     continue;
                 };
                 if m.kind == "example"
-                    || m.status == "archived"
-                    || m.status == "rejected"
+                    || m.status != "active"
                     || (op.op != "retire" && text_of(op).is_none())
                 {
                     st.skipped += 1;
@@ -369,41 +364,14 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                     .and_then(|d| memory::date_end(d, crate::assistant::CN_TZ));
                 let meta = json!({ "via": "dream", "batch": batch, "why": reason });
                 match scope {
-                    // About the user: a guess, so the user confirms it (at most three wait).
-                    Scope::User => {
-                        let kind = match op.kind.as_deref() {
-                            Some("fact") => "fact",
-                            _ => "preference",
-                        };
-                        if memory::list(store, Scope::User, &["pending"])?.len()
-                            >= crate::assistant::PENDING_MAX
-                        {
-                            st.skipped += 1;
-                            continue;
-                        }
-                        let m = NewMemory {
-                            scope,
-                            kind,
-                            source: "loop",
-                            status: "pending",
-                            text: &text,
-                            meta,
-                            valid_until: until,
-                            ..Default::default()
-                        };
-                        let a = memory::add_new(store, &m, "dream", reason)?;
-                        if a.existing.is_some() {
-                            st.skipped += 1;
-                            continue;
-                        }
-                        store.conn().execute("UPDATE memory_version SET batch=?2 WHERE memory_id=?1 AND batch IS NULL", params![a.id, batch])?;
-                        memory::ask_to_confirm(store, &a.id)?;
-                        st.added += 1;
-                    }
+                    // Summaries are not independent decisions. Never add user guesses here.
                     // What Loop learned about doing things: also waits for the user's yes, until
                     // the tidy-up has shown it generalizes well (a first real one over-generalized
                     // one 刷抖音 errand into「养号就是装抖音再刷」).
-                    Scope::Loop => {
+                    Scope::Loop
+                        if matches!(op.kind.as_deref(), None | Some("lesson"))
+                            && !text.starts_with("用户") =>
+                    {
                         if memory::list(store, Scope::Loop, &["pending"])?.len()
                             >= crate::assistant::PENDING_MAX
                         {

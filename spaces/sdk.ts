@@ -14,7 +14,16 @@ export interface SpaceManifest {
   capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation")[];
 }
 
+export type BrowserResult = {
+  task:string; binding:string; platform:string; handle:string; title:string; submittedAt:number;
+  link:string|null; candidate:string|null; linkChecked:number|null;
+};
+export type BrowserSample = { automatic:boolean; at:number; scope:string; metrics:Record<string,string> };
+export type BrowserJob = { task:string; post:Post; attempted:boolean; platform:string; handle:string };
 export interface SpaceAccount {
+  browser?: { id:string; global:boolean; identity:string; samples:BrowserSample[] };
+  country?: string | null;
+  publishZone?: string;
   id: string;
   handle: string;
   platform: string;
@@ -40,7 +49,18 @@ export interface SpaceAccount {
   replyTrust: string | null;
 }
 
+export type PublishTime = { plannedAt: number; publishZone: string; error?: never }
+  | { error: string; plannedAt?: never; publishZone?: never };
+
+export interface ScheduledCopy {
+  post: Post;
+  fingerprint: string;
+  plannedAt: number;
+  publishZone: string;
+}
 export interface ScheduledPost {
+  browser?:boolean;
+  publishZone?: string | null;
   id: string;
   accountId: string;
   title: string;
@@ -48,6 +68,7 @@ export interface ScheduledPost {
   error: string | null;
 }
 export interface Post {
+  browserBinding?:string;
   accountIds: string[];
   title: string;
   body: string;
@@ -136,13 +157,16 @@ export interface SpaceProps {
     mirror(phoneId: string): import("react").ReactNode;
     defaultAvatarStyle?(id: string): import("react").CSSProperties;
     read(phoneId: string): Promise<ConversationScreen | null>;
-    open(screen: ConversationScreen): Promise<void>;
-    write(expected: ConversationScreen, text: string, send: boolean): Promise<"placed" | "tapped">;
+    open(screen: ConversationScreen): Promise<ConversationScreen | null>;
+    held(phoneId:string): boolean;
+    host(screen:ConversationScreen, limit:number): Promise<string>;
+    stopHosting(session:string): Promise<void>;
+    write(expected: ConversationScreen, text: string, send: boolean, replace?: string, session?:string): Promise<"placed" | "tapped" | `conflict:${string}`>;
     appName(pkg: string): string;
   };
-  /** Use Loop's configured model for context-aware drafts. The space must still ask before sending. */
+  /** Drafts are scoped to this chat. Auto-send requires an explicitly started session. */
   assistant?: {
-    draftReply(screen: ConversationScreen, previous?: string): Promise<string>;
+    draftReply(screen: ConversationScreen, previous?: string, managed?:boolean): Promise<string>;
   };
   manifest: Readonly<SpaceManifest>;
   tab?: string;
@@ -178,13 +202,19 @@ export interface SpaceProps {
     load(id:string):Promise<{title:string;body:string;tags:string;files:string[];revision:number}>;
   };
   publish?: {
+    browserJobs?:readonly BrowserJob[];
+    browserResults?:readonly BrowserResult[];
+    recoverLink?(task:string,url?:string):Promise<void>;
+    browserAction?(task:string, action:"prepare"|"fill"|"done"|"cancel"):Promise<string|void>;
     receipts?:readonly (PostReceipt&{label:string;submittedAt:number;fingerprint:string})[];
     pickMedia(): Promise<string[]>;
     preview?(path:string):Promise<string>;
-    /** 只读。逐账号展示结果；存在 blocked 时不能提交，review 需人工核对。 */
-    schedule(copies: {post:Post;fingerprint:string}[], at:number, origin?:string):Promise<void>;
+    planTime(value: string, zone?: string): PublishTime;
+    publishLabel(at: number, zone?: string | null): string;
+    schedule(copies: ScheduledCopy[], origin?:string):Promise<void>;
     scheduled: readonly ScheduledPost[];
     cancelSchedule(id:string):Promise<void>;
+    /** 只读。逐账号展示结果；存在 blocked 时不能提交，review 需人工核对。 */
     check(post: Post): Promise<PostCheck>;
     submit(post: Post, fingerprint: string, origin?:string): Promise<PostReceipt[]>;
     status(receipt: PostReceipt): Promise<{ state: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped"; detail: string }>;

@@ -37,7 +37,10 @@ export default defineConfig(({ command }) => ({
   ],
   // Preserve the temporary junction on Windows; resolve React DOM's pnpm-only dependency explicitly.
   ...(command === "serve" && process.env.LOOP_DEV_SCHEDULER && {
-    resolve: { preserveSymlinks: true, alias: { scheduler: process.env.LOOP_DEV_SCHEDULER.replaceAll("\\", "/") } },
+    resolve: { preserveSymlinks: true, alias: {
+      scheduler: process.env.LOOP_DEV_SCHEDULER.replaceAll("\\", "/"),
+      ...(process.env.LOOP_DEV_JSBI && { jsbi: process.env.LOOP_DEV_JSBI.replaceAll("\\", "/") }),
+    } },
     optimizeDeps: { include: ["react-dom/client"] },
   }),
 

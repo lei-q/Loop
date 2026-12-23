@@ -180,6 +180,14 @@ fn inspect_app(snapshot: &Snapshot, package: &str, media: Option<&str>, row: &mu
 }
 
 pub async fn evaluate(state: &AppState, post: &Post) -> Result<(Report, Vec<Target>), String> {
+    evaluate_with_sites(state, post, crate::browser::SITES).await
+}
+
+pub(crate) async fn evaluate_with_sites(
+    state: &AppState,
+    post: &Post,
+    sites: &[crate::browser::Site],
+) -> Result<(Report, Vec<Target>), String> {
     let engine = &state.engine;
     if !loop_core::spaces::available(&engine.store, "broadcast", "publish")
         .map_err(|e| e.to_string())?
@@ -216,6 +224,18 @@ pub async fn evaluate(state: &AppState, post: &Post) -> Result<(Report, Vec<Targ
         };
         if !t.blocked.is_empty() {
             row.blocked.push(t.blocked.clone());
+        }
+        if post.browser_binding.is_some() {
+            if !row.blocked.is_empty() {
+                rows.push(row);
+                continue;
+            }
+            match crate::browser::preflight(state, post, &t.platform, sites).await {
+                Ok(review) => row.review.push(review),
+                Err(reason) => row.blocked.push(reason.to_string()),
+            }
+            rows.push(row);
+            continue;
         }
         if let Some(script) =
             loop_core::sma::Script::publisher(&app.package, loop_core::sma::media_kind(&post.files))

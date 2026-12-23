@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { AccountView } from "../api";
+import type { BrowserState } from "../browser";
 import type { Ctx } from "../LoopApp";
 import { band, layoutBindings } from "../appFlow";
 import { AppIcon, Avatar, platformSrc } from "../ui/Platform";
@@ -8,6 +9,7 @@ import "./appBindings.css";
 
 type Props = {
   ctx: Ctx;
+  web?: BrowserState;
   choices: {id:string; index:number; count:number}[];
   active?: string;
   visible: AccountView[];
@@ -25,7 +27,7 @@ function ribbon(from: number, to: number) {
 
 type TraceField = "platform" | "phoneId" | "id";
 
-export function AppBindings({ctx, choices, active, visible, nameOf, phoneState, select}: Props) {
+export function AppBindings({ctx, web, choices, active, visible, nameOf, phoneState, select}: Props) {
   const [hover, setHover] = useState<{field:TraceField; value:string}>();
   const root = useRef<HTMLElement>(null);
   const choose = (id?:string) => {
@@ -66,7 +68,7 @@ export function AppBindings({ctx, choices, active, visible, nameOf, phoneState, 
           {lanes.map(({account:a, y}) => <button key={a.id} {...trace("id",a.id)} style={{top:y, borderRightColor:palette.get(a.platform)}}
             title={[a.handle,nameOf(a.platform),phoneName(a.phoneId)].join(" → ")} onClick={() => ctx.go({page:"acct",id:a.id})}>
             <Avatar a={a} size={30} showPlatform={false}/>
-            <span><strong>{a.handle}</strong><small>{phoneName(a.phoneId)}</small></span>
+            <span><strong>{a.handle}</strong><small>{web?.bindings.some(b=>b.accountId===a.id&&b.valid)?"浏览器 · ":""}{phoneName(a.phoneId)}</small></span>
           </button>)}
         </div>
         {links(true)}
@@ -75,7 +77,7 @@ export function AppBindings({ctx, choices, active, visible, nameOf, phoneState, 
             style={{top:y, height:h, borderColor:palette.get(id)}} aria-pressed={active === id}
             title={nameOf(id)} onClick={() => choose(active === id ? undefined : id)}>
             {mark(id)}<span><strong>{nameOf(id)}</strong>
-            <small>{members.length} 个账号 · {new Set(members.map(a=>a.phoneId)).size} 部手机</small></span>
+            <small>{members.length} 个账号 · {new Set(members.map(a=>a.phoneId)).size} 部手机{web?.bindings.some(b=>b.platform===id&&b.valid)?" · 浏览器":""}</small></span>
           </button>)}
         </div>
         {links(false)}

@@ -1,6 +1,7 @@
 mod account;
 mod account_cmds;
 mod adb_setup;
+mod browser;
 mod bus;
 mod business;
 mod codex_setup;
@@ -224,6 +225,7 @@ pub fn run() {
             // Phones reach this computer through the relay, when one is configured (relay_link.rs).
             relay_link::start(state.clone());
             phone_task_cmds::start_post_queue(state.clone());
+            browser::start(state.clone());
             app.manage(state);
             account_cmds::start(app.handle());
             Ok(())
@@ -281,6 +283,7 @@ pub fn run() {
             cycle_cmds::loop_broadcast_drafts,
             cycle_cmds::loop_save_broadcast_drafts,
             publish_check::loop_check_post,
+            browser::loop_browser,
             phone_task_cmds::loop_publish_post,
             phone_task_cmds::loop_schedule_posts,
             phone_task_cmds::loop_scheduled_posts,
@@ -373,6 +376,7 @@ pub fn run() {
             loop_cmds::loop_assign_persona,
             loop_cmds::loop_change_persona_links,
             loop_cmds::loop_set_account_topic,
+            loop_cmds::loop_set_publish_zone,
             loop_cmds::loop_add_account,
             loop_cmds::loop_refresh_account_profile,
             cycle_cmds::loop_cycle_plan,
@@ -477,6 +481,8 @@ pub fn run() {
             business::loop_business_read,
             business::loop_business_open,
             business::loop_business_draft,
+            business::loop_business_host,
+            business::loop_business_stop_hosting,
             business::loop_business_write,
             teach_cmds::loop_teach_start,
             teach_cmds::loop_teach_event,
@@ -530,8 +536,13 @@ pub fn run() {
             updates::loop_update_now,
             updates::loop_update_state,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                tauri::async_runtime::block_on(browser::shutdown());
+            }
+        });
 }
 
 /// ~/.loop/logs/loop.log, started fresh when it passes 5 MB (the previous one kept as loop.1.log).

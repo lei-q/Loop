@@ -37,13 +37,14 @@ import { QuickSheet } from "./ui/Guided";
 import { TopCommandBar } from "./ui/TopCommandBar";
 import { Icon, type IconName } from "./ui/icons";
 
+import {browser} from "./browser";
 export type Nav = { chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "apps" | "acct" | "chat" | "phones" | "settings" | "billing" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
 
 export interface FilesOptions {
   mode?: "transfer" | "import";
   onImported?: (paths: string[]) => void;
 }
-type SheetState = { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string } | { kind: "spaces" } | null;
+type SheetState = { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces" } | null;
 
 export interface Ctx {
   spaceBadge?: (id: string, count: number) => void;
@@ -60,7 +61,7 @@ export interface Ctx {
   today: TodayView | null;
   newTask: (skill?: string, kind?: NewKind) => void;
   addPhone: () => void;
-  addAccount: (phoneId?: string) => void;
+  addAccount: (phoneId?: string, browserPlatform?:string) => void;
   /** 传文件 with a phone */
   files: (phoneId: string, options?: FilesOptions) => void;
   /** 安装 / 更换 adb */
@@ -278,7 +279,7 @@ export default function LoopApp() {
       else setSheet({ kind: "new", skill, newKind });
     },
     addPhone: () => setSheet({ kind: "phone" }),
-    addAccount: (phoneId) => setSheet({ kind: "account", phoneId }),
+    addAccount: (phoneId,browserPlatform) => setSheet({ kind: "account", phoneId, browserPlatform }),
     files: (phoneId, options) => setSheet({ kind: "files", phoneId, options }),
     adb: () => setSheet({ kind: "adb" }),
     sma,
@@ -310,6 +311,19 @@ export default function LoopApp() {
   const review=approval && card?.kind==="plan" && inThread && !setup && !loading && (fullScreenChat || chatOpen)
     ? approval : null;
   const acct = useAccount();
+  const [webAlerts,setWebAlerts]=useState<string[]>([]);
+  const previousAlerts=React.useRef<string[]>([]);
+  useEffect(()=>{
+    let live=true;
+    browser<string[]>({op:"alerts"}).then(messages=>{
+      if(!live)return;
+      const fresh=messages.find(s=>!previousAlerts.current.includes(s));
+      if(fresh)setToast({msg:fresh,err:true});
+      previousAlerts.current=messages;
+      setWebAlerts(messages);
+    }).catch(()=>{});
+    return ()=>{live=false};
+  },[tick]);
   const items: [Nav["page"], string][] = [["today", "今天"], ["chat", "对话"], ["acct", views.acct]];
 
   return (
@@ -332,6 +346,9 @@ export default function LoopApp() {
         <button className="tbb teach-entry" onClick={()=>setSheet({kind:"teach"})}><Icon name="play" size={14}/>示范给它看</button>
         <button className="btn sm pri quick-entry" onClick={()=>setSheet({kind:"quick"})}><Icon name="plus" size={15}/>交代一件事 <span className="kbd">Ctrl N</span></button>
         <TransferChip ctx={ctx} />
+        {webAlerts.length>0 && <button className="tbb warn" title={webAlerts.join("\n")} onClick={()=>navigate({page:"phones",tab:"browser"})}>
+          <Icon name="warning" size={14}/>浏览器提醒 · {webAlerts.length}
+        </button>}
         <button className="tbb dock-trigger" aria-expanded={!hideDock} onClick={toggleDock}>
           <RailIcon k="phones" size={16}/>{hideDock ? "展开手机" : "收起手机"} · {phones.length}
         </button>
@@ -429,7 +446,7 @@ export default function LoopApp() {
       {sheet?.kind === "files" && <FilesSheet ctx={ctx} phoneId={sheet.phoneId} options={sheet.options} onClose={() => setSheet(null)} />}
       {(sheet?.kind==="quick" || sheet?.kind==="teach") && <QuickSheet ctx={ctx} close={()=>setSheet(null)} teach={sheet.kind==="teach"}/>}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
-      {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} browserPlatform={sheet.browserPlatform} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} catalog={spaces.catalog} installed={spaces.installed} onChange={(l) => { setSpaces({ ...spaces, installed: l }); if (nav.page === "space" && !l.includes(nav.id ?? "")) setNav({ page: "today" }); }} onClose={() => setSheet(null)} />}
       {!setup && !loading && updOpen && upd && upd.version && <UpdateDialog s={upd} onClose={closeUpd} />}
       {approval && !review && <ApprovalDock request={approval} />}

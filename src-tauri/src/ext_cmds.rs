@@ -18,16 +18,23 @@ fn e(err: anyhow::Error) -> String {
 
 /// All chat skills with their switch and full text (for the cards and the detail panel).
 #[tauri::command]
-pub fn loop_skills_all(state: State<'_, AppState>) -> R<Vec<loop_core::chat::AiSkill>> {
-    skills_all_impl(&state)
+pub fn loop_skills_all(
+    state: State<'_, AppState>,
+    summary_only: Option<bool>,
+) -> R<Vec<loop_core::chat::AiSkill>> {
+    skills_all_impl(&state, summary_only)
 }
 
 /// `loop_skills_all` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn skills_all_impl(state: &AppState) -> R<Vec<loop_core::chat::AiSkill>> {
-    Ok(loop_core::chat::ai_skills_all(
-        &state.engine.paths.skills,
-        true,
-    ))
+pub fn skills_all_impl(
+    state: &AppState,
+    summary_only: Option<bool>,
+) -> R<Vec<loop_core::chat::AiSkill>> {
+    let mut skills = loop_core::chat::ai_skills_all(&state.engine.paths.skills, !summary_only.unwrap_or(false));
+    if let Err(err) = loop_core::chat::usage::populate(&state.engine.store, &mut skills) {
+        log::warn!("load chat skill usage: {err:#}");
+    }
+    Ok(skills)
 }
 
 #[tauri::command]
@@ -42,13 +49,16 @@ pub fn skill_set_enabled_impl(id: String, enabled: bool) -> R<()> {
 
 /// Delete one of the user's own skills. The bundled ones can only be switched off.
 #[tauri::command]
-pub fn loop_skill_delete(id: String) -> R<()> {
-    skill_delete_impl(id)
+pub fn loop_skill_delete(state: State<'_, AppState>, id: String) -> R<()> {
+    skill_delete_impl(&state, id)
 }
 
 /// `loop_skill_delete` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn skill_delete_impl(id: String) -> R<()> {
+pub fn skill_delete_impl(state: &AppState, id: String) -> R<()> {
     ins::remove_user_skill(&id).map_err(e)?;
+    if let Err(err) = loop_core::chat::usage::forget(&state.engine.store, &id) {
+        log::warn!("clear chat skill usage: {err:#}");
+    }
     // Its switch goes with it; added back later it starts switched on.
     let _ = loop_core::chat::set_skill_enabled(&id, true);
     Ok(())

@@ -206,6 +206,17 @@ impl Session {
         }
     }
 
+    /// Send Ctrl+A as a single modified key. The caller must confirm the
+    /// actual selection before replacing any text.
+    pub async fn select_all(&self) -> Result<()> {
+        const CTRL_LEFT: i32 = 0x1000 | 0x2000;
+        for action in [control::ACTION_DOWN, control::ACTION_UP] {
+            self.send(control::keycode_with_meta(action, 29, CTRL_LEFT))
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn back(&self) -> Result<()> {
         self.send(control::back_or_screen_on(control::ACTION_DOWN))
             .await?;

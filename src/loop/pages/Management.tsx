@@ -4,6 +4,8 @@ import { loop, type AppInfo, type PhoneApp, STATUS } from "../api";
 import { views, packageOf, type View, type Selection } from "../operations";
 import platforms from "../platforms.json";
 import { AppIcon, platformName } from "../ui/Platform";
+import { useBrowser } from "../browser";
+import { BrowserAccount } from "./BrowserAccount";
 import { AppBindings } from "./AppBindings";
 import { Accounts } from "./Accounts";
 import { Phones } from "./Phones";
@@ -13,6 +15,7 @@ type Inventory = { apps?: PhoneApp[]; support?: AppInfo[]; error?: string };
 type Props = {ctx: Ctx; view: View; selected: Selection; nav: Nav; tick: number};
 
 export function Management({view, selected, ctx, nav, tick}: Props) {
+  const {data:web}=useBrowser(tick,view==="apps"||view==="acct");
   const [q, setQ] = useState("");
   const [version, setVersion] = useState(0);
   const [devices, setDevices] = useState<Record<string,Inventory>>({});
@@ -91,7 +94,9 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
       <input type="search" placeholder="搜索账号、应用或设备" aria-label="搜索管理对象" value={q} onChange={e=>setQ(e.target.value)}/>
       <span className="sp"/>
       {view==="apps" && <button className="btn sm" onClick={()=>setVersion(n=>n+1)}>刷新安装状态</button>}
-      <button className="btn sm" onClick={()=>addDevice ? ctx.addPhone() : ctx.addAccount(view==="apps" ? selected.phone : undefined)}><Icon name="plus" size={14}/> {addDevice ? "添加手机" : "添加账号"}</button>
+      {view==="phones" && nav.tab==="browser" && ctx.phones.length>0 ?
+        <button className="btn sm" onClick={()=>ctx.addAccount(selected.phone,nav.focus)}><Icon name="plus" size={14}/> 添加手机账号</button> :
+      <button className="btn sm" onClick={()=>addDevice ? ctx.addPhone() : ctx.addAccount(view==="apps" ? selected.phone : undefined)}><Icon name="plus" size={14}/> {addDevice ? "添加手机" : "添加账号"}</button>}
     </div>
     <div className="manager-body">
     {view==="acct" && !accounts.length && <div className="page setup-gate">
@@ -100,16 +105,17 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
       <button className="btn pri" onClick={()=>ctx.go({page:"first"})}>开始接入</button>
     </div>}
     {view==="acct" && !!accounts.length && !filtered.length && <p className="page dim">没有匹配的账号</p>}
-    {view==="acct" && !!filtered.length && <Accounts key={currentAccount?.id} ctx={ctx} id={currentAccount?.id} list={filtered} tick={tick} tab={nav.tab} focus={nav.focus} connection={phoneState(currentAccount?.phoneId ?? "")}/>}
-    {view==="phones" && (phoneMatches.length ? <Phones ctx={ctx} id={currentPhone?.id} tab={nav.tab} tick={tick} visible={phoneMatches.map(p=>p.id)} connection={phoneState}/> : <p className="page dim">{ctx.phones.length ? "没有匹配的手机" : "添加手机后，可在这里查看连接状态和任务。"}</p>)}
+    {view==="acct" && !!filtered.length && <Accounts web={web} key={currentAccount?.id} ctx={ctx} id={currentAccount?.id} list={filtered} tick={tick} tab={nav.tab} focus={nav.focus} connection={phoneState(currentAccount?.phoneId ?? "")}/>}
+    {view==="phones" && (phoneMatches.length || nav.tab==="browser" ? <Phones ctx={ctx} focus={nav.focus} accountId={nav.accountId} id={currentPhone?.id} tab={nav.tab} tick={tick} visible={phoneMatches.map(p=>p.id)} connection={phoneState}/> : <p className="page dim">{ctx.phones.length ? "没有匹配的手机" : "添加手机后，可在这里查看连接状态和任务。"}</p>)}
     {view==="apps" && <div className="page app-view">
-      {choices.length ? <AppBindings ctx={ctx} choices={choices} active={app} visible={members} nameOf={nameOf}
+      {choices.length ? <AppBindings web={web} ctx={ctx} choices={choices} active={app} visible={members} nameOf={nameOf}
         phoneState={phoneState} select={id=>ctx.go({page:"apps",id})}/> :
         <p className="dim">{!ctx.phones.length ? "添加手机后，即可检查 App 版本和安装状态。" :
           ctx.phones.some(p=>!devices[p.id]) ? "正在读取安装状态…" :
           ctx.phones.some(p=>devices[p.id]?.error) ? "部分手机无法读取安装状态，请检查连接后刷新。" : "暂无匹配的社媒应用"}</p>}
       {app && <>
         <h2 className="app-summary"><AppIcon id={app} name={nameOf(app)} size={28}/> {nameOf(app)}</h2>
+        <BrowserAccount ctx={ctx} web={web} platform={app}/>
         {!!members.length && <h3>绑定账号</h3>}
         {members.map(a=><div className="op-line" key={a.id}>
           <button className="plain account-link" onClick={()=>open("acct",a.id)}>{a.handle} </button>

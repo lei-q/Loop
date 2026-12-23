@@ -6,6 +6,31 @@ import { canAuthorizeBatch, canAuthorizeReport } from "./guards";
 import "./style.css";
 
 type Publisher = NonNullable<SpaceProps["publish"]>;
+function PublishedLink({row, recover}:{row:import("../sdk").BrowserResult; recover:NonNullable<Publisher["recoverLink"]>}) {
+  const [draft,setDraft]=useState<string>();
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const url=draft??row.candidate??"";
+  const save=async (value?:string)=>{
+    setBusy(true);setNotice("");
+    try{await recover(row.task,value);setDraft(undefined)}
+    catch(e){setNotice(String(e))}
+    finally{setBusy(false)}
+  };
+  return <div className="bc-log-row" style={{flexWrap:"wrap"}}>
+    <div style={{flexBasis:"100%",overflowWrap:"anywhere"}}>
+      <b>{row.platform} · {row.handle} · {row.title.slice(0,80)||"无标题"}</b>
+      <small>{new Date(row.submittedAt).toLocaleString()} · {row.link?"已记录作品链接":row.candidate?"请核对候选链接是否对应本次作品":"已在官网提交，等待作品链接"}</small>
+      {row.link && <p style={{userSelect:"text"}}>{row.link}</p>}
+      {notice && <small className="error" role="alert">{notice}</small>}
+    </div>
+    {!row.link && <>
+      <input aria-label="作品链接" style={{flex:"1 1 220px",minWidth:0}} type="url" value={url} placeholder="也可以粘贴官网作品链接" disabled={busy} onChange={e=>setDraft(e.target.value)}/>
+      <button className="btn sm" disabled={busy} onClick={()=>void save()}>{busy?"处理中…":"查找链接"}</button>
+      <button className="btn sm" disabled={busy||!url.trim()} onClick={()=>void save(url.trim())}>确认链接</button>
+    </>}
+  </div>
+}
 type CheckEntry = { post: Post; report: PostCheck };
 const labels: Record<string, string> = { running: "已提交 · 执行中", asking: "等待回复", need_you: "需要接管", paused: "已暂停", done: "任务完成 · 待验证", failed: "任务失败", stopped: "已停止" };
 const emptyDraft = (): Draft => ({ title: "", body: "", tags: "", files: [], cover: "" });
@@ -26,12 +51,6 @@ function formatFor(platform: string, draft: Draft): [Surface, string, string] {
   if (platform === "instagram" && isVideo(draft.files[0])) return ["reel", "9:16", "Reels"];
   return formats[platform] ?? ["feed", "4:5", "信息流"];
 }
-const week = ["日", "一", "二", "三", "四", "五", "六"];
-const dateTimeLabel = (t: number | null | undefined) => {
-  if (!t) return "时间待定";
-  const d = new Date(t);
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 周${week[d.getDay()]} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-};
 type IconName = "plus" | "close" | "chevronUp" | "chevronDown" | "chevronLeft" | "chevronRight" | "check" | "spark" | "heart" | "comment" | "share" | "save" | "more" | "grid" | "list" | "panel" | "scope" | "edit" | "expand" | "send" | "forward";
 function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   const content = name === "plus" ? <path d="M10 4v12M4 10h12" />
@@ -286,6 +305,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const [stage, setStage] = useState<"compose"|"log"|"drafts">(tab==="log"?"log":tab==="drafts"?"drafts":"compose");
   const [expandedAccount, setExpandedAccount] = useState<SpaceAccount | null>(null);
   const [previewRegion, setPreviewRegion] = useState<"all"|"gl"|"cn"|"need">("all");
+  const [action, setAction] = useState<{title: string; detail: string; label: string; run: () => void} | null>(null);
+  const actionDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (action) actionDialog.current?.showModal(); }, [action]);
   const scopeDialog = useRef<HTMLDialogElement>(null);
   const previewDialog = useRef<HTMLDialogElement>(null);
   useEffect(()=>{ if(tab==="log" || tab==="compose" || tab==="drafts") setStage(tab); },[tab]);
@@ -294,6 +316,22 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   }, [expandedAccount]);
   const [draftEdit, setDraftEdit] = useState<Draft>(emptyDraft());
   const [confirmIds, setConfirmIds] = useState<string[]>([]);
+  const [routes,setRoutes]=useState<Record<string,string>>({});
+  const [webBusy,setWebBusy]=useState("");
+  const [webNotice,setWebNotice]=useState("");
+  const webJobs=publish?.browserJobs??[];
+  const doWeb=async(task:string,op:"prepare"|"fill"|"done"|"cancel")=>{
+    if(webBusy||!publish?.browserAction)return;
+    setWebBusy(task);setWebNotice("");
+    try{
+      const r=await publish.browserAction(task,op);
+      if(op==="cancel")setGroupStates(prev=>Object.fromEntries(Object.entries(prev).map(([id,group])=>[
+        id,{...group,jobs:(group.jobs||[]).map(j=>j.taskId===task?{...j,fingerprint:""}:j)}
+      ])));
+      setWebNotice(r || (op==="prepare"?"请在官网确认登录账号，选择图文或视频，再返回这里辅助填写。":"已记录核实结果"));
+    }catch(e){setWebNotice(String(e))}
+    finally{setWebBusy("")}
+  };
   const [checks, setChecks] = useState<Record<string, CheckEntry>>({});
   const [reviewAck, setReviewAck] = useState<Record<string, boolean>>({});
   const [checking, setChecking] = useState(false);
@@ -363,7 +401,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   }, [key]);
   // The publish range is explicit, so multiple accounts on the same platform are valid targets.
   // Only the account's own availability can disable it.
-  const blockedReason = (account: SpaceAccount) => account.blocked || "";
+  const blockedReason = (account: SpaceAccount) => account.blocked || (routes[account.id]&&routes[account.id]!==account.browser?.id?"浏览器绑定已变化，请重新选择":"");
   const available = activeAccounts.filter((a) => !blockedReason(a));
   const selected = state.selected.filter((id) => available.some((a) => a.id === id));
   const selectedAccounts = activeAccounts.filter(a=>selected.includes(a.id));
@@ -376,14 +414,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     ["cn","国内",shown.filter(a=>a.region==="cn")], ["need","待检查",shown.filter(needsCheck)]
   ] as const;
   const previewShown = filters.find(([id])=>id===previewRegion)![2];
-  const plannedAt = state.timed ? new Date(state.time).getTime() : null;
-  const timeLabel = plannedAt ? dateTimeLabel(plannedAt) + "（本机时间）" : "确认后尽快执行";
-  const validateTime = () => {
-    if (state.timed && (!plannedAt || plannedAt<=Date.now())) {
-      setError("请选择未来的发布时间"); return false;
-    }
-    return true;
-  };
+  const timeLabel = state.timed ? state.time.replace("T", " ") + "（各账号当地时间）" : "确认后尽快执行";
+  const plans = new Map(state.timed && publish && confirmIds.length ? selectedAccounts.map(a =>
+    [a.id, publish.planTime(state.time, a.publishZone)] as const) : []);
   const targetAccounts = confirmIds.map((id) => activeAccounts.find((a) => a.id === id)).filter(Boolean) as SpaceAccount[];
   const saveDraft = (id: string, patch: Partial<Draft>) => updateState({ drafts: { ...state.drafts, [id]: { ...draftFor(state, id), ...patch, files: patch.files ? [...patch.files] : [...draftFor(state, id).files] } }, customized: { ...state.customized, [id]: true } });
   const saveSource = (patch: Partial<Draft>) => {
@@ -438,7 +471,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       setChecks({}); setError("");
     } catch (e) { setError(String(e)); }
   };
-  const makePost = (account: SpaceAccount): Post => { const draft = draftFor(state, account.id); const files = postFiles(draft); return { accountIds: [account.id], title: draft.title.trim(), body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files }; };
+  const makePost = (account: SpaceAccount): Post => { const draft = draftFor(state, account.id); const files = postFiles(draft); return { browserBinding:routes[account.id]||undefined, accountIds: [account.id], title: draft.title.trim(), body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files }; };
   const runChecks = async (ids: string[]) => {
     if (!publish || !ids.length || busy) return;
     const requestId = ++requestSeq.current;
@@ -449,7 +482,12 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     } catch (e) { if (requestId === requestSeq.current) setError(String(e)); }
     finally { if (requestId === requestSeq.current) setChecking(false); }
   };
-  const openConfirm = () => { if (!validateTime()) return; const ids = selected.filter((id) => available.some((a) => a.id === id)); setConfirmIds(ids); setChecks({}); setReviewAck({}); requestSeq.current++; confirm.current?.showModal(); void runChecks(ids); };
+  const openConfirm = () => {
+    if (state.timed && !state.time) { setError("请选择发布日期和时间"); return; }
+    setConfirmIds(selected);
+    confirm.current?.showModal();
+    void runChecks(selected);
+  };
   const submit = async () => {
     if (!publish || confirmIds.length !== targetAccounts.length || !targetAccounts.length || checking || busy || !confirm.current?.open) return;
     const entries = targetAccounts.map((a) => ({ account: a, entry: checks[a.id] })).filter((x): x is { account: SpaceAccount; entry: CheckEntry } => !!x.entry);
@@ -460,8 +498,12 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       // An imported original becomes queued when its owner is submitted, so enqueue it last.
       entries.sort((a,b)=>Number(a.account.id===owner)-Number(b.account.id===owner));
       if (state.timed) {
-        if (!validateTime() || !plannedAt) return;
-        await publish.schedule(entries.map(({entry})=>({post:entry.post,fingerprint:entry.report.fingerprint})),plannedAt,state.origin);
+        const copies = entries.map(({ account, entry }) => {
+          const plan = publish.planTime(state.time, account.publishZone);
+          if (plan.error !== undefined) throw new Error(account.handle + " · " + plan.error);
+          return { post: entry.post, fingerprint: entry.report.fingerprint, ...plan };
+        });
+        await publish.schedule(copies, state.origin);
         updateState({selected:[],time:"",timed:false});
         toast("已排期 · "+timeLabel);
         confirm.current?.close(); setStage("log");
@@ -474,7 +516,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         catch (e) { failures.push(`${accountLabel(account)}：${String(e)}`); }
       }
       if (created.length) updateState({ jobs: [...created, ...state.jobs].slice(0, 50) });
-      if (failures.length) setError(`部分账号未提交：${failures.join("；")}`); else toast("已为各账号创建独立手机任务；公开状态仍需回收证据验证");
+      if (failures.length) setError(`部分账号未提交：${failures.join("；")}`); else toast("已按选择的发布方式创建任务，请到发布记录核实结果");
       if (!failures.length) { updateState({ selected: [] }); confirm.current?.close(); setStage("log"); }
     } catch(e) { setError(String(e)); }
     finally { setBusy(false); }
@@ -495,7 +537,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const confirmedPersonas = new Set(targetAccounts.map(groupKey)).size;
   const readyToSubmit = targetAccounts.length > 0 && targetAccounts.length === confirmIds.length &&
     targetAccounts.length === Object.keys(checks).length && targetAccounts.every(a=>
-      !blockedReason(a) && checks[a.id] && canAuthorizeReport(checks[a.id].report,a.id,reviewAck));
+      (!state.timed || plans.get(a.id)?.plannedAt) && !blockedReason(a) && checks[a.id] && canAuthorizeReport(checks[a.id].report,a.id,reviewAck));
   const compose = stage==="compose";
   const cover = source.cover || source.files[0];
   const mediaInfo = isVideo(cover) ? "视频" + (metadata.file===cover ? " · "+durationLabel(metadata.duration) : "") :
@@ -523,12 +565,12 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         </div>
       </div>
       <div className="bc-actions">
-        <button className="bc-link" onClick={()=>{setStage(stage==="log"?"compose":"log");setError("")}}>{stage==="log"?"返回分发":"发布记录"+(scheduled.length?" · "+scheduled.length:"")}</button>
+        <button className="bc-link" onClick={()=>{setStage(stage==="log"?"compose":"log");setError("")}}>{stage==="log"?"返回分发":"发布记录"+(webJobs.length?" · "+webJobs.length+" 待核实":scheduled.length?" · "+scheduled.length:"")}</button>
         <button className="bc-link" onClick={()=>{setStage(stage==="drafts"?"compose":"drafts");setError("")}}>{stage==="drafts"?"返回分发":"草稿箱"}</button>
         {compose && <>
           <button className="btn bc-personas" onClick={openScope}>{personas.length===1 && <span className="bc-avatar">{groupName.slice(0,1)}</span>}{groupName}<Icon name="chevronDown" size={14}/></button>
           <select aria-label="发布时间" value={state.timed?"timed":"now"} onChange={e=>{updateState({timed:e.target.value==="timed"}); setError("")}}>
-            <option value="now">尽快发布</option><option value="timed">定时发布</option>
+            <option value="now">尽快发布</option><option value="timed">定时发布 · 各账号当地时间</option>
           </select>
           {state.timed && <input type="datetime-local" aria-label="定时发布时间" value={state.time} onChange={e=>{updateState({time:e.target.value});setError("")}}/>}
           <button className="btn primary" disabled={!canSubmit} onClick={openConfirm}><Icon name="send"/>检查并发布 · {selected.length}</button>
@@ -573,11 +615,13 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           </div>
           {(workspace || filled) && <div className="bc-tools">
             {workspace && <button className="bc-link" onClick={()=>{switchTo("");choose("");setError("")}}>返回当前草稿</button>}
-            {!workspace && filled && <button className="bc-link" onClick={()=>{
-              if(window.confirm("新建帖子将清空当前原稿和平台版本，已提交的任务不受影响。")){
-                updateState(createGroupState(activeAccounts,{jobs:state.jobs}));choose("");setError("");setPreviewRegion("all");
+            {!workspace && filled && <button className="bc-link" onClick={() => setAction({
+              title: "新建帖子？", detail: "当前原稿和各平台版本将被清空，已提交的任务不受影响。", label: "清空并新建",
+              run: () => {
+                updateState(createGroupState(activeAccounts,{jobs:state.jobs}));
+                choose(""); setError(""); setPreviewRegion("all"); setChecks({}); setReviewAck({});
               }
-            }}>新建帖子</button>}
+            })}>新建帖子</button>}
           </div>}
         </aside>}
         <section className="bc-wall">
@@ -602,6 +646,13 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 <DraftPreview publish={publish} account={account} draft={draft}/>
               </div>}
               <div className="bc-card-foot">
+                {(account.browser||routes[account.id]) && <select aria-label={account.handle+"发布方式"} value={routes[account.id]||""} onChange={e=>{
+                  setRoutes({...routes,[account.id]:e.target.value});setChecks({});setReviewAck({});
+                }}>
+                  <option value="">手机</option>
+                  {routes[account.id]&&routes[account.id]!==account.browser?.id && <option disabled value={routes[account.id]}>绑定失效</option>}
+                  {account.browser && <option value={account.browser.id}>{account.browser.global?"海外":"国内"}浏览器</option>}
+                </select>}
                 {filled && <button className="bc-link" aria-label={"放大预览 "+account.platformName+" "+account.handle} onClick={()=>openExpanded(account)}>
                   {draft.files.length ? ratio+" · "+type : "文字帖"}<Icon name="expand" size={13}/>
                 </button>}
@@ -631,23 +682,65 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       </section>
     </>}
     {stage==="log" && <>
+      {(webJobs.length>0||webNotice) && <section className="bc-log">
+        {!!webJobs.length && <div className="bc-log-row"><b>浏览器发帖 · 等待本人核实</b></div>}
+        {webNotice && <div className="bc-log-row" role="status">{webNotice}</div>}
+        {webJobs.map(j=>{
+          const a=accounts.find(a=>a.id===j.post.accountIds[0]);
+          const label=[a?.platformName||j.platform,j.handle,a?.browser?.identity].filter(Boolean).join(" · ");
+          return <div key={j.task} className="bc-log-row" style={{flexWrap:"wrap"}}>
+            <div style={{flexBasis:"100%"}}><b>{label}</b>
+              <small>{j.attempted?"已尝试辅助填写，请核对网页，勿重复上传":"打开发布页，核对账号后再上传。最后由你在官网点发布。"}</small>
+              <details><summary>{j.post.title||j.post.body.slice(0,48)} · {j.post.files.length} 份素材</summary>
+              <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",userSelect:"text"}}>{[j.post.title,j.post.body,...j.post.files].join("\n")}</p></details>
+            </div>
+            <button className="btn sm" disabled={!!webBusy} onClick={()=>void doWeb(j.task,"prepare")}>打开发布页</button>
+            {!j.attempted && <button className="btn sm" disabled={!!webBusy} onClick={()=>setAction({
+              title:"确认当前网页登录身份？", detail:label+"。确认后会尝试把所选素材上传到该平台并填入文案。请勿切换账号。",label:"身份一致，辅助填写",run:()=>void doWeb(j.task,"fill")
+            })}>辅助填写</button>}
+            <span className="sp"/>
+            <button className="btn sm" disabled={!!webBusy} onClick={()=>setAction({title:"确认还没有发布？",detail:"请先检查官网记录和未提交的草稿。此操作不会删除官网草稿。",label:"未发布，取消任务",run:()=>void doWeb(j.task,"cancel")})}>取消任务</button>
+            <button className="btn sm primary" disabled={!!webBusy} onClick={()=>setAction({title:"已在网页提交发布？",detail:label+"。仅记录提交结果，不会再次发帖。",label:"确认已提交",run:()=>void doWeb(j.task,"done")})}>我已在网页提交</button>
+          </div>
+        })}
+      </section>}
+      {publish.recoverLink && !!publish.browserResults?.length && <>
+        <h2>浏览器作品 · {publish.browserResults.length}</h2>
+        <section className="bc-log">
+          {publish.browserResults.map(row=><PublishedLink key={row.task} row={row} recover={publish.recoverLink!}/>)}
+        </section>
+      </>}
       <h2>定时发布 · 全部账号</h2>
       <section className="bc-log">
         {scheduled.map(p=><div key={p.id} className="bc-log-row"><div>
           <b>{(() => { const account = accounts.find(a => a.id === p.accountId); return account ? accountLink(account) : "账号已移除"; })()} · {p.title}</b>
-          <small>{dateTimeLabel(p.plannedAt)} · {p.error?"未执行 · "+p.error:"已排期"}</small></div>
-          <button className="btn sm" onClick={async()=>{
-            if(!window.confirm(p.error?"移除此失败记录？":"取消这条排期？"))return;
-            try {await publish.cancelSchedule(p.id)} catch(e){setError(String(e))}
-          }}>{p.error?"移除记录":"取消排期"}</button>
+          <small>{publish.publishLabel(p.plannedAt, p.publishZone)} · {p.error?"未执行 · "+p.error:p.browser?"浏览器 · 到点待核对":"已排期"}</small></div>
+          <button className="btn sm" onClick={() => setAction({
+            title: p.error ? "移除失败记录？" : "取消这条排期？",
+            detail: p.title + " · " + publish.publishLabel(p.plannedAt, p.publishZone),
+            label: p.error ? "移除记录" : "确认取消排期",
+            run: () => void publish.cancelSchedule(p.id).catch(e => setError(String(e)))
+          })}>{p.error?"移除记录":"取消排期"}</button>
         </div>)}
         {!scheduled.length && <div className="bc-empty">暂无待执行的排期</div>}
       </section>
-      <div className="bc-tools"><h2>手机任务 · 全部账号</h2>
+      <div className="bc-tools"><h2>发布任务 · 全部账号</h2>
         {insights && <button className="btn sm" onClick={insights.today}>到今天核实结果 </button>}
       </div>
-      <section className="bc-log">{log.length ? log.map(job=><DeliveryRow key={job.taskId} job={job} publish={publish}/>) : <div className="bc-empty">暂无已提交的手机任务</div>}</section>
+      <section className="bc-log">{log.length ? log.map(job=><DeliveryRow key={job.taskId} job={job} publish={publish}/>) : <div className="bc-empty">暂无已提交的任务</div>}</section>
     </>}
+    <dialog ref={actionDialog} className="bc-dialog bc-action-dialog" aria-labelledby="bc-action-title"
+      aria-describedby="bc-action-detail" onClose={() => setAction(null)}>
+      <div className="bc-dialog-top">
+        <h2 id="bc-action-title">{action?.title}</h2>
+        <button className="icon" aria-label="关闭" onClick={() => actionDialog.current?.close()}><Icon name="close" size={17}/></button>
+      </div>
+      <div className="bc-dialog-body" id="bc-action-detail">{action?.detail}</div>
+      <div className="bc-dialog-foot">
+        <button className="btn" onClick={() => actionDialog.current?.close()}>取消</button>
+        <button className="btn danger" onClick={() => { actionDialog.current?.close(); action?.run(); }}>{action?.label}</button>
+      </div>
+    </dialog>
     <dialog ref={previewDialog} className="bc-dialog bc-preview-dialog" onClose={() => setExpandedAccount(null)}>
       <div className="bc-dialog-top"><div><h2>{expandedAccount ? `${expandedAccount.platformName} · 平台成稿` : "平台成稿"}</h2></div><button className="icon" aria-label="关闭预览" onClick={() => previewDialog.current?.close()}><Icon name="close" size={17}/></button></div>
       <div className="bc-dialog-body bc-expanded-preview">{expandedAccount && <DraftPreview expanded publish={publish} account={expandedAccount} draft={draftFor(state, expandedAccount.id)}/>}</div>
@@ -689,13 +782,13 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       </div>
     </dialog>
     <dialog ref={confirm} className="bc-dialog" onCancel={e=>{ if (busy) e.preventDefault(); }}
-      onClose={()=>{ requestSeq.current++; setChecks({}); setReviewAck({}); setChecking(false); }}>
+      onClose={()=>{ requestSeq.current++; setConfirmIds([]); setChecks({}); setReviewAck({}); setChecking(false); }}>
       <div className="bc-dialog-top">
         <h2>确认本次发布</h2>
         <button className="icon" aria-label="关闭确认" disabled={busy} onClick={()=>confirm.current?.close()}><Icon name="close" size={17}/></button>
       </div>
       <div className="bc-dialog-body">
-        {checking ? <div className="bc-checking">正在检查手机、应用和账号…<span/></div> : <>
+        {checking ? <div className="bc-checking">正在检查发布环境和账号…<span/></div> : <>
           <div className="bc-confirm-summary">
             <b>{confirmedPersonas} 个人设 · {targetAccounts.length} 个账号</b><span>{timeLabel}</span>
           </div>
@@ -705,6 +798,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           {selectedAccounts.map(account=>{
             const {id} = account;
             const included = confirmIds.includes(id);
+            const plan = included ? plans.get(id) : undefined;
             const entry = included ? checks[id] : undefined;
             const rows = entry?.report.rows ?? [];
             const blocked = rows.flatMap(row=>row.blocked);
@@ -719,8 +813,11 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 }}/>
                 <PlatformMark account={account}/>
                 <b>{account.platformName} · {account.handle}</b>
-                <span className="sp"/><span>{[...new Set([groupTitle(account),account.phone])].filter(Boolean).join(" · ")}</span>
+                <span className="sp"/><span>{[...new Set([groupTitle(account),routes[id]?"浏览器":account.phone])].filter(Boolean).join(" · ")}</span>
               </label>
+              {plan && (plan.error !== undefined
+                ? <small className="error">{account.publishZone} · {plan.error}</small>
+                : <small className="bc-plan">{publish.publishLabel(plan.plannedAt, plan.publishZone)}</small>)}
               {duplicate && <small className="warning">相同版本已提交</small>}
               {entry && <>
                 {!!entry.post.files.length && <div className="bc-mini">{entry.post.files.map((file,i)=>
@@ -731,9 +828,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 {blocked.length===0 && reviews.length>0 && <label className="bc-review">
                   <input type="checkbox" disabled={busy} checked={!!reviewAck[id]}
                     onChange={e=>setReviewAck({...reviewAck,[id]:e.target.checked})}/>
-                  我已核对登录身份和待确认项
+                  {routes[id]?"我会在网页核对身份并亲自发布":"我已核对登录身份和待确认项"}
                 </label>}
-                {!reviews.length && canAuthorizeReport(entry.report,id,reviewAck) && <small className="ok">检查通过</small>}
+                {!plan?.error && !reviews.length && canAuthorizeReport(entry.report,id,reviewAck) && <small className="ok">检查通过</small>}
               </>}
             </section>;
           })}

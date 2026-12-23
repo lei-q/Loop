@@ -209,6 +209,7 @@ fn open_window(app: &AppHandle, account: &Arc<Account>, hint: Option<&str>) -> a
 
 #[tauri::command]
 pub async fn loop_logout(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    crate::browser::shutdown().await;
     state.account.logout().await;
     state.engine.agent.clear_credits_out();
     announce(&app);

@@ -14,6 +14,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub(crate) mod observations;
+
 pub const PROMOTE_AFTER: i64 = 30;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -605,7 +607,10 @@ pub(crate) fn add_new_conn(c: &rusqlite::Connection, m: &NewMemory, by: &str, re
         if !n.is_empty()
             && let Some((id, status, _)) = rows.into_iter().find(|(_, _, t)| {
                 let o = norm(t);
-                !o.is_empty() && (o == n || o.contains(&n) || n.contains(&o))
+                // A more specific instruction (even a negation) must not reactivate
+                // a different, shorter guess just because the words overlap.
+                let explicit = m.scope == Scope::User && m.source == "you";
+                !o.is_empty() && (o == n || (!explicit && (o.contains(&n) || n.contains(&o))))
             })
         {
             return Ok(Added {
@@ -679,6 +684,44 @@ pub fn update_text(
         batch,
     )?;
     Ok(before)
+}
+
+/// A direct correction supersedes a pending guess, including its source and expiry.
+pub(crate) fn state_explicitly(
+    store: &Store,
+    before: &Mem,
+    kind: &str,
+    text: &str,
+    until: Option<i64>,
+    mut meta: serde_json::Value,
+) -> Result<()> {
+    anyhow::ensure!(!text.trim().is_empty(), "记忆不能是空的");
+    if meta["topic"].is_null() {
+        meta["topic"] = before.meta["topic"].clone();
+    }
+    store.conn().execute(
+        "UPDATE memory SET status='active',source='you',kind=?2,text=?3,valid_until=?4,
+         meta=?5,updated_at=?6 WHERE id=?1",
+        params![
+            before.id,
+            kind,
+            text.trim(),
+            until,
+            meta.to_string(),
+            now_ms()
+        ],
+    )?;
+    close_asks_about(store, &before.id, "done")?;
+    version(
+        store,
+        &before.id,
+        "chat",
+        "update",
+        Some(before),
+        get(store, &before.id)?.as_ref(),
+        "用户明确要求",
+        None,
+    )
 }
 
 /// active / pending / rejected / archived. Returns the row before.
@@ -770,11 +813,11 @@ pub fn set_aliases(store: &Store, id: &str, aliases: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Memories nobody has written aliases for yet (not examples, not rejected or archived), the most used first.
+/// Active memories without aliases (excluding examples), the most used first.
 pub fn needing_aliases(store: &Store, limit: usize) -> Result<Vec<Mem>> {
     let c = store.conn();
     let mut st = c.prepare(&format!(
-        "SELECT {MEM_COLS} FROM memory WHERE kind != 'example' AND status IN ('active','pending') AND json_extract(meta, '$.aliases') IS NULL ORDER BY hits DESC, updated_at DESC LIMIT ?1"
+        "SELECT {MEM_COLS} FROM memory WHERE kind != 'example' AND status='active' AND json_extract(meta, '$.aliases') IS NULL ORDER BY hits DESC, updated_at DESC LIMIT ?1"
     ))?;
     Ok(st
         .query_map(params![limit as i64], mem_row)?
@@ -806,7 +849,7 @@ pub fn history(store: &Store, id: &str) -> Result<Vec<(i64, String, String, Stri
     Ok(v)
 }
 
-/// Search every scope (not rejected / archived, no examples), best match first (`retrieval::rank`: what the memory says, its
+/// Search active memories in every scope (excluding examples), best match first (`retrieval::rank`: what the memory says, its
 /// topic and the questions it was written to answer). A query with nothing to match by but one character is a plain
 /// substring match, newest first.
 pub fn search(
@@ -823,7 +866,7 @@ pub fn search(
         .map(|x| format!("m.{x}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let filter = "m.status IN ('active','pending') AND m.kind != 'example' AND (?1 IS NULL OR m.account_id = ?1)";
+    let filter = "m.status='active' AND m.kind != 'example' AND (?1 IS NULL OR m.account_id = ?1)";
     if !retrieval::has_terms(q) {
         let mut st = c.prepare(&format!("SELECT {cols} FROM memory m WHERE m.text LIKE '%' || ?2 || '%' AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
         return Ok(st
@@ -924,10 +967,12 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
             .ok()
             .flatten()
     });
+    let repeated = m.meta.get("decisions").and_then(|v| v.as_u64());
     let title = match (&handle, lesson) {
         (Some(h), _) => format!("Loop 想给 {h} 记一条：{text}。记下来吗？"),
         (None, true) => format!("Loop 学到一条做法：{text}。记下这条经验吗？"),
-        (None, false) => format!("Loop 觉得：{text}。记下来吗？"),
+        (None, false) if repeated.is_some() => format!("以后{text}吗？"),
+        (None, false) => format!("把「{text}」记为你的要求吗？"),
     };
     let why = m
         .meta
@@ -937,9 +982,14 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
         .map(|w| format!("（{w}）"))
         .unwrap_or_default();
     let body = match (&replaces, lesson) {
-        (Some(old), _) => format!("会替换掉原来的「{}」。点「对，记住」之后 Loop 回答你时会用上；不对就点「不对」，以后不会再提。", old.text),
-        (None, true) => format!("Loop 整理记忆时总结出来的{why}。点「对，记住」之后它在手机上办事时会参考；说得不对或太笼统就点「不对」，以后不会再提。"),
-        (None, false) => "Loop 从你们的对话里看出来的。点「对，记住」之后它回答你时会用上；不对就点「不对」，以后不会再提。".to_string(),
+        (Some(old), _) => format!("同意后，这条将替换原来的「{}」。", old.text),
+        (None, true) => format!("同意后，Loop 在手机上遇到相同情况时会参考这条做法{why}。"),
+        (None, false) => match repeated {
+            Some(n) => {
+                format!("最近 {n} 次你都这样选。同意后，没特别说明时就按这个做。拒绝后不再提这条。")
+            }
+            None => "同意后，Loop 会在相关对话中参考这条要求。".to_string(),
+        },
     };
     // Written after reading a page, a screen or a document: say so, so the user decides with that in mind.
     let body = if m
@@ -948,7 +998,8 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
-        "Loop 是读过别人写的内容（网页、屏幕、附件）之后想记这条的，所以等你点头。点「对，记住」之后才会用；不对就点「不对」，以后不会再提。".to_string()
+        "本轮读过别人写的内容（网页、屏幕或附件）。请核对这条是否符合你的意思，同意后才会使用。"
+            .to_string()
     } else {
         body
     };
@@ -969,7 +1020,7 @@ pub fn ask_to_confirm(store: &Store, memory_id: &str) -> Result<String> {
     Ok(id)
 }
 
-fn close_asks_about(store: &Store, memory_id: &str, status: &str) -> Result<()> {
+pub(crate) fn close_asks_about(store: &Store, memory_id: &str, status: &str) -> Result<()> {
     store.conn().execute(
         "UPDATE ask SET status=?2, resolved_at=?3 WHERE status='open' AND kind='suggest' AND json_extract(payload, '$.memoryId')=?1",
         params![memory_id, status, now_ms()],

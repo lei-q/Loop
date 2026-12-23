@@ -438,6 +438,18 @@ pub fn set_persona_impl(
 }
 
 #[tauri::command]
+pub fn loop_set_publish_zone(
+    state: State<'_, AppState>,
+    account_id: String,
+    country: String,
+    zone: String,
+) -> R<()> {
+    state.engine.store.set_publish_zone(&account_id, &country, &zone).map_err(e)?;
+    state.engine.bus.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
 pub fn loop_set_account_topic(
     state: State<'_, AppState>,
     account_id: String,
@@ -1669,6 +1681,10 @@ pub(crate) fn chat_request(
         .or_else(|| loop_core::chat::thread_project(s, tid).ok().flatten());
     let project =
         loop_core::chat::project_context(s, project_id.as_deref(), tid).unwrap_or(Value::Null);
+    let catalog = loop_core::chat::ai_skills(&engine.paths.skills, false);
+    if let Err(err) = loop_core::chat::usage::observe(s, &catalog) {
+        log::warn!("observe chat skills: {err:#}");
+    }
     Ok(json!({
         "messages": history, "sma": sma, "smaDirect":local_sma, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
@@ -1677,7 +1693,7 @@ pub(crate) fn chat_request(
         // The page shows the answer as it is written (loop://chat-delta).
         "streamKey": stream_key,
         // Every chat skill by name and when to use it: the model loads one with use_skill.
-        "skillCatalog": loop_core::chat::ai_skills(&engine.paths.skills, false)
+        "skillCatalog": catalog
             .into_iter()
             .filter(|k| !picked.iter().any(|p| p.id == k.id))
             .map(|k| json!({ "id": k.id, "name": k.name, "description": k.description }))
@@ -1771,6 +1787,12 @@ pub(crate) async fn run_turn(
         };
         Ok(json!({"text":answer,"steps":["匹配 SMA 流程"]}))
     } else {
+        // Count only the resolved slash picks actually sent to the agent, never local shortcuts.
+        if let Some(picked) = req["aiSkills"].as_array() {
+            for id in picked.iter().filter_map(|k| k["id"].as_str()) {
+                loop_core::chat::usage::record(s, id);
+            }
+        }
         engine.agent.call("chat", req).await
     };
     let (reply, mut action, changes, steps, thought, widget) = match chat {

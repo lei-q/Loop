@@ -1,0 +1,21 @@
+.browser-account { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:10px 14px; margin:14px 0; border:1px solid var(--line); border-radius:10px; background:var(--panel2); font-size:13px }
+.browser-account span { flex:1 1 180px; overflow-wrap:anywhere; font-size:12px }
+.web-env .web-focused { outline:2px solid var(--mint); outline-offset:4px; border-radius:8px; margin:10px 0 }
+.web-env { padding: 0 26px 36px; overflow:auto; font-size:13px; }
+.web-env fieldset { border:0; padding:0; margin:0; min-width:0; display:grid; gap:18px }
+.web-env section { padding:6px 20px 12px }
+.web-env header,.web-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:9px 0 }
+.web-env header strong { font-size:16px }
+.web-env header span,.web-actions span { flex:1; color:var(--fg3); overflow-wrap:anywhere }
+.web-actions b { min-width:92px }
+.web-env article,.web-env details { border-top:1px solid var(--line); }
+.web-env details { padding:12px 0 }
+.web-monitor { margin:0 0 10px 32px; font-size:12px }
+.web-monitor [role=alert] { color:var(--warn, #d08131) }
+.web-monitor details { border:0; padding:4px 0 }
+.web-env summary { cursor:pointer; font-weight:600 }
+.web-env .web-panel { padding:10px 14px; margin:0 0 10px; background:var(--panel2); border-radius:10px }
+.web-env p { color:var(--fg2); line-height:1.6 }
+.web-env [role=status] { color:var(--mint) }
+.web-actions input:not([type=checkbox]),.web-actions select { min-width:150px; flex:1; padding:7px 10px; background:var(--panel); color:inherit; border:1px solid var(--line); border-radius:7px }
+.web-actions input[type=checkbox] { margin-right:6px }

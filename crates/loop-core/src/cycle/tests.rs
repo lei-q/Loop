@@ -220,6 +220,40 @@ fn content_to_proof_to_feedback_survives_reopen() {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn queued_sibling_can_dispatch_after_source_account_in_an_earlier_zone() {
+    use crate::social::*;
+    let s = setup();
+    s.conn().execute_batch("INSERT INTO phone(id,name,region,endpoint,timezone) VALUES ('ph2','手机2','gl','adb:two','America/New_York');
+        INSERT INTO account(id,phone_id,persona_id,platform,handle,status) VALUES('b','ph2','p','xhs','@纽约','ok');").unwrap();
+    let file = std::env::temp_dir().join(new_id("test")).with_extension("jpg");
+    std::fs::write(&file, b"jpg").unwrap();
+    crate::publish::post_from_chat(&s, "a", &[file.display().to_string()], "主题", "标题", "正文").unwrap();
+    sync_drafts(&s).unwrap();
+    let w = get(&s, board(&s).unwrap()["work"][0]["id"].as_str().unwrap()).unwrap();
+    let w = approve(&s, &w);
+    let key = format!("{}:{}", w.id, w.revision);
+    let copy = |id: &str, zone: &str, delay| queue::CopyRequest {
+        post: Post {
+            browser_binding: None, account_ids: vec![id.into()], title: "标题".into(), body: "正文".into(), files: vec![file.clone()],
+        },
+        fingerprint: "test".into(),
+        planned_at: now_ms() + delay,
+        publish_zone: zone.into(),
+    };
+    queue::schedule(&s, &[copy("a", "Asia/Shanghai", 60_000_i64), copy("b", "America/New_York", 43_260_000)], Some(&key)).unwrap();
+    for id in ["a", "b"] {
+        s.conn().execute("UPDATE broadcast_queue SET planned_at=0 WHERE account_id=?1", [id]).unwrap();
+        let due = queue::next(&s).unwrap().unwrap();
+        let targets = inspect(&s, &due.post).unwrap();
+        let jobs = queue::dispatch(&s, &due, &targets).unwrap();
+        assert_eq!(jobs[0].account_id, id);
+        assert!(queue::next(&s).unwrap().is_none());
+        assert!(checked_source(&s.conn(), Some(&key), "b", false).is_err());
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     use crate::social::*;
     let s = setup();
@@ -241,7 +275,7 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     let w = approve(&s, &w);
     let key = format!("{}:{}", w.id, w.revision);
     let p = Post {
-        account_ids: vec!["a".into()],
+        browser_binding: None, account_ids: vec!["a".into()],
         title: "花园".into(),
         body: "花园正文".into(),
         files: vec![file.clone()],
@@ -251,13 +285,14 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     assert_eq!(crate::view::drafts(&s).unwrap()[0].id, draft.draft_id);
     use crate::social::queue;
     let copy = queue::CopyRequest {
+        planned_at: now_ms() + 60_000,
+        publish_zone: "Asia/Shanghai".into(),
         post: p,
         fingerprint: "test".into(),
     };
     queue::schedule(
         &s,
         std::slice::from_ref(&copy),
-        now_ms() + 60_000,
         Some(&key),
     )
     .unwrap();

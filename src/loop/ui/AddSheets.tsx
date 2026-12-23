@@ -286,10 +286,10 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 }
 
 /** 添加账号: put an account (already logged in on the phone) into a phone, with its persona. */
-export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: string; onClose: () => void }) {
+export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ctx; phoneId?: string; browserPlatform?:string; onClose: () => void }) {
   const [phone, setPhone] = useState(phoneId ?? ctx.phones[0]?.id ?? "");
   const p = ctx.phones.find((x) => x.id === phone);
-  const [platform, setPlatform] = useState("");
+  const [platform, setPlatform] = useState(browserPlatform??"");
   const [installed, setInstalled] = useState(false);
   const [showPhone, setShowPhone] = useState(false);
   const control = useLoginControl(showPhone ? p?.id : undefined);
@@ -310,7 +310,8 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
       ctx.toast(platform !== "xhs" ? "账号已添加，可在分发空间选择" : "已添加 · Loop 开始干活，回复会先给你看");
       ctx.refresh();
       onClose();
-      ctx.go({ page: "acct", id });
+      if(browserPlatform===platform)ctx.go({page:"phones",id:p.id,tab:"browser",accountId:id,focus:platform});
+      else ctx.go({ page: "acct", id });
     } catch (e) {
       ctx.toast(String(e), true);
     } finally {
@@ -319,7 +320,7 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
   };
   return (
     <Sheet
-      icon="＋" title="添加账号" sub="选择手机和平台，在手机上登录后填写账号名" width={showPhone ? 1120 : 760} onClose={onClose} closeOnBackdrop={false}
+      icon="＋" title="添加账号" sub={browserPlatform?"先在手机上登录。添加后回到浏览器，核对同一账号再关联。":"选择手机和平台，在手机上登录后填写账号名"} width={showPhone ? 1120 : 760} onClose={onClose} closeOnBackdrop={false}
       foot={<>
         <span className="nt">{platform === "xhs" ? "默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）" : "仅绑定账号，不开启小红书专属流程"}</span><span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
@@ -332,7 +333,7 @@ export function AddAccount({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId?: stri
             <div className="lab">1 · 放进哪部手机<small>账号在哪部手机上登录，就选哪部</small></div>
             <div className="pick">
               {ctx.phones.map((x) => (
-                <button key={x.id} className={`pk ${phone === x.id ? "on" : ""}`} onClick={() => { if (phone !== x.id) { setPhone(x.id); setPlatform(""); setInstalled(false); setHandle(""); } }}>
+                <button key={x.id} className={`pk ${phone === x.id ? "on" : ""}`} onClick={() => { if (phone !== x.id) { setPhone(x.id); setPlatform(browserPlatform??""); setInstalled(false); setHandle(""); } }}>
                   <span className="ck">{phone === x.id ? <Icon name="check" size={13}/> : null}</span>{x.name}<span className={`rg ${x.region}`}>{x.region === "cn" ? "国内" : "海外"}</span>
                   {x.accounts.length > 0 && <span className="dim" style={{ fontSize: "var(--text-xs)" }}>{x.accounts.length} 个号</span>}
                 </button>

@@ -1,4 +1,12 @@
 @import "./reply-colors.css";
+/* Resolve against the active theme, including when switching an open phone. */
+.loop {
+  --phone-panel: var(--panel);
+  --phone-frame: var(--panel2);
+  --phone-screen: var(--bg);
+  --phone-edge: var(--line2);
+  --phone-shadow: inset 0 0 0 1px var(--phone-edge), 0 6px 18px rgb(0 0 0 / .16);
+}
 /* Design tokens: UI_SPEC §1–3. Components use these variables only (no hard-coded colours). */
 :root, .loop.dark {
   --bg: #0F0F0D; --panel: #161614; --panel2: #1D1D1A; --panel3: #252521;

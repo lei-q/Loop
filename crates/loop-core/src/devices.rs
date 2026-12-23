@@ -362,6 +362,23 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_publish_zone(&self, id: &str, country: &str, zone: &str) -> Result<()> {
+        anyhow::ensure!(
+            (country.is_empty() && zone.is_empty())
+                || (country.len() == 2 && country.bytes().all(|c| c.is_ascii_uppercase())
+                    && zone.len() <= 80 && zone.contains('/')
+                    && zone.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_+-".contains(&c))),
+            "请选择国家或地区和发布时区"
+        );
+        let n = self.conn().execute(
+            "UPDATE account SET country=nullif(?2,''), publish_zone=nullif(?3,'')
+             WHERE id=?1 AND removed_at IS NULL",
+            params![id, country, zone],
+        )?;
+        anyhow::ensure!(n == 1, "找不到账号");
+        Ok(())
+    }
+
     /// Save the stable content or market series label used by operations comparisons.
     pub fn set_account_topic(&self, account_id: &str, topic: &str) -> Result<()> {
         let topic = topic.trim();

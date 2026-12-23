@@ -9,6 +9,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { callHost } from "./host";
+import { Decision, decisionGuide } from "./preference";
 import { asksWarmup, fits, flowApp, phoneTarget, ungroundedPlatform, xhsApp, type App, type Flow, type Target } from "./phone-target";
 import sharedSpecs from "../../sma_script_specs.json";
 
@@ -190,7 +191,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       try { cancelled = !(await authorize(summary, ctx.threadId, {label, fields:fields.map(([key,value])=>[key,names[key]??key,value]), streamKey:ctx.streamKey})); } catch { cancelled = true; }
       if (cancelled) return {error:"计划未获确认，未执行。不要重试或改用其他方式，请用户调整要求。"};
     }
-    step(label);
+    if (label) step(label);
     try {
       const r = await host(name, args);
       if (r?.sma?.required && !sma) sma = r.sma;
@@ -502,7 +503,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       description:
         "记下关于用户本人的一条：preference 偏好和习惯（语气、长短、什么时候别打扰、什么事要先问）、fact 关于他的事实（怎么称呼、做什么的、近期目标）。" +
         "stated=true：用户在这条消息里亲口说的（「记住…」「我喜欢…」「以后都…」），马上生效、可撤销。" +
-        "stated=false：你自己看出来的，会放进待确认，用户点「对」才用；每个话题最多提一条，回复里不用说。" +
+        "stated=false：单次选择填 decision，仅作观察，回复里不提。" + decisionGuide +
         "读过网页、屏幕或附件的那一轮，即使是用户亲口说的，也会先放进待确认（工具会告诉你），要如实告诉用户。" +
         "有时效的事（出差、活动、这阵子）写清绝对日期并填 valid_until（YYYY-MM-DD）。" +
         "用户改了说法时，replaces 填旧那条的 id（在「关于用户」里能看到）。" +
@@ -510,13 +511,14 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       inputSchema: z.object({
         kind: z.enum(["preference", "fact"]),
         text: z.string().describe("只写这条本身，一句话，具体，用绝对日期；替换了什么不用写进来"),
-        stated: z.boolean().describe("用户这条消息里亲口说的为 true；你推断的为 false"),
+        stated: z.boolean().describe("用户明确交代长期要求、纠正或个人事实为 true，仅本次的选择为 false"),
+        decision: Decision.optional().describe("本次具体选择。长期要求涉及同一场景时也填，防止重复询问"),
         replaces: z.string().optional().describe("被替换的旧记忆 id"),
         valid_until: z.string().optional().describe("到哪天为止还成立，YYYY-MM-DD"),
       }),
       execute: (args) => {
         const held = turn.tainted === true;
-        return run("remember_about_user", { ...args, ...evidence, ...(held ? { _tainted: true } : {}) }, args.stated && !held ? "记下关于你的一条" : "记下一条待你确认的");
+        return run("remember_about_user", { ...args, ...evidence, ...(held ? { _tainted: true } : {}) }, !args.stated ? "" : held ? "记下一条待你确认的" : "记下关于你的一条");
       },
     }),
     delete_memory: tool({

@@ -1,3 +1,4 @@
+import { Browsers } from "./Browsers";
 import { Compatibility } from "../ui/Compatibility";
 import platforms from "../platforms.json";
 import { Avatar, AppIcon } from "../ui/Platform";
@@ -60,9 +61,9 @@ function usage(p: PhoneView, runs: RunView[], day0: number) {
 }
 
 /** 手机 (prototype `#v-phones`, UI_SPEC §6): 日程 (timelines, usage) and 设备. */
-export function Phones({ ctx, id, tab: want, tick, visible, connection }: { ctx: Ctx; id?: string; tab?: string; tick: number; visible: string[]; connection:(id:string)=>string }) {
+export function Phones({ ctx, id, tab: want, tick, visible, connection,focus,accountId }: { ctx: Ctx; focus?:string; accountId?:string; id?: string; tab?: string; tick: number; visible: string[]; connection:(id:string)=>string }) {
   // Given a phone: its 设备 page, unless the caller asked for the 日程 (the picture-in-picture's 日程 button).
-  const tab = want === "sched" ? "sched" : "dev";
+  const tab = want === "browser" ? "browser" : want === "sched" ? "sched" : "dev";
   const [runs, setRuns] = useState<RunView[]>([]);
   const sel = id;
   const setSel = (id: string) => ctx.go({page:"phones",id,tab});
@@ -74,13 +75,13 @@ export function Phones({ ctx, id, tab: want, tick, visible, connection }: { ctx:
   return (
     <div className="phw">
       <div className="phtop">
-        <h1 className="h1" style={{ fontSize: 22 }}>手机</h1>
-        <span className="lbl">{ctx.phones.length} 部 · 国内 {cn} · 海外 {ctx.phones.length - cn} · {connection(cur ?? "")}</span>
-        <span className="page-hint">执行环境与身份归属</span>
-        <span style={{ flex: 1 }} />
-        <div className="seg"><button className={tab === "sched" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"sched"})}>日程</button><button className={tab === "dev" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"dev"})}>设备</button></div>
+        <div className="space-heading">
+          <h1>{tab==="browser"?"浏览器":"手机"}</h1>
+          <p>{tab==="browser" ? "辅助发帖和获取运营数据" : `${ctx.phones.length} 部 · 国内 ${cn} · 海外 ${ctx.phones.length - cn} · ${connection(cur ?? "")}`}</p>
+        </div>
+        <div className="seg"><button className={tab === "sched" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"sched"})}>日程</button><button className={tab === "dev" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"dev"})}>设备</button><button className={tab === "browser" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"browser"})}>浏览器</button></div>
       </div>
-      {tab === "sched"
+      {tab === "browser" ? <Browsers ctx={ctx} tick={tick} focus={focus} accountId={accountId}/> : tab === "sched"
         ? <Schedule ctx={ctx} runs={runs} day0={day0} cur={cur} setSel={setSel} />
         : <Devices key={cur + ":" + want} ctx={ctx} sel={cur} setSel={setSel} visible={visible} initial={want} />}
     </div>

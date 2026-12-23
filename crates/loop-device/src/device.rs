@@ -502,7 +502,7 @@ impl Device {
         let mut via = None;
         let wake = match action {
             // Preserve explicit lock / power-key actions.
-            Action::Key { code } if *code == 26 || *code == 223 => false,
+            Action::Key { code } if *code == 26 || *code == 223 || *code == 224 => false,
             Action::Stop { .. } => false,
             _ => true,
         };

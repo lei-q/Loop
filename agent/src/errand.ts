@@ -397,7 +397,8 @@ export async function loadedSkills(history: ErrandHistoryItem[]): Promise<{ tool
   const dirs: string[] = [];
   for (const id of ids) {
     try {
-      const k = (await callHost("tool", { name: "skill", args: { id } })) as { tools?: unknown; dir?: unknown } | null;
+      // Rebuilding the tools for the next step is not another use_skill call.
+      const k = (await callHost("tool", { name: "skill", args: { id, replay: true } })) as { tools?: unknown; dir?: unknown } | null;
       for (const t of Array.isArray(k?.tools) ? k.tools : []) if (typeof t === "string" && isLocalToolName(t)) tools.add(t);
       if (typeof k?.dir === "string" && k.dir) dirs.push(k.dir);
     } catch {

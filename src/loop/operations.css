@@ -240,3 +240,13 @@
 .persona-link input { accent-color:var(--mint); }
 .persona-link small { margin-left:auto; }
 @media (max-width:760px){.account-guide{display:block}.account-guide span{display:block}}
+
+.account-zone { flex-wrap:wrap; margin-bottom:12px; font-size:13px; }
+.zone-search { padding:9px 12px; color:var(--fg); background:var(--panel2); border:1px solid var(--line2); border-radius:var(--radius-control); }
+.zone-choices { display:grid; grid-template-columns:2fr 3fr; gap:16px; }
+.zone-choices h4 { margin:0 0 8px; font-size:13px; }
+.zone-list { height:min(36vh,310px); overflow:auto; padding:5px; border:1px solid var(--line); border-radius:10px; }
+.zone-list button,.zone-list > span { display:block; width:100%; padding:9px 10px; text-align:left; background:transparent; border:none; border-radius:7px; font:inherit; font-size:13px; color:var(--fg2); }
+.zone-list button:hover { background:var(--panel2); }
+.zone-list button[aria-pressed=true] { color:var(--mint); background:color-mix(in srgb,var(--mint) 10%,transparent); }
+.zone-list small { display:block; color:var(--fg3); margin-top:3px; overflow-wrap:anywhere; }
