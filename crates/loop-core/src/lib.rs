@@ -62,5 +62,6 @@ pub mod transfer;
 pub mod video;
 pub mod view;
 pub mod wake;
+pub mod workspace_import;
 
 pub use store::Store;

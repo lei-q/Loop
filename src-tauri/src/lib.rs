@@ -71,6 +71,15 @@ pub fn run() {
             log::info!("database {}", db.display());
             let store = std::sync::Arc::new(Store::open(&db)?);
 
+            if std::env::var_os("LOOP_DB").is_none() {
+                let source = loop_core::settings::path().with_file_name("workspace.db");
+                match loop_core::workspace_import::import(&store, &source) {
+                    Ok(n) if n > 0 => log::info!("已接入 {n} 条本机工作台消息"),
+                    Err(error) => log::warn!("工作台导入失败，下次启动重试：{error:#}"),
+                    _ => {}
+                }
+            }
+
             // Settings first: they may say where adb is.
             let data_dir = app.path().app_data_dir()?;
             // 示范的流程 are the user's: kept with their data, never in the app bundle.
