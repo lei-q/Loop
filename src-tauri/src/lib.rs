@@ -7,6 +7,7 @@ mod codex_setup;
 mod commands;
 mod computer_task_cmds;
 mod cycle_cmds;
+mod core_worker;
 mod diagnose;
 mod dispatch;
 mod engine;
@@ -40,6 +41,13 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args_os().nth(1).is_some_and(|arg|arg==core_worker::FLAG) {
+        if let Err(error) = core_worker::run() {
+            eprintln!("Loop Core: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Logs go to the terminal and to ~/.loop/logs/loop.log (the 连接排查 guide points there).
     let mut logger = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,tungstenite=warn"),
@@ -106,6 +114,7 @@ pub fn run() {
             let engine = tauri::async_runtime::block_on(async {
                 engine::Engine::start(store.clone(), mgr.clone(), paths)
             });
+            core_worker::supervise(db, &engine.paths, engine.bus.clone(), engine.stop.clone());
             idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {

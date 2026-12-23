@@ -304,6 +304,21 @@ async fn failures_retry_then_pause_the_account() {
     assert!(e.orch.is_idle());
 }
 
+#[test]
+fn a_failed_queue_insert_does_not_consume_the_due_time() {
+    let e = env(("00:00", "00:00"));
+    let job = ensure_job(&e.store, "a2", "t.quick", "every 1h", PRIO_READ, Trust::Confirm).unwrap();
+    let now = now_ms();
+    e.orch.schedule_due(now).unwrap();
+    e.store.conn().execute_batch("CREATE TEMP TRIGGER interrupt BEFORE INSERT ON run BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+    assert!(e.orch.schedule_due(now).is_err());
+    e.store.conn().execute_batch("DROP TRIGGER interrupt").unwrap();
+    e.orch.schedule_due(now).unwrap();
+    e.orch.schedule_due(now).unwrap();
+    let count: i64 = e.store.conn().query_row("SELECT count(*) FROM run WHERE job_id=?1 AND planned_at=?2", params![job,now], |row|row.get(0)).unwrap();
+    assert_eq!(count,1);
+}
+
 #[tokio::test]
 async fn jobs_schedule_runs_and_recover_after_crash() {
     let e = env(("00:00", "00:00"));

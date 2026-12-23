@@ -13,8 +13,8 @@
 //!   runs in a row an account is paused and a「需要你」is created.
 //! - **Crash recovery**: runs left `running` by a previous process are re-queued on start.
 
-mod sma;
 pub mod context;
+mod sma;
 pub use sma::{BrowseExecutor, BrowseRun};
 
 use crate::Store;
@@ -390,73 +390,13 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Jobs whose `next_at` has passed get a queued run (unless one is already pending), and
     /// their `next_at` moves forward. Jobs without `next_at` are initialised from the schedule.
     pub fn schedule_due(&self, now: i64) -> Result<()> {
-        type ScheduledJob = (
-            String,
-            String,
-            String,
-            String,
-            i64,
-            Option<i64>,
-            String,
-            String,
-        );
-        let jobs: Vec<ScheduledJob> = {
-            let c = self.store.conn();
-            let mut stmt = c.prepare(
-                "SELECT j.id, j.account_id, j.skill_id, j.schedule, j.priority, j.next_at, a.phone_id, p.timezone
-                 FROM job j JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
-                 WHERE j.enabled = 1 AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL",
-            )?;
-            stmt.query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?
-        };
-        for (id, account_id, skill_id, sched, priority, next_at, phone_id, tz) in jobs {
-            let schedule = match Schedule::parse(&sched) {
-                Ok(s) => s,
-                Err(e) => {
-                    log::warn!("job {id}: {e:#}");
-                    continue;
-                }
-            };
-            let tz = tz_offset_min(&tz);
-            match next_at {
-                None => {
-                    // First sight: `every` jobs run now, `at` jobs wait for their time.
-                    let first = match schedule {
-                        Schedule::Every { .. } => Some(now),
-                        _ => schedule.next_after(now, tz, rand::random()),
-                    };
-                    self.store
-                        .conn()
-                        .execute("UPDATE job SET next_at=?2 WHERE id=?1", params![id, first])?;
-                }
-                Some(t) if t <= now => {
-                    let pending: bool = self.store.conn().query_row(
-                        "SELECT EXISTS(SELECT 1 FROM run WHERE job_id=?1 AND status IN ('queued','running','yielded'))",
-                        params![id],
-                        |r| r.get(0),
-                    )?;
-                    if !pending {
-                        self.enqueue(Some(&id), &account_id, &phone_id, &skill_id, priority, t)?;
-                    }
-                    let next = schedule.next_after(now, tz, rand::random());
-                    self.store
-                        .conn()
-                        .execute("UPDATE job SET next_at=?2 WHERE id=?1", params![id, next])?;
-                }
-                _ => {}
-            }
+        for event in schedule_due(&self.store, &self.cfg.skills_dir, now)? {
+            self.emit(
+                &event.kind,
+                event.run_id.as_deref(),
+                &event.phone_id,
+                event.detail,
+            );
         }
         Ok(())
     }
@@ -537,6 +477,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// One scheduling pass: create due runs, preempt where needed, start idle phones.
     pub fn tick(self: &Arc<Self>, now: i64) -> Result<()> {
         self.schedule_due(now)?;
+        self.execute_queued(now)
+    }
+
+    fn execute_queued(self: &Arc<Self>, now: i64) -> Result<()> {
         for phone in self.phones()? {
             if self.takeover(&phone.id).is_held() || self.is_reserved(&phone.id) {
                 continue;
@@ -1036,6 +980,15 @@ impl<A: Agent + 'static> Orchestrator<A> {
 
     /// Run the scheduling loop forever (or until `stop` is set).
     pub async fn serve(self: Arc<Self>, stop: Arc<AtomicBool>) -> Result<()> {
+        self.serve_inner(stop, true).await
+    }
+
+    /// The desktop worker creates runs. Only this process owns live phone handles.
+    pub async fn serve_executor(self: Arc<Self>, stop: Arc<AtomicBool>) -> Result<()> {
+        self.serve_inner(stop, false).await
+    }
+
+    async fn serve_inner(self: Arc<Self>, stop: Arc<AtomicBool>, schedule: bool) -> Result<()> {
         self.recover()?;
         let mut last_poll = 0i64;
         while !stop.load(Ordering::SeqCst) {
@@ -1045,13 +998,111 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     log::warn!("notification poll: {e:#}");
                 }
             }
-            if let Err(e) = self.tick(now_ms()) {
+            let now = now_ms();
+            let result = if schedule {
+                self.tick(now)
+            } else {
+                self.execute_queued(now)
+            };
+            if let Err(e) = result {
                 log::error!("orchestrator tick: {e:#}");
             }
             tokio::time::sleep(self.cfg.tick).await;
         }
         Ok(())
     }
+}
+
+/// The headless worker and standalone loopd share the same scheduling transaction.
+pub fn schedule_due(store: &Store, skills: &std::path::Path, now: i64) -> Result<Vec<Event>> {
+    let mut events = Vec::new();
+    type ScheduledJob = (
+        String,
+        String,
+        String,
+        String,
+        i64,
+        Option<i64>,
+        String,
+        String,
+    );
+    let jobs: Vec<ScheduledJob> = {
+        let c = store.conn();
+        let mut stmt = c.prepare(
+                "SELECT j.id, j.account_id, j.skill_id, j.schedule, j.priority, j.next_at, a.phone_id, p.timezone
+                 FROM job j JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
+                 WHERE (j.next_at IS NULL OR j.next_at<=?1) AND j.enabled = 1 AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL",
+            )?;
+        stmt.query_map([now], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    for (id, account_id, skill_id, sched, priority, next_at, phone_id, zone) in jobs {
+        let schedule = match Schedule::parse(&sched) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("job {id}: {e:#}");
+                continue;
+            }
+        };
+        let tz = tz_offset_min(&zone);
+        let next = match (&schedule, next_at) {
+            (Schedule::Every { .. }, None) => Some(now),
+            _ => schedule.next_after(now, tz, rand::random()),
+        };
+        if next_at.is_none() && next.is_none() {
+            continue;
+        }
+        let version = if next_at.is_none() {
+            0
+        } else if skill_id.starts_with("sma.") {
+            1
+        } else {
+            Skill::load(&skill_path(skills, &skill_id))
+                .ok()
+                .filter(|s| s.id == skill_id)
+                .map(|s| s.version)
+                .unwrap_or(0)
+        };
+        let mut conn = store.conn();
+        let tx = conn.transaction()?;
+        // Recheck the exact schedule and asset binding after reading the skill file.
+        let advanced = tx.execute("UPDATE job SET next_at=?2 WHERE id=?1 AND next_at IS ?3 AND enabled=1
+                AND schedule=?4 AND skill_id=?5 AND priority=?6 AND account_id=?7 AND EXISTS(
+                SELECT 1 FROM account a JOIN phone p ON a.phone_id=p.id WHERE a.id=?7 AND p.id=?8
+                AND p.timezone=?9 AND a.status!='paused' AND a.removed_at IS NULL AND p.removed_at IS NULL)",
+                params![id,next,next_at,sched,skill_id,priority,account_id,phone_id,zone])?;
+        if advanced == 0 {
+            continue;
+        }
+        if let Some(at) = next_at {
+            let run = new_id("run");
+            let inserted = tx.execute("INSERT INTO run(id,job_id,account_id,phone_id,skill_id,skill_version,priority,status,planned_at)
+                    SELECT ?1,?2,?3,?4,?5,?6,?7,'queued',?8 WHERE NOT EXISTS(
+                        SELECT 1 FROM run WHERE job_id=?2 AND status IN ('queued','running','yielded'))",
+                    params![run,id,account_id,phone_id,skill_id,version,priority,at])?;
+            if inserted == 1 {
+                events.push(Event {
+                    kind: "queued".into(),
+                    run_id: Some(run),
+                    phone_id,
+                    detail: skill_id,
+                });
+            }
+        }
+        tx.commit()?;
+    }
+    Ok(events)
 }
 
 /// Make sure a job for (account, skill) exists; returns its id.

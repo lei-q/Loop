@@ -153,6 +153,22 @@ fn checked_result(mut checked: ResultEnvelope) -> ResultEnvelope {
 }
 
 pub fn finish(store: &Store, run_id: &str, result: &ResultEnvelope) -> Result<()> {
+    finish_billed(store, run_id, result, None)
+}
+
+pub struct Charge {
+    pub model: String,
+    pub usage: crate::agent::Usage,
+    pub cost_cny: f64,
+    pub ms: i64,
+}
+
+pub fn finish_billed(
+    store: &Store,
+    run_id: &str,
+    result: &ResultEnvelope,
+    charge: Option<Charge>,
+) -> Result<()> {
     let mut conn = store.conn();
     let tx = conn.transaction()?;
     let checked = checked_result(result.clone());
@@ -166,13 +182,19 @@ pub fn finish(store: &Store, run_id: &str, result: &ResultEnvelope) -> Result<()
         "UPDATE agent_run SET status=?2,output=?3,updated_at=?4 WHERE id=?1 AND status='running'",
         params![run_id, status, serde_json::to_string(result)?, now_ms()],
     )?;
+    if changed == 0 {
+        return Ok(());
+    }
     let intent: String = tx.query_row(
         "SELECT intent_id FROM agent_run WHERE id=?1",
         [run_id],
         |r| r.get(0),
     )?;
-    if changed == 0 {
-        return Ok(());
+    if let Some(charge) = charge {
+        let usage = charge.usage;
+        tx.execute("INSERT INTO ledger(account_id,run_id,cap,model,tokens_in,tokens_out,tokens_cached,cost_cny,ms)
+            SELECT account_id,?1,'chat',?2,?3,?4,?5,?6,?7 FROM task_intent WHERE id=?8",
+            params![run_id,charge.model,usage.input_tokens.unwrap_or(0),usage.output_tokens.unwrap_or(0),usage.cached_tokens.unwrap_or(0),charge.cost_cny,charge.ms,intent])?;
     }
     let (pending,failed,cancelled): (i64,i64,i64) = tx.query_row(
         "SELECT sum(status IN ('queued','running')),sum(status='failed'),sum(status='cancelled') FROM agent_run WHERE intent_id=?1",
@@ -194,6 +216,21 @@ pub fn finish(store: &Store, run_id: &str, result: &ResultEnvelope) -> Result<()
             state,
             (state == "completed").then_some(summary.as_str()),
             (state != "completed").then_some(summary.as_str()),
+        )?;
+        let heading = match state {
+            "completed" => "专业分析已完成",
+            "cancelled" => "专业分析已取消",
+            _ => "专业分析未完成",
+        };
+        tx.execute(
+            "INSERT INTO message(id, thread_id, role, text, refs, at)
+            SELECT ?1,thread_id,'loop',?2,'null',?3 FROM task_intent WHERE id=?4",
+            params![
+                new_id("msg"),
+                format!("{heading}\n{summary}"),
+                now_ms(),
+                intent
+            ],
         )?;
     }
     crate::task_intent::event_conn(
@@ -261,7 +298,7 @@ pub async fn execute(store: &Store, run_id: &str, backend: &dyn Backend) -> Resu
 pub fn queued(store: &Store) -> Result<Vec<(String, String, String)>> {
     let conn = store.conn();
     let mut st = conn.prepare(
-        "SELECT id,intent_id,agent_id FROM agent_run WHERE status='queued' ORDER BY created_at",
+        "SELECT r.id,r.intent_id,r.agent_id FROM agent_run r JOIN task_intent i ON i.id=r.intent_id JOIN agent_profile p ON p.id=r.agent_id WHERE r.status='queued' AND i.status IN ('queued','planning','running') AND p.enabled=1 ORDER BY r.created_at,r.rowid",
     )?;
     Ok(st
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -269,11 +306,17 @@ pub fn queued(store: &Store) -> Result<Vec<(String, String, String)>> {
 }
 
 pub fn recover(store: &Store) -> Result<usize> {
-    let n = store.conn().execute(
-        "UPDATE agent_run SET status='queued',updated_at=?1 WHERE status='running'",
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let n = tx.execute(
+        "UPDATE agent_run SET status='queued',updated_at=?1 WHERE status='running'
+        AND intent_id IN (SELECT id FROM task_intent WHERE status='running')",
         [now_ms()],
     )?;
-    store.conn().execute("UPDATE task_intent SET status='queued',updated_at=?1 WHERE id IN (SELECT intent_id FROM agent_run WHERE status='queued') AND status='running'", [now_ms()])?;
+    tx.execute("UPDATE task_intent SET status='queued',updated_at=?1 WHERE id IN (SELECT intent_id FROM agent_run WHERE status='queued') AND status='running'", [now_ms()])?;
+    tx.execute("UPDATE task_plan_step SET status='todo',updated_at=?1 WHERE status='running' AND intent_id IN
+        (SELECT i.id FROM task_intent i JOIN agent_run r ON i.id=r.intent_id WHERE i.status='queued' AND r.status='queued')", [now_ms()])?;
+    tx.commit()?;
     Ok(n)
 }
 
@@ -320,6 +363,48 @@ mod tests {
                 .unwrap()
                 .contains("缺少完成证据")
         );
+    }
+    #[test]
+    fn recovered_worker_commits_one_charge_and_one_chat_receipt() -> Result<()> {
+        let store = Store::memory()?;
+        install_builtin(&store)?;
+        let thread = crate::chat::new_thread(&store, "后台恢复", &[])?;
+        let (_, run) = delegate_from_chat(&store, &thread, "统计数据", "analytics", Value::Null)?;
+        assert!(claim(&store, &run)?);
+        assert_eq!(recover(&store)?, 1);
+        assert!(claim(&store, &run)?);
+        let result = ResultEnvelope {
+            status: "completed".into(),
+            summary: "粉丝 321".into(),
+            evidence: vec!["主页读数".into()],
+            artifacts: vec![],
+            warnings: vec![],
+            recommendations: vec![],
+        };
+        let charge = || {
+            Some(Charge {
+                model: "test".into(),
+                usage: Default::default(),
+                cost_cny: 0.25,
+                ms: 10,
+            })
+        };
+        store.conn().execute_batch("CREATE TEMP TRIGGER interrupt BEFORE INSERT ON message BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+        assert!(finish_billed(&store, &run, &result, charge()).is_err());
+        store.conn().execute_batch("DROP TRIGGER interrupt")?;
+        finish_billed(&store, &run, &result, charge())?;
+        finish_billed(&store, &run, &result, charge())?;
+        assert_eq!(recover(&store)?, 0);
+        let messages = crate::chat::messages(&store, &thread)?;
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].text.contains("321"));
+        let cost: f64 = store.conn().query_row(
+            "SELECT sum(cost_cny) FROM ledger WHERE run_id=?1",
+            [run],
+            |row| row.get(0),
+        )?;
+        assert_eq!(cost, 0.25);
+        Ok(())
     }
     struct Fake;
     impl Backend for Fake {

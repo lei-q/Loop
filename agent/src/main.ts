@@ -35,13 +35,19 @@ function agentDelegate(router: Router, p: { role?: string; goal?: string; input?
   return (async () => {
     const { model, route } = router.model("chat");
     const res = await streamJson({ model, prompt: `你是${role}。只完成给定专业目标，返回严格 JSON。目标：${p.goal ?? ""}\n输入：${input}\n输出字段：status, summary, artifacts, evidence, warnings, recommendations。不要执行未授权的副作用。`, maxOutputTokens: 4096 });
+    const usage = { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens,
+      cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens };
+    const billing = { model: route.model, usage, costCny: cost(route.price, usage) };
+    const invalid = { status: "failed", summary: "Agent 返回结果缺少结构化字段", artifacts: [], evidence: [], warnings: [], recommendations: [], ...billing };
     try {
       const parsed = JSON.parse(res.text);
-      if (!parsed || typeof parsed !== "object" || !["completed", "failed"].includes(parsed.status) || typeof parsed.summary !== "string") {
-        return { status: "failed", summary: "Agent 返回结果缺少结构化字段", artifacts: [], evidence: [], warnings: [res.text], recommendations: [] };
+      if (!parsed || !["completed", "failed"].includes(parsed.status) || typeof parsed.summary !== "string") return invalid;
+      for (const field of ["warnings", "recommendations", "evidence"]) {
+        if (parsed[field] !== undefined && (!Array.isArray(parsed[field]) || !parsed[field].every((v: unknown) => typeof v === "string"))) return invalid;
       }
-      return { artifacts: [], evidence: [], warnings: [], recommendations: [], ...parsed };
-    } catch { return { status: "failed", summary: "Agent 返回的 JSON 无法解析", artifacts: [], evidence: [], warnings: [res.text], recommendations: [] }; }
+      if (parsed.artifacts !== undefined && !Array.isArray(parsed.artifacts)) return invalid;
+      return { artifacts: [], evidence: [], warnings: [], recommendations: [], ...parsed, ...billing };
+    } catch { return invalid; }
   })();
 }
 

@@ -366,9 +366,6 @@ impl Engine {
         if let Err(e) = loop_core::agent_profile::install_builtin(&store) {
             log::warn!("built-in Agent profiles unavailable: {e:#}");
         }
-        if let Err(e) = loop_core::agent_profile::recover(&store) {
-            log::warn!("Agent runs recover failed: {e:#}");
-        }
         prune_runs(&paths.runs, 14);
         let cfg = Config {
             skills_dir: paths.skills.clone(),
@@ -425,40 +422,10 @@ impl Engine {
         for task in loop_core::phone_task::pending_intents(&engine.store).unwrap_or_default() {
             crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), task.id);
         }
-        let agent_engine = engine.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                if agent_engine.stop.load(std::sync::atomic::Ordering::SeqCst) { break; }
-                for (run_id, intent_id, _agent_id) in loop_core::agent_profile::queued(&agent_engine.store).unwrap_or_default() {
-                    let store = agent_engine.store.clone();
-                    let agent = agent_engine.agent.clone();
-                    tokio::spawn(async move {
-                        match loop_core::agent_profile::claim(&store, &run_id) {
-                            Ok(true) => {}
-                            Ok(false) => return,
-                            Err(error) => { log::warn!("Agent claim {run_id}: {error:#}"); return; }
-                        }
-                        let outcome = async {
-                            let request = loop_core::agent_profile::request(&store, &run_id)?;
-                            let goal = loop_core::task_intent::goal(&store, &intent_id)?;
-                            let value = Agent::call(&*agent, "agent_delegate", serde_json::json!({"agentId":request.agent_id,"role":request.role,"goal":goal,"input":request.input,"skills":request.skills,"plugins":request.plugins,"memoryScopes":request.memory_scopes,"permissions":request.permissions})).await?;
-                            let result: loop_core::agent_profile::ResultEnvelope = serde_json::from_value(value)?;
-                            loop_core::agent_profile::finish(&store, &run_id, &result)?;
-                            Ok::<(), anyhow::Error>(())
-                        }.await;
-                        if let Err(error) = outcome {
-                            let failed = loop_core::agent_profile::ResultEnvelope { status:"failed".into(), summary:error.to_string(), artifacts:vec![], evidence:vec![], warnings:vec![], recommendations:vec![] };
-                            let _ = loop_core::agent_profile::finish(&store, &run_id, &failed);
-                        }
-                    });
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            }
-        });
         // Claim durable chat errands after every startup. The database is the
         // queue, so a lost chat turn or process-local pending map cannot lose work.
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = orch.serve(stop).await {
+            if let Err(e) = orch.serve_executor(stop).await {
                 log::error!("orchestrator stopped: {e:#}");
             }
         });
