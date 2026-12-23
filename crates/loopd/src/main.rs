@@ -1155,6 +1155,7 @@ async fn serve(
     use tokio::io::AsyncBufReadExt;
 
     let store = Arc::new(open_db(db)?);
+    let _executor = store.executor_lock()?;
     if let Some(q) = &quiet {
         let (from, to) = q.split_once('-').context("--quiet wants HH:MM-HH:MM")?;
         store.set_quiet_all(from, to)?;

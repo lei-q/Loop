@@ -117,6 +117,17 @@ pub struct Store {
 }
 
 impl Store {
+    /// Only the live desktop or loopd executor may recover interrupted device work.
+    /// Inspectors and the scheduling worker can still open the database normally.
+    pub fn executor_lock(&self) -> Result<Option<std::fs::File>> {
+        let Some(path) = self.conn().path().map(std::path::PathBuf::from) else { return Ok(None) };
+        if path.as_os_str().is_empty() { return Ok(None); }
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(path.with_added_extension("executor.lock"))?;
+        lock.try_lock().context("这份工作库已有 Loop 在执行任务")?;
+        Ok(Some(lock))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -387,6 +398,12 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
+        let owner = s.executor_lock().unwrap().unwrap();
+        let other = Store::open(&path).unwrap();
+        assert!(other.executor_lock().is_err());
+        drop(owner);
+        assert!(other.executor_lock().unwrap().is_some());
+        drop(other);
         assert_eq!(v, "\"dark\"");
         drop(s);
         std::fs::remove_dir_all(dir).ok();

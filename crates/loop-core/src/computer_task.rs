@@ -195,6 +195,21 @@ pub fn append_event(store: &Store, id: &str, kind: &str, payload: &Value) -> Res
     Ok(true)
 }
 
+/// Codex subprocesses from a previous desktop instance cannot answer this host.
+pub fn recover(store: &Store) -> Result<usize> {
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ids = {
+        let mut st = tx.prepare("SELECT id FROM computer_task WHERE status IN ('queued','running','waiting')")?;
+        st.query_map([], |row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for id in &ids {
+        transition(&tx,id,"stopped",None,Some("Loop 重启前电脑任务中断，请核对已生成的文件"))?;
+    }
+    tx.commit()?;
+    Ok(ids.len())
+}
+
 pub fn stop(store: &Store, id: &str) -> Result<()> {
     if !set_status(store, id, "stopped", None, Some("用户停止了任务"))? {
         bail!("电脑任务不存在或已经结束")

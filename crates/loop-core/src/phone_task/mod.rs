@@ -422,31 +422,40 @@ fn save(store: &Store, e: &PhoneTask) -> Result<()> {
     Ok(())
 }
 
-/// After a restart: errands that were going are stopped (the card offers 接着做), and their run
-/// rows closed so the orchestrator does not try to run them as skills.
+/// The non-desktop host stops every interrupted session.
 pub fn recover(store: &Store) -> Result<usize> {
-    let n = store.conn().execute(
-        "UPDATE errand SET status='stopped', error='Loop 重启了，停在这里', ended_at=?1 WHERE status IN ('running','paused') OR (mode='sma' AND status='asking')",
-        params![now_ms()],
-    )?;
-    store.conn().execute(
-        "UPDATE run SET status='failed', error='Loop 重启了', ended_at=?1 WHERE skill_id IN ('errand','explore') AND status='running'",
-        params![now_ms()],
-    )?;
-    Ok(n)
+    recover_sessions(store, false)
 }
 
-/// Requeue unfinished chat work after a restart.
+/// Only a chat request that never acquired a run can safely start automatically.
+/// Replaying an in-flight operation could submit the same post or comment twice.
 pub fn recover_for_dispatch(store: &Store) -> Result<usize> {
-    let n = store.conn().execute(
-        "UPDATE errand SET status='running', run_id=NULL, error=NULL, ended_at=NULL WHERE status IN ('running','paused') AND origin='chat'",
-        [],
-    )?;
-    store.conn().execute(
-        "UPDATE run SET status='failed', error='Loop 重启后重新排队', ended_at=?1 WHERE skill_id IN ('errand','explore') AND status='running'",
-        params![now_ms()],
-    )?;
-    Ok(n)
+    recover_sessions(store, true)
+}
+
+fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let now = now_ms();
+    let reason = "Loop 重启前任务中断，请核对手机上的进度后再继续";
+    let interrupted = {
+        let mut query = tx.prepare("UPDATE errand SET status='stopped', error=?1, ended_at=?2, question=NULL
+            WHERE (status IN ('running','paused') OR (mode='sma' AND status='asking'))
+            AND NOT (?3 AND origin='chat' AND mode!='sma' AND status='running' AND run_id IS NULL
+                AND intent_id IS NOT NULL AND intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning')))
+            RETURNING id,intent_id")?;
+        query.query_map(params![reason,now,keep_queued], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id,intent) in &interrupted {
+        if let Some(intent) = intent {
+            crate::task_intent::set_result_conn(&tx,intent,"stopped",None,Some(reason))?;
+        }
+        tx.execute("UPDATE plan_step SET status='todo',note=?1,updated_at=?2 WHERE errand_id=?3 AND status='doing'",params![reason,now,id])?;
+    }
+    tx.execute("UPDATE run SET status='failed', error=?1, ended_at=?2 WHERE skill_id IN ('errand','explore') AND status='running'",params![reason,now])?;
+    tx.commit()?;
+    Ok(interrupted.len())
 }
 
 /// Durable dispatcher candidates.
@@ -459,7 +468,7 @@ pub fn pending_for_dispatch(store: &Store) -> Result<Vec<PhoneTask>> {
 /// Return only durable intents whose phone adapter has not been completed.
 pub fn pending_intents(store: &Store) -> Result<Vec<PhoneTask>> {
     let conn = store.conn();
-    let mut st = conn.prepare(&format!("SELECT {COLS} FROM errand WHERE intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning','running')) AND status IN ('running','paused') ORDER BY created_at"))?;
+    let mut st = conn.prepare(&format!("SELECT {COLS} FROM errand WHERE origin='chat' AND mode!='sma' AND run_id IS NULL AND intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning')) AND status='running' ORDER BY created_at"))?;
     Ok(st.query_map([], from_row)?.collect::<Result<Vec<_>, _>>()?)
 }
 

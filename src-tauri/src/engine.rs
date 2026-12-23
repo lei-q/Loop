@@ -372,9 +372,13 @@ impl Engine {
             runs_dir: Some(paths.runs.clone()),
             ..Default::default()
         };
-        // 交代的事 that were going when Loop quit are stopped (their card offers 接着做).
-        if let Err(e) = loop_core::phone_task::recover_for_dispatch(&store) {
-            log::warn!("errand recover: {e:#}");
+        let pending = match loop_core::phone_task::recover_for_dispatch(&store)
+            .and_then(|_| loop_core::phone_task::pending_intents(&store)) {
+            Ok(tasks) => tasks,
+            Err(error) => { log::error!("手机任务恢复失败：{error:#}"); Vec::new() }
+        };
+        if let Err(error) = loop_core::computer_task::recover(&store) {
+            log::error!("电脑任务恢复失败：{error:#}");
         }
         // The App 经验库 once counted every failure against every note it was shown: count again from the tasks themselves.
         match loop_core::appnotes::recount_once(&store) {
@@ -419,7 +423,7 @@ impl Engine {
             turns: Default::default(),
             wake_queue: Default::default(),
         });
-        for task in loop_core::phone_task::pending_intents(&engine.store).unwrap_or_default() {
+        for task in pending {
             crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), task.id);
         }
         // Claim durable chat errands after every startup. The database is the

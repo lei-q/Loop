@@ -348,6 +348,32 @@ mod tests {
     }
 
     #[test]
+    fn restart_only_dispatches_unstarted_work() -> Result<()> {
+        let store = Store::memory()?;
+        store.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&store, "恢复", &[])?;
+        let request = |goal| create_from_chat(&store,&thread,None,"fake",goal,None,&[],"",false);
+        let queued = request("读数据")?;
+        let running = request("打开应用")?;
+        crate::plan::set(&store,&thread,&["打开应用".to_owned()])?;
+        crate::plan::attach_errand(&store,&thread,1,&running)?;
+        drop(TaskSession::begin(&store,&running,"app",0.,480)?);
+        let computer = crate::computer_task::create(&store,&thread,"整理文件","/tmp","workspace-write",false,None)?;
+        assert_eq!(recover_for_dispatch(&store)?,1);
+        assert_eq!(recover_for_dispatch(&store)?,0);
+        assert_eq!(get(&store,&running)?.status,"stopped");
+        assert_eq!(crate::plan::get(&store,&thread)?[0].status,"todo");
+        let pending = pending_intents(&store)?;
+        assert_eq!(pending.len(),1);
+        assert_eq!(pending[0].id,queued);
+        assert_eq!(crate::computer_task::recover(&store)?,1);
+        assert_eq!(crate::computer_task::recover(&store)?,0);
+        assert_eq!(crate::computer_task::get(&store,&computer)?.status,"stopped");
+        assert_eq!(crate::task_intent::queued(&store)?.len(),1);
+        Ok(())
+    }
+
+    #[test]
     fn sma_confirmation_is_single_use_and_not_replayed() {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();

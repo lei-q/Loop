@@ -79,6 +79,9 @@ pub fn run() {
             log::info!("database {}", db.display());
             let store = std::sync::Arc::new(Store::open(&db)?);
 
+            if let Some(executor) = store.executor_lock()? {
+                app.manage(executor);
+            }
             if std::env::var_os("LOOP_DB").is_none() {
                 let source = loop_core::settings::path().with_file_name("workspace.db");
                 match loop_core::workspace_import::import(&store, &source) {
