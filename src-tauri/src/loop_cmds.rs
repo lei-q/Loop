@@ -1733,7 +1733,12 @@ pub(crate) async fn run_turn(
     let mut tool_log = Value::Null;
     let mut failed = false;
     let route = req["sma"].clone();
-    let chat = if route["ready"] == false {
+    let local = loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, || engine.skill_files())
+        .await
+        .map_err(e)?;
+    let chat = if let Some(answer) = local {
+        Ok(answer)
+    } else if route["ready"] == false {
         Ok(
             json!({"text":format!("这件事由「{}」执行。Loop 会自动准备 SMA 环境，请稍后重试。",route["title"].as_str().unwrap_or("SMA")),
             "action":{"kind":"open","page":"sma","label":"查看环境"},"steps":["匹配 SMA 流程"]}),
@@ -3155,3 +3160,7 @@ pub fn loop_resume_account(state: State<'_, AppState>, account_id: String) -> R<
 pub fn resume_account_impl(state: &AppState, account_id: String) -> R<()> {
     loop_core::tasks::resume_account(&state.engine.store, &account_id).map_err(e)
 }
+
+#[cfg(test)]
+#[path = "device_query_test.rs"]
+mod device_query_test;

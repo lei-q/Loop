@@ -14,6 +14,7 @@ pub mod chat;
 pub mod computer_task;
 pub mod cycle;
 pub mod devices;
+pub mod device_query;
 pub mod devinfo;
 pub mod docx;
 pub mod dream;
