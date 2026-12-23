@@ -11,45 +11,23 @@ fn e(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 #[tauri::command]
-pub fn loop_broadcast_drafts(state: State<'_, AppState>, revision: i64) -> R<loop_core::broadcast_drafts::Snapshot> {
-    loop_core::broadcast_drafts::read(&state.store, revision).map_err(e)
+pub async fn loop_broadcast_drafts(state: State<'_, AppState>, revision: i64) -> R<loop_core::broadcast_drafts::Snapshot> {
+    state.engine.request(loop_core::ipc::Command::Drafts { revision }).await
 }
 
 #[tauri::command]
-pub fn loop_save_broadcast_drafts(state: State<'_, AppState>, revision: i64, body: String) -> R<bool> {
-    loop_core::broadcast_drafts::save(&state.store, revision, &body).map_err(e)
+pub async fn loop_save_broadcast_drafts(state: State<'_, AppState>, revision: i64, body: String) -> R<bool> {
+    state.engine.request(loop_core::ipc::Command::SaveDrafts { revision, body }).await
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Settings {
-    account_id: String,
-    revision: i64,
-    goal: String,
-    focus: String,
-    hours: i64,
-    collect: bool,
-    enabled: bool,
-    target: Option<i64>,
-}
+pub use loop_core::ipc::MonitorPlan as Settings;
 
-pub fn plan(h: &AppState, p: Settings) -> R<cycle::Plan> {
-    cycle::configure(
-        &h.engine.store,
-        &p.account_id,
-        p.revision,
-        &p.goal,
-        &p.focus,
-        p.hours,
-        p.collect,
-        p.enabled,
-        p.target,
-    )
-    .map_err(e)
+pub async fn plan(h: &AppState, settings: Settings) -> R<cycle::Plan> {
+    h.engine.request(loop_core::ipc::Command::Monitor { settings }).await
 }
 #[tauri::command]
-pub fn loop_cycle_plan(state: State<'_, AppState>, settings: Settings) -> R<cycle::Plan> {
-    plan(&state, settings)
+pub async fn loop_cycle_plan(state: State<'_, AppState>, settings: Settings) -> R<cycle::Plan> {
+    plan(&state, settings).await
 }
 pub fn act(h: &AppState, change: cycle::Change) -> R<Work> {
     cycle::act(&h.engine.store, change)

@@ -117,14 +117,7 @@ struct QueuedRun {
     thread_id: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Event {
-    pub kind: String,
-    pub run_id: Option<String>,
-    pub phone_id: String,
-    pub detail: String,
-}
+pub use loop_scheduler::Event;
 
 pub struct Orchestrator<A: Agent + 'static> {
     store: Arc<Store>,
@@ -1014,96 +1007,11 @@ impl<A: Agent + 'static> Orchestrator<A> {
     }
 }
 
-/// The headless worker and standalone loopd share the same scheduling transaction.
 pub fn schedule_due(store: &Store, skills: &std::path::Path, now: i64) -> Result<Vec<Event>> {
-    let mut events = Vec::new();
-    type ScheduledJob = (
-        String,
-        String,
-        String,
-        String,
-        i64,
-        Option<i64>,
-        String,
-        String,
-    );
-    let jobs: Vec<ScheduledJob> = {
-        let c = store.conn();
-        let mut stmt = c.prepare(
-                "SELECT j.id, j.account_id, j.skill_id, j.schedule, j.priority, j.next_at, a.phone_id, p.timezone
-                 FROM job j JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
-                 WHERE (j.next_at IS NULL OR j.next_at<=?1) AND j.enabled = 1 AND a.status != 'paused' AND a.removed_at IS NULL AND p.removed_at IS NULL",
-            )?;
-        stmt.query_map([now], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-            ))
-        })?
-        .collect::<Result<_, _>>()?
-    };
-    for (id, account_id, skill_id, sched, priority, next_at, phone_id, zone) in jobs {
-        let schedule = match Schedule::parse(&sched) {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn!("job {id}: {e:#}");
-                continue;
-            }
-        };
-        let tz = tz_offset_min(&zone);
-        let next = match (&schedule, next_at) {
-            (Schedule::Every { .. }, None) => Some(now),
-            _ => schedule.next_after(now, tz, rand::random()),
-        };
-        if next_at.is_none() && next.is_none() {
-            continue;
-        }
-        let version = if next_at.is_none() {
-            0
-        } else if skill_id.starts_with("sma.") {
-            1
-        } else {
-            Skill::load(&skill_path(skills, &skill_id))
-                .ok()
-                .filter(|s| s.id == skill_id)
-                .map(|s| s.version)
-                .unwrap_or(0)
-        };
-        let mut conn = store.conn();
-        let tx = conn.transaction()?;
-        // Recheck the exact schedule and asset binding after reading the skill file.
-        let advanced = tx.execute("UPDATE job SET next_at=?2 WHERE id=?1 AND next_at IS ?3 AND enabled=1
-                AND schedule=?4 AND skill_id=?5 AND priority=?6 AND account_id=?7 AND EXISTS(
-                SELECT 1 FROM account a JOIN phone p ON a.phone_id=p.id WHERE a.id=?7 AND p.id=?8
-                AND p.timezone=?9 AND a.status!='paused' AND a.removed_at IS NULL AND p.removed_at IS NULL)",
-                params![id,next,next_at,sched,skill_id,priority,account_id,phone_id,zone])?;
-        if advanced == 0 {
-            continue;
-        }
-        if let Some(at) = next_at {
-            let run = new_id("run");
-            let inserted = tx.execute("INSERT INTO run(id,job_id,account_id,phone_id,skill_id,skill_version,priority,status,planned_at)
-                    SELECT ?1,?2,?3,?4,?5,?6,?7,'queued',?8 WHERE NOT EXISTS(
-                        SELECT 1 FROM run WHERE job_id=?2 AND status IN ('queued','running','yielded'))",
-                    params![run,id,account_id,phone_id,skill_id,version,priority,at])?;
-            if inserted == 1 {
-                events.push(Event {
-                    kind: "queued".into(),
-                    run_id: Some(run),
-                    phone_id,
-                    detail: skill_id,
-                });
-            }
-        }
-        tx.commit()?;
-    }
-    Ok(events)
+    loop_scheduler::schedule_due(store, now, |id| {
+        Skill::load(&skill_path(skills, id)).ok().filter(|skill| skill.id == id)
+            .map(|skill| skill.version).unwrap_or(0)
+    })
 }
 
 /// Make sure a job for (account, skill) exists; returns its id.

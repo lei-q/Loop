@@ -1,7 +1,7 @@
 //! A computer drops with work coming: the phone that is connected is told, once, and so is the notifier.
 
-use loop_proto::client::{Hello, Link};
-use loop_proto::{Frame, Role};
+use loop_protocol::client::{Hello, Link};
+use loop_protocol::{Frame, Role};
 use loop_relay::server::{Config, Notifier, serve};
 use loop_relay::{Alert, AlertPolicy};
 use std::sync::{Arc, Mutex};

@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 mod session;
 pub use session::TaskSession;
 
-/// Buttons that change something for good. Same list as the model side (`agent/src/errand.ts`).
+/// Buttons that change something for good. Same list as the model side (`agent/phone/errand.ts`).
 pub const COMMIT_WORDS: &[&str] = &[
     "发送",
     "发布",

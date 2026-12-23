@@ -1,6 +1,6 @@
 //! Extract only the visible conversation from a device snapshot.
 pub mod phone;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod wechat;
 use loop_device::uitree::{Node, UiTree};
 use serde::{Deserialize, Serialize};

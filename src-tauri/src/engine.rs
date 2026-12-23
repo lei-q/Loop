@@ -1,6 +1,5 @@
-//! The Loop engine inside the desktop app: store, orchestrator and model process, started at
-//! launch and kept running while the window is open (closing the window hides it to the tray
-//! in a later step; for now the engine stops with the app).
+//! Desktop executor and interactive Agent bridge. The tray keeps device sessions alive.
+//! The supervised Core process owns scheduling and background delegation.
 
 use loop_core::Store;
 use loop_core::agent::{Agent, LocateRequest, LocateResult, NoAgent, sidecar::Sidecar};
@@ -17,6 +16,7 @@ use serde_json::Value;
 /// goes through here, so the budgets (账单与用量) are checked here.
 pub struct AgentSlot {
     inner: Mutex<Option<Arc<Sidecar>>>,
+    gateway: Option<crate::core_worker::Gateway>,
     store: Arc<Store>,
     /// When a model call was last refused for lack of Loop 官方 credits (ms; 0 = not since).
     credits_out: std::sync::atomic::AtomicI64,
@@ -27,10 +27,11 @@ pub struct AgentSlot {
 }
 
 /// China time for budget days and months.
-pub const BUDGET_TZ_MIN: i64 = 480;
+pub use loop_core::billing::BUDGET_TZ_MIN;
 
 /// Requests that make a model call (and so spend).
 const SPENDING: &[&str] = &[
+    "computer_task_start",
     "sma_text",
     "triage",
     "reply",
@@ -40,6 +41,11 @@ const SPENDING: &[&str] = &[
     "explore_step",
     "errand_step",
     "errand_skill",
+    "errand_verify",
+    "errand_progress",
+    "errand_lessons",
+    "errand_playbook",
+    "aliases",
     "extract",
     "classify_sensitive",
     "summary",
@@ -50,12 +56,22 @@ impl AgentSlot {
     pub fn new(store: Arc<Store>) -> AgentSlot {
         AgentSlot {
             inner: Mutex::new(None),
+            gateway: None,
             store,
             credits_out: Default::default(),
             key_refused: Default::default(),
             wake: tokio::sync::Notify::new(),
         }
     }
+    async fn check_budget(&self, account: Option<&str>) -> anyhow::Result<()> {
+        if let Some(gateway) = &self.gateway {
+            return gateway.call(loop_core::ipc::Command::CheckBudget {
+                account: account.map(str::to_owned),
+            }).await.map_err(anyhow::Error::msg);
+        }
+        loop_core::billing::check(&self.store, account, BUDGET_TZ_MIN)
+    }
+
     pub(crate) async fn sma_text(
         &self,
         account: &str,
@@ -147,12 +163,8 @@ impl AgentSlot {
 
 impl Agent for AgentSlot {
     fn locate<'a>(&'a self, req: &'a LocateRequest) -> BoxFut<'a, anyhow::Result<LocateResult>> {
-        if let Err(e) =
-            loop_core::billing::check(&self.store, req.account_id.as_deref(), BUDGET_TZ_MIN)
-        {
-            return Box::pin(async move { Err(e) });
-        }
         Box::pin(async move {
+            self.check_budget(req.account_id.as_deref()).await?;
             match self.ready().await {
                 Some(s) => {
                     let r = Agent::locate(&s, req).await;
@@ -168,13 +180,10 @@ impl Agent for AgentSlot {
         method: &'a str,
         params: serde_json::Value,
     ) -> BoxFut<'a, anyhow::Result<serde_json::Value>> {
-        if SPENDING.contains(&method)
-            && let Err(e) =
-                loop_core::billing::check(&self.store, params["accountId"].as_str(), BUDGET_TZ_MIN)
-        {
-            return Box::pin(async move { Err(e) });
-        }
         Box::pin(async move {
+            if SPENDING.contains(&method) {
+                self.check_budget(params["accountId"].as_str()).await?;
+            }
             match self.ready().await {
                 Some(s) => {
                     let r = Agent::call(&s, method, params).await;
@@ -288,6 +297,7 @@ fn prune_runs(dir: &std::path::Path, days: u64) {
 }
 
 pub struct Engine {
+    pub core: Option<crate::core_worker::Gateway>,
     /// SSH tunnels to cloud phones (vmaos), one per phone, kept adb-connected.
     pub tunnels: Arc<loop_device::vmaos::Tunnels>,
     pub health: Mutex<Health>,
@@ -349,7 +359,7 @@ pub fn repo_dir() -> PathBuf {
 }
 
 impl Engine {
-    pub fn start(store: Arc<Store>, mirrors: Arc<SessionManager>, paths: Paths) -> Arc<Engine> {
+    pub async fn start(store: Arc<Store>, mirrors: Arc<SessionManager>, paths: Paths, db: PathBuf) -> anyhow::Result<Arc<Engine>> {
         log::info!(
             "skills {} · settings {} · agent {}",
             paths.skills.display(),
@@ -362,25 +372,20 @@ impl Engine {
             let serial = endpoint.split_once(':').map(|(_, s)| s).unwrap_or(endpoint);
             Box::new(Device::new(serial, m.clone())) as Box<dyn Phone>
         });
-        let agent = Arc::new(AgentSlot::new(store.clone()));
-        if let Err(e) = loop_core::agent_profile::install_builtin(&store) {
-            log::warn!("built-in Agent profiles unavailable: {e:#}");
-        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let bus = crate::bus::EventBus::new();
+        let gateway = crate::core_worker::supervise(db, &paths, bus.clone(), stop.clone());
+        let pending: Vec<String> = gateway.call(loop_core::ipc::Command::RecoverHost)
+            .await.map_err(anyhow::Error::msg)?;
+        let mut slot = AgentSlot::new(store.clone());
+        slot.gateway = Some(gateway.clone());
+        let agent = Arc::new(slot);
         prune_runs(&paths.runs, 14);
         let cfg = Config {
             skills_dir: paths.skills.clone(),
             runs_dir: Some(paths.runs.clone()),
             ..Default::default()
         };
-        let pending = match loop_core::phone_task::recover_for_dispatch(&store)
-            .and_then(|_| loop_core::phone_task::pending_intents(&store)) {
-            Ok(tasks) => tasks,
-            Err(error) => { log::error!("手机任务恢复失败：{error:#}"); Vec::new() }
-        };
-        if let Err(error) = loop_core::computer_task::recover(&store) {
-            log::error!("电脑任务恢复失败：{error:#}");
-        }
-        // The App 经验库 once counted every failure against every note it was shown: count again from the tasks themselves.
         match loop_core::appnotes::recount_once(&store) {
             Ok(Some((changed, back))) => {
                 log::info!("app notes recounted: {changed} changed, {back} back in use")
@@ -389,7 +394,6 @@ impl Engine {
             Err(e) => log::warn!("app notes recount: {e:#}"),
         }
         let orch = Orchestrator::new(store.clone(), agent.clone(), phones, cfg);
-        let stop = Arc::new(AtomicBool::new(false));
         let sma_store = store.clone();
         let sma_stop = stop.clone();
         let sma_agent = agent.clone();
@@ -401,8 +405,8 @@ impl Engine {
                 Some(sma_agent.clone()),
             ))
         }));
-        let bus = crate::bus::EventBus::new();
         let engine = Arc::new(Engine {
+            core: Some(gateway),
             tunnels: Arc::default(),
             health: Mutex::default(),
             store,
@@ -424,7 +428,7 @@ impl Engine {
             wake_queue: Default::default(),
         });
         for task in pending {
-            crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), task.id);
+            crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), task);
         }
         // Claim durable chat errands after every startup. The database is the
         // queue, so a lost chat turn or process-local pending map cannot lose work.
@@ -493,7 +497,7 @@ impl Engine {
                 tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
             }
         });
-        engine
+        Ok(engine)
     }
 
     /// Skills on disk, for checking a phone's app versions against what they were verified on.
@@ -698,16 +702,16 @@ impl Engine {
         if !login_path.is_empty() {
             envs.push(("PATH".to_string(), login_path));
         }
-        // The 对话 model's tools (persona, memory, accounts, phones) run here, on the store.
-        let (store, skills, settings, bus, chats, approvals) = (
+        // Interactive tools need host handles. Domain tools go through Core IPC.
+        let (store, settings, bus, chats, approvals) = (
             self.store.clone(),
-            self.paths.skills.clone(),
             self.paths.settings.clone(),
             self.bus.clone(),
             self.chats.clone(),
             self.approvals.clone(),
         );
         // The phone tools of the 对话 need the phones (the orchestrator), not only the store.
+        let core = self.core.clone();
         let phone_host = self.phone_host();
         let computer_agent = self.agent.clone();
         let computer_questions = self.computer_questions.clone();
@@ -717,14 +721,14 @@ impl Engine {
         let computer_bus = self.bus.clone();
         let host: loop_core::agent::sidecar::Host =
             Arc::new(move |method: String, params: serde_json::Value| {
-                let (store, skills, settings, bus, chats, approvals) = (
+                let (store, settings, bus, chats, approvals) = (
                     store.clone(),
-                    skills.clone(),
                     settings.clone(),
                     bus.clone(),
                     chats.clone(),
                     approvals.clone(),
                 );
+                let core = core.clone();
                 let phone_host = phone_host.clone();
                 let computer_agent = computer_agent.clone();
                 let computer_questions = computer_questions.clone();
@@ -864,15 +868,15 @@ impl Engine {
                         let thread = args["_thread"].as_str().unwrap_or_default();
                         let agent_id = args["agent"].as_str().unwrap_or_default();
                         let goal = args["goal"].as_str().unwrap_or_default();
-                        let (intent, run_id) = loop_core::agent_profile::delegate_from_chat(
-                            &store, thread, goal, agent_id, args.get("input").cloned().unwrap_or(Value::Null),
-                        )?;
-                        return Ok(serde_json::json!({"ok":true,"intentId":intent,"agentRunId":run_id,"status":"queued"}));
+                        return core.as_ref().ok_or_else(||anyhow::anyhow!("核心进程尚未启动"))?
+                            .call(loop_core::ipc::Command::Delegate {
+                                thread: thread.into(), goal: goal.into(), agent: agent_id.into(),
+                                input: args.get("input").cloned().unwrap_or(Value::Null),
+                            }).await.map_err(anyhow::Error::msg);
                     }
-                    tokio::task::spawn_blocking(move || {
-                        loop_core::assistant::tool(&store, &skills, &name, &args)
-                    })
-                    .await?
+                    core.as_ref().ok_or_else(||anyhow::anyhow!("核心进程尚未启动"))?
+                        .call(loop_core::ipc::Command::Assistant { name, args })
+                        .await.map_err(anyhow::Error::msg)
                 })
             });
         match Sidecar::spawn_with_host(prog, args, envs, Some(host)).await {

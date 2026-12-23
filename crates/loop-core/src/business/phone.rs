@@ -18,7 +18,7 @@ pub async fn screen(dev: &Device) -> R<UiTree> {
         }
     })?;
     let activity = activity.map_err(|e| e.to_string())?.unwrap_or_default();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if activity.starts_with("com.tencent.mm/") && tree.nodes.iter().all(|n| n.bounds.is_empty()) {
         return super::wechat::read(dev, &activity).await;
     }

@@ -7,8 +7,8 @@
  * the same facts. Each case says what the answer must (and must not) do; each runs several times
  * because a model that plans only some of the time is not planning.
  */
-import { chat, type ChatRequest } from "../src/chat";
-import { Router } from "../src/router";
+import { chat, type ChatRequest } from "../planner/chat";
+import { Router } from "../models/router";
 
 const ACCOUNT = {
   id: "a1", handle: "@树语", platform: "xhs", phone: "生活机", status: "养号期", followers: 68, followersDelta: 1,

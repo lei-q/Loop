@@ -6,7 +6,7 @@
  */
 import { parseJsonEventStream } from "ai";
 import { z } from "zod";
-import { Router } from "../src/router";
+import { Router } from "../models/router";
 
 const Q = "9.11 和 9.9 哪个大？只回答一个数。";
 type Probe = { label: string; body: Record<string, unknown> };

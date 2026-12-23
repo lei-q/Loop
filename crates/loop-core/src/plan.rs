@@ -20,7 +20,7 @@ const NOTE_MAX: usize = 400;
 
 const STATUSES: &[&str] = &["todo", "doing", "done", "failed", "skipped"];
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
     pub seq: i64,
@@ -41,7 +41,10 @@ fn clip(s: &str, n: usize) -> String {
 
 /// The steps of a topic, in order.
 pub fn get(store: &Store, thread_id: &str) -> Result<Vec<Step>> {
-    let c = store.conn();
+    get_conn(&store.conn(), thread_id)
+}
+
+fn get_conn(c: &rusqlite::Connection, thread_id: &str) -> Result<Vec<Step>> {
     let mut st = c.prepare(
         "SELECT seq, text, status, note, errand_id FROM plan_step WHERE thread_id=?1 ORDER BY seq",
     )?;
@@ -71,9 +74,10 @@ pub fn set(store: &Store, thread_id: &str, steps: &[String]) -> Result<Vec<Step>
         "一份工作单最多 {MAX_STEPS} 步（现在 {} 步）：把相近的几步合成一步",
         texts.len()
     );
-    let old = get(store, thread_id)?;
+    let mut db = store.conn();
+    let c = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let old = get_conn(&c, thread_id)?;
     let now = now_ms();
-    let c = store.conn();
     c.execute(
         "DELETE FROM plan_step WHERE thread_id=?1",
         params![thread_id],
@@ -86,8 +90,9 @@ pub fn set(store: &Store, thread_id: &str, steps: &[String]) -> Result<Vec<Step>
             params![thread_id, seq, text, kept.map(|k| k.status.as_str()).unwrap_or("todo"), kept.map(|k| k.note.as_str()).unwrap_or(""), kept.and_then(|k| k.errand_id.as_deref()), now],
         )?;
     }
-    drop(c);
-    get(store, thread_id)
+    let result = get_conn(&c, thread_id)?;
+    c.commit()?;
+    Ok(result)
 }
 
 /// Move one step on: its status and (optionally) a note, e.g. what came of it.
@@ -102,30 +107,27 @@ pub fn update(
         STATUSES.contains(&status),
         "status 只能是 todo、doing、done、failed、skipped"
     );
-    let n = match note {
-        Some(n) => store.conn().execute(
-            "UPDATE plan_step SET status=?3, note=?4, updated_at=?5 WHERE thread_id=?1 AND seq=?2",
-            params![thread_id, seq, status, clip(n, NOTE_MAX), now_ms()],
-        )?,
-        None => store.conn().execute(
-            "UPDATE plan_step SET status=?3, updated_at=?4 WHERE thread_id=?1 AND seq=?2",
-            params![thread_id, seq, status, now_ms()],
-        )?,
-    };
-    if n == 0 {
-        bail!(
-            "工作单里没有第 {seq} 步{}",
-            if get(store, thread_id)?.is_empty() {
-                "（这个话题还没有工作单，先用 plan_set 写一份）"
-            } else {
-                ""
-            }
-        );
+    let mut db = store.conn();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let changed = tx.execute(
+        "UPDATE plan_step SET status=?3, note=coalesce(?4,note), updated_at=?5 WHERE thread_id=?1 AND seq=?2",
+        params![thread_id,seq,status,note.map(|n|clip(n,NOTE_MAX)),now_ms()],
+    )?;
+    let steps = get_conn(&tx, thread_id)?;
+    if changed == 0 {
+        let hint = if steps.is_empty() {
+            "（这个话题还没有工作单，先用 plan_set 写一份）"
+        } else {
+            ""
+        };
+        bail!("工作单里没有第 {seq} 步{hint}");
     }
-    Ok(get(store, thread_id)?
+    let step = steps
         .into_iter()
         .find(|s| s.seq == seq)
-        .expect("just updated"))
+        .ok_or_else(|| anyhow::anyhow!("工作单已变化"))?;
+    tx.commit()?;
+    Ok(step)
 }
 
 /// A phone task was started for step `seq`: the step is now being worked on, and remembers which task.
@@ -250,6 +252,20 @@ mod tests {
     }
 
     #[test]
+    fn failed_replacement_preserves_the_previous_work_order() {
+        let (store, thread) = store();
+        set(&store, &thread, &steps(&["读取数据", "生成报告"])).unwrap();
+        update(&store, &thread, 1, "done", Some("已读")).unwrap();
+        let before = get(&store, &thread).unwrap();
+        store.conn().execute_batch(
+            "CREATE TEMP TRIGGER fail_second_step BEFORE INSERT ON plan_step
+             WHEN NEW.seq = 2 BEGIN SELECT RAISE(ABORT, 'write failed'); END;",
+        ).unwrap();
+        assert!(set(&store, &thread, &steps(&["替换步骤", "第二步"])).is_err());
+        assert_eq!(get(&store, &thread).unwrap(), before);
+    }
+
+    #[test]
     fn a_plan_is_numbered_from_one_and_limits_are_checked() {
         let (s, t) = store();
         let got = set(&s, &t, &steps(&["写三篇文案", "  ", "选一条发布"])).unwrap();
@@ -306,9 +322,18 @@ mod tests {
     fn a_task_for_a_step_moves_it_on_and_its_end_moves_it_again() {
         let (s, t) = store();
         set(&s, &t, &steps(&["读数据", "发布"])).unwrap();
-        let id =
-            crate::phone_task::create_from_chat(&s, &t, None, "fake", "读数据", None, &[], "", false)
-                .unwrap();
+        let id = crate::phone_task::create_from_chat(
+            &s,
+            &t,
+            None,
+            "fake",
+            "读数据",
+            None,
+            &[],
+            "",
+            false,
+        )
+        .unwrap();
         attach_errand(&s, &t, 1, &id).unwrap();
         let doing = get(&s, &t).unwrap();
         assert_eq!(

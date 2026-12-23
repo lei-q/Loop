@@ -1,0 +1,11 @@
+[package]
+name = "loop-assets"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+loop-storage.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true

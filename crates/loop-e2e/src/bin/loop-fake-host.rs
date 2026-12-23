@@ -10,8 +10,8 @@ use anyhow::{Context, Result};
 use loop_e2e::driver::{Action, HostDriver};
 use loop_e2e::host::{Host, OFFER_MS, Registry};
 use loop_e2e::{KeyPair, PairingLink, b64};
-use loop_proto::Role;
-use loop_proto::client::{Hello, Link};
+use loop_protocol::Role;
+use loop_protocol::client::{Hello, Link};
 use serde_json::json;
 
 fn flag(args: &[String], name: &str) -> Option<String> {

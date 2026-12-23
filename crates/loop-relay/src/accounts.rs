@@ -5,7 +5,7 @@
 //! QR code on the computer's screen, and all it lets them do is connect: a computer will not talk to
 //! a phone it has not paired with, and nobody else can pose as the computer.
 
-use loop_proto::Role;
+use loop_protocol::Role;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;

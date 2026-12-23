@@ -326,6 +326,9 @@ pub(crate) fn apply_model(
     if base.is_empty() && route.protocol != "anthropic" {
         return Err("还没填接口地址（Base URL）".into());
     }
+    if provider.id == settings::LOCAL_MODEL_ID && (base != settings::LOCAL_MODEL_URL || route.protocol != "openai") {
+        return Err("本机 llama.cpp 使用本机 8080 端口的 OpenAI 对话接口".into());
+    }
     let old = s.providers.remove(&provider.id).unwrap_or_default();
     if cap == "phone"
         && old.base_url.trim_end_matches('/') != base
@@ -546,16 +549,24 @@ pub async fn list_models_impl(
         }
         None => format!("{base}/models"),
     };
-    if public.is_none() && key.is_empty() {
+    let local = provider_id == settings::LOCAL_MODEL_ID;
+    if local && (base != settings::LOCAL_MODEL_URL || protocol != "openai") {
+        return Err("请检查本机 llama.cpp 地址和协议".into());
+    }
+    if public.is_none() && key.is_empty() && !local {
         return Err("先填 API Key，才能查模型列表".into());
     }
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder();
+    if local {
+        builder = builder.no_proxy().redirect(reqwest::redirect::Policy::none());
+    }
+    let client = builder
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(e)?;
     let mut req = client.get(&url).header("User-Agent", "Loop");
-    if public.is_none() {
+    if public.is_none() && !key.is_empty() {
         let bearer = saved.map(|p| p.auth == "bearer").unwrap_or(false);
         req = if protocol == "anthropic" && !bearer {
             req.header("x-api-key", &key)

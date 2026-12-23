@@ -450,12 +450,12 @@ pub fn loop_set_publish_zone(
 }
 
 #[tauri::command]
-pub fn loop_set_account_topic(
+pub async fn loop_set_account_topic(
     state: State<'_, AppState>,
     account_id: String,
     topic: String,
 ) -> R<()> {
-    set_account_topic_impl(&state, account_id, topic)
+    set_account_topic_impl(&state, account_id, topic).await
 }
 
 #[tauri::command]
@@ -500,12 +500,8 @@ pub fn assign_persona_impl(state: &AppState, account_id: String, persona_id: Str
 }
 
 /// `loop_set_account_topic` without Tauri for the host dispatch table.
-pub fn set_account_topic_impl(state: &AppState, account_id: String, topic: String) -> R<()> {
-    state
-        .engine
-        .store
-        .set_account_topic(&account_id, &topic)
-        .map_err(e)
+pub async fn set_account_topic_impl(state: &AppState, account_id: String, topic: String) -> R<()> {
+    state.engine.request(loop_core::ipc::Command::AccountTopic { account: account_id, topic }).await
 }
 
 /// 添加手机 + 第一个号 (首次使用). The phone id is the adb serial.
@@ -1194,16 +1190,12 @@ pub fn loop_guided_plan(
 }
 
 #[tauri::command]
-pub fn loop_confirm_plan(state: State<'_, AppState>, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
-    confirm_plan_impl(&state, plan)
+pub async fn loop_confirm_plan(state: State<'_, AppState>, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
+    confirm_plan_impl(&state, plan).await
 }
 
-pub fn confirm_plan_impl(state: &AppState, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
-    let refs = loop_core::execution_plan::submit(&state.store, &state.engine.paths.skills, plan, || {
-        crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true
-    }).map_err(e)?;
-    state.engine.bus.emit("changed", json!([]));
-    Ok(refs)
+pub async fn confirm_plan_impl(state: &AppState, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
+    state.engine.request(loop_core::ipc::Command::ConfirmPlan { plan, browse_ready: crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true }).await
 }
 
 #[tauri::command]
@@ -2866,13 +2858,13 @@ pub fn billing_impl(state: &AppState) -> R<Value> {
 }
 
 #[tauri::command]
-pub fn loop_set_budget(state: State<'_, AppState>, budget: loop_core::billing::Budget) -> R<()> {
-    set_budget_impl(&state, budget)
+pub async fn loop_set_budget(state: State<'_, AppState>, budget: loop_core::billing::Budget) -> R<()> {
+    set_budget_impl(&state, budget).await
 }
 
 /// `loop_set_budget` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn set_budget_impl(state: &AppState, budget: loop_core::billing::Budget) -> R<()> {
-    loop_core::billing::set_budget(&state.engine.store, &budget).map_err(e)
+pub async fn set_budget_impl(state: &AppState, budget: loop_core::billing::Budget) -> R<()> {
+    state.engine.request(loop_core::ipc::Command::Budget { budget }).await
 }
 
 /// Play a phone's sound on this computer (`serial`), or stop (`None`). One phone at a time.

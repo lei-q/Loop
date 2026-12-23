@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { control, ControlMsg, KEY } from "../lib/api";
 import type { StreamMeta } from "../lib/stream";
-import { reconnect, watch } from "../lib/hub";
+import { reconnect } from "../lib/hub";
+import { watchWall } from "../lib/nativeMirror";
 
 interface Props {
   serial: string;
@@ -34,10 +35,10 @@ export function DeviceScreen({ serial, targets, keyboard, className, onMeta }: P
   useEffect(() => {
     const canvas = canvasRef.current!;
     setStatus("connecting");
-    return watch(serial, canvas, (state, message) => {
+    return watchWall(serial, canvas, (state, message) => {
       if (state === "off") setError(message ?? "");
       setStatus(state === "off" ? "error" : state);
-    }, 0, onMeta);
+    }, onMeta);
   }, [serial, onMeta]);
 
   const send = (m: ControlMsg) => control.send(targets(), m);

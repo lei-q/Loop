@@ -4,7 +4,7 @@
 
 use crate::host::{Host, Opened, PairedDevice, Pending};
 use crate::{E2eError, Inner, b64, unb64};
-use loop_proto::{Frame, Kind};
+use loop_protocol::{Frame, Kind};
 use serde_json::Value;
 
 /// What the caller should do next.

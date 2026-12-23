@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { boundaries } from "./boundaries";
-import { PROMISE_NOTES, guardPromises } from "./chat";
-import { guard as captionGuard } from "./caption";
-import { COMMIT_WORDS } from "./errand";
-import { CONTACT_WORDS, REPLY_MAX, guard } from "./reply";
+import { PROMISE_NOTES, guardPromises } from "../planner/chat";
+import { guard as captionGuard } from "../publishing/caption";
+import { COMMIT_WORDS } from "../phone/errand";
+import { CONTACT_WORDS, REPLY_MAX, guard } from "../operations/reply";
 
 const reply = (text: string) => ({ action: "reply" as const, sensitive: null, text, reason: "" });
 

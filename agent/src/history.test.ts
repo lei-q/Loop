@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { z } from "zod";
-import { runAgent, type HarnessTool } from "./harness";
+import { runAgent, type HarnessTool } from "../planner/harness";
 
 const faux = () => {
   const core = createFauxCore({});

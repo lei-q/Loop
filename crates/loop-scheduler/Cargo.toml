@@ -1,0 +1,12 @@
+[package]
+name = "loop-scheduler"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+loop-storage.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+rand.workspace = true
+log.workspace = true

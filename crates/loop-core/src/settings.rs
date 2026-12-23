@@ -152,6 +152,9 @@ pub struct Builtin {
     pub note: &'static str,
 }
 
+pub const LOCAL_MODEL_ID: &str = "loop_local_llamacpp";
+pub const LOCAL_MODEL_URL: &str = "http://127.0.0.1:8080/v1";
+
 pub const BUILTINS: &[Builtin] = &[
     Builtin {
         id: "loop",
@@ -162,6 +165,16 @@ pub const BUILTINS: &[Builtin] = &[
         models_url: LOOP_CATALOG,
         key_url: "https://api.callfansai.com",
         note: "一个 Key 用 Claude、GPT、Gemini、DeepSeek、GLM 等，价格自动填好",
+    },
+    Builtin {
+        id: LOCAL_MODEL_ID,
+        name: "llama.cpp（本机）",
+        base_url: LOCAL_MODEL_URL,
+        protocol: "openai",
+        json: "object",
+        models_url: "",
+        key_url: "",
+        note: "连接本机 llama-server（127.0.0.1:8080），可使用本机 GPU。服务未启用认证时可留空密钥。电脑任务需要支持 Responses API 和工具调用。",
     },
     Builtin {
         id: "anthropic",
@@ -380,6 +393,10 @@ impl Settings {
         let Some(p) = self.providers.get(&r.provider) else {
             return false;
         };
+        if r.provider == LOCAL_MODEL_ID {
+            return p.base_url.trim_end_matches('/') == LOCAL_MODEL_URL && r.protocol == "openai"
+                && !r.model.trim().is_empty();
+        }
         !p.api_key.is_empty()
             && !r.model.is_empty()
             && (!p.base_url.is_empty() || r.protocol == "anthropic")
@@ -693,6 +710,24 @@ mod tests {
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn local_inference_is_bound_to_the_loopback_server() {
+        let mut s = Settings::default();
+        let provider = provider_from_builtin(builtin(LOCAL_MODEL_ID).unwrap());
+        s.providers.insert(LOCAL_MODEL_ID.into(), provider);
+        for cap in ["chat", "computer", "phone"] {
+            s.models.insert(cap.into(), Route {
+                provider: LOCAL_MODEL_ID.into(),
+                model: "local".into(),
+                protocol: "openai".into(),
+                ..Default::default()
+            });
+            assert!(s.configured(cap));
+        }
+        s.providers.get_mut(LOCAL_MODEL_ID).unwrap().base_url = "https://example.org/v1".into();
+        assert!(!s.configured("chat"));
     }
 
     #[test]

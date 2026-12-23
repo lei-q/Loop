@@ -177,7 +177,7 @@ mod tests {
         confirm_pending(&s, &ids[2]).unwrap();
         s.conn()
             .execute_batch(include_str!(
-                "../migrations/0041_preference_observation.sql"
+                "../../../loop-storage/src/migrations/0041_preference_observation.sql"
             ))
             .unwrap();
         assert_eq!(list(&s, Scope::User, &["archived"]).unwrap().len(), 2);

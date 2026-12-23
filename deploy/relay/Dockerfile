@@ -11,10 +11,10 @@ RUN set -eu; \
 # Only these two crates are built, so the manifest's member list is cut down to them.
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY crates/loop-proto crates/loop-proto
+COPY crates/loop-protocol crates/loop-protocol
 COPY crates/loop-relay crates/loop-relay
 RUN set -eu; \
-    sed -i 's|^members = .*|members = ["crates/loop-proto", "crates/loop-relay"]|' Cargo.toml; \
+    sed -i 's|^members = .*|members = ["crates/loop-protocol", "crates/loop-relay"]|' Cargo.toml; \
     if [ -n "$CARGO_MIRROR" ]; then mkdir -p /root/.cargo && printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "%s"\n[net]\nretry = 5\n' "$CARGO_MIRROR" > /root/.cargo/config.toml; fi; \
     RUSTC=/usr/bin/rustc-1.97 cargo-1.97 build --release -p loop-relay
 

@@ -2,30 +2,31 @@
  * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
  * Methods: ping, routes, locate, triage, explore_step, reply, caption, chat. stdout carries protocol only; logs go to stderr.
  */
-import { aliases, type AliasesRequest } from "./aliases";
-import { businessDraft, type BusinessDraft } from "./business";
-import { caption, type CaptionRequest } from "./caption";
-import { chat, type ChatRequest } from "./chat";
-import { dream, type DreamRequest } from "./dream";
-import { summarize, type SummaryRequest } from "./summary";
+import { aliases, type AliasesRequest } from "../reflection/aliases";
+import { businessDraft, type BusinessDraft } from "../operations/business";
+import { caption, type CaptionRequest } from "../publishing/caption";
+import { getAgentProfile, specialistAgentIds } from "../planner/agent-profiles";
+import { chat, type ChatRequest } from "../planner/chat";
+import { dream, type DreamRequest } from "../reflection/dream";
+import { summarize, type SummaryRequest } from "../reflection/summary";
 import { takeHostReply, notifyHost } from "./host";
-import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest, errandVerify, type ErrandVerifyRequest, errandProgress, type ErrandProgressRequest, errandLessons, type ErrandLessonsRequest, errandPlaybook, type ErrandPlaybookRequest } from "./errand";
-import { exploreStep, type ExploreStepRequest } from "./explore";
-import { locate, type LocateRequest } from "./locate";
-import { reply, type ReplyRequest } from "./reply";
+import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepRequest, errandVerify, type ErrandVerifyRequest, errandProgress, type ErrandProgressRequest, errandLessons, type ErrandLessonsRequest, errandPlaybook, type ErrandPlaybookRequest } from "../phone/errand";
+import { exploreStep, type ExploreStepRequest } from "../phone/explore";
+import { locate, type LocateRequest } from "../phone/locate";
+import { reply, type ReplyRequest } from "../operations/reply";
 import { boundaries } from "./boundaries";
-import { triage, type TriageRequest } from "./triage";
-import { probeCodex } from "./codex/app-server";
-import { runComputerTask, stopComputerTask, steerComputerTask } from "./codex/task";
+import { triage, type TriageRequest } from "../phone/triage";
+import { probeCodex } from "../computer/codex/app-server";
+import { runComputerTask, stopComputerTask, steerComputerTask } from "../computer/codex/task";
 
 // stdout carries the protocol; SDK warnings (e.g. json_object fallback) would only add noise.
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
-import { Router, cost } from "./router";
-import { streamJson } from "./model-stream";
-import { explainError } from "./retry";
-import { thinkingCaps } from "./thinking";
-import { mcp, type ServerCfg } from "./ext/mcp";
-import { levelOf } from "./ext/policy";
+import { Router, cost } from "../models/router";
+import { streamJson } from "../models/model-stream";
+import { explainError } from "../models/retry";
+import { thinkingCaps } from "../models/thinking";
+import { mcp, type ServerCfg } from "../mcp/mcp";
+import { levelOf } from "../mcp/policy";
 
 type Handler = (params: any) => Promise<unknown>;
 
@@ -34,7 +35,7 @@ function agentDelegate(router: Router, p: { role?: string; goal?: string; input?
   const input = JSON.stringify(p.input ?? {});
   return (async () => {
     const { model, route } = router.model("chat");
-    const res = await streamJson({ model, prompt: `你是${role}。只完成给定专业目标，返回严格 JSON。目标：${p.goal ?? ""}\n输入：${input}\n输出字段：status, summary, artifacts, evidence, warnings, recommendations。不要执行未授权的副作用。`, maxOutputTokens: 4096 });
+    const res = await streamJson({ model, prompt: `${role}。只完成给定专业目标，返回严格 JSON。目标：${p.goal ?? ""}\n输入：${input}\n输出字段：status, summary, artifacts, evidence, warnings, recommendations。不要执行未授权的副作用。`, maxOutputTokens: 4096 });
     const usage = { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens,
       cachedTokens: res.usage.inputTokenDetails?.cacheReadTokens };
     const billing = { model: route.model, usage, costCny: cost(route.price, usage) };
@@ -87,7 +88,8 @@ export function handlers(router: Router): Record<string, Handler> {
     aliases: (p: AliasesRequest) => aliases(router, p),
     summary: (p: SummaryRequest) => summarize(router, p),
     agent_delegate: (p: any) => {
-      const role = p.role ?? p.agentId ?? "专业助手";
+      if (!specialistAgentIds().includes(p.agentId)) throw new Error("未知的专业角色");
+      const role = getAgentProfile(p.agentId).systemPrompt;
       return agentDelegate(router, { ...p, role });
     },
     // 设置 → 边界: what the code holds the model to (the gateway's words come from the Rust side).

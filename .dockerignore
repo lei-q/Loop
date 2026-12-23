@@ -2,6 +2,6 @@
 *
 !Cargo.toml
 !Cargo.lock
-!crates/loop-proto
+!crates/loop-protocol
 !crates/loop-relay
 crates/*/target

@@ -91,7 +91,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 | `xhs/base/xhs_ces_nurturing` | `run_seconds` 为 10–1800 的整数。限时浏览推荐流，不接受关键词、互动概率或采集参数 | 「用 SMA 在 @我的小红书账号 上纯浏览 60 秒」 |
 | `douyin/douyin_comment` | `target_url_list` 只接受一个规范视频链接或短链接，`comment_list` 为一条不超过 200 字的原文。固定先点赞后评论 | 指定绑定的抖音账号、作品链接、点赞授权和评论原文；核对后再确认 |
 
-- [对话工具](../agent/src/loop-tools.ts)：P2 命中时不必说出 SMA 或脚本名。禁止从自动唤醒和不可信内容发起，抖音仍检查用户是否明确允许点赞和评论。
+- [对话工具](../agent/skills/loop-tools.ts)：P2 命中时不必说出 SMA 或脚本名。禁止从自动唤醒和不可信内容发起，抖音仍检查用户是否明确允许点赞和评论。
 - [宿主](../src-tauri/src/sma/mod.rs)：核验账号、平台、手机、用户公约和脚本状态，创建 `mode=sma` 的待确认卡而非直接操作。用户核对实际登录账号、动作与参数后确认一次；确认不等于已经完成。运行前再次核对绑定和公约。登录检查不能替代对手机当前账号的人工核实。
 - [设备独占](../crates/loop-device/src/reader.rs)：沿用 `reserve` / `make_room` 调度，在同一宿主进程内按 serial 等在途读屏结束、关闭 reader、拒绝新请求，覆盖常驻读屏、普通 dump 兜底和发布预检。其他进程或外部工具不在此锁的范围内。
 - [执行器](../src-tauri/src/sma/runner.rs) 与 [Python 桥](../src-tauri/src/sma/bridge.py)：用独立 venv 的 `python -I`，通过 stdin 传递受信脚本内容与结构化参数，调用原业务类的 `run_flow`。不用 CLI 默认的整任务重试、实时大屏和 HOME 清后台。强制 local，关闭通知、清空框架模型配置中的 key，限制常见 Python socket 外联；不是操作系统级沙箱。临时产物目录按任务隔离，结束删除。日志保留阶段，不转发原始 stdout/stderr。
@@ -130,7 +130,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 - [对话宿主](../src-tauri/src/sma/routes.rs)在模型选工具前读取用户原话。`prepare_task` 命中时返回 `sma`（脚本、目标包名、缺参清单、动作、就绪状态）及空 `playbooks`。命中后移除旧执行工具，并在宿主侧复核 `phone_task`、`run_skill`、`publish_post` 及旧卡片入口。命中不意味着自动确认。
 - [调度器](../crates/loop-core/src/orchestrator/sma.rs)在 YAML 加载与修复之前分流。原 `xhs.warmup` 的空话题且点赞和关注均关闭时走 SMA，旧任务无时长按脚本默认 600 秒。非空话题、互动、额外参数和已有 YAML 断点保留原执行方式。新建的纯浏览日程使用 `sma.xhs/base/xhs_ces_nurturing`，若已有同账号旧纯浏览日程则复用，传空节奏不重置自定义时间。其他平台与提交型脚本不能以 `sma.*` 定时运行。
 - 桌面「交代一件事 → 重复的事 → 养号」不填话题时显示纯浏览时长（10–1800 秒）；填写话题后使用原关键词流程。定时任务遵守夜间休息、设备占用、接管和优先级，只复用已装的手机辅助包，不在无人值守时安装。未配置时本次失败，不自动切回 YAML；后续日程仍按其原有节奏到期。
-- [数据库迁移 0023](../crates/loop-core/src/migrations/0023_sma_route.sql)新增 `run.sma_script`，在队列领取时写入实际脚本，保留原任务 ID 和统计。运行失败不进入 YAML 修复或自动重试；宿主重启将上次中断的 SMA 运行记为失败，避免重放。对话卡片仍使用既有 `mode=sma` 和 `errand` 生命周期。
+- [数据库迁移 0023](../crates/loop-storage/src/migrations/0023_sma_route.sql)新增 `run.sma_script`，在队列领取时写入实际脚本，保留原任务 ID 和统计。运行失败不进入 YAML 修复或自动重试；宿主重启将上次中断的 SMA 运行记为失败，避免重放。对话卡片仍使用既有 `mode=sma` 和 `errand` 生命周期。
 - 验证覆盖：内存数据库模拟定时到期、手动触发、配置缺失、失败、重启、保留日程和非命中路径；模拟 Agent 误选执行器、缺授权和跨平台；浏览器 `/?mock&sma=setup` 验证缺环境入口。上述回归未启动实际日程或操作真实手机；另行授权的真机验收见下节。规则只覆盖表中列出的场景，不保证任意自然语言改写都能识别。
 
 ### 7.1 自然指令 → 确认卡 → 真机（2026-12-18）

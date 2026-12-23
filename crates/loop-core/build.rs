@@ -1,6 +1,13 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=native/vision.mm");
+        cc::Build::new().cpp(true).std("c++17").file("native/vision.mm").flag("-fobjc-arc").compile("loop_vision");
+        for framework in ["Vision", "CoreGraphics", "Foundation"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     // 与 Vite 共用清单；只嵌入元数据，不编译、执行空间中的任何脚本。
     // A cached build script can have been compiled in another checkout.
     // Resolve the source directory when Cargo runs it, not when rustc builds it.

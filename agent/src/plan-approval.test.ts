@@ -1,6 +1,6 @@
 import {test, expect} from "bun:test";
-import {loopTools} from "./loop-tools";
-import {type ChatRequest, ensureAction, startsTainted, turnContext, normalizeSchedule} from "./chat";
+import {loopTools} from "../skills/loop-tools";
+import {type ChatRequest, ensureAction, startsTainted, turnContext, normalizeSchedule} from "../planner/chat";
 
 function attempt(allow:boolean){
   const trace:string[]=[];

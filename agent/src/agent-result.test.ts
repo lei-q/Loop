@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseSpecialistReport, specialistReportPrompt } from "./agent-result";
+import { parseSpecialistReport, specialistReportPrompt } from "../planner/agent-result";
 
 describe("specialist result contract", () => {
   test("parses a valid report and preserves the deliverable", () => {

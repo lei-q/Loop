@@ -1461,6 +1461,7 @@ version = "0.2.22"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "cc",
  "chrono",
  "env_logger",
  "flate2",
@@ -1469,7 +1470,7 @@ dependencies = [
  "loop-core",
  "loop-device",
  "loop-e2e",
- "loop-proto",
+ "loop-protocol",
  "loop-rtc",
  "qrcode",
  "rand 0.9.5",
@@ -2948,15 +2949,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "loop-assets"
+version = "0.2.22"
+dependencies = [
+ "anyhow",
+ "loop-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "loop-core"
 version = "0.2.22"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "cc",
  "docx-rs",
  "image",
  "log",
+ "loop-assets",
  "loop-device",
+ "loop-memory",
+ "loop-policy",
+ "loop-protocol",
+ "loop-scheduler",
+ "loop-storage",
  "pulldown-cmark",
  "rand 0.9.5",
  "regex",
@@ -3002,7 +3021,7 @@ version = "0.2.22"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "loop-proto",
+ "loop-protocol",
  "loop-relay",
  "qrcode",
  "rand 0.9.5",
@@ -3014,6 +3033,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "loop-memory"
+version = "0.2.22"
+dependencies = [
+ "anyhow",
+ "loop-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "loop-mobile"
 version = "0.2.22"
 dependencies = [
@@ -3021,7 +3051,7 @@ dependencies = [
  "env_logger",
  "log",
  "loop-e2e",
- "loop-proto",
+ "loop-protocol",
  "serde",
  "serde_json",
  "tauri",
@@ -3030,7 +3060,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "loop-proto"
+name = "loop-policy"
+version = "0.2.22"
+dependencies = [
+ "anyhow",
+ "loop-device",
+ "loop-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "loop-protocol"
 version = "0.2.22"
 dependencies = [
  "anyhow",
@@ -3050,7 +3092,7 @@ dependencies = [
  "env_logger",
  "futures-util",
  "log",
- "loop-proto",
+ "loop-protocol",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
@@ -3075,6 +3117,28 @@ dependencies = [
  "tokio",
  "tokio-util",
  "webrtc",
+]
+
+[[package]]
+name = "loop-scheduler"
+version = "0.2.22"
+dependencies = [
+ "anyhow",
+ "log",
+ "loop-storage",
+ "rand 0.9.5",
+ "rusqlite",
+ "serde",
+]
+
+[[package]]
+name = "loop-storage"
+version = "0.2.22"
+dependencies = [
+ "anyhow",
+ "log",
+ "rand 0.9.5",
+ "rusqlite",
 ]
 
 [[package]]

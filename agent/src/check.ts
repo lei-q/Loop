@@ -4,8 +4,8 @@
  * Sends a tiny fixed screen (Xiaohongshu bottom bar) and asks for 「我」. Prints the route
  * (without keys), the answer, latency, tokens and cost.
  */
-import { locate } from "./locate";
-import { Router } from "./router";
+import { locate } from "../phone/locate";
+import { Router } from "../models/router";
 
 (globalThis as any).AI_SDK_LOG_WARNINGS = false;
 const router = new Router();

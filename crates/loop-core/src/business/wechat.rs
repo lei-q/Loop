@@ -1,11 +1,12 @@
 //! Some WeChat builds expose no accessibility nodes. Use only visible text
-//! (Windows OCR, in memory) and Android's foreground view geometry in that case.
+//! (Windows OCR or Apple Vision, in memory) and Android's foreground view geometry in that case.
 use super::R;
 use loop_device::{
     adb,
     device::Device,
     uitree::{Node, Rect, UiTree},
 };
+#[cfg(windows)]
 use windows::{
     Globalization::Language,
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
@@ -25,6 +26,7 @@ fn node(class: &str, bounds: Rect, text: String) -> Node {
     }
 }
 
+#[cfg(any(windows,test))]
 fn word_gap(previous: &str, word: &str, gap: f32, height: f32) -> bool {
     // A punctuation mark occupies a whole CJK cell even if its ink is tiny.
     const PUNCT: &str = "，。？！、；：”“‘’（）《》【】…";
@@ -36,6 +38,7 @@ fn word_gap(previous: &str, word: &str, gap: f32, height: f32) -> bool {
         && !word.starts_with(|c: char| PUNCT.contains(c))
 }
 
+#[cfg(windows)]
 fn recognize(image: &image::GrayImage) -> windows::core::Result<Vec<Node>> {
     let engine =
         OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from("zh-CN"))?)?;
@@ -75,6 +78,26 @@ fn recognize(image: &image::GrayImage) -> windows::core::Result<Vec<Node>> {
         }
     }
     Ok(rows)
+}
+
+#[cfg(target_os = "macos")]
+fn recognize(image: &image::GrayImage) -> Result<Vec<Node>, ()> {
+    use std::ffi::{CStr, c_char, c_void};
+    type Emit = extern "C" fn(*mut c_void, *const c_char, i32, i32, i32, i32);
+    unsafe extern "C" {
+        fn loop_recognize(pixels: *const u8, width: u32, height: u32, context: *mut c_void, emit: Emit) -> bool;
+    }
+    extern "C" fn collect(context: *mut c_void, text: *const c_char, left: i32, top: i32, right: i32, bottom: i32) {
+        // Vision calls synchronously on this thread. Copy UTF-8 before its autorelease pool ends.
+        let rows = unsafe { &mut *context.cast::<Vec<Node>>() };
+        let text = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
+        rows.push(node("TextView", Rect {left,top,right,bottom}, text));
+    }
+    let mut rows = Vec::<Node>::new();
+    // The native function borrows both buffers only for this call.
+    let ok = unsafe { loop_recognize(image.as_ptr(), image.width(), image.height(),
+        std::ptr::from_mut(&mut rows).cast(), collect) };
+    ok.then_some(rows).ok_or(())
 }
 
 fn parse_frame(info: &str, w: i32, h: i32) -> R<(Rect, bool, bool)> {
@@ -285,7 +308,7 @@ fn from_frame(info: &str, png: &[u8]) -> R<UiTree> {
         }
     }
     let mut rows =
-        recognize(&gray).map_err(|_| "无法识别微信文字，请检查 Windows 中文文字识别组件")?;
+        recognize(&gray).map_err(|_| "无法识别微信文字，请检查系统中文文字识别组件")?;
     rows.sort_by_key(|n| n.bounds.top);
     let mut title = false;
     input.id = "wechat-visual-editor".into();
@@ -355,6 +378,15 @@ fn from_frame(info: &str, png: &[u8]) -> R<UiTree> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a local Vision-capable Mac and LOOP_OCR_FIXTURE image containing 321"]
+    fn vision_reads_local_text() {
+        let image=image::open(std::env::var_os("LOOP_OCR_FIXTURE").unwrap()).unwrap().into_luma8();
+        let rows=recognize(&image).unwrap();
+        assert!(rows.iter().any(|n| n.text.contains("321") && !n.bounds.is_empty()));
+    }
+
     #[test]
     fn chinese_punctuation_is_not_a_word_separator() {
         assert!(!word_gap("说", "一", 24., 5.));

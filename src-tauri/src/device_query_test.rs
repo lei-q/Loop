@@ -43,6 +43,7 @@ async fn device_query_chat_acceptance() -> anyhow::Result<()> {
     );
     // 不启动其他手机、日常调度、模型或后台学习；保留真实的执行器、设备、事件和数据库状态机。
     let engine = Arc::new(Engine {
+        core: Default::default(),
         store: store.clone(),
         orch: orch.clone(),
         agent,

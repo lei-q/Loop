@@ -1,8 +1,8 @@
 //! A relay with no shared token: a computer makes up its account and token, a phone joins with the
 //! account alone, and nobody else can speak for the computer.
 
-use loop_proto::Role;
-use loop_proto::client::{Hello, Link};
+use loop_protocol::Role;
+use loop_protocol::client::{Hello, Link};
 use loop_relay::server::{Config, serve};
 use tokio::net::TcpListener;
 

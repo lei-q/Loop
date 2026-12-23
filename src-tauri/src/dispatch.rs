@@ -119,7 +119,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             |h,
              a {
                  settings: cy::Settings,
-             }| cy::plan(&h, a.settings)
+             }| cy::plan(&h, a.settings).await
         ),
         cmd!(
             "loop_cycle_upload",
@@ -158,7 +158,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              a {
                  account_id: String,
                  topic: String,
-             }| { c::set_account_topic_impl(&h, a.account_id, a.topic) }
+             }| { c::set_account_topic_impl(&h, a.account_id, a.topic).await }
         ),
         cmd!(
             "loop_account",
@@ -258,7 +258,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             phone_task::errands_impl(&h, a.thread_id)
         }),
         cmd!("loop_thread_plan", Allow, |h, a { thread_id: String }| {
-            phone_task::thread_plan_impl(&h, a.thread_id)
+            phone_task::thread_plan_impl(&h, a.thread_id).await
         }),
         cmd!("loop_errand_start", Allow, |h, a { message_id: String }| {
             phone_task::errand_start_impl(&h, a.message_id)
@@ -290,8 +290,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              }| ext_cmds::ext_approve_impl(&h, a.id, a.decision)
         ),
         // ---- memory_cmds ----
-        cmd!("loop_memories", Allow, |h, a { scopes: Vec<String>, statuses: Vec<String> }| memory_cmds::memories_impl(&h, a.scopes, a.statuses)),
-        cmd!("loop_memory_add", Allow, |h, a { scope: String, kind: String, text: String, valid_until: Option<String> }| memory_cmds::memory_add_impl(&h, a.scope, a.kind, a.text, a.valid_until)),
+        cmd!("loop_memories", Allow, |h, a { scopes: Vec<String>, statuses: Vec<String> }| memory_cmds::memories_impl(&h, a.scopes, a.statuses).await),
+        cmd!("loop_memory_add", Allow, |h, a { scope: String, kind: String, text: String, valid_until: Option<String> }| memory_cmds::memory_add_impl(&h, a.scope, a.kind, a.text, a.valid_until).await),
         cmd!(
             "loop_memory_update",
             Allow,
@@ -752,7 +752,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_delete_thread", Allow, |h, a { thread_id: String }| {
             c::delete_thread_impl(&h, a.thread_id)
         }),
-        cmd!("loop_confirm_plan", Confirm, |h, a { plan: loop_core::execution_plan::Confirmation }| c::confirm_plan_impl(&h, a.plan)),
+        cmd!("loop_confirm_plan", Confirm, |h, a { plan: loop_core::execution_plan::Confirmation }| c::confirm_plan_impl(&h, a.plan).await),
         cmd!("loop_action_done", Allow, |h, a { message_id: String }| {
             c::action_done_impl(&h, a.message_id)
         }),
@@ -823,7 +823,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             |h,
              a {
                  budget: loop_core::billing::Budget,
-             }| c::set_budget_impl(&h, a.budget)
+             }| c::set_budget_impl(&h, a.budget).await
         ),
         cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>, platform: Option<String>, persona_id: Option<String> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules, a.platform, a.persona_id)),
         cmd!(

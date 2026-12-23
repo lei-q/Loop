@@ -1,7 +1,7 @@
 //! Who is connected and where a frame goes. Pure bookkeeping over channels, no sockets, so every
 //! rule is a plain unit test. One account never sees another's hosts or devices.
 
-use loop_proto::{Frame, Kind, Peer, Role};
+use loop_protocol::{Frame, Kind, Peer, Role};
 use std::collections::HashMap;
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 

@@ -406,16 +406,16 @@ pub fn errands_impl(state: &AppState, thread_id: String) -> R<Vec<PhoneTask>> {
 
 /// The 工作单 of a thread (what a bigger job was broken into, and how far it is).
 #[tauri::command]
-pub fn loop_thread_plan(
+pub async fn loop_thread_plan(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> R<Vec<loop_core::plan::Step>> {
-    thread_plan_impl(&state, thread_id)
+    thread_plan_impl(&state, thread_id).await
 }
 
 /// `loop_thread_plan` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn thread_plan_impl(state: &AppState, thread_id: String) -> R<Vec<loop_core::plan::Step>> {
-    loop_core::plan::get(&state.engine.store, &thread_id).map_err(e)
+pub async fn thread_plan_impl(state: &AppState, thread_id: String) -> R<Vec<loop_core::plan::Step>> {
+    state.engine.request(loop_core::ipc::Command::ThreadPlan { thread: thread_id }).await
 }
 
 /// The user's answer to what the errand asked (a button, or a message in its thread). Shown in

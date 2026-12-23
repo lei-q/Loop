@@ -147,7 +147,9 @@ fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
     {
         return Err("请核对手机模型的接口协议".into());
     }
-    if provider.api_key.trim().is_empty()
+    let local = route.provider == settings::LOCAL_MODEL_ID && !anthropic && provider.base_url.trim_end_matches('/') == settings::LOCAL_MODEL_URL;
+    let key = if local && provider.api_key.is_empty() { "local" } else { provider.api_key.trim() };
+    if key.is_empty()
         || route.model.trim().is_empty()
         || consent.acknowledged_at.trim().is_empty()
     {
@@ -158,7 +160,7 @@ fn managed_routes(s: &Settings, consent: ManagedModel) -> Result<Value> {
         return Err("供应商接口地址已变更，请重新确认数据共享选项".into());
     }
     let mut endpoint = serde_json::json!({
-        "baseUrl": url, "apiKey": provider.api_key.trim(), "protocol": route.protocol,
+        "baseUrl": url, "apiKey": key, "protocol": route.protocol,
         "auth": if anthropic && provider.auth != "bearer" { "x-api-key" } else { "bearer" }
     });
     if route.provider == "loop" {

@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { agentRoutingHint, filterProfileLocalTools, filterProfileMcp, filterProfileSkills, getAgentProfile, recommendAgentProfiles, specialistAgentIds, validateAgentProfiles } from "./agent-profiles";
-import { buildChatSystem, buildSpecialistPrompt, CHAT_SYSTEM, CHAT_SYSTEM_PI, SPECIALIST_SYSTEM, type ChatRequest } from "./chat";
-import { makeGuard } from "./ext/tools";
+import { agentRoutingHint, filterProfileLocalTools, filterProfileMcp, filterProfileSkills, getAgentProfile, recommendAgentProfiles, specialistAgentIds, validateAgentProfiles } from "../planner/agent-profiles";
+import { buildChatSystem, buildSpecialistPrompt, CHAT_SYSTEM, CHAT_SYSTEM_PI, SPECIALIST_SYSTEM, type ChatRequest } from "../planner/chat";
+import { makeGuard } from "../mcp/tools";
 
 describe("built-in agent profiles", () => {
   test("keeps the main Loop profile delegable", () => {
@@ -44,7 +44,7 @@ describe("built-in agent profiles", () => {
     for (const id of ["xhs-copy", "review", "write-doc", "web-search", "dynamic-ui"]) {
       expect(ids).toContain(id);
     }
-    for (const profileId of ["content", "operations", "analytics", "design"] as const) {
+    for (const profileId of ["content", "operations", "analytics", "design", "research", "publishing"] as const) {
       const profile = getAgentProfile(profileId);
       expect(filterProfileSkills(ids.map((id) => ({ id })), profile).length).toBeGreaterThan(0);
     }
@@ -52,7 +52,7 @@ describe("built-in agent profiles", () => {
 
   test("unknown profile falls back to Loop", () => {
     expect(getAgentProfile("missing").id).toBe("loop");
-    expect(specialistAgentIds()).toEqual(["content", "operations", "analytics", "design"]);
+    expect(specialistAgentIds()).toEqual(["content", "operations", "analytics", "design", "research", "publishing"]);
     expect(validateAgentProfiles()).toEqual([]);
   });
 
@@ -80,6 +80,9 @@ describe("built-in agent profiles", () => {
   test("keeps routing hints deterministic and bounded", () => {
     expect(recommendAgentProfiles("分析小红书数据并设计新的封面").map((item) => item.id)).toEqual(["analytics", "design"]);
     expect(agentRoutingHint("帮我写一个标题")).toContain("内容助手");
+    expect(recommendAgentProfiles("调研竞品")[0].id).toBe("research");
+    expect(recommendAgentProfiles("多平台分发")[0].id).toBe("publishing");
+    expect(getAgentProfile("publishing").localTools).not.toContain("publish_post");
     expect(recommendAgentProfiles("随便聊聊")).toEqual([]);
   });
 
@@ -203,6 +206,6 @@ describe("built-in agent profiles", () => {
 });
 
 async function chatPiForTest(request: ChatRequest, route: any, host: any = async () => ({})) {
-  const { chatPi } = await import("./chat");
+  const { chatPi } = await import("../planner/chat");
   return chatPi({} as any, request, "chat", host, undefined, route);
 }

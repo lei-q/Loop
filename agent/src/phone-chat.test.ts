@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { CHAT_SYSTEM, CHAT_SYSTEM_PI, chatPi, type ChatRequest } from "./chat";
+import { CHAT_SYSTEM, CHAT_SYSTEM_PI, chatPi, type ChatRequest } from "../planner/chat";
 
 const faux = () => {
   const core = createFauxCore({});

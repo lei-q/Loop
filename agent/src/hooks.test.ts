@@ -3,12 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { chatPi, hookNote, setRetryBaseMs } from "./chat";
+import { chatPi, hookNote, setRetryBaseMs } from "../planner/chat";
 import { setHostWriter, takeHostReply } from "./host";
-import { judge, runHooks, select, type HookDef } from "./ext/hooks";
-import { forgetThreads } from "./ext/policy";
+import { judge, runHooks, select, type HookDef } from "../mcp/hooks";
+import { forgetThreads } from "../mcp/policy";
 
-const STUB = join(import.meta.dir, "ext", "stub-server.ts");
+const STUB = join(import.meta.dir, "../mcp", "stub-server.ts");
 const home = mkdtempSync(join(tmpdir(), "loop-hooks-test-"));
 const prev = process.env.LOOP_SETTINGS;
 beforeAll(() => { process.env.LOOP_SETTINGS = join(home, "settings.json"); });
@@ -198,7 +198,7 @@ describe("对话 with hooks, end to end", () => {
   });
 });
 
-import { installExtension } from "./ext/install";
+import { installExtension } from "../mcp/install";
 
 describe("对话里让 Loop 自己装", () => {
   const preview = (extra: object = {}) => ({ ok: true, kind: "skills", token: "tok", summary: "技能「周计划」：排下周发什么", warnings: [], ids: ["weekly"], exists: false, ...extra });

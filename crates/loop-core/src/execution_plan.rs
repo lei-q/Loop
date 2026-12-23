@@ -8,11 +8,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize,Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
-#[derive(Deserialize)]
+#[derive(Deserialize,Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Confirmation {
     pub message_id: String,
@@ -24,7 +24,7 @@ pub struct Confirmation {
     pub prior: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize,Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reviewed {
     id: String,

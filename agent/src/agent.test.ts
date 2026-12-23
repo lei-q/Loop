@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { tool } from "ai";
-import { collectStream, streamJson } from "./model-stream";
+import { collectStream, streamJson } from "../models/model-stream";
 import { z } from "zod";
-import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "./locate";
-import { buildExplorePrompt, candidates, parseAction } from "./explore";
-import { buildErrandPrompt, buildErrandSkillPrompt, parseErrandAction, parseErrandSkill } from "./errand";
+import { buildPrompt, parseAnswer, sanitize, stubLocate, treeIndices, type LocateRequest } from "../phone/locate";
+import { buildExplorePrompt, candidates, parseAction } from "../phone/explore";
+import { buildErrandPrompt, buildErrandSkillPrompt, parseErrandAction, parseErrandSkill } from "../phone/errand";
 import { handleLine, handlers } from "./main";
-import { explainError, withRetry } from "./retry";
-import { buildReplyPrompt, guard, parseReply, reply as replyCall } from "./reply";
-import { buildCaptionPrompt, guard as captionGuard } from "./caption";
-import { Router, cost, sourceHeaders, stripAutoToolChoice } from "./router";
+import { explainError, withRetry } from "../models/retry";
+import { buildReplyPrompt, guard, parseReply, reply as replyCall } from "../operations/reply";
+import { buildCaptionPrompt, guard as captionGuard } from "../publishing/caption";
+import { Router, cost, sourceHeaders, stripAutoToolChoice } from "../models/router";
 
 function openAiSse(content: string, reasoning?: string) {
   const parts = [
@@ -44,6 +44,15 @@ const req: LocateRequest = {
 };
 
 describe("router", () => {
+  test("llama.cpp uses only the configured loopback endpoint", () => {
+    const settings = {providers:{loop_local_llamacpp:{baseUrl:"http://127.0.0.1:8080/v1"}},models:{chat:{provider:"loop_local_llamacpp",model:"local"}}};
+    const router = new Router(settings);
+    expect(router.configured("chat")).toBe(true);
+    expect(router.connection("chat").baseURL).toBe(settings.providers.loop_local_llamacpp.baseUrl);
+    settings.providers.loop_local_llamacpp.baseUrl = "https://example.org/v1";
+    expect(router.configured("chat")).toBe(false);
+    expect(() => router.connection("chat")).toThrow();
+  });
   test("defaults and env overrides", () => {
     const r = new Router({ LOOP_MODEL_LOCATE: "ark:doubao-vision", LOOP_PRICE_DOUBAO_VISION: "1,0.2,3" });
     expect(r.route("locate")).toEqual({ provider: "ark", model: "doubao-vision", price: { input: 1, cachedInput: 0.2, output: 3 }, protocol: "openai", json: "object" });
@@ -561,7 +570,7 @@ test("caption prompt and guard", () => {
   expect(g.flags).toContain("出现了联系方式、链接或其他平台");
 });
 
-import { buildChatPrompt, checkAction, parseChat, normalizeAction } from "./chat";
+import { buildChatPrompt, checkAction, parseChat, normalizeAction } from "../planner/chat";
 
 test("chat: parses answer and keeps only real actions", () => {
   const req = {
@@ -578,7 +587,7 @@ test("chat: parses answer and keeps only real actions", () => {
   expect(parseChat("纯文本回答").text).toBe("纯文本回答");
 });
 
-import { ensureAction } from "./chat";
+import { ensureAction } from "../planner/chat";
 
 test("chat: adds the skill button the model forgot, and never claims it is done", () => {
   const req = {
@@ -596,8 +605,8 @@ test("chat: adds the skill button the model forgot, and never claims it is done"
   expect(plain.action).toBeNull();
 });
 
-import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, contextLines, explainMediaError, fallbackLoses, piCan, plainTerms, type ChatRequest } from "./chat";
-import { pageText, parseBing, realUrl } from "./web";
+import { buildChatMessages, buildChatSystem, CHAT_SYSTEM, contextLines, explainMediaError, fallbackLoses, piCan, plainTerms, type ChatRequest } from "../planner/chat";
+import { pageText, parseBing, realUrl } from "../research/web";
 
 describe("chat skills, mentions, attachments", () => {
   const base: ChatRequest = {
@@ -686,7 +695,7 @@ describe("web tools", () => {
 });
 
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
-import { chat } from "./chat";
+import { chat } from "../planner/chat";
 import { callHost, setHostWriter, takeHostReply } from "./host";
 
 describe("chat tools (Loop answers them)", () => {
@@ -799,8 +808,8 @@ describe("errand (交代一件事)", () => {
   });
 });
 
-import { allowBasis, autoAllowPublish, autoAllowSend, type Turn } from "./loop-tools";
-import { turnContext, wakeTools } from "./chat";
+import { allowBasis, autoAllowPublish, autoAllowSend, type Turn } from "../skills/loop-tools";
+import { turnContext, wakeTools } from "../planner/chat";
 
 describe("chat: a task on a phone is handed over by the model, not by a button", () => {
   const base: ChatRequest = {
@@ -1008,7 +1017,7 @@ describe("chat: a loosely written action still becomes a button", () => {
   });
 });
 
-import { buildPrompt as buildTriagePrompt, parseAnswer as parseTriage, sanitize as sanitizeTriage, triage, type TriageRequest } from "./triage";
+import { buildPrompt as buildTriagePrompt, parseAnswer as parseTriage, sanitize as sanitizeTriage, triage, type TriageRequest } from "../phone/triage";
 
 describe("triage", () => {
   const req: TriageRequest = { goal: "点底部导航「我」", expect: 'desc "我"', app: "com.xingin.xhs", foreground: "com.xingin.xhs", tree: '[3] Button "以后再说" (300,1150) click\n[4] Button "立即更新" (780,1150) click', screenW: 1080, screenH: 1920, runId: "r1" };
@@ -1046,7 +1055,7 @@ describe("triage", () => {
   });
 });
 
-import { loopTools } from "./loop-tools";
+import { loopTools } from "../skills/loop-tools";
 
 describe("knowing itself and the phone", () => {
   test("about_loop asks Loop and is labelled for the user", async () => {
@@ -1070,13 +1079,13 @@ describe("knowing itself and the phone", () => {
 });
 
 import { createFauxCore, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
-import { chatPi, CHAT_SYSTEM_PI, setRetryBaseMs, streamToLoop } from "./chat";
-import { jsonSchema, step } from "./harness";
-import { forgetTemperatureRejections, isTemperatureRejection, rejectsTemperatureSetting, stripTemperature } from "./temperature";
-import { catalogEntry, forgetThinkingMisses, isRequestRefused, learnFromTurn, normalizeModelId, thinkingCaps, thinkingModel } from "./thinking";
-import { aiSdkThinking, chat as chatAny, streamToLoop as streamOut, thinkingCollector } from "./chat";
-import { piRoute } from "./pi-models";
-import { Router as LoopRouter } from "./router";
+import { chatPi, CHAT_SYSTEM_PI, setRetryBaseMs, streamToLoop } from "../planner/chat";
+import { jsonSchema, step } from "../planner/harness";
+import { forgetTemperatureRejections, isTemperatureRejection, rejectsTemperatureSetting, stripTemperature } from "../models/temperature";
+import { catalogEntry, forgetThinkingMisses, isRequestRefused, learnFromTurn, normalizeModelId, thinkingCaps, thinkingModel } from "../models/thinking";
+import { aiSdkThinking, chat as chatAny, streamToLoop as streamOut, thinkingCollector } from "../planner/chat";
+import { piRoute } from "../models/pi-models";
+import { Router as LoopRouter } from "../models/router";
 
 describe("对话 on pi-agent-core", () => {
   setRetryBaseMs(0);
@@ -1224,7 +1233,7 @@ describe("对话 on pi-agent-core", () => {
 
 describe("schedules the model writes", () => {
   test("people's words become Loop's form; unknown ones fall back to the skill default", async () => {
-    const { normalizeSchedule } = await import("./chat");
+    const { normalizeSchedule } = await import("../planner/chat");
     expect(normalizeSchedule("every 2h")).toBe("every 2h");
     expect(normalizeSchedule("at 09:00 jitter 20m")).toBe("at 09:00 jitter 20m");
     expect(normalizeSchedule("每 2 小时")).toBe("every 2h");
@@ -1236,9 +1245,9 @@ describe("schedules the model writes", () => {
 });
 
 
-import { locate as locateCall } from "./locate";
+import { locate as locateCall } from "../phone/locate";
 
-import { withDefaults } from "./lenient";
+import { withDefaults } from "../models/lenient";
 
 describe("model JSON with nulls where a string belongs", () => {
   test("交代一件事 that is done with reason: null still finishes", () => {
@@ -1316,7 +1325,7 @@ describe("remembering the user", () => {
   });
 });
 
-import { buildDreamPrompt, parseDream } from "./dream";
+import { buildDreamPrompt, parseDream } from "../reflection/dream";
 
 describe("tidying memory", () => {
   test("a broken or unknown op is dropped, not the whole tidy-up", () => {
@@ -1333,7 +1342,7 @@ describe("tidying memory", () => {
   });
 });
 
-import { buildSummaryPrompt, parseSummary } from "./summary";
+import { buildSummaryPrompt, parseSummary } from "../reflection/summary";
 
 describe("topic summaries and recall", () => {
   test("a summary answer is read leniently; odd notes are dropped", () => {
@@ -1517,7 +1526,7 @@ describe("skills the model loads by itself", () => {
   });
 });
 
-import { webTools } from "./web";
+import { webTools } from "../research/web";
 
 describe("web tools per answer", () => {
   test("searches and pages stop at the limit and say so", async () => {
@@ -1528,7 +1537,7 @@ describe("web tools per answer", () => {
   });
 });
 
-import { guardPromises } from "./chat";
+import { guardPromises } from "../planner/chat";
 
 describe("promises Loop can't keep", () => {
   test("the sentence goes, the answer says once what can't be done yet", () => {
@@ -1547,7 +1556,7 @@ describe("promises Loop can't keep", () => {
   });
 });
 
-import { actionOf, errandMessages, errandStepPi, parseVerdict, buildErrandVerifyPrompt, ERRAND_SYSTEM_PI, type ErrandStepRequest } from "./errand";
+import { actionOf, errandMessages, errandStepPi, parseVerdict, buildErrandVerifyPrompt, ERRAND_SYSTEM_PI, type ErrandStepRequest } from "../phone/errand";
 
 describe("交代一件事 on pi: each step one request with tools", () => {
   const faux = () => {
@@ -1730,7 +1739,7 @@ describe("核验", () => {
   });
 });
 
-import { buildErrandProgressPrompt, parseProgress } from "./errand";
+import { buildErrandProgressPrompt, parseProgress } from "../phone/errand";
 
 describe("进度核对", () => {
   test("what the checker says parses; a missing or odd field is empty, a list is joined", () => {
@@ -1754,7 +1763,7 @@ describe("进度核对", () => {
   });
 });
 
-import { buildErrandLessonsPrompt, parseLessons } from "./errand";
+import { buildErrandLessonsPrompt, parseLessons } from "../phone/errand";
 
 describe("App 经验库", () => {
   test("lessons only for apps the errand was in, at most 3, no empty ones", () => {
@@ -1782,7 +1791,7 @@ describe("App 经验库", () => {
   });
 });
 
-import { parseAliases, buildAliasesPrompt } from "./aliases";
+import { parseAliases, buildAliasesPrompt } from "../reflection/aliases";
 
 describe("给记忆补同义问法", () => {
   test("only for the memories asked about, once each, at most 3 short phrases", () => {
@@ -1804,7 +1813,7 @@ describe("给记忆补同义问法", () => {
   });
 });
 
-import { skillLine } from "./chat";
+import { skillLine } from "../planner/chat";
 
 describe("跑一次技能 (run_skill)", () => {
   test("a skill line tells the model its params and whether it needs an account", () => {
@@ -2251,7 +2260,7 @@ describe("思考", () => {
   });
 });
 
-import { buildErrandPlaybookPrompt, COMMIT_WORDS, ERRAND_EXPLORE_NOTE, ERRAND_PLAYBOOK_SYSTEM, parseErrandPlaybook, parsePlaybookNotes } from "./errand";
+import { buildErrandPlaybookPrompt, COMMIT_WORDS, ERRAND_EXPLORE_NOTE, ERRAND_PLAYBOOK_SYSTEM, parseErrandPlaybook, parsePlaybookNotes } from "../phone/errand";
 
 describe("做法（playbook）: explore, write it down, correct it", () => {
   const faux = () => {
@@ -2325,7 +2334,7 @@ describe("做法（playbook）: explore, write it down, correct it", () => {
   });
 });
 
-import { ERRAND_WEB_NOTE, HOWTO_LIMITS, howtoCall, howtoUsed } from "./errand";
+import { ERRAND_WEB_NOTE, HOWTO_LIMITS, howtoCall, howtoUsed } from "../phone/errand";
 
 describe("自学: looking up how to do it on the web while doing a task", () => {
   const faux = () => {

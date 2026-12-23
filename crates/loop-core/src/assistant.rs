@@ -40,6 +40,8 @@ pub struct Change {
 
 /// The tools, for the model's instructions and for checking names.
 pub const TOOLS: &[&str] = &[
+    "plan_set",
+    "plan_update",
     "accounts",
     "phones",
     "account",
@@ -757,6 +759,18 @@ pub fn tool(
     args: &Value,
 ) -> Result<Value> {
     match name {
+        "plan_set" | "plan_update" => {
+            let thread = s(args, "_thread").ok_or_else(|| anyhow!("工作单需要关联话题"))?;
+            if name == "plan_set" {
+                let steps: Vec<String> = serde_json::from_value(args["steps"].clone())?;
+                Ok(json!({"ok":true, "steps":crate::plan::set(store, thread, &steps)?}))
+            } else {
+                let seq = args["step"].as_i64().ok_or_else(|| anyhow!("请指定步骤序号"))?;
+                let status = s(args, "status").ok_or_else(|| anyhow!("请指定步骤状态"))?;
+                let step = crate::plan::update(store, thread, seq, status, s(args,"note"))?;
+                Ok(json!({"ok":true, "step":step}))
+            }
+        }
         "accounts" => {
             let phones = crate::view::phones(store)?;
             let list: Vec<Value> = crate::view::accounts(store)?

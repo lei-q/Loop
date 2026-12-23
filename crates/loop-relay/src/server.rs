@@ -5,7 +5,7 @@ use crate::accounts::Accounts;
 use crate::router::{Alert, AlertPolicy, QUEUE, Router, Session};
 use anyhow::{Result, bail};
 use futures_util::{SinkExt, StreamExt};
-use loop_proto::{Frame, PROTO_VERSION, Peer};
+use loop_protocol::{Frame, PROTO_VERSION, Peer};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};

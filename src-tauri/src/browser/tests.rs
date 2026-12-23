@@ -252,6 +252,7 @@ async fn desktop_browser_workflow() -> Result<()> {
         Default::default(),
     );
     let engine = Arc::new(Engine {
+        core: Default::default(),
         store: store.clone(),
         orch,
         agent,

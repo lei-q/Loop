@@ -31,7 +31,13 @@ pub fn create_and_start(
         route.protocol == "openai",
         "电脑任务需要支持 Responses API 的 OpenAI 兼容服务商"
     );
-    anyhow::ensure!(!provider.api_key.is_empty(), "电脑任务服务商还没有 API Key");
+    let local = route.provider == loop_core::settings::LOCAL_MODEL_ID;
+    if local {
+        anyhow::ensure!(st.configured("computer"), "请检查本机 llama.cpp 服务地址");
+    } else {
+        anyhow::ensure!(provider.base_url.starts_with("https://"), "电脑任务需要 HTTPS 接口");
+        anyhow::ensure!(!provider.api_key.is_empty(), "电脑任务服务商还没有 API Key");
+    }
     // Computer tasks must use the managed Codex runtime. Falling back to a bare
     // `codex` lookup works in a developer shell but fails in the packaged app,
     // where PATH usually does not contain the CLI and the browser task exits
@@ -61,7 +67,11 @@ pub fn create_and_start(
         Some(&route.model),
     )?;
     let base = provider.base_url.clone();
-    let key = provider.api_key.clone();
+    let key = if local && provider.api_key.is_empty() {
+        "local".to_owned()
+    } else {
+        provider.api_key.clone()
+    };
     let model = route.model.clone();
     let ctx = route.context_window;
     let web_research = st.web_research();
@@ -81,7 +91,7 @@ pub fn create_and_start(
     let task_store = store.clone();
     let task_bus = bus.clone();
     tauri::async_runtime::spawn(async move {
-        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"contextWindow":ctx,"readOnly":read_only,"network":network,"webResearch":web_research});
+        let params = json!({"taskId":task_id,"goal":task_goal,"workdir":dir,"executable":executable,"model":model,"baseUrl":base,"apiKey":key,"localLlama":local,"contextWindow":ctx,"readOnly":read_only,"network":network,"webResearch":web_research});
         if let Err(err) = agent.call("computer_task_start", params).await {
             let _ = computer_task::set_status(
                 &task_store,

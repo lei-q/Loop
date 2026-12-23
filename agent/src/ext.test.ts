@@ -3,13 +3,13 @@ import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { chatPi, setRetryBaseMs } from "./chat";
+import { chatPi, setRetryBaseMs } from "../planner/chat";
 import { setHostWriter, takeHostReply } from "./host";
-import { baseEnv, McpManager, MAX_FAILURES, type ServerCfg } from "./ext/mcp";
-import { check, forgetThreads, levelOf, preview, rememberForThread } from "./ext/policy";
-import { makeGuard, mcpTools, type ToolMeta } from "./ext/tools";
+import { baseEnv, McpManager, MAX_FAILURES, type ServerCfg } from "../mcp/mcp";
+import { check, forgetThreads, levelOf, preview, rememberForThread } from "../mcp/policy";
+import { makeGuard, mcpTools, type ToolMeta } from "../mcp/tools";
 
-const STUB = join(import.meta.dir, "ext", "stub-server.ts");
+const STUB = join(import.meta.dir, "../mcp", "stub-server.ts");
 const stub = (extra: Partial<ServerCfg> = {}): ServerCfg => ({ command: process.execPath, args: ["run", STUB], ...extra });
 const home = mkdtempSync(join(tmpdir(), "loop-ext-test-"));
 const prevSettings = process.env.LOOP_SETTINGS;

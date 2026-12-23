@@ -3,8 +3,8 @@
  * ~/.loop/settings.json:  cd agent && bun eval/dream.ts
  * Each case: memories + recent talk → what must (and must not) be proposed.
  */
-import { dream, type DreamMemory, type DreamRequest } from "../src/dream";
-import { Router } from "../src/router";
+import { dream, type DreamMemory, type DreamRequest } from "../reflection/dream";
+import { Router } from "../models/router";
 
 const m = (id: string, text: string, o: Partial<DreamMemory> = {}): DreamMemory => ({ id, scope: "user", kind: "preference", source: "you", status: "active", text, changed: "2026-09-01", hits: 3, ...o });
 type Op = Awaited<ReturnType<typeof dream>>["ops"][number];

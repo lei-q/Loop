@@ -57,11 +57,12 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
     setScreenshots(false);
   }, [pid, newName, baseUrl, protocol, key, model]);
   const phoneReady = !!engine && !!baseUrl.trim() && !!model.trim() && (pid !== CUSTOM || !!newName.trim());
-  const canSave = !saving && !!model.trim() && (!phone || (phoneReady && shareUiTree && (!!saved?.keySet || !!key.trim())));
+  const local = pid === "loop_local_llamacpp";
+  const canSave = !saving && !!model.trim() && (!phone || (phoneReady && shareUiTree && (local || !!saved?.keySet || !!key.trim())));
 
   const isCustom = pid === CUSTOM || (!builtin && pid !== CUSTOM);
   const providerItems: DropItem[] = [
-    ...st.catalog.map((b) => ({ value: b.id, label: b.name, tag: st.providers[b.id]?.keySet ? "已填密钥" : undefined, note: b.note || undefined, group: "官方接口" })),
+    ...st.catalog.map((b) => ({ value: b.id, label: b.name, tag: st.providers[b.id]?.keySet ? "已填密钥" : undefined, note: b.note || undefined, group: b.id === "loop_local_llamacpp" ? "本地推理" : "官方接口" })),
     ...customs.map(([id, p]) => ({ value: id, label: p.name || id, tag: p.keySet ? "已填密钥" : undefined, note: p.baseUrl || undefined, group: "你加的" })),
     { value: CUSTOM, label: "自定义", note: "任意 OpenAI / Anthropic 兼容接口", group: "其他" },
   ];
@@ -99,7 +100,7 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
   useEffect(() => {
     if (pid === CUSTOM) return;
     const b = st.catalog.find((x) => x.id === pid);
-    if ((b && b.modelsUrl) || st.providers[pid]?.keySet) fetchList(pid);
+    if (local || (b && b.modelsUrl) || st.providers[pid]?.keySet) fetchList(pid);
   }, [pid]);
 
   const choose = (m: ModelInfo) => {
@@ -171,7 +172,7 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
         <div className="mrow">
           <label>接口协议
             <div className="seg">
-              {(["openai", "anthropic"] as Protocol[]).map((p) => <button key={p} className={protocol === p ? "on" : ""} onClick={() => setProtocol(p)}>{p}</button>)}
+              {(["openai", "anthropic"] as Protocol[]).map((p) => <button key={p} disabled={local && p !== "openai"} className={protocol === p ? "on" : ""} onClick={() => setProtocol(p)}>{p}</button>)}
             </div>
           </label>
           <label>JSON 输出
@@ -237,7 +238,7 @@ export function ModelSheet({ cap, st, engine, onSaved, onClose, toast }: {
           </label>
           <div className="dim">{st.locateOverride ? "脚本找按钮时使用单独设置的看屏幕模型，不受此截图选项控制。" : "脚本找按钮时跟随手机模型，只有勾选后才可发送截图。"}</div>
           <div className="dim">本次选择适用于这台电脑接下来的手机任务，包括配对端发起的任务，不替换正在执行的任务。任务轨迹保存在本机。</div>
-          {!saved?.keySet && !key.trim() && <div className="down">请先填写 API 密钥或选择已配置的服务商。</div>}
+          {!local && !saved?.keySet && !key.trim() && <div className="down">请先填写 API 密钥或选择已配置的服务商。</div>}
         </div>}
         {cap.id === "locate" && <div className="model-note">保存后，脚本找按钮时可向这个单独设置的模型发送截图，不再跟随「手机操作」的截图选项。</div>}
       </div>

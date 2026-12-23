@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { SMA_SPECS } from "./loop-tools";
-import { CHAT_SYSTEM } from "./chat";
+import { SMA_SPECS } from "../skills/loop-tools";
+import { CHAT_SYSTEM } from "../planner/chat";
 
 test("SMA 工具规格保持唯一且可用于路由", () => {
   const ids = SMA_SPECS.map((spec) => spec.id);

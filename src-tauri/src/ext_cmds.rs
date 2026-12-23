@@ -627,7 +627,7 @@ pub fn loop_import_commit(state: State<'_, AppState>, picks: Vec<Pick>) -> R<Val
 
 /// What the 对话's `install_extension` tool asks of Loop: `ext_preview` (look inside, say what is
 /// there), `ext_commit` (install it), `ext_cancel` (the user said no). Nothing is installed
-/// before the user has seen the summary and said yes (the model process asks, see agent/src/ext/install.ts).
+/// before the user has seen the summary and said yes (the model process asks, see agent/mcp/install.ts).
 pub async fn chat_install(settings: &std::path::Path, name: &str, args: Value) -> Result<Value> {
     match name {
         "ext_preview" => {

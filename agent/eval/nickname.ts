@@ -7,8 +7,8 @@
  * The host is fixed and records the tasks the model hands over (`phone_task`), so each case says
  * whether a task must have been started or must not.
  */
-import { chat, type ChatRequest } from "../src/chat";
-import { Router } from "../src/router";
+import { chat, type ChatRequest } from "../planner/chat";
+import { Router } from "../models/router";
 
 let tasks: { goal: string }[] = [];
 const host = async (name: string, args: any) => {

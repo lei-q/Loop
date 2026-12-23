@@ -48,6 +48,7 @@ jobs:
           : > "src-tauri/binaries/loop-agent-$triple$ext"
           : > "src-tauri/binaries/loop-engine-$triple$ext"
           cargo check -p echo-hand
+          cargo test --locked -p echo-hand --test core_ipc
 
   agent:
     name: Model process

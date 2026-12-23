@@ -34,17 +34,21 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
 ```
 
 ## 架构（Cargo workspace）
+
+[架构核对、进程职责与验收方法](doc/ARCHITECTURE.md)
+
+- `crates/loop-storage/` 管理 SQLite、FTS5 和按版本升级的迁移。资产、长期记忆、调度、策略和协议分别位于 loop-assets、loop-memory、loop-scheduler、loop-policy 和 loop-protocol。
 - `crates/loop-device/`：设备层，不依赖 Tauri。adb、scrcpy 会话与控制协议、H.264 SPS、本地 WebSocket（`ws.rs`）、UI 树解析（`uitree.rs`）、`observe`（截图 + UI 树 + 前台 App）与 `act`（点按 / 滑动 / 输入 / 按键 / 启动 / 停止）（`device.rs`）
-- `crates/loop-core/`：领域数据与 SQLite 存储（WAL、版本化迁移 `src/migrations/`），以及执行底座：
+- `crates/loop-core/`：领域编排、常驻工作进程和执行底座：
   - `skill.rs` 技能脚本格式（YAML）、`selector.rs` 元素定位与读数（「1.2万」等）
   - `gateway.rs` 网关：接管时拒绝一切动作；验证码 / 付款 / 人脸 / 登录页冻结手机；没有放行令牌时点不了「发送」等提交按钮
   - `runtime/` 脚本执行器：找不到元素时看屏幕兜底，并把找到的新位置记成待审补丁；`runlog.rs` 步骤日志
   - `agent.rs` 与模型进程的 JSON-RPC 连接
-- `agent/`：模型进程（TypeScript / Bun）。按用途选模型（`router.ts`），`locate` 看屏幕找元素。只和模型打交道，不碰手机
+- `agent/`：模型进程（TypeScript / Bun）。按用途选模型（`models/router.ts`），`locate` 看屏幕找元素。手机操作交给宿主和独立手机引擎执行
   - 记忆分层：关于你、Loop 自己的经验、账号、手机、App（`loop_core::memory`）。每次改动都留版本；推断出来的要你确认；每晚整理一次（`loop_core::dream`，评测在 `agent/eval/dream.ts`）。
   - 你自己的对话技能放在 `~/.loop/skills/`（`*.md` 或 `<文件夹>/SKILL.md`），对话会按描述自己用。
   - 对话可以跑在 pi-agent-core 上（`harness.ts` / `pi-models.ts`）：多轮消息、按钮走工具调用、流式输出。现在默认走 pi。要退回旧实现，在 `~/.loop/settings.json` 顶层写 `"harness": "ai-sdk"`，或者设 `LOOP_HARNESS=ai-sdk`。带 PDF 或视频附件的消息自动走旧实现。路线图见 `doc/AGENT_ROADMAP.md`
-  - 对话的「思考」开关（输入框旁，浅 / 中 / 深）：`agent/src/thinking.ts` 判断当前对话模型能不能思考（pi 的模型目录 → 名字规则 → 实际问一次）。Anthropic 协议用自适应思考，OpenAI 协议用 `reasoning_effort`。被拒就去掉思考重来，并在 `settings.json` 的路由上记下 `thinking`（`yes` / `no` / `always`），换模型后清掉。各网关的实际行为可以用 `cd agent && bun eval/thinking.ts` 实测
+  - 对话的「思考」开关（输入框旁，浅 / 中 / 深）：`agent/models/thinking.ts` 判断当前对话模型能不能思考（pi 的模型目录 → 名字规则 → 实际问一次）。Anthropic 协议用自适应思考，OpenAI 协议用 `reasoning_effort`。被拒就去掉思考重来，并在 `settings.json` 的路由上记下 `thinking`（`yes` / `no` / `always`），换模型后清掉。各网关的实际行为可以用 `cd agent && bun eval/thinking.ts` 实测
 - `skills/xhs/`：内置技能脚本
 - `crates/loopd/`：无界面入口。W0 是设备调试命令行：
   ```bash

@@ -1,10 +1,16 @@
 [package]
 name = "loop-core"
-description = "Loop domain, SQLite store and (later) runtime, gateway, orchestrator"
+description = "Loop domain orchestration, independent Core worker and executor contracts"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
+loop-protocol.workspace = true
+loop-storage.workspace = true
+loop-assets.workspace = true
+loop-memory.workspace = true
+loop-scheduler.workspace = true
+loop-policy.workspace = true
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
@@ -24,3 +30,6 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+
+[build-dependencies]
+cc = "1"

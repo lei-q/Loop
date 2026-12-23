@@ -1,5 +1,5 @@
 import { expect,test } from "bun:test";
-import { operatingContext } from "./social-operations";
+import { operatingContext } from "../operations/social-operations";
 const check=(text:string)=>operatingContext([{role:"user",text}]);
 test("ordinary phone commands do not load strategy",()=>{
   expect(check("打开小红书，向上滑一次")).toBe("");
@@ -22,7 +22,7 @@ test("creation, distribution and approval remain independent",()=>{
   expect(s).toContain("卡片确认前仍沿用旧目标");
 });
 
-import { loopTools } from "./loop-tools";
+import { loopTools } from "../skills/loop-tools";
 test("goal proposals wait for the account card without an extra plan dialog", async () => {
   const actions: string[] = [];
   const tools = loopTools({steps:[],changes:[]}, async (name) => {

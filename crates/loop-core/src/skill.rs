@@ -900,29 +900,7 @@ fn validate_wait(w: &WaitStep, p: &str) -> Result<()> {
     Ok(())
 }
 
-/// Accepts `1500` (ms), `"1500ms"`, `"2s"`, `"1.5s"`, `"3m"`, `"2h"` (up to 7 days).
-pub fn parse_duration(s: &str) -> Result<Duration> {
-    let s = s.trim();
-    let (num, unit) = match s.find(|c: char| c.is_ascii_alphabetic()) {
-        Some(i) => s.split_at(i),
-        None => (s, "ms"),
-    };
-    let v: f64 = num
-        .trim()
-        .parse()
-        .with_context(|| format!("bad duration {s:?}"))?;
-    let ms = match unit {
-        "ms" => v,
-        "s" => v * 1000.0,
-        "m" => v * 60_000.0,
-        "h" => v * 3_600_000.0,
-        _ => bail!("bad duration unit in {s:?} (use ms, s, m or h)"),
-    };
-    if !(0.0..=7.0 * 86_400_000.0).contains(&ms) {
-        bail!("duration out of range: {s:?}");
-    }
-    Ok(Duration::from_millis(ms as u64))
-}
+pub use loop_scheduler::parse_duration;
 
 #[derive(Deserialize)]
 #[serde(untagged)]

@@ -1909,12 +1909,16 @@ pub fn recall(
     anyhow::ensure!(!words.is_empty(), "query 不能为空");
     let c = store.conn();
     let mut st = c.prepare(
-        "SELECT t.id, t.title, t.summary, max(m.at),
-                (SELECT text FROM message x WHERE x.thread_id = t.id AND x.text LIKE '%' || ?1 || '%' ORDER BY x.at DESC LIMIT 1)
+        "WITH hits AS MATERIALIZED (
+             SELECT m.thread_id,m.text,m.at FROM message_search f JOIN message m ON m.rowid=f.rowid
+             WHERE f.text LIKE ?1
+         )
+         SELECT t.id, t.title, t.summary, max(m.at),
+                (SELECT text FROM hits WHERE thread_id=t.id ORDER BY at DESC LIMIT 1)
          FROM thread t JOIN message m ON m.thread_id = t.id
          WHERE (?2 IS NULL OR t.id != ?2)
-           AND (t.title LIKE '%' || ?1 || '%' OR coalesce(t.summary,'') LIKE '%' || ?1 || '%'
-                OR EXISTS (SELECT 1 FROM message y WHERE y.thread_id = t.id AND y.text LIKE '%' || ?1 || '%'))
+           AND (t.title LIKE ?1 OR coalesce(t.summary,'') LIKE ?1
+                OR t.id IN (SELECT thread_id FROM hits))
          GROUP BY t.id ORDER BY max(m.at) DESC LIMIT ?3",
     )?;
     let mut seen = std::collections::HashSet::new();
@@ -1922,7 +1926,7 @@ pub fn recall(
     type ThreadHit = (String, String, Option<String>, i64, Option<String>);
     for w in &words {
         let rows: Vec<ThreadHit> = st
-            .query_map(params![w, except, limit as i64], |r| {
+            .query_map(params![format!("%{w}%"), except, limit as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<Result<_, _>>()?;

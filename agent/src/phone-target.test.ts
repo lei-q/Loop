@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { checkAction, contextLines, ensureAction, parseChat, turnContext, type ChatRequest } from "./chat";
-import { loopTools } from "./loop-tools";
+import { checkAction, contextLines, ensureAction, parseChat, turnContext, type ChatRequest } from "../planner/chat";
+import { loopTools } from "../skills/loop-tools";
 
 const xhs = "com.xingin.xhs";
 const dy = "com.ss.android.ugc.aweme";

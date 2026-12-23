@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { errandMcpNote, errandMessages, errandStepPi, loadedSkills, type ErrandStepRequest } from "./errand";
-import { checkUnattended } from "./ext/policy";
+import { errandMcpNote, errandMessages, errandStepPi, loadedSkills, type ErrandStepRequest } from "../phone/errand";
+import { checkUnattended } from "../mcp/policy";
 
-const STUB = join(import.meta.dir, "ext", "stub-server.ts");
+const STUB = join(import.meta.dir, "../mcp", "stub-server.ts");
 const stub = () => ({ command: process.execPath, args: ["run", STUB] });
 const home = mkdtempSync(join(tmpdir(), "loop-errand-mcp-"));
 const prev = process.env.LOOP_SETTINGS;
@@ -114,7 +114,7 @@ describe("交代一件事 with MCP tools", () => {
   });
 
   test("the 对话 and a phone task share connections: one asking for other servers does not close the other's", async () => {
-    const { mcpTools } = await import("./ext/tools");
+    const { mcpTools } = await import("../mcp/tools");
     const chat = await mcpTools({ servers: { shared: stub() }, always: [] });
     const pid = chat.tools.find((t) => t.name === "mcp__shared__pid")!;
     const text = async () => ((await pid.execute({})) as any).content[0].text;

@@ -68,7 +68,7 @@
 ### P1 进度：中继、配对、端到端加密（协议 v1）
 
 **crate**
-- `loop-proto`：帧类型和一个小客户端。信封是 `sealed{kind, id, host, from, to, body}`，`body` 是密文；另有 `hello` / `welcome` / `presence` / `nack` / `gone` / `error`。中继只读信封，v0 里明文的 `req` / `res` / `evt` 已删除。
+- `loop-protocol`：帧类型和一个小客户端。信封是 `sealed{kind, id, host, from, to, body}`，`body` 是密文；另有 `hello` / `welcome` / `presence` / `nack` / `gone` / `error`。中继只读信封，v0 里明文的 `req` / `res` / `evt` 已删除。
 - `loop-relay`：`Router`（纯逻辑）加 WebSocket 服务。账号互不可见；`from` 由中继填，设备伪造不了；宿主掉线，等它的请求立刻得到 `host-offline`；设备断线会通知宿主（`gone`）；发送队列有上限。
 - `loop-e2e`：加密、配对、生物识别确认。`Host` / `Device` 是纯状态机，`HostDriver` 把中继的帧翻译成动作，`loop-phone` 是命令行手机。
 - 宿主端 `src-tauri/src/relay_link.rs` 和 `pair_cmds.rs`；设置里的「手机 App」页（`settings/Mobile.tsx`）。
@@ -218,7 +218,7 @@ loop-phone call loop_send_draft '{"id":"…"}' --confirm --token <t>
 
 **已验证**（域名、TLS 和 compose，2026-12-01）：
 - 证书：`webrtc.callfansai.com`，Let's Encrypt 签发，2027-03-01 到期；普通 HTTPS 请求返回 404，WebSocket 升级请求返回 101，明文 HTTP 请求 7878 被拒，80 端口跳转到 HTTPS。
-- 用项目自己的客户端代码（`loop-proto`）连 `wss://webrtc.callfansai.com:7878`：错口令被拒，对口令能加入；`loop-proto` 里有一个测试保证 `wss://` 不会因为没编进 TLS 而被拒绝。
+- 用项目自己的客户端代码（`loop-protocol`）连 `wss://webrtc.callfansai.com:7878`：错口令被拒，对口令能加入；`loop-protocol` 里有一个测试保证 `wss://` 不会因为没编进 TLS 而被拒绝。
 - compose 里的 coturn：错密码、过期凭据被拒，有效凭据能转发（0 丢包）；用域名从外部测 UDP 3478 有应答，TCP 3478、7878、80 能连。
 - 服务器上原有的生产容器（`fastsso-*`、`hfs`）没有动，443 仍由它们占用。
 - release 版 APK（`Loop-0.1.0-arm64-release.apk`，已签名）装到 OPPO PFTM20：用 `wss://webrtc.callfansai.com:7878` 扫不了码时粘贴配对链接，配对成功、「今天」页拿到模拟电脑的数据。服务器上的中继日志看到这部手机加入。

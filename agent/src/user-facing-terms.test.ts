@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { userFacingTerms, type ChatRequest } from "./chat";
+import { userFacingTerms, type ChatRequest } from "../planner/chat";
 
 test("ordinary replies hide internal Agent names, while architecture questions keep them available", () => {
   const ordinary = { messages: [{ role: "user" as const, text: "帮我写一篇小红书文案" }] } as ChatRequest;

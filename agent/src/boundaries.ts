@@ -3,8 +3,8 @@
  * words come from Rust, `boundaries.rs`, and the command joins the two). The words are the ones the guards check, not a
  * copy of them: change a guard and this page changes with it.
  */
-import { PROMISE_NOTES } from "./chat";
-import { CONTACT_DIGITS, CONTACT_WORDS, REPLY_MAX } from "./reply";
+import { PROMISE_NOTES } from "../planner/chat";
+import { CONTACT_DIGITS, CONTACT_WORDS, REPLY_MAX } from "../operations/reply";
 
 export interface BoundaryGroup {
   id: string;

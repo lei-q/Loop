@@ -19,6 +19,8 @@ mod keep_awake;
 mod live;
 mod loop_cmds;
 mod memory_cmds;
+#[cfg(target_os = "macos")]
+mod native_mirror;
 mod pair_cmds;
 mod phone_engine_settings;
 mod phone_task_cmds;
@@ -42,8 +44,8 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if std::env::args_os().nth(1).is_some_and(|arg|arg==core_worker::FLAG) {
-        if let Err(error) = core_worker::run() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == loop_core::worker::FLAG) {
+        if let Err(error) = loop_core::worker::run() {
             eprintln!("Loop Core: {error:#}");
             std::process::exit(1);
         }
@@ -115,10 +117,9 @@ pub fn run() {
             if let Err(e) = sma_setup::loop_sma_env_check(app.handle().clone()) {
                 log::warn!("SMA 环境检查：{e}");
             }
-            let engine = tauri::async_runtime::block_on(async {
-                engine::Engine::start(store.clone(), mgr.clone(), paths)
-            });
-            core_worker::supervise(db, &engine.paths, engine.bus.clone(), engine.stop.clone());
+            let engine = tauri::async_runtime::block_on(engine::Engine::start(
+                store.clone(), mgr.clone(), paths, db,
+            ))?;
             idle::start(engine.clone());
             // Loop 官方 routes follow what the platform charges (its discounts change over time).
             {
@@ -226,9 +227,22 @@ pub fn run() {
             relay_link::start(state.clone());
             phone_task_cmds::start_post_queue(state.clone());
             browser::start(state.clone());
+            #[cfg(target_os = "macos")]
+            app.manage(native_mirror::Wall::default());
             app.manage(state);
             account_cmds::start(app.handle());
             Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            #[cfg(target_os = "macos")]
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(wall) = webview.try_state::<native_mirror::Wall>()
+            {
+                wall.clear();
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (webview, payload);
         })
         .on_window_event(|window, event| {
             // Closing the window keeps Loop working in the tray; 退出 is in the tray menu.
@@ -242,6 +256,8 @@ pub fn run() {
                 st.engine
                     .stop
                     .store(true, std::sync::atomic::Ordering::SeqCst);
+                #[cfg(target_os = "macos")]
+                window.state::<native_mirror::Wall>().clear();
                 st.mgr.stop_all();
                 st.audio.stop();
             }
@@ -261,6 +277,12 @@ pub fn run() {
             pair_cmds::loop_pair_answer,
             pair_cmds::loop_paired_devices,
             pair_cmds::loop_pair_revoke,
+            #[cfg(target_os = "macos")]
+            native_mirror::native_mirror_start,
+            #[cfg(target_os = "macos")]
+            native_mirror::native_mirror_layout,
+            #[cfg(target_os = "macos")]
+            native_mirror::native_mirror_stop,
             commands::server_config,
             commands::list_devices,
             commands::save_device_meta,

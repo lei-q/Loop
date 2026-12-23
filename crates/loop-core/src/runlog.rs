@@ -7,22 +7,7 @@ use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-pub fn new_id(prefix: &str) -> String {
-    format!(
-        "{prefix}_{:x}{:06x}",
-        now_ms(),
-        rand::random::<u32>() & 0xff_ffff
-    )
-}
+pub use loop_storage::{new_id, now_ms};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -721,7 +706,7 @@ pub fn usage_since(store: &Store, account_id: Option<&str>, since_ms: i64) -> Re
     )?)
 }
 
-/// One answered 对话 message, as worked out (`agent/src/chat.ts` `trace`): the tools that ran and
+/// One answered 对话 message, as worked out (`agent/planner/chat.ts` `trace`): the tools that ran and
 /// how long each took, and which of the model's outputs Loop repaired afterwards.
 pub fn record_chat_trace(
     store: &Store,

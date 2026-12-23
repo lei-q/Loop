@@ -84,6 +84,15 @@ pub fn install_builtin(store: &Store) -> Result<()> {
             vec!["analytics"],
             vec!["read_account", "read_project"],
         ),
+        (
+            "design", "视觉助手", "视觉方案与素材需求", vec!["dynamic-ui"], vec![], vec!["read_account"],
+        ),
+        (
+            "research", "研究助手", "资料分析与来源核对", vec!["web-search"], vec![], vec!["read_project"],
+        ),
+        (
+            "publishing", "分发助手", "逐账号核对分发稿与发布时区", vec!["review", "xhs-copy"], vec![], vec!["read_account", "create_draft"],
+        ),
     ] {
         store.conn().execute("INSERT INTO agent_profile(id,name,role,backend,skills,plugins,permissions,output_schema,created_at,updated_at) VALUES (?1,?2,?3,'loop',?4,?5,?6,'{}',?7,?7) ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role,skills=excluded.skills,plugins=excluded.plugins,permissions=excluded.permissions,updated_at=excluded.updated_at", params![id,name,role,serde_json::to_string(&skills)?,serde_json::to_string(&plugins)?,serde_json::to_string(&permissions)?,now])?;
     }

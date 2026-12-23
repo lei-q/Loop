@@ -8,8 +8,8 @@
 use crate::device::Device;
 use crate::softkey::SoftKey;
 use crate::{Inner, KeyPair, PairingLink, b64, unb64};
-use loop_proto::client::{Hello, Link};
-use loop_proto::{Frame, Kind, Peer, Role};
+use loop_protocol::client::{Hello, Link};
+use loop_protocol::{Frame, Kind, Peer, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::RefCell;

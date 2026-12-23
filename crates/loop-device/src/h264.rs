@@ -55,7 +55,7 @@ fn unescape(nal: &[u8]) -> Vec<u8> {
 }
 
 /// Iterate NAL units in an Annex-B byte stream.
-fn nals(data: &[u8]) -> Vec<&[u8]> {
+pub fn nals(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
     while i + 3 <= data.len() {

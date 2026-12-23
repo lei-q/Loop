@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { withThinkingRoom } from "./errand";
-import type { JsonAnswer } from "./lenient";
+import { withThinkingRoom } from "../phone/errand";
+import type { JsonAnswer } from "../models/lenient";
 
 const ok = (text: string): JsonAnswer => ({ text, usage: { outputTokens: 10 }, finishReason: "stop" });
 const cutOff = (text: string): JsonAnswer => ({ text, usage: { outputTokens: 6000 }, finishReason: "length" });

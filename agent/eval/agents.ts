@@ -8,11 +8,11 @@ import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { chatPi, type ChatRequest } from "../src/chat";
-import { getAgentProfile } from "../src/agent-profiles";
+import { chatPi, type ChatRequest } from "../planner/chat";
+import { getAgentProfile } from "../planner/agent-profiles";
 import { setHostWriter, takeHostReply } from "../src/host";
-import { Router } from "../src/router";
-import { piRoute, type PiRoute } from "../src/pi-models";
+import { Router } from "../models/router";
+import { piRoute, type PiRoute } from "../models/pi-models";
 
 const live = process.argv[2] === "--live";
 const rounds = Number(process.argv[3] ?? 1);

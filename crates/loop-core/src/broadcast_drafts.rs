@@ -7,7 +7,7 @@ use serde_json::Value;
 
 const KEY: &str = "broadcast.drafts.v1";
 
-#[derive(Serialize)]
+#[derive(Serialize,serde::Deserialize)]
 pub struct Snapshot {
     pub revision: i64,
     pub body: Option<String>,

@@ -3,7 +3,7 @@
 
 use crate::commands::AppState;
 use loop_core::agent::Agent;
-use loop_core::memory::{self, Mem, NewMemory, Scope};
+use loop_core::memory::{self, Mem};
 use serde_json::{Value, json};
 use tauri::State;
 
@@ -12,77 +12,42 @@ fn e(err: anyhow::Error) -> String {
     format!("{err:#}")
 }
 
-fn scope_of(s: &str) -> R<Scope> {
-    Scope::parse(s).ok_or_else(|| format!("不认识的范围：{s}"))
-}
-
 /// Memories of some scopes (user / loop / phone / app) with some statuses; empty = all.
 #[tauri::command]
-pub fn loop_memories(
+pub async fn loop_memories(
     state: State<'_, AppState>,
     scopes: Vec<String>,
     statuses: Vec<String>,
 ) -> R<Vec<Mem>> {
-    memories_impl(&state, scopes, statuses)
+    memories_impl(&state, scopes, statuses).await
 }
 
 /// `loop_memories` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn memories_impl(state: &AppState, scopes: Vec<String>, statuses: Vec<String>) -> R<Vec<Mem>> {
-    let st: Vec<&str> = statuses.iter().map(String::as_str).collect();
-    let mut out = vec![];
-    for s in &scopes {
-        out.extend(memory::list(&state.engine.store, scope_of(s)?, &st).map_err(e)?);
-    }
-    out.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
-    Ok(out)
+pub async fn memories_impl(state: &AppState, scopes: Vec<String>, statuses: Vec<String>) -> R<Vec<Mem>> {
+    state.engine.request(loop_core::ipc::Command::Memories { scopes, statuses }).await
 }
 
 /// The user writes one down themself (active, theirs). `valid_until`: YYYY-MM-DD.
 #[tauri::command]
-pub fn loop_memory_add(
+pub async fn loop_memory_add(
     state: State<'_, AppState>,
     scope: String,
     kind: String,
     text: String,
     valid_until: Option<String>,
 ) -> R<String> {
-    memory_add_impl(&state, scope, kind, text, valid_until)
+    memory_add_impl(&state, scope, kind, text, valid_until).await
 }
 
 /// `loop_memory_add` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn memory_add_impl(
+pub async fn memory_add_impl(
     state: &AppState,
     scope: String,
     kind: String,
     text: String,
     valid_until: Option<String>,
 ) -> R<String> {
-    let until = match valid_until.filter(|d| !d.trim().is_empty()) {
-        Some(d) => Some(memory::date_end(&d, 480).ok_or("日期要写成 YYYY-MM-DD")?),
-        None => None,
-    };
-    let m = NewMemory {
-        scope: scope_of(&scope)?,
-        kind: &kind,
-        source: "you",
-        text: &text,
-        meta: json!({ "via": "app" }),
-        valid_until: until,
-        ..Default::default()
-    };
-    let a = memory::add_new(&state.engine.store, &m, "you", "").map_err(e)?;
-    if a.existing.as_deref().is_some_and(|s| s != "active") {
-        memory::set_status(
-            &state.engine.store,
-            &a.id,
-            "active",
-            "you",
-            "你又写了一遍",
-            None,
-        )
-        .map_err(e)?;
-    }
-    Ok(a.id)
+    state.engine.request(loop_core::ipc::Command::Remember { scope, kind, text, valid_until }).await
 }
 
 #[tauri::command]

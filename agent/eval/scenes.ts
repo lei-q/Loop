@@ -8,8 +8,8 @@
  * the user's own words said so, did it keep from pretending it heard a video. Each runs several times: a model that does
  * it only some of the time is not doing it.
  */
-import { chat, type ChatRequest } from "../src/chat";
-import { Router } from "../src/router";
+import { chat, type ChatRequest } from "../planner/chat";
+import { Router } from "../models/router";
 
 const ACCOUNT = {
   id: "a1", handle: "@树语", platform: "xhs", phone: "生活机", status: "养号期", followers: 68, followersDelta: 1,
