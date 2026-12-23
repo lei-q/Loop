@@ -22,12 +22,13 @@ const KIND: Record<string, string> = { rule: "规矩", audience: "观众", patte
 const SRC: Record<string, string> = { you: "你说", data: "数据", loop: "Loop" };
 
 /** 账号 (UI_SPEC §6): grouped list on the left, one account's home on the right. */
-export function Accounts({ ctx, id, tab, tick, list, connection, focus, web }: { ctx: Ctx; web?:BrowserState; id?: string; tab?: string; tick: number; list: AccountView[]; connection:string; focus?:string }) {
+export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, independent, activeWeb }: { ctx: Ctx; independent:BrowserState["bindings"]; activeWeb?:string; web?:BrowserState; id?: string; tab?: string; tick: number; list: AccountView[]; connection:string; focus?:string }) {
   const [detail, setD] = useState<AccountDetail | null>(null);
   const [t, setT] = useState(tab ?? "ov");
   const [removing, setRemoving] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
-  const cur = id ?? list[0]?.id;
+  const standalone=independent.find(b=>b.id===activeWeb)??(!list.length?independent[0]:undefined);
+  const cur = standalone?undefined:id ?? list[0]?.id;
   const d = detail?.account?.id===cur ? detail : null;
   useEffect(() => {
     let live=true;
@@ -75,11 +76,22 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web }: {
             ))}
           </div>
         ))}
-        {list.length === 0 && <div className="empty-state">还没有账号</div>}
+        {independent.length>0 && <div className="grp">浏览器账号</div>}
+        {independent.map(b=><button key={b.id} className={"a "+(standalone?.id===b.id?"on":"")} onClick={()=>ctx.go({page:"acct",id:b.id})}>
+          <AppIcon id={b.platform} size={30}/><div><div>{b.handle}</div><small className="dim">{platformName(b.platform)} · 仅浏览器</small></div>
+        </button>)}
 
       </aside>
       <div className="page">
-        {!a || !d ? <div className="dim">选一个账号</div> : (
+        {standalone ? <>
+          <div className="row2"><AppIcon id={standalone.platform} size={42}/><div><h2 className="h2">{standalone.handle}</h2><span className="dim">{platformName(standalone.platform)} · 仅浏览器</span></div></div>
+          <BrowserAccount ctx={ctx} web={web} platform={standalone.platform}/>
+          <p className="dim">可通过浏览器发帖和读取创作者数据。手机互动和托管任务未启用。</p>
+          <div className="row2">
+            {ctx.installed.includes("broadcast")&&<button className="btn" onClick={()=>ctx.go({page:"space",id:"broadcast"})}>全平台分发</button>}
+            {ctx.installed.includes("ops")&&<button className="btn" onClick={()=>ctx.go({page:"space",id:"ops"})}>查看运营数据</button>}
+          </div>
+        </>:!a || !d ? <div className="dim">选一个账号</div> : (
           <>
             <div className="row2">
               <label className="avatar-pick" title="更换本机头像"><Avatar a={a} size={44} showPlatform={false}/><input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(f)void changeAvatar(a.id,f).catch(()=>ctx.toast("头像保存失败",true));e.target.value=""}}/></label>
@@ -340,7 +352,7 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
         </div>
       </div>
       <div className="card mem account-memory-card">
-        <h3>账号记忆</h3>
+        <div className="row2"><h3>账号记忆</h3><span className="sp"/><button className="btn sm" onClick={()=>ctx.openMemory(a.id)}>业务资料</button></div>
         <p className="dim">仅用于 {a.handle}，不会随人设共享。</p>
         {d.memories.map((m) => (
           <div key={m.id} className="m">

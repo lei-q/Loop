@@ -115,6 +115,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0041_preference_observation", include_str!("migrations/0041_preference_observation.sql")),
     ("0042_browser_monitor", include_str!("migrations/0042_browser_monitor.sql")),
     ("0043_chat_skill_usage", include_str!("migrations/0043_chat_skill_usage.sql")),
+    ("0044_browser_accounts", include_str!("migrations/0044_browser_accounts.sql")),
+    ("0045_creative", include_str!("migrations/0045_creative.sql")),
+    ("0046_creative_preview", include_str!("migrations/0046_creative_preview.sql")),
+    ("0047_account_references", include_str!("migrations/0047_account_references.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -379,6 +383,29 @@ mod tests {
     }
 
     #[test]
+    fn browser_upgrade_preserves_phone_bindings_and_samples() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        let index = MIGRATIONS.iter().position(|(name,_)| *name=="0044_browser_accounts").unwrap();
+        for (_, sql) in &MIGRATIONS[..index] {
+            db.execute_batch(sql)?;
+        }
+        db.pragma_update(None,"user_version",index as u32)?;
+        db.execute_batch("PRAGMA foreign_keys=ON;
+            INSERT INTO phone(id,name,region,endpoint) VALUES('test','test','cn','usb:test');
+            INSERT INTO persona(id,name) VALUES('test','test');
+            INSERT INTO account(id,phone_id,persona_id,platform,handle) VALUES('a','test','test','weibo','demo');
+            INSERT INTO browser_binding(id,owner,platform,account_id,handle,identity,checked_at,interval_min)
+                VALUES('b','user','weibo','a','demo','456',0,30);
+            INSERT INTO browser_sample(id,binding,captured_at,scope,metrics,automatic) VALUES('s','b',10,'sample','{}',1);")?;
+        migrate(&mut db)?;
+        migrate(&mut db)?;
+        assert!(db.query_row("SELECT EXISTS(SELECT 1 FROM browser_binding b JOIN browser_sample s ON b.id=s.binding
+            WHERE b.account_id='a' AND b.interval_min=30 AND s.id='s' AND s.automatic=1)",[],|r|r.get::<_,bool>(0))?);
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
     fn upgrades_main_and_browser_preview_databases() -> Result<()> {
         for (start, count) in [(38, 0), (38, 1), (38, 2), (40, 1), (40, 2), (40, 3), (40, 4), (40, 5)] {
             let mut db = Connection::open_in_memory()?;
@@ -425,6 +452,32 @@ mod tests {
             assert_eq!(db.query_row("SELECT count(*) FROM browser_post WHERE task!='t' AND platform IS NULL AND handle IS NULL",[], |r| r.get::<_,i64>(0))?,2);
             assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,u32>(0))?, SCHEMA_VERSION);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn memory_upgrade_keeps_only_unambiguous_account_links() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        let index = MIGRATIONS
+            .iter()
+            .position(|(name, _)| *name == "0047_account_references")
+            .unwrap();
+        for (_, sql) in &MIGRATIONS[..index] {
+            db.execute_batch(sql)?;
+        }
+        db.pragma_update(None, "user_version", index)?;
+        db.execute_batch(r#"INSERT INTO persona(id,name) VALUES('test','人设');
+            INSERT INTO phone(id,name,region,endpoint,persona_id) VALUES('ph','手机','cn','adb:demo','test');
+            INSERT INTO account(id,phone_id,platform,handle,persona_id) VALUES('a','ph','xhs','测试','test');
+            INSERT INTO thread(id,title,refs,created_at) VALUES
+            ('t1','旧的账号讨论','["a"]',1),('t2','多人讨论','["a","b"]',2),('t3','普通讨论','[]',3);"#)?;
+        migrate(&mut db)?;
+        migrate(&mut db)?;
+        let rows = db
+            .prepare("SELECT memory_account FROM thread ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<Option<String>>>>()?;
+        assert_eq!(rows, vec![Some("a".to_owned()), None, None]);
         Ok(())
     }
 

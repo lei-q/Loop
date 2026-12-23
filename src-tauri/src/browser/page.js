@@ -8,7 +8,9 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
   const state = status => ({status, identity:""});
   if (!a || !document.body || document.readyState === "loading") return state("loading");
   if (document.documentURI.startsWith("chrome-error:")) return state("network");
-  if (location.origin !== origin) {
+  const weibo=platform==="weibo" && origin==="https://weibo.com" && location.origin==="https://www.weibo.com";
+  if (location.origin !== origin && !weibo) {
+    if(platform==="weibo"&&location.origin==="https://passport.weibo.com")return state("expired");
     if(platform==="youtube" && location.origin==="https://accounts.google.com" && /signin|ServiceLogin/i.test(location.pathname))return state("expired");
     return state("unknown");
   }
@@ -20,10 +22,17 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
   const ids = new Set();
   function add(s) {
     const id=clean(s||"");
+    if(platform==="weibo"&&!/^\d+$/.test(id))return;
     if (/^[\p{L}\p{N}_.-]{1,60}$/u.test(id) && !/^(login|accounts|settings|profile\.php|home|me|studio|explore)$/i.test(id)) ids.add(id);
+  }
+  // A visitor can open anybody's /u/ page. Require the owner's edit control.
+  if (platform==="weibo" && all(document,'button,a,[role=button]').some(el=>
+      /^(编辑个人资料|编辑资料|编辑个人信息)$/.test(text(el))&&!el.closest('article,[role=feed]'))) {
+    add(location.pathname.match(a.profile)?.[1]);
   }
   if (a.channelPath && all(document,"ytcp-navigation-drawer,ytcp-account-button").length) add(location.pathname.match(a.profile)?.[1]);
   for (const el of all(document,a.self)) {
+    if(el.closest("article,[role=feed],[role=search],[class*=Feed_body]"))continue;
     if (el.matches('a[href]')) {
       const u = new URL(el.href, location.href);
       if(u.origin!==origin && !a.profileHosts?.includes(u.hostname))continue;

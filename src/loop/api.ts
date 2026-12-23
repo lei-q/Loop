@@ -27,7 +27,11 @@ export interface PhoneView {
   /** Work is waiting for this phone to come back (it dropped): since when (ms) and how long it waits at most. */
   waitingBack?: { since: number; limitSec: number } | null;
 }
-/** A memory (any scope): 关于你、Loop 的经验、账号的…; status pending = Loop's guess waiting for a yes. */
+/** A local document. Only enabled accounts can use its reviewed text in generation. */
+export interface BusinessReference {
+  id: string; title: string; body: string; source: string;
+  accountIds: string[]; revision: number; updatedAt: number;
+}
 export interface Mem {
   id: string; scope: "account" | "persona" | "user" | "loop" | "phone" | "app"; subject: string | null; accountId: string | null;
   kind: string; source: "you" | "data" | "loop"; status: "active" | "pending" | "rejected" | "archived"; text: string; meta: any;
@@ -75,7 +79,7 @@ export interface SpaceDef { iconPath?: string; id: string; name: string; short: 
 
 export interface UpdateState { phase: string; current: string; version: string | null; notes: string | null; source: string | null; progress: number | null; downloaded: number | null; total: number | null; error: string | null; checkedAt: number | null; waiting?: string | null }
 
-export interface ThreadView { planStatus?:string|null; lastMessageId?:string|null; id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[]; projectId?: string | null }
+export interface ThreadView { memoryAccount?:string|null; planStatus?:string|null; lastMessageId?:string|null; id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[]; projectId?: string | null }
 export interface ProjectView { id: string; name: string; description: string; createdAt: number; updatedAt: number; threadCount: number }
 export interface ReviewedStep {
   id: string; phoneId: string; handle: string; schedule: string; trust: string; version: number;
@@ -503,6 +507,11 @@ export const loop = {
   setTrust: (jobId: string, trust: string) => invoke("loop_set_trust", { jobId, trust }),
   runJob: (jobId: string) => invoke<string>("loop_run_job", { jobId }),
   deleteMemory: (id: string) => invoke("loop_delete_memory", { id }),
+  references: () => invoke<BusinessReference[]>("loop_references"),
+  referenceSave: (doc: BusinessReference, original?: string) => invoke<string>("loop_reference_save", {doc, original: original ?? null}),
+  referenceRemove: (doc: BusinessReference) => invoke("loop_reference_remove", {id:doc.id,revision:doc.revision}),
+  referenceOriginal: (id:string) => invoke<string>("loop_reference_original", {id}),
+  referenceExtract: (mediaType:string,data:string) => invoke<string>("loop_reference_extract", {mediaType,data}),
   memories: (scopes: string[], statuses: string[] = []) => invoke<Mem[]>("loop_memories", { scopes, statuses }),
   memoryAdd: (scope: string, kind: string, text: string, validUntil?: string) => invoke<string>("loop_memory_add", { scope, kind, text, validUntil: validUntil ?? null }),
   memoryUpdate: (id: string, text: string) => invoke("loop_memory_update", { id, text }),

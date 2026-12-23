@@ -2,7 +2,7 @@ import { browser, useBrowser } from "./browser";
 import { planTime, publishLabel } from "./publishTime";
 import React, { lazy, Suspense } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { SpaceManifest, SpaceProps } from "../../spaces/sdk";
+import type { SpaceAccount, SpaceManifest, SpaceProps } from "../../spaces/sdk";
 import type { Ctx } from "./LoopApp";
 import { loop, snapshots, type AccountView } from "./api";
 import { avatarSrc, platformSrc, platformName } from "./ui/Platform";
@@ -10,6 +10,7 @@ import { cycle, phase } from "./cycle";
 import { select } from "./pages/chatStore";
 import { invoke } from "./transport";
 import { conversationBridge } from "./conversationBridge";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 const entries = import.meta.glob<{ default: React.ComponentType<SpaceProps> }>("../../spaces/*/index.tsx");
 const manifests = import.meta.glob<SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" });
@@ -75,6 +76,21 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   const { capabilities } = manifest;
   const props: SpaceProps = { manifest, tab, revision: tick, toast: ctx.toast, refresh: ctx.refresh };
   props.badge = count => ctx.spaceBadge?.(id, count);
+  if (id === "creative" && capabilities.includes("creative")) props.creative = {
+    items: (action, id, value) => invoke("creative_items", {action, id, value}),
+    settings: () => ctx.go({page:"settings",tab:"feishu"}),
+    open(url) {
+      if (/^https?:\/\//i.test(url)) openUrl(url).catch(() => ctx.toast("无法打开链接", true));
+    },
+    discuss(items) {
+      ctx.openChat({
+        key: "creative." + items.map(i=>i.id).join("."),
+        title: "创意橱窗 · " + items.length + " 条灵感",
+        evidence: items.map((i,n)=>[String(n+1)+". "+(i.note || "仅收录链接"), ...i.links].join("\n")).join("\n\n"),
+        prompt: "参考这些灵感，提出三个不同的原创选题。请说明借鉴了什么，未读取的链接不要推测正文。",
+      });
+    },
+  };
   if (id === "business" && capabilities.includes("conversation")) props.conversation = conversationBridge(ctx);
   if (id === "business" && capabilities.includes("conversation")) props.assistant = {
     draftReply: (screen, previous, managed) => invoke<string>("loop_business_draft", { screen, previous, managed }),
@@ -129,6 +145,18 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
       region: a.country ? (a.country === "CN" ? "cn" : "gl") : ctx.phones.find(p => p.id === a.phoneId)?.region ?? "cn",
       blocked: ["bad", "paused"].includes(a.status) ? a.statusNote || "账号不可用" : "",
     }));
+    const independent:SpaceAccount[]=web?.bindings.filter(b=>b.standalone&&b.valid).map(b=>{
+      const global=!!web.sites.find(s=>s.id===b.platform)?.global;
+      return {
+        id:b.id,handle:b.handle,platform:b.platform,platformName:platformName(b.platform),platformIcon:platformSrc(b.platform),
+        browser:{standalone:true,id:b.id,global,identity:b.identity,samples:b.samples},
+        phoneId:"",phone:global?"海外浏览器":"国内浏览器",region:global?"gl":"cn",publishZone:global?"UTC":"Asia/Shanghai",
+        personaId:b.id,personaName:b.handle,topic:"",status:"ok",statusNote:b.detail,blocked:"",
+        followers:null,delta:null,replyTrust:null,
+      }
+    })??[];
+    if(id==="broadcast")props.accounts=[...props.accounts,...independent];
+    if(id==="ops")props.browserAccounts=independent;
     props.addAccount = () => ctx.addAccount();
   }
   if (capabilities.includes("publish")) props.publish = {

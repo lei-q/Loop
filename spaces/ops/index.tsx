@@ -23,10 +23,10 @@ export default function Operations(props: SpaceProps) {
     return <p>运营空间缺少所需能力，请检查空间清单或更新宿主。</p>;
   }
   const ctx: Ops = { accounts, devices, analytics, skills, comments, tasks, insights, monitor, navigation, calendar, refresh, toast };
-  return <Overview ctx={ctx} name={props.manifest.name} tab={props.tab} tick={props.revision} />;
+  return <Overview extra={props.browserAccounts} ctx={ctx} name={props.manifest.name} tab={props.tab} tick={props.revision} />;
 }
 
-function Overview({ ctx, name, tab, tick }: { ctx: Ops; name: string; tab?: string; tick: number }) {
+function Overview({ ctx, name, tab, tick, extra=[] }: { extra?:SpaceProps["browserAccounts"]; ctx: Ops; name: string; tab?: string; tick: number }) {
   const { accounts } = ctx;
   const legacy: Record<string, string> = { acct: "accounts", ct: "overview", strategy: "overview", review: "overview", cal: "plan", tpl: "automation", live: "attention" };
   const [t, setT] = useState(legacy[tab ?? ""] ?? tab ?? "overview");
@@ -67,10 +67,10 @@ function Overview({ ctx, name, tab, tick }: { ctx: Ops; name: string; tab?: stri
         <Metric label="近 30 天执行" value={runs ? `${Math.round((ok / runs) * 100)}%` : "—"} note={runs ? `${runs} 次运行 · ${ok} 次成功` : "还没有运行记录"} tone={runs && ok / runs < .8 ? "warn" : "ok"} />
       </div>}
       <main className="ops-body" key={t}>
-        {t === "overview" && accounts.some(a=>a.browser?.samples.length) && <details className="card" style={{padding:16,marginBottom:14}}>
+        {t === "overview" && [...accounts,...extra].some(a=>a.browser?.samples.length) && <details className="card" style={{padding:16,marginBottom:14}}>
           <summary style={{cursor:"pointer"}}>浏览器补充数据 · 按账号及统计周期查看</summary>
           <p className="dim">包含定时采集和手动核对的网页指标。与手机采样分开展示，未标明周期的数据请到官网核对。</p>
-          {accounts.map(a=>a.browser?.samples.map((sample,i)=><div key={a.id+i} style={{marginTop:12}}>
+          {[...accounts,...extra].map(a=>a.browser?.samples.map((sample,i)=><div key={a.id+i} style={{marginTop:12}}>
             <b>{a.platformName} · {a.handle} · {sample.scope}</b> <small>{sample.automatic?"自动采集":"手动核对"} · {new Date(sample.at).toLocaleString()}</small>
             <div>{Object.entries(sample.metrics).map(([key,v])=>key+" "+v).join("　")}</div>
           </div>))}

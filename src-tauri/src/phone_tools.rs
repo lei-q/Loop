@@ -198,20 +198,29 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
-    let prefs = user_prefs(&h.store);
+    let prefs = if account.is_some() {
+        vec![]
+    } else {
+        user_prefs(&h.store)
+    };
     // 手机引擎不提供 use_skill；不要把对话技能和全平台流程目录拼成它要执行的目标。
     // 未指定应用时，真正的前台要到接管手机后才能确定，不能跨应用捞历史。
     let app = arg(args, "app");
     let (prefs, left_out) = phone_task::prefs_for(goal, &prefs, loop_core::runlog::now_ms());
     let traces = app
-        .and_then(|pkg| loop_core::trace::similar(&h.store, goal, Some(pkg), 2).ok())
+        .and_then(|pkg| {
+            loop_core::trace::similar_for(
+                &h.store,
+                goal,
+                Some(pkg),
+                2,
+                account.as_ref().map(|a| a.id.as_str()),
+            )
+            .ok()
+        })
         .unwrap_or_default();
-    let mut brief = phone_task::compose_brief(
-        arg(args, "brief").unwrap_or(""),
-        &prefs,
-        left_out,
-        &traces,
-    );
+    let mut brief =
+        phone_task::compose_brief(arg(args, "brief").unwrap_or(""), &prefs, left_out, &traces);
     // A task for a step of the topic's 工作单: which step, and what the steps before it came to. Checked before the task exists.
     let step = args.get("step").and_then(Value::as_i64);
     if let Some(seq) = step {
@@ -272,7 +281,7 @@ fn user_prefs(store: &Store) -> Vec<loop_core::memory::Mem> {
     loop_core::memory::list(store, loop_core::memory::Scope::User, &["active"])
         .unwrap_or_default()
         .into_iter()
-        .filter(|m| m.valid_until.is_none_or(|t| t > now))
+        .filter(|m| m.account_id.is_none() && m.persona_id.is_none() && m.valid_until.is_none_or(|t| t > now))
         .collect()
 }
 
@@ -370,8 +379,16 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
             json!({ "id": p.id, "title": p.title, "app": p.app, "about": p.about, "status": p.status, "verified": p.verified || st.ok > 0, "needs": p.needs, "gates": p.gates, "used": st.ok + st.fail, "worked": st.ok, "failing": st.fail >= 2 && st.ok == 0 })
         })
         .collect();
-    let (prefs, left_out) =
-        phone_task::prefs_for(goal, &user_prefs(&h.store), loop_core::runlog::now_ms());
+    let owner = arg(args, "_thread")
+        .map(|tid| loop_core::chat::memory_account(&h.store, tid))
+        .transpose()?
+        .flatten();
+    let prefs = if owner.is_some() {
+        vec![]
+    } else {
+        user_prefs(&h.store)
+    };
+    let (prefs, left_out) = phone_task::prefs_for(goal, &prefs, loop_core::runlog::now_ms());
 
     let usable = cands.iter().filter(|c| c.installed != Some(false)).count();
     let mut next: Vec<&str> = vec![];

@@ -51,8 +51,9 @@
     result: '.publish-success,.video-item'
   },
   weibo: {
-    self: 'header a[href*="/u/"],nav a[aria-label="我的主页"],.user-info .uid',
-    profile: /^\/u\/(\d+)/,
+    self: 'header a[href*="/u/"],nav a[aria-label="我的主页"],[role=navigation] a[title="我的主页"],[class*="Nav_wrap"] a[href*="/u/"]:has(img),[class*="Nav_item"] a[href*="/u/"]:has(img),a[class*="Nav_avatar"][href],a[title="我的主页"][href],.WB_global_nav .gn_name a[href],.user-info .uid',
+    profile: /^\/(?:u\/)?(\d+)\/?$/,
+    profileHosts:["weibo.com","www.weibo.com"],
     root: '[class*="Composer_main"],.woo-composer,.WB_publish',
     editor: 'textarea[class*="Form_input"],textarea[placeholder*="新鲜事"],textarea[placeholder*="想说"]',
     file: 'input[type=file][accept]',

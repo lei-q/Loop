@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
+    pub standalone: bool,
     pub health: String,
     pub detail: String,
     pub interval_min: i64,
@@ -66,9 +67,9 @@ pub fn set_proxy(s: &Store, owner: &str, value: &str) -> Result<()> {
 pub fn bindings(s: &Store, owner: &str) -> Result<Vec<Binding>> {
     let c = s.conn();
     let mut stmt = c.prepare(
-        "SELECT b.id,b.platform,b.account_id,b.handle,b.identity,b.checked_at,
- a.removed_at IS NULL AND b.handle=a.handle AND b.platform=a.platform,b.health,b.detail,b.interval_min,b.next_check,b.alert,b.last_sample,b.sample_note
- FROM browser_binding b JOIN account a ON a.id=b.account_id WHERE b.owner=?1",
+        "SELECT b.id,b.platform,coalesce(b.account_id,b.id),b.handle,b.identity,b.checked_at,
+ (b.account_id IS NULL OR (a.id IS NOT NULL AND a.removed_at IS NULL AND b.handle=a.handle AND b.platform=a.platform)),b.health,b.detail,b.interval_min,b.next_check,b.alert,b.last_sample,b.sample_note,b.account_id IS NULL
+ FROM browser_binding b LEFT JOIN account a ON a.id=b.account_id WHERE b.owner=?1",
     )?;
     let mut list = stmt
         .query_map([owner], |r| {
@@ -87,6 +88,7 @@ pub fn bindings(s: &Store, owner: &str) -> Result<Vec<Binding>> {
                 alert: r.get(11)?,
                 last_sample: r.get(12)?,
                 sample_note: r.get(13)?,
+                standalone: r.get(14)?,
                 samples: vec![],
             })
         })?
@@ -127,6 +129,30 @@ pub fn bind(
     Ok(id)
 }
 
+pub fn add_browser_account(
+    s: &Store,
+    owner: &str,
+    platform: &str,
+    identity: &str,
+    handle: &str,
+) -> Result<String> {
+    crate::social::platform(platform)?;
+    let handle = handle.trim();
+    ensure!(
+        !identity.trim().is_empty()
+            && identity.len() <= 180
+            && !handle.is_empty()
+            && handle.chars().count() <= 60
+            && !handle.chars().any(char::is_control),
+        "请核对账号名称和官网身份"
+    );
+    let id = new_id("web");
+    let n=s.conn().execute("INSERT OR IGNORE INTO browser_binding(id,owner,platform,handle,identity,checked_at) VALUES (?1,?2,?3,?4,?5,?6)",
+       params![id,owner,platform,handle,identity,now_ms()])?;
+    ensure!(n == 1, "该平台已关联浏览器账号，请先核对原账号");
+    Ok(id)
+}
+
 pub fn unbind(s: &Store, owner: &str, id: &str) -> Result<()> {
     let n=s.conn().execute("DELETE FROM browser_binding WHERE owner=?1 AND id=?2 AND NOT EXISTS
  (SELECT 1 FROM browser_post p JOIN errand e ON e.id=p.task WHERE p.binding=?2 AND e.status='need_you')",params![owner,id])?;
@@ -135,8 +161,8 @@ pub fn unbind(s: &Store, owner: &str, id: &str) -> Result<()> {
 }
 
 pub(crate) fn matches(c: &Connection, id: &str, account: &str) -> Result<bool> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM browser_binding b JOIN account a ON b.account_id=a.id
- WHERE b.id=?1 AND a.id=?2 AND b.platform=a.platform AND b.handle=a.handle AND a.removed_at IS NULL AND a.status NOT IN ('paused','bad'))",params![id,account],|r|r.get(0))?)
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM browser_binding b LEFT JOIN account a ON b.account_id=a.id
+ WHERE b.id=?1 AND ((b.account_id IS NULL AND b.id=?2) OR (a.id=?2 AND b.platform=a.platform AND b.handle=a.handle AND a.removed_at IS NULL AND a.status NOT IN ('paused','bad'))))",params![id,account],|r|r.get(0))?)
 }
 
 pub fn matches_account(s: &Store, b: &Binding) -> Result<bool> {
@@ -247,8 +273,8 @@ pub fn claim(s: &Store, owner: &str, task: &str) -> Result<()> {
         "素材已变化或不可读，请重新确认发布内容"
     );
     ensure!(c.execute("UPDATE browser_post SET attempted=1 WHERE owner=?1 AND task=?2 AND attempted=0
- AND EXISTS(SELECT 1 FROM errand e JOIN browser_binding b ON b.id=browser_post.binding JOIN account a ON a.id=b.account_id
- WHERE e.id=?2 AND e.status='need_you' AND a.removed_at IS NULL AND a.status NOT IN ('paused','bad') AND a.handle=b.handle AND a.platform=b.platform)",params![owner,task])?==1,"已尝试填写或绑定已变更，请人工核实，不重复上传");
+ AND EXISTS(SELECT 1 FROM errand e JOIN browser_binding b ON b.id=browser_post.binding LEFT JOIN account a ON a.id=b.account_id
+ WHERE e.id=?2 AND e.status='need_you' AND b.owner=?1 AND (b.account_id IS NULL OR (a.removed_at IS NULL AND a.status NOT IN ('paused','bad') AND a.handle=b.handle AND a.platform=b.platform)))",params![owner,task])?==1,"已尝试填写或绑定已变更，请人工核实，不重复上传");
     Ok(())
 }
 

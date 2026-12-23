@@ -43,6 +43,7 @@ pub struct Example {
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct ReplyContext {
     pub persona: Persona,
+    pub references: Vec<String>,
     pub handle: String,
     pub goal: String,
     pub rules: Vec<String>,
@@ -81,10 +82,11 @@ pub fn delete(store: &Store, memory_id: &str) -> Result<()> {
 /// Build the reply context. `comment` drives the full-text search for related lessons.
 pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<ReplyContext> {
     // Before the connection is held below: the 公约 are read through the same one.
+    let references = crate::references::excerpts(store, account_id, comment)?;
     let charter_words = crate::charter::words_for(store, account_id).unwrap_or_default();
     let c = store.conn();
     let (handle, goal, persona_id): (String, String, String) = c.query_row(
-        "SELECT handle, goal, persona_id FROM account WHERE id=?1",
+        "SELECT handle, goal, persona_id FROM account WHERE id=?1 AND removed_at IS NULL",
         params![account_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -101,7 +103,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
     };
 
     let mut stmt = c.prepare(
-        "SELECT text FROM memory WHERE kind='rule' AND status='active' AND (account_id=?1 OR (account_id IS NULL AND persona_id=?2)) ORDER BY created_at",
+        "SELECT text FROM memory WHERE kind='rule' AND status='active' AND (valid_until IS NULL OR valid_until > unixepoch('subsec')*1000) AND (account_id=?1 OR (account_id IS NULL AND persona_id=?2 AND persona_id!='dev')) ORDER BY created_at",
     )?;
     let rules: Vec<String> = stmt
         .query_map(params![account_id, persona_id], |r| r.get(0))?
@@ -109,7 +111,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
 
     // Lessons / patterns related to this comment first (best match first), then the latest ones.
     let mut stmt = c.prepare(&format!(
-        "SELECT {MEM_COLS} FROM memory WHERE account_id=?1 AND status='active' AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 500"
+        "SELECT {MEM_COLS} FROM memory WHERE account_id=?1 AND status='active' AND (valid_until IS NULL OR valid_until > unixepoch('subsec')*1000) AND kind IN ('lesson','pattern','audience') ORDER BY created_at DESC LIMIT 500"
     ))?;
     let lessons: Vec<Mem> = stmt
         .query_map(params![account_id], mem_row)?
@@ -135,6 +137,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
         .filter_map(|m| serde_json::from_str(&m).ok())
         .collect();
     Ok(ReplyContext {
+        references,
         persona,
         handle,
         goal,
@@ -562,6 +565,16 @@ pub fn list(store: &Store, scope: Scope, statuses: &[&str]) -> Result<Vec<Mem>> 
         .collect())
 }
 
+/// Read the account partition before building a planner or maintenance request.
+pub(crate) fn account_rows(store: &Store, account: &str) -> Result<Vec<Mem>> {
+    let c = store.conn();
+    let mut st = c.prepare(&format!(
+        "SELECT {MEM_COLS} FROM memory WHERE account_id=?1
+        AND kind!='example' AND status='active' AND (valid_until IS NULL OR valid_until>?2)
+        ORDER BY updated_at DESC"))?;
+    Ok(st.query_map(params![account,now_ms()],mem_row)?.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Text compared for duplicates: no spaces or punctuation, lower case.
 fn norm(t: &str) -> String {
     t.chars()
@@ -849,7 +862,7 @@ pub fn history(store: &Store, id: &str) -> Result<Vec<(i64, String, String, Stri
     Ok(v)
 }
 
-/// Search active memories in every scope (excluding examples), best match first (`retrieval::rank`: what the memory says, its
+/// Search only the selected account, or only unowned global memories when no account is selected, best match first (`retrieval::rank`: what the memory says, its
 /// topic and the questions it was written to answer). A query with nothing to match by but one character is a plain
 /// substring match, newest first.
 pub fn search(
@@ -866,7 +879,9 @@ pub fn search(
         .map(|x| format!("m.{x}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let filter = "m.status='active' AND m.kind != 'example' AND (?1 IS NULL OR m.account_id = ?1)";
+    let filter = "m.status='active' AND m.kind != 'example'
+        AND (m.valid_until IS NULL OR m.valid_until > unixepoch('subsec')*1000)
+        AND m.account_id IS ?1 AND (?1 IS NOT NULL OR (m.persona_id IS NULL AND m.scope NOT IN ('account','persona')))";
     if !retrieval::has_terms(q) {
         let mut st = c.prepare(&format!("SELECT {cols} FROM memory m WHERE m.text LIKE '%' || ?2 || '%' AND {filter} ORDER BY m.updated_at DESC LIMIT ?3"))?;
         return Ok(st
@@ -1074,7 +1089,9 @@ pub fn context_lines(store: &Store, now: i64) -> Result<Vec<String>> {
             m.id
         )
     };
-    let fresh = |m: &&Mem| m.valid_until.is_none_or(|t| t > now);
+    let fresh = |m: &&Mem| {
+        m.account_id.is_none() && m.persona_id.is_none() && m.valid_until.is_none_or(|t| t > now)
+    };
     let user = list(store, Scope::User, &["active"])?;
     let lessons = list(store, Scope::Loop, &["active"])?;
     let mut out = vec![];

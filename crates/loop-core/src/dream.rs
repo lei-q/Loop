@@ -141,25 +141,35 @@ pub fn rules(store: &Store, now: i64, batch: &str) -> Result<(usize, usize, usiz
 
 /// What the model reads: memories (newest change first) and the topics talked about since `since`.
 pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
-    let handles: std::collections::HashMap<String, String> = crate::view::accounts(store)?
-        .into_iter()
-        .map(|a| (a.id, a.handle))
-        .collect();
-    let mut mems: Vec<Mem> = vec![];
-    for sc in [Scope::User, Scope::Loop, Scope::Account, Scope::App] {
-        mems.extend(
-            memory::list(store, sc, &["active"])?
-                .into_iter()
-                .filter(|m| !crate::charter::is_charter(m)),
-        );
-    }
+    scoped_input(store, since, now, None)
+}
+
+fn scoped_input(store: &Store, since: i64, now: i64, account: Option<&str>) -> Result<Value> {
+    let (handle, mut mems) = if let Some(id) = account {
+        let handle: String =
+            store
+                .conn()
+                .query_row("SELECT handle FROM account WHERE id=?1", [id], |r| r.get(0))?;
+        (Some(handle), memory::account_rows(store, id)?)
+    } else {
+        let mut global = vec![];
+        for sc in [Scope::User, Scope::Loop, Scope::App] {
+            global.extend(
+                memory::list(store, sc, &["active"])?
+                    .into_iter()
+                    .filter(|m| m.account_id.is_none()),
+            );
+        }
+        (None, global)
+    };
+    mems.retain(|m| !crate::charter::is_charter(m) && m.persona_id.is_none());
     mems.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
     mems.truncate(MAX_MEMORIES);
     let memories: Vec<Value> = mems
         .iter()
         .map(|m| {
             json!({
-                "id": m.id, "scope": m.scope, "subject": m.subject, "account": m.account_id.as_ref().and_then(|a| handles.get(a)),
+                "id": m.id, "scope": m.scope, "subject": m.subject, "account": handle,
                 "kind": m.kind, "source": m.source, "status": m.status, "text": m.text,
                 "changed": memory::date_text(m.updated_at, crate::assistant::CN_TZ), "hits": m.hits,
                 "validUntil": m.valid_until.map(|t| memory::date_text(t, crate::assistant::CN_TZ)),
@@ -169,10 +179,10 @@ pub fn input(store: &Store, since: i64, now: i64) -> Result<Value> {
     // Topics with something new since the last tidy-up: their summary, else the user's last words.
     let c = store.conn();
     let mut st = c.prepare(
-        "SELECT t.id, t.title, t.summary, max(m.at) FROM thread t JOIN message m ON m.thread_id = t.id GROUP BY t.id HAVING max(m.at) > ?1 ORDER BY max(m.at) DESC LIMIT 20",
+        "SELECT t.id, t.title, t.summary, max(m.at) FROM thread t JOIN message m ON m.thread_id = t.id WHERE t.memory_account IS ?2 GROUP BY t.id HAVING max(m.at) > ?1 ORDER BY max(m.at) DESC LIMIT 20",
     )?;
     let threads: Vec<(String, String, Option<String>, i64)> = st
-        .query_map(params![since], |r| {
+        .query_map(params![since, account], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<Result<_, _>>()?;
@@ -264,6 +274,7 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                         m.scope != rows[0].scope
                             || m.subject != rows[0].subject
                             || m.account_id != rows[0].account_id
+                            || m.persona_id != rows[0].persona_id
                             || m.kind == "example"
                     })
                 {
@@ -502,9 +513,23 @@ struct AliasReply {
 /// Step 4: aliases for memories that have none. Returns how many got them and what it cost.
 pub async fn backfill_aliases<A: Agent>(store: &Store, agent: &A) -> Result<(usize, f64)> {
     let todo = memory::needing_aliases(store, ALIAS_BATCH)?;
-    if todo.is_empty() {
-        return Ok((0, 0.0));
+    let mut groups = std::collections::BTreeMap::new();
+    for m in todo {
+        groups
+            .entry((m.account_id.clone(), m.persona_id.clone()))
+            .or_insert_with(Vec::new)
+            .push(m);
     }
+    let mut totals = (0, 0.0);
+    for todo in groups.values() {
+        let (count, cost) = alias_group(store, agent, todo).await?;
+        totals.0 += count;
+        totals.1 += cost;
+    }
+    Ok(totals)
+}
+
+async fn alias_group<A: Agent>(store: &Store, agent: &A, todo: &[Mem]) -> Result<(usize, f64)> {
     let memories: Vec<Value> = todo.iter().map(|m| json!({ "id": m.id, "scope": m.scope, "subject": m.subject, "kind": m.kind, "text": m.text })).collect();
     let t0 = std::time::Instant::now();
     let r = agent
@@ -552,38 +577,67 @@ pub async fn run<A: Agent>(store: &Store, agent: &A) -> Result<(String, Stats)> 
             archived,
             ..Default::default()
         };
-        let req = input(store, since, now)?;
-        let nothing = req["memories"].as_array().is_none_or(|v| v.is_empty())
-            && req["conversations"].as_array().is_none_or(|v| v.is_empty());
-        let mut cost = 0.0;
-        if !nothing {
-            let t0 = std::time::Instant::now();
-            let r = agent.call("dream", req).await?;
-            if let Some(model) = r["model"].as_str() {
-                let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
-                cost = r["costCny"].as_f64().unwrap_or(0.0);
-                crate::runlog::record_call(
-                    store,
-                    None,
-                    None,
-                    None,
-                    "summary",
-                    model,
-                    usage.as_ref(),
-                    cost,
-                    t0.elapsed().as_millis() as u64,
-                )?;
+        let mut total_cost = 0.0;
+        let mut owners = vec![None];
+        owners.extend(
+            crate::view::accounts(store)?
+                .into_iter()
+                .map(|a| Some(a.id)),
+        );
+        for owner in owners {
+            let req = scoped_input(store, since, now, owner.as_deref())?;
+            let allowed: std::collections::HashSet<String> = req["memories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["id"].as_str().map(str::to_owned))
+                .collect();
+            let nothing = req["memories"].as_array().is_none_or(|v| v.is_empty())
+                && req["conversations"].as_array().is_none_or(|v| v.is_empty());
+            let mut cost = 0.0;
+            if !nothing {
+                let t0 = std::time::Instant::now();
+                let r = agent.call("dream", req).await?;
+                if let Some(model) = r["model"].as_str() {
+                    let usage: Option<Usage> = serde_json::from_value(r["usage"].clone()).ok();
+                    cost = r["costCny"].as_f64().unwrap_or(0.0);
+                    crate::runlog::record_call(
+                        store,
+                        None,
+                        None,
+                        None,
+                        "summary",
+                        model,
+                        usage.as_ref(),
+                        cost,
+                        t0.elapsed().as_millis() as u64,
+                    )?;
+                }
+                let ops: Vec<Op> = serde_json::from_value(r["ops"].clone()).unwrap_or_default();
+                // Reject out-of-partition IDs even when a model fabricates an operation.
+                let count = ops.len();
+                let safe: Vec<_> = ops
+                    .into_iter()
+                    .filter(|op| match op.op.as_str() {
+                        "add" => owner.is_none(),
+                        "merge" => op.ids.iter().all(|id| allowed.contains(id)),
+                        _ => op.id.as_ref().is_some_and(|id| allowed.contains(id)),
+                    })
+                    .collect();
+                let applied = apply(store, &safe, &id)?;
+                stats.merged += applied.merged;
+                stats.updated += applied.updated;
+                stats.retired += applied.retired;
+                stats.added += applied.added;
+                stats.asked += applied.asked;
+                stats.skipped += applied.skipped + count - safe.len();
+                if owner.is_none() {
+                    stats.note = r["note"].as_str().unwrap_or_default().to_string();
+                }
             }
-            let ops: Vec<Op> = serde_json::from_value(r["ops"].clone()).unwrap_or_default();
-            let applied = apply(store, &ops, &id)?;
-            stats = Stats {
-                expired,
-                dropped,
-                archived,
-                note: r["note"].as_str().unwrap_or_default().to_string(),
-                ..applied
-            };
+            total_cost += cost;
         }
+        let mut cost = total_cost;
         match backfill_aliases(store, agent).await {
             Ok((n, c)) => {
                 cost += c;

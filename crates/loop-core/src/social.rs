@@ -150,7 +150,9 @@ fn targets(conn: &rusqlite::Connection, post: &Post) -> Result<Vec<Target>> {
     for id in &post.account_ids {
         ensure!(seen.insert(id), "重复的发布账号");
         let (phone,handle,key,status): (String,String,String,String) = conn.query_row(
-            "SELECT phone_id,handle,platform,status FROM account WHERE id=?1 AND removed_at IS NULL", [id],
+            "SELECT phone_id,handle,platform,status FROM account WHERE id=?1 AND removed_at IS NULL
+             UNION ALL SELECT '',handle,platform,'ok' FROM browser_binding
+             WHERE id=?1 AND id=?2 AND account_id IS NULL", rusqlite::params![id,post.browser_binding],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|anyhow::anyhow!("找不到发布账号，请刷新账号列表"))?;
         if let Some(binding) = &post.browser_binding {
             ensure!(post.account_ids.len()==1 && crate::browser::matches(conn,binding,id)?, "浏览器绑定已变化，请重新检查");
@@ -267,8 +269,8 @@ fn prepare(
         } else { json!({"kind":"do","goal":goal,"phoneId":phone,"app":app.package,"allow":["发布"],"errandId":task,"publishAccount":id}) };
         let now = now_ms();
         tx.execute(
-            "INSERT INTO thread(id,title,refs,created_at) VALUES (?1,?2,?3,?4)",
-            params![thread, label, json!([id]).to_string(), now],
+            "INSERT INTO thread(id,title,refs,created_at,memory_account) VALUES (?1,?2,?3,?4,?5)",
+            params![thread, label, json!([id]).to_string(), now, id],
         )?;
         tx.execute(
             "INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,'loop',?3,?4,?5)",
@@ -312,7 +314,11 @@ fn prepare(
             handle,
             platform: key,
         };
-        crate::cycle::register_receipt(&tx, post, &receipt, origin, scheduled.is_some())?;
+        if browser.is_some() && receipt.phone.is_empty() {
+            crate::cycle::checked_source(&tx,origin,&id,scheduled.is_some())?;
+        } else {
+            crate::cycle::register_receipt(&tx, post, &receipt, origin, scheduled.is_some())?;
+        }
         jobs.push(receipt);
     }
     tx.commit()?;

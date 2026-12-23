@@ -35,6 +35,8 @@ const SPENDING: &[&str] = &[
     "triage",
     "reply",
     "business_draft",
+    "reference_extract",
+    "aliases",
     "caption",
     "chat",
     "explore_step",
@@ -809,10 +811,26 @@ impl Engine {
                     }
                     anyhow::ensure!(method == "tool", "unknown request {method}");
                     let name = params["name"].as_str().unwrap_or("").to_string();
-                    let args = params
+                    let mut args = params
                         .get("args")
                         .cloned()
                         .unwrap_or(serde_json::Value::Null);
+                    if matches!(
+                        name.as_str(),
+                        "run_skill" | "phone_task" | "run_sma" | "publish_post"
+                    ) && let Some(thread) = args["_thread"].as_str()
+                        && let Some(id) = loop_core::chat::memory_account(&store, thread)?
+                    {
+                        if let Some(target) =
+                            args["account"].as_str().filter(|x| !x.trim().is_empty())
+                        {
+                            anyhow::ensure!(
+                                loop_core::assistant::resolve_account(&store, target)?.id == id,
+                                "任务账号与当前话题不符，请另开话题"
+                            );
+                        }
+                        args["account"] = serde_json::json!(id);
+                    }
                     if name == "about_loop" {
                         // Needs the settings (models, never keys) and the app's version.
                         return tokio::task::spawn_blocking(move || {
@@ -870,7 +888,7 @@ impl Engine {
                         return Ok(serde_json::json!({"ok":true,"intentId":intent,"agentRunId":run_id,"status":"queued"}));
                     }
                     tokio::task::spawn_blocking(move || {
-                        loop_core::assistant::tool(&store, &skills, &name, &args)
+                        loop_core::assistant::chat_tool(&store, &skills, &name, &args)
                     })
                     .await?
                 })

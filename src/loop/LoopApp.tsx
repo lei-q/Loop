@@ -1,3 +1,4 @@
+import { MemorySheet } from "./ui/MemorySheet";
 import { cycle } from "./cycle";
 import { SpaceHost, spaceCatalog } from "./SpaceHost";
 import React, { useCallback, useEffect, useState } from "react";
@@ -18,7 +19,6 @@ import { Today } from "./pages/Today";
 
 import { Chat } from "./pages/Chat";
 import { Settings } from "./pages/Settings";
-import { Billing } from "./pages/Billing";
 import { useAccount } from "./ui/Account";
 import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
@@ -37,14 +37,14 @@ import { QuickSheet } from "./ui/Guided";
 import { TopCommandBar } from "./ui/TopCommandBar";
 import { Icon, type IconName } from "./ui/icons";
 
-import {browser} from "./browser";
-export type Nav = { chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "apps" | "acct" | "chat" | "phones" | "settings" | "billing" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
+import {browser,useBrowser} from "./browser";
+export type Nav = { chatDraft?: NonNullable<import("../../spaces/sdk").SpaceProps["adapt"]>["chatDraft"]; page: "today" | "apps" | "acct" | "chat" | "phones" | "settings" | "first" | "dev" | "space"; id?: string; tab?: string; phoneId?: string; accountId?: string; focus?: string };
 
 export interface FilesOptions {
   mode?: "transfer" | "import";
   onImported?: (paths: string[]) => void;
 }
-type SheetState = { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces" } | null;
+type SheetState = { kind:"memory"; accountId?:string; seed?:string } | { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces" } | null;
 
 export interface Ctx {
   spaceBadge?: (id: string, count: number) => void;
@@ -69,6 +69,7 @@ export interface Ctx {
   sma: ReturnType<typeof useSmaEnv>;
   openSma: () => void;
   /** 从当前工作区召回 Loop 对话，可带账号上下文 */
+  openMemory: (accountId?:string,seed?:string)=>void;
   openChat: (context?: Discussion) => void;
   theme: "dark" | "light";
   setTheme: (theme: "dark" | "light") => void;
@@ -178,8 +179,9 @@ export default function LoopApp() {
 
   }, [refresh]);
   // Resolve the initial route before mounting workspace chrome or a pinned phone dock.
+  const {data:initialWeb}=useBrowser(tick,nav.page==="today"&&today?.accounts.length===0);
   const setup = nav.page === "first" || (nav.page === "today" && !!today &&
-    today.accounts.length === 0 && !participation(today).total);
+    today.accounts.length === 0 && !initialWeb?.bindings.some(b=>b.standalone) && !participation(today).total);
   const loading = nav.page === "today" && !today && !loadError;
   useEffect(() => {
     if (!toast) return;
@@ -257,6 +259,7 @@ export default function LoopApp() {
   const counts = today && participation(today);
   const [badges, setBadges] = useState<Record<string, number>>({});
   const ctx: Ctx = {
+    openMemory: (accountId,seed)=>setSheet({kind:"memory",accountId,seed}),
     spaceBadge: (id, count) => setBadges(prev => prev[id] === count ? prev : {...prev, [id]: count}),
     scheduled,
     installed:spaces.installed,store:()=>setSheet({kind:'spaces'}),
@@ -311,6 +314,7 @@ export default function LoopApp() {
   const review=approval && card?.kind==="plan" && inThread && !setup && !loading && (fullScreenChat || chatOpen)
     ? approval : null;
   const acct = useAccount();
+  const settingsWarning = [adbBad && "没有 adb，连不上手机", acct?.outOfCredits && "Loop 官方积分不足"].filter(Boolean).join("\n");
   const [webAlerts,setWebAlerts]=useState<string[]>([]);
   const previousAlerts=React.useRef<string[]>([]);
   useEffect(()=>{
@@ -325,6 +329,7 @@ export default function LoopApp() {
     return ()=>{live=false};
   },[tick]);
   const items: [Nav["page"], string][] = [["today", "今天"], ["chat", "对话"], ["acct", views.acct]];
+  const dockLabel = `${hideDock ? "展开手机" : "收起手机"} · ${phones.length}`;
 
   return (
     <div className={`loop ${theme} ${railCompact ? "rail-compact" : ""}`} data-page={setup ? "first" : nav.page}>
@@ -343,22 +348,22 @@ export default function LoopApp() {
           onOpenPhone={(id) => setPip(id)}
           onTrace={setTrace}
         />
-        <button className="tbb teach-entry" onClick={()=>setSheet({kind:"teach"})}><Icon name="play" size={14}/>示范给它看</button>
-        <button className="btn sm pri quick-entry" onClick={()=>setSheet({kind:"quick"})}><Icon name="plus" size={15}/>交代一件事 <span className="kbd">Ctrl N</span></button>
+        <button className="tbb teach-entry" title="示范给它看" onClick={()=>setSheet({kind:"teach"})}><Icon name="play" size={14}/><span className="tb-label">示范给它看</span></button>
+        <button className="btn pri quick-entry" title="交代一件事" onClick={()=>setSheet({kind:"quick"})}><Icon name="plus" size={15}/><span className="tb-label">交代一件事</span><span className="kbd">Ctrl N</span></button>
         <TransferChip ctx={ctx} />
         {webAlerts.length>0 && <button className="tbb warn" title={webAlerts.join("\n")} onClick={()=>navigate({page:"phones",tab:"browser"})}>
           <Icon name="warning" size={14}/>浏览器提醒 · {webAlerts.length}
         </button>}
-        <button className="tbb dock-trigger" aria-expanded={!hideDock} onClick={toggleDock}>
-          <RailIcon k="phones" size={16}/>{hideDock ? "展开手机" : "收起手机"} · {phones.length}
+        <button className="tbb dock-trigger" title={dockLabel} aria-expanded={!hideDock} onClick={toggleDock}>
+          <RailIcon k="phones" size={16}/><span className="tb-label">{dockLabel}</span>
         </button>
-        {acct?.outOfCredits && <button className="tbb warn" title="用 Loop 官方的模型调用被拒绝了" onClick={() => navigate({ page: "billing" })}>积分不足 · 去充值</button>}
+        {acct?.outOfCredits && <button className="tbb warn" title="用 Loop 官方的模型调用被拒绝了" onClick={() => navigate({ page: "settings", tab: "billing" })}>积分不足 · 去充值</button>}
         {upd && ["available", "downloading", "ready"].includes(upd.phase) && (
           <button className="tbb" title="新版本" onClick={() => setUpdOpen(true)}>
             <span className="pd ok" />{upd.phase === "available" ? `新版本 ${upd.version}` : upd.phase === "downloading" ? <>下载中 {upd.progress != null ? `${Math.round(upd.progress * 100)}%` : ""}<span className="tb-prog"><i style={{ width: `${(upd.progress ?? 0) * 100}%` }} /></span></> : "空闲时更新"}
           </button>
         )}
-        <button className="tbb" title="主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+        <button className="tbb theme-trigger" title="主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
           <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="M7 1.6a5.4 5.4 0 0 1 0 10.8z" fill="currentColor" /></svg>
         </button>
       </div>
@@ -385,11 +390,9 @@ export default function LoopApp() {
           ))}
           <button className="it addsp" title="添加空间" onClick={() => setSheet({ kind: "spaces" })}><Icon name="plus" size={21}/></button>
           <div className="grow" />
-          <button className={`it ${nav.page === "billing" ? "on" : ""}`} onClick={() => navigate({ page: "billing" })}><Icon name="billing" size={22} />账单
-            {acct?.outOfCredits && <span className="rdot" title="Loop 官方积分不足" />}
-          </button>
+          <button className={sheet?.kind==="memory"?"it on":"it"} title="记忆" onClick={()=>ctx.openMemory()}><Icon name="database" size={22}/>记忆</button>
           <button className={`it ${nav.page === "settings" ? "on" : ""}`} onClick={() => navigate({ page: "settings" })}><Icon name="settings" size={22} />设置
-            {adbBad && <span className="rdot" title="没有 adb，连不上手机" />}
+            {settingsWarning && <span className="rdot" title={settingsWarning} />}
           </button>
         </nav>
         <main className="main">
@@ -397,8 +400,7 @@ export default function LoopApp() {
           {nav.page === "today" && <Today ctx={ctx} data={today} tick={tick} records={nav.focus === "progress"} />}
           {nav.page === view && <Management key={view} view={view} selected={selection} nav={nav} ctx={ctx} tick={tick}/>}
           {nav.page === "chat" && <Chat ctx={ctx} data={today} tick={tick} review={review} />}
-          {nav.page === "settings" && <Settings ctx={ctx} tab={nav.tab} />}
-          {nav.page === "billing" && <Billing ctx={ctx} />}
+          {nav.page === "settings" && <Settings ctx={ctx} nav={nav} />}
           {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id+(nav.tab?.startsWith("seed:")?nav.tab:nav.chatDraft?.id??"")} id={curSpace.id} chatDraft={nav.chatDraft} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
         </main>
         {embeddedPhone && pip && <Pip ctx={ctx} phoneId={pip} embedded onClose={() => setPip(null)} />}
@@ -440,6 +442,7 @@ export default function LoopApp() {
           <Trace ctx={ctx} runId={trace} onClose={() => setTrace(null)} />
         </>
       )}
+      {sheet?.kind==="memory" && <MemorySheet accounts={today?.accounts??[]} start={sheet.seed || sheet.accountId ? "refs":"user"} accountId={sheet.accountId} seed={sheet.seed} toast={ctx.toast} onClose={()=>{setSheet(null);refresh();}}/>}
       {sheet?.kind === "new" && <NewTask ctx={ctx} kind={sheet.newKind} skill={sheet.skill} onClose={() => setSheet(null)} />}
       {sheet?.kind === "sma" && <SmaEnvSheet ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}

@@ -364,7 +364,8 @@ pub fn resolve_account(store: &Store, who: &str) -> Result<crate::view::AccountV
     }
     if let Some(a) = all
         .iter()
-        .find(|a| a.id == who.trim() || norm(&a.handle) == w)
+        .find(|a| a.id == who.trim())
+        .or_else(|| all.iter().find(|a| norm(&a.handle) == w))
     {
         return Ok(a.clone());
     }
@@ -750,6 +751,108 @@ pub fn about(store: &Store, settings: &crate::settings::Settings, version: &str)
 }
 
 /// Run one tool. `args` is the model's JSON. Errors are for the model to read (and recover).
+/// Production model calls always carry the host's thread, never a model-selected scope.
+pub fn chat_tool(
+    store: &Store,
+    skills_dir: &std::path::Path,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    if !matches!(
+        name,
+        "accounts"
+            | "account"
+            | "search_memory"
+            | "add_memory"
+            | "remember_about_user"
+            | "update_persona"
+            | "delete_memory"
+            | "recall"
+            | "list_jobs"
+            | "update_job"
+            | "stop_job"
+            | "phone"
+            | "phones"
+    ) {
+        return tool(store, skills_dir, name, args);
+    }
+    let thread = s(args, "_thread").ok_or_else(|| anyhow!("缺少话题，无法确定记忆归属"))?;
+    let owner = crate::chat::memory_account(store, thread)?;
+    let mut args = args.clone();
+    if let Some(id) = owner.as_deref() {
+        let current = crate::view::accounts(store)?
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| anyhow!("账号已移除"))?;
+        if let Some(who) = s(&args, "account") {
+            anyhow::ensure!(
+                who == id || norm(who) == norm(&current.handle),
+                "不能读取或修改其他账号，请 @ 目标账号另开话题"
+            );
+        }
+        match name {
+            "remember_about_user" => bail!("账号话题不能改全局偏好，请用 add_memory 记到当前账号"),
+            "update_job" | "stop_job" => {
+                anyhow::ensure!(find_job(store, &args)?.0.id == id, "不能修改其他账号的日常")
+            }
+            "accounts" => {
+                return Ok(
+                    json!({"accounts":[account_row(store,&current,&crate::view::phones(store)?)?]}),
+                );
+            }
+            "phone" | "phones" => {
+                let mut v = tool(store, skills_dir, name, &args)?;
+                let clean = |v: &mut Value| {
+                    if let Some(row) = v.as_object_mut() {
+                        for k in [
+                            "accounts",
+                            "runningNow",
+                            "next",
+                            "upcoming",
+                            "paused",
+                            "recentRuns",
+                        ] {
+                            row.remove(k);
+                        }
+                    }
+                };
+                if name == "phone" {
+                    clean(&mut v);
+                } else if let Some(rows) = v["phones"].as_array_mut() {
+                    rows.iter_mut().for_each(clean);
+                }
+                return Ok(v);
+            }
+            _ => {}
+        }
+        args["account"] = json!(id);
+    } else if matches!(name, "account" | "update_persona" | "add_memory")
+        || (name == "search_memory" && s(&args, "account").is_some())
+    {
+        bail!("请先在输入框 @ 一个账号，再查看或修改它的人设和记忆");
+    }
+    if name == "delete_memory" {
+        let id = s(&args, "memory_id").unwrap_or_default();
+        let m = crate::memory::get(store, id)?.ok_or_else(|| anyhow!("当前话题没有这条记忆"))?;
+        anyhow::ensure!(
+            m.account_id == owner
+                && (owner.is_some() || (m.persona_id.is_none() && m.scope != "account")),
+            "当前话题没有这条记忆"
+        );
+    }
+    let mut result = tool(store, skills_dir, name, &args)?;
+    if matches!(name, "search_memory" | "recall")
+        && let Some(id) = owner.as_deref()
+    {
+        result["references"] = json!(crate::references::excerpts(
+            store,
+            id,
+            s(&args, "query").unwrap_or_default()
+        )?);
+    }
+    Ok(result)
+}
+
 pub fn tool(
     store: &Store,
     skills_dir: &std::path::Path,
@@ -788,7 +891,7 @@ pub fn tool(
                 v["recentDecisions"] = json!(past);
             }
             v["persona"] = persona_of(store, &a)?;
-            v["memories"] = json!(crate::view::memories(store, &a.id)?
+            v["memories"] = json!(crate::memory::account_rows(store, &a.id)?
                 .into_iter()
                 .map(|m| json!({ "id": m.id, "kind": label_of(KINDS, &m.kind), "from": label_of(SOURCES, &m.source), "text": m.text, "when": ago(Some(m.created_at)) }))
                 .collect::<Vec<_>>());
@@ -1148,7 +1251,7 @@ pub fn tool(
         "recall" => {
             let q = s(args, "query").ok_or_else(|| anyhow!("query 不能为空"))?;
             let topics = crate::chat::recall(store, q, s(args, "_thread"), 6)?;
-            let found = crate::memory::search(store, q, None, 10).unwrap_or_default();
+            let found = crate::memory::search(store, q, s(args, "account"), 10)?;
             crate::memory::touch(
                 store,
                 &found.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
@@ -1782,7 +1885,13 @@ mod tests {
         tool(&s, &dir, "skills", &json!({})).unwrap();
         tool(&s, &dir, "skill", &json!({"id": "Usage test"})).unwrap();
         tool(&s, &dir, "skill", &json!({"id": "usage-test"})).unwrap();
-        tool(&s, &dir, "skill", &json!({"id": "usage-test", "replay": true})).unwrap();
+        tool(
+            &s,
+            &dir,
+            "skill",
+            &json!({"id": "usage-test", "replay": true}),
+        )
+        .unwrap();
         crate::chat::usage::populate(&s, &mut skills).unwrap();
         assert_eq!(skills[0].usage.as_ref().unwrap().total, 2);
     }
@@ -1894,7 +2003,17 @@ mod tests {
             2
         );
         assert_eq!(
-            tool(&s, dir, "search_memory", &json!({ "query": "小区" })).unwrap()["matches"][0]["account"],
+            tool(&s, dir, "search_memory", &json!({"query":"小区"})).unwrap()["matches"],
+            json!([])
+        );
+        assert_eq!(
+            tool(
+                &s,
+                dir,
+                "search_memory",
+                &json!({ "query": "小区", "account":"a1" })
+            )
+            .unwrap()["matches"][0]["account"],
             "@树语"
         );
         assert!(tool(&s, dir, "nope", &json!({})).is_err());

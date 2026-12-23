@@ -471,7 +471,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       setChecks({}); setError("");
     } catch (e) { setError(String(e)); }
   };
-  const makePost = (account: SpaceAccount): Post => { const draft = draftFor(state, account.id); const files = postFiles(draft); return { browserBinding:routes[account.id]||undefined, accountIds: [account.id], title: draft.title.trim(), body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files }; };
+  const makePost = (account: SpaceAccount): Post => { const draft = draftFor(state, account.id); const files = postFiles(draft); return { browserBinding:account.browser?.standalone?account.browser.id:routes[account.id]||undefined, accountIds: [account.id], title: draft.title.trim(), body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files }; };
   const runChecks = async (ids: string[]) => {
     if (!publish || !ids.length || busy) return;
     const requestId = ++requestSeq.current;
@@ -646,10 +646,10 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 <DraftPreview publish={publish} account={account} draft={draft}/>
               </div>}
               <div className="bc-card-foot">
-                {(account.browser||routes[account.id]) && <select aria-label={account.handle+"发布方式"} value={routes[account.id]||""} onChange={e=>{
+                {(account.browser||routes[account.id]) && <select aria-label={account.handle+"发布方式"} disabled={account.browser?.standalone} value={account.browser?.standalone?account.browser.id:routes[account.id]||""} onChange={e=>{
                   setRoutes({...routes,[account.id]:e.target.value});setChecks({});setReviewAck({});
                 }}>
-                  <option value="">手机</option>
+                  {!account.browser?.standalone&&<option value="">手机</option>}
                   {routes[account.id]&&routes[account.id]!==account.browser?.id && <option disabled value={routes[account.id]}>绑定失效</option>}
                   {account.browser && <option value={account.browser.id}>{account.browser.global?"海外":"国内"}浏览器</option>}
                 </select>}
@@ -828,7 +828,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 {blocked.length===0 && reviews.length>0 && <label className="bc-review">
                   <input type="checkbox" disabled={busy} checked={!!reviewAck[id]}
                     onChange={e=>setReviewAck({...reviewAck,[id]:e.target.checked})}/>
-                  {routes[id]?"我会在网页核对身份并亲自发布":"我已核对登录身份和待确认项"}
+                  {(account.browser?.standalone||routes[id])?"我会在网页核对身份并亲自发布":"我已核对登录身份和待确认项"}
                 </label>}
                 {!plan?.error && !reviews.length && canAuthorizeReport(entry.report,id,reviewAck) && <small className="ok">检查通过</small>}
               </>}

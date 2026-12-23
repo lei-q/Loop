@@ -148,7 +148,7 @@ export function General({ ctx }: { ctx: Ctx }) {
           }}>检测 Codex</button>}
           {codex?.error && <span className="down">{codex.error}</span>}
         </div>}
-        <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 花了多少钱在左下角「账单」里看</div>
+        <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 在「设置 → 账单与用量」查看花费</div>
       </div>
       {desktop && <div className="card set-card" hidden={section !== "空闲学习"}><IdleLearningCard toast={ctx.toast} /></div>}
       {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>

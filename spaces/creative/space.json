@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "id": "creative",
+  "version": "1.0.0",
+  "name": "创意",
+  "short": "创意",
+  "color": "#EA6C46",
+  "iconPath": "M10 2c0 5-3 8-8 8 5 0 8 3 8 8 0-5 3-8 8-8-5 0-8-3-8-8ZM16 2v4M14 4h4",
+  "order": 15,
+  "desc": "把飞书里发来的链接和想法放进创意橱窗，挑选灵感，带入对话。",
+  "features": ["飞书单聊收录", "瀑布流橱窗", "组合创作"],
+  "capabilities": ["creative"]
+}

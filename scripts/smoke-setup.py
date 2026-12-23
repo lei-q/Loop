@@ -141,7 +141,25 @@ def run(browser, url):
     fits()
 
     visit("")
-    for name in ["今天", "对话", "账号", "运营", "分发", "账单", "设置"]:
+    assert not page.locator(".rail").get_by_text("账单").count()
+    page.locator(".rail").get_by_text("设置").click()
+    click("账单与用量")
+    for tab in ["投入与产出", "AI 用量", "账号与模型", "云手机", "预算与提醒"]:
+        click(tab)
+        fits()
+    page.evaluate("""window.__mockEmit('loop://account', {
+        loggedIn:true, username:'test', displayName:'测试', key:'ok', outOfCredits:true
+    })""")
+    for _ in range(2):
+        click("常用设置")
+        click("积分不足 · 去充值")
+        page.locator(".bill .acct-bal").wait_for()
+    click("积分记录")
+    click("充值")
+    page.get_by_text("充值积分", exact=True).wait_for()
+
+    visit("")
+    for name in ["今天", "对话", "账号", "运营", "分发", "设置"]:
         page.locator(".rail").get_by_text(name).first.click()
         page.wait_for_selector(".main > *")
         if name == "今天":
@@ -218,10 +236,6 @@ def run(browser, url):
             fits(", .set-main")
             click("空闲学习")
             fits(", .set-main")
-        elif name == "账单":
-            for tab in ["投入与产出", "AI 用量", "账号与模型", "云手机", "预算与提醒"]:
-                click(tab)
-                fits()
         fits()
     assert not errors, errors
     print("Desktop setup, installation, phone controls and workspace layouts passed.")

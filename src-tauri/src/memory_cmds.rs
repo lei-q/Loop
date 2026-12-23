@@ -268,3 +268,86 @@ pub fn loop_charter_set(state: State<'_, AppState>, id: String, on: bool) -> R<(
 pub fn charter_set_impl(state: &AppState, id: String, on: bool) -> R<()> {
     loop_core::charter::set_on(&state.engine.store, &id, on).map_err(e)
 }
+
+// File bytes come from an explicit desktop file selection. Never accept a model-provided path.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use loop_core::references::{self, Reference};
+
+#[tauri::command]
+pub fn loop_references(state: State<'_, AppState>) -> R<Vec<Reference>> {
+    references::list(&state.engine.store).map_err(e)
+}
+
+fn decode_file(data: &str) -> R<Vec<u8>> {
+    if data.len() > 28_000_000 {
+        return Err("文件不能超过 20 MB".into());
+    }
+    STANDARD.decode(data).map_err(|_| "无法读取原文件".into())
+}
+
+#[tauri::command]
+pub fn loop_reference_save(
+    state: State<'_, AppState>,
+    doc: Reference,
+    original: Option<String>,
+) -> R<String> {
+    let bytes = original.as_deref().map(decode_file).transpose()?;
+    references::save(&state.engine.store, doc, bytes).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_reference_remove(state: State<'_, AppState>, id: String, revision: i64) -> R<()> {
+    references::remove(&state.engine.store, &id, revision).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_reference_original(state: State<'_, AppState>, id: String) -> R<String> {
+    references::original(&state.engine.store, &id)
+        .map(|b| STANDARD.encode(b))
+        .map_err(e)
+}
+
+#[tauri::command]
+pub async fn loop_reference_extract(
+    state: State<'_, AppState>,
+    media_type: String,
+    data: String,
+) -> R<String> {
+    if !matches!(
+        media_type.as_str(),
+        "application/pdf" | "image/jpeg" | "image/png" | "image/webp"
+    ) || decode_file(&data)?.is_empty()
+    {
+        return Err("请选择 PDF、PNG、JPG 或 WebP 文件".into());
+    }
+    let start = std::time::Instant::now();
+    let engine = &state.engine;
+    let response = engine
+        .agent
+        .call(
+            "reference_extract",
+            json!({"mediaType":media_type,"data":data}),
+        )
+        .await
+        .map_err(e)?;
+    if let Some(model) = response["model"].as_str() {
+        let usage: Option<loop_core::agent::Usage> =
+            serde_json::from_value(response["usage"].clone()).ok();
+        let _ = loop_core::runlog::record_call(
+            &engine.store,
+            None,
+            None,
+            None,
+            "chat",
+            model,
+            usage.as_ref(),
+            response["costCny"].as_f64().unwrap_or_default(),
+            start.elapsed().as_millis() as u64,
+        );
+    }
+    response["text"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "未提取到有效内容，请手动粘贴".into())
+}

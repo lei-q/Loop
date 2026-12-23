@@ -51,6 +51,10 @@ const samplePost = { id: "c1", accountId: "a2", kind: "image", title: "周末野
 const sampleReview = today.drafts.find(x=>x.id==="d3")!;
 const learned:Record<string,{id:string;kind:string;source:string;text:string;createdAt:number}[]>={};
 const removedMemory=new Set<string>();
+const docs = new Map<string,import("./api").BusinessReference>();
+const originals = new Map<string,string>();
+const personal: import("./api").Mem[] = [];
+const corrected = new Map<string,string>();
 const experiments:Record<string,import("./evolution").Decision[]>={};
 const personas: Record<string, {voice:string;rules:string[];bio?:string}> = {
   p2: {voice:"记录孩子和生活的日常，语气温柔随和", rules:["不露脸"]},
@@ -73,7 +77,7 @@ const detail = (id: string) => ({
     ...(learned[id]??[]),
     ...(id === "a2" ? [{ id: "m1", kind: "rule", source: "you", text: "不聊价格和购买", createdAt: now - 86400000 },
     { id: "m2", kind: "lesson", source: "you", text: "回复不像这个人：她说话更平实，少用感叹和表情", createdAt: now - H }] : []),
-  ].filter(m=>!removedMemory.has(m.id)),
+  ].filter(m=>!removedMemory.has(m.id)).map(m=>({...m,text:corrected.get(m.id)??m.text})),
   persona: personaFor(id),
   snapshot: id==="a2"?{at:now-600000,followers:86400,posts:[
     {title:"周末早午餐",likes:820,saves:1490,comments:96},
@@ -313,11 +317,12 @@ let mockClaude: any = {
   hooks: [{ id: "claude:PostToolUse-1", name: "PostToolUse", detail: "PostToolUse（Edit） → prettier --write", exists: false }],
   plugins: [{ id: "frontend-kit", name: "frontend-kit", detail: "3 个技能 · 0 个 MCP · 1 个 hook", exists: false }],
 };
+import {mockCreative} from "./mockCreative";
 const mockCatalog = Object.values(import.meta.glob<import("../../spaces/sdk").SpaceManifest>("../../spaces/*/space.json", { eager: true, import: "default" }))
   .sort((a,b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id))
   .map(m => ({ ...m, available: true, apps: [], skillPrefixes: m.skillPrefixes ?? [] }));
 const mockInstalled = () => mockCatalog.map(m => m.id).filter(id => !localStorage.getItem(`mock.hidden.${id}`));
-let mockThreads = [
+let mockThreads: import("./api").ThreadView[] = [
   { id: "t1", title: "回评论节奏", sub: "好，已经交给 @树语", createdAt: now - H, lastAt: now - 30 * 60000, refs: [] as string[], projectId: "p1" },
   { id: "t2", title: "下周发布计划", sub: "# 下周发布计划", createdAt: now - 3 * H, lastAt: now - 2 * H, refs: [] as string[], projectId: "p1" },
   { id: "t3", title: "搜周末去哪儿", sub: "搜哪个城市的？", createdAt: now - 20 * 60000, lastAt: now - 60000, refs: [] as string[] },
@@ -535,7 +540,7 @@ const handlers: Record<string, (a: any) => any> = {
     if(c.action==="topic"){
       if(!mockThreads.some(t=>t.id===w.threadId)){
         w.threadId="preview-"+w.id+"-"+Date.now();
-        mockThreads.unshift({id:w.threadId,title:w.title||w.topic,sub:"",createdAt:Date.now(),lastAt:Date.now(),refs:[w.accountId]});
+        mockThreads.unshift({id:w.threadId,title:w.title||w.topic,sub:"",createdAt:Date.now(),lastAt:Date.now(),memoryAccount:w.accountId,refs:[w.accountId]});
       }
       return w;
     }
@@ -592,6 +597,7 @@ const handlers: Record<string, (a: any) => any> = {
     return mockInstalled();
   },
   loop_spaces: () => ({ installed: mockInstalled(), catalog: mockCatalog }),
+  ...mockCreative,
   loop_skills: () => [
     { id: "xhs.morning_check", title: "晨检", app: "com.xingin.xhs", version: 2, about: "检查小红书登录状态", schedule: "at 07:00", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
     { id: "xhs.read_stats", title: "读数据", app: "com.xingin.xhs", version: 1, about: "采集互动数据", schedule: "at 07:30,19:30", trust: "auto", commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] },
@@ -622,7 +628,7 @@ const handlers: Record<string, (a: any) => any> = {
   loop_browser: ({action}: {action:{op:string}}) => {
     if(action.op==="alerts")return [];
     if(action.op!=="list") throw Error("演示模式不会操作真实浏览器");
-    return {installed:true,proxy:"",jobs:[],results:[],sites:["xhs","douyin","bilibili","channels","youtube","instagram","x"].map((id,i)=>({id,global:i>=4})),bindings:[{id:"demo-web",accountId:"a2",handle:accounts[0].handle,platform:"xhs",identity:"演示账号",valid:true,samples:[],health:"online",detail:"已核对登录身份",checkedAt:now,intervalMin:0}]};
+    return {installed:true,proxy:"",jobs:[],results:[],sites:["xhs","douyin","bilibili","channels","kuaishou","weibo","zhihu","youtube","tiktok","instagram","x","facebook","threads","linkedin"].map((id,i)=>({id,global:i>=7})),bindings:[{id:"demo-web",accountId:"a2",handle:accounts[0].handle,platform:"xhs",identity:"演示账号",valid:true,samples:[],health:"online",detail:"已核对登录身份",checkedAt:now,intervalMin:0}]};
   },
   loop_check_post: ({ post }: { post: import("../../spaces/sdk").Post }) => ({
     fingerprint: "mock-only-"+JSON.stringify(post),
@@ -640,7 +646,7 @@ const handlers: Record<string, (a: any) => any> = {
     const threadId = `demo-post-${Date.now()}-${index}`;
     const taskId = `task-${threadId}`;
     const a = accounts.find(x => x.id === accountId)!;
-    mockThreads.unshift({ id: threadId, title: `发帖 · ${a.handle}`, sub: post.body, createdAt: Date.now(), lastAt: Date.now(), refs: [accountId] });
+    mockThreads.unshift({ id: threadId, title: `发帖 · ${a.handle}`, sub: post.body, createdAt: Date.now(), lastAt: Date.now(), memoryAccount:accountId,refs: [accountId] });
     return { accountId, threadId, taskId };
   }),
   loop_computer_tasks: (a: any) => (mockComputerTasks as any[]).filter((e) => e.threadId === a.threadId),
@@ -693,6 +699,28 @@ const handlers: Record<string, (a: any) => any> = {
     if(a.now || a.schedule.startsWith("every ")) handlers.loop_plan_run({...a,at:Date.now()});
     return item.id;
   },
+  loop_references:()=>Array.from(docs.values()),
+  loop_reference_save:({doc,original})=>{
+    const id=doc.id || crypto.randomUUID();
+    docs.set(id,{...doc,id,updatedAt:Date.now(),revision:doc.revision+1});
+    if(original)originals.set(id,original);
+    return id;
+  },
+  loop_reference_original:({id})=>originals.get(id),
+  loop_reference_remove:({id})=>{docs.delete(id);originals.delete(id)},
+  loop_reference_extract:()=>{throw Error("演示模式不调用模型，请导入文本文件")},
+  loop_memories:({scopes,statuses})=>[...personal,...accounts.flatMap(a=>detail(a.id).memories.map(m=>({
+    ...m,accountId:a.id,scope:"account",status:"active",updatedAt:m.createdAt
+  })))].filter(m=>scopes.includes(m.scope)&&(!statuses.length||statuses.includes(m.status))&&!removedMemory.has(m.id))
+    .map(m=>({...m,text:corrected.get(m.id)??m.text})),
+  loop_memory_add:({scope,kind,text})=>{
+    const id=crypto.randomUUID();
+    personal.unshift({scope,kind,text,id,source:"you",status:"active",updatedAt:Date.now(),createdAt:Date.now(),accountId:null,hits:0,meta:{},usedAt:null,validUntil:null,subject:null});
+    return id;
+  },
+  loop_memory_update:({id,text})=>{corrected.set(id,text)},
+  loop_memory_history:()=>[],
+  loop_dream_latest:()=>null,
   loop_add_memory: ({accountId,kind,text})=>{
     const id=crypto.randomUUID();
     (learned[accountId]??=[]).unshift({id,text,kind,source:"you",createdAt:Date.now()});
@@ -730,7 +758,7 @@ const handlers: Record<string, (a: any) => any> = {
     const a=accounts.find(x=>x.id===accountId)!;
     const id="preview-plan-"+Date.now(),at=Date.now();
     const title=handlers.loop_skills({}).find((s:any)=>s.id===skillId).title;
-    mockThreads.unshift({id,title:title+" · "+a.handle,sub:"请核对执行计划",createdAt:at,lastAt:at,refs:[accountId],projectId});
+    mockThreads.unshift({id,title:title+" · "+a.handle,sub:"请核对执行计划",createdAt:at,lastAt:at,memoryAccount:accountId,refs:[accountId],projectId});
     mockExtraMsgs[id]=["我想安排"+title+"。","用哪个账号？希望什么时候执行？",a.handle+" · "+title+" · "+(schedule==="manual"?"仅这一次":schedule)+(detail?" · "+detail:""),"请核对执行范围和审核方式，确认后我再安排。"].map((text,i)=>({
       id:id+i,role:i%2?"loop":"user",text,meta:null,at:at+i,action:i===3?{kind:"assign",skillId,accountId,schedule,guidedDetail:detail}:null,
     }));
@@ -778,9 +806,12 @@ const handlers: Record<string, (a: any) => any> = {
       const u = mockUsage[k.id] ??= sampleUsage();
       u.calls7d++; u.calls30d++; u.total++; u.lastUsedAt = Date.now(); u.idleDays = 0;
     }
-    const threadId = a.threadId || "preview-"+Date.now();
+    const mentioned=a.mentions?.filter((m:any)=>m.kind==="account")??[];
+    const owner=mentioned.length===1 ? mentioned[0].id : undefined;
+    const current=mockThreads.find(t=>t.id===a.threadId);
+    const threadId = a.threadId && (!mentioned.length || owner===current?.memoryAccount) ? a.threadId : "preview-"+Date.now();
     const question = String(a.text).split("\n\n【关联资料")[0];
-    if (!a.threadId) mockThreads.unshift({ id: threadId, title: question.slice(0, 16), sub: "演示", createdAt: Date.now(), lastAt: Date.now(), refs: [], projectId: a.projectId || undefined });
+    if (threadId!==a.threadId) mockThreads.unshift({ id: threadId, memoryAccount:owner, title: question.slice(0, 16), sub: "演示", createdAt: Date.now(), lastAt: Date.now(), refs: [], projectId: a.projectId || undefined });
     const list = mockExtraMsgs[threadId] ??= [];
     list.push({id:"m"+ ++mockMsgId,role:"user",text:a.text,action:null,meta:{files:(a.files||[]).map((p:string)=>p.split(/[\\/]/).pop()),localFiles:a.files},at:Date.now()});
     const account=accounts.find(x=>question.includes(x.handle)) ?? accounts.find(x=>a.mentions?.some((m:any)=>m.kind==="account"&&m.id===x.id)) ?? accounts[1];

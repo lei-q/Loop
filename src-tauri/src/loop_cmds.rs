@@ -664,7 +664,7 @@ pub(crate) async fn write_caption(
         .collect();
     let req = json!({
         "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
-        "rules": ctx.rules, "memories": ctx.memories, "charterWords": ctx.charter_words, "examples": [],
+        "rules": ctx.rules, "memories": ctx.memories, "references": ctx.references, "charterWords": ctx.charter_words, "examples": [],
         "brief": brief, "images": images, "kind": kind, "accountId": account_id,
     });
     use loop_core::agent::Agent as _;
@@ -1398,8 +1398,38 @@ pub async fn chat_impl(
     if text.is_empty() && files.is_empty() {
         return Err("说点什么".into());
     }
+    let mut selected = mentions
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| m.kind != "phone")
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>();
+    selected.sort_unstable();
+    selected.dedup();
+    // Multi-account planning is an overview, with no private identity. Leave an existing
+    // account thread before loading any history for such a turn.
+    let multi = selected.len() > 1;
+    let selected = if multi {
+        None
+    } else {
+        selected.first().map(|id| id.to_string())
+    };
+    let thread_id = if multi
+        && !thread_id.is_empty()
+        && loop_core::chat::memory_account(s, &thread_id)
+            .map_err(e)?
+            .is_some()
+    {
+        String::new()
+    } else {
+        thread_id
+    };
     // Loop asked something while doing a task in this thread: this message is the answer.
     if !thread_id.is_empty()
+        && !multi
+        && (selected.is_none()
+            || loop_core::chat::memory_account(s, &thread_id).map_err(e)? == selected)
         && !text.is_empty()
         && files.is_empty()
         && let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)?
@@ -1456,7 +1486,6 @@ pub async fn chat_impl(
                 .map(|a| json!({ "kind": "account", "id": a.id, "label": a.handle })),
         })
         .collect();
-    let fresh = thread_id.is_empty();
     let title_src = if text.is_empty() {
         attachments
             .first()
@@ -1466,17 +1495,15 @@ pub async fn chat_impl(
     } else {
         text.clone()
     };
-    let tid = if fresh {
-        loop_core::chat::new_thread_in_project(
-            s,
-            &title_src.chars().take(12).collect::<String>(),
-            &[],
-            project_id.as_deref(),
-        )
-        .map_err(e)?
-    } else {
-        thread_id
-    };
+    let tid = loop_core::chat::select_topic(
+        s,
+        &thread_id,
+        &title_src.chars().take(12).collect::<String>(),
+        selected.as_deref(),
+        project_id.as_deref(),
+    )
+    .map_err(e)?;
+    let fresh = tid != thread_id;
     // The files of this message, for the tools that put them on a phone (the model names them, only here are the paths).
     crate::phone_tools::remember_files(&engine.thread_files, &tid, &files);
     // While the answer is being written, any client can ask for it (`loop_chat_inflight`); gone when this returns.
@@ -1580,12 +1607,60 @@ pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Ve
                 text = format!("{text}\n（当时的改动：{}）", done.join("；"));
             }
             let mut out = json!({ "role": m.role, "text": text });
-            if recent.contains(&m.id) {
-                out["calls"] = m.tools.clone();
+            // Never resurrect a revoked reference or a superseded persona from a tool transcript.
+            // The visible answer remains in the user's history. Identity data is read afresh.
+            if recent.contains(&m.id)
+                && let Some(rows) = m.tools.as_array()
+            {
+                let calls: Vec<_> = rows
+                    .iter()
+                    .filter(|row| {
+                        !matches!(
+                            row["name"].as_str(),
+                            Some(
+                                "get_account"
+                                    | "account"
+                                    | "search_memory"
+                                    | "recall"
+                                    | "update_persona"
+                                    | "remember_about_user"
+                                    | "add_memory"
+                                    | "delete_memory"
+                            )
+                        )
+                    })
+                    .collect();
+                if !calls.is_empty() {
+                    out["calls"] = json!(calls);
+                }
             }
             out
         })
         .collect())
+}
+
+#[test]
+fn memory_tools_are_not_replayed_after_revocation() -> anyhow::Result<()> {
+    let store = loop_core::Store::memory()?;
+    let thread = loop_core::chat::new_thread(&store, "旧稿", &[])?;
+    let msg = loop_core::chat::add_message(&store, &thread, "loop", "已查过", &Value::Null)?;
+    loop_core::chat::set_tools(
+        &store,
+        &msg,
+        &json!([
+            {"name":"search_memory","result":"撤销的报价"},
+            {"name":"recall","result":"不再共享的参考资料"},
+            {"name":"get_account","result":"旧人设"},
+            {"name":"get_phone","result":"电量"}
+        ]),
+    )?;
+    let history = chat_history(&store, &thread)?;
+    assert_eq!(
+        history[0]["calls"],
+        json!([{"name":"get_phone","result":"电量"}])
+    );
+    assert_eq!(history[0]["text"], "已查过");
+    Ok(())
 }
 
 /// What the model process is asked in a 对话 turn: the facts of the app, what can be picked, the
@@ -1605,7 +1680,21 @@ pub(crate) fn chat_request(
 ) -> anyhow::Result<Value> {
     let s = &engine.store;
     let phones = view::phones(s)?;
-    let accounts_v = view::accounts(s)?;
+    let owner = loop_core::chat::memory_account(s, tid)?;
+    let mut accounts_v = view::accounts(s)?;
+    accounts_v.retain(|a| owner.as_ref().is_none_or(|id| id == &a.id));
+    let mut mentioned = mentioned.to_vec();
+    if let Some(id) = owner.as_ref() {
+        for m in &mut mentioned {
+            if let Some(rows)=m["accounts"].as_array_mut(){rows.retain(|a|a["id"]==id.as_str());}
+        }
+    }
+    if let Some(a) = accounts_v.first().filter(|_| owner.is_some()) {
+        if !mentioned.iter().any(|m| m["kind"] == "account") {
+            mentioned.push(json!({"kind":"account","id":a.id,"label":a.handle}));
+        }
+    }
+    let mentioned = mentioned.as_slice();
     let skills: Vec<Value> = loop_core::spaces::skills(s, &engine.paths.skills, "")?
         .iter()
         .filter(|k| !k.id.ends_with(".publish"))
@@ -1686,7 +1775,7 @@ pub(crate) fn chat_request(
         log::warn!("observe chat skills: {err:#}");
     }
     Ok(json!({
-        "messages": history, "sma": sma, "smaDirect":local_sma, "context": loop_core::chat::context(s)?, "skills": skills, "accounts": accounts, "phones": phone_list,
+        "messages": history, "sma": sma, "smaDirect":local_sma, "context": loop_core::chat::turn_context(s,owner.as_deref(),history.last().and_then(|m|m["text"].as_str()).unwrap_or_default())?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
         "plan": loop_core::plan::text(s, tid).unwrap_or_default(),

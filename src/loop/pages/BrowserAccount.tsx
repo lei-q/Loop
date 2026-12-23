@@ -20,13 +20,13 @@ export function BrowserAccount({ctx,web,platform,account}:Props) {
     ? other ? "此平台已关联 "+binding.handle+"，每个平台限一个账号"
     : [account?null:binding.handle,binding.identity,bindingStatus(binding),
        binding.checkedAt?new Date(binding.checkedAt).toLocaleString():null].filter(Boolean).join(" · ")
-    : !members.length?"先添加手机账号，再登录官网关联"
+    : !members.length?"可直接登录并添加浏览器账号"
     : site.global&&!web.proxy?"需要配置海外代理":"未关联 · 可辅助发帖和读取创作者数据";
   return <div className="browser-account" aria-label={name+"浏览器关联"}>
     <strong>{region}浏览器</strong>
     <span className={binding?.alert&&!other?"warn":"dim"}>{note}</span>
     <button className="btn sm" onClick={()=>ctx.go({page:"phones",id:phone,accountId:target,tab:"browser",focus:platform})}>
-      {binding?"管理浏览器":"关联浏览器"}
+      {binding?"管理浏览器":account?"关联浏览器":"添加浏览器账号"}
     </button>
   </div>
 }
