@@ -102,7 +102,7 @@ function Monitoring({ ctx, accounts, skills }: { ctx: Ops; accounts: readonly Ac
     } catch (e) { ctx.toast(String(e), true); }
     finally { setBusy(null); }
   };
-  const lastReview = (accountId: string) => ctx.monitor.reviews.filter(r => r.accountId === accountId).sort((a, b) => (b.readAt ?? b.at) - (a.readAt ?? a.at))[0];
+  const lastReview = (accountId: string) => ctx.monitor.reviews.filter(r => r.accountId === accountId).sort((a, b) => b.at - a.at)[0];
   return <section className="ops-monitoring">
     <div className="ops-section-intro"><div><span className="ops-kicker">数据监测</span><h2>先让数据持续流入，运营空间才会持续转动</h2><p>Loop 会按账号计划读取数据，形成快照，生成复盘，再把变化带回总览和今天。</p></div></div>
     <div className="ops-monitor-flow"><span>账号</span><span>绑定手机</span><span>读数据流程</span><span>数据快照</span><span>复盘与建议</span></div>
@@ -111,13 +111,15 @@ function Monitoring({ ctx, accounts, skills }: { ctx: Ops; accounts: readonly Ac
       const p = plans.find(x => x.accountId === a.id);
       const canCollect = supported(a);
       const review = lastReview(a.id);
-      const freshAt = a.followersAt ?? review?.readAt ?? null;
+      const freshAt = Math.max(a.followersAt ?? 0, review?.readAt ?? 0);
       const active = !!p?.enabled && !!p?.collect;
       return <article className={`ops-monitor-card ${active ? "active" : ""}`} key={a.id}>
-        <div className="ops-monitor-card-head"><div className="ops-account-top"><span className="ops-avatar">{a.handle.replace(/^@/, "").slice(0, 1) || "号"}</span><span><button className="account-link ops-account-link" onClick={() => ctx.navigation.account(a.id)}>{a.handle}</button><small>{a.personaName} · {a.platformName}</small></span></div><span className={`ops-state ${active ? "good" : canCollect ? "warn" : ""}`}>{active ? "持续采集中" : canCollect ? "未开启" : "待接入"}</span></div>
+        <div className="ops-monitor-card-head"><div className="ops-account-top"><span className="ops-avatar">{a.handle.replace(/^@/, "").slice(0, 1) || "号"}</span><span><button className="account-link ops-account-link" onClick={() => ctx.navigation.account(a.id)}>{a.handle}</button><small>{a.personaName} · {a.platformName}</small></span></div><span className={`ops-state ${active ? "good" : canCollect ? "warn" : ""}`}>{active ? "持续采集中" : p?.enabled ? "仅已有快照" : p ? "已暂停" : canCollect ? "未开启" : "待接入"}</span></div>
         <div className="ops-monitor-meta"><span>手机 <b>{ctx.devices.find(d => d.id === a.phoneId)?.name ?? "未关联"}</b></span><span>最近数据 <b>{freshAt ? ago(freshAt) : "暂无"}</b></span><span>频率 <b>{p?.hours ? `每 ${p.hours} 小时` : "未设置"}</b></span></div>
         {!canCollect && <div className="ops-monitor-blocked">当前平台还没有可用的持续采集流程。账号仍可在账号页管理，人设和平台表现会在采集能力接入后进入这里。</div>}
-        {canCollect && !active && <div className="ops-monitor-prompt">开启后，Loop 才能持续记录粉丝、内容表现和变化趋势。</div>}
+        {p?.reason && <div className="ops-monitor-blocked">{p.reason}</div>}
+        {review && <div className="ops-monitor-prompt">{review.strategy} {review.runId && ctx.monitor.trace && <button className="plain" onClick={()=>ctx.monitor.trace?.(review.runId!)}>查看采集记录</button>}</div>}
+        {canCollect && !active && !p?.reason && <div className="ops-monitor-prompt">开启后，Loop 才能持续记录粉丝、内容表现和变化趋势。</div>}
         {editing === a.id && canCollect && <div className="ops-monitor-editor"><label>监测目标<input value={draft.goal} placeholder="例如：验证职场经验题材" onChange={e => setDraft({ ...draft, goal: e.target.value })} /></label><label>重点观察<select value={draft.focus} onChange={e => setDraft({ ...draft, focus: e.target.value })}><option value="followers">粉丝增长</option><option value="engagement">互动表现</option><option value="comments">评论反馈</option><option value="saves">收藏意愿</option></select></label><label>采集频率<select value={draft.hours} onChange={e => setDraft({ ...draft, hours: Number(e.target.value) })}>{[12, 24, 48, 72, 168].map(h => <option key={h} value={h}>{h === 168 ? "每周" : `每 ${h} 小时`}</option>)}</select></label><label className="ops-monitor-check"><input type="checkbox" checked={draft.collect} onChange={e => setDraft({ ...draft, collect: e.target.checked })} />允许每轮使用绑定手机读取数据</label><div className="row2"><button className="btn sm pri" disabled={busy === a.id} onClick={() => save(a)}>{busy === a.id ? "保存中…" : "保存并开启"}</button><button className="btn sm" onClick={() => setEditing(null)}>取消</button></div></div>}
         {editing !== a.id && <div className="row2"><button className="btn sm pri" disabled={!canCollect} onClick={() => openEditor(a)}>{active ? "调整监测" : "开启数据监测"}</button><button className="btn sm" onClick={() => ctx.navigation.account(a.id)}>查看账号</button><button className="btn sm gh" onClick={() => ctx.navigation.previewPhone(a.phoneId)}>看手机</button></div>}
       </article>;

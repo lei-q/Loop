@@ -284,7 +284,24 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
         )
         .unwrap();
     tick(&s, now_ms()).unwrap();
-    assert_eq!(get(&s, &w.id).unwrap().state, "verify");
+    let pending = get(&s, &w.id).unwrap();
+    assert_eq!(pending.state, "verify");
+    let intent = pending.intent_id.as_deref().unwrap();
+    let status = || s.conn().query_row("SELECT status FROM task_intent WHERE id=?1", [intent], |r|r.get::<_,String>(0)).unwrap();
+    assert_eq!(status(), "waiting");
+    let mut proof = input(&pending,"verify");
+    proof.text = "已核对园丁账号的公开主页和作品".into();
+    let tracking = act(&s,proof).unwrap();
+    assert_eq!(status(), "completed");
+    let mut measure = input(&tracking,"measure");
+    measure.likes=Some(23);
+    measure.comments=Some(7);
+    measure.saves=Some(11);
+    let reviewed = act(&s,measure).unwrap();
+    assert_eq!(status(),"completed");
+    assert!(crate::task_intent::summary(&s,intent).unwrap().unwrap().contains("41"));
+    let memories = crate::memory::list(&s,crate::memory::Scope::Account,&["active"]).unwrap();
+    assert!(memories.iter().any(|m|m.account_id.as_deref()==Some("a") && m.text.contains(&reviewed.lesson) && m.meta["intentId"]==intent));
     std::fs::remove_file(file).unwrap();
 }
 
@@ -314,7 +331,9 @@ fn authorized_read_result_replans_once_and_stops_at_target() {
             params![run, now_ms()],
         )
         .unwrap();
-    crate::stats::save_snapshot(&s, "a", Some(1050), &[]).unwrap();
+    assert_eq!(board(&s).unwrap()["reviews"][0]["runId"], "");
+    assert!(crate::stats::save_observation(&s, "a", Some(1050), &[], Some("other")).is_err());
+    crate::stats::save_observation(&s, "a", Some(1050), &[], Some(&run)).unwrap();
     for _ in 0..3 {
         tick(&s, now_ms() + 300).unwrap();
     }
@@ -322,6 +341,7 @@ fn authorized_read_result_replans_once_and_stops_at_target() {
     assert_eq!(b["plans"][0]["enabled"], false);
     assert_eq!(b["reviews"].as_array().unwrap().len(), 2);
     assert_eq!(b["reviews"][0]["value"], 1050);
+    assert_eq!(b["reviews"][0]["runId"], run);
     assert!(
         b["reviews"][0]["strategy"]
             .as_str()
@@ -496,6 +516,9 @@ fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
         "依据".into(),
     )
     .unwrap();
+    let thread = crate::chat::new_thread(&s,"核实公开",&[]).unwrap();
+    let intent = crate::task_intent::create(&s,&thread,"发布",Some("a"),Some("ph"),None).unwrap();
+    w.intent_id = Some(intent.clone());
     w.save(&s.conn(), "verify", "等待确认", now_ms()).unwrap();
     let pending = act(&s, input(&w, "moderating")).unwrap();
     assert_eq!(pending.state, "verify");
@@ -509,4 +532,8 @@ fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
     let private = act(&s, input(&w, "private")).unwrap();
     assert_eq!(private.state, "failed");
     assert!(private.error.contains("仅自己可见"));
+    act(&s,input(&private,"close")).unwrap();
+    let status: String = s.conn().query_row("SELECT status FROM task_intent WHERE id=?1",[intent],|r|r.get(0)).unwrap();
+    assert_eq!(status,"failed");
+    assert!(crate::memory::list(&s,crate::memory::Scope::Account,&["active"]).unwrap().is_empty());
 }

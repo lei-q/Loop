@@ -919,6 +919,37 @@ async fn one_off_browse_keeps_duration_and_does_not_replace_schedule() {
 }
 
 #[tokio::test]
+async fn monitored_collection_links_only_the_observed_run_and_replans() -> Result<()> {
+    let e = env(("00:00", "00:00"));
+    let store = e.store.clone();
+    e.orch.set_sma_executor(Arc::new(move |run| {
+        let store = store.clone();
+        Box::pin(async move {
+            assert_eq!(run.account, "a1");
+            assert_eq!(run.phone, "B");
+            assert!(crate::stats::save_observation(&store, "a2", Some(999), &[], Some(&run.id)).is_err());
+            crate::stats::save_observation(&store, &run.account, Some(321), &[], Some(&run.id))?;
+            Ok("账号主页读数 321".into())
+        })
+    }));
+    let plan = crate::cycle::configure(&e.store,"a1",0,"达到 300 粉", "followers",24,true,true,Some(300))?;
+    crate::cycle::tick(&e.store,plan.next_at)?;
+    let before = crate::cycle::board(&e.store)?;
+    let run = before["plans"][0]["lastRun"].as_str().unwrap();
+    assert_eq!(before["reviews"][0]["runId"], "");
+    e.orch.execute_queued(now_ms()+10)?;
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store,run), "done");
+    crate::cycle::tick(&e.store,now_ms()+100)?;
+    let after = crate::cycle::board(&e.store)?;
+    assert_eq!(after["reviews"][0]["runId"],run);
+    assert_eq!(after["reviews"][0]["value"],321);
+    assert_eq!(after["plans"][0]["enabled"],false);
+    assert!(crate::stats::latest(&e.store,"a2")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn sma_routes_existing_warmup_before_skill_loading_and_retains_schedule() {
     let e = env(("00:00", "00:00"));
     let calls = Arc::new(Mutex::new(Vec::new()));

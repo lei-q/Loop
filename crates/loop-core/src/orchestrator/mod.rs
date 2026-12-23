@@ -777,13 +777,14 @@ impl<A: Agent + 'static> Orchestrator<A> {
                         }
                     }
                     // read_stats style results become a snapshot.
-                    if let Some(posts) = result.get("posts").and_then(|p| p.as_array()) {
+                    let followers = result.get("followers").and_then(|f| f.as_i64());
+                    if result["posts"].is_array() || (run.skill_id.ends_with(".read_stats") && followers.is_some()) {
+                        let posts = result["posts"].as_array().map(Vec::as_slice).unwrap_or_default();
                         let posts: Vec<crate::stats::PostStat> = posts
                             .iter()
                             .filter_map(|p| serde_json::from_value(p.clone()).ok())
                             .collect();
-                        let followers = result.get("followers").and_then(|f| f.as_i64());
-                        match crate::stats::save_snapshot(&self.store, acc, followers, &posts) {
+                        match crate::stats::save_observation(&self.store, acc, followers, &posts, Some(&run.id)) {
                             Ok(_) => match crate::publish::check_hot(&self.store, acc) {
                                 Ok(Some(r)) => self.emit(
                                     "pace",

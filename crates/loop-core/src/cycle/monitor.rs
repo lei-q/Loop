@@ -78,7 +78,7 @@ pub fn submit_signal(
         "请提供完整、简明的建议与依据"
     );
     let mut conn = s.conn();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     ensure!(spaces::has(&tx, space, "insights")?, "空间已移除");
     let source = format!("space:{space}:{key}");
     let w = match signal(
@@ -105,7 +105,7 @@ pub fn submit_signal(
 // Import captions from Chat / NewTask, and reconnect the new review after cancelling a schedule.
 pub fn sync_drafts(s: &Store) -> Result<()> {
     let mut conn = s.conn();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let items = tx
         .prepare(
             "SELECT d.id,p.id,p.account_id,p.title,p.body,p.media,p.brief,w.data FROM draft d
@@ -149,6 +149,11 @@ pub fn sync_drafts(s: &Store) -> Result<()> {
         w.content_id = Some(cid);
         w.draft_id = Some(draft);
         w.planned_at = None;
+        if let Some(intent) = w.intent_id.take() {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM task_intent WHERE id=?1)", [&intent], |r|r.get::<_,bool>(0))? {
+                crate::task_intent::set_result_conn(&tx, &intent, "cancelled", None, Some("发布排期已取消"))?;
+            }
+        }
         w.run_id.clear();
         w.error.clear();
         w.save(&tx, "review", "文案与素材已进入统一审核", now_ms())?;
@@ -444,10 +449,11 @@ pub(super) fn propose(
     Ok(())
 }
 
-pub fn tick(s: &Store, now: i64) -> Result<()> {
+pub fn tick(s: &Store, now: i64) -> Result<bool> {
+    let before = s.conn().total_changes();
     sync_drafts(s)?;
     let mut conn = s.conn();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ops = spaces::has(&tx, "ops", "insights")?;
     tx.execute(
         "DELETE FROM cycle_upload WHERE created_at<?1",
@@ -495,5 +501,5 @@ pub fn tick(s: &Store, now: i64) -> Result<()> {
         }
     }
     tx.commit()?;
-    Ok(())
+    Ok(conn.total_changes() != before)
 }

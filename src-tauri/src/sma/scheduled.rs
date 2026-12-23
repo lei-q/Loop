@@ -85,7 +85,7 @@ pub(crate) async fn browse_with_agent(
         _=watch=>{token.cancel();work.await},
         result=&mut work=>result,
     }?;
-    super::business::save_snapshot(&store, &output)?;
+    super::business::save_snapshot(&store, &output, &run.id)?;
     Ok(output.summary)
 }
 

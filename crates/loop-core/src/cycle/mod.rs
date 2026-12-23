@@ -171,6 +171,37 @@ impl Work {
         ensure!(bound, "账号绑定已变化，不能沿用之前的授权");
         Ok(())
     }
+    fn sync_intent(&mut self, c: &Connection, state: &str, note: &str) -> Result<()> {
+        let Some(id) = self.intent_id.as_deref() else { return Ok(()) };
+        // Deleting a chat removes its intent. The publication still needs follow-up.
+        if !c.query_row("SELECT EXISTS(SELECT 1 FROM task_intent WHERE id=?1)", [id], |r| r.get::<_, bool>(0))? {
+            self.intent_id = None;
+            return Ok(());
+        }
+        let verified = !self.verification.trim().is_empty();
+        let state = match state {
+            "reviewed" | "tracking" | "followup" | "closed" if verified => "completed",
+            "failed" | "declined" | "closed" => "failed",
+            "verify" | "waiting" | "review" | "approved" | "followup" => "waiting",
+            _ => "running",
+        };
+        if state == "completed" {
+            let summary = if self.lesson.is_empty() {
+                format!("《{}》已核实公开", self.title)
+            } else {
+                format!("《{}》复盘：{}", self.title, self.lesson)
+            };
+            crate::task_intent::set_result_conn(c, id, state, Some(&self.verification), None)?;
+            crate::task_intent::summarize_conn(c, id, &summary, &self.verification)?;
+        } else if state == "failed" {
+            let reason = if self.error.is_empty() { note } else { &self.error };
+            crate::task_intent::set_result_conn(c, id, state, None, Some(reason))?;
+        } else {
+            crate::task_intent::set_result_conn(c, id, state, None, None)?;
+        }
+        Ok(())
+    }
+
     fn save(&mut self, c: &Connection, state: &str, note: &str, at: i64) -> Result<()> {
         let previous = self.revision;
         self.state = state.into();
@@ -183,15 +214,12 @@ impl Work {
                 note: note.into(),
             });
         }
+        self.sync_intent(c, state, note)?;
         let n=c.execute("INSERT INTO cycle_work(id,account_id,source,state,revision,content_id,task_id,data,updated_at)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
         ON CONFLICT(id) DO UPDATE SET state=excluded.state,revision=excluded.revision,content_id=excluded.content_id,task_id=excluded.task_id,data=excluded.data,updated_at=excluded.updated_at WHERE revision=?10",
         params![self.id,self.account_id,self.source,self.state,self.revision,self.content_id,self.task_id,serde_json::to_string(self)?,at,previous])?;
         ensure!(n == 1, "其他设备刚更新了这项工作");
-        if let Some(intent_id) = self.intent_id.as_deref() {
-            let status = match state { "closed" => "completed", "declined" | "failed" => "failed", _ => "running" };
-            crate::task_intent::set_result_conn(c, intent_id, status, Some(&self.evidence), (!matches!(status, "completed")).then_some(&self.error))?;
-        }
         // Caption reviews already have a draft. Never count that same decision twice.
         if matches!(
             state,
@@ -736,6 +764,10 @@ pub fn after_schedule(
         &["preparing"],
         |c, current| match result {
             Ok(r) => {
+                if current.intent_id.is_none() && !current.thread_id.is_empty() {
+                    current.intent_id = Some(crate::task_intent::create_conn(c, &current.thread_id, &current.title,
+                        Some(&current.account_id), Some(&current.phone_id), Some(&current.platform))?);
+                }
                 current.run_id = r.run_id.clone();
                 current.planned_at = Some(r.planned_at);
                 current.draft_id = None;

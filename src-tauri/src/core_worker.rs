@@ -49,6 +49,7 @@ async fn serve(db: &Path, program: PathBuf, args: Vec<String>) -> Result<()> {
     if let Some(user) = std::env::var_os("LOOP_USER_SKILLS_DIR") {
         loop_core::teach::set_user_dir(user.into());
     }
+    let mut reviews = tokio::time::interval(Duration::from_secs(60));
     let mut schedule = tokio::time::interval(Duration::from_secs(2));
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -61,6 +62,13 @@ async fn serve(db: &Path, program: PathBuf, args: Vec<String>) -> Result<()> {
             result = running.join_next(), if !running.is_empty() => {
                 result.unwrap()??;
                 println!("changed");
+            }
+            _ = reviews.tick() => {
+                match loop_core::cycle::tick(&store, loop_core::runlog::now_ms()) {
+                    Ok(true) => println!("changed"),
+                    Ok(false) => (),
+                    Err(error) => eprintln!("运营复盘失败：{error:#}"),
+                }
             }
             _ = schedule.tick() => {
                 let events = loop_core::orchestrator::schedule_due(&store,&skills,loop_core::runlog::now_ms())?;

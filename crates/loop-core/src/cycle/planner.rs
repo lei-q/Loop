@@ -253,8 +253,8 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
     let last = previous
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()?;
-    let fresh = read_at.is_some_and(|t| {
-        now - t <= p.hours * H
+    let fresh = value.is_some() && read_at.is_some_and(|t| {
+        t <= now && now - t <= p.hours * H
             && last
                 .as_ref()
                 .and_then(|l| l["readAt"].as_i64())
@@ -348,8 +348,12 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
     if due {
         p.next_at = now + p.hours * H;
     }
+    let source_run: Option<String> = c.query_row(
+        "SELECT r.id FROM snapshot s JOIN run r ON s.run_id=r.id AND r.account_id=s.account_id
+         WHERE s.account_id=?1 AND s.at=?2 AND r.phone_id=?3",
+        params![id,read_at,p.phone_id], |r|r.get(0)).optional()?;
     let report = json!({"id":review,"accountId":id,"goal":goal,"at":now,"nextAt":p.next_at,"readAt":read_at,"label":label,
-   "target":p.target,"fresh":fresh,"value":value,"delta":delta,"baseline":p.baseline,"strategy":p.strategy,"action":action,"runId":p.last_run});
+   "target":p.target,"fresh":fresh,"value":value,"delta":delta,"baseline":p.baseline,"strategy":p.strategy,"action":action,"runId":source_run.unwrap_or_default()});
     c.execute(
         "INSERT INTO cycle_review(id,account_id,created_at,data) VALUES(?1,?2,?3,?4)",
         params![review, id, now, report.to_string()],

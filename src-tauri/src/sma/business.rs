@@ -368,13 +368,14 @@ pub fn snapshot(job: &Request, data: &Value) -> Result<loop_core::stats::Snapsho
     })
 }
 
-pub fn save_snapshot(store: &loop_core::Store, output: &super::runner::Execution) -> Result<()> {
+pub fn save_snapshot(store: &loop_core::Store, output: &super::runner::Execution, run_id: &str) -> Result<()> {
     if let Some(snapshot) = &output.snapshot {
-        loop_core::stats::save_snapshot(
+        loop_core::stats::save_observation(
             store,
             &snapshot.account_id,
             snapshot.followers,
             &snapshot.posts,
+            Some(run_id),
         )?;
         loop_core::publish::check_hot(store, &snapshot.account_id)?;
     }

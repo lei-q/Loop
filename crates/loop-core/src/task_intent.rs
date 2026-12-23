@@ -88,6 +88,12 @@ pub fn event_conn(
 pub fn summarize(store: &Store, id: &str, summary: &str, evidence: &str) -> Result<()> {
     let mut conn = store.conn();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    summarize_conn(&tx, id, summary, evidence)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn summarize_conn(tx: &rusqlite::Connection, id: &str, summary: &str, evidence: &str) -> Result<()> {
     let (status, account): (String, Option<String>) = tx.query_row(
         "SELECT status,account_id FROM task_intent WHERE id=?1",
         [id],
@@ -111,7 +117,7 @@ pub fn summarize(store: &Store, id: &str, summary: &str, evidence: &str) -> Resu
         params![id, summary, now_ms()],
     )?;
     event_conn(
-        &tx,
+        tx,
         id,
         "summarized",
         json!({"summary":summary,"evidence":evidence}),
@@ -131,9 +137,8 @@ pub fn summarize(store: &Store, id: &str, summary: &str, evidence: &str) -> Resu
             meta: json!({"intentId":id,"evidence":evidence}),
             valid_until: None,
         };
-        crate::memory::add_new_conn(&tx, &memory, "loop", "已验证任务的摘要")?;
+        crate::memory::add_new_conn(tx, &memory, "loop", "已验证任务的摘要")?;
     }
-    tx.commit()?;
     Ok(())
 }
 

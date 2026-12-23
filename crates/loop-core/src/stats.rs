@@ -85,30 +85,49 @@ pub fn save_snapshot(
     followers: Option<i64>,
     posts: &[PostStat],
 ) -> Result<i64> {
+    save_observation(store, account_id, followers, posts, None)
+}
+
+pub fn save_observation(store: &Store, account_id: &str, followers: Option<i64>, posts: &[PostStat], run_id: Option<&str>) -> Result<i64> {
     if followers.is_none() && posts.is_empty() {
         bail!("empty read, snapshot not saved");
     }
-    let at = now_ms();
-    let merged = match latest(store, account_id)? {
+    let mut db = store.conn();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(run) = run_id {
+        let bound: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM run r JOIN account a ON a.id=r.account_id
+            WHERE r.id=?1 AND a.id=?2 AND a.phone_id=r.phone_id AND a.removed_at IS NULL AND r.status IN ('running','done'))",
+            params![run, account_id], |r| r.get(0))?;
+        anyhow::ensure!(bound, "采集任务与账号或手机不匹配");
+    }
+    let mut at = now_ms();
+    while tx.query_row("SELECT EXISTS(SELECT 1 FROM snapshot WHERE account_id=?1 AND at=?2)", params![account_id,at], |r| r.get::<_,bool>(0))? {
+        at += 1;
+    }
+    let merged = match latest_conn(&tx, account_id)? {
         Some(prev) => merge_posts(&prev.posts, prev.at, posts, at),
         None => merge_posts(&[], at, posts, at),
     };
-    store.conn().execute(
-        "INSERT OR REPLACE INTO snapshot(account_id, at, followers, posts) VALUES (?1, ?2, ?3, ?4)",
-        params![account_id, at, followers, serde_json::to_string(&merged)?],
+    tx.execute(
+        "INSERT INTO snapshot(account_id, at, followers, posts, run_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![account_id, at, followers, serde_json::to_string(&merged)?, run_id],
     )?;
     if let Some(f) = followers {
-        store.conn().execute(
+        tx.execute(
             "UPDATE account SET kpis = json_set(kpis, '$.followers', ?2, '$.followers_at', ?3) WHERE id = ?1",
             params![account_id, f, at],
         )?;
     }
+    tx.commit()?;
     Ok(at)
 }
 
 pub fn latest(store: &Store, account_id: &str) -> Result<Option<Snapshot>> {
-    Ok(store
-        .conn()
+    latest_conn(&store.conn(), account_id)
+}
+
+fn latest_conn(c: &rusqlite::Connection, account_id: &str) -> Result<Option<Snapshot>> {
+    Ok(c
         .query_row(
             "SELECT at, followers, posts FROM snapshot WHERE account_id=?1 ORDER BY at DESC LIMIT 1",
             params![account_id],

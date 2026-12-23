@@ -99,6 +99,10 @@ impl<'a> TaskSession<'a> {
         }
     }
 
+    pub fn run_id(&self) -> &str {
+        &self.log.run_id
+    }
+
     /// SMA 不模拟 AI 点击事件；只记录宿主确认过的阶段，不将脚本输出或评论正文写进日志。
     pub fn sma_step(&mut self, label: &str) -> Result<()> {
         anyhow::ensure!(self.task.mode == "sma", "不是 SMA 任务");

@@ -81,6 +81,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
     discuss:(accountId,title,evidence)=>ctx.openChat({key:id+"."+accountId+"."+title,title,accountId,evidence}),
   };
   if(capabilities.includes("monitor"))props.monitor={
+    trace: ctx.trace,
     reviews:ctx.today?.cycle?.reviews??[],
     plans:ctx.today?.cycle?.plans??[],
     async configure(settings){

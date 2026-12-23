@@ -167,7 +167,8 @@ export interface SpaceProps {
     discuss(accountId:string,title:string,evidence:string):void;
   };
   monitor?: {
-    reviews: readonly {accountId:string;at:number;strategy:string;action:string;readAt?:number|null;fresh?:boolean;value?:number|null;delta?:number|null}[];
+    trace?(runId:string):void;
+    reviews: readonly {runId?:string;accountId:string;at:number;strategy:string;action:string;readAt?:number|null;fresh?:boolean;value?:number|null;delta?:number|null}[];
     plans: readonly MonitorPlan[];
     configure(settings: MonitorSettings): Promise<MonitorPlan>;
   };
