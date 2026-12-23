@@ -1,16 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type TextareaHTMLAttributes } from "react";
-import type { Post, PostCheck, PostReceipt, SpaceAccount, SpaceProps } from "../sdk";
-import { adaptDraft } from "./adapt";
+import type { Post, PostCheck, SpaceAccount, SpaceProps } from "../sdk";
+import { historyKey, readSaved, saveChanges, type Delivery, type GroupState, type Groups } from "./storage";
+import { adaptDraft, type Draft } from "./adapt";
 import { canAuthorizeBatch, canAuthorizeReport } from "./guards";
 import "./style.css";
 
 type Publisher = NonNullable<SpaceProps["publish"]>;
-type Draft = { title: string; body: string; tags: string; files: string[]; cover?: string };
 type CheckEntry = { post: Post; report: PostCheck };
-type Delivery = PostReceipt & { label: string; submittedAt: number; fingerprint: string };
-type GroupState = { origin?:string; adapted?:boolean; source: Draft; drafts: Record<string, Draft>; customized: Record<string, boolean>; selected: string[]; time: string; timed: boolean; jobs: Delivery[] };
-
-const historyKey = "loop.broadcast.v3.groups";
 const labels: Record<string, string> = { running: "已提交 · 执行中", asking: "等待回复", need_you: "需要接管", paused: "已暂停", done: "任务完成 · 待验证", failed: "任务失败", stopped: "已停止" };
 const emptyDraft = (): Draft => ({ title: "", body: "", tags: "", files: [], cover: "" });
 const accountLabel = (a: SpaceAccount) => `${a.platformName} · ${a.handle}（${a.phone}）`;
@@ -69,9 +65,6 @@ function createGroupState(accounts: SpaceAccount[], old?: Partial<GroupState>): 
   const drafts = { ...(old?.drafts || {}) };
   for (const account of accounts) if (!drafts[account.id]) drafts[account.id] = old?.adapted?adaptDraft(source,account.platform):{ ...source, files: [...source.files] };
   return { origin:old?.origin, adapted:old?.adapted, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
-}
-function readSaved(): Record<string, GroupState> {
-  try { return JSON.parse(localStorage.getItem(historyKey) || "{}"); } catch { return {}; }
 }
 function RegionTag({ region }: { region: "cn" | "gl" }) { return <span className={`bc-region ${region}`}>{region === "gl" ? "海外" : "国内"}</span>; }
 function PlatformMark({account:a}:{account:SpaceAccount}) {
@@ -284,7 +277,11 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const selectedSource=approved.find(x=>x.id===sourceId);
   const [workspace,switchTo]=useState("");
   const key=workspace||activeGroupId;
-  const [groupStates, setGroupStates] = useState<Record<string, GroupState>>(() => readSaved());
+  const [groupStates, setGroupStates] = useState<Groups>(() => {
+    try { return readSaved(); } catch { return {}; }
+  });
+  const savedGroups = useRef(groupStates);
+  const pendingSave = useRef(Promise.resolve());
   const [editing, setEditing] = useState<SpaceAccount | null>(null);
   const [stage, setStage] = useState<"compose"|"log"|"drafts">(tab==="log"?"log":tab==="drafts"?"drafts":"compose");
   const [expandedAccount, setExpandedAccount] = useState<SpaceAccount | null>(null);
@@ -302,6 +299,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [storageError, setStorageError] = useState(false);
+  const unsaved = useRef(false);
   const requestSeq = useRef(0);
   const confirm = useRef<HTMLDialogElement>(null);
   const editorDialog = useRef<HTMLDialogElement>(null);
@@ -318,7 +317,50 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const accountLink = (account: SpaceAccount) => <button type="button" className="account-link bc-account-link" onClick={(e) => { e.stopPropagation(); navigation?.account(account.id); }}>{account.handle}</button>;
   const openExpanded = (account: SpaceAccount) => setExpandedAccount(account);
   const updateState = (patch: Partial<GroupState>) => setGroupStates((prev) => ({ ...prev, [key]: { ...createGroupState(activeAccounts, prev[key]), ...patch } }));
-  useEffect(() => { try { localStorage.setItem(historyKey, JSON.stringify(groupStates)); } catch { /* storage is optional */ } }, [groupStates]);
+  useEffect(() => {
+    let active = true;
+    pendingSave.current = pendingSave.current.then(async () => {
+      const conflict = await saveChanges(savedGroups.current, groupStates);
+      savedGroups.current = groupStates;
+      unsaved.current = false;
+      if (!active) return;
+      setStorageError(false);
+      if (conflict) toast("另一窗口的版本已单独保存在草稿箱");
+    }).catch(() => {
+      unsaved.current = true;
+      if (active) setStorageError(true);
+    });
+    return () => { active = false; };
+  }, [groupStates]);
+  useEffect(() => {
+    if (storageError) return;
+    const refresh = () => {
+      try {
+        const latest = { ...readSaved() };
+        // Keep the editor and any open confirmation bound to the same draft.
+        const current = savedGroups.current;
+        if (stage === "compose" && current[key]) latest[key] = current[key];
+        savedGroups.current = latest;
+        setGroupStates(latest);
+      } catch { setStorageError(true); }
+    };
+    let active = true;
+    const reload = () => {
+      const pending = pendingSave.current;
+      void pending.then(() => { if (active && !unsaved.current && pending === pendingSave.current) refresh(); });
+    };
+    const changed = (event: StorageEvent) => { if (event.key === historyKey) reload(); };
+    if (stage !== "compose") reload();
+    window.addEventListener("storage", changed);
+    window.addEventListener("loop-drafts", reload);
+    return () => { active = false; window.removeEventListener("storage", changed); window.removeEventListener("loop-drafts",reload); };
+  }, [key, stage, storageError]);
+  useEffect(() => {
+    requestSeq.current++;
+    setChecks({});
+    setReviewAck({});
+    setChecking(false);
+  }, [key]);
   // The publish range is explicit, so multiple accounts on the same platform are valid targets.
   // Only the account's own availability can disable it.
   const blockedReason = (account: SpaceAccount) => account.blocked || "";
@@ -357,8 +399,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     if(incoming){
       if(!activeAccounts.some(a=>a.id===incoming.accountId)){setError("原稿所属账号不可用，请重新核对");return}
       const slot=activeGroupId+"@chat:"+incoming.id;
-      const source={title:incoming.title,body:incoming.body,files:incoming.files,tags:""};
-      setGroupStates(prev=>({...prev,[slot]:createGroupState(activeAccounts,{source,adapted:false,selected:available.filter(a=>groupKey(a)===activeGroupId).map(a=>a.id)})}));
+      const source={title:incoming.title,body:incoming.body,files:incoming.files,tags:incoming.tags ?? ""};
+      setGroupStates(prev=>({...prev,[slot]:createGroupState(activeAccounts,{source,origin:incoming.origin,adapted:false,selected:available.filter(a=>groupKey(a)===activeGroupId).map(a=>a.id)})}));
       switchTo(slot); setPreviewRegion("all"); setStage("compose");
     }else if(selectedSource)void importApproved();
     else setError("审核稿已变更，请重新选择");
@@ -431,7 +473,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         try { const receipts = await publish.submit(entry.post, entry.report.fingerprint,state.origin); created.push(...receipts.map((receipt) => ({ ...receipt, label: accountLabel(account), submittedAt: Date.now(), fingerprint: entry.report.fingerprint }))); }
         catch (e) { failures.push(`${accountLabel(account)}：${String(e)}`); }
       }
-      if (created.length) { const jobs = [...created, ...state.jobs].slice(0, 50); updateState({ jobs }); localStorage.setItem(historyKey, JSON.stringify({ ...groupStates, [key]: { ...state, jobs } })); }
+      if (created.length) updateState({ jobs: [...created, ...state.jobs].slice(0, 50) });
       if (failures.length) setError(`部分账号未提交：${failures.join("；")}`); else toast("已为各账号创建独立手机任务；公开状态仍需回收证据验证");
       if (!failures.length) { updateState({ selected: [] }); confirm.current?.close(); setStage("log"); }
     } catch(e) { setError(String(e)); }
@@ -462,6 +504,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   return <div className="bc-space" data-chat-context data-chat-context-key={"broadcast:"+key}
     data-chat-context-title={state.source.title || "分发原稿"}
     data-chat-context-evidence={[state.source.title, state.source.body, state.source.tags, state.source.files.map(file=>file.split(/[\\/]/).pop()).join("、")].filter(Boolean).join("\n")}>
+    {storageError && <p role="alert" className="bc-error">草稿读写失败，修改尚未保存。
+      <button className="btn sm" onClick={() => setGroupStates(current => ({ ...current }))}>重试保存</button>
+    </p>}
     <header className="bc-header">
       <div className="bc-lead">
         {compose && <div className="bc-lead-thumb">{cover ?
@@ -579,10 +624,10 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     </>}
     {stage==="drafts" && <>
       <section className="bc-log">
-        {Object.entries(groupStates).filter(([,draft])=>draft.source?.title?.trim() || draft.source?.body?.trim() || draft.source?.files?.length).map(([draftKey,draft])=><button className="bc-draft-row" key={draftKey} onClick={()=>{switchTo(draftKey===activeGroupId?"":draftKey);setSourceOpen(true);setPreviewRegion("all");setStage("compose");}}>
-          <span><b>{draft.source.title || "未命名原稿"}</b><small>{draft.source.body?.slice(0,70) || "只有素材"}</small></span><span className="sp"/><span>{draft.source.files?.length || 0} 份素材　继续编辑</span>
+        {Object.entries(groupStates).filter(([,draft])=>draft.source?.title?.trim() || draft.source?.body?.trim() || draft.source?.tags?.trim() || draft.source?.files?.length).map(([draftKey,draft])=><button className="bc-draft-row" key={draftKey} onClick={()=>{switchTo(draftKey===activeGroupId?"":draftKey);setSourceOpen(true);setPreviewRegion("all");setStage("compose");}}>
+          <span><b>{draft.source.title || "未命名原稿"}</b><small>{draft.source.body?.slice(0,70) || draft.source.tags || (draft.source.files?.length ? "只有素材" : "尚未填写正文")}</small></span><span className="sp"/><span>{draft.source.files?.length || 0} 份素材　继续编辑</span>
         </button>)}
-        {!Object.values(groupStates).some(draft=>draft.source?.title?.trim() || draft.source?.body?.trim() || draft.source?.files?.length) && <div className="bc-empty">暂无草稿</div>}
+        {!Object.values(groupStates).some(draft=>draft.source?.title?.trim() || draft.source?.body?.trim() || draft.source?.tags?.trim() || draft.source?.files?.length) && <div className="bc-empty">暂无草稿</div>}
       </section>
     </>}
     {stage==="log" && <>

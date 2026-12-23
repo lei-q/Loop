@@ -7,6 +7,7 @@ pub mod assistant;
 pub mod billing;
 pub mod boundaries;
 pub mod business;
+pub mod broadcast_drafts;
 pub mod catalog;
 pub mod charter;
 pub mod chat;

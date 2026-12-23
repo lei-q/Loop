@@ -266,6 +266,8 @@ pub fn run() {
             commands::act,
             commands::device_info,
             commands::run_skill,
+            cycle_cmds::loop_broadcast_drafts,
+            cycle_cmds::loop_save_broadcast_drafts,
             publish_check::loop_check_post,
             phone_task_cmds::loop_publish_post,
             phone_task_cmds::loop_schedule_posts,

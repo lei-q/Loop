@@ -172,7 +172,7 @@ export interface SpaceProps {
     configure(settings: MonitorSettings): Promise<MonitorPlan>;
   };
   adapt?: {
-    chatDraft?: {id:string;accountId:string;title:string;body:string;files:string[]};
+    chatDraft?: {origin?:string;tags?:string;id:string;accountId:string;title:string;body:string;files:string[]};
     approved: readonly {id:string;accountId:string;title:string;revision:number}[];
     load(id:string):Promise<{title:string;body:string;tags:string;files:string[];revision:number}>;
   };

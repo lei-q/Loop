@@ -16,6 +16,13 @@ static PLATFORMS: LazyLock<Vec<Platform>> = LazyLock::new(|| {
         .expect("平台清单格式错误")
 });
 
+pub(crate) fn platform_by_name(name: &str) -> Result<Platform> {
+    match PLATFORMS.iter().find(|p| p.name == name) {
+        Some(p) => Ok(p.clone()),
+        None => platform(name),
+    }
+}
+
 pub fn platform(id: &str) -> Result<Platform> {
     if let Some(p) = PLATFORMS.iter().find(|p| p.id == id) {
         return Ok(p.clone());

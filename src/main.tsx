@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import LoopApp from "./loop/LoopApp";
 
 // The old multi-device wall stays as a developer page (设置 → 开发者). Loaded only when used:
@@ -31,6 +31,18 @@ async function start() {
   // Dev only: `/?mock` renders the UI with sample data in a plain browser.
   const mock = !isTauri() && import.meta.env.DEV && location.search.includes("mock");
   if (mock) (await import("./loop/mock")).installMock();
+  if (isTauri() && !dev) {
+    const { connectDrafts, refreshDrafts } = await import("../spaces/broadcast/storage");
+    try {
+      await connectDrafts({
+        read: revision => invoke("loop_broadcast_drafts", { revision }),
+        write: (revision, body) => invoke("loop_save_broadcast_drafts", { revision, body }),
+      });
+      const refresh = () => { void refreshDrafts().catch(error => console.warn("草稿刷新失败", error)); };
+      window.addEventListener("focus", refresh);
+      import.meta.hot?.dispose(() => window.removeEventListener("focus", refresh));
+    } catch (error) { console.error("分发草稿加载失败", error); }
+  }
   const App = dev ? (await import("./DevApp")).default : LoopApp;
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>{isTauri() || mock ? <App /> : <NotInTauri />}</React.StrictMode>,

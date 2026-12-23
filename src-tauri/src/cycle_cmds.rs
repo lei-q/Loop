@@ -10,6 +10,16 @@ type R<T> = Result<T, String>;
 fn e(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
+#[tauri::command]
+pub fn loop_broadcast_drafts(state: State<'_, AppState>, revision: i64) -> R<loop_core::broadcast_drafts::Snapshot> {
+    loop_core::broadcast_drafts::read(&state.store, revision).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_save_broadcast_drafts(state: State<'_, AppState>, revision: i64, body: String) -> R<bool> {
+    loop_core::broadcast_drafts::save(&state.store, revision, &body).map_err(e)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
