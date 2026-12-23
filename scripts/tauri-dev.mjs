@@ -33,9 +33,10 @@ function stopPreviousDevInstance() {
 }
 
 const args = process.argv.slice(2);
+const help = args.includes('--help') || args.includes('-h');
 // Separate checkouts can share Cargo's target directory, even when restored
 // manifests have older timestamps than the previous build.
-if (args[0] === 'dev' || args[0] === 'build') {
+if (!help && (args[0] === 'dev' || args[0] === 'build')) {
   const root = resolve(import.meta.dirname, '../spaces');
   const hash = createHash('sha256').update(root);
   const dirs = readdirSync(root, { withFileTypes: true })
@@ -47,7 +48,7 @@ if (args[0] === 'dev' || args[0] === 'build') {
 }
 // CI supplies target-specific binaries (including universal macOS builds).
 // Local builds also need both binaries before tauri-build resolves externalBin.
-if (args[0] === 'dev' || (args[0] === 'build' && !args.includes('--ci'))) {
+if (!help && (args[0] === 'dev' || (args[0] === 'build' && !args.includes('--ci')))) {
   const host = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)?.[1]?.trim();
   const index = args.findIndex(arg => arg === '--target' || arg === '-t');
   const target = index >= 0 ? args[index + 1] : args.find(arg => arg.startsWith('--target='))?.slice(9) ?? host;
@@ -62,7 +63,7 @@ if (args[0] === 'dev' || (args[0] === 'build' && !args.includes('--ci'))) {
     }
   }
 }
-if (args[0] === 'dev') stopPreviousDevInstance();
+if (!help && args[0] === 'dev') stopPreviousDevInstance();
 
 const cli = createRequire(import.meta.url).resolve('@tauri-apps/cli/tauri.js');
 const child = spawn(process.execPath, [cli, ...args], { stdio: 'inherit' });
