@@ -719,6 +719,23 @@ const handlers: Record<string, (a: any) => any> = {
     }));
     return id;
   },
+  loop_confirm_plan: ({plan}) => {
+    const message = handlers.loop_messages({threadId:plan.threadId}).find((m: any) => m.id === plan.messageId);
+    if (!message?.action) throw Error("计划已移除");
+    if (plan.cancel) { cancelledPlans.add(plan.messageId); return []; }
+    if (message.action.cancelled) throw Error("计划已取消");
+    if (message.action.done) return [];
+    const steps = message.action.steps ?? [message.action];
+    const refs = plan.steps.flatMap((s: any, i: number) => {
+      if (plan.prior.includes(s.id)) return [];
+      const args = {...steps[i], ...s, now: plan.extra && s.schedule.startsWith("at ")};
+      const once = s.schedule === "manual";
+      const id = once ? handlers.loop_run_skill_now(args) : handlers.loop_assign(args);
+      return [{stepId:s.id,id,at:Date.now(),once}];
+    });
+    completedActions.add(plan.messageId);
+    return refs;
+  },
   loop_action_done: (a:any) => { completedActions.add(a.messageId); },
   loop_messages: (a: any) => a.threadId.startsWith("demo-post-") ? [{id:a.threadId,role:"loop",text:"演示模式，未实际发布", at:Date.now(),action:null,meta:null}] : (a.threadId === "t3" ? mockT3().map((m) => (m.id === "m34" && mockErrands[1] ? { ...m, action: { ...m.action, errandId: mockErrands[1].id } } : m)) : a.threadId === "t2" ? [
     { id: "m5", role: "user", text: "按这个整理一份下周的发布计划", action: null, meta: { skills: ["写文档"], files: ["上周数据.csv"] }, at: now - 2 * H },
@@ -1178,11 +1195,12 @@ function mockTurn(threadId: string, key: string, question: string | null, parts:
 }
 const MOCK_ANSWER = ["好的，", "我看了一下", "@树语 最近的数据：", "\n\n- 粉丝 +1,204", "\n- 互动是平时的 4.2 倍", "\n\n要我接着回评论吗？"];
 (window as any).__mockRemoteTurn = (threadId = "t1") => mockTurn(threadId, `remote${Date.now()}`, "（电脑上问的）最近数据怎么样？", MOCK_ANSWER, true);
+const cancelledPlans = new Set<string>();
 const completedActions = new Set<string>();
 const baseMessages = handlers.loop_messages;
 handlers.loop_messages = (a: any) => [
   ...(a.threadId.startsWith("preview-") ? [] : baseMessages(a)), ...(mockExtraMsgs[a.threadId] ?? [])
-].map(m=>completedActions.has(m.id) ? {...m,action:{...m.action,done:true}} : m);
+].map(m=>cancelledPlans.has(m.id) ? {...m,action:{...m.action,cancelled:true}} : completedActions.has(m.id) ? {...m,action:{...m.action,done:true}} : m);
 if (location.pathname.includes("mobile")) {
   handlers.loop_chat_inflight = (a: any) => (mockInflight && mockInflight.threadId === a.threadId ? { ...mockInflight } : null);
   handlers.loop_chat = async (a: any) => {

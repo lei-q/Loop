@@ -4,7 +4,7 @@
 //! An installed space exposes both a page and named services to the host.
 
 use crate::Store;
-use crate::orchestrator::{default_priority, ensure_job};
+use crate::orchestrator::default_priority;
 use crate::policy::Trust;
 use crate::skill::Skill;
 use anyhow::{Result, bail};
@@ -346,6 +346,14 @@ pub fn assign(
     trust: Option<Trust>,
     params_json: Value,
 ) -> Result<String> {
+    let mut db = store.conn();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let id = assign_conn(&tx,account_id,skill_id,schedule,trust,params_json)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: &str, schedule: &str, trust: Option<Trust>, params_json: Value) -> Result<String> {
     if !params_json.is_null()
         && let Some(seconds) = crate::sma::queued(skill_id, &params_json)
     {
@@ -355,7 +363,7 @@ pub fn assign(
     // 有关键词或互动的日常属于另一种能力，不覆盖它的参数。
     let mut skill_id = skill_id;
     if skill_id == crate::sma::BROWSE_JOB {
-        let jobs = crate::view::jobs(store, account_id)?;
+        let jobs = crate::view::jobs_conn(c, account_id)?;
         if !jobs.iter().any(|j| j.skill_id == skill_id)
             && jobs.iter().any(|j| {
                 j.skill_id == "xhs.warmup"
@@ -370,8 +378,7 @@ pub fn assign(
     // an existing assignment must keep the user's saved rhythm; otherwise an update or
     // another client that omits this optional field silently resets it.
     let schedule = if schedule.trim().is_empty() {
-        store
-            .conn()
+        c
             .query_row(
                 "SELECT schedule FROM job WHERE account_id=?1 AND skill_id=?2",
                 params![account_id, skill_id],
@@ -382,8 +389,8 @@ pub fn assign(
     } else {
         schedule.trim().to_owned()
     };
-    let id = ensure_job(
-        store,
+    let id = crate::orchestrator::ensure_job_conn(
+        c,
         account_id,
         skill_id,
         &schedule,
@@ -391,7 +398,7 @@ pub fn assign(
         trust.unwrap_or(def_trust),
     )?;
     if !params_json.is_null() {
-        store.conn().execute(
+        c.execute(
             "UPDATE job SET params=?2 WHERE id=?1",
             params![id, params_json.to_string()],
         )?;

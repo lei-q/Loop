@@ -752,6 +752,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         cmd!("loop_delete_thread", Allow, |h, a { thread_id: String }| {
             c::delete_thread_impl(&h, a.thread_id)
         }),
+        cmd!("loop_confirm_plan", Confirm, |h, a { plan: loop_core::execution_plan::Confirmation }| c::confirm_plan_impl(&h, a.plan)),
         cmd!("loop_action_done", Allow, |h, a { message_id: String }| {
             c::action_done_impl(&h, a.message_id)
         }),

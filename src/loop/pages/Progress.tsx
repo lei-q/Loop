@@ -81,8 +81,8 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
     catch(err){ctx.toast(String(err),true)}
     finally {setActing(false)}
   }
-  function origin(id:string,time?:number) {
-    const thread=workOrigin(id,time);
+  function origin(threadId: string | null | undefined, id:string,time?:number) {
+    const thread=threadId ?? workOrigin(id,time);
     return thread && <button className="plain" onClick={()=>{select(thread);ctx.openChat()}}>原对话</button>;
   }
   return <section id="progress" tabIndex={-1}>
@@ -124,19 +124,19 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
         {mode!=="失败" && queue.filter(r=>matches(r.accountId) && (!full ? ["running","waiting"].includes(r.status) :
           mode==="一次性任务" ? !r.jobId : mode==="定时任务" ? !!r.jobId : true)).slice(0,full?undefined:5).map(r=>
           <div className="op-line" key={r.id}><b>{skillTitle(r.skillId)}</b> <AccountLink ctx={ctx} id={r.accountId} label={r.handle || r.phoneId}/> <small>{when(r.startedAt ?? r.plannedAt)}</small>
-            <span className="sp"/>{workStatus(r)}{origin(r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
+            <span className="sp"/>{workStatus(r)}{origin(r.originThread,r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
             {(r.status==="queued" || r.status==="yielded") && <button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.holdRun(r.id,!r.held),r.held?"已恢复排队":"已暂停")}>{r.held?"继续":"暂停"}</button>}
             <button className="plain" onClick={()=>r.status==="running" ? ctx.trace(r.id) : ctx.go({page:"phones",id:r.phoneId,tab:"tasks"})}>{r.status==="running"?"查看进度":"管理"}</button>
           </div>)}
         {(mode==="定时任务" || mode==="全部") && jobs.filter(j=>matches(j.accountId) && (full || j.enabled && j.nextAt && !queue.some(r=>r.jobId===j.id)))
           .sort((a,b)=>(a.nextAt??Infinity)-(b.nextAt??Infinity)).slice(0,full?undefined:3).map(j=>
           <div key={j.id} className="op-line"><button className="plain" onClick={()=>ctx.go({page:"acct",id:j.accountId,tab:"jobs"})}>
-            {skillTitle(j.skillId)} · {j.handle}</button><small>{schedText(j.schedule)}</small><span className="sp"/>{j.enabled ? "下次 "+when(j.nextAt) : "已暂停"} {origin(j.id)}</div>)}
+            {skillTitle(j.skillId)} · {j.handle}</button><small>{schedText(j.schedule)}</small><span className="sp"/>{j.enabled ? "下次 "+when(j.nextAt) : "已暂停"} {origin(j.originThread,j.id)}</div>)}
         {(done.length>0 || !full) && <details key={mode} open={full}>
           <summary>{full ? "历史记录" : "最近 24 小时"} · {done.filter(x=>x.status==="done").length} 项执行完成，{done.filter(x=>x.status==="failed").length} 项失败</summary>
           {done.slice(0,limit).map(r=><div key={r.id} className="op-line">
             <button className="plain" onClick={()=>ctx.trace(r.id)}>{skillTitle(r.skillId)} · {r.handle || r.phoneId}</button>
-            <small>{when(r.endedAt ?? r.startedAt)}</small><span className="sp"/>{origin(r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
+            <small>{when(r.endedAt ?? r.startedAt)}</small><span className="sp"/>{origin(r.originThread,r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
             <span className={r.status==="failed"?"down":"dim"}>{data.cycle?.work.some(w=>w.runId===r.id&&w.verification)?"已核实公开":workStatus(r)}{r.error && <> · {userFacingError(r.error)} <details><summary>查看原因</summary><code>{r.error}</code></details></>}</span>
             {r.status==="failed" && r.jobId && jobs.some(j=>j.id===r.jobId && j.enabled) &&
               !r.skillId.endsWith(".publish") && !queue.some(x=>x.jobId===r.jobId) &&

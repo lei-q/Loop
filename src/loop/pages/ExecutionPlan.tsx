@@ -29,7 +29,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
   const [extra,setExtra]=useState(()=>localStorage.getItem("loop.execution."+message.id+".extra")==="true");
   const key="loop.execution."+message.id;
   const [cancelled,cancel]=useState(()=>localStorage.getItem(key)==="cancelled");
-  const [submitted,mark]=useState<string[]>(()=>JSON.parse(localStorage.getItem(key+".steps") || "[]"));
+  const [submitted]=useState<string[]>(()=>JSON.parse(localStorage.getItem(key+".steps") || "[]"));
   const [done,finish]=useState(!!action.done);
   useEffect(()=>{
     if(done || cancelled) return;
@@ -43,7 +43,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
       node.scrollIntoView({block:node.offsetHeight+32>list.clientHeight?"start":"nearest"});
     }
   },[catalog]);
-  if(cancelled) return <p className="dim">{submitted.length ? "已取消剩余步骤，已执行的安排保持不变" : "已取消计划"}</p>;
+  if(cancelled || action.cancelled) return <p className="dim">{submitted.length ? "已取消剩余步骤，已执行的安排保持不变" : "已取消计划"}</p>;
   if(done || action.done) return <button className="plain up" onClick={()=>ctx.go({page:"today",focus:"progress"})}>计划已提交 · 查看任务与记录 </button>;
   const steps=(action.kind==="plan" ? action.steps ?? [] : [action]).map(step=>{
     const a=ctx.today?.accounts.find(x=>x.id===step.accountId);
@@ -72,25 +72,29 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
   const conditional=/涉及|价格|如果|除非|普通问题|仅限|只回|先问我|遇到/.test(instruction);
   const fixed=steps.some(s=>s.schedule.startsWith("at "));
   const ready=catalog && !calendarRule && steps.length>0 && !steps.some(x=>x.invalid) && new Set(steps.map(x=>x.id)).size===steps.length;
-  const submit=async()=>{
-    if(!ready || busy) return;
-    setBusy(true);setError("");
-    const sent=[...submitted];
+  const decide = async (discard: boolean) => {
+    if (busy || (!discard && !ready)) return;
+    setBusy(true);
+    setError("");
     try {
-      localStorage.setItem(key+".extra",String(extra));
-      for(const {a,skill,schedule,trust,id,params,job,browse,seconds} of steps){
-        if(sent.includes(id)) continue;
-        const started=Date.now();
-        const ref=schedule==="manual"
-          ? await loop.runSkillNow(skill!.id,a!.phoneId,a!.id,browse?{run_seconds:String(seconds)}:params??{})
-          : browse ? await loop.assign(a!.id,"sma."+browse.id,schedule,null,{run_seconds:seconds},extra && schedule.startsWith("at "))
-          : await loop.assign(a!.id,skill!.id,schedule,trust,params?{...job?.params,...params}:null,extra && schedule.startsWith("at "));
-        sent.push(id); mark([...sent]); localStorage.setItem(key+".steps",JSON.stringify(sent));
-        if(ref) recordOrigin(ref,thread,started);
+      const refs = await loop.confirmPlan({
+        threadId: thread, messageId: message.id, cancel: discard, extra, prior: submitted,
+        steps: discard ? [] : steps.map(({id, a, skill, schedule, trust, job}) => ({
+          id, phoneId: a!.phoneId, handle: a!.handle, schedule, trust,
+          version: skill!.version, jobParams: job?.params ?? null,
+        })),
+      });
+      if (discard) cancel(true);
+      else {
+        finish(true);
+        for (const ref of refs) {
+          try { recordOrigin(ref.id, thread, ref.at); }
+          catch (error) { console.warn("任务来源缓存不可用", error); }
+        }
       }
-      await loop.actionDone(message.id);
-      finish(true);void reload(thread);
-    } catch(e){setError(String(e))} finally {setBusy(false);ctx.refresh()}
+      void reload(thread);
+    } catch (error) { setError(String(error)); }
+    finally { setBusy(false); ctx.refresh(); }
   };
   return <section ref={planRef} className="execution card op-block">
     <div className="plan-kicker">待核对 · {submitted.length ? "已提交 "+submitted.length+" 项" : "尚未执行"}</div>
@@ -119,9 +123,9 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
     {instruction && <details><summary>对照原要求</summary>{instruction}</details>}
     {error && <p className="down">{error}</p>}
     <div className="op-actions">
-      <button className="btn sm pri" disabled={!ready || busy} onClick={submit}>{busy?"提交中…":submitted.length?"继续未提交项":"确认执行"}</button>
+      <button className="btn sm pri" disabled={!ready || busy} onClick={()=>void decide(false)}>{busy?"提交中…":submitted.length?"继续未提交项":"确认执行"}</button>
       <button className="btn sm" disabled={busy || !!submitted.length} onClick={()=>{adjustPlan(request); document.querySelector<HTMLTextAreaElement>(".cc textarea")?.focus()}}>调整计划</button>
-      <button className="btn sm gh" disabled={busy} onClick={()=>{localStorage.setItem(key,"cancelled");cancel(true);void reload(thread)}}>取消</button>
+      <button className="btn sm gh" disabled={busy} onClick={()=>void decide(true)}>取消</button>
     </div>
   </section>;
 }

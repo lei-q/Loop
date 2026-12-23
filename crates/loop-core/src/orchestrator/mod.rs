@@ -1229,8 +1229,12 @@ pub fn queue_once(
     params: &Value,
     thread_id: Option<&str>,
 ) -> Result<String> {
+    queue_once_conn(&store.conn(),skill,phone_id,account_id,params,thread_id)
+}
+
+pub(crate) fn queue_once_conn(c: &rusqlite::Connection, skill: &Skill, phone_id: &str, account_id: Option<&str>, params: &Value, thread_id: Option<&str>) -> Result<String> {
     if let Some(account) = account_id {
-        crate::social::check_skill(store, account, &skill.id)?;
+        crate::social::check_skill_conn(c, account, &skill.id)?;
     }
     // 单次纯浏览保留用户确认的时长，不为它覆盖已有的重复日程。
     let bound = if skill.id == "xhs.warmup" && params.get("run_seconds").is_some() {
@@ -1241,7 +1245,7 @@ pub fn queue_once(
         skill.bind(params)?
     };
     let id = new_id("run");
-    store.conn().execute(
+    c.execute(
         "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, manual, params, thread_id)
          VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, 1, ?8, ?9)",
         params![id, account_id, phone_id, skill.id, skill.version, default_priority(&skill.id), now_ms(), serde_json::to_string(&bound)?, thread_id],
@@ -1257,9 +1261,12 @@ pub fn ensure_job(
     priority: i64,
     trust: Trust,
 ) -> Result<String> {
-    crate::social::check_skill(store, account_id, skill_id)?;
+    ensure_job_conn(&store.conn(),account_id,skill_id,schedule,priority,trust)
+}
+
+pub(crate) fn ensure_job_conn(c: &rusqlite::Connection, account_id: &str, skill_id: &str, schedule: &str, priority: i64, trust: Trust) -> Result<String> {
+    crate::social::check_skill_conn(c, account_id, skill_id)?;
     Schedule::parse(schedule)?;
-    let c = store.conn();
     if let Some(id) = c
         .query_row(
             "SELECT id FROM job WHERE account_id=?1 AND skill_id=?2",

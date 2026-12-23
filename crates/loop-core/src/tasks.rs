@@ -17,6 +17,7 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobTask {
+    pub origin_thread: Option<String>,
     pub id: String,
     pub account_id: String,
     pub handle: String,
@@ -36,6 +37,7 @@ pub struct JobTask {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunTask {
+    pub origin_thread: Option<String>,
     pub id: String,
     pub job_id: Option<String>,
     pub account_id: Option<String>,
@@ -152,7 +154,7 @@ pub fn assigned(
         "SELECT j.id, j.account_id, a.handle, a.phone_id, j.skill_id, j.schedule, j.trust, j.enabled, j.next_at, j.params,
            (SELECT count(*) FROM run r WHERE r.job_id = j.id AND r.status IN ('done','failed') AND r.ended_at >= ?3),
            (SELECT count(*) FROM run r WHERE r.job_id = j.id AND r.status = 'done' AND r.ended_at >= ?3),
-           (SELECT max(ended_at) FROM run r WHERE r.job_id = j.id), j.reply_rules
+           (SELECT max(ended_at) FROM run r WHERE r.job_id = j.id), j.reply_rules,j.origin_thread
          FROM job j JOIN account a ON a.id = j.account_id
          WHERE a.removed_at IS NULL AND (?1 IS NULL OR j.account_id = ?1) AND (?2 IS NULL OR a.phone_id = ?2)
          ORDER BY a.created_at, j.priority",
@@ -160,6 +162,7 @@ pub fn assigned(
     let jobs = st
         .query_map(params![account_id, phone_id, since], |r| {
             Ok(JobTask {
+                origin_thread: r.get(14)?,
                 id: r.get(0)?,
                 account_id: r.get(1)?,
                 handle: r.get(2)?,
@@ -180,7 +183,7 @@ pub fn assigned(
 
     let mut st = c.prepare(
         "SELECT r.id, r.job_id, r.account_id, a.handle, r.phone_id, r.skill_id, r.status, r.held, r.manual, r.planned_at, r.started_at,
-           a.status, a.status_note
+           a.status, a.status_note,coalesce((SELECT id FROM thread WHERE id=r.thread_id),r.origin_thread)
          FROM run r LEFT JOIN account a ON a.id = r.account_id
          WHERE r.status IN ('queued','yielded','waiting','running') AND (a.removed_at IS NULL OR r.account_id IS NULL)
            AND (?1 IS NULL OR r.account_id = ?1) AND (?2 IS NULL OR r.phone_id = ?2)
@@ -209,6 +212,7 @@ pub fn assigned(
                 None
             };
             Ok(RunTask {
+                origin_thread: r.get(13)?,
                 id: r.get(0)?,
                 job_id: r.get(1)?,
                 account_id: r.get(2)?,

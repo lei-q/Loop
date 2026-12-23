@@ -1182,6 +1182,19 @@ pub fn loop_guided_plan(
 }
 
 #[tauri::command]
+pub fn loop_confirm_plan(state: State<'_, AppState>, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
+    confirm_plan_impl(&state, plan)
+}
+
+pub fn confirm_plan_impl(state: &AppState, plan: loop_core::execution_plan::Confirmation) -> R<Value> {
+    let refs = loop_core::execution_plan::submit(&state.store, &state.engine.paths.skills, plan, || {
+        crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true
+    }).map_err(e)?;
+    state.engine.bus.emit("changed", json!([]));
+    Ok(refs)
+}
+
+#[tauri::command]
 pub fn loop_action_done(state: State<'_, AppState>, message_id: String) -> R<()> {
     action_done_impl(&state, message_id)
 }

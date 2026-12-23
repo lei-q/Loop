@@ -50,7 +50,7 @@ export interface CharterView { id: string; text: string; on: boolean; charter: C
 export interface CharterList { list: CharterView[]; choices: { buttons: string[] }; accounts: { id: string; handle: string }[] }
 export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
 export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
-export interface RunView {
+export interface RunView { originThread?: string | null;
   methods?:string|null;
   id: string; jobId?: string | null; skillId: string; accountId: string | null; handle: string | null; phoneId: string; status: string; priority: number;
   plannedAt: number | null; startedAt: number | null; endedAt: number | null; error: string | null; costCny: number; steps: number;
@@ -76,7 +76,13 @@ export interface UpdateState { phase: string; current: string; version: string |
 
 export interface ThreadView { planStatus?:string|null; lastMessageId?:string|null; id: string; title: string; sub: string; createdAt: number; lastAt: number; refs: string[]; projectId?: string | null }
 export interface ProjectView { id: string; name: string; description: string; createdAt: number; updatedAt: number; threadCount: number }
+export interface ReviewedStep {
+  id: string; phoneId: string; handle: string; schedule: string; trust: string; version: number;
+  jobParams: Record<string, unknown> | null;
+}
 export interface ChatAction {
+  cancelled?: boolean;
+  submissions?: { stepId: string; id: string; at: number; once: boolean }[];
   runSeconds?: number;
   guidedDetail?: string;
   kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
@@ -166,8 +172,8 @@ export interface LiveDevice { serial: string; online: boolean; model: string | n
 export interface DiagCheck { key: string; title: string; status: "ok" | "warn" | "fail" | "skip"; detail: string; fix: string[] }
 /** 交代给它的事: 日常 (jobs), what is waiting or going (runs), accounts Loop paused. */
 export interface ReplyRule { questions: string[]; answer: string }
-export interface JobTask { replyRules?: ReplyRule[]; id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
-export interface RunTask { id: string; jobId: string | null; accountId: string | null; handle: string | null; phoneId: string; skillId: string; status: "queued" | "yielded" | "waiting" | "running"; held: boolean; manual: boolean; plannedAt: number | null; startedAt: number | null; blocked: string | null }
+export interface JobTask { originThread?: string | null; replyRules?: ReplyRule[]; id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
+export interface RunTask { originThread?: string | null; id: string; jobId: string | null; accountId: string | null; handle: string | null; phoneId: string; skillId: string; status: "queued" | "yielded" | "waiting" | "running"; held: boolean; manual: boolean; plannedAt: number | null; startedAt: number | null; blocked: string | null }
 export interface OneOff { id:string; accountId:string|null; phoneId:string; threadId:string; title:string; status:PhoneTask["status"]; createdAt:number }
 export interface Assigned { oneOffs?:OneOff[]; jobs: JobTask[]; upcoming: RunTask[]; paused: { id: string; handle: string; note: string }[] }
 /** What removing a phone / account would touch. */
@@ -321,6 +327,8 @@ export const loop = {
   messages: (threadId: string) => invoke<MessageView[]>("loop_messages", { threadId }),
   newThread: (title: string, refs: string[]) => invoke<string>("loop_new_thread", { title, refs }),
   deleteThread: (threadId: string) => invoke("loop_delete_thread", { threadId }),
+  confirmPlan: (plan: {messageId: string; threadId: string; cancel: boolean; extra: boolean; steps: ReviewedStep[]; prior: string[]}) =>
+    invoke<NonNullable<ChatAction["submissions"]>>("loop_confirm_plan", { plan }),
   actionDone: (messageId: string) => invoke("loop_action_done", { messageId }),
   /** Undo change `index` of a Loop answer; returns its label. */
   resolveGoal:(messageId:string,index:number,accept:boolean)=>invoke<void>("loop_resolve_goal",{messageId,index,accept}),

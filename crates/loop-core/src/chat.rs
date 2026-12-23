@@ -103,8 +103,9 @@ pub fn threads(store: &Store) -> Result<Vec<ThreadView>> {
         "SELECT t.id, t.title, t.refs, t.created_at, t.project_id,
            coalesce(m.at,t.created_at) AS last_at, coalesce(m.text,''), m.id,
            CASE WHEN m.role='loop' AND json_valid(m.refs) THEN
-             CASE WHEN json_extract(m.refs,'$.kind') IN ('assign','plan') THEN
-               CASE WHEN json_extract(m.refs,'$.done')=1 THEN '计划已提交' ELSE '计划待核对' END
+             CASE WHEN coalesce(json_extract(m.refs,'$.kind'),json_extract(m.refs,'$.action.kind')) IN ('assign','plan') THEN
+               CASE WHEN coalesce(json_extract(m.refs,'$.cancelled'),json_extract(m.refs,'$.action.cancelled'))=1 THEN '已取消计划'
+                    WHEN coalesce(json_extract(m.refs,'$.done'),json_extract(m.refs,'$.action.done'))=1 THEN '计划已提交' ELSE '计划待核对' END
              END
            END
          FROM thread t LEFT JOIN message m ON m.rowid=(
@@ -1192,8 +1193,11 @@ pub fn action_done(store: &Store, message_id: &str) -> Result<()> {
 
 /// Set one field of the action on Loop's message (e.g. the errand a task card started).
 pub fn action_set(store: &Store, message_id: &str, key: &str, value: Value) -> Result<()> {
-    let cur: Option<String> = store
-        .conn()
+    action_set_conn(&store.conn(),message_id,key,value)
+}
+
+pub(crate) fn action_set_conn(c: &rusqlite::Connection, message_id: &str, key: &str, value: Value) -> Result<()> {
+    let cur: Option<String> = c
         .query_row(
             "SELECT refs FROM message WHERE id=?1",
             params![message_id],
@@ -1210,7 +1214,7 @@ pub fn action_set(store: &Store, message_id: &str, key: &str, value: Value) -> R
         } else {
             v[key] = value;
         }
-        store.conn().execute(
+        c.execute(
             "UPDATE message SET refs=?2 WHERE id=?1",
             params![message_id, v.to_string()],
         )?;
@@ -1220,8 +1224,11 @@ pub fn action_set(store: &Store, message_id: &str, key: &str, value: Value) -> R
 
 /// The thread of a message and the action Loop proposed in it (Null when none).
 pub fn message_action(store: &Store, message_id: &str) -> Result<(String, Value)> {
-    let (thread, role, refs): (String, String, String) = store
-        .conn()
+    message_action_conn(&store.conn(),message_id)
+}
+
+pub(crate) fn message_action_conn(c: &rusqlite::Connection, message_id: &str) -> Result<(String,Value)> {
+    let (thread, role, refs): (String, String, String) = c
         .query_row(
             "SELECT thread_id, role, refs FROM message WHERE id=?1",
             params![message_id],

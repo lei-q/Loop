@@ -20,6 +20,7 @@ pub mod dream;
 pub mod effect;
 pub mod engine_host;
 pub mod evolution;
+pub mod execution_plan;
 pub mod explore;
 pub mod ext_install;
 pub mod ext_mcp;

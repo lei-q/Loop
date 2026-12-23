@@ -194,7 +194,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
     const row=st.msgs[id]?.slice(-1)[0];
     if((row || lastMessageId) && localStorage.getItem("loop.execution."+(row?.id??lastMessageId))==="cancelled")return "已取消计划";
     const action=row?.action;
-    if(action?.kind==="plan" || action?.kind==="assign")return action.done?"计划已提交":"计划待核对";
+    if(action?.kind==="plan" || action?.kind==="assign")return action.cancelled?"已取消计划":action.done?"计划已提交":"计划待核对";
     return planStatus??"";
   };
   const QR = !data?.accounts.length ? ["帮我找三个选题","一起写一篇帖子"] : works.length ? ["对比两个角度", "还缺什么素材？", "定稿前检查"] : sel === TODAY

@@ -51,18 +51,22 @@ pub fn platform(id: &str) -> Result<Platform> {
 }
 
 pub fn check_skill(store: &Store, account: &str, skill: &str) -> Result<()> {
+    check_skill_conn(&store.conn(), account, skill)
+}
+
+pub(crate) fn check_skill_conn(c: &rusqlite::Connection, account: &str, skill: &str) -> Result<()> {
     ensure!(
         !skill.starts_with("sma.") || skill == crate::sma::BROWSE_JOB,
         "只允许安排 SMA 小红书纯浏览"
     );
     if skill.starts_with("xhs.") {
         ensure!(
-            crate::spaces::available(store, "ops", "skills")?,
+            crate::spaces::has(c, "ops", "skills")?,
             "请先安装社媒运营空间"
         );
     }
     if skill.starts_with("xhs.") || skill == crate::sma::BROWSE_JOB {
-        let ok: bool = store.conn().query_row(
+        let ok: bool = c.query_row(
             "SELECT platform='xhs' FROM account WHERE id=?1",
             [account],
             |r| r.get(0),

@@ -125,6 +125,7 @@ pub struct JobView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunView {
+    pub origin_thread: Option<String>,
     pub methods: Option<String>,
     pub id: String,
     pub job_id: Option<String>,
@@ -400,8 +401,11 @@ pub fn drafts(store: &Store) -> Result<Vec<DraftView>> {
 }
 
 pub fn jobs(store: &Store, account_id: &str) -> Result<Vec<JobView>> {
+    jobs_conn(&store.conn(), account_id)
+}
+
+pub(crate) fn jobs_conn(c: &rusqlite::Connection, account_id: &str) -> Result<Vec<JobView>> {
     let since = now_ms() - 30 * 86_400_000;
-    let c = store.conn();
     let mut st = c.prepare(
         "SELECT j.id, j.skill_id, j.schedule, j.priority, j.trust, j.enabled, j.next_at, j.params,
            (SELECT count(*) FROM run r WHERE r.job_id = j.id AND r.status IN ('done','failed') AND r.ended_at >= ?2),
@@ -440,7 +444,8 @@ pub fn runs(
     let mut st = c.prepare(
         "SELECT r.id, r.skill_id, r.account_id, a.handle, r.phone_id, r.status, r.priority, r.planned_at, r.started_at, r.ended_at, r.error, r.cost_cny,
            (SELECT count(*) FROM run_step s WHERE s.run_id = r.id), r.job_id,
-           (SELECT group_concat(DISTINCT method) FROM run_step s WHERE s.run_id = r.id)
+           (SELECT group_concat(DISTINCT method) FROM run_step s WHERE s.run_id = r.id),
+           coalesce((SELECT id FROM thread WHERE id=r.thread_id),r.origin_thread)
          FROM run r LEFT JOIN account a ON a.id = r.account_id
          WHERE (?1 IS NULL OR r.phone_id = ?1) AND (?2 IS NULL OR r.account_id = ?2)
            AND coalesce(r.ended_at, r.started_at, r.planned_at, 0) >= ?3 AND r.status != 'cancelled'
@@ -448,6 +453,7 @@ pub fn runs(
     )?;
     let rows = st.query_map(params![phone_id, account_id, since], |r| {
         Ok(RunView {
+            origin_thread: r.get(15)?,
             id: r.get(0)?,
             skill_id: r.get(1)?,
             account_id: r.get(2)?,
