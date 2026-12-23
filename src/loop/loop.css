@@ -106,6 +106,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .frame.chat-mode .dock { display: none; }
 .frame.chat-mode .main { overflow: hidden; }
 .frame.chat-mode .cv { height: calc(100vh - 44px); }
+.frame.embedded-phone { grid-template-columns: var(--rail-width,76px) minmax(0,1fr) minmax(330px,390px); }
+.frame.embedded-phone .dock { display: none; }
 .rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0; border-right: 1px solid var(--line); }
 .rail .it { width: 60px; height: 60px; border-radius: 14px; display: grid; place-items: center; align-content: center; gap: 2px;
   color: var(--fg3); background: none; border: 0; cursor: pointer; position: relative; font-size: 11px; }
@@ -441,6 +443,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .cloud-screen .webrtc-remote-view { object-fit: contain !important; }
 .pip { position: fixed; right: 100px; top: 70px; width: 312px; max-height: calc(100vh - 90px); overflow-y: auto; border-radius: 22px; background: var(--panel2); box-shadow: 0 30px 90px rgba(0,0,0,.55); z-index: 40; padding: 12px; }
 .pip.big { width: 420px; }
+.pip.embedded { position: relative; inset: auto; right: auto; top: auto; width: auto; height: 100%; max-height: none; overflow: hidden; border-left: 1px solid var(--line); border-radius: 0; box-shadow: none; padding: 16px; z-index: auto; transform: none !important; }
+.pip.embedded .hd { margin-bottom: 12px; }
+.pip.embedded .phone-fit { min-height: 0; }
+.pip.embedded.big { width: auto; height: 100%; }
 /* 画中画: the phone is as wide as the window allows and no wider than its whole picture can be tall, in the phone's own shape (`--arn`, set from the picture), so it is just the dock's phone made larger: nothing cut, no bars. */
 .phone-fit { width:100%; min-height:0; container-type:size; display:grid; place-items:center; }
 .phone-fit .phone { width:min(100cqw, calc((100cqh - 12px) * var(--arn, .484) + 12px)); }
@@ -448,8 +454,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .pip { display:flex; flex-direction:column; }
 .pip .phone-fit { flex:1; }
 .pip .hd, .pip .ft { flex:none; }
-.pip { height:min(100vh - 90px,830px); }
-.pip.big { height:min(100vh - 90px,1050px); }
+.pip { height:min(calc(100vh - 90px), 830px); }
+.pip.big { height:min(calc(100vh - 90px), 1050px); }
 .pip .hd { touch-action: none; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: move; min-width: 0; }
 .pip-l { font: 600 12px var(--mono); width: 24px; height: 24px; border-radius: 7px; background: var(--panel3); color: var(--fg2); display: grid; place-items: center; flex: none; }
 .pip-id { flex: 1; min-width: 0; display: grid; gap: 1px; margin-right: 2px; }
@@ -462,8 +468,11 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .ibtn:hover { background: var(--panel3); color: var(--fg); }
 .ibtn.on { color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); }
 .ibtn.wait { opacity: .5; cursor: progress; }
-.pip .ft { margin-top: 10px; display: grid; gap: 8px; }
+.pip .ft { margin-top: 10px; display: grid; gap: 8px; min-width: 0; }
 .pip .say { font-size: 12px; color: var(--fg2); }
+.pip .ft > .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px !important; }
+.pip .ft > .row2 > .btn { min-width: 0; width: 100% !important; }
+.pip .ft > .row2 > .btn:first-child { grid-column: 1 / -1; }
 
 /* drawer & sheet */
 .veil { position: fixed; inset: 44px 0 0 0; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(8px); z-index: 50; }
@@ -1542,15 +1551,4 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 @media (max-width: 550px) {
   .sma-row { grid-template-columns: 18px minmax(0, 1fr); }
   .sma-actions { grid-column: 2; }
-}
-
-.dynamic-widget {
-  display: block;
-  width: 100%;
-  min-height: 180px;
-  height: 360px;
-  margin: 10px 0 4px;
-  border: 1px solid var(--line, #d9e2de);
-  border-radius: 12px;
-  background: var(--surface, #fff);
 }

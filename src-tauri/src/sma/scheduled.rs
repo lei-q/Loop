@@ -71,9 +71,9 @@ pub(crate) async fn browse_with_agent(
         &run.serial,
         &source,
         token.clone(),
-        false,
+        true,
         agent,
-        |_| {},
+        |text| log::info!("SMA scheduled {}: {text}", run.id),
     );
     tokio::pin!(work);
     let watch = async {

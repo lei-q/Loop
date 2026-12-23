@@ -1,0 +1,32 @@
+/* Shared by the two chat clients and the isolated widget document. UI_SPEC §17. */
+.loop.dark, :root[data-widget-theme="dark"] {
+  --reply-scheme: dark;
+  --reply-card: #1D1D1A;
+  --reply-inset: #292925;
+  --reply-field: #121210;
+  --reply-line: #44443D;
+  --reply-control-line: #7C7C72;
+  --reply-text: #EDEAE3;
+  --reply-muted: #BAB8AF;
+  --reply-focus: #FFA477;
+  --reply-link: #A7C5FF;
+  --reply-success: #7FE0B5;
+  --reply-warning: #F2C14E;
+  --reply-danger: #FF918A;
+}
+
+.loop.light, :root[data-widget-theme="light"] {
+  --reply-scheme: light;
+  --reply-card: #ECE9E1;
+  --reply-inset: #E1DED5;
+  --reply-field: #FAF9F5;
+  --reply-line: #C7C3B8;
+  --reply-control-line: #79766C;
+  --reply-text: #201F1A;
+  --reply-muted: #5D5A51;
+  --reply-focus: #9B3B11;
+  --reply-link: #294E94;
+  --reply-success: #105F43;
+  --reply-warning: #754D00;
+  --reply-danger: #A02A22;
+}

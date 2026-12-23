@@ -445,8 +445,11 @@ async fn python(
         && installed("io.appium.uiautomator2.server.test");
     ensure!(
         allow_install || reuse,
-        "手机缺少 UiAutomator2 辅助组件，请先通过对话确认一次 SMA 任务完成安装"
+        "手机缺少 UiAutomator2 辅助组件，当前任务没有获得自动安装权限"
     );
+    if !reuse {
+        progress("手机缺少辅助操作组件，正在自动安装 UiAutomator2");
+    }
     let payload = json!({"id":loop_core::runlog::new_id("sma"),"serial":serial,"url":server.url,"systemPort":port,"reuseServer":reuse,"script":job.script,"source":source,"params":job.params,"account":job.account,"spec":job.script.spec(),"expectedHandle":job.expected_handle});
     let config = dir.join("local.json");
     let gateway_url = gateway.map(|g| g.url.as_str()).unwrap_or("");

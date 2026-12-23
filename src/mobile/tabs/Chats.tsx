@@ -28,6 +28,7 @@ function Answer({ text, timeline }: { text: string; timeline?: { t: string; labe
 
 /** 对话: your topics with Loop. The same threads as on the computer: start one here, carry on one started there. */
 export function Chats({ ctx }: { ctx: MCtx }) {
+  const theme = document.documentElement.classList.contains("light") ? "light" : "dark";
   const chat = useChat();
   const live = useLive();
   const [threads, setThreads] = useState<ThreadView[] | null>(null);
@@ -97,7 +98,7 @@ export function Chats({ ctx }: { ctx: MCtx }) {
           const errand = errands.find((e) => e.messageId === m.id);
           return (
             <div key={m.id}>
-              <div className={`m-msg ${m.role}`}><div>{m.role === "loop" ? <><Markdown text={m.text} /><DynamicWidget code={m.widget} /></> : m.text}</div></div>
+              <div className={`m-msg ${m.role}`}><div>{m.role === "loop" ? <><Markdown text={m.text} /><DynamicWidget code={m.widget} theme={theme} /></> : m.text}</div></div>
               {m.role === "loop" && m.steps && m.steps.length > 0 && <div className="m-steps">{m.steps.slice(-4).map((s, i) => <div key={i}>· {s}</div>)}</div>}
               {errand && <ErrandCard e={errand} offline={ctx.offline} toast={ctx.toast} onChange={() => loadErrands(sel)} />}
               {!errand && m.action?.kind === "do" && !m.action.done && (

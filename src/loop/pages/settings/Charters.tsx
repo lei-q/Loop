@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { type CharterBody, type CharterList, loop } from "../../api";
 import { Tag, Toggle } from "../../ui/kit";
+import { AppIcon } from "../../ui/Platform";
 import type { Ctx } from "../../LoopApp";
 
 type Kind = "all" | "account" | "app";
@@ -11,8 +12,8 @@ const WHERE: { id: Kind; label: string }[] = [
 ];
 /** The apps a user is likely to mean, by package: a rule for an app is matched on the package. */
 const APPS = [
-  { value: "com.xingin.xhs", label: "小红书" },
-  { value: "com.ss.android.ugc.aweme", label: "抖音" },
+  { id: "xhs", value: "com.xingin.xhs", label: "小红书" },
+  { id: "douyin", value: "com.ss.android.ugc.aweme", label: "抖音" },
 ];
 
 /**
@@ -74,8 +75,12 @@ export function Charters({ ctx }: { ctx: Ctx }) {
         </label>
         {where === "app" && (
           <label className="bd-l">哪个 App
-            <input list="charter-apps" value={app} onChange={(e) => setApp(e.target.value)} placeholder="包名，例如 com.xingin.xhs" />
-            <datalist id="charter-apps">{APPS.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}</datalist>
+            <div className="app-marks" role="group" aria-label="选择 App">
+              {APPS.map((a) => <button key={a.value} type="button" className={app === a.value ? "selected" : ""}
+                aria-pressed={app === a.value} onClick={() => setApp(a.value)}>
+                <AppIcon id={a.id} size={22}/>{a.label}
+              </button>)}
+            </div>
           </label>
         )}
         {where === "account" && (

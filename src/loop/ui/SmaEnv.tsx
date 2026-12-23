@@ -69,7 +69,7 @@ export function SmaEnvCard({ ctx }: { ctx: Ctx }) {
   return <div className="card set-card">
     <h4 className="h4">环境检查 · SMA 流程</h4>
     <div className="sma-inline" role="status">{status}{action}</div>
-    <div className="src">Loop 启动时会在后台检查并安装缺少的组件。</div>
+    <div className="src">Loop 启动时检查电脑端环境，手机端辅助组件会在任务启动时检查，缺少时自动安装。</div>
   </div>;
 }
 

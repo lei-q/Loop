@@ -9,7 +9,7 @@ const validPackage = (pkg: string) => /^[a-zA-Z]\w*(\.[a-zA-Z]\w*)+$/.test(pkg) 
 
 export function platformName(id: string) {
   const pkg = id.replace(/^app:/, "");
-  return platforms.find(p => p.id === id)?.name ?? socialNames[pkg] ?? pkg;
+  return platforms.find(p => p.id === id)?.name ?? socialNames[pkg] ?? "其他应用";
 }
 
 // Brand silhouettes from Simple Icons (CC0, @iconify-json/simple-icons 1.2.107).
@@ -109,7 +109,7 @@ function loginChoices(apps: LoginApp[]) {
   const installed = new Set(apps.map(a => a.package));
   const social = catalog.filter(p => installed.has(p.package));
   const others = apps.filter(a => !catalogPackages.has(a.package) && validPackage(a.package))
-    .map(a => ({ ...a, id: "app:" + a.package, name: a.name || a.package }))
+    .map(a => ({ ...a, id: "app:" + a.package, name: a.name || "其他应用" }))
     .sort((a, b) => a.name.localeCompare(b.name, "zh"));
   const presets = catalog.filter(p => !installed.has(p.package));
   return { installed, social, all: [...social, ...others, ...presets] };
@@ -165,7 +165,7 @@ export function AccountPlatformPicker({ phone, value, change, ready, disabled }:
       <div className="login-results" role="group" aria-label="全部应用与平台">
         {results.map(a => <button type="button" key={a.id} disabled={disabled} aria-pressed={value === a.id}
           onClick={() => choose(a.id)}>
-          <span>{a.name}{a.name !== a.package && <small>{a.package}</small>}</span>
+          <span>{a.name}</span>
           <small>{installed.has(a.package) ? "已安装" : "检查应用"}</small>
         </button>)}
         {manual && <button type="button" disabled={disabled} onClick={() => choose("app:" + query.trim())}>检查应用 {query.trim()}</button>}

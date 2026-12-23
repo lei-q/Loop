@@ -239,9 +239,13 @@ export class Engine {
       const abort = new AbortController();
       this.active = { runId: req.runId, abort };
       // 先应答再跑：宿主拿到 accepted 之后，事件通过 run.event 流回来
-      void this.run(req, abort.signal, trial).finally(() => {
-        if (this.active?.runId === req.runId) this.active = null;
-      });
+      void this.run(req, abort.signal, trial)
+        .catch((error: unknown) => {
+          this.reportRunCrash(req, error);
+        })
+        .finally(() => {
+          if (this.active?.runId === req.runId) this.active = null;
+        });
       return { accepted: true, runId: req.runId };
     });
 
@@ -261,9 +265,13 @@ export class Engine {
       const { runId } = raw as { runId: string };
       const abort = new AbortController();
       this.active = { runId, abort };
-      void this.resume(runId, abort.signal).finally(() => {
-        if (this.active?.runId === runId) this.active = null;
-      });
+      void this.resume(runId, abort.signal)
+        .catch((error: unknown) => {
+          this.reportRunCrash({ runId }, error);
+        })
+        .finally(() => {
+          if (this.active?.runId === runId) this.active = null;
+        });
       return { accepted: true, runId };
     });
 
@@ -542,6 +550,34 @@ export class Engine {
     } else if (result && !signal.aborted) await this.recordReuse(prep, req, result, review);
     if (result && !signal.aborted) await this.learnFromRun(prep, req, result);
     this.reportFinished(prep, req.runId, req.scope, result, failure);
+  }
+
+  /**
+   * A run must always have a terminal notification. Preparation, planning and
+   * final persistence happen outside the runTask catch, so an exception there
+   * used to become an unhandled rejection and close stdout before the host saw
+   * run.finished.
+   */
+  private reportRunCrash(req: Pick<RunStartRequest, "runId">, error: unknown): void {
+    const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+    console.error(`[engine] run ${req.runId} crashed before run.finished\n${detail}`);
+    const done = {
+      runId: req.runId,
+      outcome: "fail" as const,
+      result: failureText(error) || "引擎运行异常",
+      selfReported: "unknown" as const,
+      lastSeen: [],
+      steps: 0,
+      cost: 0,
+      prelimFailureTag: "engine_crash",
+    };
+    try {
+      assertMessage("run.finished", done);
+      this.endpoint.notify("run.finished", done);
+    } catch (notifyError) {
+      const detail2 = notifyError instanceof Error ? notifyError.stack ?? notifyError.message : String(notifyError);
+      console.error(`[engine] could not report run.finished for ${req.runId}\n${detail2}`);
+    }
   }
 
   // -------------------------------------------------------------------------

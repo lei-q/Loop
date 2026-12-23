@@ -3,12 +3,27 @@ import react from "@vitejs/plugin-react";
 import { checkSpaces } from "./scripts/check-spaces.mjs";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
+// @ts-expect-error type error without @types/node package
+import { readFile } from "node:fs/promises";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(({ command }) => ({
   plugins: [
     react(),
+    // Vite strips the path after '#' before reading ?raw. Dev already uses a
+    // junction on Windows, but production builds run in the original checkout.
+    {
+      name: "loop-raw-css",
+      apply: "build",
+      enforce: "pre",
+      async load(id) {
+        if (!id.includes("#") || !id.endsWith(".css?raw")) return;
+        const file = id.slice(0, -"?raw".length);
+        this.addWatchFile(file);
+        return `export default ${JSON.stringify(await readFile(file, "utf8"))}`;
+      },
+    },
     { name: "loop-spaces", buildStart() { checkSpaces(); } },
     {
       name: "loop-preview-url",

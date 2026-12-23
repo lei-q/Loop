@@ -1,4 +1,5 @@
 import { operatingContext } from "./social-operations";
+import { skillCoordination } from "./skill-coordination";
 /**
  * `chat`: the 对话 page. Loop answers as the user's operations lead, from what is actually in
  * the app (accounts, numbers, what ran, what waits for the user). It looks things up and edits
@@ -406,13 +407,13 @@ export const SPECIALIST_SYSTEM = `你是 LOOP 内部的专业 Agent。你只处�
 /** CHAT_SYSTEM (or the pi one) plus the instructions of the skills picked for this message. */
 export function buildChatSystem(r: ChatRequest, base = CHAT_SYSTEM): string {
   const ks = r.aiSkills ?? [];
-  const guidance=operatingContext(r.messages);
+  const guidance = [operatingContext(r.messages), skillCoordination(r)].filter(Boolean).join("\n\n");
   const profile = getAgentProfile(r.agent?.id);
   const profileNote = profile.id === "loop" ? "" : `\n\n# 当前内部角色\n${profile.systemPrompt}\n\n你是 LOOP 内部的专业角色。不要把内部调度、角色名称或工具实现细节当作用户需要了解的内容。\n\n# 结果契约\n${specialistReportPrompt(profile.output)}`;
   const system=guidance ? base+"\n\n"+guidance+profileNote : base+profileNote;
   if (!ks.length) return system;
   const parts = ks.map((k) => `## ${k.name}\n${k.instructions.trim()}`);
-  const note = base === CHAT_SYSTEM ? "按它们做，同时仍只输出上面要求的 JSON 对象；text 里可以用 Markdown" : "按它们做，回答的格式不变";
+  const note = base === CHAT_SYSTEM ? "按当前阶段选用，仍只输出上面要求的 JSON 对象；text 里可以用 Markdown" : "按当前阶段选用，回答的格式不变";
   return `${system}\n\n# 这条消息用户选了技能（${note}）\n\n${parts.join("\n\n")}`;
 }
 
@@ -1119,7 +1120,7 @@ export function mcpNote(ext: { tools: { name: string }[]; problems: string[] }):
 /** The skills the model may load by itself, for the system prompt. */
 export function skillCatalogText(cat: { id: string; name: string; description: string }[]): string {
   if (!cat.length) return "";
-  return `\n\n# 对话技能\n下面这些技能用户没有选，但你觉得这件事正好用得上时，先调用 use_skill 读它的说明，再照着做（一次最多用一个；用不上就别用）：\n${cat.map((k) => `- ${k.id}「${k.name}」：${k.description || "（没有描述）"}`).join("\n")}`;
+  return `\n\n# 对话技能\n以下技能用户没有手选。当前阶段确实需要时，逐个调用 use_skill 读取说明，按技能协作规则执行。不要预加载后续阶段的技能。\n${cat.map((k) => `- ${k.id}「${k.name}」：${k.description || "（没有描述）"}`).join("\n")}`;
 }
 
 export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "reply", host?: LoopHost, stream?: Stream, given?: PiRoute, signal?: AbortSignal) {
@@ -1351,7 +1352,10 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
                 return { error: (e as Error).message };
               }
               const label = `用技能「${k.name ?? id}」`;
-              if (!turn.steps.includes(label)) turn.steps.push(label);
+              if (!turn.steps.includes(label)) {
+                turn.steps.push(label);
+                thought.step(label);
+              }
               const wanted = (k.tools ?? []).filter((t: string) => !tools.some((x) => x.name === t));
               const localWanted = filterProfileLocalTools(wanted.filter((name: string) => isLocalToolName(name)), profile);
               const webWanted = profile.webTools ? wanted.filter((name: string) => !isLocalToolName(name)) : [];
@@ -1375,7 +1379,10 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
               }
               const ask = host ?? ((n: string, a: unknown) => callHost("tool", { name: n, args: a }));
               const label = `读技能「${id}」的 ${path}`;
-              if (!turn.steps.includes(label)) turn.steps.push(label);
+              if (!turn.steps.includes(label)) {
+                turn.steps.push(label);
+                thought.step(label);
+              }
               try {
                 return await ask("skill_file", { id, path });
               } catch (e) {

@@ -44,7 +44,7 @@ export function conversationBridge(ctx: Ctx): NonNullable<SpaceProps["conversati
     preview: import.meta.env.DEV && "__mockEmit" in window,
     addPhone: ctx.addPhone,
     defaultAvatarStyle,
-    appName: pkg => pkg === "com.tencent.mm" ? "微信" : platforms.find(p => p.package === pkg)?.name ?? pkg,
+    appName: pkg => pkg === "com.tencent.mm" ? "微信" : platforms.find(p => p.package === pkg)?.name ?? "其他应用",
     mirror(id) {
       const phone = ctx.phones.find(p => p.id === id);
       return phone ? <Mirror key={id} ctx={ctx} phone={phone}/> : null;

@@ -73,6 +73,8 @@ export interface Ctx {
   setTheme: (theme: "dark" | "light") => void;
   railCompact: boolean;
   setRailCompact: (compact: boolean) => void;
+  phoneDisplay: "floating" | "embedded";
+  setPhoneDisplay: (display: "floating" | "embedded") => void;
 }
 
 const railIcons: Record<string, IconName> = { today: "today", acct: "account", chat: "chat", apps: "apps", phones: "phone" };
@@ -111,9 +113,14 @@ export default function LoopApp() {
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
   const [railCompact, setRailCompactState] = useState(() => localStorage.getItem("loop.rail") === "compact");
+  const [phoneDisplay, setPhoneDisplayState] = useState<"floating" | "embedded">(() => localStorage.getItem("loop.phone-display") === "embedded" ? "embedded" : "floating");
   const setRailCompact = (compact: boolean) => {
     setRailCompactState(compact);
     localStorage.setItem("loop.rail", compact ? "compact" : "comfortable");
+  };
+  const setPhoneDisplay = (display: "floating" | "embedded") => {
+    setPhoneDisplayState(display);
+    localStorage.setItem("loop.phone-display", display);
   };
   const [tick, setTick] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
@@ -281,11 +288,14 @@ export default function LoopApp() {
     setTheme,
     railCompact,
     setRailCompact,
+    phoneDisplay,
+    setPhoneDisplay,
   };
   const mySpaces = spaces.installed.map((id) => spaces.catalog.find((c) => c.id === id)).filter(Boolean) as SpaceDef[];
   const curSpace = nav.page === "space" ? mySpaces.find((c) => c.id === nav.id) : undefined;
   const needCount = counts?.total ?? 0;
-  const hideDock = !pinned && !peek;
+  const embeddedPhone = phoneDisplay === "embedded" && !!pip;
+  const hideDock = embeddedPhone || (!pinned && !peek);
   const toggleDock = () => {
     if (pinned) pinDock(false);
     setPeek(hideDock);
@@ -335,7 +345,7 @@ export default function LoopApp() {
           <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.2" /><path d="M7 1.6a5.4 5.4 0 0 1 0 10.8z" fill="currentColor" /></svg>
         </button>
       </div>
-      <div className={`frame ${hideDock ? "nodock" : ""} ${fullScreenChat ? "chat-mode" : ""}`}>
+      <div className={`frame ${hideDock ? "nodock" : ""} ${fullScreenChat ? "chat-mode" : ""} ${embeddedPhone ? "embedded-phone" : ""}`}>
         <nav className="rail">
           {items.map(([p, label]) => (
             <button key={p} title={label} className={`it ${(nav.page === p || (p === "acct" && nav.page === view)) ? "on" : ""}`} onClick={() => navigate({ page: p })}>
@@ -374,6 +384,7 @@ export default function LoopApp() {
           {nav.page === "billing" && <Billing ctx={ctx} />}
           {nav.page === "space" && curSpace && <SpaceHost key={curSpace.id+(nav.tab?.startsWith("seed:")?nav.tab:nav.chatDraft?.id??"")} id={curSpace.id} chatDraft={nav.chatDraft} ctx={ctx} accounts={today?.accounts ?? []} tab={nav.tab} tick={tick} />}
         </main>
+        {embeddedPhone && pip && <Pip ctx={ctx} phoneId={pip} embedded onClose={() => setPip(null)} />}
         {chatOpen && nav.page !== "chat" && (
           <>
             <div className="chat-veil" onClick={() => setChatOpen(false)} />
@@ -404,7 +415,7 @@ export default function LoopApp() {
         )}
       </div>
       </>}
-      {!setup && pip && <Pip ctx={ctx} phoneId={pip} onClose={() => setPip(null)} />}
+      {!setup && pip && !embeddedPhone && <Pip ctx={ctx} phoneId={pip} onClose={() => setPip(null)} />}
       <TeachPanel ctx={ctx} />
       {trace && (
         <>

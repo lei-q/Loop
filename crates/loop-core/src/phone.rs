@@ -46,6 +46,10 @@ impl Phone for Device {
     }
     fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation> {
         Box::pin(async move {
+            // A phone can go dark again while a task is running. Wake it before the
+            // first read so an ordinary, unsecured keyguard never becomes a false
+            // "reader did not respond" failure.
+            let _ = Device::wake_screen(self).await;
             let o = Device::observe(self, mode).await;
             if observation_lost(&o, mode) && loop_device::adb::wait_back(&self.serial).await {
                 return Device::observe(self, mode).await;

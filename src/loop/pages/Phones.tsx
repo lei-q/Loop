@@ -1,6 +1,6 @@
 import { Compatibility } from "../ui/Compatibility";
 import platforms from "../platforms.json";
-import { Avatar, AppIcon, platformSrc } from "../ui/Platform";
+import { Avatar, AppIcon } from "../ui/Platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AccountView, DeviceInfo, hhmm, loop, PhoneApp, PhoneView, RunView, skillTitle, STATUS } from "../api";
@@ -332,8 +332,8 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
   const [q, setQ] = useState("");
   const appLink = (a:{name:string;package:string}) => {
     const id = platforms.find(x=>x.package===a.package)?.id ?? "app:"+a.package;
-    return <button className="plain" title={a.name||a.package} onClick={()=>ctx.go({page:"apps",id,phoneId:p.id})}>
-      {platformSrc(a.package)?<AppIcon id={id} name={a.name} size={28}/>:(a.name||a.package.split(".").pop())+" "}
+    return <button className="plain" title={a.name || "其他应用"} onClick={()=>ctx.go({page:"apps",id,phoneId:p.id})}>
+      <AppIcon id={id} name={a.name || "其他应用"} size={28}/>
     </button>;
   };
   const loadApps = () => { setAppsErr(null); loop.phoneApps(p.id).then(setApps).catch((e) => { setApps([]); setAppsErr(String(e)); }); };
@@ -352,7 +352,7 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
   };
   const uninstall = async (a: PhoneApp) => {
     setRemoving(null);
-    try { await loop.uninstallApp(p.id, a.package); ctx.toast(`已从 ${p.name} 卸载 ${a.name || a.package}`); loadApps(); reload(); }
+    try { await loop.uninstallApp(p.id, a.package); ctx.toast(`已从 ${p.name} 卸载 ${a.name || "这个应用"}`); loadApps(); reload(); }
     catch (e) { ctx.toast(String(e), true); }
   };
   const used = (pkg: string) => info?.apps.find((x) => x.package === pkg && x.skills.length);
@@ -366,9 +366,8 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
           <div className="apl-h">Loop 用到的 App</div>
           {info.apps.map((a) => (
             <div key={a.package} className="apr2">
-              <span className="ap-ic">{platformSrc(a.package)?appLink(a):a.name.slice(0,1)}</span>
+              <span className="ap-ic">{appLink(a)}</span>
               <div style={{ minWidth: 0 }}>
-                {!platformSrc(a.package)&&<div>{appLink(a)}</div>}
                 <div className="dim" style={{ fontSize: 11.5 }}>{a.skills.length ? `${a.skills.length} 个流程用到（${a.skills.join("、")}）· 验证过 ${a.verifiedRange || "所有版本"}` : "没有技能用到"}</div>
               </div>
               <span className="mono" style={{ fontSize: 12 }}>{a.version}</span>
@@ -400,10 +399,8 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
         <div className="apl">
           {shown.map((a) => (
             <div key={a.package} className="apr3">
-              <span className="ap-ic">{platformSrc(a.package)?appLink(a):(a.name||a.package).slice(0,1).toUpperCase()}</span>
+              <span className="ap-ic">{appLink(a)}</span>
               <div style={{ minWidth: 0 }}>
-                {!platformSrc(a.package)&&<div className="apr3-n">{appLink(a)}</div>}
-                <div className="dim mono apr3-p">{a.package}</div>
               </div>
               <span className="mono dim" style={{ fontSize: 11.5 }}>{a.version || "—"}</span>
               <button className="btn sm gh danger" onClick={() => setRemoving(a)}>卸载</button>
@@ -413,10 +410,10 @@ function AppsTab({ ctx, p, info, err, reload }: { ctx: Ctx; p: PhoneView; info: 
       </div>
       <div className="src">安装包从这台电脑装到手机（.apk）· 系统自带的 App 不在列表里 · <a onClick={() => { reload(); loadApps(); }}>刷新</a></div>
       {removing && (
-        <Sheet icon="⊖" title={`卸载 ${removing.name || removing.package}？`} width={480} onClose={() => setRemoving(null)}
+        <Sheet icon="⊖" title={`卸载 ${removing.name || "这个应用"}？`} width={480} onClose={() => setRemoving(null)}
           foot={<><span className="sp" /><button className="btn gh" onClick={() => setRemoving(null)}>取消</button><button className="btn rd" onClick={() => uninstall(removing)}>卸载</button></>}>
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>
-            从 {p.name} 上卸载 <span className="mono">{removing.package}</span>，它在手机上的数据会一起删除。
+            从 {p.name} 上卸载 {removing.name || "这个应用"}，它在手机上的数据会一起删除。
             {used(removing.package) && <><br /><b className="down">Loop 的「{used(removing.package)!.skills.join("、")}」要用它：卸载后这些事做不了，账号登录也要重新来。</b></>}
           </p>
         </Sheet>

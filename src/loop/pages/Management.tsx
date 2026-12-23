@@ -3,7 +3,7 @@ import type { Ctx, Nav } from "../LoopApp";
 import { loop, type AppInfo, type PhoneApp, STATUS } from "../api";
 import { views, packageOf, type View, type Selection } from "../operations";
 import platforms from "../platforms.json";
-import { platformName } from "../ui/Platform";
+import { AppIcon, platformName } from "../ui/Platform";
 import { AppBindings } from "./AppBindings";
 import { Accounts } from "./Accounts";
 import { Phones } from "./Phones";
@@ -52,7 +52,7 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
   const phoneMatches = ctx.phones.filter(p=>matches(p.name,p.model ?? "",p.city ?? "") || filtered.some(a=>a.phoneId===p.id));
   const installed = Object.values(devices).flatMap(d=>d.apps ?? []);
   const all = [...new Set([...accounts.map(a=>a.platform), ...(selected.app?.startsWith("app:") ? [selected.app] : []), ...platforms.filter(p=>installed.some(x=>x.package===p.package)).map(p=>p.id)])];
-  const nameOf=(id:string)=>id.startsWith("app:") ? installed.find(x=>x.package===packageOf(id))?.name || platformName(id) : platformName(id);
+  const nameOf=(id:string)=>id.startsWith("app:") ? installed.find(x=>x.package===packageOf(id))?.name || "其他应用" : platformName(id);
   const matchedApps = new Set(all.filter(id=>matches(nameOf(id),packageOf(id))));
   const matchedAccounts = new Set(filtered);
   const bindings = accounts.filter(a=>matchedAccounts.has(a) || matchedApps.has(a.platform));
@@ -109,8 +109,7 @@ export function Management({view, selected, ctx, nav, tick}: Props) {
           ctx.phones.some(p=>!devices[p.id]) ? "正在读取安装状态…" :
           ctx.phones.some(p=>devices[p.id]?.error) ? "部分手机无法读取安装状态，请检查连接后刷新。" : "暂无匹配的社媒应用"}</p>}
       {app && <>
-        <h2 className="app-summary">{nameOf(app)}</h2>
-        <p className="dim">{packageOf(app)}</p>
+        <h2 className="app-summary"><AppIcon id={app} name={nameOf(app)} size={28}/> {nameOf(app)}</h2>
         {!!members.length && <h3>绑定账号</h3>}
         {members.map(a=><div className="op-line" key={a.id}>
           <button className="plain account-link" onClick={()=>open("acct",a.id)}>{a.handle} </button>

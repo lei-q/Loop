@@ -73,6 +73,16 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
               <div>图标侧边栏<small>收窄左侧导航，只保留图标和待办数量</small></div>
               <Toggle label="图标侧边栏" on={ctx.railCompact} onChange={ctx.setRailCompact} />
             </div>
+            <div className="set-preference">
+              <div>手机画面<small>选择打开手机时的显示方式，嵌入后固定在界面最右侧</small></div>
+              <div className="seg" role="group" aria-label="手机画面显示方式">
+                {(["floating", "embedded"] as const).map((display) => (
+                  <button key={display} className={ctx.phoneDisplay === display ? "on" : ""} aria-pressed={ctx.phoneDisplay === display} onClick={() => ctx.setPhoneDisplay(display)}>
+                    {display === "floating" ? "浮动窗口" : "嵌入右侧"}
+                  </button>
+                ))}
+              </div>
+            </div>
           </section>
         </>}
         {cur === "general" && <General ctx={ctx} />}

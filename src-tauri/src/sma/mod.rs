@@ -107,7 +107,7 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
     r.phone = Some(p.id.clone());
     let goal = format!("SMA · {} · {}", r.script.title(), a.handle);
     let mut details = format!(
-        "手机：{}，请确认当前登录账号是 {}。\n{}\n本次允许 Appium 在缺失时安装手机辅助组件。",
+        "手机：{}，请确认当前登录账号是 {}。\n{}\n缺少手机辅助组件时，Loop 会在启动任务时自动安装。",
         p.name,
         a.handle,
         r.details()

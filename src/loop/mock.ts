@@ -1120,6 +1120,37 @@ const handlers: Record<string, (a: any) => any> = {
 // ---- the phone's 对话 (/mobile.html?mock): our own question streams back; `__mockRemoteTurn(threadId)` plays the
 // computer asking in a thread (chat-start, chat-delta with seq, chat-done) so "watch someone else's answer" can be tried ----
 const mockExtraMsgs: Record<string, any[]> = {};
+// /?mock&reply-colors — exercise native replies and a saved, light-only widget together.
+if (q0.has("reply-colors")) {
+  const id = "preview-reply-colors";
+  mockThreads.unshift({ id, title: "核对发布安排", sub: "原稿与表单", createdAt: now, lastAt: now, refs: [] });
+  mockExtraMsgs[id] = [
+    { id: "preview-draft", role: "loop", at: now, action: null, meta: null,
+      text: ":::post\n标题：周末的阳台小菜园\n正文：薄荷已经冒出了新叶。今天先剪下几枝，留给明早的柠檬茶。\n:::" },
+    { id: "preview-form", role: "loop", at: now, action: null, meta: null,
+      text: "| 平台 | 进度 |\n|---|---|\n| 小红书 | 待核对 |",
+      widget: `<style>
+        :root { color-scheme:light; --text:#222; --text-muted:#aaa; --surface:white; }
+        form { display:grid; gap:10px; background:white; color:#222; }
+        label { display:grid; gap:4px; }
+        input, select { color:#222; background:#fff; }
+        small { color:var(--text-muted); }
+        footer { display:flex; align-items:center; justify-content:space-between; }
+      </style>
+      <form data-dynamic-ui-widget>
+        <strong>发布安排</strong>
+        <label>标题<input placeholder="填写标题"></label>
+        <label>发布时段<select><option>上午</option><option>下午</option></select></label>
+        <small>当前仅预览，未发布到任何平台。</small>
+        <footer><button type="reset">重置</button><button type="button" class="primary" disabled>待确认</button></footer>
+      </form>
+      <script>
+        new ResizeObserver(() => parent.postMessage({
+          type: "dynamic-ui-height", height: document.body.offsetHeight + 26
+        }, "*")).observe(document.body);
+      </script>` },
+  ];
+}
 let mockInflight: { key: string; threadId: string; text: string; timeline: any[]; seq: number } | null = null;
 const mockSay = (ev: string, p: any) => (window as any).__mockEmit?.(`loop://${ev}`, p);
 let mockMsgId = 100;

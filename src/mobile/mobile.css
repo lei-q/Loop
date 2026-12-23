@@ -1,3 +1,4 @@
+@import "../loop/reply-content.css";
 /* The phone remote. Uses the same design tokens as the desktop (src/loop/tokens.css). */
 html, body, #root { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
@@ -24,7 +25,6 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 .m-body { margin-top: 4px; color: var(--fg2); white-space: pre-wrap; word-break: break-word; }
 .m-body.strong { color: var(--fg); }
 .m-note { font-size: 12.5px; }
-.dynamic-widget { display: block; width: 100%; min-height: 180px; height: 360px; margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .m-line { padding: 3px 0; }
 .m-acts { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
 

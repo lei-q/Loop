@@ -1,0 +1,69 @@
+/* Loaded inside srcdoc. Override the template's standalone palette, leaving
+   series, diagram fills and other data encodings to the widget. */
+:root[data-widget-theme] {
+  color-scheme: var(--reply-scheme) !important;
+  --surface: var(--reply-card) !important;
+  --surface-muted: var(--reply-inset) !important;
+  --text: var(--reply-text) !important;
+  --text-muted: var(--reply-muted) !important;
+  --border: var(--reply-line) !important;
+  --success: var(--reply-success) !important;
+  --warning: var(--reply-warning) !important;
+  --danger: var(--reply-danger) !important;
+  font: 14px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+}
+
+/* Older replies sometimes set white directly on the wrapper or form. */
+html:root, body, body > :is(main, section, article, div:only-of-type),
+[data-dynamic-ui-widget], .widget, .card, .panel, form, fieldset, table {
+  background-color: var(--reply-card) !important;
+  color: var(--reply-text) !important;
+  border-color: var(--reply-line) !important;
+}
+body { margin: 12px; overflow-wrap: anywhere; }
+form, fieldset, label { min-width: 0; }
+th, td { border-color: var(--reply-line) !important; color: var(--reply-text) !important; }
+th { background-color: var(--reply-inset) !important; }
+td { background-color: var(--reply-card) !important; }
+label, legend, h1, h2, h3, h4 { color: var(--reply-text) !important; }
+form :is(label, legend) { background-color: transparent !important; }
+small, .muted, .hint { color: var(--reply-muted) !important; }
+a[href] { color: var(--reply-link); }
+
+/* Chart templates also use buttons for coloured data marks. */
+input, select, textarea, :is(form, fieldset, [role=form]) button {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  accent-color: var(--reply-focus);
+  font: inherit;
+}
+input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=hidden]),
+select, textarea, :is(form, fieldset, [role=form]) button {
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid;
+  border-radius: 9px;
+  border-color: var(--reply-control-line) !important;
+  background-color: var(--reply-field) !important;
+  color: var(--reply-text) !important;
+}
+::placeholder { color: var(--reply-muted) !important; opacity: 1; }
+:is(form, fieldset, [role=form]) button, input[type=button], input[type=reset] {
+  background-color: var(--reply-inset) !important;
+  cursor: pointer;
+}
+:is(form, fieldset, [role=form]) button:is(.primary, .pri, [type=submit], [aria-pressed=true]), input[type=submit] {
+  background-color: var(--reply-text) !important;
+  color: var(--reply-field) !important;
+}
+:is(form, fieldset, [role=form]) button:enabled:hover { border-color: var(--reply-focus) !important; }
+:focus-visible { outline: 2px solid var(--reply-focus) !important; outline-offset: 2px; }
+:is(input, textarea, select)[aria-invalid=true] { border-color: var(--reply-danger) !important; }
+:is(input, textarea, select, :is(form, fieldset, [role=form]) button):disabled {
+  color: var(--reply-muted) !important;
+  background-color: var(--reply-inset) !important;
+  border-color: var(--reply-line) !important;
+  cursor: default;
+  opacity: 1;
+}

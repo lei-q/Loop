@@ -204,6 +204,29 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
 }
 
 describe("假宿主 × 引擎：握手与运行", () => {
+  test("运行准备阶段出错也会回报 run.finished，不让宿主只看到 EOF", async (t) => {
+    const dataDir = mkdtempSync(join(tmpdir(), "loop-host-crash-"));
+    // KnowledgeStore.open must fail before runTask starts. This used to become
+    // an unhandled rejection because run.start launched run() without a catch.
+    writeFileSync(join(dataDir, "knowledge"), "不是目录");
+    const conn = await connect({ dataDir });
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    const start = {
+      runId: "run-prep-crash",
+      deviceId: "fake-device",
+      scope: { kind: "account" as const, account_id: "fake" },
+      taskText: "打开设置",
+      allow: [],
+      origin: "shadow" as const,
+      budget: { maxSteps: 2 },
+    };
+    await conn.host.request("run.start", start);
+    const fin = await conn.nextFinished();
+    assert.equal(fin["runId"], start.runId);
+    assert.equal(fin["outcome"], "fail");
+    assert.equal(fin["prelimFailureTag"], "engine_crash");
+  });
+
   test("桌面设置只注入执行决策模型，不需要默认路由或外部文件", async (t) => {
     const conn = await connect({ modelRoutes: {
       consent: { screenshots: false, uiTree: true, acknowledgedAt: "2026-12-14T00:00:00Z" },

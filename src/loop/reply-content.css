@@ -1,0 +1,79 @@
+/* Chat output only. Keep the composer, user bubbles and other pages independent. */
+:is(.msgs .msg.a, .msgs > .ncard, .msgs .inline-work, .msgs .guided, .msgs .morning,
+    .msgs .topic-context, .apv, .sbox:has(.draft-sheet, .plan-details),
+    .m-chat-body .m-msg.loop, .m-chat-body .m-card, .m-chat-body .cycle) {
+  color-scheme: var(--reply-scheme);
+  --panel: var(--reply-card);
+  --panel2: var(--reply-inset);
+  --fg: var(--reply-text);
+  --fg2: var(--reply-muted);
+  --fg3: var(--reply-muted);
+  --line: var(--reply-line);
+  --line2: var(--reply-line);
+  --mint: var(--reply-success);
+  --amber: var(--reply-warning);
+  --red: var(--reply-danger);
+  --blue: var(--reply-link);
+}
+
+.dynamic-widget {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 180px;
+  height: 360px;
+  margin: 10px 0 4px;
+  color-scheme: var(--reply-scheme);
+  background: var(--reply-card);
+  border: 1px solid var(--reply-line);
+  border-radius: var(--card-radius);
+}
+.m-chat-body .m-msg.loop > div:has(.dynamic-widget) { width: 100%; max-width: 100%; box-sizing: border-box; }
+.m-chat-body .m-msg.loop > div { border: 1px solid var(--reply-line); }
+.msgs .ncard.task, .msgs .inline-work { background: var(--reply-card); color: var(--reply-text); }
+.msgs .ncard.task .task-allow { color: var(--reply-warning); }
+.msgs .ncard.task .task-err, .msgs .ncard.task .task-err p { color: var(--reply-danger); }
+.apv .apv-args { background: var(--reply-inset); color: var(--reply-text); }
+:is(.msg.a, .m-msg.loop) .md-table td { background: var(--reply-card); color: var(--reply-text); }
+:is(.msg.a, .m-msg.loop) .md-table th { background: var(--reply-inset); color: var(--reply-text); }
+:is(.msg.a, .m-msg.loop) .md-code { color: var(--reply-text); }
+
+/* Reuse the card palette on the approval and draft forms opened from a reply. */
+:is(.msgs, .m-chat-body, .apv, .draft-sheet) {
+  & :is(input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color]), select, textarea, .dd-btn) {
+    background-color: var(--reply-field);
+    color: var(--reply-text);
+    border-color: var(--reply-control-line);
+  }
+  & :is(input, textarea)::placeholder { color: var(--reply-muted); opacity: 1; }
+  & :is(input, textarea, select):disabled {
+    color: var(--reply-muted);
+    background-color: var(--reply-inset);
+    border-color: var(--reply-line);
+  }
+  & :is(input, select, textarea)[aria-invalid=true] { border-color: var(--reply-danger); }
+  & :is(input[type=checkbox], input[type=radio]) { min-height: 0; accent-color: var(--reply-focus); }
+  & :is(input, textarea, select, button, .dd-btn):focus-visible {
+    outline: 2px solid var(--reply-focus);
+    outline-offset: 2px;
+  }
+}
+
+:is(.msgs .msg.a, .msgs .guided, .msgs .morning, .msgs .ncard, .msgs .inline-work,
+    .m-chat-body .m-card, .m-chat-body .cycle, .apv, .sbox:has(.draft-sheet, .plan-details)) {
+  & :is(.btn, .m-btn):not(.pri, .or, .rd, .gh, .danger), & .cycle button:not(.primary) {
+    border-color: var(--reply-control-line);
+    color: var(--reply-text);
+  }
+  & :is(.btn.pri, .m-btn.pri, button.primary) {
+    background: var(--reply-text);
+    border-color: var(--reply-text);
+    color: var(--reply-field);
+  }
+  & :is(.btn, .m-btn, button.primary, .cycle button):disabled {
+    opacity: 1;
+    background: var(--reply-inset);
+    border-color: var(--reply-line);
+    color: var(--reply-muted);
+  }
+}

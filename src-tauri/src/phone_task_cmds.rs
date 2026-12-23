@@ -6,6 +6,7 @@ use crate::bus::EventBus;
 use crate::commands::AppState;
 use crate::engine::Engine;
 use loop_core::gateway::Gateway;
+use loop_core::phone::Phone;
 use loop_core::phone_task::{self, PhoneTask};
 use loop_device::device::{Device, ObserveMode};
 use serde_json::{Value, json};
@@ -234,6 +235,16 @@ pub(crate) fn drive(bus: EventBus, engine: Arc<Engine>, id: String) {
     });
 }
 
+/// Light the phone before the first observation. A sleeping phone otherwise looks like a
+/// broken reader and the task ends before the engine can make any progress.
+async fn wake_phone(gw: &Gateway<Box<dyn Phone>>) -> Result<(), String> {
+    gw.phone_ref()
+        .wake()
+        .await
+        .map(|_| ())
+        .map_err(|err| format!("手机 {} 自动点亮失败：{err:#}", gw.serial()))
+}
+
 /// 只有一条执行内核：新引擎。没配置就在任务里如实说明，不再静默退回旧循环。
 async fn drive_with_engine(
     engine: &Arc<Engine>,
@@ -355,12 +366,19 @@ pub(crate) async fn take_phone(
         return Err("手机上正在跑的任务一分钟内没停下来，稍后再试".into());
     }
     match engine.orch.phone_handle(phone) {
-        Ok(h) => Ok(Gateway::new(
-            h,
-            engine.orch.takeover(phone),
-            phone_task::commit_buttons(),
-            vec![],
-        )),
+        Ok(h) => {
+            let gw = Gateway::new(
+                h,
+                engine.orch.takeover(phone),
+                phone_task::commit_buttons(),
+                vec![],
+            );
+            if let Err(err) = wake_phone(&gw).await {
+                engine.orch.unreserve(phone);
+                return Err(err);
+            }
+            Ok(gw)
+        }
         Err(err) => {
             engine.orch.unreserve(phone);
             Err(format!("{err:#}"))

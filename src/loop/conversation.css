@@ -1,3 +1,5 @@
+@import "./reply-content.css";
+
 /* Replies use the same measure in a full conversation and in the drawer. */
 .topic-space .cc .msgs { gap:26px; padding-block:24px; }
 .topic-space .msg.a { max-width:750px; }
@@ -43,7 +45,7 @@
 .post-card h3,.plan-review h3,.loop .msg .execution h3 { font-size:17px; line-height:1.5; margin:10px 0 0; font-weight:600; }
 .post-body { white-space:pre-wrap; margin:10px 0 18px; }
 .post-card footer,.plan-review .plan-actions { border-top:1px solid var(--line); padding-top:14px; }
-.plan-kicker { color:color-mix(in srgb,var(--amber) 65%,var(--fg)); font-size:13px; font-weight:550; }
+.plan-kicker { color:var(--reply-warning); font-size:13px; font-weight:550; }
 .plan-review p { font-size:14px; color:var(--fg2); margin:6px 0 14px; }
 .plan-details { line-height:1.65; font-size:14px; user-select:text; overflow-wrap:anywhere; }
 .plan-details dl { margin:12px 0; }

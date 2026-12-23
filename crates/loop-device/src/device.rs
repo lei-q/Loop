@@ -1211,6 +1211,14 @@ impl Device {
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         // Android 8+: dismisses a keyguard that is not secure; on a secure one it does nothing.
         let _ = self.shell("wm dismiss-keyguard").await;
+        // A few ROMs expose the old keyguard command but do not dismiss the
+        // unsecured screen until the menu key is sent. Only send it while the
+        // window service still reports a keyguard, so an awake app never gets a
+        // stray menu event.
+        let policy = self.shell("dumpsys window policy").await.unwrap_or_default();
+        if policy.contains("mShowingLockscreen=true") || policy.contains("isKeyguardShowing=true") {
+            let _ = self.shell("input keyevent 82").await;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         Ok(true)
     }

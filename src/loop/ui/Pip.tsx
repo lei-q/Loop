@@ -11,7 +11,7 @@ import { startTeach, useTeach } from "./Teach";
 import { WaitBack } from "./WaitBack";
 
 /** 画中画 (UI_SPEC §5.12): look, take over (Loop pauses), hand back (Loop resumes). */
-export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onClose: () => void }) {
+export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; phoneId: string; onClose: () => void; embedded?: boolean }) {
   const p = ctx.phones.find((x) => x.id === phoneId);
   const taken = ctx.taken.includes(phoneId);
   const [busy, setBusy] = useState(false);
@@ -40,7 +40,7 @@ export function Pip({ ctx, phoneId, onClose }: { ctx: Ctx; phoneId: string; onCl
   };
   const i = ctx.phones.indexOf(p);
   return (
-    <div className={`pip${big ? " big" : ""}`} style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}>
+    <div className={`pip${big ? " big" : ""}${embedded ? " embedded" : ""}`} style={embedded ? undefined : { transform: `translate(${pos.x}px, ${pos.y}px)` }}>
       <div className="hd" title="按住拖动"
         onPointerDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; drag.current = { x: e.clientX, y: e.clientY, px: pos.x, py: pos.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
         onPointerMove={(e) => { const d = drag.current; if (d) setPos({ x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y }); }}

@@ -27,7 +27,6 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const [extra,setExtra]=useState(()=>localStorage.getItem("loop.execution."+message.id+".extra")==="true");
-  const [accepted,accept]=useState(false);
   const key="loop.execution."+message.id;
   const [cancelled,cancel]=useState(()=>localStorage.getItem(key)==="cancelled");
   const [submitted,mark]=useState<string[]>(()=>JSON.parse(localStorage.getItem(key+".steps") || "[]"));
@@ -74,7 +73,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
   const fixed=steps.some(s=>s.schedule.startsWith("at "));
   const ready=catalog && !calendarRule && steps.length>0 && !steps.some(x=>x.invalid) && new Set(steps.map(x=>x.id)).size===steps.length;
   const submit=async()=>{
-    if(!ready || busy || !accepted) return;
+    if(!ready || busy) return;
     setBusy(true);setError("");
     const sent=[...submitted];
     try {
@@ -115,14 +114,13 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
     {omitted.length>0 && <p className="down">这些账号没有列入计划：{omitted.map(x=>x.handle).join("、")}。请核对工作范围。</p>}
     {calendarRule && <p className="down">当前流程只支持每天定点或间隔执行，不能限制到指定星期或月份。请调整计划。</p>}
     {conditional && <p className="down">原要求包含附加条件。该计划只能设置流程和频率，无法新增分情况处理的规则。请先在账号的人设与记忆中核对规则。</p>}
-    {fixed && <label><input type="checkbox" disabled={busy || !!submitted.length} checked={extra} onChange={e=>{setExtra(e.target.checked);accept(false)}}/> 定点任务现在额外执行一次</label>}
+    {fixed && <label><input type="checkbox" disabled={busy || !!submitted.length} checked={extra} onChange={e=>setExtra(e.target.checked)}/> 定点任务现在额外执行一次</label>}
     <p className="dim">仅执行以上流程，未列出的附加要求不会生效。时间受设备作息和排队影响，调用模型可能产生费用。</p>
     {instruction && <details><summary>对照原要求</summary>{instruction}</details>}
-    <label><input type="checkbox" disabled={busy} checked={accepted} onChange={e=>accept(e.target.checked)}/> 已核对目标、时间和实际执行范围</label>
     {error && <p className="down">{error}</p>}
     <div className="op-actions">
-      <button className="btn sm pri" disabled={!ready || !accepted || busy} onClick={submit}>{busy?"提交中…":submitted.length?"继续未提交项":"确认执行"}</button>
-      <button className="btn sm" disabled={busy || !!submitted.length} onClick={()=>{adjustPlan(request);accept(false); document.querySelector<HTMLTextAreaElement>(".cc textarea")?.focus()}}>调整计划</button>
+      <button className="btn sm pri" disabled={!ready || busy} onClick={submit}>{busy?"提交中…":submitted.length?"继续未提交项":"确认执行"}</button>
+      <button className="btn sm" disabled={busy || !!submitted.length} onClick={()=>{adjustPlan(request); document.querySelector<HTMLTextAreaElement>(".cc textarea")?.focus()}}>调整计划</button>
       <button className="btn sm gh" disabled={busy} onClick={()=>{localStorage.setItem(key,"cancelled");cancel(true);void reload(thread)}}>取消</button>
     </div>
   </section>;
