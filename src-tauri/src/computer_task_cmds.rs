@@ -108,27 +108,15 @@ pub fn event(
         .ok_or_else(|| anyhow::anyhow!("电脑任务事件缺少 taskId"))?;
     let kind = params["kind"].as_str().unwrap_or("event");
     let payload = params.get("payload").cloned().unwrap_or(Value::Null);
-    computer_task::append_event(store, id, kind, &payload)?;
+    if !computer_task::append_event(store, id, kind, &payload)? {
+        return Ok(Value::Null);
+    }
     if kind == "finished" {
-        let status = payload["status"].as_str().unwrap_or("failed");
-        computer_task::set_status(
-            store,
-            id,
-            status,
-            payload["summary"].as_str(),
-            payload["error"].as_str(),
-        )?;
-        if status != "stopped" {
-            if let Ok(t) = computer_task::get(store, id) {
-                let _ = loop_core::wake::add_cost(store, &t.thread_id, t.cost_cny);
-                bus.emit("computer-task-finished", &t);
-            }
+        let task = computer_task::get(store, id)?;
+        if task.status != "stopped" {
+            let _ = loop_core::wake::add_cost(store, &task.thread_id, task.cost_cny);
+            bus.emit("computer-task-finished", &task);
         }
-    } else if kind == "started" {
-        if let Some(thread_id) = payload["threadId"].as_str() {
-            computer_task::attach_codex_thread(store, id, thread_id)?;
-        }
-        computer_task::set_status(store, id, "running", None, None)?;
     }
     bus.emit("computer-task", computer_task::get(store, id)?);
     Ok(Value::Null)

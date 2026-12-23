@@ -232,6 +232,12 @@ pub fn create_for_account(
     store: &Store, thread_id: &str, message_id: &str, account_id: Option<&str>,
     phone_id: &str, goal: &str, app: Option<&str>, allow: &[String],
 ) -> Result<String> {
+    insert_errand(&store.conn(), thread_id, message_id, account_id, phone_id, goal, app, allow)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_errand(c: &rusqlite::Connection, thread_id: &str, message_id: &str, account_id: Option<&str>,
+    phone_id: &str, goal: &str, app: Option<&str>, allow: &[String]) -> Result<String> {
     if goal.trim().is_empty() {
         bail!("要做的事是空的");
     }
@@ -240,7 +246,7 @@ pub fn create_for_account(
         .filter(|w| COMMIT_WORDS.contains(&w.as_str()))
         .collect();
     let id = new_id("err");
-    store.conn().execute(
+    c.execute(
         "INSERT INTO errand(id, thread_id, message_id, phone_id, account_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![id, thread_id, message_id, phone_id, account_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), serde_json::to_string(&allow)?, now_ms()],
     )?;
@@ -263,17 +269,15 @@ pub fn create_from_chat(
 ) -> Result<String> {
     // Exploring only reads: whatever the 对话 allowed is not carried over.
     let allow: &[String] = if explore { &[] } else { allow };
-    let id = create_for_account(store, thread_id, "", account_id, phone_id, goal, app, allow)?;
-    let intent_id = crate::task_intent::create(store, thread_id, goal, account_id, Some(phone_id), app)?;
-    crate::task_intent::attach_errand(store, &intent_id, &id)?;
-    store.conn().execute(
-        "UPDATE errand SET origin='chat', brief=?2, mode=?3 WHERE id=?1",
-        params![
-            id,
-            Some(brief.trim()).filter(|b| !b.is_empty()),
-            if explore { "explore" } else { "do" }
-        ],
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let id = insert_errand(&tx, thread_id, "", account_id, phone_id, goal, app, allow)?;
+    let intent_id = crate::task_intent::create_conn(&tx, thread_id, goal, account_id, Some(phone_id), app)?;
+    tx.execute(
+        "UPDATE errand SET origin='chat', brief=?2, mode=?3, intent_id=?4 WHERE id=?1",
+        params![id, Some(brief.trim()).filter(|b| !b.is_empty()), if explore { "explore" } else { "do" }, intent_id],
     )?;
+    tx.commit()?;
     Ok(id)
 }
 
@@ -376,9 +380,6 @@ pub fn record_engine_run(
     cost_cny: f64,
 ) -> Result<()> {
     let mut e = get(store, id)?;
-    if let Some(intent_id) = e.intent_id.as_deref() {
-        crate::task_intent::mark_running(store, intent_id)?;
-    }
     e.steps = steps.to_vec();
     e.status = status.to_owned();
     e.cost_cny = cost_cny;
@@ -388,15 +389,13 @@ pub fn record_engine_run(
     if matches!(status, "done" | "failed" | "stopped") {
         e.ended_at = Some(crate::runlog::now_ms());
     }
-    save(store, &e)?;
-    if let Some(intent_id) = e.intent_id.as_deref() {
-        crate::task_intent::set_result(store, intent_id, status, e.result.as_deref(), e.error.as_deref())?;
-    }
-    Ok(())
+    save(store, &e)
 }
 
 fn save(store: &Store, e: &PhoneTask) -> Result<()> {
-    store.conn().execute(
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let updated = tx.execute(
         "UPDATE errand SET allow=?2, status=?3, history=?4, steps=?5, question=?6, answer=?7, result=?8, error=?9, run_id=?10, cost_cny=?11, skill_id=?12, skill_title=?13, ended_at=?14 WHERE id=?1",
         params![
             e.id,
@@ -415,6 +414,11 @@ fn save(store: &Store, e: &PhoneTask) -> Result<()> {
             e.ended_at,
         ],
     )?;
+    anyhow::ensure!(updated == 1, "手机任务已移除");
+    if let Some(intent_id) = e.intent_id.as_deref() {
+        crate::task_intent::set_result_conn(&tx, intent_id, &e.status, e.result.as_deref(), e.error.as_deref())?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

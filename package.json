@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "node scripts/tauri-dev.mjs",
     "build:agent": "sh scripts/build-agent.sh",
-    "release": "sh scripts/build-agent.sh && tauri build"
+    "release": "node scripts/tauri-dev.mjs build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

@@ -252,10 +252,6 @@ async fn drive_with_engine(
     start: &PhoneTask,
     id: &str,
 ) {
-    if let Some(intent_id) = start.intent_id.as_deref() {
-        let _ = loop_core::task_intent::claim(&engine.store, intent_id);
-        let _ = loop_core::task_intent::mark_running(&engine.store, intent_id);
-    }
     if let Some(script) = loop_core::sma::goal(&start.goal,start.app.as_deref()) {
         let _ = phone_task::fail(&engine.store,id,&format!("请改用 SMA「{}」重新确认，不会用旧任务执行",script.title()));
         return;

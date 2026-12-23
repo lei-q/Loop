@@ -53,9 +53,6 @@ impl<'a> TaskSession<'a> {
             }
         }
         task.run_id = Some(log.run_id.clone());
-        if let Some(intent_id) = task.intent_id.as_deref() {
-            crate::task_intent::mark_running(store, intent_id)?;
-        }
         task.steps.clear();
         task.history.clear();
         task.status = "running".into();
@@ -264,16 +261,10 @@ impl<'a> TaskSession<'a> {
                 let claims = crate::engine_host::claims(&summary);
                 // 子目标声明先于最终核验到达，核验未通过时不能把声明当成任务结果。
                 task.result = (status == "done" && !claims.is_empty()).then_some(claims.clone());
-                if let Some(intent_id) = task.intent_id.as_deref() {
-                    let evidence = if claims.is_empty() {
-                        "引擎没有提供可核验的完成证据".to_owned()
-                    } else { claims.clone() };
-                    let passed = status == "done" && !claims.is_empty();
-                    crate::task_intent::verify(self.store, intent_id, passed, &evidence)?;
-                    if !passed && status == "done" {
-                        task.status = "failed".into();
-                        task.error = Some(evidence);
-                    }
+                if task.intent_id.is_some() && status == "done" && claims.trim().is_empty() {
+                    task.status = "failed".into();
+                    task.result = None;
+                    task.error = Some("引擎没有提供可核验的完成证据".into());
                 }
                 if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
@@ -284,9 +275,7 @@ impl<'a> TaskSession<'a> {
                 task.status = "failed".into();
                 raw_error = Some(format!("{error:#}"));
                 task.error = raw_error.as_deref().map(plain_failure);
-                if let Some(intent_id) = task.intent_id.as_deref() {
-                    crate::task_intent::set_result(self.store, intent_id, "failed", None, task.error.as_deref())?;
-                }
+
             }
         }
         let run_status = if task.status == "stopped" {
@@ -337,6 +326,26 @@ fn close_ask(store: &Store, task_id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn chat_session_persists_verified_result_and_cancellation() {
+        let s = Store::memory().unwrap();
+        s.ensure_dev_phone("fake").unwrap();
+        let thread = crate::chat::new_thread(&s, "手机", &[]).unwrap();
+        for (outcome, claims, expected) in [
+            ("success", json!(["主页账号匹配"]), "completed"),
+            ("success", json!([]), "failed"),
+            ("aborted", json!([]), "cancelled"),
+        ] {
+            let id = create_from_chat(&s, &thread, None, "fake", "读取主页", None, &[], "", false).unwrap();
+            let session = TaskSession::begin(&s, &id, "app", 0., 480).unwrap();
+            session.finish(Ok(json!({"outcome":outcome,"acceptedClaims":claims}))).unwrap();
+            let task = get(&s, &id).unwrap();
+            assert!(task.is_over());
+            let status: String = s.conn().query_row("SELECT status FROM task_intent WHERE id=?1", [task.intent_id.unwrap()], |r| r.get(0)).unwrap();
+            assert_eq!(status, expected);
+        }
+    }
 
     #[test]
     fn sma_confirmation_is_single_use_and_not_replayed() {

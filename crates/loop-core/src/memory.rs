@@ -534,8 +534,11 @@ fn mem_row(r: &rusqlite::Row) -> rusqlite::Result<Mem> {
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Mem>> {
-    Ok(store
-        .conn()
+    get_conn(&store.conn(), id)
+}
+
+fn get_conn(c: &rusqlite::Connection, id: &str) -> Result<Option<Mem>> {
+    Ok(c
         .query_row(
             &format!("SELECT {MEM_COLS} FROM memory WHERE id=?1"),
             params![id],
@@ -578,11 +581,18 @@ pub struct Added {
 /// subject (texts equal or one containing the other, ignoring spaces and punctuation; archived
 /// ones don't count). Recorded as a version by `by` (you / chat / dream / rule / loop).
 pub fn add_new(store: &Store, m: &NewMemory, by: &str, reason: &str) -> Result<Added> {
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let added = add_new_conn(&tx, m, by, reason)?;
+    tx.commit()?;
+    Ok(added)
+}
+
+pub(crate) fn add_new_conn(c: &rusqlite::Connection, m: &NewMemory, by: &str, reason: &str) -> Result<Added> {
     let text = m.text.trim();
     anyhow::ensure!(!text.is_empty(), "记忆不能是空的");
     if m.kind != "example" {
         let n = norm(text);
-        let c = store.conn();
         let mut st = c.prepare(
             "SELECT id, status, text FROM memory WHERE scope=?1 AND kind != 'example' AND status != 'archived'
                AND coalesce(account_id,'')=coalesce(?2,'') AND coalesce(subject,'')=coalesce(?3,'')",
@@ -606,13 +616,13 @@ pub fn add_new(store: &Store, m: &NewMemory, by: &str, reason: &str) -> Result<A
     }
     let id = new_id("mem");
     let now = now_ms();
-    store.conn().execute(
+    c.execute(
         "INSERT INTO memory(id, scope, subject, account_id, kind, source, status, text, meta, valid_until, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
         params![id, m.scope.as_str(), m.subject, m.account_id, m.kind, m.source, m.status, text, m.meta.to_string(), m.valid_until, now],
     )?;
-    let after = get(store, &id)?;
-    version(store, &id, by, "add", None, after.as_ref(), reason, None)?;
+    let after = get_conn(c, &id)?;
+    version_conn(c, &id, by, "add", None, after.as_ref(), reason, None)?;
     Ok(Added { id, existing: None })
 }
 
@@ -628,8 +638,14 @@ pub fn version(
     reason: &str,
     batch: Option<&str>,
 ) -> Result<()> {
+    version_conn(&store.conn(), id, by, op, before, after, reason, batch)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn version_conn(c: &rusqlite::Connection, id: &str, by: &str, op: &str, before: Option<&Mem>,
+    after: Option<&Mem>, reason: &str, batch: Option<&str>) -> Result<()> {
     let j = |m: Option<&Mem>| m.map(|m| serde_json::to_string(m).unwrap_or_default());
-    store.conn().execute(
+    c.execute(
         "INSERT INTO memory_version(memory_id, at, by, op, before, after, reason, batch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![id, now_ms(), by, op, j(before), j(after), reason, batch],
     )?;

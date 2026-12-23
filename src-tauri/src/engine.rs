@@ -433,8 +433,12 @@ impl Engine {
                     let store = agent_engine.store.clone();
                     let agent = agent_engine.agent.clone();
                     tokio::spawn(async move {
+                        match loop_core::agent_profile::claim(&store, &run_id) {
+                            Ok(true) => {}
+                            Ok(false) => return,
+                            Err(error) => { log::warn!("Agent claim {run_id}: {error:#}"); return; }
+                        }
                         let outcome = async {
-                            anyhow::ensure!(loop_core::agent_profile::claim(&store, &run_id)?, "Agent 任务已经被领取");
                             let request = loop_core::agent_profile::request(&store, &run_id)?;
                             let goal = loop_core::task_intent::goal(&store, &intent_id)?;
                             let value = Agent::call(&*agent, "agent_delegate", serde_json::json!({"agentId":request.agent_id,"role":request.role,"goal":goal,"input":request.input,"skills":request.skills,"plugins":request.plugins,"memoryScopes":request.memory_scopes,"permissions":request.permissions})).await?;
@@ -905,8 +909,9 @@ impl Engine {
                         let thread = args["_thread"].as_str().unwrap_or_default();
                         let agent_id = args["agent"].as_str().unwrap_or_default();
                         let goal = args["goal"].as_str().unwrap_or_default();
-                        let intent = loop_core::task_intent::create(&store, thread, goal, None, None, None)?;
-                        let run_id = loop_core::agent_profile::delegate(&store, &intent, agent_id, args.get("input").cloned().unwrap_or(Value::Null), None)?;
+                        let (intent, run_id) = loop_core::agent_profile::delegate_from_chat(
+                            &store, thread, goal, agent_id, args.get("input").cloned().unwrap_or(Value::Null),
+                        )?;
                         return Ok(serde_json::json!({"ok":true,"intentId":intent,"agentRunId":run_id,"status":"queued"}));
                     }
                     tokio::task::spawn_blocking(move || {

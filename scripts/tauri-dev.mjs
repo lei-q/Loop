@@ -45,6 +45,23 @@ if (args[0] === 'dev' || args[0] === 'build') {
   }
   process.env.LOOP_SPACE_CATALOG = hash.digest('hex');
 }
+// CI supplies target-specific binaries (including universal macOS builds).
+// Local builds also need both binaries before tauri-build resolves externalBin.
+if (args[0] === 'dev' || (args[0] === 'build' && !args.includes('--ci'))) {
+  const host = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)?.[1]?.trim();
+  const index = args.findIndex(arg => arg === '--target' || arg === '-t');
+  const target = index >= 0 ? args[index + 1] : args.find(arg => arg.startsWith('--target='))?.slice(9) ?? host;
+  if (!target) throw new Error('无法确定桌面端构建目标');
+  const triples = target === 'universal-apple-darwin' ? ['aarch64-apple-darwin', 'x86_64-apple-darwin'] : [target];
+  for (const triple of triples) {
+    const suffix = triple.includes('windows') ? '.exe' : '';
+    for (const name of ['agent', 'engine']) {
+      const binary = resolve('src-tauri/binaries', 'loop-' + name + '-' + triple + suffix);
+      if (args[0] === 'dev' && existsSync(binary) && existsSync(resolve(name, 'node_modules'))) continue;
+      execFileSync('sh', ['scripts/build-' + name + '.sh', triple], { stdio: 'inherit' });
+    }
+  }
+}
 if (args[0] === 'dev') stopPreviousDevInstance();
 
 const cli = createRequire(import.meta.url).resolve('@tauri-apps/cli/tauri.js');

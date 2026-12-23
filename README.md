@@ -12,14 +12,14 @@
 - 设备别名、分组、标签、备注（SQLite）
 
 ## 环境要求
-- Rust、Node 20+、pnpm
+- Rust、Node 22.18+、pnpm、Bun、sh
 - adb（Android platform-tools）。Loop 启动时会检查，没有就自动下载到 `~/.loop/platform-tools`；也可在 设置 → adb 里手动指定
 - 手机开启「开发者选项 → USB 调试」；部分国产机还需开启「USB 调试（安全设置）」才能注入点击
 - 中文输入需要在手机上装 ADBKeyboard（github.com/senzhk/ADBKeyBoard）：`adb install ADBKeyboard.apk && adb shell ime enable com.android.adbkeyboard/.AdbIME`。小红书回复框不接受 `input text` 和剪贴板粘贴
 
 ## 打包
 ```bash
-pnpm release        # 编译模型进程（agent/）为单文件，再打 Loop.app / dmg（mac）或安装包（Windows）
+pnpm release        # 编译模型进程和手机引擎，再打 Loop.app / dmg（mac）或安装包（Windows）
 ```
 所有配置（每项能力用哪个模型：Provider / Protocol / API Key / Model / Price / Json，云机 AK/SK，adb 路径）在 设置 页里改，保存在 `~/.loop/settings.json`（Windows：`%USERPROFILE%\.loop\settings.json`，权限 600），应用、`loopd` 和模型进程共用；第一次启动会把旧的 `.env` 导入一次，之后不再读 `.env`。7 天无人值守测试见 `doc/SOAK.md`。
 

@@ -851,10 +851,8 @@ pub(crate) fn register_receipt(
     w.task_id = Some(receipt.task_id.clone());
     w.creation_thread_id = std::mem::replace(&mut w.thread_id, receipt.thread_id.clone());
     if w.intent_id.is_none() && !w.thread_id.is_empty() {
-        let intent_id = new_id("intent");
-        let now_intent = now_ms();
-        tx.execute("INSERT INTO task_intent(id,thread_id,goal,account_id,phone_id,app,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)", params![intent_id, w.thread_id, w.topic, w.account_id, w.phone_id, w.platform, now_intent])?;
-        tx.execute("INSERT INTO task_plan_step(id,intent_id,seq,description,updated_at) VALUES (?1,?2,1,?3,?4)", params![new_id("step"), intent_id, w.topic, now_intent])?;
+        let intent_id = crate::task_intent::create_conn(&tx, &w.thread_id, &w.topic,
+            Some(&w.account_id), Some(&w.phone_id), Some(&w.platform))?;
         w.intent_id = Some(intent_id);
     }
     w.save(tx, "queued", "逐账号检查通过，已创建手机任务", now)
