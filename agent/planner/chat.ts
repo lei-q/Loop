@@ -70,6 +70,8 @@ export interface Mention {
 }
 
 export interface ChatRequest {
+  goalMode?: boolean;
+  fullAccess?: boolean;
   /** Internal execution identity. The user-facing conversation remains Loop. */
   agent?: { id?: AgentProfileId; depth?: number; runId?: string; parentRunId?: string };
   smaEnabled?: boolean;
@@ -344,7 +346,7 @@ export function contextLines(r: ChatRequest, mode:Mode="full"): string[] {
   const { target } = turnContext(r);
   if (target !== undefined) lines.push(target === null ? "本轮从当前界面继续，phone_task 省略 app。" : `本轮目标应用：${target}`);
   if (r.smaEnabled && !r.wake && getAgentProfile(r.agent?.id).id === "loop") {
-    lines.push("已启用 SMA 手机自动化插件。对已绑定账号的限时浏览、发布、采集等标准任务，优先查看对应平台技能和 sma_search 目录。匹配时用 sma_describe 核对参数，调用 run_sma 登记一次，返回 asking 后请用户核对确认卡。用户指定其他方式、脚本不适用或需要自由操作时可选原生工具。");
+    lines.push("已启用 SMA 手机自动化插件。对已绑定账号的限时浏览、发布、采集等标准任务，优先查看对应平台技能和 sma_search 目录。匹配时用 sma_describe 核对参数，调用 run_sma 登记一次。" + (r.fullAccess ? "已授权，登记后自动执行。" : "返回 asking 后请用户核对确认卡。") + "用户指定其他方式、脚本不适用或需要自由操作时可选原生工具。");
   }
   if (r.sma) lines.push(`可选的插件脚本（结合用户要求和技能选择）：${JSON.stringify(r.sma)}`);
   if (mode === "full") lines.push("可用流程：" + (r.skills.filter(k => fits(target, flowApp(k))).map(skillLine).join("，") || "无"));
@@ -416,7 +418,10 @@ export function buildChatSystem(r: ChatRequest, base = CHAT_SYSTEM): string {
   const guidance = [operatingContext(r.messages), skillCoordination(r)].filter(Boolean).join("\n\n");
   const profile = getAgentProfile(r.agent?.id);
   const profileNote = profile.id === "loop" ? "" : `\n\n# 当前内部角色\n${profile.systemPrompt}\n\n你是 LOOP 内部的专业角色。不要把内部调度、角色名称或工具实现细节当作用户需要了解的内容。\n\n# 结果契约\n${specialistReportPrompt(profile.output)}`;
-  const system=guidance ? base+"\n\n"+guidance+profileNote : base+profileNote;
+  const system = [base, guidance, profileNote,
+    profile.id === "loop" && r.goalMode && "目标模式：对照用户要求主动执行、核验结果。能继续时直接行动，遇到可恢复错误换方法。异步任务已启动就等待结果，不重复提交。每轮结束前调用 goal_status，给出完成依据、待办或具体阻碍。",
+    profile.id === "loop" && r.fullAccess && "当前话题已授权执行，直接使用工具完成用户要求，无需再口头征求许可。用户明确要求立即发布时，优先用已就绪的 run_sma 发布脚本，按用户提供的素材和范围执行。仅要求写稿时用 publish_post 保存草稿。缺少必要信息时如实说明。",
+  ].filter(Boolean).join("\n\n");
   if (!ks.length) return system;
   const parts = ks.map((k) => `## ${k.name}\n${k.instructions.trim()}`);
   const note = base.includes("用完工具后，最后只输出一个 JSON 对象") ? "按当前阶段选用，仍只输出上面要求的 JSON 对象；text 里可以用 Markdown" : "按当前阶段选用，回答的格式不变";
@@ -772,7 +777,7 @@ export function turnContext(req: ChatRequest) {
   // 换应用不继承上一轮的点赞、发送等授权。仍允许同一任务分两轮补充信息。
   const previous = phoneTarget(users.at(-2)?.text ?? "", apps);
   const said = target !== undefined && target !== previous ? latest : users.slice(-2).map(m => m.text).join("\n");
-  return { smaEnabled: req.smaEnabled, sma: req.wake ? null : req.sma, threadId: req.threadId, streamKey: req.streamKey, quote: latest.slice(0, 200), said, target, apps, flows: req.skills };
+  return { fullAccess: req.fullAccess, smaEnabled: req.smaEnabled, sma: req.wake ? null : req.sma, threadId: req.threadId, streamKey: req.streamKey, quote: latest.slice(0, 200), said, target, apps, flows: req.skills };
 }
 
 /**
@@ -853,15 +858,31 @@ export function fallbackLoses(req: ChatRequest): string | null {
   return lost.length ? `这条消息带了 PDF 或视频，${lost.join("、")}这次用不了` : null;
 }
 
-export async function chat(router: Router, req: ChatRequest, host?: LoopHost, stream?: Stream) {
+function goalProgress() {
+  let status: string | undefined;
+  const tools = {
+    goal_status: tool({
+      description: "报告目标进度。未完成且能继续用 continue，等待已启动任务用 waiting，确实缺少用户输入用 blocked，已核验完成用 done。",
+      inputSchema: z.object({ status: z.enum(["continue", "waiting", "blocked", "done"]), evidence: z.string().min(1) }),
+      execute: async (input) => {
+        status = input.status;
+        return { recorded: true };
+      },
+    }),
+  };
+  return { tools, status: () => status };
+}
+
+export async function chat(router: Router, req: ChatRequest, host?: LoopHost, stream?: Stream, signal?: AbortSignal) {
   // Chat falls back to the reply model when no chat model is configured.
   const cap = router.configured("chat") ? "chat" : "reply";
   if (!router.configured(cap)) throw new Error("对话用的模型还没配置（设置 → 用哪个模型 → 对话）");
-  if (router.harness?.() === "pi" && piCan(req)) return chatPi(router, req, cap, host, stream ?? streamToLoop(req.streamKey));
+  if (router.harness?.() === "pi" && piCan(req)) return chatPi(router, req, cap, host, stream ?? streamToLoop(req.streamKey), undefined, signal);
   const { model, route } = router.model(cap);
   const profile = getAgentProfile(req.agent?.id);
   const depth = req.agent?.depth ?? 0;
   const rootAgent = profile.id === "loop" && depth === 0;
+  const progress = rootAgent && req.goalMode ? goalProgress() : undefined;
   const runId = req.agent?.runId ?? randomUUID();
   const startedAt = Date.now();
   const turn: Turn = { steps: [], changes: [], tainted: startsTainted(req), externalSource: externalSource(req) };
@@ -918,7 +939,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
     };
     try {
       const childCap = childProfile.modelCap;
-      const childPromise = chatPi(router, childReq, childCap, host, undefined, undefined, controller.signal);
+      const childPromise = chatPi(router, childReq, childCap, host, undefined, undefined, signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`专业任务超过 ${Math.ceil(childProfile.limits.timeoutMs / 1000)} 秒，已停止`)), childProfile.limits.timeoutMs));
       const child = await Promise.race([childPromise, timeout]);
       const report = parseSpecialistReport(child.text, childProfile.output);
@@ -944,6 +965,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       return extraCapabilities(req,false);
     }})}:{}),
     ...scopedLegacyTools,
+    ...progress?.tools,
     PureShowWidget: pureShowWidget,
     ...web,
     ...(rootAgent && profile.canDelegate ? {
@@ -975,6 +997,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
     let parser = new StreamingJsonParser();
     let started = false;
     return collectStream({
+      abortSignal: signal,
       model,
       system, messages,
       prepareStep:()=>({activeTools:expanded?Object.keys(tools):initial}),
@@ -1058,6 +1081,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const learned = learnFromTurn(modelKey(route), was, { asked, thought: thought.thought, refused, answerChars: (res.text ?? "").length });
   return {
     ...answer,
+    goalStatus: turn.cancelled ? "blocked" : progress?.status(),
     steps: turn.steps,
     changes: turn.changes,
     thinking: thought.result(),
@@ -1176,6 +1200,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const profile = getAgentProfile(req.agent?.id);
   const depth = req.agent?.depth ?? 0;
   const rootAgent = profile.id === "loop" && depth === 0;
+  const progress = rootAgent && req.goalMode ? goalProgress() : undefined;
   const catalog = req.skillCatalog ?? [];
   const long = (req.aiSkills ?? []).length > 0 || catalog.length > 0;
   const route = given ?? piRoute(router, cap, long ? 4000 : 3000);
@@ -1270,6 +1295,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     },
     ...localNow,
     ...asTools(scopedOwnTools),
+    ...asTools(progress?.tools ?? {}),
     ...(profile.webTools
       ? asTools(webTools([...new Set((req.aiSkills ?? []).flatMap((k) => k.tools))]), webStep)
       : []),
@@ -1613,6 +1639,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const learned = learnFromTurn(modelKey(route.route), was, { asked, thought: thought.thought, refused, answerChars: res.text.length });
   return {
     ...answer,
+    goalStatus: turn.cancelled ? "blocked" : progress?.status(),
     steps: turn.steps,
     changes: turn.changes,
     thinking: thought.result(),

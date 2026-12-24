@@ -232,6 +232,43 @@ function replyTask(runId: string, mode: "learning" | "execution" = "learning"): 
   };
 }
 
+test("对话逐条确认两条回复，提交后回到原任务核验", async () => {
+  const phone = new FakePhone();
+  phone.page = "chat";
+  const replies = ["才没有呢，你太久没来啦～", "不讲不讲，你再听几遍看看"];
+  const confirmed: string[] = [];
+  const planner: Planner = { async next() {
+    const text = replies[phone.sent.length];
+    if (!text) return { kind: "claim_done", evidence: "列表已显示两条回复" };
+    if (!phone.composer) return { kind: "act", action: { primitive: "act.input", channel: "L0", args: { text }, target: null, targetKey: null, inverse: null } };
+    return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: {}, target: tap("发送"), targetKey: null, inverse: null,
+      intent: { content: text, target: "评论", location: "聊天页" } } };
+  } };
+  const d = deps(phone, planner);
+  d.confirmCommit = async (pending) => { confirmed.push(pending.intent.content); return true; };
+  d.verifyCompletion = async () => ({pass: phone.sent.length === 2, reason: "核对列表"});
+  const result = await runTask(d, { ...replyTask("chat-replies"), taskAllow: [], taskText: "回复两条评论",
+    subgoals: [{id:"reply", description:"回复两条", acceptanceRules:["列表显示两条"], accept: () => false, plannerMayAccept:true}] });
+  assert.deepEqual(phone.sent, replies, result.reason);
+  assert.deepEqual(confirmed, replies);
+  assert.equal(result.outcome, "success");
+  assert.equal(result.claims[0]?.evidence, "列表已显示两条回复");
+  assertReplayable("chat-replies");
+});
+
+test("对话拒绝确认或等待期间输入变化，均不发送", async () => {
+  for (const approve of [true,false]) {
+    const phone = new FakePhone();
+    phone.page = "chat";
+    phone.composer = MSG;
+    const d = deps(phone, scriptedPlanner(phone));
+    d.confirmCommit = async () => { if (approve) phone.composer = "其他内容"; return approve; };
+    const result = await runTask(d, {...replyTask("change-"+approve), taskAllow:[], subgoals:[replyTask("x").subgoals[1]!]});
+    assert.equal(result.outcome, approve ? "fail" : "aborted");
+    assert.deepEqual(phone.sent, []);
+  }
+});
+
 function submitTask(runId: string, pendingActionId: string): TaskSpec {
   return {
     runId,

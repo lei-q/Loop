@@ -149,6 +149,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       targetApp: { type: S(), optional: true },
       brief: { type: ANY, optional: true },
       allow: { type: arr(S()) },
+      inlineCommit: { type: B, optional: true },
       origin: { type: S(["chat", "card", "job", "revalidation", "shadow"]) },
       budget: {
         type: obj({ maxSteps: { type: N, optional: true }, maxCostCny: { type: N, optional: true }, maxMinutes: { type: N, optional: true } }),
@@ -161,6 +162,11 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
   },
   { name: "run.stop", direction: "host->engine", fields: { runId: { type: S() }, reason: { type: S() } } },
   { name: "run.resume", direction: "host->engine", fields: { runId: { type: S() } } },
+  {
+    name: "pending.request",
+    direction: "engine->host",
+    fields: { runId: { type: S() }, pendingActionId: { type: S() }, content: { type: S() }, word: { type: S() } },
+  },
   { name: "pending.confirm", direction: "host->engine", fields: { pendingActionId: { type: S() }, editedText: { type: S(), optional: true } } },
   { name: "pending.reject", direction: "host->engine", fields: { pendingActionId: { type: S() } } },
   {

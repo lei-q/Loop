@@ -1153,6 +1153,20 @@ describe("对话 on pi-agent-core", () => {
     ...extra,
   });
 
+  test("目标进度返回给宿主，停止后的回合无法继续调用工具", async () => {
+    const { core, route } = faux();
+    const input = req("核对今天的记录", { goalMode: true });
+    core.setResponses([
+      fauxAssistantMessage([fauxToolCall("goal_status", { status: "continue", evidence: "还缺电脑记录" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("已完成手机记录核对。"),
+    ]);
+    const result = await chatPi({} as any, input, "chat", undefined, undefined, route);
+    expect(result).toMatchObject({goalStatus: "continue"});
+    const controller = new AbortController();
+    controller.abort(new Error("已停止"));
+    await expect(chatPi({} as any, input, "chat", undefined, undefined, route, controller.signal)).rejects.toThrow("已停止");
+  });
+
   test("tools, a button and a title come back as tool calls; the text stays plain", async () => {
     const { core, route } = faux();
     const asked: string[] = [];

@@ -492,6 +492,7 @@ pub fn pending_intents(store: &Store) -> Result<Vec<PhoneTask>> {
 
 #[derive(Default)]
 pub struct Ctl {
+    pending_commit: Mutex<Option<String>>,
     answer: Mutex<Option<String>>,
     stop: AtomicBool,
     notify: Notify,
@@ -505,6 +506,17 @@ fn active() -> &'static Mutex<HashMap<String, Arc<Ctl>>> {
 /// Is this errand being worked on right now (in this process)?
 pub fn is_active(id: &str) -> bool {
     active().lock().unwrap().contains_key(id)
+}
+
+/// Consume a specific confirmation once, even if two windows answer at the same time.
+pub fn answer_commit(id: &str, pending: &str, text: &str) -> Result<()> {
+    let ctl = active().lock().unwrap().get(id).cloned().ok_or_else(|| anyhow!("任务已结束"))?;
+    let mut current = ctl.pending_commit.lock().unwrap();
+    anyhow::ensure!(current.as_deref() == Some(pending), "这次确认已处理，请核对当前内容");
+    *current = None;
+    *ctl.answer.lock().unwrap() = Some(text.to_owned());
+    ctl.notify.notify_waiters();
+    Ok(())
 }
 
 /// Hand the user's answer to the errand that is waiting for it. False when it is not running

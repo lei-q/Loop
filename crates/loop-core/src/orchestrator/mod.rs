@@ -89,6 +89,7 @@ impl Default for Config {
 }
 
 struct Busy {
+    cancel: bool,
     run_id: String,
     priority: i64,
     yield_flag: Arc<AtomicBool>,
@@ -126,6 +127,7 @@ pub struct Orchestrator<A: Agent + 'static> {
     phones: PhoneFactory,
     cfg: Config,
     busy: Mutex<HashMap<String, Busy>>,
+    full_access: Mutex<std::collections::HashSet<String>>,
     providers: Mutex<std::collections::BTreeMap<String,mcp::Provider>>,
     takeovers: Mutex<HashMap<String, Takeover>>,
     /// Phones something else is using (交代的一件事): no runs start on them.
@@ -146,6 +148,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             phones,
             cfg,
             busy: Mutex::default(),
+            full_access: Mutex::default(),
             providers: Default::default(),
             takeovers: Mutex::default(),
             reserved: Mutex::default(),
@@ -538,11 +541,64 @@ impl<A: Agent + 'static> Orchestrator<A> {
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, phone: PhoneRow, run: QueuedRun) {
+    pub fn set_chat_access(&self, thread: &str, enabled: bool) {
+        let mut grants = self.full_access.lock().unwrap();
+        if enabled {
+            grants.insert(thread.to_owned());
+        } else {
+            grants.remove(thread);
+        }
+    }
+
+    /// Only one-off runs attached to a conversation, never the recurring jobs it created.
+    pub fn chat_runs(&self, thread: &str) -> Result<Vec<String>> {
+        let c = self.store.conn();
+        let mut query = c.prepare("SELECT id FROM run WHERE thread_id=?1 AND status IN ('queued','yielded','waiting','running')")?;
+        Ok(query
+            .query_map([thread], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn stop_chat_runs(&self, thread: &str) -> Result<()> {
+        for id in self.chat_runs(thread)? {
+            let mut busy = self.busy.lock().unwrap();
+            if let Some(run) = busy.values_mut().find(|run| run.run_id == id) {
+                run.cancel = true;
+                run.yield_flag.store(true, Ordering::SeqCst);
+            } else if let Err(err) = crate::tasks::cancel_run(&self.store, &id)
+                && self.chat_runs(thread)?.contains(&id)
+            {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    fn start(self: &Arc<Self>, phone: PhoneRow, mut run: QueuedRun) {
+        if let Some(thread) = &run.thread_id
+            && self.full_access.lock().unwrap().contains(thread)
+        {
+            run.trust = Trust::Auto;
+        }
         let yield_flag = Arc::new(AtomicBool::new(false));
-        self.busy.lock().unwrap().insert(
+        let mut busy = self.busy.lock().unwrap();
+        if run.thread_id.is_some()
+            && !self
+                .store
+                .conn()
+                .query_row(
+                    "SELECT status IN ('queued','yielded') FROM run WHERE id=?1",
+                    [&run.id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false)
+        {
+            return;
+        }
+        busy.insert(
             phone.id.clone(),
             Busy {
+                cancel: false,
                 run_id: run.id.clone(),
                 priority: run.priority,
                 yield_flag: yield_flag.clone(),
@@ -574,7 +630,13 @@ impl<A: Agent + 'static> Orchestrator<A> {
                 .lock()
                 .unwrap()
                 .insert(phone_id.clone(), (now_ms() + gap, account));
-            me.busy.lock().unwrap().remove(&phone_id);
+            let mut busy = me.busy.lock().unwrap();
+            if busy.remove(&phone_id).is_some_and(|b| b.cancel) {
+                // A normal preemption resumes later. Explicit Stop must retire the checkpoint.
+                if crate::tasks::cancel_run(&me.store, &run.id).is_ok() {
+                    me.emit("cancelled", Some(&run.id), &phone_id, "用户停止了任务");
+                }
+            }
         });
     }
 

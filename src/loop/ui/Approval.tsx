@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Sheet } from "./Sheet";
+
 import { Approval, ApprovalAnswer, loop, onApproval, RISK, schedText, skillTitle, TRUST } from "../api";
 import { Icon } from "./icons";
 
@@ -48,22 +48,18 @@ function valueText(key:string,value:unknown):string {
 
 export function PlanReview({request,inline=false}:{request:Request;inline?:boolean}) {
   const {cur,answer,busy,remaining}=request;
-  // Open the confirmation surface as soon as the plan arrives.
-  const [review,setReview]=useState(true);
   const section=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{
     const node=section.current;
     const list=node?.closest(".msgs");
     if(!node || !list) return;
     node.scrollIntoView({block:node.offsetHeight+32>list.clientHeight?"start":"nearest"});
-  },[review]);
+  },[cur.id]);
   const preview=cur.preview;
   const title=preview?.label || cur.args.split("\n")[0] || "执行计划";
   const actions=<div className="plan-actions">
-    <button className="btn gh" disabled={busy} onClick={()=>answer("deny")}>取消计划</button>
-    {review
-      ? <button key="confirm" className="btn pri" disabled={busy} onClick={()=>answer("once")}>{busy?"提交中…":"确认执行"}</button>
-      : <button key="review" className="btn" disabled={busy} onClick={()=>setReview(true)}>核实计划 <Icon name="arrowRight" size={15}/></button>}
+    <button className="btn sm" disabled={busy} onClick={()=>answer("once")}>{busy?"提交中…":"确认执行"}</button>
+    <button className="btn sm" disabled={busy} onClick={()=>answer("deny")}>取消</button>
   </div>;
   const details=<div className="plan-details">
     {preview?.fields.length ? <dl>{preview.fields.map(([key,label,value])=>
@@ -72,18 +68,14 @@ export function PlanReview({request,inline=false}:{request:Request;inline?:boole
     {cur.tainted && <p>操作内容可能来自外部页面或工具，请仔细核对。</p>}
     <small>仅确认本次操作。5 分钟内未确认将自动取消。</small>
   </div>;
-  if (!inline) return review
-    ? <Sheet icon={<Icon name="shield"/>} title="核实执行计划" sub={title} width={570} onClose={()=>setReview(false)} foot={actions}>{details}</Sheet>
-    : <button className="btn plan-notice" onClick={()=>setReview(true)}><Icon name="shield" size={16}/>打开核实计划</button>;
-  return <>
-    <section ref={section} className="plan-review" aria-label="执行计划" aria-live="polite">
-      <div className="plan-kicker"><Icon name="shield" size={16}/>待确认 · 尚未执行{remaining>0 && " · 另有 "+remaining+" 项等待处理"}</div>
+  return (
+    <section ref={section} className={inline ? "plan-review" : "apv plan-review"} aria-label="执行计划" aria-live="polite">
+      <div className="plan-kicker"><span className="pd or"/>等待确认{remaining>0 && " · 另有 "+remaining+" 项等待处理"}</div>
       <h3>{title}</h3>
-      <p>计划已打开，请核对操作范围。5 分钟内未确认将自动取消。</p>
+      {details}
       {actions}
     </section>
-    {review && <Sheet icon={<Icon name="shield"/>} title="核实执行计划" sub={title} width={570} onClose={()=>setReview(false)} foot={actions}>{details}</Sheet>}
-  </>;
+  );
 }
 
 export function ApprovalDock({request}:{request:Request}) {

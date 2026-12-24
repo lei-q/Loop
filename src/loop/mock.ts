@@ -436,7 +436,29 @@ function mockSave(w:Work,state:string){
  w.history.push({state,at:w.updatedAt,note:"演示 · "+state});return {...w}
 }
 let scheduledPosts: import("../../spaces/sdk").ScheduledPost[] = [];
+const mockModes = new Map<string, import("./api").ChatModes>();
 const handlers: Record<string, (a: any) => any> = {
+  loop_chat_runs: () => [],
+  loop_chat_inflight: () => null,
+  loop_chat_modes: ({threadId, modes}) => {
+    if (modes) mockModes.set(threadId, modes);
+    if (modes?.fullAccess) {
+      for (const task of mockErrands) {
+        if (task.threadId === threadId && task.question?.kind === "commit") {
+          handlers.loop_errand_answer({id: task.id, text: "确认执行"});
+          mockSay("errand", task);
+        }
+      }
+    }
+    return mockModes.get(threadId) ?? {goal: false, fullAccess: false};
+  },
+  loop_chat_stop: ({threadId}) => {
+    for (const task of [...mockErrands, ...mockComputerTasks]) {
+      if (task.threadId !== threadId || ["done", "failed", "stopped"].includes(task.status)) continue;
+      Object.assign(task, {status: "stopped", question: null, endedAt: Date.now()});
+      mockSay(task.phoneId ? "errand" : "computer-task", task);
+    }
+  },
   loop_scheduled_posts: () => structuredClone(scheduledPosts),
   loop_schedule_posts: ({copies}: {copies: import("../../spaces/sdk").ScheduledCopy[]}) => {
     if (copies.some(c => !(c.plannedAt > Date.now()))) throw Error("发布时间已过");
@@ -826,6 +848,7 @@ const handlers: Record<string, (a: any) => any> = {
     const owner=mentioned.length===1 ? mentioned[0].id : undefined;
     const current=mockThreads.find(t=>t.id===a.threadId);
     const threadId = a.threadId && (!mentioned.length || owner===current?.memoryAccount) ? a.threadId : "preview-"+Date.now();
+    if (a.modes && (!a.threadId || threadId === a.threadId)) mockModes.set(threadId, a.modes);
     const question = String(a.text).split("\n\n【关联资料")[0];
     if (threadId!==a.threadId) mockThreads.unshift({ id: threadId, memoryAccount:owner, title: question.slice(0, 16), sub: "演示", createdAt: Date.now(), lastAt: Date.now(), refs: [], projectId: a.projectId || undefined });
     const list = mockExtraMsgs[threadId] ??= [];

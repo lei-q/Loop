@@ -5,10 +5,14 @@ export type IconName =
   | "model" | "skills" | "mcp" | "plugin" | "hook" | "mobile" | "devices" | "shield" | "update"
   | "plus" | "close" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
   | "trash" | "folder" | "panelRight" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
+  | "target" | "arrowDown" | "stop"
   | "database" | "spark" | "link" | "check" | "warning" | "search" | "info";
 
 const paths: Record<IconName, React.ReactNode> = {
   browser: <><rect x="2" y="3" width="16" height="14" rx="2" /><path d="M2 7h16M5 5h.2M8 5h.2" /></>,
+  target: <><circle cx="10" cy="10" r="7.5"/><circle cx="10" cy="10" r="4"/><circle cx="10" cy="10" r="1" fill="currentColor"/></>,
+  arrowDown: <path d="M10 3v13m-5.5-5.5L10 16l5.5-5.5"/>,
+  stop: <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>,
   home: <><path d="M3 9.5 10 3l7 6.5V17a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1z" /></>,
   today: <><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.8 1.8" /></>,
   account: <><circle cx="10" cy="6.5" r="3" /><path d="M3.5 17c.7-3 3-4.8 6.5-4.8s5.8 1.8 6.5 4.8" /></>,

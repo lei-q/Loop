@@ -307,7 +307,19 @@ async fn drive_with_engine(
         let session = std::sync::Mutex::new(session);
         let events = |ev: &Value| {
             let changed = session.lock().unwrap().event(ev)?;
-            if changed { refresh(&engine.bus, &engine.store, id); }
+            if changed {
+                let modes = engine.chats.modes(&start.thread_id);
+                if ev["type"] == "AwaitingConfirmation" && modes.full_access && !modes.stopped {
+                    if let Some(pending) = ev["payload"]["pendingActionId"].as_str() {
+                        let _ = phone_task::answer_commit(id, pending, "点");
+                    }
+                } else {
+                    refresh(&engine.bus, &engine.store, id);
+                    if matches!(ev["type"].as_str(), Some("AssistanceRequested" | "AssistanceResolved" | "AwaitingConfirmation")) {
+                        engine.bus.emit("changed", json!([]));
+                    }
+                }
+            }
             Ok(())
         };
         let steps = if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
@@ -416,14 +428,18 @@ pub async fn thread_plan_impl(state: &AppState, thread_id: String) -> R<Vec<loop
 /// The user's answer to what the errand asked (a button, or a message in its thread). Shown in
 /// the thread as the user's message.
 #[tauri::command]
-pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String) -> R<()> {
-    errand_answer_impl(&state, id, text)
+pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String, pending_action_id: Option<String>) -> R<()> {
+    errand_answer_impl(&state, id, text, pending_action_id)
 }
 
-/// `loop_errand_answer` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
-pub fn errand_answer_impl(state: &AppState, id: String, text: String) -> R<()> {
+pub fn errand_answer_impl(state: &AppState, id: String, text: String, pending_action_id: Option<String>) -> R<()> {
     let engine = state.engine.clone();
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
+    if let Some(pending) = pending_action_id
+        && !x.question.as_ref().is_some_and(|q| q["pendingActionId"] == pending)
+    {
+        return Err("这次确认已结束，请核对当前提交内容".into());
+    }
     loop_core::chat::add_message(
         &engine.store,
         &x.thread_id,
@@ -455,6 +471,9 @@ pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
         refresh(&engine.bus, &engine.store, &x.id);
         drive(engine.bus.clone(), engine, x.id.clone());
         return Ok(());
+    }
+    if let Some(pending) = x.question.as_ref().and_then(|q| q["pendingActionId"].as_str()) {
+        return phone_task::answer_commit(&x.id, pending, text).map_err(e);
     }
     if phone_task::answer(&x.id, text) {
         return Ok(());
@@ -488,12 +507,16 @@ pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
         engine.bus.emit("changed", json!([]));
         return Ok(());
     }
-    if x.status == "done" {
-        return Err("这件事已经做完了".into());
+    if x.status == "need_you" && phone_task::is_active(&id) {
+        return phone_task::answer(&id, "好了").then_some(()).ok_or_else(|| "这次协助已结束".into());
     }
-    if phone_task::answer(&id, "好了") {
-        return Ok(());
+    if !matches!(x.status.as_str(), "paused" | "failed" | "stopped" | "need_you") {
+        return Err("当前任务无需继续，请查看最新进度".into());
     }
+    if x.error.as_deref().is_some_and(|e| e.starts_with("已点击提交") || e.starts_with("提交结果未确认") || e.contains("引擎没有提供可核验")) {
+        return Err("请先核对手机上的提交结果，避免重复执行".into());
+    }
+    engine.chats.update(&x.thread_id, |m| m.stopped = false);
     if x.question.is_some() && x.status != "asking" {
         phone_task::resume_answer(&engine.store, &id, "好了").map_err(e)?;
     }

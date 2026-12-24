@@ -76,3 +76,23 @@
 .schedule-item small { font-size:12px; color:var(--fg2); }
 .schedule-item .running { color:var(--mint); }
 .schedule-item .held { color:var(--amber); }
+
+.apv.plan-review { max-height:calc(100vh - 108px); overflow:auto; }
+.plan-review .plan-actions { justify-content:flex-start; }
+.phone-help { flex:none; max-height:30vh; overflow:auto; }
+.phone-help .help-content { flex:1 1 220px; line-height:1.6; overflow-wrap:anywhere; }
+.chat-position { position:relative; flex:none; display:flex; justify-content:center; }
+.chat-position .typing { padding:9px 0 12px; }
+.chat-position .typing i { width:5px; height:5px; background:var(--orange); }
+.chat-position .chat-bottom {
+  position:absolute; bottom:calc(100% + 10px); z-index:2; width:34px; height:34px;
+  border-radius:50%; border:1px solid var(--line2); background:var(--panel); color:var(--fg);
+  box-shadow:0 2px 10px #0002;
+}
+.chat-position .chat-bottom:hover { color:var(--orange); border-color:currentColor; }
+.comp .bt-l { flex-wrap:wrap; }
+.comp .bt .chat-mode[aria-pressed=true] {
+  color:var(--orange); background:color-mix(in srgb,var(--orange) 12%,transparent);
+}
+.comp .bt .chat-stop { margin-left:auto; border-radius:var(--radius-pill); gap:4px; }
+@media (prefers-reduced-motion:reduce) { .chat-position .typing i { animation:none; } }

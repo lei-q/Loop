@@ -131,6 +131,7 @@ export interface RunStartRequest {
   taskText: string;
   targetApp?: string;
   allow: string[];
+  inlineCommit?: boolean;
   origin: "chat" | "card" | "job" | "revalidation" | "shadow";
   budget: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
   playbookId?: string | null;
@@ -841,6 +842,14 @@ export class Engine {
       pages: prep.knowledge,
       appProfile: prep.knowledge,
       human: prep.human,
+      ...(req.origin === "chat" && req.inlineCommit ? {
+        confirmCommit: async (pending, word) => {
+          const request = { runId: req.runId, pendingActionId: pending.id, content: pending.intent.content, word };
+          assertMessage("pending.request", request);
+          const reply = await endpoint.request("pending.request", request, 15 * 60_000) as { pendingActionId?: string; confirmed?: boolean } | null;
+          return reply?.pendingActionId === pending.id && reply.confirmed === true;
+        },
+      } : {}),
       maxStepsPerAttempt: req.origin === "chat" ? Math.min(req.budget.maxSteps ?? 15, 30) : 15,
       maxAttempts: 2,
       // 影子运行与空闲复验都没有人看着：不能发起协助请求，拿不准就失败交给下次。
@@ -1098,14 +1107,14 @@ export class RpcHumanChannel implements HumanChannel {
     this.queue.push(text);
   }
 
-  async notify(req: { runId: string; kind: "security" | "knowledge"; what: string; why: string; completionCondition: string }): Promise<string[]> {
+  async notify(req: { runId: string; timeoutMs?: number; kind: "security" | "knowledge"; what: string; why: string; completionCondition: string }): Promise<string[]> {
     const payload = {
       runId: req.runId,
       kind: req.kind,
       what: req.what,
       why: req.why,
       completionCondition: req.completionCondition,
-      timeoutS: this.timeoutS,
+      timeoutS: req.timeoutMs === undefined ? this.timeoutS : Math.ceil(req.timeoutMs / 1000),
       notifyTargets: ["host"],
     };
     assertMessage("assistance.request", payload);
@@ -1119,7 +1128,13 @@ export class RpcHumanChannel implements HumanChannel {
   ): Promise<{ outcome: AssistanceOutcome; detectedBy: "rule" | "user" }> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      if (await check()) return { outcome: "completed", detectedBy: "rule" };
+      try {
+        if (await check()) return { outcome: "completed", detectedBy: "rule" };
+      } catch (error) {
+        // During a handover the host suspends observation until the user gives the phone back.
+        if (!(error instanceof RpcError && error.code === RPC_ERRORS.refused &&
+            (error.data as { kind?: string } | undefined)?.kind === "takeover")) throw error;
+      }
       const left = deadline - Date.now();
       if (left <= 0) return { outcome: "timeout", detectedBy: "rule" };
       const answer = await this.takeAnswer(Math.min(1000, left));

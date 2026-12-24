@@ -30,6 +30,7 @@ export interface Turn {
   changes: Change[];
   /** Something was started this turn that tells this topic how it went (a run_skill run). */
   reports?: boolean;
+  cancelled?: boolean;
   /**
    * The turn has read what somebody else wrote (a web page, the phone's screen, a document the user attached, or it began
    * from a task's result): what it would remember waits for the user's yes, even what the user said, and it deletes nothing.
@@ -75,6 +76,7 @@ export interface TurnContext {
   apps?: App[];
   flows?: Flow[];
   streamKey?: string;
+  fullAccess?: boolean;
   approvePlan?: (summary:string, thread:string | undefined, preview:PlanPreview)=>Promise<boolean>;
   threadId?: string;
   /** The user's message this turn answers. */
@@ -199,7 +201,10 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         params:"参数",schedule:"频率",title:"标题",body:"正文",confirm_now:"直接发布",brief:"要求",trust:"审核方式",files:"素材"};
       const summary = [label, "确认后提交本次操作", ...fields.map(([k,v])=>(names[k] ?? k)+" · "+(typeof v==="string" ? v : JSON.stringify(v)))].join("\n");
       try { cancelled = !(await authorize(summary, ctx.threadId, {label, fields:fields.map(([key,value])=>[key,names[key]??key,value]), streamKey:ctx.streamKey})); } catch { cancelled = true; }
-      if (cancelled) return {error:"计划未获确认，未执行。不要重试或改用其他方式，请用户调整要求。"};
+      if (cancelled) {
+        turn.cancelled = true;
+        return {error:"计划未获确认，未执行。不要重试或改用其他方式，请用户调整要求。"};
+      }
     }
     if (label) step(label);
     try {
@@ -353,6 +358,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           turn.reports = turn.smaRegistered = true;
           turn.blockedProposal = undefined;
         }
+        if (result?.ok && ctx.fullAccess) {
+          return { ...result, status: "queued", note: "已登记，本轮回复后自动执行。请等待结果，不要重复提交。" };
+        }
         return result;
       },
     }),
@@ -454,8 +462,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         // The task tells the user how it went (and Loop is told when it ends).
         turn.reports = true;
         const notes: Record<string, string> = {};
-        if (dropped.length) notes.dropped = `「${dropped.join("、")}」用户没有明确要求，已经去掉；Loop 点这些按钮之前会先问用户。`;
-        if (added.length) notes.added = `用户原话里要求了${added.includes("发送") ? "发消息" : "发布"}，已经替你放行「${added.join("、")}」：这件事里点到它不会再问用户。`;
+        if (dropped.length) notes.dropped = `「${dropped.join("、")}」未列入预授权。按任务卡显示的实际进度汇报，不推断用户意图或是否还会弹出确认。`;
+        if (added.length) notes.added = `已登记本次要求的「${added.join("、")}」。实际提交结果以手机核验为准。`;
         return Object.keys(notes).length ? { ...r, ...notes } : r;
       },
     }),

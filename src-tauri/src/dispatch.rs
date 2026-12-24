@@ -249,7 +249,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             c::messages_impl(&h, a.thread_id)
         }),
         // ---- 对话 and 交代的事 (needs the event bus) ----
-        cmd!("loop_chat", Allow, |h, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking).await),
+        cmd!("loop_chat", Allow, |h, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking, None).await),
         cmd!("loop_exchange_mobile", Allow, |_h, who, a { op:String, data:Value }| crate::exchange::mobile(&who, &a.op, a.data)),
         cmd!("loop_chat_upload", Allow, |h, who, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, uploads: Vec<c::ChatUpload>, stream_key: Option<String>, thinking: Option<String> }| c::chat_upload_impl(&h, &who.id, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.uploads, a.stream_key, a.thinking).await),
         cmd!("loop_chat_inflight", Allow, |h, a { thread_id: String }| {
@@ -271,7 +271,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              a {
                  id: String,
                  text: String,
-             }| phone_task::errand_answer_impl(&h, a.id, a.text)
+                 pending_action_id: Option<String>,
+             }| phone_task::errand_answer_impl(&h, a.id, a.text, a.pending_action_id)
         ),
         cmd!("loop_errand_continue", Allow, |h, a { id: String }| {
             phone_task::errand_continue_impl(&h, a.id)

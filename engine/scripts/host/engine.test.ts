@@ -448,6 +448,7 @@ describe("假宿主 × 引擎：人工通道（assistance）", () => {
     assert.equal(assistanceRequests.length, 1, "只发一次协助请求");
     const req = assistanceRequests[0]!;
     assert.equal(req["kind"], "security");
+    assert.equal(req["timeoutS"], 2);
     assert.equal(typeof req["completionCondition"], "string");
     assert.ok(events.some((e) => e.type === "AssistanceRequested"));
     assert.ok(events.some((e) => e.type === "AssistanceResolved"), "答复后要落下解决事件");
@@ -832,6 +833,38 @@ describe("桌面对话：核验与学习", () => {
     const feedback = events.filter((e) => e.type === "ReuseRecorded");
     assert.equal(feedback.length, 1);
     assert.match(JSON.stringify(feedback), /知识写入失败/);
+  });
+
+  test("对话确认回复后，原运行继续读屏并核验，不把点击当成送达", async (t) => {
+    const d = desktop(t);
+    const backend = new FakeBackend({ screens: ["第一条", "第二条", ""].map(text => ({
+      package: "com.demo.app", activity: "com.demo.app.Editor",
+      treeXml: '<hierarchy><node class="android.widget.EditText" package="com.demo.app" text="' + text + '" focused="true" enabled="true" bounds="[10,10][500,90]"/><node class="android.widget.Button" package="com.demo.app" text="发送" enabled="true" clickable="true" bounds="[10,100][100,160]"/></hierarchy>',
+    })) });
+    const planner: Planner = { async next({observation}) {
+      const content = observation.composerText;
+      if (!content) return {kind:"claim_done", evidence:"列表显示两条回复"};
+      return { kind:"act", action:{primitive:"act.tap", channel:"L1", args:{}, target:{text:"发送", bounds:[10,100,100,160]},
+        targetKey:null, inverse:null, intent:{content, target:"评论", location:"回复页"}} };
+    }};
+    const conn = await connect({backend, planner, dataDir:d.dataDir, modelRoutes:d.modelRoutes});
+    const requests: string[] = [];
+    conn.host.on("pending.request", raw => {
+      assertMessage("pending.request", raw);
+      const request = raw as {pendingActionId:string; content:string};
+      requests.push(request.content);
+      return { pendingActionId:request.pendingActionId, confirmed:true };
+    });
+    d.answers.push({ verdict:"pass", reason:"逐条核验通过" });
+    await conn.host.request("run.start", {runId:"reply-two", deviceId:"fake-device", scope:{kind:"account",account_id:"fake"},
+      taskText:"发送两条回复", allow:[], inlineCommit:true, origin:"chat", budget:{maxSteps:6}});
+    const fin = await conn.nextFinished();
+    assert.deepEqual(requests, ["第一条", "第二条"], String(fin["result"]));
+    assert.equal(conn.actRequests.length, 2);
+    assert.equal(fin["runId"], "reply-two");
+    assert.equal(fin["outcome"], "success", String(fin["result"]));
+    assert.equal(fin["result"], "列表显示两条回复");
+    assert.equal(d.requests.length, 1);
   });
 
   test("对话到达提交点仍须人工确认，不能作为已完成流程入库", async (t) => {

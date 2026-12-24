@@ -89,6 +89,7 @@ async fn device_query_chat_acceptance() -> anyhow::Result<()> {
         None,
         None,
         None,
+        None,
     )
     .await
     .map_err(anyhow::Error::msg)?;
@@ -126,6 +127,7 @@ async fn device_query_chat_acceptance() -> anyhow::Result<()> {
             tid.to_owned(),
             None,
             request.to_owned(),
+            None,
             None,
             None,
             None,

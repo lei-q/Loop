@@ -111,7 +111,7 @@ export interface ComputerTask { id: string; threadId: string; messageId: string;
 export interface PhoneTask {
   id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null; allow: string[];
   status: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped";
-  steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string } | null;
+  steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string; why?: string; completionCondition?: string; pendingActionId?: string } | null;
   result: string | null; error: string | null; runId: string | null; costCny: number;
   skillId: string | null; skillTitle: string | null; createdAt: number; endedAt: number | null;
   /** The skill is being written right now (the card keeps saying so after you come back). */
@@ -280,6 +280,9 @@ export const loop = {
   teachFinish: (title: string) => invoke<string>("loop_teach_finish", { title }),
   teachSave: (yaml: string) => invoke<string>("loop_teach_save", { yaml }),
   teachCancel: () => invoke("loop_teach_cancel"),
+  chatRuns: (threadId: string) => invoke<string[]>("loop_chat_runs", { threadId }),
+  chatModes: (threadId: string, modes?: ChatModes) => invoke<ChatModes>("loop_chat_modes", { threadId, modes }),
+  chatStop: (threadId: string) => invoke<void>("loop_chat_stop", { threadId }),
   chatInflight: (threadId: string) => invoke<ChatInflight | null>("loop_chat_inflight", { threadId }),
   setQuality: (phoneId: string, quality: string) => invoke("loop_set_quality", { phoneId, quality }),
   cloudStatus: () => invoke<{ configured: boolean; accessKey: string; path: string }>("loop_cloud_status"),
@@ -346,11 +349,11 @@ export const loop = {
   /** Undo change `index` of a Loop answer; returns its label. */
   resolveGoal:(messageId:string,index:number,accept:boolean)=>invoke<void>("loop_resolve_goal",{messageId,index,accept}),
   chatUndo: (messageId: string, index: number) => invoke<string>("loop_chat_undo", { messageId, index }),
-  chat: (threadId: string, text: string, opts: { projectId?: string; mentions?: Mention[]; skills?: string[]; files?: string[]; uploads?: ChatUpload[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
+  chat: (threadId: string, text: string, opts: { modes?: ChatModes; projectId?: string; mentions?: Mention[]; skills?: string[]; files?: string[]; uploads?: ChatUpload[]; streamKey?: string; thinking?: ThinkLevel | null } = {}) =>
     invoke<{ threadId: string; messageId: string; text: string; action: ChatAction | null; widget?: string | null }>(opts.uploads?.length ? "loop_chat_upload" : "loop_chat", {
       threadId, projectId: opts.projectId ?? null, text, mentions: (opts.mentions ?? []).map(({ kind, id }) => ({ kind, id })), skills: opts.skills ?? [], files: opts.files ?? [],
       uploads: opts.uploads ?? [],
-      streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
+      modes: opts.modes, streamKey: opts.streamKey ?? null, thinking: opts.thinking ?? null,
     }),
   chatSkills: () => invoke<AiSkill[]>("loop_chat_skills"),
   /** What the 对话's model can do about 思考 (for the switch). */
@@ -405,7 +408,7 @@ export const loop = {
   computerQuestionAnswer: (id: string, text: string) => invoke("loop_computer_question_answer", { id, text }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
-  errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
+  errandAnswer: (id: string, text: string, pendingActionId?: string) => invoke("loop_errand_answer", { id, text, pendingActionId }),
   errandContinue: (id: string) => invoke("loop_errand_continue", { id }),
   errandStop: (id: string) => invoke("loop_errand_stop", { id }),
   errandSaveSkill: (id: string, messageId?: string) => invoke<{ id: string; title: string }>("loop_errand_save_skill", { id, messageId }),
@@ -611,6 +614,7 @@ export interface PairPending { from: string; name: string; deviceId: string; sin
 export interface PairedDevice { filesOnly?:boolean; id: string; name: string; staticPub: string; confirmPub: string; pairedAt: number }
 /** Who has taken over a phone: the screen's id and name (「电脑」, 「小林的 iPhone」). */
 export interface TakeoverHolder { phoneId: string; client: { id: string; name: string }; since: number }
+export type ChatModes = { goal: boolean; fullAccess: boolean };
 export interface ChatInflight { key: string; threadId: string; text: string; timeline: ({ t: "think"; text: string } | { t: "step"; label: string })[]; seq: number }
 
 /** 浅 / 中 / 深 */

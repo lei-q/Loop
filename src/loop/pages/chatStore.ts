@@ -1,7 +1,7 @@
 import { cycle } from "../cycle";
 import { forgetOrigins, readSession, type Discussion } from "../operations";
 import { useSyncExternalStore } from "react";
-import { loop, Mention, MessageMeta, MessageView, onChatDelta, ThinkingItem, ThinkLevel, ChatUpload } from "../api";
+import { loop, Mention, MessageMeta, MessageView, ChatModes, onChatStart, onChatDone, onChatDelta, ThinkingItem, ThinkLevel, ChatUpload } from "../api";
 
 /**
  * 对话 state that outlives the page: which thread is open, the draft being typed, and
@@ -16,7 +16,7 @@ export const TODAY = "__today";
  * thinks and looks up meanwhile (思考 on); `thinking`: it was asked to think (for「思考中…」when
  * nothing streams, e.g. with a PDF along).
  */
-export type Pending = { paths?:string[]; source?: string; threadId: string; text: string; at: number; meta?: MessageMeta; stream?: string; thinking?: boolean; timeline?: ThinkingItem[] };
+export type Pending = { modes?: ChatModes; actualThread?: string; stopping?: boolean; paths?:string[]; source?: string; threadId: string; text: string; at: number; meta?: MessageMeta; stream?: string; thinking?: boolean; timeline?: ThinkingItem[] };
 
 /** The 思考 switch: on / off and 浅 / 中 / 深, the same in every topic, remembered. */
 export type ThinkPref = { on: boolean; level: ThinkLevel };
@@ -40,6 +40,8 @@ type State = {
   context?: Discussion;
   /** Asked, not answered yet (keyed by a temp id). Thread "" = a new thread being created. */
   pending: Record<string, Pending>;
+  live: Record<string, string>;
+  modes: Record<string, ChatModes>;
   /** Threads with an answer you haven't looked at. */
   unread: string[];
   /** Messages per thread, kept so returning is instant. */
@@ -53,7 +55,7 @@ const initialContext = readSession<Discussion | undefined>("loop.context", undef
 let state: State = {
   sel: initial, context: initialContext,
   draft: sessionStorage.getItem(draftKey(initial, initialContext)) ?? sessionStorage.getItem("loop-chat-draft") ?? "",
-  pending: {},
+  pending: {}, live: {}, modes: {},
   unread: [],
   msgs: {},
 };
@@ -76,6 +78,20 @@ function listenForDeltas() {
   if (listening) return;
   listening = true;
   onChatDelta(applyDelta);
+  onChatStart(({key, threadId}) => {
+    const p = state.pending[key];
+    if (p) {
+      set({pending: {...state.pending, [key]: {...p, actualThread: threadId}}});
+      if (p.stopping) void loop.chatStop(threadId).catch(e => set({error: String(e)}));
+      else if (p.modes) void loop.chatModes(threadId, p.modes).catch(e => set({error: String(e)}));
+    } else {
+      set({live: {...state.live, [key]: threadId}});
+    }
+  });
+  onChatDone(({key, threadId}) => {
+    const { [key]: finished, ...live } = state.live;
+    if (finished) { set({live}); void reload(threadId); }
+  });
 }
 function applyDelta({ key, delta, reset, thinking, step }: { key: string; delta: string; reset: boolean; thinking?: string; step?: string }) {
   const p = state.pending[key];
@@ -115,11 +131,11 @@ export function discuss(context: Discussion) {
     if (cycleTopic || context.accountId || context.routineAccounts) set({context});
     return;
   }
-  set({ sel: "", context, draft: sessionStorage.getItem(draftKey("", context)) ?? context.prompt ?? "" });
+  set({ sel: "", modes: {...state.modes, "": defaultModes}, context, draft: sessionStorage.getItem(draftKey("", context)) ?? context.prompt ?? "" });
 }
 export function select(id: string) {
-  set({ sel: id, context: undefined, unread: state.unread.filter((x) => x !== id) });
-  if (id !== TODAY) reload(id);
+  set({ sel: id, ...(!id ? {modes: {...state.modes, "": defaultModes}} : {}), context: undefined, unread: state.unread.filter((x) => x !== id) });
+  if (id && id !== TODAY) reload(id);
 }
 
 export function adjustPlan(request:string) {
@@ -134,6 +150,45 @@ export function forgetThread(id:string) {
   }
   forgetOrigins(id);
   for(const k of [draftKey(id), ...["files","mentions","skills"].map(x=>x+".thread."+id)]) sessionStorage.removeItem(k);
+}
+
+export const defaultModes: ChatModes = {goal:false, fullAccess:false};
+
+export async function changeModes(id: string, next?: ChatModes) {
+  const previous = state.modes[id];
+  const pending = pendingIn(id)[0];
+  const thread = pending?.actualThread ?? (id === TODAY ? "" : id);
+  if (next) {
+    const updates = {...state.pending};
+    for (const [key, p] of Object.entries(updates)) {
+      if (p === pending && !p.actualThread) updates[key] = {...p, modes: next};
+    }
+    set({modes: {...state.modes, [id]: next}, pending: updates});
+  }
+  if (!thread) return;
+  try {
+    const modes = await loop.chatModes(thread, next);
+    if (modes && state.modes[id] === (next ?? previous)) set({modes: {...state.modes, [id]: modes}});
+  } catch (error) {
+    if (next && state.modes[id] === next) {
+      const actual = await loop.chatModes(thread).catch(() => previous);
+      if (state.modes[id] === next) set({error: String(error), modes: {...state.modes, [id]: actual ?? defaultModes}});
+    }
+  }
+}
+
+export async function stopChat(id: string) {
+  const waiting = pendingIn(id);
+  const threads = new Set<string>();
+  const pending = {...state.pending};
+  for (const [key, p] of Object.entries(pending)) {
+    if (!waiting.includes(p)) continue;
+    if (p.actualThread) threads.add(p.actualThread);
+    else pending[key] = {...p, stopping: true};
+  }
+  set({pending});
+  if (id && id !== TODAY) threads.add(id);
+  await Promise.all([...threads].map(thread => loop.chatStop(thread)));
 }
 
 export function setDraft(t: string) {
@@ -172,7 +227,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
   const think = opts.thinking ?? null;
   set({ pending: { ...state.pending, [key]: { paths:opts.files, source, threadId: from, text: message, at: Date.now(), meta, thinking: !!think } }, draft: "" });
   try {
-    const r = await loop.chat(from, message, { projectId: opts.projectId, mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, uploads: opts.uploads, streamKey: key, thinking: think });
+    const r = await loop.chat(from, message, { modes: state.modes[origin], projectId: opts.projectId, mentions: opts.mentions, skills: opts.skills?.map((k) => k.id), files: opts.files, uploads: opts.uploads, streamKey: key, thinking: think });
     if (context) sessionStorage.setItem("loop.topic." + context.key, r.threadId);
     if(context?.key.startsWith("cycle:")){
       const id=context.key.slice(6);
@@ -187,6 +242,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
     const following = source === draftKey(state.sel, state.context) && (!state.draft || !!from);
     set({
       pending: rest,
+      ...(!from ? {modes: {...state.modes, [r.threadId]: state.modes[origin] ?? defaultModes, [origin]: defaultModes}} : {}),
       msgs: { ...state.msgs, [r.threadId]: m },
       // A brand-new thread opens if you're still waiting on it.
       ...(following ? {sel: r.threadId, context: context?.routineAccounts?context:undefined} : {}),

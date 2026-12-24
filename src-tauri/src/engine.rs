@@ -749,6 +749,13 @@ impl Engine {
                         return Ok(serde_json::Value::Null);
                     }
                     if method == "computer_question" {
+                        let thread = params["taskId"].as_str().and_then(|id| {
+                            loop_core::computer_task::get(&computer_store, id).ok().map(|t| t.thread_id)
+                        });
+                        let mut modes = chats.watch(thread.as_deref().unwrap_or_default());
+                        if modes.borrow().stopped {
+                            return Ok(serde_json::json!({"response":{"answers":{}}}));
+                        }
                         let id = loop_core::runlog::new_id("cq");
                         let raw = &params["params"];
                         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -756,15 +763,17 @@ impl Engine {
                         let card = serde_json::json!({
                             "id": id, "kind": "computer-question", "server": "Codex",
                             "tool": "user_input", "level": "write", "args": "",
-                            "questions": raw["questions"], "threadId": raw["threadId"],
+                            "questions": raw["questions"], "threadId": thread,
                         });
                         if !bus.emit("approval", &card) {
                             computer_questions.lock().unwrap().remove(&id);
                             return Ok(serde_json::json!({"response":{"answers":{}}}));
                         }
-                        let answer = tokio::time::timeout(APPROVAL_WAIT, rx).await;
+                        let answer = tokio::select! {
+                            result = tokio::time::timeout(APPROVAL_WAIT, rx) => result.ok().and_then(Result::ok).unwrap_or_default(),
+                            _ = modes.wait_for(|m| m.stopped) => String::new(),
+                        };
                         computer_questions.lock().unwrap().remove(&id);
-                        let answer = answer.ok().and_then(|x| x.ok()).unwrap_or_default();
                         let qid = raw["questions"][0]["id"].as_str().unwrap_or("question");
                         let _ = bus.emit("approval", serde_json::json!({"id":id,"closed":true}));
                         return Ok(serde_json::json!({
@@ -782,16 +791,15 @@ impl Engine {
                         card["args"] = serde_json::json!(
                             serde_json::to_string_pretty(&raw).unwrap_or_default()
                         );
-                        card["threadId"] = raw
-                            .get("threadId")
-                            .cloned()
-                            .unwrap_or(serde_json::Value::Null);
                         // The Loop 话题 this task belongs to (not the short-lived Codex thread).
                         let loop_thread = card["taskId"].as_str().and_then(|id| {
                             loop_core::computer_task::get(&computer_store, id)
                                 .ok()
                                 .map(|t| t.thread_id)
                         });
+                        if loop_thread.as_deref().is_some_and(|id| chats.modes(id).stopped) {
+                            return Ok(serde_json::json!({"decision":"deny"}));
+                        }
                         if let Some(decision) = auto_computer_decision(
                             &computer_settings,
                             &computer_threads,
@@ -800,7 +808,10 @@ impl Engine {
                         ) {
                             return Ok(serde_json::json!({ "decision": decision }));
                         }
-                        let answer = ask_user(&bus, &approvals, &computer_settings, card).await?;
+                        card["threadId"] = serde_json::json!(loop_thread);
+                        let answer =
+                            chat_approval(&chats, &bus, &approvals, &computer_settings, card)
+                                .await?;
                         if !tainted
                             && answer["decision"].as_str() == Some("thread")
                             && let Some(t) = loop_thread
@@ -810,7 +821,7 @@ impl Engine {
                         return Ok(answer);
                     }
                     if method == "approve" {
-                        return ask_user(&bus, &approvals, &settings, params).await;
+                        return chat_approval(&chats, &bus, &approvals, &settings, params).await;
                     }
                     anyhow::ensure!(method == "tool", "unknown request {method}");
                     let name = params["name"].as_str().unwrap_or("").to_string();
@@ -818,6 +829,9 @@ impl Engine {
                         .get("args")
                         .cloned()
                         .unwrap_or(serde_json::Value::Null);
+                    if let Some(tid) = args["_thread"].as_str() {
+                        anyhow::ensure!(!chats.modes(tid).stopped, "用户已停止任务");
+                    }
                     if matches!(
                         name.as_str(),
                         "run_skill" | "phone_task" | "run_sma" | "publish_post"
@@ -931,11 +945,68 @@ fn auto_computer_decision(
 /// A tool wants to write or run something: put a card in front of the user and wait for the answer
 /// (`once` | `thread` | `always` | `deny`). Nobody to ask, or no answer in time, is a no. A
 /// `always` is saved here, so it holds from the next message on.
+async fn chat_approval(
+    chats: &crate::bus::Chats,
+    bus: &crate::bus::EventBus,
+    approvals: &Approvals,
+    settings: &std::path::Path,
+    params: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    let Some(tid) = params["threadId"].as_str().filter(|id| !id.is_empty()) else {
+        return ask_user(bus, approvals, settings, params).await;
+    };
+    let mut modes = chats.watch(tid);
+    let decision = |m: crate::bus::ChatModes| {
+        if m.stopped {
+            Some("deny")
+        } else if m.full_access {
+            Some("once")
+        } else {
+            None
+        }
+    };
+    if let Some(answer) = decision(*modes.borrow_and_update()) {
+        return Ok(serde_json::json!({"decision": answer}));
+    }
+    let id = loop_core::runlog::new_id("ap");
+    let request = ask_with_id(bus, approvals, settings, params, id.clone());
+    tokio::pin!(request);
+    loop {
+        tokio::select! {
+            answer = &mut request => return answer,
+            Ok(()) = modes.changed() => {
+                if let Some(answer) = decision(*modes.borrow_and_update()) {
+                    approvals.lock().unwrap().remove(&id);
+                    bus.emit("approval", serde_json::json!({"id": id, "closed": true}));
+                    return Ok(serde_json::json!({"decision": answer}));
+                }
+            }
+        }
+    }
+}
+
 async fn ask_user(
     bus: &crate::bus::EventBus,
     approvals: &Approvals,
     settings: &std::path::Path,
     params: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    ask_with_id(
+        bus,
+        approvals,
+        settings,
+        params,
+        loop_core::runlog::new_id("ap"),
+    )
+    .await
+}
+
+async fn ask_with_id(
+    bus: &crate::bus::EventBus,
+    approvals: &Approvals,
+    settings: &std::path::Path,
+    params: serde_json::Value,
+    id: String,
 ) -> anyhow::Result<serde_json::Value> {
     use serde_json::json;
     let deny = || Ok(json!({ "decision": "deny" }));
@@ -946,7 +1017,6 @@ async fn ask_user(
     let card_kind = params["kind"].as_str().unwrap_or("tool").to_string();
     // Asked because the model had read text someone else wrote: this one call only, never "for the topic" or "for good".
     let tainted = params["tainted"].as_bool().unwrap_or(false);
-    let id = loop_core::runlog::new_id("ap");
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().unwrap().insert(id.clone(), tx);
     let mut card = params;
@@ -1001,6 +1071,46 @@ fn which_bun() -> PathBuf {
 mod approval_tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn chat_access_is_scoped_and_stop_releases_pending_approval() {
+        let chats = crate::bus::Chats::default();
+        let bus = crate::bus::EventBus::new();
+        let mut events = bus.subscribe();
+        let approvals: Approvals = Arc::default();
+        let path = settings_file("chat-modes");
+        let ask = |thread: &str| {
+            chat_approval(
+                &chats,
+                &bus,
+                &approvals,
+                &path,
+                json!({"threadId": thread, "kind":"plan"}),
+            )
+        };
+        chats.update("a", |m| m.full_access = true);
+        assert_eq!(ask("a").await.unwrap()["decision"], "once");
+        assert!(events.try_recv().is_err());
+        for stop in [false, true] {
+            chats.update("b", |m| *m = Default::default());
+            let change = async {
+                let card = events.recv().await.unwrap().payload;
+                assert_eq!(card["threadId"], "b");
+                chats.update("b", |m| {
+                    m.full_access = !stop;
+                    m.stopped = stop;
+                });
+            };
+            let (answer, _) = tokio::join!(ask("b"), change);
+            assert_eq!(
+                answer.unwrap()["decision"],
+                if stop { "deny" } else { "once" }
+            );
+            assert_eq!(events.recv().await.unwrap().payload["closed"], true);
+            assert!(approvals.lock().unwrap().is_empty());
+        }
+        assert!(chats.modes("a").full_access);
+    }
 
     fn settings_file(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("loop-approve-{name}-{}", std::process::id()));

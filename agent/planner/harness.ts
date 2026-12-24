@@ -367,8 +367,15 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
       usage.outputTokens! += u.output;
     }
   });
-  if (o.signal) o.signal.addEventListener("abort", () => agent.abort(), { once: true });
-  await agent.prompt(userMessage(o.prompt));
+  o.signal?.throwIfAborted();
+  const abort = () => agent.abort();
+  o.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    await agent.prompt(userMessage(o.prompt));
+    o.signal?.throwIfAborted();
+  } finally {
+    o.signal?.removeEventListener("abort", abort);
+  }
   const last = said[said.length - 1];
   if (last?.stopReason === "error" || last?.stopReason === "aborted") {
     throw Object.assign(providerError(last.errorMessage || (last.stopReason === "aborted" ? "已取消" : "模型出错了")), { toolsRan: toolCalls.length });

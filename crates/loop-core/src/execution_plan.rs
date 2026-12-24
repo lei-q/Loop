@@ -36,6 +36,58 @@ pub struct Reviewed {
     job_params: Option<Value>,
 }
 
+/// Build the same reviewed snapshot as the chat card for a newly authorized turn.
+pub fn automatic(store: &Store, dir: &Path, thread: &str, message: &str) -> Result<Confirmation> {
+    let c = store.conn();
+    let (owner, action) = chat::message_action_conn(&c, message)?;
+    ensure!(owner == thread, "计划所属话题已变化");
+    let mut steps = Vec::new();
+    let proposed = action["steps"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(&action));
+    for step in proposed {
+        let account = step["accountId"].as_str().context("缺少账号")?;
+        let id = step["skillId"].as_str().context("缺少流程")?;
+        let key = if id == sma::BROWSE_JOB {
+            "xhs.warmup"
+        } else {
+            id
+        };
+        ensure!(
+            key.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')),
+            "流程无效"
+        );
+        let skill = Skill::load(&orchestrator::skill_path(dir, key))?;
+        let (phone_id, handle) = c.query_row(
+            "SELECT phone_id,handle FROM account WHERE id=?1",
+            [account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let jobs = crate::view::jobs_conn(&c, account)?;
+        let job = jobs.iter().find(|j| j.skill_id == id);
+        let (schedule, trust) = schedule_and_trust(step, id, job)?;
+        steps.push(Reviewed {
+            id: format!("{account}/{id}"),
+            phone_id,
+            handle,
+            schedule: schedule.to_owned(),
+            trust,
+            version: skill.version,
+            job_params: job.map(|j| j.params.clone()),
+        });
+    }
+    Ok(Confirmation {
+        message_id: message.into(),
+        thread_id: thread.into(),
+        cancel: false,
+        extra: false,
+        steps,
+        prior: vec![],
+    })
+}
+
 pub fn submit(
     store: &Store,
     dir: &Path,
@@ -101,6 +153,24 @@ pub fn submit(
     Ok(receipts)
 }
 
+fn schedule_and_trust<'a>(
+    step: &'a Value,
+    skill_id: &str,
+    job: Option<&'a crate::view::JobView>,
+) -> Result<(&'a str, Trust)> {
+    let (default_schedule, default_trust) = spaces::defaults(skill_id);
+    let schedule = step["schedule"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .or_else(|| job.map(|j| j.schedule.as_str()))
+        .unwrap_or(default_schedule);
+    let trust = job
+        .map(|j| serde_json::from_value(json!(j.trust)))
+        .transpose()?
+        .unwrap_or(default_trust);
+    Ok((schedule, trust))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn schedule_step(
     c: &Connection,
@@ -135,16 +205,7 @@ fn schedule_step(
     );
     let jobs = crate::view::jobs_conn(c, account)?;
     let job = jobs.iter().find(|j| j.skill_id == skill_id);
-    let (default_schedule, default_trust) = spaces::defaults(skill_id);
-    let schedule = step["schedule"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-        .or_else(|| job.map(|j| j.schedule.as_str()))
-        .unwrap_or(default_schedule);
-    let trust = job
-        .map(|j| serde_json::from_value(json!(j.trust)))
-        .transpose()?
-        .unwrap_or(default_trust);
+    let (schedule, trust) = schedule_and_trust(step, skill_id, job)?;
     ensure!(
         schedule == reviewed.schedule
             && trust == reviewed.trust
@@ -240,6 +301,22 @@ mod tests {
     fn confirm(db: &Store, card: &Value) -> Result<Value> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         submit(db, &dir, serde_json::from_value(card.clone())?, || true)
+    }
+
+    #[test]
+    fn automatic_plan_uses_current_binding_and_submits_once() -> Result<()> {
+        let (db, card) = fixture()?;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let plan = automatic(
+            &db,
+            &dir,
+            card["threadId"].as_str().unwrap(),
+            card["messageId"].as_str().unwrap(),
+        )?;
+        let snapshot = serde_json::to_value(plan)?;
+        assert_eq!(snapshot["steps"][0]["phoneId"], "usb");
+        assert_eq!(confirm(&db, &snapshot)?, confirm(&db, &snapshot)?);
+        Ok(())
     }
 
     #[test]

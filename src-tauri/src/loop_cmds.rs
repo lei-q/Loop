@@ -1169,7 +1169,13 @@ pub fn loop_delete_thread(state: State<'_, AppState>, thread_id: String) -> R<()
 
 /// `loop_delete_thread` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn delete_thread_impl(state: &AppState, thread_id: String) -> R<()> {
-    loop_core::chat::delete(&state.engine.store, &thread_id).map_err(e)
+    loop_core::chat::delete(&state.engine.store, &thread_id).map_err(e)?;
+    state
+        .engine
+        .chats
+        .update(&thread_id, |m| *m = Default::default());
+    state.engine.orch.set_chat_access(&thread_id, false);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1275,6 +1281,7 @@ pub struct ChatUpload {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatInput {
+    modes: Option<crate::bus::ChatModes>,
     thread_id: String,
     project_id: Option<String>,
     text: String,
@@ -1322,6 +1329,7 @@ pub async fn loop_chat(state: State<'_, AppState>, request: tauri::ipc::Request<
         input.files,
         input.stream_key,
         input.thinking,
+        input.modes,
     )
     .await
 }
@@ -1351,7 +1359,7 @@ pub async fn chat_upload_impl(
     }
     if uploads.iter().any(|u| u.asset_id.is_some()) {
         let files = uploads.iter().map(|u| crate::exchange::attachment(owner, u.asset_id.as_deref().unwrap_or(""))).collect::<R<Vec<_>>>()?;
-        return chat_impl(state, thread_id, project_id, text, mentions, skills, Some(files), stream_key, thinking).await;
+        return chat_impl(state, thread_id, project_id, text, mentions, skills, Some(files), stream_key, thinking, None).await;
     }
     let total_b64: usize = uploads.iter().map(|x| x.data.len()).sum();
     if total_b64 > 42 * 1024 * 1024 {
@@ -1387,13 +1395,87 @@ pub async fn chat_upload_impl(
         Some(paths),
         stream_key,
         thinking,
+        None,
     )
     .await;
     let _ = std::fs::remove_dir_all(dir);
     result
 }
 
-/// `loop_chat` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
+#[tauri::command]
+pub fn loop_chat_runs(state: State<'_, AppState>, thread_id: String) -> R<Vec<String>> {
+    state.engine.orch.chat_runs(&thread_id).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_chat_modes(
+    state: State<'_, AppState>,
+    thread_id: String,
+    modes: Option<crate::bus::ChatModes>,
+) -> R<crate::bus::ChatModes> {
+    let engine = &state.engine;
+    if let Some(next) = modes {
+        engine.chats.update(&thread_id, |m| {
+            m.goal = next.goal;
+            m.full_access = next.full_access;
+        });
+        engine.orch.set_chat_access(&thread_id, next.full_access);
+        if next.full_access && !engine.chats.modes(&thread_id).stopped {
+            for task in loop_core::phone_task::in_thread(&engine.store, &thread_id).map_err(e)? {
+                if task.status == "asking"
+                    && !task.message_id.is_empty()
+                    && task
+                        .question
+                        .as_ref()
+                        .is_some_and(|q| q["kind"] == "commit")
+                {
+                    let answer = if task.mode == "sma" {
+                        "确认执行"
+                    } else {
+                        "点"
+                    };
+                    crate::phone_task_cmds::deliver(engine.clone(), &task, answer)?;
+                }
+            }
+        }
+    }
+    Ok(engine.chats.modes(&thread_id))
+}
+
+#[tauri::command]
+pub async fn loop_chat_stop(state: State<'_, AppState>, thread_id: String) -> R<()> {
+    use loop_core::agent::Agent as _;
+    let engine = &state.engine;
+    engine.chats.update(&thread_id, |m| m.stopped = true);
+    engine.wake_queue.take(&thread_id);
+    let skills = engine.orch.stop_chat_runs(&thread_id);
+    for key in engine.chats.keys(&thread_id) {
+        let agent = engine.agent.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = agent.call("chat_stop", json!({"key": key})).await;
+        });
+    }
+    for task in loop_core::phone_task::in_thread(&engine.store, &thread_id).map_err(e)? {
+        if !task.is_over() && task.mode != "browser" {
+            crate::phone_task_cmds::errand_stop_impl(&state, task.id)?;
+        }
+    }
+    for task in loop_core::computer_task::in_thread(&engine.store, &thread_id).map_err(e)? {
+        if matches!(task.status.as_str(), "queued" | "running" | "waiting") {
+            crate::computer_task_cmds::stop(
+                engine.agent.clone(),
+                engine.store.clone(),
+                engine.bus.clone(),
+                &task.id,
+            )
+            .await
+            .map_err(e)?;
+        }
+    }
+    engine.bus.emit("changed", json!([]));
+    skills.map_err(e)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_impl(
     state: &AppState,
@@ -1405,6 +1487,7 @@ pub async fn chat_impl(
     files: Option<Vec<String>>,
     stream_key: Option<String>,
     thinking: Option<String>,
+    modes: Option<crate::bus::ChatModes>,
 ) -> R<Value> {
     let engine = state.engine.clone();
     // 思考: 浅 / 中 / 深, or off.
@@ -1521,6 +1604,18 @@ pub async fn chat_impl(
     )
     .map_err(e)?;
     let fresh = tid != thread_id;
+    engine.chats.update(&tid, |current| {
+        current.stopped = false;
+        // Account changes can create a different topic. Never copy grants from an existing one.
+        if let Some(next) = modes
+            && (!fresh || thread_id.is_empty())
+        {
+            *current = next;
+        }
+    });
+    engine
+        .orch
+        .set_chat_access(&tid, engine.chats.modes(&tid).full_access);
     // The files of this message, for the tools that put them on a phone (the model names them, only here are the paths).
     crate::phone_tools::remember_files(&engine.thread_files, &tid, &files);
     // While the answer is being written, any client can ask for it (`loop_chat_inflight`); gone when this returns.
@@ -1823,7 +1918,9 @@ pub(crate) fn chat_request(
              "canRequestNewCard":x.retry_metrics})
         ));
     }
+    let modes = engine.chats.modes(tid);
     Ok(json!({
+        "goalMode": modes.goal, "fullAccess": modes.full_access,
         "messages": history, "sma": sma, "context": context, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
@@ -1892,6 +1989,7 @@ pub(crate) async fn run_turn(
     let local = loop_core::device_query::answer(s, engine.mirrors.clone(), tid, &req, root, || engine.skill_files())
         .await
         .map_err(e)?;
+    let user_turn = req["wake"].is_null() && local.is_none();
     let mut observation = None;
     let mut report = None;
     let chat = if let Some(answer) =
@@ -1909,8 +2007,23 @@ pub(crate) async fn run_turn(
                 loop_core::chat::usage::record(s, id);
             }
         }
-        engine.agent.call("chat", req).await
+        if engine.chats.modes(tid).stopped {
+            Ok(json!({}))
+        } else {
+            engine.agent.call("chat", req).await
+        }
     };
+    let modes = engine.chats.modes(tid);
+    let chat = if modes.stopped {
+        Ok(json!({"text":"已停止。"}))
+    } else {
+        chat
+    };
+    let goal_status = chat
+        .as_ref()
+        .ok()
+        .and_then(|r| r["goalStatus"].as_str())
+        .map(str::to_owned);
     let (reply, mut action, changes, steps, thought, widget) = match chat {
         Ok(r) => {
             tool_log = r["toolLog"].clone();
@@ -1991,6 +2104,29 @@ pub(crate) async fn run_turn(
         }
     }
     crate::sma::routes::constrain_action(&route, &mut action);
+    if modes.goal
+        && !modes.stopped
+        && !failed
+        && registered.is_empty()
+        && action.is_null()
+        && match goal_status.as_deref() {
+            Some("continue" | "waiting") => true,
+            None => user_turn || loop_core::plan::get(s, tid).map_err(e)?
+                .iter().any(|step| matches!(step.status.as_str(), "todo" | "doing")),
+            _ => false,
+        }
+        && engine.orch.chat_runs(tid).map_err(e)?.is_empty()
+        && !loop_core::phone_task::in_thread(s, tid)
+            .map_err(e)?
+            .iter()
+            .any(|t| !t.is_over())
+        && !loop_core::computer_task::in_thread(s, tid)
+            .map_err(e)?
+            .iter()
+            .any(|t| matches!(t.status.as_str(), "queued" | "running" | "waiting"))
+    {
+        engine.wake_queue.push(tid, loop_core::wake::Ended::Goal);
+    }
     // The first task's card rides on the reply, unless the reply has a button of its own.
     let mut reply = reply;
     if reply.trim().is_empty() && !cards.is_empty() {
@@ -2034,6 +2170,40 @@ pub(crate) async fn run_turn(
         if let Some(path) = &report { let _ = std::fs::remove_file(path); }
         e(error)
     })?;
+    let permissions = engine.chats.modes(tid);
+    let auto_submit = async {
+        if !permissions.full_access || permissions.stopped {
+            return Ok::<(), String>(());
+        }
+        for (index, change) in changes.iter().enumerate() {
+            if change.kind == "goal_proposal" {
+                loop_core::chat::resolve_goal(s, &mid, index, true).map_err(e)?;
+            }
+        }
+        if matches!(action["kind"].as_str(), Some("assign" | "plan")) {
+            let plan = loop_core::execution_plan::automatic(s, &engine.paths.skills, tid, &mid)
+                .map_err(e)?;
+            let browse_ready =
+                crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true;
+            let receipts: Value = engine
+                .request(loop_core::ipc::Command::ConfirmPlan { plan, browse_ready })
+                .await?;
+            action["done"] = json!(true);
+            action["submissions"] = receipts;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = auto_submit {
+        loop_core::chat::add_message(
+            s,
+            tid,
+            "loop",
+            &format!("自动提交未完成：{error}"),
+            &Value::Null,
+        )
+        .map_err(e)?;
+    }
     let _ = loop_core::chat::set_tools(s, &mid, &tool_log);
     let _ = loop_core::chat::set_widget(s, &mid, widget.as_deref());
     if !trace.0.is_null()
@@ -2058,8 +2228,24 @@ pub(crate) async fn run_turn(
             .map_err(e)?
         };
         let _ = loop_core::phone_task::attach_message(s, &id, &card_mid);
-        // SMA 必须先让用户在已落库的卡片上核对账号与动作，不能随回复直接启动。
-        if loop_core::phone_task::get(s, &id).is_ok_and(|t| t.mode != "sma") {
+        let modes = engine.chats.modes(tid);
+        let task = loop_core::phone_task::get(s, &id).map_err(e)?;
+        if modes.stopped {
+            let _ = loop_core::phone_task::stop(s, &id);
+        } else if task.mode == "sma" {
+            if modes.full_access && task.status == "asking" {
+                if let Err(error) =
+                    crate::phone_task_cmds::deliver(engine.clone(), &task, "确认执行")
+                    && loop_core::phone_task::get(s, &id).is_ok_and(|t| t.status == "asking")
+                {
+                    loop_core::phone_task::fail(s, &id, &error).map_err(e)?;
+                    crate::phone_task_cmds::refresh(&engine.bus, s, &id);
+                    engine
+                        .wake_queue
+                        .push(tid, loop_core::wake::Ended::PhoneTask(id));
+                }
+            }
+        } else if !task.is_over() {
             crate::phone_task_cmds::drive(engine.bus.clone(), engine.clone(), id);
         }
     }

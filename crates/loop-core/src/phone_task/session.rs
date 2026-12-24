@@ -9,6 +9,8 @@ pub struct TaskSession<'a> {
     task: PhoneTask,
     log: RunLog<'a>,
     pending: Option<Value>,
+    confirmed_clicks: usize,
+    submitting: bool,
     rate: f64,
     tz: i64,
     package: String,
@@ -72,6 +74,8 @@ impl<'a> TaskSession<'a> {
             task,
             log,
             pending: None,
+            confirmed_clicks: 0,
+            submitting: false,
             rate,
             tz,
             package: package.into(),
@@ -153,6 +157,7 @@ impl<'a> TaskSession<'a> {
                     .question
                     .as_ref()
                     .is_some_and(|q| q["kind"] == "commit");
+                self.submitting = resumed;
                 if resumed {
                     task.question = None;
                     task.status = "running".into();
@@ -170,6 +175,10 @@ impl<'a> TaskSession<'a> {
                     return Ok(false);
                 };
                 let ok = p["ok"] == true;
+                if self.submitting && ok {
+                    self.confirmed_clicks += 1;
+                }
+                self.submitting = false;
                 let step = if ok {
                     label
                 } else {
@@ -214,6 +223,7 @@ impl<'a> TaskSession<'a> {
                     }
                     None => format!("确认点「{label}」吗？"),
                 };
+                *self.ctl.pending_commit.lock().unwrap() = p["pendingActionId"].as_str().map(str::to_owned);
                 task.status = "asking".into();
                 task.question = Some(json!({
                     "kind": "commit",
@@ -269,7 +279,13 @@ impl<'a> TaskSession<'a> {
                 if task.intent_id.is_some() && status == "done" && claims.trim().is_empty() {
                     task.status = "failed".into();
                     task.result = None;
-                    task.error = Some("引擎没有提供可核验的完成证据".into());
+                    let reason = if summary["result"] == "submitted" {
+                        "已点击提交，尚未核实实际结果和剩余步骤。请先核对手机，避免重复发送。"
+                    } else {
+                        "引擎没有提供可核验的完成证据"
+                    };
+                    task.error = Some(reason.into());
+                    raw_error = task.error.clone();
                 }
                 if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
@@ -282,6 +298,10 @@ impl<'a> TaskSession<'a> {
                 task.error = raw_error.as_deref().map(plain_failure);
 
             }
+        }
+        if self.confirmed_clicks > 0 && task.status != "done" {
+            let detail = task.error.as_deref().unwrap_or("任务已停止");
+            task.error = Some(format!("已点击提交 {} 次，尚未核实完整结果。请先核对手机，避免重复发送。{detail}", self.confirmed_clicks));
         }
         let run_status = if task.status == "stopped" {
             "cancelled"
@@ -459,12 +479,20 @@ mod tests {
         let q = t.question.as_ref().unwrap();
         assert_eq!(q["kind"], "commit");
         assert_eq!(q["pendingActionId"], "pa-1");
+        assert!(answer_commit(&id, "old", "点").is_err());
+        answer_commit(&id, "pa-1", "点").unwrap();
+        assert!(answer_commit(&id, "pa-1", "点").is_err());
         assert_eq!(q["options"], json!(["点", "不点"]));
         // 用户点「点」之后，引擎重放同一个动作：问句收起，回到进行中。
         session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","args":{},"target":{"text":"发送","bounds":[1,2,3,4]}}})).unwrap();
         let t = get(&s, &id).unwrap();
         assert_eq!(t.status, "running");
         assert!(t.question.is_none());
+        session.event(&json!({"type":"ActionExecuted", "payload":{"ok":true}})).unwrap();
+        session.finish(Ok(json!({"outcome":"fail", "result":"未核实第二条"}))).unwrap();
+        let task = get(&s, &id).unwrap();
+        assert!(task.error.unwrap().contains("已点击提交 1 次"));
+        assert!(task.result.is_none());
     }
 
     #[test]

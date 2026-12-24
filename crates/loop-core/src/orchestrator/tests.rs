@@ -459,6 +459,24 @@ fn recover_leaves_errand_runs_alone() {
 }
 
 #[tokio::test]
+async fn stopping_a_topic_retires_its_running_and_queued_skills() {
+    let e = env(("00:00", "00:00"));
+    let thread = crate::chat::new_thread(&e.store, "t", &[]).unwrap();
+    let other = crate::chat::new_thread(&e.store, "other", &[]).unwrap();
+    let skill = e.orch.skill("t.slow").unwrap();
+    let queue = |tid: &str| queue_once(&e.store, &skill, "B", None, &json!({}), Some(tid)).unwrap();
+    let running = queue(&thread);
+    tick_until(&e.orch, || status(&e.store, &running) == "running").await;
+    let queued = queue(&thread);
+    let unrelated = queue(&other);
+    e.orch.stop_chat_runs(&thread).unwrap();
+    wait_idle(&e.orch).await;
+    assert_eq!(status(&e.store, &running), "cancelled");
+    assert_eq!(status(&e.store, &queued), "cancelled");
+    assert_eq!(status(&e.store, &unrelated), "queued");
+}
+
+#[tokio::test]
 async fn a_run_from_chat_takes_its_params_and_tells_its_topic() {
     let e = env(("00:00", "00:00"));
     let thread = crate::chat::new_thread(&e.store, "t", &[]).unwrap();

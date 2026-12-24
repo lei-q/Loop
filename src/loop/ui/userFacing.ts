@@ -1,5 +1,7 @@
 export function userFacingError(error: unknown): string {
   const text = String(error ?? "");
+  if (text === "引擎没有提供可核验的完成证据") return "任务结果未核实，请先查看手机上的实际状态。";
+  if (/^等你处理的事情超时了|^任务总用时达到|^提交结果未确认|^确认后页面|^已点击提交/.test(text)) return text;
   if (/device.*not found|device.*offline|adb.*not found|连接.*断/i.test(text)) return "手机暂时离线，重新连接后 Loop 会继续。";
   if (/登录|login|auth|session/i.test(text)) return "账号需要重新登录，处理后 Loop 会继续。";
   if (/timeout|timed out|超时/i.test(text)) return "手机响应超时，Loop 会稍后重试。";

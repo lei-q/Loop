@@ -183,6 +183,7 @@ impl Turns {
 /// Something the 对话 started that ended: a phone task, or a skill it ran with `run_skill`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ended {
+    Goal,
     PhoneTask(String),
     ComputerTask(String),
     Run(String),
@@ -193,6 +194,10 @@ pub enum Ended {
 pub struct Queue(std::sync::Mutex<std::collections::HashMap<String, Vec<Ended>>>);
 
 impl Queue {
+    pub fn pending(&self, tid: &str) -> bool {
+        self.0.lock().unwrap().get(tid).is_some_and(|ids| !ids.is_empty())
+    }
+
     pub fn push(&self, tid: &str, ended: Ended) {
         self.0
             .lock()

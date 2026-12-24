@@ -1317,6 +1317,9 @@ async fn run_engine<P: Phone>(
         "modelRoutes":routes, "dataDir":data_dir,
     });
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"allow":allow,"origin":origin_name,"budget":{"maxSteps":max_steps}});
+    if desktop.is_some() && !read_only {
+        start["inlineCommit"] = json!(true);
+    }
     if !account.is_empty() {
         start["accountId"] = json!(account);
     }
@@ -1843,6 +1846,10 @@ impl Assistance {
     }
 }
 
+fn commit_approved(answer: Option<&str>) -> bool {
+    matches!(answer.map(str::trim), Some("点" | "确认" | "同意" | "可以" | "是" | "确认发送" | "确认执行"))
+}
+
 // 只接收当前运行的消息，不把引擎通知当成宿主审计。
 async fn run_stdio<P, R, W>(
     device: &mut ShadowDevice<P>,
@@ -1869,6 +1876,9 @@ where
     }
 
     let mut stage = "启动手机引擎";
+    let mut waiting_since = None;
+    let inline_commit = start["inlineCommit"] == true;
+    let mut pending_ids = std::collections::HashSet::new();
     tokio::time::timeout(limit, async {
         send(&mut writer, json!({"jsonrpc":"2.0", "id":1, "method":"engine.hello", "params":hello})).await?;
         let mut lines = reader.lines();
@@ -1914,15 +1924,34 @@ where
                 if let Some(id) = msg.get("id") {
                     anyhow::ensure!(ready, "握手前收到引擎请求");
                     anyhow::ensure!(accepted || method != "device.act", "引擎接受运行前不得请求设备动作");
+                    if method == "pending.request" {
+                        let chat = desktop.as_mut().context("当前任务不能请求提交")?;
+                        let pending = params["pendingActionId"].as_str().filter(|s| !s.is_empty()).context("缺少提交编号")?;
+                        anyhow::ensure!(accepted && inline_commit && params["runId"] == device.run_id
+                            && !confirming && assistance.deadline.is_none() && params["content"].is_string()
+                            && params["word"].is_string() && pending_ids.insert(pending.to_owned()), "提交请求无效或重复");
+                        while chat.control.try_recv().is_ok() {}
+                        (chat.events)(&json!({"type":"AwaitingConfirmation","payload":params}))?;
+                        stage = "等待你确认提交（未提交）";
+                        waiting_since = Some(tokio::time::Instant::now());
+                        let answer = chat.control.recv().await;
+                        let confirmed = commit_approved(answer.as_deref());
+                        waiting_since = None;
+                        stage = "核对提交页面";
+                        send(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"pendingActionId":pending,"confirmed":confirmed}})).await?;
+                        continue;
+                    }
                     if method == "assistance.request" && let Some(chat) = &mut desktop {
                         anyhow::ensure!(accepted, "引擎接受运行前不得请求协助");
                         let result = assistance.request(chat, id, params, &device.run_id)?;
                         stage = "等待你协助";
+                        waiting_since = Some(tokio::time::Instant::now());
                         send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "result":result})).await?;
                         continue;
                     }
                     let prior = stage;
                     stage = if method == "device.observe" { "读取手机画面" } else { "执行手机动作（结果未知，请先核对手机）" };
+
                     let response = match device.request(method, params).await {
                         Ok(value) => json!({"jsonrpc":"2.0", "id":id, "result":value}),
                         Err(e) => {
@@ -1950,8 +1979,10 @@ where
                         // 不结束这次运行：问用户点不点，确认后让引擎重放被确认的那个动作。
                         (chat.events)(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":pa, "word": params["pendingWord"].clone(), "content": params["pendingContent"].clone()}}))?;
                         stage = "等待你确认提交（未提交）";
+                        waiting_since = Some(tokio::time::Instant::now());
                         let answer = chat.control.recv().await;
-                        if !matches!(answer.as_deref().map(str::trim), Some("点" | "确认" | "同意" | "可以" | "是" | "确认发送")) {
+                        waiting_since = None;
+                        if !commit_approved(answer.as_deref()) {
                             result["outcome"] = json!("aborted");
                             result["result"] = json!("用户没有确认这一步");
                             return Ok(result);
@@ -1970,7 +2001,7 @@ where
                     let event = &params["event"];
                     if let Some(chat) = &desktop {
                         if event.get("run_id").is_some_and(|id| id != &params["runId"]) { continue; }
-                        if event["type"] == "AssistanceResolved" { assistance.deadline = None; stage = "等待引擎下一步"; }
+                        if event["type"] == "AssistanceResolved" { assistance.deadline = None; waiting_since = None; stage = "等待引擎下一步"; }
                         (chat.events)(event)?;
                     }
                     if event["type"] == "ActionRequested"
@@ -2009,7 +2040,10 @@ where
             }
         }
         anyhow::bail!("引擎在 run.finished 前关闭了输出");
-    }).await.map_err(|_| anyhow::anyhow!("任务达到 {} 秒时限，停在：{stage}", limit.as_secs()))?
+    }).await.map_err(|_| {
+        let waiting = waiting_since.map(|at| format!("，本次请求已等待 {} 秒", at.elapsed().as_secs())).unwrap_or_default();
+        anyhow::anyhow!("任务总用时达到 {} 秒上限，停在：{stage}{waiting}", limit.as_secs())
+    })?
 }
 
 #[cfg(test)]
@@ -2569,6 +2603,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chat_inline_commits_wait_for_each_card_and_keep_the_original_result() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::make(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"), false)?;
+        let (tx, control) = tokio::sync::mpsc::unbounded_channel();
+        tx.send("不点".into())?;
+        let events = |event: &Value| {
+            if event["type"] == "AwaitingConfirmation" {
+                assert_eq!(event["payload"]["word"], "发送");
+                tx.send("点".into())?;
+            }
+            Ok(())
+        };
+        let (host, engine) = duplex(8192);
+        let (read, write) = split(host);
+        let (input, mut output) = split(engine);
+        let mut lines = BufReader::new(input).lines();
+        let exchange = async {
+            for msg in [
+                json!({"id":1,"result":{"schemaVersion":1}}),
+                json!({"id":2,"result":{"accepted":true,"runId":"r1"}}),
+                json!({"id":3,"method":"pending.request","params":{"runId":"r1","pendingActionId":"a","content":"一","word":"发送"}}),
+                json!({"id":4,"method":"pending.request","params":{"runId":"r1","pendingActionId":"b","content":"二","word":"发送"}}),
+                json!({"method":"run.event","params":{"runId":"r1","event":{"type":"SubgoalAccepted","payload":{"claim":"两条均已核验"}}}}),
+                json!({"method":"run.finished","params":{"runId":"r1","outcome":"success"}}),
+            ] {
+                let mut frame = msg;
+                frame["jsonrpc"] = json!("2.0");
+                if matches!(frame["id"].as_i64(), Some(1 | 2)) { lines.next_line().await?; }
+                output.write_all(format!("{frame}\n").as_bytes()).await?;
+                if frame["method"] == "pending.request" {
+                    let reply: Value = serde_json::from_str(&lines.next_line().await?.context("未应答")?)?;
+                    assert_eq!(reply["result"]["pendingActionId"], frame["params"]["pendingActionId"]);
+                    assert_eq!(reply["result"]["confirmed"], true);
+                }
+            }
+            Ok::<_,anyhow::Error>(())
+        };
+        let chat = Desktop { data_dir: &dir.0, events: &events, control };
+        let (result, ()) = tokio::try_join!(run_stdio(&mut device, BufReader::new(read), write, json!({}),
+            json!({"inlineCommit":true}), Duration::from_secs(3), Some(chat)), exchange)?;
+        assert_eq!(claims(&result), "两条均已核验");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn chat_stdio_answers_only_the_current_request_and_keeps_servicing_observations()
     -> Result<()> {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
@@ -3013,6 +3093,7 @@ exec sleep 15
             if answer.is_empty() {
                 let err = result.unwrap_err().to_string();
                 assert!(err.contains("等待你确认提交（未提交）"), "{err}");
+                assert!(err.contains("任务总用时") && err.contains("本次请求已等待"), "{err}");
                 assert!(!err.contains("deadline"));
                 continue;
             }

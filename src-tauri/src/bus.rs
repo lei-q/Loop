@@ -47,10 +47,19 @@ impl EventBus {
     }
 }
 
-/// The answers being written right now, so a client that joins late (a phone opened mid-answer)
-/// can see the turn in progress: what has streamed so far, then follow the live `chat-delta`s.
+/// Per-topic settings live only for this app session. Stop is internal to the host.
+#[derive(Clone, Copy, Default, Debug, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatModes {
+    pub goal: bool,
+    pub full_access: bool,
+    #[serde(skip)]
+    pub stopped: bool,
+}
+
 #[derive(Default)]
 pub struct Chats {
+    modes: Mutex<HashMap<String, tokio::sync::watch::Sender<ChatModes>>>,
     runs: Mutex<HashMap<String, Run>>,
 }
 
@@ -90,6 +99,38 @@ impl Drop for RunGuard {
 }
 
 impl Chats {
+    pub fn watch(&self, tid: &str) -> tokio::sync::watch::Receiver<ChatModes> {
+        self.modes
+            .lock()
+            .unwrap()
+            .entry(tid.to_owned())
+            .or_insert_with(|| tokio::sync::watch::channel(ChatModes::default()).0)
+            .subscribe()
+    }
+
+    pub fn modes(&self, tid: &str) -> ChatModes {
+        *self.watch(tid).borrow()
+    }
+
+    pub fn update(&self, tid: &str, change: impl FnOnce(&mut ChatModes)) {
+        self.modes
+            .lock()
+            .unwrap()
+            .entry(tid.to_owned())
+            .or_insert_with(|| tokio::sync::watch::channel(ChatModes::default()).0)
+            .send_modify(change);
+    }
+
+    pub fn keys(&self, tid: &str) -> Vec<String> {
+        self.runs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r.thread_id == tid)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// A turn starts in `thread_id`; its deltas arrive under `key` (the caller's stream key).
     pub fn begin(self: &Arc<Self>, key: &str, thread_id: &str) -> RunGuard {
         let run = Run {

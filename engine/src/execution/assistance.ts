@@ -19,7 +19,7 @@ export type AssistanceOutcome = "completed" | "timeout" | "cancelled";
 /** 人工通道端口：通知用户，并等待人处理（由宿主应用实现）。 */
 export interface HumanChannel {
   /** 发出通知，返回实际送达的目标（如桌面通知、飞书群）。 */
-  notify(req: { runId: string; kind: AssistanceSpec["kind"]; what: string; why: string; completionCondition: string }): Promise<string[]>;
+  notify(req: { runId: string; timeoutMs: number; kind: AssistanceSpec["kind"]; what: string; why: string; completionCondition: string }): Promise<string[]>;
   /**
    * 等待人处理。等待期间应反复调用 check：返回 true 表示规则检测到已完成。
    * 人也可以主动点“完成”或“取消”。
@@ -40,7 +40,7 @@ export async function requestAssistance(
   /** 等待期间是否按完成标志观察屏幕。示范录制时要关掉：事件流运行时导出控件树会失败。 */
   opts: { observeWhileWaiting?: boolean } = {},
 ): Promise<AssistanceOutcome> {
-  const notifyTargets = await channel.notify({ runId: rec.run.runId, kind: spec.kind, what: spec.what, why: spec.why, completionCondition: spec.completionCondition });
+  const notifyTargets = await channel.notify({ runId: rec.run.runId, timeoutMs: spec.timeoutMs, kind: spec.kind, what: spec.what, why: spec.why, completionCondition: spec.completionCondition });
   rec.record({
     type: "AssistanceRequested",
     source: "execution",

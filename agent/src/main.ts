@@ -54,6 +54,7 @@ function agentDelegate(router: Router, p: { role?: string; goal?: string; input?
 
 export function handlers(router: Router): Record<string, Handler> {
   const routerForDelegate = router;
+  const activeChats = new Map<string, AbortController>();
   return {
     ping: async () => ({ ok: true, version: "0.1.0" }),
     routes: async () =>
@@ -83,7 +84,20 @@ export function handlers(router: Router): Record<string, Handler> {
     reply: (p: ReplyRequest) => reply(router, p),
     business_draft: (p: BusinessDraft) => businessDraft(router, p),
     caption: (p: CaptionRequest) => caption(router, p),
-    chat: (p: ChatRequest) => chat(router, p),
+    chat: async (p: ChatRequest) => {
+      if (!p.streamKey) return chat(router, p);
+      const controller = new AbortController();
+      activeChats.set(p.streamKey, controller);
+      try {
+        return await chat(router, p, undefined, undefined, controller.signal);
+      } finally {
+        activeChats.delete(p.streamKey);
+      }
+    },
+    chat_stop: async ({ key }: { key: string }) => {
+      activeChats.get(key)?.abort();
+      return { ok: true };
+    },
     // A single document, no account context, conversation history or executable tools.
     reference_extract: async ({ mediaType, data }: { mediaType: string; data: string }) => {
       const { model, route } = router.model("chat");

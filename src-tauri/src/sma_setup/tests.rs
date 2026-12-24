@@ -204,13 +204,13 @@ async fn sma_confirmed_browse_acceptance() -> anyhow::Result<()> {
     };
     std::fs::File::create_new(home.join("confirmed.once"))?;
     if let Some(id) = &parallel {
-        phone_task_cmds::errand_answer_impl(&state, id.clone(), "确认执行".into())
+        phone_task_cmds::errand_answer_impl(&state, id.clone(), "确认执行".into(), None)
             .map_err(anyhow::Error::msg)?;
     }
     let mut interrupted = None;
     let mut rx = engine.bus.subscribe();
     let start = Instant::now();
-    phone_task_cmds::errand_answer_impl(&state, card.id.clone(), "确认执行".into())
+    phone_task_cmds::errand_answer_impl(&state, card.id.clone(), "确认执行".into(), None)
         .map_err(anyhow::Error::msg)?;
     let mut guarded = false;
     let end = loop {
