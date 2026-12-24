@@ -1901,7 +1901,10 @@ pub(crate) fn chat_request(
         .or_else(|| loop_core::chat::thread_project(s, tid).ok().flatten());
     let project =
         loop_core::chat::project_context(s, project_id.as_deref(), tid).unwrap_or(Value::Null);
-    let catalog = loop_core::chat::ai_skills(&engine.paths.skills, false);
+    let catalog = loop_core::chat::ai_skills(&engine.paths.skills, true);
+    let phone_policy = catalog.iter()
+        .find(|k| k.source == "builtin" && k.id == "phone-execution")
+        .map(|k| k.instructions.clone());
     if let Err(err) = loop_core::chat::usage::observe(s, &catalog) {
         log::warn!("observe chat skills: {err:#}");
     }
@@ -1922,7 +1925,7 @@ pub(crate) fn chat_request(
     Ok(json!({
         "goalMode": modes.goal, "fullAccess": modes.full_access,
         "messages": history, "sma": sma, "context": context, "skills": skills, "accounts": accounts, "phones": phone_list,
-        "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
+        "mentions": mentioned, "phonePolicy": phone_policy, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
         "plan": loop_core::plan::text(s, tid).unwrap_or_default(),
         // The page shows the answer as it is written (loop://chat-delta).
@@ -2233,7 +2236,7 @@ pub(crate) async fn run_turn(
         if modes.stopped {
             let _ = loop_core::phone_task::stop(s, &id);
         } else if task.mode == "sma" {
-            if modes.full_access && task.status == "asking" {
+            if (task.question.is_none() || modes.full_access) && task.status == "asking" {
                 if let Err(error) =
                     crate::phone_task_cmds::deliver(engine.clone(), &task, "确认执行")
                     && loop_core::phone_task::get(s, &id).is_ok_and(|t| t.status == "asking")

@@ -940,6 +940,18 @@ async fn confirm_mode_drafts_without_touching_the_phone_then_send_run_sends_once
 }
 
 #[tokio::test]
+async fn one_off_reply_grant_only_sends_the_delegated_commit_kind() {
+    let skill = Skill::parse(REPLIES).unwrap();
+    for (kind, expected) in [("reply", 1), ("publish", 0)] {
+        let opts = RunOptions { chat_grants: vec![kind.into()], ..Default::default() };
+        let writer = Writer(Default::default());
+        let (_, actions, _, _) = run_skill(&skill, &[comments_page()], &writer, opts).await;
+        let sends = actions.iter().filter(|a| matches!(a, Action::Tap { x: 980, y: 1850 })).count();
+        assert_eq!(sends, expected);
+    }
+}
+
+#[tokio::test]
 async fn auto_trust_types_and_sends_through_the_gateway() {
     let skill = Skill::parse(REPLIES).unwrap();
     let writer = Writer(Default::default());

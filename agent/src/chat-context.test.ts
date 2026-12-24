@@ -65,7 +65,7 @@ test("读屏、查账号后只允许在用户指定范围内登记一次，不�
     ["phone_screen", {}],
     ["account", { account: "a1", _thread: "T1" }],
     ["sma_describe", { script }],
-    ["run_sma", { ...args, phone: "P1", allow: [], _thread: "T1" }],
+    ["run_sma", { ...args, phone: "P1", allow: [], _execute: true, _thread: "T1" }],
   ]);
   expect(r.trace?.patches.context.mode).toBe("metrics");
 });

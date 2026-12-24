@@ -113,6 +113,7 @@ struct QueuedRun {
     checkpoint: Option<Value>,
     mcp_call: Option<String>,
     trust: Trust,
+    chat_grants: Vec<String>,
     params: Value,
     manual: bool,
     /// The 对话 topic that asked for this run: told how it went.
@@ -428,7 +429,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .store
             .conn()
             .query_row(
-                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual, r.params, r.thread_id, coalesce(r.mcp_call, CASE WHEN r.params IS NULL THEN j.mcp_call END)
+                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual, r.params, r.thread_id, coalesce(r.mcp_call, CASE WHEN r.params IS NULL THEN j.mcp_call END), r.chat_grants
                  FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
                  WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
                    AND (a.status IS NULL OR a.status != 'paused') AND a.removed_at IS NULL AND r.held = 0
@@ -447,13 +448,15 @@ impl<A: Agent + 'static> Orchestrator<A> {
                         r.get::<_, Option<String>>(8)?,
                         r.get::<_, Option<String>>(9)?,
                         r.get::<_, Option<String>>(10)?,
+                        r.get::<_, String>(11)?,
                     ))
                 },
             )
             .optional()?;
         Ok(row.map(
-            |(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id,mcp_call)| {
+            |(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id, mcp_call, grants)| {
                 QueuedRun {
+                    chat_grants: serde_json::from_str(&grants).unwrap_or_default(),
                     mcp_call,
                     manual,
                     thread_id,
@@ -693,6 +696,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         let opts = RunOptions {
             phone_id: phone.id.clone(),
             trust: run.trust,
+            chat_grants: run.chat_grants.clone(),
             vars,
             // Profile sync needs one real screen frame to crop the platform avatar. Other runs
             // keep the existing screenshot policy.

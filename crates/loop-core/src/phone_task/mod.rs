@@ -150,7 +150,7 @@ pub struct PhoneTask {
 
 impl PhoneTask {
     pub fn is_waiting(&self) -> bool {
-        matches!(self.status.as_str(), "asking" | "need_you" | "paused")
+        matches!(self.status.as_str(), "need_you" | "paused") || (self.status == "asking" && self.question.is_some())
     }
     pub fn is_over(&self) -> bool {
         matches!(self.status.as_str(), "done" | "failed" | "stopped")
@@ -290,7 +290,7 @@ pub fn create_from_chat(
     Ok(id)
 }
 
-/// SMA 只在用户确认本次卡片后启动。绑定参数放在不向前端序列化的 brief，不允许模型自选执行器路径。
+/// SMA 在回复挂载后消费本次委托或等待用户确认。绑定参数放在不向前端序列化的 brief，不允许模型自选执行器路径。
 pub fn propose_sma(
     store: &Store,
     thread: &str,
@@ -301,8 +301,10 @@ pub fn propose_sma(
     request: &Value,
 ) -> Result<String> {
     let id = new_id("err");
-    let question = json!({"kind":"commit","text":details,"options":["确认执行","取消"]});
-    store.conn().execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,origin,mode,status,brief,question) VALUES (?1,?2,'',?3,?4,?5,'[]',?6,'chat','sma','asking',?7,?8)",params![id,thread,phone,goal,app,now_ms(),request.to_string(),question.to_string()])?;
+    let question = (request["automatic"] != true).then(|| {
+        json!({"kind":"commit","text":details,"options":["确认执行","取消"]}).to_string()
+    });
+    store.conn().execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,origin,mode,status,brief,question) VALUES (?1,?2,'',?3,?4,?5,'[]',?6,'chat','sma','asking',?7,?8)",params![id,thread,phone,goal,app,now_ms(),request.to_string(),question])?;
     Ok(id)
 }
 
@@ -381,7 +383,7 @@ pub fn asking_in(store: &Store, thread_id: &str) -> Result<Option<PhoneTask>> {
     Ok(in_thread(store, thread_id)?
         .into_iter()
         .rev()
-        .find(|e| e.status == "asking" || e.status == "need_you"))
+        .find(|e| (e.status == "asking" && e.question.is_some()) || e.status == "need_you"))
 }
 
 /// 引擎跑完一次任务后把步骤、终态与结果写回。卡片、续做和统计读的是同一份记录，

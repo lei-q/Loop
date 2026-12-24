@@ -86,7 +86,7 @@ fn account(store: &Store, r: &Request) -> Result<AccountView> {
     Ok(a)
 }
 
-/// 这里只提议。回复落库并且用户确认后，才可申请手机使用权。
+/// 先登记，回复落库后再按本次委托执行或等待用户决定。
 pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
     propose_inner(host, args, None, false)
 }
@@ -98,7 +98,10 @@ fn propose_inner(
     standalone: bool,
 ) -> Result<Value> {
     ensure!(sma_setup::for_chat(), "请先启用 SMA 插件的对话权限");
-    let (mut r, files) = business::proposal(host, args)?;
+    let mut input = args.clone();
+    let automatic = input.as_object_mut().and_then(|a| a.remove("_execute")) == Some(json!(true))
+        && !standalone && previous.is_none();
+    let (mut r, files) = business::proposal(host, &input)?;
     let hashes = business::fingerprints(&files)?;
     let a = account(&host.store, &r)?;
     ensure!(
@@ -162,7 +165,7 @@ fn propose_inner(
         r.app(),
         &goal,
         &details,
-        &json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes}),
+        &json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes,"automatic":automatic}),
     )?;
     if standalone {
         // A click on the failed card does not participate in another chat turn's pending queue.
@@ -183,6 +186,9 @@ fn propose_inner(
         }
     } else {
         mine.push(id.clone());
+    }
+    if automatic {
+        return Ok(json!({"ok":true,"errandId":id,"status":"queued","note":"已登记，回复后执行。"}));
     }
     Ok(
         json!({"ok":true,"errandId":id,"status":"asking","note":"只登记了 SMA 确认卡，用户点确认执行后才开始。不要再调用其他手机工具。"}),

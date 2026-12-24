@@ -167,6 +167,11 @@ impl<'a> TaskSession<'a> {
                     return Ok(false);
                 }
             }
+            Some("GuardDecided") if p["reason"] == "confirmed_pending_action" => {
+                // 任务已授权时没有 asking 卡片，仍需追踪提交后核验失败的情况。
+                self.submitting = true;
+                return Ok(false);
+            }
             Some("ActionExecuted") => {
                 let Some(action) = self.pending.take() else {
                     return Ok(false);
@@ -175,11 +180,14 @@ impl<'a> TaskSession<'a> {
                     return Ok(false);
                 };
                 let ok = p["ok"] == true;
-                if self.submitting && ok {
+                let submitted = self.submitting && ok;
+                if submitted {
                     self.confirmed_clicks += 1;
                 }
                 self.submitting = false;
-                let step = if ok {
+                let step = if submitted {
+                    format!("已点击提交 {} 次，正在核验", self.confirmed_clicks)
+                } else if ok {
                     label
                 } else {
                     format!("未完成：{label}")
@@ -399,6 +407,20 @@ mod tests {
     }
 
     #[test]
+    fn delegated_script_waits_for_attachment_without_asking_again() -> Result<()> {
+        let s = Store::memory()?;
+        s.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&s, "t", &[])?;
+        let id = propose_sma(&s, &thread, "fake", "app", "goal", "details", &json!({"automatic":true}))?;
+        assert!(asking_in(&s, &thread)?.is_none());
+        assert!(confirm_sma(&s, &id).is_err());
+        attach_message(&s, &id, "card")?;
+        confirm_sma(&s, &id)?;
+        assert!(confirm_sma(&s, &id).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn sma_confirmation_is_single_use_and_not_replayed() {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();
@@ -461,6 +483,25 @@ mod tests {
                 .unwrap()
                 .contains("发送")
         );
+    }
+
+    #[test]
+    fn authorized_click_needs_no_card_and_is_not_retried_after_failed_verification() -> Result<()> {
+        let store = Store::memory()?;
+        store.ensure_dev_phone("fake")?;
+        let thread = crate::chat::new_thread(&store, "回复", &[])?;
+        let id = create_from_chat(&store, &thread, None, "fake", "回复", None, &["发送".into()], "", false)?;
+        let mut session = TaskSession::begin(&store, &id, "example.app", 0., 480)?;
+        session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","target":{"text":"发送"}}}))?;
+        session.event(&json!({"type":"GuardDecided","payload":{"reason":"confirmed_pending_action"}}))?;
+        session.event(&json!({"type":"ActionExecuted","payload":{"ok":true}}))?;
+        let task = get(&store, &id)?;
+        assert_eq!(task.status, "running");
+        assert!(task.question.is_none());
+        assert_eq!(task.allow, ["发送"]);
+        session.finish(Ok(json!({"outcome":"fail","result":"核验失败"})))?;
+        assert!(get(&store, &id)?.error.unwrap().starts_with("已点击提交 1 次"));
+        Ok(())
     }
 
     #[test]

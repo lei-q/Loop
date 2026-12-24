@@ -1068,10 +1068,11 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
   const live = errand && !["done", "failed", "stopped"].includes(errand.status);
   const steps = errand?.steps ?? [];
   const shown = all ? steps : steps.slice(-5);
+  const queued = errand?.mode === "sma" && errand.status === "asking" && !errand.question;
   return (
     <div className="ncard task" data-testid="task-card">
       <div className="tx">
-        <div className="h"><span className={`pd ${live ? "or" : ""}`} />交代给 Loop · {phone?.name ?? "手机"}{errand && <span className="task-st">{ERRAND_STATUS[errand.status]}</span>}</div>
+        <div className="h"><span className={`pd ${live ? "or" : ""}`} />交代给 Loop · {phone?.name ?? "手机"}{errand && <span className="task-st">{queued ? "已排队" : ERRAND_STATUS[errand.status]}</span>}</div>
         <h4>{a.goal}</h4>
         {a.allow?.some((word) => word === "点赞" || word === "赞") && <p className="task-allow">本次允许点赞</p>}
         {!errand && !a.errandId && <p className="dim" style={{ fontSize: 12 }}>点开始后 Loop 会占用这部手机，正在跑的事先让一让；缺什么会在这里问你。</p>}
@@ -1103,7 +1104,7 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
               {userFacingError(errand.error) !== errand.error && <details><summary>查看原因</summary><code>{errand.error}</code></details>}
             </div>}
             <div className="acts">
-              {live && !(errand.mode === "sma" && errand.status === "asking") && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
+              {live && !(errand.mode === "sma" && errand.status === "asking" && errand.question) && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
               {latest && errand.retryMetrics && errand.status === "failed" && <button className="btn sm pri" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>重新登记采集</button>}
               {errand.mode !== "sma" && !/已点击提交|提交结果未确认|引擎没有提供可核验/.test(errand.error ?? "") && (errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
               {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}

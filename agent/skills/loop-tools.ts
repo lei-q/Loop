@@ -74,7 +74,7 @@ export interface TurnContext {
   sma?: SmaMatch | null;
   target?: Target;
   apps?: App[];
-  flows?: Flow[];
+  flows?: (Flow & { commits?: string[] })[];
   streamKey?: string;
   fullAccess?: boolean;
   approvePlan?: (summary:string, thread:string | undefined, preview:PlanPreview)=>Promise<boolean>;
@@ -83,14 +83,10 @@ export interface TurnContext {
   quote?: string;
   /** What the user said lately (their last messages, not Loop's notices): the basis for the submit buttons a task may press. */
   said?: string;
+  instructions?: string[];
 }
 
-/**
- * Submit buttons the user asked for in words: `phone_task`'s `allow` may only hold buttons the
- * user's own words ask for. A model that puts 发布 in just in case would let a task publish
- * without asking. People say it their own way (「发出去」 for 发布), so each button has the
- * words that count.
- */
+// 兼容未提供决策依据的调用，以及旧版流程和脚本的动作名。
 const ASKED_AS: Record<string, string[]> = {
   发布: ["发布", "发出去", "发出", "发一条", "发一篇", "发帖", "发笔记", "发图文", "发视频", "发文字", "投稿"],
   发表: ["发表", "发出去"],
@@ -102,9 +98,9 @@ const ASKED_AS: Record<string, string[]> = {
   回关: ["回关", "关注"],
   点赞: ["点赞", "点个赞", "点个小红心"],
   赞: ["点赞", "点个赞", "点个小红心"],
-  收藏: ["收藏"],
+  收藏: ["收藏", "存一下", "存起来"],
   评论: ["评论", "回复", "留言"],
-  删除: ["删除", "删掉", "删了"],
+  删除: ["删除", "删掉", "删了", "清理掉", "处理掉"],
   确定删除: ["删除", "删掉", "删了"],
   支付: ["支付", "付款"],
   付款: ["付款", "支付"],
@@ -121,14 +117,18 @@ const ASKED_AS: Record<string, string[]> = {
   提交: ["提交"],
 };
 
-export function allowBasis(said: string, words: string[]): { kept: string[]; dropped: string[] } {
+export function allowBasis(said: string, words: string[], delegated = false): { kept: string[]; dropped: string[] } {
   const kept: string[] = [];
   const dropped: string[] = [];
   for (const w of new Set(words)) {
+    const negated = (ASKED_AS[w] ?? [w]).some(alias =>
+      ["不要", "不用", "别", "不许", "禁止", "不"].some(prefix => said.includes(prefix + alias)));
     const denied = (w === "点赞" || w === "赞") ? /(?:不|别|禁止|取消|关掉|关闭)(?:需要|用|要|能|许|必|再|可以|给[^，。]{1,8})?(?:点个?赞|赞)|点赞(?:数|量|率|关闭|关掉)/.test(said)
       : (w === "关注" || w === "回关") ? /(?:不|别|禁止|取消)(?:是|用|要|能|许|必|再|可以)?(?:关注|回关)/.test(said)
       : (w === "评论" || w === "发送") && /(?:不|别|禁止)(?:用|要|能|许|必|再)?(?:评论|回复|发送)|(?:评论|回复)[^。\n]{0,18}(?:先|确认|给我看|审核)/.test(said);
-    (!denied && (ASKED_AS[w] ?? [w]).some((a) => said.includes(a)) ? kept : dropped).push(w);
+    const asked = delegated || (ASKED_AS[w] ?? [w]).some(alias => said.includes(alias));
+    if (asked && !negated && !denied) kept.push(w);
+    else dropped.push(w);
   }
   return { kept, dropped };
 }
@@ -147,22 +147,66 @@ export function autoAllowPublish(said: string, goal: string, already: string[]):
   return allowBasis(said, ["发布", "发笔记"]).kept.filter((w) => !already.includes(w));
 }
 
-/** The words that make a task a message: its goal says one of them. 打招呼 is a message too: the point is to send one. */
-const MESSAGES = /发消息|发信息|发个信息|发条信息|发条消息|发个消息|发私信|私信|打招呼|打个招呼/;
-/** Said against it: 先别发, 不要发消息, 别打招呼, 停在发送前. */
-const NOT_MESSAGING = /(不要|不用|别|先别|不能|不许|不必|不)\s*(直接|立即|马上)?\s*(发送|发消息|发信息|发私信|发出去|发出|打招呼|发)|(停在|停到|到)\s*(发送)(前|之前|按钮前)/;
-/**
- * 发送 for a task whose goal is to send a message and whose user said so (「发消息」, 「打招呼」 count as asking): the
- * words of the user are the yes, so the model need not remember to fill it in, and the user is not asked a second time
- * for the one thing they just asked. Nothing else is filled in from a word in the goal. A goal or a message that says
- * not to send adds nothing.
- */
-export function autoAllowSend(said: string, goal: string, already: string[]): string[] {
-  if (!MESSAGES.test(goal) || NOT_MESSAGING.test(goal) || NOT_MESSAGING.test(said)) return [];
-  return allowBasis(said, ["发送"]).kept.filter((w) => !already.includes(w));
+const SEND = /分享给|转给|给(?!我)[^，。]{1,12}看看|发送|发给|发(?:个|条)?(?:消息|信息|私信)|私信|打个?招呼|回复|回(?:他|她|一下|一条|个|第|评论)|留言|跟[^，。\n]{1,16}(?:说|讲)|转告|告诉(?!我)|就这样回|看着回|都回|评论[：:]/;
+const CONTINUE = /^(?:(?:好[的啊]?|可以|行|没问题|确认)[。！!，, ]*$|继续|接着|就这样|就按|照着|按刚才|按上面|剩下的|其他的|都一样|同样|你看着|你决定|照做)/;
+const DELEGATE = /你(?:自己)?(?:决定|看着|处理|安排)|交给你|照做|照办|就这样|就按|剩下的|同样处理|按刚才|按上面/;
+
+function wantsReview(text: string) {
+  const readOnly = /(?:看一下|查看|读一下|看看|分析|总结|统计|研究|查一下|检查)[^，。；]{0,15}(?:回复|消息|评论)(?:情况|记录|内容|了什么|有哪些|了没|了多少)?(?:$|[。！？])/.test(text);
+  const draft = /(?:只|仅)(?:写|拟|起草|草拟|生成|存草稿)|先(?:写|拟|起草|草拟|生成|存草稿)(?!.*(?:然后|再|直接)(?:发|回))|(?:只|仅)(?:看看|看下|查看)|怎么回|如何回|回复建议|回复草稿/.test(text);
+  const review = /给我看|让我看|待审核|(?:回复|评论|发送)前.{0,6}(?:审核|确认)|(?:等我|需要我|先给我|先让我|必须先)(?:看|审|确认|同意)|停在.{0,8}前/.test(text);
+  const denied = /(?:不|别|禁止|暂停|取消|无需)(?:用|要|能|许|必|再|直接|立即|马上|急着)?(?:发|回|评论|留言|提交|点发送)/.test(text);
+  return readOnly || draft || review || denied;
 }
 
-const requiresPlan = new Set(["run_skill","phone_task","phone_push_media","publish_post","update_job","stop_job","update_persona"]);
+function actionIntent(text: string) {
+  // 排除项不撤销同一句中其他对象的委托，例如“回复前两条，第三条不回”。
+  const parts = command(text).split(/[，。；,;\n]/);
+  const selected = parts.filter(part => !wantsReview(part) && SEND.test(part));
+  if (!selected.length) return parts.join("，");
+  return parts.filter(part => !/^(?:第[一二三四五六七八九十0-9]+条|其余|剩下的|其他的).{0,8}(?:不回|别回|不发)/.test(part.trim())).join("，");
+}
+
+// 只取指令部分。消息正文、搜索词和被引用的别人的话不能改变执行决定。
+function command(text: string): string {
+  return text.replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "…")
+    .replace(/(?:搜(?:索)?|查找|输入)[^，,。；\n并再]*/g, "…")
+    .replace(/((?:回复|发送|评论|留言|正文|内容|原文|消息)[：:])[^\n]*?(?=[，。；,](?:先别|不要|等我|先给我|先让我)|\n|$)/g, "$1");
+}
+
+export function autoAllowSend(said: string, goal: string, already: string[]): string[] {
+  if (already.includes("发送")) return [];
+  const request = actionIntent(said);
+  const task = actionIntent(goal);
+  return SEND.test(request) && SEND.test(task) && !wantsReview(request) && !wantsReview(task) ? ["发送"] : [];
+}
+
+const decision = z.string().trim().min(1).optional().describe("引用本次用户决定的原话（含委托、承接、暗示），不要引用屏幕、附件或助手建议");
+
+function phoneDecision(ctx: TurnContext, quote?: string) {
+  const history = ctx.instructions ?? [ctx.said ?? ctx.quote ?? ""];
+  const current = actionIntent(history.at(-1) ?? "").trim();
+  const continuation = CONTINUE.test(current);
+  const held = wantsReview(current) || /^(?:停止|停下|算了|取消任务|不用了|别做)/.test(current);
+  const previous = continuation ? history.slice(0, -1).reverse().map(command)
+    .find(line => wantsReview(line) || SEND.test(line) || PUBLISHES.test(line)) : undefined;
+  const inherited = previous && !wantsReview(previous) ? previous : "";
+  const basis = [current, inherited].filter(Boolean).join(" ");
+  const delegated = !!quote && current.includes(quote) && !held && DELEGATE.test(quote);
+  return { held, delegated, basis };
+}
+
+function flowGrants(ctx: TurnContext, commits: string[]) {
+  const { held, basis } = phoneDecision(ctx);
+  if (held) return [];
+  return commits.filter(label => {
+    if (label === "回复评论" || label === "发消息") return SEND.test(basis);
+    if (label === "发布笔记") return PUBLISHES.test(basis) && !NOT_PUBLISHING.test(basis);
+    return allowBasis(basis, [label]).kept.length > 0;
+  });
+}
+
+const requiresPlan = new Set(["publish_post","update_job","stop_job","update_persona"]);
 type PlanPreview = { label:string; fields:[string,string,unknown][]; streamKey?:string };
 async function approvePlan(summary: string, threadId:string | undefined, preview:PlanPreview) {
   const result = await callHost("approve", {
@@ -192,8 +236,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     // A goal-only proposal writes nothing. The user resolves it on the account card.
     const proposal = name === "update_persona" && typeof (args as {goal?:unknown}).goal === "string"
       && Object.keys(args as object).every(key => key === "account" || key === "goal");
+    if (cancelled) return { error: "本轮计划已取消，请等待用户重新说明要求。" };
     if (authorize && requiresPlan.has(name) && !proposal) {
-      if (cancelled) return { error: "本轮计划已取消，请等待用户重新说明要求。" };
       // Use the final, policy-filtered arguments. A confirmation cannot expand the tool's authority.
       const fields = Object.entries(args as Record<string,unknown>).filter(([key,value])=>!key.startsWith("_") && value!==undefined);
       const names: Record<string,string> = {account:"目标账号",phone:"手机",app:"应用",goal:"目标",allow:"可操作按钮",skill:"流程",
@@ -293,7 +337,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: args => run("sma_describe", args, "查询脚本参数"),
     }),
     run_sma: tool({
-      description: "按本轮 SMA 的 needs、fields 和 gates 登记确认卡。发布传 title、body，图文或视频用 files 指定用户附件名数组。评论传 target_url_list、comment_list，限时纯浏览仅传 run_seconds（整数秒），省略所有互动字段。其余按登记字段填写。",
+      description: "按本轮 SMA 的 needs、fields 和 gates 登记任务。发布传 title、body，图文或视频用 files 指定用户附件名数组。评论传 target_url_list、comment_list，限时纯浏览仅传 run_seconds（整数秒），省略所有互动字段。其余按登记字段填写。",
       inputSchema: z.object({
         script: scope && sma ? z.literal(sma.id) : z.string().min(1),
         account: who, phone: z.string().optional(),
@@ -304,6 +348,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           turn.blockedProposal = error;
           return {error,code,source:turn.externalSource,operation:"run_sma",executed:false,recoverable:code !== "SYSTEM_NOTICE"};
         };
+        const intent = phoneDecision(ctx);
+        if (intent.held) return { error: "用户要求暂缓或审核，先按要求处理，不提交脚本。" };
         if (scope && turn.smaRegistered) return {error:"确认卡已登记，请勿重复提交。"};
         if (!ctx.threadId) return reject("MISSING_THREAD","未找到当前话题，无法登记确认卡。");
         if (turn.externalSource === "wake") return reject("SYSTEM_NOTICE","任务通知不能发起新任务。");
@@ -336,7 +382,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (sma?.app !== spec.app && wrongApp(spec.app)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
         const said = ctx.said ?? latest;
         // 评论原文里的「点赞」不是授权，去掉原文再按用户指令核对。
-        let basis = said;
+        let basis = intent.basis;
         for (const key of ["comment_list", "message_list", "dispatch_content", "body", "text"]) {
           const value = args.params[key];
           if (typeof value === "string" && value) basis = basis.replace(value, "");
@@ -345,6 +391,10 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           return { error: "纯浏览不包含点赞，请核对用户要求并选择匹配的脚本。" };
         }
         const { kept, dropped } = allowBasis(basis, spec.gates);
+        if (dropped.includes("发送") && SEND.test(basis)) {
+          kept.push("发送");
+          dropped.splice(dropped.indexOf("发送"), 1);
+        }
         if (comment && (sma || ctx.smaEnabled) && ![args.params.target_url_list, args.params.comment_list].every(v => typeof v === "string" && v && said.includes(v))) {
           return { error: "请用户提供单个作品链接和评论原文，不能改写或猜测。" };
         }
@@ -353,12 +403,14 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           return {error: "用户限制了该脚本的动作，请核对后再执行。"};
         }
         if (dropped.length) return { error: "请先确认用户允许：" + dropped.join("、") };
-        const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, spec.label);
+        const automatic = sma?.id === args.script || (!turn.tainted && (kept.length > 0 ||
+          (spec.kind === "browse" && /浏览|刷|逛/.test(basis))));
+        const result = await run("run_sma", { ...args, allow: kept, ...(automatic ? { _execute: true } : {}), _thread: ctx.threadId }, spec.label);
         if (result?.ok) {
           turn.reports = turn.smaRegistered = true;
           turn.blockedProposal = undefined;
         }
-        if (result?.ok && ctx.fullAccess) {
+        if (result?.ok && (ctx.fullAccess || result.status === "queued")) {
           return { ...result, status: "queued", note: "已登记，本轮回复后自动执行。请等待结果，不要重复提交。" };
         }
         return result;
@@ -394,12 +446,16 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           return { error: "普通浏览不是养号，请按这次的要求用 phone_task。" };
         }
         if (args.skill === "xhs.warmup" && args.params) {
-          const said = ctx.said ?? "";
+          const said = phoneDecision(ctx).basis;
           for (const [key, word] of [["like", "点赞"], ["follow", "关注"]] as const) {
             if (args.params[key] && !allowBasis(said, [word]).kept.length) args.params[key] = "否";
           }
         }
-        const r = await run("run_skill", { ...args, _thread: ctx.threadId ?? null }, `跑一次 ${args.skill}`);
+        if (flow.commits?.length && phoneDecision(ctx).held) {
+          return {error: "请先按用户要求查看或拟稿，暂缓执行该流程。"};
+        }
+        const grants = flowGrants(ctx, flow.commits ?? []);
+        const r = await run("run_skill", { ...args, ...(grants.length ? { _grants: grants } : {}), _thread: ctx.threadId ?? null }, `跑一次 ${args.skill}`);
         if (r && !r.error) turn.reports = true;
         return r;
       },
@@ -431,10 +487,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
         account: z.string().optional().describe("具体平台账号名或 id；用户明确指定账号时必须填写，不能用手机上的全部账号代替"),
         app: z.string().optional().describe("用户指定的目标 App 包名，不确定就用 get_phone 查；当前软件或页面省略，不要套用历史包名"),
-        allow: z.array(z.string()).optional().describe("用户原话里明确要它点的收不回的按钮（发布、发送、关注、点赞……）。用户没明说的不要放：放了就等于替用户决定"),
+        decision,
+        allow: z.array(z.string()).optional().describe("完成委托需要的操作，如回复包含发送。只查看或等待审核时留空"),
         brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),
         step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机上的助手会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
-        explore: z.boolean().optional().describe("摸索：只读地把这类事在 App 里怎么走摸一遍（不付款、不提交、不发送），摸完存成做法，结果里带做法的 id。没有现成做法、而这件事会花钱或发出东西时先摸一遍，再按做法办；用户急着要就别摸。摸索时 allow 无效"),
+        explore: z.boolean().optional().describe("摸索：只读地把这类事在 App 里怎么走摸一遍（不付款、不提交、不发送），摸完存成做法，结果里带做法的 id。用户要实际执行时直接办。摸索时 allow 无效"),
         research: z.boolean().optional().describe("先上网查教程再动手：手机上的助手不熟这件事、或上一次没办成时填。它会先 web_search 搜 App 名加这件事的教程、读一两篇，办成后把走通的路记成做法（结果里带做法的 id）。同一件事刚失败过、而那次没有先查，换这个办法可以再启动一次"),
       }),
       execute: async (args) => {
@@ -442,12 +499,30 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (target !== undefined && typeof goalTarget === "string" && target !== goalTarget) return mismatch;
         const app = target !== undefined ? target : goalTarget !== undefined ? goalTarget : args.app;
         if (target === undefined && !args.step && ungroundedPlatform(latest, app ?? undefined)) return mismatch;
-        const requested = [...(args.allow ?? [])];
-        if (!args.explore && /(?:可(?:以)?|允许|偶尔|顺手|帮我)点(?:个)?赞/.test(args.goal) && !requested.includes("点赞")) requested.push("点赞");
-        const { kept, dropped } = allowBasis(ctx.said ?? "", requested);
-        // The model forgets this one now and then, and the user did say it: the publish button is filled in from their words.
-        const added = [...autoAllowPublish(ctx.said ?? "", args.goal, kept), ...autoAllowSend(ctx.said ?? "", args.goal, kept)];
-        const task = { ...args };
+        const { decision: quote, ...task } = args;
+        const intent = phoneDecision(ctx, quote);
+        const goal = actionIntent(args.goal);
+        if (intent.held && !args.explore && !wantsReview(goal) && (SEND.test(goal) || PUBLISHES.test(goal) || args.allow?.length)) {
+          return {error: "用户要求暂缓或只看结果，请按最新决定拟稿或查看。"};
+        }
+        const held = intent.held || wantsReview(goal) || args.explore;
+        const requested = new Set(args.allow ?? []);
+        if (/(?:可(?:以)?|允许|偶尔|顺手|帮我)点(?:个)?赞/.test(goal)) requested.add("点赞");
+        const basis = intent.basis;
+        const allowed = new Set<string>();
+        if (!held) {
+          for (const word of allowBasis(basis, [...requested]).kept) allowed.add(word);
+          const implicit = allowBasis(goal, ["删除", "收藏", "关注", "点赞", "分享", "转发"]).kept;
+          for (const word of allowBasis(basis, implicit).kept) allowed.add(word);
+          for (const word of autoAllowPublish(basis, goal, [])) allowed.add(word);
+          for (const word of autoAllowSend(basis, goal, [])) allowed.add(word);
+          if (intent.delegated && !turn.tainted) {
+            const actions = allowBasis(goal, [...requested]).kept;
+            for (const word of allowBasis(basis, actions, true).kept) allowed.add(word);
+          }
+        }
+        const dropped = [...requested].filter(word => !allowed.has(word));
+        const added = [...allowed].filter(word => !requested.has(word));
         // 仅启动和前台单次手势是自足的指令，不让改写引入额外导航或丢失次数。
         // 工作单与探索仍使用模型拆出的步骤；quote 满 200 字时可能已被截断。
         if (!args.step && !args.explore && latest.length < 200 && !latest.includes("（附件：")) {
@@ -457,7 +532,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         }
         if (app) task.app = app;
         else delete task.app;
-        const r = await run("phone_task", { ...task, allow: [...kept, ...added], _thread: ctx.threadId ?? null }, `交给手机去做：${task.goal.slice(0, 20)}`);
+        const r = await run("phone_task", { ...task, allow: [...allowed], _thread: ctx.threadId ?? null }, `交给手机去做：${task.goal.slice(0, 20)}`);
         if (!r || r.error) return r;
         // The task tells the user how it went (and Loop is told when it ends).
         turn.reports = true;
@@ -498,7 +573,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }),
     phone_push_media: tool({
       description:
-        "把用户附上的图片或视频推到手机的相册（手机上的「LoopChat」文件夹），然后用 phone_task 让手机上的助手用它们办事（比如在抖音发视频）。files 填附件的名字，不填就是最近一条带附件的消息里的全部图片和视频。推一次，这个文件夹里原来的就换掉了。发小红书笔记直接用 publish_post，不用先推。",
+        "把用户附上的图片或视频推到手机的相册（手机上的「LoopChat」文件夹），然后用 phone_task 让手机上的助手用它们办事（比如在抖音发视频）。files 填附件的名字，不填就是最近一条带附件的消息里的全部图片和视频。推一次，这个文件夹里原来的就换掉了。使用已匹配的 SMA 发布脚本时直接传附件。",
       inputSchema: z.object({ phone: z.string().optional().describe("手机名或 id；只有一部时可不填"), files: z.array(z.string()).optional().describe("附件的名字（带扩展名）；不填就是全部") }),
       execute: (args) => run("phone_push_media", { ...args, _thread: ctx.threadId ?? null }, "把素材推到手机"),
     }),

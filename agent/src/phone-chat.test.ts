@@ -204,7 +204,7 @@ describe("SMA 手动执行", () => {
       core.setResponses([fauxAssistantMessage([fauxToolCall("run_sma", input)], {stopReason:"toolUse"}), fauxAssistantMessage("请核对卡片")]);
       const calls: unknown[]=[];
       await chatPi({} as never, {...base,smaEnabled:true,messages:[{role:"user",text}]},"chat",async(n,a)=>{if(n==="sma_describe") return describeScript(a); calls.push([n,a]);return {ok:true,status:"asking"};},undefined,route);
-      expect(calls).toEqual(allowed ? [["run_sma",{...input,allow:["点赞","评论"],_thread:"T1"}]] : []);
+      expect(calls).toEqual(allowed ? [["run_sma",{...input,allow:["点赞","评论"],_execute:true,_thread:"T1"}]] : []);
     });
   }
 });
@@ -226,7 +226,7 @@ test("用户在读过手机结果的历史话题里明确确认后，run_sma 不
       { role: "user", text: "刷 20 秒" },
     ],
   }, "chat", async (name, input) => { if(name==="sma_describe") return describeScript(input); calls.push([name, input]); return { ok: true, status: "asking" }; }, undefined, route);
-  expect(calls).toEqual([["run_sma", { ...args, allow: [], _thread: "T1" }]]);
+  expect(calls).toEqual([["run_sma", { ...args, allow: [], _execute: true, _thread: "T1" }]]);
   expect(result.toolLog[0]?.isError).not.toBe(true);
 });
 
@@ -247,7 +247,7 @@ describe("SMA 可选执行器", () => {
       calls.push([name, args]);
       return { ok: true, status: "asking" };
     }, undefined, route);
-    expect(calls).toEqual([["run_sma", { ...input, allow: [], _thread: "T1" }]]);
+    expect(calls).toEqual([["run_sma", { ...input, allow: [], _execute: true, _thread: "T1" }]]);
   });
   test("小红书图文只把确认内容和附件名称交给发布脚本", async () => {
     const {core,route} = faux();
@@ -263,7 +263,7 @@ describe("SMA 可选执行器", () => {
       if(n==="sma_describe") return describeScript(a);
       calls.push([n,a]);return {ok:true,status:"asking"};
     },undefined,route);
-    expect(calls).toEqual([["run_sma",{...args,allow:["发布"],_thread:"T1"}]]);
+    expect(calls).toEqual([["run_sma",{...args,allow:["发布"],_execute:true,_thread:"T1"}]]);
   });
   const browse = { id: "xhs/base/xhs_ces_nurturing", app: "com.xingin.xhs", title: "小红书限时浏览", needs: ["run_seconds"], gates: [], ready: true, runSeconds: 60 } as const;
   const request = (): ChatRequest => ({ ...base,smaEnabled:true, sma: { ...browse, needs: [...browse.needs], gates: [] }, skills: [{id:"xhs.warmup",title:"养号"}], messages: [{ role: "user", text: "在小红书纯浏览60秒" }] });

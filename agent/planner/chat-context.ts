@@ -73,7 +73,7 @@ export function focusedSystem(mode: Mode) {
   if (mode === "metrics")
     return (
       core +
-      "\n仅按本轮 metricsScope 中的账号 ID、手机 ID 和 count 登记 run_sma，params 只填 analyze_n_posts。用户要求看屏幕时才读屏。只生成待确认卡，成功后让用户核对并点击确认执行。"
+      "\n仅按本轮 metricsScope 中的账号 ID、手机 ID 和 count 登记 run_sma，params 只填 analyze_n_posts。用户要求看屏幕时才读屏。按工具返回状态汇报，queued 表示已登记，asking 才需要核对。"
     );
   if (mode === "account")
     return (

@@ -1,6 +1,6 @@
 import {test, expect} from "bun:test";
 import {loopTools} from "../skills/loop-tools";
-import {type ChatRequest, ensureAction, startsTainted, turnContext, normalizeSchedule} from "../planner/chat";
+import {type ChatRequest, buildChatSystem, ensureAction, startsTainted, turnContext, normalizeSchedule} from "../planner/chat";
 
 function attempt(allow:boolean){
   const trace:string[]=[];
@@ -65,4 +65,51 @@ test("pending review is scoped to this stream and cannot execute before confirma
   decide(true);
   await run;
   expect(calls).toEqual(["review","update_job"]);
+});
+
+test("回复两条时默认执行，计划和发送均沿用用户决定", async () => {
+  const calls: unknown[] = [];
+  const said = "就回复第一条和第二条，第一条回复：才没有呢，你太久没来啦～。第二条回复：不讲不讲，你再听几遍看看。";
+  const tools = loopTools({steps: [], changes: []}, async (_, args) => {
+    calls.push(args);
+    return {ok: true};
+  }, undefined, {said, approvePlan: async () => { calls.push("再问一次"); return false; }});
+  const result = await tools.phone_task.execute!({goal: "逐条回复两条评论并发送", allow: ["发送"]}, {} as any);
+  expect(calls).toEqual([expect.objectContaining({allow: ["发送"]})]);
+  expect(result).not.toHaveProperty("dropped");
+});
+
+test("继承已决定的回复，允许改口；草稿、引用与搜索不会授权发送", async () => {
+  const task = async (texts: string[], goal = "回复并发送消息") => {
+    const ctx = turnContext({messages: texts.map(text => ({role: "user", text})), skills: [], accounts: [], context: ""});
+    const tools = loopTools({steps: [], changes: []}, async (_, args) => ({ok:true, ...args as object}), undefined, ctx);
+    const result = await tools.phone_task.execute!({goal, decision: texts.at(-1)}, {} as any) as {allow?: string[]};
+    return result.allow ?? [];
+  };
+  expect(await task(["就回复前两条，第三条不回"], "回复前两条，第三条不回")).toContain("发送");
+  expect(await task(["跟他说我晚点到"])).toContain("发送");
+  expect(await task(["帮我回复这两条评论", "第一条语气自然点", "第二条也一样", "剩下的也一样"])).toContain("发送");
+  expect(await task(["回复先写草稿给我看", "就这样回"])).toContain("发送");
+  for (const text of ["先别发", "只写回复给我看看", "看一下他的回复", "搜索回复教程", "分析「回复并发送」", "回复前先给我看", "别回复了"]) {
+    expect(await task(["你看着回", text])).not.toContain("发送");
+  }
+});
+
+test("一次性流程只继承用户决定的提交，明确暂缓时不启动脚本", async () => {
+  const calls: any[] = [];
+  const make = (said: string) => loopTools({steps: [], changes: []}, async (name, args) => {
+    calls.push([name, args]);
+    return {ok: true};
+  }, undefined, {said, threadId: "t", flows: [{id: "xhs.reply_comments", commits: ["回复评论"]}]});
+  await make("帮我把评论都回复一下").run_skill.execute!({skill: "xhs.reply_comments"}, {} as any);
+  expect(calls[0][1]._grants).toEqual(["回复评论"]);
+  await make("先别发").run_sma.execute!({script: "xhs/base/xhs_text_publisher", account: "a", params: {}}, {} as any);
+  expect(calls).toHaveLength(1);
+});
+
+test("主对话自动加载手机执行技能，手工选择时只加载一次", () => {
+  const req: ChatRequest = {messages: [], accounts: [], skills: [], context: "", phonePolicy: "任务执行规则示例"};
+  expect(buildChatSystem(req)).toContain(req.phonePolicy!);
+  const skill = {id: "phone-execution", name: "手机任务执行", instructions: req.phonePolicy!, tools: []};
+  expect(buildChatSystem({...req, aiSkills: [skill]}).split(req.phonePolicy!)).toHaveLength(2);
 });

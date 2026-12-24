@@ -678,7 +678,9 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             return finish(deps, rec, "partial", "awaiting_confirmation", created.id, stats);
           }
           const word = a.target?.text || a.target?.content_desc || a.target?.label || "提交";
-          if (!await deps.confirmCommit(created, word) || deps.signal?.aborted) {
+          const granted = taskGrantsCommit(task.taskAllow, created.category, word, a.primitive);
+          const approved = granted || (!deps.signal?.aborted && await deps.confirmCommit(created, word));
+          if (!approved || deps.signal?.aborted) {
             created.reject({by: "user", at: new Date(deps.now()).toISOString()}, deps.now());
             deps.pending.save(created);
             return finish(deps, rec, "aborted", "cancelled", null, stats);
@@ -691,7 +693,11 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             return finish(deps, rec, "fail", "确认后页面或提交内容已变化，本次未提交", null, stats);
           }
           created.confirm({by: "user", at: new Date(deps.now()).toISOString()}, created.intentHash, deps.now());
-          if (!created.verifyBeforeSubmit(submittedContent(current))) {
+          const observed = submittedContent(current);
+          // 无编辑框的提交用规划器记录的控件文字核对，页面和点击位置已在上面复核。
+          const button = a.target?.text || a.target?.content_desc || "";
+          const content = observed || (!submittedContent(obs) && created.intent.content === button ? button : "");
+          if (!created.verifyBeforeSubmit(content)) {
             deps.pending.save(created);
             return finish(deps, rec, "fail", "确认后页面或提交内容已变化，本次未提交", null, stats);
           }
@@ -1009,6 +1015,23 @@ export function titleBand(o: Observation): string[] {
     }
   }
   return out;
+}
+
+// 授权只替代询问。逐项防重、重新读屏、内容比对和重新签发执行票仍走同一路径。
+function taskGrantsCommit(allow: readonly string[] | undefined, category: GuardDecision["category"], word: string, primitive: string): boolean {
+  if (!allow?.length) return false;
+  const label = word.trim().replace(/(?:按钮|按鈕|图标)$/, "").trim();
+  if (category === "destructive") {
+    const action = label.replace(/^(?:确认|确定|立即)/, "");
+    return allow.some(w => action === w || (action === "删除" && w === "确定删除"));
+  }
+  if (category !== "external_speech") return false;
+  const publish = allow.some(w => ["发布", "发笔记", "发表"].includes(w));
+  const send = allow.some(w => ["发送", "评论", "转发", "分享"].includes(w));
+  if (primitive === "act.key" || /^(?:发送|回复|评论|发送消息|发送评论|发送回复|纸飞机)$/.test(label)) return send;
+  if (/^(?:立即发布|发布|发布笔记|发笔记|发动态|发帖|上架)$/.test(label)) return publish;
+  if (label === "发表") return publish || send;
+  return allow.includes(label);
 }
 
 function sameCommitTarget(action: PlannedAction, current: Observation): boolean {

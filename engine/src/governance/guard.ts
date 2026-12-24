@@ -121,7 +121,7 @@ export function classify(input: GuardInput, rules: readonly GuardRule[], manifes
         !isSectionTab(input.sectionTabs, names, input.pageTexts) && !hits.some((r) => r.category === "social_visible")) {
       extra.push({ id: "social-control", category: "social_visible" });
     }
-    if (input.inputFocused && names.some((s) => /^(?:评论|回复|发送|发表)(?:按钮)?$/.test(s))) {
+    if (input.inputFocused && names.some((s) => /^(?:评论|回复|发送|发表|发送评论|发送回复|发送消息|纸飞机)(?:按钮|图标)?$/.test(s))) {
       extra.push({ id: "composer-submit", category: "external_speech" });
     }
   }
@@ -272,9 +272,13 @@ export function decide(
     if (ctx.stopAtCommit) return out("block", "commit_point_reached");
     if (ctx.taskAllow) {
       const names = [input.target?.text, input.target?.content_desc, input.target?.label].map((s) => s?.trim()).filter(Boolean);
-      const like = input.primitive === "act.tap" && names.length > 0 && names.every((s) => /^(?:未|点击)?(?:点赞|赞)(?:按钮|按鈕|图标)?[\s,，、:：。0-9.万wWkK+]*$/.test(s!));
-      if (like && ctx.taskAllow.some((w) => w === "点赞" || w === "赞")) return out("allow", "task_like");
-      if (!ctx.taskAllow.some((w) => names.includes(w))) return out("block", "social_not_requested");
+      const actions = names.map(name => name!.replace(/(?:按钮|按鈕|图标)?[\s,，、:：。0-9.万wWkK+]*$/, "")
+        .replace(/^(?:未|点击|立即|[+＋])\s*/, "").replace(/^赞$/, "点赞"));
+      const granted = ctx.taskAllow.map(w => w === "赞" ? "点赞" : w);
+      if (input.primitive === "act.tap" && actions.length && actions.every(action => granted.includes(action))) {
+        return out("allow", "task_social");
+      }
+      return out("block", "social_not_requested");
     }
     if (ctx.mode === "execution") return out("allow", "social_in_execution");
     if (!ctx.subgoalRequiresSocial) return out("block", "social_not_required_in_learning");

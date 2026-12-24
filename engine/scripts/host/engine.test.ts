@@ -835,7 +835,7 @@ describe("桌面对话：核验与学习", () => {
     assert.match(JSON.stringify(feedback), /知识写入失败/);
   });
 
-  test("对话确认回复后，原运行继续读屏并核验，不把点击当成送达", async (t) => {
+  for (const granted of [false, true]) test(granted ? "已委托的两条回复零确认并逐条核验" : "待确认回复后继续读屏核验", async (t) => {
     const d = desktop(t);
     const backend = new FakeBackend({ screens: ["第一条", "第二条", ""].map(text => ({
       package: "com.demo.app", activity: "com.demo.app.Editor",
@@ -857,9 +857,9 @@ describe("桌面对话：核验与学习", () => {
     });
     d.answers.push({ verdict:"pass", reason:"逐条核验通过" });
     await conn.host.request("run.start", {runId:"reply-two", deviceId:"fake-device", scope:{kind:"account",account_id:"fake"},
-      taskText:"发送两条回复", allow:[], inlineCommit:true, origin:"chat", budget:{maxSteps:6}});
+      taskText:"回复两条评论", allow:granted ? ["发送"] : [], inlineCommit:true, origin:"chat", budget:{maxSteps:6}});
     const fin = await conn.nextFinished();
-    assert.deepEqual(requests, ["第一条", "第二条"], String(fin["result"]));
+    assert.deepEqual(requests, granted ? [] : ["第一条", "第二条"], String(fin["result"]));
     assert.equal(conn.actRequests.length, 2);
     assert.equal(fin["runId"], "reply-two");
     assert.equal(fin["outcome"], "success", String(fin["result"]));

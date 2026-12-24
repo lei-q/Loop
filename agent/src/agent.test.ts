@@ -960,7 +960,7 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
       const calls: [string, any][] = [];
       const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T1", said });
       const r = await tools.phone_task.execute?.({ goal: "发布第 2 篇", ...args }, opts);
-      return { allow: calls[0][1].allow as string[], r };
+      return { allow: calls[0]?.[1].allow as string[] | undefined, r };
     };
     const asked = "写三篇，其中一条直接发布";
     const a = await sent(asked, {});
@@ -973,7 +973,7 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     // Not a publish task, or not asked, or asked not to: nothing is added.
     expect((await sent(asked, { goal: "写三篇文案" })).allow).toEqual([]);
     expect((await sent("帮我写三篇文案", {})).allow).toEqual([]);
-    expect((await sent("先别发布，只写好", {})).allow).toEqual([]);
+    expect((await sent("先别发布，只写好", {})).allow).toBeUndefined();
     expect((await sent(asked, { goal: "填好标题和正文，停在发布前，不要点发布" })).allow).toEqual([]);
     // Never a payment or a follow, whatever the goal says.
     expect((await sent("买它，直接发布", { goal: "购买并发布", allow: [] })).allow).toEqual(["发布"]);

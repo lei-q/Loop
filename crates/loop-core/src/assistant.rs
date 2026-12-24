@@ -1416,14 +1416,22 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
         .filter(|v| v.is_object())
         .unwrap_or_else(|| json!({}));
     let bound = skill.bind(&params)?;
-    let run = crate::orchestrator::queue_once(
-        store,
-        &skill,
-        &phone.id,
-        account.as_ref().map(|a| a.id.as_str()),
-        &params,
-        s(args, "_thread"),
+    let thread = s(args, "_thread");
+    let grants: Vec<String> = args.get("_grants").and_then(Value::as_array)
+        .filter(|_| thread.is_some())
+        .map(|labels| skill.commits.keys()
+            .filter(|kind| labels.contains(&json!(crate::spaces::commit_label(kind))))
+            .cloned().collect())
+        .unwrap_or_default();
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    let run = crate::orchestrator::queue_once_conn(
+        &tx, &skill, &phone.id, account.as_ref().map(|a| a.id.as_str()), &params, thread,
     )?;
+    if !grants.is_empty() {
+        tx.execute("UPDATE run SET chat_grants=?1 WHERE id=?2", rusqlite::params![serde_json::to_string(&grants)?, run])?;
+    }
+    tx.commit()?;
     Ok(json!({
         "ok": true,
         "runId": run,

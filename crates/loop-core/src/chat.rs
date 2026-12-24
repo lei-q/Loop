@@ -1748,6 +1748,9 @@ mod tests {
         assert_eq!(web.name, "网页搜索");
         assert_eq!(web.tools, ["web_search", "fetch_page"]);
         assert!(web.instructions.contains("web_search") && !web.instructions.starts_with("---"));
+        let phone = ks.iter().find(|k| k.id == "phone-execution").expect("bundled phone policy");
+        assert_eq!(phone.source, "builtin");
+        assert!(!phone.instructions.is_empty());
         let dynamic = ks
             .iter()
             .find(|k| k.id == "dynamic-ui")

@@ -17,7 +17,7 @@ export function ErrandCard({ e, offline, onChange, toast }: { e: PhoneTask; offl
   const q = e.status === "asking" ? e.question : null;
   return (
     <div className="m-card m-errand">
-      <div className="m-from">交代的事 · {STATUS[e.status]}</div>
+      <div className="m-from">交代的事 · {e.mode === "sma" && e.status === "asking" && !q ? "已排队" : STATUS[e.status]}</div>
       <div className="m-title">{e.goal}</div>
       {e.steps.length > 0 && !over && <div className="m-note dim">{e.steps.slice(-3).join(" › ")}</div>}
       {q && <div className="m-body strong">{q.text}</div>}
