@@ -1508,6 +1508,9 @@ pub async fn chat_impl(
         && files.is_empty()
         && let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)?
     {
+        if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
+            return Err("请在这条待办上点「讨论」，避免回复到其他问题。".into());
+        }
         let mid =
             loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
         // The user spoke: a chain of turns Loop took by itself starts over.

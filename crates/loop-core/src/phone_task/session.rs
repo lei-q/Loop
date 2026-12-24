@@ -65,7 +65,6 @@ impl<'a> TaskSession<'a> {
         task.answer = None;
         task.ended_at = None;
         task.cost_cny = 0.0;
-        close_asks(store, &task)?;
         save(store, &task)?;
         Ok(Self {
             _active,
@@ -206,25 +205,22 @@ impl<'a> TaskSession<'a> {
                 self.ctl.answer.lock().unwrap().take();
                 let clarify = p["kind"] == "clarify";
                 task.status = if clarify { "asking" } else { "need_you" }.into();
+                let what = if p["kind"] == "knowledge" {
+                    format!("需要示范：{}", clip(&task.goal, 80))
+                } else {
+                    clip(p["what"].as_str().unwrap_or("请协助处理手机画面").split("\n背景和限制").next().unwrap_or(""), 300)
+                };
                 task.question = Some(json!({
                     "kind": if clarify { "ask" } else { "need_you" },
-                    "text":p["what"].as_str().unwrap_or("请协助处理手机画面"), "options":[],
-                    "why": p["why"], "completionCondition": p["completionCondition"]
+                    "assistance":p["kind"], "askId":new_id("ask"), "requestId":p["requestId"],
+                    "text":what, "options": if clarify { vec!["继续这一步","不需要，跳过","结束本次"] } else { vec!["已处理，继续","不需要，结束本次"] },
+                    "why":clip(p["why"].as_str().unwrap_or(""), 300),
+                    "completionCondition":p["completionCondition"]
                 }));
-                // 挡住时左侧要有一条能接管的记录，否则用户只在对话页里看到一条停在那儿的事。
-                if !clarify {
-                    open_ask(
-                        self.store,
-                        task,
-                        p["what"].as_str().unwrap_or("手机上有什么挡住了"),
-                        p["why"].as_str().unwrap_or(""),
-                    )?;
-                }
             }
             Some("AssistanceResolved") => {
                 task.status = "running".into();
                 task.question = None;
-                close_ask(self.store, &task.id)?;
             }
             _ => return Ok(false),
         }
@@ -234,8 +230,9 @@ impl<'a> TaskSession<'a> {
 
     pub fn finish(mut self, result: Result<Value>) -> Result<()> {
         let task = &mut self.task;
-        close_ask(self.store, &task.id)?;
-        task.question = None;
+        // Serialize the terminal save with a simultaneous decision on another client.
+        let _inbox = self.ctl.answer.lock().unwrap();
+        let pending = task.question.take();
         task.ended_at = Some(now_ms());
         // 运行日志留原始原因（排障用），卡片和对话只放用户能懂的那一句。
         let mut raw_error: Option<String> = None;
@@ -257,7 +254,12 @@ impl<'a> TaskSession<'a> {
                     task.error = Some(reason.into());
                     raw_error = task.error.clone();
                 }
-                if status == "failed" {
+                if summary["outcome"] == "partial" && summary["pendingActionId"].is_null() {
+                    // Never promote unverified progress to a completed claim, or auto-wake to repeat it.
+                    task.status = "stopped".into();
+                    task.answer = Some("partial".into());
+                    task.result = Some(format!("部分进展（未完整核实）：{}",clip(summary["result"].as_str().unwrap_or("尚有缺项"),3000)));
+                } else if status == "failed" {
                     raw_error = summary["result"].as_str().map(str::to_owned);
                     task.error = raw_error.as_deref().map(plain_failure);
                 }
@@ -268,6 +270,25 @@ impl<'a> TaskSession<'a> {
                 task.error = raw_error.as_deref().map(plain_failure);
 
             }
+        }
+        let refusal = decision::refusal(&self.store.conn(), &task.id)?;
+        if refusal.as_ref().is_some_and(|(choice, _)| choice == "end") {
+            task.status = "stopped".into();
+            task.answer = Some("end".into());
+            let progress = pending.as_ref().filter(|q| q["assistance"]=="clarify")
+                .and_then(|q| q["why"].as_str()).filter(|v| !v.is_empty());
+            task.result = Some(match progress {
+                Some(note) => format!("已结束本次。此前进展（未完整核实）：{note}"),
+                None => "按你的决定结束本次，未完成的部分不再重试。".into(),
+            });
+            task.error = None;
+        } else if let Some((_, progress)) = refusal
+            && task.status != "done" && task.answer.as_deref() != Some("partial")
+        {
+            task.status = "stopped".into();
+            task.answer = Some("partial".into());
+            task.result = Some(format!("已跳过这一步。此前进展（未完整核实）：{progress}"));
+            task.error = None;
         }
         if self.submitted_clicks > 0 && task.status != "done" {
             let detail = task.error.as_deref().unwrap_or("任务已停止");
@@ -281,40 +302,6 @@ impl<'a> TaskSession<'a> {
         self.log.end(run_status, raw_error.as_deref())?;
         save(self.store, task)
     }
-}
-
-/// 任务被挡住时，在左侧「需要你」留一条记录。`ask.kind` 有 CHECK 约束，只能复用现有值；
-/// `verify` 在 Today 里本来就有接管按钮。
-fn open_ask(store: &Store, task: &PhoneTask, what: &str, why: &str) -> Result<()> {
-    // 同一个任务同时最多一条 open 的提醒：再次被挡住时沿用已有的那条。
-    let open: i64 = store.conn().query_row(
-        "SELECT count(*) FROM ask WHERE status='open' AND json_extract(payload,'$.errandId')=?1",
-        rusqlite::params![task.id],
-        |r| r.get(0),
-    )?;
-    if open > 0 {
-        return Ok(());
-    }
-    store.conn().execute(
-        "INSERT INTO ask(id, kind, phone_id, title, body, payload) VALUES (?1, 'verify', ?2, ?3, ?4, ?5)",
-        rusqlite::params![
-            crate::runlog::new_id("ask"),
-            task.phone_id,
-            what,
-            why,
-            json!({ "phoneBlocked": true, "errandId": task.id }).to_string()
-        ],
-    )?;
-    Ok(())
-}
-
-/// 任务继续、停止或结束时，把它留下的那条关掉。
-fn close_ask(store: &Store, task_id: &str) -> Result<()> {
-    store.conn().execute(
-        "UPDATE ask SET status='done', resolved_at=?1 WHERE status='open' AND json_extract(payload,'$.errandId')=?2",
-        rusqlite::params![now_ms(), task_id],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -519,6 +506,7 @@ mod tests {
 
         let task = get(&s, &id).unwrap();
         assert_eq!(task.status, "need_you");
+        assert_eq!(task.question.as_ref().unwrap()["completionCondition"], "弹窗消失");
         let (kind, phone, title, body, status, payload): (String, Option<String>, String, String, String, String) = s
             .conn()
             .query_row(

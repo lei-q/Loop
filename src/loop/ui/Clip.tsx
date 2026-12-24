@@ -6,7 +6,7 @@ import { I, ToolBtn } from "./icons";
 import { SoundButton } from "./Sound";
 
 /** Computer → phone: paste the computer's clipboard into the focused field on the phone. */
-export async function pasteToPhone(ctx: Ctx, serial: string) {
+export async function pasteToPhone(ctx: Pick<Ctx, "toast">, serial: string) {
   try {
     const t = await readText();
     if (!t) return ctx.toast("电脑剪贴板里没有文字", true);
@@ -18,7 +18,7 @@ export async function pasteToPhone(ctx: Ctx, serial: string) {
 }
 
 /** Phone → computer: copy the phone's selection (or what it last copied) to the computer. */
-export async function copyFromPhone(ctx: Ctx, serial: string) {
+export async function copyFromPhone(ctx: Pick<Ctx, "toast">, serial: string) {
   try {
     const t = (await loop.clipFromPhone(serial, true)) ?? (await loop.clipFromPhone(serial, false));
     if (!t) return ctx.toast("手机剪贴板里没有文字：先在手机上选中或复制", true);
@@ -39,7 +39,7 @@ export const TAKEOVER_HINT = `你在接管：直接在画面上点和滑，右�
  * While the user has taken over a phone: ⌘V / Ctrl V pastes the computer's clipboard into it,
  * ⌘C / Ctrl C copies the phone's selection to the computer. Ignored while typing in a field.
  */
-export function useClipKeys(ctx: Ctx, serial: string | undefined, active: boolean) {
+export function useClipKeys(ctx: Pick<Ctx, "toast">, serial: string | undefined, active: boolean) {
   useEffect(() => {
     if (!serial || !active) return;
     const k = (e: KeyboardEvent) => {
@@ -66,7 +66,7 @@ export const TAKEOVER_IDLE_MS = 5 * 60 * 1000;
  * touch, scroll or key on the phone's picture or its tools, it goes back to Loop (and the user is told). Activity
  * elsewhere in the app does not count: the phone is what stays paused.
  */
-export function useIdleRelease(ctx: Ctx, phoneId: string | undefined, active: boolean) {
+export function useIdleRelease(ctx: Pick<Ctx, "toast">, phoneId: string | undefined, active: boolean) {
   useEffect(() => {
     if (!phoneId || !active) return;
     let timer = 0;
@@ -96,7 +96,7 @@ export function useIdleRelease(ctx: Ctx, phoneId: string | undefined, active: bo
  * (not taken) 电源 · 重启. While taken, 电源 lives in the navigation bar instead.
  */
 export function PhoneTools({ ctx, serial, name, phoneId, taken, sound = true, power, onReboot }: {
-  ctx: Ctx; serial: string; name: string; phoneId?: string; taken: boolean;
+  ctx: Pick<Ctx, "toast" | "files">; serial: string; name: string; phoneId?: string; taken: boolean;
   sound?: boolean; power?: boolean; onReboot?: () => void;
 }) {
   return (

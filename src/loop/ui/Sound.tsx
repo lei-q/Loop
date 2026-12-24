@@ -25,7 +25,7 @@ async function poll() {
   if (!playing && timer) { clearInterval(timer); timer = null; }
 }
 
-export async function setSound(ctx: Ctx, serial: string | null, name?: string) {
+export async function setSound(ctx: Pick<Ctx, "toast">, serial: string | null, name?: string) {
   onError = (e) => ctx.toast(e, true);
   busy = serial ?? playing;
   changed();
@@ -49,23 +49,24 @@ export function useSound(): { playing: string | null; busy: string | null } {
   return { playing: p || null, busy: b || null };
 }
 
-/**
- * 声音 for one phone, as a line icon: on → its sound plays here (any other phone's stops);
- * off → back to the phone. `tool` is a cell of the 设备页 `.tools` strip, `icon` the compact
- * square used in the 画中画 header.
- */
-export function SoundButton({ ctx, serial, name, variant = "tool" }: { ctx: Ctx; serial: string; name: string; variant?: "tool" | "icon" }) {
-  const { playing: on, busy: b } = useSound();
-  const mine = on === serial;
-  const wait = b === serial;
-  const title = wait ? "正在切换声音…" : mine ? "正在电脑上播放 · 点一下停止，声音回到手机上" : "把手机的声音放到电脑上（Android 11 及以上）";
-  const click = () => setSound(ctx, mine ? null : serial, name);
-  if (variant === "icon") {
-    return (
-      <button type="button" className={`ibtn ${mine ? "on" : ""} ${wait ? "wait" : ""}`} title={title} disabled={wait} onClick={click}>
-        <Ico d={mine ? I.soundOn : I.sound} size={16} />
-      </button>
-    );
-  }
-  return <ToolBtn icon={mine ? I.soundOn : I.sound} label={wait ? "切换中" : mine ? "正在听" : "声音"} title={title} on={mine} disabled={wait} onClick={click} />;
+function soundTitle(mine: boolean, wait: boolean) {
+  return wait ? "正在切换声音…" : mine ? "正在电脑上播放 · 点一下停止，声音回到手机上" : "把手机的声音放到电脑上（Android 11 及以上）";
+}
+
+/** The floating window shares the audio store owned by the main window. */
+export function SoundIcon({ playing, busy, toggle }: { playing: boolean; busy: boolean; toggle: () => void }) {
+  return (
+    <button type="button" className={`ibtn ${playing ? "on" : ""} ${busy ? "wait" : ""}`}
+      title={soundTitle(playing, busy)} disabled={busy} onClick={toggle}>
+      <Ico d={playing ? I.soundOn : I.sound} size={16} />
+    </button>
+  );
+}
+
+export function SoundButton({ ctx, serial, name }: { ctx: Pick<Ctx, "toast">; serial: string; name: string }) {
+  const { playing, busy } = useSound();
+  const mine = playing === serial;
+  const wait = busy === serial;
+  return <ToolBtn icon={mine ? I.soundOn : I.sound} label={wait ? "切换中" : mine ? "正在听" : "声音"}
+    title={soundTitle(mine, wait)} on={mine} disabled={wait} onClick={() => setSound(ctx, mine ? null : serial, name)} />;
 }

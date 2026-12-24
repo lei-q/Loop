@@ -5,6 +5,7 @@ import {dailyBrief} from "../brief";
 import {Guided} from "../ui/Guided";
 import {AskRow, DraftRow} from "./Today";
 import {phase} from "../cycle";
+import { singleQuestion } from "../phoneDecision";
 import { cycle, discussion } from "../cycle";
 import { Avatar, platformName } from "../ui/Platform";
 import { ExecutionPlan } from "./ExecutionPlan";
@@ -22,7 +23,7 @@ import { Dropdown } from "../ui/Dropdown";
 import { WaitBack } from "../ui/WaitBack";
 import { ComputerTaskCard } from "../ui/ComputerTaskCard";
 import { MEM_KIND, MemorySheet } from "../ui/MemorySheet";
-import { ask, changeModes, defaultModes, stopChat, forgetThread, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
+import { ask, decide, changeModes, defaultModes, stopChat, forgetThread, AskOpts, clearError, Pending, pendingIn, reload, select, setChatVisible, setDraft, setThinkPref, thinkPref, ThinkPref, TODAY, useChat } from "./chatStore";
 
 /**
  * 对话 (prototype `#v-chat`): threads on the left (projects and topics), the
@@ -236,7 +237,8 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
   const [receipt,recordRoutine]=useState<{key:string;ids:string[];text:string}>();
   const [routine,propose]=useState<{draft:RoutineDraft;rows:RoutineRow[]}>();
   const send = async (t = text, opts: AskOpts = {}) => {
-    if(ctx.installed.includes("ops") && !opts.files?.length && !opts.skills?.length && isRoutine(t)){
+    const askId = st.context?.askId ?? singleQuestion(errands,sel);
+    if (!askId && ctx.installed.includes("ops") && !opts.files?.length && !opts.skills?.length && isRoutine(t)){
       try{
         const {rows}=await readBoard();
         const mentions=(opts.mentions??[]).filter(m=>m.kind==="account").map(m=>m.id);
@@ -249,7 +251,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
         return "routines";
       }catch(e){ctx.toast(String(e),true);return null;}
     }
-    return (t.trim() || opts.files?.length ? ask(t, loadThreads, {...opts,projectId: opts.projectId ?? projectId ?? undefined,discussion:context,mentions:context?.accountId && !opts.mentions?.some(m=>m.kind==="account") ? [
+    return (t.trim() || opts.files?.length ? ask(t, loadThreads, {...opts,askId,projectId: opts.projectId ?? projectId ?? undefined,discussion:context,mentions:!askId && context?.accountId && !opts.mentions?.some(m=>m.kind==="account") ? [
     ...(opts.mentions ?? []).filter(m=>m.id!==context.accountId),
     {kind:"account",id:context.accountId,label:data?.accounts.find(a=>a.id===context.accountId)?.handle ?? context.title}
   ] : opts.mentions}) : Promise.resolve(null));
@@ -451,7 +453,8 @@ function PhoneHelp({task, ctx}: {task: PhoneTask; ctx: Ctx}) {
     try {
       if (resume) {
         if (held) await loop.takeover(task.phoneId, false);
-        await loop.errandContinue(task.id);
+        if (question.askId) await decide(question.askId, task.threadId, "已处理，继续");
+        else await loop.errandContinue(task.id);
       } else {
         if (!held) await loop.takeover(task.phoneId, true);
         ctx.pip(task.phoneId);
@@ -1089,10 +1092,11 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
                 {shown.map((x, i) => <span key={i} className="task-step">{x}</span>)}
               </div>
             )}
-            {errand.status === "asking" && errand.question && !hasAsk && <>
+            {errand.question && (errand.question.askId || (errand.status === "asking" && !hasAsk)) && <>
               <p style={{ whiteSpace: "pre-wrap" }}>{errand.question.text}</p>
+              {errand.question.why && <p>{errand.question.why}</p>}
               <div className="acts">{errand.question.options?.map((option) => (
-                <button key={option} className="btn sm" disabled={busy} onClick={run(() => loop.errandAnswer(errand.id, option))}>{option}</button>
+                <button key={option} className="btn sm" disabled={busy} onClick={run(() => errand.question?.askId ? decide(errand.question.askId,errand.threadId,option) : loop.errandAnswer(errand.id, option))}>{option}</button>
               ))}</div>
             </>}
             {live && <WaitBack phone={phone} />}
@@ -1103,7 +1107,7 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
               {userFacingError(errand.error) !== errand.error && <details><summary>查看原因</summary><code>{errand.error}</code></details>}
             </div>}
             <div className="acts">
-              {live && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
+              {live && !errand.question?.askId && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
               {latest && errand.retryMetrics && errand.status === "failed" && <button className="btn sm pri" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>重新采集</button>}
               {errand.mode !== "sma" && (errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
               {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}
@@ -1132,6 +1136,7 @@ function ErrandReply({ ctx, m, msgs, errand, onChange }: { ctx: Ctx; m: MessageV
     setBusy(true);
     try { await f(); onChange(); } catch (e) { ctx.toast(String(e), true); } finally { setBusy(false); }
   };
+  if (errand.question?.askId) return null;
   if (a.stage === "ask" && latest && errand.status === "asking") {
     return (
       <div className="acts errand-acts">

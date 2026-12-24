@@ -14,6 +14,15 @@ test("仅打开与单次滑动只由目标决定，不能吞掉后续操作或�
   for (const goal of ["不要滑动一次", "搜索「上滑一次」", "上滑两次", "上滑一次再下滑一次", "读设置\n背景和限制（不是额外授权）：上滑一次"]) assert.equal(singleSwipe(goal), false, goal);
 });
 
+test("只从本次明确目标生成验收，背景、禁令和评论原文不能产生导航动作", () => {
+  const goal = "在评论和@列表核对前5条评论有没有我的回复";
+  for (const part of ["不进别人主页", "不要点开对方主页", "不查看个人主页", "不进入别人主页", "查看评论里有没有“进我主页”这句话",
+    "\n背景和限制（不是额外授权）：养号时不进直播间和他人主页。此前打开「消息」查看一共有几条。"]) {
+    assert.deepEqual(criteriaFor(goal + "。" + part).kinds, [], part);
+  }
+  assert.deepEqual(criteriaFor("不用进入别人主页，但进入我的主页").kinds, ["open_profile"]);
+});
+
 const tap = (label: string | null, extra: Partial<TrailStep> = {}): TrailStep => ({ primitive: "act.tap", args: {}, label, ok: true, screenChanged: true, textsAfter: [], ...extra });
 const swipeDown = (changed: boolean): TrailStep => ({ primitive: "act.swipe", args: { x1: 360, y1: 403, x2: 360, y2: 1209 }, label: null, ok: true, screenChanged: changed, textsAfter: [] });
 const swipeUp = (changed: boolean, textsAfter: string[] = []): TrailStep => ({ primitive: "act.swipe", args: { x1: 360, y1: 1209, x2: 360, y2: 403 }, label: null, ok: true, screenChanged: changed, textsAfter });

@@ -97,7 +97,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
               <Toggle label="图标侧边栏" on={ctx.railCompact} onChange={ctx.setRailCompact} />
             </div>
             <div className="set-preference">
-              <div>手机画面<small>选择打开手机时的显示方式，嵌入后固定在界面最右侧</small></div>
+              <div>手机画面<small>浮窗拖到屏幕边缘会自动隐藏，悬停展开，拖出解除吸附。接管时保持展开。点击左上角 Loop 可切换桌面形态。</small></div>
               <div className="seg" role="group" aria-label="手机画面显示方式">
                 {(["floating", "embedded"] as const).map((display) => (
                   <button key={display} className={ctx.phoneDisplay === display ? "on" : ""} aria-pressed={ctx.phoneDisplay === display} onClick={() => ctx.setPhoneDisplay(display)}>

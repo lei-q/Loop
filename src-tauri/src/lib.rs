@@ -10,6 +10,9 @@ mod computer_task_cmds;
 mod creative;
 mod cycle_cmds;
 mod core_worker;
+#[cfg(windows)]
+mod desktop_drop;
+mod desktop_voice;
 mod diagnose;
 mod dispatch;
 mod engine;
@@ -26,6 +29,7 @@ mod native_mirror;
 mod pair_cmds;
 mod phone_engine_settings;
 mod phone_task_cmds;
+mod phone_decision;
 mod phone_tools;
 mod publish_check;
 mod relay_link;
@@ -65,6 +69,7 @@ pub fn run() {
     logger.init();
 
     tauri::Builder::default()
+        .manage(desktop_voice::Dictation::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -245,17 +250,30 @@ pub fn run() {
             Ok(())
         })
         .on_page_load(|webview, payload| {
-            #[cfg(target_os = "macos")]
+            // A reload replaces the controller and its event listeners.
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
-                && let Some(wall) = webview.try_state::<native_mirror::Wall>()
             {
-                wall.clear();
+                webview.state::<desktop_voice::Dictation>().cancel(None);
+                for (label, pip) in webview.webview_windows() {
+                    if label.starts_with("canvas-") {
+                        let _ = webview.window().show();
+                    }
+                    if label.starts_with("phone-pip-") || label.starts_with("canvas-") {
+                        let _ = pip.destroy();
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(wall) = webview.try_state::<native_mirror::Wall>() {
+                    wall.clear();
+                }
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (webview, payload);
         })
         .on_window_event(|window, event| {
+            // A floating surface can close without stopping shared services.
+            if window.label().starts_with("phone-pip-") || window.label().starts_with("canvas-") {
+                return;
+            }
             // Closing the window keeps Loop working in the tray; 退出 is in the tray menu.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -274,6 +292,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            desktop_drop::desktop_drop_target,
+            desktop_voice::desktop_listen,
+            desktop_voice::desktop_stop_listening,
             dispatch::loop_rpc,
             creative::creative_items,
             creative::creative_feishu,
@@ -327,6 +349,7 @@ pub fn run() {
             phone_task_cmds::loop_errands,
             phone_task_cmds::loop_thread_plan,
             phone_task_cmds::loop_errand_answer,
+            phone_decision::loop_decide,
             phone_task_cmds::loop_errand_continue,
             phone_task_cmds::loop_errand_stop,
             phone_task_cmds::loop_errand_save_skill,

@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { runBuildScript } from './build-shell.mjs';
 
 function stopPreviousDevInstance() {
   if (process.platform !== 'win32') return;
@@ -55,18 +56,18 @@ if (!help && (args[0] === 'dev' || (args[0] === 'build' && !args.includes('--ci'
   if (!target) throw new Error('无法确定桌面端构建目标');
   const triples = target === 'universal-apple-darwin' ? ['aarch64-apple-darwin', 'x86_64-apple-darwin'] : [target];
   if (target === 'universal-apple-darwin') {
-    for (const triple of triples) execFileSync('sh', ['scripts/build-sma.sh', triple], { stdio: 'inherit' });
+    for (const triple of triples) runBuildScript('scripts/build-sma.sh', triple);
     execFileSync('lipo', ['-create', ...triples.map(t => resolve('target', t, 'release/sma-mcp')), '-output', resolve('sma-mcp/plugin/sma-mcp')]);
   } else {
     const buildArgs = args[0] === 'dev' && target === host ? [] : [target];
-    execFileSync('sh', ['scripts/build-sma.sh', ...buildArgs], { stdio: 'inherit' });
+    runBuildScript('scripts/build-sma.sh', ...buildArgs);
   }
   for (const triple of triples) {
     const suffix = triple.includes('windows') ? '.exe' : '';
     for (const name of ['agent', 'engine']) {
       const binary = resolve('src-tauri/binaries', 'loop-' + name + '-' + triple + suffix);
       if (args[0] === 'dev' && existsSync(binary) && existsSync(resolve(name, 'node_modules'))) continue;
-      execFileSync('sh', ['scripts/build-' + name + '.sh', triple], { stdio: 'inherit' });
+      runBuildScript('scripts/build-' + name + '.sh', triple);
     }
   }
 }

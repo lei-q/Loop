@@ -166,7 +166,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
   {
     name: "assistance.answer",
     direction: "host->engine",
-    fields: { runId: { type: S() }, answer: { type: S() } },
+    fields: { runId: { type: S() }, requestId: { type: S() }, answer: { type: S(["done", "skip", "cancel"]) } },
   },
   {
     // 宿主在空闲窗口来问：现在有哪些流程该重验（契约 §4.2、v1.2）
@@ -267,6 +267,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
     direction: "engine->host",
     fields: {
       runId: { type: S() },
+      requestId: { type: S() },
       kind: { type: S(["security", "knowledge", "clarify"]) },
       what: { type: S() },
       why: { type: S() },

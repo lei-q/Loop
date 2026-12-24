@@ -5,10 +5,11 @@ use crate::engine::Engine;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        let _ = w.emit("loop://desktop-open", "workbench");
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -24,13 +25,19 @@ pub fn install(app: &AppHandle, engine: Arc<Engine>) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let chat = MenuItem::with_id(app, "chat", "独立对话", true, None::<&str>)?;
+    let orb = MenuItem::with_id(app, "orb", "桌面生命体", true, None::<&str>)?;
+    let tasks = MenuItem::with_id(app, "tasks", "任务进度", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &chat, &tasks, &orb, &quit])?;
     let mut b = TrayIconBuilder::with_id("loop")
         .tooltip("Loop")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             "open" => show(app),
+            "chat" | "tasks" | "orb" => {
+                let _ = app.emit_to("main", "loop://desktop-open", ev.id().as_ref());
+            }
             "quit" => {
                 if let Some(st) = app.try_state::<crate::commands::AppState>() {
                     st.engine

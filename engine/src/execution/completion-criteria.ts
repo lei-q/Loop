@@ -52,7 +52,7 @@ const ADD = /加入购物车|加购/;
 const REMOVE = /删除|移除|清空|删掉|移出/;
 // 只识别紧接导航动词的引号目标，或「打开某处的“入口”」。匹配不到就不额外设入口门槛。
 const OPEN_TARGET = /(?:打开|进入)\s*(?:[^，,；;。！？!?：:\n“"「」”]{1,24}的\s*)?$/;
-const NEGATED_OPEN = /(?:不|别|勿|禁止|无需|无须|避免|不能|不可)(?:要|用|得|允许|擅自|主动|再|去)*\s*(?:打开|进入)/;
+const NEGATED_OPEN = /(?:不|别|勿|禁止|无需|无须|避免|不能|不可)(?:要|用|得|允许|擅自|主动|再|去)*\s*(?:打开|进入|点开|进|看看|查看|浏览)/;
 /** 列表已经到底的文字（不同 app 的说法）。 */
 const LIST_END = /没有更多|到底了|已经到底|已显示全部|已加载全部|没有更多了|暂无更多/;
 /** 加购动作的标签：文字按钮，或只有“+”号的图标（坐标点击时由规划方写明）。 */
@@ -155,7 +155,9 @@ export function singleSwipe(text: string): boolean {
     !/(?:不要|不用|禁止|不能|别|每次|每隔|至少|最多|如果|若)[^，,。；;\n]*$/.test(goal.slice(0, gestures[0]!.index));
 }
 
-export function criteriaFor(taskText: string): CompletionCriteria {
+export function criteriaFor(text: string): CompletionCriteria {
+  const taskText = goalOnly(text);
+  const actions = taskText.replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "…");
   const kinds: TaskKind[] = [];
   const rules: string[] = [GENERAL];
   const checks: Array<(claim: string, ctx: ClaimContext) => string | null> = [];
@@ -164,7 +166,7 @@ export function criteriaFor(taskText: string): CompletionCriteria {
   if (ranked) {
     rules.push(rankedRule(ranked));
     checks.push((claim) => checkRanked(ranked, claim));
-  } else if (COUNT.test(taskText)) {
+  } else if (COUNT.test(actions)) {
     kinds.push("count");
     rules.push(
       "这是数量类任务：要数完整个列表，两头都要确认。先下滑回到列表顶部（再下滑条目不变；进入页面时列表不一定在顶部），再一直上滑到列表底部（再上滑条目不变，或出现“没有更多”之类的字样），把每一屏看到的条目合起来数，不要只数最后一屏",
@@ -181,13 +183,13 @@ export function criteriaFor(taskText: string): CompletionCriteria {
     });
   }
 
-  else if (AMOUNT.test(taskText)) {
+  else if (AMOUNT.test(actions)) {
     kinds.push("amount");
     rules.push("这是问数量的任务：页面上直接显示了这个数量就读出来；没有显示就数完整个列表（滑到底，把各屏条目合起来数）。回答的数字必须正好是任务问的那个量，不能拿某个分类或标签上的数字代替");
     checks.push((claim) => (/\d/.test(claim) ? null : "问数量的任务，回答里要写出数字"));
   }
 
-  if (ADD.test(taskText) && REMOVE.test(taskText)) {
+  if (ADD.test(actions) && REMOVE.test(actions)) {
     kinds.push("add_then_remove");
     rules.push("这是先加购再删除的任务：必须先真的把商品加进购物车（看到购物车里有这件商品），再把它删掉并看到购物车为空。只看到购物车为空不算完成");
     checks.push((_claim, ctx) => {
@@ -210,18 +212,16 @@ export function criteriaFor(taskText: string): CompletionCriteria {
   }
 
   // 真机 dy.profile：在搜索页的用户卡片上读到「粉丝指数」就报完成，从未点进账号主页。
-  const profile = taskText.match(PROFILE_NAV);
+  const profile = actions.split(/[，,；;。！？!?\n]/).some(clause =>
+    PROFILE_NAV.test(clause) && !NEGATED_OPEN.test(clause) && !/(?:不要|不用|不必|不需|不进|禁止|避免|无须|无需|别进|勿进)/.test(clause));
   if (profile) {
-    const clause = taskText.slice(0, profile.index! + profile[0].length).split(/[，,；;。！？!?\n]/).at(-1) ?? "";
-    if (!NEGATED_OPEN.test(clause)) {
-      kinds.push("open_profile");
-      rules.push("要先真的点进任务说的账号主页（看到主页上的粉丝、获赞等信息），在那个页面上读信息；只在搜索结果或列表卡片上看到数字不算进入主页");
-      checks.push((_claim, ctx) => {
-        const onProfile = isProfilePage(ctx.textsNow);
-        const entered = ctx.trail.some((s) => s.ok && s.screenChanged && isProfilePage(s.textsAfter));
-        return onProfile || entered ? null : "还没有进入账号主页：当前仍是搜索/列表页。先点进该账号的主页，看到主页上的粉丝、获赞等信息后再读";
-      });
-    }
+    kinds.push("open_profile");
+    rules.push("核实原任务明确要求进入的账号主页时，搜索或列表卡片不足以证明已进入。只报告任务所需的信息。");
+    checks.push((_claim, ctx) => {
+      const onProfile = isProfilePage(ctx.textsNow);
+      const entered = ctx.trail.some((s) => s.ok && s.screenChanged && isProfilePage(s.textsAfter));
+      return onProfile || entered ? null : "还没有进入账号主页的证据。仅当原任务明确要求且允许时才进入，否则报告未核实的部分。";
+    });
   }
 
   return {

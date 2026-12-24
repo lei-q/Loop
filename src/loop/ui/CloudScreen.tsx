@@ -174,9 +174,10 @@ export function cloudSdk(code: string | null | undefined) {
  * Live screen of a vmaos cloud phone. Shares the phone's one connection; `interactive` = the
  * user has taken over (touch and keyboard go to the phone), otherwise it is a picture only.
  */
-export function CloudScreen({ code, interactive = false, quality }: { code: string; interactive?: boolean; quality?: string }) {
+export function CloudScreen({ code, interactive = false, quality, onOffline }: { code: string; interactive?: boolean; quality?: string; onOffline?: (off: boolean) => void }) {
   const slot = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<CloudState>("connecting");
+  useEffect(() => { if (state !== "connecting") onOffline?.(state === "off"); }, [onOffline, state]);
   const [msg, setMsg] = useState<string>();
   useEffect(() => {
     const c = cloudConn(code);

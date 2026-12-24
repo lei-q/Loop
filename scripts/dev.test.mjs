@@ -2,9 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { runBuildScript } from './build-shell.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 const dev = () => import('./dev.mjs');
+
+test('Windows builds can use Git with only git.exe on PATH', { skip: process.platform !== 'win32' }, t => {
+  const git = execFileSync('where.exe', ['git.exe'], { encoding: 'utf8' }).split(/\r?\n/)[0];
+  const original = process.env.PATH;
+  t.after(() => { process.env.PATH = original; });
+  process.env.PATH = dirname(git);
+  runBuildScript('-c', 'command -v cp >/dev/null && test "$(dirname "$1")" = "folder with spaces"', 'sh', 'folder with spaces/file');
+});
 
 test('Tauri launcher forwards build arguments to the installed CLI', () => {
   const help = execFileSync(process.execPath, ['scripts/tauri-dev.mjs', 'build', '--help'], {

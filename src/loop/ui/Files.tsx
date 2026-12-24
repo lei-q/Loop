@@ -280,7 +280,7 @@ async function pull(phone: string, entries: PhoneEntry[], stage: boolean) {
     check();
   });
 }
-async function push(ctx: Ctx, id: string, paths: string[]) {
+export async function sendFilesToDevice(ctx: Ctx, id: string, paths: string[]) {
   if (id.startsWith("paired:")) {
     await exchange("send", { device: id.slice(7), paths });
     ctx.toast("已排队，个人设备在线后可接收");
@@ -290,7 +290,7 @@ async function push(ctx: Ctx, id: string, paths: string[]) {
     ctx.toast("正在发送到 " + (rows[0]?.phoneName || "手机") + " · " + rows.length + " 个文件");
   }
 }
-async function deliver(ctx: Ctx, payload: Payload, targets: string[], draft = visibleDraft()) {
+export async function deliver(ctx: Ctx, payload: Payload, targets: string[], draft = visibleDraft()) {
   const chat = targets.includes("draft");
   const count = "paths" in payload ? payload.paths.length : payload.entries.length;
   if (!count) return;
@@ -331,7 +331,7 @@ async function deliver(ctx: Ctx, payload: Payload, targets: string[], draft = vi
     await Promise.all(
       targets
         .filter((t) => t !== "draft" && t !== "desktop")
-        .map((id) => push(ctx, id, paths).catch((e) => ctx.toast(String(e), true))),
+        .map((id) => sendFilesToDevice(ctx, id, paths).catch((e) => ctx.toast(String(e), true))),
     );
   } catch (e) {
     ctx.toast(String(e), true);
@@ -340,7 +340,7 @@ async function deliver(ctx: Ctx, payload: Payload, targets: string[], draft = vi
   }
 }
 function retry(ctx: Ctx, t: Transfer) {
-  if (t.direction === "up") return void push(ctx, t.phoneId, [t.localPath]).catch((e) => ctx.toast(String(e), true));
+  if (t.direction === "up") return void sendFilesToDevice(ctx, t.phoneId, [t.localPath]).catch((e) => ctx.toast(String(e), true));
   void loop
     .transferPull(t.phoneId, [{ path: t.remotePath, size: t.size, dir: t.folder }])
     .then(addTransfers)

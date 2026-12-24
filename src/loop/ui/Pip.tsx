@@ -1,31 +1,47 @@
-import { useRef, useState } from "react";
-import { loop, skillTitle } from "../api";
+import { useState } from "react";
+import { loop, type PhoneView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Screen } from "./Screen";
 import { TakeoverControls } from "./NavBar";
 import { QualityPill } from "./Quality";
-import { SoundButton } from "./Sound";
+import { SoundIcon } from "./Sound";
 import { PhoneTools, TAKEOVER_HINT, useClipKeys, useIdleRelease } from "./Clip";
 import { I, Ico } from "./icons";
-import { startTeach, useTeach } from "./Teach";
+import { PipFrame } from "./PipFrame";
 import { WaitBack } from "./WaitBack";
 
-/** 画中画 (UI_SPEC §5.12): look, take over (Loop pauses), hand back (Loop resumes). */
-export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; phoneId: string; onClose: () => void; embedded?: boolean }) {
-  const p = ctx.phones.find((x) => x.id === phoneId);
-  const owner=ctx.remoteControl[phoneId];
-  const taken = ctx.taken.includes(phoneId)&&!owner;
+export interface PipState {
+  phone: PhoneView;
+  index: number;
+  owner?: string;
+  taken: boolean;
+  teachingId: string | null;
+  playing: boolean;
+  soundBusy: boolean;
+  theme: Ctx["theme"];
+  reveal?: number;
+}
+
+export type PipAction =
+  | { type: "close" | "refresh" | "teach" | "sound" | "files" | "device" | "schedule" }
+  | { type: "toast"; msg: string; err?: boolean };
+
+export function PipPanel({ state, act, mode }: {
+  state: PipState;
+  act: (action: PipAction) => void;
+  mode: "desktop" | "embedded" | "preview";
+}) {
+  const { phone: p, index, owner, taken, teachingId } = state;
+  const ctx = {
+    toast: (msg: string, err?: boolean) => act({ type: "toast", msg, err }),
+    refresh: () => act({ type: "refresh" }),
+    files: () => act({ type: "files" }),
+  };
   const [busy, setBusy] = useState(false);
-  // 放大 (the picture is small at 312 px) and 拖动: the header moves the window, and it stays where it was put.
-  const [big, setBig] = useState(() => localStorage.getItem("loop.pip.big") === "1");
-  const [pos, setPos] = useState({ x: 0, y: 0 });
-  const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
-  const toggleBig = () => setBig((b) => { localStorage.setItem("loop.pip.big", b ? "0" : "1"); return !b; });
-  const teach = useTeach();
-  const teaching = teach.phoneId === phoneId;
-  useClipKeys(ctx, p?.serial, taken);
-  useIdleRelease(ctx, p?.id, taken);
-  if (!p) return null;
+  const [offline, setOffline] = useState(false);
+  const teaching = teachingId === p.id;
+  useClipKeys(ctx, p.serial, taken);
+  useIdleRelease(ctx, p.id, taken);
   const toggle = async () => {
     setBusy(true);
     try {
@@ -38,25 +54,22 @@ export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; pho
       setBusy(false);
     }
   };
-  const i = ctx.phones.indexOf(p);
   return (
-    <div data-file-target={p?.id} className={`pip${big ? " big" : ""}${embedded ? " embedded" : ""}`} style={embedded ? undefined : { transform: `translate(${pos.x}px, ${pos.y}px)` }}>
-      <div className="hd" title="按住拖动"
-        onPointerDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; drag.current = { x: e.clientX, y: e.clientY, px: pos.x, py: pos.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
-        onPointerMove={(e) => { const d = drag.current; if (d) setPos({ x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y }); }}
-        onPointerUp={() => { drag.current = null; }}>
-        <span className="pip-l">{String.fromCharCode(65 + i)}</span>
+    <PipFrame phoneId={p.id} mode={mode} reveal={state.reveal}
+      tone={p.waitingBack || offline ? "error" : p.needsYou || taken ? "need" : "ok"}
+      busy={busy || teaching || taken} status={p.name + (offline || p.waitingBack ? " · 已断开" : p.needsYou ? " · 需要你" : "")} onError={(e) => ctx.toast(String(e), true)}
+      header={<>
+        <span className="pip-l">{String.fromCharCode(65 + index)}</span>
         <div className="pip-id">
           <b title={p.name}>{p.name}</b>
           <span className="sub"><span className={`rg ${p.region}`}>{p.region === "cn" ? "国内" : "海外"}</span>{p.city && <span title={p.city}>{p.city}</span>}</span>
         </div>
-        <SoundButton ctx={ctx} serial={p.serial} name={p.name} variant="icon" />
+        <SoundIcon playing={state.playing} busy={state.soundBusy} toggle={() => act({ type: "sound" })} />
         <QualityPill ctx={ctx} phone={p} />
-        <button type="button" className="ibtn" title={big ? "缩小" : "放大"} onClick={toggleBig}><Ico d={big ? I.shrink : I.expand} size={15} /></button>
-        <button type="button" className="ibtn" title="关闭" onClick={onClose}><Ico d={I.close} size={16} /></button>
-      </div>
+        <button type="button" className="ibtn pip-close" title="关闭" onClick={() => act({ type: "close" })}><Ico d={I.close} size={16} /></button>
+      </>}>
       <div className="phone-fit">
-        <div className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}><div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
+        <div className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}><div className="scr"><Screen onOffline={setOffline} serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} /></div></div>
       </div>
       <div className="ft">
         <WaitBack phone={p} />
@@ -66,16 +79,14 @@ export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; pho
         {!teaching && (
           <div className="row2" style={{ gap: 8 }}>
             <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} disabled={busy||!!owner} onClick={toggle}>{taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}</button>
-            {!owner && !p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
-            <button className="btn gh" onClick={() => { ctx.go({ page: "phones", id: p.id }); onClose(); }}>设备</button>
-            <button className="btn gh" onClick={() => { ctx.go({ page: "phones", id: p.id, tab: "sched" }); onClose(); }}>日程</button>
+            {!owner && !p.cloud && !teachingId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => act({ type: "teach" })}><Ico d={I.record} size={15} />示范</button>}
+            <button className="btn gh" onClick={() => act({ type: "device" })}>设备</button>
+            <button className="btn gh" onClick={() => act({ type: "schedule" })}>日程</button>
           </div>
         )}
         {taken && <TakeoverControls serial={p.serial} cloud={p.cloud} />}
         {taken && <PhoneTools ctx={ctx} serial={p.serial} name={p.name} phoneId={p.id} taken sound={false} />}
       </div>
-    </div>
+    </PipFrame>
   );
 }
-
-export { skillTitle };

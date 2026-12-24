@@ -176,7 +176,7 @@ export interface Payloads {
     timeout_s: number;
     notify_targets: string[];
   };
-  AssistanceResolved: { outcome: "completed" | "timeout" | "cancelled"; detected_by: "rule" | "user" };
+  AssistanceResolved: { outcome: "completed" | "timeout" | "cancelled" | "skipped"; detected_by: "rule" | "user" };
   TakeoverStarted: { by: "user" };
   TakeoverEnded: { by: "user" };
 

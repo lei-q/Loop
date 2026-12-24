@@ -68,8 +68,8 @@ export default defineConfig(({ command }) => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // Cargo's workspace target can contain hundreds of thousands of build files.
+      ignored: ["**/src-tauri/**", "**/target/**"],
     },
   },
 }));

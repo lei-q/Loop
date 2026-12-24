@@ -273,6 +273,9 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
                  text: String,
              }| phone_task::errand_answer_impl(&h, a.id, a.text)
         ),
+        cmd!("loop_decide", Allow, |h, a { ask_id: String, thread_id: String, text: String }| {
+            crate::phone_decision::decide_impl(&h, a.ask_id, a.thread_id, a.text).await
+        }),
         cmd!("loop_errand_continue", Allow, |h, a { id: String }| {
             phone_task::errand_continue_impl(&h, a.id)
         }),
@@ -1186,6 +1189,7 @@ mod tests {
             "loop_thread_plan",
             "loop_errand_start",
             "loop_errand_answer",
+            "loop_decide",
             "loop_errand_continue",
             "loop_errand_stop",
             "loop_errand_save_skill",

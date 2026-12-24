@@ -115,7 +115,7 @@ endpoint.on("assistance.request", async (raw) => {
         resolve();
       });
     });
-    await endpoint.request("assistance.answer", { runId: r.runId, answer: "done" });
+    await endpoint.request("assistance.answer", { runId: r.runId, requestId: (raw as { requestId: string }).requestId, answer: "done" });
   }
   return { targets: ["terminal"] };
 });

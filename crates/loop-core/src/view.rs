@@ -497,6 +497,10 @@ pub fn memories(store: &Store, account_id: &str) -> Result<Vec<MemoryView>> {
 
 /// Ask resolved by the user (e.g. after entering a code on the phone, or 不要了).
 pub fn close_ask(store: &Store, ask_id: &str, done: bool) -> Result<()> {
+    let bound: bool = store.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM ask WHERE id=?1 AND json_extract(payload,'$.phoneBlocked')=1)",
+        [ask_id], |r| r.get(0))?;
+    anyhow::ensure!(!bound, "请使用这次手机任务的决策选项");
     if done {
         crate::orchestrator::resolve_ask(store, ask_id)
     } else {

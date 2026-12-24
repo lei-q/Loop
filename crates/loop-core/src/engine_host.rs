@@ -1017,7 +1017,7 @@ pub enum RunOrigin<'a> {
     /// 影子评测与探索：origin=shadow，数据目录在 output/engine 下。
     Shadow,
     /// 桌面交互任务：origin=chat，数据目录取 Desktop::data_dir。
-    Chat,
+    Chat { brief: Option<&'a str> },
     /// 空闲复验：origin=revalidation，数据目录是分区目录，带要复验的 playbookId。
     Revalidation {
         data_dir: &'a Path,
@@ -1042,6 +1042,7 @@ pub async fn run_phone_task<P: Phone>(
     data_dir: &Path,
     events: &(dyn Fn(&Value) -> Result<()> + Sync),
     control: UnboundedReceiver<String>,
+    brief: Option<&str>,
     timeout: Duration,
     read_only: bool,
 ) -> Result<Value> {
@@ -1063,7 +1064,7 @@ pub async fn run_phone_task<P: Phone>(
         if read_only { ShadowPolicy::batch(package) } else { ShadowPolicy::delegated() },
         timeout,
         false,
-        RunOrigin::Chat,
+        RunOrigin::Chat { brief },
         Some(desktop),
         read_only,
     )
@@ -1159,7 +1160,7 @@ async fn run_engine<P: Phone>(
 
     let (origin_name, data_dir) = match &origin {
         RunOrigin::Revalidation { data_dir, .. } => ("revalidation", (*data_dir).to_path_buf()),
-        RunOrigin::Chat => (
+        RunOrigin::Chat { .. } => (
             "chat",
             desktop
                 .as_ref()
@@ -1169,7 +1170,7 @@ async fn run_engine<P: Phone>(
         RunOrigin::Shadow => ("shadow", output.join("engine")),
     };
     let run_id = match &origin {
-        RunOrigin::Chat => format!(
+        RunOrigin::Chat { .. } => format!(
             "chat-{}-{:016x}",
             crate::runlog::now_ms(),
             rand::random::<u64>()
@@ -1320,6 +1321,9 @@ async fn run_engine<P: Phone>(
     });
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":{"maxSteps":max_steps}});
     start["readOnly"] = json!(read_only);
+    if let RunOrigin::Chat { brief: Some(brief) } = origin {
+        start["brief"] = json!(brief);
+    }
     if !account.is_empty() {
         start["accountId"] = json!(account);
     }
@@ -1351,7 +1355,9 @@ fn engine_command(engine_root: &Path) -> Result<tokio::process::Command> {
     });
     if source.is_file() {
         let mut c = tokio::process::Command::new("node");
-        c.arg(&source);
+        // Node can fail with EISDIR on the verbatim drive path returned by
+        // Windows canonicalize(). Keep the original path for filesystem checks.
+        c.arg(dunce::simplified(&source));
         Ok(c)
     } else if bundled.is_file() {
         Ok(tokio::process::Command::new(&bundled))
@@ -1792,11 +1798,13 @@ pub async fn run_device_task(
     .await
 }
 
-// v1 的协助参数没有 requestId：引擎请求和宿主答复各有自己的 JSON-RPC id。
+// requestId 标识具体问题，独立于双向 JSON-RPC 消息 id。
 // 同时只开一个答复窗口，不能把提前、重复或已由规则解决的回答交给引擎排队。
 #[derive(Default)]
 struct Assistance {
     requests: HashSet<Value>,
+    request_id: Option<String>,
+    can_skip: bool,
     deadline: Option<tokio::time::Instant>,
     answer_id: Option<u64>,
 }
@@ -1841,6 +1849,8 @@ impl Assistance {
         while chat.control.try_recv().is_ok() {}
         self.deadline = Some(deadline);
         self.requests.insert(id.clone());
+        self.request_id = params["requestId"].as_str().map(str::to_owned);
+        self.can_skip = params["kind"] == "clarify";
         (chat.events)(&json!({"type":"AssistanceRequested", "payload":params}))?;
         Ok(json!({"targets":["host"]}))
     }
@@ -1895,10 +1905,29 @@ where
                         if let Ok(Some(answer)) = answer
                             && tokio::time::Instant::now() < deadline
                         {
+                            let mut params = json!({"runId":device.run_id, "answer":answer});
+                            if let Some(request) = assistance.request_id.as_deref() {
+                                let scoped = serde_json::from_str::<Value>(&answer).ok();
+                                let choice = match scoped.as_ref() {
+                                    Some(v) if v["requestId"] == request => v["answer"].as_str().unwrap_or(""),
+                                    Some(_) => "",
+                                    None => answer.trim(), // interactive CLI
+                                };
+                                params["answer"] = match choice {
+                                    "done" | "好了" | "继续" => json!("done"),
+                                    "skip" | "跳过" if assistance.can_skip => json!("skip"),
+                                    "cancel" | "取消" | "不需要" => json!("cancel"),
+                                    _ => {
+                                        assistance.deadline = Some(deadline);
+                                        continue;
+                                    }
+                                };
+                                params["requestId"] = json!(request);
+                            }
                             let id = 2 + assistance.requests.len() as u64;
                             assistance.answer_id = Some(id);
                             send(&mut writer, json!({"jsonrpc":"2.0", "id":id, "method":"assistance.answer",
-                                "params":{"runId":device.run_id, "answer":answer}})).await?;
+                                "params":params})).await?;
                         }
                         continue;
                     }
@@ -2003,6 +2032,21 @@ mod tests {
     use super::*;
     use loop_device::uitree::UiTree;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(windows)]
+    #[test]
+    fn node_entry_uses_a_regular_windows_drive_path() -> Result<()> {
+        let dir = TestDir::new();
+        let root = dir.0.join("#Loop with spaces");
+        let entry = root.join("scripts/host/engine-main.ts");
+        std::fs::create_dir_all(entry.parent().unwrap())?;
+        std::fs::write(&entry, "")?;
+        let command = engine_command(&root.canonicalize()?)?;
+        let arg = Path::new(command.as_std().get_args().next().unwrap());
+        assert!(!arg.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(arg.canonicalize()?, entry.canonicalize()?);
+        Ok(())
+    }
 
     struct TestDir(std::path::PathBuf);
 
@@ -2612,13 +2656,18 @@ mod tests {
             );
             let resolved = json!({"method":"run.event","params":{"runId":"r1","event":{"type":"AssistanceResolved"}}});
             send(&mut output, resolved.clone()).await?;
-            send(&mut output, help(json!("second"))).await?;
+            let mut second = help(json!("second"));
+            second["params"]["requestId"] = json!("r1:2");
+            second["params"]["kind"] = json!("clarify");
+            send(&mut output, second).await?;
             assert_eq!(next(lines.next_line().await?)?["id"], "second");
-            tx.send("示范完毕".into())?;
+            tx.send(json!({"requestId":"r1:1","answer":"done"}).to_string())?;
+            tx.send("为什么?".into())?;
+            tx.send(json!({"requestId":"r1:2","answer":"skip"}).to_string())?;
             tx.send("重复回答".into())?;
             let answer = next(lines.next_line().await?)?;
             assert_eq!(answer["method"], "assistance.answer");
-            assert_eq!(answer["params"], json!({"runId":"r1","answer":"示范完毕"}));
+            assert_eq!(answer["params"], json!({"runId":"r1","requestId":"r1:2","answer":"skip"}));
             send(
                 &mut output,
                 json!({"id":answer["id"],"result":{"received":true}}),
@@ -2877,6 +2926,7 @@ exec sleep 15
                 &dir.0,
                 &events,
                 control,
+                None,
                 Duration::from_secs(5),
                 false,
             );
@@ -2968,6 +3018,7 @@ exec sleep 15
                     Ok(())
                 },
                 control,
+                None,
                 Duration::from_secs(10),
                 read_only,
             )
@@ -3041,6 +3092,7 @@ exec sleep 15
             &data,
             &events,
             control,
+            None,
             Duration::from_secs(15),
             false,
         )
@@ -3145,6 +3197,7 @@ exec sleep 15
                 &data,
                 &events,
                 control,
+                None,
                 Duration::from_secs(15),
                 false,
             )

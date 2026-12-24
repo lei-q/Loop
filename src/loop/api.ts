@@ -101,7 +101,7 @@ export interface ComputerTask { id: string; threadId: string; messageId: string;
 export interface PhoneTask {
   id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null;
   status: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped";
-  steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string; why?: string; completionCondition?: string } | null;
+  steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string; askId?: string; why?: string; completionCondition?: string } | null;
   result: string | null; error: string | null; runId: string | null; costCny: number;
   skillId: string | null; skillTitle: string | null; createdAt: number; endedAt: number | null;
   /** The skill is being written right now (the card keeps saying so after you come back). */
@@ -398,6 +398,8 @@ export const loop = {
   computerQuestionAnswer: (id: string, text: string) => invoke("loop_computer_question_answer", { id, text }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
+  decide: (askId: string, threadId: string, text: string) =>
+    invoke<{ threadId: string; messageId: string; text: string; pendingDecision: boolean }>("loop_decide", { askId, threadId, text }),
   errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
   errandContinue: (id: string) => invoke("loop_errand_continue", { id }),
   errandStop: (id: string) => invoke("loop_errand_stop", { id }),

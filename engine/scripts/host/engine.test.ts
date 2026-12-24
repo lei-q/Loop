@@ -15,7 +15,7 @@ import { FakeBackend, HostFloor, type DeviceBackend } from "./backend.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
 import { MemoryStore } from "../../src/memory/store.ts";
 import { SkillManager } from "../../src/skills/manager.ts";
-import { Engine, failureText } from "./engine.ts";
+import { Engine, failureText, RpcHumanChannel } from "./engine.ts";
 
 /**
  * 假宿主 × 引擎（契约 §1–§3）：真消息、真循环、假设备。
@@ -158,7 +158,7 @@ async function connect(opts: HarnessOptions = {}): Promise<Conn> {
     if (opts.assist) {
       // 模拟用户处理完关口：稍后答复，让引擎真的经历一次等待
       setTimeout(() => {
-        void host.request("assistance.answer", { runId: r.runId, answer: "done" });
+        void host.request("assistance.answer", { runId: r.runId, requestId: (raw as { requestId: string }).requestId, answer: "done" });
       }, 20);
     }
     return { targets: ["test"] };
@@ -443,6 +443,24 @@ describe("假宿主 × 引擎：复用回写", () => {
 });
 
 describe("假宿主 × 引擎：人工通道（assistance）", () => {
+  test("拒绝空闲、跨问题、重复或非结构化的答复", async () => {
+    const endpoint = { request: async () => ({targets:["test"]}) } as unknown as RpcEndpoint;
+    const channel = new RpcHumanChannel(endpoint, "r");
+    const req = {runId:"r",kind:"clarify" as const,what:"是否继续？",why:"",completionCondition:"用户明确回答"};
+    assert.equal(channel.answer("done","r:1"),false);
+    await channel.notify(req);
+    assert.equal(channel.answer("不需要","r:1"),false);
+    assert.equal(channel.answer("done","r:0"),false);
+    assert.equal(channel.answer("skip","r:1"),true);
+    assert.equal(channel.answer("done","r:1"),false);
+    assert.equal((await channel.wait(async()=>false,1000)).outcome,"skipped");
+    await channel.notify({...req,kind:"security"});
+    assert.equal(channel.answer("done","r:1"),false);
+    assert.equal(channel.answer("skip","r:2"),false);
+    assert.equal(channel.answer("cancel","r:2"),true);
+    assert.equal((await channel.wait(async()=>false,1000)).outcome,"cancelled");
+  });
+
   test("引擎发起协助请求，宿主答复后人处理的结果被采纳", async () => {
     const { events, fin, assistanceRequests } = await runOnce({ planner: assistancePlanner(), assist: true });
     assert.equal(assistanceRequests.length, 1, "只发一次协助请求");

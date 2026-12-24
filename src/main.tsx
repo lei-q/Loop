@@ -1,7 +1,11 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import LoopApp from "./loop/LoopApp";
+import { surfaceFailed } from "./loop/desktop/bridge";
+import { CanvasWindow } from "./loop/desktop/CanvasPanel";
+import { PhoneWindow } from "./loop/ui/PhoneWindow";
 
 // The old multi-device wall stays as a developer page (设置 → 开发者). Loaded only when used:
 // its stylesheet has generic class names (.msg, .card…) that would restyle Loop's pages.
@@ -23,6 +27,14 @@ function NotInTauri() {
 }
 
 async function start() {
+  if (isTauri() && getCurrentWindow().label.startsWith("canvas-")) {
+    ReactDOM.createRoot(document.getElementById("root")!, { onUncaughtError: surfaceFailed }).render(<CanvasWindow />);
+    return;
+  }
+  if (isTauri() && getCurrentWindow().label.startsWith("phone-pip-")) {
+    ReactDOM.createRoot(document.getElementById("root")!, { onUncaughtError: surfaceFailed }).render(<PhoneWindow />);
+    return;
+  }
   if (location.search.includes("visual-lab") || location.search.includes("visual-final")) {
     const { default: FinalConcept } = await import("./concept/FinalConcept");
     ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<FinalConcept />);

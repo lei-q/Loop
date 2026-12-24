@@ -46,6 +46,7 @@ export interface HarnessTool {
 }
 
 export interface RunOptions {
+  onToolResult?: (name:string,args:unknown,details:unknown,failed:boolean)=>void;
   system: string;
   /** Earlier messages, oldest first. */
   history: HarnessMessage[];
@@ -353,6 +354,7 @@ async function runAgentOnce(o: RunOptions): Promise<RunResult> {
       toolCalls.push({ name: ev.toolName, args: ev.args });
       asked.set(ev.toolCallId, ev.args);
     } else if (ev.type === "tool_execution_end") {
+      o.onToolResult?.(ev.toolName,asked.get(ev.toolCallId),ev.result?.details,ev.isError===true);
       tools.push({ name: ev.toolName, ms: Math.round(ev.durationMs ?? 0), isError: ev.isError === true });
       log.push(toolRecord(ev.toolName, asked.get(ev.toolCallId), ev.result, ev.isError === true));
       asked.delete(ev.toolCallId);

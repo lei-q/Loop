@@ -2,6 +2,7 @@
  * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
  * Methods: ping, routes, locate, triage, explore_step, reply, caption, chat. stdout carries protocol only; logs go to stderr.
  */
+import { interpretDecision } from "../skills/decision";
 import { aliases, type AliasesRequest } from "../reflection/aliases";
 import { businessDraft, type BusinessDraft } from "../operations/business";
 import { caption, type CaptionRequest } from "../publishing/caption";
@@ -83,6 +84,7 @@ export function handlers(router: Router): Record<string, Handler> {
     reply: (p: ReplyRequest) => reply(router, p),
     business_draft: (p: BusinessDraft) => businessDraft(router, p),
     caption: (p: CaptionRequest) => caption(router, p),
+    phone_decision: (p) => interpretDecision(router, p),
     chat: async (p: ChatRequest) => {
       if (!p.streamKey) return chat(router, p);
       const controller = new AbortController();

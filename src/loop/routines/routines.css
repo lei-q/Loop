@@ -267,8 +267,12 @@
   padding: 8px 10px;
 }
 .loop .rt-tip {
-  margin: 10px 0;
-  gap: 8px;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.loop .rt-tip .rt-line > b {
+  font-size: var(--card-title-size);
+  font-weight: var(--card-title-weight);
 }
 
 .loop .rt-preview {

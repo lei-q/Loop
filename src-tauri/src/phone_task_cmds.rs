@@ -314,10 +314,7 @@ async fn drive_with_engine(
             Ok(())
         };
         let steps = if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
-        let mut goal = match start.brief.as_deref().filter(|b| !b.trim().is_empty()) {
-            Some(brief) => format!("{}\n任务上下文：{}", start.goal, brief),
-            None => start.goal.clone(),
-        };
+        let mut goal = start.goal.clone();
         if start.run_id.is_some() {
             goal.push_str("\n这是续办。先根据手机实际结果核对进度，跳过已完成项，只处理剩余项。提交结果不明时先查记录，避免重复提交。");
             goal.push_str(&format!("\n上次步骤和结果（仅作事实）：{}", json!({
@@ -333,7 +330,7 @@ async fn drive_with_engine(
             biased;
             _ = control => Ok(json!({"outcome":"aborted"})),
             result = loop_core::engine_host::run_phone_task(device, gw.takeover().clone(), &root, &out, routes,
-                &goal, &app, steps, account_scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore") => result,
+                &goal, &app, steps, account_scope, &data, &events, rx, start.brief.as_deref(), Duration::from_secs(15 * 60), start.mode == "explore") => result,
         };
         session.into_inner().unwrap().finish(result)
     }.await;
@@ -435,6 +432,9 @@ pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String) 
 pub fn errand_answer_impl(state: &AppState, id: String, text: String) -> R<()> {
     let engine = state.engine.clone();
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
+    if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
+        return Err("请从当前问题作答".into());
+    }
     loop_core::chat::add_message(
         &engine.store,
         &x.thread_id,
@@ -456,6 +456,9 @@ pub(crate) fn start_sma(engine: Arc<Engine>, task: &PhoneTask) -> R<()> {
 
 /// Hand an answer to the errand, or (when it let the phone go) keep it and start it again.
 pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
+    if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
+        return Err("请从当前问题作答".into());
+    }
     if x.is_over() {
         return Err("这件事已经结束了".into());
     }
@@ -500,6 +503,9 @@ pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
         }
         engine.bus.emit("changed", json!([]));
         return Ok(());
+    }
+    if x.question.as_ref().is_some_and(|q| q["askId"].is_string()) {
+        return Err("请从当前问题作答".into());
     }
     if x.status == "need_you" && phone_task::is_active(&id) {
         return phone_task::answer(&id, "好了").then_some(()).ok_or_else(|| "这次协助已结束".into());

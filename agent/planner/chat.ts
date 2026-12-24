@@ -1,5 +1,8 @@
 import { contextMode, contextStats, focusedSystem, initialTools, LOAD_HELP, type Mode } from "./chat-context";
 import { operatingContext } from "../operations/social-operations";
+import { xhsDataAdvice } from "../operations/xhs-data";
+import { traceTurn } from "./skill-trace";
+import { decisionMaking } from "../../shared/decision-making";
 import { skillCoordination } from "../skills/skill-coordination";
 /**
  * `chat`: the 对话 page. Loop answers as the user's operations lead, from what is actually in
@@ -203,6 +206,7 @@ const Answer = z.object({
 export type ChatAnswer = z.infer<typeof Answer>;
 
 export const CHAT_SYSTEM = `你是 Loop：住在用户电脑里的助手，通过用户连上来的安卓手机（USB、无线或云手机）替他办事。用户跟你说想要的结果，你来想办法。
+${decisionMaking}
 
 
 用户委托定时或重复执行时用 assign / plan 直接安排，每个目标账号单列一步，写清频率。只要建议、要求先看计划或暂缓时，直接展示文字方案，action 留空。用户要求每次提交前先审核时，在对应安排上填 review=true。关联资料仅供参考。
@@ -441,12 +445,23 @@ function policy(req:ChatRequest,mode:Mode,pi:boolean,catalog="") {
     return buildChatSystem(req,base+catalog)+routingPrompt(req);
   }
   const writing=mode==="writing"?base.slice(base.indexOf("- 用户要文档"),base.indexOf("回答要求：")):"";
-  const prefix=[focusedSystem(mode),writing,format,catalog].filter(Boolean).join("\n\n");
+  const prefix=[focusedSystem(mode),decisionMaking,writing,format,catalog].filter(Boolean).join("\n\n");
   return mode === "writing" ? buildChatSystem(req, prefix) : [prefix, req.phonePolicy].filter(Boolean).join("\n\n");
 }
 
 function extraCapabilities(req:ChatRequest,pi:boolean,catalog="") {
   return {instructions:policy(req,"full",pi,catalog),flows:contextLines(req).find(s=>s.startsWith("可用流程："))};
+}
+
+// Keep private per-turn advice out of load_capabilities results and tool history.
+function initialPolicy(req: ChatRequest, mode: Mode, pi: boolean, catalog = "") {
+  const system = policy(req, mode, pi, catalog);
+  if (mode === "writing" || mode === "metrics") return system;
+  const { hint, route, reason } = xhsDataAdvice(req);
+  if (process.env.LOOP_DEBUG_XHS === "1" && /[\\/]agent[\\/]src[\\/]main\.ts$/.test(Bun.main)) {
+    console.error("[xhs-data]", JSON.stringify({ mode, route, reason, chars: hint.length }));
+  }
+  return hint ? system + "\n\n" + hint : system;
 }
 
 /** The prompt as one user message with the images / files attached. */
@@ -919,7 +934,8 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const thought = thinkingCollector(!!req.thinking, stream);
   let shown = 0;
   let toolsRan = false;
-  const system=rootAgent ? policy(req,mode,false) : buildChatSystem(req);
+  const system=rootAgent ? initialPolicy(req,mode,false) : buildChatSystem(req);
+  const flow=traceTurn(req,mode,rootAgent);
   const messages=buildChatMessages(req,mode);
   const inputText=(messages[0].content as {text:string}[])[0].text;
   const initial=initialTools(mode,Object.keys(tools));
@@ -940,6 +956,8 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       onToolExecutionStart: () => { toolsRan = true; },
       onStepEnd: (st) => {
         for (const c of st.toolCalls) {
+          const result=st.toolResults.find(t=>t.toolCallId===c.toolCallId);
+          flow.record(c.toolName,c.input,result?.output,!result);
           const l = webStep(c.toolName, c.input);
           if (l && !turn.steps.includes(l)) turn.steps.push(l);
         }
@@ -1023,7 +1041,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
     ...(delegations.length ? { delegations } : {}),
     cap,
     harness: "ai-sdk" as const,
-    trace: { harness: "ai-sdk", patches:{context:{...contextStats(mode,system,inputText,[],initial.map(name=>({name,description:tools[name].description,schema:tools[name].inputSchema}))),expanded,...usage}}, agent: profile.id, depth, runId, ...(req.agent?.parentRunId ? { parentRunId: req.agent.parentRunId } : {}), ms: Date.now() - startedAt, delegations },
+    trace: { harness: "ai-sdk", patches:{flow:flow.finish(delegations,initial,false),context:{...contextStats(mode,system,inputText,[],initial.map(name=>({name,description:tools[name].description,schema:tools[name].inputSchema}))),expanded,...usage}}, agent: profile.id, depth, runId, ...(req.agent?.parentRunId ? { parentRunId: req.agent.parentRunId } : {}), ms: Date.now() - startedAt, delegations },
     ...(widgetCode ? { widgetCode } : {}),
   };
 }
@@ -1458,6 +1476,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   // Always on: it also keeps track of what the model has read that someone else wrote (screens, pages, tool answers).
   const guard = makeGuard(metas, { always: req.mcp?.always ?? [], threadId: req.threadId, hooks, readOnly: !rootAgent, tainted: turn.tainted, onTaint: (source) => { turn.tainted = true; turn.externalSource ??= source; } });
   const mode=contextMode(req);
+  const flow=traceTurn(req,mode,rootAgent);
   const catalogText=skillCatalogText(catalog);
   let expanded=false;
   if(mode!=="full"){
@@ -1474,6 +1493,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       }
     });
   }
+  const firstTools=tools.map(t=>t.name);
   const earlier = req.messages.slice(-17, -1);
   const last = req.messages[req.messages.length - 1];
   const images = (req.attachments ?? []).filter((a) => a.kind === "image" && a.data).map((a) => ({ data: a.data!, mimeType: a.mediaType }));
@@ -1485,11 +1505,12 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
     thought.text(d, reset);
     stream?.(d, reset);
   };
-  const system=(rootAgent?policy(req,mode,true,mode==="full"||mode==="writing"?catalogText:"")
+  const system=(rootAgent?initialPolicy(req,mode,true,mode==="full"||mode==="writing"?catalogText:"")
     :buildChatSystem(req,SPECIALIST_SYSTEM)+catalogText)+mcpNote(ext)+localNote([...metas.keys()].filter(isLocalToolName))+hookNote(hookContext);
   const run = (level: ThinkLevel | null) =>
     runAgent({
       system,
+      onToolResult:flow.record,
       history: earlier.map((m) => ({ role: m.role === "user" ? "user" : "assistant", text: m.text, calls: m.calls })),
       prompt: { role: "user", text: prompt, images },
       tools,
@@ -1587,7 +1608,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
       ms: Date.now() - startedAt,
       turns: res.turns,
       tools: res.tools,
-      patches:{...patches,context:{...contextStats(mode,system,prompt,earlier,tools),expanded,...totalUsage}},
+      patches:{...patches,flow:flow.finish(delegations,firstTools,true),context:{...contextStats(mode,system,prompt,earlier,tools),expanded,...totalUsage}},
       ...(delegations.length ? { delegations } : {}),
     },
     // What the lookups of this turn were asked and answered: kept with the reply and put back in the next turns' history.

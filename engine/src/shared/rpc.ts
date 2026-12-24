@@ -104,7 +104,7 @@ export class RpcEndpoint {
         this.pending.delete(id);
         reject(new RpcError(RPC_ERRORS.timeout, `${method} 在 ${timeoutMs}ms 内没有应答`));
       }, timeoutMs);
-      timer.unref?.();
+      // An outstanding call must deliver its timeout even when the transport is idle.
       this.pending.set(id, { resolve, reject, timer, method });
       this.write({ jsonrpc: "2.0", id, method, params });
     });

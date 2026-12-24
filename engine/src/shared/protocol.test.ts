@@ -31,7 +31,7 @@ const VALID: Record<string, unknown> = {
   "run.resume": { runId: "task-1" },
   "pending.confirm": { pendingActionId: "pa-1", editedText: "改过的内容" },
   "pending.reject": { pendingActionId: "pa-1" },
-  "assistance.answer": { runId: "task-1", answer: "用测试账号" },
+  "assistance.answer": { runId: "task-1", requestId: "task-1:1", answer: "skip" },
   "knowledge.revalidation_queue": { limit: 3, staleDays: 7, skillTrials: true },
   "skills.curator": { dryRun: false, merge: false },
   "evolution.research": { limit: 3, dryRun: false },
@@ -59,7 +59,7 @@ const VALID: Record<string, unknown> = {
   "device.act": { deviceId: "172.25.58.1:5555", runId: "task-1", actionId: "e12", action: { kind: "tap", x: 100, y: 200 } },
   "device.act.result": { ok: false, blocked: { reason: "commit_denied", word: "发送" } },
   "assistance.request": {
-    runId: "task-1",
+    runId: "task-1", requestId: "task-1:1",
     kind: "clarify",
     what: "用哪个账号操作",
     why: "任务里没写账号，两个都能做",

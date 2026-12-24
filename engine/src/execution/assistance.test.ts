@@ -118,6 +118,34 @@ function assertReplayable(runId: string): void {
   assert.equal(Run.fromEvents(readRun(root, ACC, runId).events).status, "finished");
 }
 
+test("用户跳过后，只能交付已有结果，不因页面变化自动同意或执行被拒动作", async () => {
+  const phone = new Phone();
+  let count = 0;
+  const planner: Planner = {
+    async next(v) {
+      if (++count === 1) return { kind: "request_assistance", request: {
+        kind: "clarify", what: "是否继续核对？", why: "还有两条未核实",
+        completionCondition: "请决定", timeoutMs: 5000, done: () => true,
+      }};
+      assert.match(v.decision ?? "", /用户拒绝/);
+      return {kind: "act", action: tapTo("美食")};
+    },
+  };
+  const human: HumanChannel = {
+    async notify() { return ["test"]; },
+    async wait(check) {
+      assert.equal(await check(), false);
+      return { outcome: "skipped", detectedBy: "user" };
+    },
+  };
+  const r = await runTask(deps(phone,planner,human), task("skip1","food"));
+  assert.equal(count,2);
+  assert.equal(r.outcome,"partial");
+  assert.match(r.reason,/两条未核实/);
+  assert.ok(!types("skip1").includes("ActionRequested"));
+  assertReplayable("skip1");
+});
+
 describe("安全关口", () => {
   test("遇到验证码：请人处理，规则检测到完成后继续执行", async () => {
     const phone = new Phone();

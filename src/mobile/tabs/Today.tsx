@@ -4,7 +4,8 @@ import type { DraftView, PhoneView, TakeoverHolder } from "../../loop/api";
 import { participation, workStatus } from "../../loop/operations";
 import { CycleCard, Follow, type Actions } from "../../loop/ui/CycleCard";
 import { discussion } from "../../loop/cycle";
-import { discuss } from "../../loop/pages/chatStore";
+import { phoneDecision } from "../../loop/phoneDecision";
+import { decide, discuss } from "../../loop/pages/chatStore";
 import { Live } from "../LiveScreen";
 import { ago, fans, loop, signed, STATUS, skillTitle, type TodayView } from "../../loop/api";
 import type { MCtx } from "../MobileApp";
@@ -71,7 +72,12 @@ export function Today({ ctx }: { ctx: MCtx }) {
             mine(a.phoneId)?release(a.phoneId):<button className="m-btn pri" disabled={waiting || !!busy || holders.some(h=>h.phoneId===a.phoneId)} onClick={() => act(a.id, async () => {
               await loop.takeover(a.phoneId!, true); setWatch(a.phoneId!);
             })}>人工操作手机</button>
-            : <div className="m-note dim">请在电脑「今天」处理此项</div>}
+            : !phoneDecision(a) && <div className="m-note dim">请在电脑「今天」处理此项</div>}
+          {phoneDecision(a) && <div className="m-acts">
+            {a.payload.options.map((label:string)=><button key={label} className="m-btn" disabled={ctx.offline || !!busy}
+              onClick={()=>act(a.id,async()=>{const r=await decide(a.id,a.payload.threadId,label);ctx.toast(r.text)})}>{label}</button>)}
+            <button className="m-btn" disabled={ctx.offline || !!busy} onClick={()=>{discuss(phoneDecision(a)!);ctx.pick("chats")}}>讨论</button>
+          </div>}
         </div>
       ))}
       {d.drafts.map(x=>card(x.id)??(x.kind==="reply"

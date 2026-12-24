@@ -22,5 +22,5 @@ export function operatingContext(messages: readonly {role:string;text:string}[])
   if(/海外|本地化|多平台|全球|出海|分发|跨平台|中美|中国和美国/.test(recent))modes.add(directions.distribute);
   if(/复盘|测试|实验|漏斗|对比|效果|试用|迭代|下轮/.test(recent))modes.add(directions.review);
   if(!modes.size)return "";
-  return [base,...modes,"提出重要建议时说清要验证的假设、只改变什么、主指标、观察窗口及什么结果会改变决定。没有可比基线就先采集。仅在用户需要时展开。"].join("\n");
+  return [base,...modes,"提出重要建议时说清要验证的假设、只改变什么、主指标、观察窗口及什么结果会改变决定。没有可比基线时说明缺口，按用户授权补采。仅在用户需要时展开。"].join("\n");
 }

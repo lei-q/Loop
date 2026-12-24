@@ -4,7 +4,7 @@ import type { RunRecorder } from "./run.ts";
 /** 一次协助请求的内容（19.3）。 */
 export interface AssistanceSpec {
   /** security：验证码、人脸、密码等安全关口；knowledge：小闭环用尽仍不会做，请人示范。 */
-  kind: "security" | "knowledge";
+  kind: "security" | "knowledge" | "clarify";
   what: string;
   why: string;
   /** 完成标志的文字说明，展示给人。 */
@@ -14,7 +14,7 @@ export interface AssistanceSpec {
   done(obs: Observation): boolean;
 }
 
-export type AssistanceOutcome = "completed" | "timeout" | "cancelled";
+export type AssistanceOutcome = "completed" | "timeout" | "cancelled" | "skipped";
 
 /** 人工通道端口：通知用户，并等待人处理（由宿主应用实现）。 */
 export interface HumanChannel {
@@ -55,7 +55,7 @@ export async function requestAssistance(
       notify_targets: notifyTargets,
     },
   });
-  const watch = opts.observeWhileWaiting ?? true;
+  const watch = spec.kind !== "clarify" && (opts.observeWhileWaiting ?? true);
   const { outcome, detectedBy } = await channel.wait(async () => (watch ? spec.done(await observe()) : false), spec.timeoutMs);
   rec.record({ type: "AssistanceResolved", source: "execution", causation_id: null, subgoal_id: subgoalId, payload: { outcome, detected_by: detectedBy } });
   return outcome;

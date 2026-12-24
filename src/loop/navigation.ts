@@ -49,10 +49,14 @@ function restore(v:Visit, returning:boolean) {
     if(!returning) {
       const id=v.nav.focus;
       if(!id || v.nav.page==="browser" || id.startsWith("post:"))return true;
-      const target=root.querySelector<HTMLElement>("#"+CSS.escape(id));
+      const target=id.startsWith("desktop-row-")
+        ? root.querySelector<HTMLElement>('[data-row="'+CSS.escape(id.slice("desktop-row-".length))+'"]')
+        : root.querySelector<HTMLElement>("#"+CSS.escape(id));
       if(!target)return false;
       for(let el=target.parentElement;el;el=el.parentElement)if(el instanceof HTMLDetailsElement)el.open=true;
-      target.scrollIntoView({block:"center"});
+      // A whole Today list can be taller than the single-column viewport.
+      const list = v.nav.page === "today" && (id === "participate" || id === "progress");
+      target.scrollIntoView({block:list ? "start" : "center"});
       target.focus({preventScroll:true});
       return true;
     }

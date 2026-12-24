@@ -140,6 +140,7 @@ export type Step =
   /** 遇到安全关口（验证码、人脸、密码等），请人处理后继续。 */
   | { kind: "request_assistance"; request: AssistanceSpec }
   | { kind: "give_up"; reason: string }
+  | { kind: "partial"; progress: string }
   /** 规划方认为子目标已完成；只有子目标允许规划方验收时才算完成，否则把反馈交回规划方。 */
   | { kind: "claim_done"; evidence: string };
 
@@ -177,6 +178,7 @@ export interface PlannerView {
   pendingAction: PendingAction | null;
   /** 循环给规划方的反馈，例如“声明完成但验收规则不满足”。 */
   feedback: string | null;
+  decision?: string;
   /** 以往经验：这个页面上对这类任务走过弯路的动作（负向标注），只作提示、不禁止。 */
   hints?: string[];
   /** 上一个动作的执行结果（被守卫拦下或还没执行过时为 null）；失败原因要让规划方知道，否则它只能看画面瞎猜。 */
@@ -205,6 +207,7 @@ export interface Notifier {
 }
 
 export interface TaskSpec {
+  brief?: string;
   targetApp?: string;
   executeTask?: boolean;
   readOnly?: boolean;
@@ -388,6 +391,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
     let anchor: { fingerprint: string; app: string } | null = null;
     const oneSwipe = task.trigger === "user" && singleSwipe(spec.description);
     const attempts = spec.maxAttempts ?? maxAttempts;
+    let userChoice: string | undefined;
+    let skipped: string | undefined;
     // 以下按子目标累积、跨尝试保留（真机：第二次尝试本来就停在目标页面上，只看本次尝试会误判“还没进入”）
     /** 这个子目标执行过的动作（核对自报完成用）。 */
     const trail: TrailStep[] = [];
@@ -478,7 +483,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         if (deps.strictTrial && (obs.popup || obs.popupDismiss)) return finish(deps, rec, "fail", "复验遇到弹窗", null, stats);
         const swiped = oneSwipe && rec.run.swipeCount(spec.id) > 0;
         if (swiped) feedback = [feedback, "本次要求的滑动已成功执行一次，即使列表未变化也不要再滑。根据当前可见内容回答；不能确定的如实说明。"].filter(Boolean).join("；");
-        const popup = popupToClose(obs, dismissAllowed, popupTried);
+        const popup = skipped ? null : popupToClose(obs, dismissAllowed, popupTried);
         let s: Step;
         if (popup) {
           dismissAllowed = false;
@@ -488,6 +493,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           s = await deps.planner.next({
             task,
             subgoal: spec,
+            decision: userChoice,
             attempt,
             elapsedMs: deps.now() - runStartedAt,
             ranked,
@@ -509,6 +515,12 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         // 模型等待期间可能已被停止，不能把迟到的决策交给动作网关。
         if (deps.discardLatePlan && deps.signal?.aborted) return finish(deps, rec, "aborted", "cancelled", null, stats);
         feedback = null;
+        // A skipped proposal only allows a report. Even an erroneous replan cannot replay the declined operation.
+        if (s.kind === "partial" || (skipped && s.kind !== "claim_done")) {
+          const progress = s.kind === "partial" && s.progress ? s.progress : skipped;
+          return progress ? finish(deps, rec, "partial", progress, null, stats)
+            : finish(deps, rec, "fail", "未提供可报告的进展", null, stats);
+        }
         const swipe = s.kind === "act" && s.action.primitive === "act.swipe";
         const collected = ranked?.evidence;
         if (collected && (s.kind === "claim_done" || swipe)) {
@@ -529,6 +541,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           const problem = ranked?.needsEvidence
             ? ranked.hint
             : spec.plannerMayAccept ? spec.checkClaim?.(s.evidence, { trail, textsNow: obs.texts, topTexts: titleBand(obs) }) : null;
+          if (problem && skipped) return finish(deps, rec, "partial", skipped, null, stats);
           if (problem) {
             // 真机：只数了最后一屏、没加购就报“购物车为空”、没进入口就拿横幅交差
             rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `自报完成被驳回：${problem}` } });
@@ -558,16 +571,31 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: {} } });
             return finish(deps, rec, "fail", "assistance_unavailable", null, stats);
           }
+          const choice = s.request.kind === "clarify";
+          if (choice && userChoice) {
+            return finish(deps, rec, "fail", "本次选择已处理，仍无法在原授权范围内完成", null, stats);
+          }
           const outcome = await requestAssistance(rec, deps.human, () => observe(sgId), sgId, s.request);
+          if (choice && (outcome === "skipped" || outcome === "completed")) {
+            if (outcome === "skipped") skipped = s.request.why || "按用户要求跳过这一步，其余信息未核实。";
+            userChoice = (outcome === "skipped" ? "用户拒绝了这一步，禁止再操作手机或再次询问。只用 done 或 partial 报告已有结果。"
+              : "用户选择在原授权范围内继续这一步，未授权额外操作。") + "原问题：" + s.request.what;
+            feedback = userChoice;
+            lastDecision = null;
+            lastExecution = null;
+            continue;
+          }
           if (outcome === "completed") {
             lastDecision = null;
             lastExecution = null;
             feedback = `人已处理完你请求的事（${s.request.what}），请看当前画面继续任务`;
             continue;
           }
-          // 超时或取消：回到起点后结束（19.3 第 5 步）
+          // 用户拒绝或业务决定超时后不能再操作设备。
+          if (choice || outcome === "cancelled") return finish(deps, rec, "aborted", "assistance_" + outcome, null, stats);
+          // 操作协助超时：回到起点后结束
           rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: {} } });
-          await backToAnchor(deps, rec, anchor, `协助请求${outcome === "timeout" ? "超时" : "被取消"}，回到起点`);
+          await backToAnchor(deps, rec, anchor, `协助请求超时，回到起点`);
           return finish(deps, rec, "fail", `assistance_${outcome}`, null, stats);
         }
 
@@ -853,6 +881,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         }
       }
 
+      if (skipped && !accepted) return finish(deps, rec, "partial", skipped, null, stats);
       if (!accepted) {
         rec.record({ type: "SubgoalFailed", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { attempt_failed: attemptFailed } } });
       }

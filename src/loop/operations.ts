@@ -4,7 +4,7 @@ import platforms from "./platforms.json";
 export const views = { acct: "账号", phones: "手机", browser: "浏览器", apps: "App" } as const;
 export type View = keyof typeof views;
 export type Selection = { account?: string; phone?: string; app?: string };
-export type Discussion = { routineAccounts?:string[]; threadId?:string; key: string; title: string; evidence: string; accountId?: string; prompt?: string };
+export type Discussion = { askId?:string; routineAccounts?:string[]; threadId?:string; key: string; title: string; evidence: string; accountId?: string; prompt?: string };
 
 export function packageOf(id: string) {
   return platforms.find(p => p.id === id)?.package ?? id.replace(/^app:/, "");

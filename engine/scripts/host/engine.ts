@@ -129,6 +129,7 @@ export interface RunStartRequest {
   accountId?: string;
   scope: Scope;
   taskText: string;
+  brief?: string;
   targetApp?: string;
   readOnly?: boolean;
   origin: "chat" | "card" | "job" | "revalidation" | "shadow";
@@ -482,10 +483,9 @@ export class Engine {
     // 宿主回答了协助请求：交给当前运行的通道；不是这次的运行就给个明白的回执
     this.endpoint.on("assistance.answer", (raw) => {
       assertMessage("assistance.answer", raw);
-      const { runId, answer } = raw as { runId: string; answer: string };
+      const { runId, requestId, answer } = raw as { runId: string; requestId?: string; answer: string };
       if (!this.human || this.human.runId !== runId) return { received: false, reason: `没有等待协助的运行：${runId}` };
-      this.human.answer(answer);
-      return { received: true };
+      return { received: this.human.answer(answer, requestId) };
     });
   }
 
@@ -637,6 +637,7 @@ export class Engine {
       // 复验按执行模式跑：它就是要把流程重放一遍；其余情况命中可信 playbook 才用执行模式（方案第 6 节）
       mode: req.origin === "revalidation" || hit?.state === "trusted" ? "execution" : "learning",
       taskText: req.taskText,
+      brief: typeof req.brief === "string" ? req.brief : undefined,
       targetApp: req.targetApp,
       executeTask: req.origin === "chat" && !req.readOnly,
       readOnly: req.readOnly,
@@ -844,8 +845,8 @@ export class Engine {
       human: prep.human,
       maxStepsPerAttempt: req.origin === "chat" ? Math.min(req.budget.maxSteps ?? 15, 30) : 15,
       maxAttempts: 2,
-      // 影子运行与空闲复验都没有人看着：不能发起协助请求，拿不准就失败交给下次。
-      ...(req.origin === "shadow" || req.origin === "revalidation" || this.hooks.knowledgeHelp === false ? { knowledgeHelp: false } : {}),
+      // 对话里由规划方明确求助。重试耗尽本身不足以要求用户接管或示范。
+      ...(req.origin === "chat" || req.origin === "shadow" || req.origin === "revalidation" || this.hooks.knowledgeHelp === false ? { knowledgeHelp: false } : {}),
       budget: req.budget,
     };
   }
@@ -1087,19 +1088,29 @@ export class RpcHumanChannel implements HumanChannel {
     this.timeoutS = timeoutS;
   }
 
-  /** 宿主答复（`cancel` 视为用户取消，其余一律按「人已处理」）。 */
-  answer(text: string): void {
+  private sequence = 0;
+  private pending?: { id: string; canSkip: boolean };
+
+  answer(text: string, requestId?: string): boolean {
+    if (!this.pending || requestId !== this.pending.id ||
+        !(text === "done" || text === "cancel" || (text === "skip" && this.pending.canSkip))) return false;
+    this.pending = undefined;
     if (this.waiter) {
       const w = this.waiter;
       this.waiter = null;
       w(text);
-      return;
+    } else {
+      this.queue.push(text);
     }
-    this.queue.push(text);
+    return true;
   }
 
-  async notify(req: { runId: string; timeoutMs?: number; kind: "security" | "knowledge"; what: string; why: string; completionCondition: string }): Promise<string[]> {
+  async notify(req: { runId: string; timeoutMs?: number; kind: "security" | "knowledge" | "clarify"; what: string; why: string; completionCondition: string }): Promise<string[]> {
+    const requestId = this.runId + ":" + ++this.sequence;
+    this.pending = { id: requestId, canSkip: req.kind === "clarify" };
+    this.queue.length = 0;
     const payload = {
+      requestId,
       runId: req.runId,
       kind: req.kind,
       what: req.what,
@@ -1120,17 +1131,23 @@ export class RpcHumanChannel implements HumanChannel {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       try {
-        if (await check()) return { outcome: "completed", detectedBy: "rule" };
+        if (await check() && this.pending) {
+          this.pending = undefined;
+          return { outcome: "completed", detectedBy: "rule" };
+        }
       } catch (error) {
         // During a handover the host suspends observation until the user gives the phone back.
         if (!(error instanceof RpcError && error.code === RPC_ERRORS.refused &&
             (error.data as { kind?: string } | undefined)?.kind === "takeover")) throw error;
       }
       const left = deadline - Date.now();
-      if (left <= 0) return { outcome: "timeout", detectedBy: "rule" };
+      if (left <= 0) {
+        this.pending = undefined;
+        return { outcome: "timeout", detectedBy: "rule" };
+      }
       const answer = await this.takeAnswer(Math.min(1000, left));
       if (answer !== null) {
-        return { outcome: answer === "cancel" ? "cancelled" : "completed", detectedBy: "user" };
+        return { outcome: answer === "cancel" ? "cancelled" : answer === "skip" ? "skipped" : "completed", detectedBy: "user" };
       }
     }
   }
@@ -1143,7 +1160,7 @@ export class RpcHumanChannel implements HumanChannel {
         if (this.waiter === onAnswer) this.waiter = null;
         resolve(null);
       }, ms);
-      timer.unref?.();
+      // A pending decision must live long enough to report a timeout to the host.
       const onAnswer = (answer: string): void => {
         clearTimeout(timer);
         resolve(answer);

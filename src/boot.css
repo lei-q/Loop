@@ -1,0 +1,5 @@
+#root:not(:empty) + #boot-retry { display: none; }
+#boot-retry { position: fixed; inset: 0; display: grid; place-content: center; gap: 16px;
+  text-align: center; background: #171818; color: #eee; font: 14px system-ui; }
+#boot-retry a { color: #9ef4d4; animation: boot-retry 0s 6s backwards; }
+@keyframes boot-retry { from { visibility: hidden; } }

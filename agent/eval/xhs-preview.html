@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>LOOP 内测 · 小红书数据判断</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f5f7;color:#162338;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(1040px,92%);margin:5vh auto}
+header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+header{border-bottom:1px solid #d8dee6;padding-bottom:16px}
+header b{letter-spacing:.12em}small,footer,.sub{font-size:13px;color:#52627a}
+h1{font-size:30px;margin:26px 0 4px}p{margin:0}
+nav{margin:24px 0 16px;gap:8px}
+button,select,textarea,input{font:inherit;color:inherit;border:1px solid #ccd4e0;border-radius:8px;background:white;padding:8px 12px}
+button,select{cursor:pointer;font-size:14px}
+button:hover{border-color:#14695a}button[aria-pressed=true]{background:#125b51;color:white;border-color:#125b51}
+article{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+section{background:white;border:1px solid #dce1e8;border-radius:16px;padding:24px;min-width:0}
+label{font-weight:600;display:block}textarea,input{display:block;width:100%;margin:8px 0 18px;resize:vertical}
+textarea{min-height:112px;font-size:17px}
+output{font-size:23px;color:#125b51;display:block;font-weight:650;margin:12px 0 2px}
+#hint{border-left:3px solid #6caa9e;background:#f0f7f5;padding:14px 16px;margin-top:10px;line-height:1.85}
+#reason{margin-bottom:20px}footer{margin:16px 2px}
+@media(max-width:760px){article{grid-template-columns:1fr}main{margin-top:20px}section{padding:18px}h1{font-size:25px}}
+</style>
+<main>
+<header><b>LOOP　/　运营内测</b><small>仅供内部使用　·　离线预览</small></header>
+<h1>小红书数据判断</h1>
+<p class="sub">选择样例或直接改写问题，查看这句话适合从哪里取数。输入仅在当前页面处理。</p>
+<nav aria-label="测试样例"></nav>
+<article>
+<section>
+<label for="question">用户这次怎么问</label>
+<textarea id="question" rows="3"></textarea>
+<label for="previous">上一句 <small>（可选）</small></label>
+<input id="previous" placeholder="用于测试追问和切换平台">
+<div class="row"><label for="account">指定账号</label>
+<select id="account"><option value="">无</option><option value="xhs">小红书账号</option><option value="douyin">抖音账号</option></select></div>
+</section>
+<section aria-live="polite">
+<div class="row"><b>建议的数据来源</b><small id="route"></small></div>
+<output id="source"></output>
+<p id="reason" class="sub"></p>
+<div class="row"><b>本轮提示预览</b><small id="size"></small></div>
+<p id="hint"></p>
+</section>
+</article>
+<footer>只测试平台判断。不会调用模型、操作手机或刷新数据。实际对话中的写作模式和已限定范围的指标采集会跳过此提示。</footer>
+</main>
+<script type="module">
+/* bundled advice */
+const el = id => document.getElementById(id);
+const samples = [
+  ["查总数","看看小红书现在有多少粉丝"],
+  ["查涨粉","昨天小红书涨了多少粉丝？"],
+  ["看近况","最近发的小红书笔记表现怎么样？"],
+  ["诊断单篇","为什么小红书这篇笔记流量这么差？"],
+  ["做复盘","帮我复盘这周的小红书账号表现"],
+  ["看竞品","看看小红书竞品这篇笔记曝光多少"],
+  ["刷新数据","帮我刷新运营空间的小红书作品数据"],
+  ["追问","那昨天呢？","看看小红书的粉丝数"],
+  ["切换平台","再看抖音粉丝数","看看小红书的粉丝数"],
+];
+const sources = {
+  profile:"已有记录或个人主页", overview:"近期笔记和公开详情", trend:"历史记录或创作者中心",
+  note:"笔记详情或单篇数据分析", review:"历史记录和账号分析", public:"仅限公开主页和笔记",
+  refresh:"运营空间的同步流程",
+};
+const reasons = {
+  platform:"问题明确提到小红书", account:"当前指定了小红书账号", "follow-up":"沿用上一句的小红书数据问题",
+  "other-target":"未输入问题，或目标被排除、涉及其他平台", "non-query":"未识别到数据查询需求",
+  "no-platform":"未确认小红书平台", "ambiguous-account":"指定账号与目标平台不一致", automatic:"系统消息不参与判断",
+};
+function preview() {
+  const platform = el("account").value;
+  const messages = [el("previous").value, el("question").value];
+  if (!messages[0]) messages.shift();
+  const result = xhsDataAdvice({
+    messages: messages.map(text => ({role:"user",text})),
+    accounts: platform ? [{id:"a",handle:"示例",platform}] : [],
+    mentions: platform ? [{kind:"account",id:"a",label:"示例"}] : [],
+  });
+  el("route").textContent = result.route ?? "skip";
+  el("source").textContent = sources[result.route] ?? "不追加提示";
+  el("reason").textContent = reasons[result.reason] ?? result.reason;
+  el("size").textContent = result.hint.length + " 字符";
+  el("hint").textContent = result.hint || "交给 LOOP 原有流程处理。";
+  document.querySelectorAll("button").forEach((button, i) => {
+    const [,text,previous=""] = samples[i];
+    button.setAttribute("aria-pressed", String(!platform && text === el("question").value && previous === el("previous").value));
+  });
+}
+function choose(text, previous="") {
+  el("question").value = text;
+  el("previous").value = previous;
+  el("account").value = "";
+  preview();
+}
+for (const [label, text, previous] of samples) {
+  const button = document.createElement("button");
+  button.textContent = label;
+  button.onclick = () => choose(text, previous);
+  document.querySelector("nav").append(button);
+}
+document.addEventListener("input",preview);
+choose(samples[0][1]);
+</script>
+</html>

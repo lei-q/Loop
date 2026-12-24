@@ -28,6 +28,10 @@ pnpm release        # 编译模型进程和手机引擎，再打 Loop.app / dmg�
 pnpm install
 pnpm tauri dev
 ```
+Windows 上，若命令行找不到 `sh`，启动脚本会通过 `git` 查找 Git for Windows 自带的 `sh.exe`。
+
+开发版和安装版默认共用工作库，同一时间只能运行一个。启动开发版前，请先确认手机上的任务可以停止，再从系统托盘选择「退出 Loop」。关闭窗口仍会保留后台进程。
+
 crates.io 访问慢时可用镜像（仅当次生效）：
 ```bash
 CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse+https://rsproxy.cn/index/ CARGO_REGISTRIES_RSPROXY_INDEX=sparse+https://rsproxy.cn/index/ pnpm tauri dev

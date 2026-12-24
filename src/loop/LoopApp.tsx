@@ -15,7 +15,7 @@ import { participation, related, views, type View, type Selection, type Discussi
 import { Management } from "./pages/Management";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { loop, onChanged, PhoneView, setSkillNames, setSmaSpecs, SpaceDef, TodayView } from "./api";
-import { Pip } from "./ui/Pip";
+import { Pip } from "./ui/PhoneWindow";
 import { TeachPanel, useTeach } from "./ui/Teach";
 import { Trace } from "./ui/Trace";
 import { Today } from "./pages/Today";
@@ -25,7 +25,7 @@ import { Settings } from "./pages/Settings";
 import { AccountEntry, AccountSheet, refreshAccount, useAccount } from "./ui/Account";
 import { FirstRun } from "./pages/FirstRun";
 import { Screen } from "./ui/Screen";
-import { Logo } from "./ui/Logo";
+import { Canvas } from "./desktop/Canvas";
 import { flashStage } from "./ui/stage";
 import { FilesSheet, TransferChip, FileBridge, FilesButton } from "./ui/Files";
 import { discuss, select, pendingIn, useChat } from "./pages/chatStore";
@@ -132,11 +132,15 @@ export default function LoopApp() {
   const [taken, setTaken] = useState<string[]>([]);
   const [today, setToday] = useState<TodayView | null>(null);
   const [pip, setPip] = useState<string | null>(null);
+  const [pipReveal,revealPhone] = useState(0);
+  const [canvasActive,setCanvasActive] = useState(false);
+  const showPhone = (id:string) => {setPip(id);revealPhone(n=>n+1);};
   const [trace, setTrace] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("loop-theme") as any) ?? "dark");
   const [railCompact, setRailCompactState] = useState(() => localStorage.getItem("loop.rail") === "compact");
   const [phoneDisplay, setPhoneDisplayState] = useState<"floating" | "embedded">(() => localStorage.getItem("loop.phone-display") === "embedded" ? "embedded" : "floating");
+  const floatingPhone = phoneDisplay === "floating" && !!pip;
   const setRailCompact = (compact: boolean) => {
     setRailCompactState(compact);
     localStorage.setItem("loop.rail", compact ? "compact" : "comfortable");
@@ -212,13 +216,13 @@ export default function LoopApp() {
     refresh();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = onChanged(() => {
-      if (!timer && !document.hidden) timer = setTimeout(() => { timer = undefined; refresh(); }, 160);
+      if (!timer && (!document.hidden || floatingPhone || canvasActive)) timer = setTimeout(() => { timer = undefined; refresh(); }, 160);
     }, 30000);
     const resume = () => { if (!document.hidden) refresh(); };
     document.addEventListener("visibilitychange", resume);
     return () => { stop(); clearTimeout(timer); document.removeEventListener("visibilitychange", resume); };
 
-  }, [refresh]);
+  }, [refresh, floatingPhone, canvasActive]);
   // Resolve the initial route before mounting workspace chrome or a pinned phone dock.
   const web=useBrowser(tick,true,routes.current.key);
   const [skipped,skip]=useState(()=>localStorage.getItem("loop.setup.skipped")==="1");
@@ -347,7 +351,7 @@ export default function LoopApp() {
       else setSheet({kind:"spaces",resume:n});
     },
     // A phone already shown big on this page flashes instead of opening a second mirror.
-    pip: (id: string) => { if (!flashStage(id)) setPip(id); },
+    pip: (id: string) => { if (!flashStage(id)) showPhone(id); },
     trace: setTrace,
     toast: (msg, err) => setToast({ msg, err }),
     today,
@@ -409,12 +413,16 @@ export default function LoopApp() {
 
   return (
     <div className={`loop ${theme} ${railCompact ? "rail-compact" : ""}`} data-page={setup ? "first" : nav.page}>
-      {loading ? <main aria-busy="true" /> : setup ? (
+      {loading ? <main className="loop-starting" aria-busy="true" onMouseDown={dragWindow}>
+        <span role="status">正在打开 Loop…</span>
+        <button className="btn sm" onClick={()=>location.reload()}>重新加载</button>
+      </main> : setup ? (
         <main className="setup"><FirstRun ctx={ctx} dragWindow={dragWindow} /></main>
       ) : <>
       <div className="tb" onMouseDown={dragWindow}>
         <div className="tb-start">
-          <div className="logo"><Logo size={20} />Loop</div>
+          <Canvas ctx={ctx} approval={card} stale={!!loadError} onActive={setCanvasActive}
+            phone={pip} openPhone={showPhone} closePhone={closePip}/>
           <button className="tbb" title="问 Loop" onClick={() => openChatDrawer()}>
             问 Loop <span className="kbd">{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}K</span>
           </button>
@@ -520,7 +528,7 @@ export default function LoopApp() {
         )}
       </div>
       </>}
-      {!setup && pip && !embeddedPhone && <Pip ctx={ctx} phoneId={pip} onClose={closePip} />}
+      {!setup && pip && !embeddedPhone && <Pip ctx={ctx} phoneId={pip} reveal={pipReveal} onClose={closePip} />}
       <TeachPanel ctx={ctx} />
       {trace && (
         <>

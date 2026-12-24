@@ -110,6 +110,34 @@ test("明确的采集范围不可被网页、附件或模型扩大，系统通�
     expect(result.source).toBe(source);
   }
 });
+test("小红书提示只进初始系统消息，不进工具返回、对话记录或调试轨迹", async () => {
+  const core = createFauxCore({});
+  let system = "";
+  let messageHistory = "";
+  core.setResponses([
+    ctx => {
+      system = JSON.stringify(ctx.messages.filter(m => m.role === "system"));
+      return call("load_capabilities", {});
+    },
+    ctx => {
+      messageHistory = JSON.stringify(ctx.messages.filter(m => m.role !== "system"));
+      return fauxAssistantMessage("目前只有昨天的数据。");
+    },
+  ]);
+  const calls: unknown[] = [];
+  const r = await run(core, {
+    ...base, messages: [{ role:"user", text:"粉丝数" }],
+    accounts:[{ ...base.accounts[0], platform:"xhs" }],
+    mentions:[{ kind:"account", id:"a1", label:"甲" }],
+  }, calls);
+  expect(r.trace.patches.context.mode).toBe("account");
+  expect(r.trace.patches.flow.steps.map(t=>t.id)).toContain("xhs.data.profile");
+  expect(system).toContain("当前粉丝等总量看主页即可");
+  expect(system).not.toContain("诊断再看该篇");
+  expect(messageHistory).not.toContain("小红书数据判断");
+  expect(JSON.stringify(r)).not.toContain("小红书数据判断");
+  expect(calls).toEqual([]);
+});
 test("小上下文需要详细工具时能够在同轮补载，使用原话题权限", async () => {
   const core = createFauxCore({}),
     calls: unknown[] = [];
@@ -194,4 +222,5 @@ test("备用对话也按需加载工具，并记录真实累计用量", async ()
   expect(calls).toEqual(["skills"]);
   if (!("trace" in r)) throw Error("missing trace");
   expect(r.trace.patches.context).toMatchObject({ mode: "answer", expanded: true, inputTokens: 300, cachedTokens: 60 });
+  expect(r.trace.patches.flow.steps.map(t=>t.id)).toEqual(["decision-making","load_capabilities","list_skills"]);
 });

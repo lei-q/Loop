@@ -1,6 +1,7 @@
 import React from "react";
 
 export type IconName =
+  | "mic" | "pin" | "popOut" | "moon" | "grip" | "send"
   | "browser" | "home" | "today" | "account" | "chat" | "apps" | "phone" | "settings" | "billing"
   | "model" | "skills" | "mcp" | "plugin" | "hook" | "mobile" | "devices" | "shield" | "update"
   | "plus" | "close" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
@@ -9,6 +10,12 @@ export type IconName =
   | "database" | "spark" | "link" | "check" | "warning" | "search" | "info";
 
 const paths: Record<IconName, React.ReactNode> = {
+  mic: <><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4 9a6 6 0 0 0 12 0M10 15v3M7 18h6"/></>,
+  pin: <path d="m9 3 8 8-2.8.2-3 3-.3 3.2-8.3-8.3 3.2-.3 3-3zM7 13l-5 5"/>,
+  popOut: <path d="M8 4H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4M10 10l7-7M12 3h5v5"/>,
+  moon: <path d="M17 12.5A7.5 7.5 0 0 1 7.5 3 7.5 7.5 0 1 0 17 12.5Z"/>,
+  grip: <path strokeWidth="2.6" d="M7 4h.01M13 4h.01M7 10h.01M13 10h.01M7 16h.01M13 16h.01"/>,
+  send: <path d="M10 17V3m-6 6 6-6 6 6"/>,
   browser: <><rect x="2" y="3" width="16" height="14" rx="2" /><path d="M2 7h16M5 5h.2M8 5h.2" /></>,
   target: <><circle cx="10" cy="10" r="7.5"/><circle cx="10" cy="10" r="4"/><circle cx="10" cy="10" r="1" fill="currentColor"/></>,
   arrowDown: <path d="M10 3v13m-5.5-5.5L10 16l5.5-5.5"/>,
@@ -92,8 +99,6 @@ export const I = {
   hand: <path d="M7 10.5V5a1.2 1.2 0 0 1 2.4 0v4.5M9.4 9V3.8a1.2 1.2 0 0 1 2.4 0V9M11.8 9V4.8a1.2 1.2 0 0 1 2.4 0v6.4c0 3.2-2 5.3-4.8 5.3-2 0-3.2-1-4.3-2.8L3.6 11a1.2 1.2 0 0 1 2-1.3L7 11.5" />,
   record: <><circle cx="10" cy="10" r="6.5" /><circle cx="10" cy="10" r="2.6" fill="currentColor" stroke="none" /></>,
   close: <path d="m5.5 5.5 9 9M14.5 5.5l-9 9" />,
-  expand: <path d="M11.5 4.5h4v4M8.5 15.5h-4v-4M15.5 4.5 11 9M4.5 15.5 9 11" />,
-  shrink: <path d="M15.5 8.5h-4v-4M4.5 11.5h4v4M11.5 8.5 16 4M8.5 11.5 4 16" />,
 };
 
 export function Ico({ d, size = 18 }: { d: React.ReactNode; size?: number }) {

@@ -2,6 +2,7 @@ import { enqueue, useQueue, removeUpload, restoreUploads } from "../files";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ago, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
 import { ask, clearError, pendingIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
+import { singleQuestion } from "../../loop/phoneDecision";
 import { ChatWork } from "../../loop/ui/ChatWork";
 import { Markdown } from "../../loop/ui/Markdown";
 import { DynamicWidget } from "../../loop/ui/DynamicWidget";
@@ -68,7 +69,7 @@ export function Chats({ ctx }: { ctx: MCtx }) {
     if (box.current) box.current.style.height = "auto";
     const sent = uploads;
     sent.forEach(x=>removeUpload(x,false));
-    const result = await ask(t, () => { loadThreads(); ctx.bump(); }, { uploads: sent.map(({assetId,name})=>({assetId,name})) });
+    const result = await ask(t, () => { loadThreads(); ctx.bump(); }, { askId:singleQuestion(errands,sel), uploads: sent.map(({assetId,name})=>({assetId,name})) });
     if (result === null) restoreUploads(sent);
     if (inThread) { loadErrands(sel); }
   };

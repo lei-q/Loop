@@ -31,8 +31,8 @@ export class TerminalHumanChannel implements HumanChannel {
     this.signal = opts.signal;
   }
 
-  async notify(req: { runId: string; kind: "security" | "knowledge"; what: string; why: string; completionCondition: string }): Promise<string[]> {
-    const title = req.kind === "security" ? "需要你处理一个关口" : "需要你示范一步";
+  async notify(req: { runId: string; kind: "security" | "knowledge" | "clarify"; what: string; why: string; completionCondition: string }): Promise<string[]> {
+    const title = req.kind === "clarify" ? "需要你决定" : req.kind === "security" ? "需要你处理一个关口" : "需要你示范一步";
     this.output.write(
       `\x07\n======== ${title}（运行 ${req.runId}）========\n` +
         `要做什么：${req.what}\n` +
@@ -52,11 +52,14 @@ export class TerminalHumanChannel implements HumanChannel {
         done = true;
         clearTimeout(timer);
         rl.close();
-        const msg = { completed: detectedBy === "rule" ? "检测到已完成，继续执行。" : "收到，继续执行。", cancelled: "已取消。", timeout: "等待超时。" }[outcome];
+        const msg = { skipped: "已跳过。", completed: detectedBy === "rule" ? "检测到已完成，继续执行。" : "收到，继续执行。", cancelled: "已取消。", timeout: "等待超时。" }[outcome];
         this.output.write(`${msg}\n`);
         resolve({ outcome, detectedBy });
       };
-      rl.on("line", (line) => finish(/^\s*(c|cancel|取消)\s*$/i.test(line) ? "cancelled" : "completed", "user"));
+      rl.on("line", (line) => {
+        if (/^(c|cancel|取消|不需要)$/i.test(line.trim())) finish("cancelled", "user");
+        else if (/^(|done|好了|继续)$/i.test(line.trim())) finish("completed", "user");
+      });
       rl.on("close", () => finish("cancelled", "user"));
       const timer = setTimeout(() => finish("timeout", "rule"), timeoutMs);
       if (this.signal?.aborted) finish("cancelled", "user");

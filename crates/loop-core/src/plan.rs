@@ -147,6 +147,8 @@ pub fn sync_errand(store: &Store, errand_id: &str) -> Result<()> {
     let (status, note) = match e.status.as_str() {
         "done" => ("done", e.result.clone().unwrap_or_default()),
         "failed" => ("failed", e.error.clone().unwrap_or_default()),
+        "stopped" if e.answer.as_deref() == Some("partial") => ("skipped", e.result.clone().unwrap_or_default()),
+        "stopped" if e.answer.as_deref() == Some("end") => ("skipped", "用户已结束本次，不再重试".into()),
         "stopped" => ("todo", "用户停掉了这一步的手机任务".to_string()),
         _ => return Ok(()),
     };

@@ -138,10 +138,9 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
       <small>{next?"同一任务 · "+workStatus(next):taken?"正在接管":paused?"账号已暂停":account?.statusNote||"没有新的排队任务"}</small>
     </section>;
   };
-  return <section id="progress" tabIndex={-1}>
-    <div className="op-heading"><h2>任务与记录</h2><small>{running} 项执行中</small>
-    </div>
+  return <section id="progress" className="day-column" tabIndex={-1}>
     <div className="card op-block">
+      <div className="op-heading"><h2>任务与记录</h2><small>{running} 项执行中</small></div>
       {error && <div className="down">{userFacingError(error)} <details><summary>查看原因</summary><code>{error}</code></details></div>}
       <div className="op-heading"><div className="seg">{["近期","全部","一次性任务","定时任务","长期目标","日历","失败"].map(t=>
         <button className={mode===t?"on":""} key={t} onClick={()=>{dismiss();setMode(t)}}>{t==="全部"?"全部任务":t}</button>)}</div>

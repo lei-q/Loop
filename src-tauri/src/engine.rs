@@ -33,6 +33,7 @@ pub use loop_core::billing::BUDGET_TZ_MIN;
 const SPENDING: &[&str] = &[
     "computer_task_start",
     "sma_text",
+    "phone_decision",
     "triage",
     "reply",
     "business_draft",

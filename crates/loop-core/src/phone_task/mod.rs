@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tokio::sync::Notify;
 
+pub mod decision;
 mod session;
 pub use session::TaskSession;
 
@@ -403,6 +404,7 @@ fn save(store: &Store, e: &PhoneTask) -> Result<()> {
         ],
     )?;
     anyhow::ensure!(updated == 1, "手机任务已移除");
+    decision::sync(&tx, e)?;
     if let Some(intent_id) = e.intent_id.as_deref() {
         crate::task_intent::set_result_conn(&tx, intent_id, &e.status, e.result.as_deref(), e.error.as_deref())?;
     }
@@ -428,7 +430,8 @@ fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
     let reason = "Loop 重启前任务中断，请核对手机上的进度后再继续";
     let interrupted = {
         let mut query = tx.prepare("UPDATE errand SET status='stopped', error=?1, ended_at=?2, question=NULL
-            WHERE (status IN ('running','paused') OR (status='asking' AND (mode='sma' OR json_extract(question,'$.kind')='commit')))
+            WHERE (status IN ('running','paused') OR (status='asking' AND (mode='sma' OR json_extract(question,'$.kind')='commit'))
+                OR (mode!='browser' AND status IN ('need_you','asking') AND run_id IS NOT NULL))
             AND NOT (?3 AND origin='chat' AND mode!='sma' AND status='running' AND run_id IS NULL
                 AND intent_id IS NOT NULL AND intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning')))
             RETURNING id,intent_id")?;
@@ -436,12 +439,25 @@ fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for (id,intent) in &interrupted {
+        if let Some((choice, progress)) = decision::refusal(&tx, id)? {
+            let (answer, note) = if choice == "end" {
+                ("end", "按你的决定结束本次，不再重试。".to_owned())
+            } else {
+                ("partial", format!("已跳过这一步，汇报中断。此前进展（未完整核实）：{progress}"))
+            };
+            tx.execute("UPDATE errand SET answer=?2,result=?3,error=NULL WHERE id=?1",params![id,answer,note])?;
+            if let Some(intent) = intent {
+                crate::task_intent::set_result_conn(&tx,intent,"stopped",Some(&note),None)?;
+            }
+            continue;
+        }
         if let Some(intent) = intent {
             crate::task_intent::set_result_conn(&tx,intent,"stopped",None,Some(reason))?;
         }
         tx.execute("UPDATE plan_step SET status='todo',note=?1,updated_at=?2 WHERE errand_id=?3 AND status='doing'",params![reason,now,id])?;
     }
     tx.execute("UPDATE run SET status='failed', error=?1, ended_at=?2 WHERE skill_id IN ('errand','explore') AND status='running'",params![reason,now])?;
+    decision::recover(&tx)?;
     tx.commit()?;
     Ok(interrupted.len())
 }
@@ -513,7 +529,6 @@ pub fn stop(store: &Store, id: &str) -> Result<bool> {
         e.question = None;
         e.ended_at = Some(now_ms());
         save(store, &e)?;
-        close_asks(store, &e)?;
     }
     Ok(false)
 }
@@ -566,16 +581,6 @@ fn say(store: &Store, e: &PhoneTask, text: &str, stage: &str, extra: Value) -> R
         a.extend(x);
     }
     crate::chat::add_message(store, &e.thread_id, "loop", text, &action)
-}
-
-fn close_asks(store: &Store, e: &PhoneTask) -> Result<()> {
-    if let Some(ask) = e.question.as_ref().and_then(|q| q["askId"].as_str()) {
-        store.conn().execute(
-            "UPDATE ask SET status='done', resolved_at=?2 WHERE id=?1 AND status='open'",
-            params![ask, now_ms()],
-        )?;
-    }
-    Ok(())
 }
 
 /// What the user calls an app, for the step labels (the package when unknown).

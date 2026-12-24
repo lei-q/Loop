@@ -4,13 +4,15 @@ import { ReplyRulesEditor } from "../ui/Assigned";
 import { TRUST, type JobTask } from "../api";
 import { useEffect, useState } from "react";
 import { dateLabel, skillTitle, type AccountDetail, type AccountView, type AskView, type DraftView, type TodayView, ago, fans, signed, STATUS, loop } from "../api";
-import { featured, goalProgress, postDiscussion, participation, when, workStatus } from "../operations";
+import { featured, goalProgress, postDiscussion, when, workStatus } from "../operations";
 import type { Ctx } from "../LoopApp";
 import { Avatar, platformName } from "../ui/Platform";
 import { Sheet } from "../ui/Sheet";
 import { Icon } from "../ui/icons";
 import { AccountLink } from "../ui/AccountLink";
 import { useSessionDraft } from "../useSessionDraft";
+import { decide } from "./chatStore";
+import { phoneDecision } from "../phoneDecision";
 import { Progress } from "./Progress";
 
 function AskShot({ ask }: { ask: AskView }) {
@@ -60,27 +62,31 @@ function TodayMoodFace({ mood, day }: { mood: TodayMood; day: number }) {
   </svg>;
 }
 
-function OperationsReview({ ctx, data }: { ctx: Ctx; data: TodayView }) {
-  type ReviewMode = "on-demand" | "daily" | "issues" | "silent";
-  const [mode, setMode] = useState<ReviewMode>(() => {
-    const saved = localStorage.getItem("loop.review-mode");
-    return saved === "daily" || saved === "issues" || saved === "silent" ? saved : "on-demand";
-  });
-  const {headline,issues}=dailyBrief(data);
+type ReviewMode = "on-demand" | "daily" | "issues" | "silent";
+function OperationsReview({ ctx, data, records, brief, mode, setMode }: {
+  ctx: Ctx; data: TodayView; records: boolean; brief: ReturnType<typeof dailyBrief>;
+  mode: ReviewMode; setMode: (mode: ReviewMode) => void;
+}) {
+  const {headline,issues,count}=brief;
   const failed=data.failed24h;
-  if (mode==="silent" || (mode==="issues" && !failed && !issues.length)) return null;
   const review=headline+" "+data.sentence;
-  return <details className={`ops-review report-card ${failed || issues.length ? "has-alert" : ""}`} id="review" open={mode === "daily"}>
-    <summary><span><span className="review-check"><Icon name="check" size={13}/></span><b>运营回顾</b><small>过去 24 小时 · {data.done24h ?? "—"} 项工作已完成</small></span><em>按需查看</em></summary>
-    <div className="review-body">
+  const alert = !!failed || issues.length > 0;
+  return <section className={`ops-review report-card ${alert ? "has-alert" : ""}`} id="review" aria-labelledby="review-title">
+    <div className="review-heading">
+      <Icon name={alert ? "warning" : "clock"} size={17}/>
+      <h2 id="review-title">运营回顾</h2>
+      <small>过去 24 小时</small>
+      {!records && <button className="plain" onClick={() => ctx.go({page:"today",focus:"progress"})}>{alert ? "查看异常与执行记录" : "查看完整记录"}</button>}
+    </div>
+    <div className="review-breakdown">
+      <span><small>完成</small><b>{data.done24h ?? "—"}</b></span>
+      <span><small>失败</small><b className={failed ? "down" : undefined}>{failed ?? "—"}</b></span>
+      <span><small>待确认</small><b>{count}</b></span>
+    </div>
+    <details open={mode === "daily"}>
+      <summary>回顾详情<Icon name="chevronDown" size={14}/></summary>
       <p>{review}</p>
-      <div className="review-breakdown">
-        <span><b>{data.done24h ?? "—"}</b><small>完成</small></span>
-        <span><b>{failed ?? "—"}</b><small>失败</small></span>
-        <span><b>{participation(data).total}</b><small>等你确认</small></span>
-      </div>
       <div className="review-actions">
-        <button className="btn sm" onClick={() => ctx.go({page:"today",focus:"progress"})}>查看完整记录</button>
         <button className="plain review-discuss" onClick={() => ctx.openChat({ key: "ops.review", title: "过去 24 小时运营回顾", evidence: review })}>让 Loop 解释</button>
         <label className="review-mode">汇报方式
           <select value={mode} onChange={(e) => { const next = e.target.value as ReviewMode; setMode(next); localStorage.setItem("loop.review-mode", next); }}>
@@ -91,8 +97,8 @@ function OperationsReview({ ctx, data }: { ctx: Ctx; data: TodayView }) {
           </select>
         </label>
       </div>
-    </div>
-  </details>;
+    </details>
+  </section>;
 }
 
 const human = ["verify","pay","face","login"];
@@ -111,12 +117,20 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
     setBusy(true);
     try {await fn(); ctx.refresh()} catch(e){ctx.toast(String(e),true)} finally {setBusy(false)}
   };
-  const talk=(prompt?:string)=>ctx.openChat({
+  const decision=phoneDecision(a);
+  const talk=(prompt?:string)=>ctx.openChat(decision ?? {
     key:"ask:"+a.id+(prompt || ""), accountId:a.accountId ?? undefined,
     title:[a.handle,a.title].filter(Boolean).join(" · "), prompt,
     evidence:[a.body,proposal?.text,account && platformName(account.platform),account?.statusNote,p?.name,when(a.createdAt)].filter(Boolean).join(" · ")
   });
   const needsDevice=human.includes(a.kind);
+  const takeover=needsDevice && p && <>
+        <button className="btn sm or" disabled={busy} onClick={()=>act(async()=>{
+          if(!held) await loop.takeover(p.id,true);
+          ctx.pip(p.id);
+        })}>{held?"查看画面":a.kind==="login"?"去登录":"人工操作手机"}</button>
+        {held && !ctx.remoteControl[p.id] && <button disabled={busy} className="btn sm" onClick={()=>act(()=>loop.takeover(p.id,false))}>交还 Loop</button>}
+    </>;
   const agree=async()=>{
     if(memory && !proposal) return loop.memoryConfirm(memory);
     if(memory && proposal?.op==="retire") await loop.deleteMemory(memory);
@@ -133,16 +147,14 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
     </div>
     <div className="op-actions">
       {later ? <button className="btn sm" onClick={()=>setLater(false)}>继续处理</button> : <>
-      {payload.content_id && payload.plannedAt && a.accountId ? <>
+      {decision ? <>
+        {takeover}
+        {payload.options.map((label:string)=><button key={label} className="btn sm" disabled={busy}
+          onClick={()=>act(async()=>{const r=await decide(a.id,decision.threadId!,label);ctx.toast(r.text)})}>{label}</button>)}
+      </> : payload.content_id && payload.plannedAt && a.accountId ? <>
         <button className="btn sm" onClick={()=>ctx.go({page:"today",focus:"progress",task:{kind:"content",id:payload.content_id,item:{at:payload.plannedAt,accountId:a.accountId!,phoneId:a.phoneId??"",kind:"publish",title:a.title,status:"scheduled"}}})}>查看排期</button>
         <button className="btn sm" disabled={busy} onClick={()=>act(()=>loop.closeAsk(a.id,false))}>已读</button>
-      </> : needsDevice && p ? <>
-        <button className="btn sm or" disabled={busy} onClick={()=>act(async()=>{
-          if(!held) await loop.takeover(p.id,true);
-          ctx.pip(p.id);
-        })}>{held?"查看画面":a.kind==="login"?"去登录":"人工操作手机"}</button>
-        {held && !ctx.remoteControl[p.id] && <button disabled={busy} className="btn sm" onClick={()=>act(()=>loop.takeover(p.id,false))}>交还 Loop</button>}
-      </> : (memory || job) ? <>
+      </> : takeover ? takeover : (memory || job) ? <>
         <button className="btn sm pri" disabled={busy} onClick={()=>act(agree)}>同意</button>
         <button className="btn sm" onClick={()=>talk("帮我调整这项建议，确认前先别执行。")}>调整</button>
         <button className="btn sm" disabled={busy} onClick={()=>act(()=>memory && !proposal ? loop.memoryReject(memory) : loop.closeAsk(a.id,false))}>拒绝</button>
@@ -284,35 +296,52 @@ function Roster({ctx,accounts}:{ctx:Ctx;accounts:AccountView[]}) {
   const [filter,set]=useState("");
   const sorted=[...accounts].sort((a,b)=>attentionRank(a)-attentionRank(b) || Math.abs(b.delta??0)-Math.abs(a.delta??0));
   const visible=sorted.filter(a=>[a.handle,platformName(a.platform),a.personaName,a.statusNote].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
-  return <aside id="performance" className="card roster">
+  const hasTrend = accounts.some(a => a.trend.filter(v => v != null).length > 1);
+  const hasDelta = accounts.some(a => a.delta != null);
+  return <aside id="performance" className="card roster" data-trend={hasTrend}>
     <div className="op-heading"><h2>账号</h2><small>{accounts.length}</small><span className="sp"/>
       {ctx.installed.includes("ops") && <button className="plain" onClick={()=>ctx.go({page:"space",id:"ops",tab:"accounts"})}>横向对比</button>}
       <button className="plain" onClick={()=>ctx.go({page:"acct"})}>管理</button>
     </div>
     {accounts.length>6 && <input type="search" aria-label="筛选账号" value={filter} placeholder="按账号、平台或状态筛选" onChange={e=>set(e.target.value)}/>}
+    {!!visible.length && <div className="roster-labels">
+      <span>名称</span><span className="roster-device">手机与动态</span>
+      <span className="roster-value">{hasDelta ? "粉丝 / 约 24h" : "粉丝"}</span>
+      {hasTrend && <span className="roster-trend">近 7 天</span>}<span>状态</span>
+    </div>}
     {visible.map(a=>{
       const name=ctx.phones.find(p=>p.id===a.phoneId)?.name;
+      const meta = (name || platformName(a.platform)) + " · " + (a.statusNote || (a.followersAt ? ago(a.followersAt)+"更新" : "待采集"));
       const status=a.status==="hot"?"互动增长":attentionRank(a)===0?STATUS[a.status]:a.needsYou?a.needsYou+" 件待办":(a.delta??0)<0?"粉丝下降":a.replyTrust?TRUST[a.replyTrust]:STATUS[a.status];
       return <button className="roster-row" key={a.id} data-rank={attentionRank(a)} onClick={()=>ctx.go({page:"acct",id:a.id})}
-        title={[a.handle,a.statusNote,goalProgress(a.goal,a.followers)||a.goal,a.followersAt?"采集于 "+when(a.followersAt):"暂无采集时间"].filter(Boolean).join(" · ")}>
-        <i/><Avatar a={a} size={28}/>
-        <span><b>{a.handle}</b><small>{name || platformName(a.platform)} · {a.statusNote || (a.followersAt?ago(a.followersAt)+"更新":"待采集")}</small></span>
-        <strong>{fans(a.followers)}<small className={(a.delta??0)<0?"down":"up"}>{signed(a.delta)}</small></strong>
-        <Spark data={a.trend}/><em>{status||"观察中"}</em>
+        title={[a.handle,meta,goalProgress(a.goal,a.followers)||a.goal,a.followersAt?"采集于 "+when(a.followersAt):"暂无采集时间"].filter(Boolean).join(" · ")}>
+        <Avatar a={a} size={28}/>
+        <span className="roster-who"><b>{a.handle}</b><small>{meta}</small></span>
+        <strong className="roster-value">{fans(a.followers)}{a.delta != null && <small className={a.delta<0?"down":"up"}>{signed(a.delta)}</small>}</strong>
+        {hasTrend && <Spark data={a.trend}/>}<em>{status||"观察中"}</em>
       </button>;
     })}
     {!visible.length && <p className="dim">没有匹配的账号</p>}
-    <div className="roster-foot">粉丝数与约 24 小时前对比 · 近 7 天走势</div>
     {accounts.length===1 && <SingleSummary ctx={ctx} a={accounts[0]}/>}
   </aside>;
 }
 
 import { CycleCard, desktop } from "../ui/CycleCard";
 export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:number;records:boolean}) {
+  const [mode, setMode] = useState<ReviewMode>(() => {
+    const saved = localStorage.getItem("loop.review-mode");
+    return saved === "daily" || saved === "issues" || saved === "silent" ? saved : "on-demand";
+  });
   if(!data) return <div className="page dim">正在读取运营记录…</div>;
-  const {summary,lead,news,count,result,issues}=dailyBrief(data);
+  const brief = dailyBrief(data);
+  const {summary,lead,news,count,issues,result}=brief;
   const progress=()=>ctx.go({page:"today",focus:"progress"});
   const missed=ctx.scheduled.filter(p=>p.error).length;
+  const hasAccounts = data.accounts.length > 0;
+  const clear = !records && !count && hasAccounts;
+  const alert = !!data.failed24h || issues.length > 0;
+  const showReview = hasAccounts && mode !== "silent" && (mode !== "issues" || alert);
+  const review = showReview && <OperationsReview ctx={ctx} data={data} records={records} brief={brief} mode={mode} setMode={setMode}/>;
   const mood=moodForToday(data,count,issues,missed);
   const day=Math.floor(new Date(data.updatedAt).setHours(0,0,0,0)/86400000);
   const asks=[...data.asks].sort((a,b)=>Number(human.includes(b.kind))-Number(human.includes(a.kind)));
@@ -332,30 +361,40 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
   }
   return <div className="page daily">
     <header>
-      <h1 className="lead"><span className="today-title-line"><TodayMoodFace mood={mood} day={day}/><span>{summary}{lead && <button className="plain" onClick={()=>ctx.go({page:"acct",id:lead.id})}>{lead.handle} {news}</button>}
-        <br/>{count?<><span style={{color:"var(--orange)"}}>{count} 件事</span>需要你决定。</>:issues.length?"先检查异常账号。":missed?"有排期未执行。":"待办已清空。"}
-        {result && <span className="dim">过去 24 小时{result}。</span>}</span></span>
-      </h1>
+      <div className="today-title-line">
+        <TodayMoodFace mood={mood} day={day}/>
+        <div className="today-brief">
+          <h1 className="lead" aria-live="polite">{count ? <><span>{count} 件事</span>需要你决定</>
+            : issues.length ? "先检查异常账号" : missed ? "有排期未执行" : !ctx.identities.length ? "欢迎使用 Loop" : "待办已清空"}</h1>
+          {hasAccounts && <span>{summary}</span>}
+          {lead && <button className="plain" onClick={()=>ctx.go({page:"acct",id:lead.id})}>{lead.handle} {news}</button>}
+          {hasAccounts && !showReview && result && <span>过去 24 小时{result}</span>}
+        </div>
+      </div>
       <div className="op-heading brief-sub">
         <div className="seg">
           <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {count}</button>
           <button className={records ? "on" : ""} aria-pressed={records} onClick={progress}>任务与记录</button>
         </div>
+        {!records && !!missed && <button className="btn sm" onClick={progress}>{missed} 条分发排期未执行 · 查看原因</button>}
         {ctx.installed.includes("business") && <button className="plain" onClick={()=>ctx.go({page:"space",id:"business",tab:"today"})}>{ctx.businessCount?"商务有 "+ctx.businessCount+" 人待回复 · ":""}打开商务</button>}
-        <span>{dateLabel(data.updatedAt)} {when(data.updatedAt).slice(-5)} 更新</span>
-        <button className="plain" onClick={ctx.refresh}>刷新</button>
+        <div className="brief-update">
+          <span>{dateLabel(data.updatedAt)} {when(data.updatedAt).slice(-5)} 更新</span>
+          <button className="plain" onClick={ctx.refresh}>刷新</button>
+        </div>
       </div>
     </header>
-    <div className="desk">
-    <div id="participate" hidden={records} tabIndex={-1}>
+    <div className={clear ? "desk inbox-clear" : "desk"}>
+    <div className="day-column" id="participate" hidden={records} tabIndex={-1}>
       {!ctx.identities.length && <section className="card op-block"><h2>接入第一个账号</h2><div className="row2">
         <button className="btn sm" onClick={()=>ctx.go({page:"first"})}>接入手机</button>
         <button className="btn sm" onClick={()=>ctx.go({page:"browser"})}>用浏览器添加账号</button>
         <button className="plain" onClick={()=>ctx.openChat()}>先和 Loop 聊聊</button>
       </div></section>}
-      {!count && !!ctx.identities.length && <div className="card all-clear" role="status"><b><Icon name="check" size={14}/> {missed || issues.length || data.failed24h?"待办已清空":"都处理好了"}</b>
-        {missed || issues.length || data.failed24h?<button className="plain" onClick={progress}>查看异常与执行记录</button>:"有事再叫你。"}</div>}
-      {!!missed && <button className="btn sm" onClick={progress}>{missed} 条分发排期未执行 · 查看原因</button>}
+      {!count && !hasAccounts && !!ctx.identities.length && <section className="card op-block">
+        <button className="plain" onClick={()=>ctx.go({page:"acct"})}>管理浏览器账号</button>
+      </section>}
+      {clear && review}
       {[...groups].map(([key,items])=>{
         const a=data.accounts.find(x=>x.id===key);
         const phone=ctx.phones.find(x=>x.id===a?.phoneId);
@@ -376,13 +415,14 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
           id={!groups.has(d.accountId)&&replies.findIndex(r=>r.accountId===d.accountId)===i?"todo-"+d.accountId:undefined}>
           <DraftRow ctx={ctx} d={d}/></div>)}
       </div>}
+      {!records && <RoutineTips ctx={ctx}/>}
     </div>
-    {!records && <RoutineTips ctx={ctx}/>}
     {records && <Progress ctx={ctx} tick={tick} data={data}/>}
-    <div className="day-summary">
+    {hasAccounts && <div className="day-column day-summary">
+      {!clear && alert && !records && review}
       <Roster ctx={ctx} accounts={data.accounts}/>
-      <OperationsReview ctx={ctx} data={data}/>
-    </div>
+      {!clear && (!alert || records) && review}
+    </div>}
     </div>
   </div>;
 }

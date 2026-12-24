@@ -111,7 +111,7 @@ export async function runBatch(opts: BatchOptions): Promise<BatchResult> {
     log(`【需要人】${r.kind}：${r.what}`);
     // 评测里没有人处理关口：答复 cancel，让运行尽快收尾；归因里会记成环境/能力缺口
     setTimeout(() => {
-      void host.request("assistance.answer", { runId: r.runId, answer: "cancel" }).catch(() => {});
+      void host.request("assistance.answer", { runId: r.runId, requestId: (raw as { requestId: string }).requestId, answer: "cancel" }).catch(() => {});
     }, 30);
     return { targets: ["eval"] };
   });
