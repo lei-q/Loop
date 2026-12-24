@@ -112,7 +112,7 @@ const sourceOf = (m: ToolMeta) => (m.server === LOCAL_SERVER ? "local" : `mcp:${
  * Loop's own tools have their own undo. `tainted`: the turn starts out tainted (a wake-up turn
  * begins with what a task read off a screen).
  */
-export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; threadId?: string; ask?: Asker; scope?: "chat" | "errand"; hooks?: HookDef[]; tainted?: boolean; readOnly?: boolean; onTaint?: () => void }): Guard {
+export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; threadId?: string; ask?: Asker; scope?: "chat" | "errand"; hooks?: HookDef[]; tainted?: boolean; readOnly?: boolean; onTaint?: (source:string) => void }): Guard {
   const ask = o.ask ?? askLoop;
   const scope = o.scope ?? "chat";
   const hooks = o.hooks ?? [];
@@ -162,7 +162,7 @@ export function makeGuard(metas: Map<string, ToolMeta>, o: { always: Always; thr
       if (TAINT_SOURCES.has(name) || (m && m.server !== LOCAL_SERVER && m.level === "read")) {
         tainted = true;
         // Loop's own tools that write memory read this too (Turn.tainted).
-        o.onTaint?.();
+        o.onTaint?.(TAINT_SOURCES.has(name) ? name : "mcp");
       }
       if (!hooks.length) return;
       const h = await runHooks(hooks, "PostToolUse", { tool_name: name, tool_input: args, tool_response: { isError, output: output ?? "" } }, { tool: name, threadId: o.threadId, scope });

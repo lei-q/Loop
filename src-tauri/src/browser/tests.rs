@@ -78,6 +78,10 @@ async fn fixture() -> Result<(String, tokio::task::JoinHandle<()>)> {
                 let _ = sock.read(&mut buf).await;
                 let html = r#"<meta charset="utf-8"><header>抖音号：demo</header><div class="publish-form"><input placeholder="标题"><textarea placeholder="描述"></textarea><input type="file" accept="image/*" multiple><button onclick="document.title='published'">发布</button></div><div class="data-card"><div>曝光量</div><div>12,345</div></div><div class="data-card">完播率：48%</div><div class="publish-success"><div>发布成功</div><div>fixture</div><a href="https://www.douyin.com/video/1234?source=test">查看作品</a></div>"#;
                 let html=if buf.starts_with(b"GET /publish?expired=1 "){r#"<meta charset="utf-8"><button>扫码登录</button>"#}else{html};
+                let html=if buf.starts_with(b"GET /publish?creator=1 "){
+                    r#"<meta charset="utf-8"><button>扫码登录</button>
+                    <script>setTimeout(()=>document.body.innerHTML='<div class="home-card-wrapper"><div class="personal"><div class="base"><div class="others"><div>小红书账号: demo_23</div></div><div class="static description-text"><button><span>3,210</span><span>粉丝数</span></button></div></div></div></div>',700)</script>"#
+                }else{html};
                 let html = format!("{html}<div id='route'>{}</div>", if buf.starts_with(b"GET http://") {"proxied"} else {"direct"});
                 let _=sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{html}",html.len()).as_bytes()).await;
             });
@@ -291,6 +295,8 @@ async fn desktop_browser_workflow() -> Result<()> {
     let url: &'static str = Box::leak(url.into_boxed_str());
     let sites = [
         site("douyin", false, url, url, url),
+        site("weibo", false, url, url, url),
+        site("xhs", false, url, url, url),
         site("youtube", true, url, url, url),
     ];
     let call = |action| execute(&state, action, &sites);
@@ -308,6 +314,142 @@ async fn desktop_browser_workflow() -> Result<()> {
         .await
         .is_err()
     );
+    for (platform, markup, identity) in [
+        (
+            "weibo",
+            r#"<a title="测试作者" href="/u/123456"><div class="woo-tab-item-main"><img width="24" height="24" class="_avatar_demo_50"></div></a>"#,
+            "123456",
+        ),
+        (
+            "xhs",
+            r#"<div class="home-card-wrapper"><div class="personal"><div class="base"><div class="account-name">测试作者</div><div class="others"><div>小红书账号: demo_23</div></div></div></div></div>"#,
+            "demo_23",
+        ),
+    ] {
+        let watch = || Action::Watch {
+            platform: platform.into(),
+        };
+        let open = || Action::Open {
+            platform: platform.into(),
+        };
+        assert_eq!(call(watch()).await?["status"], "closed");
+        {
+            let mut lock = slot(false).lock().await;
+            let b = instance(&state, &owner(&state), false, &mut lock).await?;
+            // Keep an authenticated home tab open when the login target changes.
+            let home = tauri::Url::parse(url)?.join("/")?;
+            let session = loaded(b, platform, home.as_str()).await?;
+            b.eval(
+                &session,
+                &format!("document.body.innerHTML={}", json!(markup)),
+            )
+            .await?;
+            b.detach(&session).await;
+            let session = loaded(b, platform, url).await?;
+            b.eval(
+                &session,
+                "document.body.innerHTML='<button>扫码登录</button>'",
+            )
+            .await?;
+            b.detach(&session).await;
+        }
+        let data = call(watch()).await?;
+        assert_eq!(data["identity"], identity);
+        assert_eq!(data["displayName"], "测试作者");
+        call(open()).await?;
+        let add = |value: &str| Action::Add {
+            platform: platform.into(),
+            identity: value.into(),
+            handle: "测试作者".into(),
+        };
+        assert!(call(add("wrong")).await.is_err());
+        call(add(identity)).await?;
+        let added = call(Action::List).await?;
+        let row = &added["bindings"][0];
+        assert_eq!(row["identity"], identity);
+        assert_eq!(row["health"], "online");
+        assert_eq!(row["platform"], platform);
+        assert_eq!(row["standalone"], true);
+        if platform == "xhs" {
+            let id = row["id"].as_str().unwrap().to_owned();
+            let home = Box::leak(format!("{url}?creator=1").into_boxed_str());
+            let creator = [site("xhs", false, home, home, home)];
+            call(Action::Schedule {
+                id: id.clone(),
+                minutes: 60,
+            })
+            .await?;
+            execute(&state, Action::Collect { id: id.clone() }, &creator).await?;
+            let collected = call(Action::List).await?;
+            let saved = &collected["bindings"][0];
+            assert_eq!(saved["health"], "online");
+            assert_eq!(saved["samples"][0]["metrics"]["粉丝"], "3,210");
+            assert_eq!(saved["samples"][0]["scope"], "账号主页 · 当前累计");
+            let login = Box::leak(format!("{url}?expired=1").into_boxed_str());
+            let stale = [site("xhs", false, login, login, login)];
+            assert!(
+                execute(&state, Action::Check { id: id.clone() }, &stale)
+                    .await
+                    .is_err()
+            );
+            let conflict = call(Action::List).await?;
+            assert_eq!(conflict["bindings"][0]["health"], "unknown");
+            assert!(
+                conflict["bindings"][0]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("不一致")
+            );
+            execute(&state, Action::Check { id: id.clone() }, &creator).await?;
+            assert_eq!(call(Action::List).await?["bindings"][0]["health"], "online");
+            call(Action::Schedule { id, minutes: 0 }).await?;
+        }
+        call(Action::Unbind {
+            id: row["id"].as_str().unwrap().into(),
+        })
+        .await?;
+        let mobile = store.add_platform_account("disconnected", "cn", "手机账号", platform)?;
+        let bind = || Action::Bind {
+            platform: platform.into(),
+            account: mobile.clone(),
+            identity: identity.into(),
+        };
+        {
+            let mut lock = slot(false).lock().await;
+            let b = lock.as_mut().unwrap();
+            // The identified home is still open. Another tab now shows a different account.
+            let session = loaded(b, platform, url).await?;
+            b.eval(
+                &session,
+                &format!(
+                    "document.body.innerHTML={}",
+                    json!(markup.replace(identity, "654321"))
+                ),
+            )
+            .await?;
+            b.detach(&session).await;
+        }
+        assert_eq!(call(watch()).await?["status"], "ambiguous");
+        assert!(call(bind()).await.is_err());
+        assert_eq!(call(Action::List).await?["bindings"], json!([]));
+        {
+            let mut lock = slot(false).lock().await;
+            let b = lock.as_mut().unwrap();
+            let session = b.attach(platform).await?;
+            b.eval(&session, "document.body.innerHTML=''").await?;
+            b.detach(&session).await;
+        }
+        call(bind()).await?;
+        let linked = call(Action::List).await?;
+        let row = &linked["bindings"][0];
+        assert_eq!(row["accountId"], mobile);
+        assert_eq!(row["identity"], identity);
+        assert_eq!(row["standalone"], false);
+        call(Action::Unbind {
+            id: row["id"].as_str().unwrap().into(),
+        })
+        .await?;
+    }
     let watch = || Action::Watch {
         platform: "douyin".into(),
     };

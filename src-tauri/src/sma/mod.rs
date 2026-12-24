@@ -1,5 +1,6 @@
 mod business;
 pub(crate) use sma_mcp::catalog;
+pub(crate) mod recovery;
 pub(crate) mod routes;
 mod runner;
 pub(crate) mod scheduled;
@@ -87,6 +88,15 @@ fn account(store: &Store, r: &Request) -> Result<AccountView> {
 
 /// 这里只提议。回复落库并且用户确认后，才可申请手机使用权。
 pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
+    propose_inner(host, args, None, false)
+}
+
+fn propose_inner(
+    host: &PhoneHost,
+    args: &Value,
+    previous: Option<&str>,
+    standalone: bool,
+) -> Result<Value> {
     ensure!(sma_setup::for_chat(), "请先启用 SMA 插件的对话权限");
     let (mut r, files) = business::proposal(host, args)?;
     let hashes = business::fingerprints(&files)?;
@@ -125,6 +135,19 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
         details.push_str("\n使用小红书「写文字」生成文字卡片，正文也会显示在卡片上。");
     }
     let mut pending = host.pending.lock().unwrap();
+    if let Some(old_id) = previous {
+        ensure!(
+            phone_task::latest_in(&host.store, &r.thread)?
+                .is_some_and(|t| t.id == old_id && t.retry_metrics),
+            "任务状态已更新，请查看最新卡片"
+        );
+    }
+    if r.script.is_metrics() {
+        let busy: bool = host.store.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM errand WHERE thread_id=?1 AND phone_id=?2 AND status IN ('asking','running','need_you','paused'))",
+            [&r.thread, &p.id], |row| row.get(0))?;
+        ensure!(!busy, "当前手机还有待确认或执行中的任务，请先查看原任务卡");
+    }
     let mine = pending.entry(r.thread.clone()).or_default();
     ensure!(
         !mine
@@ -141,7 +164,26 @@ pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
         &details,
         &json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes}),
     )?;
-    mine.push(id.clone());
+    if standalone {
+        // A click on the failed card does not participate in another chat turn's pending queue.
+        let attach = || -> Result<()> {
+            let x = phone_task::get(&host.store, &id)?;
+            let mid = loop_core::chat::add_message(
+                &host.store,
+                &r.thread,
+                "loop",
+                recovery::REVIEW,
+                &crate::loop_cmds::task_card(&x),
+            )?;
+            phone_task::attach_message(&host.store, &id, &mid)
+        };
+        if let Err(error) = attach() {
+            let _ = phone_task::stop(&host.store, &id);
+            return Err(error);
+        }
+    } else {
+        mine.push(id.clone());
+    }
     Ok(
         json!({"ok":true,"errandId":id,"status":"asking","note":"只登记了 SMA 确认卡，用户点确认执行后才开始。不要再调用其他手机工具。"}),
     )

@@ -1,3 +1,5 @@
+.bc-space .bc-scope-summary {display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;margin:0 0 10px;}
+.bc-space .bc-target {outline:2px solid var(--mint);outline-offset:-2px;scroll-margin:20px;}
 .bc-space {
   height:100%; overflow:auto; container:broadcast / inline-size; padding:20px 24px var(--page-bottom);
   font:var(--text-body)/1.5 var(--sans); color:var(--fg); text-align:left; overflow-wrap:anywhere;

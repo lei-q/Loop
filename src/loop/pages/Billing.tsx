@@ -144,7 +144,8 @@ function AccountCard({ ctx, openSheet }: { ctx: Ctx; openSheet: (s: "login" | "r
       <div style={{ flex: 1, minWidth: 0 }}>
         <b>{a.displayName || a.username}</b><span className="dim"> · {a.phone || a.email || a.username}</span>
         <div className="dim acct-key">
-          {a.key === "ok" ? <><Icon name="check" size={14}/> Loop 官方模型已接上，用量从积分里扣</> : a.key === "pending" ? (a.keyError || "正在接上 Loop 官方模型…") : a.key === "error" ? <span className="down">模型密钥没拿到：{a.keyError} <a onClick={() => loop.accountKey().then(() => ctx.toast("已重新获取")).catch((e) => ctx.toast(String(e), true))}>重试</a></span> : ""}
+          {a.key === "ok" ? <><Icon name="check" size={14}/> Loop 官方模型已接上，用量从积分里扣</> :
+            <>{a.keyError || (a.key === "error" ? "AI 连接失败" : "正在连接 Loop 官方 AI…")} <button className="btn sm" onClick={ctx.openLoopAccount}>查看连接状态</button></>}
         </div>
         {(a.outOfCredits || low) && <div className="down acct-key">{a.outOfCredits ? "积分不足，用 Loop 官方的模型调用被拒绝了。" : "积分快用完了。"}充值后自动恢复。</div>}
       </div>

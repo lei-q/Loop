@@ -102,7 +102,7 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
       </div>
     </div>;
   };
-  return <Sheet title="SMA 运行环境" icon="⌁" sub="SMA 用于手机自动化。电脑任务请到「设置 → 模型」查看 Codex。" width={680} onClose={onClose}
+  return <Sheet title="SMA 运行环境" icon="⌁" sub="SMA 用于手机自动化。电脑任务请到「设置 → 常用设置」查看 Codex。" width={680} onClose={onClose}
     foot={<div className="sma-footer">
       <button className="btn gh" disabled={busy} onClick={() => run(s?.phase ? loop.smaEnvCheck : loop.smaEnvInstall)}>{s?.phase ? "重新检查" : "安装 SMA 插件并准备环境"}</button>
       <span className="sp" />

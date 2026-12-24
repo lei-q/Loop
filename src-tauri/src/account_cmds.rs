@@ -1,7 +1,7 @@
 //! Commands for the Loop 账号 (see account.rs). Results go to the UI as JSON; every change of
 //! the login state is also announced as `loop://account`.
 
-use crate::account::{Account, Login};
+use crate::account::{Account, Login, Registered};
 use crate::commands::AppState;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -60,8 +60,7 @@ pub async fn loop_register_start(
         .map_err(e)
 }
 
-/// Finish 注册 and log in. `{ done: true }`, or `{ window: true }` when the login page needs the
-/// window (it opens by itself).
+/// After registration, surface login failures separately so the UI never resubmits the code.
 #[tauri::command]
 pub async fn loop_register_complete(
     app: AppHandle,
@@ -73,8 +72,11 @@ pub async fn loop_register_complete(
     };
     let form: crate::account::Registration =
         serde::Deserialize::deserialize(body).map_err(|_| "注册参数缺失或格式错误")?;
-    let r = state.account.register_complete(&form).await.map_err(e)?;
-    finish_login(&app, &state.account, r, &form.identifier)
+    let result = match state.account.register_complete(&form).await.map_err(e)? {
+        Registered::Login(login) => finish_login(&app, &state.account, login, &form.identifier),
+        Registered::LoginFailed(error) => Err(error),
+    };
+    Ok(result.unwrap_or_else(|error| json!({ "loginError": error })))
 }
 
 #[tauri::command]

@@ -8,8 +8,9 @@ def run(page, url):
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.route_web_socket("ws://127.0.0.1:9919/**", lambda ws: None)
     page.goto(url.rstrip("/") + "/?mock&ws=9919:test")
-    page.wait_for_selector(".rail")
-    page.evaluate("""() => {
+    def connect():
+        page.wait_for_selector(".rail")
+        page.evaluate("""() => {
       if (!window.__mockEmit) throw Error("Only runs in a mock host");
       delete window.__mockEmit;
       const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
@@ -36,7 +37,7 @@ def run(page, url):
           if(window.modelFail)throw Error("模型不可用");
           const text = window.replyOverride || (window.repeat ? args.previous : "模型文案" + drafts.length);
           if(window.delayDraft) await new Promise(resolve=>window.finishDraft=resolve);
-          return text;
+          return {text,model:"测试模型",cacheHit:false,cachedTokens:args.previous?88:0,style:args.personal?"短句，常用“要不”":null};
         }
         if (cmd==="loop_business_write") {
           writes.push(args);
@@ -51,6 +52,7 @@ def run(page, url):
         return invoke(cmd,args);
       };
     }""")
+    connect()
     page.locator('.rail [title="商务"]').click()
     ui = page.locator(".business")
     box = ui.get_by_label("回复草稿")
@@ -75,6 +77,9 @@ def run(page, url):
     ui.locator(".citem", has_text="甲客户").click()
     expect(ui.get_by_role("progressbar")).to_have_accessible_name("正在进入「甲客户」")
     expect(phone).to_be_disabled()
+    panel=ui.locator(".phone-progress").bounding_box()
+    mirror=ui.locator(".pcol .phone canvas").bounding_box()
+    assert panel["y"] >= mirror["y"]+mirror["height"] and panel["height"]<40
     expect(ui.locator(".citem").first).to_be_disabled()
     expect(ui.locator(".mirror-content")).to_have_attribute("inert","")
     page.keyboard.press("Control+Enter")
@@ -134,7 +139,8 @@ def run(page, url):
     page.evaluate("window.repeat=true")
     click("换个思路")
     expect(box).not_to_have_value("安排付款")
-    expect(ui.get_by_text("模型未返回新内容，当前为本地草稿。")).to_be_visible()
+    expect(ui.get_by_text("模型没有返回不同的内容。原稿已保留。")).to_be_visible()
+    expect(box).to_have_value("")
     click("恢复上一稿")
     expect(box).to_have_value("安排付款")
     page.evaluate("chats.B.title='丙客户';window.repeat=false")
@@ -255,6 +261,78 @@ def run(page, url):
     click("立即同步")
     expect(ui.locator(".ahd h2")).to_contain_text("另外的联系人")
     assert page.evaluate("writes.length===11 && stops.length===8")
+    # Each chat owns its stage, per-stage objectives and style. No canned draft in flight.
+    page.evaluate("chats.B.lines=[{side:'other',text:'最近在忙什么'}];window.delayDraft=true;window.finishDraft=null")
+    click("立即同步")
+    page.wait_for_function("typeof window.finishDraft==='function'")
+    expect(box).to_have_value("")
+    expect(ui.get_by_role("button",name="发送 Ctrl")).to_be_disabled()
+    page.evaluate("window.delayDraft=false;finishDraft()")
+    expect(ui.locator(".lb2")).to_contain_text("测试模型")
+    voice=ui.get_by_role("switch",name="用我的语气")
+    expect(voice).to_have_attribute("aria-checked","false")
+    voice.click()
+    expect(ui.locator(".style-cues")).to_contain_text("短句")
+    assert page.evaluate("drafts.at(-1).personal && drafts.at(-1).goal===''")
+    def edit_goal(stage, goal):
+        ui.locator(".goal-link").click()
+        ui.get_by_label("对话阶段").select_option(str(stage))
+        ui.get_by_label("阶段目的").fill(goal)
+        click("保存并起草")
+        expect(ui.locator(".goal-link")).to_contain_text(goal)
+        expect(ui.locator(".lb2")).to_contain_text("测试模型")
+    edit_goal(1,"先确认需求")
+    assert page.evaluate("drafts.at(-1).stage==='需求' && drafts.at(-1).goal==='先确认需求' && drafts.at(-1).personal")
+    edit_goal(2,"一起看展")
+    assert page.evaluate("drafts.at(-1).stage==='方案' && drafts.at(-1).goal==='一起看展'")
+    assert page.evaluate("!drafts.at(-1).previous && drafts.at(-1).sessionId")
+    first_session=page.evaluate("drafts.at(-1).sessionId")
+    page.evaluate("window.delayDraft=true;window.finishDraft=null")
+    click("换个思路")
+    page.wait_for_function("typeof window.finishDraft==='function'")
+    page.evaluate("window.savedB=structuredClone(chats.B);chats.B.title='会话二';window.delayDraft=false")
+    click("立即同步")
+    expect(ui.locator(".goal-link")).to_contain_text("设置阶段目的")
+    expect(voice).to_have_attribute("aria-checked","false")
+    expect(ui.locator(".lb2")).to_contain_text("测试模型")
+    assert page.evaluate("!drafts.at(-1).personal && !drafts.at(-1).goal")
+    assert page.evaluate("drafts.at(-1).sessionId") != first_session
+    page.evaluate("window.currentDraft=drafts.length;finishDraft()")
+    expect(box).to_have_value("模型文案"+str(page.evaluate("currentDraft")))
+    page.evaluate("chats.B=savedB;chats.B.lines.push({side:'other',text:'周六有空吗'})")
+    click("立即同步")
+    expect(ui.locator(".goal-link")).to_contain_text("一起看展")
+    expect(voice).to_have_attribute("aria-checked","true")
+    expect(ui.locator(".style-cues")).to_contain_text("短句")
+    assert page.evaluate("drafts.at(-1).screen.lines.length===2 && drafts.at(-1).goal==='一起看展'")
+    ui.locator(".goal-link").click()
+    ui.get_by_label("对话阶段").select_option("1")
+    expect(ui.get_by_label("阶段目的")).to_have_value("先确认需求")
+    click("取消")
+    voice.click()
+    expect(ui.locator(".style-cues")).to_have_count(0)
+    expect(ui.locator(".lb2")).to_contain_text("测试模型")
+    assert page.evaluate("!drafts.at(-1).personal && writes.length===11")
+    assert page.evaluate("drafts.at(-1).sessionId") == first_session
+    # Restore per-contact settings after a full reload, then clear only the fixture's data.
+    voice.click()
+    expect(ui.locator(".style-cues")).to_contain_text("短句")
+    state=page.evaluate("chats.B")
+    page.reload()
+    connect()
+    page.evaluate("state=>{chats.B=state}",state)
+    page.locator('.rail [title="商务"]').click()
+    phone.select_option("B")
+    expect(ui.locator(".goal-link")).to_contain_text("一起看展")
+    expect(ui.locator(".style-cues")).to_contain_text("短句")
+    assert page.evaluate("drafts.at(-1).sessionId") == first_session
+    page.once("dialog",lambda dialog:dialog.accept())
+    click("清除本机记录")
+    expect(ui.locator(".goal-link")).to_contain_text("设置阶段目的")
+    expect(voice).to_have_attribute("aria-checked","false")
+    expect(ui.locator(".lb2")).to_contain_text("测试模型")
+    assert page.evaluate("drafts.at(-1).sessionId") != first_session
+    assert page.evaluate("!localStorage.getItem('loop.business.directions.v1') && writes.length===0")
     assert not errors, errors
     print("Business smoke passed")
 

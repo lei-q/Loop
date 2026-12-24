@@ -35,6 +35,9 @@ export interface Turn {
    * from a task's result): what it would remember waits for the user's yes, even what the user said, and it deletes nothing.
    */
   tainted?: boolean;
+  externalSource?: string;
+  blockedProposal?: string;
+  smaRegistered?: boolean;
 }
 
 type Host = (name: string, args: unknown) => Promise<any>;
@@ -52,6 +55,8 @@ const OTHERS_WORDS = new Set(["phone_screen"]);
 /** Where this turn happens: written into memories as their evidence (not chosen by the model). */
 export interface SmaMatch {
   id: string;
+  /** Only on a host match of the current user instruction, never a model-selected route. */
+  metricsScope?: {account:string; phone:string; count:number};
   app: string; title: string; needs: string[]; gates: string[]; ready: boolean;
   runSeconds?: number | null; repeating?: boolean; media?: string; intent?: string;
 }
@@ -173,6 +178,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
   const wrongApp = (app?: string) => !fits(target, app) || (target === undefined && ungroundedPlatform(latest, app));
   // 仅在选择插件后核对脚本参数。
   const sma = ctx.sma;
+  const scope = sma?.metricsScope;
   const evidence = { _thread: ctx.threadId ?? null, _quote: ctx.quote ?? null };
   const step = (label: string) => {
     if (!turn.steps.includes(label)) turn.steps.push(label);
@@ -199,7 +205,10 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     try {
       const scoped = ["prepare_task","accounts","account","phones","phone","search_memory","remember_about_user","update_persona","add_memory","delete_memory","recall","list_jobs","update_job","stop_job"].includes(name);
       const r = await host(name, scoped && ctx.threadId ? { ...(args as object), _thread: ctx.threadId } : args);
-      if (OTHERS_WORDS.has(name)) turn.tainted = true;
+      if (OTHERS_WORDS.has(name)) {
+        turn.tainted = true;
+        turn.externalSource ??= name;
+      }
       if (r?.change) turn.changes.push(r.change as Change);
       return r;
     } catch (e) {
@@ -218,10 +227,9 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: () => run("phones", {}, "查看所有手机"),
     }),
     get_account: tool({
-      description:
-        "查看一个账号的全部资料：平台、人设（名字、一句话性格 voice、底线 rules、人物背景 bio、哪些号共用这个人设）、目标、记忆（规矩/观众/规律/教训，带 id）、登录情况（loginCheckedAt 最近一次晨检确认登录正常的时间，loginProblem 等用户处理的登录问题）、Loop 替它发过几篇、最近一次由 Loop 发布的时间和标题、加进 Loop 的时间（不是账号注册时间）、在做的事和节奏、接下来要做的、最近运行、最近笔记的数据。回答关于某个账号的问题前先调用它。",
-      inputSchema: z.object({ account: who }),
-      execute: ({ account }) => run("account", { account }, `查看 ${name(account)} 的人设、记忆和数据`),
+      description: "按需查询当前账号。view=metrics 查最新数据、最近作品和日常。full 含人设、共享范围、记忆、目标、登录、发布、运行与安排。只查近30天运行记录时传 runsOffset=0，按 nextOffset 翻页。",
+      inputSchema: z.object({ account: who, view: z.enum(["metrics","full"]).optional(), runsOffset:z.number().int().nonnegative().optional() }),
+      execute: (args) => run("account", args, `查看 ${name(args.account)} 的人设、记忆和数据`),
     }),
     get_phone: tool({
       description: "查看一部手机：型号和系统、电量（含过去一天的变化）、存储、网络、装了哪些 App、是否连得上（最后在线时间）、上面的账号、正在做和接下来要做的事、最近运行、暂停的账号。可以用手机名或它上面的账号来指。用户问手机的任何情况都先调用它。",
@@ -282,12 +290,33 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     run_sma: tool({
       description: "按本轮 SMA 的 needs、fields 和 gates 登记确认卡。发布传 title、body，图文或视频用 files 指定用户附件名数组。评论传 target_url_list、comment_list，限时纯浏览仅传 run_seconds（整数秒），省略所有互动字段。其余按登记字段填写。",
       inputSchema: z.object({
-        script: z.string().min(1),
+        script: scope && sma ? z.literal(sma.id) : z.string().min(1),
         account: who, phone: z.string().optional(),
         params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
       }).strict(),
       execute: async (args) => {
-        if (turn.tainted || !ctx.threadId) return { error: "不能从系统通知或外部内容启动 SMA。" };
+        const reject = (code:string, error:string) => {
+          turn.blockedProposal = error;
+          return {error,code,source:turn.externalSource,operation:"run_sma",executed:false,recoverable:code !== "SYSTEM_NOTICE"};
+        };
+        if (scope && turn.smaRegistered) return {error:"确认卡已登记，请勿重复提交。"};
+        if (!ctx.threadId) return reject("MISSING_THREAD","未找到当前话题，无法登记确认卡。");
+        if (turn.externalSource === "wake") return reject("SYSTEM_NOTICE","任务通知不能发起新任务。");
+        if (scope && ctx.sma?.ready && !ctx.sma.repeating && args.script===ctx.sma.id &&
+            ctx.sma.intent==="collect" && args.script.endsWith("_metrics_tsdb_scraper") &&
+            !ctx.sma.gates.length) {
+          if (args.account!==scope.account || (args.phone!==undefined && args.phone!==scope.phone) ||
+              Object.keys(args.params).some(k=>k!=="analyze_n_posts") ||
+              (args.params.analyze_n_posts!==undefined && args.params.analyze_n_posts!==scope.count))
+            return reject("SCOPE_MISMATCH","账号、手机或采集范围与本次请求不符，未登记。请按原请求核对。");
+          // Reconstruct, never merge in external or model-supplied fields. This only creates a card.
+          args={script:ctx.sma.id,account:scope.account,phone:scope.phone,params:{analyze_n_posts:scope.count}};
+        } else if (turn.tainted) {
+          const reason:Record<string,string>={phone_screen:"查看了手机屏幕",phone_task:"读取了手机任务结果",
+            web_search:"查询了网页",fetch_page:"读取了网页",reference:"附有参考资料",attachment:"附有文档",mcp:"读取了外部工具返回的内容"};
+          const source=reason[turn.externalSource ?? ""] ?? "读取了外部内容";
+          return reject("EXTERNAL_CONTENT_READ",`本轮${source}，还无法从你的原话核对这项操作的范围，未登记确认卡。请明确目标账号和要做的事。`);
+        }
         if (!ctx.smaEnabled && !sma && !/sma/i.test(ctx.said ?? latest) && !(ctx.said ?? latest).includes(args.script)) {
           return { error: "请先用 prepare_task 核对目标应用和用户原话，命中后再执行。" };
         }
@@ -296,6 +325,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         if (sma?.runSeconds != null && sma.runSeconds !== args.params.run_seconds) return { error: `请保留用户指定的 ${sma.runSeconds} 秒` };
         const spec: ScriptDescription = await run("sma_describe", { script: args.script }, "核对脚本权限");
         if (spec?.id !== args.script || !Array.isArray(spec.gates)) return { error: "请先查看已安装插件的脚本目录。" };
+        if (scope && (spec.kind !== "collect" || spec.app !== sma?.app || spec.gates.length))
+          return reject("SCOPE_MISMATCH", "插件脚本与本次采集范围不符，请重新核对。");
         const comment = spec.kind === "comment";
         if (sma?.app !== spec.app && wrongApp(spec.app)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
         const said = ctx.said ?? latest;
@@ -318,7 +349,10 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         }
         if (dropped.length) return { error: "请先确认用户允许：" + dropped.join("、") };
         const result = await run("run_sma", { ...args, allow: kept, _thread: ctx.threadId }, spec.label);
-        if (result?.ok) turn.reports = true;
+        if (result?.ok) {
+          turn.reports = turn.smaRegistered = true;
+          turn.blockedProposal = undefined;
+        }
         return result;
       },
     }),

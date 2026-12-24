@@ -71,6 +71,7 @@ pub struct OneOff {
     pub phone_id: String,
     pub thread_id: String,
     pub title: String,
+    pub question: Option<String>,
     pub status: String,
     pub created_at: i64,
 }
@@ -183,7 +184,10 @@ pub fn assigned(
 
     let mut st = c.prepare(
         "SELECT r.id, r.job_id, r.account_id, a.handle, r.phone_id, r.skill_id, r.status, r.held, r.manual, r.planned_at, r.started_at,
-           a.status, a.status_note,coalesce((SELECT id FROM thread WHERE id=r.thread_id),r.origin_thread)
+           a.status, a.status_note,coalesce((SELECT id FROM thread WHERE id=r.thread_id),r.origin_thread),
+           CASE WHEN r.status='waiting' THEN
+             (SELECT title FROM ask WHERE run_id=r.id AND status='open' ORDER BY created_at DESC LIMIT 1)
+           END
          FROM run r LEFT JOIN account a ON a.id = r.account_id
          WHERE r.status IN ('queued','yielded','waiting','running') AND (a.removed_at IS NULL OR r.account_id IS NULL)
            AND (?1 IS NULL OR r.account_id = ?1) AND (?2 IS NULL OR r.phone_id = ?2)
@@ -198,7 +202,10 @@ pub fn assigned(
             let blocked = if status == "running" {
                 None
             } else if status == "waiting" {
-                Some("等你处理「需要你」里的事".to_string())
+                Some(
+                    r.get::<_, Option<String>>(14)?
+                        .unwrap_or_else(|| "等待你介入".into()),
+                )
             } else if held {
                 Some("你暂停了".to_string())
             } else if acc_status.as_deref() == Some("paused") {
@@ -246,7 +253,11 @@ pub fn assigned(
     let mut st = c.prepare(
         "SELECT e.id, json_extract(m.refs,'$.publishAccount'), e.phone_id, e.thread_id,
                 CASE WHEN json_extract(m.refs,'$.publishAccount') IS NULL THEN substr(e.goal,1,90)
-                     ELSE t.title END, e.status, e.created_at
+                     ELSE t.title END, e.status, e.created_at,
+                CASE WHEN e.status IN ('asking','need_you') AND json_valid(e.question)
+                     THEN CASE WHEN json_extract(e.question,'$.kind') IN ('ask','need_you')
+                                AND json_type(e.question,'$.text')='text'
+                               THEN json_extract(e.question,'$.text') END END
          FROM errand e JOIN thread t ON t.id=e.thread_id LEFT JOIN message m ON m.id=e.message_id
          WHERE (?1 IS NULL OR json_extract(m.refs,'$.publishAccount')=?1)
            AND (?2 IS NULL OR e.phone_id=?2)
@@ -261,6 +272,7 @@ pub fn assigned(
                 phone_id: r.get(2)?,
                 thread_id: r.get(3)?,
                 title: r.get(4)?,
+                question: r.get(7)?,
                 status: r.get(5)?,
                 created_at: r.get(6)?,
             })
@@ -448,6 +460,45 @@ mod tests {
                 params![id, job, a, status, now_ms()],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn waiting_run_names_its_own_open_interruption() {
+        let (s, a) = store();
+        run(&s, &a, "r1", "waiting", None);
+        s.conn()
+            .execute_batch(
+                "INSERT INTO ask(id,kind,run_id,title,status,created_at) VALUES
+                 ('a','login','r1','请重新登录','open',1),
+                 ('b','verify','r1','已完成的验证','done',2),
+                 ('c','verify',NULL,'其他任务','open',3)",
+            )
+            .unwrap();
+        let tasks = assigned(&s, None, None).unwrap();
+        assert_eq!(tasks.upcoming[0].blocked.as_deref(), Some("请重新登录"));
+    }
+
+    #[test]
+    fn only_live_help_questions_are_in_the_task_snapshot() {
+        let (s, _) = store();
+        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
+        let id = crate::phone_task::create(&s, &thread, "m", "P1", "搜索", None, &[]).unwrap();
+        for (status, kind, expected) in [
+            ("asking", "ask", Some("哪个城市？")),
+            ("need_you", "need_you", Some("哪个城市？")),
+            ("asking", "commit", None),
+            ("running", "ask", None),
+        ] {
+            let question = serde_json::json!({"kind":kind,"text":"哪个城市？"});
+            s.conn()
+                .execute(
+                    "UPDATE errand SET status=?2, question=?3 WHERE id=?1",
+                    params![id, status, question.to_string()],
+                )
+                .unwrap();
+            let tasks = assigned(&s, None, None).unwrap();
+            assert_eq!(tasks.one_offs[0].question.as_deref(), expected);
+        }
     }
 
     #[test]

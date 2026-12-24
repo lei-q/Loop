@@ -40,7 +40,7 @@ def run(browser, url):
                 ws.send(struct.pack(">BQ", 2, i * 33333) + packet)
 
     page.route_web_socket("ws://127.0.0.1:9919/**", handle)
-    page.add_init_script("localStorage.setItem('loop.dock','pinned')")
+    page.add_init_script("localStorage.setItem('loop.dock','pinned'); localStorage.removeItem('loop.setup.skipped')")
 
     def visit(query):
         page.goto(url.rstrip("/") + "/?mock&ws=9919:test" + query)
@@ -70,13 +70,72 @@ def run(browser, url):
             assert page.locator("h1").evaluate("e=>getComputedStyle(e).fontSize") == "24px"
             assert page.locator(".fr-panel h2").first.evaluate("e=>getComputedStyle(e).fontSize") == "20px"
 
+    # Loop sign-in precedes phone and social-platform setup.
+    welcome = page.locator(".loop-welcome")
+    identifier = welcome.get_by_placeholder("13800138000 或 name@example.com")
+
+    def register():
+        welcome.get_by_text("注册 Loop 账号").wait_for()
+        assert not page.locator(".first-workspace,.rail").count()
+        identifier.fill("13800138000")
+        assert welcome.get_by_role("button", name="发送验证码").is_disabled()
+        welcome.get_by_role("checkbox").first.check()
+        click("发送验证码")
+        welcome.get_by_label("验证码", exact=True).fill("123456")
+        welcome.locator("input[type=password]").fill("Loop!2026abc")
+        click("注册并登录")
+
+    visit("&first&registrationLoginError")
+    register()
+    welcome.get_by_text("登录 Loop 账号").wait_for()
+    assert "账号已注册" in welcome.get_by_role("alert").inner_text()
+    assert identifier.input_value() == "13800138000"
+
+    visit("&first")
+    click("注册账号")
+    register()
+    page.wait_for_selector(".fr-header")
+    assert page.locator(".fr-header .loop-account-entry").inner_text() == "阿雷"
+
+    visit("&first&keyError")
+    welcome.get_by_text("登录 Loop 账号").wait_for()
+    identifier.fill("13800138000")
+    welcome.get_by_role("checkbox").first.check()
+    password = welcome.locator("input[type=password]")
+    password.fill("wrong")
+    click("登录")
+    welcome.get_by_role("alert").wait_for()
+    assert identifier.input_value() == "13800138000"
+    password.fill("Loop!2026abc")
+    click("登录")
+    welcome.get_by_text("AI 连接失败").wait_for()
+    assert not password.count()
+    click("重新连接")
+    page.wait_for_selector(".fr-header")
+    assert page.evaluate("calls.filter(([c]) => c === 'loop_login').length") == 2
+
+    visit("&signedOut")
+    page.locator(".rail").get_by_text("对话").click()
+    composer = page.locator("[data-loop-composer]")
+    composer.fill("登录后继续编辑")
+    page.locator(".comp .bt-send").click()
+    login = page.locator(".sheet2")
+    login.get_by_placeholder("13800138000 或 name@example.com").fill("13800138000")
+    login.locator("input[type=password]").fill("Loop!2026abc")
+    login.get_by_role("checkbox").first.check()
+    click("登录")
+    login.wait_for(state="detached")
+    assert composer.input_value() == "登录后继续编辑"
+    page.locator(".tb .loop-account-entry").click()
+    page.wait_for_selector(".bill .acct-bal")
+
     for state in ["none", "offline", "unauth"]:
-        visit("&first&devices=" + state)
+        visit("&first&signedIn&devices=" + state)
         page.wait_for_selector(".pick")
         assert page.get_by_role("button", name="连接手机", exact=True).is_disabled()
         fits()
 
-    visit("&first&keys=0")
+    visit("&first&signedIn&keys=0")
     for way in ["Wi-Fi", "云手机", "USB 数据线"]:
         click(way)
         fits()
@@ -109,7 +168,7 @@ def run(browser, url):
     page.wait_for_function("calls.some(([c,a]) => c==='loop_takeover' && !a.take && a.temporary)")
     fits()
 
-    visit("&first&noStore")
+    visit("&first&signedIn&noStore")
     click("连接手机")
     click("抖音")
     click("去商店安装")

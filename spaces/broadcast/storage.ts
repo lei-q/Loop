@@ -3,6 +3,7 @@ import type { Draft } from './adapt';
 
 export type Delivery = PostReceipt & { label: string; submittedAt: number; fingerprint: string };
 export type GroupState = {
+  sourceThread?:string; sourceContent?:string;
   origin?: string; adapted?: boolean; source: Draft; drafts: Record<string, Draft>;
   customized: Record<string, boolean>; selected: string[]; time: string; timed: boolean; jobs: Delivery[];
 };

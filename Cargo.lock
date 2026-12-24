@@ -1457,7 +1457,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "echo-hand"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1467,6 +1467,9 @@ dependencies = [
  "env_logger",
  "flate2",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "image",
  "log",
  "loop-core",
@@ -1479,6 +1482,7 @@ dependencies = [
  "rand 0.9.5",
  "regex",
  "reqwest",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",
@@ -2345,6 +2349,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2365,6 +2375,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -2981,7 +2992,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loop-assets"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -2992,7 +3003,7 @@ dependencies = [
 
 [[package]]
 name = "loop-core"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3022,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "loop-device"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3048,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "loop-e2e"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3065,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "loop-memory"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -3076,13 +3087,16 @@ dependencies = [
 
 [[package]]
 name = "loop-mobile"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
+ "cc",
  "env_logger",
  "log",
  "loop-e2e",
  "loop-protocol",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "tauri",
@@ -3092,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "loop-policy"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "loop-device",
@@ -3104,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "loop-protocol"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3117,7 +3131,7 @@ dependencies = [
 
 [[package]]
 name = "loop-relay"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3132,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "loop-rtc"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3152,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "loop-scheduler"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "log",
@@ -3164,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "loop-storage"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "log",
@@ -3174,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "loopd"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

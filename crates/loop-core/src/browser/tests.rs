@@ -16,6 +16,39 @@ fn fixture() -> (Store, Post) {
     )
 }
 #[test]
+fn separate_preserves_samples_and_guards_scheduled_posts() -> Result<()> {
+    let (s, post) = fixture();
+    let b = bindings(&s, "owner")?.remove(0);
+    sample(
+        &s,
+        &b.id,
+        &b.account_id,
+        "主页",
+        &BTreeMap::from([("粉丝".into(), "123".into())]),
+    )?;
+    assert!(separate(&s, "other", &b.id, "网页账号").is_err());
+    queue::schedule(
+        &s,
+        &[queue::CopyRequest {
+            post,
+            planned_at: now_ms() + 60_000,
+            publish_zone: "Asia/Shanghai".into(),
+            fingerprint: "test".into(),
+        }],
+        None,
+    )?;
+    assert!(separate(&s, "owner", &b.id, "网页账号").is_err());
+    s.conn().execute("DELETE FROM broadcast_queue", [])?;
+    separate(&s, "owner", &b.id, "网页账号")?;
+    let after = bindings(&s, "owner")?.remove(0);
+    assert!(after.standalone && after.valid && after.account_id == b.id);
+    assert_eq!(after.handle, "网页账号");
+    assert_eq!(after.identity, b.identity);
+    assert_eq!(after.samples[0].metrics["粉丝"], "123");
+    assert!(!matches_account(&s, &b)?);
+    Ok(())
+}
+#[test]
 fn independent_account_has_no_phone_or_phone_actions() -> Result<()> {
     let s = Store::memory()?;
     let id = add_browser_account(&s, "owner", "weibo", "456", "小蓝")?;

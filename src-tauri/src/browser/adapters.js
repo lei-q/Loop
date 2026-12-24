@@ -1,7 +1,10 @@
 // Per-site DOM contracts. Only use the signed-in user's navigation, never authors in a feed.
 // Opening login, changing media mode and the final publish click remain user actions.
 ({
-  xhs: { idLabel:"小红书号", profileHosts:["www.xiaohongshu.com"],
+  xhs: { idLabel:"小红书号", alternateLabel:"小红书账号",
+    accountCard: ".home-card-wrapper .personal .base .others > :first-child",
+    totals: ".home-card-wrapper .personal .base .static > *",
+    displayName: ".d-topbar .user-info .name-box,.home-card-wrapper .personal .base .account-name", profileHosts:["www.xiaohongshu.com"],
     self: '.user-info a[href*="/user/profile/"],.creator-info a[href*="/user/profile/"],.user-info .user-id,.account-info .red-id',
     profile: /^\/user\/profile\/([a-z0-9]+)/i,
     root: '.publish-container,.publish-page,.publish-content-container,.upload-content,main:has(.c-tabs)',
@@ -51,6 +54,8 @@
     result: '.publish-success,.video-item'
   },
   weibo: {
+    totals: '[class*="ProfileHeader"] a,[class*="ProfileHeader"] [class*="stat"] > *,[class*="header"] a[href*="/fans"],[class*="header"] a[href*="/follow"],[class*="woo-box"] a[href*="/fans"],[class*="woo-box"] a[href*="/follow"],.PCD_counter td',
+    avatarLink: 'a[href*="/u/"]:has(.woo-tab-item-main img[class*="_avatar_"])',
     self: 'header a[href*="/u/"],nav a[aria-label="我的主页"],[role=navigation] a[title="我的主页"],[class*="Nav_wrap"] a[href*="/u/"]:has(img),[class*="Nav_item"] a[href*="/u/"]:has(img),a[class*="Nav_avatar"][href],a[title="我的主页"][href],.WB_global_nav .gn_name a[href],.user-info .uid',
     profile: /^\/(?:u\/)?(\d+)\/?$/,
     profileHosts:["weibo.com","www.weibo.com"],

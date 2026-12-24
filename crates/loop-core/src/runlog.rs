@@ -744,6 +744,10 @@ pub struct ChatTraceReport {
     pub tool_errors: i64,
     pub avg_ms: i64,
     pub cost_cny: f64,
+    /// Aggregate provider usage separately from initial request character counts.
+    pub measured_turns: i64,
+    pub context_totals: std::collections::BTreeMap<String, i64>,
+    pub modes: std::collections::BTreeMap<String, i64>,
     /// Repair → how many answers it touched.
     pub patches: std::collections::BTreeMap<String, i64>,
     /// Tool → (calls, errors), most used first.
@@ -786,6 +790,28 @@ pub fn chat_trace_report(store: &Store, since_ms: i64) -> Result<ChatTraceReport
             }
         }
         if let Ok(serde_json::Value::Object(p)) = serde_json::from_str(&patches) {
+            if let Some(ctx) = p.get("context").filter(|v| v.is_object()) {
+                rep.measured_turns += 1;
+                *rep.modes
+                    .entry(ctx["mode"].as_str().unwrap_or("unknown").to_owned())
+                    .or_default() += 1;
+                for key in [
+                    "systemChars",
+                    "promptChars",
+                    "historyChars",
+                    "toolCount",
+                    "toolChars",
+                    "inputTokens",
+                    "cachedTokens",
+                    "outputTokens",
+                ] {
+                    *rep.context_totals.entry(key.to_owned()).or_default() +=
+                        ctx[key].as_i64().unwrap_or_default();
+                }
+                if ctx["expanded"] == true {
+                    *rep.context_totals.entry("expanded".into()).or_default() += 1;
+                }
+            }
             for (k, v) in p {
                 if v.as_bool() == Some(true) {
                     *rep.patches.entry(k).or_default() += 1;
@@ -821,6 +847,24 @@ impl ChatTraceReport {
             self.avg_ms,
             self.cost_cny
         );
+        if self.measured_turns > 0 {
+            let total = |key: &str| self.context_totals.get(key).copied().unwrap_or_default();
+            let avg = |key: &str| total(key) / self.measured_turns;
+            s += &format!(
+                "上下文采样 {} 轮 {:?}，补载 {} 轮。首请求平均字符：系统 {}，本轮 {}，历史 {}，工具 {}（平均 {} 个）。累计输入 {} token，其中缓存 {}，输出 {}。\n",
+                self.measured_turns,
+                self.modes,
+                total("expanded"),
+                avg("systemChars"),
+                avg("promptChars"),
+                avg("historyChars"),
+                avg("toolChars"),
+                avg("toolCount"),
+                total("inputTokens"),
+                total("cachedTokens"),
+                total("outputTokens")
+            );
+        }
         if self.patches.is_empty() {
             s += "后处理修补：没有触发\n";
         } else {
@@ -1035,7 +1079,7 @@ mod chat_trace_tests {
         let s = Store::memory().unwrap();
         let t = crate::chat::new_thread(&s, "t", &[]).unwrap();
         let trace = |tools: serde_json::Value, patches: serde_json::Value| json!({ "harness": "pi", "ms": 1000, "turns": 2, "tools": tools, "patches": patches });
-        record_chat_trace(&s, &t, "m1", "m", 0.01, &trace(json!([{ "name": "get_phone", "ms": 5, "isError": false }, { "name": "run_skill", "ms": 9, "isError": true }]), json!({ "actionAdded": true, "promisesCut": false }))).unwrap();
+        record_chat_trace(&s, &t, "m1", "m", 0.01, &trace(json!([{ "name": "get_phone", "ms": 5, "isError": false }, { "name": "run_skill", "ms": 9, "isError": true }]), json!({ "actionAdded": true, "promisesCut": false,"context":{"mode":"account","inputTokens":800,"cachedTokens":250,"toolCount":7,"expanded":true} }))).unwrap();
         record_chat_trace(
             &s,
             &t,
@@ -1055,6 +1099,10 @@ mod chat_trace_tests {
             (r.turns, r.with_tools, r.tool_calls, r.tool_errors),
             (3, 2, 3, 1)
         );
+        assert_eq!(r.measured_turns, 1);
+        assert_eq!(r.context_totals["inputTokens"], 800);
+        assert_eq!(r.context_totals["expanded"], 1);
+        assert!(r.to_text().contains("缓存 250"));
         assert_eq!(r.patches.get("actionAdded"), Some(&1));
         assert!(
             !r.patches.contains_key("promisesCut"),

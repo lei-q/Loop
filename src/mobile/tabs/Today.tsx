@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState, useRef } from "react";
+import { useEditBuffer, clearMissingEdits } from "../../loop/useEditBuffer";
+import type { DraftView, PhoneView, TakeoverHolder } from "../../loop/api";
 import { participation, workStatus } from "../../loop/operations";
 import { CycleCard, Follow, type Actions } from "../../loop/ui/CycleCard";
 import { discussion } from "../../loop/cycle";
@@ -12,20 +14,39 @@ import { words } from "../Toast";
 export function Today({ ctx }: { ctx: MCtx }) {
   const [d, setD] = useState<TodayView | null>(null);
   const [watch, setWatch] = useState<string>();
-  const [edits, setEdits] = useState<Record<string,string>>({});
+  const [phones,setPhones]=useState<PhoneView[]>([]);
+  const [holders,setHolders]=useState<TakeoverHolder[]>([]);
+  const [synced,sync]=useState(false);
+  const prefix="reply."+ctx.selfId+".";
   const [busy, setBusy] = useState<string | null>(null);
   const version=useRef(0);
   const load = useCallback(() => {
     const request=++version.current;
-    loop.today().then(data=>{if(request===version.current)setD(data)}).catch((e)=>{if(request===version.current)ctx.toast(words(e),true)});
+    Promise.all([loop.phones(),loop.takeoverHolders()]).then(([p,h])=>{
+      if(request===version.current){setPhones(p);setHolders(h);sync(true)}
+    }).catch(()=>{if(request===version.current)sync(false)});
+    loop.today().then(data=>{
+      if(request!==version.current)return;
+      setD(data);
+      if(clearMissingEdits(prefix,data.drafts.map(x=>x.id)))ctx.toast("原回复已处理或移除，未发送旧稿");
+    }).catch((e)=>{if(request===version.current)ctx.toast(words(e),true)});
   }, [ctx]);
-  useEffect(() => { load(); }, [ctx.tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [ctx.tick,ctx.offline]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!d) return <div className="m-center dim">…</div>;
 
   const act = async (key: string, fn: () => Promise<unknown>, done?: string) => {
     setBusy(key);
-    try { await fn(); if (done) ctx.toast(done); load(); } catch (e) { ctx.toast(words(e), true); } finally { setBusy(null); }
+    try { await fn(); if (done) ctx.toast(done); load(); } catch (e) { ctx.toast(words(e), true); load(); } finally { setBusy(null); }
   };
+  const mine=(id:string)=>holders.some(h=>h.phoneId===id&&h.client.id===ctx.selfId);
+  const name=(id:string)=>phones.find(p=>p.id===id)?.name??id;
+  const waiting=ctx.offline||!synced;
+  const release=(id:string)=>mine(id)&&<button className="m-btn" disabled={waiting||!!busy} onClick={()=>act(id,async()=>{
+    const current=await loop.takeoverHolders();
+    if(!current.some(h=>h.phoneId===id&&h.client.id===ctx.selfId))throw Error("接管者已变化，请核对");
+    await loop.takeover(id,false);
+    if(watch===id)setWatch(undefined);
+  },"已交还 "+name(id))}>{waiting?"等待同步":"交还这部手机"}</button>;
   const count = participation(d).total;
   const actions:Actions={publishZone:w=>d.accounts.find(a=>a.id===w.accountId)?.publishZone,devices:Object.fromEntries((d.cycle?.devices||[]).map(p=>[p.id,p.name])),ops:d.cycle?.monitor,disabled:ctx.offline,toast:ctx.toast,refresh:load,phone:w=>setWatch(w.phoneId),talk:w=>{discuss(discussion(w));ctx.pick("chats")}};
   const card=(id:string)=>{
@@ -34,7 +55,10 @@ export function Today({ ctx }: { ctx: MCtx }) {
   };
   return (
     <div className="m-page">
-      {watch && <Live phoneId={watch} name="人工操作手机" control onClose={() => {setWatch(undefined); ctx.toast("已关闭画面，完成后请在手机页交还 Loop");}}/>}
+      {watch && <Live phoneId={watch} name={name(watch)} control={!waiting&&mine(watch)} release={release(watch)} onClose={() => {setWatch(undefined);if(mine(watch))ctx.toast("画面已关闭，你仍在接管 "+name(watch));}}/>}
+      {holders.filter(h=>mine(h.phoneId)).map(h=><div className="m-card" key={h.phoneId}>
+        {name(h.phoneId)} · {waiting?"接管状态等待同步":"你在接管"} <button className="m-btn" onClick={()=>setWatch(h.phoneId)}>查看画面</button>{release(h.phoneId)}
+      </div>)}
       <p className="m-lead">{d.sentence}</p>
       <h3 className="m-h">需要你参与 · {count}</h3>
       {!count && <div className="m-card dim">都处理好了</div>}
@@ -44,27 +68,15 @@ export function Today({ ctx }: { ctx: MCtx }) {
           <div className="m-title">{a.title}</div>
           {a.body && <div className="m-body">{a.body}</div>}
           {a.phoneId && ["verify","login","face","pay"].includes(a.kind) ?
-            <button className="m-btn pri" disabled={ctx.offline || !!busy} onClick={() => act(a.id, async () => {
+            mine(a.phoneId)?release(a.phoneId):<button className="m-btn pri" disabled={waiting || !!busy || holders.some(h=>h.phoneId===a.phoneId)} onClick={() => act(a.id, async () => {
               await loop.takeover(a.phoneId!, true); setWatch(a.phoneId!);
             })}>人工操作手机</button>
             : <div className="m-note dim">请在电脑「今天」处理此项</div>}
         </div>
       ))}
-      {d.drafts.map((x) => card(x.id)??(
-        <div key={x.id} className="m-card">
-          <div className="m-from">{x.handle} · {x.kind === "caption" ? "待发布" : "回复草稿"}</div>
-          {x.kind === "reply" ? <>
-            <div className="m-body">{x.context?.comment?.user} · {x.context?.comment?.text || "暂无原评论"}</div>
-            <textarea aria-label="修改回复" style={{width:"100%",font:"inherit"}} value={edits[x.id] ?? x.text} onChange={e=>setEdits({...edits,[x.id]:e.target.value})}/>
-          </> : <div className="m-body strong">{x.text}</div>}
-          <div className="m-acts">
-            {x.kind === "reply"
-              ? <button className="m-btn pri" disabled={ctx.offline || !!busy || !(edits[x.id] ?? x.text).trim()} onClick={() => act(x.id, () => loop.sendDraft(x.id, edits[x.id]), "已排队，等待发送")}>发送</button>
-              : <span className="dim m-note">发布要在电脑上确认素材和时间</span>}
-            {x.kind === "reply" && <button className="m-btn" disabled={ctx.offline || !!busy} onClick={() => { if (confirm("确定不回复这条评论？")) void act(x.id, () => loop.dropDraft(x.id), "已丢弃"); }}>不回复</button>}
-          </div>
-        </div>
-      ))}
+      {d.drafts.map(x=>card(x.id)??(x.kind==="reply"
+        ? <Reply key={x.id} ctx={ctx} x={x} prefix={prefix} load={load}/>
+        : <div key={x.id} className="m-card"><div className="m-from">{x.handle} · 待发布</div><div className="m-body strong">{x.text}</div><span className="dim m-note">发布要在电脑上确认素材和时间</span></div>))}
       <Follow data={d} actions={actions}/>
       <h3 className="m-h">账号</h3>
       {d.accounts.map((a) => (
@@ -79,4 +91,32 @@ export function Today({ ctx }: { ctx: MCtx }) {
       </>}
     </div>
   );
+}
+
+const revision=(x:DraftView)=>JSON.stringify([x.accountId,x.kind,x.createdAt,x.text,x.context]);
+function Reply({ctx,x,prefix,load}:{ctx:MCtx;x:DraftView;prefix:string;load:()=>void}){
+  const edit=useEditBuffer(prefix+x.id,x.text,revision(x));
+  const [busy,setBusy]=useState(false);
+  const restored=useRef(edit.changed);
+  const disabled=ctx.offline||busy||edit.conflict;
+  const submit=async(send:boolean)=>{
+    if(disabled||(!send&&!confirm("确定不回复这条评论？")))return;
+    setBusy(true);
+    try{
+      const latest=(await loop.today()).drafts.find(d=>d.id===x.id);
+      if(!latest||revision(latest)!==revision(x))throw Error("原回复已处理或变更，请核对最新状态");
+      if(send)await loop.sendDraft(x.id,edit.value);
+      else await loop.dropDraft(x.id);
+      edit.discard();ctx.toast(send?"已排队，等待发送":"已丢弃");
+    }catch(e){ctx.toast(words(e),true);setBusy(false)}
+    finally{load()}
+  };
+  return <div className="m-card">
+    <div className="m-from">{x.handle} · 回复草稿</div>
+    <div className="m-body">{x.context?.comment?.user} · {x.context?.comment?.text || "暂无原评论"}</div>
+    {edit.changed && <div className="m-note">{edit.conflict?"原稿已变化，请核对最新回复 · "+x.text:restored.current?"已恢复未发送修改":"未发送的修改会保留在本窗口"} <button className="m-btn" disabled={busy} onClick={edit.discard}>使用最新原稿</button></div>}
+    <textarea aria-label="修改回复" style={{width:"100%",font:"inherit"}} disabled={busy} readOnly={edit.conflict} value={edit.value} onChange={e=>edit.change(e.target.value)}/>
+    <div className="m-acts"><button className="m-btn pri" disabled={disabled||!edit.value.trim()} onClick={()=>submit(true)}>发送</button>
+      <button className="m-btn" disabled={disabled} onClick={()=>submit(false)}>不回复</button></div>
+  </div>;
 }

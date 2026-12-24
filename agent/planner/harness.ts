@@ -106,7 +106,8 @@ function toAgentTool(t: HarnessTool, answered: () => boolean): AgentTool<any> {
     name: t.name,
     label: t.name,
     description: t.description,
-    parameters: (t.jsonSchema ?? jsonSchema(t.schema)) as any,
+    // Reuse this per-turn schema for tracing and retries.
+    parameters: (t.jsonSchema ??= jsonSchema(t.schema)) as any,
     executionMode: "sequential",
     execute: async (_id, params, signal) => {
       if (t.raw) {

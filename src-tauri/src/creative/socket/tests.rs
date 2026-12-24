@@ -95,7 +95,16 @@ async fn creative_ws_pair_ingest_replay() {
     task.await.unwrap().unwrap();
     inbox.configure("disconnect", "", "", false).unwrap();
     assert!(!file.exists());
+    let store = Arc::downgrade(&inbox.store);
     drop(inbox);
+    // Let the in-process gateway drain its closed channel and release SQLite on Windows.
+    timeout(Duration::from_secs(3), async {
+        while store.strong_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(Store::open(&path).unwrap().ideas().unwrap().len(), 2);
     std::fs::remove_file(path).unwrap();
 }

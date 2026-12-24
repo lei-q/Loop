@@ -137,6 +137,19 @@ impl Script {
     pub fn id(self) -> &'static str {
         self.0
     }
+    /// Only reviewed account metrics, never searches, exports or interactions.
+    pub fn is_metrics(self) -> bool {
+        self.spec().kind == "collect"
+            && self.spec().gates.is_empty()
+            && matches!(
+                self.id(),
+                "xhs/collect/xhs_metrics_tsdb_scraper"
+                    | "weibo/collect/weibo_metrics_tsdb_scraper"
+                    | "ins/collect/ins_metrics_tsdb_scraper"
+                    | "tiktok/collect/tiktok_metrics_tsdb_scraper"
+                    | "coolapk/collect/coolapk_metrics_tsdb_scraper"
+            )
+    }
     pub fn is_browse(self) -> bool {
         self.spec().browse
     }

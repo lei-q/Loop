@@ -66,8 +66,6 @@
 .loop .msg .execution .dim { font-size:13px; }
 
 .topic-space .msg.a,.plan-review,.msg .execution { scroll-margin-block:16px; }
-.workspace-panel .workspace-tabs { padding-inline:4px; }
-.workspace-panel .workspace-tabs button { flex:1 0 auto; padding-inline:3px; }
 .ws-context-content .idr { margin-inline:0; padding-inline:0; }
 .ws-context-content { grid-template-columns:minmax(0,1fr); }
 .ws-context-content .sec > h5 { font-size:13px; color:var(--fg); font-weight:600; }

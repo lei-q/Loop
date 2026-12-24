@@ -300,6 +300,12 @@ pub enum Login {
     Window,
 }
 
+/// The verification code has been consumed in both cases.
+pub(crate) enum Registered {
+    Login(Login),
+    LoginFailed(String),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Registration {
@@ -444,7 +450,7 @@ impl Account {
     }
 
     /// 注册第二步: code + password → the account; then log in with it.
-    pub async fn register_complete(&self, form: &Registration) -> Result<Login> {
+    pub async fn register_complete(&self, form: &Registration) -> Result<Registered> {
         anyhow::ensure!(form.accepted, "先勾选《用户协议》和《隐私政策》");
         let display_name = form.display_name.as_deref().unwrap_or_default().trim();
         let docs = self.documents().await?;
@@ -462,7 +468,11 @@ impl Account {
             )
             .await?;
         let username = r["username"].as_str().unwrap_or(&form.identifier);
-        self.login(username, &form.password, true, false).await
+        let login = self.login(username, &form.password, true, false).await;
+        Ok(match login {
+            Ok(login) => Registered::Login(login),
+            Err(err) => Registered::LoginFailed(err.to_string()),
+        })
     }
 
     pub async fn forgot_start(&self, identifier: &str) -> Result<Value> {

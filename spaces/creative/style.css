@@ -101,7 +101,7 @@
   padding: 14px 15px;
 }
 .idea-copy strong {
-  font-weight: 550;
+  font-weight: 600;
   line-height: 1.55;
   font-size: 14px;
   overflow-wrap: anywhere;
@@ -119,6 +119,13 @@
   color: var(--fg3);
   font-size: 12px;
   white-space: nowrap;
+}
+.idea-meta img {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 4px;
+  margin-right: 2px;
 }
 .idea-meta b {
   text-overflow: ellipsis;
@@ -247,16 +254,7 @@
 }
 
 .idea-card.text-only .idea-copy {
-  padding: 51px 20px 18px;
-}
-.idea-card.text-only strong {
-  font-size: 17px;
-  font-weight: 500;
-  line-height: 1.7;
-  -webkit-line-clamp: 8;
-}
-.idea-card.text-only .idea-meta {
-  margin-top: 21px;
+  padding-top: 51px;
 }
 .idea-copy small {
   display: block;

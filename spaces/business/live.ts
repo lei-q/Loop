@@ -5,23 +5,16 @@ export const conversationId = (s: ConversationScreen) => JSON.stringify([s.phone
 export const payment = /转账|付款|尾款|打款|汇款|打给|结款|收款|汇给|定金|订金|还款|退款|支付|payment|transfer|refund/i;
 export const commitment = /保证|承诺|一定|我会|今天|明天|周[一二三四五六日]|[¥￥$]|\d+\s*(元|万|折|%|块|天)|报价/;
 
-const topics:[string,RegExp,string][]=[
- ["交期",/交期|时间|送到|到货|发货|几号|什么时候/,"您希望最晚哪天收到？我核实一下排期。"],
- ["价格",/贵|价格|预算|报价|便宜|多少钱/,"方便说下您的预算范围和具体需求吗？我帮您对一下。"],
- ["数量",/数量|多少份|\d+\s*(份|件|箱|个)/,"方便确认一下最终数量和规格吗？"],
- ["方案",/方案|样品|设计|定制/,"您最看重哪几个细节？我按您的要求整理方案。"],
- ["售后",/损坏|压坏|不满|投诉|售后|退货|生气|发错/,"抱歉给您添麻烦了，方便发一下具体情况吗？我来跟进。"]
+const topics:[string,RegExp][]=[
+ ["交期",/交期|时间|送到|到货|发货|几号|什么时候/],
+ ["价格",/贵|价格|预算|报价|便宜|多少钱/],
+ ["数量",/数量|多少份|\d+\s*(份|件|箱|个)/],
+ ["方案",/方案|样品|设计|定制/],
+ ["售后",/损坏|压坏|不满|投诉|售后|退货|生气|发错/]
 ];
 const stages = [/复购|再订|老样子/,/交付|发货|到货|售后|压坏/,/成交|已下单|已签约/,/折扣|便宜|让价|太贵/,/报价|多少钱|价格/,/样品|方案/,/需要|想做|定制|预算/];
-const shortReplies:Record<string,string>={
-  交期:"收到，我先核实排期，您最晚哪天需要？",
-  价格:"收到，我先对一下预算和需求，再给您明确报价。",
-  数量:"收到，我先确认最终数量和规格。",
-  方案:"收到，我先按您的要求整理方案和样品。",
-  售后:"抱歉给您添麻烦了，我先确认具体情况并马上跟进。",
-};
 type Lines=ConversationScreen["lines"];
-export type Capture = {screen:ConversationScreen; at:number; context?:Lines};
+export type Capture = {sessionId?:string;screen:ConversationScreen; at:number; context?:Lines};
 // A keyboard or a new bubble can crop the top of the phone. Only join
 // snapshots across an exact overlap, including the sender of each line.
 export function overlap(a:Lines,b:Lines){
@@ -34,6 +27,7 @@ export function overlap(a:Lines,b:Lines){
 }
 export function contextFor(capture:Capture|undefined,screen:ConversationScreen){
  const previous=capture?.context??capture?.screen.lines??[];
+ if(!screen.lines.length)return previous;
  const n=overlap(previous,screen.lines);
  return (n?[...previous,...screen.lines.slice(n)]:screen.lines).slice(-32);
 }
@@ -50,8 +44,10 @@ export function record(history:History,screen:ConversationScreen,at=Date.now()):
  const key=conversationId(screen);
  const old=history[key]??[];
  const rows=old.filter(row=>new Date(row.at).toDateString()!==new Date(at).toDateString());
- const context=contextFor(old[old.length-1],screen);
- return {...history,[key]:[...rows.slice(-8),{screen,at,context}]};
+ const latest=old[old.length-1];
+ const sessionId=latest?.sessionId??crypto.randomUUID();
+ const context=contextFor(latest,screen);
+ return {...history,[key]:[...rows.slice(-8),{sessionId,screen,at,context}]};
 }
 function estimate(screen:ConversationScreen){
  const all=screen.lines.map(l=>l.text).join(" ");
@@ -73,9 +69,7 @@ export function liveContact(rows:Capture[],app:string,phone:string,now=Date.now(
  const focus=topics.find(([,pattern])=>pattern.test(incomingText))??hits[0];
  const complaint=topics[4][1].test(incomingText);
  const financial=payment.test(incomingText);
- const fallback=/[?？]/.test(incomingText)?"收到，我先回答您提到的重点，再把需要确认的细节列清楚。":"收到，我先结合这段会话整理一下，再给您明确答复。";
- const base:Draft={k:"先确认",lv:financial?3:2,x:financial?"收到，我先核实一下具体情况再回复您。":focus?.[2]??fallback,why:"根据最近一条对方消息和当前会话关键词即时整理，发送前请核实未确认事实。",cf:"请核对当前应用、收件人和正文，再确认发送。",lk:"涉及款项，请亲自在手机上确认并发送。"};
- const alternative=financial?"这笔款项方便提供一下对应的单号吗？":focus?shortReplies[focus[0]]:"这件事您最希望先解决哪一点？";
+ const base:Draft={k:"起草",lv:financial?3:2,x:"",why:"结合双方最近的对话起草，发送前请核对内容。",cf:"请核对当前应用、收件人和正文，再确认发送。",lk:"涉及款项，请亲自在手机上确认并发送。"};
  const {stage,temp}=estimate(screen);
  const series:(number|null)[]=Array(9).fill(null);
  const events:Contact["events"]=[];
@@ -98,7 +92,7 @@ export function liveContact(rows:Capture[],app:string,phone:string,now=Date.now(
    care,mines:financial?[["涉及款项","核实后亲自发送",[msgs[msgs.length-1].id]]]:[],
     play:base.why,gaps:[],facts:care.map(([label,,ids])=>[label,"已从当前会话识别",ids]),
    summary:phone+" · "+STAGES[stage]+"（按可见文字估计）",reminder:["核对投屏中的联系人与登录身份",[]],
-   drafts:!lines.length?[{...base,x:"",why:"当前没有可读消息，可以直接输入第一条消息。"}]:[base,{...base,k:"换个角度",x:alternative}],
+   drafts:[base],
    noDraft:complaint?{why:"先处理问题",pts:["先回应对方的感受","确认需要解决的问题","核实处理时间后再承诺"],gen:base}:undefined};
  return [c,{id:conversationId(screen),name,org:app,stage,temp,tw:series[1],val:0,ws:events.some(([i])=>i===1)?STAGES.indexOf(events.find(([i])=>i===1)![1]):null,note:last,col}];
 }

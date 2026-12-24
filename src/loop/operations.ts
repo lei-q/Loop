@@ -1,10 +1,10 @@
 import { dateTimeLabel, type AccountDetail, type AccountView, type PhoneView, type TodayView, type RunView, type RunTask } from "./api";
 import platforms from "./platforms.json";
 
-export const views = { acct: "账号", apps: "App", phones: "手机" } as const;
+export const views = { acct: "账号", phones: "手机", browser: "浏览器", apps: "App" } as const;
 export type View = keyof typeof views;
 export type Selection = { account?: string; phone?: string; app?: string };
-export type Discussion = { threadId?:string; key: string; title: string; evidence: string; accountId?: string; prompt?: string };
+export type Discussion = { routineAccounts?:string[]; threadId?:string; key: string; title: string; evidence: string; accountId?: string; prompt?: string };
 
 export function packageOf(id: string) {
   return platforms.find(p => p.id === id)?.package ?? id.replace(/^app:/, "");
@@ -15,7 +15,9 @@ export function packageOf(id: string) {
 export function related(view: View, id: string | undefined, prev: Selection, accounts: AccountView[], phones: PhoneView[]): Selection {
   const byId = (key?: string) => accounts.find(a => a.id === key);
   const from = (a: AccountView) => ({ account: a.id, app: a.platform, phone: a.phoneId });
+  if (view === "browser") return prev;
   if (view === "acct") {
+    if (id && !byId(id)) return {account:id};
     const a = byId(id ?? prev.account) ?? accounts.find(x => x.platform === prev.app && x.phoneId === prev.phone)
       ?? accounts.find(x => x.platform === prev.app) ?? accounts.find(x => x.phoneId === prev.phone) ?? accounts[0];
     return a ? from(a) : prev;

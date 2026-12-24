@@ -1,0 +1,330 @@
+.loop .rt {
+  display: grid;
+  gap: 12px;
+  color: var(--fg);
+  min-width: 0;
+  font-size: 13px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.loop .rt-editor {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.loop .rt small,
+.loop .rt-muted {
+  font-size: 12px;
+  color: var(--fg3);
+  line-height: 1.5;
+}
+.loop .rt-line,
+.loop .rt-fields,
+.loop .rt label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+.loop .rt .sp {
+  flex: 1;
+}
+.loop .rt :is(input:not([type="checkbox"]), select) {
+  background: var(--panel2);
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+  width: auto;
+  height: 33px;
+  color: var(--fg);
+  margin: 0;
+}
+.loop .rt input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--orange);
+  margin: 0;
+}
+.loop .rt input[type="number"] {
+  width: 78px;
+}
+.loop .rt .rt-times {
+  width: 168px;
+}
+.loop .rt input[type="search"] {
+  width: 150px;
+}
+.loop .rt-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+.loop .rt-options button {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 12px;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.loop .rt-options button[aria-pressed="true"],
+.loop .rt-options button:hover {
+  border-color: var(--orange);
+  background: color-mix(in srgb, var(--orange) 6%, var(--panel));
+}
+.loop .rt-rule {
+  display: grid;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.loop .rt-rule b {
+  min-width: 68px;
+}
+.loop .rt .plain {
+  color: var(--fg2);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.loop .rt .plain:hover {
+  color: var(--orange);
+}
+.loop .rt summary {
+  cursor: pointer;
+  font-weight: 550;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.loop .rt-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  max-height: 175px;
+  overflow: auto;
+  padding: 10px 0;
+}
+.loop .rt .rt-alert,
+.loop .rt-alert {
+  color: var(--red);
+}
+.loop .rt-diff,
+.loop .rt-quote {
+  background: var(--panel2);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.loop .rt-diff > div {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  color: var(--fg2);
+}
+.loop .rt-diff s {
+  color: var(--fg3);
+  margin-right: 6px;
+}
+.loop .rt-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--fg3);
+  white-space: nowrap;
+}
+.loop .rt-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.loop .rt-state.ok {
+  color: var(--mint);
+}
+.loop .rt-state.warn {
+  color: var(--amber);
+}
+.loop .rt-card {
+  gap: 8px;
+}
+.loop .rt-task {
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.loop .rt-task[open] {
+  padding-bottom: 10px;
+}
+.loop .rt-task > .cycle.cy-plan {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.loop .rt-task > .jb {
+  padding: 0 0 4px;
+}
+.loop .rt-task > .jb + .jb {
+  padding-top: 8px;
+}
+.loop .rt-task[open] > summary svg {
+  transform: rotate(180deg);
+}
+.loop .rt-card .rt-item {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
+  background: none;
+  align-items: center;
+  text-align: left;
+  color: var(--fg2);
+  padding: 8px 0;
+  gap: 8px;
+  font: inherit;
+  border: none;
+  cursor: pointer;
+}
+.loop .rt-card .rt-item:hover {
+  color: var(--orange);
+}
+.loop .rt-item small {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.loop .rt-card .jb-h {
+  flex-wrap: wrap;
+}
+.loop .rt-card .jb-h > .dim {
+  white-space: normal;
+  flex-shrink: 1;
+}
+.loop .rt-independent {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.loop .rt-table {
+  padding: 18px 0;
+}
+.loop .rt-table h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.loop .rt-scroll {
+  overflow: auto;
+  border-radius: 14px;
+  border: 1px solid var(--line2);
+  background: var(--panel);
+}
+.loop .rt table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.loop .rt :is(td, th) {
+  padding: 12px 9px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.loop .rt th {
+  color: var(--fg3);
+  font-size: 12px;
+  background: var(--panel2);
+  font-weight: 500;
+}
+.loop .rt td small {
+  display: block;
+  max-width: 160px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.loop .rt td .plain {
+  max-width: 156px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.loop .rt tr:hover {
+  background: var(--panel2);
+}
+.loop .rt-onboard {
+  margin-top: 14px;
+  gap: 8px;
+}
+.loop .rt-onboard .rt-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.loop .rt-onboard .rt-options button {
+  padding: 8px 10px;
+}
+.loop .rt-tip {
+  margin: 10px 0;
+  gap: 8px;
+}
+
+.loop .rt-preview {
+  display: grid;
+  gap: 8px;
+}
+.loop .rt-table .rt-scroll td button.plain {
+  display: block;
+  min-width: 0;
+  padding: 5px;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.loop .rt-table .rt-scroll td button.plain:hover {
+  border-color: var(--line2);
+  background: var(--panel);
+}
+.loop .rt-table .rt-scroll td:nth-child(2) .plain {
+  min-width: 110px;
+}
+.loop .rt-table .rt-scroll td .rt-muted {
+  color: var(--fg3);
+}
+.loop .rt-table .rt-scroll td small {
+  white-space: nowrap;
+}
+.loop .rt .rt-settings {
+  padding: 8px 0;
+  border-block: 1px solid var(--line);
+}
+.loop .rt-settings .rt-rule {
+  padding: 7px 0;
+}
+.loop .rt-editor .rt-settings summary {
+  margin: 4px 0;
+}
+.loop .rt-table .rt-scroll table tr:last-child td {
+  border-bottom: 0;
+}
+.loop .rt-onboard label input[type="checkbox"] {
+  padding: 0;
+}
+
+.loop .rt-receipt {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--panel2);
+  border-radius: 10px;
+}
+.loop .rt-receipt span {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 12px;
+}

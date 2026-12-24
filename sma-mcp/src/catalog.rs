@@ -204,6 +204,19 @@ impl Request {
         Ok(())
     }
     pub fn details(&self) -> String {
+        if self.script.is_metrics()
+            && self.params.business.len() == 1
+            && let Some(n) = self
+                .params
+                .business
+                .get("analyze_n_posts")
+                .and_then(Value::as_u64)
+        {
+            return format!(
+                "{}，最多读取最近 {n} 条作品的指标。不会发布、评论或点赞。",
+                self.script.title()
+            );
+        }
         if !self.script.is_browse() && self.script != Script::Comment {
             let params = serde_json::to_value(&self.params).unwrap_or_default();
             return format!(

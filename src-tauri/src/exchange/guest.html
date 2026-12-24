@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Loop 文件</title
+  ><style>
+    body {
+      max-width: 460px;
+      margin: 10vh auto;
+      padding: 24px;
+      background: #f5f3ee;
+      color: #17160f;
+      font: 16px system-ui;
+    }
+    h1 {
+      font-size: 26px;
+    }
+    a,
+    label,
+    button {
+      display: block;
+      text-align: center;
+      padding: 16px;
+      margin: 12px 0;
+      background: #191915;
+      color: white;
+      border-radius: 14px;
+      overflow-wrap: anywhere;
+      text-decoration: none;
+      border: none;
+      font: inherit;
+      cursor: pointer;
+    }
+    p,
+    small {
+      color: #66635f;
+      overflow-wrap: anywhere;
+    }
+    progress {
+      width: 100%;
+      accent-color: #39775e;
+    }
+    input {
+      display: none;
+    }
+  </style>
+  <h1>Loop 文件</h1>
+  <p id="dest">正在连接…</p>
+  <section hidden>
+    <label>选择照片或视频<input type="file" multiple accept="image/*,video/*" /></label>
+    <label>拍照<input type="file" accept="image/*" capture="environment" /></label>
+    <label>选择文件<input type="file" multiple /></label>
+    <small>仅发送所选文件，最多 30 个、共 8 GB。传输时请保持页面打开。</small>
+  </section>
+  <main></main>
+  <script>
+    const secret = location.hash.slice(1),
+      dest = document.querySelector("#dest"),
+      area = document.querySelector("main");
+    async function call(path, body = "", headers = {}) {
+      const res = await fetch("/" + path, { method: "POST", body, headers: { "X-Loop": secret, ...headers } });
+      if (!res.ok) throw Error("请求失败");
+      return res.json();
+    }
+    let chain = Promise.resolve();
+    function queue(file) {
+      const token = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+      const name = document.createElement("p"),
+        progress = document.createElement("progress"),
+        retry = document.createElement("button");
+      retry.textContent = "重试";
+      retry.hidden = true;
+      retry.style.display = "none";
+      progress.max = file.size || 1;
+      name.textContent = file.name + " · 排队中";
+      area.append(name, progress, retry);
+      const send = async () => {
+        retry.style.display = "none";
+        try {
+          let row = await call("begin", JSON.stringify({ token, name: file.name, size: file.size }));
+          if (row.status === "cancelled") throw Error();
+          while (row.done < file.size) {
+            name.textContent = file.name + " · " + Math.floor((row.done * 100) / file.size) + "%";
+            row = await call("append", file.slice(row.done, row.done + 262144), { "X-Id": row.id, "X-Offset": row.done });
+            progress.value = row.done;
+          }
+          progress.value = progress.max;
+          name.textContent = file.name + " · Loop 已收到";
+        } catch {
+          name.textContent = file.name + " · 未传完，请检查连接、文件名、额度或重新扫码";
+          retry.hidden = false;
+          retry.style.display = "block";
+        }
+      };
+      retry.onclick = () => {
+        retry.style.display = "none";
+        chain = chain.then(send);
+      };
+      chain = chain.then(send);
+    }
+    call("meta")
+      .then((m) => {
+        if (m.files.length) {
+          dest.textContent = "点击下载到此设备";
+          for (const f of m.files) {
+            const a = document.createElement("a");
+            a.textContent = f.name;
+            a.href = "/download/" + f.id;
+            a.download = f.name;
+            area.append(a);
+          }
+        } else {
+          dest.textContent = m.phone ? "发送到 Loop 指定的设备" : m.draft ? "添加到 Loop 对话草稿" : "发送到 Loop 收件箱";
+          document.querySelector("section").hidden = false;
+          document.querySelectorAll("input").forEach(
+            (input) =>
+              (input.onchange = () => {
+                Array.from(input.files).forEach(queue);
+                input.value = "";
+              }),
+          );
+        }
+      })
+      .catch(() => (dest.textContent = "链接失效，请重新扫码"));
+  </script>
+</html>

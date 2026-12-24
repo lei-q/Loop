@@ -83,6 +83,37 @@ impl Inbox {
         let Some(chat) = m["chat_id"].as_str().filter(|c| !c.is_empty()) else {
             return Ok(());
         };
+        let kind = m["message_type"].as_str().unwrap_or_default();
+        if let Some(resource) = resource(kind, m["content"].as_str().unwrap_or_default(), m) {
+            let config = {
+                let s = self.lock();
+                if cancel.is_cancelled()
+                    || h["app_id"] != s.config.app
+                    || s.config.chat != chat
+                    || (!s.config.owner.is_empty()
+                        && e["sender"]["sender_id"]["open_id"] != s.config.owner)
+                    || timestamp(m).is_none_or(|at| at < s.config.since)
+                {
+                    return Ok(());
+                }
+                s.config.clone()
+            };
+            // Acknowledge the socket immediately, including for large videos.
+            let inbox = self.clone();
+            let stop = cancel.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _=stop.cancelled()=>{},
+                    result=download(&config,resource)=>{
+                        if result.is_err()&&!stop.is_cancelled(){
+                            inbox.lock().warning="飞书文件未收取，请检查 im:resource 权限和网络后重发".into();
+                            inbox.bus.emit("changed",());
+                        }
+                    }
+                }
+            });
+            return Ok(());
+        }
         let Some(text) = extract(
             m["message_type"].as_str().unwrap_or_default(),
             m["content"].as_str().unwrap_or_default(),
@@ -153,6 +184,13 @@ impl Inbox {
         let Some(at) = timestamp(m).filter(|at| *at >= c.since) else {
             return Ok(());
         };
+        if let Some(file) = resource(
+            m["msg_type"].as_str().unwrap_or_default(),
+            m["body"]["content"].as_str().unwrap_or_default(),
+            m,
+        ) {
+            return download(c, file).await;
+        }
         if let Some(text) = extract(
             m["msg_type"].as_str().unwrap_or_default(),
             m["body"]["content"].as_str().unwrap_or_default(),
@@ -187,4 +225,91 @@ fn creative_message() {
     let (links, note) = split(&text);
     assert_eq!(links, ["https://x.com/u/status/123"]);
     assert!(note.contains("构图") && note.contains("看首图"));
+}
+
+struct Resource {
+    message: String,
+    key: String,
+    name: String,
+    kind: &'static str,
+}
+fn resource(kind: &str, body: &str, m: &Value) -> Option<Resource> {
+    let obj: Value = serde_json::from_str(body).ok()?;
+    let (field, ext, ty) = match kind {
+        "image" => ("image_key", "jpg", "image"),
+        "media" => ("file_key", "mp4", "file"),
+        "file" => ("file_key", "bin", "file"),
+        "audio" => ("file_key", "opus", "file"),
+        _ => return None,
+    };
+    let message = m["message_id"].as_str()?;
+    let key = obj[field].as_str()?;
+    for value in [message, key] {
+        if value.is_empty()
+            || value.len() > 200
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+    }
+    let name = obj["file_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("飞书-{message}.{ext}"));
+    Some(Resource {
+        message: message.into(),
+        key: key.into(),
+        name,
+        kind: ty,
+    })
+}
+async fn download(c: &Config, r: Resource) -> Result<()> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = SLOTS.acquire().await?;
+    let owner = format!("feishu:{}/{}", c.app, c.chat);
+    if crate::exchange::received(&owner, &r.message)? {
+        return Ok(());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(300))
+        .build()?;
+    let auth: Value = client
+        .post("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal")
+        .json(&json!({"app_id":c.app,"app_secret":c.secret}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let token = auth["tenant_access_token"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("缺少令牌"))?;
+    let response = client
+        .get(format!(
+            "https://open.feishu.cn/open-apis/im/v1/messages/{}/resources/{}",
+            r.message, r.key
+        ))
+        .query(&[("type", r.kind)])
+        .bearer_auth(token)
+        .send()
+        .await?;
+    ensure!(response.status().is_success(), "下载失败");
+    crate::exchange::receive_resource(&owner, &r.message, &r.name, response).await
+}
+#[test]
+fn media_key_is_scoped_to_message() {
+    let msg = json!({"message_id":"om_demo"});
+    let f = resource(
+        "media",
+        r#"{"image_key":"poster","file_key":"movie"}"#,
+        &msg,
+    )
+    .unwrap();
+    assert_eq!(f.key, "movie");
+    assert!(resource("image", r#"{"image_key":"../foo"}"#, &msg).is_none());
+    assert!(resource("text", r#"{"file_key":"x"}"#, &msg).is_none());
 }

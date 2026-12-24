@@ -68,7 +68,7 @@ pub(crate) const SITES: &[Site] = &[
         false,
         "https://creator.xiaohongshu.com/",
         "https://creator.xiaohongshu.com/publish/publish",
-        "https://creator.xiaohongshu.com/statistics/data-analysis",
+        "https://creator.xiaohongshu.com/",
     ),
     site(
         "douyin",
@@ -295,6 +295,10 @@ pub enum Action {
         account: String,
         identity: String,
     },
+    Separate {
+        id: String,
+        handle: String,
+    },
     Unbind {
         id: String,
     },
@@ -326,6 +330,10 @@ const KEYS: &[&str] = &[
     "总粉丝",
     "粉丝",
     "新增粉丝",
+    "关注",
+    "获赞",
+    "获赞与收藏",
+    "微博数",
     "播放量",
     "观看量",
     "观看次数",
@@ -375,6 +383,18 @@ async fn instance<'a>(
     ensure!(owner(state) == user, "当前 LOOP 用户已变更");
     Ok(slot.as_mut().unwrap())
 }
+fn metrics_url(site: &Site, b: &db::Binding) -> String {
+    let uid = b.identity.trim_start_matches('@');
+    if site.id == "weibo"
+        && site.metrics == "https://weibo.com/"
+        && !uid.is_empty()
+        && uid.bytes().all(|v| v.is_ascii_digit())
+    {
+        return format!("{}u/{uid}", site.metrics);
+    }
+    site.metrics.to_owned()
+}
+
 fn script(site: &Site, url: &str, op: &str, expected: &str, extra: Value) -> Result<String> {
     let url = tauri::Url::parse(url)?;
     let mut args = json!({"op":op,"platform":site.id,"expected":expected,"origin":url.origin().ascii_serialization(),"keys":KEYS});
@@ -460,6 +480,24 @@ async fn test_proxy(b: &mut Browser) -> Result<Value> {
     )))
 }
 
+async fn inspect_login(browser: &mut Browser, site: &Site, expected: &str) -> Result<Value> {
+    if matches!(site.id, "weibo" | "xhs") {
+        let probe = script(site, site.home, "probe", expected, Value::Null)?;
+        return browser.probe_login(site.id, site.home, &probe).await;
+    }
+    inspect_tab(
+        browser,
+        site,
+        site.id,
+        site.home,
+        "probe",
+        expected,
+        Value::Null,
+        false,
+    )
+    .await
+}
+
 async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Value> {
     use Action::*;
     let user = owner(state);
@@ -517,6 +555,10 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 .await;
         }
 
+        Separate { id, handle } => {
+            db::separate(store, &user, id, handle)?;
+            return Ok(Value::Null);
+        }
         Unbind { id } => {
             db::unbind(store, &user, id)?;
             return Ok(Value::Null);
@@ -610,15 +652,10 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             return Ok(json!({"status":"closed"}));
         }
         let bound = bindings.iter().find(|x| x.platform == site.id);
-        let data = inspect_tab(
+        let data = inspect_login(
             browser,
             site,
-            site.id,
-            site.home,
-            "probe",
             bound.map(|x| x.identity.as_str()).unwrap_or(""),
-            Value::Null,
-            false,
         )
         .await
         .unwrap_or_else(|_| json!({"status":"closed"}));
@@ -635,17 +672,8 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         Open { .. } => b.login(site.id, site.home).await?,
         Probe { .. } => {
             let bound = bindings.iter().find(|x| x.platform == site.id);
-            let data = inspect_tab(
-                b,
-                site,
-                site.id,
-                site.home,
-                "probe",
-                bound.map(|x| x.identity.as_str()).unwrap_or(""),
-                Value::Null,
-                false,
-            )
-            .await?;
+            let data =
+                inspect_login(b, site, bound.map(|x| x.identity.as_str()).unwrap_or("")).await?;
             if let Some(x) = bound {
                 verify(state, &user, x, &data)?;
             } else {
@@ -667,17 +695,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 } => (platform, identity, None, handle),
                 _ => unreachable!(),
             };
-            let data = inspect_tab(
-                b,
-                site,
-                site.id,
-                site.home,
-                "probe",
-                identity.trim(),
-                Value::Null,
-                false,
-            )
-            .await?;
+            let data = inspect_login(b, site, identity.trim()).await?;
             require_online(&data)?;
             let detected = data["identity"]
                 .as_str()
@@ -696,7 +714,7 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 verify(state, &user, bound, &data)?;
             }
         }
-        Analytics { id } => b.open(&id, site.metrics).await?,
+        Analytics { id } => b.open(&id, &metrics_url(site, binding(&id)?)).await?,
         Read { id } => {
             let x = binding(&id)?;
             let v = inspect_tab(
@@ -810,6 +828,7 @@ pub async fn loop_browser(
             | Action::SetProxy { .. }
             | Action::Add { .. }
             | Action::Bind { .. }
+            | Action::Separate { .. }
             | Action::Unbind { .. }
             | Action::Save { .. }
             | Action::Fill { .. }

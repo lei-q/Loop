@@ -86,6 +86,23 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
         .as_str()
         .and_then(Script::find)
         .ok_or_else(|| anyhow::anyhow!("未登记的 SMA 脚本"))?;
+    if requested.is_metrics() {
+        let tid = args["_thread"].as_str().unwrap_or_default();
+        let input = loop_core::chat::recent_user_texts(&host.store, tid)?;
+        if let Some((script, scope)) = super::recovery::metrics_scope(
+            &host.store,
+            tid,
+            input.first().map_or("", String::as_str),
+        )? {
+            ensure!(
+                script == requested
+                    && args["params"] == json!({"analyze_n_posts":scope["count"]})
+                    && args["account"] == scope["account"]
+                    && args["phone"] == scope["phone"],
+                "请保留本次采集的账号、手机和作品数量"
+            );
+        }
+    }
     if matches!(
         requested.spec().kind.as_str(),
         "comment" | "reply" | "dm" | "live_comment" | "send"

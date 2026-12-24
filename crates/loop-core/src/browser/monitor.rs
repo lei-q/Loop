@@ -136,7 +136,7 @@ pub fn auto_sample(
     let note = if saved {
         "已采集"
     } else {
-        "未识别到明确的统计卡片，本次未保存"
+        "已核对账号，页面未显示可确认的指标，本次未保存"
     };
     ensure!(tx.execute("UPDATE browser_binding SET sample_note=?3,last_sample=CASE WHEN ?4 THEN ?5 ELSE last_sample END
  WHERE owner=?1 AND id=?2 AND health='online' AND interval_min>0",params![owner,b.id,note,saved,at])?==1,"采集已暂停");

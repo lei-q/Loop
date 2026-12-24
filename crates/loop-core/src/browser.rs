@@ -16,6 +16,28 @@ pub fn add_browser_account(s: &Store, owner: &str, platform: &str, identity: &st
     loop_assets::browser::add_browser_account(s, owner, platform, identity, handle)
 }
 
+/// Keep the browser identity, its samples and completed posts. Never move
+/// work that was approved for a phone account to a different target.
+pub fn separate(s: &Store, owner: &str, id: &str, handle: &str) -> Result<()> {
+    let handle = handle.trim();
+    ensure!(
+        !handle.is_empty() && handle.chars().count() <= 60 && !handle.chars().any(char::is_control),
+        "请核对浏览器账号名称"
+    );
+    let n = s.conn().execute(
+        "UPDATE browser_binding SET account_id=NULL,handle=?3,alert=NULL,health='unknown',detail='已独立，请核对网页登录身份',checked_at=0
+         WHERE owner=?1 AND id=?2 AND account_id IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM browser_post p JOIN errand e ON e.id=p.task WHERE p.binding=?2 AND e.status='need_you')
+           AND NOT EXISTS(SELECT 1 FROM broadcast_queue WHERE json_extract(post,'$.browserBinding')=?2 AND error IS NULL)",
+        params![owner,id,handle],
+    )?;
+    ensure!(
+        n == 1,
+        "关联已变化，或还有未核实的浏览器任务或排期，请先检查发布记录"
+    );
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct Job {
     pub task: String,

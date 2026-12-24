@@ -14,7 +14,20 @@
 }
 .first-workspace:has(.fr-guide) { align-self:center; max-height:100%; }
 .fr-header, .fr-grid { display: grid; min-width: 0; gap: var(--space-6); }
-.fr-header { grid-template-columns: 1fr auto 1fr; align-items: center; }
+.fr-header { grid-template-columns: 1fr auto 1fr auto; align-items: center; gap: var(--space-3); }
+.fr-identity { display:flex; gap: var(--space-3); align-items:center; flex-wrap:wrap; }
+.welcome-stage { display:grid; place-items:center; }
+.loop-welcome { width:min(440px, 100%); padding:30px 34px; box-shadow:0 18px 54px #0001; }
+.welcome-brand { display:flex; align-items:center; gap:8px; font-size:20px; font-weight:600; margin-bottom:22px; }
+.setup .loop-welcome h1 { font-size:23px; margin-bottom:10px; }
+.setup .loop-welcome > p, .loop-welcome .acct-p { font-size:13px; line-height:1.65; margin-bottom:20px; }
+.loop-welcome h1 + .form { margin-top:20px; }
+.loop-welcome .acct-p p { margin-top:10px; }
+.loop-welcome .form { gap:14px; }
+.loop-welcome .form input:not([type=checkbox]) { min-height:38px; font-size:14px; }
+.loop-welcome footer { display:flex; gap:10px; margin-top:20px; }
+.loop-welcome footer .pri { flex:1; min-height:40px; }
+.loop-welcome footer .sp { display:none; }
 .fr-header .btn { justify-self: end; }
 .setup h1, .setup h2, .setup h3, .setup p, .fr-header ol { margin: 0; }
 .setup h1, .fr-header ol, .fr-header li { display: flex; gap: var(--space-2); align-items: center; }

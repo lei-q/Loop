@@ -125,6 +125,12 @@ pub fn current() -> CodexState {
     let mut state = SETUP.state.lock().unwrap();
     if matches!(state.phase.as_str(), "ready" | "missing") {
         *state = state_for(&install_dir());
+    } else if state.phase == "error" && state.path.is_none() {
+        // A previous install may have been completed outside this process.
+        let found = state_for(&install_dir());
+        if found.path.is_some() {
+            *state = found;
+        }
     }
     state.clone()
 }
@@ -192,7 +198,12 @@ pub fn loop_codex_install(app: AppHandle, _state: State<'_, AppState>) -> R<()> 
 
 async fn install(dir: PathBuf) -> Result<(), String> {
     let home = dir.parent().ok_or("找不到 Codex 安装目录")?.to_path_buf();
-    std::fs::create_dir_all(&home).map_err(|e| format!("创建 Codex 目录失败：{e}"))?;
+    if executable(&dir).is_file() {
+        update(|s| *s = state_for(&dir));
+        return Ok(());
+    }
+    let codex_home = home.join("home");
+    std::fs::create_dir_all(&codex_home).map_err(|e| format!("创建 Codex 目录失败：{e}"))?;
     let part = home.join(format!("codex-{CODEX_VERSION}.tgz.part"));
     download(&package_url(), &part).await?;
     if SETUP.cancel.load(Ordering::SeqCst) {
@@ -201,8 +212,11 @@ async fn install(dir: PathBuf) -> Result<(), String> {
     }
     update(|s| s.phase = "extracting".into());
     let tmp = home.join(format!(".codex-{CODEX_VERSION}-new"));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)
+            .map_err(|e| format!("清理 Codex 临时目录失败（{}）：{e}", tmp.display()))?;
+    }
+    std::fs::create_dir(&tmp).map_err(|e| e.to_string())?;
     let result = extract_tgz(&part, &tmp);
     let _ = std::fs::remove_file(&part);
     result?;
@@ -212,17 +226,49 @@ async fn install(dir: PathBuf) -> Result<(), String> {
         return Err("Codex 包中没有当前平台的二进制".into());
     }
     update(|s| s.phase = "verifying".into());
+    #[cfg(unix)]
     prepare(&bin).await;
-    if !codex_version(&bin).await {
+    if !codex_version(&bin, &codex_home).await {
         return Err("Codex 已下载但无法运行".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&tmp, &dir).map_err(|e| format!("安装 Codex 失败：{e}"))?;
-    update(|s| {
-        *s = state_for(&dir);
-        s.phase = "ready".into();
-    });
+    if SETUP.cancel.load(Ordering::SeqCst) {
+        return Err("cancelled".into());
+    }
+    if dir.exists() && !executable(&dir).is_file() {
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| format!("清理未完成的 Codex 安装失败（{}）：{e}", dir.display()))?;
+    }
+    if !executable(&dir).is_file() {
+        publish(&tmp, &dir).await?;
+    }
+    update(|s| *s = state_for(&dir));
     Ok(())
+}
+
+// Windows can keep the just-verified executable open briefly after --version
+// exits. Retry the rename without redownloading or running the binary again.
+async fn publish(tmp: &Path, dir: &Path) -> R<()> {
+    let mut retries = 0;
+    loop {
+        match std::fs::rename(tmp, dir) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && retries < 10 =>
+            {
+                retries += 1;
+                tokio::time::sleep(Duration::from_millis(100 * retries)).await;
+            }
+            Err(e) => {
+                return Err(format!(
+                    "安装 Codex 失败：无法将 {} 移到 {}。请检查目录是否被占用或有写入权限。{e}",
+                    tmp.display(),
+                    dir.display()
+                ));
+            }
+        }
+    }
 }
 
 async fn download(url: &str, to: &Path) -> Result<(), String> {
@@ -262,11 +308,13 @@ async fn download(url: &str, to: &Path) -> Result<(), String> {
 }
 
 fn safe_path(path: &Path) -> Result<(), String> {
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    use std::path::Component;
+    if path.components().any(|c| {
+        matches!(
+            c,
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir
+        )
+    }) {
         return Err("Codex 压缩包包含非法路径".into());
     }
     Ok(())
@@ -291,12 +339,10 @@ fn extract_tgz(from: &Path, to: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(unix)]
 async fn prepare(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
-    }
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
     #[cfg(target_os = "macos")]
     {
         let _ = tokio::process::Command::new("/usr/bin/xattr")
@@ -306,20 +352,49 @@ async fn prepare(path: &Path) {
             .await;
     }
 }
-async fn codex_version(path: &Path) -> bool {
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        tokio::process::Command::new(path).arg("--version").output(),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .is_some_and(|o| o.status.success())
+async fn codex_version(path: &Path, home: &Path) -> bool {
+    let mut cmd = tokio::process::Command::new(path);
+    cmd.env("CODEX_HOME", home)
+        .arg("--version")
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|o| o.status.success())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn publish_waits_for_windows_to_release_directory() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("loop-publish-test-{}", std::process::id()));
+        let tmp = root.join("staging");
+        let dir = root.join("ready");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&tmp).unwrap();
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0x02000000) // FILE_FLAG_BACKUP_SEMANTICS
+            .share_mode(0)
+            .open(&tmp)
+            .unwrap();
+        assert!(std::fs::rename(&tmp, &dir).is_err());
+        let (result, ()) = tokio::join!(publish(&tmp, &dir), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(handle);
+        });
+        result.unwrap();
+        assert!(dir.is_dir());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "downloads the official platform package"]
     async fn fresh_codex_install() {
@@ -358,5 +433,7 @@ mod tests {
         assert!(safe_path(Path::new("package/bin/codex")).is_ok());
         assert!(safe_path(Path::new("../escape")).is_err());
         assert!(safe_path(Path::new("/escape")).is_err());
+        #[cfg(windows)]
+        assert!(safe_path(Path::new("C:escape")).is_err());
     }
 }

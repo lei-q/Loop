@@ -1,0 +1,36 @@
+.journey-frame{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.journey-frame>.main{flex:1}
+.return-line,.scope-note{display:flex;align-items:center;gap:10px;min-height:36px;padding:4px 20px;color:var(--fg2);border-bottom:1px solid var(--line);font-size:13px}
+.return-line button,.scope-note button{display:flex;align-items:center;gap:6px;color:var(--fg2)}
+.return-line button:hover,.scope-note button:hover{color:var(--orange)}
+.loop .management:has(>.scope-note){grid-template-rows:auto auto minmax(0,1fr)}
+.loop .manager-head{flex-wrap:wrap;row-gap:6px}
+.loop .manager-head input{flex:1;min-width:130px;max-width:300px}
+.loop .browser-account>.web-env{display:contents}
+.loop .journey-block{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--radius-control);overflow-wrap:anywhere}
+.loop .journey-block .op-actions{flex-wrap:wrap}
+.loop .journey-block textarea{width:100%;min-height:88px}
+.loop .journey-block :is(p,h3){margin:0}
+.loop .journey-block :focus-visible,.loop .journey-target{outline:2px solid var(--orange);outline-offset:2px}
+.loop .journey-warning{color:var(--orange);font-size:13px}
+.loop .chat-drawer .op-actions{flex-wrap:wrap}
+.loop .chat-drawer .guided{max-width:100%;min-width:0}
+.loop .chat-drawer .guided input{max-width:100%}
+.loop .return-line{flex:none}
+.loop .journey-block .btn{white-space:normal}
+@media (max-height:840px){.loop:not(.rail-compact) .rail{gap:3px}.loop:not(.rail-compact) .rail .it:not(.addsp){height:54px}}
+.loop #progress .op-heading,.loop #progress .seg{flex-wrap:wrap}
+.loop #progress .journey-block{margin:12px 0}
+.loop .journey-frame .main{min-height:0}
+.loop .scope-note{flex-wrap:wrap}
+.loop .account-review{margin:14px 0}
+.loop .account-review .op-actions{flex-wrap:wrap}
+.loop .account-review .work-head{display:flex;gap:12px;align-items:center}
+.loop .journey-block .op-line{flex-wrap:wrap}
+.loop .op-line[data-row]{scroll-margin:16px}
+.loop .journey-block button{max-width:100%}
+.loop .journey-block input{min-width:0}
+.loop .ops-compare-row:focus,.loop .account-review [data-row]:focus{outline:2px solid var(--orange);outline-offset:-2px}
+.loop .brief-sub>.plain:first-of-type{padding:4px 10px;border-left:1px solid var(--line2);color:var(--fg2)}
+.loop .brief-sub>.plain:first-of-type:hover{color:var(--orange)}
+.loop .journey-block small{color:var(--fg3)}

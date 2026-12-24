@@ -1,8 +1,5 @@
 .browser-account { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:10px 14px; margin:14px 0; border:1px solid var(--line); border-radius:10px; background:var(--panel2); font-size:13px }
 .browser-account span { flex:1 1 180px; overflow-wrap:anywhere; font-size:12px }
-.web-apps {display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
-.web-apps button {padding:10px 16px;color:inherit;overflow-wrap:anywhere}
-.web-apps strong {font-weight:550}
 .web-env { padding:18px var(--page-inline,26px) 30px; overflow:auto; font-size:13px; min-height:0; flex:1; container-type:inline-size }
 .web-toolbar,.web-actions,.web-region header { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
 .web-toolbar { margin-bottom:18px }

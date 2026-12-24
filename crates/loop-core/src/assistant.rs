@@ -888,7 +888,24 @@ pub fn tool(
         "account" => {
             let a = resolve_account(store, s(args, "account").unwrap_or(""))?;
             let phones = crate::view::phones(store)?;
+            if let Some(offset) = args.get("runsOffset") {
+                let offset = offset
+                    .as_i64()
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| anyhow!("运行记录起点无效"))?;
+                return crate::chat::account_runs(store, &a.id, offset, 12);
+            }
             let mut v = account_row(store, &a, &phones)?;
+            if args["view"] == "metrics" {
+                v["followersAt"] = json!(a.followers_at);
+                if let Some(snap) = crate::stats::latest(store, &a.id)? {
+                    v["statsAt"] = ago(Some(snap.at));
+                    let vs = crate::stats::vs_usual(&snap.posts);
+                    v["recentPosts"]=json!(snap.posts.iter().zip(vs.iter()).take(10).map(|(p,x)|
+                        json!({"title":p.title,"likes":p.likes,"saves":p.saves,"comments":p.comments,"views":p.views,"vsUsual":x.ratio})).collect::<Vec<_>>());
+                }
+                return Ok(v);
+            }
             v["goal"] = json!(goal_of(store, &a.id));
             // Bounded, account-specific evidence. Never include local paths or raw tool calls.
             {
@@ -926,6 +943,7 @@ pub fn tool(
                 .collect::<Vec<_>>());
             v["recentRuns"] = json!(crate::view::runs(store, None, Some(&a.id), now_ms() - 3 * 86_400_000)?
                 .into_iter()
+                .rev()
                 .take(12)
                 .map(|r| json!({ "skill": crate::view::skill_title(&r.skill_id), "status": r.status, "when": ago(r.ended_at.or(r.started_at)), "error": r.error }))
                 .collect::<Vec<_>>());

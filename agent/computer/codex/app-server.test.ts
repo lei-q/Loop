@@ -1,57 +1,56 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexAppServer, codexProviderConfig, probeCodex } from "./app-server";
 
-const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const cwd = process.cwd();
+let fixture: string | undefined;
+afterEach(async () => {
+  if (!fixture) return;
+  process.chdir(cwd);
+  // Windows can keep the child process's working directory locked briefly after kill().
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(fixture, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EBUSY" || attempt >= 10) throw error;
+      await Bun.sleep(30);
+    }
+  }
+  fixture = undefined;
+});
 
-function fakeServer(): string {
-  const dir = mkdtempSync(join(tmpdir(), "loop-codex-") );
-  dirs.push(dir);
-  const path = join(dir, "codex");
-  writeFileSync(path, `#!/bin/sh
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"test-server"}}}' ;;
-  esac
-done
-`);
-  chmodSync(path, 0o755);
-  return path;
-}
-
-function protocolServer(responses: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "loop-codex-protocol-"));
-  dirs.push(dir);
-  const path = join(dir, "codex");
-  writeFileSync(path, `#!/bin/sh
-while IFS= read -r line; do
-  case "$line" in
-    *'\"method\":\"initialize\"'*) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
-    *'\"method\":\"thread/start\"'*) echo '${responses}' ;;
-  esac
-done
-`);
-  chmodSync(path, 0o755);
-  return path;
-}
-
-function exitingServer(stderr: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "loop-codex-exit-"));
-  dirs.push(dir);
-  const path = join(dir, "codex");
-  writeFileSync(path, "#!/bin/sh\nprintf '%s\\n' '" + stderr + "' >&2\nexit 1\n");
-  chmodSync(path, 0o755);
-  return path;
+// The client launches "<executable> app-server". Use a JS fixture so it works
+// on Windows without a Unix shell or an executable shebang.
+function fakeServer(failure?: string) {
+  fixture = mkdtempSync(join(tmpdir(), "loop-codex-"));
+  writeFileSync(join(fixture, "app-server.js"), `
+    const { createInterface } = require("node:readline");
+    const failure = ${JSON.stringify(failure)};
+    if (failure) { console.error(failure); process.exit(1); }
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const {id, method} = JSON.parse(line);
+      if (id == null) return;
+      const result = method === "initialize"
+        ? { serverInfo: { version: process.env.CODEX_HOME } }
+        : { thread: {} };
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    });
+  `);
+  process.chdir(fixture);
+  return Bun.which("node") ?? process.execPath;
 }
 
 describe("CodexAppServer", () => {
   test("initializes the app-server and reports its version", async () => {
-    const server = new CodexAppServer(fakeServer());
-    await expect(server.start()).resolves.toEqual({ threadId: null, serverVersion: "test-server" });
-    await server.stop();
+    const executable = fakeServer();
+    const home = join(fixture!, "custom-home");
+    const server = new CodexAppServer(executable, { CODEX_HOME: home });
+    try {
+      await expect(server.start()).resolves.toEqual({ threadId: null, serverVersion: home });
+    } finally { await server.stop(); }
   });
 
   test("provider config uses Responses and keeps the key in env", () => {
@@ -62,17 +61,29 @@ describe("CodexAppServer", () => {
     expect(JSON.stringify(config.model_providers)).not.toContain("secret");
     expect(config.web_search).toBe("disabled");
   });
-  test("probe always closes the child process", async () => {
-    await expect(probeCodex(fakeServer())).resolves.toMatchObject({ serverVersion: "test-server" });
+  test("probe uses the Loop home even when launched from another Codex", async () => {
+    const previous = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = join(tmpdir(), "desktop-home");
+    try {
+      await expect(probeCodex(fakeServer())).resolves.toMatchObject({
+        serverVersion: join(homedir(), ".loop", "codex", "home"),
+      });
+    } finally {
+      if (previous == null) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previous;
+    }
   });
   test("includes stderr when app-server exits", async () => {
-    await expect(probeCodex(exitingServer("browser bootstrap failed"))).rejects.toThrow("browser bootstrap failed");
+    await expect(probeCodex(fakeServer("browser bootstrap failed"))).rejects.toThrow("browser bootstrap failed");
   });
   test("rejects a thread response without an id", async () => {
-    const server = new CodexAppServer(protocolServer('{"jsonrpc":"2.0","id":2,"result":{"thread":{}}}'));
-    await server.start();
-    await expect(server.startThread({})).rejects.toThrow("没有返回 thread id");
-    await server.stop();
+    const server = new CodexAppServer(fakeServer());
+    try {
+      await server.start();
+      const response = await server.startThread({}).catch(error => error);
+      expect(response).toBeInstanceOf(Error);
+      expect(response.message).toContain("没有返回 thread id");
+    } finally { await server.stop(); }
   });
 });
 

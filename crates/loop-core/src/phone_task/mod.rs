@@ -144,6 +144,8 @@ pub struct PhoneTask {
     pub brief: Option<String>,
     /// `do` (办事), or `explore` (摸索: only reads, keeps a map of the pages, and writes how it went as a playbook).
     pub mode: String,
+    /// UI hint only. The host revalidates the stored job and binding before re-proposing.
+    pub retry_metrics: bool,
 }
 
 impl PhoneTask {
@@ -171,6 +173,13 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
         .and_then(crate::teach::user_skill_path)
         .is_some_and(|p| !p.is_file());
     Ok(PhoneTask {
+        retry_metrics: r.get::<_, String>(24)? == "sma"
+            && r.get::<_, String>(9)? == "failed"
+            && r.get::<_, String>(22)? == "chat"
+            && j(23)?["job"]["script"]
+                .as_str()
+                .and_then(crate::sma::Script::find)
+                .is_some_and(|s| s.is_metrics()),
         saving: is_saving(&id),
         skill_removed,
         id,
@@ -346,6 +355,13 @@ pub fn get(store: &Store, id: &str) -> Result<PhoneTask> {
         )
         .optional()?
         .ok_or_else(|| anyhow!("没有这件事（{id}）"))
+}
+
+/// Newest task in this topic, even if another kind of task superseded a failed one.
+pub fn latest_in(store: &Store, thread: &str) -> Result<Option<PhoneTask>> {
+    Ok(store.conn().query_row(
+        &format!("SELECT {COLS} FROM errand WHERE thread_id=?1 ORDER BY created_at DESC, rowid DESC LIMIT 1"),
+        [thread], from_row).optional()?)
 }
 
 /// The errands of a thread, oldest first.

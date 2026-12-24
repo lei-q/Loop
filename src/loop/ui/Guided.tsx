@@ -22,19 +22,21 @@ export function QuickSheet({ctx,close,teach}:{ctx:Ctx;close:()=>void;teach:boole
       {!ctx.phones.some(p=>!p.cloud)&&<button className="btn" onClick={ctx.addPhone}>连接本地手机</button>}
     </>}
   </Sheet>
-  return <Sheet icon="＋" title="交代一件事" sub="选择社媒动作，和 Loop 聊清楚安排，确认后才执行。" width={620} onClose={close}>
+  return <Sheet icon="＋" title="交代一件事" sub="选择小红书账号的动作，和 Loop 聊清楚安排，确认后才执行。" width={620} onClose={close}>
     <div className="intent-list">{choices.map(([id,icon])=>
       <button key={id} onClick={()=>{
         close();
-        ctx.openChat({key:"guided:"+id,title:skillTitle(id),evidence:purpose(id)});
+        const source=document.querySelector<HTMLElement>("[data-active-account]")?.dataset.activeAccount;
+        const accountId=ctx.today?.accounts.find(a=>a.id===source&&a.platform==="xhs"&&!["bad","paused"].includes(a.status))?.id;
+        ctx.openChat({key:"guided:"+id+":"+crypto.randomUUID(),accountId,title:skillTitle(id),evidence:purpose(id)});
       }}><Icon name={icon} size={22}/><b>{skillTitle(id)}</b><small>{purpose(id)}</small></button>)}</div>
   </Sheet>
 }
 
-export function Guided({ctx,id,project,refresh}:{ctx:Ctx;id:string;project:string|null;refresh:()=>void}){
+export function Guided({ctx,id,project,refresh,initial}:{initial?:string;ctx:Ctx;id:string;project:string|null;refresh:()=>void}){
   const [skill,set]=useState<SkillCard>();
   const [error,fail]=useState("");
-  const [account,pick]=useState("");
+  const [account,pick]=useState(initial??"");
   const [busy,wait]=useState(false);
   const [detail,edit]=useState("");
   const [hour,time]=useState("09:00");
@@ -49,7 +51,7 @@ export function Guided({ctx,id,project,refresh}:{ctx:Ctx;id:string;project:strin
     return ()=>{live=false};
   },[id]);
   const list=ctx.today?.accounts.filter(a=>a.platform==="xhs")??[];
-  const selected=list.find(a=>a.id===account);
+  const selected=list.find(a=>a.id===account&&!["bad","paused"].includes(a.status));
   async function propose(schedule:string) {
     if(!selected || busy || !skill)return;
     if(id!=="xhs.warmup" && detail && (!Number.isInteger(+detail) || +detail<1 || +detail>50)){

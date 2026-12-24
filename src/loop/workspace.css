@@ -21,9 +21,9 @@
 .account-profile-meta small { color:var(--fg2); font-size:11px; }
 .account-profile-meta span { color:var(--fg); line-height:1.5; }
 .account-work { margin-bottom:16px; overflow:hidden; }
-.work-head,.work-account,.ws-heading { display:flex; align-items:center; gap:13px; }
+.work-head,.work-account { display:flex; align-items:center; gap:13px; }
 .work-head { background:var(--panel2); padding:13px 20px; }
-.work-head small,.ws-heading small { display:block; color:var(--fg3); font-size:12px; }
+.work-head small { display:block; color:var(--fg3); font-size:12px; }
 .work-account b { font-size:15px; font-weight:600; }
 .account-work>details,.account-work>details>div { border-top:1px solid var(--line); }
 .account-work summary,.inline-work summary,.workspace-context summary { color:var(--fg2); font-size:13px; padding:12px 20px; cursor:pointer; }
@@ -39,7 +39,6 @@
 .topic-space .inline-work { border:1px solid var(--line); border-radius:14px; overflow:hidden; }
 .inline-work>.cy-card { margin:0; border:none; }
 .loop .inline-work>summary { font-weight:550; color:var(--fg); background:var(--panel2); }
-.ws-heading { font-size:15px; font-weight:550; gap:8px; }
 .ws-empty { text-align:center; font-size:12px; color:var(--fg3); padding:26px 0; }
 .ws-list h5 { color:var(--fg2); font-size:12px; margin:0 0 6px; font-weight:500; }
 .ws-file { display:flex; gap:10px; padding:9px 6px; width:100%; text-align:left; font:inherit; background:none; border:none; color:inherit; align-items:center; cursor:pointer; border-radius:9px; }
@@ -55,9 +54,13 @@
 .ws-context-content { display:grid; gap:18px; }
 .chat-drawer-chat>.cv.topic-space { grid-template-columns:minmax(0,1fr); }
 .chat-drawer-chat .ws-toggle { display:none; }
+@media(min-width:1090px) {
+  .workspace-tabs .ws-close { display:none; }
+}
 @media(max-width:1089px) {
   .loop .main .cv.topic-space { grid-template-columns:190px minmax(0,1fr); }
   .workspace-panel { position:absolute; right:0; top:0; bottom:0; z-index:5; background:var(--bg); width:min(305px,90%); box-shadow:-10px 0 30px #0002; }
+  .workspace-panel .workspace-tabs { position:sticky; top:-18px; z-index:1; }
 }
 @media(max-width:760px) {
   .loop .main .cv.topic-space { grid-template-columns:minmax(0,1fr); }

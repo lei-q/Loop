@@ -407,9 +407,20 @@ pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: 
             params![id, params_json.to_string()],
         )?;
     }
+    sync_job_call(c, &id, skill_id, !params_json.is_null(), plugins)?;
+    Ok(id)
+}
+
+pub(crate) fn sync_job_call(
+    c: &rusqlite::Connection,
+    id: &str,
+    skill_id: &str,
+    params_changed: bool,
+    plugins: bool,
+) -> Result<()> {
     if matches!(skill_id,"xhs.warmup"|"xhs.read_stats"|crate::sma::BROWSE_JOB) {
-        let (params,previous):(String,Option<String>)=c.query_row("SELECT params,mcp_call FROM job WHERE id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        if !params_json.is_null() || previous.is_none() {
+        let (params,previous):(String,Option<String>)=c.query_row("SELECT params,mcp_call FROM job WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        if params_changed || previous.is_none() {
             let effective:Value=serde_json::from_str(&params)?;
             let call=if plugins || skill_id==crate::sma::BROWSE_JOB || effective.get("run_seconds").is_some(){
                 crate::sma::schedule::planned(skill_id,&effective)?
@@ -418,7 +429,7 @@ pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: 
             c.execute("UPDATE job SET mcp_call=?2 WHERE id=?1",params![id,serde_json::to_string(&call)?])?;
         }
     }
-    Ok(id)
+    Ok(())
 }
 
 /// Register a vmaos cloud phone. Its id is `vmaos:<code>`; the adb endpoint is filled in by
@@ -864,6 +875,8 @@ pub fn posts(store: &Store) -> Result<Vec<PostRow>> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalItem {
+    pub target_id: String,
+    pub target_kind: &'static str,
     pub account_id: String,
     pub at: i64,
     /// publish (planned / done) | draft | run kinds: reply_comments, read_stats, warmup, morning_check
@@ -878,7 +891,7 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
     let c = store.conn();
     let mut out: Vec<CalItem> = {
         let mut st = c.prepare(
-            "SELECT c.account_id, coalesce(c.published_at, c.planned_at), c.title, c.status, a.phone_id FROM content c JOIN account a ON a.id = c.account_id
+            "SELECT c.account_id, coalesce(c.published_at, c.planned_at), c.title, c.status, a.phone_id, c.id FROM content c JOIN account a ON a.id = c.account_id
              WHERE coalesce(c.published_at, c.planned_at) BETWEEN ?1 AND ?2 AND a.removed_at IS NULL",
         )?;
         st.query_map(params![from, to], |r| {
@@ -886,6 +899,8 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
                 account_id: r.get(0)?,
                 at: r.get(1)?,
                 kind: "publish".into(),
+                target_id: r.get(5)?,
+                target_kind: "content",
                 title: r.get(2)?,
                 status: r.get(3)?,
                 phone_id: r.get(4)?,
@@ -902,7 +917,7 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
     };
     let runs: Vec<CalItem> = {
         let mut st = c.prepare(
-            "SELECT r.account_id, coalesce(r.started_at, r.planned_at), r.skill_id, r.status, r.phone_id FROM run r
+            "SELECT r.account_id, coalesce(r.started_at, r.planned_at), r.skill_id, r.status, r.phone_id, r.id FROM run r
              WHERE r.account_id IS NOT NULL AND r.skill_id NOT LIKE '%publish' AND r.status != 'cancelled'
                AND coalesce(r.started_at, r.planned_at) BETWEEN ?1 AND ?2",
         )?;
@@ -912,6 +927,8 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
                 account_id: r.get(0)?,
                 at: r.get(1)?,
                 kind: calendar_kind(&skill),
+                target_id: r.get(5)?,
+                target_kind: "run",
                 title: crate::view::skill_title(&skill).to_string(),
                 status: r.get(3)?,
                 phone_id: r.get(4)?,
@@ -924,11 +941,11 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
     // only the next one (a week planned in a chat showed up as its first day alone).
     let jobs: Vec<CalItem> = {
         let mut st = c.prepare(
-            "SELECT j.account_id, j.next_at, j.skill_id, a.phone_id, j.schedule, p.timezone FROM job j
+            "SELECT j.account_id, j.next_at, j.skill_id, a.phone_id, j.schedule, p.timezone, j.id FROM job j
              JOIN account a ON a.id = j.account_id JOIN phone p ON p.id = a.phone_id
              WHERE j.enabled=1 AND a.removed_at IS NULL AND j.skill_id NOT LIKE '%publish'",
         )?;
-        let rows: Vec<(String, Option<i64>, String, String, String, String)> = st
+        let rows: Vec<(String, Option<i64>, String, String, String, String, String)> = st
             .query_map([], |r| {
                 Ok((
                     r.get(0)?,
@@ -937,12 +954,13 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
         let start = from.max(crate::runlog::now_ms());
         let mut v = Vec::new();
-        for (account_id, next_at, skill, phone_id, sched, tz) in rows {
+        for (account_id, next_at, skill, phone_id, sched, tz, job_id) in rows {
             let Ok(schedule) = crate::schedule::Schedule::parse(&sched) else {
                 continue;
             };
@@ -962,6 +980,8 @@ pub fn calendar(store: &Store, from: i64) -> Result<Vec<CalItem>> {
                     break;
                 }
                 v.push(CalItem {
+                    target_id: job_id.clone(),
+                    target_kind: "job",
                     account_id: account_id.clone(),
                     at: t,
                     kind: kind.clone(),
@@ -1140,6 +1160,9 @@ mod delete_tests {
             .iter()
             .filter(|i| i.status == "planned" && i.kind == "warmup")
             .collect();
+        assert!(planned.iter().all(|item| item.target_kind == "job"
+            && !item.target_id.is_empty()
+            && item.target_id == planned[0].target_id));
         // Two a day for 7 days: 13 to 14, depending on where in the day it is now.
         assert!((13..=14).contains(&planned.len()), "got {}", planned.len());
         let days: std::collections::BTreeSet<i64> = planned

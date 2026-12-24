@@ -1,3 +1,4 @@
+import { RoutineTips } from "../routines/Panel";
 import { dailyBrief, attentionRank } from "../brief";
 import { ReplyRulesEditor } from "../ui/Assigned";
 import { TRUST, type JobTask } from "../api";
@@ -133,14 +134,14 @@ export function AskRow({ctx,ask:a}:{ctx:Ctx;ask:AskView}) {
     <div className="op-actions">
       {later ? <button className="btn sm" onClick={()=>setLater(false)}>继续处理</button> : <>
       {payload.content_id && payload.plannedAt && a.accountId ? <>
-        <button className="btn sm" onClick={()=>ctx.go({page:"acct",id:a.accountId!,tab:"content"})}>查看排期</button>
+        <button className="btn sm" onClick={()=>ctx.go({page:"today",focus:"progress",task:{kind:"content",id:payload.content_id,item:{at:payload.plannedAt,accountId:a.accountId!,phoneId:a.phoneId??"",kind:"publish",title:a.title,status:"scheduled"}}})}>查看排期</button>
         <button className="btn sm" disabled={busy} onClick={()=>act(()=>loop.closeAsk(a.id,false))}>已读</button>
       </> : needsDevice && p ? <>
         <button className="btn sm or" disabled={busy} onClick={()=>act(async()=>{
           if(!held) await loop.takeover(p.id,true);
           ctx.pip(p.id);
         })}>{held?"查看画面":a.kind==="login"?"去登录":"人工操作手机"}</button>
-        {held && <button disabled={busy} className="btn sm" onClick={()=>act(()=>loop.takeover(p.id,false))}>交还 Loop</button>}
+        {held && !ctx.remoteControl[p.id] && <button disabled={busy} className="btn sm" onClick={()=>act(()=>loop.takeover(p.id,false))}>交还 Loop</button>}
       </> : (memory || job) ? <>
         <button className="btn sm pri" disabled={busy} onClick={()=>act(agree)}>同意</button>
         <button className="btn sm" onClick={()=>talk("帮我调整这项建议，确认前先别执行。")}>调整</button>
@@ -252,7 +253,7 @@ export function DraftRow({ctx,d}:{ctx:Ctx;d:DraftView}) {
           <button className="btn sm gh" disabled={busy} onClick={()=>{setDropOpen(false);setDropReason("")}}>取消</button>
         </div> : <button className="btn sm" disabled={busy} onClick={()=>setDropOpen(true)}>不回复</button>}
         {comment?.text && <button className="btn sm gh" disabled={busy} onClick={makeRule}>设为问答</button>}
-      </> : <button className="btn sm pri" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"content",focus:"content-"+d.context?.content_id})}>审核文案</button>}
+      </> : <button className="btn sm pri" onClick={()=>ctx.go({page:"acct",id:d.accountId,tab:"content",draftId:d.id})}>审核文案</button>}
       <button className="btn sm gh" onClick={()=>ctx.openChat({key:"draft:"+d.id,accountId:d.accountId,title:d.handle+" · "+title,
         evidence:[comment?.postTitle,comment?.note,comment?.user,comment?.text,comment?.quote,d.context?.reviewReason,reply?text:d.text,when(d.createdAt)].filter(Boolean).join("\n")})}>讨论</button>
       {job && <ReplyRulesEditor ctx={ctx} job={job} seed={{questions:[comment.text],answer:text}} onClose={()=>setJob(undefined)} onSaved={()=>ctx.refresh()}/>}
@@ -268,7 +269,7 @@ function SingleSummary({ctx,a}:{ctx:Ctx;a:AccountView}) {
     return ()=>{active=false};
   },[a.id,ctx.today?.updatedAt]);
   if(!detail) return null;
-  const best=featured(detail), goal=detail.persona?.goal;
+  const best=featured(detail), goal=a.goal;
   const latest=[...detail.runs].reverse().find(x=>x.endedAt);
   return <div className="op-block card">
     <div className="op-line"><b>运营目标</b> {goal || "尚未设置"} <small>{goalProgress(goal,a.followers)}</small></div>
@@ -339,37 +340,44 @@ export function Today({ctx,data,tick,records}:{ctx:Ctx;data:TodayView|null;tick:
         <div className="seg">
           <button className={records ? "" : "on"} aria-pressed={!records} onClick={()=>ctx.go({page:"today",focus:"participate"})}>待办 · {count}</button>
           <button className={records ? "on" : ""} aria-pressed={records} onClick={progress}>任务与记录</button>
-          {ctx.installed.includes("business") && <button onClick={()=>ctx.go({page:"space",id:"business",tab:"today"})}>商务跟进</button>}
         </div>
+        {ctx.installed.includes("business") && <button className="plain" onClick={()=>ctx.go({page:"space",id:"business",tab:"today"})}>{ctx.businessCount?"商务有 "+ctx.businessCount+" 人待回复 · ":""}打开商务</button>}
         <span>{dateLabel(data.updatedAt)} {when(data.updatedAt).slice(-5)} 更新</span>
         <button className="plain" onClick={ctx.refresh}>刷新</button>
       </div>
     </header>
     <div className="desk">
     <div id="participate" hidden={records} tabIndex={-1}>
-      {!count && <div className="card all-clear" role="status"><b><Icon name="check" size={14}/> {missed || issues.length || data.failed24h?"待办已清空":"都处理好了"}</b>
+      {!ctx.identities.length && <section className="card op-block"><h2>接入第一个账号</h2><div className="row2">
+        <button className="btn sm" onClick={()=>ctx.go({page:"first"})}>接入手机</button>
+        <button className="btn sm" onClick={()=>ctx.go({page:"browser"})}>用浏览器添加账号</button>
+        <button className="plain" onClick={()=>ctx.openChat()}>先和 Loop 聊聊</button>
+      </div></section>}
+      {!count && !!ctx.identities.length && <div className="card all-clear" role="status"><b><Icon name="check" size={14}/> {missed || issues.length || data.failed24h?"待办已清空":"都处理好了"}</b>
         {missed || issues.length || data.failed24h?<button className="plain" onClick={progress}>查看异常与执行记录</button>:"有事再叫你。"}</div>}
       {!!missed && <button className="btn sm" onClick={progress}>{missed} 条分发排期未执行 · 查看原因</button>}
       {[...groups].map(([key,items])=>{
         const a=data.accounts.find(x=>x.id===key);
         const phone=ctx.phones.find(x=>x.id===a?.phoneId);
-        const row=(item:typeof entries[number])=><div key={item.id}>{item.row}</div>;
+        const replyCount=replies.filter(d=>d.accountId===key).length;
+        const row=(item:typeof entries[number])=><div key={item.id} data-row={item.id} tabIndex={-1}>{item.row}</div>;
         return <div className="card inbox account-work" key={key} id={"todo-"+key} tabIndex={-1}>
           {a&&<div className="work-head">
             <button className="plain work-account account-link" onClick={()=>ctx.go({page:"acct",id:key})}>
               <Avatar a={a} size={32}/><span><b>{a.handle}</b><small>{[a.personaName!==a.handle.replace(/^@/,"")&&a.personaName,phone?.name].filter((x,i,xs)=>x&&xs.indexOf(x)===i).join(" · ")}</small></span>
-            </button><span className="sp"/><small>{items.length} 件事</small>
+            </button><span className="sp"/><small>{items.length} 项{replyCount?"＋"+replyCount+" 条回复":""}</small>
           </div>}
           {items.map(row)}
         </div>
       })}
       {replies.length>0 && <div className="card inbox account-work reply-flow">
         <div className="work-head"><b>{replies.length} 条回复等你确认</b><span className="sp"/><small>回车发送并跳到下一条 · Shift + 回车换行</small></div>
-        {replies.map((d,i)=><div key={d.id} tabIndex={-1}
+        {replies.map((d,i)=><div key={d.id} data-row={d.id} tabIndex={-1}
           id={!groups.has(d.accountId)&&replies.findIndex(r=>r.accountId===d.accountId)===i?"todo-"+d.accountId:undefined}>
           <DraftRow ctx={ctx} d={d}/></div>)}
       </div>}
     </div>
+    {!records && <RoutineTips ctx={ctx}/>}
     {records && <Progress ctx={ctx} tick={tick} data={data}/>}
     <div className="day-summary">
       <Roster ctx={ctx} accounts={data.accounts}/>

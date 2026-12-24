@@ -2,6 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSPhotoLibraryAddUsageDescription</key><string>将你点击保存的照片和视频添加到相册</string>
+    <key>UIFileSharingEnabled</key><true/>
+    <key>CFBundleDocumentTypes</key>
+    <array><dict><key>CFBundleTypeName</key><string>Loop 文件</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.data</string><string>public.image</string><string>public.movie</string></array>
+    </dict></array>
+    <key>NSPhotoLibraryUsageDescription</key><string>你可以让已配对电脑临时浏览最近的照片和视频，并取走选中的原件。你可以选择只允许访问部分照片。</string>
 	<!-- Scanning the pairing QR code (the page asks through getUserMedia). -->
 	<key>NSCameraUsageDescription</key>
 	<string>扫描电脑上 Loop 显示的配对二维码</string>

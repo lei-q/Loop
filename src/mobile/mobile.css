@@ -39,7 +39,7 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 .m-banner.warn { background: color-mix(in srgb, var(--amber) 16%, var(--bg)); color: var(--amber); }
 .m-banner.bad { background: color-mix(in srgb, var(--red) 16%, var(--bg)); color: var(--red); }
 
-.m-tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); background: var(--panel); padding-bottom: env(safe-area-inset-bottom); }
+.m-tabs { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--line); background: var(--panel); padding-bottom: env(safe-area-inset-bottom); }
 .m-tabs button { background: none; border: 0; color: var(--fg3); font: inherit; font-size: 11.5px; min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; }
 .m-tabs button svg { display: block; }
 .m-tabs button.on { color: var(--orange); }
@@ -116,3 +116,8 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); -web
 .m-uploads span { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 8px; border-radius: 7px; background: var(--m-panel2, #242421); color: var(--m-fg2, #c9c8c0); font-size: 11px; }
 .m-uploads span:first-child { margin-left: 2px; }
 .m-uploads button { border: 0; background: none; color: inherit; padding: 0 2px; font-size: 13px; }
+
+.m-files .m-card {margin:12px 0;overflow-wrap:anywhere}
+.m-files progress {width:100%;height:6px;accent-color:var(--mint)}
+.m-files label {display:inline-flex;align-items:center}
+.m-uploads {grid-column:1/-1}

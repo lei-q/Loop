@@ -1011,6 +1011,9 @@ impl<A: Agent + 'static> Orchestrator<A> {
 }
 
 pub fn schedule_due(store: &Store, skills: &std::path::Path, now: i64) -> Result<Vec<Event>> {
+    if let Err(e) = crate::routines::expire(store, now) {
+        log::warn!("??????????????{e}");
+    }
     loop_scheduler::schedule_due(store, now, |id| {
         Skill::load(&skill_path(skills, id)).ok().filter(|skill| skill.id == id)
             .map(|skill| skill.version).unwrap_or(0)

@@ -1,5 +1,9 @@
+import { ScheduleSheet } from "../ui/Assigned";
+import { useViewState } from "../../../spaces/sdk";
+import { CycleCard } from "../ui/CycleCard";
 import { publishLabel } from "../publishTime";
 import { useEffect, useState } from "react";
+import type {Content} from "../api";
 import { dateLabel, loop, snapshots, type Assigned, type CalItem, type RunView, type TodayView, skillTitle, schedText } from "../api";
 import { workStatus, workOrigin, when } from "../operations";
 import { select } from "./chatStore";
@@ -14,8 +18,8 @@ const dayStart = (offset=0) => {
   return date.setHours(0,0,0,0);
 };
 
-function Calendar({ctx}:{ctx:Ctx}) {
-  const [offset,move]=useState(0);
+function Calendar({ctx,filter}:{ctx:Ctx;filter:string}) {
+  const [offset,move]=useViewState("calendar",0);
   const [items,set]=useState<CalItem[]>([]);
   const [error,fail]=useState("");
   useEffect(()=>{
@@ -31,27 +35,52 @@ function Calendar({ctx}:{ctx:Ctx}) {
     </div>
     {error || Array.from({length:7},(_,i)=>{
       const from=dayStart(offset+i), to=dayStart(offset+i+1);
-      const planned=ctx.scheduled.filter(x=>!x.error && x.plannedAt>=from && x.plannedAt<to);
-      const day=items.filter(x=>x.at>=from && x.at<to).sort((a,b)=>a.at-b.at);
+      const planned=ctx.scheduled.filter(x=>(!filter||x.accountId===filter)&&!x.error && x.plannedAt>=from && x.plannedAt<to);
+      const day=items.filter(x=>(!filter||x.accountId===filter)&&x.at>=from && x.at<to).sort((a,b)=>a.at-b.at);
       return <div key={from} className="op-line"><strong>{dateLabel(from)}</strong>
-        {planned.map(p=><button className="btn sm" key={p.id} onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log"})}>
-          {when(p.plannedAt).slice(-5)} {ctx.today?.accounts.find(a=>a.id===p.accountId)?.handle} · {p.title}
+        {planned.map(p=><button className="btn sm" key={p.id} onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log",task:{kind:"schedule",id:p.id},focus:"schedule-"+p.id})}>
+          {when(p.plannedAt).slice(-5)} {ctx.identities.find(a=>a.id===p.accountId)?.handle??"已移除账号"} · {p.title}
         </button>)}
-        {day.map((x,index)=><button key={index} className="btn sm" onClick={()=>ctx.go({page:"acct",id:x.accountId,tab:"jobs"})}>
-          {when(x.at).slice(-5)} {ctx.today?.accounts.find(a=>a.id===x.accountId)?.handle} · {x.title||skillTitle(x.kind)}
+        {day.map((x,index)=><button key={index} className="btn sm" onClick={()=>ctx.go({page:"today",focus:"progress",task:{kind:x.targetKind??"content",id:x.targetId??"",item:x}})}>
+          {when(x.at).slice(-5)} {ctx.identities.find(a=>a.id===x.accountId)?.handle??"已移除账号"} · {x.title||skillTitle(x.kind)}
         </button>)}{!day.length && !planned.length && <small>暂无记录</small>}
       </div>
     })}
   </>;
 }
 
+function ContentRecord({ctx,id,accountId,tick}:{ctx:Ctx;id:string;accountId:string;tick:number}){
+  const [content,set]=useState<Content|null>();
+  const [error,fail]=useState("");
+  useEffect(()=>{
+    let live=true;
+    loop.account(accountId).then(detail=>{
+      if(live){set(detail.contents.find(c=>c.id===id&&c.accountId===accountId)??null);fail("")}
+    }).catch(e=>{if(live)fail(String(e))});
+    return ()=>{live=false};
+  },[accountId,id,tick]);
+  if(error)return <p role="alert">无法核对原内容 · {userFacingError(error)}</p>;
+  if(!content)return <small>{content===null?"原内容已移除或不可用，仅保留日历摘要。":"正在核对原内容…"}</small>;
+  const draft=ctx.today?.drafts.find(d=>d.accountId===accountId&&d.context?.content_id===id);
+  return <>
+    <p>{content.body||content.brief||content.title} · {content.media.length} 份素材</p>
+    {draft?<button className="plain" onClick={()=>ctx.go({page:"acct",id:accountId,tab:"content",draftId:draft.id})}>核对当前稿件</button>:
+      ["scheduled","failed","published"].includes(content.status)&&<button className="plain" onClick={()=>ctx.go({page:"acct",id:accountId,tab:"content",focus:"content-"+id})}>查看原内容记录</button>}
+  </>;
+}
+
 export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
-  const [mode,setMode]=useState("近期");
+  const target=ctx.nav.task;
+  const [mode,setMode]=useViewState("mode",target?.kind==="job"?"定时任务":target?"全部":"近期");
+  const [showTarget,show]=useViewState("target",!!target);
+  const [selected,pick]=useViewState("job","");
+  const [recovery,inspect]=useViewState("recovery","");
+  const [editing,edit]=useState(false);
   const [assigned,setAssigned]=useState<Assigned>();
   const [history,setHistory]=useState<RunView[]>([]);
   const [error,setError]=useState("");
-  const [filter,setFilter]=useState("");
-  const [limit,more]=useState(30);
+  const [filter,setFilter]=useViewState("filter","");
+  const [limit,more]=useViewState("limit",30);
   const full=mode!=="近期";
   useEffect(()=>{
     let live=true;
@@ -86,21 +115,60 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
     const thread=threadId ?? workOrigin(id,time);
     return thread && <button className="plain" onClick={()=>{select(thread);ctx.openChat()}}>原对话</button>;
   }
+  const job=jobs.find(j=>j.id===(selected||(showTarget&&target?.kind==="job"?target.id:"")));
+  const run=showTarget&&target?.kind==="run"?(queue.find(r=>r.id===target.id)??rows.get(target.id)):undefined;
+  const item=showTarget?target?.item:undefined;
+  const work=data.cycle?.work.find(w=>showTarget&&target?.id&&(target.kind==="content"?w.contentId===target.id:target.kind==="work"&&w.id===target.id));
+  const dismiss=()=>{show(false);pick("");edit(false)};
+  const recover=(r:RunView)=>{
+    const phone=ctx.phones.find(p=>p.id===r.phoneId);
+    const account=data.accounts.find(a=>a.id===r.accountId);
+    const paused=assigned?.paused.find(p=>p.id===r.accountId);
+    const next=queue.find(x=>r.jobId&&x.jobId===r.jobId);
+    const taken=ctx.taken.includes(r.phoneId)&&!ctx.remoteControl[r.phoneId];
+    return <section className="journey-block" style={{flexBasis:"100%"}}>
+      <b>{account?.handle??r.handle} · {phone?.name??"原设备不可用"} · {r.id}</b>
+      <p>请根据执行轨迹检查失败步骤。恢复账号会继续排队中的任务，本次失败记录需单独处理。</p>
+      <div className="op-actions"><button className="btn sm" onClick={()=>ctx.trace(r.id)}>执行轨迹</button>
+        {phone&&<button className="btn sm" onClick={()=>ctx.pip(phone.id)}>{taken?"继续操作":"检查登录与设备"}</button>}
+        {taken&&<button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.takeover(r.phoneId,false),"已交还手机")}>交还 Loop</button>}
+        {paused&&account&&<button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.resumeAccount(account.id),"已恢复账号和排队任务")}>恢复账号与队列</button>}
+        {r.jobId&&jobs.some(j=>j.id===r.jobId)&&<button className="plain" onClick={()=>{pick(r.jobId!);document.getElementById("progress")?.scrollIntoView()}}>查看周期安排</button>}
+      </div>
+      <small>{next?"同一任务 · "+workStatus(next):taken?"正在接管":paused?"账号已暂停":account?.statusNote||"没有新的排队任务"}</small>
+    </section>;
+  };
   return <section id="progress" tabIndex={-1}>
     <div className="op-heading"><h2>任务与记录</h2><small>{running} 项执行中</small>
-      <button className="plain" onClick={()=>{setMode(full?"近期":"全部");setFilter("")}}>{full?"收起":"全部任务"}</button>
     </div>
     <div className="card op-block">
       {error && <div className="down">{userFacingError(error)} <details><summary>查看原因</summary><code>{error}</code></details></div>}
-      {full && <div className="op-heading"><div className="seg">{["全部","一次性任务","定时任务","长期目标","日历","失败"].map(t=>
-        <button className={mode===t?"on":""} key={t} onClick={()=>setMode(t)}>{t}</button>)}</div>
-        {mode!=="日历" && mode!=="长期目标" && <select aria-label="筛选工作账号" value={filter} onChange={e=>setFilter(e.target.value)}>
-          <option value="">全部账号</option>{data.accounts.map(a=><option key={a.id} value={a.id}>{a.handle}</option>)}</select>}
-      </div>}
-      {mode==="日历" ? <Calendar ctx={ctx}/> : mode==="长期目标" ? <Follow data={data} actions={actions} goalsOnly/> : <>
+      <div className="op-heading"><div className="seg">{["近期","全部","一次性任务","定时任务","长期目标","日历","失败"].map(t=>
+        <button className={mode===t?"on":""} key={t} onClick={()=>{dismiss();setMode(t)}}>{t==="全部"?"全部任务":t}</button>)}</div>
+        {mode!=="长期目标" && <select aria-label="筛选工作账号" value={filter} onChange={e=>{dismiss();setFilter(e.target.value)}}>
+          <option value="">全部账号</option>{filter&&!ctx.identities.some(a=>a.id===filter)&&<option value={filter}>原账号不可用</option>}{ctx.identities.map(a=><option key={a.id} value={a.id}>{a.handle}</option>)}</select>}
+      </div>
+      {(showTarget||selected)&&<article className="journey-block journey-target">
+          <div className="row2"><b>本次安排</b><span className="sp"/><button className="plain" onClick={dismiss}>收起详情</button></div>
+          {item&&<small>{ctx.identities.find(a=>a.id===item.accountId)?.handle??"已移除账号"} · {item.title} · {when(item.at)} 电脑时间 · {item.status==="planned"?"预计执行":item.status==="published"?"已提交":item.status==="scheduled"?"已排期":item.status==="draft"?"草稿":item.status==="failed"?"失败":"执行记录"}</small>}
+          {job?<><b>{job.handle} · {skillTitle(job.skillId)}</b>
+            <div>{schedText(job.schedule)} · {ctx.phones.find(p=>p.id===job.phoneId)?.timezone} · {!job.enabled?"已暂停":job.nextAt?"下次 "+when(job.nextAt)+" 电脑时间":"等待调度"}</div>
+            <div className="op-actions">{origin(job.originThread,job.id)}
+              <button className="btn sm" onClick={()=>edit(true)}>修改时间</button>
+              <button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.setJobEnabled(job.id,!job.enabled),job.enabled?"已暂停":"已恢复")}>{job.enabled?"暂停此项":"恢复此项"}</button>
+            </div>
+            {editing&&<ScheduleSheet job={job} onClose={()=>edit(false)} onSave={async s=>{await loop.setJobSchedule(job.id,s);ctx.refresh()}}/>}
+          </>:run?<><b>{run.handle} · {skillTitle(run.skillId)} · {workStatus(run)}</b>
+            {run.status==="failed"&&"error" in run?recover(run):<button className="plain" onClick={()=>ctx.trace(run.id)}>查看执行轨迹</button>}
+          </>:work?<CycleCard w={work} actions={actions}/>:item&&target?.kind==="content"&&target.id?
+            <ContentRecord ctx={ctx} tick={tick} id={target.id} accountId={item.accountId}/>:!assigned?"正在读取安排…":
+            <small>{item?"仅有日历记录，当前没有可操作的任务。":"原任务已结束、移除或暂时无法读取。"}</small>}
+      </article>}
+      {mode==="失败"&&assigned&&!done.length&&!ctx.scheduled.some(p=>p.error&&matches(p.accountId))&&!oneOffs.some(t=>t.status==="failed"&&matches(t.accountId))&&<p className="dim">当前范围暂无失败记录</p>}
+      {mode==="日历" ? <Calendar ctx={ctx} filter={filter}/> : mode==="长期目标" ? <Follow data={data} actions={actions} goalsOnly/> : <>
         {mode!=="定时任务" && oneOffs.filter(t=>matches(t.accountId) && (mode==="失败"?t.status==="failed":full || active(t.status))).map(t=>
           <div className="op-line" key={t.id}>
-            <button className="plain" onClick={()=>{select(t.threadId);ctx.go({page:"chat"})}}>{t.title}</button>
+            <button className="plain" onClick={()=>{select(t.threadId);ctx.openChat()}}>{t.title}</button>
             <small>{ctx.phones.find(p=>p.id===t.phoneId)?.name} · {when(t.createdAt)}</small><span className="sp"/>
             {t.status==="asking"?"等你回答":t.status==="need_you"?"等你接管":workStatus({skillId:t.accountId?"social.publish":"",status:t.status})}
           </div>)}
@@ -110,10 +178,10 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
           .sort((a,b)=>Number(!!b.error)-Number(!!a.error) || a.plannedAt-b.plannedAt)
           .slice(0,full?undefined:3).map(p=>
           <div className="op-line" key={p.id}>
-            <b><AccountLink ctx={ctx} id={p.accountId} label={data.accounts.find(a=>a.id===p.accountId)?.handle || "已移除账号"}/> · {p.title}</b>
+            <b><AccountLink ctx={ctx} id={p.accountId} label={ctx.identities.find(a=>a.id===p.accountId)?.handle || "已移除账号"}/> · {p.title}</b>
             <small>{publishLabel(p.plannedAt, p.publishZone)}</small><span className="sp"/>
             {p.error ? <span className="down">{userFacingError(p.error)} <details><summary>查看原因</summary><code>{p.error}</code></details></span> : "已排期"}
-            <button className="plain" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log"})}>分发记录</button>
+            <button className="plain" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"log",task:{kind:"schedule",id:p.id},focus:"schedule-"+p.id})}>分发记录</button>
             <button className="btn sm" disabled={acting} onClick={()=>{
               if(confirm(p.error?"移除此失败记录？":"取消这条定时发布？")) void act(()=>loop.cancelScheduledPost(p.id),p.error?"已移除":"已取消排期")
             }}>{p.error?"移除记录":"取消排期"}</button>
@@ -127,15 +195,15 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
           <div className="op-line" key={r.id}><b>{skillTitle(r.skillId)}</b> <AccountLink ctx={ctx} id={r.accountId} label={r.handle || r.phoneId}/> <small>{when(r.startedAt ?? r.plannedAt)}</small>
             <span className="sp"/>{workStatus(r)}{origin(r.originThread,r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
             {(r.status==="queued" || r.status==="yielded") && <button className="btn sm" disabled={acting} onClick={()=>act(()=>loop.holdRun(r.id,!r.held),r.held?"已恢复排队":"已暂停")}>{r.held?"继续":"暂停"}</button>}
-            <button className="plain" onClick={()=>r.status==="running" ? ctx.trace(r.id) : ctx.go({page:"phones",id:r.phoneId,tab:"tasks"})}>{r.status==="running"?"查看进度":"管理"}</button>
+            <button className="plain" onClick={()=>r.status==="running" ? ctx.trace(r.id) : ctx.go({page:"today",focus:"progress",task:{kind:"run",id:r.id}})}>{r.status==="running"?"查看进度":"管理"}</button>
           </div>)}
         {(mode==="定时任务" || mode==="全部") && jobs.filter(j=>matches(j.accountId) && (full || j.enabled && j.nextAt && !queue.some(r=>r.jobId===j.id)))
           .sort((a,b)=>(a.nextAt??Infinity)-(b.nextAt??Infinity)).slice(0,full?undefined:3).map(j=>
-          <div key={j.id} className="op-line"><button className="plain" onClick={()=>ctx.go({page:"acct",id:j.accountId,tab:"jobs"})}>
-            {skillTitle(j.skillId)} · {j.handle}</button><small>{schedText(j.schedule)}</small><span className="sp"/>{j.enabled ? "下次 "+when(j.nextAt) : "已暂停"} {origin(j.originThread,j.id)}</div>)}
+          <div key={j.id} className="op-line"><button className="plain" onClick={()=>{dismiss();pick(j.id);document.getElementById("progress")?.scrollIntoView()}}>
+            {skillTitle(j.skillId)} · {j.handle}</button><small>{schedText(j.schedule)}</small><span className="sp"/>{j.enabled ? j.nextAt?"下次 "+when(j.nextAt):"等待调度" : "已暂停"} {origin(j.originThread,j.id)}</div>)}
         {(done.length>0 || !full) && <details key={mode} open={full}>
           <summary>{full ? "历史记录" : "最近 24 小时"} · {done.filter(x=>x.status==="done").length} 项执行完成，{done.filter(x=>x.status==="failed").length} 项失败</summary>
-          {done.slice(0,limit).map(r=><div key={r.id} className="op-line">
+          {done.slice(0,limit).map(r=><div key={r.id} data-row={r.id} className="op-line" style={{flexWrap:"wrap"}}>
             <button className="plain" onClick={()=>ctx.trace(r.id)}>{skillTitle(r.skillId)} · {r.handle || r.phoneId}</button>
             <small>{when(r.endedAt ?? r.startedAt)}</small><span className="sp"/>{origin(r.originThread,r.jobId ?? r.id,r.startedAt ?? r.plannedAt ?? undefined)}
             <span className={r.status==="failed"?"down":"dim"}>{data.cycle?.work.some(w=>w.runId===r.id&&w.verification)?"已核实公开":workStatus(r)}{r.error && <> · {userFacingError(r.error)} <details><summary>查看原因</summary><code>{r.error}</code></details></>}</span>
@@ -144,7 +212,8 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
               !assigned?.paused.some(x=>x.id===r.accountId) && <button className="btn sm" disabled={acting} onClick={()=>{
                 if(confirm("按当前周期任务的参数和审核方式，再执行一次「"+skillTitle(r.skillId)+"」？")) void act(()=>loop.runJob(r.jobId!),"已排队，等待执行");
               }}>再执行一次</button>}
-            {r.status==="failed" && <button className="btn sm" onClick={()=>ctx.go({page:"phones",id:r.phoneId,tab:"tasks"})}>恢复与管理</button>}
+            {r.status==="failed" && <button className="btn sm" aria-expanded={recovery===r.id} onClick={()=>inspect(recovery===r.id?"":r.id)}>恢复与管理</button>}
+            {recovery===r.id&&recover(r)}
           </div>)}
           {done.length>limit && <button className="btn sm" onClick={()=>more(limit+30)}>查看更多</button>}
         </details>}

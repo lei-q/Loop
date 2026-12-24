@@ -539,10 +539,28 @@ def execute(job):
         driver.disconnect()
 
 
+def failure_code(exc):
+    # Never put external screen text, request arguments or a traceback into chat.
+    message = str(exc)
+    if any(word in message for word in ('未登录', '验证码', '风控', '安全验证')):
+        return 20
+    if message in ('business result unconfirmed', 'no business record'):
+        return 22
+    if message in ('device mismatch', 'unexpected foreground app', 'foreground changed', 'app changed'):
+        return 23
+    if isinstance(exc, TimeoutError) or type(exc).__name__ == 'TimeoutException':
+        return 24
+    if isinstance(exc, ImportError):
+        return 25
+    if type(exc).__name__ in ('NoSuchElementException', 'StaleElementReferenceException'):
+        return 26
+    if type(exc).__name__ in ('WebDriverException', 'InvalidSessionIdException', 'SessionNotCreatedException'):
+        return 27
+    return 21
+
+
 if __name__ == '__main__':
     try:
         execute(json.loads(sys.stdin.buffer.read()))
     except Exception as exc:
-        if any(word in str(exc) for word in ('未登录', '验证码', '风控', '安全验证')):
-            sys.exit(20)
-        sys.exit(21)
+        sys.exit(failure_code(exc))

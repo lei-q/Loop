@@ -53,6 +53,7 @@ pub mod retrieval {
     #[cfg(test)]
     mod tests;
 }
+pub mod routines;
 pub mod runlog;
 pub mod runtime;
 pub use loop_scheduler as schedule;

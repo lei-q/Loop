@@ -112,7 +112,7 @@ export function discuss(context: Discussion) {
     select(linked);
     const cycleTopic = context.key.startsWith("cycle:");
     if (cycleTopic) sessionStorage.setItem("loop.link."+linked,context.key.slice(6));
-    if (cycleTopic || context.accountId) set({context});
+    if (cycleTopic || context.accountId || context.routineAccounts) set({context});
     return;
   }
   set({ sel: "", context, draft: sessionStorage.getItem(draftKey("", context)) ?? context.prompt ?? "" });
@@ -156,7 +156,7 @@ export async function reload(id: string) {
  */
 export async function ask(text: string, onThreads?: () => void, opts: AskOpts = {}): Promise<string | null> {
   const q = text.trim();
-  if (!q && !opts.files?.length) return null;
+  if (!q && !opts.files?.length && !opts.uploads?.length) return null;
   const origin = state.sel;
   const discussion = state.context ?? opts.discussion;
   // Never append the general daily brief or a different account's evidence to an @ turn.
@@ -189,7 +189,7 @@ export async function ask(text: string, onThreads?: () => void, opts: AskOpts = 
       pending: rest,
       msgs: { ...state.msgs, [r.threadId]: m },
       // A brand-new thread opens if you're still waiting on it.
-      ...(following ? {sel: r.threadId, context: undefined} : {}),
+      ...(following ? {sel: r.threadId, context: context?.routineAccounts?context:undefined} : {}),
       unread: following && visible ? state.unread : [...new Set([...state.unread, r.threadId])],
     });
     onThreads?.();

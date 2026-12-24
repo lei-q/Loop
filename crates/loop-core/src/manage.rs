@@ -136,7 +136,15 @@ fn phone_accounts(store: &Store, phone_id: &str, include_removed: bool) -> Resul
 /// dropped, scheduled posts back to draft.
 fn stop_account(store: &Store, account_id: &str) -> Result<()> {
     let now = now_ms();
-    let c = store.conn();
+    let mut conn = store.conn();
+    let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    c.execute(
+        "DELETE FROM setting WHERE key=?1",
+        [format!("routine.hold.{account_id}")],
+    )?;
+    if let Some(p) = crate::cycle::plan(&c, account_id)? && p.enabled {
+        crate::cycle::set_routine_review(&c, account_id, p.hours, false, now)?;
+    }
     c.execute(
         "UPDATE job SET enabled=0 WHERE account_id=?1",
         params![account_id],
@@ -154,6 +162,7 @@ fn stop_account(store: &Store, account_id: &str) -> Result<()> {
         params![account_id],
     )?;
     c.execute("UPDATE content SET status='draft', planned_at=NULL WHERE account_id=?1 AND status='scheduled'", params![account_id])?;
+    c.commit()?;
     Ok(())
 }
 
@@ -334,10 +343,6 @@ pub fn revive_account(
     if let Some(id) = &id {
         c.execute(
             "UPDATE account SET removed_at=NULL WHERE id=?1",
-            params![id],
-        )?;
-        c.execute(
-            "UPDATE job SET enabled=1, next_at=NULL WHERE account_id=?1",
             params![id],
         )?;
     }

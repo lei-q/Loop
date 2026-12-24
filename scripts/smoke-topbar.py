@@ -1,0 +1,93 @@
+"""Run against a local Loop preview with the mock host. No physical phones needed."""
+import sys
+from playwright.sync_api import sync_playwright, expect
+
+
+def run(page, url):
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(url.rstrip("/") + "/?mock")
+    copy = page.locator(".top-status-copy")
+    button = page.locator(".top-status")
+    panel = page.locator(".top-popover")
+    expect(copy).to_contain_text("要哪个")
+    page.evaluate("""() => {
+      if (!window.__mockEmit) throw Error("Only runs with mock data");
+      const host = window.__TAURI_INTERNALS__, invoke = host.invoke;
+      host.metadata = {currentWindow:{label:'main'}};
+      window.commands = [];
+      host.invoke = async (cmd,args) => {
+        if (cmd.startsWith("plugin:window|")) { commands.push(cmd); return; }
+        const result = await invoke(cmd,args);
+        if (cmd === "loop_assigned") {
+          if (window.mode === "fail") throw Error("test");
+          if (window.mode === "idle") return {...result, upcoming:[], oneOffs:[]};
+          if (window.mode === "long") result.oneOffs[0].question = "选哪个城市？".repeat(35);
+        }
+        return result;
+      };
+      window.change = mode => {window.mode = mode; window.__mockEmit("loop://changed", null)};
+    }""")
+    for width in [900, 1100, 1280, 1440, 1920]:
+        page.set_viewport_size({"width": width, "height": 800})
+        box = page.locator(".top-command").bounding_box()
+        assert abs(box["x"] + box["width"] / 2 - width / 2) < 1
+        assert button.bounding_box()["width"] == button.bounding_box()["height"] == 28
+        assert page.locator(".tb-tools").evaluate("e => e.scrollWidth === e.clientWidth")
+    copy.dblclick()
+    assert page.evaluate("commands") == ["plugin:window|start_dragging", "plugin:window|toggle_maximize"]
+    button.click()
+    expect(panel).to_contain_text("要哪个")
+    panel.locator("b").click()
+    assert page.evaluate("commands.length") == 2
+    panel.get_by_label("下一项").click()
+    expect(panel).to_contain_text("养号")
+    page.keyboard.press("Escape")
+    expect(panel).to_have_count(0)
+    expect(button).to_be_focused()
+    page.locator(".rail .it").filter(has_text="账号").first.click()
+    expect(page.locator(".loop")).to_have_attribute("data-page", "acct")
+    button.click()
+    panel.get_by_label("下一项").click()
+    panel.get_by_text("查看执行过程").click()
+    expect(page.locator(".drawer.trace")).to_contain_text("u1")
+    page.keyboard.press("Escape")
+    button.click()
+    panel.get_by_text("去原对话处理").click()
+    expect(page.locator(".chat-drawer")).to_contain_text("要哪个")
+    expect(page.locator(".loop")).to_have_attribute("data-page", "acct")
+    page.keyboard.press("Escape")
+    button.click()
+    page.locator(".theme-trigger").click()
+    expect(panel).to_have_count(0)
+    page.evaluate("change('long')")
+    expect(copy).to_contain_text("选哪个城市")
+    page.set_viewport_size({"width": 1280, "height": 360})
+    button.click()
+    assert panel.evaluate("e => e.scrollWidth === e.clientWidth && e.getBoundingClientRect().bottom <= innerHeight")
+    page.evaluate("change('idle')")
+    expect(panel).to_have_count(0)
+    expect(copy).to_have_text("当前没有任务在执行")
+    expect(button).to_have_count(0)
+    copy.click()
+    assert page.evaluate("commands.length") == 3
+    page.evaluate("change('fail')")
+    expect(copy).to_contain_text("刷新失败")
+    page.evaluate("window.mode = 'normal'")
+    button.click()
+    expect(copy).to_contain_text("要哪个")
+    page.goto(url.rstrip("/") + "/?mock&lost=A")
+    expect(copy).to_contain_text("树语 已断开")
+    button.click()
+    expect(panel.locator(".waitback")).to_contain_text("已等")
+    panel.get_by_text("查看手机").click()
+    expect(page.locator(".pip")).to_contain_text("树语")
+    assert not errors, errors
+    print("Top bar smoke passed")
+
+
+if __name__ == "__main__":
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="msedge")
+        run(browser.new_page(), sys.argv[1] if len(sys.argv) > 1 else "http://localhost:5173")
+        browser.close()

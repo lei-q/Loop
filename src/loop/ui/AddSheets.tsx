@@ -1,3 +1,4 @@
+import { useOnboarding } from "../routines/Editor";
 import { useBrowser } from "../browser";
 import { AppIcon,platformName,AccountPlatformPicker } from "./Platform";
 import { LoginPhone, useLoginControl } from "./LoginPhone";
@@ -288,7 +289,7 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 
 /** 添加账号: put an account (already logged in on the phone) into a phone, with its persona. */
 export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ctx; phoneId?: string; browserPlatform?:string; onClose: () => void }) {
-  const [channel,setChannel]=useState(ctx.phones.length?"phone":"browser");
+  const [channel,setChannel]=useState(ctx.nav.page==="browser"||!ctx.phones.length?"browser":"phone");
   const {data:web,error:webError}=useBrowser(0,channel==="browser");
   const picker=<div className="web-method" role="group" aria-label="添加方式">
     <button type="button" aria-pressed={channel==="phone"} onClick={()=>setChannel("phone")}>手机</button>
@@ -306,6 +307,7 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
   const [voice, setVoice] = useState("");
   const [rules, setRules] = useState("");
   const [busy, setBusy] = useState(false);
+  const routine = useOnboarding(ctx,platform);
   if(channel==="browser")return <Sheet icon="＋" title="添加账号" sub="选择平台，登录后可独立添加，也可以关联已有手机账号。" width={650} onClose={onClose}>
     {picker}
     {!web?<p>{webError||"正在读取平台…"}</p>:[false,true].map(global=><section className="web-picker" key={String(global)}>
@@ -326,10 +328,10 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
     setBusy(true);
     try {
       const id = await loop.addAccount(p.id, p.region, handle.trim(), persona || handle, voice, rules.split(/[;；]/).map((x) => x.trim()).filter(Boolean), platform, personaId || undefined);
-      ctx.toast(platform !== "xhs" ? "账号已添加，可在分发空间选择" : "已添加 · Loop 开始干活，回复会先给你看");
+      await routine.finish(id);
       ctx.refresh();
       onClose();
-      if(browserPlatform===platform)ctx.go({page:"phones",id:p.id,tab:"browser",accountId:id,focus:platform});
+      if(ctx.nav.page==="browser" && browserPlatform===platform)ctx.go({page:"phones",id:p.id,tab:"browser",accountId:id,focus:platform});
       else ctx.go({ page: "acct", id });
     } catch (e) {
       ctx.toast(String(e), true);
@@ -339,11 +341,11 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
   };
   return (
     <Sheet
-      icon="＋" title="添加账号" sub={browserPlatform?"先在手机上登录。添加后回到浏览器，核对同一账号再关联。":"选择手机和平台，在手机上登录后填写账号名"} width={showPhone ? 1120 : 760} onClose={onClose} closeOnBackdrop={false}
+      icon="＋" title="添加账号" sub={browserPlatform && ctx.nav.page==="browser"?"先在手机上登录。添加后回到浏览器，核对同一账号再关联。":"选择手机和平台，在手机上登录后填写账号名"} width={showPhone ? 1120 : 760} onClose={onClose} closeOnBackdrop={false}
       foot={<>
-        <span className="nt">{platform === "xhs" ? "默认：每天 07:20 晨检，07:30 / 19:30 读数据，每 2 小时回评论（每条先给我看）" : "仅绑定账号，不开启小红书专属流程"}</span><span className="sp" />
+        <span className="nt">确认后按手机当地时间执行</span><span className="sp" />
         <button className="btn gh" onClick={onClose}>取消</button>
-        <button className="btn pri" disabled={!p || !platform || !installed || !handle.trim() || busy} onClick={go}>添加</button>
+        <button className="btn pri" disabled={!p || !platform || !installed || !handle.trim() || busy || routine.blocked} onClick={go}>添加</button>
       </>}
     >
       <fieldset disabled={busy} style={{border:0,padding:0,margin:0}}>{picker}</fieldset>
@@ -379,6 +381,7 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
             <input className="tin" value={rules} disabled={!!personaId} onChange={(e) => setRules(e.target.value)} placeholder="底线，用；分开，例如：不露脸；不聊价格和购买" />
             {personaId && <small className="dim">共享人设的性格和底线请到账号的“人设与记忆”统一修改。</small>}
           </div>
+          {platform && routine.node}
         </div>
         {showPhone && p && <LoginPhone key={phone} control={control} phone={p}/>}
       </div>

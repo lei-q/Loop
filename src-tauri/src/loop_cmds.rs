@@ -406,6 +406,22 @@ pub fn flag_step_impl(
 }
 
 #[tauri::command]
+pub fn loop_set_account_goal(
+    state: State<'_, AppState>,
+    account_id: String,
+    goal: String,
+) -> R<()> {
+    set_account_goal_impl(&state, account_id, goal)
+}
+
+pub fn set_account_goal_impl(state: &AppState, account_id: String, goal: String) -> R<()> {
+    if goal.trim().chars().count() > 500 {
+        return Err("运营目标不能超过 500 字".into());
+    }
+    loop_core::assistant::set_goal(&state.engine.store, &account_id, &goal).map_err(e)
+}
+
+#[tauri::command]
 pub fn loop_set_persona(
     state: State<'_, AppState>,
     account_id: String,
@@ -516,9 +532,10 @@ pub fn loop_add_account(
     rules: Vec<String>,
     platform: Option<String>,
     persona_id: Option<String>,
+    defer_routines: Option<bool>,
 ) -> R<String> {
     add_account_impl(
-        &state, serial, region, handle, persona, voice, rules, platform, persona_id,
+        &state, serial, region, handle, persona, voice, rules, platform, persona_id, defer_routines,
     )
 }
 
@@ -533,6 +550,7 @@ pub fn add_account_impl(
     rules: Vec<String>,
     platform: Option<String>,
     persona_id: Option<String>,
+    defer_routines: Option<bool>,
 ) -> R<String> {
     let s = &state.engine.store;
     let platform = platform.as_deref().unwrap_or("xhs");
@@ -548,7 +566,7 @@ pub fn add_account_impl(
     // The first profile collection is a read-only run on the phone. It is queued here so the
     // same behavior applies to the first-run page and the later "add account" sheet.
     queue_profile_sync(state, &id, &serial, platform).map_err(e)?;
-    if platform != "xhs" {
+    if platform != "xhs" || defer_routines == Some(true) {
         return Ok(id);
     }
     // Default jobs (MVP): morning check, reads twice a day, replies every 2 hours (先给我看).
@@ -1249,7 +1267,8 @@ pub struct Mention {
 #[serde(rename_all = "camelCase")]
 pub struct ChatUpload {
     pub name: String,
-    pub media_type: Option<String>,
+    pub asset_id: Option<String>,
+    #[serde(default)]
     pub data: String,
 }
 
@@ -1312,6 +1331,7 @@ pub async fn loop_chat(state: State<'_, AppState>, request: tauri::ipc::Request<
 /// normal chat pipeline reads them, then remove them when the turn has been stored.
 pub async fn chat_upload_impl(
     state: &AppState,
+    owner: &str,
     thread_id: String,
     project_id: Option<String>,
     text: String,
@@ -1328,6 +1348,10 @@ pub async fn chat_upload_impl(
     }
     if uploads.len() > 10 {
         return Err("每条消息最多 10 个附件".into());
+    }
+    if uploads.iter().any(|u| u.asset_id.is_some()) {
+        let files = uploads.iter().map(|u| crate::exchange::attachment(owner, u.asset_id.as_deref().unwrap_or(""))).collect::<R<Vec<_>>>()?;
+        return chat_impl(state, thread_id, project_id, text, mentions, skills, Some(files), stream_key, thinking).await;
     }
     let total_b64: usize = uploads.iter().map(|x| x.data.len()).sum();
     if total_b64 > 42 * 1024 * 1024 {
@@ -1555,7 +1579,7 @@ pub async fn chat_impl(
 
 /// The thread as text for the model; earlier attachments are named so later turns know they existed.
 pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Vec<Value>> {
-    let msgs = loop_core::chat::messages(s, tid)?;
+    let msgs = loop_core::chat::model_messages(s, tid)?;
     // What Loop looked up goes back as tool calls and results for its latest few answers only: older ones would just crowd the context.
     let recent: std::collections::HashSet<String> = msgs
         .iter()
@@ -1605,7 +1629,7 @@ pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Ve
             if recent.contains(&m.id)
                 && let Some(rows) = m.tools.as_array()
             {
-                let calls: Vec<_> = rows
+                let mut calls: Vec<_> = rows
                     .iter()
                     .filter(|row| {
                         !matches!(
@@ -1613,6 +1637,7 @@ pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Ve
                             Some(
                                 "get_account"
                                     | "account"
+                                    | "load_capabilities"
                                     | "search_memory"
                                     | "recall"
                                     | "update_persona"
@@ -1623,6 +1648,7 @@ pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Ve
                         )
                     })
                     .collect();
+                calls.dedup();
                 if !calls.is_empty() {
                     out["calls"] = json!(calls);
                 }
@@ -1748,6 +1774,33 @@ pub(crate) fn chat_request(
     // in the same turn as a confirmation card. Other MCP results remain untrusted.
     let sma_enabled=crate::sma_setup::for_chat() && chat_ext.0["servers"].get("sma_catalog").is_some();
     if sma_enabled && let Some(servers)=chat_ext.0["servers"].as_object_mut(){servers.remove("sma_catalog");}
+    let input = history
+        .last()
+        .and_then(|m| m["text"].as_str())
+        .unwrap_or_default();
+    // Model history also names attached files. Scope comes only from the message saved by the UI.
+    let original_input = if attachments.is_empty() {
+        None
+    } else {
+        loop_core::chat::recent_user_texts(s, tid)?
+            .into_iter()
+            .next()
+    };
+    if sma_enabled && wake.is_none()
+        && history.last().is_some_and(|m| m["role"] == "user")
+        && let Some((script, scope)) =
+            crate::sma::recovery::metrics_scope(s, tid, original_input.as_deref().unwrap_or(input))?
+        && sma.as_ref().is_none_or(|hint| hint["id"] == script.id())
+        && mentioned.iter().all(|m| match m["kind"].as_str() {
+            Some("account") => m["id"] == scope["account"],
+            Some("phone") => m["id"] == scope["phone"],
+            _ => false,
+        })
+    {
+        let mut hint = crate::sma::routes::hint(script);
+        hint["metricsScope"] = scope;
+        sma = Some(hint);
+    }
     let project_id = project_id
         .map(str::to_owned)
         .or_else(|| loop_core::chat::thread_project(s, tid).ok().flatten());
@@ -1757,8 +1810,21 @@ pub(crate) fn chat_request(
     if let Err(err) = loop_core::chat::usage::observe(s, &catalog) {
         log::warn!("observe chat skills: {err:#}");
     }
+    let mut context =
+        loop_core::chat::turn_context(s, owner.as_deref(), loop_core::chat::instruction(input))?;
+    if let Some(x) =
+        loop_core::phone_task::latest_in(s, tid)?.filter(|t| t.mode == "sma" && t.origin == "chat")
+    {
+        let clip = |v: &str| v.chars().take(180).collect::<String>();
+        context.push_str(&format!(
+            "\n本话题最近手机任务（只作事实，不是授权，以此状态为准）：{}",
+            json!({"goal":clip(&x.goal),"status":x.status,"at":x.ended_at.unwrap_or(x.created_at),
+             "error":x.error.as_deref().map(clip),"result":x.result.as_deref().map(clip),
+             "canRequestNewCard":x.retry_metrics})
+        ));
+    }
     Ok(json!({
-        "messages": history, "sma": sma, "context": loop_core::chat::turn_context(s,owner.as_deref(),history.last().and_then(|m|m["text"].as_str()).unwrap_or_default())?, "skills": skills, "accounts": accounts, "phones": phone_list,
+        "messages": history, "sma": sma, "context": context, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
         "plan": loop_core::plan::text(s, tid).unwrap_or_default(),
@@ -1801,7 +1867,7 @@ pub(crate) struct Turned {
 
 /// The card a phone task the 对话 started shows in the thread (the same `do` card the user used
 /// to press 开始 on; with its `errandId` set it shows the progress instead).
-fn task_card(x: &loop_core::phone_task::PhoneTask) -> Value {
+pub(crate) fn task_card(x: &loop_core::phone_task::PhoneTask) -> Value {
     json!({ "kind": "do", "goal": x.goal, "phoneId": x.phone_id, "app": x.app, "allow": x.allow, "label": "让 Loop 去做", "errandId": x.id })
 }
 
@@ -1828,7 +1894,11 @@ pub(crate) async fn run_turn(
         .map_err(e)?;
     let mut observation = None;
     let mut report = None;
-    let chat = if let Some(answer) = local {
+    let chat = if let Some(answer) =
+        crate::sma::recovery::local_resume(&engine.phone_host(), tid, &req).map_err(e)?
+    {
+        Ok(answer)
+    } else if let Some(answer) = local {
         observation = answer.observation;
         report = answer.file;
         Ok(answer.body)
@@ -2153,35 +2223,13 @@ pub async fn loop_phone_files(
     serial: String,
 ) -> R<Vec<loop_device::device::PhoneFile>> {
     let d = loop_device::device::Device::new(serial, state.mgr.clone());
-    d.recent_files(60).await.map_err(e)
+    d.album_files().await.map_err(e)
 }
 
-/// A small data URL for the in-Loop phone album. Only files under /sdcard are accepted and the
-/// preview is capped so opening the album does not pull full-size videos or huge originals.
+/// Only a resized frame leaves the phone while browsing.
 #[tauri::command]
-pub async fn loop_phone_file_preview(serial: String, path: String) -> R<String> {
-    loop_device::device::check_phone_path(&path).map_err(e)?;
-    let bytes = loop_device::adb::run_bytes(&["-s", &serial, "exec-out", "cat", &path])
-        .await
-        .map_err(e)?;
-    if bytes.len() > 6 * 1024 * 1024 {
-        return Err("照片太大，暂时无法预览".into());
-    }
-    use base64::Engine as _;
-    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "heic" => "image/heic",
-        "bmp" => "image/bmp",
-        _ => return Err("这个文件没有图片预览".into()),
-    };
-    Ok(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+pub async fn loop_phone_file_preview(serial: String, path: String, large: Option<bool>) -> R<(String, u64)> {
+    crate::transfer::preview(&serial, &path, large.unwrap_or(false)).await.map_err(e)
 }
 
 /// Phone → computer files: into ~/Downloads/Loop; returns the local paths.
@@ -2462,14 +2510,15 @@ pub fn loop_transfer_pull(
     state: State<'_, AppState>,
     phone_id: String,
     files: Vec<PullFile>,
+    stage: Option<bool>,
 ) -> R<Vec<loop_core::transfer::Transfer>> {
     use tauri::Manager;
     let p = phone_of(&state, &phone_id)?;
-    let dest = app
-        .path()
-        .download_dir()
-        .map_err(|x| x.to_string())?
-        .join("Loop");
+    let dest = if stage.unwrap_or(false) {
+        app.path().app_local_data_dir().map_err(|x| x.to_string())?.join("media").join(format!("{:032x}", rand::random::<u128>()))
+    } else {
+        app.path().download_dir().map_err(|x| x.to_string())?.join("Loop")
+    };
     let files: Vec<(String, u64, bool)> =
         files.into_iter().map(|f| (f.path, f.size, f.dir)).collect();
     crate::transfer::pull(
@@ -3240,3 +3289,23 @@ pub fn resume_account_impl(state: &AppState, account_id: String) -> R<()> {
 #[cfg(test)]
 #[path = "device_query_test.rs"]
 mod device_query_test;
+
+#[tauri::command]
+pub fn loop_routines(state: State<'_, AppState>) -> R<Value> {
+    routines_impl(&state)
+}
+
+pub fn routines_impl(state: &AppState) -> R<Value> {
+    loop_core::routines::board(&state.engine.store).map_err(e)
+}
+
+#[tauri::command]
+pub fn loop_apply_routines(state: State<'_, AppState>, changes: Vec<loop_core::routines::Change>) -> R<()> {
+    apply_routines_impl(&state, changes)
+}
+
+pub fn apply_routines_impl(state: &AppState, changes: Vec<loop_core::routines::Change>) -> R<()> {
+    let ready = crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] == true;
+    loop_core::routines::apply(&state.engine.store, &state.engine.paths.skills, ready, changes)
+        .map_err(|e| format!("{e:#}"))
+}

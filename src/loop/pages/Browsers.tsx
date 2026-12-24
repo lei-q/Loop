@@ -1,6 +1,6 @@
 import {useState,useEffect,type CSSProperties} from "react";
 import type {Ctx} from "../LoopApp";
-import {browser,useBrowser,bindingStatus,type Site,type Binding} from "../browser";
+import {browser,bindingStatus,type Site,type Binding} from "../browser";
 import {AppIcon,platformName} from "../ui/Platform";
 import {Sheet} from "../ui/Sheet";
 import {LoginPanel} from "./LoginPanel";
@@ -14,12 +14,12 @@ const colors:Record<string,string>={
   threads:"#bbb6f1",linkedin:"#439fdb"
 };
 
-export function Browsers({ctx,tick,focus,accountId,query=""}:{ctx:Ctx;tick:number;focus?:string;accountId?:string;query?:string}) {
+export function Browsers({ctx,focus,accountId,query="",onDismiss}:{onDismiss?:()=>void;ctx:Ctx;tick:number;focus?:string;accountId?:string;query?:string}) {
   const [selected,select]=useState(focus??"");
   const [network,setNetwork]=useState(false);
   const [filter,setFilter]=useState("全部");
   useEffect(()=>{select(focus??"");setNetwork(false)},[focus,accountId]);
-  const {data,error}=useBrowser(tick);
+  const {data,error}=ctx.browser;
   const [busy,setBusy]=useState(false);
   const [draft,setDraft]=useState<string>();
   const [confirm,setConfirm]=useState("");
@@ -47,11 +47,11 @@ export function Browsers({ctx,tick,focus,accountId,query=""}:{ctx:Ctx;tick:numbe
   const close=()=>{
     if(busy)return;
     select("");setNotice("");setConfirm("");setNetwork(false);
-    if(focus)ctx.go({page:"phones",tab:"browser"});
+    if(onDismiss)onDismiss(); else if(focus)ctx.go({page:"browser"});
   };
   const panel=network||!!(active?.global&&!data.proxy&&!binding);
   return <div className="web-env">
-    <div className="web-toolbar">
+    {!onDismiss && <><div className="web-toolbar">
       <div className="seg" aria-label="平台筛选">
         {["全部","已添加","国内","海外"].map(k=><button key={k} aria-pressed={filter===k} className={filter===k?"on":""} onClick={()=>setFilter(k)}>{k}{k==="已添加"?" "+data.bindings.length:""}</button>)}
       </div>
@@ -71,11 +71,12 @@ export function Browsers({ctx,tick,focus,accountId,query=""}:{ctx:Ctx;tick:numbe
           <span className="web-card-top"><small>{site.global?"海外":"国内"}</small><span>{b?bindingStatus(b):needsProxy?"待配置":"未添加"}</span></span>
           <span className="web-art"><span className="web-orbit"/><AppIcon id={site.id} size={46}/></span>
           <strong>{name}</strong>
-          <span className="web-name">{b?b.handle:needsProxy?"需要海外代理":ctx.today?.accounts.some(a=>a.platform===site.id)?"可关联手机账号":"独立浏览器"}</span>
+          <span className="web-name">{b?(b.standalone?b.handle:b.identity):needsProxy?"需要海外代理":ctx.today?.accounts.some(a=>a.platform===site.id)?"可关联手机账号":"独立浏览器"}</span>
           <span className="web-cta">{b?"管理账号":needsProxy?"配置代理":"＋ 添加账号"}</span>
         </button>
       })}
     </div>
+    </>}
     {panel?<Sheet icon="⚙" title="浏览器环境" width={620} sub="国内直连，海外仅使用独立代理。" onClose={close}>
       <fieldset className="web-settings" disabled={busy}>
         {notice&&<p role="status">{notice}</p>}
@@ -114,7 +115,8 @@ export function Browsers({ctx,tick,focus,accountId,query=""}:{ctx:Ctx;tick:numbe
 }
 
 function SiteDetail({site,ctx,binding:b,enabled,run,initial}:{site:Site;initial?:string;binding?:Binding;enabled:boolean;ctx:Ctx;run:Run}){
-  const [mode,setMode]=useState<"login"|"data"|"remove"|"">("");
+  const [mode,setMode]=useState<"login"|"data"|"remove"|"separate"|"">("");
+  const [separateName,setSeparateName]=useState("");
   const [metrics,setMetrics]=useState<Record<string,string>>({});
   const [scope,setScope]=useState("");
   const platform=site.id;
@@ -123,9 +125,10 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial}:{site:Site;initial?
   if(!b)return <LoginPanel {...{site,ctx,initial,enabled,run}}/>;
   return <>
     <div className="web-actions">
-      <span><b>{b.handle}</b><br/>{b.standalone?"独立浏览器账号":"已关联手机"} · {b.identity}</span>
+      <span><b>{b.standalone?b.handle:b.identity}</b><br/>{b.standalone?"独立浏览器账号 · "+b.identity:"关联的手机账号 · "+b.handle}</span>
       {b.valid&&<button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"analytics",id:b.id});setMetrics({});setMode("data")})}>读数据</button>}
       <button className="btn sm" disabled={!enabled} onClick={()=>run(async()=>{await browser({op:"open",platform});setMode("login")})}>打开后台</button>
+      {!b.standalone&&<button className="btn sm" onClick={()=>{setSeparateName("");setMode("separate")}}>分为两个账号</button>}
       <button className="btn sm gh" onClick={()=>setMode("remove")}>{b.standalone?"移除":"解绑"}</button>
     </div>
     {b && <div className="web-monitor">
@@ -155,9 +158,14 @@ function SiteDetail({site,ctx,binding:b,enabled,run,initial}:{site:Site;initial?
     {mode && <div className="web-panel">
 
       {mode==="login"&&<LoginPanel {...{site,ctx,initial,enabled,run}} binding={b}/>}
+      {mode==="separate"&&!b.standalone&&<>
+        <p>浏览器账号 {b.identity} 将独立显示，保留网页采集记录和检查设置。手机账号 {b.handle} 保持不变。请先处理已有的浏览器排期和待确认任务。</p>
+        <label>浏览器账号备注（可选）<input maxLength={60} value={separateName} placeholder={b.identity} onChange={e=>setSeparateName(e.target.value)}/></label>
+        <button className="btn pri" onClick={()=>run(async()=>{await browser({op:"separate",id:b.id,handle:separateName.trim()||b.identity});setMode("");return "浏览器账号已独立显示"})}>确认分开</button>
+      </>}
       {mode==="remove" && b && <div className="web-actions">{b.standalone?"移除浏览器账号":"解除关联"}会删除该绑定的数据样本并使旧排期失效。请另在官网退出登录。<button className="btn sm" onClick={()=>run(async()=>{await browser({op:"unbind",id:b.id});setMode("")})}>{b.standalone?"确认移除":"确认解绑"}</button></div>}
       {mode==="data" && b && <>
-        <p>请在打开的后台标签页核对 {b.identity}，选择账号概览或具体作品，再读取页面可见指标。</p>
+        <p>请在{platform==="xhs"?"创作服务平台首页":platform==="weibo"?"微博个人主页":"打开的后台标签页"}核对 {b.identity}，等指标加载完成后读取。{["xhs","weibo"].includes(platform)?"主页显示的是当前累计数据。":""}</p>
         <button className="btn sm" onClick={()=>run(async()=>{const m=await browser<Record<string,string>>({op:"read",id:b.id});setMetrics(m);if(!Object.keys(m).length)throw Error("未识别数据，请检查登录状态和页面中的指标")})}>读取当前页</button>
         {!!Object.keys(metrics).length && <>
           <p>取消勾选识别错误的指标。</p>

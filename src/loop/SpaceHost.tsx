@@ -1,4 +1,6 @@
-import { browser, useBrowser } from "./browser";
+import { CycleCard,desktop } from "./ui/CycleCard";
+import { RoutineTable } from "./routines/Panel";
+import { browser } from "./browser";
 import { planTime, publishLabel } from "./publishTime";
 import React, { lazy, Suspense } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -68,7 +70,7 @@ class SpaceError extends React.Component<React.PropsWithChildren, { failed: bool
 export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   chatDraft?:NonNullable<SpaceProps["adapt"]>["chatDraft"]; id: string; ctx: Ctx; accounts: AccountView[]; tab?: string; tick: number;
 }) {
-  const {data:web}=useBrowser(tick, id==="broadcast"||id==="ops");
+  const {data:web}=ctx.browser;
   const module = modules.get(id);
   if (!ctx.installed.includes(id)) return <p>请先安装此空间。</p>;
   if (!module) return <p className="page">此版本未包含该空间。</p>;
@@ -77,6 +79,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   const props: SpaceProps = { manifest, tab, revision: tick, toast: ctx.toast, refresh: ctx.refresh };
   props.badge = count => ctx.spaceBadge?.(id, count);
   if (id === "creative" && capabilities.includes("creative")) props.creative = {
+    platformIcon: platformSrc,
     items: (action, id, value) => invoke("creative_items", {action, id, value}),
     settings: () => ctx.go({page:"settings",tab:"feishu"}),
     open(url) {
@@ -93,12 +96,17 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   };
   if (id === "business" && capabilities.includes("conversation")) props.conversation = conversationBridge(ctx);
   if (id === "business" && capabilities.includes("conversation")) props.assistant = {
-    draftReply: (screen, previous, managed) => invoke<string>("loop_business_draft", { screen, previous, managed }),
+    draftReply: (screen, previous, managed, direction) => invoke("loop_business_draft", { screen, previous, managed, ...direction }),
   };
   if(capabilities.includes("insights"))props.insights={
     async submit(account,key,kind,title,evidence){await cycle.signal(id,account,key,kind,title,evidence);ctx.refresh()},
     today:()=>ctx.go({page:"today"}),
-    discuss:(accountId,title,evidence)=>ctx.openChat({key:id+"."+accountId+"."+title,title,accountId,evidence}),
+    scheduleId:ctx.nav.task?.kind==="schedule"?ctx.nav.task.id:undefined,
+    verification:id==="broadcast"?ctx.today?.cycle?.work.filter(w=>w.state==="verify").map(w=>({
+      taskId:w.taskId,card:<div key={w.id} id={"verify-"+w.id} data-row={w.taskId??w.id}><CycleCard w={w} actions={desktop(ctx)}/></div>
+    })):undefined,
+    discuss:(scope,title,evidence)=>ctx.openChat({key:id+"."+scope+"."+title,title,evidence,
+      ...(Array.isArray(scope)?{routineAccounts:scope}:{accountId:scope})}),
   };
   if(capabilities.includes("monitor"))props.monitor={
     trace: ctx.trace,
@@ -113,6 +121,9 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   if(capabilities.includes("adapt")){
     const approved=ctx.today?.cycle?.work.filter(w=>w.state==="approved")??[];
     props.adapt={
+      sourceAccountId:ctx.nav.sourceAccountId,
+      sourceRevision:ctx.nav.sourceRevision,
+      workId:ctx.nav.workId,
       chatDraft:id==="broadcast"?chatDraft:undefined,
       approved:approved.map(({id,accountId,title,revision})=>({id,accountId,title,revision})),
       async load(id){
@@ -128,8 +139,9 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
   if (capabilities.includes("calendar")) props.calendar = from => snapshots.calendar(ctx.today, from);
   if (capabilities.includes("comments")) props.comments = { send: loop.sendDraft, drop: loop.dropDraft };
   if (capabilities.includes("skills")) props.skills = { list: () => loop.skills(id), run: loop.runSkillNow };
-  if (capabilities.includes("tasks")) props.tasks = { create: ctx.newTask };
+  if (capabilities.includes("tasks")) props.tasks = { create: ctx.newTask, routines: id==="ops"?<RoutineTable ctx={ctx}/>:undefined };
   if (capabilities.includes("navigation")) props.navigation = {
+    calendarItem:item=>ctx.go({page:"today",focus:"progress",task:{kind:item.targetKind??"content",id:item.targetId??"",item}}),
     account: (id, tab, title) => ctx.go({ page: "acct", id, tab, focus:title?"post:"+title:undefined }), previewPhone: ctx.pip,
   };
   if (capabilities.includes("accounts")) {
@@ -189,7 +201,7 @@ export function SpaceHost({ id, ctx, accounts, tab, tick, chatDraft }: {
       ctx.refresh();
       return jobs;
     },
-    openThread(thread) { select(thread); ctx.go({ page: "chat" }); },
+    openThread(thread) { select(thread); ctx.openChat(); },
   };
   return <SpaceError><Suspense fallback={<p className="page">正在打开空间…</p>}><Page {...props} /></Suspense></SpaceError>;
 }

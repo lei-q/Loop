@@ -6,13 +6,19 @@ export function Sheet({ icon, title, sub, width = 820, onClose, closeOnBackdrop 
   closeOnBackdrop?: boolean;
   icon: React.ReactNode; title: string; sub?: string; width?: number; onClose: () => void; foot?: React.ReactNode; children: React.ReactNode;
 }) {
+  const node=React.useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const k = (e: KeyboardEvent) => {
+      if(e.key!=="Escape"||e.defaultPrevented||document.querySelector("dialog[open],.apv"))return;
+      const stack=document.querySelectorAll(".sheet2");
+      if(node.current!==stack[stack.length-1])return;
+      e.preventDefault();onClose();
+    };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
   return (
-    <div className="sheet2" onMouseDown={(e) => closeOnBackdrop && e.target === e.currentTarget && onClose()}>
+    <div ref={node} className="sheet2" onMouseDown={(e) => closeOnBackdrop && e.target === e.currentTarget && onClose()}>
       <div className="sbox" style={{ width }}>
         <div className="shd">
           <span className="sic">{typeof icon === "string" ? <IconGlyph value={icon} size={19} /> : icon}</span>

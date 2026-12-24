@@ -3,6 +3,9 @@
  */
 import { LOCAL_MODEL_URL } from "../../models/router";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 export type RpcMessage = { id?: number; method?: string; params?: unknown; result?: any; error?: { message?: string } };
@@ -51,10 +54,12 @@ export class CodexAppServer {
 
   async start(timeoutMs = 15_000): Promise<AppServerInfo> {
     if (this.child) throw new Error("Codex app-server 已经启动");
+    // Both probes and tasks must ignore the desktop client's inherited CODEX_HOME.
+    const home = this.env.CODEX_HOME || join(homedir(), ".loop", "codex", "home");
+    mkdirSync(home, { recursive: true });
     const child = spawn(this.executable, ["app-server"], {
-      // Keep the host environment so Codex can find shell tools and certificates.
-      // Callers still override values such as CODEX_HOME and provider keys.
-      env: { ...process.env, ...this.env },
+      env: { ...process.env, ...this.env, CODEX_HOME: home },
+      windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;

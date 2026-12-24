@@ -121,7 +121,11 @@ pub async fn loop_business_draft(
     screen: Conversation,
     previous: Option<String>,
     managed: Option<bool>,
-) -> R<String> {
+    stage: Option<String>,
+    goal: Option<String>,
+    personal: Option<bool>,
+    session_id: Option<String>,
+) -> R<serde_json::Value> {
     use loop_core::agent::Agent as _;
     device(&state, &screen.phone_id)?;
     let engine = &state.engine;
@@ -148,18 +152,32 @@ pub async fn loop_business_draft(
     } else {
         None
     };
-    let request = serde_json::json!({ "account":account, "screen": screen, "previous": previous, "managed": managed.unwrap_or(false) });
+    let style = if personal.unwrap_or(false) {
+        loop_core::business::style::personal_style(&engine.store).map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+    let account_id = matching
+        .first()
+        .filter(|_| account.is_some())
+        .map(|a| &a.id);
+    let request = serde_json::json!({
+        "account":account, "accountId":account_id, "sessionId":session_id, "screen": screen, "previous": previous,
+        "managed": managed.unwrap_or(false), "stage":stage, "goal":goal, "style":style
+    });
     let result = engine
         .agent
         .call("business_draft", request)
         .await
         .map_err(|e| e.to_string())?;
-    if let Some(model) = result["model"].as_str() {
+    if result["cacheHit"] != true
+        && let Some(model) = result["model"].as_str()
+    {
         let usage: Option<loop_core::agent::Usage> =
             serde_json::from_value(result["usage"].clone()).ok();
         let _ = loop_core::runlog::record_call(
             &engine.store,
-            None,
+            account_id.map(String::as_str),
             None,
             None,
             result["cap"].as_str().unwrap_or("reply"),
@@ -169,10 +187,12 @@ pub async fn loop_business_draft(
             start.elapsed().as_millis() as u64,
         );
     }
-    result["text"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "模型未返回草稿".into())
+    let text = result["text"].as_str().ok_or("模型未返回草稿")?;
+    Ok(serde_json::json!({
+        "text": text, "model": result["model"], "cacheHit": result["cacheHit"] == true,
+        "cachedTokens": result["usage"]["cachedTokens"].as_u64().unwrap_or(0),
+        "style": style
+    }))
 }
 
 // One foreground handoff at a time. Never persist the authority to send.

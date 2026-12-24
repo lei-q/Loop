@@ -1,4 +1,5 @@
 import { PlanReview, type useApproval } from "../ui/Approval";
+import { useAccount, useIndependentChat } from "../ui/Account";
 import { replyBlocks, type Post } from "../replyBlocks";
 import {dailyBrief} from "../brief";
 import {Guided} from "../ui/Guided";
@@ -12,7 +13,6 @@ import { useSessionDraft } from "../useSessionDraft";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ago, AiSkill, ComputerTask, onComputerTask, THINK_LEVEL, ThinkingCaps, ThinkingItem, ThinkLevel, ChatChange, PhoneTask, loop, snapshots, Mem, Mention, MessageMeta, MessageView, onErrand, PlanStep, ProjectView, signed, skillTitle, ThreadView, TodayView } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Logo } from "../ui/Logo";
@@ -32,7 +32,12 @@ import { ask, forgetThread, AskOpts, clearError, Pending, pendingIn, reload, sel
  * and coming back keeps you where you were, with the answer when it arrives.
  */
 import { CycleCard, desktop } from "../ui/CycleCard";
-import { sendToPhone } from "../ui/Files";
+import { Editor as RoutineEditor } from "../routines/Editor";
+import { intent, isRoutine } from "../routines/intent";
+import { catalog, readBoard } from "../routines/store";
+import type { Draft as RoutineDraft, Row as RoutineRow } from "../routines/model";
+import { ATTACH_EXT, attachFiles, changeDraft, useFileDraft } from "../ui/fileDraft";
+import { dragFiles } from "../ui/fileDrag";
 import { Workspace, rememberExport, exportKey } from "../ui/Workspace";
 import { docFileName, isDocument, workForThread } from "../workspace";
 import { userFacingError } from "../ui/userFacing";
@@ -149,8 +154,16 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
     try {
       if (a.kind === "open" && a.page) {
         if (a.page === "sma") ctx.openSma();
-        else if (a.page === "space") ctx.go({page:"space",id:/发帖|分发/.test(a.label||"")?"broadcast":"ops"});
-        else ctx.go({ page: a.page as any, id: a.accountId ?? undefined });
+        else if(a.page==="space"){
+          if(a.spaceId)ctx.go({page:"space",id:a.spaceId,tab:a.tab,sourceAccountId:a.accountId??undefined});
+          else ctx.store();
+        } else if(a.page==="acct"||a.page==="phones"||a.page==="apps"||a.page==="settings"||a.page==="today"||a.page==="browser"){
+          const accountId=a.accountId??undefined;
+          const phoneId=a.phoneId??ctx.today?.accounts.find(x=>x.id===accountId)?.phoneId;
+          if(a.page==="phones"&&accountId&&!phoneId){ctx.toast("原账号没有可定位的手机",true);return}
+          ctx.go({page:a.page,id:a.page==="acct"?accountId:a.page==="phones"?phoneId:undefined,accountId,tab:a.tab,
+            focus:a.page==="today"&&a.tab==="progress"?"progress":undefined});
+        } else ctx.toast("这个入口已失效，请重新选择",true);
       }
     } catch (e) {
       ctx.toast(String(e), true);
@@ -176,16 +189,33 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
     key:"daily:"+new Date(data.updatedAt).toDateString(),title:"今日简报",
     evidence:[when(data.updatedAt),day.headline,data.sentence,first && "title" in first && first.title].filter(Boolean).join("\n")
   } : sel && !msgs.length && works.length===1 ? discussion(works[0]) : undefined);
-  const send = (t = text, opts: AskOpts = {}) => (t.trim() || opts.files?.length ? ask(t, loadThreads, {...opts,projectId: opts.projectId ?? projectId ?? undefined,discussion:context,mentions:context?.accountId && !opts.mentions?.some(m=>m.kind==="account") ? [
+  const [receipt,recordRoutine]=useState<{key:string;ids:string[];text:string}>();
+  const [routine,propose]=useState<{draft:RoutineDraft;rows:RoutineRow[]}>();
+  const send = async (t = text, opts: AskOpts = {}) => {
+    if(ctx.installed.includes("ops") && !opts.files?.length && !opts.skills?.length && isRoutine(t)){
+      try{
+        const {rows}=await readBoard();
+        const mentions=(opts.mentions??[]).filter(m=>m.kind==="account").map(m=>m.id);
+        const named=rows.some(row=>t.includes(row.handle.replace(/^@/,"")));
+        const scope=mentions.length||named?mentions:context?.routineAccounts??[];
+        const last=receipt?.key===draftId&&receipt.ids.length===1?receipt.ids[0]:undefined;
+        const draft=intent(t,rows,catalog(),scope,context?.routineAccounts?undefined:context?.accountId??cur?.memoryAccount??last??undefined);
+        propose({draft,rows});
+        setDraft("");
+        return "routines";
+      }catch(e){ctx.toast(String(e),true);return null;}
+    }
+    return (t.trim() || opts.files?.length ? ask(t, loadThreads, {...opts,projectId: opts.projectId ?? projectId ?? undefined,discussion:context,mentions:context?.accountId && !opts.mentions?.some(m=>m.kind==="account") ? [
     ...(opts.mentions ?? []).filter(m=>m.id!==context.accountId),
     {kind:"account",id:context.accountId,label:data?.accounts.find(a=>a.id===context.accountId)?.handle ?? context.title}
   ] : opts.mentions}) : Promise.resolve(null));
+  };
   const jumpToWork=(id:string)=>{
     const target=document.getElementById("work-"+id) as HTMLDetailsElement|null;
     if(target){target.open=true;target.scrollIntoView({block:"start"})}
   };
   const need = data ? participation(data).total : 0;
-  const guided=st.context?.key.startsWith("guided:") ? st.context.key.slice(7) : "";
+  const guided=st.context?.key.startsWith("guided:") ? st.context.key.split(":")[1] : "";
 
   const firstWork=first && data?.cycle?.work.find(w=>w.id===first.id || w.draftId===first.id);
   const status=({id,lastMessageId,planStatus}:ThreadView)=>{
@@ -199,7 +229,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
   };
   const QR = !data?.accounts.length ? ["帮我找三个选题","一起写一篇帖子"] : works.length ? ["对比两个角度", "还缺什么素材？", "定稿前检查"] : sel === TODAY
     ? ["今天各个号怎么样？", "哪条笔记表现最好？", "帮我每 2 小时回一次评论"]
-    : ["进度怎么样？", "接下来做什么？"];
+    : ["进度怎么样？", "接下来做什么？", "调整日常托管"];
 
   return (
     <div className={"cv topic-space "+(sidebar?"files-on":"files-off")}>
@@ -241,9 +271,11 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
             <span className="sp"/>
             {cur?.memoryAccount && <button className="btn sm gh" title="查看本账号可用资料，@ 其他账号会另开话题" onClick={()=>ctx.openMemory(cur.memoryAccount??undefined)}>{data?.accounts.find(a=>a.id===cur.memoryAccount)?.handle ?? "账号已移除"} · 独立记忆</button>}
             {cur && <select className="project-inline" value={cur.projectId ?? ""} onChange={async (e) => { const next = e.target.value || null; try { await loop.threadProject(cur.id, next); loadThreads(); ctx.toast(next ? "已归入项目" : "已移出项目"); } catch (err) { ctx.toast(String(err), true); } }} aria-label="所属项目"><option value="">未归入项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
-            <button className="plain chat-accounts" onClick={()=>{switchContextTab("context");toggleFiles(true)}}>账号动态</button>
-            <button className="ibtn ws-toggle" title={sidebar?"收起话题工作区":"展开话题工作区"} aria-label={sidebar?"收起话题工作区":"展开话题工作区"} aria-expanded={sidebar} onClick={()=>toggleFiles(!sidebar)}><Icon name="folder" size={19}/></button>
             {cur && <button className="btn sm gh" style={{ marginLeft: "auto" }} onClick={() => setDelThread(cur)}>删除话题</button>}
+            <button className="ibtn ws-toggle" aria-label={sidebar ? "收起侧栏" : "展开侧栏 · 话题工作区、记忆与账号动态"}
+              aria-expanded={sidebar} onClick={() => toggleFiles(!sidebar)}>
+              <Icon name="panelRight" size={19}/>
+            </button>
           </div>
           <div className="m">和 Loop · {sel===TODAY?"工作汇报与待办":cur ? `开始于 ${ago(cur.createdAt)}` : guided?"确认需求后生成计划":"说清楚想要的结果"}</div>
         </div>
@@ -253,8 +285,8 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
           follow.current=list.scrollHeight-list.scrollTop-list.clientHeight<60;
         }}>
           {computerTasks.map((t) => <ComputerTaskCard key={t.id} task={t} onChange={() => loop.computerTasks(sel).then(setComputerTasks).catch(() => {})} />)}
-          {guided && <Guided key={guided} id={guided} ctx={ctx} project={projectId} refresh={loadThreads}/>}
-          {!guided && st.context && !works.length && <div className="op-block card topic-context"><b>{st.context.title}</b><p>{st.context.evidence}</p><button className="btn sm" onClick={()=>select("")}>另开话题</button></div>}
+          {guided && <Guided key={st.context?.key} initial={st.context?.accountId} id={guided} ctx={ctx} project={projectId} refresh={loadThreads}/>}
+          {!guided && st.context && !works.length && <div className="op-block card topic-context"><b>{st.context.title}</b>{st.context.routineAccounts && <p>正在讨论 {st.context.routineAccounts.length} 个账号 · 变更前需逐项核对范围</p>}<p>{st.context.evidence}</p><button className="btn sm" onClick={()=>select("")}>另开话题</button></div>}
           {sel===TODAY && data && day && data.accounts.length>0 && !waiting.length && <div className="morning">
             <small>{when(data.updatedAt)} · 运营简报</small>
             <h2>{new Date(data.updatedAt).getHours()<12?"早上好":new Date(data.updatedAt).getHours()<18?"下午好":"晚上好"}。{day.headline}</h2>
@@ -287,7 +319,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
                 {m.role === "loop" && <DynamicWidget code={m.widget} theme={ctx.theme} />}
                 {m.role === "loop" && m.changes && m.changes.length > 0 && <Changes ctx={ctx} m={m} onUndone={() => reload(sel)} />}
                 {m.action?.kind === "do" ? (
-                  <TaskCard ctx={ctx} m={m} hasAsk={msgs.some((x) => x.action?.kind === "errand" && x.action.errandId === m.action?.errandId && x.action.stage === "ask")} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }}
+                  <TaskCard latest={errands[errands.length - 1]?.id === m.action.errandId} ctx={ctx} m={m} hasAsk={msgs.some((x) => x.action?.kind === "errand" && x.action.errandId === m.action?.errandId && x.action.stage === "ask")} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }}
                     onEdit={() => { setDraft([text,"改一下："].filter(Boolean).join("\n")); setTimeout(() => input.current?.focus(), 30); }} />
                 ) : m.action?.kind === "errand" ? (
                   <ErrandReply ctx={ctx} m={m} msgs={msgs} errand={errands.find((x) => x.id === m.action?.errandId)} onChange={() => { reload(sel); loop.errands(sel).then(setErrands).catch(() => {}); }} />
@@ -323,14 +355,24 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
           </details>)}
         </div>
         {guided?<div className="qr"><button onClick={()=>select("")}>退出引导，另开话题</button></div>:<>
+        {receipt?.key===draftId && <div className="rt-receipt">
+          <span title={receipt.text}>{receipt.ids.length?"已更新 "+receipt.ids.length+" 个账号的日常托管":"已保存接入默认方案"} · {receipt.text}</span>
+          <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"ops",tab:"automation"})}>查看托管</button>
+          <button className="btn sm gh" onClick={()=>recordRoutine(undefined)}>收起</button>
+        </div>}
         <TakenBanner ctx={ctx} send={send} />
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => {setDraft([text,q].filter(Boolean).join("\n")); input.current?.focus()}}>{q}</button>)}</div>
         <Composer stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
         </>}
       </div>
 
+      {routine&&<RoutineEditor ctx={ctx} initial={routine.draft} rows={routine.rows} done={ids=>recordRoutine({key:draftId,ids,text:routine.draft.text??""})} close={()=>propose(undefined)}/>}
       {sidebar&&<aside className="cr workspace-panel">
-        <div className="workspace-tabs"><button className={contextTab === "workspace" ? "on" : ""} onClick={() => switchContextTab("workspace")}>话题工作区</button><button className={contextTab === "context" ? "on" : ""} onClick={() => switchContextTab("context")}>记忆与账号动态</button></div>
+        <div className="workspace-tabs">
+          <button aria-pressed={contextTab === "workspace"} onClick={() => switchContextTab("workspace")}>话题工作区</button>
+          <button aria-pressed={contextTab === "context"} onClick={() => switchContextTab("context")}>记忆与账号动态</button>
+          <button className="ibtn ws-close" aria-label="收起侧栏" onClick={() => toggleFiles(false)}><Icon name="close" size={16}/></button>
+        </div>
         {contextTab === "workspace" ? <Workspace key={sel||draftId} ctx={ctx} thread={sel} messages={msgs} works={works}
           staged={[...new Set([...(staged.key===draftId?staged.files:[]),...waiting.filter(p=>!saved(p)).flatMap(p=>p.paths||[])])]}
           attach={path=>reuse.current?.(path)} close={()=>toggleFiles(false)} focus={jumpToWork}
@@ -355,7 +397,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
  */
 function TakenBanner({ ctx, send }: { ctx: Ctx; send: (t?: string, opts?: AskOpts) => Promise<string | null> }) {
   const [busy, setBusy] = useState(false);
-  const held = ctx.phones.filter((p) => ctx.taken.includes(p.id));
+  const held = ctx.phones.filter((p) => ctx.taken.includes(p.id)&&!ctx.remoteControl[p.id]);
   if (held.length === 0) return null;
   const giveBack = async () => {
     setBusy(true);
@@ -444,18 +486,18 @@ function DocActions({ ctx, text, thread, message, force, accountId }: { accountI
 
 function ChatDraft({ctx,thread,post,close}:{ctx:Ctx;thread:string;post:Post;close:()=>void}){
   const st=useChat();
-  const accounts=ctx.today?.accounts||[];
+  const accounts=ctx.identities;
   const paths=[...new Set((st.msgs[thread]||[]).flatMap(m=>m.meta?.localFiles||[]))].filter(f=>/\.(jpe?g|png|webp|mov|mp4)$/i.test(f));
   const [files,setFiles]=useState<string[]>([]);
   const [id,pick]=useState("");
   const [title,rename]=useState(post.title);
   const [body,edit]=useState(post.body);
   return <Sheet icon="✎" title="核对原稿" sub="只带入这篇原稿和勾选的素材，下一步选择发布平台" width={600} onClose={close}
-    foot={<><span className="sp"/><button className="btn pri" disabled={!body.trim()||!accounts.some(a=>a.id===id)}
-      onClick={()=>ctx.go({page:"space",id:"broadcast",chatDraft:{id:crypto.randomUUID(),accountId:id,title,body,files}})}>确认原稿，去分发</button></>}>
+    foot={<><span className="sp"/><button className="btn pri" disabled={!body.trim()||!accounts.some(a=>a.id===id&&a.valid)}
+      onClick={()=>ctx.go({page:"space",id:"broadcast",chatDraft:{id:crypto.randomUUID(),threadId:thread,accountId:id,title,body,files}})}>确认原稿，去分发</button></>}>
     <div className="draft-sheet">
-      {accounts.length ? <b>选择创作账号</b> : <span>需要先接入账号才能分发。</span>}
-      <div className="op-actions">{accounts.map(a=><button key={a.id} className={"btn sm "+(id===a.id?"pri":"")} onClick={()=>pick(a.id)}><Avatar a={a} size={25}/>{a.handle}</button>)}</div>
+      {accounts.length ? <b>选择创作账号</b> : <span>需要先接入账号才能分发。<button className="btn sm" onClick={()=>ctx.addAccount()}>添加账号</button></span>}
+      <div className="op-actions">{accounts.map(a=><button key={a.id} className={"btn sm "+(id===a.id?"pri":"")} disabled={!a.valid} onClick={()=>pick(a.id)}>{platformName(a.platform)} · {a.handle}{a.standalone?" · 浏览器":""}{!a.valid?" · 需核对":""}</button>)}</div>
       <input className="tin" aria-label="原稿标题" placeholder="标题（可选）" value={title} onChange={e=>rename(e.target.value)}/>
       <textarea className="tin" aria-label="原稿正文" rows={10} value={body} onChange={e=>edit(e.target.value)}/>
       {paths.map(p=><label key={p} title={p}><input type="checkbox" checked={files.includes(p)} onChange={e=>setFiles(e.target.checked?[...files,p]:files.filter(x=>x!==p))}/> {p.split(/[\\/]/).pop()}</label>)}
@@ -630,7 +672,7 @@ function Changes({ ctx, m, onUndone }: { ctx: Ctx; m: MessageView; onUndone: () 
               <span className="chg-ic"><Icon name={c.undone ? "refresh" : "check"} size={14}/></span>
               <span className="chg-l">{c.label}{c.undone && <span className="dim">（已撤销）</span>}</span>
               {diff.length > 0 && <button className="btn sm gh" onClick={() => setOpen(open === i ? null : i)}>{open === i ? "收起" : "看看改了什么"}</button>}
-              <button className="btn sm gh" onClick={() => ctx.go({ page: "acct", id: c.accountId })}>去看人设</button>
+              <button className="btn sm gh" onClick={() => ctx.go({ page: "acct", id: c.accountId, tab:"mem" })}>去看人设</button>
               {!c.undone && <button className="btn sm gh" onClick={() => undo(i)}>撤销</button>}
             </div>
             {open === i && (
@@ -664,7 +706,6 @@ function MetaChips({ meta }: { meta: MessageMeta | null }) {
   );
 }
 
-const ATTACH_EXT = ["png", "jpg", "jpeg", "webp", "gif", "pdf", "mp4", "mov", "m4v", "webm", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "xml", "html", "log"];
 /** The tallest the chat box grows before it scrolls. */
 const MAX_INPUT_H = 200;
 
@@ -685,8 +726,14 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
   capsTick: string;
 }) {
   const [mentions, setMentions] = useSessionDraft<Mention[]>("mentions."+draftId,[]);
+  const account = useAccount();
+  const needsAccount = !account?.loggedIn || account.key !== "ok" || account.outOfCredits;
+  const independent = useIndependentChat(needsAccount);
+  const needsCredits = account?.loggedIn && account.key === "ok" && account.outOfCredits;
   const [skills, setSkills] = useSessionDraft<AiSkill[]>("skills."+draftId,[]);
-  const [files, setFiles] = useSessionDraft<string[]>("files."+draftId,[]);
+  const [files, setFiles, importing] = useFileDraft(draftId);
+  const accountAction = (ctx.installed.includes("ops") && !files.length && !skills.length && isRoutine(text)) || !needsAccount || independent ? null : !account?.loggedIn ? "登录 Loop"
+    : needsCredits ? "去充值" : "连接 AI";
   useEffect(()=>stage({key:draftId,files}),[stage,draftId,files]);
   useEffect(()=>{
     reuse.current=(path)=>{
@@ -699,6 +746,15 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
   const [all, setAll] = useState<AiSkill[]>([]);
   const [pop, setPop] = useState<Pop | null>(null);
   const [deviceMenu, setDeviceMenu] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!deviceMenu) return;
+    const outside = (e:PointerEvent)=>{if(!menu.current?.contains(e.target as Node))setDeviceMenu(false)};
+    const escape = (e:KeyboardEvent)=>{if(e.key==="Escape")setDeviceMenu(false)};
+    document.addEventListener("pointerdown",outside);
+    document.addEventListener("keydown",escape);
+    return ()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape)};
+  },[deviceMenu]);
   // 思考: the switch (remembered) and what the 对话's model can do, asked again as things change.
   const [think, setThink] = useState<ThinkPref>(thinkPref);
   const [caps, setCaps] = useState<ThinkingCaps | null>(null);
@@ -767,52 +823,8 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
     const r = await open({ multiple: true, filters: [{ name: "图片、视频、PDF 和文本", extensions: ATTACH_EXT }] });
     if (!r) return;
     const picked = Array.isArray(r) ? r : [r];
-    setFiles((xs) => [...xs, ...picked.filter((f) => !xs.includes(f))].slice(0, 10));
+    attachFiles(ctx,draftId,picked);
   };
-  const deviceImport = (phoneId: string) => {
-    setDeviceMenu(false);
-    ctx.files(phoneId, {
-      mode: "import",
-      onImported: (paths) => {
-        setFiles((xs) => [...xs, ...paths.filter((f) => !xs.includes(f))].slice(0, 10));
-        input.current?.focus();
-      },
-    });
-  };
-  const deviceSend = async (phoneId: string) => {
-    setDeviceMenu(false);
-    let paths = files;
-    if (!paths.length) {
-      const r = await open({ multiple: true, filters: [{ name: "发送到手机的文件", extensions: ATTACH_EXT }] });
-      if (!r) return;
-      paths = Array.isArray(r) ? r : [r];
-    }
-    sendToPhone(ctx, phoneId, paths);
-  };
-  // Files dragged onto the window join the message like picked ones. While a phone is being taken over the same drop
-  // belongs to the phone (Clip.tsx useDropToPhone), so the chat leaves it alone then.
-  const takenNow = useRef(false);
-  takenNow.current = ctx.taken.length > 0;
-  const toastRef = useRef(ctx.toast);
-  toastRef.current = ctx.toast;
-  const [dropping, setDropping] = useState(false);
-  useEffect(() => {
-    let un: Promise<() => void>;
-    try {
-      un = getCurrentWebview().onDragDropEvent((ev) => {
-        const p = ev.payload;
-        if (takenNow.current) return;
-        setDropping(p.type === "enter" || p.type === "over");
-        if (p.type !== "drop" || !p.paths.length) return;
-        const ok = p.paths.filter((f) => ATTACH_EXT.includes((f.split(".").pop() ?? "").toLowerCase()));
-        if (ok.length) setFiles((xs) => [...xs, ...ok.filter((f) => !xs.includes(f))].slice(0, 10));
-        if (ok.length < p.paths.length) toastRef.current(`有 ${p.paths.length - ok.length} 个文件没加上：只收图片、视频、PDF 和文本（文件夹不行）`, true);
-      });
-    } catch {
-      return; // not inside the app window (dev preview): no file drop
-    }
-    return () => { un.then((f) => f()).catch(() => {}); };
-  }, []);
   // Every phone and account by its「@」text: typed by hand counts as much as picked.
   const known: Mention[] = [
     ...(data?.accounts ?? []).map((a) => ({ kind: "account" as const, id: a.id, label: a.handle })),
@@ -837,6 +849,13 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
   };
   const marked = inText(text).map(mentionText);
   const submit = () => {
+    if (accountAction) {
+      if (independent === undefined) return;
+      if (needsCredits) ctx.go({ page: "settings", tab: "billing" });
+      else ctx.openLoopAccount();
+      return;
+    }
+    if(importing) return ctx.toast("手机素材还在传输中");
     if (!text.trim() && !files.length) return;
     // Only the mentions still in the text count (picked or typed).
     const kept = inText(text);
@@ -850,12 +869,13 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
     send(text, { mentions: kept, skills: skills.map((k) => ({ id: k.id, name: k.name })), files, thinking }).then((r) => {
       // Failed: the text comes back (chatStore), bring back what went with it.
       if (r !== null) return;
+      changeDraft(draftId,xs=>[...new Set([...xs,...sent.files])].slice(0,10));
       if (alive.current) {
         setMentions(xs=>xs.length ? xs : sent.mentions);
         setSkills(xs=>xs.length ? xs : sent.skills);
-        setFiles(xs=>xs.length ? xs : sent.files);
+
       } else {
-        for(const [field,values] of Object.entries(sent)) {
+        for(const [field,values] of Object.entries({mentions:sent.mentions,skills:sent.skills})) {
           const key=field+"."+draftId;
           if ((sessionStorage.getItem(key) ?? "[]")==="[]") sessionStorage.setItem(key,JSON.stringify(values));
         }
@@ -876,7 +896,7 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
   const name = (f: string) => f.split(/[\\/]/).pop() ?? f;
 
   return (
-    <div className={`comp${dropping ? " drop" : ""}`}>
+    <div className="comp" data-file-draft={draftId} data-file-target="draft">
       {pop && (
         <div className="cpop">
           <div className="cpop-h">{pop.kind === "@" ? "点名一部手机或一个账号" : "给这条消息选个技能"}</div>
@@ -891,15 +911,16 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
             <div className="cpop-f" onMouseDown={(e) => e.preventDefault()}>
               想要自己的技能？
               <a onClick={() => { setPop(null); ctx.go({ page: "settings", tab: "skills" }); }}>写一个对话技能</a>（一个 .md 文件）·
-              <a onClick={() => { setPop(null); ctx.go({ page: "phones" }); }}>在手机上示范一遍</a>（记成自己的流程）
+              <a onClick={() => { setPop(null); ctx.teach(); }}>在手机上示范一遍</a>（记成自己的流程）
             </div>
           )}
         </div>
       )}
+      {importing>0 && <div className="cchip">正在从手机添加 {importing} 个文件…</div>}
       {(skills.length > 0 || files.length > 0) && (
         <div className="cchips">
           {skills.map((k) => <span key={k.id} className="cchip skill" title={k.description}><Icon name="skills" size={13} /> {k.name}<button aria-label={`移除${k.name}`} onClick={() => setSkills(skills.filter((x) => x.id !== k.id))}><Icon name="close" size={13} /></button></span>)}
-          {files.map((f) => <span key={f} className="cchip" title={f}><Icon name="link" size={13} /> {name(f)}<button aria-label={`移除${name(f)}`} onClick={() => setFiles(files.filter((x) => x !== f))}><Icon name="close" size={13} /></button></span>)}
+          {files.map((f) => <span key={f} onPointerDown={dragFiles({paths:[f]})} onContextMenu={e=>{e.preventDefault();ctx.files("",{mode:"send",paths:[f]})}} className="cchip" title={f}><Icon name="link" size={13} /> {name(f)}<button aria-label={`移除${name(f)}`} onClick={() => setFiles(files.filter((x) => x !== f))}><Icon name="close" size={13} /></button></span>)}
         </div>
       )}
       <div className="cin">
@@ -917,25 +938,24 @@ function Composer({ stage, reuse, draftId, ctx, data, input, text, send, capsTic
         <div className="bt-l">
           <button className="btn sm gh" title="点名手机或账号" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("@")}><span className="bi">@</span><span className="bl"> 点名</span></button>
           <button className="btn sm gh" title="给模型选技能" onMouseDown={(e) => e.preventDefault()} onClick={() => typeAtCaret("/")}><span className="bi">/</span><span className="bl"> 技能</span></button>
-          <button className="btn sm gh" title="附上图片、视频或文件" onClick={attach}><span className="bi"><Icon name="link" size={15}/></span><span className="bl"> 附件</span></button>
-          <div className={`dd up pm device-pm ${deviceMenu ? "open" : ""}`}>
-          <button type="button" className="btn sm gh" title="和手机互传素材" aria-haspopup="menu" aria-expanded={deviceMenu}
-              onMouseDown={(e) => e.preventDefault()} onClick={() => setDeviceMenu(!deviceMenu)}><span className="bi"><Icon name="devices" size={15}/></span><span className="bl"> 互传</span></button>
+          <div ref={menu} className={"dd up pm device-pm "+(deviceMenu?"open":"")}>
+            <button type="button" className="btn sm gh" title="添加附件" aria-haspopup="menu" aria-expanded={deviceMenu} onClick={()=>setDeviceMenu(!deviceMenu)}>
+              <span className="bi"><Icon name="link" size={15}/></span><span className="bl"> 附件</span>
+            </button>
             {deviceMenu && <div className="dd-pop device-pop" role="menu">
-              <div className="dd-grp">从手机添加到当前对话</div>
-              {ctx.phones.map((p) => <div key={`in-${p.id}`} role="menuitem" className="dd-it" onMouseDown={(e) => { e.preventDefault(); deviceImport(p.id); }}>
-                <div className="dd-l"><span><Icon name="download" size={14}/> {p.name}</span></div><div className="dd-n">浏览手机照片、下载和文件夹</div>
-              </div>)}
-              {!ctx.phones.length && <div className="cpop-e">还没有连接手机</div>}
-              <div className="dd-grp device-grp-border">把附件发送到手机</div>
-              {ctx.phones.map((p) => <div key={`out-${p.id}`} role="menuitem" className={`dd-it ${!files.length ? "disabled" : ""}`} onMouseDown={(e) => { e.preventDefault(); if (files.length) deviceSend(p.id); }}>
-                <div className="dd-l"><span><Icon name="upload" size={14}/> {p.name}</span></div><div className="dd-n">{files.length ? `${files.length} 个附件 · 存到手机的下载/Loop` : "先添加附件，再发送到手机"}</div>
-              </div>)}
+              {([["本机文件","file","local"],["手机相册","image","album"],["扫码接收","devices","qr"],["最近收到","download","inbox"]] as const).map(([label,icon,mode])=>
+                <button key={mode} role="menuitem" className="dd-it" onClick={()=>{
+                  setDeviceMenu(false);
+                  if(mode==="local") void attach().catch(e=>ctx.toast(String(e),true));
+                  else ctx.files("",{mode});
+                }}><Icon name={icon} size={16}/>{label}</button>)}
             </div>}
           </div>
           <ThinkToggle pref={think} setPref={updateThink} caps={caps} />
         </div>
-        <button className="btn sm pri bt-send" title="发送（Enter）· Shift+Enter 换行" disabled={!text.trim() && !files.length} onClick={submit}>发送<span className="kbd">Enter</span></button>
+        {accountAction
+          ? <button className="btn sm pri bt-send" disabled={independent === undefined} onClick={submit}>{accountAction}</button>
+          : <button className="btn sm pri bt-send" title="发送（Enter）· Shift+Enter 换行" disabled={!!importing || (!text.trim() && !files.length)} onClick={submit}>发送<span className="kbd">Enter</span></button>}
       </div>
     </div>
   );
@@ -950,7 +970,7 @@ const ERRAND_STATUS: Record<PhoneTask["status"], string> = {
  * 交代一件事: the task Loop will do on a phone. 开始 starts it; then the card shows what it is
  * doing, step by step, with 停止 / 接着做 and the trace.
  */
-function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit }: { hasAsk: boolean; ctx: Ctx; m: MessageView; errand?: PhoneTask; onChange: () => void; onEdit: () => void }) {
+function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest: boolean; hasAsk: boolean; ctx: Ctx; m: MessageView; errand?: PhoneTask; onChange: () => void; onEdit: () => void }) {
   const a = m.action!;
   const [busy, setBusy] = useState(false);
   const [all, setAll] = useState(false);
@@ -996,6 +1016,7 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit }: { hasAsk: boolea
             {errand.error && errand.status !== "done" && <div className="task-err"><p>{userFacingError(errand.error)}</p><details><summary>查看原因</summary><code>{errand.error}</code></details></div>}
             <div className="acts">
               {live && !(errand.mode === "sma" && errand.status === "asking") && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
+              {latest && errand.retryMetrics && errand.status === "failed" && <button className="btn sm pri" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>重新登记采集</button>}
               {errand.mode !== "sma" && (errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
               {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}
               {errand.runId && <button className="btn sm gh" onClick={() => ctx.trace(errand.runId!)}>每一步</button>}

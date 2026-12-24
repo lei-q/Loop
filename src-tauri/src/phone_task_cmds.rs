@@ -478,7 +478,15 @@ pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
     if x.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
     if x.mode == "sma" {
-        return Err("SMA 不支持重放，请重新登记并确认".into());
+        let result = crate::sma::recovery::retry(&engine.phone_host(), &x, true).map_err(e)?;
+        if result["ok"] != true {
+            return Err(result["error"]
+                .as_str()
+                .unwrap_or("未登记，请检查任务状态")
+                .to_owned());
+        }
+        engine.bus.emit("changed", json!([]));
+        return Ok(());
     }
     if x.status == "done" {
         return Err("这件事已经做完了".into());

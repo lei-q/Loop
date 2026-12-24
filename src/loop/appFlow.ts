@@ -5,8 +5,8 @@ export const band = 16;
 
 // Keep one continuous lane per binding. Adjacent lanes stack into a wider
 // ribbon where several accounts share both an app and a phone.
-export function layoutBindings(accounts: AccountView[]) {
-  const groups = new Map<string, AccountView[]>();
+export function layoutBindings<T extends Pick<AccountView, "platform" | "phoneId" | "id">>(accounts: T[]) {
+  const groups = new Map<string, T[]>();
   const devices = new Map<string, { id: string; count: number; sum: number; used: number }>();
   for (const a of accounts) {
     if (!groups.has(a.platform)) groups.set(a.platform, []);

@@ -201,7 +201,88 @@ impl Browser {
         .await
         .map_err(|_| anyhow!("浏览器未响应，请核实当前页面"))?
     }
-    /// Only reuse the login target created by this process, never a draft or a personal tab.
+    /// A login redirect can leave the original tab behind. Only consider the
+    /// platform's own home pages or its direct popups in this owned browser.
+    /// Other managed targets may contain a draft or an analytics task.
+    pub async fn probe_login(&mut self, key: &str, url: &str, script: &str) -> Result<Value> {
+        let original = self.tabs.get(key).cloned();
+        let origin = tauri::Url::parse(url)?.origin();
+        let targets = self.call(None, "Target.getTargets", json!({})).await?;
+        let mut candidates = Vec::new();
+        for tab in targets["targetInfos"].as_array().into_iter().flatten() {
+            let Some(id) = tab["targetId"].as_str() else {
+                continue;
+            };
+            if tab["type"] != "page" {
+                continue;
+            }
+            if Some(id) == original.as_deref() {
+                candidates.insert(0, id);
+                continue;
+            }
+            if self.tabs.values().any(|v| v == id) {
+                continue;
+            }
+            let Ok(u) = tauri::Url::parse(tab["url"].as_str().unwrap_or_default()) else {
+                continue;
+            };
+            if u.origin() != origin
+                && !(key == "weibo" && u.origin().ascii_serialization() == "https://www.weibo.com")
+            {
+                continue;
+            }
+            let home = match key {
+                "xhs" => matches!(u.path(), "/" | "/new/home" | "/home"),
+                "weibo" => {
+                    matches!(u.path(), "/" | "/set/index" | "/mygroups")
+                        || u.path().starts_with("/u/")
+                }
+                _ => false,
+            };
+            if home || original.as_deref().is_some_and(|id| tab["openerId"] == id) {
+                candidates.push(id);
+            }
+        }
+        // Bound work per poll without silently ignoring a conflicting account.
+        if candidates.len() > 6 {
+            return Ok(json!({"status":"tooManyTabs"}));
+        }
+        if candidates.is_empty() {
+            return Ok(json!({"status":"closed"}));
+        }
+        let mut fallback = None;
+        let mut found: Option<(&str, Value)> = None;
+        for id in candidates {
+            let Ok(session) = self.attach_target(id).await else {
+                return Ok(json!({"status":"loading"}));
+            };
+            let result = self.eval(&session, script).await;
+            self.detach(&session).await;
+            let Ok(data) = result else {
+                return Ok(json!({"status":"loading"}));
+            };
+            match data["status"].as_str() {
+                Some("mismatch" | "ambiguous") => return Ok(data),
+                Some("online") => {
+                    if let Some((_, previous)) = &found {
+                        if previous["identity"] != data["identity"] {
+                            return Ok(json!({"status":"ambiguous"}));
+                        }
+                    } else {
+                        found = Some((id, data));
+                    }
+                }
+                _ if fallback.is_none() => fallback = Some(data),
+                _ => {}
+            }
+        }
+        if let Some((id, data)) = found {
+            self.tabs.insert(key.into(), id.to_owned());
+            return Ok(data);
+        }
+        Ok(fallback.unwrap_or_else(|| json!({"status":"unknown"})))
+    }
+    /// Reuse the selected login target, never a draft or a personal tab.
     pub async fn login(&mut self, key: &str, url: &str) -> Result<()> {
         if let Some(id) = self.tabs.get(key).cloned() {
             let info = self
@@ -269,6 +350,9 @@ impl Browser {
             .get(key)
             .ok_or_else(|| anyhow!("请先从 LOOP 打开相应页面"))?
             .clone();
+        self.attach_target(&id).await
+    }
+    async fn attach_target(&mut self, id: &str) -> Result<String> {
         let r = self
             .call(
                 None,

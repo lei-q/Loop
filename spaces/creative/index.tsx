@@ -1,6 +1,7 @@
+import { useViewState } from "../sdk";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Idea, SpaceProps } from "../sdk";
-import { Poster, source } from "./Poster";
+import { Poster, source, sourceInfo } from "./Poster";
 import "./style.css";
 
 const paths = {
@@ -32,12 +33,14 @@ function Icon({ name, fill = false }: { name: keyof typeof paths; fill?: boolean
 
 function Pin({
   item,
+  platformIcon,
   selected,
   select,
   detail,
   like,
 }: {
   item: Idea;
+  platformIcon: NonNullable<SpaceProps["creative"]>["platformIcon"];
   selected: boolean;
   select: () => void;
   detail: () => void;
@@ -52,9 +55,10 @@ function Pin({
     observer.observe(card);
     return () => observer.disconnect();
   }, []);
-  const label = source(item);
+  const [label, platform] = sourceInfo(item);
+  const logo = platform && platformIcon?.(platform);
   return (
-    <article ref={ref} className={"idea-card" + (item.cover ? "" : " text-only") + (selected ? " chosen" : "")}>
+    <article data-row={item.id} tabIndex={-1} ref={ref} className={"idea-card" + (item.cover ? "" : " text-only") + (selected ? " chosen" : "")}>
       <button className="idea-detail" onClick={detail}>
         <Poster item={item} />
         <span className="idea-copy">
@@ -62,7 +66,7 @@ function Pin({
           {!item.cover && item.note && item.links.length > 0 && <small>{item.links[0]}</small>}
           {item.pendingCover && <small>正在读取原帖封面…</small>}
           <span className="idea-meta">
-            <b>{label}</b> ·{" "}
+            {logo ? <img src={logo} alt={label} title={label} /> : <b>{label}</b>}
             {new Date(item.createdAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}
             {item.feishu && <span>飞书</span>}
           </span>
@@ -100,17 +104,17 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
   if (!api) throw Error("当前宿主不支持创意收录");
   const [items, setItems] = useState<Idea[]>([]);
   const [ready, setReady] = useState(false);
-  const [query, setQuery] = useState("");
-  const [sourceFilter, setSource] = useState("");
-  const [favorite, setFavorite] = useState(false);
-  const [selected, setSelected] = useState<number[]>([]);
+  const [query, setQuery] = useViewState("query","");
+  const [sourceFilter, setSource] = useViewState("platform","");
+  const [favorite, setFavorite] = useViewState("favorite",false);
+  const [selected, setSelected] = useViewState<number[]>("picked",[]);
   const [edit, setEdit] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const editing = items.find((i) => i.id === edit);
-  const chosen = items.filter((i) => selected.includes(i.id));
+  const chosen = selected.flatMap(id=>items.filter(i=>i.id===id));
   const sources = Array.from(new Set(items.map(source)));
   const show = items.filter(
     (i) =>
@@ -126,6 +130,7 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
       .then((rows) => {
         if (n === request.current) {
           setItems(rows);
+          setSelected(ids=>ids.filter(id=>rows.some(row=>row.id===id)));
           setReady(true);
           setError("");
         }
@@ -241,6 +246,7 @@ export default function Creative({ creative: api, revision, toast }: SpaceProps)
             <Pin
               key={i.id}
               item={i}
+              platformIcon={api.platformIcon}
               selected={selected.includes(i.id)}
               select={() =>
                 setSelected((old) => (old.includes(i.id) ? old.filter((n) => n !== i.id) : [...old, i.id]))

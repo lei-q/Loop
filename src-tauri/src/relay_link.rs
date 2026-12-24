@@ -403,12 +403,12 @@ pub fn pair_pending() -> Result<Vec<Pending>, String> {
     Ok(pending)
 }
 
-pub fn pair_answer(from: &str, approve: bool) -> Result<Option<PairedDevice>, String> {
+pub fn pair_answer(from: &str, approve: bool, files_only:bool) -> Result<Option<PairedDevice>, String> {
     let h = handle()?;
     let (frame, dev) = {
         let mut d = h.driver.lock().unwrap();
         if approve {
-            let (dev, f) = d.approve(from, now()).map_err(|e| e.to_string())?;
+            let (dev, f) = d.approve_scoped(from, now(), files_only).map_err(|e| e.to_string())?;
             save_registry(&h.registry_path, d.host.registry());
             refresh_keep_awake(&d);
             (f, Some(dev))
@@ -439,6 +439,7 @@ pub fn revoke(state: &AppState, device_id: &str) -> Result<(), String> {
         save_registry(&h.registry_path, d.host.registry());
         refresh_keep_awake(&d);
     }
+    crate::exchange::revoke_device(device_id);
     crate::takeover::drop_client(&state.engine, device_id);
     Ok(())
 }
@@ -573,7 +574,13 @@ async fn session(
                             tokio::spawn(async move {
                                 // The phone's rights: what a phone may do, and Face ID only if it proved it.
                                 let who = Client { id: device.id, name: device.name };
-                                let r = dispatch::call(host, who, Origin::Remote { confirmed }, &cmd, args).await;
+                                let r = if cmd=="loop_exchange_mobile" && args["op"]=="access"{
+                                    Ok(json!({"filesOnly":device.files_only}))
+                                }else if device.files_only && cmd!="loop_exchange_mobile" {
+                                    Err("此设备仅允许收发文件".into())
+                                }else{
+                                    dispatch::call(host, who, Origin::Remote { confirmed }, &cmd, args).await
+                                };
                                 let _ = tx.send((conn, id, r)).await;
                             });
                         }
@@ -797,6 +804,7 @@ mod tests {
             static_pub: "AA==".into(),
             confirm_pub: "BB==".into(),
             paired_at: 1,
+            files_only:true,
         };
         save_registry(
             &path,

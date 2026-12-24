@@ -1,9 +1,11 @@
+import { useEditBuffer } from "../useEditBuffer";
+import { AccountInbox, CopyDraft, reviews } from "./AccountInbox";
 import { BrowserAccount } from "./BrowserAccount";
 import type { BrowserState } from "../browser";
 import { PublishZone } from "../ui/PublishZone";
 import { Experiments } from "../ui/Experiments";
 import { Portrait } from "../ui/Portrait";
-import { CycleCard, GoalPlan, desktop } from "../ui/CycleCard";
+import { CycleCard, desktop } from "../ui/CycleCard";
 import { type Work, cycle, phase } from "../cycle";
 import { changeAvatar, Avatar, AppIcon, platformName } from "../ui/Platform";
 import { useEffect, useState } from "react";
@@ -24,7 +26,7 @@ const SRC: Record<string, string> = { you: "你说", data: "数据", loop: "Loop
 /** 账号 (UI_SPEC §6): grouped list on the left, one account's home on the right. */
 export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, independent, activeWeb }: { ctx: Ctx; independent:BrowserState["bindings"]; activeWeb?:string; web?:BrowserState; id?: string; tab?: string; tick: number; list: AccountView[]; connection:string; focus?:string }) {
   const [detail, setD] = useState<AccountDetail | null>(null);
-  const [t, setT] = useState(tab ?? "ov");
+  const [t, setT] = useState(TABS.some(([k])=>k===tab)?tab!:"ov");
   const [removing, setRemoving] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const standalone=independent.find(b=>b.id===activeWeb)??(!list.length?independent[0]:undefined);
@@ -35,7 +37,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
     if(cur) loop.account(cur).then(detail=>{if(live) setD(detail)}).catch(e=>{if(live) ctx.toast(String(e),true)});
     return ()=>{live=false};
   }, [cur,tick]);
-  useEffect(()=>{ if(tab) setT(tab); },[tab,focus]);
+  useEffect(()=>{ if(tab&&TABS.some(([k])=>k===tab)) setT(tab); },[tab,focus]);
   useEffect(()=>{if(focus && d) document.getElementById(focus)?.scrollIntoView({block:"center"});},[focus, !!d,t]);
   const groups = new Map<string, AccountView[]>();
   list.forEach(a => {
@@ -44,6 +46,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
   });
   const a = list.find(x=>x.id===d?.account?.id) ?? d?.account;
   const phone = ctx.phones.find((p) => p.id === a?.phoneId);
+  const goal = a?.goal ?? "";
   const reload = () => cur && loop.account(cur).then(setD);
   const rename = async (handle: string) => {
     try { await loop.renameAccount(cur!, handle); ctx.toast(`已改名为「${handle}」`); reload(); ctx.refresh(); }
@@ -60,7 +63,7 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
     } catch (e) { ctx.toast(String(e), true); }
     finally { setProfileBusy(false); }
   };
-  const pending = ctx.today?.drafts.filter(x=>x.accountId===cur && x.kind==="caption").length ?? 0;
+  const pending = reviews(ctx,cur).length;
   return (
     <div className="acctpage">
       <aside className="acctlist">
@@ -82,39 +85,46 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
         </button>)}
 
       </aside>
-      <div className="page">
+      <div className="page" data-active-id={cur??standalone?.id}>
         {standalone ? <>
           <div className="row2"><AppIcon id={standalone.platform} size={42}/><div><h2 className="h2">{standalone.handle}</h2><span className="dim">{platformName(standalone.platform)} · 仅浏览器</span></div></div>
           <BrowserAccount ctx={ctx} web={web} platform={standalone.platform}/>
-          <p className="dim">可通过浏览器发帖和读取创作者数据。手机互动和托管任务未启用。</p>
+          <p className="dim">{standalone.valid?"可通过浏览器发帖和读取创作者数据。":"关联已失效，请重新核对浏览器身份。"}手机互动和托管任务未启用。</p>
           <div className="row2">
-            {ctx.installed.includes("broadcast")&&<button className="btn" onClick={()=>ctx.go({page:"space",id:"broadcast"})}>全平台分发</button>}
+            {standalone.valid&&<button className="btn" onClick={()=>ctx.go({page:"space",id:"broadcast",sourceAccountId:standalone.id})}>全平台分发</button>}
             {ctx.installed.includes("ops")&&<button className="btn" onClick={()=>ctx.go({page:"space",id:"ops"})}>查看运营数据</button>}
           </div>
         </>:!a || !d ? <div className="dim">选一个账号</div> : (
           <>
             <div className="row2">
               <label className="avatar-pick" title="更换本机头像"><Avatar a={a} size={44} showPlatform={false}/><input hidden type="file" accept="image/png,image/webp,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(f)void changeAvatar(a.id,f).catch(()=>ctx.toast("头像保存失败",true));e.target.value=""}}/></label>
-              <div><h2 className="h2"><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="account-device-meta dim"><button className="plain" onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={22}/></button><span aria-hidden="true">/</span><button className="plain" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button><span aria-hidden="true">·</span><span>{connection}</span></div></div>
+              <div><h2 className="h2" data-active-account={a.id}><Rename value={a.handle} save={rename} title="点击修改账号名" /></h2><div className="account-device-meta dim"><button className="plain" onClick={()=>ctx.go({page:"apps",id:a.platform,accountId:a.id})}><AppIcon id={a.platform} size={22}/></button><span aria-hidden="true">/</span><button className="plain" title="查看手机与投屏" onClick={()=>ctx.go({page:"phones",id:a.phoneId,accountId:a.id})}>手机 {phone?.name ?? a.phoneId}</button><span aria-hidden="true">·</span><span>{ctx.taken.includes(a.phoneId) ? "接管中" : connection}</span></div></div>
               <button className="plain profile-refresh" disabled={profileBusy} title={a.profileStatus === "error" ? (a.profileError || "更新账号资料") : "更新平台头像和简介"} aria-label="更新平台头像和简介" onClick={refreshProfile}><Icon name="refresh" size={16}/></button>
-              <span style={{ flex: 1 }} />
+              <div className="account-tools">
               {a.status !== "ok" && <span className={`st ${a.status}`}>{a.statusNote?.replace("接管中","建议关注评论") || (a.status === "new" && a.platform !== "xhs" ? "已绑定" : STATUS[a.status])}</span>}
               {a.status === "paused" && <button className="btn sm pri" onClick={async () => { try { await loop.resumeAccount(a.id); ctx.toast(`${a.handle} 已恢复 · 排着的事会接着做`); reload(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>恢复这个号</button>}
-              <button className="btn sm" onClick={() => ctx.openChat({key:"account:"+a.id,title:a.handle,accountId:a.id,evidence:[platformName(a.platform),a.statusNote, "粉丝 "+fans(a.followers),"目标 "+(a.goal||d.persona?.goal||"未设置"),...d.runs.slice(-3).map(x=>skillTitle(x.skillId)+" "+workStatus(x))].join(" · ")})}>讨论账号</button>
+              <button className="btn sm" onClick={() => ctx.openChat({key:"account:"+a.id,title:a.handle,accountId:a.id,evidence:[platformName(a.platform),a.statusNote, "粉丝 "+fans(a.followers),"目标 "+(goal||"未设置"),...d.runs.slice(-3).map(x=>skillTitle(x.skillId)+" "+workStatus(x))].join(" · ")})}>讨论账号</button>
               <button className="btn sm gh danger" onClick={() => setRemoving(true)}>移除账号</button>
+              </div>
             </div>
             <BrowserAccount ctx={ctx} web={web} platform={a.platform} account={a}/>
             {removing && (
               <RemoveSheet kind="account" id={a.id} name={a.handle} toast={ctx.toast} onClose={() => setRemoving(false)}
                 onDone={() => { loop.accounts().then((l) => { ctx.go({ page: "acct", id: l.find((x) => x.id !== a.id)?.id }); }); ctx.refresh(); }} />
             )}
+            {tab&&!TABS.some(([k])=>k===tab)&&<p role="status">原页签不可用，已打开本账号概况。</p>}
             <div className="tabs">
               {TABS.map(([k, l]) => <button key={k} className={t === k ? "on" : ""} onClick={() => { setT(k); ctx.go({page:"acct",id:a.id,tab:k}) }}>{l}{k === "content" && pending > 0 && <span className="badge">{pending}</span>}</button>)}
             </div>
-            {t==="ov" && <Overview ctx={ctx} a={a} goal={a.goal || d.persona?.goal}/>}
+            {t==="ov" && <Overview detail={d} key={a.id} ctx={ctx} a={a} goal={goal} reload={reload}/>}
+            {t==="content" && <AccountInbox ctx={ctx} detail={d} content/>}
             {t==="content" && (a.platform==="xhs" ? <ContentTab key={a.id+(focus??"")} ctx={ctx} d={d} reload={reload} initial={focus?.startsWith("post:")?focus.slice(5):""}/> :
-              <><Experiments key={a.id} ctx={ctx} d={d} reload={reload}/><AccountWork ctx={ctx} id={a.id}/><div className="card op-block">按人设管理分发账号和原稿。 <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"account:"+a.id})}>打开分发</button></div></>)}
-            {t==="jobs" && <ExecutionCenter ctx={ctx} d={d} tick={tick}/>}
+              <><Experiments key={a.id} ctx={ctx} d={d} reload={reload}/><AccountWork ctx={ctx} id={a.id}/><div className="card op-block">按人设管理分发账号和原稿。 <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"broadcast",sourceAccountId:a.id})}>打开分发</button></div></>)}
+            {t==="jobs" && pending>0 && <div className="row2">
+              <span>有 {pending} 份稿件等待审核或授权</span>
+              <button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"content"})}>查看待审核稿</button>
+            </div>}
+            {t==="jobs" && <AssignedPanel key={a.id} ctx={ctx} account={a} tick={tick}/>}
             {t === "mem" && <div key={a.id}>
               <MemoryTab ctx={ctx} d={d} reload={reload}/>
               <details className="account-portrait">
@@ -129,27 +139,27 @@ export function Accounts({ ctx, id, tab, tick, list, connection, focus, web, ind
   );
 }
 
-function ExecutionCenter({ ctx, d, tick }: { ctx: Ctx; d: AccountDetail; tick: number }) {
-  const a = d.account!;
-  return <div className="op-stack">
-
-    <GoalPlan account={a} board={ctx.today?.cycle} actions={desktop(ctx)}/>
-    <AssignedPanel ctx={ctx} accountId={a.id} tick={tick}/>
-    <AccountWork id={a.id} ctx={ctx}/>
-  </div>;
-}
-
-function Overview({ ctx, a, goal }: { ctx: Ctx; a: AccountView; goal?: string }) {
+function Overview({ ctx, a, goal, reload,detail }: { detail:AccountDetail;ctx: Ctx; a: AccountView; goal: string; reload: () => void }) {
+  const edit=useEditBuffer("goal."+a.id,goal);
+  const [editing,setEditing]=useState(edit.changed);
+  const draft=editing?edit.value:null;
+  const setDraft=(v:string|null)=>{setEditing(v!==null);if(v===null)edit.discard();else edit.change(v)};
   const [busy, setBusy] = useState(false);
-  const held = ctx.taken.includes(a.phoneId);
   const progress = goalProgress(goal, a.followers);
   const week = a.weekDelta, prev = a.previousWeekDelta;
-  const toggle = async () => {
+  const saveGoal = async () => {
+    if (draft === null || busy || edit.conflict) return;
     setBusy(true);
     try {
-      await loop.takeover(a.phoneId, !held);
+      const latest=await loop.account(a.id);
+      if(latest.account?.id!==a.id||(latest.account.goal??"")!==goal){
+        ctx.refresh();throw Error("账号或目标已变化，请重新核对");
+      }
+      await loop.setAccountGoal(a.id, draft.trim());
+      setDraft(null);
+      reload();
       ctx.refresh();
-      if (!held) ctx.pip(a.phoneId);
+      ctx.toast(draft.trim() ? "已保存运营目标" : "已清空运营目标");
     } catch (e) { ctx.toast(String(e), true); }
     finally { setBusy(false); }
   };
@@ -168,21 +178,31 @@ function Overview({ ctx, a, goal }: { ctx: Ctx; a: AccountView; goal?: string })
         <div><small>近 7 天趋势</small>{a.trend.filter(n => n != null).length > 1 ? <Spark data={a.trend}/> : <strong>—</strong>}</div>
       </div>
       <PublishZone a={a} ctx={ctx} key={a.id}/>
-      {goal && <div className="account-goal"><small>运营目标</small><span>{goal}</span>{progress && <b>{progress}</b>}</div>}
+      <div className="account-goal" id="account-goal">
+        <small>运营目标</small>
+        {draft === null ? <>
+          <span className="account-goal-text">{goal || "尚未设置"}</span>
+          {progress && <b>{progress}</b>}
+          <button className="plain" onClick={() => setDraft(goal)}>{goal ? "修改目标" : "设置目标"}</button>
+        </> : <div className="form account-goal-form">
+          <textarea autoFocus aria-label="运营目标" rows={2} maxLength={500} disabled={busy} value={draft}
+            placeholder="例如，半年内粉丝达到 1 万" onChange={e => setDraft(e.target.value)}/>
+          {edit.changed && <small>{edit.conflict?"目标已在其他地方更新，请复制需要的修改，再取消以查看最新目标。":"未保存的目标会保留在本窗口。"}</small>}
+          <div className="account-goal-actions">
+            <button className="btn sm gh" disabled={busy} onClick={() => setDraft(null)}>取消</button>
+            <button className="btn sm pri" disabled={busy || edit.conflict || draft.trim() === goal} onClick={saveGoal}>
+              {draft.trim() ? "保存目标" : "清空目标"}
+            </button>
+          </div>
+        </div>}
+      </div>
       <div className="row2">
         <small>{a.followersAt ? "更新于 " + when(a.followersAt) : "暂无粉丝数据"}</small>
         <span className="sp"/>
-        <button className="plain" onClick={() => ctx.go({ page: "space", id: "ops", tab: "accounts" })}>横向对比</button>
+        <button className="plain" onClick={() => ctx.go({ page: "space", id: "ops", tab: "accounts",sourceAccountId:a.id,focus:"compare-"+a.id })}>横向对比</button>
       </div>
     </section>
-    <div className="row2">
-      {a.needsYou > 0
-        ? <button className="plain callout" onClick={() => ctx.go({page:"today", focus:"todo-"+a.id})}>{a.needsYou} 件事待处理 →</button>
-        : <span className="dim">暂无待处理事项</span>}
-      <span className="sp"/>
-      <button className="btn sm" onClick={() => ctx.pip(a.phoneId)}>查看画面</button>
-      <button className="btn sm" disabled={busy} onClick={toggle}>{held ? "交还 Loop" : "人工操作手机"}</button>
-    </div>
+    <AccountInbox ctx={ctx} detail={detail}/>
   </div>;
 }
 
@@ -195,7 +215,7 @@ function ContentTab({ ctx, d, reload,initial }: { ctx: Ctx; d: AccountDetail; re
   useEffect(()=>{if(initial)requestAnimationFrame(()=>document.getElementById("experiments")?.scrollIntoView({block:"start"}));},[initial]);
   const a = d.account!;
   const linked=(id:string)=>ctx.today?.cycle?.work.some(w=>w.contentId===id);
-  const drafts=d.contents.filter(c=>c.status==="draft"&&!linked(c.id));
+  const drafts=d.contents.filter(c=>c.status==="draft"&&!linked(c.id)&&!reviews(ctx,a.id).some(x=>x.context?.content_id===c.id));
   const results=d.contents.filter(c=>["published","failed"].includes(c.status)&&!linked(c.id));
   const upcoming=d.contents.filter(c=>c.status==="scheduled"&&!linked(c.id));
   return (
@@ -215,17 +235,15 @@ function ContentTab({ ctx, d, reload,initial }: { ctx: Ctx; d: AccountDetail; re
       <Experiments key={title} ctx={ctx} d={d} title={title} reload={reload}/>
       {drafts.map((c) => {
         return <div key={c.id} className="op-line card op-block">
-          <span>{c.title || c.brief || "未完成的草稿"}</span><small>没有待确认文案 · 已保留原素材</small>
+          <span>{c.title || c.brief || "未完成的草稿"}</span><small>没有待确认文案</small>
           <span className="sp"/>
-          <button className="btn sm" onClick={()=>{
-            ctx.go({page:"space",id:"broadcast",tab:"account:"+a.id});
-          }}>用原素材重新起草</button>
+          <CopyDraft ctx={ctx} c={c}/>
         </div>;
       })}
       {upcoming.length>0&&<div className="card" style={{ padding: "14px 16px" }}>
         <h4 className="h4">其他排期 · {Intl.DateTimeFormat().resolvedOptions().timeZone}</h4>
         {upcoming.map((c) => (
-          <div key={c.id} className="row2" style={{ padding: "6px 0" }}>
+          <div key={c.id} tabIndex={-1} data-row={c.id} id={"content-"+c.id} className="row2" style={{ padding: "6px 0" }}>
             <span className="mono">{when(c.plannedAt)}</span><span>{c.title}</span><span className="dim">{c.media.length} 张</span><span style={{ flex: 1 }} />
             <button className="btn sm gh" onClick={async () => { if (!confirm("取消「"+c.title+"」的排期并退回待审核？")) return; try { await loop.cancelPost(c.id); reload(); ctx.refresh(); } catch(err){ctx.toast(String(err),true)} }}>取消</button>
           </div>
@@ -233,15 +251,16 @@ function ContentTab({ ctx, d, reload,initial }: { ctx: Ctx; d: AccountDetail; re
       </div>}
       {results.length>0 && <div className="card op-block">
         <h4 className="h4">发布记录</h4>
-        {results.slice().reverse().map(c=><div key={c.id} className="op-line">
+        {results.slice().reverse().map(c=><div key={c.id} tabIndex={-1} data-row={c.id} id={"content-"+c.id} className="op-line">
           {c.title || c.brief}<span className="sp"/><span className={c.status==="failed"?"down":"dim"}>{c.status==="failed"?"发布失败":"已提交，等待验证公开"}</span>
           <button className="plain" onClick={()=>ctx.pip(a.phoneId)}>查看手机</button>
         </div>)}
       </div>}
-      {ctx.installed.includes("broadcast") && <div className="card op-block account-distribute-entry">
+      <AccountWork id={a.id} ctx={ctx}/>
+      <div className="card op-block account-distribute-entry">
         <b>内容需要创作或分发？</b><small>直接在对话里告诉 Loop。需要多平台预览、排序素材或安排时间时，再进入分发。</small>
-        <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"broadcast",tab:"account:"+a.id})}>打开分发</button>
-      </div>}
+        <button className="btn sm" onClick={()=>ctx.go({page:"space",id:"broadcast",sourceAccountId:a.id})}>打开分发</button>
+      </div>
     </div>
   );
 }
@@ -249,7 +268,8 @@ function ContentTab({ ctx, d, reload,initial }: { ctx: Ctx; d: AccountDetail; re
 function AccountWork({ctx,id}:{ctx:Ctx;id:string}){
   const [archive,set]=useState<Work[]>([]);
   const list=(ctx.today?.cycle?.work||[]).filter(w=>w.accountId===id);
-  const all=[...list,...archive.filter(w=>w.accountId===id&&!list.some(item=>item.id===w.id))];
+  const pending=reviews(ctx,id);
+  const all=[...list,...archive.filter(w=>w.accountId===id&&!list.some(item=>item.id===w.id))].filter(w=>!pending.some(x=>x.id===w.draftId||x.id===w.id));
   const a=desktop(ctx);
   const recordStates = new Set(["reviewed", "failed", "declined", "alert", "closed"]);
   const current = all.filter(w=>!recordStates.has(w.state));
@@ -309,25 +329,24 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
   const linked = accounts.filter(x => a.personaId !== "dev" && x.personaId === a.personaId && x.id !== a.id);
   const [linking, setLinking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [name, setName] = useState("");
-  const [voice, setVoice] = useState("");
-  const [rules, setRules] = useState("");
-  const [bio, setBio] = useState("");
-  const [goal, setGoal] = useState("");
+  const persona=useEditBuffer("persona."+(a.personaId==="dev"?a.id:a.personaId),{
+    name:a.personaId==="dev"?a.handle.replace(/^@/,""):d.persona?.name??"",
+    voice:d.persona?.voice??"",rules:(d.persona?.rules??[]).join("；"),bio:d.persona?.bio??""
+  });
+  const {name,voice,rules,bio}=persona.value;
   const [add, setAdd] = useState("");
   const [kind, setKind] = useState("rule");
-  const edited = name !== (d.persona?.name ?? "") || voice !== (d.persona?.voice ?? "")
-    || rules !== (d.persona?.rules ?? []).join("；") || bio !== (d.persona?.bio ?? "")
-    || goal !== (d.persona?.goal ?? "");
-  useEffect(() => {
-    setName(a.personaId === "dev" ? a.handle.replace(/^@/, "") : d.persona?.name ?? "");
-    setVoice(d.persona?.voice ?? ""); setRules((d.persona?.rules ?? []).join("；"));
-    setBio(d.persona?.bio ?? ""); setGoal(d.persona?.goal ?? "");
-  }, [JSON.stringify(d.persona), a.personaId]);
+  const edited = persona.changed;
   const save = async () => {
+    if(persona.conflict||busy)return;
     setBusy(true);
     try {
-      await loop.setPersona(a.id, name.trim(), voice, rules.split(/[;；]/).map(x => x.trim()).filter(Boolean), bio, goal);
+      const latest=await loop.account(a.id);
+      if(latest.account?.personaId!==a.personaId||JSON.stringify(latest.persona)!==JSON.stringify(d.persona)){
+        reload();ctx.refresh();throw Error("账号关联或人设已变化，未覆盖最新内容");
+      }
+      await loop.setPersona(a.id, name.trim(), voice, rules.split(/[;；]/).map((x:string) => x.trim()).filter(Boolean), bio);
+      persona.discard();
       ctx.toast("已保存"); reload(); ctx.refresh();
     } catch (e) { ctx.toast(String(e), true); }
     finally { setBusy(false); }
@@ -343,12 +362,12 @@ function MemoryTab({ ctx, d, reload }: { ctx: Ctx; d: AccountDetail; reload: () 
         {linking && <PersonaLinks a={a} accounts={accounts} onClose={() => setLinking(false)}
           onSaved={() => { setLinking(false); reload(); ctx.refresh(); ctx.toast("关联已更新"); }}/>}
         <div className="form">
-          <label>名字<input value={name} onChange={(e) => setName(e.target.value)} /></label>
-          <label>一句话性格<input value={voice} onChange={(e) => setVoice(e.target.value)} placeholder="比如：记录孩子和生活的日常，语气温柔随和" /></label>
-          <label>底线（用；分开）<input value={rules} onChange={(e) => setRules(e.target.value)} placeholder="比如：不露脸；10 万粉前不接商单" /></label>
-          <label>人物背景<textarea className="bio" value={bio} onChange={(e) => setBio(e.target.value)} placeholder="职业、经历和日常生活。写文案、回评论时会参考。" /></label>
-          <label className="account-only">本号目标<input value={goal} onChange={e => setGoal(e.target.value)} placeholder="比如：半年做到 1 万粉" /></label>
-          <div><button className="btn pri" disabled={busy || !name.trim() || !edited} onClick={save}>{busy ? "保存中…" : "保存"}</button></div>
+          <label>名字<input disabled={busy} value={name} onChange={(e) => persona.change({...persona.value,name:e.target.value})} /></label>
+          <label>一句话性格<input disabled={busy} value={voice} onChange={(e) => persona.change({...persona.value,voice:e.target.value})} placeholder="比如：记录孩子和生活的日常，语气温柔随和" /></label>
+          <label>底线（用；分开）<input disabled={busy} value={rules} onChange={(e) => persona.change({...persona.value,rules:e.target.value})} placeholder="比如：不露脸；10 万粉前不接商单" /></label>
+          <label>人物背景<textarea className="bio" disabled={busy} value={bio} onChange={(e) => persona.change({...persona.value,bio:e.target.value})} placeholder="职业、经历和日常生活。写文案、回评论时会参考。" /></label>
+          {edited&&<div className="row2"><small>{persona.conflict?"人设已有新版本，请复制需要的修改后放弃旧稿，再核对。":"本窗口保留未保存的修改"}</small><button className="plain" disabled={busy} onClick={persona.discard}>放弃修改</button></div>}
+          <div><button className="btn pri" disabled={busy || persona.conflict || !name.trim() || !edited} onClick={save}>{busy ? "保存中…" : "保存"}</button></div>
         </div>
       </div>
       <div className="card mem account-memory-card">

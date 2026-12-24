@@ -86,6 +86,7 @@ export interface ReviewedStep {
   jobParams: Record<string, unknown> | null;
 }
 export interface ChatAction {
+  spaceId?:string; tab?:string;
   cancelled?: boolean;
   submissions?: { stepId: string; id: string; at: number; once: boolean }[];
   runSeconds?: number;
@@ -117,11 +118,13 @@ export interface PhoneTask {
   saving: boolean;
   /** The skill it was saved as has been deleted since (the card still says it was saved). */
   skillRemoved: boolean;
+  /** Only a failed, read-only metrics script may offer a fresh confirmation card. */
+  retryMetrics?: boolean;
   /** `explore`: a read-only task that maps the way and writes it down as a playbook (no 存成流程: its result is the playbook). */
   mode: "do" | "explore" | "sma";
 }
 export interface MessageMeta { localFiles?: string[]; skills?: string[]; files?: string[]; mentions?: string[] }
-export interface ChatUpload { name: string; mediaType?: string; data: string }
+export interface ChatUpload { name: string; mediaType?: string; data?: string; assetId?: string }
 /** Something Loop changed by itself in a chat answer (人设, 记忆); undoable. */
 export interface ChatChange { kind: "persona" | "memory_add" | "memory_delete" | "memory_update" | "job" | string; accountId: string; handle: string; label: string; before: any; after: any; memoryId?: string; undone?: boolean }
 export interface MessageView {
@@ -184,7 +187,7 @@ export interface DiagCheck { key: string; title: string; status: "ok" | "warn" |
 export interface ReplyRule { questions: string[]; answer: string }
 export interface JobTask { originThread?: string | null; replyRules?: ReplyRule[]; id: string; accountId: string; handle: string; phoneId: string; skillId: string; schedule: string; trust: string; enabled: boolean; nextAt: number | null; lastAt: number | null; runs30d: number; ok30d: number; params: any }
 export interface RunTask { originThread?: string | null; id: string; jobId: string | null; accountId: string | null; handle: string | null; phoneId: string; skillId: string; status: "queued" | "yielded" | "waiting" | "running"; held: boolean; manual: boolean; plannedAt: number | null; startedAt: number | null; blocked: string | null }
-export interface OneOff { id:string; accountId:string|null; phoneId:string; threadId:string; title:string; status:PhoneTask["status"]; createdAt:number }
+export interface OneOff { id:string; accountId:string|null; phoneId:string; threadId:string; title:string; question?:string|null; status:PhoneTask["status"]; createdAt:number }
 export interface Assigned { oneOffs?:OneOff[]; jobs: JobTask[]; upcoming: RunTask[]; paused: { id: string; handle: string; note: string }[] }
 /** What removing a phone / account would touch. */
 export interface Footprint { accounts: string[]; runs: number; snapshots: number; memories: number; contents: number; busy: boolean }
@@ -319,7 +322,7 @@ export const loop = {
   closeCloudPhone: (phoneCode: string) => invoke("loop_close_cloud_phone", { phoneCode }),
   filesToPhone: (serial: string, files: string[]) => invoke<string[]>("loop_files_to_phone", { serial, files }),
   phoneFiles: (serial: string) => invoke<PhoneFile[]>("loop_phone_files", { serial }),
-  phoneFilePreview: (serial: string, path: string) => invoke<string>("loop_phone_file_preview", { serial, path }),
+  phoneFilePreview: (serial: string, path: string, large=false) => invoke<[string, number]>("loop_phone_file_preview", { serial, path, large }),
   filesFromPhone: (serial: string, paths: string[]) => invoke<string[]>("loop_files_from_phone", { serial, paths }),
   clipToPhone: (serial: string, text: string, paste: boolean) => invoke("loop_clip_to_phone", { serial, text, paste }),
   clipFromPhone: (serial: string, pressCopy: boolean) => invoke<string | null>("loop_clip_from_phone", { serial, pressCopy }),
@@ -412,7 +415,7 @@ export const loop = {
   removePhone: (phoneId: string, purge: boolean) => invoke("loop_remove_phone", { phoneId, purge }),
   removeAccount: (accountId: string, purge: boolean) => invoke("loop_remove_account", { accountId, purge }),
   transferSend: (phoneId: string, files: string[]) => invoke<Transfer[]>("loop_transfer_send", { phoneId, files }),
-  transferPull: (phoneId: string, files: { path: string; size: number; dir?: boolean }[]) => invoke<Transfer[]>("loop_transfer_pull", { phoneId, files }),
+  transferPull: (phoneId: string, files: { path: string; size: number; dir?: boolean }[], stage=false) => invoke<Transfer[]>("loop_transfer_pull", { phoneId, files, stage }),
   transfers: (limit?: number, phoneId?: string) => invoke<Transfer[]>("loop_transfers", { limit, phoneId }),
   transferCancel: (id: string) => invoke("loop_transfer_cancel", { id }),
   /** Clears one phone's finished records. */
@@ -500,7 +503,7 @@ export const loop = {
   pairStart: () => invoke<PairOffer>("loop_pair_start"),
   pairCancel: () => invoke("loop_pair_cancel"),
   pairPending: () => invoke<PairPending[]>("loop_pair_pending"),
-  pairAnswer: (from: string, approve: boolean) => invoke<PairedDevice | null>("loop_pair_answer", { from, approve }),
+  pairAnswer: (from: string, approve: boolean, filesOnly=false) => invoke<PairedDevice | null>("loop_pair_answer", { from, approve, filesOnly }),
   pairedDevices: () => invoke<PairedDevice[]>("loop_paired_devices"),
   pairRevoke: (deviceId: string) => invoke("loop_pair_revoke", { deviceId }),
   setReplyRules: (jobId: string, rules: ReplyRule[]) => invoke("loop_set_reply_rules", { jobId, rules }),
@@ -527,7 +530,8 @@ export const loop = {
   charterSet: (id: string, on: boolean) => invoke("loop_charter_set", { id, on }),
   addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
   flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
-  setPersona: (accountId: string, name: string, voice: string, rules: string[], bio?: string, goal?: string) => invoke("loop_set_persona", { accountId, name, voice, rules, bio, goal }),
+  setAccountGoal: (accountId: string, goal: string) => invoke("loop_set_account_goal", { accountId, goal }),
+  setPersona: (accountId: string, name: string, voice: string, rules: string[], bio?: string) => invoke("loop_set_persona", { accountId, name, voice, rules, bio }),
   changePersonaLinks: (accountId: string, personaId: string, changes: [string, string][]) =>
     invoke("loop_change_persona_links", { accountId, personaId, changes }),
   assignPersona: (accountId: string, personaId: string) => invoke("loop_assign_persona", { accountId, personaId }),
@@ -535,7 +539,7 @@ export const loop = {
     invoke<void>("loop_set_publish_zone", { accountId, country, zone }),
   setAccountTopic: (accountId: string, topic: string) => invoke("loop_set_account_topic", { accountId, topic }),
   addAccount: (serial: string, region: string, handle: string, persona: string, voice: string, rules: string[], platform = "xhs", personaId?: string) =>
-    invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules, platform, personaId: personaId ?? null }),
+    invoke<string>("loop_add_account", { serial, region, handle, persona, voice, rules, platform, personaId: personaId ?? null, deferRoutines: true }),
   refreshAccountProfile: (accountId: string) => invoke<string>("loop_refresh_account_profile", { accountId }),
   newPost: (accountId: string, brief: string, files: string[]) => invoke<any>("loop_new_post", { accountId, brief, files }),
   confirmPost: (draftId: string, title?: string, body?: string, at?: number) => invoke<any>("loop_confirm_post", { draftId, title, body, at }),
@@ -549,7 +553,7 @@ export const loop = {
   accountDocuments: () => invoke<{ termsVersion: string; privacyVersion: string }>("loop_account_documents"),
   registerStart: (identifier: string, accepted: boolean) => invoke<{ challengeId: string; channel: string; maskedIdentifier: string; resendAfterSeconds: number }>("loop_register_start", { identifier, accepted }),
   registerComplete: (challengeId: string, identifier: string, code: string, password: string, displayName: string, marketing: boolean, accepted: boolean) =>
-    invoke<{ done?: boolean; window?: boolean }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing, accepted }),
+    invoke<{ done?: boolean; window?: boolean; loginError?: string }>("loop_register_complete", { challengeId, identifier, code, password, displayName, marketing, accepted }),
   login: (username: string, password: string, accepted: boolean, remember: boolean) => invoke<{ done?: boolean; window?: boolean }>("loop_login", { username, password, accepted, remember }),
   rememberLoginCredentials: (username: string, password: string, remember: boolean) => invoke("loop_remember_login_credentials", { username, password, remember }),
   loginWindow: (hint?: string) => invoke("loop_login_window", { hint }),
@@ -604,7 +608,7 @@ export interface RelayConfig { url: string; token: string; account: string; from
 export interface PairOffer { link: string; svg: string; expiresAt: number }
 /** A phone that scanned the code and waits for your yes. */
 export interface PairPending { from: string; name: string; deviceId: string; since: number }
-export interface PairedDevice { id: string; name: string; staticPub: string; confirmPub: string; pairedAt: number }
+export interface PairedDevice { filesOnly?:boolean; id: string; name: string; staticPub: string; confirmPub: string; pairedAt: number }
 /** Who has taken over a phone: the screen's id and name (「电脑」, 「小林的 iPhone」). */
 export interface TakeoverHolder { phoneId: string; client: { id: string; name: string }; since: number }
 export interface ChatInflight { key: string; threadId: string; text: string; timeline: ({ t: "think"; text: string } | { t: "step"; label: string })[]; seq: number }

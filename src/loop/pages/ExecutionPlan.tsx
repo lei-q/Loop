@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from "react";
-import {loop, type JobTask, type MessageView, type SkillCard, schedText, TRUST} from "../api";
+import {loop, skillTitle, type JobTask, type MessageView, type SkillCard, schedText, TRUST} from "../api";
 import type {Ctx} from "../LoopApp";
-import {packageOf,recordOrigin} from "../operations";
+import {packageOf,recordOrigin,when} from "../operations";
 import {reload, adjustPlan} from "./chatStore";
 import {AccountLink} from "../ui/AccountLink";
 
@@ -30,11 +30,15 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
   const key="loop.execution."+message.id;
   const [cancelled,cancel]=useState(()=>localStorage.getItem(key)==="cancelled");
   const [submitted]=useState<string[]>(()=>JSON.parse(localStorage.getItem(key+".steps") || "[]"));
+  const [receipts,setReceipts]=useState(action.submissions??[]);
   const [done,finish]=useState(!!action.done);
   useEffect(()=>{
-    if(done || cancelled) return;
+    if(done || cancelled){
+      if(done)loop.assigned(null,null).then(a=>setCatalog({jobs:a.jobs,skills:[]})).catch(()=>setCatalog(undefined));
+      return;
+    }
     Promise.all([loop.skills(""),loop.assigned(null,null)]).then(([skills,assigned])=>setCatalog({skills,jobs:assigned.jobs})).catch(e=>setError(String(e)));
-  },[done,cancelled]);
+  },[done,cancelled,ctx.today]);
   const planRef=useRef<HTMLElement>(null);
   useEffect(()=>{
     const node=planRef.current, list=node?.closest(".msgs");
@@ -44,7 +48,26 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
     }
   },[catalog]);
   if(cancelled || action.cancelled) return <p className="dim">{submitted.length ? "已取消剩余步骤，已执行的安排保持不变" : "已取消计划"}</p>;
-  if(done || action.done) return <button className="plain up" onClick={()=>ctx.go({page:"today",focus:"progress"})}>计划已提交 · 查看任务与记录 </button>;
+  if(done || action.done){
+    const refs=action.submissions?.length?action.submissions:receipts;
+    return <section className="execution card op-block">
+      <b className="up">计划已提交</b>
+      {(action.kind==="plan"?action.steps??[]:[action]).map((step,i)=>{
+        const ref=refs.find(r=>r.stepId===step.accountId+"/"+step.skillId);
+        const job=catalog?.jobs.find(j=>j.id===ref?.id);
+        const a=ctx.today?.accounts.find(a=>a.id===step.accountId);
+        const zone=ctx.phones.find(p=>p.id===a?.phoneId)?.timezone;
+        const schedule=step.schedule||job?.schedule;
+        return <div key={i} className="plan-step">
+          <b>{a?.handle??"账号不可用"} · {skillTitle(step.skillId??"")}</b>
+          <div>{ref?.once?"仅这一次":schedule?schedText(schedule):"时间待确认"} {zone} · {!ref?"没有可定位的回执":ref.once?"已提交，查看执行状态":job&&!job.enabled?"已暂停":job?.nextAt?"下次 "+when(job.nextAt)+"（电脑时间）":"等待调度"}</div>
+          {ref&&<button className="btn sm" onClick={()=>ctx.go({page:"today",focus:"progress",task:{kind:ref.once?"run":"job",id:ref.id}})}>查看本次安排</button>}
+          {a&&<button className="plain" onClick={()=>ctx.go({page:"acct",id:a.id,tab:"jobs"})}>查看账号执行</button>}
+        </div>
+      })}
+      {!refs.length&&<button className="plain" onClick={()=>ctx.go({page:"today",focus:"progress"})}>查看任务与记录</button>}
+    </section>;
+  }
   const steps=(action.kind==="plan" ? action.steps ?? [] : [action]).map(step=>{
     const a=ctx.today?.accounts.find(x=>x.id===step.accountId);
     const p=ctx.phones.find(x=>x.id===a?.phoneId);
@@ -86,6 +109,7 @@ export function ExecutionPlan({ctx,message,thread,request}:{ctx:Ctx;message:Mess
       });
       if (discard) cancel(true);
       else {
+        setReceipts(refs);
         finish(true);
         for (const ref of refs) {
           try { recordOrigin(ref.id, thread, ref.at); }

@@ -57,8 +57,8 @@ pub fn loop_pair_pending() -> R<Vec<Pending>> {
 
 /// The user's answer. `from` is `Pending.from`.
 #[tauri::command]
-pub fn loop_pair_answer(from: String, approve: bool) -> R<Option<PairedDevice>> {
-    relay_link::pair_answer(&from, approve)
+pub fn loop_pair_answer(from: String, approve: bool, files_only:Option<bool>) -> R<Option<PairedDevice>> {
+    relay_link::pair_answer(&from, approve, files_only.unwrap_or(false))
 }
 
 #[tauri::command]

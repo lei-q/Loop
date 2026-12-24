@@ -484,6 +484,44 @@ test("商务托管只给模型最近 32 条消息，并允许交还本人", asyn
   expect(call.tools?.length ?? 0).toBe(0);
 });
 
+test("商务会话隔离上下文，按会话复用草稿，改目的、风格或托管都重算", async () => {
+  const router = new Router({ LOOP_MODEL_CHAT: "qwen:qwen-plus", LOOP_KEY_QWEN: "k" });
+  let calls = 0;
+  const model = new MockLanguageModelV4({ doStream: async () => mockText("新草稿" + ++calls) });
+  router.model = cap => ({ model, route: router.route(cap) });
+  const draft = handlers(router).business_draft;
+  const screen = { phoneId: "A", package: "app", title: "甲", lines: [{side: "other", text: "周六有空吗"}] };
+  const first = { screen, stage: "初识", goal: "约看展", style: "喜欢短句" };
+  const [a, simultaneous] = await Promise.all([draft(first), draft(first)]);
+  expect(a).toMatchObject({text:"新草稿1",cap:"chat"});
+  expect(simultaneous).toMatchObject({cacheHit:true, costCny:0});
+  await draft({ screen: {...screen, title:"乙", lines:[{side:"other",text:"别的客户"}]} });
+  const second = JSON.stringify(model.doStreamCalls[1].prompt);
+  expect(second).not.toMatch(/周六|短句|看展/);
+  expect(await draft(first)).toMatchObject({ text:"新草稿1", cacheHit:true });
+  expect(calls).toBe(2);
+  await draft({...first,goal:"确认人数",style:null});
+  const changed = JSON.stringify(model.doStreamCalls[2].prompt);
+  expect(changed).toContain("确认人数");
+  expect(changed).not.toMatch(/别的客户|喜欢短句|约看展/);
+  expect(model.doStreamCalls[2].prompt[1]).toEqual(model.doStreamCalls[0].prompt[1]);
+  await draft({...first,style:null});
+  await draft({...first,screen:{...screen,phoneId:"B"}});
+  await draft({...first,screen:{...screen,package:"app2"}});
+  await draft({...first,managed:true});
+  await draft({...first,managed:true});
+  expect(calls).toBe(8);
+  expect(JSON.stringify(model.doStreamCalls[7].prompt)).toContain("喜欢短句");
+  expect(JSON.stringify(model.doStreamCalls[7].prompt)).toContain("约看展");
+  expect(JSON.stringify(model.doStreamCalls[7].prompt)).toContain("交给本人");
+  const me = { side: "me", text: "有空" };
+  await draft({...first, screen:{...screen, lines:[...screen.lines,me]}});
+  await draft({...first, screen:{...screen, lines:[me,{side:"other",text:"去哪儿"}]}});
+  expect(JSON.stringify(model.doStreamCalls[9].prompt)).toContain("周六有空吗");
+  await draft({...first, sessionId:"after-clear", screen:{...screen, lines:[me]}});
+  expect(JSON.stringify(model.doStreamCalls[10].prompt)).not.toContain("周六有空吗");
+});
+
 describe("流式回评论", () => {
   const request = {
     persona: { name: "店主", voice: "自然", rules: [] }, account: { handle: "@店主" },

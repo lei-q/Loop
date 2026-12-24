@@ -12,13 +12,15 @@ import { userFacingError } from "./userFacing";
 export type Actions = {
   refresh: () => void;
   toast: (msg: string, err?: boolean) => void;
-  talk: (w: Work) => void;
+  talk: (w: Work,mode?:"drawer"|"full") => void;
   phone?: (w: Work) => void;
   trace?: (id: string) => void;
   broadcast?: (w: Work) => void;
   account?: (id: string) => void;
+  editGoal?: (id: string) => void;
   inline?: boolean;
   grouped?: boolean;
+  expanded?: boolean;
   disabled?: boolean;
   devices?: Record<string, string>;
   publishZone?: (w: Work) => string | null | undefined;
@@ -28,18 +30,17 @@ export type Actions = {
 export const desktop = (ctx: Ctx): Actions => ({
   refresh: ctx.refresh,
   toast: ctx.toast,
-  talk: (w) => ctx.openChat(discussion(w)),
+  talk: (w,mode) => ctx.openChat(discussion(w),mode),
   phone: (w) => ctx.pip(w.phoneId),
   trace: ctx.trace,
   account: (id) => ctx.go({ page: "acct", id }),
+  editGoal: (id) => ctx.go({ page: "acct", id, tab: "ov", focus: "account-goal" }),
   ops: ctx.installed.includes("ops"),
-  install: ctx.store,
+  install: ()=>ctx.go({page:"space",id:"ops"}),
   publishZone: w => ctx.today?.accounts.find(x => x.id === w.accountId)?.publishZone
     || ctx.phones.find(p => p.id === w.phoneId)?.timezone,
   devices: Object.fromEntries(ctx.phones.map((p) => [p.id, p.name])),
-  broadcast: ctx.installed.includes("broadcast")
-    ? (w) => ctx.go({ page: "space", id: "broadcast", tab: "seed:" + w.id })
-    : undefined,
+  broadcast: (w) => ctx.go({ page: "space", id: "broadcast", workId:w.id,sourceAccountId:w.accountId,sourceRevision:w.revision }),
 });
 function Media({ w, i, remove }: { w: Work; i: number; remove?: () => void }) {
   const [src, set] = useState(""),
@@ -80,7 +81,7 @@ function Media({ w, i, remove }: { w: Work; i: number; remove?: () => void }) {
   );
 }
 export function CycleCard({ w, actions: a }: { w: Work; actions: Actions }) {
-  const [compact, setCompact] = useState(!a.inline && w.state === "review" && !w.mode);
+  const [compact, setCompact] = useState(!a.inline && !a.expanded && w.state === "review" && !w.mode);
   return (
     <article id={"cycle-" + w.id} tabIndex={-1} className="cycle cy-card" data-chat-context data-chat-context-key={"cycle:" + w.id}
       data-chat-context-title={w.title || w.topic || "这项工作"} data-chat-context-evidence={[w.handle, w.topic, w.body, w.error].filter(Boolean).join("\n")}>
@@ -174,7 +175,7 @@ function Editor({ w, a }: { w: Work; a: Actions }) {
                 {a.install && <button onClick={a.install}>管理空间</button>}
               </p>
             )}
-            {s==="idea" && a.grouped && <button className="primary" onClick={()=>a.talk(w)}>在对话里创作 </button>}
+            {s==="idea" && a.grouped && <button className="primary" onClick={()=>a.talk(w,"full")}>在对话里创作 </button>}
             {s === "idea" && !a.grouped && (
               <>
                 <div className="cy-line">
@@ -580,11 +581,13 @@ const labels: Record<string, string> = {
   saves: "单篇收藏中位数",
 };
 function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Actions }) {
-  const [goal, set] = useState(x.goal || p?.goal || ""),
+  const [draft, set] = useState(x.goal ?? p?.goal ?? ""),
     [focus, choose] = useState(p?.focus || "followers");
+  const goal = a.editGoal ? (x.goal ?? "") : draft;
+  const changed = p && p.goal !== goal;
   const [target, setTarget] = useState(p?.target?.toString() || "");
   const [hours, every] = useState(p?.hours ?? 24),
-    [collect, allow] = useState((p?.enabled && p.collect) || false);
+    [collect, allow] = useState(!!p?.enabled && p.collect && !changed);
   const [busy, wait] = useState(false);
   const save = async (enabled: boolean) => {
     wait(true);
@@ -599,7 +602,7 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
         enabled,
         target: target ? Number(target) : null,
       });
-      a.toast(enabled ? "已保存目标与授权" : "计划已暂停");
+      a.toast(enabled ? "已保存复盘设置" : "计划已暂停");
     } catch (e) {
       a.toast(String(e), true);
     } finally {
@@ -609,7 +612,11 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
   };
   return (
     <fieldset disabled={busy || a.disabled}>
-      <label>
+      {a.editGoal ? (!goal || changed) && <div className="cy-line">
+        {goal ? <small>账号目标已改为「{goal}」，请确认复盘设置和数据授权。</small>
+          : <><small>按指标复盘前，请先在账号概况设置运营目标。</small>
+            <button onClick={() => a.editGoal?.(x.id)}>去设置目标</button></>}
+      </div> : <label>
         运营目标 · 同步至 {x.handle}
         <input
           value={goal}
@@ -617,8 +624,8 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
           onChange={(e) => set(e.target.value)}
           placeholder="例如一个月内粉丝达到 2000，优先实用教程"
         />
-      </label>
-      <div className="cy-line">
+      </label>}
+      {(!a.editGoal || goal) && <><div className="cy-line">
         <label>
           跟踪指标
           <select
@@ -642,7 +649,7 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
             min="1"
             step="1"
             value={target}
-            placeholder="目标值"
+            placeholder="数值"
             onChange={(e) => setTarget(e.target.value)}
           />
         </label>
@@ -664,11 +671,11 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
       <small>
         {collect ? "已有采集时会避开重复执行，连续失败或绑定变化时暂停。" : "只分析已有快照。"}{" "}
         计划不会自动回复或发布。暂停只影响本计划，正在执行的任务和独立日程不变。
-      </small>
+      </small></>}
       <div className="cy-line">
-        <button className="primary" disabled={!goal.trim()} onClick={() => save(true)}>
-          {p?.enabled ? "更新目标与授权" : "开启持续复盘"}
-        </button>
+        {(!a.editGoal || goal) && <button className="primary" disabled={!goal.trim()} onClick={() => save(true)}>
+          {p?.enabled ? "保存复盘设置" : "开启持续复盘"}
+        </button>}
         {p?.enabled && <button onClick={() => save(false)}>暂停计划</button>}
       </div>
     </fieldset>
@@ -678,30 +685,36 @@ export function GoalPlan({
   account: x,
   board,
   actions: a,
+  embedded,
 }: {
   account: AccountView;
   board?: Board;
   actions: Actions;
+  embedded?: boolean;
 }) {
   const p = board?.plans.find((p) => p.accountId === x.id),
     reports = board?.reviews.filter((r) => r.accountId === x.id) || [];
   if (x.platform !== "xhs") return null;
+  const settings = a.ops === false ? (
+    a.install ? <button onClick={a.install}>安装社媒运营空间</button>
+      : <small>请先在电脑安装社媒运营空间</small>
+  ) : <PlanForm key={x.id + "-" + p?.revision + "-" + x.goal} account={x} p={p} a={a} />;
   return (
     <div className="cycle cy-plan">
       {p && (
         <>
-          <strong>{p.goal}</strong>{x.goal && x.goal!==p.goal && <small>账号目标已更新，请核对复盘计划</small>}
-          <small>
-            {p.enabled
+          {!embedded && <strong>{x.goal ?? p.goal}</strong>}
+          {(!embedded || x.goal === p.goal) && <small>
+            {x.goal != null && x.goal !== p.goal ? "账号目标已更新，请重新确认复盘设置" : p.enabled
               ? "跟踪" +
                 labels[p.focus] +
-                (p.target ? " · 目标 " + p.target : "") +
+                (p.target ? " · 达到 " + p.target + " 后暂停" : "") +
                 " · 下次 " +
                 stamp(p.nextAt) +
                 " · " +
                 (p.collect ? "允许采集" : "仅已有数据")
               : "已暂停 · " + p.reason}
-          </small>
+          </small>}
         </>
       )}
       {reports[0] && <Report r={reports[0]} a={a} />}
@@ -713,18 +726,10 @@ export function GoalPlan({
           ))}
         </details>
       )}
-      <details>
-        <summary>{p ? "调整目标、授权或暂停" : "设置目标与持续复盘"}</summary>
-        {a.ops === false ? (
-          a.install ? (
-            <button onClick={a.install}>安装社媒运营空间</button>
-          ) : (
-            <small>请先在电脑安装社媒运营空间</small>
-          )
-        ) : (
-          <PlanForm key={x.id + "-" + p?.revision + "-" + x.goal} account={x} p={p} a={a} />
-        )}
-      </details>
+      {embedded ? settings : <details>
+        <summary>{a.editGoal ? "运营复盘设置" : p ? "调整目标、授权或暂停" : "设置目标与持续复盘"}</summary>
+        {settings}
+      </details>}
     </div>
   );
 }

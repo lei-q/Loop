@@ -1,5 +1,6 @@
+import { useOnboarding } from "../routines/Editor";
 import { PlatformPicker, platformName } from "../ui/Platform";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { loop } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Dropdown } from "../ui/Dropdown";
@@ -9,6 +10,7 @@ import { Manual } from "../ui/Diagnose";
 import { LoginPhone, useLoginControl } from "../ui/LoginPhone";
 import { Icon } from "../ui/icons";
 import { Logo } from "../ui/Logo";
+import { AccountEntry, AccountSheet, refreshAccount, useAccount, useIndependentChat } from "../ui/Account";
 import type { PhoneView } from "../api";
 
 const ways = [
@@ -17,7 +19,7 @@ const ways = [
   ["cloud", "云手机", "使用 vmaos 云手机，无需连接实体设备。"],
 ] as const;
 type Way = typeof ways[number][0];
-const steps = ["连接手机", "登录账号", "确认接入"];
+const steps = ["连接手机", "登录社媒账号", "确认接入"];
 
 function Connect({ ctx, select }: { ctx: Ctx; select: (id: string) => void }) {
   const [way, setWay] = useState<Way>("usb");
@@ -65,6 +67,7 @@ function Login({ ctx, phone, change, dragWindow }: {
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState(false);
   const control = useLoginControl(phone.id);
+  const routine = useOnboarding(ctx,platform);
   const canContinue = control.active && installed && !!platform && !!handle.trim() && !busy;
   const go = async () => {
     if (!canContinue) return;
@@ -72,7 +75,7 @@ function Login({ ctx, phone, change, dragWindow }: {
     try {
       const id = await loop.addAccount(phone.id, phone.region, handle.trim(), persona.trim() || handle.trim(),
         voice, rules.split(/[;；]/).map(x => x.trim()).filter(Boolean), platform);
-      ctx.toast(platform !== "xhs" ? "账号已添加，可在分发空间选择" : "账号已添加，回复会先交给你审核");
+      await routine.finish(id);
       ctx.refresh();
       ctx.go({ page: "acct", id });
     } catch (e) {
@@ -88,17 +91,17 @@ function Login({ ctx, phone, change, dragWindow }: {
         {review ? <>
           <h2>确认托管安排</h2>
           <h3>{platformName(platform)} · {handle.trim()}</h3>
-          <p>{platform === "xhs" ? "每天 07:20 晨检，07:30 和 19:30 读取数据。每两小时查看评论，回复先交给你审核。首次采集完成后可在账号页查看结果。" : "仅绑定账号，方便在分发空间选择。不会自动开启巡检和评论回复。"}</p>
+          {routine.node}
           <h3>人设与回复偏好 <small>选填</small></h3>
           <label>人设名字<input value={persona} onChange={e => setPersona(e.target.value)} placeholder={handle.trim()}/></label>
           <label>回复风格<input value={voice} onChange={e => setVoice(e.target.value)} placeholder="用一句话描述性格和语气"/></label>
           <label>回复底线<input value={rules} onChange={e => setRules(e.target.value)} placeholder="多条用分号隔开"/></label>
           <footer>
             <button className="btn" disabled={busy} onClick={() => setReview(false)}>上一步</button>
-            <button className="btn pri" disabled={!canContinue} onClick={go}>{busy ? "接入中…" : "确认接入"}</button>
+            <button className="btn pri" disabled={!canContinue || routine.blocked} onClick={go}>{busy ? "接入中…" : "确认接入"}</button>
           </footer>
         </> : <>
-          <h2>选择要登录的平台</h2>
+          <h2>选择要登录的社媒平台</h2>
           <p>Loop 会检查对应的应用。请在右侧手机上完成安装和登录。</p>
           <PlatformPicker phone={phone.id} value={platform} expanded ready={setInstalled} disabled={!control.active}
             change={id => { setPlatform(id); setHandle(""); }}/>
@@ -117,7 +120,10 @@ function Header({ ctx, step, dragWindow, busy }: {
   ctx: Ctx; step: number; dragWindow: React.MouseEventHandler; busy?: boolean;
 }) {
   return <header className="fr-header" onMouseDown={dragWindow}>
-    <h1><Logo size={24}/>首次接入</h1>
+    <div className="fr-identity">
+      <h1><Logo size={24}/>首次接入</h1>
+      <AccountEntry ctx={ctx} />
+    </div>
     <ol aria-label="配置进度">{steps.map((s, i) =>
       <li key={s} aria-current={step === i + 1 ? "step" : undefined} className={i < step - 1 ? "done" : ""}>
         <span>{i < step - 1 ? <Icon name="check" size={14}/> : i + 1}</span>{s}
@@ -128,10 +134,27 @@ function Header({ ctx, step, dragWindow, busy }: {
 }
 
 export function FirstRun({ ctx, dragWindow }: { ctx: Ctx; dragWindow: React.MouseEventHandler }) {
+  const account = useAccount();
+  const connected = account?.loggedIn && account.key === "ok";
+  const [stage, setStage] = useState<"checking" | "login" | "devices">("checking");
+  const independent = useIndependentChat(stage === "checking" && !connected);
+  // Keep the device form mounted if the session changes during setup.
+  useEffect(() => {
+    if (stage !== "checking") return;
+    if (connected || independent) setStage("devices");
+    else if (account && independent === false) setStage("login");
+  }, [stage, account, connected, independent]);
   // undefined resumes an existing setup, null explicitly requests a different phone.
   const [selected, select] = useState<string | null>();
   const id = selected === undefined ? ctx.phones[0]?.id : selected;
   const phone = ctx.phones.find(p => p.id === id);
+  if (stage !== "devices") {
+    return <div className="welcome-stage" onMouseDown={e => { if (e.target === e.currentTarget) dragWindow(e); }}>
+      {stage === "checking"
+        ? <div role="status">正在确认 Loop 账号… <button className="btn sm" onClick={() => refreshAccount()}>重试</button></div>
+        : <AccountSheet ctx={ctx} welcome initial={localStorage.getItem("loop-has-account") ? "login" : "register"} onClose={() => setStage("devices")} />}
+    </div>;
+  }
   return <div className="first-workspace">
     {phone ? <Login key={phone.id} ctx={ctx} phone={phone} change={() => select(null)} dragWindow={dragWindow}/> : <>
       <Header ctx={ctx} step={1} dragWindow={dragWindow}/>

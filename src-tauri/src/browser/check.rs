@@ -6,6 +6,13 @@ fn health(data: &Value) -> (&'static str, &'static str) {
         Some("online") => ("online", "已核对登录身份"),
         Some("expired") => ("expired", "登录已失效，请重新登录"),
         Some("mismatch") => ("mismatch", "网页登录账号与绑定不一致，已暂停操作"),
+        Some("inconsistent") => (
+            "unknown",
+            "已打开的首页与后台登录状态不一致，请刷新创作首页后再检查",
+        ),
+        Some("ambiguous") => ("unknown", "检测到多个账号，请关闭旧标签页后重新识别"),
+        Some("tooManyTabs") => ("unknown", "请关闭多余的官网标签页后重新识别"),
+        Some("closed") => ("unknown", "登录页已关闭，请重新打开"),
         Some("network") => ("network", "无法连接官网，请检查网络或海外代理"),
         _ => ("unknown", "无法确认网页身份，请检查验证提示或账号标识"),
     }
@@ -20,6 +27,18 @@ pub(super) fn require_online(data: &Value) -> Result<()> {
 }
 pub(super) fn verify(state: &AppState, user: &str, b: &db::Binding, data: &Value) -> Result<()> {
     ensure!(owner(state) == user, "当前 LOOP 用户已变化");
+    // A secondary page may require separate permission or still be redirecting.
+    if b.platform == "xhs" && data["homeChecked"] != true {
+        match data["status"].as_str() {
+            Some("expired") => anyhow::bail!(
+                "当前页面要求登录，未更改小红书登录状态。请返回 LOOP 点击「立即检查」"
+            ),
+            Some("unknown" | "loading") => {
+                anyhow::bail!("当前页无法核对小红书账号，请等待创作首页加载完成后重试")
+            }
+            _ => {}
+        }
+    }
     let (status, why) = if data["status"] == "online"
         && data["identity"].as_str() != Some(b.identity.trim_start_matches('@'))
     {
@@ -50,6 +69,7 @@ pub(super) async fn inspect_tab(
     let expression = script(site, url, op, expected, extra)?;
     let session = browser.attach(key).await?;
     let mut latest = None;
+    let mut login_since = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     for i in 0..if wait { 28 } else { 1 } {
         if i > 0 {
@@ -58,9 +78,24 @@ pub(super) async fn inspect_tab(
         let data =
             match tokio::time::timeout_at(deadline, browser.eval(&session, &expression)).await {
                 Ok(Ok(data)) => data,
-                Ok(Err(_)) => continue,
+                Ok(Err(_)) => {
+                    login_since = None;
+                    latest = None;
+                    continue;
+                }
                 Err(_) => break,
             };
+        // A freshly opened creator SPA often renders the login screen before
+        // restoring its account. Require a sustained prompt on the home probe.
+        if wait && site.id == "xhs" && data["status"] == "expired" {
+            let since = login_since.get_or_insert_with(tokio::time::Instant::now);
+            if since.elapsed() < Duration::from_secs(4) {
+                latest = Some(json!({"status":"loading"}));
+                continue;
+            }
+        } else {
+            login_since = None;
+        }
         let terminal = matches!(
             data["status"].as_str(),
             Some("expired" | "network" | "mismatch")
@@ -117,12 +152,43 @@ pub(super) async fn check_now(
     }
     let result = async {
         let browser = instance(state, user, site.global, &mut lock).await?;
+        let metrics = metrics_url(site, b);
         let (url, op) = if collect {
-            (site.metrics, "metrics")
+            (metrics.as_str(), "metrics")
         } else {
             (site.home, "probe")
         };
-        background(browser, site, b, url, op, Value::Null).await
+        let mut page = background(browser, site, b, url, op, Value::Null).await?;
+        if collect
+            && matches!(site.id, "xhs" | "weibo")
+            && matches!(
+                page["status"].as_str(),
+                Some("unknown" | "loading" | "expired")
+            )
+        {
+            // Recheck login independently. Never attach the unverified page's
+            // metrics to an identity seen on another tab.
+            let retry = if site.id == "xhs" { "metrics" } else { "probe" };
+            let mut home = background(browser, site, b, site.home, retry, Value::Null).await?;
+            if home["status"] == "online" && retry == "probe" {
+                home["metrics"] = json!({});
+            }
+            page = home;
+        }
+        if site.id == "xhs" && page["status"] == "expired" {
+            // An open tab may itself be stale. Conflicting evidence must
+            // neither expire a working login nor authorize a publish.
+            let existing = inspect_login(browser, site, &b.identity).await?;
+            match existing["status"].as_str() {
+                Some("closed" | "expired") => {}
+                Some("mismatch" | "ambiguous") => page = existing,
+                _ => page = json!({"status":"inconsistent"}),
+            }
+        }
+        if site.id == "xhs" {
+            page["homeChecked"] = json!(true);
+        }
+        Ok::<_, anyhow::Error>(page)
     }
     .await;
     let data = match result {
@@ -146,8 +212,16 @@ pub(super) async fn check_now(
             .as_str()
             .filter(|s| !s.is_empty())
             .unwrap_or("页面未标明周期");
-        db::auto_sample(store, user, b, &format!("创作者后台 · {period}"), &metrics)?;
-        ensure!(!metrics.is_empty(), "未识别明确的统计卡片，本次未保存")
+        let scope = if data["overview"] == true {
+            "账号主页 · 当前累计".to_owned()
+        } else {
+            format!("创作者后台 · {period}")
+        };
+        db::auto_sample(store, user, b, &scope, &metrics)?;
+        ensure!(
+            !metrics.is_empty(),
+            "已核对账号，未找到可确认的指标。请点「读数据」核对页面，本次未保存"
+        )
     }
     Ok(())
 }

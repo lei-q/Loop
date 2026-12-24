@@ -159,6 +159,27 @@ fn owns(session: &Value, owned: Option<&str>, serial: &str) -> bool {
     target.is_none_or(|s| s == serial) && owned.map_or(target == Some(serial), |s| s == id)
 }
 
+fn interrupted(code: Option<i32>, connected: bool) -> String {
+    let stage = if connected {
+        "已连接手机"
+    } else {
+        "尚未确认手机连接"
+    };
+    let reason = match code {
+        Some(22) => "没有收到可核实的业务记录",
+        Some(23) => "设备或前台应用与目标不符",
+        Some(24) => "等待操作超时",
+        Some(25) => "脚本依赖加载失败",
+        Some(26) => "未找到页面元素或元素已失效",
+        Some(27) => "手机驱动会话异常",
+        _ => "脚本异常退出，具体原因未知",
+    };
+    format!(
+        "SMA 执行中断（{stage}，退出码 {}）：{reason}。结果未确认，请先核实，不要重复提交",
+        code.map_or_else(|| "未知".into(), |n| n.to_string())
+    )
+}
+
 fn result(job: &Request, dir: &Path) -> Result<String> {
     let path = dir.join("result.json");
     let unconfirmed = "SMA 没有返回匹配的业务记录，结果未确认，请先核实，不要重复执行";
@@ -337,7 +358,7 @@ async fn python(
                     match status?.code(){
                         Some(0)=>return result(job,dir),
                         Some(20)=>bail!("SMA 遇到登录或安全验证，请在手机上处理；本次不会自动重试"),
-                        _=>bail!("SMA 执行中断，结果未确认。请检查应用登录、驱动和手机状态，不要重复提交"),
+                        code=>bail!("{}",interrupted(code,connected || dir.join("session").exists())),
                     }
                 }
                 _=sleep(Duration::from_millis(300)), if !connected=>{
@@ -461,6 +482,13 @@ pub async fn execute_with_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failures_distinguish_missing_records_from_unexplained_errors() {
+        assert!(interrupted(Some(22), true).contains("业务记录"));
+        assert!(interrupted(Some(24), false).contains("等待操作超时"));
+        let unknown = interrupted(Some(21), true);
+        assert!(unknown.contains("具体原因未知") && unknown.contains("已连接手机"));
+    }
     fn sample() -> Request {
         serde_json::from_value(json!({"script":"xhs/base/xhs_ces_nurturing","params":{"run_seconds":10},"account":"sample","_thread":"test"})).unwrap()
     }

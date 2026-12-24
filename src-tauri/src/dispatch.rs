@@ -250,7 +250,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
         }),
         // ---- 对话 and 交代的事 (needs the event bus) ----
         cmd!("loop_chat", Allow, |h, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, files: Option<Vec<String>>, stream_key: Option<String>, thinking: Option<String> }| c::chat_impl(&h, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.files, a.stream_key, a.thinking).await),
-        cmd!("loop_chat_upload", Allow, |h, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, uploads: Vec<c::ChatUpload>, stream_key: Option<String>, thinking: Option<String> }| c::chat_upload_impl(&h, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.uploads, a.stream_key, a.thinking).await),
+        cmd!("loop_exchange_mobile", Allow, |_h, who, a { op:String, data:Value }| crate::exchange::mobile(&who, &a.op, a.data)),
+        cmd!("loop_chat_upload", Allow, |h, who, a { thread_id: String, project_id: Option<String>, text: String, mentions: Option<Vec<c::Mention>>, skills: Option<Vec<String>>, uploads: Vec<c::ChatUpload>, stream_key: Option<String>, thinking: Option<String> }| c::chat_upload_impl(&h, &who.id, a.thread_id, a.project_id, a.text, a.mentions, a.skills, a.uploads, a.stream_key, a.thinking).await),
         cmd!("loop_chat_inflight", Allow, |h, a { thread_id: String }| {
             c::chat_inflight_impl(&h, a.thread_id)
         }),
@@ -579,6 +580,8 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             c::calendar_impl(&h, a.from)
         }),
         cmd!("loop_billing", Allow, |h| c::billing_impl(&h)),
+        cmd!("loop_routines", Allow, |h| c::routines_impl(&h)),
+        cmd!("loop_apply_routines", Confirm, |h, a {changes: Vec<loop_core::routines::Change>}| c::apply_routines_impl(&h, a.changes)),
         cmd!("loop_assigned", Allow, |h, a { account_id: Option<String>, phone_id: Option<String> }| c::assigned_impl(&h, a.account_id, a.phone_id)),
         cmd!("loop_chat_skills", Allow, |h| c::chat_skills_impl(&h)),
         cmd!("loop_chat_thinking", Allow, |h| c::chat_thinking_impl(&h)
@@ -639,6 +642,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
                  note: String,
              }| c::flag_step_impl(&h, a.run_id, a.seq, a.reason, a.note)
         ),
+        cmd!("loop_set_account_goal", Allow, |h, a { account_id: String, goal: String }| c::set_account_goal_impl(&h, a.account_id, a.goal)),
         cmd!("loop_set_persona", Allow, |h, a { account_id: String, name: String, voice: String, rules: Vec<String>, bio: Option<String>, goal: Option<String> }| c::set_persona_impl(&h, a.account_id, a.name, a.voice, a.rules, a.bio, a.goal)),
         cmd!("loop_change_persona_links", Allow, |h, a { account_id: String, persona_id: String, changes: Vec<(String, String)> }| c::change_persona_links_impl(&h, a.account_id, a.persona_id, a.changes)),
         cmd!(
@@ -825,7 +829,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
                  budget: loop_core::billing::Budget,
              }| c::set_budget_impl(&h, a.budget).await
         ),
-        cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>, platform: Option<String>, persona_id: Option<String> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules, a.platform, a.persona_id)),
+        cmd!("loop_add_account", Confirm, |h, a { serial: String, region: String, handle: String, persona: String, voice: String, rules: Vec<String>, platform: Option<String>, persona_id: Option<String>, defer_routines: Option<bool> }| c::add_account_impl(&h, a.serial, a.region, a.handle, a.persona, a.voice, a.rules, a.platform, a.persona_id, a.defer_routines)),
         cmd!(
             "loop_refresh_account_profile",
             Allow,
@@ -1103,6 +1107,7 @@ mod tests {
             "loop_cycle_generate",
             "loop_cycle_schedule",
             "loop_cycle_plan",
+            "loop_apply_routines",
             "loop_set_trust",
             "loop_set_reply_rules",
             "loop_patch_set",

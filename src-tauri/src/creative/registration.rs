@@ -30,7 +30,7 @@ fn confirmation(uri: &str, app: &str, history: bool) -> Result<reqwest::Url> {
                 .is_some_and(|h| h == "feishu.cn" || h.ends_with(".feishu.cn")),
         "unexpected host"
     );
-    let mut scopes = vec!["im:message.p2p_msg:readonly"];
+    let mut scopes = vec!["im:message.p2p_msg:readonly", "im:resource"];
     if history {
         scopes.push("im:message:readonly")
     }
@@ -210,7 +210,7 @@ fn creative_registration_scope() {
     assert_eq!(settings["preset"], false);
     assert_eq!(
         settings["scopes"]["tenant"],
-        json!(["im:message.p2p_msg:readonly"])
+        json!(["im:message.p2p_msg:readonly", "im:resource"])
     );
     assert_eq!(
         settings["events"]["items"]["tenant"],

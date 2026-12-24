@@ -51,7 +51,7 @@ pub fn create_and_start(
     }
     let executable = runtime.path.ok_or_else(|| {
         let reason = runtime.error.as_deref().unwrap_or("Loop 专用的 Codex 尚未安装");
-        anyhow::anyhow!("{reason}。请在桌面端「设置 → 模型 → 电脑任务运行环境」下载 Codex。SMA 仅用于手机自动化。")
+        anyhow::anyhow!("{reason}。请在桌面端「设置 → 常用设置 → 电脑任务运行环境」安装 Codex。")
     })?;
     let id = computer_task::create(
         &store,

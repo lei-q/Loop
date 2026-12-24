@@ -1,5 +1,7 @@
+import { useViewState } from "../sdk";
 import {useEffect,useMemo,useRef,useState} from "react";
-import type {ConversationScreen,SpaceProps} from "../sdk";
+import {Direction,direction,loadPreferences,preferenceKey,type Preferences} from "./Direction";
+import type {ConversationScreen,SpaceProps,ModelDraft} from "../sdk";
 import {contacts,customers,reminders,summaries,TIES,STAGES,type Contact,type Customer} from "./data";
 import {commitment,payment,conversationId,record,liveContact,overlap,handoffReason,type History} from "./live";
 import {Avatar,Tag,Evidence,type Sent} from "./common";
@@ -10,7 +12,7 @@ import {Phone} from "./Phone";
 import "./style.css";
 
 type Panel="chat"|"map"|"today";
-type DraftState={pick?:number;edits?:Record<number,string>;generated?:boolean;placed?:string;pending?:{text:string;before:ConversationScreen};model?:string;previous?:string;fallback?:boolean;autoTurn?:string};
+type DraftState={request?:{previous?:string};pick?:number;edits?:Record<number,string>;generated?:boolean;placed?:string;pending?:{text:string;before:ConversationScreen};model?:string;source?:ModelDraft;problem?:string;previous?:string;fallback?:boolean;autoTurn?:string};
 type Hosting={id:string;token:string;limit:number;sent:number;turn?:string;replies:string[]};
 type Bridge=NonNullable<SpaceProps["conversation"]>;
 type Props=SpaceProps & {bridge:Bridge};
@@ -52,9 +54,21 @@ export default function Business(props:SpaceProps){
 
 // Keep unfinished work when navigating to another Loop page. Never resume an in-flight send.
 let workspace:{sent:Sent;drafts:Record<string,DraftState>;extra:Record<string,Contact>}={sent:{},drafts:{},extra:{}};
+// Share the same waiting rule with Today without starting a phone session.
+const needsReply=(book:Record<string,Contact>,sent:Sent)=>Object.keys(book).filter(id=>book[id].wait&&!sent[id]);
+export function waitingCount(preview:boolean,phones:string[]){
+  if(preview)return needsReply({...contacts,...workspace.extra},workspace.sent).length;
+  const book:Record<string,Contact>={};
+  for(const [id,records] of Object.entries(load())){
+    const latest=records[records.length-1].screen;
+    if(phones.includes(latest.phoneId))book[id]=liveContact(records,"","")[0];
+  }
+  return needsReply(book,workspace.sent).length;
+}
 function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props){
  const preview=bridge.preview;
  const [history,save]=useState<History>(()=>preview?{}:load());
+ const [preferences,setPreferences]=useState(loadPreferences);
  const [state,update]=useState(workspace);
  useEffect(()=>{workspace=state},[state]);
  const {sent,drafts,extra}=state;
@@ -66,12 +80,17 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
      const p=devices.find(p=>p.id===s.phoneId);
      if(!p)continue;
      const [contact,customer]=liveContact(records,bridge.appName(s.package),p.name);
+     const chosen=preferences[id]?.stage;
+     if(chosen!==undefined){
+       customer.stage=chosen;contact.status=["bl",STAGES[chosen]];
+       contact.summary=p.name+" · "+STAGES[chosen]+"（已设阶段）";
+     }
      contact.avatarStyle=customer.avatarStyle=bridge.defaultAvatarStyle?.(id);
      book[id]=contact;rows.push(customer);
    }
    return {book,rows};
- },[preview,history,devices,extra,bridge]);
- const [panel,setPanel]=useState<Panel>(tab==="today"||tab==="map"?tab:"chat");
+ },[preview,history,devices,extra,bridge,preferences]);
+ const [panel,setPanel]=useViewState<Panel>("panel",tab==="today"||tab==="map"?tab:"chat");
  // A live space must start from the phone's current screen. Reusing the first
  // stored conversation here can open an unrelated historical chat before the
  // first read has completed.
@@ -115,6 +134,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  curRef.current=cur;
  const root=useRef<HTMLElement>(null);
  const c=book[cur],ds=drafts[cur]??{};
+ const prefs=preferences[cur]??{};
  const choices=ds.generated&&c?.noDraft?[c.noDraft.gen]:c?.drafts??[];
  const i=ds.pick??Math.max(0,choices.findIndex(x=>x.rec)),d=choices[i];
  const tail=c?.screen?.lines.slice(-1)[0];
@@ -123,8 +143,8 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  const text=awaitingModel?"":ds.edits?.[i]??ds.model??(answered?"":d?.x??"");
  const captures=history[cur];
  const context=captures?.[captures.length-1]?.context??c?.screen?.lines;
- const contextKey=JSON.stringify([cur,context?.slice(-4)]);
- const waiting=Object.keys(book).filter(id=>book[id].wait&&!sent[id]);
+ const contextKey=JSON.stringify([cur,!!tail,context]);
+ const waiting=needsReply(book,sent);
  const clock=()=> "09:"+String(42+Object.keys(sent).length);
  const tie=preview&&c?TIES[c.tie as keyof typeof TIES]:null;
  const sender=tie?.n??device?.name;
@@ -223,8 +243,11 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
      busyRef.current=null;setBusy(null);
    }
  }
+ function canLeave(){
+   return !hostRef.current||confirm("切换会停止当前托管。返回会话后需重新核对并开启，继续切换？");
+ }
  function open(id:string){
-   if(frozen||busyRef.current)return;
+   if(frozen||busyRef.current||!canLeave())return;
    loading(false);reset();select(id);setPanel("chat");type(drafts[id]?.placed??"");
    const screen=book[id]?.screen;
    if(screen){
@@ -233,7 +256,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    }
  }
  function switchPanel(p:Panel){
-   if(frozen)return;
+   if(frozen||p===panel||!canLeave())return;
    stop();ask(null);draw(null);setPanel(p);
  }
  function map(id:string){if(id)setMap(id);switchPanel("map")}
@@ -261,13 +284,16 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    generating(id);
    const turn=hostRef.current?.turn;
    const rows=historyRef.current[id];
-   const lines=rows?.[rows.length-1]?.context??screen.lines;
-   const task=assistant.draftReply({...screen,lines},previous,!!turn);
+   const last=rows?.[rows.length-1];
+   const lines=screen.lines.length?last?.context??screen.lines:[];
+   const task=assistant.draftReply({...screen,lines},previous,!!turn,{
+     ...direction(prefs,c.stage??0),sessionId:last?.sessionId
+   });
    let timeout:number;
    const deadline=new Promise<never>((_,reject)=>{timeout=window.setTimeout(()=>reject(Error("起草超时")),30000)});
    void Promise.race([task,deadline]).then(value=>{
      if(seq!==modelSeq.current||curRef.current!==id)return;
-     const answer=value.trim().replace(/[\r\n]+/g," ");
+     const answer=value.text.trim().replace(/[\r\n]+/g," ");
      if(!answer||answer===previous?.trim())throw Error("重复草稿");
      if(turn&&answer.includes("交给本人")){
        stop("Loop 判断这条消息需要你处理，托管已停止。");
@@ -279,32 +305,45 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
      if(turn&&h?.turn===turn&&(reason||duplicate||answer.length>240)){
        stop((reason||"回复重复或过长")+"，已留作草稿。");
      }
-     changeDraft({model:answer,fallback:false,autoTurn:turn});
-   }).catch(()=>{
-     if(seq===modelSeq.current){
+     changeDraft({request:undefined,model:answer,source:value,problem:undefined,fallback:false,autoTurn:turn});
+   }).catch(error=>{
+     if(seq===modelSeq.current&&curRef.current===id){
        if(turn)stop("模型没有给出可用回复，托管已停止。");
-       changeDraft({fallback:true});
+       const detail=String(error);
+       const problem=detail.includes("配置")?"请在设置中配置对话或回复模型。":detail.includes("超时")?"模型起草超时。":/重复|新.*草稿/.test(detail)?"模型没有返回不同的内容。":"模型暂时无法起草。";
+       changeDraft({request:undefined,fallback:true,problem,model:undefined,source:undefined});
      }
    }).finally(()=>{window.clearTimeout(timeout);if(seq===modelSeq.current)generating("")});
  }
  // Keep the model response scoped to one visible conversation and one turn.
  useEffect(()=>{
    if(!c?.screen||active!==cur||panel!=="chat")return;
-   if(tail&&!ds.pending&&tail.side!=="me"&&!ds.model&&!ds.edits&&!ds.fallback&&!ds.previous&&(!c.noDraft||ds.generated)){
+   if(ds.request&&!ds.pending){
+     suggest(c.screen,ds.request.previous);
+   }else if(tail&&!ds.pending&&tail.side!=="me"&&!ds.model&&!ds.edits&&!ds.fallback&&!ds.previous&&(!c.noDraft||ds.generated)){
      suggest(c.screen);
    }
    return invalidateModel;
- },[contextKey,active,panel,ds.generated,hosting?.turn,!!ds.pending]);
- function rethink(){
+ },[contextKey,active,panel,hosting?.turn,!!ds.pending,ds.request]);
+ function applyPreferences(next:Preferences){
+   if(!c.screen||!liveReady||frozen||hosting||ds.pending)return;
+   const values={...preferences,[cur]:next};
+   setPreferences(values);
+   try{localStorage.setItem(preferenceKey,JSON.stringify(values))}catch{toast("本机空间不足，设置只在本次打开期间有效",true)}
+   if(sent[cur])update(s=>{const sent={...s.sent};delete sent[cur];return {...s,sent}});
+   regenerate(true);
+ }
+ function regenerate(changedDirection=false){
    stop();
    if(!c.screen){alternatives(!alt);return}
    invalidateModel();ask(null);note("");
-   const previous=text.trim();
-   const replacement=[...choices.map(v=>v.x),ds.previous,"方便说一下，您希望我先确认哪一项？"]
-     .find(x=>x&&x!==previous)!;
-   changeDraft({previous,edits:undefined,model:replacement,fallback:true});
-   suggest(c.screen,previous);
+   const previous=text.trim()?text:ds.previous;
+   // Keep the previous version available for undo. A new stage or style starts
+   // from the conversation itself, without sending the old direction as a draft.
+   const request={previous:changedDirection?undefined:previous};
+   changeDraft({request,previous,edits:undefined,model:undefined,source:undefined,fallback:false,problem:undefined,generated:true});
  }
+ function rethink(){regenerate()}
  function applyScreen(screen:ConversationScreen,choose=false){
    liveRef.current=screen;lastRead.current=Date.now();
    const id=conversationId(screen);
@@ -498,10 +537,10 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  function hostingControls(){
    if(preview||!c?.screen||!assistant)return null;
    const edited=!!ds.edits&&!!text.trim();
-   const disabled=frozen||!liveReady||held||!!ds.pending||!!conflict||!c.screen.empty||edited;
+   const disabled=frozen||!liveReady||held||!!ds.request||!!ds.pending||!!conflict||!c.screen.empty||edited;
    const reason=held?"请先交还手机":!c.screen.empty?"手机里还有草稿":edited?"先处理正在编辑的草稿":!liveReady?"等待会话同步":"";
    return <div className="hosting">
-    {hosting?<div className="host-bar on">
+    {hosting?<div className="host-bar on" data-active-hosting>
       <span className="pd"/><b>Loop 托管中</b>
       <span>{hosting.sent} / {hosting.limit} 轮 · {busy==="write"?"正在发送":checking?"核对发送结果":autoReady?Math.max(1,countdown)+" 秒后发送":hosting.turn?"正在起草":"等待对方新消息"}</span>
       <button className="btn sm" onClick={()=>stop("托管已停止，后续由你回复。")}>停止托管</button>
@@ -530,12 +569,13 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    if(manual)return <div className="note">已接管手机，请在手机输入框编辑并按发送。<div className="acts"><button className="btn sm" onClick={()=>take(false)}>交还给 Loop</button></div></div>;
    if(c.noDraft&&!ds.generated&&tail?.side!=="me")return <><div className="lb2">对方有情绪，这条我只给要点，措辞你来定</div>
     <ol className="pts">{c.noDraft.pts.map(p=><li key={p}>{p}</li>)}</ol>
-    <div className="acts"><button className="btn pri lg" disabled={frozen} onClick={()=>{setBusy("generate");timer.current=window.setTimeout(()=>{changeDraft({generated:true});setBusy(null)},700)}}>{busy==="generate"?"正在按要点写…":"按要点写一条"}</button>
+    <div className="acts"><button className="btn pri lg" disabled={frozen} onClick={()=>{if(c.screen){regenerate();return}setBusy("generate");timer.current=window.setTimeout(()=>{changeDraft({generated:true});setBusy(null)},700)}}>{busy==="generate"?"正在按要点写…":"按要点写一条"}</button>
     <button className="btn gh" disabled={frozen} onClick={()=>preview?take(true):changeDraft({generated:true,edits:{0:""}})}>我自己写</button></div></>;
    if(!d)return null;
-   return <><div className="lb2">{c.screen?(!tail?"撰写消息":modelBusy===cur?"Loop 正在起草…":answered?"已回复 · 等对方回复":ds.edits?"已编辑":ds.model&&!ds.fallback?"Loop 模型草稿":"本地草稿"):"Loop 帮你备好了"+(choices.length>1?" · "+d.k:"")}</div>
-    <textarea aria-label="回复草稿" rows={3} placeholder={awaitingModel?"Loop 正在根据多轮对话起草…":answered?"可以继续补充…":"输入回复…"} value={text} readOnly={frozen||!!ds.placed} onChange={e=>{stop();invalidateModel();ask(null);changeDraft({edits:{...ds.edits,[i]:e.target.value}})}}/>
-    {!answered&&<div className="why2">{c.screen&&ds.fallback&&!modelBusy&&!ds.edits?"模型未返回新内容，当前为本地草稿。":c.screen&&ds.model&&!ds.fallback?"根据当前会话生成，请核对内容。":d.why}</div>}
+   const source=ds.source;
+   return <><div className="lb2">{c.screen?(modelBusy===cur?"Loop 正在起草…":ds.edits?"已编辑":ds.model?"Loop · "+source?.model+(source?.cacheHit?" · 已复用草稿":source?.cachedTokens?" · 缓存命中 "+source.cachedTokens+" tokens":""):answered?"已回复 · 等对方回复":"撰写消息"):"Loop 帮你备好了"+(choices.length>1?" · "+d.k:"")}</div>
+    <textarea aria-label="回复草稿" rows={3} placeholder={awaitingModel||modelBusy===cur?"Loop 正在根据多轮对话起草…":answered?"可以继续补充…":"输入回复…"} value={text} readOnly={frozen||!!ds.placed} onChange={e=>{stop();invalidateModel();ask(null);changeDraft({request:undefined,edits:{...ds.edits,[i]:e.target.value},problem:undefined,fallback:false})}}/>
+    {ds.problem&&!modelBusy?<div className="why2">{ds.problem}{ds.previous?"原稿已保留。":"可以重试或自己写。"}</div>:!answered&&<div className="why2">{c.screen&&ds.model&&!ds.edits?"根据当前会话生成，请核对内容。":d.why}</div>}
     {busy==="typing"||busy==="write"||busy==="place"?<div className="acts"><span className="pd"/>{preview?"正在手机上输入…":"正在操作手机，请稍候…"}{preview&&<button className="btn gh sm" onClick={cancel}>取消</button>}</div>:
     conflict?<div className="note rd" role="alert">手机里有另一份草稿，尚未替换。请核对投屏和当前正文。
       <div className="acts"><button className="btn pri sm" disabled={!liveReady||frozen} onClick={()=>begin(conflict.place,conflict.token)}>{conflict.place?"替换手机草稿":"替换并发送"}</button>
@@ -544,8 +584,8 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
     ds.placed?<div className="note rd">已放进手机输入框，你在手机上按发送就行。<div className="acts"><button className="btn or sm" onClick={()=>take(true)}>接管手机</button></div></div>:
     prompt==="manual"?<div className="note rd">{d.lk??"涉及款项，请在手机上自己按发送。"}<div className="acts"><button className="btn sm" onClick={()=>begin(true)}>放进手机输入框</button><button className="btn gh sm" onClick={()=>ask(null)}>算了</button></div></div>:
     <div className="acts">{!liveReady&&!frozen?<button className="btn pri lg" onClick={read}>核对手机当前会话</button>:<button className="btn pri lg" disabled={!text.trim()||frozen} onClick={send}>发送 <span className="kbd">Ctrl ↵</span></button>}
-    {(choices.length>1||c.screen&&tail)&&<button className="btn gh" disabled={frozen} onClick={rethink}>{answered?"帮我补充":alt?"收起":"换个思路"}</button>}
-    {c.screen&&ds.previous&&<button className="btn gh sm" onClick={()=>{stop();invalidateModel();changeDraft({previous:undefined,model:undefined,edits:{[i]:ds.previous!}})}}>恢复上一稿</button>}<span className="from">从{sender} 发</span></div>}
+    {(choices.length>1||c.screen)&&<button className="btn gh" disabled={frozen||!liveReady||modelBusy===cur} onClick={rethink}>{ds.problem?"重新起草":answered?"帮我补充":alt?"收起":text?"换个思路":"帮我起草"}</button>}
+    {c.screen&&ds.previous&&<button className="btn gh sm" onClick={()=>{stop();invalidateModel();changeDraft({request:undefined,previous:undefined,model:undefined,problem:undefined,source:undefined,fallback:false,edits:{[i]:ds.previous!}})}}>恢复上一稿</button>}<span className="from">从{sender} 发</span></div>}
     {alt&&!frozen&&<div className="alt">{choices.map((x,j)=>j!==i&&<button key={j} className="it" onClick={()=>{changeDraft({pick:j});ask(null);alternatives(false)}}><b>{x.k}</b>{ds.edits?.[j]??x.x}</button>)}</div>}</>
  }
 
@@ -561,7 +601,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
    <nav className="space-nav" aria-label="商务空间导航">
      <button disabled={frozen} aria-current={panel==="chat"?"page":undefined} onClick={()=>switchPanel("chat")}>会话{!!waiting.length&&<span className="space-count">{waiting.length}</span>}</button>
      <button disabled={frozen} aria-current={panel==="map"?"page":undefined} onClick={()=>switchPanel("map")}>客户</button>
-     <button disabled={frozen} aria-current={panel==="today"?"page":undefined} onClick={()=>switchPanel("today")}>今天</button>
+     <button disabled={frozen} aria-current={panel==="today"?"page":undefined} onClick={()=>switchPanel("today")}>跟进日程</button>
    </nav>
  </header>
  {!ready?<div className="empty"><h2>接入第一部手机</h2><p>接管手机，打开聊天应用，读取当前会话。</p><button className="btn pri" onClick={bridge.addPhone}>接入手机</button></div>:panel==="today"?<Agenda {...{book,rows,waiting,sent,open,map,preview}} review={()=>draw({review:true})} discuss={id=>insights?.discuss("",book[id].name+" · 回复思路",book[id].last)}/>:panel==="map"?
@@ -575,7 +615,7 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  {preview&&["zhao","he","qian"].map((id,i)=>{const m=rows.find(m=>m.id===id)!;return !book[id]&&<button key={id} disabled={frozen} className="citem dim" onClick={()=>map(id)}><Avatar p={m}/><div style={{minWidth:0}}><div className="r1">{m.name}</div><div className="r2">{m.note}</div><Tag tag={["am",["对方逾期","3 天没回","该复购了"][i]]}/></div></button>})}
  {Object.keys(sent).length>0&&<div className="gl">已回 · 等他回</div>}{Object.keys(sent).filter(k=>book[k]).map(item)}
  <div className="gl">{preview?"按 价值 × 紧急 排序 · ":""}共 {rows.length} 个人在推进</div>
- {!preview&&!!rows.length&&<button className="btn gh sm" disabled={frozen} onClick={()=>{if(window.confirm("清除本机保存的商务会话记录和草稿？")){stop();invalidateModel();readSeq.current++;pinned.current="";setActive("");storeHistory({});select("");update({sent:{},drafts:{},extra:{}});reset()}}}>清除本机记录</button>}
+ {!preview&&!!rows.length&&<button className="btn gh sm" disabled={frozen} onClick={()=>{if(window.confirm("清除本机保存的商务会话记录、阶段目的、语气设置和草稿？")){stop();invalidateModel();readSeq.current++;pinned.current="";setActive("");storeHistory({});setPreferences({});localStorage.removeItem(preferenceKey);select("");update({sent:{},drafts:{},extra:{}});reset()}}}>清除本机记录</button>}
  </div>
  <div className="pcol">
  {preview&&tie?<><div className="ptop"><span className="rg cn">国内</span><b>手机 {tie.ph}</b> · {tie.n}「{tie.acc}」</div>
@@ -586,10 +626,9 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  }}>{devices.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
  <span className="lbl">{book[active]?.org}</span></div>
  <div className="mirror-content" inert={!!progress}>{bridge.mirror(device.id)}</div>
- {progress&&<div className="phone-progress" role="status">
-   <div><b>{progress}</b><progress aria-label={progress}/><span>请稍候，暂时不要操作手机</span></div>
- </div>}
- <div className="syncbar"><span className={active===cur?"pd":"pd or"}/>{progress?"处理中…":syncError?"同步未完成":active&&active===cur?"已自动同步":"等待进入会话"}<button className="btn gh sm" disabled={frozen} onClick={read}>{busy==="read"?"同步中…":"立即同步"}</button></div></>}
+ <div className="syncbar">{progress?<div className="phone-progress" role="status" title={progress}>
+   <span>{progress}</span><small>请勿操作手机</small><progress aria-label={progress}/>
+ </div>:<><span className={active===cur?"pd":"pd or"}/>{syncError?"同步未完成":active&&active===cur?"已自动同步":"等待进入会话"}<button className="btn gh sm" disabled={frozen} onClick={read}>立即同步</button></>}</div></>}
  </div>
  <div className="assist" key={cur}>
  {!progress&&syncError&&<div role="status" className="note">{syncError}</div>}
@@ -597,6 +636,8 @@ function Workspace({bridge,assistant,devices=[],tab,badge,toast,insights}:Props)
  {!c?<><h2>打开要回复的会话</h2><div className="play">在手机上打开任意聊天应用中的对话，Loop 会自动同步当前会话。</div><p className="sec">只读取当前屏幕可见的文字。每个会话在本机保留最近 9 个读屏日的记录，可随时清除。</p></>:<>
  <div className="ahd"><Avatar p={c} size={40} tie={preview}/><div><h2>{c.name} <span className="lbl">{c.org}</span></h2><div className="sub">{c.summary??summaries[cur]}</div></div>
  <button className="btn gh sm more" onClick={()=>draw({profile:cur})}>看档案 →</button></div>
+ {c.screen&&<Direction prefs={prefs} estimated={c.stage??0} disabled={!liveReady||frozen||!!hosting||!!ds.pending||!!conflict} onApply={applyPreferences}/>}
+ {c.screen&&prefs.personal&&<div className="style-cues">{ds.source?.style??(ds.source?"日常对话样本还不够，先沿用当前会话的语气。":"只参考日常对话的表达特点，不引用原话。")}</div>}
  {hostingControls()}
  <div className="hint3"><div className="ln"><span className="k">{c.screen?(active===cur?"当前上下文":busy==="open"?"正在进入":"等待同步"):"在想"}</span><span><Evidence value={[c.intent.t,c.intent.ev]} show={show}/></span></div>
  {mine&&<div className="ln"><span className="k">别踩</span><span><Evidence value={[mine[0]+"："+mine[1],mine[2]]} show={show}/></span></div>}

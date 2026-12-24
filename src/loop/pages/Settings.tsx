@@ -1,7 +1,9 @@
+import {useViewState} from "../../../spaces/sdk";
 import { useEffect, useState } from "react";
 import type { Ctx, Nav } from "../LoopApp";
 import { Billing } from "./Billing";
 import { General } from "./settings/General";
+import { CodexRuntime } from "../ui/CodexRuntime";
 import { Skills } from "./settings/Skills";
 import { needsReview } from "./settings/skillUsage";
 import { loop } from "../api";
@@ -25,7 +27,7 @@ const TABS = [
   { id: "mcp", label: "MCP", icon: "mcp" },
   { id: "plugins", label: "插件", icon: "plugin" },
   { id: "hooks", label: "Hook", icon: "hook" },
-  { id: "mobile", label: "手机 App", icon: "mobile" },
+  { id: "mobile", label: "手机遥控与配对", icon: "mobile" },
   { id: "feishu", label: "飞书收录", icon: "link" },
   { id: "env", label: "设备与云机", icon: "devices" },
   { id: "bounds", label: "自动执行与授权", icon: "shield" },
@@ -42,7 +44,7 @@ const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t);
  */
 export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
   const { tab } = nav;
-  const [cur, setCur] = useState<TabId>(() => (valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "home"));
+  const [cur, setCur] = useViewState<TabId>("settings",(valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "home"));
   const [reviewSkills, setReviewSkills] = useState(false);
   const [idleCount, setIdleCount] = useState(0);
   useEffect(() => {
@@ -54,8 +56,6 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
     }).catch(() => {});
     return () => { active = false; };
   }, [cur]);
-  // A second shortcut click can target the same tab after a manual section switch.
-  useEffect(() => { if (valid(nav.tab)) setCur(nav.tab); }, [nav]);
   const pick = (t: TabId, review = false) => { setReviewSkills(review); setCur(t); localStorage.setItem(KEY, t); };
   const advanced = ["general","skills","mcp","plugins","hooks"];
   const entry = (t: typeof TABS[number]) => (
@@ -76,6 +76,7 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
       <div className="set-main" key={cur}>
         {cur === "home" && <>
           <SectionHead title="常用设置" />
+          <CodexRuntime />
           {idleCount > 0 && <div className="sk-reminder">
             <Icon name="skills" size={17} />
             <span>{idleCount} 个已开启的技能连续 30 天未调用</span>

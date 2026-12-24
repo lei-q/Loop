@@ -3,7 +3,10 @@ use super::*;
 use anyhow::Context;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::Url;
-use std::{io::Cursor, net::IpAddr};
+use std::{
+    io::{Cursor, Read},
+    net::IpAddr,
+};
 use tokio::time::timeout;
 
 const PAGE_LIMIT: usize = 1_500_000;
@@ -67,6 +70,13 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
+fn domain(host: &str, root: &str) -> bool {
+    host == root
+        || host
+            .strip_suffix(root)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
 async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
     for _ in 0..5 {
         ensure!(
@@ -88,21 +98,31 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
             !addrs.is_empty() && addrs.iter().all(|a| public(a.ip())),
             "private address"
         );
+        // The desktop landing page can redirect to a sign-in page with a brand banner.
+        let mobile = ["xhslink.com", "xiaohongshu.com", "xhscdn.com"]
+            .iter()
+            .any(|root| domain(host, root));
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(9))
             .no_proxy()
-            .user_agent("Loop/1.0 (link preview)")
+            .user_agent(if mobile {
+                "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 Loop/1.0"
+            } else { "Loop/1.0 (link preview)" })
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(host, &addrs)
             .build()?;
-        let mut response = client
-            .get(url.clone())
-            .header(
-                "Accept",
-                "text/html,image/webp,image/jpeg,image/png,image/gif",
-            )
-            .send()
-            .await?;
+        let request = client.get(url.clone()).header(
+            "Accept",
+            "text/html,image/webp,image/jpeg,image/png,image/gif",
+        );
+        let request = if domain(host, "xhscdn.com") {
+            request.header("Referer", "https://www.xiaohongshu.com/")
+        } else if domain(host, "hdslb.com") {
+            request.header("Referer", "https://www.bilibili.com/")
+        } else {
+            request
+        };
+        let mut response = request.send().await?;
         if response.status().is_redirection() {
             url = url.join(
                 response
@@ -141,8 +161,87 @@ async fn get(mut url: Url) -> Result<(Url, bool, Vec<u8>)> {
     anyhow::bail!("too many redirects")
 }
 
+fn note_image(base: &Url, value: &str) -> Option<Url> {
+    let mut img = base.join(value.trim()).ok()?;
+    let host = img.domain()?;
+    if !domain(host, "xhscdn.com")
+        || !["sns-webpic", "sns-img", "sns-video"]
+            .iter()
+            .any(|prefix| host.starts_with(prefix))
+        || !matches!(img.scheme(), "http" | "https")
+    {
+        return None;
+    }
+    img.set_scheme("https").ok()?;
+    Some(img)
+}
+
+fn note_covers(url: &Url, html: &str, doc: &dom_query::Document) -> Vec<Url> {
+    if !["/discovery/item/", "/explore/", "/user/profile/"]
+        .iter()
+        .any(|path| url.path().starts_with(path))
+    {
+        return vec![];
+    }
+    // Read only the first photo from the embedded note, without evaluating page scripts.
+    let mut urls = Vec::new();
+    if let Some(rest) = html
+        .split_once("\"imageList\"")
+        .and_then(|(_, s)| s.trim_start().strip_prefix(':'))
+        .and_then(|s| s.trim_start().strip_prefix('['))
+        && let Some(Ok(photo)) = serde_json::Deserializer::from_str(rest)
+            .into_iter::<serde_json::Value>()
+            .next()
+    {
+        for key in ["url", "urlDefault", "urlPre"] {
+            if let Some(img) = photo[key].as_str().and_then(|s| note_image(url, s))
+                && !urls.contains(&img)
+            {
+                urls.push(img);
+            }
+        }
+    }
+    for (selector, attr) in [
+        ("video[poster]", "poster"),
+        ("meta[property='og:image']", "content"),
+        ("img[src]", "src"),
+    ] {
+        if let Some(img) = doc
+            .select(selector)
+            .iter()
+            .find_map(|node| note_image(url, &node.attr(attr)?))
+            && !urls.contains(&img)
+        {
+            urls.push(img);
+        }
+    }
+    urls.truncate(4);
+    urls
+}
+
 fn metadata(url: &Url, bytes: &[u8]) -> Vec<Url> {
-    let doc = dom_query::Document::from(String::from_utf8_lossy(bytes).as_ref());
+    // Bilibili can send gzip even when the client did not request compression.
+    let mut decoded = Vec::new();
+    let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
+        if flate2::read::GzDecoder::new(bytes)
+            .take(PAGE_LIMIT as u64)
+            .read_to_end(&mut decoded)
+            .is_err()
+        {
+            return vec![];
+        }
+        decoded.as_slice()
+    } else {
+        bytes
+    };
+    let html = String::from_utf8_lossy(bytes);
+    let doc = dom_query::Document::from(html.as_ref());
+    if url
+        .domain()
+        .is_some_and(|host| domain(host, "xiaohongshu.com") || domain(host, "xhslink.com"))
+    {
+        return note_covers(url, &html, &doc);
+    }
     let mut urls = vec![];
     for (selector, key) in [
         (
@@ -272,6 +371,44 @@ async fn find(links: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn creative_xhs_note_cover() {
+        let url = Url::parse("https://www.xiaohongshu.com/discovery/item/abc").unwrap();
+        let html = br#"<meta property="og:image" content="//picasso-static.xiaohongshu.com/banner.png">
+            <img src="//sns-avatar-qc.xhscdn.com/user">
+            <script>window.__INITIAL_STATE__={"imageList":[{"url":"http:\u002F\u002Fsns-webpic-qc.xhscdn.com\u002Ffirst.jpg"},{"url":"//sns-webpic-qc.xhscdn.com/second"}], "other":undefined}</script>"#;
+        let covers = metadata(&url, html);
+        assert_eq!(covers.len(), 1);
+        assert_eq!(
+            covers[0].as_str(),
+            "https://sns-webpic-qc.xhscdn.com/first.jpg"
+        );
+        let fallback =
+            br#"<img src="//sns-avatar-qc.xhscdn.com/u"><img src="//sns-img.xhscdn.com/hero">"#;
+        assert_eq!(metadata(&url, fallback)[0].path(), "/hero");
+        assert!(metadata(&url.join("/login").unwrap(), html).is_empty());
+        assert!(metadata(&url, br#"<meta property="og:image" content="//picasso-static.xiaohongshu.com/banner.png">"#).is_empty());
+        assert!(note_image(&url, "https://sns-img.xhscdn.com.example.org/u").is_none());
+    }
+
+    #[test]
+    fn creative_bilibili_compressed_page() {
+        use std::io::Write;
+        let url = Url::parse("https://www.bilibili.com/video/BV123").unwrap();
+        let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        writer
+            .write_all(
+                br#"<meta property="og:image" content="//i0.hdslb.com/bfs/archive/cover.jpg">"#,
+            )
+            .unwrap();
+        let page = writer.finish().unwrap();
+        assert_eq!(
+            metadata(&url, &page)[0].as_str(),
+            "https://i0.hdslb.com/bfs/archive/cover.jpg"
+        );
+        assert!(metadata(&url, &page[..8]).is_empty());
+    }
+
     #[tokio::test]
     #[ignore = "requires direct access to www.rust-lang.org"]
     async fn creative_live_public_preview() {

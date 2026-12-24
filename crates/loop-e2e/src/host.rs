@@ -22,6 +22,8 @@ pub struct PairedDevice {
     /// P-256 public key that signs biometric confirmations (base64, uncompressed point).
     pub confirm_pub: String,
     pub paired_at: i64,
+    #[serde(default)]
+    pub files_only: bool,
 }
 
 /// Who this computer has paired with.
@@ -304,6 +306,15 @@ impl Host {
     /// The user said yes: remember the phone. Returns it, the sealed `PairResult`, and the request
     /// id to answer.
     pub fn approve(&mut self, from: &str, now: i64) -> Result<(PairedDevice, Vec<u8>, String)> {
+        self.approve_scoped(from, now, false)
+    }
+
+    pub fn approve_scoped(
+        &mut self,
+        from: &str,
+        now: i64,
+        files_only: bool,
+    ) -> Result<(PairedDevice, Vec<u8>, String)> {
         let s = self
             .sessions
             .get_mut(from)
@@ -326,6 +337,7 @@ impl Host {
             static_pub: b64(&cand.static_pub),
             confirm_pub: cand.confirm_pub.clone(),
             paired_at: now,
+            files_only,
         };
         let req_id = req_id.clone();
         s.state = State::Paired(dev.clone());
@@ -339,6 +351,9 @@ impl Host {
                 error: None,
             }),
         )?;
+        self.sessions.retain(|conn, session| {
+            conn == from || !matches!(&session.state,State::Paired(d) if d.id==dev.id)
+        });
         Ok((dev, sealed, req_id))
     }
 

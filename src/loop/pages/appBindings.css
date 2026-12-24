@@ -34,7 +34,10 @@
 .binding-column strong { display:block; font-size:13.5px; font-weight:550; }
 .binding-column .account-face { margin:0; }
 .binding-accounts button { border-right-width:4px; }
-.binding-apps button { border-inline-width:4px; justify-content:center; background:var(--panel2); }
+.binding-apps button { border-inline-width:4px; justify-content:flex-start; background:var(--panel2); }
+.binding-apps button > span[aria-hidden] { flex:0 0 22px; }
+.binding-column .binding-web { flex:0 0 30px; height:30px; border-radius:50%; display:grid; place-items:center; background:var(--panel3); color:var(--blue); }
+.binding-phones .loop-icon { flex-shrink:0; }
 .binding-phones button { border-left-width:4px; }
 .binding-phones .loop-icon { color:var(--fg2); }
 .binding-links { width:100%; height:100%; min-width:0; }

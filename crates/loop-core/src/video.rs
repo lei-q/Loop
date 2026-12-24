@@ -99,6 +99,8 @@ fn duration_of(ffprobe: &Path, file: &Path) -> Result<f64> {
     let args = [
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
         "-show_entries",
         "format=duration",
         "-of",
@@ -119,6 +121,8 @@ fn frame_at(ffmpeg: &Path, file: &Path, at: f64) -> Result<Vec<u8>> {
     let args: Vec<String> = [
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
         "-ss",
         &format!("{at:.2}"),
         "-i",
@@ -139,6 +143,17 @@ fn frame_at(ffmpeg: &Path, file: &Path, at: f64) -> Result<Vec<u8>> {
     .map(|s| s.to_string())
     .collect();
     run(ffmpeg, &args)
+}
+
+/// One bounded JPEG for HEIC images and large photos. The original stays on disk.
+pub fn still(file: &Path) -> Result<Vec<u8>> {
+    let ffmpeg = find("ffmpeg").ok_or_else(|| anyhow::anyhow!("此格式需要 ffmpeg 才能生成预览"))?;
+    let pic = frame_at(&ffmpeg, file, 0.0)?;
+    ensure!(
+        !pic.is_empty() && pic.len() <= 8 * 1024 * 1024,
+        "无法生成预览"
+    );
+    Ok(pic)
 }
 
 /// Frames of `file`. `None`: no ffmpeg here, so nothing could be tried. An error: the video itself

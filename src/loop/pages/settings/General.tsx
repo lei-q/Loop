@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { CapView, CodexState, loop, PhoneEngineSettingsView, SettingsView } from "../../api";
+import { CapView, loop, PhoneEngineSettingsView, SettingsView } from "../../api";
+import { CodexRuntime } from "../../ui/CodexRuntime";
 import { ModelSheet } from "../../ui/ModelSheet";
 import { getTransport, tauriTransport } from "../../transport";
 import { PhoneEngineCard } from "./PhoneEngineCard";
@@ -9,7 +10,6 @@ import type { Ctx } from "../../LoopApp";
 
 const primary = ["chat", "phone", "computer", "reply", "caption"] as const;
 const labels = { chat: "对话与规划", phone: "手机操作", computer: "电脑任务", reply: "写回复", caption: "写文案" };
-const codexLabels = { missing: "未安装", downloading: "下载中", extracting: "解压中", verifying: "验证中", ready: "已就绪", error: "出错" };
 
 export function General({ ctx }: { ctx: Ctx }) {
   const desktop = getTransport() === tauriTransport;
@@ -17,14 +17,6 @@ export function General({ ctx }: { ctx: Ctx }) {
   const [st, setSt] = useState<SettingsView | null>(null);
   const [engine, setEngine] = useState<PhoneEngineSettingsView | null>(null);
   const [engineError, setEngineError] = useState("");
-  const [codex, setCodex] = useState<CodexState | null>(null);
-  const installing = codex && ["downloading", "extracting", "verifying"].includes(codex.phase);
-  const refreshCodex = () => loop.codexStatus().then(setCodex).catch(e => ctx.toast(String(e), true));
-  useEffect(() => {
-    if (!installing) return;
-    const timer = setTimeout(refreshCodex, 800);
-    return () => clearTimeout(timer);
-  }, [codex]);
   const [running, setRunning] = useState(false);
   const [edit, setEdit] = useState<CapView | null>(null);
   const [testing, setTesting] = useState(false);
@@ -34,7 +26,6 @@ export function General({ ctx }: { ctx: Ctx }) {
   useEffect(() => {
     loop.settings().then(setSt).catch((e) => ctx.toast(String(e), true));
     if (desktop) load();
-    if (desktop) refreshCodex();
   }, [desktop]);
 
   // 其他能力也能修改共用的供应商地址，保存后要重新检查手机授权。
@@ -134,22 +125,9 @@ export function General({ ctx }: { ctx: Ctx }) {
           </span>
           <span className="dim">仅兼容执行器使用联网教程。新引擎根据已核验的任务在本机积累操作经验。</span>
         </div>}
-        {desktop && st && <div className="row2" style={{ marginTop: 6, fontSize: 12 }}>
-          <span>电脑任务运行环境 · Codex</span>
-          <span className={codex?.phase === "ready" ? "up" : codex?.phase === "error" ? "down" : "dim"}>
-            {codex ? codexLabels[codex.phase] : "读取中…"} {codex?.version}
-            {codex?.phase === "downloading" && !!codex.total && Math.floor(100 * (codex.downloaded ?? 0) / codex.total) + "%"}
-          </span>
-          {codex && !installing && !codex.path && <button className="btn sm" onClick={async () => {
-            try { await loop.codexInstall(); await refreshCodex(); } catch (e) { ctx.toast(String(e), true); }
-          }}>{codex.phase === "error" ? "重新下载 Codex" : "下载 Codex"}</button>}
-          {codex?.path && !installing && <button className="btn sm gh" onClick={async () => {
-            try { setCodex(await loop.codexProbe()); } catch (e) { ctx.toast(String(e), true); }
-          }}>检测 Codex</button>}
-          {codex?.error && <span className="down">{codex.error}</span>}
-        </div>}
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 在「设置 → 账单与用量」查看花费</div>
       </div>
+      {section === "模型配置" && <CodexRuntime />}
       {desktop && <div className="card set-card" hidden={section !== "空闲学习"}><IdleLearningCard toast={ctx.toast} /></div>}
       {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>
         <summary>高级设置</summary>

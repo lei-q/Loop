@@ -22,6 +22,7 @@ type Action =
   | {op:"open"|"probe"|"watch";platform:string}
   | {op:"add";platform:string;identity:string;handle:string}
   | {op:"bind";account:string;platform:string;identity:string}
+  | {op:"separate";id:string;handle:string}
   | {op:"unbind"|"analytics"|"read";id:string}
   | {op:"save";id:string;scope:string;metrics:Record<string,string>}
   | {op:"prepare"|"fill"; task:string}
@@ -37,7 +38,7 @@ export function bindingStatus(b:Binding) {
     default: return "待核验";
   }
 }
-export function useBrowser(tick:number,enabled=true) {
+export function useBrowser(tick:number,enabled=true,visit?:number) {
   const [data,setData]=useState<BrowserState>();
   const [error,setError]=useState("");
   useEffect(()=>{
@@ -47,6 +48,6 @@ export function useBrowser(tick:number,enabled=true) {
       if(live){setData(result);setError("")}
     }).catch(e=>{if(live){setData(undefined);setError(String(e))}});
     return ()=>{live=false};
-  },[tick,enabled]);
+  },[tick,enabled,visit]);
   return {data:enabled?data:undefined,error};
 }

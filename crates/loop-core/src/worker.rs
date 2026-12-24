@@ -37,6 +37,7 @@ async fn serve(db: &Path, program: PathBuf, args: Vec<String>) -> Result<()> {
     let store = Arc::new(Store::open(db)?);
     jobs::install_builtin(&store)?;
     jobs::recover(&store)?;
+    store.refresh_social_previews_once()?;
     let skills = std::env::var_os("LOOP_SKILLS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("skills"));

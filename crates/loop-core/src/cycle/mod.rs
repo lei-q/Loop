@@ -13,7 +13,7 @@ pub mod media;
 mod monitor;
 mod planner;
 pub use monitor::{submit_signal, sync_drafts, tick};
-pub(crate) use planner::on_remove;
+pub(crate) use planner::{on_remove, plan, set_routine_review};
 pub use planner::{Plan, configure};
 #[cfg(test)]
 mod tests;

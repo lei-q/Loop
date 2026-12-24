@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type TextareaHTMLAttributes } from "react";
+import { useViewState } from "../sdk";
 import type { Post, PostCheck, SpaceAccount, SpaceProps } from "../sdk";
 import { historyKey, readSaved, saveChanges, type Delivery, type GroupState, type Groups } from "./storage";
 import { adaptDraft, type Draft } from "./adapt";
@@ -31,7 +32,7 @@ function PublishedLink({row, recover}:{row:import("../sdk").BrowserResult; recov
     </>}
   </div>
 }
-type CheckEntry = { post: Post; report: PostCheck };
+type CheckEntry = { scope:string; post: Post; report: PostCheck };
 const labels: Record<string, string> = { running: "已提交 · 执行中", asking: "等待回复", need_you: "需要接管", paused: "已暂停", done: "任务完成 · 待验证", failed: "任务失败", stopped: "已停止" };
 const emptyDraft = (): Draft => ({ title: "", body: "", tags: "", files: [], cover: "" });
 const accountLabel = (a: SpaceAccount) => `${a.platformName} · ${a.handle}（${a.phone}）`;
@@ -83,7 +84,7 @@ function createGroupState(accounts: SpaceAccount[], old?: Partial<GroupState>): 
   const source = old?.source || emptyDraft();
   const drafts = { ...(old?.drafts || {}) };
   for (const account of accounts) if (!drafts[account.id]) drafts[account.id] = old?.adapted?adaptDraft(source,account.platform):{ ...source, files: [...source.files] };
-  return { origin:old?.origin, adapted:old?.adapted, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
+  return { sourceThread:old?.sourceThread,sourceContent:old?.sourceContent,origin:old?.origin, adapted:old?.adapted, source, drafts, customized: { ...(old?.customized || {}) }, selected: old?.selected || [], time: old?.time || "", timed: !!old?.timed, jobs: old?.jobs || [] };
 }
 function RegionTag({ region }: { region: "cn" | "gl" }) { return <span className={`bc-region ${region}`}>{region === "gl" ? "海外" : "国内"}</span>; }
 function PlatformMark({account:a}:{account:SpaceAccount}) {
@@ -280,29 +281,31 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     }
     return [...groups.values()];
   }, [activeAccounts]);
-  const requested=tab?.startsWith("seed:")?tab.slice(5):"";
+  const requested=adapt?.workId??(tab?.startsWith("seed:")?tab.slice(5):"");
   const approved=adapt?.approved??[];
-  const initial=adapt?.chatDraft||approved.find(x=>x.id===requested);
-  const entryId=initial?.accountId ?? (tab?.startsWith("account:") ? tab.slice(8) : "");
+  const incoming=adapt?.chatDraft;
+  const initial=incoming||approved.find(x=>x.id===requested);
+  const entryId=initial?.accountId ?? adapt?.sourceAccountId ?? (tab?.startsWith("account:") ? tab.slice(8) : "");
   const entryAccount=activeAccounts.find(a=>a.id===entryId);
   // Draft storage is independent of the selection in the scope dialog.
   const activeGroupId=entryAccount ? groupKey(entryAccount) : "__all__";
-  const [sourceOpen,setSourceOpen]=useState(true);
-  const [listView,setListView]=useState(false);
+  const [sourceOpen,setSourceOpen]=useViewState("sourceOpen",true);
+  const [listView,setListView]=useViewState("listView",false);
   const [previewAfterScope,setPreviewAfterScope]=useState(false);
   const [pendingIds,setPendingIds]=useState<string[]>([]);
   const [metadata,setMetadata]=useState({file:"",duration:0});
-  const [sourceId,choose]=useState(requested);
+  const [sourceId,choose]=useViewState("sourceId",requested);
   const selectedSource=approved.find(x=>x.id===sourceId);
-  const [workspace,switchTo]=useState("");
-  const key=workspace||activeGroupId;
+  const [workspace,switchTo]=useViewState("workspace","");
+  const [entered,markEntered]=useViewState("entered",false);
+  const key=workspace||(entryId?"account:"+entryId:activeGroupId);
   const [groupStates, setGroupStates] = useState<Groups>(() => {
     try { return readSaved(); } catch { return {}; }
   });
   const savedGroups = useRef(groupStates);
   const pendingSave = useRef(Promise.resolve());
   const [editing, setEditing] = useState<SpaceAccount | null>(null);
-  const [stage, setStage] = useState<"compose"|"log"|"drafts">(tab==="log"?"log":tab==="drafts"?"drafts":"compose");
+  const [stage, setStage] = useViewState<"compose"|"log"|"drafts">("stage",tab==="log"?"log":tab==="drafts"?"drafts":"compose");
   const [expandedAccount, setExpandedAccount] = useState<SpaceAccount | null>(null);
   const [previewRegion, setPreviewRegion] = useState<"all"|"gl"|"cn"|"need">("all");
   const [action, setAction] = useState<{title: string; detail: string; label: string; run: () => void} | null>(null);
@@ -310,13 +313,12 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   useEffect(() => { if (action) actionDialog.current?.showModal(); }, [action]);
   const scopeDialog = useRef<HTMLDialogElement>(null);
   const previewDialog = useRef<HTMLDialogElement>(null);
-  useEffect(()=>{ if(tab==="log" || tab==="compose" || tab==="drafts") setStage(tab); },[tab]);
   useEffect(() => {
     if (expandedAccount && !previewDialog.current?.open) previewDialog.current?.showModal();
   }, [expandedAccount]);
   const [draftEdit, setDraftEdit] = useState<Draft>(emptyDraft());
   const [confirmIds, setConfirmIds] = useState<string[]>([]);
-  const [routes,setRoutes]=useState<Record<string,string>>({});
+  const [routes,setRoutes]=useViewState<Record<string,string>>("routes",{});
   const [webBusy,setWebBusy]=useState("");
   const [webNotice,setWebNotice]=useState("");
   const webJobs=publish?.browserJobs??[];
@@ -343,14 +345,15 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const confirm = useRef<HTMLDialogElement>(null);
   const editorDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (!activeAccounts.length) return;
+    if (!activeAccounts.length || (!workspace && (incoming||requested))) return;
     setGroupStates(prev => {
       const saved = prev[key];
-      if (saved && activeAccounts.every(a=>saved.drafts[a.id])) return prev;
+      if (saved && (entered || !entryId || workspace) && activeAccounts.every(a=>saved.drafts[a.id])) return prev;
       const defaults = !workspace && entryAccount && !entryAccount.blocked ? [entryAccount.id] : [];
-      return { ...prev, [key]: createGroupState(activeAccounts, saved || {selected:defaults}) };
+      return { ...prev, [key]: createGroupState(activeAccounts, saved && (entered || !entryId || workspace) ? saved : {...saved,selected:defaults}) };
     });
-  }, [key, activeAccounts, entryAccount, workspace]);
+    if(!incoming && !requested)markEntered(true);
+  }, [key, activeAccounts, entryAccount, workspace, entered]);
   const state = groupStates[key] || createGroupState(activeAccounts);
   const accountLink = (account: SpaceAccount) => <button type="button" className="account-link bc-account-link" onClick={(e) => { e.stopPropagation(); navigation?.account(account.id); }}>{account.handle}</button>;
   const openExpanded = (account: SpaceAccount) => setExpandedAccount(account);
@@ -424,18 +427,19 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     const drafts=Object.fromEntries(activeAccounts.map(a=>[a.id,state.customized[a.id]?draftFor(state,a.id):state.adapted?adaptDraft(source,a.platform):{...source,files:[...source.files]}]));
     updateState({ source, drafts }); setReviewAck({}); setChecks({});
   };
-  const incoming=adapt?.chatDraft;
   const initialImport=useRef(false);
   useEffect(()=>{
-    if(initialImport.current || (!incoming && !requested) || !activeAccounts.length)return;
-    initialImport.current=true;
+    if(entered || initialImport.current || (!incoming && !requested) || !activeAccounts.length)return;
+    if(incoming&&!entryAccount)return;
+    initialImport.current=true;markEntered(true);
     if(incoming){
       if(!activeAccounts.some(a=>a.id===incoming.accountId)){setError("原稿所属账号不可用，请重新核对");return}
       const slot=activeGroupId+"@chat:"+incoming.id;
       const source={title:incoming.title,body:incoming.body,files:incoming.files,tags:incoming.tags ?? ""};
-      setGroupStates(prev=>({...prev,[slot]:createGroupState(activeAccounts,{source,origin:incoming.origin,adapted:false,selected:available.filter(a=>groupKey(a)===activeGroupId).map(a=>a.id)})}));
+      setGroupStates(prev=>({...prev,[slot]:createGroupState(activeAccounts,{source,sourceThread:incoming.threadId,sourceContent:incoming.contentId,origin:incoming.origin,adapted:false,selected:available.filter(a=>a.id===incoming.accountId).map(a=>a.id)})}));
       switchTo(slot); setPreviewRegion("all"); setStage("compose");
-    }else if(selectedSource)void importApproved();
+    }else if(selectedSource && (adapt?.sourceRevision===undefined||adapt.sourceRevision===selectedSource.revision)
+      && (!adapt?.sourceAccountId||adapt.sourceAccountId===selectedSource.accountId))void importApproved();
     else setError("审核稿已变更，请重新选择");
   },[requested,incoming,activeGroupId,activeAccounts,selectedSource]);
   const importApproved=async()=>{
@@ -444,9 +448,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     if(!account){setError("原稿账号不可用，请核对账号归属");return}
     try{
       const {revision,...source}=await adapt.load(selectedSource.id);
-      const origin=selectedSource.id+":"+revision, slot=activeGroupId+"@"+origin;
+      const origin=selectedSource.id+":"+revision, slot=activeGroupId+"@"+origin+"@"+crypto.randomUUID();
       const drafts=Object.fromEntries(activeAccounts.map(a=>[a.id,adaptDraft(source,a.platform)]));
-      setGroupStates(prev=>({...prev,[slot]:prev[slot]||createGroupState(activeAccounts,{source,drafts,origin,adapted:true,selected:available.filter(a=>groupKey(a)===groupKey(account)).map(a=>a.id)})}));
+      setGroupStates(prev=>({...prev,[slot]:createGroupState(activeAccounts,{source,drafts,origin,adapted:true,selected:available.filter(a=>a.id===account.id).map(a=>a.id)})}));
       setError("");switchTo(slot);setPreviewRegion("all");setStage("compose");setChecks({});setReviewAck({});
     }catch(e){setError(String(e))}
   };
@@ -472,12 +476,16 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     } catch (e) { setError(String(e)); }
   };
   const makePost = (account: SpaceAccount): Post => { const draft = draftFor(state, account.id); const files = postFiles(draft); return { browserBinding:account.browser?.standalone?account.browser.id:routes[account.id]||undefined, accountIds: [account.id], title: draft.title.trim(), body: [draft.body.trim(), draft.tags.trim()].filter(Boolean).join("\n\n"), files }; };
+  const scopeKey=(ids:string[])=>JSON.stringify([state.timed,state.time,ids.map(id=>{
+    const a=activeAccounts.find(item=>item.id===id);
+    return a && [id,a.handle,a.platform,a.publishZone,a.browser?.id,makePost(a)];
+  })]);
   const runChecks = async (ids: string[]) => {
     if (!publish || !ids.length || busy) return;
     const requestId = ++requestSeq.current;
     setChecking(true); setError(""); setChecks({}); setReviewAck({});
     try {
-      const pairs = await Promise.all(ids.map(async (id) => { const account = activeAccounts.find((a) => a.id === id); if (!account) throw new Error("账号已移除，请重新选择"); const post = makePost(account); if (blockedReason(account)) return [id, { post, report: { fingerprint: "blocked", rows: [{ accountId: id, handle: account.handle, platform: account.platform, blocked: [blockedReason(account)], review: [] }] } }] as const; return [id, { post, report: await publish.check(post) }] as const; }));
+      const pairs = await Promise.all(ids.map(async (id) => { const account = activeAccounts.find((a) => a.id === id); if (!account) throw new Error("账号已移除，请重新选择"); const post = makePost(account); if (blockedReason(account)) return [id, { scope:scopeKey(ids), post, report: { fingerprint: "blocked", rows: [{ accountId: id, handle: account.handle, platform: account.platform, blocked: [blockedReason(account)], review: [] }] } }] as const; return [id, { scope:scopeKey(ids), post, report: await publish.check(post) }] as const; }));
       if (requestId === requestSeq.current) setChecks(Object.fromEntries(pairs));
     } catch (e) { if (requestId === requestSeq.current) setError(String(e)); }
     finally { if (requestId === requestSeq.current) setChecking(false); }
@@ -491,6 +499,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const submit = async () => {
     if (!publish || confirmIds.length !== targetAccounts.length || !targetAccounts.length || checking || busy || !confirm.current?.open) return;
     const entries = targetAccounts.map((a) => ({ account: a, entry: checks[a.id] })).filter((x): x is { account: SpaceAccount; entry: CheckEntry } => !!x.entry);
+    if(entries.some(({entry})=>entry.scope!==scopeKey(confirmIds))){
+      setChecks({});setReviewAck({});setError("账号、原稿或时间已变化，请重新检查");return;
+    }
     if (entries.length !== targetAccounts.length || !canAuthorizeBatch(entries.map(({ account, entry }) => ({ accountId: account.id, report: entry.report })), reviewAck) || entries.some(({ account }) => blockedReason(account))) return;
     setBusy(true); setError(""); const created: Delivery[] = []; const failures: string[] = [];
     try {
@@ -535,7 +546,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
     if (previewAfterScope && pendingIds.length) applyVariants();
   };
   const confirmedPersonas = new Set(targetAccounts.map(groupKey)).size;
-  const readyToSubmit = targetAccounts.length > 0 && targetAccounts.length === confirmIds.length &&
+  const scopeChanged=targetAccounts.some(a=>checks[a.id]&&checks[a.id].scope!==scopeKey(confirmIds));
+  const readyToSubmit = !scopeChanged && targetAccounts.length > 0 && targetAccounts.length === confirmIds.length &&
     targetAccounts.length === Object.keys(checks).length && targetAccounts.every(a=>
       (!state.timed || plans.get(a.id)?.plannedAt) && !blockedReason(a) && checks[a.id] && canAuthorizeReport(checks[a.id].report,a.id,reviewAck));
   const compose = stage==="compose";
@@ -543,6 +555,9 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
   const mediaInfo = isVideo(cover) ? "视频" + (metadata.file===cover ? " · "+durationLabel(metadata.duration) : "") :
     source.files.length ? source.files.length+" 张图片" : source.body.trim() ? "文字" : "";
   const canSubmit = selected.length>0 && selected.length===state.selected.length && !!source.body.trim();
+  if(requested&&!workspace && stage==="compose")return <div className="page" role="status">{error||"正在核对审核稿版本…"}</div>;
+  if(entryId&&!entryAccount)return <div className="page" role="alert">来源账号不可用，请返回重新选择账号。</div>;
+  const others=entryAccount?available.filter(a=>groupKey(a)===activeGroupId&&!selected.includes(a.id)).length:0;
   return <div className="bc-space" data-chat-context data-chat-context-key={"broadcast:"+key}
     data-chat-context-title={state.source.title || "分发原稿"}
     data-chat-context-evidence={[state.source.title, state.source.body, state.source.tags, state.source.files.map(file=>file.split(/[\\/]/).pop()).join("、")].filter(Boolean).join("\n")}>
@@ -594,9 +609,15 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           <button className="btn bc-preview-button" disabled={!activeAccounts.length || !filled} onClick={()=>{if(selected.length && selected.length===state.selected.length) applyVariants(); else {openScope();setPreviewAfterScope(true)}}}><Icon name="spark" size={15}/>一键预览</button>
         </div>
       </div>
+      {entryAccount && !workspace && blockedReason(entryAccount) && <p className="bc-error">{blockedReason(entryAccount)}</p>}
+      {!!selectedAccounts.length && <button className="bc-link bc-scope-summary" onClick={openScope} title={selectedAccounts.map(accountLabel).join("、")}>
+        已选 {selectedAccounts.slice(0,2).map(accountLabel).join("、")}{selected.length>2?" 等 "+selected.length+" 个账号":""}{others>0?" · 同人设还有 "+others+" 个可选":""}
+      </button>}
       {selected.length!==state.selected.length && <p role="alert" className="bc-error">账号状态已变更，请重新设置发布范围。</p>}
       <div className="bc-content">
         {sourceOpen && <aside className="bc-original">
+          {state.sourceThread&&<button className="bc-link" onClick={()=>publish.openThread(state.sourceThread!)}>查看原稿对话</button>}
+          {state.sourceContent&&<small>来源内容 · {state.sourceContent}</small>}
           <div className="bc-tools"><Icon name="panel"/><h2>原始内容</h2><span className="sp"/>
             <button className="icon" aria-label="关闭原稿" onClick={()=>setSourceOpen(false)}><Icon name="close"/></button>
           </div>
@@ -614,7 +635,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
             <GrowingTextarea rows={1} className="bc-tags" aria-label="原稿话题" value={source.tags} placeholder="#话题" onChange={tags=>saveSource({tags})}/>
           </div>
           {(workspace || filled) && <div className="bc-tools">
-            {workspace && <button className="bc-link" onClick={()=>{switchTo("");choose("");setError("")}}>返回当前草稿</button>}
+            {workspace && !requested && !incoming && <button className="bc-link" onClick={()=>{switchTo("");choose("");setError("")}}>返回当前草稿</button>}
             {!workspace && filled && <button className="bc-link" onClick={() => setAction({
               title: "新建帖子？", detail: "当前原稿和各平台版本将被清空，已提交的任务不受影响。", label: "清空并新建",
               run: () => {
@@ -666,7 +687,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
                 {warning ? <button className="bc-link" onClick={openScope}>检查<Icon name="chevronRight" size={14}/></button> :
                   filled ? <button className="bc-link" onClick={()=>openEdit(account)}><Icon name="edit" size={14}/>微调</button> :
                   <label className="bc-quick-target"><input type="checkbox" aria-label={"选择 "+account.handle} checked={selected.includes(account.id)}
-                    onChange={e=>updateState({selected:e.target.checked ? [...selected,account.id] : selected.filter(id=>id!==account.id)})}/>发布</label>}
+                    onChange={e=>{setChecks({});setReviewAck({});updateState({selected:e.target.checked ? [...selected,account.id] : selected.filter(id=>id!==account.id)})}}/>发布</label>}
               </div>
             </article>;
           })}</div>
@@ -712,7 +733,8 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
       </>}
       <h2>定时发布 · 全部账号</h2>
       <section className="bc-log">
-        {scheduled.map(p=><div key={p.id} className="bc-log-row"><div>
+        {insights?.scheduleId&&!scheduled.some(p=>p.id===insights.scheduleId)&&<p role="status">原排期已执行或移除，请核对发布任务。</p>}
+        {scheduled.map(p=><div key={p.id} tabIndex={-1} id={"schedule-"+p.id} data-row={p.id} className={"bc-log-row"+(p.id===insights?.scheduleId?" bc-target":"")}><div>
           <b>{(() => { const account = accounts.find(a => a.id === p.accountId); return account ? accountLink(account) : "账号已移除"; })()} · {p.title}</b>
           <small>{publish.publishLabel(p.plannedAt, p.publishZone)} · {p.error?"未执行 · "+p.error:p.browser?"浏览器 · 到点待核对":"已排期"}</small></div>
           <button className="btn sm" onClick={() => setAction({
@@ -724,10 +746,15 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
         </div>)}
         {!scheduled.length && <div className="bc-empty">暂无待执行的排期</div>}
       </section>
-      <div className="bc-tools"><h2>发布任务 · 全部账号</h2>
-        {insights && <button className="btn sm" onClick={insights.today}>到今天核实结果 </button>}
-      </div>
-      <section className="bc-log">{log.length ? log.map(job=><DeliveryRow key={job.taskId} job={job} publish={publish}/>) : <div className="bc-empty">暂无已提交的任务</div>}</section>
+      <h2>发布任务 · 全部账号</h2>
+      <section className="bc-log">
+        {log.map(job=><div key={job.taskId} data-row={job.taskId}>
+          <DeliveryRow job={job} publish={publish}/>
+          {insights?.verification?.find(item=>item.taskId===job.taskId)?.card}
+        </div>)}
+        {insights?.verification?.filter(item=>!log.some(job=>job.taskId===item.taskId)).map(item=>item.card)}
+        {!log.length&&!insights?.verification?.length&&<div className="bc-empty">暂无已提交的任务</div>}
+      </section>
     </>}
     <dialog ref={actionDialog} className="bc-dialog bc-action-dialog" aria-labelledby="bc-action-title"
       aria-describedby="bc-action-detail" onClose={() => setAction(null)}>
@@ -794,7 +821,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
           </div>
           {confirmIds.length !== targetAccounts.length && <div role="alert" className="bc-alert">账号已变更，请重新选择发布范围。</div>}
           {!targetAccounts.length && <div className="bc-alert">请至少选择一个账号。</div>}
-          {!error && targetAccounts.some(a=>!checks[a.id]) && <div className="bc-alert">发布范围已变更，请重新检查。</div>}
+          {!error && (scopeChanged||targetAccounts.some(a=>!checks[a.id])) && <div className="bc-alert">发布范围已变更，请重新检查。</div>}
           {selectedAccounts.map(account=>{
             const {id} = account;
             const included = confirmIds.includes(id);
@@ -807,7 +834,7 @@ export default function Broadcast({ accounts = [], publish, toast, adapt, tab, i
             return <section key={id} className="bc-check-row">
               <label className="bc-target-row">
                 <input type="checkbox" disabled={busy || !!blockedReason(account)} checked={included} onChange={e=>{
-                  requestSeq.current++;
+                  requestSeq.current++;setChecking(false);
                   setConfirmIds(e.target.checked ? [...confirmIds,id] : confirmIds.filter(item=>item!==id));
                   setChecks({}); setReviewAck({});
                 }}/>

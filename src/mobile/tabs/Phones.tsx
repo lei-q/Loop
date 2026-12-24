@@ -47,7 +47,7 @@ export function Phones({ ctx }: { ctx: MCtx }) {
       {watching && (() => {
         const p = phones.find((x) => x.id === watching);
         const h = holders.find((x) => x.phoneId === watching);
-        return p ? <Live phoneId={p.id} name={p.name} control={!!h && h.client.id === ctx.selfId} onClose={() => setWatching(null)} /> : null;
+        return p ? <Live phoneId={p.id} name={p.name} control={!ctx.offline && !!h && h.client.id === ctx.selfId} release={h && h.client.id===ctx.selfId && <button className="m-btn" disabled={ctx.offline} onClick={()=>run(async()=>{await loop.takeover(p.id,false);setWatching(null)})}>{ctx.offline?"等待同步":"交还这部手机"}</button>} onClose={() => setWatching(null)} /> : null;
       })()}
       <p className="m-note dim">接管后 Loop 不会碰这部手机。「看画面」要过一次指纹或面容确认；先接管，才能在画面上点按。</p>
     </div>

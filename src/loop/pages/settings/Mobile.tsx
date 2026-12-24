@@ -48,8 +48,8 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
   };
 
   const start = async () => { try { setOffer(await loop.pairStart()); } catch (e) { ctx.toast(String(e), true); } };
-  const answer = async (p: PairPending, yes: boolean) => {
-    try { await loop.pairAnswer(p.from, yes); if (yes) { setOffer(null); ctx.toast(`已配对 · ${p.name}`); } refresh(); }
+  const answer = async (p: PairPending, yes: boolean, filesOnly=false) => {
+    try { await loop.pairAnswer(p.from, yes,filesOnly); if (yes) { setOffer(null); ctx.toast(`已配对 · ${p.name}`); } refresh(); }
     catch (e) { ctx.toast(String(e), true); }
   };
   const revoke = async (d: PairedDevice) => {
@@ -73,8 +73,8 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
       {pending.map((p) => (
         <div className="card set-card" key={p.from} role="alert">
           <h4 className="h4">「{p.name}」想和这台电脑配对</h4>
-          <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>它扫了你屏幕上的二维码。只有你点「允许」，这部手机才会被记住。不是你的手机就点「拒绝」。</div>
-          <div className="row2"><button className="btn pri" onClick={() => answer(p, true)}>允许</button><button className="btn" onClick={() => answer(p, false)}>拒绝</button></div>
+          <div className="dim" style={{ fontSize: 12.5, lineHeight: 1.7, marginBottom: 10 }}>它扫了你屏幕上的二维码。选择「仅收发文件」后，手机无法查看对话或接管设备。</div>
+          <div className="row2"><button className="btn pri" onClick={() => answer(p,true,true)}>仅收发文件</button><button className="btn" onClick={()=>answer(p,true)}>允许完整访问</button><button className="btn" onClick={() => answer(p, false)}>拒绝</button></div>
         </div>
       ))}
       <div className="card set-card">
@@ -122,7 +122,7 @@ export function Mobile({ ctx }: { ctx: Ctx }) {
         {devices.length === 0 && <div className="dim" style={{ fontSize: 12.5 }}>还没有。</div>}
         {devices.map((d) => (
           <div className="row2" key={d.id} style={{ justifyContent: "space-between", padding: "6px 0" }}>
-            <span>{d.name}<span className="dim" style={{ marginLeft: 8, fontSize: 12 }}>配对于 {when(d.pairedAt)}</span></span>
+            <span>{d.name} · {d.filesOnly?"仅文件":"完整访问"}<span className="dim" style={{ marginLeft: 8, fontSize: 12 }}>配对于 {when(d.pairedAt)}</span></span>
             <button className="btn" onClick={() => revoke(d)}>移除</button>
           </div>
         ))}

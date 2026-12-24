@@ -54,7 +54,7 @@ CASES = [
 def test(page, site, account, identity, composer, card, result, separate):
     def run(op, expected=identity):
         return page.evaluate(SCRIPT, dict(op=op, platform=site, expected=expected, origin="https://example.test",
-                                          path="/", keys=["Views", "Likes"], title="Caption", body="Post body", count=0))
+                                          path="/", keys=["Views", "Likes", "粉丝", "关注", "获赞与收藏", "微博数"], title="Caption", body="Post body", count=0))
 
     data = f'<div {card}>Views<div>12,345</div></div><div {card}>Likes<div>8</div><div>12%</div></div>'
     links = f'<div {result}><div>Caption</div><a href="/view">View</a></div>'
@@ -66,6 +66,10 @@ def test(page, site, account, identity, composer, card, result, separate):
     assert run("probe")["status"] == "online", site
     assert run("fill", "another")["status"] == "mismatch", site
     assert run("metrics")["metrics"] == {"Views": "12,345"}, site
+    trend = f'<div {card}>Views<div class="metric-value">2,810</div><div class="trend">4%</div></div>'
+    page.set_content(account + (f'<ytcp-channel-analytics-card>{trend}</ytcp-channel-analytics-card>' if site=="youtube" else trend))
+    assert run("metrics")["metrics"] == {"Views":"2,810"}, site
+    page.set_content(account + stray + composer + data + links)
     assert run("links")["links"][0]["match"], site
     assert run("ready")["ready"], site
     filled = run("fill")
@@ -86,10 +90,28 @@ def test(page, site, account, identity, composer, card, result, separate):
     page.set_content(account + '<div class=captcha>Verify</div>' + composer)
     assert run("fill")["status"] == "unknown", site
     if site == "weibo":
+        nav = ('<a class="_alink_demo_65" href="/u/123" title="测试作者">'
+               '<div class="woo-tab-item-main _tab_demo_24"><div class="woo-badge-box">'
+               '<img width=24 height=24 class="_icon_demo_35 _avatar_demo_57"></div></div></a>')
+        author = nav.replace('/u/123','/u/456')
+        page.set_content(nav + '<article>' + author + '</article>' + composer)
+        assert run("probe","")==dict(status="online",identity="123",displayName="测试作者")
+        assert run("ready")["ready"]
+        assert run("probe","456")["status"]=="mismatch"
+        page.set_content(nav + author)
+        assert run("probe","")["status"]=="ambiguous"
+        page.set_content(nav.replace('/u/123','https://example.org/u/123'))
+        assert run("probe","")["status"]=="unknown"
         page.set_content('<article><header><a href="/u/123">author</a></header></article>')
         assert run("probe")["status"]=="unknown"
         page.set_content('<div class="Nav_wrap_X"><a href="/u/123"><img alt="头像"></a></div>')
         assert run("probe")["identity"]=="123"
+        page.evaluate("history.replaceState(null,'','/u/123')")
+        stats = '<div class="ProfileHeader"><a href="/u/123/fans">粉丝 1.2万</a><a href="/u/123/follow">53 关注</a></div>'
+        page.set_content(nav + stats + '<article>' + stats.replace('53','21') + '</article>')
+        assert run("metrics")["metrics"] == {"粉丝":"1.2万","关注":"53"}
+        page.evaluate("history.replaceState(null,'','/u/456')")
+        assert run("metrics")["metrics"] == {}
         page.evaluate("history.replaceState(null,'','/u/123')")
         page.set_content('<button>关注</button>')
         assert run("probe")["status"]=="unknown"
@@ -97,6 +119,36 @@ def test(page, site, account, identity, composer, card, result, separate):
         assert run("probe")["identity"]=="123"
         assert run("probe","456")["status"]=="mismatch"
         page.evaluate("history.replaceState(null,'','/')")
+    if site == "xhs":
+        top = '<div class="d-topbar"><div class="user-info"><span class="name-box">测试小鹿</span></div></div>'
+        card = ('<div class="home-card-wrapper"><div class="personal"><div class="base">'
+                '<div class="account-name">测试小鹿</div><div class="others description-text">'
+                '<div>小红书账号: demo</div><div>小红书账号: biography</div></div></div></div></div>')
+        page.set_content(top + card + composer + data)
+        assert run("probe","")==dict(status="online",identity="demo",displayName="测试小鹿")
+        assert run("metrics")["metrics"]=={"Views":"12,345"}
+        assert run("ready")["ready"]
+        assert run("fill","different")["status"]=="mismatch"
+        page.set_content(top + card.replace("账号: demo","账号：other_2"))
+        assert run("probe","")["identity"]=="other_2"
+        assert run("probe")["status"]=="mismatch"
+        page.set_content(top + card + account.replace("demo","other"))
+        assert run("probe","")["status"]=="ambiguous"
+        page.set_content(top + "<article>" + card + "</article>")
+        assert run("probe","")["status"]=="unknown"
+        page.set_content(top + card + '<button>扫码登录</button>')
+        assert run("probe","")["status"]=="expired"
+        totals = ('<div class="static description-text">'
+                  '<button class="relation-link"><span class="numerical">0</span><span>关注数</span></button>'
+                  '<button class="relation-link"><span class="numerical">3,210</span><span>粉丝数</span></button>'
+                  '<div><span class="numerical">4.5万</span><span>获赞与收藏</span></div></div>')
+        overview = card.replace('<div class="others', totals+'<div class="others')
+        page.set_content(top + overview + data + '<footer><a href="/login">登录</a></footer>')
+        result = run("metrics")
+        assert result["overview"] and result["metrics"]=={"粉丝":"3,210","关注":"0","获赞与收藏":"4.5万"},result
+        assert run("metrics","other")["status"]=="mismatch"
+        page.set_content(top + overview + '<div role="dialog"><a>登录</a></div>')
+        assert run("metrics")["status"]=="expired"
     print(site, "passed")
 
 

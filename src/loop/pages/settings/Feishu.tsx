@@ -95,8 +95,8 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
       .catch(() => ctx.toast("请选中文字复制", true));
   return (
     <>
-      <SectionHead title="飞书收录" sub="把帖子链接和想法发给飞书机器人，Loop 会自动收进创意橱窗。">
-        <button className="btn" onClick={() => ctx.go({ page: "space", id: "creative" })}>
+      <SectionHead title="飞书收录" sub="私聊机器人，链接收进创意橱窗，照片、视频和文件存入「文件 → 收到」。">
+        <button className="btn" onClick={ctx.back && ctx.nav.tab==="feishu" ? ctx.back : ()=>ctx.go({page:"space",id:"creative"})}>
           打开创意橱窗
         </button>
       </SectionHead>
@@ -204,6 +204,7 @@ export function Feishu({ ctx }: { ctx: Ctx }) {
                   >
                     打开飞书机器人 ↗
                   </button>
+                  <button className="btn gh" onClick={()=>permission("im:resource")}>开通文件接收权限</button>
                   {(status.authorized || status.bound) && (
                     <button className="btn gh" disabled={busy} onClick={connect}>
                       重新扫码授权

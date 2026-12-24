@@ -35,6 +35,7 @@ mod sma_setup;
 mod takeover;
 mod teach_cmds;
 mod transfer;
+mod exchange;
 mod tray;
 mod updates;
 mod wake_run;
@@ -123,6 +124,7 @@ pub fn run() {
             let engine = tauri::async_runtime::block_on(engine::Engine::start(
                 store.clone(), mgr.clone(), paths, db.clone(),
             ))?;
+            exchange::init(db.with_added_extension("exchange"))?;
             app.manage(creative::Inbox::start(
                 db.with_added_extension("feishu.json"),
                 engine.core.clone().context("核心进程未启动")?,
@@ -410,6 +412,7 @@ pub fn run() {
             memory_cmds::loop_charter_add,
             memory_cmds::loop_charter_set,
             loop_cmds::loop_flag_step,
+            loop_cmds::loop_set_account_goal,
             loop_cmds::loop_set_persona,
             loop_cmds::loop_assign_persona,
             loop_cmds::loop_change_persona_links,
@@ -437,6 +440,8 @@ pub fn run() {
             loop_cmds::loop_set_space,
             loop_cmds::loop_skills,
             loop_cmds::loop_assign,
+            loop_cmds::loop_routines,
+            loop_cmds::loop_apply_routines,
             loop_cmds::loop_add_phone,
             loop_cmds::loop_live,
             loop_cmds::loop_posts,
@@ -497,6 +502,7 @@ pub fn run() {
             loop_cmds::loop_footprint,
             loop_cmds::loop_remove_account,
             loop_cmds::loop_remove_phone,
+            exchange::loop_exchange,
             loop_cmds::loop_transfer_send,
             loop_cmds::loop_transfer_pull,
             loop_cmds::loop_transfers,

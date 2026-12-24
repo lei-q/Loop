@@ -10,6 +10,7 @@
 //! The pairing and its keys are kept in the app's private storage. (Moving the keys into the
 //! system keystore, and the confirmation key behind Face ID, is the next step.)
 
+mod files;
 use loop_e2e::PairingLink;
 use loop_e2e::phone::{Phone, PhoneEvent, PhoneState, Status, pair};
 use serde::{Deserialize, Serialize};
@@ -192,7 +193,14 @@ fn remote_forget(shared: Sh<'_>) -> Result<(), String> {
 pub fn run() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
-    tauri::Builder::default()
+    let builder=tauri::Builder::default();
+    #[cfg(target_os="android")]
+    let builder=builder.plugin(tauri::plugin::Builder::<tauri::Wry>::new("loopmedia").setup(|app,api|{
+        let handle=api.register_android_plugin("com.loop.mobile","LoopMediaPlugin")?;
+        app.manage(handle);
+        Ok(())
+    }).build());
+    builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let shared = Arc::new(Shared {
@@ -209,6 +217,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            files::mobile_files,
             remote_status,
             remote_pair,
             remote_call,

@@ -1,4 +1,3 @@
-import { Browsers } from "./Browsers";
 import { Compatibility } from "../ui/Compatibility";
 import platforms from "../platforms.json";
 import { Avatar, AppIcon } from "../ui/Platform";
@@ -10,7 +9,7 @@ import { Screen } from "../ui/Screen";
 import { registerStage } from "../ui/stage";
 import { TakeoverControls } from "../ui/NavBar";
 import { QualityPicker } from "../ui/Quality";
-import { PhoneTools, useClipKeys, useDropToPhone, useIdleRelease } from "../ui/Clip";
+import { PhoneTools, useClipKeys, useIdleRelease } from "../ui/Clip";
 import { I, Ico, Icon } from "../ui/icons";
 import { startTeach, useTeach } from "../ui/Teach";
 import { RemoveSheet, Rename } from "../ui/Manage";
@@ -61,12 +60,12 @@ function usage(p: PhoneView, runs: RunView[], day0: number) {
 }
 
 /** 手机 (prototype `#v-phones`, UI_SPEC §6): 日程 (timelines, usage) and 设备. */
-export function Phones({ ctx, id, tab: want, tick, visible, connection,focus,accountId,query }: { ctx: Ctx; query?:string; focus?:string; accountId?:string; id?: string; tab?: string; tick: number; visible: string[]; connection:(id:string)=>string }) {
+export function Phones({ ctx, id, tab: want, tick, visible, connection,accountId }: { ctx: Ctx; accountId?:string; id?: string; tab?: string; tick: number; visible: string[]; connection:(id:string)=>string }) {
   // Given a phone: its 设备 page, unless the caller asked for the 日程 (the picture-in-picture's 日程 button).
-  const tab = want === "browser" ? "browser" : want === "sched" ? "sched" : "dev";
+  const tab = want === "sched" ? "sched" : "dev";
   const [runs, setRuns] = useState<RunView[]>([]);
   const sel = id;
-  const setSel = (id: string) => ctx.go({page:"phones",id,tab});
+  const setSel = (id: string) => ctx.go({page:"phones",id,tab:want});
   const day0 = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }, [tick]);
   useEffect(() => { loop.phoneRuns(null, day0).then(setRuns).catch(() => {}); }, [tick]);
 
@@ -76,14 +75,14 @@ export function Phones({ ctx, id, tab: want, tick, visible, connection,focus,acc
     <div className="phw">
       <div className="phtop">
         <div className="space-heading">
-          <h1>{tab==="browser"?"浏览器":"手机"}</h1>
-          <p>{tab==="browser" ? "辅助发帖和获取运营数据" : `${ctx.phones.length} 部 · 国内 ${cn} · 海外 ${ctx.phones.length - cn} · ${connection(cur ?? "")}`}</p>
+          <h1>手机</h1>
+          <p>{`${ctx.phones.length} 部 · 国内 ${cn} · 海外 ${ctx.phones.length - cn} · ${connection(cur ?? "")}`}</p>
         </div>
-        <div className="seg"><button className={tab === "sched" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"sched"})}>日程</button><button className={tab === "dev" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"dev"})}>设备</button><button className={tab === "browser" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"browser"})}>浏览器</button></div>
+        <div className="seg"><button className={tab === "sched" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"sched"})}>日程</button><button className={tab === "dev" ? "on" : ""} onClick={() => ctx.go({page:"phones",id,tab:"dev"})}>设备</button></div>
       </div>
-      {tab === "browser" ? <Browsers query={query} ctx={ctx} tick={tick} focus={focus} accountId={accountId}/> : tab === "sched"
+      {tab === "sched"
         ? <Schedule ctx={ctx} runs={runs} day0={day0} cur={cur} setSel={setSel} />
-        : <Devices key={cur + ":" + want} ctx={ctx} sel={cur} setSel={setSel} visible={visible} initial={want} />}
+        : <Devices key={cur} accountId={accountId} ctx={ctx} sel={cur} setSel={setSel} visible={visible} initial={want} />}
     </div>
   );
 }
@@ -173,11 +172,13 @@ function Schedule({ ctx, runs, day0, cur, setSel }: { ctx: Ctx; runs: RunView[];
 
 type DevTab = "acct" | "tasks" | "apps" | "env" | "set" | "diag";
 
-function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(id:string)=>void;visible:string[];initial?:string}) {
+function Devices({ctx,sel,setSel,visible,initial,accountId}: {ctx:Ctx;accountId?:string;sel?:string;setSel:(id:string)=>void;visible:string[];initial?:string}) {
   const p = ctx.phones.find((v) => v.id === sel);
   const i = ctx.phones.findIndex((v) => v.id === sel);
-  const taken = p ? ctx.taken.includes(p.id) : false;
-  const [tab, setTab] = useState<DevTab>(initial==="tasks" || initial==="apps" ? initial : "acct");
+  const owner=p&&ctx.remoteControl[p.id];
+  const taken = p ? ctx.taken.includes(p.id)&&!owner : false;
+  const tab: DevTab = initial==="tasks" || initial==="apps" || initial==="env" || initial==="set" || initial==="diag" ? initial : "acct";
+  const setTab = (next:DevTab) => ctx.go({page:"phones",id:sel,tab:next,accountId});
   const accts = ctx.today?.accounts ?? [];
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [infoErr, setInfoErr] = useState<string | null>(null);
@@ -187,7 +188,6 @@ function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => (p && stage.current ? registerStage(p.id, stage.current) : undefined), [p?.id]);
   useClipKeys(ctx, p?.serial, taken);
-  useDropToPhone(ctx, p?.id, taken, stage);
   useIdleRelease(ctx, p?.id, taken);
 
   const infoRequest = useRef(0);
@@ -199,7 +199,7 @@ function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(
   };
   useEffect(() => { setInfo(null); loadInfo(); }, [p?.id]);
   const groups = (["cn", "gl"] as const).map((r) => [r, ctx.phones.filter((v) => v.region === r && visible.includes(v.id))] as const).filter(([, xs]) => xs.length);
-  const status = !p ? "" : p.waitingBack ? "手机断了 · 在等它回来" : teaching ? "示范中 · Loop 在看着学" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
+  const status = !p ? "" : owner ? "接管端 · "+owner+"，当前仅查看" : p.waitingBack ? "手机断了 · 在等它回来" : teaching ? "示范中 · Loop 在看着学" : p.needsYou ? "需要你处理" : taken ? "你在操作 · Loop 已暂停" : p.running ? `正在${p.running}` : p.next ? `待命 · 接下来：${p.next}` : "待命";
   return (
     <div className="pv">
       <div className="pv-list">
@@ -210,7 +210,7 @@ function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(
               const k = ctx.phones.indexOf(v);
               const mine = accts.filter((a) => a.phoneId === v.id);
               return (
-                <div key={v.id} className={`pi2 ${v.id === sel ? "on" : ""}`} onClick={() => setSel(v.id)}>
+                <div key={v.id} data-active-id={v.id===sel?v.id:undefined} className={`pi2 ${v.id === sel ? "on" : ""}`} onClick={() => setSel(v.id)}>
                   <div className="mini2"><Screen serial={v.serial} thumb={3000} /></div>
                   <div style={{ minWidth: 0 }}>
                     <div className="t1">{letter(k)} · {v.name}</div>
@@ -233,14 +233,14 @@ function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(
           <div className="pc">
             <div className="pc-h"><span className={`pd ${teaching ? "rd" : p.needsYou || taken ? "or" : ""}`} />{status}</div>
             <div className="phone-fit">
-              <div ref={stage} className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}>
+              <div data-file-target={p?.id} ref={stage} className={`phone ${teaching ? "teach" : taken ? "taken" : ""}`}>
                 <div className="scr"><Screen serial={p.serial} interactive={taken} cloud={p.cloud} quality={p.quality} onHelp={() => setTab("diag")} /></div>
               </div>
             </div>
             <div className="pc-ctl">
               {teaching ? <div className="teach-on"><span className="rec" />示范中 · 在画面上做一遍，右边的面板记着每一步</div> : (
                 <div className="row2" style={{ gap: 8 }}>
-                  <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>
+                  <button disabled={!!owner} className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} onClick={async () => { try { await loop.takeover(p.id, !taken); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); } }}>
                     {taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}
                   </button>
                   {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
@@ -270,7 +270,7 @@ function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(
               ))}
             </div>
             <div className="pd2-b">
-              {tab === "acct" && <AcctTab ctx={ctx} p={p} accts={accts.filter((a) => a.phoneId === p.id)} />}
+              {tab === "acct" && <AcctTab pick={accountId} ctx={ctx} p={p} accts={accts.filter((a) => a.phoneId === p.id)} />}
               {tab === "tasks" && <AssignedPanel ctx={ctx} phoneId={p.id} />}
               {tab === "apps" && <AppsTab key={p.id} ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
               {tab === "env" && <EnvTab ctx={ctx} p={p} info={info} err={infoErr} reload={loadInfo} />}
@@ -297,11 +297,12 @@ function Devices({ctx,sel,setSel,visible,initial}: {ctx:Ctx;sel?:string;setSel:(
   );
 }
 
-function AcctTab({ ctx, p, accts }: { ctx: Ctx; p: PhoneView; accts: AccountView[] }) {
-  const [pick, setPick] = useState<string | undefined>();
-  const cur = accts.find(a => a.id === pick) ?? accts[0];
+function AcctTab({ ctx, p, accts, pick }: { pick?:string; ctx: Ctx; p: PhoneView; accts: AccountView[] }) {
+  const setPick = (accountId:string) => ctx.go({page:"phones",id:p.id,tab:"acct",accountId});
+  const cur = pick ? accts.find(a => a.id === pick) : accts[0];
   return (
     <div className="phone-identity-tab">
+      {pick && !cur && <p role="alert">原账号已不在这部手机上，请重新选择。</p>}
       <div className="lockn">当前页面只管理“谁在这部手机上工作”。人设和账号的详细目标、授权、内容与记忆，进入“账号”页查看。</div>
       <div className="phone-accounts-head"><div><h3>绑定账号</h3><p>确认平台身份是否在正确的手机上</p></div><button className="btn sm" onClick={() => ctx.addAccount(p.id)}><Icon name="plus" size={14}/> 添加账号</button></div>
       <div className="idcs">

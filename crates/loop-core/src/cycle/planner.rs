@@ -26,8 +26,9 @@ pub struct Plan {
     pub target: Option<i64>,
     pub checked_run: String,
     pub awaiting_data: bool,
+    pub sunday_review: bool,
 }
-fn plan(c: &Connection, account: &str) -> Result<Option<Plan>> {
+pub(crate) fn plan(c: &Connection, account: &str) -> Result<Option<Plan>> {
     let data: Option<String> = c
         .query_row(
             "SELECT data FROM cycle_plan WHERE account_id=?1",
@@ -253,13 +254,15 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
     let last = previous
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()?;
-    let fresh = value.is_some() && read_at.is_some_and(|t| {
-        t <= now && now - t <= p.hours * H
-            && last
-                .as_ref()
-                .and_then(|l| l["readAt"].as_i64())
-                .is_none_or(|a| t > a)
-    });
+    let fresh = value.is_some()
+        && read_at.is_some_and(|t| {
+            t <= now
+                && now - t <= p.hours * H
+                && last
+                    .as_ref()
+                    .and_then(|l| l["readAt"].as_i64())
+                    .is_none_or(|a| t > a)
+        });
     if !due && (!p.awaiting_data || !fresh) {
         if resolved {
             save(c, &p)?
@@ -346,12 +349,16 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
     let review = new_id("rev");
     p.awaiting_data = due && p.enabled && (p.collect || !fresh);
     if due {
-        p.next_at = now + p.hours * H;
+        p.next_at = next_review(c, &p, now)?;
     }
-    let source_run: Option<String> = c.query_row(
-        "SELECT r.id FROM snapshot s JOIN run r ON s.run_id=r.id AND r.account_id=s.account_id
+    let source_run: Option<String> = c
+        .query_row(
+            "SELECT r.id FROM snapshot s JOIN run r ON s.run_id=r.id AND r.account_id=s.account_id
          WHERE s.account_id=?1 AND s.at=?2 AND r.phone_id=?3",
-        params![id,read_at,p.phone_id], |r|r.get(0)).optional()?;
+            params![id, read_at, p.phone_id],
+            |r| r.get(0),
+        )
+        .optional()?;
     let report = json!({"id":review,"accountId":id,"goal":goal,"at":now,"nextAt":p.next_at,"readAt":read_at,"label":label,
    "target":p.target,"fresh":fresh,"value":value,"delta":delta,"baseline":p.baseline,"strategy":p.strategy,"action":action,"runId":source_run.unwrap_or_default()});
     c.execute(
@@ -374,4 +381,70 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
         propose(c, id, now, &p.focus, goal, p.hours * H)?;
     }
     save(c, &p)
+}
+
+/// The routine editor may change cadence, never the account's goal or collection rights.
+pub(crate) fn set_routine_review(
+    c: &Connection,
+    account: &str,
+    hours: i64,
+    enabled: bool,
+    now: i64,
+) -> Result<()> {
+    ensure!([12, 24, 48, 72, 168].contains(&hours), "不支持的复盘频率");
+    let mut p = if let Some(p) = plan(c, account)? {
+        p
+    } else {
+        ensure!(enabled, "尚未设置复盘");
+        let (phone_id, handle, goal): (String, String, String) = c.query_row(
+            "SELECT phone_id,handle,coalesce(goal,'') FROM account WHERE id=?1 AND removed_at IS NULL",
+            [account], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        Plan {
+            account_id: account.into(),
+            phone_id,
+            handle,
+            skill_id: "xhs.read_stats".into(),
+            started_at: now,
+            goal,
+            focus: "engagement".into(),
+            baseline: metric(c, account, "engagement")?.0,
+            ..Plan::default()
+        }
+    };
+    if enabled {
+        ensure!(
+            crate::spaces::has(c, "ops", "monitor")?,
+            "请先安装社媒运营空间"
+        );
+        ensure!(
+            !p.collect || p.enabled || p.reason == "日常托管暂停",
+            "请先在目标与复盘中核对采集授权"
+        );
+        p.reason.clear();
+        p.sunday_review = hours == 168;
+        p.hours = hours;
+        p.next_at = next_review(c, &p, now)?;
+    } else {
+        cancel_queued(c, &p, now)?;
+        p.reason = "日常托管暂停".into();
+    }
+    p.enabled = enabled;
+    p.hours = hours;
+    p.revision += 1;
+    save(c, &p)
+}
+
+fn next_review(c: &Connection, p: &Plan, now: i64) -> Result<i64> {
+    if !p.sunday_review || p.hours != 168 {
+        return Ok(now + p.hours * H);
+    }
+    let zone: String = c.query_row(
+        "SELECT timezone FROM phone WHERE id=?1",
+        [&p.phone_id],
+        |r| r.get(0),
+    )?;
+    let local = now + i64::from(crate::schedule::tz_offset_min(&zone)) * 60_000;
+    // Unix epoch was Thursday. Always target the next Sunday at 23:00.
+    let week = 168 * H;
+    Ok(now + week - (local - (3 * 24 + 23) * H).rem_euclid(week))
 }

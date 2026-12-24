@@ -17,7 +17,9 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
   if (/\/(login|signin|passport|accounts\/login)\b/i.test(location.pathname)
     || all(document,'input[type=password], [class*=login-qrcode], [class*=login-container], [data-testid="loginButton"]').length
     || all(document,'button,a,h1,h2,h3,[role=button]').some(el =>
-      /^(扫码登录|验证码登录|立即登录|请先登录|登录|重新登录|Log in|Sign in|Log in to continue)$/i.test(text(el)))) return state("expired");
+      !el.closest("article,[role=feed],[role=comment]") &&
+      /^(扫码登录|验证码登录|立即登录|请先登录|登录|重新登录|Log in|Sign in|Log in to continue)$/i.test(text(el)) &&
+      !(platform==="xhs" && el.matches("a") && !el.closest('[role=dialog]') && all(document,a.accountCard).length))) return state("expired");
   if (all(document,'[class*="captcha"],iframe[src*="captcha"],[data-testid="challenge"]').length) return state("unknown");
   const ids = new Set();
   function add(s) {
@@ -31,33 +33,77 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
     add(location.pathname.match(a.profile)?.[1]);
   }
   if (a.channelPath && all(document,"ytcp-navigation-drawer,ytcp-account-button").length) add(location.pathname.match(a.profile)?.[1]);
-  for (const el of all(document,a.self)) {
-    if(el.closest("article,[role=feed],[role=search],[class*=Feed_body]"))continue;
+  const selfSelector=a.avatarLink ? a.self+","+a.avatarLink : a.self;
+  const outsideAccount="article,[role=feed],[role=search],[class*=Feed_body],[role=comment]";
+  for (const el of all(document,selfSelector)) {
+    if(el.closest(outsideAccount))continue;
     if (el.matches('a[href]')) {
       const u = new URL(el.href, location.href);
-      if(u.origin!==origin && !a.profileHosts?.includes(u.hostname))continue;
+      if(u.origin!==origin && !(u.protocol==="https:" && !u.port && a.profileHosts?.includes(u.hostname)))continue;
       add(platform==="facebook" && u.pathname==="/profile.php" ? u.searchParams.get("id") : u.pathname.match(a.profile)?.[1]);
     } else {
       add(text(el).replace(/^(小红书号|抖音号|快手号|视频号|UID|ID)(?:\s*[:：]\s*|\s+)/i,""));
     }
   }
   // Some creator centres show the ID only in a signed-in header, next to the avatar.
-  for (const el of all(document,'header,.account-info,.creator-info,.user-info,[data-testid="account-menu"]')) {
+  const headers='header,.account-info,.creator-info,.user-info,[data-testid="account-menu"]';
+  for (const el of all(document,a.accountCard ? headers+","+a.accountCard : headers)) {
+    if (el.closest(outsideAccount)) continue;
     for (const line of text(el).split("\n")) {
-      const m=line.trim().match(/^(?:小红书号|抖音号|快手号|视频号|UID|Account ID|Channel ID)\s*[:：]\s*@?([\p{L}\p{N}_.-]{1,60})$/iu);
-      if(m && a.idLabel && line.trim().startsWith(a.idLabel))add(m[1]);
+      const m=line.trim().match(/^(小红书账号|小红书号|抖音号|快手号|视频号|UID|Account ID|Channel ID)\s*[:：]\s*@?([\p{L}\p{N}_.-]{1,60})$/iu);
+      if(m && (m[1]===a.idLabel || m[1]===a.alternateLabel))add(m[2]);
     }
   }
-  if (ids.size!==1) return state("unknown");
+  if (ids.size>1) return state("ambiguous");
+  if (!ids.size) return state("unknown");
   const identity=[...ids][0];
   if (expected && clean(expected)!==identity) return state("mismatch");
   const ok={status:"online",identity};
-  if (op==="probe") return ok;
+  if (op==="probe") {
+    // A display name is a suggestion for the local label, never proof of identity.
+    const nameSelector=a.avatarLink || a.displayName;
+    if (nameSelector) {
+      const names=new Set(all(document,nameSelector).filter(el=>!el.closest(outsideAccount))
+        .filter(el=>!a.avatarLink || new URL(el.href).pathname.match(a.profile)?.[1]===identity)
+        .map(el=>a.avatarLink ? el.title.trim() : text(el))
+        .filter(s=>s && s.length<=60 && !/[\p{Cc}\p{Cf}]/u.test(s) && !/^(我的主页|个人主页|我的微博|我|个人中心)$/.test(s)));
+      if(names.size===1)ok.displayName=[...names][0];
+    }
+    return ok;
+  }
   if (!expected) return state("unknown");
   if (op==="metrics") {
     const candidates=new Map();
     const number=/^(?:\d{1,3}(?:[,，]\d{3})+|\d{1,15})(?:\.\d+)?\s*(?:万|亿|[KMBkmb]|%|秒|分钟|s)?$/;
+    // Account totals and period-specific analytics must never share a sample.
+    // The navigation still identifies us when viewing another Weibo profile.
+    const profile = platform==="weibo" && location.pathname.match(a.profile)?.[1];
+    if(profile && profile!==identity) return {...ok,metrics:{},period:""};
+    if(a.totals && (platform==="xhs" || profile===identity)){
+      const totals=new Map();
+      const labels=new Map([
+        ["关注","关注"],["关注数","关注"],["粉丝","粉丝"],["粉丝数","粉丝"],
+        ["获赞","获赞"],["获赞数","获赞"],["获赞与收藏","获赞与收藏"],
+        ["获赞与收藏数","获赞与收藏"],["获赞和收藏","获赞与收藏"],["微博","微博数"]
+      ]);
+      for(const item of all(document,a.totals)){
+        if(item.closest(outsideAccount+",aside,[class*=recommend i],[class*=comment i]"))continue;
+        const raw=text(item);
+        if(/\d\s+\d/.test(raw))continue;
+        const parts=raw.replace(/[\s:：]/g,"");
+        const pair=parts.match(/^([\d.,，]+[万亿kKmM]?)([\u4e00-\u9fff]+)$/)
+          || parts.match(/^([\u4e00-\u9fff]+?)([\d.,，]+[万亿kKmM]?)$/);
+        if(!pair)continue;
+        const [value,label]=number.test(pair[1])?[pair[1],pair[2]]:[pair[2],pair[1]];
+        const key=labels.get(label);
+        if(!key || !keys.includes(key) || !number.test(value))continue;
+        totals.set(key,totals.has(key)&&totals.get(key)!==value?null:value);
+      }
+      const metrics=Object.fromEntries([...totals].filter(([,v])=>v!==null));
+      if(Object.keys(metrics).length)return {...ok,metrics,overview:true,period:"当前累计"};
+    }
     for(const card of all(document,a.cards)){
+      if(card.closest(outsideAccount))continue;
       const parts=text(card).split(/\n/).map(v=>v.trim()).filter(Boolean);
       if(parts.length>8) continue;
       let labels=parts.filter(v=>keys.includes(v)), values=parts.filter(v=>number.test(v));
@@ -66,6 +112,11 @@ async (catalog, {platform, op, origin, path, expected, title, body, video, count
         if(m && keys.includes(m[1]) && number.test(m[2])) {labels=[m[1]];values=[m[2]];}
       }
       if(labels.length!==1)continue;
+      if(values.length>1){
+        const primary=all(card,'[data-testid="metric-value"],.data-value,.indicator-value,.metric-value,.main-value')
+          .filter(el=>!el.closest('.trend,.compare,.change,[class*=delta]')).map(text).filter(v=>number.test(v));
+        if(primary.length===1)values=primary;
+      }
       const key=labels[0];
       candidates.set(key,candidates.has(key)||values.length!==1 ? null : values[0]);
     }

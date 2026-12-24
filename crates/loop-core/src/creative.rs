@@ -63,6 +63,28 @@ impl Store {
         Ok(ideas)
     }
 
+    /// Older previews cached the Xiaohongshu sign-in banner or missed gzip pages.
+    /// Keep existing images until a replacement has actually been downloaded.
+    pub(crate) fn refresh_social_previews_once(&self) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if tx.execute(
+            "INSERT OR IGNORE INTO setting(key,value) VALUES('creative.social_previews_v2','1')",
+            [],
+        )? == 1
+        {
+            tx.execute(
+                "UPDATE creative_items SET preview_at=NULL
+                 WHERE removed=0 AND cover IS NULL AND preview_at IS NOT NULL
+                 AND (links LIKE '%xiaohongshu.com/%' OR links LIKE '%xhslink.com/%'
+                      OR (preview IS NULL AND (links LIKE '%b23.tv/%' OR links LIKE '%bilibili.com/%')))",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn pending_idea(&self) -> Result<Option<(i64, Vec<String>)>> {
         let row = self
             .conn()
@@ -116,6 +138,41 @@ impl Store {
         );
         Ok(())
     }
+}
+
+#[test]
+fn creative_refreshes_social_previews_once() {
+    let db = Store::memory().unwrap();
+    for (host, cached) in [
+        ("xhslink.com", Some("banner")),
+        ("b23.tv", None),
+        ("www.bilibili.com", Some("video")),
+        ("www.xiaohongshu.com", None),
+        ("example.com", None),
+    ] {
+        db.save_idea(None, 1, &[format!("https://{host}/post")], host)
+            .unwrap();
+        let (id, _) = db.pending_idea().unwrap().unwrap();
+        db.cache_idea_preview(id, 2, cached).unwrap();
+        if host == "www.xiaohongshu.com" {
+            db.change_idea(id, "cover", "data:image/jpeg;base64,dGVzdA==")
+                .unwrap();
+        }
+    }
+    db.refresh_social_previews_once().unwrap();
+    let items = db.ideas().unwrap();
+    let queued: Vec<_> = items
+        .iter()
+        .filter(|i| i.pending_cover)
+        .map(|i| i.note.as_str())
+        .collect();
+    assert_eq!(queued, ["b23.tv", "xhslink.com"]);
+    assert_eq!(items.last().unwrap().cover.as_deref(), Some("banner"));
+    while let Some((id, _)) = db.pending_idea().unwrap() {
+        db.cache_idea_preview(id, 3, Some("post")).unwrap();
+    }
+    db.refresh_social_previews_once().unwrap();
+    assert!(db.pending_idea().unwrap().is_none());
 }
 
 #[test]

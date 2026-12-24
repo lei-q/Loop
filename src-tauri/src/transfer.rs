@@ -5,6 +5,7 @@
 //! prints none when its output is piped), every 600 ms, as `loop://transfer` events. Cancelling
 //! kills the adb process and removes the half-copied file.
 
+mod stream;
 use loop_core::Store;
 use loop_core::transfer::{self as tr, NewFile, Transfer};
 use loop_device::device::sh_quote;
@@ -115,6 +116,58 @@ async fn shell(serial: &str, cmd: &str) -> anyhow::Result<String> {
     loop_device::adb::run_serial(serial, &["shell", cmd]).await
 }
 
+/// Deploy the read-only media helper once per device. Retry after device resets.
+pub async fn preview(serial: &str, path: &str, large: bool) -> anyhow::Result<(String, u64)> {
+    use loop_device::{adb, device};
+    use std::sync::LazyLock;
+    use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+    static JARS: LazyLock<AsyncMutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+    static SLOTS: Semaphore = Semaphore::const_new(3);
+    const JAR: &[u8] = include_bytes!("../../crates/loop-device/assets/loop-album.jar");
+    device::check_phone_path(path)?;
+    let kind = device::kind_of(path);
+    anyhow::ensure!(kind != "doc", "只支持照片和视频");
+    let _permit = SLOTS.acquire().await?;
+    let jar = {
+        let mut paths = JARS.lock().await;
+        if let Some(p) = paths.get(serial) {
+            p.clone()
+        } else {
+            use sha2::{Digest, Sha256};
+            let name = format!("loop-album-{:x}.jar", Sha256::digest(JAR));
+            let local = std::env::temp_dir()
+                .join(format!("loop-album-{:032x}.jar", rand::random::<u128>()));
+            std::fs::write(&local, JAR)?;
+            let p = format!("/data/local/tmp/{name}");
+            let _ = shell(serial, &format!("rm -f {}", sh_quote(&p))).await;
+            let pushed = adb::run_serial(serial, &["push", &local.to_string_lossy(), &p]).await;
+            let _ = std::fs::remove_file(local);
+            pushed?;
+            shell(serial, &format!("chmod 444 {p}")).await?;
+            paths.insert(serial.to_string(), p.clone());
+            p
+        }
+    };
+    let scale = if large { "large" } else { "small" };
+    let cmd = format!(
+        "CLASSPATH={jar} app_process / Album {} {scale} {kind}",
+        sh_quote(path)
+    );
+    let out = tokio::time::timeout(Duration::from_secs(15), shell(serial, &cmd)).await??;
+    if out.contains("ClassNotFoundException") || out.contains("Could not find class") {
+        JARS.lock().await.remove(serial);
+    }
+    let (duration, data) = out
+        .lines()
+        .find_map(|l| l.strip_prefix("LOOP:").and_then(|l| l.split_once(':')))
+        .ok_or_else(|| anyhow::anyhow!("无法生成预览"))?;
+    anyhow::ensure!(
+        data.starts_with("/9j/") && data.len() < 5_000_000,
+        "无效的预览"
+    );
+    Ok((format!("data:image/jpeg;base64,{data}"), duration.parse()?))
+}
+
 async fn remote_size(serial: &str, path: &str) -> Option<u64> {
     shell(
         serial,
@@ -204,7 +257,11 @@ pub fn send(
         let pn = phone_name(&name, i + 1);
         let size = if folder { local_tree(&p).0 } else { meta.len() };
         items.push(NewFile {
-            remote: format!("{PHONE_DIR}/{pn}"),
+            remote: if !folder && loop_device::device::kind_of(&pn) != "doc" {
+                format!("/sdcard/Pictures/Loop/{pn}")
+            } else {
+                format!("{PHONE_DIR}/{pn}")
+            },
             name: pn,
             local: f.clone(),
             size,
@@ -233,6 +290,10 @@ pub fn pull(
         loop_device::device::check_phone_path(p)?;
         anyhow::ensure!(p != "/sdcard", "不能复制整个存储，选里面的文件夹");
         let name = p.rsplit('/').next().unwrap_or("file").to_string();
+        anyhow::ensure!(
+            !name.is_empty() && name != "." && !name.contains([':', '\\']),
+            "文件名不能用于本机"
+        );
         items.push(NewFile {
             local: dest_dir.join(&name).to_string_lossy().into_owned(),
             name,
@@ -252,7 +313,17 @@ fn run(store: Arc<Store>, serial: String, rows: Vec<Transfer>) {
         emit(&store, &t.id);
     }
     tauri::async_runtime::spawn(async move {
+        // Serialize writers sharing the same destination to prevent name collisions across batches.
+        static LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+            std::sync::LazyLock::new(Default::default);
         for t in rows {
+            let key = if t.direction == "up" {
+                serial.clone()
+            } else {
+                "desktop".to_owned()
+            };
+            let queue = LOCKS.lock().unwrap().entry(key).or_default().clone();
+            let _guard = queue.lock().await;
             // Cancelled while waiting its turn.
             if tr::get(&store, &t.id).map(|x| x.finished()).unwrap_or(true) {
                 continue;
@@ -297,6 +368,15 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
         },
     );
 
+    if tr::get(store, &t.id)?.finished() {
+        return Ok(false);
+    }
+    if !stream::wait_online(serial, &cancel).await {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        anyhow::bail!("手机离线，请重新连接后重试");
+    }
     // Where it really goes: never overwrite something already there. A folder keeps its
     // name (a suffix when taken); its size is everything inside.
     let suffixed = |name: &str, n: usize, folder: bool| {
@@ -307,12 +387,13 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
         }
     };
     let (local, remote, size, files, folder) = if t.direction == "up" {
-        shell(serial, &format!("mkdir -p {PHONE_DIR}")).await?;
+        let dir = t.remote_path.rsplit_once('/').unwrap().0;
+        shell(serial, &format!("mkdir -p {}", sh_quote(dir))).await?;
         let folder = Path::new(&t.local_path).is_dir();
         let mut remote = t.remote_path.clone();
         let mut n = 1;
         while remote_exists(serial, &remote).await? {
-            remote = format!("{PHONE_DIR}/{}", suffixed(&t.name, n, folder));
+            remote = format!("{dir}/{}", suffixed(&t.name, n, folder));
             n += 1;
         }
         let (size, files) = local_tree(Path::new(&t.local_path));
@@ -366,64 +447,79 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
     tr::start(store, &t.id)?;
     emit(store, &t.id);
 
-    let args: Vec<&str> = if t.direction == "up" {
-        vec!["-s", serial, "push", &local, &remote]
+    // Windows adb's recursive pull can split UTF-8 directory names. Build the tree using
+    // native paths and give adb one file at a time. Never join unvalidated remote components.
+    if cfg!(windows) && folder && t.direction == "down" {
+        let result = pull_tree(serial, &t.id, &remote, Path::new(&local), &cancel, store).await;
+        if !matches!(result, Ok(true)) {
+            remove_partial(serial, t, &local, &remote, true).await;
+        }
+        return result;
+    }
+    if !folder && size >= 32 * 1024 * 1024 {
+        if !stream::transfer(store, t, serial, &local, &remote, size, &cancel).await? {
+            return Ok(false);
+        }
     } else {
-        vec!["-s", serial, "pull", &remote, &local]
-    };
-    let mut child = loop_device::adb::adb_cmd()
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stderr = child.stderr.take();
-    let err_task = tokio::spawn(async move {
-        let mut s = String::new();
-        if let Some(e) = stderr.as_mut() {
-            let _ = e.read_to_string(&mut s).await;
-        }
-        s
-    });
+        let args: Vec<&str> = if t.direction == "up" {
+            vec!["-s", serial, "push", &local, &remote]
+        } else {
+            vec!["-s", serial, "pull", &remote, &local]
+        };
+        let mut child = loop_device::adb::adb_cmd()
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stderr = child.stderr.take();
+        let err_task = tokio::spawn(async move {
+            let mut s = String::new();
+            if let Some(e) = stderr.as_mut() {
+                let _ = e.read_to_string(&mut s).await;
+            }
+            s
+        });
 
-    let mut tick = tokio::time::interval(Duration::from_millis(600));
-    let status = loop {
-        tokio::select! {
-            r = child.wait() => break Some(r?),
-            _ = cancel.cancelled() => {
-                let _ = child.kill().await;
-                break None;
-            }
-            _ = tick.tick() => {
-                let done = match (t.direction == "up", folder) {
-                    (true, false) => remote_size(serial, &remote).await.unwrap_or(0),
-                    (true, true) => remote_tree(serial, &remote).await.map(|x| x.0).unwrap_or(0),
-                    (false, _) => local_tree(Path::new(&local)).0,
-                };
-                if let Some(l) = live().lock().unwrap().get_mut(&t.id) {
-                    l.done = done;
+        let mut tick = tokio::time::interval(Duration::from_millis(600));
+        let status = loop {
+            tokio::select! {
+                r = child.wait() => break Some(r?),
+                _ = cancel.cancelled() => {
+                    let _ = child.kill().await;
+                    break None;
                 }
-                emit(store, &t.id);
+                _ = tick.tick() => {
+                    let done = match (t.direction == "up", folder) {
+                        (true, false) => remote_size(serial, &remote).await.unwrap_or(0),
+                        (true, true) => remote_tree(serial, &remote).await.map(|x| x.0).unwrap_or(0),
+                        (false, _) => local_tree(Path::new(&local)).0,
+                    };
+                    if let Some(l) = live().lock().unwrap().get_mut(&t.id) {
+                        l.done = done;
+                    }
+                    emit(store, &t.id);
+                }
             }
-        }
-    };
-    let Some(status) = status else {
-        // Cancelled: no half files left behind.
-        remove_partial(serial, t, &local, &remote, folder).await;
-        return Ok(false);
-    };
-    let err = err_task.await.unwrap_or_default();
-    if !status.success() {
-        if t.direction == "down" {
+        };
+        let Some(status) = status else {
+            // Cancelled: no half files left behind.
             remove_partial(serial, t, &local, &remote, folder).await;
-        }
-        anyhow::bail!(
-            "{}",
-            if err.trim().is_empty() {
-                format!("adb 退出码 {status}")
-            } else {
-                err.trim().to_string()
+            return Ok(false);
+        };
+        let err = err_task.await.unwrap_or_default();
+        if !status.success() {
+            if t.direction == "down" {
+                remove_partial(serial, t, &local, &remote, folder).await;
             }
-        );
+            anyhow::bail!(
+                "{}",
+                if err.trim().is_empty() {
+                    format!("adb 退出码 {status}")
+                } else {
+                    err.trim().to_string()
+                }
+            );
+        }
     }
     if t.direction == "up" {
         // Index it so the gallery and file pickers see it right away (a folder: its pictures
@@ -460,6 +556,64 @@ async fn copy_one(store: &Store, serial: &str, t: &Transfer) -> anyhow::Result<b
     Ok(true)
 }
 
+async fn pull_tree(
+    serial: &str,
+    id: &str,
+    remote: &str,
+    dest: &Path,
+    cancel: &CancellationToken,
+    store: &Store,
+) -> anyhow::Result<bool> {
+    let prefix = format!("{remote}/");
+    let q = sh_quote(remote);
+    let cmd = format!(
+        "cd {q} && find . -mindepth 1 \\( -type d -o -type f \\) -exec stat -c '%F|%n' {{}} +"
+    );
+    let listing = shell(serial, &cmd).await?;
+    std::fs::create_dir(dest)?;
+    let mut done = 0;
+    for line in listing.lines() {
+        let (kind, rel) = line
+            .split_once("|./")
+            .ok_or_else(|| anyhow::anyhow!("无法读取手机路径"))?;
+        anyhow::ensure!(
+            !rel.contains([':', '\\'])
+                && rel
+                    .split('/')
+                    .all(|c| !c.is_empty() && !c.ends_with(['.', ' '])),
+            "无法保存此文件名"
+        );
+        let to = dest.join(rel);
+        if kind == "directory" {
+            std::fs::create_dir_all(&to)?;
+            continue;
+        }
+        anyhow::ensure!(
+            kind.starts_with("regular") && !to.exists(),
+            "无法保存同名文件"
+        );
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        let mut cmd = loop_device::adb::adb_cmd();
+        cmd.kill_on_drop(true)
+            .args(["-s", serial, "pull", &format!("{prefix}{rel}")])
+            .arg(&to);
+        let out = tokio::select! {
+            _=cancel.cancelled()=>return Ok(false),
+            r=cmd.output()=>r?,
+        };
+        anyhow::ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        done += std::fs::metadata(&to)?.len();
+        if let Some(l) = live().lock().unwrap().get_mut(id) {
+            l.done = done;
+        }
+        emit(store, id);
+    }
+    Ok(true)
+}
 async fn remove_partial(serial: &str, t: &Transfer, local: &str, remote: &str, folder: bool) {
     if t.direction == "up" {
         let _ = shell(serial, &format!("rm -rf {}", sh_quote(remote))).await;
@@ -527,13 +681,15 @@ mod tests {
         .unwrap();
         let b = wait(back[0].id.clone()).await;
         println!("down: {} → {}", b.status, b.local_path);
-        assert_eq!(std::fs::metadata(&b.local_path).unwrap().len(), 3_000_000);
+        assert_eq!(
+            std::fs::read(&b.local_path).unwrap(),
+            std::fs::read(&small).unwrap()
+        );
         // 2. a big one, cancelled half way: nothing left on the phone
-        let big = dir.join("big.bin");
+        let big = dir.join(format!("loop-test-{:032x}.bin", rand::random::<u128>()));
         // Random bytes: adb compresses, so anything regular would be copied before the first poll.
         let mut rnd = vec![0u8; 60_000_000];
-        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut rnd)
-            .unwrap();
+        rand::fill(&mut rnd[..]);
         std::fs::write(&big, rnd).unwrap();
         let up2 = send(
             store.clone(),
@@ -552,6 +708,13 @@ mod tests {
                 .get(&up2[0].id)
                 .map(|l| l.done)
                 .unwrap_or(0);
+            let row = tr::get(&store, &up2[0].id).unwrap();
+            assert!(
+                !row.finished(),
+                "Ended before cancel: {} {}",
+                row.status,
+                row.error
+            );
             if seen > 0 {
                 break;
             }
@@ -566,6 +729,34 @@ mod tests {
         println!("after cancel on phone: {left:?}");
         assert!(left.is_none(), "half file removed");
         let _ = shell(&serial, &format!("rm -f '{}'", t.remote_path)).await;
+        // Verify streaming rather than the small-file adb sync path.
+        let streamed = send(
+            store.clone(),
+            "P",
+            "测试机",
+            &serial,
+            &[big.to_string_lossy().into_owned()],
+        )
+        .unwrap();
+        let uploaded = wait(streamed[0].id.clone()).await;
+        assert_eq!(uploaded.status, "done", "{}", uploaded.error);
+        let pulled = pull(
+            store.clone(),
+            "P",
+            "测试机",
+            &serial,
+            &[(uploaded.remote_path.clone(), 0, false)],
+            &dir.join("back"),
+        )
+        .unwrap();
+        let downloaded = wait(pulled[0].id.clone()).await;
+        let _ = shell(
+            &serial,
+            &format!("rm -f {}", sh_quote(&uploaded.remote_path)),
+        )
+        .await;
+        assert_eq!(downloaded.status, "done", "{}", downloaded.error);
+        assert!(std::fs::read(&downloaded.local_path).unwrap() == std::fs::read(&big).unwrap());
         // 3. a folder (with a sub-folder and an awkward name) there and back
         let fold = dir.join("相册 o'k");
         std::fs::create_dir_all(fold.join("子目录")).unwrap();

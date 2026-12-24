@@ -949,8 +949,8 @@ pub fn kind_of(name: &str) -> &'static str {
 fn file_kind(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "bmp" => "image",
-        "mp4" | "mov" | "3gp" | "mkv" | "webm" => "video",
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "heif" | "avif" | "bmp" => "image",
+        "mp4" | "mov" | "3gp" | "mkv" | "m4v" | "webm" => "video",
         _ => "doc",
     }
 }
@@ -994,10 +994,23 @@ impl Device {
 
     /// Phone → computer candidates: recent files in the usual folders, newest first.
     pub async fn recent_files(&self, limit: usize) -> Result<Vec<PhoneFile>> {
+        self.list_media(Some(limit)).await
+    }
+
+    pub async fn album_files(&self) -> Result<Vec<PhoneFile>> {
+        self.list_media(None).await
+    }
+
+    async fn list_media(&self, limit: Option<usize>) -> Result<Vec<PhoneFile>> {
         // toybox stat: size, mtime, name — one per line; folders that don't exist are skipped.
-        let dirs: Vec<String> = RECENT_DIRS.iter().map(|d| format!("/sdcard/{d}")).collect();
+        let (roots, filter) = if limit.is_some() {
+            (RECENT_DIRS, "-maxdepth 2 -type f -mtime -30")
+        } else {
+            (&["DCIM", "Pictures", "Movies", "Download"][..], "-type f ! -path '*/.*'")
+        };
+        let dirs: Vec<String> = roots.iter().map(|d| format!("/sdcard/{d}")).collect();
         let cmd = format!(
-            "for d in {}; do [ -d \"$d\" ] && find \"$d\" -maxdepth 2 -type f -mtime -30 -exec stat -c '%s|%Y|%n' {{}} + 2>/dev/null; done",
+            "for d in {}; do [ -d \"$d\" ] && find \"$d\" {filter} -exec stat -c '%s|%Y|%n' {{}} + 2>/dev/null; done",
             dirs.join(" ")
         );
         let out = self.shell(&cmd).await?;
@@ -1021,9 +1034,9 @@ impl Device {
                 })
             })
             .collect();
-        files.sort_by_key(|a| std::cmp::Reverse(a.modified));
+        files.sort_by(|a,b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
         files.dedup_by(|a, b| a.path == b.path);
-        files.truncate(limit);
+        if let Some(max) = limit { files.truncate(max); } else { files.retain(|f| f.kind != "doc"); }
         Ok(files)
     }
 
@@ -1267,7 +1280,7 @@ pub fn sh_quote(s: &str) -> String {
 pub fn check_phone_path(p: &str) -> Result<()> {
     if !(p == "/sdcard" || p.starts_with("/sdcard/"))
         || p.split('/').any(|x| x == "..")
-        || p.contains('\n')
+        || p.contains(['\n', '\r', '\0', '\\'])
     {
         bail!("只能浏览 /sdcard 下的文件");
     }

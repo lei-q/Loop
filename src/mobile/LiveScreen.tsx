@@ -82,7 +82,7 @@ async function selectedRoute(pc: RTCPeerConnection): Promise<Route | null> {
  * A phone's screen, full screen, with the same touch the computer's window has once you hold the phone.
  * `control`: you have taken it over, so touches are sent; otherwise it is only a picture.
  */
-export function Live({ phoneId, name, control, onClose }: { phoneId: string; name: string; control: boolean; onClose: () => void }) {
+export function Live({ phoneId, name, control, release, onClose }: { release?: React.ReactNode; phoneId: string; name: string; control: boolean; onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const channel = useRef<RTCDataChannel | null>(null);
   const controlRef = useRef(control);
@@ -145,6 +145,7 @@ export function Live({ phoneId, name, control, onClose }: { phoneId: string; nam
         <span className="m-live-name">{name}{control ? " · 你在操作" : " · 只看"}{route ? ` · ${ROUTE_TEXT[route]}` : ""}</span>
         <button className="m-btn" onClick={repaint} disabled={state !== "live"}>刷新画面</button>
         {control && <button className="m-btn" onClick={() => send({ t: "back" })} disabled={state !== "live"}>返回</button>}
+        {release}
         <button className="m-btn" onClick={onClose}>关闭</button>
       </div>
       {state === "connecting" && <div className="m-live-note">连接画面中…</div>}

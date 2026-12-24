@@ -1,13 +1,14 @@
 import React from "react";
 
 export type IconName =
-  | "home" | "today" | "account" | "chat" | "apps" | "phone" | "settings" | "billing"
+  | "browser" | "home" | "today" | "account" | "chat" | "apps" | "phone" | "settings" | "billing"
   | "model" | "skills" | "mcp" | "plugin" | "hook" | "mobile" | "devices" | "shield" | "update"
   | "plus" | "close" | "chevronDown" | "chevronUp" | "arrowRight" | "arrowLeft" | "refresh"
-  | "trash" | "folder" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
+  | "trash" | "folder" | "panelRight" | "file" | "image" | "upload" | "download" | "edit" | "play" | "clock"
   | "database" | "spark" | "link" | "check" | "warning" | "search" | "info";
 
 const paths: Record<IconName, React.ReactNode> = {
+  browser: <><rect x="2" y="3" width="16" height="14" rx="2" /><path d="M2 7h16M5 5h.2M8 5h.2" /></>,
   home: <><path d="M3 9.5 10 3l7 6.5V17a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1z" /></>,
   today: <><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.8 1.8" /></>,
   account: <><circle cx="10" cy="6.5" r="3" /><path d="M3.5 17c.7-3 3-4.8 6.5-4.8s5.8 1.8 6.5 4.8" /></>,
@@ -34,6 +35,7 @@ const paths: Record<IconName, React.ReactNode> = {
   refresh: <><path d="M16 7a6.5 6.5 0 0 0-11.3-.8" /><path d="M4.7 3.5v3.7h3.7M4 13a6.5 6.5 0 0 0 11.3.8" /><path d="M15.3 16.5v-3.7h-3.7" /></>,
   trash: <><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4" /></>,
   folder: <path d="M2.8 6.5A1.5 1.5 0 0 1 4.3 5h4l1.5 1.7h6.2a1.2 1.2 0 0 1 1.2 1.2v6.6a1.5 1.5 0 0 1-1.5 1.5H4.3a1.5 1.5 0 0 1-1.5-1.5z" />,
+  panelRight: <><rect x="2.5" y="3.5" width="15" height="13" rx="2" /><path d="M12 3.5v13" /></>,
   file: <><path d="M5 2.8h6l4 4V17H5z" /><path d="M11 2.8v4h4M7.5 10h5M7.5 13h5" /></>,
   image: <><rect x="3" y="3.5" width="14" height="13" rx="1.5" /><circle cx="7" cy="7.5" r="1" /><path d="m4.5 14 3.5-3.5 2.5 2 2-2 3 3" /></>,
   upload: <><path d="M10 13V3.5M6.5 7l3.5-3.5L13.5 7M4 12.5v3h12v-3" /></>,

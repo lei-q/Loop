@@ -1,3 +1,15 @@
+import { createContext, useContext, useLayoutEffect, useState } from "react";
+
+// Transient UI preferences belong to one visit. Never store approvals or submissions here.
+export const ViewState = createContext<Map<string, unknown> | null>(null);
+export function useViewState<T>(key: string, initial: T) {
+  const memory = useContext(ViewState);
+  const pair = useState<T>(() => memory?.has(key) ? memory.get(key) as T : initial);
+  const [value] = pair;
+  useLayoutEffect(() => { memory?.set(key, value); }, [memory, key, value]);
+  return pair;
+}
+
 // 空间协议 v1。只包含类型，外部团队可在独立工程提供模拟宿主。
 export interface SpaceManifest {
   protocol: 1;
@@ -97,7 +109,7 @@ export interface SkillCard { id: string; title: string; app: string; version: nu
 export interface LiveComment { draftId: string; user: string; text: string; reply: string; status: string; at: number }
 export interface LiveView { accountId: string; handle: string; phoneId: string; note: string; title: string | null; publishedAt: number | null; series: [number, number][]; median: number | null; comments: LiveComment[] }
 export interface PostRow { accountId: string; handle: string; title: string; likes: number | null; comments: number | null; saves: number | null; saveRatio: number | null; vsUsual: number | null; delta: number | null; readAt: number; brief: string | null; publishedAt: number | null }
-export interface CalItem { accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
+export interface CalItem { targetKind?:"job"|"run"|"content";targetId?:string; accountId: string; at: number; kind: string; title: string; status: string; phoneId: string }
 
 export interface SpaceDevice {
   id: string;
@@ -140,6 +152,9 @@ export interface MonitorSettings {
   target?: number | null;
 }
 
+export interface ReplyDirection {sessionId?: string; stage: string; goal: string; personal: boolean}
+export interface ModelDraft {text:string; model:string; cacheHit:boolean; cachedTokens:number; style?:string|null}
+
 export interface ConversationScreen {
   phoneId: string;
   package: string;
@@ -163,6 +178,7 @@ export interface Idea {
 
 export interface SpaceProps {
   creative?: {
+    platformIcon?(id: string): string | undefined;
     items(action: "list" | "add" | "remove" | "note" | "favorite" | "cover" | "retry", id?: number, value?: string): Promise<Idea[]>;
     settings(): void;
     open(url: string): void;
@@ -184,7 +200,7 @@ export interface SpaceProps {
   };
   /** Drafts are scoped to this chat. Auto-send requires an explicitly started session. */
   assistant?: {
-    draftReply(screen: ConversationScreen, previous?: string, managed?:boolean): Promise<string>;
+    draftReply(screen: ConversationScreen, previous: string|undefined, managed:boolean, direction:ReplyDirection): Promise<ModelDraft>;
   };
   manifest: Readonly<SpaceManifest>;
   tab?: string;
@@ -199,15 +215,17 @@ export interface SpaceProps {
     list(): Promise<SkillCard[]>;
     run(skillId: string, phoneId: string, accountId: string, params: Record<string, string>): Promise<string>;
   };
-  tasks?: { create(skill?: string, kind?: "rep" | "pub"): void };
-  navigation?: { account(id: string, tab?: string, title?:string): void; previewPhone(id: string): void };
+  tasks?: { routines?: import("react").ReactNode; create(skill?: string, kind?: "rep" | "pub"): void };
+  navigation?: { calendarItem(item:CalItem):void; account(id: string, tab?: string, title?:string): void; previewPhone(id: string): void };
   accounts?: readonly SpaceAccount[];
   browserAccounts?: readonly SpaceAccount[];
   addAccount?: () => void;
   insights?: {
     submit(accountId:string,key:string,kind:"idea"|"alert"|"strategy",title:string,evidence:string):Promise<void>;
     today():void;
-    discuss(accountId:string,title:string,evidence:string):void;
+    verification?:{taskId?:string|null;card:import("react").ReactNode}[];
+    scheduleId?:string;
+    discuss(accountId:string | string[],title:string,evidence:string):void;
   };
   monitor?: {
     trace?(runId:string):void;
@@ -216,7 +234,10 @@ export interface SpaceProps {
     configure(settings: MonitorSettings): Promise<MonitorPlan>;
   };
   adapt?: {
-    chatDraft?: {origin?:string;tags?:string;id:string;accountId:string;title:string;body:string;files:string[]};
+    sourceAccountId?:string;
+    sourceRevision?:number;
+    workId?:string;
+    chatDraft?: {threadId?:string;contentId?:string;origin?:string;tags?:string;id:string;accountId:string;title:string;body:string;files:string[]};
     approved: readonly {id:string;accountId:string;title:string;revision:number}[];
     load(id:string):Promise<{title:string;body:string;tags:string;files:string[];revision:number}>;
   };

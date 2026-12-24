@@ -137,7 +137,10 @@ impl HostDriver {
     pub fn events(&mut self, name: &str, payload: &Value) -> Vec<Frame> {
         let live = self.host.live();
         let mut out = vec![];
-        for (conn, _) in live {
+        for (conn, device) in live {
+            if device.files_only {
+                continue;
+            }
             let inner = Inner::Evt {
                 name: name.into(),
                 payload: payload.clone(),
@@ -151,7 +154,16 @@ impl HostDriver {
 
     /// The user approved the pairing on `conn`. The caller saves `self.host.registry()`.
     pub fn approve(&mut self, conn: &str, now: i64) -> Result<(PairedDevice, Frame), E2eError> {
-        let (dev, ct, req_id) = self.host.approve(conn, now)?;
+        self.approve_scoped(conn, now, false)
+    }
+
+    pub fn approve_scoped(
+        &mut self,
+        conn: &str,
+        now: i64,
+        files_only: bool,
+    ) -> Result<(PairedDevice, Frame), E2eError> {
+        let (dev, ct, req_id) = self.host.approve_scoped(conn, now, files_only)?;
         let f = self.sealed(Kind::Res, &req_id, conn, &ct);
         Ok((dev, f))
     }

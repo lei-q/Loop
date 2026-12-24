@@ -5,7 +5,7 @@ import { Screen } from "./Screen";
 import { TakeoverControls } from "./NavBar";
 import { QualityPill } from "./Quality";
 import { SoundButton } from "./Sound";
-import { PhoneTools, TAKEOVER_HINT, useClipKeys, useDropToPhone, useIdleRelease } from "./Clip";
+import { PhoneTools, TAKEOVER_HINT, useClipKeys, useIdleRelease } from "./Clip";
 import { I, Ico } from "./icons";
 import { startTeach, useTeach } from "./Teach";
 import { WaitBack } from "./WaitBack";
@@ -13,7 +13,8 @@ import { WaitBack } from "./WaitBack";
 /** 画中画 (UI_SPEC §5.12): look, take over (Loop pauses), hand back (Loop resumes). */
 export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; phoneId: string; onClose: () => void; embedded?: boolean }) {
   const p = ctx.phones.find((x) => x.id === phoneId);
-  const taken = ctx.taken.includes(phoneId);
+  const owner=ctx.remoteControl[phoneId];
+  const taken = ctx.taken.includes(phoneId)&&!owner;
   const [busy, setBusy] = useState(false);
   // 放大 (the picture is small at 312 px) and 拖动: the header moves the window, and it stays where it was put.
   const [big, setBig] = useState(() => localStorage.getItem("loop.pip.big") === "1");
@@ -23,7 +24,6 @@ export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; pho
   const teach = useTeach();
   const teaching = teach.phoneId === phoneId;
   useClipKeys(ctx, p?.serial, taken);
-  useDropToPhone(ctx, p?.id, taken);
   useIdleRelease(ctx, p?.id, taken);
   if (!p) return null;
   const toggle = async () => {
@@ -40,7 +40,7 @@ export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; pho
   };
   const i = ctx.phones.indexOf(p);
   return (
-    <div className={`pip${big ? " big" : ""}${embedded ? " embedded" : ""}`} style={embedded ? undefined : { transform: `translate(${pos.x}px, ${pos.y}px)` }}>
+    <div data-file-target={p?.id} className={`pip${big ? " big" : ""}${embedded ? " embedded" : ""}`} style={embedded ? undefined : { transform: `translate(${pos.x}px, ${pos.y}px)` }}>
       <div className="hd" title="按住拖动"
         onPointerDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; drag.current = { x: e.clientX, y: e.clientY, px: pos.x, py: pos.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
         onPointerMove={(e) => { const d = drag.current; if (d) setPos({ x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y }); }}
@@ -61,12 +61,12 @@ export function Pip({ ctx, phoneId, onClose, embedded = false }: { ctx: Ctx; pho
       <div className="ft">
         <WaitBack phone={p} />
         <div className="say">
-          {teaching ? "示范中：像平时一样在画面上做一遍，Loop 在旁边记下每一步。" : taken ? `${TAKEOVER_HINT}完成后交还。` : p.running ? `正在${p.running}` : p.next ? `接下来：${p.next}` : "空闲"}
+          {owner ? "接管端 · "+owner+"，当前仅查看" : teaching ? "示范中：像平时一样在画面上做一遍，Loop 在旁边记下每一步。" : taken ? `${TAKEOVER_HINT}完成后交还。` : p.running ? `正在${p.running}` : p.next ? `接下来：${p.next}` : "空闲"}
         </div>
         {!teaching && (
           <div className="row2" style={{ gap: 8 }}>
-            <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} disabled={busy} onClick={toggle}>{taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}</button>
-            {!p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
+            <button className={`btn wide ${taken ? "pri" : "or"}`} style={{ flex: 1 }} disabled={busy||!!owner} onClick={toggle}>{taken ? "交还给 Loop" : <><Ico d={I.hand} size={16} />接管</>}</button>
+            {!owner && !p.cloud && !teach.phoneId && <button className="btn wide teach-b" style={{ width: "auto" }} title="它不会的，你做一遍教它：每一步记成流程" onClick={() => startTeach(ctx, p.id)}><Ico d={I.record} size={15} />示范</button>}
             <button className="btn gh" onClick={() => { ctx.go({ page: "phones", id: p.id }); onClose(); }}>设备</button>
             <button className="btn gh" onClick={() => { ctx.go({ page: "phones", id: p.id, tab: "sched" }); onClose(); }}>日程</button>
           </div>

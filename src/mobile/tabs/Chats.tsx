@@ -1,5 +1,6 @@
+import { enqueue, useQueue, removeUpload, restoreUploads } from "../files";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ago, type ChatUpload, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
+import { ago, type PhoneTask, loop, onErrand, type MessageView, type ThreadView } from "../../loop/api";
 import { ask, clearError, pendingIn, reload, select, setDraft, TODAY, useChat } from "../../loop/pages/chatStore";
 import { ChatWork } from "../../loop/ui/ChatWork";
 import { Markdown } from "../../loop/ui/Markdown";
@@ -34,10 +35,12 @@ export function Chats({ ctx }: { ctx: MCtx }) {
   const [threads, setThreads] = useState<ThreadView[] | null>(null);
   const [errands, setErrands] = useState<PhoneTask[]>([]);
   const [composing, setComposing] = useState(false);
-  const [uploads, setUploads] = useState<ChatUpload[]>([]);
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const sel = chat.sel;
+  const draft=ctx.selfId+"|"+(chat.context?.key||sel);
+  const uploads=useQueue().filter(x=>x.draft===draft);
+  const waiting=uploads.some(x=>!x.assetId);
   const inThread = sel !== TODAY;
   const showing = inThread || composing;
 
@@ -61,15 +64,15 @@ export function Chats({ ctx }: { ctx: MCtx }) {
     // What is in the box right now, not the last value React heard about: a keyboard that is still composing a word
     // (or cancels the composition when focus moves) may not have reported it yet.
     const t = (box.current?.value ?? chat.draft).trim();
-    if ((!t && !uploads.length) || ctx.offline) return;
+    if ((!t && !uploads.length) || ctx.offline || waiting) return;
     if (box.current) box.current.style.height = "auto";
     const sent = uploads;
-    setUploads([]);
-    const result = await ask(t, () => { loadThreads(); ctx.bump(); }, { uploads: sent });
-    if (result === null) setUploads(sent);
+    sent.forEach(x=>removeUpload(x,false));
+    const result = await ask(t, () => { loadThreads(); ctx.bump(); }, { uploads: sent.map(({assetId,name})=>({assetId,name})) });
+    if (result === null) restoreUploads(sent);
     if (inThread) { loadErrands(sel); }
   };
-  const back = () => { setUploads([]); setComposing(false); select(TODAY); loadThreads(); };
+  const back = () => { setComposing(false); select(TODAY); loadThreads(); };
 
   if (!showing) {
     return (
@@ -119,29 +122,18 @@ export function Chats({ ctx }: { ctx: MCtx }) {
         <div ref={end} />
       </div>
       <div className="m-composer">
-        {uploads.length > 0 && <div className="m-uploads">{uploads.map((f) => <span key={f.name}>{f.name}<button onClick={() => setUploads((xs) => xs.filter((x) => x !== f))}>×</button></span>)}</div>}
+        {uploads.length > 0 && <div className="m-uploads">{uploads.map((f) => <span key={f.token}>{f.name} {f.assetId?"":f.error||Math.floor(100*f.done/(f.size||1))+"%"}<button onClick={()=>removeUpload(f,true)}>×</button></span>)}</div>}
         <textarea ref={box} rows={1} value={chat.draft} placeholder={ctx.offline ? "电脑不在线" : asking ? "回答 Loop 的问题" : "说点什么"} disabled={ctx.offline}
           onChange={(e) => { setDraft(e.target.value); e.currentTarget.style.height = "auto"; e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 120)}px`; }} />
-        <input id="mobile-chat-files" type="file" multiple accept="image/*,video/*,.pdf,.txt,.md,.csv,.json" hidden disabled={ctx.offline} onChange={async (e) => {
+        <input id="mobile-chat-files" type="file" multiple accept="image/*,video/*,.pdf,.txt,.md,.csv,.json" hidden onChange={async (e) => {
           const picked = Array.from(e.target.files ?? []);
-          const total = uploads.reduce((n, f) => n + f.data.length, 0);
-          const next: ChatUpload[] = [];
-          let bytes = total;
-          for (const file of picked) {
-            if (bytes + file.size > 30 * 1024 * 1024) { ctx.toast("附件总大小不能超过 30 MB", true); break; }
-            const raw = new Uint8Array(await file.arrayBuffer());
-            let binary = "";
-            for (let i = 0; i < raw.length; i += 0x8000) binary += String.fromCharCode(...raw.subarray(i, i + 0x8000));
-            next.push({ name: file.name, mediaType: file.type || undefined, data: btoa(binary) });
-            bytes += file.size;
-            if (next.length + uploads.length >= 10) break;
-          }
-          setUploads((xs) => [...xs, ...next]);
-          e.currentTarget.value = "";
+          e.currentTarget.value="";
+          if(uploads.length+picked.length>10)return ctx.toast("每条消息最多 10 个附件",true);
+          await enqueue(ctx,picked,draft);
         }} />
         <label className="m-btn" htmlFor="mobile-chat-files" aria-label="添加附件">📎</label>
         {/* Pressing it must not take focus from the box: the keyboard stays up, and a word being composed is committed, not dropped. */}
-        <button className="m-btn pri" disabled={ctx.offline || (!chat.draft.trim() && !uploads.length)} onMouseDown={(e) => e.preventDefault()} onClick={send}>发送</button>
+        <button className="m-btn pri" disabled={ctx.offline || waiting || (!chat.draft.trim() && !uploads.length)} onMouseDown={(e) => e.preventDefault()} onClick={send}>发送</button>
       </div>
     </div>
   );

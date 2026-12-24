@@ -27,18 +27,19 @@ def run(page, base):
           if(a.op==='list'){
             const data=await old(cmd,args);
             return {...data,installed:true,jobs:job?[job]:[],results:result?[result]:[],
-              bindings:[...(window.linked?data.bindings.map(b=>({...b,intervalMin:minutes,alert,detail:alert||b.detail})):[]),...(window.weibo?[window.weibo]:[])]};
+              bindings:[...(window.linked?data.bindings.map(b=>({...b,...window.separated,intervalMin:minutes,alert,detail:alert||b.detail})):[]),...(window.weibo?[window.weibo]:[])]};
           }
           if(a.op==='watch'){
-            if(a.platform==="weibo")return {status:"online",identity:"1234567890"};
+            if(a.platform==="weibo")return {status:"online",identity:"1234567890",displayName:"微博演示作者"};
             if(!window.actions.includes("open"))return {status:"closed"};
-            return window.reads++?{status:"online",identity:"演示账号"}:{status:"expired"};
+            return window.reads++?{status:"online",identity:"演示账号",displayName:"测试小鹿"}:{status:"expired"};
           }
           if(a.op==="add")window.weibo={...a,id:"new-web",accountId:"new-web",standalone:true,
             valid:true,health:"online",intervalMin:0,samples:[]};
           window.actions.push(a.op);
           if(a.op==='probe')return {identity:"演示账号"};
           if(a.op==='bind'){window.binding=a;window.linked=true;}
+          if(a.op==='separate')window.separated={accountId:a.id,handle:a.handle,standalone:true};
           if(a.op==='schedule')minutes=a.minutes;
           if(a.op==='check')alert=msg;
           if(a.op==='acknowledge')alert="";
@@ -55,7 +56,8 @@ def run(page, base):
       };
       window.enqueue=()=>{ job={task:'fixture',handle:'@小鹿的厨房',platform:'xhs',attempted:false,post:window.checked.find(x=>x.browserBinding==="demo-web")} };
     }""")
-    page.locator('.rail [title="账号"]').click()
+    page.evaluate("window.__mockEmit('loop://changed', null)")
+    page.locator('.rail [data-management]').click()
     def switch(tab):
         page.locator(".manager-head").get_by_role("button", name=tab, exact=True).click()
     page.locator(".acctlist").get_by_text("@树语",exact=True).click()
@@ -66,6 +68,8 @@ def run(page, base):
     row.get_by_text("打开小红书登录",exact=True).click()
     expect(row.get_by_text("身份一致，关联",exact=True)).to_be_disabled()
     expect(row.locator(".web-readout")).to_contain_text("演示账号")
+    expect(row.locator(".web-readout")).to_contain_text("测试小鹿")
+    expect(row.get_by_text("切回小红书官网")).to_have_count(0)
     row.get_by_text("身份一致，关联",exact=True).click()
     expect(row.get_by_text("打开后台",exact=True)).to_be_visible()
     assert page.evaluate("window.binding")==dict(op="bind",platform="xhs",identity="演示账号",account="a2")
@@ -79,10 +83,15 @@ def run(page, base):
     page.locator('.binding-filters button[title="小红书"]').click()
     expect(page.locator(".browser-account")).to_contain_text("@小鹿的厨房 · 演示账号")
     expect(page.locator(".binding-accounts")).to_contain_text("浏览器")
+    expect(page.locator('.binding-accounts [data-source="browser"]')).to_contain_text("演示账号")
+    expect(page.locator('.binding-accounts [data-source="phone"]')).to_have_count(3)
+    expect(page.locator(".binding-apps")).to_contain_text("3 个账号 · 4 条绑定")
     page.locator(".browser-account").get_by_text("管理浏览器",exact=True).click()
     env=page.locator(".web-env")
     expect(row).to_contain_text("演示账号")
     page.keyboard.press("Escape")
+    expect(page.locator(".binding-accounts")).to_be_visible()
+    switch("浏览器")
     expect(env.locator(".web-card")).to_have_count(14)
     env.get_by_text("网络设置 · 海外待配置").click()
     expect(env.get_by_text("国内环境",exact=True)).to_be_visible()
@@ -107,7 +116,8 @@ def run(page, base):
     page.locator(".web-method").get_by_text("浏览器").click()
     page.locator(".web-picker").get_by_text("微博",exact=True).click()
     expect(row.locator(".web-readout")).to_contain_text("1234567890")
-    row.get_by_placeholder("1234567890").fill("独立微博")
+    expect(row.locator(".web-readout")).to_contain_text("微博演示作者")
+    row.get_by_placeholder("微博演示作者").fill("独立微博")
     row.get_by_text("确认添加浏览器账号").click()
     expect(row.get_by_text("独立微博",exact=True)).to_be_visible()
     page.keyboard.press("Escape")
@@ -115,7 +125,9 @@ def run(page, base):
     page.locator(".acctlist").get_by_text("独立微博").click()
     expect(page.locator(".browser-account")).to_contain_text("1234567890")
     switch("App")
-    expect(page.locator(".web-apps")).to_contain_text("独立微博")
+    expect(page.locator('.binding-accounts [data-source="browser"]').get_by_text("独立微博")).to_be_visible()
+    xs=page.locator(".binding-apps .app-mark").evaluate_all("els=>els.map(el=>el.getBoundingClientRect().left)")
+    assert len(xs)>1 and max(xs)-min(xs)<1,xs
     page.locator('.rail [title="全平台分发"]').click()
     ui=page.locator(".bc-space")
     def click(name):
@@ -134,7 +146,7 @@ def run(page, base):
     assert {(p["accountIds"][0],p.get("browserBinding")) for p in posts if p.get("browserBinding")}=={("a2","demo-web"),("new-web","new-web")},posts
     click("返回修改")
     page.evaluate("enqueue()")
-    page.locator('.rail [title="账号"]').click()
+    page.locator('.rail [data-management]').click()
     page.locator('.rail [title="全平台分发"]').click()
     click("发布记录")
     click("打开发布页")
@@ -150,6 +162,19 @@ def run(page, base):
     click("确认链接")
     expect(ui.get_by_text("已记录作品链接",exact=False)).to_be_visible()
     assert page.evaluate("actions")==["open","bind","schedule","collect","check","acknowledge","open","add","prepare","fill","resolve","recover","confirmLink"]
+    page.locator('.rail [data-management]').click()
+    switch("App")
+    page.locator('.binding-accounts [data-source="browser"]').filter(has_text="演示账号").click()
+    row.get_by_text("分为两个账号",exact=True).click()
+    row.get_by_placeholder("演示账号").fill("另一位作者")
+    row.get_by_text("确认分开",exact=True).click()
+    expect(row.get_by_text("另一位作者",exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    switch("App")
+    page.locator('.binding-filters button[title="小红书"]').click()
+    expect(page.locator(".binding-apps")).to_contain_text("4 个账号 · 4 条绑定")
+    expect(page.locator('.binding-accounts [data-source="browser"]')).to_contain_text("另一位作者")
+    expect(page.locator('.binding-accounts [data-source="phone"]')).to_have_count(3)
     # An installation without any phone can start in the browser and publish there.
     page.evaluate("""() => {
       const host=window.__TAURI_INTERNALS__,old=host.invoke;
@@ -167,9 +192,11 @@ def run(page, base):
     page.get_by_role("button",name="微博浏览器",exact=True).click()
     row.get_by_text("确认添加浏览器账号").click()
     expect(row.get_by_text("独立浏览器账号",exact=False)).to_be_visible()
+    assert page.evaluate("window.weibo.handle")=="微博演示作者"
     page.keyboard.press("Escape")
     switch("账号")
-    expect(page.locator(".acctlist")).to_contain_text("1234567890")
+    page.locator(".acctlist").get_by_text("微博演示作者",exact=True).click()
+    expect(page.locator(".browser-account")).to_contain_text("1234567890")
     page.locator('.rail [title="今天"]').click()
     expect(page.locator('.rail [title="账号"]')).to_be_visible()
     assert not errors, errors

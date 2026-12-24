@@ -1,0 +1,9 @@
+.codex-runtime { display:flex; align-items:center; gap:12px; }
+.codex-runtime > svg { color:var(--orange); }
+.codex-copy { flex:1; min-width:0; overflow-wrap:anywhere; }
+.codex-copy small { display:block; font-size:12px; color:var(--fg2); margin-top:2px; }
+.codex-copy [role=status] { margin-left:8px; font-size:12px; }
+.codex-copy [role=alert] { user-select:text; max-height:5em; overflow:auto; }
+.codex-hint { padding:9px var(--page-inline); background:var(--panel); border-bottom:1px solid var(--line); }
+.loop:has(> .codex-hint) { grid-template-rows:var(--titlebar-height) auto minmax(0,1fr); }
+.loop:has(> .codex-hint) .frame.chat-mode .main > .cv { height:100%; }
