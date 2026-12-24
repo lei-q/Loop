@@ -136,3 +136,16 @@ describe("技能规划器：声明式步骤接入执行路径", () => {
     assert.match(calls[0]!, /不是技能适用的 app/);
   });
 });
+
+test("复用输入绑定本次任务，缺少参数时交回模型", async () => {
+  const make = () => new SkillPlanner({
+    skill: skill({ steps: [{ primitive: "act.input", args: { text: "{{参数2}}" } }] }),
+    inner: inner([]),
+  });
+  const v = view(obs());
+  v.task.taskText = "在“北京”搜索“早餐”";
+  const s = await make().next(v);
+  assert.equal(s.kind === "act" && s.action.args["text"], "早餐");
+  v.task.taskText = "搜索“北京”";
+  assert.equal((await make().next(v)).kind, "claim_done");
+});

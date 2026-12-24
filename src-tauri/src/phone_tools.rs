@@ -186,7 +186,6 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         .get("research")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let research = asked_research && loop_core::settings::web_research_on();
     let mut pending = h.pending.lock().unwrap();
     let mine = pending.entry(thread.to_string()).or_default();
     if mine
@@ -239,11 +238,6 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
             "这是摸索，不是办事：只读，目的是摸清「这类事在这个 App 里怎么走」。能搜索、浏览、进详情、选规格、加入购物车；不付款、不提交订单、不发送、不关注点赞。走到收不回的那一步（提交订单、支付、发送、发布）之前停下，把沿途页面的特点和那一步的位置读出来，然后 done。步数有限，别被推荐流带走。\n{brief}"
         );
     }
-    if research {
-        brief = format!(
-            "【先查教程】这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}"
-        );
-    }
     let id = phone_task::create_from_chat(
         &h.store,
         thread,
@@ -263,10 +257,10 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         "errandId": id,
         "phone": p.name,
         "explore": explore,
-        "research": research,
-        "researchNote": (asked_research && !research).then_some("自学（上网查教程）在设置里关了：这次没有先查教程，按平常的做法办。要用的话，让用户在设置里打开。"),
+        "research": false,
+        "researchNote": asked_research.then_some("操作教程由对话查阅，手机执行者只核对现场。"),
         "note": if explore {
-            "已经登记，你的回复发出后 Loop 就在手机上开始摸索（只读，不会点付款、发送这类按钮），摸完会把走通的路存成做法，结果里带着做法的 id。回复里说「我先去摸一遍，摸完告诉你」，不要编结果，也不用等。"
+            "已经登记，你的回复发出后 Loop 就在手机上开始摸索（只读，不会点付款、发送这类按钮），完成后会返回现场观察。回复里说「我先去摸一遍，摸完告诉你」，不要编结果，也不用等。"
         } else {
             "已经登记，你的回复发出后 Loop 就在手机上开始做，跑完会回到这个话题。回复里说「我去做了，做完告诉你」，不要编结果，也不用等。"
         },
@@ -408,7 +402,7 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
     let web = loop_core::settings::web_research_on();
     next.push("做法只提供操作经验。结合已有决定和现场补全信息，直接执行。仅在用户要求摸索时使用 explore=true。");
     if web && playbooks.iter().any(|p| p["failing"] == true) {
-        next.push("有做法已经失败好几次、一次也没办成过（failing）：别照着它办，phone_task 加 research=true，先查教程再做。");
+        next.push("有做法已经失败好几次、一次也没办成过（failing）：用对话的网页搜索技能查证操作线索，结合现场重新判断。");
     }
     Ok(json!({
         "phone": phone.as_ref().map(|p| p.name.as_str()),
@@ -549,11 +543,11 @@ async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
         body,
     )?;
     loop_core::cycle::sync_drafts(&h.store)?;
-    if let Some(thread) = arg(args, "_thread") {
-        loop_core::cycle::link_caption(&h.store, &post.content_id, thread)?;
-    }
+    let linked = if let Some(thread) = arg(args, "_thread") {
+        loop_core::cycle::link_research_caption(&h.store, &post.content_id, thread, arg(args,"researchId"))?
+    } else {false};
     Ok(json!({
-        "ok": true, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
+        "ok": true, "researchLinked": linked, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
         "note": "草稿已存入本话题。用户已交办发布时继续通过手机完成。",
     }))
 }

@@ -44,7 +44,7 @@ fn view(s: &Settings, path: &std::path::Path) -> Value {
         "vmaos": { "configured": !s.vmaos.access_key.is_empty() && !s.vmaos.secret_key.is_empty(), "accessKey": settings::mask(&s.vmaos.access_key) },
         // Which loop runs the 对话 (the model process reads it on its next call): pi unless ai-sdk.
         "harness": if s.extra.get("harness").and_then(Value::as_str) == Some("ai-sdk") { "ai-sdk" } else { "pi" },
-        // 自学: a task may look up how something is done on the web (on unless switched off; the next task picks it up).
+        // Applies to the next scheduled review with public research enabled.
         "webResearch": s.web_research(),
     })
 }
@@ -68,7 +68,7 @@ pub fn set_harness_impl(state: &AppState, harness: String) -> R<Value> {
     Ok(view(&s, &path))
 }
 
-/// 自学: whether a task on the phone may look up how something is done on the web and write down what it learned that way.
+/// Global web gate for scheduled account research.
 /// On unless switched off here; the next task picks it up.
 #[tauri::command]
 pub fn loop_set_web_research(state: State<'_, AppState>, enabled: bool) -> R<Value> {

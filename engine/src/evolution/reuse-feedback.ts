@@ -100,14 +100,25 @@ function walkPlaybook(pb: Playbook, events: readonly AnyTrajectoryEvent[], resol
   let cursor = 0;
   let lastObs: AnyTrajectoryEvent | null = null;
   let failure: string | null = null;
+  let pending: number | null = null;
+  let executed = false;
   /** 动作事件 → 它是流程里的第几步（从 0 数）。 */
   const ours = new Map<string, number>();
   for (const e of events) {
-    if (e.type === "ObservationTaken") lastObs = e;
+    if (e.type === "ObservationTaken") {
+      lastObs = e;
+      if (pending !== null) {
+        const target = e.payload.fingerprint && resolve(e.payload.package, e.payload.fingerprint, e.payload.skeleton_sketch, e.payload.activity);
+        if (!executed || target !== pb.steps[pending]!.to) failure ??= "步骤执行或终点页面未核实";
+        pending = null;
+      }
+    }
     if (e.type === "ActionRequested" && cursor < pb.steps.length) {
       const step = pb.steps[cursor]!;
       const from = lastObs && lastObs.type === "ObservationTaken" && lastObs.payload.fingerprint ? resolve(lastObs.payload.package, lastObs.payload.fingerprint, lastObs.payload.skeleton_sketch, lastObs.payload.activity) : null;
       if (from === step.from && sameAction(step.action, e.payload)) {
+        pending = cursor;
+        executed = false;
         ours.set(e.event_id, cursor);
         cursor++;
       }
@@ -116,8 +127,10 @@ function walkPlaybook(pb: Playbook, events: readonly AnyTrajectoryEvent[], resol
     const step = ours.get(e.causation_id);
     if (step === undefined) continue;
     if (e.type === "GuardDecided" && e.payload.verdict !== "allow") failure = `第 ${step + 1} 步被守卫拦下`;
+    if (e.type === "ActionExecuted" && step === pending) executed = e.payload.ok;
     if (e.type === "ActionExecuted" && !e.payload.ok) failure = `第 ${step + 1} 步执行失败：${e.payload.error ?? "原因未知"}`;
   }
+  if (pending !== null && cursor === pb.steps.length) failure ??= "缺少终点页面证据";
   return { done: cursor, failure };
 }
 

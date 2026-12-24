@@ -195,7 +195,7 @@ export interface SettingsView {
   vmaos: { configured: boolean; accessKey: string };
   /** Which loop runs the 对话. */
   harness?: "pi" | "ai-sdk";
-  /** 自学: a task on the phone may look up how something is done on the web (on unless switched off). */
+  /** Global web gate for background research. Each plan must opt in separately. */
   webResearch?: boolean;
 }
 export interface PhoneEngineSettingsView {

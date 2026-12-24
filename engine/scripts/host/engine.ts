@@ -21,7 +21,9 @@ import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
 import { checkAcceptance } from "../../src/evolution/abstraction.ts";
 import { abstractAll, ProcessedLedger } from "../../src/evolution/evolver.ts";
-import { fixatePlaybook } from "../../src/evolution/fixate.ts";
+import { isStale } from "../../src/knowledge/staleness.ts";
+import { isSuspect } from "../../src/knowledge/pollution.ts";
+import { NAV_LABELS } from "../../src/feedback/cloud-profile.ts";
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
 import { ProposalQueue } from "../../src/evolution/proposals.ts";
 import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
@@ -49,7 +51,7 @@ import type { SignedConstitutionOptions } from "../../src/governance/constitutio
 import { loadRuleBook } from "../../src/governance/leak.ts";
 import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
-import { fillTemplate, playbookState, templateOf } from "../../src/knowledge/playbook.ts";
+import { fillTemplate, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
 import { piClient } from "../../src/models/pi-client.ts";
 import { ModelJudge } from "../../src/models/judge.ts";
@@ -615,10 +617,16 @@ export class Engine {
   private buildTask(req: RunStartRequest, knowledge: KnowledgeStore): { task: TaskSpec; hit: PlaybookHit } {
     const { template } = templateOf(req.taskText);
     const onlyOpen = req.origin === "chat" && !!req.targetApp && launchOnly(req.taskText);
-    const candidates = onlyOpen ? [] : knowledge.findPlaybooks(template, Date.now());
+    const now = Date.now();
+    const candidates = onlyOpen ? [] : knowledge.findPlaybooks(template, now);
     // 前置核对：页面图里已经没有它引用的页面，就不要硬重放（重放只会一路走偏）
     const usable = candidates.filter((x) => {
       if (req.targetApp && x.playbook.app !== req.targetApp) return false;
+      // Only short, independently trusted navigation can precede model judgment.
+      if (req.origin !== "revalidation" && (x.state !== "trusted" || !req.targetApp ||
+          isStale(x.playbook, now) || isSuspect(x.playbook, now) ||
+          x.playbook.steps.length > 5 || !x.playbook.steps.every(({ action, from, to }) =>
+            from !== to && action.primitive === "act.tap" && NAV_LABELS.has(action.target?.text ?? action.target?.content_desc ?? "")))) return false;
       const check = knowledge.playbookPrecondition(x.playbook);
       if (check.ok) return true;
       this.endpoint.notify("run.event", {
@@ -753,9 +761,8 @@ export class Engine {
       const manager = SkillManager.open(join(this.hello.dataDir, "skills"));
       const hit = manager
         .list()
-        .filter((s) => (s.usage.state === "active" || s.usage.state === "candidate") && s.content.steps.length > 0)
-        .sort((a, b) => (a.usage.state === "active" ? 0 : 1) - (b.usage.state === "active" ? 0 : 1))
-        .find((s) => (!app || s.content.app === null || s.content.app === app) && skillTemplate(s.content) === template);
+        .find(s => s.usage.state === "active" && (s.createdBy === "user" || s.createdBy === "maintainer") &&
+          !!app && s.content.app === app && s.content.steps.length > 0 && skillTemplate(s.content) === template);
       return hit ? { id: hit.id, version: hit.version, content: hit.content } : null;
     } catch {
       return null;
@@ -772,8 +779,8 @@ export class Engine {
       },
     };
     const { params, template } = templateOf(req.taskText);
-    // 技能优先于 playbook 回放：可信流程固化出的技能走同一条执行路径，使用结果回写到技能统计。
-    const local = !custom && req.origin!=="revalidation" ? this.skillForTask(template, req.targetApp ?? hit?.playbook.app) : null;
+    // Machine-generated skills stay advisory. Only explicitly authored skills or verified navigation run directly.
+    const local = !custom && !hit && req.origin === "chat" && !task.subgoals[0]?.launchOnly ? this.skillForTask(template, req.targetApp) : null;
     const promoted = !local && !custom && req.origin==="chat" && hit && this.hello
       ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"promoted").find(t=>t.playbook.id===hit.playbook.id) : null;
     const skill=local ?? promoted?.skill;
@@ -993,17 +1000,6 @@ export class Engine {
         feedback = { recorded: false, playbookId, reason: "核验不可用，不计入流程成败" };
       } else {
         feedback = recordReuseOutcome({ store: prep.knowledge, events, runId, now: Date.now() });
-        // 流程保持可信且回写成功：固化成技能候选（P3），让技能库有消费者。
-        if (feedback.recorded === "success" && feedback.playbookId) {
-          try {
-            const pb = prep.knowledge.playbook(feedback.playbookId);
-            if (pb && playbookState(pb, Date.now()) === "trusted") {
-              fixatePlaybook(SkillManager.open(join(this.hello!.dataDir, "skills")), prep.knowledge, feedback.playbookId, { now: Date.now(), actor: "agent" });
-            }
-          } catch {
-            // 固化失败不影响复用回写。
-          }
-        }
         // 只消费本轮已经取得的裁判结论。不得从旧轨迹取证或再次调用模型。
         if (req.origin === "chat" && result.outcome === "success" && review?.pass) {
           await abstractAll({

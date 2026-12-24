@@ -30,6 +30,8 @@ export interface Work {
   runId: string;
   plannedAt?: number | null;
   submittedAt?: number | null;
+  trial?: string | null;
+  researchId?: string | null;
   verification: string;
   candidate: string;
   metrics: { at: number; likes: number; saves: number; comments: number; source: string }[];
@@ -48,6 +50,8 @@ export type PlanSettings = {
   enabled: boolean;
   hours: number;
   collect: boolean;
+  research?: boolean;
+  researchWeb?: boolean;
   target?: number | null;
 };
 export type Plan = PlanSettings & {

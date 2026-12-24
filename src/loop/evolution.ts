@@ -9,7 +9,16 @@ export type Reading = {title:string;likes:number|null;saves:number|null;comments
 export type Sample = {at:number; followers:number|null; posts:Reading[]};
 export const verdicts={test:"开始试验",extend:"继续尝试",keep:"保留",stop:"停止"};
 export type Decision={id:string; trial:string;title:string;hypothesis:string;note:string;verdict:keyof typeof verdicts;at:number};
-export type Evolution={facts:Fact[];snapshots:Sample[];events:Decision[]};
+export type ResearchEntry = {
+  id:string; topic:string; previous?:string; trial?:string; at:number; observedAt:number;
+  reviewAt:number; status:"hypothesis"|"stale"|"corrected"|"withdrawn"|"superseded";
+  question:string; finding:string; scope:string; counter:string; next:string; sources:string[];
+  origin:string; sourceLabels?:string[];
+};
+export type Evolution={facts:Fact[];snapshots:Sample[];events:Decision[];research?:ResearchEntry[];
+  job?:{due:number;running:boolean;error?:string}};
+export const correctResearch=(accountId:string,previous:string,text:string|null)=>
+  invoke<string>("loop_correct_research",{accountId,previous,text});
 export const historyOf=(accountId:string)=>invoke<Evolution>("loop_evolution",{accountId});
 export const record=(accountId:string,entry:Partial<Decision>&{previous?:string})=>
   invoke<string>("loop_experiment",{accountId,entry});

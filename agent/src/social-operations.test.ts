@@ -34,3 +34,30 @@ test("goal proposals wait for the account card without an extra plan dialog", as
   await tools.update_persona.execute!({account:"@树语",voice:"轻松"}, {} as any);
   expect(actions).toEqual(["update_persona","plan"]);
 });
+
+import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
+import { handlers } from "./main";
+import { withMetrics } from "../operations/research";
+
+test("后台复盘按需获得方法，离线计划只向模型提供只读工具", async () => {
+  const usage = { inputTokens:{total:20,noCache:20,cacheRead:0,cacheWrite:0},outputTokens:{total:10,text:10,reasoning:0} };
+  const id="operations.performance-analysis";
+  const model = new MockLanguageModelV4({doStream:[
+    {stream:convertArrayToReadableStream([
+      {type:"tool-call",toolCallId:"skill",toolName:"use_skill",input:JSON.stringify({id})},
+      {type:"finish",finishReason:{unified:"tool-calls",raw:undefined},usage},
+    ])},
+    {stream:convertArrayToReadableStream([
+      {type:"text-start",id:"t"},
+      {type:"text-delta",id:"t",delta:JSON.stringify({summary:"缺少咨询来源，继续观察"})},
+      {type:"text-end",id:"t"},{type:"finish",finishReason:{unified:"stop",raw:undefined},usage},
+    ])},
+  ]});
+  const api=handlers({configured:()=>true,model:()=>({model,route:{model:"mock",price:{input:1,cachedInput:0,output:1}}})} as never);
+  const r=await api.account_research({web:false,context:{},facts:{},methods:[{id,description:"比较",instructions:"独有的采样规则",references:{}}]});
+  expect(r).toMatchObject({summary:"缺少咨询来源，继续观察",used:[id],usage:{inputTokens:40}});
+  expect(model.doStreamCalls[0].tools?.map(t=>t.name).sort()).toEqual(["skill_file","use_skill"]);
+  expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain("独有的采样规则");
+  expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain("独有的采样规则");
+  expect(withMetrics({recentPosts:[{views:0,saves:2},{views:100,saves:4}]}).recentPosts).toMatchObject([{saveRate:null},{saveRate:0.04,commentRate:null}]);
+});

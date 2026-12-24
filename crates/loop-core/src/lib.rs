@@ -34,6 +34,7 @@ pub mod worker;
 pub mod manage;
 pub mod memory;
 pub mod references;
+pub mod research;
 pub mod orchestrator;
 pub mod pagemap;
 pub mod phone;

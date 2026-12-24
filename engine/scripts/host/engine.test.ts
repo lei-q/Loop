@@ -334,39 +334,21 @@ describe("假宿主 × 引擎：技能库整理（P3）", () => {
     assert.equal(reply.report.skills, 0);
   });
 
-  test("技能接入执行路径：按任务模板选用技能，动作带 via_skill，结束后回写使用结果", async (t) => {
+  test("本地候选技能仅作提示，模型决定动作，不自动晋升", async (t) => {
     const d = desktop(t);
     const manager = SkillManager.open(join(d.dataDir, "skills"));
-    manager.apply(
-      [{
-        op: "create",
-        id: "fix.demo.ab12cd34",
-        content: {
-          name: "固化流程：打开设置",
-          description: "从首页进入设置",
-          app: "com.demo.app",
-          notes: "任务模板：打开设置\n来源流程：pb-1",
-          steps: [{ primitive: "act.tap", target: { text: "设置" } }],
-        },
-      }],
-      { now: Date.now(), actor: "agent" },
-    );
-    assert.equal(manager.usageOf("fix.demo.ab12cd34")!.state, "candidate");
-
-    // 技能执行完第 1 步后交给模型判断完成：done + 核验 pass。
-    d.answers.push(done, pass);
-    const { fin, events, actRequests } = await d.run("skill-1");
+    const id = "fix.demo.ab12cd34";
+    manager.apply([{ op: "create", id, content: {
+      name: "固化流程：打开设置", description: "从首页进入设置", app: "com.demo.app",
+      notes: "任务模板：打开设置\n来源流程：pb-1",
+      steps: [{ primitive: "act.tap", target: { text: "设置" } }],
+    } }], { now: Date.now(), actor: "agent" });
+    d.answers.push(tap, done, pass);
+    const { fin, events } = await d.run("skill-1");
     assert.equal(fin["outcome"], "success", String(fin["result"]));
-    const requested = events.filter((e) => e.type === "ActionRequested");
-    assert.equal(requested.length, 1, "技能步骤直接发出，没有先问模型");
-    assert.deepEqual(requested[0]!.payload["via_skill"], { skill_id: "fix.demo.ab12cd34", version: manager.get("fix.demo.ab12cd34")!.version });
-    assert.deepEqual(actRequests[0]!.action, { kind: "tap", target: { text: "设置", bounds: [100, 200, 500, 300] } });
-    assert.match(d.requests[0]!, /可用技能/);
+    assert.equal(events.find(e => e.type === "ActionRequested")!.payload["via_skill"], null);
     assert.match(d.requests[0]!, /固化流程：打开设置/);
-
-    const after = SkillManager.open(join(d.dataDir, "skills"));
-    assert.equal(after.usageOf("fix.demo.ab12cd34")!.state, "active", "成功使用后候选晋升为生效");
-    assert.equal(after.usageOf("fix.demo.ab12cd34")!.success, 1);
+    assert.equal(SkillManager.open(join(d.dataDir, "skills")).usageOf(id)!.state, "candidate");
   });
 });
 
@@ -637,7 +619,7 @@ function desktop(t: TestContext) {
   async function run(runId: string, origin = "chat", budget: { maxSteps?: number; maxCostCny?: number } = { maxSteps: 6 }, backend: DeviceBackend = new Phone()) {
     const conn = await connect({ dataDir, modelRoutes, backend, useModel: true });
     await conn.host.request("run.start", {
-      runId, deviceId: "fake-device", scope: { kind: "account", account_id: "fake" }, taskText: "打开设置", allow: [], origin, budget,
+      runId, deviceId: "fake-device", scope: { kind: "account", account_id: "fake" }, taskText: "打开设置", targetApp: "com.demo.app", allow: [], origin, budget,
     });
     const fin = await conn.nextFinished();
     assertMessage("run.finished", fin);
@@ -724,16 +706,19 @@ describe("桌面对话：核验与学习", () => {
     await d.run("first");
     const pb = d.knowledge().allPlaybooks()[0]!;
     for (const id of ["second", "third", "trusted"]) {
+      const trusted = id === "trusted";
+      if (!trusted) d.answers.push(tap);
       d.answers.push(done, pass);
       const { events, actRequests, fin } = await d.run(id);
       assert.equal(fin["outcome"], "success", String(fin["result"]));
-      assert.equal(events[0]!.payload["playbook_id"], pb.id);
-      assert.equal(events.filter((e) => e.type === "ModelCalled").length, 2);
+      assert.equal(events[0]!.payload["playbook_id"], trusted ? pb.id : null);
+      assert.equal(events.filter((e) => e.type === "ModelCalled").length, trusted ? 2 : 3);
       assert.equal(actRequests.length, 1);
       assert.deepEqual(actRequests[0]!.action, { kind: "tap", target: { text: "设置", bounds: [100, 200, 500, 300] } });
     }
     const before = d.knowledge().playbook(pb.id)!;
     assert.equal(before.outcomes.length, 4);
+    assert.equal(SkillManager.open(join(d.dataDir, "skills")).list().length, 0);
     d.answers.push(done);
     const shadow = await d.run("eval", "shadow");
     assert.equal(shadow.events[0]!.payload["mode"], "execution");

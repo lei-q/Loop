@@ -1,5 +1,5 @@
 //! Headless Rust process. The host owns the lifetime pipe and restarts failed workers.
-use crate::{Store, agent::sidecar::Sidecar, agent_profile as jobs};
+use crate::{Store, agent::sidecar::Sidecar, agent_profile as jobs, cycle::review, runlog::now_ms};
 use anyhow::{Context, Result};
 use loop_protocol::core::{Request, Response};
 use std::{
@@ -82,7 +82,27 @@ async fn serve(db: &Path, program: PathBuf, args: Vec<String>) -> Result<()> {
                 match crate::cycle::tick(&store, crate::runlog::now_ms()) {
                     Ok(true) => println!("changed"),
                     Ok(false) => (),
-                    Err(error) => eprintln!("运营复盘失败：{error:#}"),
+                    Err(error) => { eprintln!("运营复盘失败：{error:#}"); continue; }
+                }
+                if running.len() < 3 {
+                    match review::claim(&store, now_ms()) {
+                        Ok(Some(job)) => {
+                            let store = store.clone();
+                            let program = program.clone();
+                            let args = args.clone();
+                            let skills = skills.clone();
+                            running.spawn(async move {
+                                if let Err(error) = analyze(&store, &job, program, args, &skills).await {
+                                    if let Err(e) = review::retry(&store, &job, &error.to_string(), now_ms()) {
+                                        eprintln!("复盘重试登记失败：{e:#}");
+                                    }
+                                }
+                                Ok(())
+                            });
+                        }
+                        Ok(None) => (),
+                        Err(error) => eprintln!("复盘领取失败：{error:#}"),
+                    }
                 }
             }
             _ = schedule.tick() => {
@@ -154,4 +174,42 @@ async fn dispatch(
         None => None,
     };
     Ok((serde_json::from_value(response)?, charge))
+}
+
+async fn analyze(
+    store: &Store,
+    job: &review::Job,
+    program: PathBuf,
+    args: Vec<String>,
+    skills: &Path,
+) -> Result<()> {
+    crate::billing::check(store, Some(&job.account), crate::billing::BUDGET_TZ_MIN)?;
+    let request = job.request(store, skills)?;
+    let agent = Sidecar::spawn(program, args, vec![]).await?;
+    let start = std::time::Instant::now();
+    let result = agent.call("account_research", request).await?;
+    let usage = serde_json::from_value(result["usage"].clone()).ok();
+    crate::runlog::record_call(
+        store,
+        Some(&job.account),
+        None,
+        None,
+        "account_research",
+        result["model"].as_str().unwrap_or_default(),
+        usage.as_ref(),
+        result["costCny"].as_f64().unwrap_or_default(),
+        start.elapsed().as_millis() as u64,
+    )?;
+    for id in result["used"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+    {
+        crate::chat::usage::record(store, id);
+    }
+    if let Some(message) = result["error"].as_str() {
+        anyhow::bail!("{message}")
+    }
+    review::finish(store, job, &result, now_ms())
 }

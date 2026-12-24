@@ -50,6 +50,10 @@ export function inventory(local:boolean,root=resolve(import.meta.dir,"../../..")
     }
   }
   scan(join(repo,"ai"),"","内置");
+  scan(join(repo,"general"),"","内置");
+  for (const group of ["operations", "platforms", "execution", "learning"]) {
+    scan(join(repo,group),group+".","内置");
+  }
   if(local){
     scan(join(home,"skills"),"user:","本机安装");
     for(const e of folders(join(home,"plugins"))){

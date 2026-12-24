@@ -3134,7 +3134,7 @@ exec sleep 15
             const answers = ANSWERS;
             createEngine(process.stdin, process.stdout, {knowledgeHelp:false});
         "#;
-        for (i, scope) in ["first", "first", "other"].iter().enumerate() {
+        for (i, scope) in ["first", "first", "first", "first", "other"].iter().enumerate() {
             let output = dir.0.join(format!("audit-{i}"));
             std::fs::create_dir(&output)?;
             let data = dir.0.join(scope);
@@ -3142,7 +3142,7 @@ exec sleep 15
                 json!({"action":"done","reason":"看到了账号与安全"}),
                 json!({"verdict":"pass","reason":"已进入设置"}),
             ];
-            if i != 1 {
+            if i != 3 {
                 answers.insert(0, json!({"action":"tap","element":1}));
             }
             std::fs::write(
@@ -3179,7 +3179,7 @@ exec sleep 15
                     assert_eq!(event["payload"]["primitive"], "act.tap");
                 }
                 if event["type"] == "RunStarted" {
-                    assert_eq!(event["payload"]["playbook_id"].is_string(), i == 1);
+                    assert_eq!(event["payload"]["playbook_id"].is_string(), i == 3);
                 }
                 session.lock().unwrap().event(event)?;
                 Ok(())
@@ -3208,7 +3208,7 @@ exec sleep 15
             assert_eq!(task.result.as_deref(), Some("看到了账号与安全"));
             assert_eq!(task.steps, ["点「设置」"]);
             assert_eq!(phone.calls.load(Ordering::Relaxed), 1);
-            let expected = if i == 1 { 0.014 } else { 0.021 };
+            let expected = if i == 3 { 0.014 } else { 0.021 };
             assert!(
                 (task.cost_cny - expected).abs() < 1e-8,
                 "第 {i} 次：{}",

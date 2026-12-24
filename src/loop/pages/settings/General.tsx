@@ -99,7 +99,7 @@ export function General({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <SectionHead title="自定义模型" sub="哪件事交给哪个模型，改完下一次调用就生效">
-        {desktop && <div className="seg">{["模型配置", "空闲学习", "更多选项"].map(name =>
+        {desktop && <div className="seg">{["模型配置", "空闲检查手机流程", "更多选项"].map(name =>
           <button key={name} className={section === name ? "on" : ""} aria-pressed={section === name} onClick={() => setSection(name)}>{name}</button>
         )}</div>}
       </SectionHead>
@@ -115,20 +115,20 @@ export function General({ ctx }: { ctx: Ctx }) {
           更改不替换正在执行的任务。
         </p>}
         {desktop && st && <div className="row2" style={{ marginTop: 6, fontSize: 12 }}>
-          <span className="dim">自学</span>
+          <span className="dim">后台联网研究</span>
           <span className="seg seg-sm">
             {([[true, "开"], [false, "关"]] as const).map(([on, l]) => (
               <button key={l} className={(st.webResearch ?? true) === on ? "on" : ""} onClick={async () => {
-                try { setSt(await loop.setWebResearch(on)); ctx.toast(on ? "自学已开：手机任务不会做时会上网查教程，办成后记成做法" : "自学已关：手机任务不再上网查教程"); } catch (e) { ctx.toast(String(e), true); }
+                try { setSt(await loop.setWebResearch(on)); ctx.toast(on ? "已允许已开启联网研究的账号检索公开资料" : "后续后台研究只读本地资料"); } catch (e) { ctx.toast(String(e), true); }
               }}>{l}</button>
             ))}
           </span>
-          <span className="dim">仅兼容执行器使用联网教程。新引擎根据已核验的任务在本机积累操作经验。</span>
+          <span className="dim">在运营复盘设置中为账号开启主动研究与公开检索。研究结果见账号的「增长与试验」。</span>
         </div>}
         <div className="src">保存在 {st?.path ?? "~/.loop/settings.json"}（只有你能读），改完下一次调用就生效 · 在「设置 → 账单与用量」查看花费</div>
       </div>
       {section === "模型配置" && <CodexRuntime />}
-      {desktop && <div className="card set-card" hidden={section !== "空闲学习"}><IdleLearningCard toast={ctx.toast} /></div>}
+      {desktop && <div className="card set-card" hidden={section !== "空闲检查手机流程"}><IdleLearningCard toast={ctx.toast} /></div>}
       {desktop && st && <details className="card set-card model-more" hidden={section !== "更多选项"}>
         <summary>高级设置</summary>
         <div className="caps">{modelRow("locate")}</div>

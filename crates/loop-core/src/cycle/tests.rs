@@ -99,6 +99,7 @@ fn content_to_proof_to_feedback_survives_reopen() {
     let path = root.join("db.sqlite");
     let s = Store::open(&path).unwrap();
     seed(&s);
+    submit_signal(&s,"ops","a","review1","idea","新手种菜","阳台花园的读者需求").unwrap();
     save_snapshot(&s, "a", Some(202), &[post("阳台花园", 51), post("旧稿", 1)]).unwrap();
     tick(&s, now_ms()).unwrap();
     let id = board(&s).unwrap()["work"][0]["id"]
@@ -214,7 +215,7 @@ fn content_to_proof_to_feedback_survives_reopen() {
             .iter()
             .filter(|v| v["parent"] == id)
             .count(),
-        1
+        0
     );
     drop(s);
     std::fs::remove_dir_all(root).unwrap();
@@ -333,10 +334,11 @@ fn linked_broadcast_preserves_draft_until_success_and_tracks_result() {
     measure.comments=Some(7);
     measure.saves=Some(11);
     let reviewed = act(&s,measure).unwrap();
+    assert_eq!(reviewed.state, "reviewed");
     assert_eq!(status(),"completed");
     assert!(crate::task_intent::summary(&s,intent).unwrap().unwrap().contains("41"));
     let memories = crate::memory::list(&s,crate::memory::Scope::Account,&["active"]).unwrap();
-    assert!(memories.iter().any(|m|m.account_id.as_deref()==Some("a") && m.text.contains(&reviewed.lesson) && m.meta["intentId"]==intent));
+    assert!(memories.iter().all(|m| m.meta["intentId"] != intent));
     std::fs::remove_file(file).unwrap();
 }
 
@@ -412,7 +414,7 @@ fn failures_count_once_and_do_not_start_unapproved_work() {
     }
 }
 #[test]
-fn decline_is_a_temporary_signal_and_suggestions_need_actual_observations() {
+fn decline_and_new_observations_are_evidence_for_the_next_decision() {
     let s = setup();
     tick(&s, now_ms()).unwrap();
     assert!(crate::view::asks(&s).unwrap().is_empty());
@@ -429,6 +431,7 @@ fn decline_is_a_temporary_signal_and_suggestions_need_actual_observations() {
     )
     .unwrap();
     tick(&s, now_ms()).unwrap();
+    submit_signal(&s,"ops","a","review2","idea","花盆","有对照的试验").unwrap();
     let first = crate::view::asks(&s).unwrap().remove(0);
     let w = get(&s, &first.id).unwrap();
     let mut a = input(&w, "decline");
@@ -450,9 +453,10 @@ fn decline_is_a_temporary_signal_and_suggestions_need_actual_observations() {
     tick(&s, now_ms() + H).unwrap();
     assert!(crate::view::asks(&s).unwrap().is_empty());
     tick(&s, now_ms() + 25 * H).unwrap();
-    let next = crate::view::asks(&s).unwrap().remove(0);
-    assert!(next.title.contains("浇水"));
-    assert!(next.body.contains("换个题材"));
+    assert!(crate::view::asks(&s).unwrap().is_empty());
+    let facts=crate::research::evidence(&s.conn(),"a",now_ms()).unwrap();
+    assert_eq!(facts["works"][0]["feedback"],"换个题材");
+    assert_eq!(facts["snapshots"][0]["posts"][1]["title"],"浇水");
 }
 
 #[test]
@@ -571,4 +575,53 @@ fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
     let status: String = s.conn().query_row("SELECT status FROM task_intent WHERE id=?1",[intent],|r|r.get(0)).unwrap();
     assert_eq!(status,"failed");
     assert!(crate::memory::list(&s,crate::memory::Scope::Account,&["active"]).unwrap().is_empty());
+}
+
+#[test]
+fn review_reports_observations_without_choosing_a_strategy_by_delta() -> Result<()> {
+    let s=setup();
+    crate::stats::save_snapshot(&s,"a",Some(90),&[post("旧题",100)])?;
+    let plan=configure(&s,"a",0,"本地预约","followers",24,false,true,None)?;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    crate::stats::save_snapshot(&s,"a",Some(80),&[post("同行热门",101),post("预约咨询",2)])?;
+    tick(&s,plan.next_at+200)?;
+    let b=board(&s)?;
+    assert_eq!(b["reviews"][0]["delta"],-10);
+    assert!(!b["reviews"][0]["strategy"].as_str().unwrap().contains("降低同类选题重复度"));
+    assert!(!b["work"].as_array().unwrap().iter().any(|w|w["state"]=="idea"));
+    Ok(())
+}
+
+#[test]
+fn proactive_review_links_evidence_trial_and_work_once_and_rechecks_authority() -> Result<()> {
+    let s=setup();
+    let plan=configure_research(&s,"a",0,"提高预约","followers",24,false,true,None,Some((true,false)))?;
+    let at=crate::stats::save_snapshot(&s,"a",Some(25),&[post("预约咨询",2)])?;
+    let now=at+100;
+    tick(&s,now)?;
+    let job=review::claim(&s,now)?.expect("review queued");
+    assert!(review::claim(&s,now)?.is_none());
+    let response=json!({"summary":"核对客片样本","idea":"雨天客片交付说明","finding":{
+        "question":"跨城费用", "finding":"低互动作品存在咨询", "scope":"本地跟拍", "counter":"缺少有效咨询数", "next":"补充服务范围",
+        "sources":[format!("snapshot:{at}")], "reviewDays":7,"experiment":"同一系列观察七天有效咨询人数"}});
+    review::finish(&s,&job,&response,now)?;
+    review::finish(&s,&job,&response,now)?;
+    tick(&s,now+1)?;
+    assert!(review::claim(&s,now+1)?.is_none());
+    let board=board(&s)?;
+    assert_eq!(board["work"].as_array().unwrap().len(),1);
+    let research=crate::evolution::history(&s,"a")?;
+    assert_eq!(research["events"].as_array().unwrap().len(),1);
+    assert_eq!(board["work"][0]["trial"],research["events"][0]["trial"]);
+    assert_eq!(board["work"][0]["researchId"],research["research"][0]["id"]);
+    assert_eq!(board["reviews"][0]["strategy"],"核对客片样本");
+    let request=job.request(&s,Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills").as_path())?;
+    assert_eq!(request["web"],false);
+    assert!(request["methods"].as_array().unwrap().iter().all(|s|s["id"].as_str().is_some_and(|id|!id.starts_with("user:"))));
+    tick(&s,now+8*24*H)?;
+    let job=review::claim(&s,now+8*24*H)?.expect("expired finding queued");
+    configure(&s,"a",plan.revision,"提高预约","followers",24,false,false,None)?;
+    review::finish(&s,&job,&response,now+8*24*H)?;
+    assert_eq!(crate::evolution::history(&s,"a")?["research"].as_array().unwrap().len(),1);
+    Ok(())
 }

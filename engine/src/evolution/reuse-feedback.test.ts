@@ -242,3 +242,10 @@ describe("空闲复验的回写（trigger=revalidation）", () => {
     assert.equal(playbookState(pb, now), "trusted");
   });
 });
+
+test("目标页不符时，即使模型接手完成，导航也不能记成功", () => {
+  const { store } = storeWith();
+  const wrong = (app:string, fp:string) => fp === "fp-settings" ? "home" : resolve(app, fp);
+  const result = recordReuseOutcome({ store, events: trail({ steps: 2 }) as never, runId: "wrong", now, resolve: wrong });
+  assert.equal(result.recorded,"failure");
+});

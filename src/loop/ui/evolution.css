@@ -20,6 +20,9 @@
 .lab details {margin:12px 0}
 .lab summary {cursor:pointer}
 .lab .op-actions {margin:10px 0}
+.research-list {border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.research-list fieldset {border:0;padding:0;min-width:0}
+.research-list p {margin:6px 0}
 .lab-graph {width:100%;max-height:160px;display:block}
 .lab-graph g {cursor:pointer}
 .lab-record {padding:10px 0;border-top:1px solid var(--line)}

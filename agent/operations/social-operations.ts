@@ -24,3 +24,13 @@ export function operatingContext(messages: readonly {role:string;text:string}[])
   if(!modes.size)return "";
   return [base,...modes,"提出重要建议时说清要验证的假设、只改变什么、主指标、观察窗口及什么结果会改变决定。没有可比基线时说明缺口，按用户授权补采。仅在用户需要时展开。"].join("\n");
 }
+
+/** Older hosts have no method catalog. Keep their inline guidance as a fallback. */
+export function inlineGuidance(req: {
+  messages: readonly {role:string;text:string}[];
+  aiSkills?: {id:string}[];
+  skillCatalog?: {id:string}[];
+}) {
+  const available = [...(req.skillCatalog ?? []), ...(req.aiSkills ?? [])];
+  return available.some(k => k.id.startsWith("operations.")) ? "" : operatingContext(req.messages);
+}

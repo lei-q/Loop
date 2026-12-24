@@ -402,7 +402,7 @@ impl Settings {
             && (!p.base_url.is_empty() || r.protocol == "anthropic")
     }
 
-    /// Whether a task on the phone may look up how something is done on the web, and write down what it learned that way
+    /// Global web gate for per-account background research. Each plan also requires explicit opt-in.
     /// (`webResearch` in `settings.json`). On unless switched off: a missing key, or anything but a plain `false`, leaves it on.
     pub fn web_research(&self) -> bool {
         self.extra

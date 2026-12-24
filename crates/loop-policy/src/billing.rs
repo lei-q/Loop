@@ -156,6 +156,7 @@ pub fn cap_label(cap: &str) -> &'static str {
         "errand" => "在手机上办交代的事",
         "errand_skill" => "把做法存成流程",
         "evolution_research" => "失败研究",
+        "account_research" => "账号主动复盘",
         _ => "其他",
     }
 }

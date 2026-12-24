@@ -116,7 +116,7 @@ export async function fetchPage(url: string, max = 6000): Promise<{ url: string;
 export const WEB_LIMITS = { web_search: 4, fetch_page: 3 };
 
 /** The tools a chat skill can ask for (`tools:` in its front matter). One set per answer. */
-export function webTools(names: string[], limits = WEB_LIMITS) {
+export function webTools(names: string[], limits = WEB_LIMITS, observed?: Set<string>) {
   const used = { web_search: 0, fetch_page: 0 };
   const over = (k: keyof typeof used) => ++used[k] > limits[k];
   const all = {
@@ -127,6 +127,7 @@ export function webTools(names: string[], limits = WEB_LIMITS) {
         if (over("web_search")) return `这次回答已经搜了 ${limits.web_search} 次，不能再搜了：用已经找到的写回答，没找到的直说。`;
         try {
           const r = await webSearch(query);
+          for (const result of r) observed?.add(result.url);
           return r.length ? r : "没有搜到结果，换个说法再试";
         } catch (e) {
           return `搜索出错：${(e as Error).message}`;
@@ -139,7 +140,9 @@ export function webTools(names: string[], limits = WEB_LIMITS) {
       execute: async ({ url }) => {
         if (over("fetch_page")) return `这次回答已经打开了 ${limits.fetch_page} 个网页，不能再打开了：用已经读到的写回答。`;
         try {
-          return await fetchPage(url);
+          const page = await fetchPage(url);
+          observed?.add(page.url);
+          return page;
         } catch (e) {
           return `打开出错：${(e as Error).message}`;
         }

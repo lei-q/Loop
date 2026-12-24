@@ -586,6 +586,8 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
   const goal = a.editGoal ? (x.goal ?? "") : draft;
   const changed = p && p.goal !== goal;
   const [target, setTarget] = useState(p?.target?.toString() || "");
+  const [research, setResearch] = useState(!!p?.research && !changed);
+  const [researchWeb, setWeb] = useState(!!p?.researchWeb && !changed);
   const [hours, every] = useState(p?.hours ?? 24),
     [collect, allow] = useState(!!p?.enabled && p.collect && !changed);
   const [busy, wait] = useState(false);
@@ -599,6 +601,8 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
         focus,
         hours,
         collect,
+        research,
+        researchWeb: research && researchWeb,
         enabled,
         target: target ? Number(target) : null,
       });
@@ -668,6 +672,14 @@ function PlanForm({ account: x, p, a }: { account: AccountView; p?: Plan; a: Act
         <input type="checkbox" checked={collect} onChange={(e) => allow(e.target.checked)} />
         允许每轮用绑定手机读取此账号数据，可能产生模型费用
       </label>
+      <label className="cy-consent">
+        <input type="checkbox" checked={research} onChange={e => setResearch(e.target.checked)} />
+        主动研究 · 遇到新数据、反馈或复查到期，用对话模型分析本号资料，计入模型预算
+      </label>
+      {research && <label className="cy-consent">
+        <input type="checkbox" checked={researchWeb} onChange={e => setWeb(e.target.checked)} />
+        需要对照时允许检索公开网页，受设置中「后台联网研究」控制
+      </label>}
       <small>
         {collect ? "已有采集时会避开重复执行，连续失败或绑定变化时暂停。" : "只分析已有快照。"}{" "}
         计划不会自动回复或发布。暂停只影响本计划，正在执行的任务和独立日程不变。

@@ -224,3 +224,18 @@ test("备用对话也按需加载工具，并记录真实累计用量", async ()
   expect(r.trace.patches.context).toMatchObject({ mode: "answer", expanded: true, inputTokens: 300, cachedTokens: 60 });
   expect(r.trace.patches.flow.steps.map(t=>t.id)).toEqual(["decision-making","load_capabilities","list_skills"]);
 });
+
+test("对标研究按需加载，用当前账号话题取证并保存可复查判断", async () => {
+  const core=createFauxCore({});
+  const calls: unknown[]=[];
+  const id="operations.competitor-research";
+  core.setResponses([
+    call("use_skill", { id }),
+    call("skill_file", { id, path:"references/comparison.md" }),
+    call("get_account", { account:"a1",view:"research" }),
+    call("save_research", { question:"为什么询价多？",finding:"介绍缺交付细节",scope:"本地摄影",counter:"预算差异",next:"展示交付样张",sources:["message"],reviewDays:7 }),
+    fauxAssistantMessage("已整理")
+  ]);
+  await run(core,{...base, messages:[{role:"user",text:"研究同行报价"}],skillCatalog:[{id,name:"同行与竞品研究",description:"研究同行"}]},calls);
+  expect(calls).toMatchObject([["skill",{id}],["skill_file",{id}],["account",{_thread:"T1",view:"research"}],["save_research",{_thread:"T1",reviewDays:7}]]);
+});

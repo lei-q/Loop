@@ -21,6 +21,14 @@ pub struct PostStat {
     pub saves: Option<i64>,
     #[serde(default)]
     pub views: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers_gained: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<i64>,
     /// When these numbers were read (ms). A read that only reached the newest posts leaves the older ones as they were, and
     /// this says how old they are. `None`: read at the snapshot's own time (every snapshot before this field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,7 +61,7 @@ const POSTS_MAX: usize = 200;
 
 /// This read's posts first (in the order read, stamped `now`), then those of the previous snapshot it did not reach, with
 /// the time they were read. The daily read looks at the newest ten; without this the posts further down would vanish from
-/// the 运营空间 the moment a shorter read followed a full one. A post is the same post by its title.
+/// the 运营空间 the moment a shorter read followed a full one. Prefer an observed permalink, with title fallback for legacy reads.
 pub fn merge_posts(prev: &[PostStat], prev_at: i64, read: &[PostStat], now: i64) -> Vec<PostStat> {
     let mut out: Vec<PostStat> = read
         .iter()
@@ -65,7 +73,10 @@ pub fn merge_posts(prev: &[PostStat], prev_at: i64, read: &[PostStat], now: i64)
         .collect();
     for p in prev {
         let at = p.read_at.unwrap_or(prev_at);
-        if now - at > CARRY_MAX_AGE_MS || out.iter().any(|q| q.title.trim() == p.title.trim()) {
+        if now - at > CARRY_MAX_AGE_MS || out.iter().any(|q| match (&p.source_url, &q.source_url) {
+            (Some(a), Some(b)) => a == b,
+            _ => q.title.trim() == p.title.trim(),
+        }) {
             continue;
         }
         out.push(PostStat {

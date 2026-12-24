@@ -2,6 +2,7 @@ import type { SkillStep } from "../skills/sandbox.ts";
 import type { SkillContent } from "../skills/content.ts";
 import type { TargetElement } from "../trajectory/events.ts";
 import type { Observation, PlannedAction, Planner, PlannerView, Step } from "./loop.ts";
+import { isParamToken, paramIndexOf, templateOf } from "../knowledge/playbook.ts";
 import { swipePixels } from "./playbook-planner.ts";
 
 /**
@@ -60,7 +61,7 @@ export class SkillPlanner implements Planner {
         this.deviation = { step: this.cursor + 1, reason: `当前前台不是技能适用的 app（${app}）` };
       } else {
         const step = this.skill.content.steps[this.cursor]!;
-        const resolved = resolveStep(step, o, this.skill);
+        const resolved = resolveStep(step, o, this.skill, view.task.taskText);
         if ("reason" in resolved) {
           this.deviation = { step: this.cursor + 1, reason: resolved.reason };
         } else {
@@ -82,7 +83,7 @@ export class SkillPlanner implements Planner {
   }
 }
 
-function resolveStep(step: SkillStep, o: Observation, skill: SkillForRun): { action: PlannedAction } | { reason: string } {
+function resolveStep(step: SkillStep, o: Observation, skill: SkillForRun, task: string): { action: PlannedAction } | { reason: string } {
   const t = step.target ?? null;
   let target: TargetElement | null = null;
   if (t) {
@@ -106,6 +107,11 @@ function resolveStep(step: SkillStep, o: Observation, skill: SkillForRun): { act
     };
   }
   let args: Record<string, unknown> = { ...(step.args ?? {}) };
+  if (step.primitive === "act.input" && isParamToken(args["text"])) {
+    const value = templateOf(task).params[paramIndexOf(args["text"])];
+    if (!value) return { reason: "本次任务缺少对应输入参数" };
+    args["text"] = value;
+  }
   if (step.primitive === "act.swipe") {
     const px = swipePixels(args, o.screen);
     if (!px) return { reason: "这一屏拿不到屏幕尺寸，滑动没法照技能做" };

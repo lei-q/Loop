@@ -2,6 +2,7 @@
  * loop-agent: JSON-RPC 2.0 over stdio, one JSON object per line.
  * Methods: ping, routes, locate, triage, explore_step, reply, caption, chat. stdout carries protocol only; logs go to stderr.
  */
+import { analyzeAccount, type ReviewRequest } from "../operations/review";
 import { interpretDecision } from "../skills/decision";
 import { aliases, type AliasesRequest } from "../reflection/aliases";
 import { businessDraft, type BusinessDraft } from "../operations/business";
@@ -117,6 +118,7 @@ export function handlers(router: Router): Record<string, Handler> {
     dream: (p: DreamRequest) => dream(router, p),
     aliases: (p: AliasesRequest) => aliases(router, p),
     summary: (p: SummaryRequest) => summarize(router, p),
+    account_research: (p: ReviewRequest) => analyzeAccount(router, p),
     agent_delegate: (p: any) => {
       if (!specialistAgentIds().includes(p.agentId)) throw new Error("未知的专业角色");
       const role = getAgentProfile(p.agentId).systemPrompt;

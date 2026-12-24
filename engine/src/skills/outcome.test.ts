@@ -15,15 +15,16 @@ function content(): SkillContent {
   return { name: "技能", description: "说明", app: "com.xingin.xhs", notes: "", steps: [{ primitive: "act.tap", target: { text: "我" } }] };
 }
 
-function action(skillId: string | null): AnyTrajectoryEvent {
+function action(skillId: string | null, version = "v-1"): AnyTrajectoryEvent {
   return {
+    event_id: "tap-1",
     type: "ActionRequested",
     payload: {
       primitive: "act.tap",
       channel: "L1",
       args: {},
       target: null,
-      via_skill: skillId ? { skill_id: skillId, version: "v-1" } : null,
+      via_skill: skillId ? { skill_id: skillId, version } : null,
       inverse: null,
     },
   } as unknown as AnyTrajectoryEvent;
@@ -39,17 +40,34 @@ describe("技能使用结果回写（P3）", () => {
 
     const m = SkillManager.open(root());
     m.apply([{ op: "create", id: "fix.xhs.abc", content: content() }], { now: NOW, actor: "agent" });
-    const r = recordSkillOutcomes(m, events, "success", NOW + 1);
+    const executed = { type: "ActionExecuted", causation_id: "tap-1", payload: { ok: true, screen_changed: true } } as AnyTrajectoryEvent;
+    const sample = [action("fix.xhs.abc", m.get("fix.xhs.abc")!.version), executed, action("fix.xhs.def")];
+    const r = recordSkillOutcomes(m, sample, "success", NOW + 1);
     assert.equal(r.length, 2);
     assert.equal(m.usageOf("fix.xhs.abc")!.state, "active");
     assert.equal(m.usageOf("fix.xhs.abc")!.success, 1);
     assert.equal(m.usageOf("fix.xhs.def"), null, "不存在的技能只报错不抛");
 
-    const fail = recordSkillOutcomes(m, events, "fail", NOW + 2);
+    const fail = recordSkillOutcomes(m, sample, "fail", NOW + 2);
     assert.equal(fail[0]!.ok, false);
     assert.equal(m.usageOf("fix.xhs.abc")!.fail, 1);
     assert.equal(m.usageOf("fix.xhs.abc")!.state, "active", "失败不把生效技能降级");
 
     assert.deepEqual(recordSkillOutcomes(m, events, "aborted", NOW + 3), [], "中止不算在技能头上");
   });
+});
+
+test("模型接手后成功，走偏的技能不会晋升；旧版本结果不能计入新版本", () => {
+  const manager = SkillManager.open(root());
+  const id = "fix.xhs.partial";
+  const skill = content();
+  skill.steps.push({ primitive: "act.tap", target: { text: "收藏" } });
+  manager.apply([{ op: "create", id, content: skill }], { now: NOW, actor: "agent" });
+  const first = action(id, manager.get(id)!.version);
+  const executed = { type: "ActionExecuted", causation_id: "tap-1", payload: { ok: true, screen_changed: true } } as AnyTrajectoryEvent;
+  recordSkillOutcomes(manager, [first, executed, action(null)], "success", NOW + 1);
+  assert.equal(manager.usageOf(id)!.state, "candidate");
+  assert.equal(manager.usageOf(id)!.fail, 1);
+  recordSkillOutcomes(manager, [action(id, "old")], "success", NOW + 2);
+  assert.equal(manager.usageOf(id)!.useCount, 1);
 });

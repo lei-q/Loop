@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChatRequest } from "./chat";
-import { operatingContext } from "../operations/social-operations";
+import { inlineGuidance } from "../operations/social-operations";
 import { skillCoordination } from "../skills/skill-coordination";
 import { xhsDataAdvice } from "../operations/xhs-data";
 import type { Mode } from "./chat-context";
@@ -24,7 +24,7 @@ export function traceTurn(req:ChatRequest,mode:Mode,root:boolean) {
   function fullContext(){
     if(full)return;
     full=true;
-    const ops=operatingContext(req.messages),coord=skillCoordination(req);
+    const ops=inlineGuidance(req),coord=skillCoordination(req);
     if(ops)steps.push({kind:"policy",id:"social-operations",rev:version(ops)});
     if(coord)steps.push({kind:"policy",id:"skill-coordination",rev:version(coord)});
     for(const k of req.aiSkills??[])steps.push({kind:"selected",id:identifier(k.id)??"unknown",rev:version(k.instructions)});
@@ -64,7 +64,7 @@ export function traceTurn(req:ChatRequest,mode:Mode,root:boolean) {
       if(Array.isArray(nested))for(const step of nested)all.push({...step,agent});
     }
     const ids=(names:string[])=>names.map(identifier).filter((s):s is string=>!!s).slice(0,250);
-    const offered=pi&&full?(req.skillCatalog??[]).map(k=>k.id):[];
+    const offered=full?(req.skillCatalog??[]).filter(k=>pi || /^(operations|learning|platforms|execution)[.]/.test(k.id)).map(k=>k.id):[];
     const catalog=ids(offered),initial=ids(initialTools);
     const partial=all.length>120||catalog.length!==offered.length||initial.length!==initialTools.length;
     return {v:1,mode,steps:all.slice(0,120),catalog,initialTools:initial,...(partial?{partial:true}:{})};

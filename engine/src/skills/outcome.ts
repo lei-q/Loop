@@ -22,8 +22,16 @@ export function recordSkillOutcomes(
   now: number,
 ): Array<{ id: string; ok: boolean; state?: string; error?: string }> {
   if (outcome === "aborted") return [];
-  const ok = outcome === "success";
+  const executed = new Set(events.flatMap(e =>
+    e.type === "ActionExecuted" && e.payload.ok && e.causation_id ? [e.causation_id] : []));
   return skillsUsedIn(events).map((u) => {
+    const skill = manager.get(u.id);
+    if (!skill || skill.version !== u.version) return { id: u.id, ok: false, error: "技能已删除或版本变化" };
+    const requests = events.filter(e => e.type === "ActionRequested" && e.payload.via_skill?.skill_id === u.id);
+    // The model can still finish a task after the skill deviated. Credit only this version's own steps.
+    const ok = outcome === "success" && requests.length === skill.content.steps.length &&
+      requests.every((e, index) => e.type === "ActionRequested" && e.payload.via_skill?.version === u.version &&
+        e.payload.primitive === skill.content.steps[index]!.primitive && executed.has(e.event_id));
     const r = manager.recordOutcome(u.id, { ok, at: now });
     return { id: u.id, ok, ...(r.state ? { state: r.state } : {}), ...(r.error ? { error: r.error } : {}) };
   });

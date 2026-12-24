@@ -282,7 +282,13 @@ pub fn snapshot(job: &Request, data: &Value) -> Result<loop_core::stats::Snapsho
             comments: count("comment_count"),
             saves: count("favorite_count"),
             views: count("view_count"),
-            read_at: None,
+            exposure: count("exposure"),
+            followers_gained: count("followers_gained"),
+            source_url: row["source_url"].as_str()
+                .and_then(|s| s.split(['?', '#']).next())
+                .filter(|url| valid_link(job.script.platform(), url))
+                .map(str::to_owned),
+            ..Default::default()
         };
         if !item.title.trim().is_empty() && (item.views.is_some() || item.engagement().is_some()) {
             posts.push(item);
@@ -409,4 +415,22 @@ pub fn verify(job: &Request, records: &[Value], error: &str) -> Result<String> {
         }
     }
     Ok(summary)
+}
+
+#[test]
+fn preserves_note_identity_and_attributed_growth_without_tracking_parameters() -> Result<()> {
+    let job: Request = serde_json::from_value(serde_json::json!({
+        "script":"xhs/collect/xhs_metrics_tsdb_scraper","account":"a","params":{},"_thread":"t"
+    }))?;
+    let metrics = serde_json::json!({"view_count":30,"exposure":60,"followers_gained":2});
+    let result = snapshot(&job, &serde_json::json!({"records":[{
+        "title":"雨天客片","source_url":"https://www.xiaohongshu.com/explore/123?share=example",
+        "metrics_text":metrics.to_string()
+    }]}))?;
+    let post=serde_json::to_value(&result.posts[0])?;
+    assert_eq!(post["source_url"],"https://www.xiaohongshu.com/explore/123");
+    assert_eq!(post["followers_gained"],2);
+    assert_eq!(post["exposure"],60);
+    assert!(post["published_at"].is_null());
+    Ok(())
 }

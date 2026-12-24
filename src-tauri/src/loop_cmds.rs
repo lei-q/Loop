@@ -1177,6 +1177,11 @@ pub fn loop_evolution(state: State<'_, AppState>, account_id: String) -> R<Value
 }
 
 #[tauri::command]
+pub fn loop_correct_research(state: State<'_, AppState>, account_id: String, previous: String, text: Option<String>) -> R<String> {
+    loop_core::research::correct(&state.engine.store, &account_id, &previous, text.as_deref()).map_err(e)
+}
+
+#[tauri::command]
 pub fn loop_experiment(state: State<'_, AppState>, account_id: String, entry: Value) -> R<String> {
     loop_core::evolution::record(&state.engine.store, &account_id, entry).map_err(e)
 }
@@ -1707,6 +1712,7 @@ pub(crate) fn chat_history(s: &loop_core::Store, tid: &str) -> anyhow::Result<Ve
                                     | "account"
                                     | "load_capabilities"
                                     | "search_memory"
+                                    | "save_research"
                                     | "recall"
                                     | "update_persona"
                                     | "remember_about_user"

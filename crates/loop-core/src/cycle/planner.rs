@@ -1,6 +1,6 @@
 //! Bounded, inspectable planning. Background work never grants write access to a phone.
 use super::*;
-use crate::cycle::monitor::{propose, signal};
+use crate::cycle::monitor::signal;
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Plan {
@@ -15,6 +15,8 @@ pub struct Plan {
     pub focus: String,
     pub enabled: bool,
     pub collect: bool,
+    pub research: bool,
+    pub research_web: bool,
     pub hours: i64,
     pub next_at: i64,
     pub last_run: String,
@@ -38,12 +40,9 @@ pub(crate) fn plan(c: &Connection, account: &str) -> Result<Option<Plan>> {
         .optional()?;
     data.map(|row| Ok(serde_json::from_str(&row)?)).transpose()
 }
-fn save(c: &Connection, p: &Plan) -> Result<()> {
+pub(super) fn save(c: &Connection, p: &Plan) -> Result<()> {
     c.execute("INSERT INTO cycle_plan(account_id,data) VALUES(?1,?2) ON CONFLICT(account_id) DO UPDATE SET data=excluded.data",params![p.account_id,serde_json::to_string(p)?])?;
     Ok(())
-}
-pub(super) fn suggestions_enabled(c: &Connection, id: &str) -> Result<bool> {
-    Ok(plan(c, id)?.is_none_or(|p| p.enabled))
 }
 fn metric(c: &Connection, id: &str, focus: &str) -> Result<(Option<i64>, Option<i64>)> {
     let Some(snap) = monitor::snapshot(c, id)? else {
@@ -99,6 +98,23 @@ pub fn configure(
     enabled: bool,
     target: Option<i64>,
 ) -> Result<Plan> {
+    configure_research(
+        s, account, revision, goal, focus, hours, collect, enabled, target, None,
+    )
+}
+
+pub(crate) fn configure_research(
+    s: &Store,
+    account: &str,
+    revision: i64,
+    goal: &str,
+    focus: &str,
+    hours: i64,
+    collect: bool,
+    enabled: bool,
+    target: Option<i64>,
+    research: Option<(bool, bool)>,
+) -> Result<Plan> {
     let now = now_ms();
     let mut conn = s.conn();
     let tx = conn.transaction()?;
@@ -133,6 +149,12 @@ pub fn configure(
             .optional()?
             .context("账号不存在或已移除")?;
         let skill_id = format!("{platform}.read_stats");
+        let (research, web) = research.unwrap_or_else(|| {
+            old.as_ref()
+                .filter(|p| p.goal == goal.trim())
+                .map(|p| (p.research, p.research_web))
+                .unwrap_or_default()
+        });
         ensure!(
             target.is_none_or(|n| (1..=1_000_000_000_000).contains(&n)),
             "目标数值应为正整数"
@@ -151,12 +173,14 @@ pub fn configure(
             focus: focus.into(),
             enabled: true,
             collect,
+            research,
+            research_web: research && web,
             hours,
             next_at: now,
             baseline,
             target,
             started_at: now,
-            strategy: "首轮对照目标和现有数据，识别值得验证的内容方向".into(),
+            strategy: "等待首轮观测".into(),
             ..Plan::default()
         }
     } else {
@@ -190,9 +214,6 @@ fn pause(c: &Connection, p: &mut Plan, why: &str, now: i64) -> Result<()> {
 
 pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) -> Result<()> {
     let Some(mut p) = plan(c, id)? else {
-        if ok {
-            propose(c, id, now, "engagement", goal, 24 * H)?;
-        }
         return Ok(());
     };
     if !p.enabled {
@@ -303,29 +324,11 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
             action = "已排队读取主页数据，遵守手机作息";
         }
     }
-    let feedback:Option<String>=c.query_row("SELECT CASE WHEN state IN ('declined','closed') THEN json_extract(data,'$.feedback') ELSE json_extract(data,'$.lesson') END
-     FROM cycle_work WHERE account_id=?1 AND ((state IN ('declined','closed') AND length(json_extract(data,'$.feedback'))>0) OR state='reviewed') ORDER BY updated_at DESC LIMIT 1",[id],|r|r.get(0)).optional()?;
-    let focus = match p.focus.as_str() {
-        "saves" => "拆解收藏较多的实用步骤",
-        "comments" => "从真实评论中整理答疑",
-        "followers" => "分析吸引新关注的内容并测试系列选题",
-        _ => "对照互动较高的内容提出下一次实验",
+    p.strategy = match (fresh, value, delta) {
+        (true, Some(v), Some(change)) => format!("{label} {v}，较上次 {change:+}。"),
+        (true, Some(v), None) => format!("{label}基线 {v}。"),
+        _ => format!("缺少新{label}数据。{action}。"),
     };
-    p.strategy = if !fresh || value.is_none() {
-        format!("缺少新{label}数据。{action}，暂不调整策略。")
-    } else if delta.is_some_and(|d| d < 0) {
-        format!("{label}回落。降低同类选题重复度，{focus}。")
-    } else if delta.is_some_and(|d| d > 0) {
-        format!("{label}有增长。保持当前节奏，{focus}。")
-    } else {
-        format!("建立或更新{label}基线，{focus}。")
-    };
-    if let Some(f) = &feedback {
-        p.strategy.push_str(&format!(
-            " 参考上次复盘或反馈：{}",
-            f.chars().take(180).collect::<String>()
-        ));
-    }
     if let Some((target, current)) = p.target.zip(value).filter(|_| fresh) {
         let goal_note = if reached {
             format!("已达到目标 {target}，本轮暂停。")
@@ -376,9 +379,6 @@ pub(super) fn advance(c: &Connection, id: &str, goal: &str, ok: bool, now: i64) 
             &p.strategy,
             now,
         )?;
-    }
-    if fresh && !reached {
-        propose(c, id, now, &p.focus, goal, p.hours * H)?;
     }
     save(c, &p)
 }

@@ -15,6 +15,8 @@ pub struct MonitorPlan {
     focus: String,
     hours: i64,
     collect: bool,
+    research: Option<bool>,
+    research_web: Option<bool>,
     enabled: bool,
     target: Option<i64>,
 }
@@ -112,6 +114,7 @@ impl Command {
                     | "stop_job"
                     | "update_persona"
                     | "add_memory"
+                    | "save_research"
                     | "delete_memory"
                     | "remember_about_user"
             );
@@ -170,7 +173,7 @@ impl Command {
                 execution_plan::submit(store, skills, plan, || browse_ready)
             }
             Self::ThreadPlan { thread } => Ok(json!(crate::plan::get(store, &thread)?)),
-            Self::Monitor { settings: p } => Ok(json!(cycle::configure(
+            Self::Monitor { settings: p } => Ok(json!(cycle::configure_research(
                 store,
                 &p.account_id,
                 p.revision,
@@ -179,7 +182,8 @@ impl Command {
                 p.hours,
                 p.collect,
                 p.enabled,
-                p.target
+                p.target,
+                p.research.map(|on| (on, p.research_web.unwrap_or(false)))
             )?)),
             Self::AccountTopic { account, topic } => {
                 store.set_account_topic(&account, &topic)?;

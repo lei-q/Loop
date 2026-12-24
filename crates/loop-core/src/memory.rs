@@ -120,6 +120,7 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
         }
     }
     memories.truncate(8);
+    memories.extend(crate::research::related(&c, account_id, comment, now_ms())?);
 
     let mut stmt = c.prepare("SELECT meta FROM memory WHERE account_id=?1 AND kind='example' AND status='active' ORDER BY created_at DESC LIMIT 8")?;
     let examples: Vec<Example> = stmt

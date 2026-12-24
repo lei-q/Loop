@@ -94,10 +94,10 @@ pub fn summarize(store: &Store, id: &str, summary: &str, evidence: &str) -> Resu
 }
 
 pub(crate) fn summarize_conn(tx: &rusqlite::Connection, id: &str, summary: &str, evidence: &str) -> Result<()> {
-    let (status, account): (String, Option<String>) = tx.query_row(
-        "SELECT status,account_id FROM task_intent WHERE id=?1",
+    let status: String = tx.query_row(
+        "SELECT status FROM task_intent WHERE id=?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| r.get(0),
     )?;
     anyhow::ensure!(
         matches!(status.as_str(), "completed" | "failed" | "cancelled"),
@@ -122,23 +122,7 @@ pub(crate) fn summarize_conn(tx: &rusqlite::Connection, id: &str, summary: &str,
         "summarized",
         json!({"summary":summary,"evidence":evidence}),
     )?;
-    if status == "completed"
-        && !evidence.trim().is_empty()
-        && let Some(account_id) = account
-    {
-        let memory = crate::memory::NewMemory {
-            scope: crate::memory::Scope::Account,
-            subject: None,
-            account_id: Some(&account_id),
-            kind: "lesson",
-            source: "loop",
-            status: "active",
-            text: summary,
-            meta: json!({"intentId":id,"evidence":evidence}),
-            valid_until: None,
-        };
-        crate::memory::add_new_conn(tx, &memory, "loop", "已验证任务的摘要")?;
-    }
+    // The event is the receipt. A verified task alone says nothing about the business outcome.
     Ok(())
 }
 
@@ -367,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn only_completed_intents_become_account_lessons() {
+    fn failed_intent_stays_out_of_account_lessons() {
         let s = Store::memory().unwrap();
         let t = crate::chat::new_thread(&s, "记忆", &[]).unwrap();
         let failed = create(&s, &t, "失败任务", None, None, None).unwrap();
@@ -381,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_intent_writes_a_lesson_to_the_correct_account() {
+    fn completed_intent_keeps_receipt_out_of_account_lessons() {
         let s = Store::memory().unwrap();
         s.conn().execute_batch("INSERT INTO phone(id,name,region,endpoint) VALUES ('p1','手机','cn','adb:p1'); INSERT INTO persona(id,name,voice) VALUES ('persona1','人设',''); INSERT INTO account(id,phone_id,persona_id,platform,handle) VALUES ('a1','p1','persona1','xhs','@账号');").unwrap();
         let t = crate::chat::new_thread(&s, "账号任务", &[]).unwrap();
@@ -397,9 +381,8 @@ mod tests {
         set_result(&s, &id, "done", Some("主页读取完成"), None).unwrap();
         summarize(&s, &id, "主页读取完成", "页面标题与账号信息匹配").unwrap();
         let memories = crate::memory::list(&s, crate::memory::Scope::Account, &["active"]).unwrap();
-        assert_eq!(memories.len(), 1);
-        assert_eq!(memories[0].account_id.as_deref(), Some("a1"));
-        assert_eq!(memories[0].text, "主页读取完成");
+        assert!(memories.is_empty());
+        assert_eq!(summary(&s, &id).unwrap().as_deref(), Some("主页读取完成"));
     }
     #[test]
     fn verified_receipt_advances_once_and_rolls_back_on_event_failure() {

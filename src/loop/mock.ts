@@ -55,6 +55,12 @@ const docs = new Map<string,import("./api").BusinessReference>();
 const originals = new Map<string,string>();
 const personal: import("./api").Mem[] = [];
 const corrected = new Map<string,string>();
+const research:Record<string,import("./evolution").ResearchEntry[]>={
+  a2:[{ id:"finding1", topic:"finding1", at:now-H, observedAt:now-2*H, reviewAt:now+7*24*H,
+    question:"哪些早餐适合第一次下厨的人？", finding:"有读者问没有黄油能否替换，可能需要更灵活的食材选择。",
+    scope:"本账号的快手早餐", counter:"目前仅有一条相关反馈，无法推断普遍需求。",next:"下一篇附可替代的食材，并观察后续提问。",
+    sources:["早餐笔记评论"], origin:"background", status:"hypothesis" }],
+};
 const experiments:Record<string,import("./evolution").Decision[]>={};
 const personas: Record<string, {voice:string;rules:string[];bio?:string}> = {
   p2: {voice:"记录孩子和生活的日常，语气温柔随和", rules:["不露脸"]},
@@ -282,11 +288,11 @@ let mockRuns: any[] = [
 ];
 
 let mockSkills: any[] = [
-  { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/write-doc.md", enabled: true, instructions: "把用户给的想法整理成结构清楚的文档……" },
-  { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"], source: "builtin", path: "/Applications/Loop.app/skills/ai/web-search.md", enabled: true, instructions: "先搜再答，附上来源……" },
+  { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/general/write-doc/SKILL.md", enabled: true, instructions: "把用户给的想法整理成结构清楚的文档……" },
+  { id: "web-search", name: "网页搜索", description: "上网查最新的信息（热点、平台规则、同类账号、行业数据），回答时附上来源", icon: "⌕", tools: ["web_search", "fetch_page"], source: "builtin", path: "/Applications/Loop.app/skills/general/web-search/SKILL.md", enabled: true, instructions: "先搜再答，附上来源……" },
   { id: "xhs-copy", name: "小红书文案", description: "按账号人设写笔记标题、正文和话题标签，给几个版本挑", icon: "✦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/xhs-copy.md", enabled: true, instructions: "按人设写……" },
   { id: "review", name: "数据复盘", description: "用账号的真实数据复盘：哪些笔记好、为什么、接下来怎么调整", icon: "◫", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/review.md", enabled: true, instructions: "用真实数据复盘……" },
-  { id: "dynamic-ui", name: "dynamic-ui", description: "在文字回答旁边内联展示图表、架构图、交互 demo 或对比分析", icon: "▦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/ai/dynamic-ui/SKILL.md", enabled: true, instructions: "用紧凑的可视化内容让回答更清晰……" },
+  { id: "dynamic-ui", name: "dynamic-ui", description: "在文字回答旁边内联展示图表、架构图、交互 demo 或对比分析", icon: "▦", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/general/dynamic-ui/SKILL.md", enabled: true, instructions: "用紧凑的可视化内容让回答更清晰……" },
   { id: "user:weekly-plan", name: "周计划", description: "用户要排下周发什么、什么时候发时用：按账号最近的数据和人设，排一份下周的发布计划", icon: "◷", tools: [], source: "user", path: "/Users/me/.loop/skills/weekly-plan/SKILL.md", enabled: true, instructions: "这一轮用户要一份下周的发布计划……" },
 ];
 function sampleUsage(calls7d = 0, calls30d = 0, total = 0, idleDays = 0) {
@@ -735,9 +741,19 @@ const handlers: Record<string, (a: any) => any> = {
         ["example","能用空气炸锅吗？","当然可以！","可以的，记得留意上色"],
         ["example","没黄油怎么办？","换成橄榄油就行！","换成橄榄油也可以"],
       ].map(([kind,text,draft,finalText],i)=>({id:"practice"+i,at:now-(14-2*i)*86400000,account:a.id,handle:a.handle,platform:a.platform,kind,source:"you",text,draft,finalText,quote:draft?text:undefined}));
-      return structuredClone({facts:[...extra,...facts],events:experiments[accountId]??[],snapshots});
+      return structuredClone({facts:[...extra,...facts],events:experiments[accountId]??[],research:research[accountId]??[],snapshots});
     }
-    return structuredClone({facts,events:experiments[accountId]??[],snapshots});
+    return structuredClone({facts,events:experiments[accountId]??[],research:research[accountId]??[],snapshots});
+  },
+  loop_correct_research: ({accountId,previous,text})=>{
+    const records=research[accountId];
+    const old=records?.find(r=>r.id===previous && r.status!=="superseded" && r.status!=="withdrawn");
+    if(!old) throw Error("记录已更新，请刷新");
+    old.status="superseded";
+    const id=crypto.randomUUID();
+    records.unshift({...old,id,previous,at:Date.now(),finding:text??old.finding,status:text?"corrected":"withdrawn",origin:text?"correct":"withdraw",
+      ...(text ? {observedAt:Date.now(), sources:["本人纠正"], counter:"以本人本次纠正为准，业务结果仍待核对", next:"结合本次纠正重新判断"} : {})});
+    return id;
   },
   loop_experiment: ({accountId,entry})=>{
     const list=experiments[accountId]??=[], id=crypto.randomUUID();

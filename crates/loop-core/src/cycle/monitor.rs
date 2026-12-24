@@ -292,7 +292,6 @@ pub(super) fn learn(c: &Connection, w: &mut Work, m: Outcome) -> Result<()> {
         Some(b) => format!("为其余作品互动中位数的 {:.1} 倍", sum as f64 / b),
         _ => "可比作品不足，暂不判断相对表现".into(),
     };
-    let angle = "对照相似作品，验证下一篇的切入点";
     let trend = w
         .metrics
         .last()
@@ -308,147 +307,12 @@ pub(super) fn learn(c: &Connection, w: &mut Work, m: Outcome) -> Result<()> {
         w.metrics.remove(0);
     }
     w.save(c, "reviewed", "已记录表现，更新下一轮选题依据", now)?;
-    if w.platform == "xhs"
-        && spaces::has(c, "ops", "insights")?
-        && planner::suggestions_enabled(c, &w.account_id)?
-    {
-        let key = format!("result:{}", w.id);
-        let other:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM cycle_work WHERE account_id=?1 AND state IN ('idea','waiting','generating','review','approved'))",[&w.account_id],|r|r.get(0))?;
-        if !other && !exists(c, &w.account_id, &key)? {
-            let mut next = Work::new(
-                c,
-                &w.account_id,
-                key,
-                "ops",
-                format!("{} · {angle}", w.title),
-                format!("上篇《{}》复盘：{}", w.title, w.lesson),
-            )?;
-            next.parent = w.id.clone();
-            next.save(c, "idea", "来自已核实公开作品的效果反馈", now)?;
-        }
-    }
     Ok(())
 }
 
 pub(super) fn total(p: &PostStat) -> Option<i64> {
     Some(p.likes? + p.comments? + p.saves?)
 }
-pub(super) fn propose(
-    c: &Connection,
-    account: &str,
-    now: i64,
-    focus: &str,
-    goal: &str,
-    cadence: i64,
-) -> Result<()> {
-    let Some(snap) = snapshot(c, account)? else {
-        return Ok(());
-    };
-    if now - snap.at > 7 * 24 * H {
-        return Ok(());
-    }
-    let pending:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM cycle_work WHERE account_id=?1 AND
-   (state IN ('idea','waiting','generating','review','approved') OR (state='declined' AND updated_at>?2)))",params![account,now-cadence],|r|r.get(0))?;
-    if pending {
-        return Ok(());
-    }
-    let feedback:Option<(String,String,String)>=c.query_row("SELECT json_extract(data,'$.topic'),json_extract(data,'$.feedback'),json_extract(data,'$.state') FROM cycle_work WHERE account_id=?1 AND state IN ('declined','reviewed') ORDER BY updated_at DESC LIMIT 1",[account],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-    let score = |p: &PostStat| match focus {
-        "saves" => p.saves,
-        "comments" => p.comments,
-        _ => total(p),
-    };
-    let label = match focus {
-        "saves" => "收藏",
-        "comments" => "评论",
-        _ => "赞评藏",
-    };
-    let mut candidates = snap
-        .posts
-        .iter()
-        .filter(|p| {
-            !p.title.trim().is_empty()
-                && score(p).is_some_and(|v| v > 0)
-                && p.read_at.unwrap_or(snap.at) == snap.at
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|p| {
-        let repeat = feedback
-            .as_ref()
-            .is_some_and(|(topic, _, state)| state == "declined" && topic.contains(p.title.trim()));
-        (repeat, std::cmp::Reverse(score(p)))
-    });
-    let Some(p) = candidates.first() else {
-        return Ok(());
-    };
-    let Some(base) = crate::stats::median(
-        snap.posts
-            .iter()
-            .filter(|q| q.title != p.title && q.read_at.unwrap_or(snap.at) == snap.at)
-            .filter_map(score)
-            .collect(),
-    ) else {
-        return Ok(());
-    };
-    let value = score(p).unwrap_or_default();
-    if (value as f64) <= base || (goal.is_empty() && (value as f64) < base * 1.5) {
-        return Ok(());
-    }
-    let source = format!("stats:{}:{}", snap.at, p.title);
-    if exists(c, account, &source)? || c.query_row("SELECT EXISTS(SELECT 1 FROM cycle_work WHERE account_id=?1 AND source LIKE 'stats:%' AND updated_at>?2 AND state NOT IN ('declined','closed'))",params![account,now-cadence],|r|r.get::<_,bool>(0))? {
-        return Ok(());
-    }
-    let angular = match focus {
-        "comments" => "什么问题值得读者参与？",
-        "saves" => "哪些细节值得保留复用？",
-        "followers" => "如何验证读者愿意持续关注？",
-        _ => "下一篇值得验证什么？",
-    };
-    let mut evidence = format!(
-        "《{}》{label} {value}，其余作品中位数 {base:.1}。同一账号的最新采集结果，不代表因果。",
-        p.title
-    );
-    if !goal.is_empty() {
-        evidence.push_str(&format!(" 目标：{goal}。"));
-    }
-    let recent:Option<String>=c.query_row("SELECT json_extract(data,'$.strategy') FROM cycle_review WHERE account_id=?1 AND json_extract(data,'$.goal')=?2 AND json_extract(data,'$.fresh')=1 ORDER BY created_at DESC LIMIT 1",params![account,goal],|r|r.get(0)).optional()?;
-    if let Some(strategy) = recent {
-        evidence.push_str(&format!(" 当前策略：{strategy}"));
-    }
-    let mut topic = format!("{} · {angular}", p.title);
-    if let Some((previous, why, state)) = feedback
-        && state == "declined"
-    {
-        if previous.contains(p.title.trim()) {
-            topic = format!("{} · 换一个角度，先收集读者最关心的细节", p.title);
-        }
-        if !why.is_empty() {
-            evidence.push_str(&format!(" 上次反馈（本轮参考）：{why}"));
-        }
-    }
-    let comment:Option<String>=c.query_row("SELECT json_extract(context,'$.comment.text') FROM draft WHERE account_id=?1 AND kind='reply' AND created_at>=?2 AND json_extract(context,'$.comment.text') IS NOT NULL ORDER BY created_at DESC LIMIT 1",params![account,now-7*24*H],|r|r.get(0)).optional()?;
-    if let Some(text) = comment {
-        evidence.push_str(&format!(
-            " 账号近期评论（未确认属于本篇）：{}",
-            text.chars().take(140).collect::<String>()
-        ));
-    }
-    let mut w = Work::new(c, account, source, "ops", topic, evidence)?;
-    w.history.push(Event {
-        at: snap.at,
-        state: "observation".into(),
-        note: format!(
-            "采集到《{}》，赞 {:?}、藏 {:?}、评论 {:?}",
-            p.title, p.likes, p.saves, p.comments
-        )
-        .replace("Some(", "")
-        .replace(')', "")
-        .replace("None", "未知"),
-    });
-    w.save(c, "idea", "基于实际作品对比提出选题", now)?;
-    Ok(())
-}
-
 pub fn tick(s: &Store, now: i64) -> Result<bool> {
     let before = s.conn().total_changes();
     sync_drafts(s)?;
@@ -498,6 +362,7 @@ pub fn tick(s: &Store, now: i64) -> Result<bool> {
                 }
             }
             planner::advance(&tx, &id, &goal, now_ok, now)?;
+            review::enqueue(&tx, &id, now)?;
         }
     }
     tx.commit()?;

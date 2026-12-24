@@ -35,11 +35,13 @@ describe("built-in agent profiles", () => {
   });
 
   test("built-in Skill bindings match the repository's real Skill ids", () => {
-    const root = join(import.meta.dir, "../../skills/ai");
-    const ids = readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
-      if (entry.isFile() && entry.name.endsWith(".md")) return [entry.name.slice(0, -3)];
-      if (entry.isDirectory() && readdirSync(join(root, entry.name), { withFileTypes: true }).some((child) => child.name === "SKILL.md")) return [entry.name];
-      return [];
+    const ids = ["ai", "general"].flatMap(group => {
+      const root = join(import.meta.dir, "../../skills", group);
+      return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+        if (entry.isFile() && entry.name.endsWith(".md")) return [entry.name.slice(0, -3)];
+        if (entry.isDirectory() && readdirSync(join(root, entry.name), { withFileTypes: true }).some((child) => child.name === "SKILL.md")) return [entry.name];
+        return [];
+      });
     });
     for (const id of ["xhs-copy", "review", "write-doc", "web-search", "dynamic-ui"]) {
       expect(ids).toContain(id);

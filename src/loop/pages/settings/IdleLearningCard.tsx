@@ -12,7 +12,7 @@ function num(v: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** 设置 → 模型 → 空闲学习：开关、每日预算与「今天学了什么」。 */
+/** 设置 → 模型 → 空闲检查手机流程：开关、每日预算与「今天的流程检查」。 */
 export function IdleLearningCard({ toast }: { toast: Ctx["toast"] }) {
   const [view, setView] = useState<IdleLearningView | null>(null);
   const [error, setError] = useState("");
@@ -58,8 +58,8 @@ export function IdleLearningCard({ toast }: { toast: Ctx["toast"] }) {
   function toggle(enabled: boolean) {
     if (!view) return;
     void save({ ...view.config, enabled }, enabled
-      ? "空闲学习已开：手机空闲时会自动只读复验旧流程"
-      : "空闲学习已关：不再在空闲时自动复验");
+      ? "空闲检查手机流程已开：手机空闲时会自动只读复验旧流程"
+      : "空闲检查手机流程已关：不再在空闲时自动复验");
   }
 
   function saveBudget() {
@@ -73,7 +73,7 @@ export function IdleLearningCard({ toast }: { toast: Ctx["toast"] }) {
       dailyMinutes: num(draft.dailyMinutes),
       staleDays: stale === "" ? null : num(stale),
     };
-    void save(config, "空闲学习预算已保存");
+    void save(config, "空闲检查手机流程预算已保存");
   }
 
   const enabled = view?.config.enabled ?? false;
@@ -88,9 +88,9 @@ export function IdleLearningCard({ toast }: { toast: Ctx["toast"] }) {
   return (
     <section className="set-card" aria-labelledby="idle-learning-title">
       <div className="row2">
-        <h4 className="h4" id="idle-learning-title" style={{ margin: 0, flex: 1 }}>空闲学习</h4>
+        <h4 className="h4" id="idle-learning-title" style={{ margin: 0, flex: 1 }}>空闲检查手机流程</h4>
         {view && (
-          <span className="seg seg-sm" role="group" aria-label="空闲学习开关">
+          <span className="seg seg-sm" role="group" aria-label="空闲检查手机流程开关">
             {([[true, "开"], [false, "关"]] as const).map(([on, l]) => (
               <button key={l} className={enabled === on ? "on" : ""} disabled={busy}
                 aria-pressed={enabled === on} onClick={() => toggle(on)}>{l}</button>
@@ -123,10 +123,10 @@ export function IdleLearningCard({ toast }: { toast: Ctx["toast"] }) {
       )}
       {view && (
         <div style={{ marginTop: 10 }}>
-          <div className="dim" style={{ fontSize: 12, marginBottom: 4 }}>今天学了什么</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 4 }}>今天的流程检查</div>
           {view.learned.length === 0 ? (
             <div className="dim" style={{ fontSize: 12 }}>
-              {enabled ? "今天还没有自动复验记录。手机空闲一会儿后会自动跑。" : "空闲学习已关闭，不会自动复验。"}
+              {enabled ? "今天还没有自动复验记录。手机空闲一会儿后会自动跑。" : "空闲检查手机流程已关闭，不会自动复验。"}
             </div>
           ) : (
             <ul className="idle-learned">

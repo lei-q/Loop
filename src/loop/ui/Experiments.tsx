@@ -1,6 +1,6 @@
 import {useState} from "react";
 import {loop, type AccountDetail} from "../api";
-import {readings,record,verdicts,type Evolution,type Decision} from "../evolution";
+import {correctResearch,readings,record,verdicts,type ResearchEntry,type Evolution,type Decision} from "../evolution";
 import {when,postDiscussion} from "../operations";
 import type {Ctx} from "../LoopApp";
 import {useHistory} from "./Portrait";
@@ -45,6 +45,68 @@ function Growth({data,select,activity}:{data:Evolution;select:(d:Decision)=>void
   </>;
 }
 
+const statuses = {hypothesis:"待验证", corrected:"你已纠正", withdrawn:"已撤回", stale:"待复查", superseded:"历史版本"};
+
+function Research({data,account,ctx,refresh,choose}:{
+  data:Evolution; account:string; ctx:Ctx; refresh:()=>void; choose:(id:string)=>void;
+}) {
+  const [editing, edit] = useState("");
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const rows = data.research ?? [];
+  const current = rows.filter(r=>r.status!=="superseded");
+  const job = data.job;
+  if (!job && !current.length) return null;
+  async function save(row:ResearchEntry, correction:string|null) {
+    setBusy(true);
+    try {
+      await correctResearch(account,row.id,correction);
+      edit("");
+      refresh();
+      ctx.refresh();
+    } catch (e) { ctx.toast(String(e),true); refresh(); }
+    finally { setBusy(false); }
+  }
+  return <section className="research-list">
+    <h4 className="h4">账号研究</h4>
+    {job && <small role="status">{job.running ? "正在复盘" : job.error ? job.error + " · 重试于 " + when(job.due) : "等待复盘"}</small>}
+    {current.map(row => {
+      const older = rows.filter(v=>v.topic===row.topic && v.id!==row.id);
+      const linked = ctx.today?.cycle?.work.filter(w => w.accountId===account && w.researchId===row.id) ?? [];
+      const active = row.status!=="withdrawn";
+      const state = active && row.reviewAt<=Date.now() ? "stale" : row.status;
+      return <details key={row.id}>
+        <summary>{row.question} · <small>{statuses[state]}</small></summary>
+        <p>{row.finding}</p>
+        <small>观察于 {when(row.observedAt)}{active && " · 复查于 "+when(row.reviewAt)}</small>
+        <p>适用范围　{row.scope}</p>
+        <p>反例与缺口　{row.counter}</p>
+        <p>当时的建议　{row.next}</p>
+        <small>来源　{(row.sourceLabels ?? row.sources).join("、")}</small>
+        {linked.map(work => <p key={work.id}>应用于　{work.title || work.topic} · {work.lesson || work.feedback || "等待结果"}</p>)}
+        {older.length>0 && <details><summary>历史版本（{older.length}）</summary>
+          {older.map(old=><p key={old.id}>{when(old.at)} · {old.finding}<br/><small>{old.counter} · {(old.sourceLabels??old.sources).join("、")}</small></p>)}
+        </details>}
+        {active && <div className="op-actions">
+          <button className="btn sm" onClick={()=>ctx.openChat({key:"review:"+row.id,accountId:account,title:row.question,
+            evidence:["研究版本 "+row.id,statuses[state],row.finding,row.counter,...row.sources].join("\n"),
+            prompt:"请复查这条判断。结合新证据说明是否需要改变建议，证据足够时更新原记录。"})}>复查依据</button>
+          {row.trial && <button className="btn sm" onClick={()=>choose(row.trial!)}>查看关联试验</button>}
+          <button className="btn sm" onClick={()=>{edit(row.id);setText("")}}>纠正或撤回</button>
+        </div>}
+        {editing===row.id && <fieldset disabled={busy}>
+          <label>你对这条判断的纠正<textarea value={text} maxLength={600} onChange={e=>setText(e.target.value)}/></label>
+          <div className="op-actions">
+            <button className="btn sm pri" disabled={!text.trim()} onClick={()=>save(row,text)}>保存纠正</button>
+            <button className="btn sm" onClick={()=>save(row,null)}>撤回此判断</button>
+            <button className="btn sm" onClick={()=>edit("")}>取消</button>
+          </div>
+        </fieldset>}
+      </details>;
+    })}
+  </section>;
+}
+
 export function Experiments({ctx,d,title="",reload}:{ctx:Ctx;d:AccountDetail;title?:string;reload:()=>void}){
   const a=d.account!;
   const {data,error,refresh}=useHistory(a.id,d);
@@ -65,7 +127,7 @@ export function Experiments({ctx,d,title="",reload}:{ctx:Ctx;d:AccountDetail;tit
   const index=posts.findIndex(p=>p.title===subject);
   const ratio=d.vsUsual[index]?.ratio;
   const match=d.contents.filter(c=>c.title===subject);
-  const works=ctx.today?.cycle?.work.filter(w=>w.accountId===a.id && w.title===subject)??[];
+  const works=ctx.today?.cycle?.work.filter(w=>w.accountId===a.id && (active && w.trial ? w.trial===active.trial : w.title===subject))??[];
   const work=works.length===1?works[0]:undefined;
   const why=work?.evidence || work?.brief || (match.length===1?match[0].brief:"");
   const open=active && (active.verdict==="test"||active.verdict==="extend");
@@ -90,6 +152,7 @@ export function Experiments({ctx,d,title="",reload}:{ctx:Ctx;d:AccountDetail;tit
     <div className="op-heading"><h3>增长与试验</h3><span className="sp"/>
       <button className="btn sm" onClick={()=>{rename(subject);create(!creating)}}>{creating?"收起":"＋ 记录试验"}</button>
     </div>
+    <Research data={data} account={a.id} ctx={ctx} refresh={refresh} choose={choose}/>
     {creating && <div className="insight">
       <label>内容或改变的动作<input value={name} placeholder="例如，把早餐教程改成清单" onChange={e=>rename(e.target.value)}/></label>
       <label>为什么尝试，准备比较什么<textarea value={idea} placeholder="只换首图，比较接下来两篇的收藏比" onChange={e=>write(e.target.value)}/></label>
@@ -104,6 +167,7 @@ export function Experiments({ctx,d,title="",reload}:{ctx:Ctx;d:AccountDetail;tit
     <div className="op-actions">{latest.map(e=><button className={"btn sm "+(active?.trial===e.trial?"pri":"")} key={e.id} disabled={busy} onClick={()=>pick(e)}>{e.title} · {verdicts[e.verdict]}</button>)}</div>
     {subject && <div className="lab-record">
       <h3>{subject}</h3>
+      {works?.filter(w=>w.trial && w.trial===active?.trial).map(w=><p key={w.id}>关联工作　{w.title || w.topic} · {w.lesson || w.feedback || "等待结果"}</p>)}
       <p>为什么发 · {why||active?.hypothesis||"未记录原始意图，可补充后续试验假设。"}</p>
       {index>=0 && <p>比平时 · {ratio==null?"样本不足":ratio+" 倍"} {work?.lesson}</p>}
       {!!rows.length && <details open><summary>按标题匹配的历史读数 · {rows.length} 次</summary>

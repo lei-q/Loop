@@ -7,6 +7,7 @@
  * (what was written, each undoable from the chat).
  */
 import { tool } from "ai";
+import { findingSchema, withMetrics } from "../operations/research";
 import { z } from "zod";
 import { specialistAgentIds } from "../planner/agent-profiles";
 import { callHost } from "../src/host";
@@ -37,6 +38,8 @@ export interface Turn {
    */
   tainted?: boolean;
   externalSource?: string;
+  observedUrls?: Set<string>;
+  researchEpoch?: number;
   blockedProposal?: string;
   smaRegistered?: boolean;
 }
@@ -132,12 +135,13 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     }
     if (label) step(label);
     try {
-      const scoped = ["prepare_task","accounts","account","phones","phone","search_memory","remember_about_user","update_persona","add_memory","delete_memory","recall","list_jobs","update_job","stop_job"].includes(name);
+      const scoped = ["prepare_task","accounts","account","save_research","phones","phone","search_memory","remember_about_user","update_persona","add_memory","delete_memory","recall","list_jobs","update_job","stop_job"].includes(name);
       const r = await host(name, scoped && ctx.threadId ? { ...(args as object), _thread: ctx.threadId } : args);
       if (OTHERS_WORDS.has(name)) {
         turn.tainted = true;
         turn.externalSource ??= name;
       }
+      if (name === "account" && Number.isInteger(r?.epoch)) turn.researchEpoch = r.epoch;
       if (r?.change) turn.changes.push(r.change as Change);
       return r;
     } catch (e) {
@@ -156,9 +160,14 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: () => run("phones", {}, "查看所有手机"),
     }),
     get_account: tool({
-      description: "按需查询当前账号。view=metrics 查最新数据、最近作品和日常。full 含人设、共享范围、记忆、目标、登录、发布、运行与安排。只查近30天运行记录时传 runsOffset=0，按 nextOffset 翻页。",
-      inputSchema: z.object({ account: who, view: z.enum(["metrics","full"]).optional(), runsOffset:z.number().int().nonnegative().optional() }),
-      execute: (args) => run("account", args, `查看 ${name(args.account)} 的人设、记忆和数据`),
+      description: "按需查询当前账号。view=metrics 查最新数据和近期作品。research 查带时间和来源编号的快照、评论样本、改稿反馈、试验与研究版本，stale 仅作待复查线索。full 含人设、共享范围、记忆、目标、登录、发布、运行与安排。只查近30天运行记录时传 runsOffset=0，按 nextOffset 翻页。",
+      inputSchema: z.object({ account: who, view: z.enum(["metrics","full","research"]).optional(), runsOffset:z.number().int().nonnegative().optional() }),
+      execute: (args) => run("account", args, `查看 ${name(args.account)} 的人设、记忆和数据`).then(withMetrics),
+    }),
+    save_research: tool({
+      description: "仅当前账号，记录有来源、可推翻的研究判断，保存到增长与试验。复用前核对时效。用户要求只讨论或不保存时跳过。",
+      inputSchema: findingSchema,
+      execute: args => run("save_research", { ...args, _epoch:turn.researchEpoch, _urls: [...(turn.observedUrls ?? [])] }, "保存本号研究依据"),
     }),
     get_phone: tool({
       description: "查看一部手机：型号和系统、电量（含过去一天的变化）、存储、网络、装了哪些 App、是否连得上（最后在线时间）、上面的账号、正在做和接下来要做的事、最近运行、暂停的账号。可以用手机名或它上面的账号来指。用户问手机的任何情况都先调用它。",
@@ -326,8 +335,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         app: z.string().optional().describe("用户指定的目标 App 包名，不确定就用 get_phone 查；当前软件或页面省略，不要套用历史包名"),
         brief: z.string().optional().describe("这件事的背景：对话里已经定下来的东西、用户的偏好、哪些地方不能碰。一两段，别抄整段对话"),
         step: z.number().int().optional().describe("这件事是工作单的第几步：填了，手机上的助手会知道自己是第几步、前面几步办成了什么，任务结束时这一步自己标好"),
-        explore: z.boolean().optional().describe("摸索：只读地把这类事在 App 里怎么走摸一遍（不付款、不提交、不发送），摸完存成做法，结果里带做法的 id。用户要实际执行时直接办。"),
-        research: z.boolean().optional().describe("先上网查教程再动手：手机上的助手不熟这件事、或上一次没办成时填。它会先 web_search 搜 App 名加这件事的教程、读一两篇，办成后把走通的路记成做法（结果里带做法的 id）。"),
+        explore: z.boolean().optional().describe("摸索：只读地把这类事在 App 里怎么走摸一遍（不付款、不提交、不发送），返回现场观察。用户要实际执行时直接办。"),
+        research: z.boolean().optional().describe("兼容旧参数。需要教程时在对话中先读取网页搜索技能，核对后把操作线索交给手机。"),
       }),
       execute: async (args) => {
         const goalTarget = phoneTarget(args.goal, ctx.apps);
@@ -396,6 +405,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         body: z.string().describe("正文，最多 1000 个字，可以带话题标签"),
         files: z.array(z.string()).optional().describe("附件的名字（带扩展名），按发布顺序；不填就是最近一条带附件消息里的全部。一篇最多 18 张图，或一个视频"),
         brief: z.string().optional().describe("这篇的一句话主题，用来记下用户之后怎么改你的文案"),
+        researchId: z.string().optional().describe("本稿实际采用的本号研究版本 id，用于后续对照效果"),
         publish_now: z.boolean().optional().describe("旧参数，始终只存草稿"),
       }),
       execute: async (args) => {

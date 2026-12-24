@@ -12,8 +12,9 @@ use std::path::Path;
 pub mod media;
 mod monitor;
 mod planner;
+pub(crate) mod review;
 pub use monitor::{submit_signal, sync_drafts, tick};
-pub(crate) use planner::{on_remove, plan, set_routine_review};
+pub(crate) use planner::{configure_research, on_remove, plan, set_routine_review};
 pub use planner::{Plan, configure};
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,8 @@ pub struct Work {
     pub source: String,
     pub space: String,
     pub parent: String,
+    pub trial: Option<String>,
+    pub research_id: Option<String>,
     pub state: String,
     pub revision: i64,
     pub topic: String,
@@ -292,6 +295,10 @@ impl Work {
 
 /// Connect the actual saved draft, including when a concurrent refresh imported it first.
 pub fn link_caption(s: &Store, content_id: &str, thread: &str) -> Result<()> {
+    link_research_caption(s,content_id,thread,None).map(|_|())
+}
+
+pub fn link_research_caption(s:&Store,content_id:&str,thread:&str,research_id:Option<&str>)->Result<bool>{
     let mut c = s.conn();
     let tx = c.transaction()?;
     let data: String = tx.query_row(
@@ -303,12 +310,17 @@ pub fn link_caption(s: &Store, content_id: &str, thread: &str) -> Result<()> {
         "稿件已关联其他话题"
     );
     w.thread_id = thread.to_owned();
+    if let Some(id)=research_id && review::valid(&tx,&w.account_id,id,now_ms())?
+        && crate::cycle::review::owned_topic(&tx,&w.account_id,thread)? {
+        w.research_id=Some(id.to_owned());
+        w.trial=tx.query_row("SELECT json_extract(data,'$.trial') FROM account_research WHERE id=?1 AND account_id=?2",params![id,w.account_id],|r|r.get(0))?;
+    }
     tx.execute(
         "UPDATE cycle_work SET data=?2 WHERE id=?1",
         params![w.id, serde_json::to_string(&w)?],
     )?;
     tx.commit()?;
-    Ok(())
+    Ok(w.research_id.is_some())
 }
 
 pub fn board(s: &Store) -> Result<Value> {
@@ -633,6 +645,9 @@ pub fn begin_generation(s: &Store, id: &str, rev: i64) -> Result<Work> {
             w.platform == "xhs",
             "这个平台尚无文案生成流程，请在发帖空间编辑"
         );
+        if let Some(id)=&w.research_id && !review::valid(c,&w.account_id,id,now_ms())? {
+            w.evidence="原研究依据已更新或过期，请按当前材料重新判断。".into();
+        }
         ensure!(!w.files.is_empty(), "请先补充图片或制作选题封面");
         ensure!(
             w.files.iter().all(|f| Path::new(f).is_file()),

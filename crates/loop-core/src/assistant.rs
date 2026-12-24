@@ -42,6 +42,7 @@ pub struct Change {
 pub const TOOLS: &[&str] = &[
     "plan_set",
     "plan_update",
+    "save_research",
     "accounts",
     "phones",
     "account",
@@ -763,6 +764,7 @@ pub fn chat_tool(
     if !matches!(
         name,
         "accounts"
+            | "save_research"
             | "account"
             | "search_memory"
             | "add_memory"
@@ -793,6 +795,7 @@ pub fn chat_tool(
             );
         }
         match name {
+            "save_research" => return crate::research::save_chat(store, id, thread, &args),
             "remember_about_user" => bail!("账号话题不能改全局偏好，请用 add_memory 记到当前账号"),
             "update_job" | "stop_job" => {
                 anyhow::ensure!(find_job(store, &args)?.0.id == id, "不能修改其他账号的日常")
@@ -828,7 +831,7 @@ pub fn chat_tool(
             _ => {}
         }
         args["account"] = json!(id);
-    } else if matches!(name, "account" | "update_persona" | "add_memory")
+    } else if matches!(name, "account" | "update_persona" | "add_memory" | "save_research")
         || (name == "search_memory" && s(&args, "account").is_some())
     {
         bail!("请先在输入框 @ 一个账号，再查看或修改它的人设和记忆");
@@ -896,17 +899,21 @@ pub fn tool(
                 return crate::chat::account_runs(store, &a.id, offset, 12);
             }
             let mut v = account_row(store, &a, &phones)?;
+            if args["view"] == "research" {
+                return crate::research::evidence(&store.conn(), &a.id, now_ms());
+            }
             if args["view"] == "metrics" {
                 v["followersAt"] = json!(a.followers_at);
                 if let Some(snap) = crate::stats::latest(store, &a.id)? {
                     v["statsAt"] = ago(Some(snap.at));
                     let vs = crate::stats::vs_usual(&snap.posts);
                     v["recentPosts"]=json!(snap.posts.iter().zip(vs.iter()).take(10).map(|(p,x)|
-                        json!({"title":p.title,"likes":p.likes,"saves":p.saves,"comments":p.comments,"views":p.views,"vsUsual":x.ratio})).collect::<Vec<_>>());
+                        json!({"title":p.title,"likes":p.likes,"saves":p.saves,"comments":p.comments,"views":p.views,"readAt":p.read_at.unwrap_or(snap.at),"sourceUrl":p.source_url,"exposure":p.exposure,"followersGained":p.followers_gained,"publishedAt":p.published_at,"vsUsual":x.ratio})).collect::<Vec<_>>());
                 }
                 return Ok(v);
             }
             v["goal"] = json!(goal_of(store, &a.id));
+            v["research"] = crate::research::index(&store.conn(), &a.id, now_ms())?;
             // Bounded, account-specific evidence. Never include local paths or raw tool calls.
             {
                 let c = store.conn();

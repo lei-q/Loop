@@ -45,7 +45,11 @@ pub fn history(store: &Store, account: &str) -> Result<Value> {
         "hypothesis":r.get::<_,String>(3)?,"verdict":r.get::<_,String>(4)?,
         "note":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?
     })))?.collect::<Result<Vec<_>,_>>()?;
-    Ok(json!({"facts":facts,"snapshots":snapshots,"events":events}))
+    let research = crate::research::history(&c, account, now_ms())?;
+    let job:Option<Value>=c.query_row("SELECT due,lease,error FROM research_job WHERE account_id=?1 AND due<?2",params![account,i64::MAX],|r|Ok(json!({
+        "due":r.get::<_,i64>(0)?,"running":r.get::<_,Option<String>>(1)?.is_some(),"error":r.get::<_,Option<String>>(2)?
+    }))).optional()?;
+    Ok(json!({"facts":facts,"snapshots":snapshots,"events":events,"research":research,"job":job}))
 }
 
 pub fn record(store: &Store, account: &str, entry: Value) -> Result<String> {
@@ -114,4 +118,67 @@ fn history_keeps_decisions_scoped_and_rejects_stale_edits() {
     assert!(record(&s, "a", change).is_err());
     assert_eq!(history(&s, "a").unwrap()["events"][1]["verdict"], "keep");
     assert_eq!(history(&s, "b").unwrap()["events"], json!([]));
+}
+
+#[test]
+fn research_is_scoped_versioned_and_expires_on_goal_change() -> Result<()> {
+    let store = Store::memory()?;
+    store.conn().execute_batch("INSERT INTO persona(id,name) VALUES ('p','测试');
+        INSERT INTO phone(id,name,region,endpoint) VALUES ('B','手机','cn','adb:one');
+        INSERT INTO account(id,phone_id,persona_id,platform,handle,status) VALUES('a','B','p','xhs','@甲','ok'),('b','B','p','xhs','@乙','ok');")?;
+    let tid = crate::chat::new_thread(&store, "同行研究", &["a".into()])?;
+    let message =
+        crate::chat::add_message(&store, &tid, "user", "读者反复问跨城费用", &Value::Null)?;
+    let save = |args: &Value| {
+        crate::assistant::chat_tool(
+            &store,
+            std::path::Path::new("skills"),
+            "save_research",
+            args,
+        )
+    };
+    let mut args = json!({"_thread":tid,"account":"b","question":"跨城费用怎么解释", "finding":"缺少差旅说明", "scope":"婚礼客片", "counter":"异地需求也可能来自推荐", "next":"补充服务范围", "sources":[message], "reviewDays":7});
+    assert!(save(&args).is_err());
+    args["account"] = json!("a");
+    let first = save(&args)?;
+    assert_eq!(save(&args)?["id"], first["id"]);
+    assert!(crate::chat::turn_context(&store, Some("a"), "跨城费用")?.contains("缺少差旅说明"));
+    assert!(!crate::chat::turn_context(&store, Some("b"), "跨城费用")?.contains("缺少差旅说明"));
+    args["previous"] = first["id"].clone();
+    args["finding"] = json!("报价说明还需要明确里程范围");
+    let next = save(&args)?;
+    assert_ne!(next["id"], first["id"]);
+    args["finding"] = json!("旧页面同时提交");
+    assert!(save(&args).is_err());
+    assert_eq!(
+        history(&store, "a")?["research"].as_array().unwrap().len(),
+        2
+    );
+    let now = now_ms();
+    assert_eq!(
+        crate::research::history(&store.conn(), "a", now + 8 * 86_400_000)?[0]["status"],
+        "stale"
+    );
+    assert!(
+        crate::research::related(&store.conn(), "a", "跨城费用", now + 8 * 86_400_000)?.is_empty()
+    );
+    let previous = next["id"].as_str().unwrap();
+    assert!(crate::research::correct(&store, "b", previous, Some("改成别的")).is_err());
+    let corrected = crate::research::correct(&store, "a", previous, Some("市内免差旅费"))?;
+    assert!(crate::chat::turn_context(&store, Some("a"), "跨城费用")?.contains("市内免差旅费"));
+    assert!(crate::research::correct(&store, "a", previous, None).is_err());
+    assert!(
+        history(&store, "a")?["research"][1]["sourceLabels"][0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("读者反复问")
+    );
+    crate::assistant::set_goal(&store, "a", "改做培训")?;
+    assert!(!crate::chat::turn_context(&store, Some("a"), "跨城费用")?.contains("里程范围"));
+    assert_eq!(history(&store, "a")?["research"][0]["status"], "stale");
+    crate::assistant::set_goal(&store, "a", "")?;
+    assert!(!crate::chat::turn_context(&store, Some("a"), "跨城费用")?.contains("市内免差旅费"));
+    crate::research::correct(&store, "a", &corrected, None)?;
+    assert_eq!(history(&store, "a")?["research"][0]["status"], "withdrawn");
+    Ok(())
 }
