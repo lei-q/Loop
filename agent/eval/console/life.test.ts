@@ -3,7 +3,7 @@ import {demo,demoStrategies,fresh,dataset,recordExport,update} from "./store";
 import {emptyLabel,current,split,trainable,type Store,type Sample} from "./domain";
 import {assessments,policy,today,type Life} from "./life";
 import {inventory} from "./inventory";
-import {catalog} from "./atlas";
+import {catalog} from "./catalog";
 import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
