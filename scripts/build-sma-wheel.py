@@ -30,7 +30,7 @@ def sanitize(name, data):
 def main(source):
     if hashlib.sha256(source.read_bytes()).hexdigest() != UPSTREAM:
         raise ValueError('上游 wheel 指纹不符，请重新审核')
-    target = Path(__file__).resolve().parents[1] / 'src-tauri/resources/sma' / source.name
+    target = Path(__file__).resolve().parents[1] / 'sma-mcp/plugin' / source.name
     target.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     with zipfile.ZipFile(source) as src, zipfile.ZipFile(target, 'w') as dst:

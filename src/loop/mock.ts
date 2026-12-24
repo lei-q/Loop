@@ -3,7 +3,7 @@
  * layout checks. Never loaded inside the app.
  */
 import type { CapView, PhoneEngineSettingsView, ProviderInput, RouteCfg, SettingsView, SmaEnvState, SmaPick } from "./api";
-import registry from "../../sma_script_specs.json";
+import registry from "../../sma-mcp/plugin/sma_script_specs.json";
 const sharedSpecs = registry.filter(s => s.kind !== "manual");
 
 const now = Date.now();
@@ -408,8 +408,8 @@ const board:Board={plans:[],reviews:[],work:[
  ] : [])]};
 // Match the mock file picker with a landscape cover and a portrait slide.
 const mockPhotos:Record<string,string>={
-  "/mock/封面.png": "/output/LOOP-VI/04-Campaign/release-1920x1080.svg",
-  "/mock/配图.jpg": "/output/LOOP-VI/04-Campaign/intro-1080x1440.svg",
+  "/mock/封面.png": "/mock/release-1920x1080.svg",
+  "/mock/配图.jpg": "/mock/intro-1080x1440.svg",
 };
 function findWork(id:string,revision:number){
  const w=board.work.find(w=>w.id===id);

@@ -1,11 +1,10 @@
 mod business;
-pub(crate) mod catalog;
+pub(crate) use sma_mcp::catalog;
 pub(crate) mod routes;
 mod runner;
 pub(crate) mod scheduled;
 pub(crate) mod spec;
 
-use crate::sma::catalog::ScriptFile;
 use crate::{engine::Engine, phone_tools::PhoneHost, sma_setup};
 use anyhow::{Context, Result, ensure};
 use catalog::Request;
@@ -88,21 +87,22 @@ fn account(store: &Store, r: &Request) -> Result<AccountView> {
 
 /// 这里只提议。回复落库并且用户确认后，才可申请手机使用权。
 pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
+    ensure!(sma_setup::for_chat(), "请先启用 SMA 插件的对话权限");
     let (mut r, files) = business::proposal(host, args)?;
     let hashes = business::fingerprints(&files)?;
     let a = account(&host.store, &r)?;
-    ensure!(loop_core::chat::memory_account(&host.store,&r.thread)?.is_none_or(|id|id==a.id),"任务账号与当前话题不符，请另开话题");
+    ensure!(
+        loop_core::chat::memory_account(&host.store, &r.thread)?.is_none_or(|id| id == a.id),
+        "任务账号与当前话题不符，请另开话题"
+    );
     let p = loop_core::assistant::resolve_phone(&host.store, &a.phone_id)?;
     ensure!(
         p.id == a.phone_id && catalog::safe_serial(&p.serial),
         "手机绑定无效"
     );
     crate::phone_tools::check_phone_in(&host.store, &host.orch, &p.id)?;
-    let state = sma_setup::loop_sma_env_state();
-    if !state.ready() || !state.scripts.iter().any(|id| id == r.script.id()) {
-        return Ok(
-            json!({"error":"Loop 会自动准备 SMA 环境，请稍后重试。不要改用其他执行器。","needs_setup":true}),
-        );
+    if routes::hint(r.script)["ready"] != true {
+        return Ok(json!({"error":"请在设置中安装、启用或检查 SMA 插件。","needs_setup":true}));
     }
     r.account = a.id;
     r.phone = Some(p.id.clone());
@@ -170,8 +170,7 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
     let job = binding(store, task, serial)?;
     let held = engine.orch.takeover(&task.phone_id);
     ensure!(!held.is_held(), "用户正在接管这部手机");
-    let rt = sma_setup::runtime()?;
-    let source = job.script.source(&sma_setup::root().join("script"))?;
+    ensure!(sma_setup::enabled(), "SMA 插件未启用");
     if task.origin == "chat" && job.script.is_publish() && job.script.spec().media != "text" {
         let spec: Value = serde_json::from_str(task.brief.as_deref().context("缺少发布信息")?)?;
         let files: Vec<std::path::PathBuf> = serde_json::from_value(spec["files"].clone())?;
@@ -216,13 +215,23 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
     };
     let result = {
         let run = runner::execute_with_agent(
-            rt,
+            &task.id,
             &job,
             serial,
-            &source,
             stop.clone(),
             task.origin == "chat",
             Some(engine.agent.clone()),
+            || {
+                binding(store, task, serial)?;
+                let current = loop_core::assistant::resolve_phone(store, &task.phone_id)?;
+                ensure!(
+                    current.serial == serial
+                        && !held.is_held()
+                        && !engine.stop.load(Ordering::SeqCst),
+                    "手机已变化或被接管"
+                );
+                Ok(())
+            },
             progress,
         );
         tokio::pin!(run);
@@ -234,8 +243,7 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
         }
     };
     let outcome = match result {
-        Err(e) if e.is::<runner::CleanupFailed>() => Err(e),
-        _ if stop.is_cancelled() => Ok(json!({"outcome":"aborted"})),
+        Err(e) if e.is::<runner::Cancelled>() => Ok(json!({"outcome":"aborted"})),
         Ok(output) => business::save_snapshot(store, &output, session.run_id())
             .map(|_| json!({"outcome":"success","acceptedClaims":[output.summary]})),
         Err(e) => Err(e),

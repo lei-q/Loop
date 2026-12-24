@@ -190,15 +190,16 @@ pub fn prepare_linked(
     checked: &[Target],
     origin: Option<&str>,
 ) -> Result<Vec<Receipt>> {
-    prepare(store, post, checked, origin, None)
+    prepare(store, post, checked, origin, None, true)
 }
 
-fn prepare(
+pub fn prepare(
     store: &Store,
     post: &Post,
     checked: &[Target],
     origin: Option<&str>,
     scheduled: Option<&str>,
+    use_sma:bool,
 ) -> Result<Vec<Receipt>> {
     use crate::runlog::{new_id, now_ms};
     use rusqlite::params;
@@ -276,7 +277,7 @@ fn prepare(
             "INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,'loop',?3,?4,?5)",
             params![message, thread, label, action.to_string(), now],
         )?;
-        let script = browser.is_none().then(|| crate::sma::Script::publisher(&app.package, crate::sma::media_kind(&post.files))).flatten();
+        let script = (use_sma && browser.is_none()).then(|| crate::sma::Script::publisher(&app.package, crate::sma::media_kind(&post.files))).flatten();
         let brief = if let Some(script) = script {
             let endpoint: String =
                 tx.query_row("SELECT endpoint FROM phone WHERE id=?1", [&phone], |r| {

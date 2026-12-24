@@ -6,7 +6,7 @@ import json
 import shutil
 from pathlib import Path
 
-REGISTRY = Path(__file__).resolve().parents[1] / "sma_script_specs.json"
+REGISTRY = Path(__file__).resolve().parents[1] / "sma-mcp/plugin/sma_script_specs.json"
 
 
 def registered(source: Path):

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "catalog": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/sma-mcp",
+      "args": ["--catalog"]
+    }
+  }
+}

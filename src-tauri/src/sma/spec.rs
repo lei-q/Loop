@@ -1,3 +1,4 @@
+#[cfg(test)]
 use super::catalog::Script;
 pub(crate) use loop_core::sma::ScriptSpec;
 

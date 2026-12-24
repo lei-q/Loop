@@ -1,4 +1,4 @@
-//! SMA 命中只看任务语义。检测环境、账号授权和执行属于宿主，不得改变命中结果。
+//! SMA 插件的脚本契约、可选意图提示和旧日程兼容。
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,12 +51,47 @@ pub struct ScriptSpec {
     #[serde(skip_serializing)]
     phrases: Option<Route>,
 }
-static SPECS: LazyLock<Vec<ScriptSpec>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../sma_script_specs.json"))
-        .expect("共享 SMA ScriptSpec")
-});
+// Script handles borrow the catalog for the process lifetime. A desktop loads
+// its approved plugin at startup. The server and legacy clients use their own build.
+static SPECS: std::sync::OnceLock<Vec<ScriptSpec>> = std::sync::OnceLock::new();
+fn bundled_specs() -> Vec<ScriptSpec> {
+    serde_json::from_str(include_str!(
+        "../../../sma-mcp/plugin/sma_script_specs.json"
+    ))
+    .expect("共享 SMA ScriptSpec")
+}
+
+pub fn load_catalog(path: &std::path::Path) -> anyhow::Result<()> {
+    let specs: Vec<ScriptSpec> = serde_json::from_slice(&std::fs::read(path)?)?;
+    let mut ids = std::collections::HashSet::new();
+    for spec in &specs {
+        anyhow::ensure!(
+            ids.insert(&spec.id) && !spec.id.is_empty(),
+            "脚本编号重复或为空"
+        );
+    }
+    // A compatible update can add scripts or change implementations, but cannot
+    // reinterpret a confirmed job's platform or silently expand its authority.
+    for old in bundled_specs().iter().filter(|s| s.kind != "manual") {
+        anyhow::ensure!(
+            specs.iter().any(|s| s.id == old.id
+                && s.app == old.app
+                && s.platform == old.platform
+                && s.kind == old.kind
+                && s.media == old.media
+                && s.gates == old.gates
+                && s.browse == old.browse),
+            "脚本 {} 的授权契约不兼容",
+            old.id
+        );
+    }
+    SPECS
+        .set(specs)
+        .map_err(|_| anyhow::anyhow!("脚本目录已载入，更新后请重启 Loop"))
+}
+
 pub fn all_specs() -> &'static [ScriptSpec] {
-    &SPECS
+    SPECS.get_or_init(bundled_specs)
 }
 pub fn scripts() -> impl Iterator<Item = Script> {
     all_specs()
@@ -94,7 +129,7 @@ impl Script {
     pub const Keyword: Self = Self("xhs/base/xhs_keyword_nurturing");
     pub const Like: Self = Self("xhs/base/xhs_like_nurturing");
     pub fn spec(self) -> &'static ScriptSpec {
-        SPECS
+        all_specs()
             .iter()
             .find(|s| s.id == self.id())
             .expect("SMA 脚本缺少共享规格")
@@ -182,6 +217,7 @@ fn contains(text: &str, words: &[String]) -> bool {
 }
 
 mod business;
+pub mod schedule;
 pub use business::{media_kind, publication};
 
 /// app 为明确包名；前台指令由调用方标记，不能凭历史账号猜测应用。

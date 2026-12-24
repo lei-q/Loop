@@ -54,6 +54,13 @@ if (!help && (args[0] === 'dev' || (args[0] === 'build' && !args.includes('--ci'
   const target = index >= 0 ? args[index + 1] : args.find(arg => arg.startsWith('--target='))?.slice(9) ?? host;
   if (!target) throw new Error('无法确定桌面端构建目标');
   const triples = target === 'universal-apple-darwin' ? ['aarch64-apple-darwin', 'x86_64-apple-darwin'] : [target];
+  if (target === 'universal-apple-darwin') {
+    for (const triple of triples) execFileSync('sh', ['scripts/build-sma.sh', triple], { stdio: 'inherit' });
+    execFileSync('lipo', ['-create', ...triples.map(t => resolve('target', t, 'release/sma-mcp')), '-output', resolve('sma-mcp/plugin/sma-mcp')]);
+  } else {
+    const buildArgs = args[0] === 'dev' && target === host ? [] : [target];
+    execFileSync('sh', ['scripts/build-sma.sh', ...buildArgs], { stdio: 'inherit' });
+  }
   for (const triple of triples) {
     const suffix = triple.includes('windows') ? '.exe' : '';
     for (const name of ['agent', 'engine']) {

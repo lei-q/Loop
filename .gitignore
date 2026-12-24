@@ -67,3 +67,13 @@ tmp/
 .tasks/ACTIVE
 .tasks/.last-verify.log
 __pycache__/
+
+/sma-mcp/plugin/sma-mcp
+/sma-mcp/plugin/sma-mcp.exe
+
+# Local dependency cache, exports and device diagnostics
+/.pnpm-store/
+/output/
+/loop-observe/
+/.tasks/phone*.png
+/.tasks/metrics.jsonl

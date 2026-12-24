@@ -399,7 +399,10 @@ pub async fn plugins_list_impl(state: &AppState) -> R<Vec<plug::Plugin>> {
 
 /// Install the plugin found in a preview (it starts on; its programs wait for the yes).
 #[tauri::command]
-pub fn loop_plugin_install_commit(token: String, overwrite: bool) -> R<plug::Plugin> {
+pub async fn loop_plugin_install_commit(token: String, overwrite: bool) -> R<plug::Plugin> {
+    let _guard=if overwrite && ins::find_plugin(&token).map_err(e)?.is_some_and(|(_,p)|p.id=="sma") {
+        Some(crate::sma_setup::disconnect().await.map_err(e)?)
+    }else{None};
     ins::commit_plugin(&token, overwrite).map_err(e)
 }
 
@@ -414,6 +417,7 @@ pub async fn loop_plugin_set_enabled(
 
 /// `loop_plugin_set_enabled` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn plugin_set_enabled_impl(state: &AppState, id: String, enabled: bool) -> R<()> {
+    let _guard=if id=="sma" && !enabled {Some(crate::sma_setup::disconnect().await.map_err(e)?)}else{None};
     plug::set_enabled(&settings_path(state), &id, enabled).map_err(e)?;
     if !enabled {
         drop_plugin_servers(state, &id).await;
@@ -460,8 +464,9 @@ pub async fn loop_plugin_remove(state: State<'_, AppState>, id: String) -> R<()>
 
 /// `loop_plugin_remove` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub async fn plugin_remove_impl(state: &AppState, id: String) -> R<()> {
-    plug::remove(&settings_path(state), &id).map_err(e)?;
+    let _guard=if id=="sma" {Some(crate::sma_setup::disconnect().await.map_err(e)?)}else{None};
     drop_plugin_servers(state, &id).await;
+    plug::remove(&settings_path(state), &id).map_err(e)?;
     Ok(())
 }
 

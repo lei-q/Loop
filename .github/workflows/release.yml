@@ -222,6 +222,7 @@ jobs:
             return 1
           }
           for t in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
+            sh scripts/build-sma.sh "$t" || exit 1
             build "$t" || exit 1
           done
 

@@ -37,9 +37,7 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
     if let Some(id) = action["errandId"].as_str() {
         return Err(format!("已经开始了（{id}）"));
     }
-    if let Some(script) = loop_core::sma::goal(action["goal"].as_str().unwrap_or_default(), action["app"].as_str()) {
-        return Err(format!("这件事需要使用 SMA「{}」，请在对话中重新登记并确认", script.title()));
-    }
+
     let phone = action["phoneId"].as_str().unwrap_or_default().to_string();
     check_phone(&engine, &phone)?;
     let allow: Vec<String> = serde_json::from_value(action["allow"].clone()).unwrap_or_default();
@@ -68,7 +66,7 @@ pub async fn loop_publish_post(
 ) -> R<Vec<loop_core::social::Receipt>> {
     let (report, targets) = crate::publish_check::evaluate(&state, &post).await?;
     report.verify(&fingerprint)?;
-    let jobs = loop_core::social::prepare_linked(&state.engine.store, &post, &targets, origin.as_deref()).map_err(e)?;
+    let jobs = loop_core::social::prepare(&state.engine.store, &post, &targets, origin.as_deref(),None,report.use_sma).map_err(e)?;
     Ok(start_posts(&state, &post, jobs))
 }
 
@@ -175,7 +173,7 @@ pub fn start_post_queue(state: AppState) {
                         let post=&due.post;
                         let (report,targets)=crate::publish_check::evaluate(&state,post).await?;
                         report.verify(&due.fingerprint)?;
-                        let jobs=queue::dispatch(store,&due,&targets).map_err(e)?;
+                        let jobs=queue::dispatch_with_executor(store,&due,&targets,report.use_sma).map_err(e)?;
                         start_posts(&state,post,jobs);
                         Ok::<(),String>(())
                     }.await;
@@ -257,10 +255,7 @@ async fn drive_with_engine(
     start: &PhoneTask,
     id: &str,
 ) {
-    if let Some(script) = loop_core::sma::goal(&start.goal,start.app.as_deref()) {
-        let _ = phone_task::fail(&engine.store,id,&format!("请改用 SMA「{}」重新确认，不会用旧任务执行",script.title()));
-        return;
-    }
+
     use crate::phone_engine_settings as config;
     let settings = match config::load(&engine.paths.settings) {
         Ok(s) => s,

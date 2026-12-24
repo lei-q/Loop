@@ -1,7 +1,21 @@
 # SMA 流程集成方案（sma_autoui）
 
-> 当前集成以 [共享注册表](../sma_script_specs.json) 为准。上游 83 个业务脚本中，注册充值由人工处理。其余 82 个脚本随包分发，前台发送要求核对绑定应用、收件人和原文。小红书文字卡片、关键词养号、点赞养号复用上游脚本，分别绑定参数、授权和回执。历史真机验收见下文。
+> 当前集成以 [共享注册表](../sma-mcp/plugin/sma_script_specs.json) 为准。上游 83 个业务脚本中，注册充值由人工处理。其余 82 个脚本随包分发，前台发送要求核对绑定应用、收件人和原文。小红书文字卡片、关键词养号、点赞养号复用上游脚本，分别绑定参数、授权和回执。历史真机验收见下文。
 > 组件来源：<https://gitee.com/callfans/sma_autoui>（本地 `~/PycharmProjects/sma_autoui`，wheel `dist/sma_autoui-1.5.0-py3-none-any.whl`，脚本在 `script/`）。
+
+## 官方插件
+
+在桌面端「设置 → 插件」点击「安装 SMA」。已有旧版 bundle 的用户首次启动时迁移，保留原环境目录和已审核排程。停用或卸载后原生手机操作仍可用。通过「环境与云机」检查进度、取消安装和重试。升级时安装新插件目录并重新允许运行。重启 Loop 后载入新增的脚本契约。已有任务要求平台、应用、媒体类型和动作授权兼容。
+
+运行 sh scripts/build-sma.sh 生成本机开发插件。传入目标三元组构建发行版。可独立分发整个 sma-mcp/plugin 目录，包含原生程序、隐藏清单、Skills、注册表、wheel 和 script。插件版本在 sma-mcp/Cargo.toml 和 .claude-plugin/plugin.json 中维护。修改脚本时更新注册表与 bundle 指纹，重新构建插件。
+
+MCP 采用 stdio。--catalog 只提供 sma_search、sma_describe。桌面通过自己的 MCP 连接转发这两个只读查询，并用 run_sma 登记确认卡。用户确认后 Loop 获取设备独占权，复核绑定、授权和附件。宿主用 sma_status、sma_setup 管理环境，向 sma_run 传 taskId、device、account、script、params、allow。通过 sma_progress、sma_cancel、sma_result 管理进度和回执。进程断开或 outcome_unknown 时先核对实际结果，禁止自动重放。
+
+定时任务由宿主调度。已选择的浏览、养号和读数日程在 job.mcp_call 保存执行描述，原生流程记录 JSON null，旧日程的 SQL NULL 走兼容适配器，领取任务时核对参数并保存 run.mcp_call。已确认发布还要核对原始内容快照及设备相册。Loop 保留设备接管、模型网关、历史记录和业务授权。
+
+## 历史设计和验收记录
+
+下文记录插件迁移前的实现和真机验收，旧版强制路由及宿主安装流程已由上述插件架构取代。
 
 ## 1. 目标与定位
 
@@ -45,7 +59,7 @@ Loop 桌面包内置本地版 wheel 和六个已审阅脚本。启动或重新�
 
 运行时下载使用官方 SHA-256 校验，UTC+8 优先尝试镜像，下载或校验失败自动切换来源。
 
-更新资源时用 `scripts/build-sma-wheel.py` 处理第 12 节的上游 wheel，去掉内置凭据与重复构建目录，重建 RECORD，再更新 `environment.rs` 的 SHA。用 `scripts/build-sma-bundle.py` 生成 `src-tauri/resources/sma/script`，核对 `catalog.rs` 的脚本指纹。
+更新资源时用 `scripts/build-sma-wheel.py` 处理第 12 节的上游 wheel，去掉内置凭据与重复构建目录，重建 RECORD，再更新 `environment.rs` 的 SHA。用 `scripts/build-sma-bundle.py` 生成 `sma-mcp/plugin/script`，核对 `catalog.rs` 的脚本指纹。
 
 ### 4.2 检查与安装边界
 
@@ -63,7 +77,7 @@ Loop 桌面包内置本地版 wheel 和六个已审阅脚本。启动或重新�
 ### 4.3 宿主与界面
 
 - [宿主](../src-tauri/src/sma_setup/mod.rs)：桌面专用 `loop_sma_env_state / check / install / cancel / use`，手机远程命令表不开放。每次只运行一个任务。通过 `loop://sma-env` 推送带序号的状态，防止旧快照覆盖新进度。没有自动弹窗，因而不需要单独的 dismiss 状态。
-- [安装器](../src-tauri/src/sma_setup/environment.rs)：系统选择器返回本地文件，`paths.json` 仅保存已验证的解释器路径。检测和安装由[子进程管理](../src-tauri/src/sma_setup/process.rs)统一限时、取消；不透传包含本机私有源凭据的原始日志。
+- [安装器](../sma-mcp/src/sma_setup/environment.rs)：系统选择器返回本地文件，`paths.json` 仅保存已验证的解释器路径。检测和安装由[子进程管理](../sma-mcp/src/sma_setup/process.rs)统一限时、取消；不透传包含本机私有源凭据的原始日志。
 - [界面](../src/loop/ui/SmaEnv.tsx)：`SmaEnvCard`、`SmaEnvSheet`、`useSmaEnv`。开发预览 `/?mock&first&sma=missing`、`/?mock&sma=fail`、`/?mock&sma=ready`，分别覆盖缺项、安装失败和 Doctor 告警。
 
 ### 4.4 验证范围
@@ -94,7 +108,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 - [对话工具](../agent/skills/loop-tools.ts)：P2 命中时不必说出 SMA 或脚本名。禁止从自动唤醒和不可信内容发起，抖音仍检查用户是否明确允许点赞和评论。
 - [宿主](../src-tauri/src/sma/mod.rs)：核验账号、平台、手机、用户公约和脚本状态，创建 `mode=sma` 的待确认卡而非直接操作。用户核对实际登录账号、动作与参数后确认一次；确认不等于已经完成。运行前再次核对绑定和公约。登录检查不能替代对手机当前账号的人工核实。
 - [设备独占](../crates/loop-device/src/reader.rs)：沿用 `reserve` / `make_room` 调度，在同一宿主进程内按 serial 等在途读屏结束、关闭 reader、拒绝新请求，覆盖常驻读屏、普通 dump 兜底和发布预检。其他进程或外部工具不在此锁的范围内。
-- [执行器](../src-tauri/src/sma/runner.rs) 与 [Python 桥](../src-tauri/src/sma/bridge.py)：用独立 venv 的 `python -I`，通过 stdin 传递受信脚本内容与结构化参数，调用原业务类的 `run_flow`。不用 CLI 默认的整任务重试、实时大屏和 HOME 清后台。强制 local，关闭通知、清空框架模型配置中的 key，限制常见 Python socket 外联；不是操作系统级沙箱。临时产物目录按任务隔离，结束删除。日志保留阶段，不转发原始 stdout/stderr。
+- [执行器](../src-tauri/src/sma/runner.rs) 与 [Python 桥](../sma-mcp/src/bridge.py)：用独立 venv 的 `python -I`，通过 stdin 传递受信脚本内容与结构化参数，调用原业务类的 `run_flow`。不用 CLI 默认的整任务重试、实时大屏和 HOME 清后台。强制 local，关闭通知、清空框架模型配置中的 key，限制常见 Python socket 外联；不是操作系统级沙箱。临时产物目录按任务隔离，结束删除。日志保留阶段，不转发原始 stdout/stderr。
 - **停止和恢复**：用户点停止、接管、超时或宿主停止时触发取消。清理仅针对本次私有实例中经校验的会话，确认清空后归还 reader。无法确认时暂停该 serial 的读屏，等待设备端服务退出。卡片不提供「接着做」，重启不重放，结束不触发新一轮模型自行补救。
 - **结果**：不以退出码判定业务完成。抖音核对唯一记录的链接和原文，只确认脚本记录了发送操作，不宣称平台已展示。小红书要求 `rounds` 和 `swipes` 均为正整数；轮次是脚本外层计数，上滑次数只在 `smart_swipe` 成功返回后增加。无证据、登录/验证异常等以失败和说明收尾，先人工核实，不自动换执行器。
 
@@ -115,7 +129,7 @@ SMA_TEST_FRESH_APPIUM=1 cargo test -p echo-hand --lib sma_setup::tests::isolated
 
 ## 6. P2：命中即走 SMA
 
-[内置路由表](../sma_script_specs.json)随宿主编译，只有已审核的脚本 ID 能进入执行器。由 [Rust 匹配器](../crates/loop-core/src/sma.rs)判断平台、动作、必要特征和排除条件。**运行环境是否就绪、能否立即抽齐参数，不影响能力是否命中。** 新增脚本需同步审核指纹、参数、动作和结果校验；仅把 `.py` 放进目录不会自动获得执行权。
+[内置路由表](../sma-mcp/plugin/sma_script_specs.json)随宿主编译，只有已审核的脚本 ID 能进入执行器。由 [Rust 匹配器](../crates/loop-core/src/sma.rs)判断平台、动作、必要特征和排除条件。**运行环境是否就绪、能否立即抽齐参数，不影响能力是否命中。** 新增脚本需同步审核指纹、参数、动作和结果校验；仅把 `.py` 放进目录不会自动获得执行权。
 
 | 用户指令或任务 | 行为 |
 |---|---|

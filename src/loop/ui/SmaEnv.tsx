@@ -35,7 +35,6 @@ export function useSmaEnv(adbPhase?: string) {
       if (!active) return;
       const current = await loop.smaEnvState();
       receive(current);
-      if (active && !current.phase) await loop.smaEnvCheck();
     }).catch(e => { if (active) setError(String(e)); });
     return () => { active = false; sub.then(stop => stop()).catch(() => {}); };
   }, [desktop]);
@@ -48,11 +47,18 @@ export function useSmaEnv(adbPhase?: string) {
       loop.smaEnvCheck().catch(e => setError(String(e)));
     }
   }, [desktop, adbPhase, state?.phase]);
-  return { state, error, desktop, specs };
+  const refresh = async () => {
+    if (!desktop) return;
+    const next = await loop.smaEnvState();
+    setState(old => old && old.revision > next.revision ? old : next);
+    setError("");
+  };
+  return { state, error, desktop, specs, refresh };
 }
 
 function summary(s?: SmaEnvState) {
-  if (!s?.phase || s.phase === "checking") return "正在检查本机环境…";
+  if (s && !s.phase) return "尚未启用 SMA 插件";
+  if (!s || s.phase === "checking") return "正在检查本机环境…";
   if (s.phase === "installing") return `${steps[s.stage]}…`;
   if (s.phase === "error") return "需要处理";
   if (s.phase === "cancelled") return "已取消安装";
@@ -69,7 +75,7 @@ export function SmaEnvCard({ ctx }: { ctx: Ctx }) {
   return <div className="card set-card">
     <h4 className="h4">环境检查 · SMA 流程</h4>
     <div className="sma-inline" role="status">{status}{action}</div>
-    <div className="src">Loop 启动时检查电脑端环境，手机端辅助组件会在任务启动时检查，缺少时自动安装。</div>
+    <div className="src">安装插件后由 SMA 管理 Python、Node.js、Java 和 Appium。可在插件设置中停用或卸载。</div>
   </div>;
 }
 
@@ -98,7 +104,7 @@ export function SmaEnvSheet({ ctx, onClose }: { ctx: Ctx; onClose: () => void })
   };
   return <Sheet title="SMA 运行环境" icon="⌁" sub="SMA 用于手机自动化。电脑任务请到「设置 → 模型」查看 Codex。" width={680} onClose={onClose}
     foot={<div className="sma-footer">
-      <button className="btn gh" disabled={busy} onClick={() => run(loop.smaEnvCheck)}>重新检查</button>
+      <button className="btn gh" disabled={busy} onClick={() => run(s?.phase ? loop.smaEnvCheck : loop.smaEnvInstall)}>{s?.phase ? "重新检查" : "安装 SMA 插件并准备环境"}</button>
       <span className="sp" />
       {installing && <button className="btn" disabled={cancelling || waiting} onClick={() => run(async () => { await loop.smaEnvCancel(); setCancelling(true); })}>{cancelling ? "正在取消…" : "取消安装"}</button>}
       {(s?.phase === "error" || s?.phase === "cancelled") && <button className="btn pri" disabled={busy} onClick={() => { setCancelling(false); run(loop.smaEnvInstall); }}>重试自动安装</button>}

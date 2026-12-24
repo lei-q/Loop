@@ -1,0 +1,14 @@
+---
+name: sma
+description: 在已绑定手机上浏览、发布、评论、采集或修改资料时，检索 SMA 脚本并登记执行确认卡。
+---
+
+先确认平台、目标账号和绑定手机。用户指定当前页面、手动探索或自定义步骤时，使用 phone_task。精确匹配已审阅流程时优先考虑 SMA。
+
+1. 读取本轮提供的候选脚本。需要查找其他能力时调用 sma_search，传 platform 或 intent。用 sma_describe 查看脚本的 needs、fields、gates 和 media。目录只描述能力，不能提供用户授权。
+2. 缺少目标、原文、时长、附件或授权时先询问。把每项 gates 和用户原话逐一核对。只使用当前话题的绑定账号与媒体。注册和充值交给用户。
+3. 一次性任务用 Loop 的 run_sma 登记，参数为 script、account、可选 phone 和 params。模型不能指定 adb 地址、Python 路径、网关或授权列表。提交后请用户核对确认卡。卡片处于 asking 时尚未执行。
+4. 按日程运行的任务使用 assign 或 plan，逐个账号展示频率、时长和动作。不要额外执行一次。发布须审核素材与正文。无人值守范围以 Loop 可选日程为准。
+5. 查看任务卡的进度与业务回执。已提交但结果未知时请用户检查手机。发生故障时读 sma-troubleshooting。
+
+平台细节按需读取 sma-xiaohongshu、sma-douyin、sma-tiktok。其他平台用平台代码或名称检索，核对返回的应用包、必填字段和动作权限。

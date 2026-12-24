@@ -286,13 +286,14 @@ fn queue_publish(
     let c = read_content(tx, content_id)?;
     let id = new_id("run");
     // The publish run reads its post from the checkpoint (like a confirmed reply).
+    let call=crate::sma::schedule::confirmed_post(&c).map(|call|serde_json::to_string(&call)).transpose()?;
     let send = json!({ "send": { "target": content_id, "content": {
         "id": c.id, "title": c.title, "body": c.body, "kind": c.kind, "count": c.media.len(), "device_media": c.device_media,
     } } });
     tx.execute(
-        "INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint)
-         VALUES (?1, ?2, ?3, 'xhs.publish', 0, ?4, 'queued', ?5, ?6)",
-        params![id, account_id, phone_id, PRIO_PUBLISH, at, send.to_string()],
+        "INSERT INTO run(id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, checkpoint,mcp_call)
+         VALUES (?1, ?2, ?3, 'xhs.publish', 0, ?4, 'queued', ?5, ?6,?7)",
+        params![id, account_id, phone_id, PRIO_PUBLISH, at, send.to_string(),call],
     )?;
     tx.execute(
         "UPDATE content SET run_id=?2 WHERE id=?1",

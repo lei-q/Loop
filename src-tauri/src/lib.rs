@@ -20,6 +20,7 @@ mod keep_awake;
 mod live;
 mod loop_cmds;
 mod memory_cmds;
+mod mcp_client;
 #[cfg(target_os = "macos")]
 mod native_mirror;
 mod pair_cmds;
@@ -116,7 +117,7 @@ pub fn run() {
                 }
             });
 
-            if let Err(e) = sma_setup::loop_sma_env_check(app.handle().clone()) {
+            if let Err(e) = sma_setup::resume(app.handle().clone()) {
                 log::warn!("SMA 环境检查：{e}");
             }
             let engine = tauri::async_runtime::block_on(engine::Engine::start(

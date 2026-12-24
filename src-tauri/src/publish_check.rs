@@ -19,6 +19,8 @@ pub struct Row {
 #[derive(Serialize)]
 pub struct Report {
     rows: Vec<Row>,
+    #[serde(skip)]
+    pub use_sma: bool,
     fingerprint: String,
 }
 
@@ -211,6 +213,7 @@ pub(crate) async fn evaluate_with_sites(
             _ => "READ_MEDIA_IMAGES",
         }
     });
+    let use_sma=crate::sma_setup::enabled();
     let mut devices = HashMap::new();
     let mut rows = Vec::new();
     for t in &targets {
@@ -237,7 +240,7 @@ pub(crate) async fn evaluate_with_sites(
             rows.push(row);
             continue;
         }
-        if let Some(script) =
+        if use_sma && let Some(script) =
             loop_core::sma::Script::publisher(&app.package, loop_core::sma::media_kind(&post.files))
         {
             let hint = crate::sma::routes::hint(script);
@@ -254,6 +257,9 @@ pub(crate) async fn evaluate_with_sites(
             }
         } else if !configured {
             row.blocked.push("请在设置中配置手机操作模型".into());
+        }
+        if !use_sma && loop_core::sma::Script::publisher(&app.package,loop_core::sma::media_kind(&post.files)).is_some(){
+            row.review.push("将由手机操作模型发布，请核对目标账号和素材".into());
         }
         if media.is_none() && matches!(t.platform.as_str(), "instagram" | "channels" | "pinterest")
         {
@@ -295,7 +301,7 @@ pub(crate) async fn evaluate_with_sites(
         .map_err(|_| "素材已变更，请重新选择")?;
     let data = serde_json::to_vec(&(post, &targets, &rows, files)).map_err(|e| e.to_string())?;
     let fingerprint = format!("{:x}", Sha256::digest(data));
-    Ok((Report { rows, fingerprint }, targets))
+    Ok((Report { rows, fingerprint,use_sma }, targets))
 }
 
 #[tauri::command]
@@ -351,6 +357,7 @@ mod tests {
     #[test]
     fn changed_or_blocked_report_cannot_submit() {
         let mut report = Report {
+            use_sma:false,
             rows: vec![row()],
             fingerprint: "before".into(),
         };

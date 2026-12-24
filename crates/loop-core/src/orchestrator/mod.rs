@@ -14,8 +14,8 @@
 //! - **Crash recovery**: runs left `running` by a previous process are re-queued on start.
 
 pub mod context;
-mod sma;
-pub use sma::{BrowseExecutor, BrowseRun};
+mod mcp;
+pub use mcp::{McpCall,McpRun,McpExecutor,ResolveCall};
 
 use crate::Store;
 use crate::agent::Agent;
@@ -110,6 +110,7 @@ struct QueuedRun {
     skill_id: String,
     priority: i64,
     checkpoint: Option<Value>,
+    mcp_call: Option<String>,
     trust: Trust,
     params: Value,
     manual: bool,
@@ -125,7 +126,7 @@ pub struct Orchestrator<A: Agent + 'static> {
     phones: PhoneFactory,
     cfg: Config,
     busy: Mutex<HashMap<String, Busy>>,
-    sma: std::sync::OnceLock<BrowseExecutor>,
+    providers: Mutex<std::collections::BTreeMap<String,mcp::Provider>>,
     takeovers: Mutex<HashMap<String, Takeover>>,
     /// Phones something else is using (交代的一件事): no runs start on them.
     reserved: Mutex<std::collections::HashSet<String>>,
@@ -145,7 +146,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             phones,
             cfg,
             busy: Mutex::default(),
-            sma: Default::default(),
+            providers: Default::default(),
             takeovers: Mutex::default(),
             reserved: Mutex::default(),
             gap_until: Mutex::default(),
@@ -271,7 +272,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
     /// Re-queue runs that were running when the previous process died.
     pub fn recover(&self) -> Result<usize> {
         self.store.conn().execute(
-            "UPDATE run SET status='failed', ended_at=?1, error='SMA 已中断，未自动重试' WHERE status='running' AND (sma_script IS NOT NULL OR skill_id LIKE 'sma.%')",
+            "UPDATE run SET status='failed', ended_at=?1, error='插件任务已中断，结果待核实，未自动重试' WHERE status='running' AND (mcp_call IS NOT NULL AND mcp_call <> 'null' OR sma_script IS NOT NULL OR skill_id LIKE 'sma.%')",
             [now_ms()],
         )?;
         let n = self.store.conn().execute(
@@ -424,7 +425,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .store
             .conn()
             .query_row(
-                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual, r.params, r.thread_id
+                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual, r.params, r.thread_id, coalesce(r.mcp_call, CASE WHEN r.params IS NULL THEN j.mcp_call END)
                  FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
                  WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
                    AND (a.status IS NULL OR a.status != 'paused') AND a.removed_at IS NULL AND r.held = 0
@@ -442,13 +443,15 @@ impl<A: Agent + 'static> Orchestrator<A> {
                         r.get::<_, i64>(7)? == 1,
                         r.get::<_, Option<String>>(8)?,
                         r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<String>>(10)?,
                     ))
                 },
             )
             .optional()?;
         Ok(row.map(
-            |(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id)| {
+            |(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id,mcp_call)| {
                 QueuedRun {
+                    mcp_call,
                     manual,
                     thread_id,
                     id,
@@ -549,10 +552,10 @@ impl<A: Agent + 'static> Orchestrator<A> {
         tokio::spawn(async move {
             let phone_id = phone.id.clone();
             let account = run.account_id.clone();
-            let matched = me.sma_match(&run);
-            let is_sma = matched.is_some();
+            let matched = me.resolve_call(&run);
+            let is_mcp = matched.is_some();
             let result = match matched {
-                Some(job) => me.execute_sma(&phone, &run, job, yield_flag).await,
+                Some(job) => me.execute_mcp(&phone, &run, job, yield_flag).await,
                 None => me.execute(&phone, &run, yield_flag).await,
             };
             if let Err(e) = &result {
@@ -561,7 +564,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
                     "UPDATE run SET status='failed', error=?2, ended_at=?3 WHERE id=?1",
                     params![run.id, format!("{e:#}"), now_ms()],
                 );
-                if !is_sma {
+                if !is_mcp {
                     let _ = me.after_failure(&run, &format!("{e:#}"), true);
                 }
             }
@@ -1153,10 +1156,14 @@ pub(crate) fn queue_once_conn(c: &rusqlite::Connection, skill: &Skill, phone_id:
         skill.bind(params)?
     };
     let id = new_id("run");
+    // A one-shot native skill remains native even when an optional provider is installed later.
+    let call=if skill.id=="xhs.warmup" && params.get("run_seconds").is_some(){
+        crate::sma::schedule::planned(&skill.id,params)?
+    }else{None};
     c.execute(
-        "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, manual, params, thread_id)
-         VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, 1, ?8, ?9)",
-        params![id, account_id, phone_id, skill.id, skill.version, default_priority(&skill.id), now_ms(), serde_json::to_string(&bound)?, thread_id],
+        "INSERT INTO run(id, job_id, account_id, phone_id, skill_id, skill_version, priority, status, planned_at, manual, params, thread_id,mcp_call)
+         VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, 1, ?8, ?9,?10)",
+        params![id, account_id, phone_id, skill.id, skill.version, default_priority(&skill.id), now_ms(), serde_json::to_string(&bound)?, thread_id,serde_json::to_string(&call)?],
     )?;
     Ok(id)
 }

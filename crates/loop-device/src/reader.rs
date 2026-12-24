@@ -77,6 +77,26 @@ pub async fn exclusive(serial: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
     lease
 }
 
+/// After an interrupted Appium launch Android may still be mounting the active
+/// window. Re-establish the reader before releasing this device's exclusive lock.
+pub async fn restore_after_interrupt(
+    serial: &str,
+    lease: &tokio::sync::OwnedRwLockWriteGuard<()>,
+) -> Result<()> {
+    let lock = tokio::sync::OwnedRwLockWriteGuard::rwlock(lease);
+    anyhow::ensure!(Arc::ptr_eq(lock, &slot(serial).access), "读屏锁与设备不匹配");
+    for _ in 0..4 {
+        match dump_with_permit(serial, DumpMode::Compressed).await {
+            Ok(_) => return Ok(()),
+            Err(e) if e.to_string().contains("no active window") => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    dump_with_permit(serial, DumpMode::Compressed).await.map(|_| ())
+}
+
 /// The screen of `serial` as uiautomator XML. `Err`: the reader could not give it, and it is **not running any
 /// more**: the caller may use `uiautomator dump`.
 pub async fn dump(serial: &str) -> Result<String> {

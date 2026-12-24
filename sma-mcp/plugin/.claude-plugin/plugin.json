@@ -1,0 +1,5 @@
+{
+  "name": "sma",
+  "version": "1.5.0",
+  "description": "SMA 手机自动化，按平台检索脚本并通过 Loop 确认执行。"
+}

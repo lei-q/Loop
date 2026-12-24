@@ -137,6 +137,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0046_creative_preview", include_str!("migrations/0046_creative_preview.sql")),
     ("0047_account_references", include_str!("migrations/0047_account_references.sql")),
     ("0048_message_search", include_str!("migrations/0048_message_search.sql")),
+    ("0049_mcp_call", include_str!("migrations/0049_mcp_call.sql")),
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

@@ -346,18 +346,22 @@ pub fn assign(
     trust: Option<Trust>,
     params_json: Value,
 ) -> Result<String> {
+    assign_with_plugins(store,account_id,skill_id,schedule,trust,params_json,true)
+}
+
+pub fn assign_with_plugins(
+    store:&Store,account_id:&str,skill_id:&str,schedule:&str,trust:Option<Trust>,params:Value,plugins:bool,
+)->Result<String>{
     let mut db = store.conn();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let id = assign_conn(&tx,account_id,skill_id,schedule,trust,params_json)?;
+    let id = assign_conn(&tx,account_id,skill_id,schedule,trust,params,plugins)?;
     tx.commit()?;
     Ok(id)
 }
 
-pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: &str, schedule: &str, trust: Option<Trust>, params_json: Value) -> Result<String> {
-    if !params_json.is_null()
-        && let Some(seconds) = crate::sma::queued(skill_id, &params_json)
-    {
-        seconds?;
+pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: &str, schedule: &str, trust: Option<Trust>, params_json: Value, plugins:bool) -> Result<String> {
+    if !params_json.is_null() {
+        crate::sma::queued(skill_id,&params_json).transpose()?;
     }
     // 旧的纯浏览日常与新的 SMA 日常是同一个安排；不能在两个 ID 下各跑一遍。
     // 有关键词或互动的日常属于另一种能力，不覆盖它的参数。
@@ -402,6 +406,17 @@ pub(crate) fn assign_conn(c: &rusqlite::Connection, account_id: &str, skill_id: 
             "UPDATE job SET params=?2 WHERE id=?1",
             params![id, params_json.to_string()],
         )?;
+    }
+    if matches!(skill_id,"xhs.warmup"|"xhs.read_stats"|crate::sma::BROWSE_JOB) {
+        let (params,previous):(String,Option<String>)=c.query_row("SELECT params,mcp_call FROM job WHERE id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        if !params_json.is_null() || previous.is_none() {
+            let effective:Value=serde_json::from_str(&params)?;
+            let call=if plugins || skill_id==crate::sma::BROWSE_JOB || effective.get("run_seconds").is_some(){
+                crate::sma::schedule::planned(skill_id,&effective)?
+            }else{None};
+            // SQL NULL denotes an old schedule. JSON null explicitly selects the native skill.
+            c.execute("UPDATE job SET mcp_call=?2 WHERE id=?1",params![id,serde_json::to_string(&call)?])?;
+        }
     }
     Ok(id)
 }

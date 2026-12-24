@@ -144,12 +144,17 @@ pub fn fail(store: &Store, id: &str, reason: &str) -> Result<()> {
 }
 
 pub fn dispatch(store: &Store, due: &Due, targets: &[Target]) -> Result<Vec<Receipt>> {
+    dispatch_with_executor(store,due,targets,true)
+}
+
+pub fn dispatch_with_executor(store:&Store,due:&Due,targets:&[Target],use_sma:bool)->Result<Vec<Receipt>> {
     prepare(
         store,
         &due.post,
         targets,
         due.origin.as_deref(),
         Some(&due.id),
+        use_sma,
     )
 }
 

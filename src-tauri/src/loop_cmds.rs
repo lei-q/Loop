@@ -912,7 +912,7 @@ pub fn assign_impl(
         _ => None,
     };
     // 空参数在更新日程时表示保留旧参数，须查看合并后的真实能力，不能把搜索任务当成纯浏览。
-    if skill_id == "xhs.warmup" || skill_id == loop_core::sma::BROWSE_JOB {
+    if skill_id == loop_core::sma::BROWSE_JOB || (skill_id == "xhs.warmup" && params.get("run_seconds").is_some()) {
         let effective = if params.is_null() {
             view::jobs(&state.engine.store, &account_id)
                 .map_err(e)?
@@ -926,17 +926,18 @@ pub fn assign_impl(
         if let Some(seconds) = loop_core::sma::queued(&skill_id, &effective) {
             seconds.map_err(e)?;
             if crate::sma::routes::hint(loop_core::sma::Script::Browse)["ready"] != true {
-                return Err("此任务需要 SMA 纯浏览。Loop 会自动准备 SMA 环境，请稍后重试。".into());
+                return Err("请先在设置中安装并启用 SMA 插件。".into());
             }
         }
     }
-    let job = loop_core::spaces::assign(
+    let job = loop_core::spaces::assign_with_plugins(
         &state.engine.store,
         &account_id,
         &skill_id,
         &schedule,
         trust,
         params,
+        crate::sma_setup::enabled(),
     )
     .map_err(e)?;
     if now {
@@ -1712,9 +1713,8 @@ pub(crate) fn chat_request(
         })
         .collect();
     // 用存库的原话预选，既不依赖模型是否先调用 prepare_task，也不使用附件/通知文本。
-    let mut local_sma = None;
     let mut sma = None;
-    if wake.is_none()
+    if wake.is_none() && crate::sma_setup::for_chat()
         && let Some((script, text)) = crate::sma::routes::original(s, tid)?
     {
         let script = if script.is_publish()
@@ -1740,23 +1740,14 @@ pub(crate) fn chat_request(
         if script.is_browse() {
             hint["runSeconds"] = json!(loop_core::sma::duration(&text));
             hint["repeating"] = json!(crate::sma::routes::repeating(&text));
-            if attachments.is_empty()
-                && picked.is_empty()
-                && text
-                    == history
-                        .last()
-                        .and_then(|m| m["text"].as_str())
-                        .unwrap_or_default()
-            {
-                local_sma = crate::sma::routes::direct_browse(s, &text, mentioned)?;
-            }
         }
         sma = Some(hint);
     }
-    let chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
-    if let Some(args) = local_sma.as_mut() {
-        args["_thread"] = json!(tid);
-    }
+    let mut chat_ext = loop_core::ext_plugin::for_chat(&engine.settings(), &engine.paths.settings);
+    // The desktop brokers the official catalog so its static metadata can be used
+    // in the same turn as a confirmation card. Other MCP results remain untrusted.
+    let sma_enabled=crate::sma_setup::for_chat() && chat_ext.0["servers"].get("sma_catalog").is_some();
+    if sma_enabled && let Some(servers)=chat_ext.0["servers"].as_object_mut(){servers.remove("sma_catalog");}
     let project_id = project_id
         .map(str::to_owned)
         .or_else(|| loop_core::chat::thread_project(s, tid).ok().flatten());
@@ -1767,7 +1758,7 @@ pub(crate) fn chat_request(
         log::warn!("observe chat skills: {err:#}");
     }
     Ok(json!({
-        "messages": history, "sma": sma, "smaDirect":local_sma, "context": loop_core::chat::turn_context(s,owner.as_deref(),history.last().and_then(|m|m["text"].as_str()).unwrap_or_default())?, "skills": skills, "accounts": accounts, "phones": phone_list,
+        "messages": history, "sma": sma, "context": loop_core::chat::turn_context(s,owner.as_deref(),history.last().and_then(|m|m["text"].as_str()).unwrap_or_default())?, "skills": skills, "accounts": accounts, "phones": phone_list,
         "mentions": mentioned, "aiSkills": picked, "attachments": attachments,
         // The topic's 工作单 (what a bigger job was broken into and how far it is), in every turn of the topic.
         "plan": loop_core::plan::text(s, tid).unwrap_or_default(),
@@ -1787,6 +1778,7 @@ pub(crate) fn chat_request(
         "thinking": thinking,
         // The MCP servers the user added (on, approved, allowed in the chat) and what is allowed for good.
         "mcp": chat_ext.0,
+        "smaEnabled":sma_enabled,
         // Hooks (the user's and plugins') that apply to this message.
         "hooks": chat_ext.1,
         // Set when this turn is Loop's own, after a phone task ended: `{ final, depth }`.
@@ -1840,33 +1832,6 @@ pub(crate) async fn run_turn(
         observation = answer.observation;
         report = answer.file;
         Ok(answer.body)
-    } else if route["ready"] == false {
-        Ok(
-            json!({"text":format!("这件事由「{}」执行。Loop 会自动准备 SMA 环境，请稍后重试。",route["title"].as_str().unwrap_or("SMA")),
-            "action":{"kind":"open","page":"sma","label":"查看环境"},"steps":["匹配 SMA 流程"]}),
-        )
-    } else if route["intent"] == "browse"
-        && route["runSeconds"]
-            .as_u64()
-            .is_some_and(|n| !(10..=1800).contains(&n))
-    {
-        Ok(json!({"text":"小红书纯浏览每次支持 10 到 1800 秒，请指定范围内的时长。"}))
-    } else if route["intent"] == "browse"
-        && route["runSeconds"].is_null()
-        && route["repeating"] == false
-    {
-        Ok(
-            json!({"text":"小红书纯浏览不搜索、不点赞、不收藏、不关注。这次浏览多久？请回复 10 到 1800 秒，例如「60 秒」。"}),
-        )
-    } else if req["smaDirect"].is_object() && req["hooks"].as_array().is_none_or(|h| h.is_empty()) {
-        let answer = match crate::sma::propose(&engine.phone_host(), &req["smaDirect"]) {
-            Ok(v) if v["ok"] == true => {
-                "已匹配小红书限时浏览，请核对账号和时长后确认执行。".to_owned()
-            }
-            Ok(v) => v["error"].as_str().unwrap_or("SMA 暂不可用").to_owned(),
-            Err(e) => e.to_string(),
-        };
-        Ok(json!({"text":answer,"steps":["匹配 SMA 流程"]}))
     } else {
         // Count only the resolved slash picks actually sent to the agent, never local shortcuts.
         if let Some(picked) = req["aiSkills"].as_array() {

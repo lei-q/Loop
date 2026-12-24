@@ -20,15 +20,20 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
   useEffect(() => { load(); }, []);
   const cur = list?.find((p) => p.id === detail) ?? null;
   const act = async (f: () => Promise<unknown>, ok?: string) => {
-    try { await f(); if (ok) ctx.toast(ok); } catch (e) { ctx.toast(String(e), true); }
+    try { await f(); await ctx.sma.refresh(); if (ok) ctx.toast(ok); } catch (e) { ctx.toast(String(e), true); }
     load();
   };
+  const toggle = (p: PluginView, enabled: boolean) => act(async () => {
+    await loop.pluginSetEnabled(p.id, enabled);
+    if (p.id === "sma" && enabled && p.approvedAt && ctx.sma.desktop) await loop.smaEnvCheck();
+  });
   const state = (p: PluginView): [string, "mint" | "amber" | undefined] =>
     !p.enabled ? ["已关闭", undefined] : p.needsApproval && !p.approvedAt ? ["程序还没允许运行", "amber"] : ["在用", "mint"];
 
   return (
     <>
       <SectionHead title="插件" sub={list ? `共 ${list.length} 个。一个插件把技能、MCP 和 hook 打成一包，一起装、一起开关。格式和 Claude Code 的插件一样。` : "读取中…"}>
+        {ctx.sma.desktop && list && !list.some(p => p.id === "sma") && <button className="btn gh" onClick={() => act(loop.smaEnvInstall, "已安装 SMA，正在准备运行环境")}>安装 SMA</button>}
         <button className="btn gh" onClick={() => setImporting(true)}>从 Claude Code 导入</button>
         <button className="btn pri" onClick={() => setInstalling(true)}><Icon name="plus" size={15}/> 安装</button>
       </SectionHead>
@@ -42,7 +47,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
                 <div className="sk-h">
                   <span className="sk-ic"><Icon name="plugin" size={17}/></span>
                   <span className="sk-n">{p.name}{p.version && <span className="dim plg-v"> {p.version}</span>}</span>
-                  <Toggle on={p.enabled} onChange={(v) => act(() => loop.pluginSetEnabled(p.id, v))} label={p.enabled ? `关掉「${p.name}」` : `打开「${p.name}」`} />
+                  <Toggle on={p.enabled} onChange={(v) => toggle(p, v)} label={p.enabled ? `关掉「${p.name}」` : `打开「${p.name}」`} />
                 </div>
                 <div className="sk-d">{p.description || "（没有说明）"}</div>
                 <div className="sk-f">
@@ -63,7 +68,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
       {cur && (
         <Drawer icon="⬡" title={cur.name} sub={`${cur.version ? `版本 ${cur.version} · ` : ""}${cur.enabled ? "开着" : "关着"}`} width={560} onClose={() => setDetail(null)}
           foot={<>
-            <Toggle on={cur.enabled} onChange={(v) => act(() => loop.pluginSetEnabled(cur.id, v))} label={cur.enabled ? "关掉" : "打开"} />
+            <Toggle on={cur.enabled} onChange={(v) => toggle(cur, v)} label={cur.enabled ? "关掉" : "打开"} />
             <span className="dim" style={{ fontSize: 12.5 }}>{cur.enabled ? "已开启" : "已关闭"}</span>
             <span className="sp" />
             <button className="btn danger" onClick={async () => { await act(() => loop.pluginRemove(cur.id), `卸载了「${cur.name}」`); setDetail(null); }}>卸载</button>
@@ -72,7 +77,7 @@ export function Plugins({ ctx }: { ctx: Ctx }) {
           {cur.needsApproval && !cur.approvedAt && (
             <div className="kdr-sec">
               <div className="inst-warn"><Icon name="warning" size={14}/> 这个插件带了要在你电脑上运行的程序（下面标出的 MCP 和 hook），还没有你的同意，所以不会运行。它们能读写你的文件、联网，只允许你信任的来源。</div>
-              <button className="btn pri" style={{ marginTop: 10 }} onClick={() => act(() => loop.pluginApprove(cur.id), "已允许运行")}>我看过了，允许运行</button>
+              <button className="btn pri" style={{ marginTop: 10 }} onClick={() => act(async () => { await loop.pluginApprove(cur.id); if (cur.id === "sma" && cur.enabled && ctx.sma.desktop) await loop.smaEnvCheck(); }, "已允许运行")}>我看过了，允许运行</button>
             </div>
           )}
           {cur.skills.length > 0 && <div className="kdr-sec"><h4 className="h4">技能（{cur.skills.length}）</h4>{cur.skills.map((k) => <div key={k.id} className="plg-row"><b>{k.name}</b><span className="dim">{k.description}</span></div>)}</div>}

@@ -1,154 +1,15 @@
 use super::*;
-use crate::sma::catalog::ScriptFile;
-
-#[test]
-fn versions_are_numeric_and_not_just_executable_names() {
-    assert!(!supported("python", "Python 3.9.15"));
-    assert!(supported("python", "Python 3.12.0"));
-    assert!(supported("node", "v24.12.0"));
-    assert!(!supported("node", "v16.1.0"));
-    assert!(!supported("npm", "7.9.0"));
-    assert!(!supported("appium", "1.22.3"));
-    assert!(!supported("python", "unknown"));
-}
-
-#[test]
-fn fresh_install_fills_prerequisites_and_ready_install_is_idempotent() {
-    let mut state = View::default();
-    assert!(state.can_install());
-    for key in ["node", "npm", "java", "python", "wheel", "adb"] {
-        state.set(key, "ok", None);
-    }
-    assert!(state.need_driver() && state.need_sma());
-    for key in ["appium", "driver", "sma"] {
-        state.set(key, "ok", None);
-    }
-    assert!(state.ready());
-    assert!(!state.can_install());
-}
-
-#[test]
-fn name_alone_does_not_trust_a_wheel() {
-    assert!(!trusted_wheel(b"not the P0 build"));
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn cancellation_stops_child_processes() {
-    let token = CancellationToken::new();
-    let marker = std::env::temp_dir().join(format!("loop-cancel-{}", rand::random::<u64>()));
-    let mut cmd = process::command(Path::new("/bin/sh"), None);
-    cmd.args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "test"])
-        .arg(&marker);
-    let stop = token.clone();
-    let path = marker.clone();
-    tokio::spawn(async move {
-        for _ in 0..50 {
-            if path.is_file() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        stop.cancel();
-    });
-    assert_eq!(
-        process::install(&mut cmd, &token).await.unwrap_err(),
-        "已取消"
-    );
-    let pid = std::fs::read_to_string(&marker).unwrap();
-    let _ = std::fs::remove_file(marker);
-    for _ in 0..20 {
-        let status = std::process::Command::new("/bin/kill")
-            .args(["-0", pid.trim()])
-            .output()
-            .unwrap()
-            .status;
-        if !status.success() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("取消后仍有进程在运行");
-}
-
-#[tokio::test]
-#[ignore = "需要网络和本地运行时；安装到一次性目录，不启动 Appium"]
-async fn isolated_install_and_recheck() {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/sma");
-    let root = std::env::temp_dir().join(format!("loop-sma-test-{}", rand::random::<u64>()));
-    std::fs::create_dir(&root).unwrap();
-    let env = Environment {
-        root: root.clone(),
-        cancel: CancellationToken::new(),
-    };
-    env.prepare_bundle(&assets).await.unwrap();
-    let mut before = env.scan().await;
-    let python = before.path("python").unwrap().to_owned();
-    env.choose("python", python.clone()).await.unwrap();
-    assert_eq!(env.scan().await.path("python"), Some(python.as_path()));
-    assert!(env.choose("wheel", python).await.is_err());
-    if std::env::var_os("SMA_TEST_FRESH_APPIUM").is_some() {
-        before.tools.remove("appium");
-        before.tools.remove("driver");
-    }
-    eprintln!("before {:?}", before.tools.keys());
-    assert!(before.need_sma());
-    env.install(&before, |s| eprintln!("stage {s}"))
-        .await
-        .unwrap();
-    let after = env.scan().await;
-    eprintln!("after {:?}", after.tools.keys());
-    assert!(after.ready());
-    assert!(after.doctor.is_some());
-    if std::env::var_os("SMA_TEST_FRESH_APPIUM").is_some() {
-        assert!(after.path("appium").unwrap().starts_with(root.join("npm")));
-        assert!(
-            after
-                .path("driver")
-                .unwrap()
-                .canonicalize()
-                .unwrap()
-                .starts_with(root.canonicalize().unwrap())
-        );
-    }
-    env.install(&after, |_| panic!("不应重复安装"))
-        .await
-        .unwrap();
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[tokio::test]
-
-async fn import_and_revalidate_scripts() {
-    let root = std::env::temp_dir().join(format!("loop-sma-import-{}", rand::random::<u64>()));
-    std::fs::create_dir(&root).unwrap();
-    let env = Environment {
-        root: root.clone(),
-        cancel: CancellationToken::new(),
-    };
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/sma");
-    env.prepare_bundle(&assets).await.unwrap();
-    let dir = root.join("script");
-    for s in crate::sma::catalog::scripts() {
-        assert!(s.source(&dir).is_ok());
-        std::fs::write(dir.join(format!("{}.py", s.id())), "print('changed')").unwrap();
-        assert!(s.source(&dir).is_err());
-    }
-    assert!(env.choose("scripts", dir.clone()).await.is_err());
-    env.prepare_bundle(&assets).await.unwrap();
-    assert!(crate::sma::catalog::scripts().all(|s| s.source(&dir).is_ok()));
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-/// 自然话术 → 桌面聊天 → 待确认卡 → 真实执行 → 结果与轨迹。
+/// 模型选定脚本 → 宿主工具 → 待确认卡 → 真实执行 → 结果与轨迹。
 /// 单独运行此用例，LOOP_SETTINGS 必须指向预先装好组件的临时目录；默认止于确认前。
+/// SMA_INTERRUPT=stop 或 takeover 验证中断。接管时可用 SMA_PARALLEL_SERIAL
+/// 指定另一台已打开抖音推荐流的设备，验证其 45 秒纯浏览独立完成。
 #[tokio::test]
 #[ignore = "仅限明确授权的测试手机，单独运行，禁止在 CI 或正式配置中执行"]
-async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
+async fn sma_confirmed_browse_acceptance() -> anyhow::Result<()> {
     use crate::{
         commands::AppState,
         engine::{AgentSlot, Engine, Paths},
-        loop_cmds, phone_task_cmds,
+        phone_task_cmds,
     };
     use anyhow::{Context, ensure};
     use loop_core::{Store, orchestrator::Orchestrator, phone_task};
@@ -171,22 +32,13 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
     );
     let serial = std::env::var("SMA_BROWSE_SERIAL")?;
     ensure!(crate::sma::catalog::safe_serial(&serial));
-    let view = Environment {
-        root: root(),
-        cancel: CancellationToken::new(),
+    let mut view = call("sma_setup", json!({})).await?;
+    while matches!(view["phase"].as_str(), Some("checking" | "installing")) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        view = call("sma_status", json!({})).await?;
     }
-    .scan()
-    .await;
-    ensure!(
-        view.ready()
-            && view
-                .scripts
-                .iter()
-                .any(|id| id == loop_core::sma::Script::Browse.id()),
-        "SMA 环境或脚本未就绪"
-    );
-    eprintln!("环境扫描通过；Doctor={:?}", view.doctor);
-    SETUP.lock().unwrap().view = view;
+    ensure!(view["ready"] == true, "插件环境未就绪");
+    *VIEW.lock().unwrap() = view;
     let store = Arc::new(Store::memory()?);
     let account_id = store.add_platform_account(&serial, "cn", "验收账号", "xhs")?;
     let jar = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/scrcpy-server");
@@ -194,12 +46,15 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
     let agent = Arc::new(AgentSlot::new(store.clone()));
     let mirrors = mgr.clone();
     let bound = serial.clone();
+    let second = std::env::var("SMA_PARALLEL_SERIAL").ok();
+    let peer = second.clone();
     let orch = Orchestrator::new(
         store.clone(),
         agent.clone(),
         Arc::new(move |endpoint| {
-            assert_eq!(endpoint, format!("adb:{bound}"));
-            Box::new(Device::new(&bound, mirrors.clone()))
+            let target = endpoint.strip_prefix("adb:").unwrap();
+            assert!(target == bound || peer.as_deref() == Some(target));
+            Box::new(Device::new(target, mirrors.clone()))
         }),
         Default::default(),
     );
@@ -241,21 +96,18 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
         account: Arc::new(crate::account::Account::new(home.clone(), settings)),
     };
     let text = "帮我在小红书浏览一分钟，不点赞、不关注。";
-    let response = loop_cmds::chat_impl(
-        &state,
-        String::new(),
-        None,
-        text.into(),
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
-    eprintln!("输入：{text}；宿主回复：{}", response["text"]);
-    let tid = response["threadId"].as_str().context("未建立话题")?;
+    let tid = loop_core::chat::new_thread(&store, "SMA", &[])?;
+    let tid = tid.as_str();
+    loop_core::chat::add_message(&store, tid, "user", text, &Value::Null)?;
+    let response=crate::sma::routes::dispatch(&engine.phone_host(),"run_sma",&json!({
+        "_thread":tid,"account":account_id,"script":"xhs/base/xhs_ces_nurturing","allow":[],"params":{"run_seconds":60}
+    }))?.context("未登记任务")?;
+    let message = loop_core::chat::add_message(&store, tid, "loop", "请核对确认卡", &response)?;
+    phone_task::attach_message(
+        &store,
+        response["errandId"].as_str().context("缺少卡片")?,
+        &message,
+    )?;
     let tasks = phone_task::in_thread(&store, tid)?;
     ensure!(tasks.len() == 1, "应只生成一个任务");
     let card = &tasks[0];
@@ -266,7 +118,7 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
             && card.phone_id == serial
             && card.app.as_deref() == Some("com.xingin.xhs")
     );
-    ensure!(response["action"]["errandId"] == card.id && response["messageId"] == card.message_id);
+    ensure!(response["errandId"] == card.id && message == card.message_id);
     let spec: Value = serde_json::from_str(card.brief.as_deref().context("未生成 SMA 请求")?)?;
     ensure!(
         spec["job"]["script"] == "xhs/base/xhs_ces_nurturing"
@@ -313,13 +165,94 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
     let before = reader::dump(&serial).await?;
     reader::stop(&serial).await;
     inspect(&before)?;
+    let mode = std::env::var("SMA_INTERRUPT").unwrap_or_default();
+    ensure!(matches!(mode.as_str(), "" | "stop" | "takeover"));
+    let parallel = if let Some(peer) = &second {
+        ensure!(mode == "takeover" && peer != &serial && crate::sma::catalog::safe_serial(peer));
+        let xml = reader::dump(peer).await?;
+        reader::stop(peer).await;
+        let tree = UiTree::parse(&xml)?;
+        ensure!(
+            tree.nodes
+                .iter()
+                .any(|node| node.package == "com.ss.android.ugc.aweme"
+                    && node.desc.contains("已选中，推荐"))
+                && loop_core::policy::detect_human_only(&tree, &[]).is_none(),
+            "抖音推荐页未就绪"
+        );
+        let account = store.add_platform_account(peer, "cn", "并发验收", "douyin")?;
+        let thread = loop_core::chat::new_thread(&store, "并发验收", &[])?;
+        loop_core::chat::add_message(
+            &store,
+            &thread,
+            "user",
+            "抖音纯浏览45秒，不点赞、不关注",
+            &Value::Null,
+        )?;
+        let proposal = crate::phone_tools::call(&engine.phone_host(),"run_sma",&json!({
+            "_thread":thread,"account":account,"script":"douyin/douyin_nurturing","allow":[],"params":{"run_seconds":45}
+        })).await?;
+        let id = proposal["errandId"]
+            .as_str()
+            .context("抖音未登记")?
+            .to_owned();
+        let mid = loop_core::chat::add_message(&store, &thread, "loop", "并发验收", &proposal)?;
+        phone_task::attach_message(&store, &id, &mid)?;
+        Some(id)
+    } else {
+        None
+    };
     std::fs::File::create_new(home.join("confirmed.once"))?;
+    if let Some(id) = &parallel {
+        phone_task_cmds::errand_answer_impl(&state, id.clone(), "确认执行".into())
+            .map_err(anyhow::Error::msg)?;
+    }
+    let mut interrupted = None;
     let mut rx = engine.bus.subscribe();
     let start = Instant::now();
     phone_task_cmds::errand_answer_impl(&state, card.id.clone(), "确认执行".into())
         .map_err(anyhow::Error::msg)?;
     let mut guarded = false;
     let end = loop {
+        if guarded && interrupted.is_none() && !mode.is_empty() {
+            let both = match (&parallel, &second) {
+                (Some(id), Some(peer)) => {
+                    let other = phone_task::get(&store, id)?;
+                    ensure!(
+                        !other.is_over(),
+                        "第二台提前结束 {:?} {:?}",
+                        other.result,
+                        other.error
+                    );
+                    orch.is_reserved(peer)
+                        && reader::read_permit(peer).is_err()
+                        && other.steps.iter().any(|s| s.contains("已连接"))
+                }
+                _ => true,
+            };
+            if both {
+                ensure!(orch.is_reserved(&serial) && reader::read_permit(&serial).is_err());
+                ensure!(phone_task_cmds::take_phone(&engine, &serial).await.is_err());
+                eprintln!(
+                    "同机重复占用被拒绝，双机同时连接={}，触发 {mode}",
+                    parallel.is_some()
+                );
+                interrupted = Some(Instant::now());
+                if mode == "stop" {
+                    phone_task_cmds::errand_stop_impl(&state, card.id.clone())
+                        .map_err(anyhow::Error::msg)?;
+                } else {
+                    crate::takeover::set(
+                        &engine,
+                        &serial,
+                        &crate::takeover::Client::desktop(),
+                        true,
+                        false,
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                }
+            }
+        }
         if start.elapsed() > Duration::from_secs(180) {
             phone_task::stop(&store, &card.id)?;
         }
@@ -348,7 +281,7 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
     };
     eprintln!("结果={:?} 错误={:?} 互斥={guarded}", end.result, end.error);
     ensure!(
-        end.status == "done"
+        end.status == if mode.is_empty() { "done" } else { "stopped" }
             && guarded
             && !orch.is_reserved(&serial)
             && !phone_task::is_active(&card.id)
@@ -376,6 +309,48 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
     );
     reader::stop(&serial).await;
     inspect(&after)?;
+    if !mode.is_empty() {
+        let elapsed = interrupted.context("没有触发中断")?.elapsed();
+        ensure!(elapsed < Duration::from_secs(30) && end.result.is_none());
+        if mode == "takeover" {
+            ensure!(orch.takeover(&serial).is_held());
+            ensure!(crate::phone_tools::check_phone_in(&store, &orch, &serial).is_err());
+            crate::takeover::set(
+                &engine,
+                &serial,
+                &crate::takeover::Client::desktop(),
+                false,
+                false,
+            )
+            .map_err(anyhow::Error::msg)?;
+        }
+        crate::phone_tools::check_phone_in(&store, &orch, &serial)?;
+        eprintln!("{mode} 后已释放并可重新调度，含读屏耗时 {elapsed:?}");
+        if let (Some(id), Some(peer)) = (parallel, second) {
+            let other = tokio::time::timeout(Duration::from_secs(150), async {
+                loop {
+                    let task = phone_task::get(&store, &id)?;
+                    if task.is_over() && !orch.is_reserved(&peer) {
+                        return anyhow::Ok(task);
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            })
+            .await??;
+            eprintln!(
+                "第二台状态={} 回执={:?} 错误={:?}",
+                other.status, other.result, other.error
+            );
+            ensure!(other.status == "done" && other.result.is_some_and(|s| s.contains("向上滑动")));
+            ensure!(
+                reader::dump(&peer)
+                    .await?
+                    .contains("com.ss.android.ugc.aweme")
+            );
+            reader::stop(&peer).await;
+        }
+        return Ok(());
+    }
     ensure!(
         start.elapsed() >= Duration::from_secs(60)
             && end.result.is_some_and(|s| s.contains("向上滑动"))
@@ -384,26 +359,46 @@ async fn sma_natural_browse_acceptance() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "联网下载独立 Python、Node.js、JDK 到一次性目录"]
-async fn portable_runtimes() {
-    let root = std::env::temp_dir().join(format!("loop-portable-{}", rand::random::<u64>()));
-    let env = Environment {
-        root: root.clone(),
-        cancel: CancellationToken::new(),
-    };
-    env.prepare_bundle(&Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/sma"))
-        .await
-        .unwrap();
-    let mut missing = View::default();
-    missing.set("wheel", "1.5.0", None);
-    env.install(&missing, |s| eprintln!("stage {s}"))
-        .await
-        .unwrap();
-    let view = env.scan().await;
-    assert!(view.has("sma") && view.has("driver"));
-    for key in ["node", "python", "java"] {
-        assert_eq!(view.path(key), Some(env.portable(key).as_path()));
+async fn bundled_plugin_installs_and_exposes_only_catalog_to_chat() -> anyhow::Result<()> {
+    let root = std::env::temp_dir().join(loop_core::runlog::new_id("plugin-check"));
+    std::fs::create_dir(&root)?;
+    let path = root.join("settings.json");
+    settings::save(&path, &settings::Settings::default())?;
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sma-mcp/plugin");
+    let plugin = ext_plugin::install_dir(&path, &src, false)?;
+    assert_eq!(plugin.skills.len(), 5);
+    assert_eq!(plugin.servers.len(), 1);
+    assert!(plugin.approved_at.is_none());
+    ext_plugin::approve(&path, "sma")?;
+    let cfg = ext_plugin::for_chat(&settings::load(&path)?, &path).0;
+    let server = &cfg["servers"]["sma_catalog"];
+    assert_eq!(server["args"], json!(["--catalog"]));
+    if src.join(binary()).is_file() {
+        let client = Client::new();
+        let command = || {
+            let mut cmd = Command::new(server["command"].as_str().unwrap());
+            cmd.arg("--catalog");
+            cmd
+        };
+        let result = client
+            .call(
+                command(),
+                "sma_search",
+                json!({"platform":"xhs","intent":"browse"}),
+            )
+            .await?;
+        assert_eq!(result["scripts"][0]["id"], "xhs/base/xhs_ces_nurturing");
+        let denied = client
+            .call(command(), "sma_run", json!({}))
+            .await
+            .unwrap_err();
+        assert!(denied.to_string().contains("确认卡"));
     }
-    assert!(view.path("npm").unwrap().starts_with(&root));
-    std::fs::remove_dir_all(root).unwrap();
+    ext_plugin::set_enabled(&path, "sma", false)?;
+    assert!(
+        ext_plugin::for_chat(&settings::load(&path)?, &path).0["servers"]["sma_catalog"].is_null()
+    );
+    ext_plugin::remove(&path, "sma")?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
 }

@@ -12,7 +12,7 @@ import { specialistAgentIds } from "../planner/agent-profiles";
 import { callHost } from "../src/host";
 import { Decision, decisionGuide } from "../reflection/preference";
 import { asksWarmup, fits, flowApp, phoneTarget, ungroundedPlatform, xhsApp, type App, type Flow, type Target } from "../phone/phone-target";
-import sharedSpecs from "../../sma_script_specs.json";
+
 
 export interface Change {
   kind: string;
@@ -51,17 +51,20 @@ const OTHERS_WORDS = new Set(["phone_screen"]);
  */
 /** Where this turn happens: written into memories as their evidence (not chosen by the model). */
 export interface SmaMatch {
-  id: SmaScript;
+  id: string;
   app: string; title: string; needs: string[]; gates: string[]; ready: boolean;
   runSeconds?: number | null; repeating?: boolean; media?: string; intent?: string;
 }
 
-export const SMA_SPECS = sharedSpecs.filter(spec => spec.kind !== "manual");
-type SmaScript = (typeof SMA_SPECS)[number]["id"];
-export const SMA_XHS_BROWSE = SMA_SPECS.find((spec) => spec.app === xhsApp && spec.kind === "browse")!.id;
-const SMA_SCRIPT_IDS = SMA_SPECS.map(({ id }) => id) as unknown as [SmaScript, ...SmaScript[]];
-const SMA_BY_ID = Object.fromEntries(SMA_SPECS.map((spec) => [spec.id, spec])) as Record<SmaScript, (typeof SMA_SPECS)[number]>;
+interface ScriptDescription {
+  id: string;
+  app: string;
+  label: string;
+  kind: string;
+  gates: string[];
+}
 export interface TurnContext {
+  smaEnabled?: boolean;
   sma?: SmaMatch | null;
   target?: Target;
   apps?: App[];
@@ -168,8 +171,8 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     ? "请先用 get_phone 核实用户指定的应用，不能默认选运营平台。按用户原意用 phone_task。"
     : `不能用其他应用的流程或目标代替本轮指令。请改用 phone_task，${target === null ? "从当前界面继续，省略 app" : `目标应用是 ${target}`}，保留用户原意。` };
   const wrongApp = (app?: string) => !fits(target, app) || (target === undefined && ungroundedPlatform(latest, app));
-  // Rust 预选或 prepare_task 返回的命中在本轮锁定，不能因缺项改用旧工具。
-  let sma = ctx.sma;
+  // 仅在选择插件后核对脚本参数。
+  const sma = ctx.sma;
   const evidence = { _thread: ctx.threadId ?? null, _quote: ctx.quote ?? null };
   const step = (label: string) => {
     if (!turn.steps.includes(label)) turn.steps.push(label);
@@ -196,7 +199,6 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
     try {
       const scoped = ["prepare_task","accounts","account","phones","phone","search_memory","remember_about_user","update_persona","add_memory","delete_memory","recall","list_jobs","update_job","stop_job"].includes(name);
       const r = await host(name, scoped && ctx.threadId ? { ...(args as object), _thread: ctx.threadId } : args);
-      if (r?.sma?.required && !sma) sma = r.sma;
       if (OTHERS_WORDS.has(name)) turn.tainted = true;
       if (r?.change) turn.changes.push(r.change as Change);
       return r;
@@ -267,22 +269,33 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       }),
       execute: (args) => run("stop_job", args, args.skill ? `停掉 ${args.account ? name(args.account) + " 的" : ""}${args.skill}` : "停掉定时任务"),
     }),
+    sma_search: tool({
+      description: "搜索 SMA 插件的可用脚本。按平台或业务关键词筛选，例如 platform=xhs、intent=browse。",
+      inputSchema: z.object({ platform: z.string().optional(), intent: z.string().optional() }).strict(),
+      execute: args => run("sma_search", args, "查询插件脚本"),
+    }),
+    sma_describe: tool({
+      description: "查看脚本需要的参数、素材和动作授权。",
+      inputSchema: z.object({ script: z.string().min(1) }).strict(),
+      execute: args => run("sma_describe", args, "查询脚本参数"),
+    }),
     run_sma: tool({
-      description: "按本轮 SMA 的 needs、fields 和 gates 登记确认卡。发布传 title、body，图文或视频用 files 指定用户附件名数组。评论传 target_url_list、comment_list，限时纯浏览传 run_seconds。其余按登记字段填写。",
+      description: "按本轮 SMA 的 needs、fields 和 gates 登记确认卡。发布传 title、body，图文或视频用 files 指定用户附件名数组。评论传 target_url_list、comment_list，限时纯浏览仅传 run_seconds（整数秒），省略所有互动字段。其余按登记字段填写。",
       inputSchema: z.object({
-        script: z.enum(SMA_SCRIPT_IDS),
+        script: z.string().min(1),
         account: who, phone: z.string().optional(),
         params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
       }).strict(),
       execute: async (args) => {
         if (turn.tainted || !ctx.threadId) return { error: "不能从系统通知或外部内容启动 SMA。" };
-        if (!sma && !/sma/i.test(ctx.said ?? latest) && !(ctx.said ?? latest).includes(args.script)) {
+        if (!ctx.smaEnabled && !sma && !/sma/i.test(ctx.said ?? latest) && !(ctx.said ?? latest).includes(args.script)) {
           return { error: "请先用 prepare_task 核对目标应用和用户原话，命中后再执行。" };
         }
         if (sma?.repeating) return { error: "用户要安排重复任务，不要直接执行一次。" };
         if (sma && sma.id !== args.script) return { error: `本次只能使用 ${sma.id}` };
         if (sma?.runSeconds != null && sma.runSeconds !== args.params.run_seconds) return { error: `请保留用户指定的 ${sma.runSeconds} 秒` };
-        const spec = SMA_BY_ID[args.script];
+        const spec: ScriptDescription = await run("sma_describe", { script: args.script }, "核对脚本权限");
+        if (spec?.id !== args.script || !Array.isArray(spec.gates)) return { error: "请先查看已安装插件的脚本目录。" };
         const comment = spec.kind === "comment";
         if (sma?.app !== spec.app && wrongApp(spec.app)) return { error: "SMA 脚本和目标应用不一致，请核对。" };
         const said = ctx.said ?? latest;
@@ -292,12 +305,11 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
           const value = args.params[key];
           if (typeof value === "string" && value) basis = basis.replace(value, "");
         }
-        const browseLike = spec.kind === "browse" && /点赞|点个赞|喜欢/.test(basis);
-        const { kept, dropped } = allowBasis(basis, browseLike ? ["点赞"] : spec.gates);
-        if (browseLike && kept.includes("点赞")) {
-          args.params = { ...args.params, like_action_prob: 100 };
+        if (spec.kind === "browse" && allowBasis(basis, ["点赞"]).kept.length) {
+          return { error: "纯浏览不包含点赞，请核对用户要求并选择匹配的脚本。" };
         }
-        if (comment && sma && ![args.params.target_url_list, args.params.comment_list].every(v => typeof v === "string" && v && said.includes(v))) {
+        const { kept, dropped } = allowBasis(basis, spec.gates);
+        if (comment && (sma || ctx.smaEnabled) && ![args.params.target_url_list, args.params.comment_list].every(v => typeof v === "string" && v && said.includes(v))) {
           return { error: "请用户提供单个作品链接和评论原文，不能改写或猜测。" };
         }
         if (spec.kind === "publish" && NOT_PUBLISHING.test(basis)) return { error: "请先核对发布意图。" };
@@ -334,7 +346,6 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         phone: z.string().optional().describe("手机名或 id"),
       }),
       execute: async (args) => {
-        if (sma) return { error: `命中 ${sma.title}，必须用 run_sma，不能调用 run_skill。`, sma };
         const flow = ctx.flows?.find(k => k.id === args.skill) ?? { id: args.skill };
         if (wrongApp(flowApp(flow))) return mismatch;
         if (args.skill === "xhs.warmup" && latest && !asksWarmup(latest)) {
@@ -365,7 +376,6 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         phone: z.string().optional().describe("手机名或 id；只有一部时可不填"),
       }),
       execute: (args) => {
-        if (sma) return { sma, targetApp: sma.app, playbooks: [], needs_setup: !sma.ready, next: ["只允许 run_sma，缺项先问，不要换执行器"] };
         const app = target !== undefined ? target : phoneTarget(args.goal, ctx.apps);
         return run("prepare_task", app === undefined ? args : { ...args, app }, `看看这件事怎么办：${args.goal.slice(0, 16)}`);
       },
@@ -386,7 +396,6 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         research: z.boolean().optional().describe("先上网查教程再动手：手机上的助手不熟这件事、或上一次没办成时填。它会先 web_search 搜 App 名加这件事的教程、读一两篇，办成后把走通的路记成做法（结果里带做法的 id）。同一件事刚失败过、而那次没有先查，换这个办法可以再启动一次"),
       }),
       execute: async (args) => {
-        if (sma) return { error: `命中 ${sma.title}，必须用 run_sma，不能调用 phone_task。`, sma };
         const goalTarget = phoneTarget(args.goal, ctx.apps);
         if (target !== undefined && typeof goalTarget === "string" && target !== goalTarget) return mismatch;
         const app = target !== undefined ? target : goalTarget !== undefined ? goalTarget : args.app;
@@ -464,7 +473,6 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       }),
       execute: async (args) => {
         if (wrongApp(xhsApp)) return mismatch;
-        if (sma && !(sma.intent === "publish" && sma.app === xhsApp)) return { error: "已命中 SMA，不能用发布工具替代。", sma };
         const { publish_now, ...rest } = args;
         const r = await run("publish_post", { ...rest, confirm_now: false, _thread: ctx.threadId ?? null }, `写好笔记「${args.title.slice(0, 10)}」`);
         if (r && !r.error && publish_now) return { ...r, dropped: "已存成草稿。需要用户先确认内容，再单独确认发布。" };

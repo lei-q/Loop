@@ -180,7 +180,7 @@ fn schedule_step(
             _ => {}
         }
     }
-    if let Some(seconds) = sma::queued(skill_id, &values) {
+    if (browse || values.get("run_seconds").is_some()) && let Some(seconds) = sma::queued(skill_id, &values) {
         seconds?;
         ensure!(browse_ready(), "SMA 纯浏览环境尚未准备好");
     } else {
@@ -196,7 +196,7 @@ fn schedule_step(
             Some(thread),
         );
     }
-    let job_id = spaces::assign_conn(c, account, skill_id, schedule, Some(trust), values)?;
+    let job_id = spaces::assign_conn(c, account, skill_id, schedule, Some(trust), values,browse_ready())?;
     c.execute("UPDATE job SET origin_thread=?2 WHERE id=?1",params![job_id,thread])?;
     let busy: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE job_id=?1 AND (status='running' OR (status IN ('queued','yielded') AND checkpoint IS NOT NULL)))",[&job_id],|r|r.get(0))?;
     ensure!(!busy, "已有任务正在执行，请结束后再调整");

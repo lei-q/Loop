@@ -1,12 +1,12 @@
 //! 排程不创建对话任务，也不再次申请已被调度器占用的手机。
 use super::{
     account,
-    catalog::{Request, Script, ScriptFile},
-    runner, sma_setup,
+    catalog::{Request, Script},
+    runner,
 };
 use crate::engine::AgentSlot;
 use anyhow::{Result, ensure};
-use loop_core::{Store, orchestrator::BrowseRun};
+use loop_core::{Store, orchestrator::McpRun};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -14,10 +14,11 @@ use std::sync::{
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 pub(crate) async fn browse(
     store: Arc<Store>,
     shutdown: Arc<AtomicBool>,
-    run: BrowseRun,
+    run: McpRun,
 ) -> Result<String> {
     browse_with_agent(store, shutdown, run, None).await
 }
@@ -25,17 +26,22 @@ pub(crate) async fn browse(
 pub(crate) async fn browse_with_agent(
     store: Arc<Store>,
     shutdown: Arc<AtomicBool>,
-    run: BrowseRun,
+    run: McpRun,
     agent: Option<Arc<AgentSlot>>,
 ) -> Result<String> {
+    ensure!(
+        run.call.server == "sma" && run.call.tool == "sma_run",
+        "不支持的插件任务"
+    );
+    let script: Script = serde_json::from_value(run.call.arguments["script"].clone())?;
     let mut job = Request {
         expected_handle: String::new(),
-        script: run.script,
+        script,
         account: run.account.clone(),
         phone: Some(run.phone.clone()),
         thread: run.id.clone(),
-        allow: run.script.spec().gates.clone(),
-        params: serde_json::from_value(run.params.clone())?,
+        allow: serde_json::from_value(run.call.arguments["allow"].clone())?,
+        params: serde_json::from_value(run.call.arguments["params"].clone())?,
     };
     job.validate()?;
     let interrupt = || {
@@ -43,16 +49,6 @@ pub(crate) async fn browse_with_agent(
             || run.interrupted.load(Ordering::SeqCst)
             || shutdown.load(Ordering::SeqCst)
     };
-    // 启动检查和安装可能仍在运行，等待期间也响应接管、取消和退出。
-    let rt = tokio::select! {
-        result = sma_setup::scheduled_runtime() => result?,
-        _ = async {
-            while !interrupt() {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        } => anyhow::bail!("手机已被接管或任务已取消"),
-    };
-    let source = job.script.source(&sma_setup::root().join("script"))?;
     let a = account(&store, &job)?;
     job.expected_handle = a.handle.clone();
     let p = loop_core::assistant::resolve_phone(&store, &run.phone)?;
@@ -66,13 +62,44 @@ pub(crate) async fn browse_with_agent(
     ensure!(!interrupt(), "手机已被接管或任务已取消");
     let token = CancellationToken::new();
     let work = runner::execute_with_agent(
-        rt,
+        &run.id,
         &job,
         &run.serial,
-        &source,
         token.clone(),
         true,
         agent,
+        || {
+            let bound = account(&store, &job)?;
+            let phone = loop_core::assistant::resolve_phone(&store, &run.phone)?;
+            ensure!(
+                !interrupt()
+                    && bound.handle == job.expected_handle
+                    && bound.id == run.account
+                    && bound.phone_id == run.phone
+                    && phone.serial == run.serial,
+                "任务已取消或绑定已变化"
+            );
+            if run.call.publication.is_some() {
+                let checkpoint: String = store.conn().query_row(
+                    "SELECT checkpoint FROM run WHERE id=?1 AND status='running'",
+                    [&run.id],
+                    |row| row.get(0),
+                )?;
+                let checked = loop_core::sma::schedule::resolve(
+                    &store,
+                    &run.id,
+                    &run.account,
+                    "xhs.publish",
+                    &serde_json::Value::Null,
+                    Some(&serde_json::from_str(&checkpoint)?),
+                );
+                ensure!(
+                    checked.transpose()?.as_ref() == Some(&run.call),
+                    "发布已取消或排期已变化"
+                );
+            }
+            Ok(())
+        },
         |text| log::info!("SMA scheduled {}: {text}", run.id),
     );
     tokio::pin!(work);
@@ -140,63 +167,75 @@ async fn sma_schedule_acceptance() -> Result<()> {
     let invocations = calls.clone();
     let db_store = store.clone();
     let shutdown = stop.clone();
-    orch.set_sma_executor(Arc::new(move |run| {
-        let valid = run.seconds == 60
-            && run.serial == bound
-            && run.phone == bound
-            && invocations.fetch_add(1, Ordering::SeqCst) == 0;
-        let store = db_store.clone();
-        let stop = shutdown.clone();
-        Box::pin(async move {
-            ensure!(valid, "拒绝错误目标、参数或重复调度");
-            let packages =
-                adb::run_serial(&run.serial, &["shell", "pm", "list", "packages", "-e"]).await?;
-            for pkg in [
-                "com.xingin.xhs",
-                "io.appium.uiautomator2.server",
-                "io.appium.uiautomator2.server.test",
-            ] {
-                ensure!(
-                    packages
-                        .lines()
-                        .any(|s| s.trim() == format!("package:{pkg}")),
-                    "缺少预装组件"
-                );
-            }
-            let mut read = reader::dump(&run.serial).await;
-            for _ in 0..3 {
-                if !read
-                    .as_ref()
-                    .is_err_and(|e| e.to_string().contains("no active window"))
-                {
-                    break;
+    orch.register_mcp(
+        "sma",
+        loop_core::sma::schedule::resolve,
+        Arc::new(move |run| {
+            let valid = run.call.arguments["params"]["run_seconds"]
+                .as_u64()
+                .unwrap() as u32
+                == 60
+                && run.serial == bound
+                && run.phone == bound
+                && invocations.fetch_add(1, Ordering::SeqCst) == 0;
+            let store = db_store.clone();
+            let stop = shutdown.clone();
+            Box::pin(async move {
+                ensure!(valid, "拒绝错误目标、参数或重复调度");
+                let packages =
+                    adb::run_serial(&run.serial, &["shell", "pm", "list", "packages", "-e"])
+                        .await?;
+                for pkg in [
+                    "com.xingin.xhs",
+                    "io.appium.uiautomator2.server",
+                    "io.appium.uiautomator2.server.test",
+                ] {
+                    ensure!(
+                        packages
+                            .lines()
+                            .any(|s| s.trim() == format!("package:{pkg}")),
+                        "缺少预装组件"
+                    );
                 }
-                sleep(Duration::from_millis(500)).await;
-                read = reader::dump(&run.serial).await;
-            }
-            let xml = read?;
-            reader::stop(&run.serial).await;
-            let tree = UiTree::parse(&xml)?;
-            ensure!(
-                tree.nodes
-                    .iter()
-                    .any(|n| n.package == "com.xingin.xhs" && (n.text == "我" || n.desc == "我"))
-                    && loop_core::policy::detect_human_only(&tree, &[]).is_none(),
-                "到期时小红书未在主界面或需要人工处理"
-            );
-            for label in ["首页", "发现"] {
+                let mut read = reader::dump(&run.serial).await;
+                for _ in 0..3 {
+                    if !read
+                        .as_ref()
+                        .is_err_and(|e| e.to_string().contains("no active window"))
+                    {
+                        break;
+                    }
+                    sleep(Duration::from_millis(500)).await;
+                    read = reader::dump(&run.serial).await;
+                }
+                let xml = read?;
+                reader::stop(&run.serial).await;
+                let tree = UiTree::parse(&xml)?;
                 ensure!(
-                    tree.nodes.iter().any(|n| n.package == "com.xingin.xhs"
-                        && n.selected
-                        && (n.text == label || n.desc == label)),
-                    "到期时未选中{label}，不执行滑动"
+                    tree.nodes.iter().any(
+                        |n| n.package == "com.xingin.xhs" && (n.text == "我" || n.desc == "我")
+                    ) && loop_core::policy::detect_human_only(&tree, &[]).is_none(),
+                    "到期时小红书未在主界面或需要人工处理"
                 );
-            }
-            ensure!(!stop.load(Ordering::SeqCst), "已取消验收");
-            eprintln!("到期检查通过，交给真实 SMA 执行器，时长 {} 秒", run.seconds);
-            browse(store, stop, run).await
-        })
-    }));
+                for label in ["首页", "发现"] {
+                    ensure!(
+                        tree.nodes.iter().any(|n| n.package == "com.xingin.xhs"
+                            && n.selected
+                            && (n.text == label || n.desc == label)),
+                        "到期时未选中{label}，不执行滑动"
+                    );
+                }
+                ensure!(!stop.load(Ordering::SeqCst), "已取消验收");
+                eprintln!(
+                    "到期检查通过，交给真实 SMA 执行器，时长 {} 秒",
+                    run.call.arguments["params"]["run_seconds"]
+                        .as_u64()
+                        .unwrap() as u32
+                );
+                browse(store, stop, run).await
+            })
+        }),
+    );
     // 设为至少 12 秒后的首个整分钟。用旧日程标识验证强制分流，而非直接指定脚本。
     let due = (runlog::now_ms() + 12_000).div_euclid(60_000) * 60_000 + 60_000;
     let minute = (due / 60_000 + 480).rem_euclid(1440);

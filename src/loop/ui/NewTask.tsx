@@ -49,7 +49,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const repeatable = skills.filter((s) => !s.id.endsWith(".publish"));
   const cur = skills.find((s) => s.id === skill);
   const isWarmup = cur?.id.endsWith(".warmup");
-  const pure = kind === "rep" && cur?.id === "xhs.warmup" && !topics.trim();
+  const pure = !!ctx.sma.state?.phase && kind === "rep" && cur?.id === "xhs.warmup" && !topics.trim();
   const browseSeconds = seconds ?? "600";
   const validTime = /^\d+$/.test(browseSeconds) && Number(browseSeconds) >= 10 && Number(browseSeconds) <= 1800;
   const pureSpec = ctx.sma.specs.find((spec) => spec.platform === "xhs" && spec.intent === "browse" && spec.browse);
@@ -218,7 +218,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
                 <div className="lab" style={{ marginTop: 12 }}>SMA 纯浏览<small>每次 10–1800 秒，不点赞、不关注、不收藏</small></div>
                 <input className="tin" aria-label="每次纯浏览秒数" type="number" min={10} max={1800} value={browseSeconds} onChange={e => setSeconds(e.target.value)} />
                 {!validTime && <p className="down">请填写 10 到 1800 之间的整数秒数。</p>}
-                {needsSetup && <div className="sma-inline" style={{ marginTop: 8 }}>Loop 会自动准备 SMA 环境，请稍后重试。<button className="btn sm" onClick={ctx.openSma}>查看环境</button></div>}
+                {needsSetup && <div className="sma-inline" style={{ marginTop: 8 }}>请在插件设置中检查 SMA 环境。<button className="btn sm" onClick={ctx.openSma}>查看环境</button></div>}
               </>}
             </div>
           )}

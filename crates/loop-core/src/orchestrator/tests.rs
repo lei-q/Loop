@@ -924,7 +924,7 @@ async fn one_off_browse_keeps_duration_and_does_not_replace_schedule() {
 async fn monitored_collection_links_only_the_observed_run_and_replans() -> Result<()> {
     let e = env(("00:00", "00:00"));
     let store = e.store.clone();
-    e.orch.set_sma_executor(Arc::new(move |run| {
+    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
         let store = store.clone();
         Box::pin(async move {
             assert_eq!(run.account, "a1");
@@ -956,10 +956,10 @@ async fn sma_routes_existing_warmup_before_skill_loading_and_retains_schedule() 
     let e = env(("00:00", "00:00"));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = calls.clone();
-    e.orch.set_sma_executor(Arc::new(move |run| {
+    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
         seen.lock()
             .unwrap()
-            .push((run.account, run.phone, run.seconds));
+            .push((run.account, run.phone, run.call.arguments["params"]["run_seconds"].as_u64().unwrap() as u32));
         Box::pin(async { Ok("完成 3 轮".into()) })
     }));
     let job = crate::spaces::assign(
@@ -993,7 +993,7 @@ async fn sma_routes_existing_warmup_before_skill_loading_and_retains_schedule() 
 #[tokio::test]
 async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
     let e = env(("00:00", "00:00"));
-    e.orch.set_sma_executor(Arc::new(|_| {
+    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(|_| {
         Box::pin(async { anyhow::bail!("缺少 SMA 环境") })
     }));
     let run = e.orch.plan("a1", crate::sma::BROWSE_JOB, now_ms()).unwrap();
@@ -1031,11 +1031,11 @@ async fn sma_failure_is_terminal_and_not_replayed_after_restart() {
 #[tokio::test]
 async fn sma_preserves_keywords_and_likes_and_leaves_follow_to_the_skill() {
     let e = env(("00:00", "00:00"));
-    e.orch.set_sma_executor(Arc::new(|run| {
-        if run.script == crate::sma::Script::Keyword {
-            assert_eq!(run.params["search_keywords"], "猫");
+    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(|run| {
+        if run.call.arguments["script"] == crate::sma::Script::Keyword.id() {
+            assert_eq!(run.call.arguments["params"]["search_keywords"], "猫");
         } else {
-            assert_eq!(run.script, crate::sma::Script::Like);
+            assert_eq!(run.call.arguments["script"], crate::sma::Script::Like.id());
         }
         Box::pin(async { Ok("完成".into()) })
     }));
@@ -1081,10 +1081,10 @@ async fn sma_publish_uses_the_confirmed_album_once() {
     )
     .unwrap();
     let scheduled = crate::publish::confirm(&e.store, &draft, None, None, None).unwrap();
-    e.orch.set_sma_executor(Arc::new(move |run| {
-        assert_eq!(run.script.id(), "xhs/base/xhs_note_publisher");
-        assert_eq!(run.params["folder_name"], folder);
-        assert_eq!(run.params["body"], "正文");
+    e.orch.register_mcp("sma",crate::sma::schedule::resolve,Arc::new(move |run| {
+        assert_eq!(run.call.arguments["script"], "xhs/base/xhs_note_publisher");
+        assert_eq!(run.call.arguments["params"]["folder_name"], folder);
+        assert_eq!(run.call.arguments["params"]["body"], "正文");
         Box::pin(async { Ok("已提交".into()) })
     }));
     e.orch.tick(scheduled.planned_at + 1).unwrap();

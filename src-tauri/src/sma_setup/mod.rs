@@ -1,224 +1,214 @@
-//! 桌面宿主启动时检查并补齐本机 SMA 环境，所有安装共用执行互斥锁。
-mod environment;
-mod portable;
-pub(crate) mod process;
+//! Desktop adapter. Setup and runtime ownership live in the plugin process.
+use crate::mcp_client::Client;
+use anyhow::{Result, ensure};
+use loop_core::{ext_plugin, settings};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::LazyLock, time::Duration};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
+use tokio::process::Command;
 #[cfg(test)]
 mod tests;
 
-use environment::Environment;
-#[cfg(test)]
-use environment::{supported, trusted_wheel};
-use serde::Serialize;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
-};
-use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::DialogExt;
-use tokio_util::sync::CancellationToken;
-
-#[derive(Clone, Serialize)]
-struct Tool {
-    version: String,
-    path: Option<PathBuf>,
+static CLIENT: Client = Client::new();
+static LIFETIME: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+pub async fn lease() -> tokio::sync::RwLockReadGuard<'static, ()> {
+    LIFETIME.read().await
 }
 
-// 每次完整扫描都重建快照；缺项不沿用上次成功状态。
-#[derive(Default, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct View {
-    revision: u64,
-    tools: BTreeMap<String, Tool>,
-    phase: &'static str,
-    stage: String,
-    error: Option<String>,
-    ready: bool,
-    doctor: Option<bool>,
-    pub(crate) scripts: Vec<String>,
-    pub(crate) bundle_version: Option<String>,
-    pub(crate) bundle_source: Option<String>,
-    #[serde(skip)]
-    managed_driver: bool,
-    can_install: bool,
-    install_dir: PathBuf,
+pub async fn disconnect() -> Result<tokio::sync::RwLockWriteGuard<'static, ()>> {
+    let guard = LIFETIME
+        .try_write()
+        .map_err(|_| anyhow::anyhow!("请先停止正在执行的 SMA 任务或环境安装"))?;
+    CLIENT.close().await?;
+    let mut view = VIEW.lock().unwrap();
+    *view = json!({"revision":view["revision"].as_u64().unwrap_or_default()+1,"phase":"","stage":"check","scripts":[],"tools":{},"ready":false});
+    Ok(guard)
 }
-impl View {
-    fn set(&mut self, key: &str, version: &str, path: Option<PathBuf>) {
-        self.tools.insert(
-            key.to_owned(),
-            Tool {
-                version: version.into(),
-                path,
-            },
-        );
-    }
-    fn path(&self, k: &str) -> Option<&Path> {
-        self.tools.get(k)?.path.as_deref()
-    }
-    fn version(&self, k: &str) -> &str {
-        self.tools.get(k).map(|t| t.version.as_str()).unwrap_or("")
-    }
-    fn has(&self, k: &str) -> bool {
-        self.tools.contains_key(k)
-    }
-    fn need_sma(&self) -> bool {
-        !self.has("sma") && self.has("python") && self.has("wheel")
-    }
-    fn need_driver(&self) -> bool {
-        self.has("node") && self.has("npm") && !self.has("driver")
-    }
-    fn needs_runtime(&self, key: &str) -> bool {
-        !self.has(key) || (key == "node" && !self.has("npm") && !self.has("driver"))
-    }
-    fn can_install(&self) -> bool {
-        self.need_sma()
-            || self.need_driver()
-            || ["python", "node", "java"]
-                .iter()
-                .any(|k| self.needs_runtime(k))
-    }
-    pub(crate) fn ready(&self) -> bool {
-        ["python", "sma", "node", "appium", "driver", "adb", "java"]
-            .iter()
-            .all(|k| self.has(k))
+static VIEW: LazyLock<std::sync::Mutex<Value>> = LazyLock::new(|| {
+    std::sync::Mutex::new(
+        json!({"revision":0,"phase":"","stage":"check","scripts":[],"tools":{},"ready":false}),
+    )
+});
+static MONITOR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+fn binary() -> &'static str {
+    if cfg!(windows) {
+        "sma-mcp.exe"
+    } else {
+        "sma-mcp"
     }
 }
-
-#[derive(Default)]
-struct Setup {
-    view: View,
-    job: Option<CancellationToken>,
-    finished: CancellationToken,
-    running: usize,
+fn installed() -> Result<PathBuf> {
+    Ok(ext_plugin::plugins_dir(&settings::path())?.join("sma"))
 }
-static SETUP: LazyLock<Mutex<Setup>> = LazyLock::new(Default::default);
-const EVENT: &str = "loop://sma-env";
-pub(crate) fn root() -> PathBuf {
-    loop_core::settings::path().with_file_name("sma")
+pub fn enabled() -> bool {
+    available(false)
 }
-fn update(app: &AppHandle, f: impl FnOnce(&mut Setup)) -> View {
-    let view = {
-        let mut setup = SETUP.lock().unwrap();
-        f(&mut setup);
-        let v = &mut setup.view;
-        v.revision += 1;
-        v.install_dir = root();
-        v.ready = v.ready();
-        v.can_install = v.can_install();
-        v.clone()
+pub fn for_chat() -> bool {
+    available(true)
+}
+fn available(chat: bool) -> bool {
+    let path = settings::path();
+    let Ok(s) = settings::load(&path) else {
+        return false;
     };
-    let _ = app.emit(EVENT, &view);
-    view
+    let Some(state) = s.extra.get("plugins").and_then(|v| v.get("sma")) else {
+        return false;
+    };
+    (!chat || state["chat"] != false)
+        && state["enabled"] == true
+        && state["approvedAt"].is_i64()
+        && installed().is_ok_and(|p| p.join(binary()).is_file())
 }
-
-#[tauri::command]
-pub fn loop_sma_env_state() -> View {
-    SETUP.lock().unwrap().view.clone()
+fn install(app: &AppHandle) -> Result<()> {
+    let path = settings::path();
+    let src = app.path().resource_dir()?.join("resources/sma");
+    #[cfg(debug_assertions)]
+    let src = if src.join(binary()).exists() {
+        src
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sma-mcp/plugin")
+    };
+    let manifest =
+        ext_plugin::read_plugin(&src).ok_or_else(|| anyhow::anyhow!("SMA 插件清单缺失"))?;
+    ensure!(
+        manifest.id == "sma" && manifest.servers.len() == 1 && manifest.hooks.is_empty(),
+        "SMA 插件清单无效"
+    );
+    ensure!(
+        src.join(binary()).is_file(),
+        "缺少 SMA 插件程序，请运行 sh scripts/build-sma.sh 后重新打包"
+    );
+    ext_plugin::install_dir(&path, &src, false)?;
+    ext_plugin::approve(&path, "sma")
 }
-
+pub async fn call(name: &str, args: Value) -> Result<Value> {
+    if !matches!(name, "sma_cancel" | "sma_progress" | "sma_result") {
+        ensure!(enabled(), "请在设置中安装并启用 SMA 插件");
+    }
+    let mut cmd = Command::new(installed()?.join(binary()));
+    cmd.env_clear();
+    for key in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SYSTEMROOT",
+        "WINDIR",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "COMSPEC",
+        "PATHEXT",
+        "PROGRAMFILES",
+        "JAVA_HOME",
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+    ] {
+        if let Some(v) = std::env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    cmd.env("LOOP_SETTINGS", settings::path())
+        .env("ECHO_HAND_ADB", loop_device::adb::adb_path());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    CLIENT.call(cmd, name, args).await
+}
 #[tauri::command]
-pub fn loop_sma_env_cancel() {
-    let setup = SETUP.lock().unwrap();
-    if setup.view.phase == "installing"
-        && let Some(job) = &setup.job
-    {
-        job.cancel();
+pub fn loop_sma_env_state() -> Value {
+    let view = VIEW.lock().unwrap().clone();
+    if enabled() {
+        view
+    } else {
+        json!({"revision":view["revision"],"phase":"","stage":"check","scripts":[],"tools":{},"ready":false})
     }
 }
-
-enum Action {
-    Check,
-    Install,
-    Choose(String, PathBuf),
+fn publish(app: &AppHandle, mut view: Value) {
+    let mut last = VIEW.lock().unwrap();
+    view["revision"] = json!(last["revision"].as_u64().unwrap_or(0) + 1);
+    *last = view.clone();
+    drop(last);
+    let _ = app.emit("loop://sma-env", view);
 }
-fn start(app: AppHandle, action: Action) -> Result<(), String> {
-    let cancel = CancellationToken::new();
-    let installing = matches!(action, Action::Install);
-    {
-        let mut setup = SETUP.lock().unwrap();
-        if setup.running > 0 {
-            return Err("SMA 正在执行，请结束任务后再更换环境".into());
+async fn monitor(app: &AppHandle, args: Value) -> Result<()> {
+    let mut view = call("sma_setup", args).await?;
+    loop {
+        let busy = matches!(view["phase"].as_str(), Some("checking" | "installing"));
+        publish(app, view);
+        if !busy {
+            return Ok(());
         }
-        if setup.job.is_some() {
-            return if matches!(action, Action::Check) {
-                Ok(())
-            } else {
-                Err("请等本次检查或安装结束".into())
-            };
-        }
-        setup.finished = CancellationToken::new();
-        setup.job = Some(cancel.clone());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        view = call("sma_status", json!({})).await?;
     }
-    update(&app, |s| {
-        s.view.phase = if installing { "installing" } else { "checking" };
-        s.view.stage = "check".into();
-        s.view.error = None;
-    });
+}
+fn start(app: AppHandle, args: Value) -> Result<(), String> {
+    if !enabled() {
+        return Err("请先安装并启用 SMA 插件".into());
+    }
+    let lifetime = LIFETIME.try_read().map_err(|_| "插件正在更新".to_owned())?;
+    let guard = MONITOR
+        .try_lock()
+        .map_err(|_| "正在检查插件环境".to_owned())?;
     tauri::async_runtime::spawn(async move {
-        let mut env = Environment {
-            root: root(),
-            cancel: cancel.clone(),
-        };
-        let mut result = Ok(());
-        if let Action::Choose(key, path) = action {
-            result = env.choose(&key, path).await;
+        let _guard = (guard, lifetime);
+        if let Err(e) = monitor(&app, args).await {
+            publish(
+                &app,
+                json!({"phase":"error","error":e.to_string(),"stage":"check","scripts":[],"tools":{},"ready":false}),
+            );
         }
-        if result.is_ok() {
-            result = match app.path().resource_dir() {
-                Ok(dir) => env.prepare_bundle(&dir.join("resources/sma")).await,
-                Err(e) => Err(e.to_string()),
-            };
-        }
-        let mut view = env.scan().await;
-        if result.is_ok() && view.can_install() && !cancel.is_cancelled() {
-            update(&app, |s| {
-                view.revision = s.view.revision;
-                view.phase = "installing";
-                view.stage = "check".into();
-                s.view = view.clone();
-            });
-            let stage = |name: &str| {
-                update(&app, |s| s.view.stage = name.to_owned());
-            };
-            result = env.install(&view, stage).await;
-            if result.is_ok() && !cancel.is_cancelled() {
-                stage("verify");
-            }
-            // 取消后也要展示实际完成的项，允许从缺少的步骤重试。
-            env.cancel = CancellationToken::new();
-            view = env.scan().await;
-            if result.is_ok() && (view.can_install() || !view.has("sma") || !view.has("driver")) {
-                result = Err("安装后验证未通过，请检查版本和依赖后重试".into());
-            }
-        }
-        update(&app, |s| {
-            view.revision = s.view.revision;
-            view.stage = std::mem::take(&mut s.view.stage);
-            view.phase = if cancel.is_cancelled() {
-                "cancelled"
-            } else if let Err(e) = result {
-                view.error = Some(e);
-                "error"
-            } else {
-                "done"
-            };
-            s.view = view;
-            s.job = None;
-            s.finished.cancel();
-        });
     });
+    Ok(())
+}
+pub fn resume(app: AppHandle) -> Result<(), String> {
+    if enabled() {
+        let catalog = installed()
+            .map_err(|e| e.to_string())?
+            .join("sma_script_specs.json");
+        loop_core::sma::load_catalog(&catalog).map_err(|e| e.to_string())?;
+        return loop_sma_env_check(app);
+    }
+    // Migrate an existing desktop installation once. Removing the plugin is sticky.
+    let marker = settings::path()
+        .with_file_name("sma")
+        .join("plugin-migrated");
+    if marker
+        .parent()
+        .is_some_and(|p| p.join("bundle.json").is_file())
+        && !marker.exists()
+        && !installed().map_err(|e| e.to_string())?.exists()
+    {
+        return loop_sma_env_install(app);
+    }
     Ok(())
 }
 #[tauri::command]
 pub fn loop_sma_env_check(app: AppHandle) -> Result<(), String> {
-    start(app, Action::Check)
+    start(app, json!({}))
 }
 #[tauri::command]
 pub fn loop_sma_env_install(app: AppHandle) -> Result<(), String> {
-    start(app, Action::Install)
+    if !installed().map_err(|e| e.to_string())?.exists() {
+        install(&app).map_err(|e| e.to_string())?;
+        let root = settings::path().with_file_name("sma");
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        std::fs::write(root.join("plugin-migrated"), []).map_err(|e| e.to_string())?;
+    }
+    start(app, json!({}))
 }
-
+#[tauri::command]
+pub async fn loop_sma_env_cancel() -> Result<(), String> {
+    call("sma_setup", json!({"cancel":true}))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 /// 文件路径只来自系统选择器，不接受 WebView 传入任意程序名。
 #[tauri::command]
 pub async fn loop_sma_env_use(app: AppHandle, key: String) -> Result<(), String> {
@@ -232,7 +222,7 @@ pub async fn loop_sma_env_use(app: AppHandle, key: String) -> Result<(), String>
         };
         return start(
             app,
-            Action::Choose(key, folder.into_path().map_err(|e| e.to_string())?),
+            json!({"component":key,"path":folder.into_path().map_err(|e|e.to_string())?}),
         );
     }
     let dialog = match key.as_str() {
@@ -247,66 +237,5 @@ pub async fn loop_sma_env_use(app: AppHandle, key: String) -> Result<(), String>
         return Ok(());
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
-    start(app, Action::Choose(key, path))
-}
-
-/// 检查与执行使用相同的 Python、Node、adb、SDK 和驱动目录。执行期间禁止更换或安装组件。
-pub(crate) struct Runtime {
-    pub python: PathBuf,
-    pub adb: PathBuf,
-    pub server: tokio::process::Command,
-    _lease: Lease,
-}
-struct Lease;
-impl Drop for Lease {
-    fn drop(&mut self) {
-        SETUP.lock().unwrap().running -= 1;
-    }
-}
-pub(crate) fn runtime() -> anyhow::Result<Runtime> {
-    let mut setup = SETUP.lock().unwrap();
-    anyhow::ensure!(setup.job.is_none(), "SMA 环境正在检查或安装，请稍后再试");
-    let view = setup.view.clone();
-    acquire(&mut setup, &view)
-}
-
-fn acquire(setup: &mut Setup, view: &View) -> anyhow::Result<Runtime> {
-    anyhow::ensure!(view.ready(), "SMA 运行环境尚未就绪，请稍后重试");
-    let env = Environment {
-        root: root(),
-        cancel: CancellationToken::new(),
-    };
-    let server = env.server_command(view);
-    let python = view.path("sma").unwrap().to_owned();
-    let adb = view.path("adb").unwrap().to_owned();
-    setup.running += 1;
-    Ok(Runtime {
-        python,
-        adb,
-        server,
-        _lease: Lease,
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn test_runtime(python: PathBuf) -> Runtime {
-    SETUP.lock().unwrap().running += 1;
-    Runtime {
-        python,
-        adb: loop_device::adb::adb_path(),
-        server: process::command(Path::new("appium"), None),
-        _lease: Lease,
-    }
-}
-
-/// 定时任务与桌面启动共用同一份检查结果，避免在安装期间读取半成品。
-pub(crate) async fn scheduled_runtime() -> anyhow::Result<Runtime> {
-    let pending = {
-        let setup = SETUP.lock().unwrap();
-        setup.job.as_ref().map(|_| setup.finished.clone())
-    };
-    if let Some(finished) = pending {
-        finished.cancelled().await;
-    }
-    runtime()
+    start(app, json!({"component":key,"path":path}))
 }

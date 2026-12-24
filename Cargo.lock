@@ -1457,7 +1457,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "echo-hand"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1483,6 +1483,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sma-mcp",
  "tar",
  "tauri",
  "tauri-build",
@@ -2980,7 +2981,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loop-assets"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -2991,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "loop-core"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3021,7 +3022,7 @@ dependencies = [
 
 [[package]]
 name = "loop-device"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3047,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "loop-e2e"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3064,7 +3065,7 @@ dependencies = [
 
 [[package]]
 name = "loop-memory"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -3075,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "loop-mobile"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3091,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "loop-policy"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "loop-device",
@@ -3103,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "loop-protocol"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3116,7 +3117,7 @@ dependencies = [
 
 [[package]]
 name = "loop-relay"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3131,7 +3132,7 @@ dependencies = [
 
 [[package]]
 name = "loop-rtc"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3151,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "loop-scheduler"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "log",
@@ -3163,7 +3164,7 @@ dependencies = [
 
 [[package]]
 name = "loop-storage"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "log",
@@ -3173,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "loopd"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5480,6 +5481,25 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "sma-mcp"
+version = "1.5.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "log",
+ "loop-core",
+ "loop-device",
+ "rand 0.9.5",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "smallvec"

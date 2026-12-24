@@ -19,6 +19,7 @@ cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+sma-mcp = { path = "../sma-mcp" }
 loop-device.workspace = true
 loop-core.workspace = true
 loop-protocol.workspace = true

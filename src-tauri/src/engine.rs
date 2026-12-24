@@ -398,7 +398,7 @@ impl Engine {
         let sma_store = store.clone();
         let sma_stop = stop.clone();
         let sma_agent = agent.clone();
-        orch.set_sma_executor(Arc::new(move |run| {
+        orch.register_mcp("sma",loop_core::sma::schedule::resolve,Arc::new(move |run| {
             Box::pin(crate::sma::scheduled::browse_with_agent(
                 sma_store.clone(),
                 sma_stop.clone(),
@@ -846,14 +846,6 @@ impl Engine {
                     // Installing an extension from the chat: stage / install / cancel (the model process asks the user in between).
                     if matches!(name.as_str(), "ext_preview" | "ext_commit" | "ext_cancel") {
                         return crate::ext_cmds::chat_install(&settings, &name, args).await;
-                    }
-                    if matches!(
-                        name.as_str(),
-                        "run_skill" | "phone_task" | "run_sma" | "publish_post"
-                    ) && let Some(reply) =
-                        crate::sma::routes::dispatch(&phone_host, &name, &args)?
-                    {
-                        return Ok(reply);
                     }
                     if crate::phone_tools::TOOLS.contains(&name.as_str()) {
                         return crate::phone_tools::call(&phone_host, &name, &args).await;
