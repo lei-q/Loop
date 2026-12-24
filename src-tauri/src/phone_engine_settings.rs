@@ -246,7 +246,11 @@ pub(crate) fn resolve(s: &Settings, default_root: &Path) -> Result<Option<Engine
     } else {
         managed_routes(s, saved_model(s)?.ok_or(PICK_ROUTES)?)?
     };
-    let root = path_value(s, "engine").unwrap_or_else(|| default_root.to_path_buf());
+    // 开发版和安装版共用设置。旧配置里写死的 Loop 安装目录代表随应用提供的引擎，
+    // 要跟随当前宿主，否则可能握手成功却因 run.start 的字段不同而无法接单。
+    let root = path_value(s, "engine")
+        .filter(|path| !path.ends_with("Loop.app/Contents/MacOS"))
+        .unwrap_or_else(|| default_root.to_path_buf());
     let root = root
         .canonicalize()
         .ok()
@@ -355,6 +359,39 @@ mod tests {
         fs::create_dir_all(&scripts).unwrap();
         fs::write(scripts.join("engine-main.ts"), "").unwrap();
         dir
+    }
+
+    #[test]
+    fn saved_loop_bundle_follows_current_host_but_custom_engine_stays_pinned() {
+        let current = fixture();
+        let custom = fixture();
+        let installed = custom.0.join("Loop.app/Contents/MacOS");
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("loop-engine"), "").unwrap();
+        let path = current.0.join("settings.json");
+        let mut s = Settings::default();
+        s.extra.insert("engine".into(), json!(installed));
+        s.providers.insert(
+            "demo".into(),
+            settings::Provider {
+                base_url: "https://example.invalid/v1".into(),
+                api_key: "fixture".into(),
+                ..Default::default()
+            },
+        );
+        settings::save(&path, &s).unwrap();
+        let mut saved = save_choice(
+            &path,
+            &current.0,
+            true,
+            choice("https://example.invalid/v1", true),
+            true,
+        )
+        .unwrap();
+        let root = |s: &Settings| resolve(s, &current.0).unwrap().unwrap().root;
+        assert_eq!(root(&saved), current.0.canonicalize().unwrap());
+        saved.extra.insert("engine".into(), json!(custom.0));
+        assert_eq!(root(&saved), custom.0.canonicalize().unwrap());
     }
 
     #[test]

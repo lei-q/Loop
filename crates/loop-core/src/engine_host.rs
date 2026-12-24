@@ -2009,7 +2009,16 @@ where
                 ready = true;
                 send(&mut writer, json!({"jsonrpc":"2.0", "id":2, "method":"run.start", "params":start})).await?;
             } else if msg["id"] == 2 && ready && !accepted {
-                anyhow::ensure!(msg["result"]["accepted"] == true && msg["result"]["runId"].as_str() == Some(device.run_id.as_str()), "引擎未接受当前影子运行");
+                if let Some(error) = msg.get("error") {
+                    // 旧引擎也能通过 schemaVersion 1 握手，但要求 run.start 带旧字段。
+                    if error["message"].as_str().is_some_and(|s| s.starts_with("run.start 不符合契约")) {
+                        anyhow::bail!("手机引擎版本不兼容，请切换到当前 Loop 自带的引擎后再试");
+                    }
+                    let code = error["code"].as_i64().context("手机引擎返回的启动错误格式无效")?;
+                    anyhow::bail!("手机引擎拒绝启动任务（错误码 {code}）");
+                }
+                anyhow::ensure!(msg["result"]["accepted"] == true, "手机引擎未接受任务");
+                anyhow::ensure!(msg["result"]["runId"].as_str() == Some(device.run_id.as_str()), "手机引擎返回的任务编号不匹配");
                 accepted = true;
                 stage = "等待引擎下一步";
             } else if assistance.answer_id.is_some_and(|id| msg["id"] == id) {
@@ -2512,6 +2521,33 @@ mod tests {
             .map(|line| serde_json::from_str::<Value>(line).unwrap()["phase"].clone())
             .collect();
         assert_eq!(phases, vec!["started", "unknown"]);
+    }
+
+    #[tokio::test]
+    async fn run_start_reports_incompatible_engine_after_successful_hello() -> Result<()> {
+        let dir = TestDir::new();
+        let mut device = ShadowDevice::new(
+            FakePhone::default(),
+            Takeover::default(),
+            "r1".into(),
+            &dir.0.join("audit.jsonl"),
+        )?;
+        let replies = r#"{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}
+{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"run.start 不符合契约：allow: 缺少必填字段"}}
+"#;
+        let error = run_stdio(
+            &mut device,
+            replies.as_bytes(),
+            tokio::io::sink(),
+            json!({}),
+            json!({"runId":"r1", "origin":"chat", "readOnly":false}),
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("引擎版本不兼容"), "{error}");
+        Ok(())
     }
 
     #[tokio::test]
