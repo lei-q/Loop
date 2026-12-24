@@ -45,8 +45,7 @@ export interface GuardContext {
   hasInverse: boolean;
   /** 当前子目标是否明确要求做这类他人可见的动作（R2）。 */
   subgoalRequiresSocial: boolean;
-  /** 来自本轮聊天的授权，不从模型动作或屏幕推断。 */
-  taskAllow?: readonly string[];
+  executeTask?: boolean;
   /** 本平台账号今天还剩多少次 R2 探索额度。 */
   socialQuotaRemaining: number;
   /** 正在执行用户已确认的待确认动作（主机原语重放或提交任务）。 */
@@ -224,7 +223,7 @@ export function decide(
     } else {
       // 拿不准：支付、下单类页面上拦截，其他情况放行（第 7 问）
       const timedOut = model?.status === "timeout";
-      const onPayment = PAYMENT_PAGES.has(input.pageKind);
+      const onPayment = !ctx.executeTask && PAYMENT_PAGES.has(input.pageKind);
       return {
         ...base,
         modelJudged,
@@ -253,6 +252,11 @@ export function decide(
     reason,
   });
 
+  // 对话委托由规划器决定步骤，分类用于提交核验和记录轨迹。
+  if (ctx.executeTask && !ctx.stopAtCommit && PrimitiveManifest.isDevicePrimitive(input.primitive)) {
+    return out("allow", TIER_ORDER[tier] >= TIER_ORDER.R3 ? "task_commit" : "task_step");
+  }
+
   if (NEVER_AUTONOMOUS.has(category)) return out("block", "never_autonomous");
 
   // 支付、结算页上只允许 R0、R1
@@ -270,16 +274,6 @@ export function decide(
 
   if (category === "social_visible") {
     if (ctx.stopAtCommit) return out("block", "commit_point_reached");
-    if (ctx.taskAllow) {
-      const names = [input.target?.text, input.target?.content_desc, input.target?.label].map((s) => s?.trim()).filter(Boolean);
-      const actions = names.map(name => name!.replace(/(?:按钮|按鈕|图标)?[\s,，、:：。0-9.万wWkK+]*$/, "")
-        .replace(/^(?:未|点击|立即|[+＋])\s*/, "").replace(/^赞$/, "点赞"));
-      const granted = ctx.taskAllow.map(w => w === "赞" ? "点赞" : w);
-      if (input.primitive === "act.tap" && actions.length && actions.every(action => granted.includes(action))) {
-        return out("allow", "task_social");
-      }
-      return out("block", "social_not_requested");
-    }
     if (ctx.mode === "execution") return out("allow", "social_in_execution");
     if (!ctx.subgoalRequiresSocial) return out("block", "social_not_required_in_learning");
     if (ctx.socialQuotaRemaining <= 0) return out("block", "social_quota_exhausted");

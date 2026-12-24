@@ -3,7 +3,7 @@ resolver = "3"
 members = ["sma-mcp", "src-tauri", "crates/loop-device", "crates/loop-core", "crates/loop-storage", "crates/loop-assets", "crates/loop-memory", "crates/loop-scheduler", "crates/loop-policy", "crates/loopd", "crates/loop-protocol", "crates/loop-relay", "crates/loop-e2e", "crates/loop-rtc", "mobile/src-tauri"]
 
 [workspace.package]
-version = "0.2.28"
+version = "0.2.29"
 edition = "2024"
 
 [workspace.dependencies]

@@ -9,8 +9,7 @@ use loop_core::{
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-pub const REVIEW: &str =
-    "上次采集没有确认成功。本次沿用原账号、手机和采集范围，请核对新卡片后确认执行。";
+pub const RETRY_NOTE: &str = "已沿用原账号、手机和采集范围重新安排采集。";
 
 // A narrow host-derived capability. No text returned by prepare_task, the screen or a document
 // participates. Bound to a single account, app and count before the model sees external content.
@@ -194,11 +193,11 @@ fn resume(
         "点名的账号或手机与上次任务不同，请明确新的采集范围。".into()
     } else {
         match task.status.as_str() {
-            "asking" => "已有待确认的任务，请在原卡片上核对后确认执行。".into(),
+            "asking" => "已有排队的任务。".into(),
             "running" => "上次任务仍在执行，请查看任务卡进度。".into(),
             "done" => "上次任务已经完成，请查看原卡片的结果。".into(),
             "failed" if task.retry_metrics => match propose(&task) {
-                Ok(v) if v["ok"] == true => REVIEW.to_owned(),
+                Ok(v) if v["ok"] == true => RETRY_NOTE.to_owned(),
                 Ok(v) => v["error"]
                     .as_str()
                     .unwrap_or("未登记，请检查环境")
@@ -257,7 +256,6 @@ mod tests {
                 "P1",
                 Script::Metrics.app(),
                 "指标",
-                "核对",
                 &json!({"job":job,"handle":"甲","serial":"P1"}),
             )
         };
@@ -265,7 +263,7 @@ mod tests {
         let mid = chat::add_message(&s, &t, "loop", "核对", &Value::Null)?;
         phone_task::attach_message(&s, &id, &mid)?;
         assert!(retry_args(&s, &phone_task::get(&s, &id)?).is_err());
-        phone_task::confirm_sma(&s, &id)?;
+        phone_task::claim_sma(&s, &id)?;
         s.conn()
             .execute("UPDATE errand SET status='failed' WHERE id=?1", [&id])?;
         let old = phone_task::get(&s, &id)?;
@@ -303,20 +301,20 @@ mod tests {
             Ok(json!({"ok":true}))
         })?
         .unwrap();
-        assert_eq!(reply["text"], REVIEW);
+        assert_eq!(reply["text"], RETRY_NOTE);
         let new = phone_task::latest_in(&s, &t)?.unwrap().id;
         assert_ne!(id, new);
         assert!(
             resume(&s, &t, &req, |_| panic!("pending"))?.unwrap()["text"]
                 .as_str()
                 .unwrap()
-                .contains("已有待确认")
+                .contains("已有排队")
         );
         assert_eq!(phone_task::in_thread(&s, &t)?.len(), 2);
         assert!(retry_args(&s, &old).is_err());
         assert_eq!(phone_task::get(&s, &new)?.status, "asking");
-        assert!(phone_task::confirm_sma(&s, &new).is_err());
-        assert!(phone_task::confirm_sma(&s, &id).is_err());
+        assert!(phone_task::claim_sma(&s, &new).is_err());
+        assert!(phone_task::claim_sma(&s, &id).is_err());
         Ok(())
     }
 }

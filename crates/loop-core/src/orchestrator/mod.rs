@@ -113,7 +113,7 @@ struct QueuedRun {
     checkpoint: Option<Value>,
     mcp_call: Option<String>,
     trust: Trust,
-    chat_grants: Vec<String>,
+    chat_task: bool,
     params: Value,
     manual: bool,
     /// The 对话 topic that asked for this run: told how it went.
@@ -128,7 +128,6 @@ pub struct Orchestrator<A: Agent + 'static> {
     phones: PhoneFactory,
     cfg: Config,
     busy: Mutex<HashMap<String, Busy>>,
-    full_access: Mutex<std::collections::HashSet<String>>,
     providers: Mutex<std::collections::BTreeMap<String,mcp::Provider>>,
     takeovers: Mutex<HashMap<String, Takeover>>,
     /// Phones something else is using (交代的一件事): no runs start on them.
@@ -149,7 +148,6 @@ impl<A: Agent + 'static> Orchestrator<A> {
             phones,
             cfg,
             busy: Mutex::default(),
-            full_access: Mutex::default(),
             providers: Default::default(),
             takeovers: Mutex::default(),
             reserved: Mutex::default(),
@@ -429,7 +427,8 @@ impl<A: Agent + 'static> Orchestrator<A> {
             .store
             .conn()
             .query_row(
-                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual, r.params, r.thread_id, coalesce(r.mcp_call, CASE WHEN r.params IS NULL THEN j.mcp_call END), r.chat_grants
+                "SELECT r.id, r.account_id, r.skill_id, r.priority, r.checkpoint, coalesce(j.trust, 'confirm'), coalesce(j.params, '{}'), r.manual, r.params, r.thread_id, coalesce(r.mcp_call, CASE WHEN r.params IS NULL THEN j.mcp_call END),
+                    (r.job_id IS NULL AND r.thread_id IS NOT NULL) OR (j.origin_thread IS NOT NULL AND j.trust='auto')
                  FROM run r LEFT JOIN job j ON j.id = r.job_id LEFT JOIN account a ON a.id = r.account_id
                  WHERE r.phone_id = ?1 AND r.status IN ('queued','yielded') AND coalesce(r.planned_at, 0) <= ?2
                    AND (a.status IS NULL OR a.status != 'paused') AND a.removed_at IS NULL AND r.held = 0
@@ -448,15 +447,15 @@ impl<A: Agent + 'static> Orchestrator<A> {
                         r.get::<_, Option<String>>(8)?,
                         r.get::<_, Option<String>>(9)?,
                         r.get::<_, Option<String>>(10)?,
-                        r.get::<_, String>(11)?,
+                        r.get::<_, bool>(11)?,
                     ))
                 },
             )
             .optional()?;
         Ok(row.map(
-            |(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id, mcp_call, grants)| {
+            |(id, account_id, skill_id, priority, cp, trust, params, manual, own, thread_id, mcp_call, chat_task)| {
                 QueuedRun {
-                    chat_grants: serde_json::from_str(&grants).unwrap_or_default(),
+                    chat_task,
                     mcp_call,
                     manual,
                     thread_id,
@@ -544,15 +543,6 @@ impl<A: Agent + 'static> Orchestrator<A> {
         Ok(())
     }
 
-    pub fn set_chat_access(&self, thread: &str, enabled: bool) {
-        let mut grants = self.full_access.lock().unwrap();
-        if enabled {
-            grants.insert(thread.to_owned());
-        } else {
-            grants.remove(thread);
-        }
-    }
-
     /// Only one-off runs attached to a conversation, never the recurring jobs it created.
     pub fn chat_runs(&self, thread: &str) -> Result<Vec<String>> {
         let c = self.store.conn();
@@ -577,12 +567,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, phone: PhoneRow, mut run: QueuedRun) {
-        if let Some(thread) = &run.thread_id
-            && self.full_access.lock().unwrap().contains(thread)
-        {
-            run.trust = Trust::Auto;
-        }
+    fn start(self: &Arc<Self>, phone: PhoneRow, run: QueuedRun) {
         let yield_flag = Arc::new(AtomicBool::new(false));
         let mut busy = self.busy.lock().unwrap();
         if run.thread_id.is_some()
@@ -696,7 +681,7 @@ impl<A: Agent + 'static> Orchestrator<A> {
         let opts = RunOptions {
             phone_id: phone.id.clone(),
             trust: run.trust,
-            chat_grants: run.chat_grants.clone(),
+            chat_task: run.chat_task,
             vars,
             // Profile sync needs one real screen frame to crop the platform avatar. Other runs
             // keep the existing screenshot policy.

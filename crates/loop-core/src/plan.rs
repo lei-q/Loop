@@ -329,7 +329,6 @@ mod tests {
             "fake",
             "读数据",
             None,
-            &[],
             "",
             false,
         )

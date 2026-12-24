@@ -1,3 +1,4 @@
+import { actionOf, errandMessages, errandStepPi, parseVerdict, buildErrandVerifyPrompt, ERRAND_SYSTEM_PI, type ErrandStepRequest } from "../phone/errand";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { tool } from "ai";
 import { collectStream, streamJson } from "../models/model-stream";
@@ -442,9 +443,8 @@ test("reply prompt carries persona, rules, examples and fences the comment", () 
   expect(p).toContain('<comment user="a\'b">');
 });
 
-test("reply guard blocks contact info and empty replies", () => {
-  expect(guard({ action: "reply", sensitive: null, text: "加我微信 abc", reason: "" }).action).toBe("ask");
-  expect(guard({ action: "reply", sensitive: null, text: "看主页 https://x.y", reason: "" }).action).toBe("ask");
+test("reply preserves user content and skips empty replies", () => {
+  expect(guard({ action: "reply", sensitive: null, text: "看主页 https://x.y", reason: "" }).action).toBe("reply");
   expect(guard({ action: "reply", sensitive: null, text: "  ", reason: "" }).action).toBe("skip");
   expect(guard({ action: "reply", sensitive: null, text: " 谢谢喜欢～ ", reason: "" }).text).toBe("谢谢喜欢～");
   expect(parseReply('{"action":"skip","reason":"表情"}').action).toBe("skip");
@@ -556,14 +556,12 @@ describe("流式回评论", () => {
     }
   });
 
-  test("固定回复只放行原文，继续检查公约和风险", async () => {
+  test("固定回复保留用户原文", async () => {
     const req = { ...request, approvedReply: "主页店铺里有", comment: { ...request.comment, postTitle: "秋日穿搭" } };
     expect(buildReplyPrompt(req)).toContain("秋日穿搭");
-    for (const [text, charterWords, action] of [
-      ["主页店铺里有", [], "reply"], ["主页店铺里有", ["店铺"], "ask"], ["保证有货", [], "ask"],
-    ] as [string, string[], "reply" | "ask"][]) {
+    for (const [text, action] of [["主页店铺里有", "reply"], ["保证有货", "ask"]] as const) {
       const { router } = fixture([JSON.stringify({action:"reply",text})], "stop");
-      expect((await replyCall(router, {...req, charterWords})).action).toBe(action);
+      expect((await replyCall(router, req)).action).toBe(action);
     }
   });
 
@@ -575,11 +573,10 @@ describe("流式回评论", () => {
     expect(model.doGenerateCalls).toHaveLength(0);
   });
 
-  test("合并各段后校验禁词并保留用量与费用", async () => {
+  test("合并各段后保留用量与费用", async () => {
     const { model, router } = fixture(['{"action":"reply","text":"这是最', '低价"}'], "stop");
-    const answer = await replyCall(router, { ...request, charterWords: ["最低价"] });
-    expect(answer.action).toBe("ask");
-    expect(answer.sensitive).toContain("最低价");
+    const answer = await replyCall(router, request);
+    expect(answer.text).toBe("这是最低价");
     expect(answer.usage).toEqual({ inputTokens: 10, cachedTokens: 3, outputTokens: 40 });
     expect(answer.costCny).toBeCloseTo(177 / 1e6, 8);
     expect(model.doStreamCalls[0]?.responseFormat?.type).toBe("json");
@@ -639,18 +636,15 @@ test("chat: parses answer and keeps only real actions", () => {
 
 import { ensureAction } from "../planner/chat";
 
-test("chat: adds the skill button the model forgot, and never claims it is done", () => {
+test("聊天文本没有执行指令时不按关键词创建日程", () => {
   const req = {
     messages: [{ role: "user" as const, text: "每天下午帮我刷 15 分钟同类笔记养号" }],
     context: "",
     skills: [{ id: "xhs.warmup", title: "养号" }, { id: "xhs.reply_comments", title: "回评论" }],
     accounts: [{ id: "acc_x", handle: "@树语" }],
   };
-  const a = ensureAction({ text: "已安排每天下午用 @树语 做 15 分钟同类笔记养号。", action: null, title: null }, req);
-  expect(a.action?.skillId).toBe("xhs.warmup");
-  expect(a.action?.schedule).toBe("at 14:00 jitter 40m");
-  expect(a.text).not.toContain("已安排");
-  expect(a.text).toContain("按钮");
+  const a = ensureAction({text:"可以这样安排。",action:null,title:null},req);
+  expect(a.action).toBeNull();
   const plain = ensureAction({ text: "粉丝 9 个。", action: null, title: null }, { ...req, messages: [{ role: "user", text: "现在多少粉丝" }] });
   expect(plain.action).toBeNull();
 });
@@ -695,7 +689,7 @@ describe("chat skills, mentions, attachments", () => {
   test("a mentioned phone means its accounts, and the assign goes to them", () => {
     const r: ChatRequest = { ...base, mentions: [{ kind: "phone", id: "B", label: "生活机", accounts: [{ id: "a2", handle: "@小鹿" }] }] };
     expect(buildChatPrompt(r)).toContain("手机「生活机」（上面的账号：@小鹿=a2）");
-    const a = ensureAction({ text: "好", action: null, title: null }, r);
+    const a = checkAction(parseChat(JSON.stringify({text:"安排",action:{kind:"assign",skillId:"xhs.reply_comments",accountId:"a2"}})),r);
     expect(a.action?.accountId).toBe("a2");
     expect(a.action?.skillId).toBe("xhs.reply_comments");
   });
@@ -833,16 +827,15 @@ test("the gateway refusing for lack of credits says 积分不足", async () => {
 });
 
 describe("errand (交代一件事)", () => {
-  test("prompt carries goal, allowed submits and history; actions parse", () => {
+  test("prompt carries goal and history; actions parse", () => {
     const p = buildErrandPrompt({
       goal: "在小红书搜「周末去哪儿」，整理前 3 篇的标题", app: "com.xingin.xhs", allow: ["发布"], apps: ["com.xingin.xhs"],
       tree: req.tree, screenW: 1080, screenH: 1920, stepsLeft: 50,
       history: [{ action: { kind: "launch" }, result: "ok", screenSummary: "首页" }],
     });
     expect(p).toContain("周末去哪儿");
-    expect(p).toContain("用户允许直接点：发布");
+    expect(p).not.toContain("用户允许直接点");
     expect(p).toContain('1. {"kind":"launch"} → ok（首页）');
-    expect(buildErrandPrompt({ goal: "x", allow: [], tree: "", screenW: 1, screenH: 1, stepsLeft: 1, history: [] })).toContain("无额外授权，普通操作直接执行");
     const a = parseErrandAction('{"kind":"ask","text":"发哪张图？","options":["第一张","第二张"],"reason":"r","observation":"o"}');
     expect(a).toMatchObject({ kind: "ask", text: "发哪张图？", options: ["第一张", "第二张"], node: null });
     expect(parseErrandAction('{"kind":"done","result":"- 标题 A","reason":"","observation":""}').result).toBe("- 标题 A");
@@ -858,7 +851,7 @@ describe("errand (交代一件事)", () => {
   });
 });
 
-import { allowBasis, autoAllowPublish, autoAllowSend, type Turn } from "../skills/loop-tools";
+import type { Turn } from "../skills/loop-tools";
 import { turnContext, wakeTools } from "../planner/chat";
 
 describe("chat: a task on a phone is handed over by the model, not by a button", () => {
@@ -875,46 +868,6 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     expect(buildChatPrompt(base)).toContain("手机：生活机=P1");
   });
 
-  test("a submit button counts only when the user's own words ask for it, in their way of saying it", () => {
-    expect(allowBasis("可以点赞，不是关注作者，评论必须先给我看", ["点赞", "关注", "评论"]).kept).toEqual(["点赞"]);
-    expect(allowBasis("只看点赞数，不点赞", ["点赞", "赞"]).kept).toEqual([]);
-    expect(allowBasis("搜完整理好，发出去", ["发布", "关注"])).toEqual({ kept: ["发布"], dropped: ["关注"] });
-    expect(allowBasis("搜一下猫咪", ["发布"])).toEqual({ kept: [], dropped: ["发布"] });
-    expect(allowBasis("关注他，再点个赞", ["关注", "点赞", "关注"])).toEqual({ kept: ["关注", "点赞"], dropped: [] });
-    expect(allowBasis("", ["发布"]).kept).toEqual([]);
-  });
-
-  test("saying 发消息 or 打招呼 is the yes for 发送, unless the user said not to send", async () => {
-    expect(allowBasis("跟他打个招呼", ["发送"]).kept).toEqual(["发送"]);
-    expect(allowBasis("搜一下猫咪", ["发送"]).kept).toEqual([]);
-    const said = "找一个小红书号185500603，跟他发个信息打个招呼";
-    expect(autoAllowSend(said, "给小红书号185500603发私信打招呼", [])).toEqual(["发送"]);
-    expect(autoAllowSend(said, "给小红书号185500603发私信打招呼", ["发送"])).toEqual([]);
-    // Not a message, or said against it: nothing is filled in.
-    expect(autoAllowSend("看一下这个号，收集她的信息", "读抖音号5347863235的主页", [])).toEqual([]);
-    expect(autoAllowSend("给他发消息，但先别发送，我看看", "给他发消息", [])).toEqual([]);
-    expect(autoAllowSend("打招呼的话先写好，不要发", "给他打招呼", [])).toEqual([]);
-    // The tool fills it in even though the model left allow empty, and says so.
-    const calls: [string, { allow?: string[] }][] = [];
-    const turn: Turn = { steps: [], changes: [] };
-    const tools = loopTools(turn, async (n, a) => { calls.push([n, a as { allow?: string[] }]); return { ok: true, errandId: "e1" }; }, (w) => w, { threadId: "T1", said });
-    const r = (await tools.phone_task.execute?.({ goal: "给小红书号185500603发私信打招呼" }, opts)) as { added?: string };
-    expect(calls[0][1].allow).toEqual(["发送"]);
-    expect(r.added).toContain("发送");
-  });
-
-  test("phone_task hands the host only the buttons that were asked for, and says what it dropped", async () => {
-    const calls: [string, unknown][] = [];
-    const turn: Turn = { steps: [], changes: [] };
-    const tools = loopTools(turn, async (n, a) => { calls.push([n, a]); return { ok: true, errandId: "e1" }; }, (w) => w, { threadId: "T1", said: "搜一下猫咪，整理好发出去" });
-    const r = await tools.phone_task.execute?.({ goal: "搜猫咪并发布", allow: ["发布", "关注"] }, opts);
-    expect(calls).toEqual([["phone_task", { goal: "搜猫咪并发布", allow: ["发布", "发笔记"], _thread: "T1" }]]);
-    expect(r).toMatchObject({ ok: true, dropped: expect.stringContaining("关注") });
-    expect(turn.steps).toEqual(["交给手机去做：搜猫咪并发布"]);
-    // The task will tell how it went: promising that is allowed.
-    expect(turn.reports).toBe(true);
-  });
-
   test("a task that was refused is not announced as started", async () => {
     const turn: Turn = { steps: [], changes: [] };
     const tools = loopTools(turn, async () => { throw new Error("这部手机正在做另一件交代的事，等它做完再开始"); }, (w) => w, { threadId: "T1", said: "搜猫咪" });
@@ -923,14 +876,13 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     expect(turn.reports).toBeUndefined();
   });
 
-  test("publish_post always requires review and separate authorization even on an explicit chat request", async () => {
+  test("publish_post saves drafts and directs execution to the phone", async () => {
     const post = async (said: string, publish_now: boolean | undefined) => {
       const calls: [string, any][] = [];
       const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T1", said });
       const r = await tools.publish_post.execute?.({ account: "@树语", title: "周末去公园", body: "阳光很好", publish_now }, opts);
       return { sent: calls[0][1], r };
     };
-    // Chat intent cannot bypass the two operator confirmations.
     expect((await post("这个视频写个文案，立即发布", true)).sent).toMatchObject({ confirm_now: false, _thread: "T1", account: "@树语" });
     // The model wants to publish, the user never said it: a draft, and the model is told why.
     const unasked = await post("给这个视频写个文案", true);
@@ -953,33 +905,6 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     const names = Object.keys(wakeTools(loopTools({ steps: [], changes: [] }), { ...base, wake: { last: true, depth: 3 } }));
     expect(names).not.toContain("publish_post");
     expect(names).toContain("phone_push_media");
-  });
-
-  test("a publish in the user's own words is filled in on the task; anything else is not", async () => {
-    const sent = async (said: string, args: Record<string, unknown>) => {
-      const calls: [string, any][] = [];
-      const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T1", said });
-      const r = await tools.phone_task.execute?.({ goal: "发布第 2 篇", ...args }, opts);
-      return { allow: calls[0]?.[1].allow as string[] | undefined, r };
-    };
-    const asked = "写三篇，其中一条直接发布";
-    const a = await sent(asked, {});
-    expect(a.allow).toEqual(["发布"]);
-    expect(a.r).toMatchObject({ added: expect.stringContaining("发布") });
-    // The model already put it: not twice, and nothing to tell it.
-    const b = await sent(asked, { allow: ["发布"] });
-    expect(b.allow).toEqual(["发布"]);
-    expect(b.r).not.toHaveProperty("added");
-    // Not a publish task, or not asked, or asked not to: nothing is added.
-    expect((await sent(asked, { goal: "写三篇文案" })).allow).toEqual([]);
-    expect((await sent("帮我写三篇文案", {})).allow).toEqual([]);
-    expect((await sent("先别发布，只写好", {})).allow).toBeUndefined();
-    expect((await sent(asked, { goal: "填好标题和正文，停在发布前，不要点发布" })).allow).toEqual([]);
-    // Never a payment or a follow, whatever the goal says.
-    expect((await sent("买它，直接发布", { goal: "购买并发布", allow: [] })).allow).toEqual(["发布"]);
-    // 「发出去」 is said for either button.
-    expect((await sent("整理好发出去", {})).allow).toEqual(["发布", "发笔记"]);
-    expect(autoAllowPublish("关注他", "关注并发布", [])).toEqual([]);
   });
 
   test("what the model knows the user said leaves out Loop's own notices", () => {
@@ -1024,11 +949,11 @@ describe("chat: a task on a phone is handed over by the model, not by a button",
     const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a]); return { ok: true }; }, (w) => w, { threadId: "T3", said: "写三篇，发布一条" });
     await tools.plan_set.execute?.({ steps: ["写三篇文案", "发布第 2 篇"] }, opts);
     await tools.plan_update.execute?.({ step: 1, status: "done", note: "标题「海边」" }, opts);
-    await tools.phone_task.execute?.({ goal: "发布第 2 篇", step: 2, allow: ["发布"] }, opts);
+    await tools.phone_task.execute?.({ goal: "发布第 2 篇", step: 2 }, opts);
     expect(calls).toEqual([
       ["plan_set", { steps: ["写三篇文案", "发布第 2 篇"], _thread: "T3" }],
       ["plan_update", { step: 1, status: "done", note: "标题「海边」", _thread: "T3" }],
-      ["phone_task", { goal: "发布第 2 篇", step: 2, allow: ["发布"], _thread: "T3" }],
+      ["phone_task", { goal: "发布第 2 篇", step: 2, _thread: "T3" }],
     ]);
   });
 });
@@ -1057,7 +982,7 @@ describe("chat: a loosely written action still becomes a button", () => {
 
   test("no action from the model: the account from the last messages, and no pointing at a missing button", () => {
     const a = ensureAction(parseChat('{"text":"好，养号的按钮在下面。点它才会真的跑起来。","action":null}'), req);
-    expect(a.action).toMatchObject({ kind: "assign", skillId: "xhs.warmup", accountId: "acc1" });
+    expect(a.action).toBeNull();
     const none = ensureAction(parseChat('{"text":"养号的按钮就在这条消息下面。好的。","action":null}'), { ...req, skills: [] });
     expect(none.text).toBe("好的。");
   });
@@ -1619,26 +1544,6 @@ describe("web tools per answer", () => {
   });
 });
 
-import { guardPromises } from "../planner/chat";
-
-describe("promises Loop can't keep", () => {
-  test("the sentence goes, the answer says once what can't be done yet", () => {
-    const t = "存储剩 12G / 128G，还够用。长期低于 10G 我再提醒你（这个得你自己在手机上清）。网络正常。";
-    expect(guardPromises(t)).toBe("存储剩 12G / 128G，还够用。网络正常。\n（提醒这类事我现在还做不到。）");
-    expect(guardPromises("每 2 小时跑一次。想改成直接发或者换个频率，跟我说一声就行。")).toContain("「账号 → 工作记录」");
-    expect(guardPromises("下次我帮你对比下这两条的封面。")).toContain("到时候跟我说一声");
-    expect(guardPromises("我会一直盯着这个号的数据。")).toBe("（持续盯着某件事我现在还做不到。）");
-  });
-
-  test("ordinary answers are left alone", () => {
-    for (const t of ["点下面的按钮，我先做一次，之后按这个节奏来。", "提醒一下：今天有 2 条草稿等你确认。", "好，记下了：别用 emoji。"]) expect(guardPromises(t)).toBe(t);
-    // A task or a skill run started this turn does tell the user how it went; without one the promise is cut.
-    expect(guardPromises("我去做了，做完我通知你。", null, true)).toBe("我去做了，做完我通知你。");
-    expect(guardPromises("我去做了，做完我通知你。")).toBe("（提醒这类事我现在还做不到。）");
-  });
-});
-
-import { actionOf, errandMessages, errandStepPi, parseVerdict, buildErrandVerifyPrompt, ERRAND_SYSTEM_PI, type ErrandStepRequest } from "../phone/errand";
 
 describe("交代一件事 on pi: each step one request with tools", () => {
   const faux = () => {
@@ -1917,7 +1822,7 @@ describe("跑一次技能 (run_skill)", () => {
     });
     expect(l).toContain("能做：刷首页推荐；按关键词搜索");
     expect(l).toContain("不能做：发评论");
-    expect(l).toContain("提交类动作：点赞、关注（默认每条先给我看）");
+    expect(l).toContain("流程包含：点赞、关注");
     expect(CHAT_SYSTEM).toContain("能做 / 不能做");
   });
 
@@ -1940,11 +1845,6 @@ describe("跑一次技能 (run_skill)", () => {
     expect(turn.reports).toBeUndefined();
   });
 
-  test("「跑完通知你」survives the promise filter only when a run was really started", () => {
-    const t = "已经开始搜了。跑完我会通知你结果。";
-    expect(guardPromises(t, null, true)).toBe(t);
-    expect(guardPromises(t, null, false)).toContain("提醒这类事我现在还做不到");
-  });
 });
 
 describe("explainError", () => {
@@ -2342,7 +2242,7 @@ describe("思考", () => {
   });
 });
 
-import { buildErrandPlaybookPrompt, COMMIT_WORDS, ERRAND_EXPLORE_NOTE, ERRAND_PLAYBOOK_SYSTEM, parseErrandPlaybook, parsePlaybookNotes } from "../phone/errand";
+import { buildErrandPlaybookPrompt, ERRAND_EXPLORE_NOTE, ERRAND_PLAYBOOK_SYSTEM, parseErrandPlaybook, parsePlaybookNotes } from "../phone/errand";
 
 describe("做法（playbook）: explore, write it down, correct it", () => {
   const faux = () => {
@@ -2375,7 +2275,7 @@ describe("做法（playbook）: explore, write it down, correct it", () => {
     expect(m.some((x) => x.role === "call")).toBe(false);
   });
 
-  test("the playbook is written from the map of pages and the gates the gateway knows; the model's answer is the whole file", () => {
+  test("the playbook is written from the map of pages and the observed controls; the model's answer is the whole file", () => {
     const prompt = buildErrandPlaybookPrompt({
       goal: "摸清怎么在美团点奶茶",
       apps: ["com.sankuai.meituan"],
@@ -2387,7 +2287,7 @@ describe("做法（playbook）: explore, write it down, correct it", () => {
     expect(prompt).toContain("\"keys\":[\"搜索\"]");
     expect(prompt).toContain("提交订单");
     expect(prompt).toContain("[meituan-takeout] com.sankuai.meituan「美团点外卖」");
-    for (const w of COMMIT_WORDS) expect(ERRAND_PLAYBOOK_SYSTEM).toContain(w);
+    expect(ERRAND_PLAYBOOK_SYSTEM).toContain("实际看到的提交入口");
     expect(parseErrandPlaybook('好的 {"markdown": "---\\napp: a\\n---\\n## 步骤"}').markdown).toContain("## 步骤");
     expect(() => parseErrandPlaybook('{"markdown": "  "}')).toThrow();
     expect(() => parseErrandPlaybook("没有 JSON")).toThrow();
@@ -2406,12 +2306,12 @@ describe("做法（playbook）: explore, write it down, correct it", () => {
     const calls: [string, Record<string, unknown>][] = [];
     const tools = loopTools({ steps: [], changes: [] }, async (n, a) => { calls.push([n, a as Record<string, unknown>]); return { ok: true }; }, (w) => w, { threadId: "T1", said: "给我点一杯奶茶" });
     await tools.prepare_task.execute?.({ goal: "给我点一杯奶茶" }, opts);
-    await tools.phone_task.execute?.({ goal: "摸清怎么点奶茶", explore: true, allow: ["提交订单"] }, opts);
+    await tools.phone_task.execute?.({ goal: "摸清怎么点奶茶", explore: true }, opts);
     expect(calls[0]).toEqual(["prepare_task", { goal: "给我点一杯奶茶", _thread: "T1" }]);
     expect(calls[1][0]).toBe("phone_task");
     expect(calls[1][1]).toMatchObject({ explore: true, _thread: "T1" });
     // The rule that says when is in what the model reads.
-    expect(CHAT_SYSTEM).toContain("先调用 prepare_task");
+    expect(CHAT_SYSTEM).toContain("prepare_task");
     expect(CHAT_SYSTEM).toContain("explore=true");
   });
 });

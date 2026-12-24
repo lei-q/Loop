@@ -31,7 +31,6 @@
 .m-chat-body .m-msg.loop > div:has(.dynamic-widget) { width: 100%; max-width: 100%; box-sizing: border-box; }
 .m-chat-body .m-msg.loop > div { border: 1px solid var(--reply-line); }
 .msgs .ncard.task, .msgs .inline-work { background: var(--reply-card); color: var(--reply-text); }
-.msgs .ncard.task .task-allow { color: var(--reply-warning); }
 .msgs .ncard.task .task-err, .msgs .ncard.task .task-err p { color: var(--reply-danger); }
 .apv .apv-args { background: var(--reply-inset); color: var(--reply-text); }
 :is(.msg.a, .m-msg.loop) .md-table td { background: var(--reply-card); color: var(--reply-text); }

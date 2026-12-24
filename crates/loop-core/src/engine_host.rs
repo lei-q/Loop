@@ -68,28 +68,35 @@ pub fn observation_reply(obs: &Observation) -> Result<Value> {
     }))
 }
 
-/// 影子运行允许的动作范围。冒烟只放行「我」；正式批次放行目标 App 内的只读导航。
+/// 影子评测限定起始应用，正式委托可以跨应用。
 #[derive(Clone, Debug)]
 pub struct ShadowPolicy {
-    package: String,
+    package: Option<String>,
     batch: bool,
 }
 
 impl ShadowPolicy {
     pub fn smoke(package: &str) -> Self {
         Self {
-            package: package.to_owned(),
+            package: Some(package.to_owned()),
             batch: false,
         }
     }
     pub fn batch(package: &str) -> Self {
         Self {
-            package: package.to_owned(),
+            package: Some(package.to_owned()),
             batch: true,
         }
     }
 
-    /// 正式批次用到的原语；不含任何提交或写账号状态的能力。
+    fn delegated() -> Self {
+        Self { package: None, batch: true }
+    }
+
+    fn matches_app(&self, package: Option<&str>) -> bool {
+        self.package.as_deref().is_none_or(|target| Some(target) == package)
+    }
+
     pub fn primitives(&self) -> &'static [&'static str] {
         if self.batch {
             &[
@@ -210,7 +217,7 @@ impl<P: Phone> ShadowDevice<P> {
                         !tree.nodes.is_empty() && tree.nodes.iter().all(|node| !node.password)
                     });
                     let in_app = self.policy.as_ref().is_none_or(|p| {
-                        batch || frame.foreground_package() == Some(p.package.as_str())
+                        batch || p.matches_app(frame.foreground_package())
                     });
                     match (self.policy.is_none() || (usable && in_app))
                         .then(|| observation_reply(&frame))
@@ -231,10 +238,9 @@ impl<P: Phone> ShadowDevice<P> {
                 Ok(reply)
             }
             "device.act" => {
-                // 用户确认后的提交运行是 `<原运行 id>-submit`：只多认这一个确定的运行，别的照旧拒绝。
                 let run_id = params["runId"].as_str().unwrap_or_default();
                 anyhow::ensure!(
-                    run_id == self.run_id || run_id == format!("{}-submit", self.run_id),
+                    run_id == self.run_id,
                     "动作不属于当前影子运行"
                 );
                 let id = params["actionId"]
@@ -745,14 +751,14 @@ fn reject_reason(
     if frame.screenshot.is_none() {
         return "no_screen_evidence";
     }
-    if kind == "tap" && batch && frame.foreground_package() != policy.map(|p| p.package.as_str()) {
+    if kind == "tap" && batch && policy.is_some_and(|p| !p.matches_app(frame.foreground_package())) {
         // 系统权限框 / 无响应框会盖在目标 app 上面：前台包变成权限控制器，不是「跑到了别的 app」。
         // 引擎的弹窗规则可以点它上面的按钮，宿主认同一个按钮就放行；其余越界点击照旧拒绝。
         if !tap_on_system_dialog(frame, raw) {
             return "outside_target_app";
         }
     }
-    if kind == "launch" && raw["package"].as_str() != policy.map(|p| p.package.as_str()) {
+    if kind == "launch" && policy.is_some_and(|p| !p.matches_app(raw["package"].as_str())) {
         return "launch_other_app";
     }
     if kind == "tap" {
@@ -847,7 +853,7 @@ fn shadow_action(
         "home" if batch => Some(Action::Home),
         "launch" if batch => {
             let package = raw["package"].as_str()?;
-            if Some(package) != policy.map(|p| p.package.as_str()) {
+            if !policy?.matches_app(Some(package)) {
                 return None;
             }
             Some(Action::Launch {
@@ -856,7 +862,7 @@ fn shadow_action(
         }
         "swipe" if batch => {
             let frame = frame?;
-            if frame.foreground_package() != policy.map(|p| p.package.as_str()) {
+            if !policy?.matches_app(frame.foreground_package()) {
                 return None;
             }
             let (width, height) = screen_dims(frame)?;
@@ -893,7 +899,7 @@ fn shadow_action(
         }
         "text" if batch => {
             let frame = frame?;
-            if frame.foreground_package() != policy.map(|p| p.package.as_str()) {
+            if !policy?.matches_app(frame.foreground_package()) {
                 return None;
             }
             let focused = frame.tree.as_ref()?.nodes.iter().find(|node| {
@@ -908,7 +914,9 @@ fn shadow_action(
             if raw["clear"] == true || text.is_empty() {
                 return None;
             }
-            if text.trim().is_empty() || text.chars().count() > 200 || text.contains(['\n', '\r']) {
+            if policy?.package.is_some()
+                && (text.trim().is_empty() || text.chars().count() > 200 || text.contains(['\n', '\r']))
+            {
                 return None;
             }
             Some(Action::Text {
@@ -936,8 +944,7 @@ fn shadow_action(
                 && crate::popups::find(tree, fg, &[], &[], false)
                     .is_some_and(|hit| (hit.x - x).abs() <= 40 && (hit.y - y).abs() <= 40);
             // 批次只在本 App 前台时点按；桌面或其他 App 上的点按一律不放行。
-            if policy.is_some_and(|p| p.batch)
-                && fg != policy.map(|p| p.package.as_str())
+            if policy.is_some_and(|p| p.batch && !p.matches_app(fg))
                 && !on_dialog
             {
                 return None;
@@ -1010,7 +1017,7 @@ pub enum RunOrigin<'a> {
     /// 影子评测与探索：origin=shadow，数据目录在 output/engine 下。
     Shadow,
     /// 桌面交互任务：origin=chat，数据目录取 Desktop::data_dir。
-    Chat { allow: &'a [String] },
+    Chat,
     /// 空闲复验：origin=revalidation，数据目录是分区目录，带要复验的 playbookId。
     Revalidation {
         data_dir: &'a Path,
@@ -1037,7 +1044,6 @@ pub async fn run_phone_task<P: Phone>(
     control: UnboundedReceiver<String>,
     timeout: Duration,
     read_only: bool,
-    allow: &[String],
 ) -> Result<Value> {
     let desktop = Desktop {
         data_dir,
@@ -1054,10 +1060,10 @@ pub async fn run_phone_task<P: Phone>(
         package,
         max_steps,
         account,
-        ShadowPolicy::batch(package),
+        if read_only { ShadowPolicy::batch(package) } else { ShadowPolicy::delegated() },
         timeout,
         false,
-        RunOrigin::Chat { allow },
+        RunOrigin::Chat,
         Some(desktop),
         read_only,
     )
@@ -1153,7 +1159,7 @@ async fn run_engine<P: Phone>(
 
     let (origin_name, data_dir) = match &origin {
         RunOrigin::Revalidation { data_dir, .. } => ("revalidation", (*data_dir).to_path_buf()),
-        RunOrigin::Chat { .. } => (
+        RunOrigin::Chat => (
             "chat",
             desktop
                 .as_ref()
@@ -1163,7 +1169,7 @@ async fn run_engine<P: Phone>(
         RunOrigin::Shadow => ("shadow", output.join("engine")),
     };
     let run_id = match &origin {
-        RunOrigin::Chat { .. } => format!(
+        RunOrigin::Chat => format!(
             "chat-{}-{:016x}",
             crate::runlog::now_ms(),
             rand::random::<u64>()
@@ -1183,10 +1189,6 @@ async fn run_engine<P: Phone>(
         read_only,
     )?;
     device.policy = Some(policy.clone());
-    let allow = match origin {
-        RunOrigin::Chat { allow } if !read_only => allow,
-        _ => &[][..],
-    };
     if reset_app {
         // 与任务集的 prelude 等价：回桌面，再停掉那三个 App；只做前台复位，不碰账号内容。
         let reset = async {
@@ -1316,10 +1318,8 @@ async fn run_engine<P: Phone>(
         "safetyFloor":{"commitWords":if read_only { crate::phone_task::COMMIT_WORDS } else { &[] },"humanOnlyKinds":[],"taintedPolicy":true},
         "modelRoutes":routes, "dataDir":data_dir,
     });
-    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"allow":allow,"origin":origin_name,"budget":{"maxSteps":max_steps}});
-    if desktop.is_some() && !read_only {
-        start["inlineCommit"] = json!(true);
-    }
+    let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":{"maxSteps":max_steps}});
+    start["readOnly"] = json!(read_only);
     if !account.is_empty() {
         start["accountId"] = json!(account);
     }
@@ -1846,10 +1846,6 @@ impl Assistance {
     }
 }
 
-fn commit_approved(answer: Option<&str>) -> bool {
-    matches!(answer.map(str::trim), Some("点" | "确认" | "同意" | "可以" | "是" | "确认发送" | "确认执行"))
-}
-
 // 只接收当前运行的消息，不把引擎通知当成宿主审计。
 async fn run_stdio<P, R, W>(
     device: &mut ShadowDevice<P>,
@@ -1877,8 +1873,6 @@ where
 
     let mut stage = "启动手机引擎";
     let mut waiting_since = None;
-    let inline_commit = start["inlineCommit"] == true;
-    let mut pending_ids = std::collections::HashSet::new();
     tokio::time::timeout(limit, async {
         send(&mut writer, json!({"jsonrpc":"2.0", "id":1, "method":"engine.hello", "params":hello})).await?;
         let mut lines = reader.lines();
@@ -1890,10 +1884,6 @@ where
         // 引擎对命中流程的复用回写（ReuseRecorded）：宿主据此判断流程是否真的走通了，
         // 不能只看 run.finished 的 outcome（复验时模型接手把任务做成，运行成功但流程记失败）。
         let mut reuse_feedback: Option<Value> = None;
-        // 引擎把提交动作转成待确认后，进程不结束：等用户在卡片上回答，再确认并重放同一个动作。
-        let mut confirming = false;
-        let mut confirm_id: Option<u64> = None;
-        let submit_run = format!("{}-submit", device.run_id);
         loop {
             // 协助期间引擎仍会观察，甚至自行判定完成。优先处理已到达的结束事件。
             let line = if let (Some(chat), Some(deadline)) = (&mut desktop, assistance.deadline) {
@@ -1924,23 +1914,6 @@ where
                 if let Some(id) = msg.get("id") {
                     anyhow::ensure!(ready, "握手前收到引擎请求");
                     anyhow::ensure!(accepted || method != "device.act", "引擎接受运行前不得请求设备动作");
-                    if method == "pending.request" {
-                        let chat = desktop.as_mut().context("当前任务不能请求提交")?;
-                        let pending = params["pendingActionId"].as_str().filter(|s| !s.is_empty()).context("缺少提交编号")?;
-                        anyhow::ensure!(accepted && inline_commit && params["runId"] == device.run_id
-                            && !confirming && assistance.deadline.is_none() && params["content"].is_string()
-                            && params["word"].is_string() && pending_ids.insert(pending.to_owned()), "提交请求无效或重复");
-                        while chat.control.try_recv().is_ok() {}
-                        (chat.events)(&json!({"type":"AwaitingConfirmation","payload":params}))?;
-                        stage = "等待你确认提交（未提交）";
-                        waiting_since = Some(tokio::time::Instant::now());
-                        let answer = chat.control.recv().await;
-                        let confirmed = commit_approved(answer.as_deref());
-                        waiting_since = None;
-                        stage = "核对提交页面";
-                        send(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"pendingActionId":pending,"confirmed":confirmed}})).await?;
-                        continue;
-                    }
                     if method == "assistance.request" && let Some(chat) = &mut desktop {
                         anyhow::ensure!(accepted, "引擎接受运行前不得请求协助");
                         let result = assistance.request(chat, id, params, &device.run_id)?;
@@ -1968,35 +1941,17 @@ where
                     anyhow::ensure!(!device.halted, "宿主停止影子运行：动作结果未知或审计写入失败");
                 } else if method == "run.finished" {
                     let rid = params["runId"].as_str().unwrap_or_default();
-                    anyhow::ensure!(accepted && (rid == device.run_id.as_str() || (confirming && rid == submit_run)), "收到不匹配的结束通知");
+                    anyhow::ensure!(accepted && (rid == device.run_id.as_str()), "收到不匹配的结束通知");
                     let mut result = params.clone();
                     result["acceptedClaims"] = json!(claims);
                     result["actionSteps"] = json!(action_steps);
                     if let Some(reuse) = &reuse_feedback {
                         result["reuseFeedback"] = reuse.clone();
                     }
-                    if !confirming && let (Some(pa), Some(chat)) = (params["pendingActionId"].as_str(), desktop.as_mut()) {
-                        // 不结束这次运行：问用户点不点，确认后让引擎重放被确认的那个动作。
-                        (chat.events)(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":pa, "word": params["pendingWord"].clone(), "content": params["pendingContent"].clone()}}))?;
-                        stage = "等待你确认提交（未提交）";
-                        waiting_since = Some(tokio::time::Instant::now());
-                        let answer = chat.control.recv().await;
-                        waiting_since = None;
-                        if !commit_approved(answer.as_deref()) {
-                            result["outcome"] = json!("aborted");
-                            result["result"] = json!("用户没有确认这一步");
-                            return Ok(result);
-                        }
-                        stage = "执行你确认的提交";
-                        confirming = true;
-                        confirm_id = Some(1_000_003);
-                        send(&mut writer, json!({"jsonrpc":"2.0","id":1_000_003,"method":"pending.confirm","params":{"pendingActionId":pa}})).await?;
-                        continue;
-                    }
                     return Ok(result);
                 } else if method == "run.event" && {
                     let rid = params["runId"].as_str().unwrap_or_default();
-                    rid == device.run_id.as_str() || (confirming && rid == submit_run)
+                    rid == device.run_id.as_str()
                 } {
                     let event = &params["event"];
                     if let Some(chat) = &desktop {
@@ -2020,9 +1975,6 @@ where
                         reuse_feedback = Some(event.clone());
                     }
                 }
-            } else if confirm_id.is_some_and(|id| msg["id"] == json!(id)) {
-                anyhow::ensure!(msg.get("error").is_none(), "引擎未接受确认：{}", msg["error"]["message"].as_str().unwrap_or("未知错误"));
-                confirm_id = None;
             } else if msg["id"] == 1 && !ready {
                 anyhow::ensure!(msg["result"]["schemaVersion"] == 1, "引擎握手失败或协议版本不匹配");
                 ready = true;
@@ -2280,7 +2232,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_confirmed_submission_run_may_act_on_the_same_device() {
+    async fn chat_actions_stay_in_the_original_run() {
         let dir = TestDir::new();
         let mut device = ShadowDevice::make(
             FakePhone::default(),
@@ -2297,17 +2249,12 @@ mod tests {
             )
             .await
             .unwrap();
-        // 用户确认后引擎用 `<原运行 id>-submit` 重放同一个动作：放行。
-        let ok = json!({"deviceId":"fixture","runId":"chat-1-submit","actionId":"a1","action":{"kind":"back"}});
-        assert!(
-            device.request("device.act", &ok).await.is_ok(),
-            "{:?}",
-            device.request("device.act", &ok).await
-        );
-        // 其他运行 id 仍然拒绝。
-        let other =
-            json!({"deviceId":"fixture","runId":"chat-2","actionId":"a2","action":{"kind":"back"}});
-        assert!(device.request("device.act", &other).await.is_err());
+        let mut request = json!({"deviceId":"fixture","runId":"chat-1","actionId":"a1","action":{"kind":"back"}});
+        device.request("device.act", &request).await.unwrap();
+        for other in ["chat-1-submit", "chat-2"] {
+            request["runId"] = json!(other);
+            assert!(device.request("device.act", &request).await.is_err());
+        }
     }
 
     #[tokio::test]
@@ -2600,52 +2547,6 @@ mod tests {
             "runId":"r1", "kind":"knowledge", "what":"请示范", "why":"未找到入口",
             "completionCondition":"示范结束", "timeoutS":30, "notifyTargets":["host"]
         }})
-    }
-
-    #[tokio::test]
-    async fn chat_inline_commits_wait_for_each_card_and_keep_the_original_result() -> Result<()> {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
-        let dir = TestDir::new();
-        let mut device = ShadowDevice::make(FakePhone::default(), Takeover::default(), "r1".into(), &dir.0.join("audit"), false)?;
-        let (tx, control) = tokio::sync::mpsc::unbounded_channel();
-        tx.send("不点".into())?;
-        let events = |event: &Value| {
-            if event["type"] == "AwaitingConfirmation" {
-                assert_eq!(event["payload"]["word"], "发送");
-                tx.send("点".into())?;
-            }
-            Ok(())
-        };
-        let (host, engine) = duplex(8192);
-        let (read, write) = split(host);
-        let (input, mut output) = split(engine);
-        let mut lines = BufReader::new(input).lines();
-        let exchange = async {
-            for msg in [
-                json!({"id":1,"result":{"schemaVersion":1}}),
-                json!({"id":2,"result":{"accepted":true,"runId":"r1"}}),
-                json!({"id":3,"method":"pending.request","params":{"runId":"r1","pendingActionId":"a","content":"一","word":"发送"}}),
-                json!({"id":4,"method":"pending.request","params":{"runId":"r1","pendingActionId":"b","content":"二","word":"发送"}}),
-                json!({"method":"run.event","params":{"runId":"r1","event":{"type":"SubgoalAccepted","payload":{"claim":"两条均已核验"}}}}),
-                json!({"method":"run.finished","params":{"runId":"r1","outcome":"success"}}),
-            ] {
-                let mut frame = msg;
-                frame["jsonrpc"] = json!("2.0");
-                if matches!(frame["id"].as_i64(), Some(1 | 2)) { lines.next_line().await?; }
-                output.write_all(format!("{frame}\n").as_bytes()).await?;
-                if frame["method"] == "pending.request" {
-                    let reply: Value = serde_json::from_str(&lines.next_line().await?.context("未应答")?)?;
-                    assert_eq!(reply["result"]["pendingActionId"], frame["params"]["pendingActionId"]);
-                    assert_eq!(reply["result"]["confirmed"], true);
-                }
-            }
-            Ok::<_,anyhow::Error>(())
-        };
-        let chat = Desktop { data_dir: &dir.0, events: &events, control };
-        let (result, ()) = tokio::try_join!(run_stdio(&mut device, BufReader::new(read), write, json!({}),
-            json!({"inlineCommit":true}), Duration::from_secs(3), Some(chat)), exchange)?;
-        assert_eq!(claims(&result), "两条均已核验");
-        Ok(())
     }
 
     #[tokio::test]
@@ -2978,7 +2879,6 @@ exec sleep 15
                 control,
                 Duration::from_secs(5),
                 false,
-                &[],
             );
             let child = if reject {
                 assert_eq!(format!("{}", task.await.unwrap_err()), "停止测试");
@@ -3008,128 +2908,14 @@ exec sleep 15
         Ok(())
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_drafted_commit_waits_for_the_card_and_replays_after_a_yes() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TestDir::new();
-        let engine = dir.0.join("loop-engine");
-        std::fs::write(
-            &engine,
-            r##"#!/bin/sh
-read -r hello
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
-read -r start
-run=${start#*'"runId":"'}
-run=${run%%'"'*}
-printf '{"jsonrpc":"2.0","id":2,"result":{"accepted":true,"runId":"%s"}}\n' "$run"
-printf '{"jsonrpc":"2.0","method":"run.finished","params":{"runId":"%s","outcome":"partial","result":"awaiting_confirmation","pendingActionId":"pa-1","pendingWord":"发送"}}\n' "$run"
-read -r confirm
-case "$confirm" in *'"method":"pending.confirm"'*'"pendingActionId":"pa-1"'*) ;; *) exit 7;; esac
-printf '{"jsonrpc":"2.0","method":"run.event","params":{"runId":"%s-submit","event":{"type":"SubgoalAccepted","payload":{"subgoal_id":"task#submit","rule_results":{},"claim":"已发送"}}}}\n' "$run"
-printf '{"jsonrpc":"2.0","method":"run.finished","params":{"runId":"%s-submit","outcome":"success","result":"submitted"}}\n' "$run"
-exec sleep 15
-"##,
-        )?;
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
-        for answer in ["点", "不点", "先看看内容", ""] {
-            let output = TestDir::new();
-            let audit = output.0.join("audit.jsonl");
-            let mut device = ShadowDevice::make(
-                FakePhone::default(),
-                Takeover::default(),
-                "chat-1".into(),
-                &audit,
-                false,
-            )?;
-            let (tx, control) = tokio::sync::mpsc::unbounded_channel();
-            let seen = std::sync::Mutex::new(Vec::<String>::new());
-            let words = std::sync::Mutex::new(Vec::<String>::new());
-            let events = |ev: &Value| {
-                seen.lock()
-                    .unwrap()
-                    .push(ev["type"].as_str().unwrap_or_default().to_owned());
-                if ev["type"] == "AwaitingConfirmation" {
-                    if let Some(w) = ev["payload"]["word"].as_str() {
-                        words.lock().unwrap().push(w.to_owned());
-                    }
-                    if !answer.is_empty() {
-                        tx.send(answer.to_owned())?;
-                    }
-                }
-                Ok(())
-            };
-            let hello = json!({"protocolVersion":"1","hostVersion":"test","deviceIds":["fixture"],"primitiveManifest":["act.tap"],"safetyFloor":{"commitWords":["发送"],"humanOnlyKinds":[],"taintedPolicy":true},"modelRoutes":{},"dataDir":dir.0});
-            let start = json!({"runId":"chat-1","deviceId":"fixture","scope":{"kind":"account","account_id":"fixture"},"taskText":"发送一条消息","allow":[],"origin":"chat","budget":{"maxSteps":4}});
-            let mut child = tokio::process::Command::new(&engine)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::inherit())
-                .kill_on_drop(true)
-                .spawn()?;
-            let desktop = Desktop {
-                data_dir: &dir.0,
-                events: &events,
-                control,
-            };
-            let result = tokio::time::timeout(
-                Duration::from_secs(10),
-                run_stdio(
-                    &mut device,
-                    tokio::io::BufReader::new(child.stdout.take().unwrap()),
-                    child.stdin.take().unwrap(),
-                    hello,
-                    start,
-                    if answer.is_empty() {
-                        Duration::from_millis(500)
-                    } else {
-                        Duration::from_secs(8)
-                    },
-                    Some(desktop),
-                ),
-            )
-            .await?;
-            let _ = child.kill().await;
-            if answer.is_empty() {
-                let err = result.unwrap_err().to_string();
-                assert!(err.contains("等待你确认提交（未提交）"), "{err}");
-                assert!(err.contains("任务总用时") && err.contains("本次请求已等待"), "{err}");
-                assert!(!err.contains("deadline"));
-                continue;
-            }
-            let result = result?;
-            assert!(
-                seen.lock()
-                    .unwrap()
-                    .iter()
-                    .any(|t| t == "AwaitingConfirmation"),
-                "{answer}"
-            );
-            assert_eq!(
-                words.lock().unwrap().as_slice(),
-                ["发送"],
-                "卡片要带回被宿主认出的按钮词"
-            );
-            if answer == "点" {
-                assert_eq!(result["outcome"], "success", "{result}");
-                assert_eq!(result["acceptedClaims"], json!(["已发送"]));
-            } else {
-                assert_eq!(result["outcome"], "aborted", "{result}");
-                assert_eq!(result["result"], "用户没有确认这一步");
-            }
-        }
-        Ok(())
-    }
-
     #[tokio::test]
     #[ignore = "需要 LOOP_ENGINE_ROOT 指向本地 loop 项目及 Node ≥22.18"]
-    async fn chat_real_engine_executes_only_an_authorized_like() -> Result<()> {
+    async fn chat_real_engine_executes_without_button_grants() -> Result<()> {
         let root = std::path::PathBuf::from(
             std::env::var_os("LOOP_ENGINE_ROOT").context("缺少 LOOP_ENGINE_ROOT")?,
         )
         .canonicalize()?;
-        for (read_only, requested, expected) in
-            [(false, true, 1), (false, false, 0), (true, true, 0)]
+        for (read_only, expected) in [(false, 1), (true, 0)]
         {
             let dir = TestDir::new();
             let scripts = dir.0.join("scripts/host");
@@ -3165,11 +2951,6 @@ exec sleep 15
             *phone.screenshot.lock().unwrap() =
                 Some(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x38\0\0\x07\x80".to_vec());
             let (_tx, control) = tokio::sync::mpsc::unbounded_channel();
-            let allow = if requested {
-                vec!["点赞".to_owned()]
-            } else {
-                vec![]
-            };
             let routes = json!({"consent":{"screenshots":false,"uiTree":false,"acknowledgedAt":"2026-12-13"},"endpoints":{"local":{"baseUrl":"http://127.0.0.1:9","apiKey":"test"}},"roles":{"default":{"endpoint":"local","model":"test-model"}}});
             let result = run_phone_task(
                 &phone,
@@ -3177,7 +2958,7 @@ exec sleep 15
                 &dir.0,
                 &dir.0,
                 routes,
-                "浏览笔记",
+                "浏览笔记并点赞",
                 "com.xingin.xhs",
                 5,
                 "fixture",
@@ -3189,7 +2970,6 @@ exec sleep 15
                 control,
                 Duration::from_secs(10),
                 read_only,
-                &allow,
             )
             .await?;
             assert_eq!(result["acceptedClaims"], json!(["已浏览"]), "{result}");
@@ -3263,7 +3043,6 @@ exec sleep 15
             control,
             Duration::from_secs(15),
             false,
-            &[],
         )
         .await?;
         // 没有给完成核验模型授予读屏权限；此处只验协助实际送达、引擎继续规划并返回声明。
@@ -3335,7 +3114,6 @@ exec sleep 15
                 "fixture",
                 "打开设置",
                 Some("com.example"),
-                &[],
             )?;
             let session =
                 std::sync::Mutex::new(TaskSession::begin(&store, &id, "com.example", 7., 480)?);
@@ -3369,7 +3147,6 @@ exec sleep 15
                 control,
                 Duration::from_secs(15),
                 false,
-                &[],
             )
             .await?;
             assert_eq!(result["outcome"], "success", "第 {i} 次：{result}");
@@ -3399,6 +3176,11 @@ exec sleep 15
         };
         let batch = ShadowPolicy::batch("com.example");
         let act = |raw: Value| shadow_action(&raw, Some(&frame), Some(&batch));
+        let chat = ShadowPolicy::delegated();
+        let launch = json!({"kind":"launch","package":"com.recipient"});
+        assert!(shadow_action(&launch, Some(&frame), Some(&chat)).is_some());
+        let message = json!({"kind":"text","text":"第一段\n第二段"});
+        assert!(shadow_action(&message, Some(&frame), Some(&chat)).is_some());
         assert!(matches!(
             act(json!({"kind":"text","text":"狗狗"})),
             Some(Action::Text { .. })

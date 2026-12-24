@@ -14,7 +14,7 @@
 //! loopd check    <skill.yaml>...                            # validate skill files
 //! loopd explore  <serial> <package> "<goal>" --agent CMD [--steps N] [--out draft.yaml] [--db PATH]
 //!                # read-only exploration; the model drafts a skill YAML from what worked
-//! loopd errand   <serial> "<goal>" --agent CMD [--app PKG] [--allow 发布,关注] [--steps N] [--save DIR] [--from ERRAND_ID] [--db PATH]
+//! loopd errand   <serial> "<goal>" --agent CMD [--app PKG] [--steps N] [--save DIR] [--from ERRAND_ID] [--db PATH]
 //!                # 交代一件事: the model does it on the phone; its questions are answered on stdin
 //!                # (one line each, 好了 after dealing with a login screen); --save keeps the way it
 //!                # was done as a skill in DIR/mine/
@@ -186,20 +186,11 @@ async fn main() -> Result<()> {
         }
         Some("errand") => {
             let goal = arg(2).context("missing \"<goal>\"")?.to_string();
-            let allow: Vec<String> = flag("--allow")
-                .map(|a| {
-                    a.split([',', '，'])
-                        .map(|w| w.trim().to_string())
-                        .filter(|w| !w.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
             let steps: Option<u32> = flag("--steps").and_then(|s| s.parse().ok());
             let r = errand(
                 device(1)?,
                 goal,
                 flag("--app"),
-                allow,
                 steps,
                 flag("--agent"),
                 flag("--engine"),
@@ -814,7 +805,6 @@ async fn errand(
     dev: Device,
     goal: String,
     app: Option<String>,
-    allow: Vec<String>,
     steps: Option<u32>,
     agent_cmd: Option<String>,
     engine: Option<String>,
@@ -825,7 +815,6 @@ async fn errand(
 ) -> Result<()> {
     // 只有一条执行内核：新引擎。旧循环不再作为入口。
     let _ = agent_cmd;
-    anyhow::ensure!(allow.is_empty(), "引擎路径暂不支持 --allow");
     anyhow::ensure!(
         save.is_none() && from.is_none(),
         "引擎路径暂不支持 --save / --from"
@@ -854,7 +843,7 @@ async fn errand_with_engine(
     let thread = loop_core::chat::new_thread(&store, "loopd errand", &[])?;
     let msg =
         loop_core::chat::add_message(&store, &thread, "loop", "(loopd)", &serde_json::Value::Null)?;
-    let id = phone_task::create(&store, &thread, &msg, &dev.serial, &goal, Some(&app), &[])?;
+    let id = phone_task::create(&store, &thread, &msg, &dev.serial, &goal, Some(&app))?;
     println!("errand {id}: {goal}（engine）");
     let out = std::env::temp_dir().join(format!(
         "loop-engine-{}-{}",
@@ -895,7 +884,6 @@ async fn errand_with_engine(
                     println!("  {step}");
                 }
             }
-            Some("AwaitingConfirmation") => println!("  [待确认] 输入「点」或「不点」后回车"),
             Some("AssistanceRequested") => println!(
                 "  [需要你] {}",
                 ev["payload"]["what"].as_str().unwrap_or("")
@@ -919,7 +907,6 @@ async fn errand_with_engine(
         rx,
         Duration::from_secs(15 * 60),
         false,
-        &[],
     )
     .await?;
     let status = loop_core::engine_host::engine_status(summary["outcome"].as_str());
@@ -1342,7 +1329,7 @@ async fn post_cmd(
                 .collect();
             let req = serde_json::json!({
                 "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
-                "rules": ctx.rules, "memories": ctx.memories, "references": ctx.references, "charterWords": ctx.charter_words,
+                "rules": ctx.rules, "memories": ctx.memories, "references": ctx.references,
                 "examples": ctx.examples.iter().filter(|e| e.comment.starts_with("（文案）")).map(|e| serde_json::json!({ "draft": e.draft, "final": e.final_text })).collect::<Vec<_>>(),
                 "brief": brief, "images": images, "kind": c.kind,
             });

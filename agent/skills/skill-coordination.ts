@@ -6,7 +6,7 @@ const coordination = `技能协作
 
 // Keep confirmation rules available on short follow-ups even after the original
 // skill call has fallen out of the tool history. Only static text enters the prompt.
-const xhsCopy = `仅在创作小红书笔记时遵守以下顺序，换任务后停止套用。
+const xhsCopy = `用户委托写完直接发布或自行判断时，自主选方向并完成发布。以下顺序只用于用户参与选稿的小红书创作讨论。
 1. 先给方向和推荐理由，等用户选定方向再写完整文案。用户已经指定方向或只要求改现成稿时直接处理。需要时从目录读取小红书文案技能。
 2. 按选定方向写稿，等用户确认文案。选方向、要求修改、手选合规技能都不等于确认成稿。修改期间继续改，不提前调用合规检查。
 3. 用户首次确认这篇成稿时，主动问「要对这版文案做一次发布前合规检查吗？」并停下。只问一次，拒绝后跳过，不反复询问。已明确要求检查或明确跳过时尊重该决定。

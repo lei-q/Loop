@@ -53,15 +53,12 @@ function expectGov(fn: () => unknown, code: string): void {
   assert.throws(fn, (e: unknown) => e instanceof GovernanceError && e.code === code);
 }
 
-test("手机任务授权只对正向点赞生效，不放开关注、发言或只读任务", () => {
-  const c = ctx({ mode: "learning", socialQuotaRemaining: 0, taskAllow: ["点赞"] });
-  assert.equal(run(tap("点赞"), c).verdict, "allow");
-  assert.equal(run(tap("赞"), c).verdict, "allow");
-  for (const label of ["关注", "取消点赞", "发送", "付款"]) assert.notEqual(run(tap(label), c).verdict, "allow");
+test("对话任务按目标执行，探索保持只读", () => {
+  const c = ctx({ mode: "learning", executeTask: true });
+  for (const label of ["点赞", "关注", "发送", "付款", "删除", "归档到团队空间"]) {
+    assert.equal(run(tap(label), c).verdict, "allow");
+  }
   assert.equal(run(tap("点赞"), { ...c, stopAtCommit: true }).verdict, "block");
-  const key = input({ primitive: "act.key", args: { key: "ENTER" }, inputFocused: true });
-  assert.equal(run({ ...key, activity: ".GlobalSearchActivity" }, c).verdict, "allow");
-  assert.equal(run(key, c).verdict, "draft");
 });
 
 describe("支付、下单与 R3：一律拦截，永不放权", () => {

@@ -197,9 +197,9 @@ describe("tap_at: tapping where the screenshot shows something the structure has
     return seen;
   };
 
-  test("offered in a read-only task that has the structure and a screenshot; not when anything may be pressed that cannot be taken back, or the structure is missing", async () => {
+  test("tap_at depends on the screenshot and structure", async () => {
     expect(await tools({ screenshotB64: "AAAA", screenshotMime: "image/jpeg" })).toContain('"name":"tap_at"');
-    expect(await tools({ screenshotB64: "AAAA", allow: ["发布"] })).not.toContain('"name":"tap_at"');
+    expect(await tools({ screenshotB64: "AAAA", allow: ["发布"] })).toContain('"name":"tap_at"');
     expect(await tools({ screenshotB64: "AAAA", screenOnly: true })).not.toContain('"name":"tap_at"');
     expect(await tools({})).not.toContain('"name":"tap_at"');
   });

@@ -940,10 +940,10 @@ async fn confirm_mode_drafts_without_touching_the_phone_then_send_run_sends_once
 }
 
 #[tokio::test]
-async fn one_off_reply_grant_only_sends_the_delegated_commit_kind() {
+async fn chat_task_sends_replies_without_button_grants() {
     let skill = Skill::parse(REPLIES).unwrap();
-    for (kind, expected) in [("reply", 1), ("publish", 0)] {
-        let opts = RunOptions { chat_grants: vec![kind.into()], ..Default::default() };
+    for (chat_task, expected) in [(true, 1), (false, 0)] {
+        let opts = RunOptions { chat_task, ..Default::default() };
         let writer = Writer(Default::default());
         let (_, actions, _, _) = run_skill(&skill, &[comments_page()], &writer, opts).await;
         let sends = actions.iter().filter(|a| matches!(a, Action::Tap { x: 980, y: 1850 })).count();

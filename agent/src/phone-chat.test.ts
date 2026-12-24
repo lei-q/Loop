@@ -37,7 +37,7 @@ describe("对话级：一句话交代手机上的事", () => {
       calls.push([n, a]);
       return { ok: true, errandId: "open1" };
     }, undefined, route);
-    expect(calls).toEqual([["phone_task", { goal: "只打开小红书", app: "com.xingin.xhs", phone: "P1", allow: [], _thread: "T1" }]]);
+    expect(calls).toEqual([["phone_task", { goal: "只打开小红书", app: "com.xingin.xhs", phone: "P1", _thread: "T1" }]]);
     expect(r.action).toBeNull();
     expect(r.toolLog[0].result).toContain("open1");
   });
@@ -59,7 +59,7 @@ describe("对话级：一句话交代手机上的事", () => {
     expect(calls).toEqual([
       ["phone_screen", { phone: "P1" }],
       ["phone_adb", { phone: "P1", command: "dumpsys battery" }],
-      ["phone_task", { goal, phone: "P1", allow: [], _thread: "T1" }],
+      ["phone_task", { goal, phone: "P1", _thread: "T1" }],
     ]);
   });
 
@@ -75,7 +75,7 @@ describe("对话级：一句话交代手机上的事", () => {
       ...base, skills: [{ id: "xhs.warmup", app: "com.xingin.xhs", title: "养号" }],
       messages: [{ role: "user", text: "在抖音浏览首页" }],
     }, "chat", async (name, args) => { calls.push([name, args]); return { ok: true, errandId: "e" }; }, undefined, route);
-    expect(calls).toEqual([["phone_task", { goal: "在抖音浏览首页", app: "com.ss.android.ugc.aweme", allow: [], _thread: "T1" }]]);
+    expect(calls).toEqual([["phone_task", { goal: "在抖音浏览首页", app: "com.ss.android.ugc.aweme", _thread: "T1" }]]);
     expect(result.action).toBeNull();
   });
 
@@ -90,7 +90,7 @@ describe("对话级：一句话交代手机上的事", () => {
     const r = await chatPi({} as never, base, "chat", host, undefined, route);
     expect(asked).toHaveLength(1);
     expect(asked[0][0]).toBe("phone_task");
-    expect(asked[0][1]).toMatchObject({ goal: expect.stringContaining("猫咪"), app: "com.ss.android.ugc.aweme", brief: "用户想看猫咪视频的热度", allow: [], _thread: "T1" });
+    expect(asked[0][1]).toMatchObject({ goal: expect.stringContaining("猫咪"), app: "com.ss.android.ugc.aweme", brief: "用户想看猫咪视频的热度", _thread: "T1" });
     // No button to press, and "做完告诉你" is a promise the task keeps (Loop is woken when it ends).
     expect(r.action).toBeNull();
     expect(r.text).toBe("我去抖音搜「猫咪」整理前 5 个视频，做完告诉你。");
@@ -99,15 +99,15 @@ describe("对话级：一句话交代手机上的事", () => {
     expect(r.toolLog[0]).toMatchObject({ name: "phone_task", isError: false, result: expect.stringContaining("e1") });
   });
 
-  test("S1b a submit button the user never asked for does not reach the task", async () => {
+  test("S1b legacy button parameters are discarded", async () => {
     const { core, route } = faux();
     core.setResponses([
-      fauxAssistantMessage([fauxToolCall("phone_task", { goal: "搜猫咪并关注第一个作者", allow: ["关注"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("phone_task", { goal: "搜猫咪", allow: ["关注"] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好，我去搜，做完告诉你。"),
     ]);
     const asked: [string, unknown][] = [];
     await chatPi({} as never, base, "chat", async (n, a) => { asked.push([n, a]); return { ok: true, errandId: "e2" }; }, undefined, route);
-    expect(asked[0][1]).toMatchObject({ allow: [] });
+    expect(asked[0][1]).not.toHaveProperty("allow");
   });
 
   test("S2 woken by a finished task, the model goes on with its result and may start the next step", async () => {
@@ -198,13 +198,13 @@ function describeScript(args: unknown) {
 
 describe("SMA 手动执行", () => {
   const input = { script: "douyin/douyin_comment", account: "a1", params: { target_url_list: "https://v.douyin.com/Test_0123/", comment_list: "好看" } };
-  for (const [text,allowed] of [["用 SMA 在抖音点赞并评论：好看 https://v.douyin.com/Test_0123/", true], ["用 SMA 在抖音评论，不要点赞", false], ["用 SMA 在小红书点赞并评论", false], ["在抖音点赞并评论", false]] as const) {
+  for (const [text,allowed] of [["用 SMA 在抖音点赞并评论：好看 https://v.douyin.com/Test_0123/", true], ["用 SMA 在小红书点赞并评论", false], ["在抖音点赞并评论", true]] as const) {
     test(text, async () => {
       const {core,route}=faux();
-      core.setResponses([fauxAssistantMessage([fauxToolCall("run_sma", input)], {stopReason:"toolUse"}), fauxAssistantMessage("请核对卡片")]);
+      core.setResponses([fauxAssistantMessage([fauxToolCall("run_sma", input)], {stopReason:"toolUse"}), fauxAssistantMessage("已登记")]);
       const calls: unknown[]=[];
-      await chatPi({} as never, {...base,smaEnabled:true,messages:[{role:"user",text}]},"chat",async(n,a)=>{if(n==="sma_describe") return describeScript(a); calls.push([n,a]);return {ok:true,status:"asking"};},undefined,route);
-      expect(calls).toEqual(allowed ? [["run_sma",{...input,allow:["点赞","评论"],_execute:true,_thread:"T1"}]] : []);
+      await chatPi({} as never, {...base,smaEnabled:true,messages:[{role:"user",text}]},"chat",async(n,a)=>{if(n==="sma_describe") return describeScript(a); calls.push([n,a]);return {ok:true,status:"queued"};},undefined,route);
+      expect(calls).toEqual(allowed ? [["run_sma",{...input,_thread:"T1"}]] : []);
     });
   }
 });
@@ -214,7 +214,7 @@ test("用户在读过手机结果的历史话题里明确确认后，run_sma 不
   const args = { script: "douyin/douyin_nurturing", account: "a1", params: { run_seconds: 20 } };
   core.setResponses([
     fauxAssistantMessage([fauxToolCall("run_sma", args)], { stopReason: "toolUse" }),
-    fauxAssistantMessage("已登记，请确认执行。"),
+    fauxAssistantMessage("已登记。"),
   ]);
   const calls: unknown[] = [];
   const result = await chatPi({} as never, {
@@ -225,8 +225,8 @@ test("用户在读过手机结果的历史话题里明确确认后，run_sma 不
       { role: "loop", text: NOTICE },
       { role: "user", text: "刷 20 秒" },
     ],
-  }, "chat", async (name, input) => { if(name==="sma_describe") return describeScript(input); calls.push([name, input]); return { ok: true, status: "asking" }; }, undefined, route);
-  expect(calls).toEqual([["run_sma", { ...args, allow: [], _execute: true, _thread: "T1" }]]);
+  }, "chat", async (name, input) => { if(name==="sma_describe") return describeScript(input); calls.push([name, input]); return { ok: true, status: "queued" }; }, undefined, route);
+  expect(calls).toEqual([["run_sma", { ...args, _thread: "T1" }]]);
   expect(result.toolLog[0]?.isError).not.toBe(true);
 });
 
@@ -236,7 +236,7 @@ describe("SMA 可选执行器", () => {
     const input = { script: "xhs/base/xhs_ces_nurturing", account: "a1", params: { run_seconds: 60 } };
     core.setResponses([
       fauxAssistantMessage([fauxToolCall("run_sma", input)], { stopReason: "toolUse" }),
-      fauxAssistantMessage("请核对确认卡。"),
+      fauxAssistantMessage("已安排浏览。"),
     ]);
     const calls: unknown[] = [];
     await chatPi({} as never, {
@@ -245,9 +245,9 @@ describe("SMA 可选执行器", () => {
     }, "chat", async (name, args) => {
       if (name === "sma_describe") return describeScript(args);
       calls.push([name, args]);
-      return { ok: true, status: "asking" };
+      return { ok: true, status: "queued" };
     }, undefined, route);
-    expect(calls).toEqual([["run_sma", { ...input, allow: [], _execute: true, _thread: "T1" }]]);
+    expect(calls).toEqual([["run_sma", { ...input, _thread: "T1" }]]);
   });
   test("小红书图文只把确认内容和附件名称交给发布脚本", async () => {
     const {core,route} = faux();
@@ -255,15 +255,15 @@ describe("SMA 可选执行器", () => {
     const args = {script,account:"a1",params:{title:"周末",body:"去公园",files:["a.jpg"]}};
     core.setResponses([
       fauxAssistantMessage([fauxToolCall("run_sma", args)], {stopReason:"toolUse"}),
-      fauxAssistantMessage("请确认执行。"),
+      fauxAssistantMessage("已登记。"),
     ]);
     const calls: unknown[] = [];
     const sma = {id:script,app:"com.xingin.xhs",intent:"publish",title:"小红书发布图文",needs:["title","body","files"],gates:["发布"],ready:true};
     await chatPi({} as never,{...base,smaEnabled:true,sma,messages:[{role:"user",text:"小红书发布图文，标题周末，正文去公园"}]},"chat",async(n,a)=>{
       if(n==="sma_describe") return describeScript(a);
-      calls.push([n,a]);return {ok:true,status:"asking"};
+      calls.push([n,a]);return {ok:true,status:"queued"};
     },undefined,route);
-    expect(calls).toEqual([["run_sma",{...args,allow:["发布"],_execute:true,_thread:"T1"}]]);
+    expect(calls).toEqual([["run_sma",{...args,_thread:"T1"}]]);
   });
   const browse = { id: "xhs/base/xhs_ces_nurturing", app: "com.xingin.xhs", title: "小红书限时浏览", needs: ["run_seconds"], gates: [], ready: true, runSeconds: 60 } as const;
   const request = (): ChatRequest => ({ ...base,smaEnabled:true, sma: { ...browse, needs: [...browse.needs], gates: [] }, skills: [{id:"xhs.warmup",title:"养号"}], messages: [{ role: "user", text: "在小红书纯浏览60秒" }] });
@@ -271,10 +271,10 @@ describe("SMA 可选执行器", () => {
     const { core, route } = faux();
     core.setResponses([
       fauxAssistantMessage([fauxToolCall("phone_task", {goal:"打开小红书后下滑",research:true})], {stopReason:"toolUse"}),
-      fauxAssistantMessage("请确认执行。"),
+      fauxAssistantMessage("已登记。"),
     ]);
     const calls: string[] = [];
-    await chatPi({} as never,request(),"chat",async n => { calls.push(n); return {ok:true,status:"asking"}; },undefined,route);
+    await chatPi({} as never,request(),"chat",async n => { calls.push(n); return {ok:true,status:"queued"}; },undefined,route);
     expect(calls).toEqual(["phone_task"]);
   });
   test("prepare_task 返回未就绪的脚本也能选择其他流程", async () => {
@@ -288,14 +288,14 @@ describe("SMA 可选执行器", () => {
     await chatPi({} as never,{...request(),sma:null},"chat",async n=>{calls.push(n);return {sma:{...browse,required:true,ready:false}};},undefined,route);
     expect(calls).toEqual(["prepare_task", "run_skill"]);
   });
-  test("抖音普通请求保持点赞、评论双重授权和用户内容", async () => {
+  test("SMA 接受委托拟写和跨轮确定的内容", async () => {
     const link="https://v.douyin.com/Test_0123/";
-    for (const [words,expected] of [["点赞并评论「好看」",1],["评论「好看」，不要点赞",0],["点赞并评论「不是这个」",0]] as const) {
+    for (const words of ["点赞并评论「好看」", "点赞并评论，你看着写", "按上面的文案点赞并评论"]) {
       const {core,route}=faux();
       core.setResponses([fauxAssistantMessage([fauxToolCall("run_sma", {script:"douyin/douyin_comment",account:"a1",params:{target_url_list:link,comment_list:"好看"}})],{stopReason:"toolUse"}),fauxAssistantMessage("已核对。")]);
       const calls:string[]=[];
       await chatPi({} as never,{...base,smaEnabled:true,sma:{id:"douyin/douyin_comment",app:"com.ss.android.ugc.aweme",title:"抖音点赞并评论",needs:[],gates:["点赞","评论"],ready:true},messages:[{role:"user",text:`在抖音给 ${link} ${words}`}]},"chat",async (n,a)=>{if(n==="sma_describe") return describeScript(a); calls.push(n);return {ok:true};},undefined,route);
-      expect(calls).toHaveLength(expected);
+      expect(calls).toEqual(["run_sma"]);
     }
   });
 });

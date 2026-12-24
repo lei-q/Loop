@@ -149,7 +149,6 @@ mod tests {
             "B",
             "回复甲客户",
             Some("xhs"),
-            &[],
         )?;
         let mut record = crate::phone_task::get(&s, &task)?;
         record.steps = vec!["查客户".into(), "甲报价".into()];

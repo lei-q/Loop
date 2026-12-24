@@ -345,7 +345,7 @@ let mockThreads: import("./api").ThreadView[] = [
 let mockProjects = [{ id: "p1", name: "账号增长", description: "持续提升小红书账号的内容和互动表现", createdAt: now - 7 * H, updatedAt: now - 30 * 60000, threadCount: 2 }];
 // 交代一件事 (thread t3): a card started, Loop asking on the way; a second card not started yet.
 let mockErrands: any[] = [{
-  id: "err1", threadId: "t3", messageId: "m31", phoneId: "A", goal: "在小红书搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数整理给我", app: "com.xingin.xhs", allow: [],
+  id: "err1", threadId: "t3", messageId: "m31", phoneId: "A", goal: "在小红书搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数整理给我", app: "com.xingin.xhs",
   status: "asking", steps: ["打开小红书", "点「搜索」", "输入「周末去哪儿」", "点「搜索」"], question: { kind: "ask", text: "搜出来有「上海」和「杭州」两个方向，要哪个？", options: ["上海", "杭州", "都要"] },
   result: null, error: null, runId: "r1", costCny: 0.08, skillId: null, skillTitle: null, createdAt: now - 10 * 60000, endedAt: null,
 }];
@@ -355,31 +355,28 @@ mockErrands.push({ ...mockErrands[0], id: "errDone", messageId: "m31", status: "
 if (new URLSearchParams(location.search).has("removed")) { mockErrands[1].skillId = "mine.t0"; mockErrands[1].skillTitle = "搜周末去哪儿"; }
 if (smaMode === "task" || smaMode === "setup") {
   mockThreads[2].title = "SMA 小红书浏览";
-  mockThreads[2].sub = "请核对账号和时长";
+  mockThreads[2].sub = "已安排浏览";
   Object.assign(mockErrands[0], { mode: "sma", goal: "SMA · 小红书限时浏览 · @树语", steps: [], runId: null, costCny: 0,
-    question: { kind: "commit", text: "手机：树语，请确认当前登录账号是 @树语。\n浏览推荐页 60 秒，不搜索、不点赞、不收藏、不关注。\n本次允许 Appium 在缺失时安装手机辅助组件。", options: ["确认执行", "取消"] } });
+    status: "running", question: null });
 }
 const mockT3 = () => smaMode === "setup" ? [
   { id: "sma1", role: "user", text: "在小红书浏览一分钟", at: now - 5000, meta: null, action: null },
   { id: "sma2", role: "loop", text: "这件事由「小红书限时浏览」执行。Loop 会自动准备 SMA 环境，请稍后重试。", at: now, meta: null, action: {kind:"open", page:"sma", label:"查看环境"} },
 ] : smaMode === "task" ? [
   { id: "m30", role: "user", text: "在小红书浏览 60 秒", action: null, meta: null, at: now - 10000 },
-  { id: "m31", role: "loop", text: "请核对账号和时长，再确认执行。", at: now, meta: null, action: {kind:"do", goal:mockErrands[0].goal, phoneId:"A", errandId:"err1"} },
+  { id: "m31", role: "loop", text: "已安排在小红书浏览 60 秒。", at: now, meta: null, action: {kind:"do", goal:mockErrands[0].goal, phoneId:"A", errandId:"err1"} },
 ] : [
   { id: "m30", role: "user", text: "帮我在小红书搜一下周末去哪儿，把前 5 篇的标题和点赞数整理给我", action: null, meta: null, at: now - 12 * 60000 },
   { id: "m31", role: "loop", text: "好。我在「树语」这部手机上打开小红书，搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数列给你。\n点下面的开始，Loop 就去手机上做，有问题会在这里问你。", at: now - 11 * 60000, meta: null,
-    action: { kind: "do", goal: mockErrands[0].goal, phoneId: "A", app: "com.xingin.xhs", allow: [], label: "让 Loop 去做", errandId: "err1" } },
+    action: { kind: "do", goal: mockErrands[0].goal, phoneId: "A", app: "com.xingin.xhs", label: "让 Loop 去做", errandId: "err1" } },
   { id: "m32", role: "loop", text: mockErrands[0].question?.text ?? "搜出来有「上海」和「杭州」两个方向，要哪个？", at: now - 60000, meta: null, action: { kind: "errand", errandId: "err1", stage: "ask", phoneId: "A", options: ["上海", "杭州", "都要"] } },
   { id: "m32d", role: "loop", text: "搜好了：前 5 篇是……\n\n要把这次的做法存成流程吗？以后一句话就能再做，也能定时做。", at: now - 45000, meta: null,
     action: { kind: "errand", errandId: "errDone", stage: "done", phoneId: "A", done: mockDoneMsg } },
   { id: "m33", role: "user", text: "再帮 @树语 发一条笔记，标题「海边看云」，图用相册里最新那张，发出去", action: null, meta: { mentions: ["@树语"] }, at: now - 30000 },
   { id: "m34", role: "loop", text: "好，用「树语」这部手机发：标题「海边看云」，配相册里最新的一张图。点下面的开始，Loop 就去手机上做。", at: now - 20000, meta: null,
-    action: { kind: "do", goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去", phoneId: "A", app: "com.xingin.xhs", allow: ["发布"], label: "让 Loop 去做" } },
+    action: { kind: "do", goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去", phoneId: "A", app: "com.xingin.xhs", label: "让 Loop 去做" } },
 ];
 
-let mockCharters: any[] = [
-  { id: "ch0", text: "App com.ss.android.ugc.aweme：不点「点赞」「关注」", on: true, hits: 3, charter: { scope: { kind: "app", value: "com.ss.android.ugc.aweme" }, denyButtons: ["点赞", "关注"], denyWords: [] } },
-];
 let teach: any = { phoneId: null, serial: null, startPackage: null, steps: [], ready: false };
 let phoneEngineSettings: PhoneEngineSettingsView = { enabled: false, source: "settings", screenshots: false, routesPath: null, error: null };
 let confirmedBaseUrl: string | null = null;
@@ -442,14 +439,6 @@ const handlers: Record<string, (a: any) => any> = {
   loop_chat_inflight: () => null,
   loop_chat_modes: ({threadId, modes}) => {
     if (modes) mockModes.set(threadId, modes);
-    if (modes?.fullAccess) {
-      for (const task of mockErrands) {
-        if (task.threadId === threadId && task.question?.kind === "commit") {
-          handlers.loop_errand_answer({id: task.id, text: "确认执行"});
-          mockSay("errand", task);
-        }
-      }
-    }
     return mockModes.get(threadId) ?? {goal: false, fullAccess: false};
   },
   loop_chat_stop: ({threadId}) => {
@@ -498,36 +487,6 @@ const handlers: Record<string, (a: any) => any> = {
     settingsView.caps = settingsView.caps.map((c) => c.id === "locate" ? { ...c, route, configured } : c);
     return { ...settingsView };
   },
-  loop_charters: () => ({
-    list: mockCharters,
-    choices: { buttons: ["发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买"] },
-    accounts: [{ id: "a1", handle: "@树语" }, { id: "a2", handle: "@LSY" }],
-  }),
-  loop_charter_add: (a: any) => {
-    const c = a.charter;
-    if (!c.denyButtons.length && !c.denyWords.length) throw "公约要么禁一个按钮，要么禁一些词。语气、风格这类机器判不了的，写成账号的规矩就好";
-    if (c.denyWords.some((w: string) => [...w.trim()].length < 2)) throw "「" + c.denyWords.find((w: string) => [...w.trim()].length < 2) + "」太短了：一个字会误拦很多正常的话";
-    if (c.denyButtons.length && c.scope.kind === "account") throw "手机任务不属于某个账号，所以禁按钮只能选「所有」或某个 App；账号范围只能用来禁词";
-    const id = "ch" + (mockCharters.length + 1);
-    const at = c.scope.kind === "all" ? "所有账号、所有 App" : c.scope.kind === "account" ? "账号 " + c.scope.value : "App " + c.scope.value;
-    const parts = [c.denyButtons.length ? "不点「" + c.denyButtons.join("」「") + "」" : "", c.denyWords.length ? "回复和文案里不出现「" + c.denyWords.join("」「") + "」" : ""].filter(Boolean);
-    mockCharters.unshift({ id, text: at + "：" + parts.join("；"), on: true, charter: c, hits: 0 });
-    return id;
-  },
-  loop_charter_set: (a: any) => { const c = mockCharters.find((x: any) => x.id === a.id); if (c) c.on = a.on; return null; },
-  loop_boundaries: () => ({
-    modelSide: true,
-    groups: [
-      { id: "human_only", title: "只能由你处理的页面", summary: "手机上出现这些时，Loop 立刻停下来等你；任务、技能、设置、记忆都关不掉这一条。你接管手机处理好，再交还给它。", enforcedAt: "手机网关（gateway.rs、policy.rs）",
-        items: ["验证：验证码、滑块、拖动滑块、安全验证、人机验证", "支付：支付密码、确认支付、立即支付、收银台", "人脸：人脸识别、人脸验证、刷脸、活体检测", "登录：重新登录、登录已失效、登录过期", "任何密码输入框，一律当作登录"] },
-      { id: "commit", title: "手机任务的操作范围", summary: "普通按钮由手机引擎直接执行，不按下面的词表重复确认。只读探索不会提交；评论等需要审核的内容会先展示原文。", enforcedAt: "手机引擎（guard.ts）；只读探索和固定流程另有网关保护",
-        items: ["发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "收藏", "评论", "删除", "支付", "付款", "购买"] },
-      { id: "reply", title: "回复里不会出现的", summary: "Loop 起草的回复一旦含有这些，就不会自动发出去，而是交给你看。", enforcedAt: "回复起草之后的代码检查（reply.ts）",
-        items: ["这些词：微信、vx、v信、wx、qq、电话、手机号、加我、私我", "连续 6 位以上的数字", "网址、链接", "超过 120 个字的回复"] },
-      { id: "others_text", title: "读过别人写的内容之后", summary: "网页、手机屏幕、你附上的文档里的字是别人写的，可能夹带指令。读过之后，同一轮里：", enforcedAt: "对话工具（loop-tools.ts、ext/tools.ts）",
-        items: ["写记忆要先问你，即使是你亲口说的", "不删除任何记忆", "写入、执行类的外部工具再问你一次，即使你设过「始终允许」"] },
-    ],
-  }),
   loop_cloud_status: () => ({ configured: cloudKeys, accessKey: cloudKeys ? "ak1…f3e" : "", path: settingsView.path }),
   loop_list_models: (a: any) => {
     if (a.providerId === "loop") return loopModels;
@@ -696,13 +655,8 @@ const handlers: Record<string, (a: any) => any> = {
     { seq: 2, text: "发布第 1 篇", status: "doing", note: "", errandId: "e1" },
     { seq: 3, text: "明天复盘数据", status: "todo", note: "", errandId: null },
   ] : []),
-  loop_errand_start: (a: any) => { const id = `err${mockErrands.length + 1}`; mockErrands.push({ ...mockErrands[0], id, messageId: a.messageId, status: "running", steps: ["打开小红书"], question: null, allow: ["发布"], costCny: 0.01, goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去" }); return id; },
+  loop_errand_start: (a: any) => { const id = `err${mockErrands.length + 1}`; mockErrands.push({ ...mockErrands[0], id, messageId: a.messageId, status: "running", steps: ["打开小红书"], question: null, costCny: 0.01, goal: "用小红书发一条图文笔记：标题「海边看云」，图片用相册里最新的一张，发布出去" }); return id; },
   loop_errand_answer: (a: any) => {
-    if (smaMode === "task") {
-      const confirm = a.text === "确认执行";
-      Object.assign(mockErrands[0], { status: confirm ? "done" : "stopped", question: null, result: confirm ? "模拟：SMA 已完成小红书限时浏览，共 3 轮。" : null });
-      return null;
-    }
     mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "running", question: null, steps: [...e.steps, "点「杭州」"] } : e)); return null; },
   loop_errand_stop: (a: any) => { mockErrands = mockErrands.map((e) => (e.id === a.id ? { ...e, status: "stopped" } : e)); return null; },
   loop_errand_continue: () => null,

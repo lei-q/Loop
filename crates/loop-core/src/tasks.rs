@@ -482,7 +482,7 @@ mod tests {
     fn only_live_help_questions_are_in_the_task_snapshot() {
         let (s, _) = store();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = crate::phone_task::create(&s, &thread, "m", "P1", "搜索", None, &[]).unwrap();
+        let id = crate::phone_task::create(&s, &thread, "m", "P1", "搜索", None).unwrap();
         for (status, kind, expected) in [
             ("asking", "ask", Some("哪个城市？")),
             ("need_you", "need_you", Some("哪个城市？")),

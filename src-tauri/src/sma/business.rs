@@ -8,6 +8,8 @@ pub fn proposal(
 ) -> Result<(Request, Vec<std::path::PathBuf>)> {
     let mut args = args.clone();
     let script: super::catalog::Script = serde_json::from_value(args["script"].clone())?;
+    // 插件协议用脚本清单校验调用参数，模型只提交目标与业务数据。
+    args["allow"] = serde_json::json!(script.spec().gates);
     let mut files = Vec::new();
     if script.is_publish() {
         let input = args["params"].as_object().context("缺少发布内容")?;

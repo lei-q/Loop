@@ -18,13 +18,12 @@ const VALID: Record<string, unknown> = {
     modelRoutes: { roles: {} },
     dataDir: "/tmp/loop",
   },
-  "pending.request": { runId: "r1", pendingActionId: "p1", content: "第一条回复", word: "发送" },
   "run.start": {
     runId: "task-1",
     deviceId: "172.25.58.1:5555",
     scope: { kind: "account", account_id: "xhs-test" },
     taskText: "看设置",
-    allow: [],
+    readOnly: false,
     origin: "chat",
     budget: { maxSteps: 20, maxCostCny: 50, maxMinutes: 10 },
   },
@@ -89,8 +88,8 @@ const VALID: Record<string, unknown> = {
 };
 
 describe("协议 schema：每条消息都有可校验的样本", () => {
-  test("30 条消息都有样本，且都能通过", () => {
-    assert.equal(MESSAGES.length, 30);
+  test("29 条消息都有样本，且都能通过", () => {
+    assert.equal(MESSAGES.length, 29);
     for (const m of MESSAGES) {
       const sample = VALID[m.name];
       assert.ok(sample !== undefined, `缺少样本：${m.name}`);

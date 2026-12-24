@@ -14,7 +14,6 @@ import { Env } from "./settings/Env";
 import { Mobile } from "./settings/Mobile";
 import { Feishu } from "./settings/Feishu";
 import { About } from "./settings/About";
-import { Boundaries } from "./settings/Boundaries";
 import { Icon, type IconName } from "../ui/icons";
 import { SectionHead, Toggle } from "../ui/kit";
 
@@ -30,7 +29,6 @@ const TABS = [
   { id: "mobile", label: "手机遥控与配对", icon: "mobile" },
   { id: "feishu", label: "飞书收录", icon: "link" },
   { id: "env", label: "设备与云机", icon: "devices" },
-  { id: "bounds", label: "自动执行与授权", icon: "shield" },
   { id: "about", label: "关于", icon: "info" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
@@ -119,7 +117,6 @@ export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
         {cur === "hooks" && <Hooks ctx={ctx} />}
         {cur === "mobile" && <Mobile ctx={ctx} />}
         {cur === "env" && <Env ctx={ctx} />}
-        {cur === "bounds" && <Boundaries ctx={ctx} />}
         {cur === "about" && <About ctx={ctx} />}
       </div>
     </div>

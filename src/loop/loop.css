@@ -1357,7 +1357,6 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .ncard.task { border-color: var(--line2); background: linear-gradient(180deg, color-mix(in srgb, var(--mint) 6%, var(--panel)), var(--panel) 75%); }
 .ncard.task .h { color: var(--fg2); }
 .ncard.task .task-st { margin-left: auto; color: var(--fg3); font-weight: 400; }
-.ncard.task .task-allow { color: var(--orange); font-size: 12px; }
 .ncard.task .task-err { color: var(--red); font-size: 12px; }
 .ncard.task { flex: none; max-width: 720px; }
 .task-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; margin-top: 10px; font-size: 12.5px; color: var(--fg2); }
@@ -1391,9 +1390,6 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .set-ht .sub { font-size: 12.5px; color: var(--fg3); margin-top: 4px; line-height: 1.55; }
 .set-ha { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .set-card { padding: 14px 16px; }
-.boundary-grid:not([hidden]) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--layout-gap); }
-.boundary-grid .set-card.dim { grid-column:1/-1; }
-.boundary-grid h4 { margin:0; }
 .set-main .caps .cap { grid-template-columns:170px minmax(0,1fr) 56px auto; }
 .set-preference { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
 .set-preference + .set-preference { border-top: 1px solid var(--line); }
@@ -1573,15 +1569,6 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .waitback { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin: 8px 0 0; border-radius: 10px; font-size: 12.5px; line-height: 1.5; background: color-mix(in srgb, var(--amber) 12%, transparent); color: var(--amber); }
 .dock .ph.lost .st2 { background: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
 .dock .ph.lost .mini { opacity: .55; }
-
-/* 设置 → 边界: what Loop never does, read-only */
-.bd-sum { font-size: 13px; line-height: 1.6; color: var(--fg2); margin-top: 4px; }
-.bd-items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.bd-list { margin: 10px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.75; color: var(--fg2); }
-.bd-row { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.5; }
-.bd-row.off { opacity: .5; }
-.bd-form { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-.bd-l { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--fg2); }
 
 /* 设置 → 模型 → 空闲学习 */
 .idle-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 12px; margin-top: 8px; }

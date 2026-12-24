@@ -56,11 +56,6 @@ pub async fn errand_over(engine: Arc<Engine>, id: String) {
     if let Err(err) = loop_core::plan::sync_errand(&engine.store, &id) {
         log::warn!("plan step for errand {id}: {err:#}");
     }
-    // Only explicit goal mode asks for verification of an SMA result.
-    if x.mode == "sma" && !engine.chats.modes(&x.thread_id).goal {
-        engine.bus.emit("changed", json!([]));
-        return;
-    }
     if x.origin != "chat" || !x.is_over() || x.status == "stopped" {
         return;
     }
@@ -209,7 +204,7 @@ async fn turn(
     let check = if notes.iter().any(|n| n["error"].as_str().is_some_and(|e| e.contains("任务总用时"))) {
         "任务总用时包含执行时间，等待时长只采用本次请求的实际计时，不能推断用户已经看到请求。"
     } else if notes.iter().any(|n| n["error"].as_str().is_some_and(|e| e.starts_with("已点击提交") || e.starts_with("提交结果未确认"))) {
-        "已尝试提交。先只读检查实际结果，逐项区分已核实、待核实和未执行，禁止重新发送或发布已尝试的内容。"
+        "已尝试提交。先只读检查实际结果，逐项区分已核实、待核实和未执行，跳过已完成项，确认未完成的继续执行，结果不明时避免重复提交。"
     } else if sma {
         "核对 SMA 的实际结果。提交状态不明时先查证，禁止重复提交或换执行器重做已提交动作。"
     } else if ids.iter().any(|x| matches!(x, Ended::Run(_))) {

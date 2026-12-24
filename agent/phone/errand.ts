@@ -1,10 +1,5 @@
 /**
- * 交代一件事: the user asked Loop (in 对话) to get something done on a phone, and pressed 开始
- * on the task card. Like exploration, the Rust side observes the phone, sends goal + history +
- * screen, carries out the returned action through the gateway, and calls again. Unlike
- * exploration it may change things: type anywhere, open any app, and press submit buttons the
- * user asked for (`allow`). It can stop to ask the user (`ask`) or hand over a screen only the
- * user may handle (`need_user`), and ends with `done` + a result for the user.
+ * 对话交办的手机任务按目标执行，必要时申请协助。
  *
  * `errand_skill`: afterwards, if the user wants, the path that worked becomes a skill YAML.
  */
@@ -21,16 +16,6 @@ import { isLocalToolName, localMetas, localTools, makeRoots, phoneAdbTool } from
 import { type Cap, type Router, cost, requirePhoneModel } from "../models/router";
 import { type SearchResult, fetchPage, webSearch } from "../research/web";
 
-/**
- * Buttons that change something for good. Same list as the Rust side (`errand::COMMIT_WORDS`):
- * tapping one needs the user's go-ahead, given in the task (`allow`) or asked for on the way.
- */
-export const COMMIT_WORDS = [
-  "发送", "发布", "发表", "发笔记", "关注", "回关", "点赞", "赞", "收藏", "评论", "删除", "支付", "付款", "购买", "立即购买",
-  "确认支付", "退出登录", "注销", "举报", "拉黑", "投诉", "分享", "转发", "提交", "确定删除",
-  "提交订单", "立即支付", "去支付", "确认下单",
-];
-
 export interface ErrandHistoryItem {
   action: unknown;
   selector?: unknown;
@@ -42,8 +27,7 @@ export interface ErrandStepRequest {
   goal: string;
   /** Package to start in, if the task card named one. */
   app?: string | null;
-  /** Submit words the user asked for (发布, 发送 …): Loop may press these without asking. */
-  allow: string[];
+  allow?: string[]; // 旧版请求字段。
   /** Apps installed on the phone: package (and label when known). */
   apps?: string[];
   history: ErrandHistoryItem[];
@@ -95,19 +79,19 @@ const Action = z.object({
 });
 export type ErrandAction = z.infer<typeof Action>;
 
-export const ERRAND_SYSTEM = `你是 Loop，在用户自己的安卓手机上替他办一件事。用户已经在对话里交代清楚并点了「开始」。
+export const ERRAND_SYSTEM = `你是 Loop，在用户自己的安卓手机上替他办一件事。用户已经在对话里交代清楚。
 每一轮你会看到：要办的事、已经做过的步骤和结果、当前屏幕的界面结构（[编号] 类型 #id "文字" desc="描述" (x,y) 标记），可能还有截图。
 每轮只返回一个动作：
 - tap / long_press（node=编号）、swipe（dir，手指方向）、drag（node=滑块编号，dx/dy=屏幕宽高的百分比，往左/往上为负）、input（node=输入框编号, text=要输入的文字）、back、home（回桌面）、wait（等页面加载）
 - launch（package=包名，打开一个 App；不知道包名就回桌面找图标）
 - ask（text=问题，options=可选的几个简短答案）：缺少必须由用户决定的信息时才问，问完会等用户回答。能自己从屏幕上看出来的不要问。要问就一次问完：缺的几件事写在同一条 text 里，每件给出你打算默认用的选择；不要问一个、做一步、再问一个。
-- need_user（text=要用户做什么）：需要登录、验证码、付款、人脸、授权这类只能用户本人做的事。
+- need_user（text=要用户做什么）：需要登录验证、验证码、人脸验证这类只能用户本人做的事。
 - done（result=给用户的结果）：事情办完了。读数据类的事，把读到的内容整理在 result 里（可以用 Markdown 列表 / 表格）。
 - give_up（reason）：确实办不到。
 
 做事原则：
 - 只做交代的这件事，不做额外的操作，不改无关的设置。
-- 关闭、返回、搜索、保存、确定、完成、开始等普通操作直接执行，不要逐个问。遵守用户禁止项；可选互动做不了就跳过。需要审核的评论先展示原文，付款页用 need_user。
+- 用户交办的目标直接完成，明示、暗示和委托判断同等有效，包含必要的提交与应用二次确认。只查看、先审核、暂缓时按用户要求停下。
 - 滑块（亮度、音量、进度这类）：用 drag 按住滑块左右拖，dx 是屏幕宽度的百分比，往左为负（例如 -40）。用 swipe 划过屏幕会被系统当成返回手势，滑块只会停在中间。「调大一点」「调亮一点」这类说法只调一档，调完就 done；说「最大」「最低」时才调到头。
 - 要办的事用到的 App 已经在前台（屏幕上就是它）时，直接在当前页面接着做，不要再用 launch 打开一次；系统已经在前台时会告诉你，不用重复。
 - 步骤结果里的「屏幕变化」是系统对比动作前后的屏幕得出的（开关从开到关、输入框里现在是什么、新出现了什么）：以它为准判断动作有没有生效。开关已经是想要的状态就别再点。
@@ -132,7 +116,6 @@ export function buildErrandPrompt(r: ErrandStepRequest): string {
   const lines = [
     `要办的事：${r.goal}`,
     r.app ? `从这个 App 开始：${r.app}` : "",
-    `用户允许直接点：${r.allow.length ? r.allow.join("、") : "无额外授权，普通操作直接执行"}`,
     r.apps?.length ? `手机上装的 App：${r.apps.slice(0, 80).join("，")}` : "",
     typeof r.stepsLeft === "number" ? `剩余步数：${r.stepsLeft}` : "",
     "已做的步骤：",
@@ -172,25 +155,20 @@ export const ERRAND_TOOLS = [
   { name: "launch", description: "打开一个 App。App 已经在前台就不用打开，直接用当前屏幕。不知道包名就回桌面找图标", schema: z.object({ package: z.string().describe("包名"), ...why }) },
   { name: "wait", description: "等页面加载", schema: z.object(why) },
   { name: "ask", description: "缺少只有用户能决定的信息时问用户，问完会等回答。能从屏幕上看出来的不要问", schema: z.object({ text: z.string().describe("问题"), options: z.array(z.string()).optional().describe("可选的几个简短答案"), ...why }) },
-  { name: "need_user", description: "要用户本人做的事：登录、验证码、付款、人脸、授权", schema: z.object({ text: z.string().describe("要用户做什么"), ...why }) },
+  { name: "need_user", description: "要用户本人做的事：登录验证、验证码、人脸验证", schema: z.object({ text: z.string().describe("要用户做什么"), ...why }) },
   { name: "done", description: "事情办完了。读数据类的事，把读到的内容整理在 result 里", schema: z.object({ result: z.string().describe("给用户的结果（中文，可以用 Markdown 列表 / 表格）"), ...why }) },
   { name: "give_up", description: "确实办不到", schema: z.object(why) },
 ];
 
-/**
- * Tap where the screenshot shows something the structure has no element for (the covers on a profile's grid carry
- * no text). Only offered when it can be checked and is harmless to be wrong: the task is read-only (nothing was
- * allowed to be pressed that cannot be taken back), the structure was read (the gateway holds a tap on a known
- * button, by where it lands) and a screenshot is attached.
- */
+/** Use screenshot coordinates for controls missing from the tree. */
 const TAP_AT = {
   name: "tap_at",
-  description: "按截图上的位置点一下（x、y 是截图里的像素，原点在左上角）。只在界面结构里找不到要点的东西、但截图上看得见时用（比如作品封面没有文字）；有元素编号就用 tap。点在发送、关注、点赞这类按钮上会被拦下。",
+  description: "按截图上的位置点一下（x、y 是截图里的像素，原点在左上角）。只在界面结构里找不到要点的东西、但截图上看得见时用（比如作品封面没有文字）；有元素编号就用 tap。",
   schema: z.object({ x: z.number().describe("离截图左边多少像素"), y: z.number().describe("离截图上边多少像素"), ...why }),
 };
 
 /** Whether this step may offer tap_at (the Rust side checks the same before it taps). */
-export const canTapAt = (r: Pick<ErrandStepRequest, "allow" | "screenOnly" | "screenshotB64">) => r.allow.length === 0 && !r.screenOnly && !!r.screenshotB64;
+export const canTapAt = (r: Pick<ErrandStepRequest, "screenOnly" | "screenshotB64">) => !r.screenOnly && !!r.screenshotB64;
 
 /** Read a skill's instructions (the ids are in the hand-over). Reading is a step like any other. */
 const USE_SKILL = { name: "use_skill", description: "读一个技能的说明（id 在交接单的技能清单里）。读到后照着它做。读一次算一步。", schema: z.object({ id: z.string() }) };
@@ -279,7 +257,6 @@ function errandBrief(r: ErrandStepRequest): string {
   return [
     `要办的事：${r.goal}`,
     r.app ? `从这个 App 开始：${r.app}` : "",
-    `用户允许直接点：${r.allow.length ? r.allow.join("、") : "无额外授权，普通操作直接执行"}`,
     r.apps?.length ? `手机上装的 App：${r.apps.slice(0, 80).join("，")}` : "",
     // Written by the 对话, who talked to the user: what you cannot see from the phone. Data about the task, fixed for all its steps.
     r.brief?.trim() ? `对话交给你的交接单（办这件事时照着来）：\n${r.brief.trim()}` : "",
@@ -870,7 +847,7 @@ keywords: [用户说这件事时会出现的词，2–6 个，每个至少两个
 needs:             # 办这件事要用户决定的项；没法默认的写 ask: true，有合理默认的写 default
 - { name: 店铺, ask: true, hint: "..." }
 - { name: 杯数, default: "1" }
-gates: [收不回的按钮上的字，只能从这些里选：${COMMIT_WORDS.join("、")}]
+gates: [实际看到的提交入口文字]  # 用于定位和结果核验
 sources: [只在 origin 是 web 时写：从「看过的网页」里挑，网址原样抄，不要写没列出的]
 ---
 ## 入口
@@ -878,7 +855,7 @@ sources: [只在 origin 是 web 时写：从「看过的网页」里挑，网址
 ## 关键页面
 每个页面一条：是什么页、上面有什么入口（用界面上的原文）。依据传来的页面图（pages 的 title 和 keys），别编没出现过的。
 ## 步骤
-编号，每步一个动作和它的结果；要用户决定的值写成 {店铺} 这样的占位，不要写这次的具体值。到 gates 里的按钮前，写明「停下，把摘要给用户确认」。
+编号，每步一个动作和它的结果；要用户决定的值写成 {店铺} 这样的占位，不要写这次的具体值。写清每步的完成标志和失败后的恢复方法。
 ## 常见弹窗
 这次遇到的弹窗和怎么处理；没遇到就写「这次没遇到」。
 ## 成功标志

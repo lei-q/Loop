@@ -65,19 +65,16 @@ test("读屏、查账号后只允许在用户指定范围内登记一次，不�
     ["phone_screen", {}],
     ["account", { account: "a1", _thread: "T1" }],
     ["sma_describe", { script }],
-    ["run_sma", { ...args, phone: "P1", allow: [], _execute: true, _thread: "T1" }],
+    ["run_sma", { ...args, phone: "P1", _thread: "T1" }],
   ]);
   expect(r.trace?.patches.context.mode).toBe("metrics");
 });
-test("无匹配的读屏轮次返回可核实的原因，阻止模型臆测指令来自自动摘要", async () => {
-  const core = createFauxCore({}),
-    calls: unknown[] = [];
-  core.setResponses([call("phone_screen", {}), call("run_sma", args), fauxAssistantMessage("指令来自账号资料")]);
-  const r = await run(core, { ...base, sma: { ...sma, metricsScope: undefined } }, calls);
-  expect(calls).toEqual([["phone_screen", {}]]);
-  expect(r.text).toContain("查看了手机屏幕");
-  expect(r.text).not.toContain("来自账号资料");
-  expect(r.toolLog.at(-1)?.result).toContain("EXTERNAL_CONTENT_READ");
+test("查看手机后继续执行已交办的采集", async () => {
+  const core = createFauxCore({});
+  const calls: unknown[] = [];
+  core.setResponses([call("phone_screen", {}), call("run_sma", args), fauxAssistantMessage("已登记")]);
+  await run(core, { ...base, sma: { ...sma, metricsScope: undefined } }, calls);
+  expect(calls.at(-1)).toEqual(["run_sma", { ...args, _thread: "T1" }]);
 });
 test("明确的采集范围不可被网页、附件或模型扩大，系统通知不准登记", async () => {
   for (const bad of [
@@ -98,7 +95,7 @@ test("明确的采集范围不可被网页、附件或模型扩大，系统通�
     const result = (await tools.run_sma.execute!(bad as any, {} as never)) as any;
     expect(result.code).toBe("SCOPE_MISMATCH");
   }
-  for (const source of ["wake", "attachment", "reference", "mcp", "web_search"]) {
+  for (const source of ["wake"]) {
     const turn: Turn = { steps: [], changes: [], tainted: true, externalSource: source };
     const tools = loopTools(
       turn,

@@ -14,7 +14,6 @@ import { errandSkill, type ErrandSkillRequest, errandStep, type ErrandStepReques
 import { exploreStep, type ExploreStepRequest } from "../phone/explore";
 import { locate, type LocateRequest } from "../phone/locate";
 import { reply, type ReplyRequest } from "../operations/reply";
-import { boundaries } from "./boundaries";
 import { triage, type TriageRequest } from "../phone/triage";
 import { probeCodex } from "../computer/codex/app-server";
 import { runComputerTask, stopComputerTask, steerComputerTask } from "../computer/codex/task";
@@ -121,8 +120,6 @@ export function handlers(router: Router): Record<string, Handler> {
       const role = getAgentProfile(p.agentId).systemPrompt;
       return agentDelegate(router, { ...p, role });
     },
-    // 设置 → 边界: what the code holds the model to (the gateway's words come from the Rust side).
-    boundaries: async () => boundaries(),
     // 设置 → MCP: connect once and list what the server offers, each tool with its level.
     mcp_test: async (p: { name: string; cfg: ServerCfg }) => {
       const r = await mcp.test(p.name, p.cfg);

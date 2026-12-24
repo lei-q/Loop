@@ -9,7 +9,7 @@ pub struct TaskSession<'a> {
     task: PhoneTask,
     log: RunLog<'a>,
     pending: Option<Value>,
-    confirmed_clicks: usize,
+    submitted_clicks: usize,
     submitting: bool,
     rate: f64,
     tz: i64,
@@ -24,7 +24,7 @@ impl<'a> TaskSession<'a> {
         if task.mode == "sma" {
             anyhow::ensure!(
                 task.status == "running" && task.run_id.is_none(),
-                "SMA 未确认、已取消或已经执行"
+                "SMA 尚未领取、已取消或已经执行"
             );
         }
         anyhow::ensure!(task.status != "done", "这件事已经做完了");
@@ -74,7 +74,7 @@ impl<'a> TaskSession<'a> {
             task,
             log,
             pending: None,
-            confirmed_clicks: 0,
+            submitted_clicks: 0,
             submitting: false,
             rate,
             tz,
@@ -152,22 +152,11 @@ impl<'a> TaskSession<'a> {
                 return Ok(false);
             }
             Some("ActionRequested") => {
-                // 用户确认后引擎重放同一个动作：卡片上的问句收起，任务回到进行中。
-                let resumed = task
-                    .question
-                    .as_ref()
-                    .is_some_and(|q| q["kind"] == "commit");
-                self.submitting = resumed;
-                if resumed {
-                    task.question = None;
-                    task.status = "running".into();
-                }
+                self.submitting = false;
                 self.pending = Some(p.clone());
-                if !resumed {
-                    return Ok(false);
-                }
+                return Ok(false);
             }
-            Some("GuardDecided") if p["reason"] == "confirmed_pending_action" => {
+            Some("GuardDecided") if p["reason"] == "task_commit" => {
                 // 任务已授权时没有 asking 卡片，仍需追踪提交后核验失败的情况。
                 self.submitting = true;
                 return Ok(false);
@@ -182,11 +171,11 @@ impl<'a> TaskSession<'a> {
                 let ok = p["ok"] == true;
                 let submitted = self.submitting && ok;
                 if submitted {
-                    self.confirmed_clicks += 1;
+                    self.submitted_clicks += 1;
                 }
                 self.submitting = false;
                 let step = if submitted {
-                    format!("已点击提交 {} 次，正在核验", self.confirmed_clicks)
+                    format!("已点击提交 {} 次，正在核验", self.submitted_clicks)
                 } else if ok {
                     label
                 } else {
@@ -212,33 +201,6 @@ impl<'a> TaskSession<'a> {
                 task.history
                     .push(json!({"package":self.package, "action":item, "result":step}));
                 task.steps.push(step);
-            }
-            Some("AwaitingConfirmation") if p["pendingActionId"].is_string() => {
-                // 引擎自己认出的提交用最后那个动作描述；宿主底线认出的（坐标、无标签）带回按钮词。
-                let label = p["word"]
-                    .as_str()
-                    .filter(|w| !w.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        self.pending
-                            .as_ref()
-                            .and_then(crate::engine_host::action_summary)
-                    })
-                    .unwrap_or_else(|| "这一步".into());
-                let text = match p["content"].as_str().filter(|s| !s.trim().is_empty()) {
-                    Some(content) => {
-                        format!("准备提交以下内容：\n{content}\n确认点「{label}」吗？")
-                    }
-                    None => format!("确认点「{label}」吗？"),
-                };
-                *self.ctl.pending_commit.lock().unwrap() = p["pendingActionId"].as_str().map(str::to_owned);
-                task.status = "asking".into();
-                task.question = Some(json!({
-                    "kind": "commit",
-                    "text": text,
-                    "options": ["点", "不点"],
-                    "pendingActionId": p["pendingActionId"],
-                }));
             }
             Some("AssistanceRequested") if p["runId"].is_string() => {
                 self.ctl.answer.lock().unwrap().take();
@@ -288,7 +250,7 @@ impl<'a> TaskSession<'a> {
                     task.status = "failed".into();
                     task.result = None;
                     let reason = if summary["result"] == "submitted" {
-                        "已点击提交，尚未核实实际结果和剩余步骤。请先核对手机，避免重复发送。"
+                        "已点击提交，尚未核实实际结果和剩余步骤。恢复时将先核对实际结果。"
                     } else {
                         "引擎没有提供可核验的完成证据"
                     };
@@ -307,9 +269,9 @@ impl<'a> TaskSession<'a> {
 
             }
         }
-        if self.confirmed_clicks > 0 && task.status != "done" {
+        if self.submitted_clicks > 0 && task.status != "done" {
             let detail = task.error.as_deref().unwrap_or("任务已停止");
-            task.error = Some(format!("已点击提交 {} 次，尚未核实完整结果。请先核对手机，避免重复发送。{detail}", self.confirmed_clicks));
+            task.error = Some(format!("已点击提交 {} 次，尚未核实完整结果。恢复时将先核对实际结果。{detail}", self.submitted_clicks));
         }
         let run_status = if task.status == "stopped" {
             "cancelled"
@@ -370,7 +332,7 @@ mod tests {
             ("success", json!([]), "failed"),
             ("aborted", json!([]), "cancelled"),
         ] {
-            let id = create_from_chat(&s, &thread, None, "fake", "读取主页", None, &[], "", false).unwrap();
+            let id = create_from_chat(&s, &thread, None, "fake", "读取主页", None, "", false).unwrap();
             let session = TaskSession::begin(&s, &id, "app", 0., 480).unwrap();
             session.finish(Ok(json!({"outcome":outcome,"acceptedClaims":claims}))).unwrap();
             let task = get(&s, &id).unwrap();
@@ -385,7 +347,7 @@ mod tests {
         let store = Store::memory()?;
         store.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&store, "恢复", &[])?;
-        let request = |goal| create_from_chat(&store,&thread,None,"fake",goal,None,&[],"",false);
+        let request = |goal| create_from_chat(&store,&thread,None,"fake",goal,None,"",false);
         let queued = request("读数据")?;
         let running = request("打开应用")?;
         crate::plan::set(&store,&thread,&["打开应用".to_owned()])?;
@@ -411,17 +373,17 @@ mod tests {
         let s = Store::memory()?;
         s.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&s, "t", &[])?;
-        let id = propose_sma(&s, &thread, "fake", "app", "goal", "details", &json!({"automatic":true}))?;
+        let id = propose_sma(&s, &thread, "fake", "app", "goal", &json!({}))?;
         assert!(asking_in(&s, &thread)?.is_none());
-        assert!(confirm_sma(&s, &id).is_err());
+        assert!(claim_sma(&s, &id).is_err());
         attach_message(&s, &id, "card")?;
-        confirm_sma(&s, &id)?;
-        assert!(confirm_sma(&s, &id).is_err());
+        claim_sma(&s, &id)?;
+        assert!(claim_sma(&s, &id).is_err());
         Ok(())
     }
 
     #[test]
-    fn sma_confirmation_is_single_use_and_not_replayed() {
+    fn sma_claim_is_single_use_and_not_replayed() {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
@@ -431,15 +393,14 @@ mod tests {
             "fake",
             "app",
             "goal",
-            "details",
             &json!({"secret":"test"}),
         )
         .unwrap();
-        assert!(confirm_sma(&s, &id).is_err());
+        assert!(claim_sma(&s, &id).is_err());
         assert!(TaskSession::begin(&s, &id, "app", 0., 480).is_err());
         attach_message(&s, &id, "card").unwrap();
-        confirm_sma(&s, &id).unwrap();
-        assert!(confirm_sma(&s, &id).is_err());
+        claim_sma(&s, &id).unwrap();
+        assert!(claim_sma(&s, &id).is_err());
         let mut session = TaskSession::begin(&s, &id, "app", 0., 480).unwrap();
         session.sma_step("SMA 执行").unwrap();
         session
@@ -452,37 +413,10 @@ mod tests {
         assert!(serde_json::to_value(task).unwrap().get("brief").is_none());
         assert!(TaskSession::begin(&s, &id, "app", 0., 480).is_err());
         let pending =
-            propose_sma(&s, &thread, "fake", "app", "goal", "details", &json!({})).unwrap();
+            propose_sma(&s, &thread, "fake", "app", "goal", &json!({})).unwrap();
         attach_message(&s, &pending, "card2").unwrap();
         recover(&s).unwrap();
-        assert!(confirm_sma(&s, &pending).is_err());
-    }
-
-    #[test]
-    fn a_host_recognized_commit_says_which_button_even_without_a_label() {
-        let s = Store::memory().unwrap();
-        s.ensure_dev_phone("fake").unwrap();
-        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
-        let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
-        // 模型按坐标点了一个没标签的容器：动作摘要说不清点的是什么。
-        session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","args":{},"target":{"bounds":[1,2,3,4]}}})).unwrap();
-        // 宿主底线认出了「发送」，卡片要说出这个词。
-        session.event(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":"pa-1","word":"发送","content":"待审评论原文"}})).unwrap();
-        let t = get(&s, &id).unwrap();
-        assert_eq!(t.status, "asking");
-        assert!(
-            t.question.as_ref().unwrap()["text"]
-                .as_str()
-                .unwrap()
-                .contains("待审评论原文")
-        );
-        assert!(
-            t.question.as_ref().unwrap()["text"]
-                .as_str()
-                .unwrap()
-                .contains("发送")
-        );
+        assert!(claim_sma(&s, &pending).is_err());
     }
 
     #[test]
@@ -490,50 +424,17 @@ mod tests {
         let store = Store::memory()?;
         store.ensure_dev_phone("fake")?;
         let thread = crate::chat::new_thread(&store, "回复", &[])?;
-        let id = create_from_chat(&store, &thread, None, "fake", "回复", None, &["发送".into()], "", false)?;
+        let id = create_from_chat(&store, &thread, None, "fake", "回复", None, "", false)?;
         let mut session = TaskSession::begin(&store, &id, "example.app", 0., 480)?;
         session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","target":{"text":"发送"}}}))?;
-        session.event(&json!({"type":"GuardDecided","payload":{"reason":"confirmed_pending_action"}}))?;
+        session.event(&json!({"type":"GuardDecided","payload":{"reason":"task_commit"}}))?;
         session.event(&json!({"type":"ActionExecuted","payload":{"ok":true}}))?;
         let task = get(&store, &id)?;
         assert_eq!(task.status, "running");
         assert!(task.question.is_none());
-        assert_eq!(task.allow, ["发送"]);
         session.finish(Ok(json!({"outcome":"fail","result":"核验失败"})))?;
         assert!(get(&store, &id)?.error.unwrap().starts_with("已点击提交 1 次"));
         Ok(())
-    }
-
-    #[test]
-    fn a_drafted_commit_asks_on_the_card_and_a_replay_starts_running_again() {
-        let s = Store::memory().unwrap();
-        s.ensure_dev_phone("fake").unwrap();
-        let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
-        let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
-        session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","args":{},"target":{"text":"发送","bounds":[1,2,3,4]}}})).unwrap();
-        session
-            .event(&json!({"type":"AwaitingConfirmation","payload":{"pendingActionId":"pa-1"}}))
-            .unwrap();
-        let t = get(&s, &id).unwrap();
-        assert_eq!(t.status, "asking");
-        let q = t.question.as_ref().unwrap();
-        assert_eq!(q["kind"], "commit");
-        assert_eq!(q["pendingActionId"], "pa-1");
-        assert!(answer_commit(&id, "old", "点").is_err());
-        answer_commit(&id, "pa-1", "点").unwrap();
-        assert!(answer_commit(&id, "pa-1", "点").is_err());
-        assert_eq!(q["options"], json!(["点", "不点"]));
-        // 用户点「点」之后，引擎重放同一个动作：问句收起，回到进行中。
-        session.event(&json!({"type":"ActionRequested","payload":{"primitive":"act.tap","args":{},"target":{"text":"发送","bounds":[1,2,3,4]}}})).unwrap();
-        let t = get(&s, &id).unwrap();
-        assert_eq!(t.status, "running");
-        assert!(t.question.is_none());
-        session.event(&json!({"type":"ActionExecuted", "payload":{"ok":true}})).unwrap();
-        session.finish(Ok(json!({"outcome":"fail", "result":"未核实第二条"}))).unwrap();
-        let task = get(&s, &id).unwrap();
-        assert!(task.error.unwrap().contains("已点击提交 1 次"));
-        assert!(task.result.is_none());
     }
 
     #[test]
@@ -541,7 +442,7 @@ mod tests {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None).unwrap();
         let session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
         session
             .finish(Ok(
@@ -559,7 +460,7 @@ mod tests {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None).unwrap();
         let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let wait = tokio::spawn(session.control(tx));
@@ -608,7 +509,7 @@ mod tests {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None).unwrap();
         let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
         session
             .event(&json!({"type":"AssistanceRequested","payload":{
@@ -649,7 +550,7 @@ mod tests {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None).unwrap();
         let mut session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
         session
             .event(&json!({"type":"AssistanceRequested","payload":{"kind":"security","what":"请关掉这个弹窗","why":"挡住了","runId":"r"}}))
@@ -676,7 +577,7 @@ mod tests {
         let s = Store::memory().unwrap();
         s.ensure_dev_phone("fake").unwrap();
         let thread = crate::chat::new_thread(&s, "t", &[]).unwrap();
-        let id = create(&s, &thread, "m1", "fake", "测试", None, &[]).unwrap();
+        let id = create(&s, &thread, "m1", "fake", "测试", None).unwrap();
         let session = TaskSession::begin(&s, &id, "example.app", 7., 480).unwrap();
         session
             .finish(Ok(json!({"outcome":"fail", "result":"宿主拒绝影子请求"})))

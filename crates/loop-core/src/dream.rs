@@ -162,7 +162,7 @@ fn scoped_input(store: &Store, since: i64, now: i64, account: Option<&str>) -> R
         }
         (None, global)
     };
-    mems.retain(|m| !crate::charter::is_charter(m) && m.persona_id.is_none());
+    mems.retain(|m| m.persona_id.is_none());
     mems.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
     mems.truncate(MAX_MEMORIES);
     let memories: Vec<Value> = mems
@@ -262,7 +262,7 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                     .ids
                     .iter()
                     .filter_map(|id| memory::get(store, id).ok().flatten())
-                    .filter(|m| m.status == "active" && !crate::charter::is_charter(m))
+                    .filter(|m| m.status == "active")
                     .collect();
                 let Some(text) = text_of(op) else {
                     st.skipped += 1;
@@ -322,7 +322,6 @@ pub fn apply(store: &Store, ops: &[Op], batch: &str) -> Result<Stats> {
                     .id
                     .as_deref()
                     .and_then(|id| memory::get(store, id).ok().flatten())
-                    .filter(|m| !crate::charter::is_charter(m))
                 else {
                     st.skipped += 1;
                     continue;

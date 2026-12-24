@@ -38,45 +38,6 @@ fn account(store: &Store, r: &Request) -> Result<AccountView> {
         !matches!(a.status.as_str(), "paused" | "bad" | "need"),
         "请检查账号状态和登录"
     );
-    let mut buttons = r.allow.clone();
-    if r.allow.iter().any(|w| w == "修改资料" || w == "修改权限") {
-        buttons.extend(["保存".into(), "确认".into()]);
-    }
-    if r.script.is_publish() {
-        buttons.extend([
-            "发笔记".into(),
-            "发表".into(),
-            "发布笔记".into(),
-            "提交".into(),
-        ]);
-    }
-    if r.allow.iter().any(|w| w == "评论") {
-        buttons.extend(["发送".into(), "发表".into()]);
-    }
-    if r.allow.iter().any(|w| w == "点赞") {
-        buttons.push("赞".into());
-    }
-    for button in buttons {
-        if let Some((_, reason)) =
-            loop_core::charter::refuses_button(store, &button, Some(r.app()))?
-        {
-            anyhow::bail!("SMA 已被公约阻止：{reason}");
-        }
-    }
-    if !r.allow.is_empty() {
-        let params = serde_json::to_value(&r.params)?;
-        for word in loop_core::charter::words_for(store, &a.id)? {
-            ensure!(
-                !params
-                    .as_object()
-                    .unwrap()
-                    .values()
-                    .filter_map(Value::as_str)
-                    .any(|v| v.contains(&word)),
-                "内容包含账号公约禁用的词"
-            );
-        }
-    }
     if let Some(phone) = &r.phone {
         ensure!(
             loop_core::assistant::resolve_phone(store, phone)?.id == a.phone_id,
@@ -86,7 +47,7 @@ fn account(store: &Store, r: &Request) -> Result<AccountView> {
     Ok(a)
 }
 
-/// 先登记，回复落库后再按本次委托执行或等待用户决定。
+/// 先登记，回复落库后再按本次委托执行。
 pub fn propose(host: &PhoneHost, args: &Value) -> Result<Value> {
     propose_inner(host, args, None, false)
 }
@@ -98,10 +59,7 @@ fn propose_inner(
     standalone: bool,
 ) -> Result<Value> {
     ensure!(sma_setup::for_chat(), "请先启用 SMA 插件的对话权限");
-    let mut input = args.clone();
-    let automatic = input.as_object_mut().and_then(|a| a.remove("_execute")) == Some(json!(true))
-        && !standalone && previous.is_none();
-    let (mut r, files) = business::proposal(host, &input)?;
+    let (mut r, files) = business::proposal(host, args)?;
     let hashes = business::fingerprints(&files)?;
     let a = account(&host.store, &r)?;
     ensure!(
@@ -120,23 +78,6 @@ fn propose_inner(
     r.account = a.id;
     r.phone = Some(p.id.clone());
     let goal = format!("SMA · {} · {}", r.script.title(), a.handle);
-    let mut details = format!(
-        "手机：{}，请确认当前登录账号是 {}。\n{}\n缺少手机辅助组件时，Loop 会在启动任务时自动安装。",
-        p.name,
-        a.handle,
-        r.details()
-    );
-    if !files.is_empty() {
-        details.push_str("\n按顺序发布附件：");
-        for path in &files {
-            details.push_str(&format!(
-                "\n{}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ));
-        }
-    } else if r.script.id() == "xhs/base/xhs_text_publisher" {
-        details.push_str("\n使用小红书「写文字」生成文字卡片，正文也会显示在卡片上。");
-    }
     let mut pending = host.pending.lock().unwrap();
     if let Some(old_id) = previous {
         ensure!(
@@ -149,7 +90,7 @@ fn propose_inner(
         let busy: bool = host.store.conn().query_row(
             "SELECT EXISTS(SELECT 1 FROM errand WHERE thread_id=?1 AND phone_id=?2 AND status IN ('asking','running','need_you','paused'))",
             [&r.thread, &p.id], |row| row.get(0))?;
-        ensure!(!busy, "当前手机还有待确认或执行中的任务，请先查看原任务卡");
+        ensure!(!busy, "当前手机还有排队或执行中的任务，请先查看原任务卡");
     }
     let mine = pending.entry(r.thread.clone()).or_default();
     ensure!(
@@ -164,8 +105,7 @@ fn propose_inner(
         &p.id,
         r.app(),
         &goal,
-        &details,
-        &json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes,"automatic":automatic}),
+        &json!({"job":r,"serial":p.serial,"handle":a.handle,"files":files,"hashes":hashes}),
     )?;
     if standalone {
         // A click on the failed card does not participate in another chat turn's pending queue.
@@ -175,7 +115,7 @@ fn propose_inner(
                 &host.store,
                 &r.thread,
                 "loop",
-                recovery::REVIEW,
+                recovery::RETRY_NOTE,
                 &crate::loop_cmds::task_card(&x),
             )?;
             phone_task::attach_message(&host.store, &id, &mid)
@@ -187,12 +127,7 @@ fn propose_inner(
     } else {
         mine.push(id.clone());
     }
-    if automatic {
-        return Ok(json!({"ok":true,"errandId":id,"status":"queued","note":"已登记，回复后执行。"}));
-    }
-    Ok(
-        json!({"ok":true,"errandId":id,"status":"asking","note":"只登记了 SMA 确认卡，用户点确认执行后才开始。不要再调用其他手机工具。"}),
-    )
+    Ok(json!({"ok":true,"errandId":id,"status":"queued","note":"已登记，回复后执行。"}))
 }
 
 fn binding(store: &Store, task: &PhoneTask, serial: &str) -> Result<Request> {
@@ -302,9 +237,8 @@ pub async fn drive(engine: &Arc<Engine>, task: &PhoneTask, serial: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loop_core::charter::{self, Charter, Where};
     #[test]
-    fn rechecks_binding_and_charter_after_confirmation() {
+    fn rechecks_binding_before_execution() {
         let store = Store::memory().unwrap();
         let account_id = store
             .add_platform_account("P1", "cn", "测试", "douyin")
@@ -317,29 +251,12 @@ mod tests {
             "P1",
             "com.ss.android.ugc.aweme",
             "goal",
-            "details",
             &json!({"job":job,"handle":"测试","serial":"P1"}),
         )
         .unwrap();
         let task = phone_task::get(&store, &id).unwrap();
         binding(&store, &task, "P1").unwrap();
         assert!(binding(&store, &task, "P2").is_err());
-        let rule = charter::add(
-            &store,
-            &Charter {
-                scope: Where::All,
-                deny_buttons: vec!["点赞".into()],
-                deny_words: vec![],
-            },
-        )
-        .unwrap();
-        assert!(
-            binding(&store, &task, "P1")
-                .unwrap_err()
-                .to_string()
-                .contains("公约")
-        );
-        charter::set_on(&store, &rule, false).unwrap();
         loop_core::manage::rename_account(&store, &account_id, "其他").unwrap();
         assert!(binding(&store, &task, "P1").is_err());
     }

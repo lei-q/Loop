@@ -271,8 +271,7 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
              a {
                  id: String,
                  text: String,
-                 pending_action_id: Option<String>,
-             }| phone_task::errand_answer_impl(&h, a.id, a.text, a.pending_action_id)
+             }| phone_task::errand_answer_impl(&h, a.id, a.text)
         ),
         cmd!("loop_errand_continue", Allow, |h, a { id: String }| {
             phone_task::errand_continue_impl(&h, a.id)
@@ -322,29 +321,6 @@ static TABLE: LazyLock<Vec<Cmd>> = LazyLock::new(|| {
             &h
         )
         .await),
-        cmd!("loop_boundaries", Allow, |h| memory_cmds::boundaries_impl(
-            &h
-        )
-        .await),
-        cmd!("loop_charters", Allow, |h| memory_cmds::charters_impl(&h)),
-        // A rule that stops tasks and replies: from the phone it needs the same yes as a send (Face ID / fingerprint).
-        cmd!(
-            "loop_charter_add",
-            Confirm,
-            |h,
-             a {
-                 charter: loop_core::charter::Charter,
-             }| memory_cmds::charter_add_impl(&h, a.charter)
-        ),
-        cmd!(
-            "loop_charter_set",
-            Confirm,
-            |h,
-             a {
-                 id: String,
-                 on: bool,
-             }| memory_cmds::charter_set_impl(&h, a.id, a.on)
-        ),
         // ---- settings_cmds ----
         cmd!("loop_settings", Allow, |h| settings_cmds::settings_impl(&h)),
         cmd!("loop_cloud_status", Allow, |h| {
@@ -1140,8 +1116,6 @@ mod tests {
             "loop_audit_clear",
             "loop_skill_delete",
             // A rule that stops tasks and replies, and switching one off.
-            "loop_charter_add",
-            "loop_charter_set",
         ] {
             assert_eq!(level(n), Remote::Confirm, "{n}");
         }

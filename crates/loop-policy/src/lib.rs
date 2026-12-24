@@ -61,9 +61,6 @@ const HUMAN_ONLY: &[(AskKind, &[&str])] = &[
         AskKind::Pay,
         &[
             "支付密码",
-            "确认支付",
-            "立即支付",
-            "收银台",
             "输入密码完成支付",
         ],
     ),
@@ -82,10 +79,6 @@ const HUMAN_ONLY: &[(AskKind, &[&str])] = &[
     ),
 ];
 
-/// The built-in "only you" words by kind, for the page that lists what Loop never does (`boundaries.rs`).
-pub fn human_only_words() -> &'static [(AskKind, &'static [&'static str])] {
-    HUMAN_ONLY
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,7 +328,7 @@ mod tests {
             AskKind::Verify
         );
         assert_eq!(
-            detect_human_only(&tree("确认支付 ¥12", false), &[])
+            detect_human_only(&tree("支付密码", false), &[])
                 .unwrap()
                 .kind,
             AskKind::Pay

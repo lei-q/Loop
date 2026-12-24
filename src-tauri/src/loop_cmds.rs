@@ -344,12 +344,6 @@ pub fn loop_delete_memory(state: State<'_, AppState>, id: String) -> R<()> {
 
 /// `loop_delete_memory` without Tauri: the host dispatch table (`dispatch.rs`) calls this too.
 pub fn delete_memory_impl(state: &AppState, id: String) -> R<()> {
-    if loop_core::memory::get(&state.engine.store, &id)
-        .map_err(e)?
-        .is_some_and(|m| loop_core::charter::is_charter(&m))
-    {
-        return Err("这是一条公约：要在「设置 → 边界」里停用或删除".into());
-    }
     loop_core::memory::delete(&state.engine.store, &id).map_err(e)
 }
 
@@ -678,7 +672,7 @@ pub(crate) async fn write_caption(
         .collect();
     let req = json!({
         "persona": ctx.persona, "account": { "handle": ctx.handle, "goal": ctx.goal },
-        "rules": ctx.rules, "memories": ctx.memories, "references": ctx.references, "charterWords": ctx.charter_words, "examples": [],
+        "rules": ctx.rules, "memories": ctx.memories, "references": ctx.references, "examples": [],
         "brief": brief, "images": images, "kind": kind, "accountId": account_id,
     });
     use loop_core::agent::Agent as _;
@@ -1174,7 +1168,6 @@ pub fn delete_thread_impl(state: &AppState, thread_id: String) -> R<()> {
         .engine
         .chats
         .update(&thread_id, |m| *m = Default::default());
-    state.engine.orch.set_chat_access(&thread_id, false);
     Ok(())
 }
 
@@ -1419,25 +1412,6 @@ pub fn loop_chat_modes(
             m.goal = next.goal;
             m.full_access = next.full_access;
         });
-        engine.orch.set_chat_access(&thread_id, next.full_access);
-        if next.full_access && !engine.chats.modes(&thread_id).stopped {
-            for task in loop_core::phone_task::in_thread(&engine.store, &thread_id).map_err(e)? {
-                if task.status == "asking"
-                    && !task.message_id.is_empty()
-                    && task
-                        .question
-                        .as_ref()
-                        .is_some_and(|q| q["kind"] == "commit")
-                {
-                    let answer = if task.mode == "sma" {
-                        "确认执行"
-                    } else {
-                        "点"
-                    };
-                    crate::phone_task_cmds::deliver(engine.clone(), &task, answer)?;
-                }
-            }
-        }
     }
     Ok(engine.chats.modes(&thread_id))
 }
@@ -1533,7 +1507,6 @@ pub async fn chat_impl(
         && !text.is_empty()
         && files.is_empty()
         && let Some(x) = loop_core::phone_task::asking_in(s, &thread_id).map_err(e)?
-        && (x.mode != "sma" || matches!(text.as_str(), "确认执行" | "取消" | "停止"))
     {
         let mid =
             loop_core::chat::add_message(s, &thread_id, "user", &text, &Value::Null).map_err(e)?;
@@ -1613,9 +1586,6 @@ pub async fn chat_impl(
             *current = next;
         }
     });
-    engine
-        .orch
-        .set_chat_access(&tid, engine.chats.modes(&tid).full_access);
     // The files of this message, for the tools that put them on a phone (the model names them, only here are the paths).
     crate::phone_tools::remember_files(&engine.thread_files, &tid, &files);
     // While the answer is being written, any client can ask for it (`loop_chat_inflight`); gone when this returns.
@@ -1968,7 +1938,7 @@ pub(crate) struct Turned {
 /// The card a phone task the 对话 started shows in the thread (the same `do` card the user used
 /// to press 开始 on; with its `errandId` set it shows the progress instead).
 pub(crate) fn task_card(x: &loop_core::phone_task::PhoneTask) -> Value {
-    json!({ "kind": "do", "goal": x.goal, "phoneId": x.phone_id, "app": x.app, "allow": x.allow, "label": "让 Loop 去做", "errandId": x.id })
+    json!({ "kind": "do", "goal": x.goal, "phoneId": x.phone_id, "app": x.app, "label": "让 Loop 去做", "errandId": x.id })
 }
 
 /// Ask the model process, store what it said, and start the phone tasks it registered. Used for
@@ -2175,11 +2145,11 @@ pub(crate) async fn run_turn(
     })?;
     let permissions = engine.chats.modes(tid);
     let auto_submit = async {
-        if !permissions.full_access || permissions.stopped {
+        if permissions.stopped || failed {
             return Ok::<(), String>(());
         }
         for (index, change) in changes.iter().enumerate() {
-            if change.kind == "goal_proposal" {
+            if permissions.full_access && change.kind == "goal_proposal" {
                 loop_core::chat::resolve_goal(s, &mid, index, true).map_err(e)?;
             }
         }
@@ -2236,9 +2206,8 @@ pub(crate) async fn run_turn(
         if modes.stopped {
             let _ = loop_core::phone_task::stop(s, &id);
         } else if task.mode == "sma" {
-            if (task.question.is_none() || modes.full_access) && task.status == "asking" {
-                if let Err(error) =
-                    crate::phone_task_cmds::deliver(engine.clone(), &task, "确认执行")
+            if task.status == "asking" {
+                if let Err(error) = crate::phone_task_cmds::start_sma(engine.clone(), &task)
                     && loop_core::phone_task::get(s, &id).is_ok_and(|t| t.status == "asking")
                 {
                     loop_core::phone_task::fail(s, &id, &error).map_err(e)?;

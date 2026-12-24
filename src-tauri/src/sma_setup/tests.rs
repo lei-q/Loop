@@ -1,5 +1,5 @@
 use super::*;
-/// 模型选定脚本 → 宿主工具 → 待确认卡 → 真实执行 → 结果与轨迹。
+/// 模型选定脚本 → 宿主工具 → 任务卡 → 真实执行 → 结果与轨迹。
 /// 单独运行此用例，LOOP_SETTINGS 必须指向预先装好组件的临时目录；默认止于确认前。
 /// SMA_INTERRUPT=stop 或 takeover 验证中断。接管时可用 SMA_PARALLEL_SERIAL
 /// 指定另一台已打开抖音推荐流的设备，验证其 45 秒纯浏览独立完成。
@@ -102,7 +102,7 @@ async fn sma_confirmed_browse_acceptance() -> anyhow::Result<()> {
     let response=crate::sma::routes::dispatch(&engine.phone_host(),"run_sma",&json!({
         "_thread":tid,"account":account_id,"script":"xhs/base/xhs_ces_nurturing","allow":[],"params":{"run_seconds":60}
     }))?.context("未登记任务")?;
-    let message = loop_core::chat::add_message(&store, tid, "loop", "请核对确认卡", &response)?;
+    let message = loop_core::chat::add_message(&store, tid, "loop", "已安排浏览", &response)?;
     phone_task::attach_message(
         &store,
         response["errandId"].as_str().context("缺少卡片")?,
@@ -126,12 +126,7 @@ async fn sma_confirmed_browse_acceptance() -> anyhow::Result<()> {
             && spec["job"]["account"] == account_id
             && spec["job"]["allow"] == serde_json::json!([])
     );
-    let q = card.question.as_ref().context("缺少确认卡")?;
-    ensure!(
-        q["text"]
-            .as_str()
-            .is_some_and(|s| s.contains("60 秒") && s.contains("不搜索、不点赞、不收藏、不关注"))
-    );
+    ensure!(card.question.is_none() && response["status"] == "queued");
     eprintln!(
         "模式={}，状态={}，脚本={}，参数={}，授权={}",
         card.mode, card.status, spec["job"]["script"], spec["job"]["params"], spec["job"]["allow"]
@@ -204,13 +199,13 @@ async fn sma_confirmed_browse_acceptance() -> anyhow::Result<()> {
     };
     std::fs::File::create_new(home.join("confirmed.once"))?;
     if let Some(id) = &parallel {
-        phone_task_cmds::errand_answer_impl(&state, id.clone(), "确认执行".into(), None)
+        phone_task_cmds::start_sma(engine.clone(), &phone_task::get(&store, id)?)
             .map_err(anyhow::Error::msg)?;
     }
     let mut interrupted = None;
     let mut rx = engine.bus.subscribe();
     let start = Instant::now();
-    phone_task_cmds::errand_answer_impl(&state, card.id.clone(), "确认执行".into(), None)
+    phone_task_cmds::start_sma(engine.clone(), card)
         .map_err(anyhow::Error::msg)?;
     let mut guarded = false;
     let end = loop {

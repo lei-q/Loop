@@ -286,10 +286,7 @@ def run(browser, url):
                 fits(", .ops-body")
         elif name == "设置":
             nav = page.locator(".set-nav")
-            nav.get_by_text("自动执行与授权", exact=True).click()
-            fits(", .set-main")
-            click("我的公约")
-            fits(", .set-main")
+            assert nav.get_by_text("自动执行与授权", exact=True).count() == 0
             nav.locator("summary").click()
             nav.get_by_text("自定义模型", exact=True).click()
             fits(", .set-main")

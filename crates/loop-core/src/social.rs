@@ -266,8 +266,8 @@ pub fn prepare(
         let browser = post.browser_binding.as_ref();
         let goal = if browser.is_some() { format!("在浏览器核对 {} {handle} 的发帖内容，完成后回到分发空间确认结果", app.name) } else { goal };
         let action = if browser.is_some() {
-            json!({"kind":"browserPost","publishAccount":id,"allow":[]})
-        } else { json!({"kind":"do","goal":goal,"phoneId":phone,"app":app.package,"allow":["发布"],"errandId":task,"publishAccount":id}) };
+            json!({"kind":"browserPost","publishAccount":id})
+        } else { json!({"kind":"do","goal":goal,"phoneId":phone,"app":app.package,"errandId":task,"publishAccount":id}) };
         let now = now_ms();
         tx.execute(
             "INSERT INTO thread(id,title,refs,created_at,memory_account) VALUES (?1,?2,?3,?4,?5)",
@@ -302,7 +302,7 @@ pub fn prepare(
             None
         };
         let mode = if browser.is_some() { "browser" } else if brief.is_some() { "sma" } else { "do" };
-        tx.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,mode,brief) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![task,thread,message,phone,goal,app.package,action["allow"].to_string(),now,mode,brief])?;
+        tx.execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,mode,brief) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![task,thread,message,phone,goal,app.package,"[]",now,mode,brief])?;
         if let Some(binding) = browser {
             tx.execute("UPDATE errand SET status='need_you' WHERE id=?1",[&task])?;
             crate::browser::enqueue(&tx,binding,&task,post)?;
@@ -431,7 +431,7 @@ mod tests {
         let task = crate::phone_task::get(&s, &jobs[1].task_id).unwrap();
         assert_eq!(task.mode, "do");
         assert_eq!(task.app.as_deref(), Some("com.ss.android.ugc.aweme"));
-        assert_eq!(task.allow, ["发布"]);
+        assert!(task.question.is_none());
         assert!(task.goal.contains("我的周末"));
         assert_ne!(jobs[0].thread_id, jobs[1].thread_id);
         assert!(prepare(&s, &post).is_err(), "不可重复派发进行中的账号");

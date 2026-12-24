@@ -43,16 +43,6 @@ export interface DreamView {
   stats: { expired: number; dropped: number; archived: number; merged: number; updated: number; retired: number; added: number; asked: number; skipped: number; note: string };
   changes: { memoryId: string; by: string; op: string; before: string | null; after: string | null; reason: string }[];
 }
-/** 设置 → 边界: what the code holds Loop to, read out of the code that enforces it. */
-export interface BoundariesView {
-  modelSide: boolean;
-  groups: { id: string; title: string; summary: string; enforcedAt: string; items: string[] }[];
-}
-/** 设置 → 边界 → 我的公约. `scope`: all, one account (words only) or one app. */
-export type CharterWhere = { kind: "all" } | { kind: "account"; value: string } | { kind: "app"; value: string };
-export interface CharterBody { scope: CharterWhere; denyButtons: string[]; denyWords: string[] }
-export interface CharterView { id: string; text: string; on: boolean; charter: CharterBody; hits: number }
-export interface CharterList { list: CharterView[]; choices: { buttons: string[] }; accounts: { id: string; handle: string }[] }
 export interface AskView { id: string; kind: string; accountId: string | null; handle: string | null; phoneId: string | null; title: string; body: string; payload: any; createdAt: number }
 export interface DraftView { id: string; kind: string; accountId: string; handle: string; phoneId: string; context: any; text: string; createdAt: number }
 export interface RunView { originThread?: string | null;
@@ -95,7 +85,7 @@ export interface ChatAction {
   /** plan: the skills handed over together, one per step */
   steps?: { skillId: string; accountId: string; schedule?: string | null; runSeconds?: number }[] | null;
   /** do: a task card (交代一件事); errandId once started */
-  goal?: string | null; phoneId?: string | null; app?: string | null; allow?: string[] | null; errandId?: string;
+  goal?: string | null; phoneId?: string | null; app?: string | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
   stage?: "ask" | "need_you" | "done" | "failed" | "stopped" | "playbook"; options?: string[] | null; askKind?: string;
   /** skill_run: a run started from 对话 with run_skill, telling how it went */
@@ -109,9 +99,9 @@ export interface ComputerTask { id: string; threadId: string; messageId: string;
 
 /** 交代一件事 being done on a phone (loop-core phone_task/mod.rs). */
 export interface PhoneTask {
-  id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null; allow: string[];
+  id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null;
   status: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped";
-  steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string; why?: string; completionCondition?: string; pendingActionId?: string } | null;
+  steps: string[]; question: { kind: string; text: string; options?: string[]; word?: string; why?: string; completionCondition?: string } | null;
   result: string | null; error: string | null; runId: string | null; costCny: number;
   skillId: string | null; skillTitle: string | null; createdAt: number; endedAt: number | null;
   /** The skill is being written right now (the card keeps saying so after you come back). */
@@ -408,7 +398,7 @@ export const loop = {
   computerQuestionAnswer: (id: string, text: string) => invoke("loop_computer_question_answer", { id, text }),
   threadPlan: (threadId: string) => invoke<PlanStep[]>("loop_thread_plan", { threadId }),
   errandStart: (messageId: string) => invoke<string>("loop_errand_start", { messageId }),
-  errandAnswer: (id: string, text: string, pendingActionId?: string) => invoke("loop_errand_answer", { id, text, pendingActionId }),
+  errandAnswer: (id: string, text: string) => invoke("loop_errand_answer", { id, text }),
   errandContinue: (id: string) => invoke("loop_errand_continue", { id }),
   errandStop: (id: string) => invoke("loop_errand_stop", { id }),
   errandSaveSkill: (id: string, messageId?: string) => invoke<{ id: string; title: string }>("loop_errand_save_skill", { id, messageId }),
@@ -527,10 +517,6 @@ export const loop = {
   dreamLatest: () => invoke<DreamView | null>("loop_dream_latest"),
   dreamUndo: (id: string) => invoke<number>("loop_dream_undo", { id }),
   dreamNow: () => invoke<{ id: string; stats: DreamView["stats"] }>("loop_dream_now"),
-  boundaries: () => invoke<BoundariesView>("loop_boundaries"),
-  charters: () => invoke<CharterList>("loop_charters"),
-  charterAdd: (charter: CharterBody) => invoke<string>("loop_charter_add", { charter }),
-  charterSet: (id: string, on: boolean) => invoke("loop_charter_set", { id, on }),
   addMemory: (accountId: string, kind: string, text: string) => invoke("loop_add_memory", { accountId, kind, text }),
   flagStep: (runId: string, seq: number, reason: string, note: string) => invoke("loop_flag_step", { runId, seq, reason, note }),
   setAccountGoal: (accountId: string, goal: string) => invoke("loop_set_account_goal", { accountId, goal }),

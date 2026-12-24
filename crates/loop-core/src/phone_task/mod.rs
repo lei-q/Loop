@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 mod session;
 pub use session::TaskSession;
 
-/// Buttons that change something for good. Same list as the model side (`agent/phone/errand.ts`).
+/// 只读探索和弹窗识别使用的提交标记。
 pub const COMMIT_WORDS: &[&str] = &[
     "发送",
     "发布",
@@ -111,12 +111,11 @@ pub struct PhoneTask {
     pub intent_id: Option<String>,
     pub goal: String,
     pub app: Option<String>,
-    pub allow: Vec<String>,
     /// `running` / `asking` / `need_you` / `paused` / `done` / `failed` / `stopped`.
     pub status: String,
     /// One short label per step taken: 打开 小红书, 点「搜索」, 输入「周末去哪儿」…
     pub steps: Vec<String>,
-    /// What it waits for: `{kind: ask|commit|need_you, text, options, word?, askId?}`.
+    /// What it waits for: `{kind: ask|need_you, text, options, word?, askId?}`.
     pub question: Option<Value>,
     pub result: Option<String>,
     pub error: Option<String>,
@@ -157,7 +156,7 @@ impl PhoneTask {
     }
 }
 
-const COLS: &str = "id, thread_id, message_id, phone_id, account_id, intent_id, goal, app, allow, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
+const COLS: &str = "id, thread_id, message_id, phone_id, account_id, intent_id, goal, app, status, history, steps, question, answer, result, error, run_id, cost_cny, skill_id, skill_title, created_at, ended_at, origin, brief, mode";
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
     let j = |i: usize| -> rusqlite::Result<Value> {
@@ -166,17 +165,17 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
             .unwrap_or(Value::Null))
     };
     let id: String = r.get(0)?;
-    let skill_id: Option<String> = r.get(18)?;
+    let skill_id: Option<String> = r.get(17)?;
     // Only when it can tell (the user's skill folder is known): a file that is no longer there.
     let skill_removed = skill_id
         .as_deref()
         .and_then(crate::teach::user_skill_path)
         .is_some_and(|p| !p.is_file());
     Ok(PhoneTask {
-        retry_metrics: r.get::<_, String>(24)? == "sma"
-            && r.get::<_, String>(9)? == "failed"
-            && r.get::<_, String>(22)? == "chat"
-            && j(23)?["job"]["script"]
+        retry_metrics: r.get::<_, String>(23)? == "sma"
+            && r.get::<_, String>(8)? == "failed"
+            && r.get::<_, String>(21)? == "chat"
+            && j(22)?["job"]["script"]
                 .as_str()
                 .and_then(crate::sma::Script::find)
                 .is_some_and(|s| s.is_metrics()),
@@ -187,11 +186,11 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneTask> {
         message_id: r.get(2)?,
         phone_id: r.get(3)?,
         account_id: r.get(4)?, intent_id: r.get(5)?, goal: r.get(6)?, app: r.get(7)?,
-        allow: serde_json::from_value(j(8)?).unwrap_or_default(), status: r.get(9)?,
-        history: serde_json::from_value(j(10)?).unwrap_or_default(), steps: serde_json::from_value(j(11)?).unwrap_or_default(),
-        question: Some(j(12)?).filter(|v| !v.is_null()), answer: r.get(13)?, result: r.get(14)?, error: r.get(15)?,
-        run_id: r.get(16)?, cost_cny: r.get(17)?, skill_id: r.get(18)?, skill_title: r.get(19)?,
-        created_at: r.get(20)?, ended_at: r.get(21)?, origin: r.get(22)?, brief: r.get(23)?, mode: r.get(24)?,
+        status: r.get(8)?,
+        history: serde_json::from_value(j(9)?).unwrap_or_default(), steps: serde_json::from_value(j(10)?).unwrap_or_default(),
+        question: Some(j(11)?).filter(|v| !v.is_null()), answer: r.get(12)?, result: r.get(13)?, error: r.get(14)?,
+        run_id: r.get(15)?, cost_cny: r.get(16)?, skill_id: r.get(17)?, skill_title: r.get(18)?,
+        created_at: r.get(19)?, ended_at: r.get(20)?, origin: r.get(21)?, brief: r.get(22)?, mode: r.get(23)?,
     })
 }
 
@@ -224,7 +223,7 @@ pub fn begin_saving(id: &str) -> Result<Saving> {
     Ok(Saving(id.to_string()))
 }
 
-/// A new errand from a task card. `allow` is kept to [`COMMIT_WORDS`].
+/// A new errand from a task card.
 pub fn create(
     store: &Store,
     thread_id: &str,
@@ -232,32 +231,26 @@ pub fn create(
     phone_id: &str,
     goal: &str,
     app: Option<&str>,
-    allow: &[String],
 ) -> Result<String> {
-    create_for_account(store, thread_id, message_id, None, phone_id, goal, app, allow)
+    create_for_account(store, thread_id, message_id, None, phone_id, goal, app)
 }
 
 pub fn create_for_account(
     store: &Store, thread_id: &str, message_id: &str, account_id: Option<&str>,
-    phone_id: &str, goal: &str, app: Option<&str>, allow: &[String],
+    phone_id: &str, goal: &str, app: Option<&str>,
 ) -> Result<String> {
-    insert_errand(&store.conn(), thread_id, message_id, account_id, phone_id, goal, app, allow)
+    insert_errand(&store.conn(), thread_id, message_id, account_id, phone_id, goal, app)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn insert_errand(c: &rusqlite::Connection, thread_id: &str, message_id: &str, account_id: Option<&str>,
-    phone_id: &str, goal: &str, app: Option<&str>, allow: &[String]) -> Result<String> {
+    phone_id: &str, goal: &str, app: Option<&str>) -> Result<String> {
     if goal.trim().is_empty() {
         bail!("要做的事是空的");
     }
-    let allow: Vec<&String> = allow
-        .iter()
-        .filter(|w| COMMIT_WORDS.contains(&w.as_str()))
-        .collect();
     let id = new_id("err");
     c.execute(
-        "INSERT INTO errand(id, thread_id, message_id, phone_id, account_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, thread_id, message_id, phone_id, account_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), serde_json::to_string(&allow)?, now_ms()],
+        "INSERT INTO errand(id, thread_id, message_id, phone_id, account_id, goal, app, allow, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8)",
+        params![id, thread_id, message_id, phone_id, account_id, goal.trim(), app.filter(|a| !a.trim().is_empty()), now_ms()],
     )?;
     Ok(id)
 }
@@ -272,15 +265,12 @@ pub fn create_from_chat(
     phone_id: &str,
     goal: &str,
     app: Option<&str>,
-    allow: &[String],
     brief: &str,
     explore: bool,
 ) -> Result<String> {
-    // Exploring only reads: whatever the 对话 allowed is not carried over.
-    let allow: &[String] = if explore { &[] } else { allow };
     let mut conn = store.conn();
     let tx = conn.transaction()?;
-    let id = insert_errand(&tx, thread_id, "", account_id, phone_id, goal, app, allow)?;
+    let id = insert_errand(&tx, thread_id, "", account_id, phone_id, goal, app)?;
     let intent_id = crate::task_intent::create_conn(&tx, thread_id, goal, account_id, Some(phone_id), app)?;
     tx.execute(
         "UPDATE errand SET origin='chat', brief=?2, mode=?3, intent_id=?4 WHERE id=?1",
@@ -290,26 +280,26 @@ pub fn create_from_chat(
     Ok(id)
 }
 
-/// SMA 在回复挂载后消费本次委托或等待用户确认。绑定参数放在不向前端序列化的 brief，不允许模型自选执行器路径。
+/// 聊天回复挂载后执行脚本。绑定参数保存在不向前端序列化的 brief 中。
 pub fn propose_sma(
     store: &Store,
     thread: &str,
     phone: &str,
     app: &str,
     goal: &str,
-    details: &str,
     request: &Value,
 ) -> Result<String> {
     let id = new_id("err");
-    let question = (request["automatic"] != true).then(|| {
-        json!({"kind":"commit","text":details,"options":["确认执行","取消"]}).to_string()
-    });
-    store.conn().execute("INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,origin,mode,status,brief,question) VALUES (?1,?2,'',?3,?4,?5,'[]',?6,'chat','sma','asking',?7,?8)",params![id,thread,phone,goal,app,now_ms(),request.to_string(),question])?;
+    store.conn().execute(
+        "INSERT INTO errand(id,thread_id,message_id,phone_id,goal,app,allow,created_at,origin,mode,status,brief)
+         VALUES (?1,?2,'',?3,?4,?5,'[]',?6,'chat','sma','asking',?7)",
+        params![id,thread,phone,goal,app,now_ms(),request.to_string()],
+    )?;
     Ok(id)
 }
 
-/// 只消费一次，未挂载的卡片、旧确认、并发点击都不能再发起执行。
-pub fn confirm_sma(store: &Store, id: &str) -> Result<()> {
+/// 任务卡挂载后只允许一个执行者领取。
+pub fn claim_sma(store: &Store, id: &str) -> Result<()> {
     let n = store.conn().execute(
         "UPDATE errand SET status='running',question=NULL
          WHERE id=?1 AND mode='sma' AND status='asking' AND message_id<>'' AND run_id IS NULL",
@@ -326,25 +316,6 @@ pub fn attach_message(store: &Store, id: &str, message_id: &str) -> Result<()> {
         params![id, message_id],
     )?;
     Ok(())
-}
-
-/// Whether a task with this very goal already failed since the user last spoke in the thread:
-/// the 对话 may not start the same thing again (it would only fail the same way).
-pub fn failed_since_user_spoke(
-    store: &Store,
-    thread_id: &str,
-    goal: &str,
-    research: bool,
-) -> Result<bool> {
-    // A task told to read up on the web first is another way of doing it: only an earlier failure of that kind stops it.
-    let n: i64 = store.conn().query_row(
-        "SELECT count(*) FROM errand WHERE thread_id=?1 AND goal=?2 AND status='failed'
-           AND created_at > (SELECT coalesce(max(at), 0) FROM message WHERE thread_id=?1 AND role='user')
-           AND (?3 = 0 OR instr(coalesce(brief, ''), ?4) > 0)",
-        params![thread_id, goal.trim(), research, RESEARCH_MARK],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
 }
 
 pub fn get(store: &Store, id: &str) -> Result<PhoneTask> {
@@ -414,10 +385,9 @@ fn save(store: &Store, e: &PhoneTask) -> Result<()> {
     let mut conn = store.conn();
     let tx = conn.transaction()?;
     let updated = tx.execute(
-        "UPDATE errand SET allow=?2, status=?3, history=?4, steps=?5, question=?6, answer=?7, result=?8, error=?9, run_id=?10, cost_cny=?11, skill_id=?12, skill_title=?13, ended_at=?14 WHERE id=?1",
+        "UPDATE errand SET status=?2, history=?3, steps=?4, question=?5, answer=?6, result=?7, error=?8, run_id=?9, cost_cny=?10, skill_id=?11, skill_title=?12, ended_at=?13 WHERE id=?1",
         params![
             e.id,
-            serde_json::to_string(&e.allow)?,
             e.status,
             serde_json::to_string(&e.history)?,
             serde_json::to_string(&e.steps)?,
@@ -458,7 +428,7 @@ fn recover_sessions(store: &Store, keep_queued: bool) -> Result<usize> {
     let reason = "Loop 重启前任务中断，请核对手机上的进度后再继续";
     let interrupted = {
         let mut query = tx.prepare("UPDATE errand SET status='stopped', error=?1, ended_at=?2, question=NULL
-            WHERE (status IN ('running','paused') OR (mode='sma' AND status='asking'))
+            WHERE (status IN ('running','paused') OR (status='asking' AND (mode='sma' OR json_extract(question,'$.kind')='commit')))
             AND NOT (?3 AND origin='chat' AND mode!='sma' AND status='running' AND run_id IS NULL
                 AND intent_id IS NOT NULL AND intent_id IN (SELECT id FROM task_intent WHERE status IN ('queued','planning')))
             RETURNING id,intent_id")?;
@@ -494,7 +464,6 @@ pub fn pending_intents(store: &Store) -> Result<Vec<PhoneTask>> {
 
 #[derive(Default)]
 pub struct Ctl {
-    pending_commit: Mutex<Option<String>>,
     answer: Mutex<Option<String>>,
     stop: AtomicBool,
     notify: Notify,
@@ -508,17 +477,6 @@ fn active() -> &'static Mutex<HashMap<String, Arc<Ctl>>> {
 /// Is this errand being worked on right now (in this process)?
 pub fn is_active(id: &str) -> bool {
     active().lock().unwrap().contains_key(id)
-}
-
-/// Consume a specific confirmation once, even if two windows answer at the same time.
-pub fn answer_commit(id: &str, pending: &str, text: &str) -> Result<()> {
-    let ctl = active().lock().unwrap().get(id).cloned().ok_or_else(|| anyhow!("任务已结束"))?;
-    let mut current = ctl.pending_commit.lock().unwrap();
-    anyhow::ensure!(current.as_deref() == Some(pending), "这次确认已处理，请核对当前内容");
-    *current = None;
-    *ctl.answer.lock().unwrap() = Some(text.to_owned());
-    ctl.notify.notify_waiters();
-    Ok(())
 }
 
 /// Hand the user's answer to the errand that is waiting for it. False when it is not running
@@ -600,9 +558,6 @@ impl Drop for Active {
 /// Steps an exploring task gets (a task that does something has no limit): it has to find the way, not walk all of it,
 /// and an app's feed will take every step it is given.
 pub const EXPLORE_STEPS: u32 = 30;
-/// Written at the head of the brief of a task told to read up on the web first (`phone_task` with `research`): a task with
-/// the same goal may be started again after one that failed without having done so.
-pub const RESEARCH_MARK: &str = "【先查教程】";
 /// Say something in the errand's thread. `stage`: what the message is about, for its buttons.
 fn say(store: &Store, e: &PhoneTask, text: &str, stage: &str, extra: Value) -> Result<String> {
     let mut action =

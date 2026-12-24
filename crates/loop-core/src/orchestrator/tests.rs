@@ -477,18 +477,16 @@ async fn stopping_a_topic_retires_its_running_and_queued_skills() {
 }
 
 #[test]
-fn one_shot_grants_follow_the_queued_run_only() -> Result<()> {
+fn queued_chat_run_keeps_the_original_thread() -> Result<()> {
     let e = env(("00:00", "00:00"));
     let thread = crate::chat::new_thread(&e.store, "t", &[])?;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-    for requested in [true, false] {
-        let mut args = json!({"skill":"xhs.reply_comments","account":"a1","_thread":thread});
-        if requested { args["_grants"] = json!(["回复评论", "发布笔记"]); }
+    for _ in 0..2 {
+        let args = json!({"skill":"xhs.reply_comments","account":"a1","_thread":thread});
         let result = crate::assistant::tool(&e.store, &dir, "run_skill", &args)?;
         let run = e.orch.next_queued("B", now_ms())?.unwrap();
         assert_eq!(run.id, result["runId"]);
-        let expected = if requested { vec!["reply"] } else { vec![] };
-        assert_eq!(run.chat_grants, expected);
+        assert_eq!(run.thread_id.as_deref(), Some(thread.as_str()));
         crate::tasks::cancel_run(&e.store, &run.id)?;
     }
     Ok(())

@@ -130,8 +130,7 @@ export interface RunStartRequest {
   scope: Scope;
   taskText: string;
   targetApp?: string;
-  allow: string[];
-  inlineCommit?: boolean;
+  readOnly?: boolean;
   origin: "chat" | "card" | "job" | "revalidation" | "shadow";
   budget: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
   playbookId?: string | null;
@@ -232,7 +231,7 @@ export class Engine {
       const req = raw as RunStartRequest;
       let trial: SkillTrial | undefined;
       if (req.trialSkillId !== undefined) {
-        if(req.origin!=="revalidation" || req.allow.length || req.demonstrationRunId || req.pendingActionId) throw new RpcError(RPC_ERRORS.refused,"复验入口不合法");
+        if(req.origin!=="revalidation" || req.demonstrationRunId || req.pendingActionId) throw new RpcError(RPC_ERRORS.refused,"复验入口不合法");
         const store=KnowledgeStore.open(join(this.hello.dataDir,"knowledge"));
         trial=eligibleSkills(store,this.hello.dataDir,this.hello.hostVersion,"candidate").find(t=>t.skill.id===req.trialSkillId && t.playbook.id===req.playbookId);
         if(!trial) throw new RpcError(RPC_ERRORS.refused,"技能候选不再符合复验条件");
@@ -639,7 +638,8 @@ export class Engine {
       mode: req.origin === "revalidation" || hit?.state === "trusted" ? "execution" : "learning",
       taskText: req.taskText,
       targetApp: req.targetApp,
-      ...(req.origin === "chat" ? { taskAllow: req.allow } : {}),
+      executeTask: req.origin === "chat" && !req.readOnly,
+      readOnly: req.readOnly,
       playbookId: hit?.playbook.id ?? null,
       demonstrationRunId: req.demonstrationRunId ?? null,
       subgoals: [
@@ -842,14 +842,6 @@ export class Engine {
       pages: prep.knowledge,
       appProfile: prep.knowledge,
       human: prep.human,
-      ...(req.origin === "chat" && req.inlineCommit ? {
-        confirmCommit: async (pending, word) => {
-          const request = { runId: req.runId, pendingActionId: pending.id, content: pending.intent.content, word };
-          assertMessage("pending.request", request);
-          const reply = await endpoint.request("pending.request", request, 15 * 60_000) as { pendingActionId?: string; confirmed?: boolean } | null;
-          return reply?.pendingActionId === pending.id && reply.confirmed === true;
-        },
-      } : {}),
       maxStepsPerAttempt: req.origin === "chat" ? Math.min(req.budget.maxSteps ?? 15, 30) : 15,
       maxAttempts: 2,
       // 影子运行与空闲复验都没有人看着：不能发起协助请求，拿不准就失败交给下次。
@@ -882,8 +874,8 @@ export class Engine {
       scope,
       taskText: started.task_text,
       targetApp: started.target_app,
-      allow: [],
-      origin: started.trigger === "revalidation" ? "revalidation" : "shadow",
+      origin: started.trigger === "revalidation" ? "revalidation" : started.execute_task ? "chat" : "shadow",
+      readOnly: started.read_only,
       budget: { maxSteps: 15 },
       playbookId: started.playbook_id,
       pendingActionId: started.pending_action_id,
@@ -954,7 +946,6 @@ export class Engine {
       deviceId,
       scope: pa.scope,
       taskText: sub.task.taskText,
-      allow: [],
       origin: "shadow",
       budget: { maxSteps: 3 },
     };

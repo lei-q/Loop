@@ -1035,7 +1035,7 @@ function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId
             </div>}
           </div>
           <button className="btn sm gh chat-mode" aria-label="目标" aria-pressed={modes.goal} title="目标 · 持续执行并核验结果，直到完成或需要你补充信息" onClick={() => toggle("goal")}><Icon name="target" size={16}/><span className="bl">目标</span></button>
-          <button className="btn sm gh chat-mode" aria-label="完全访问" aria-pressed={modes.fullAccess} title="完全访问 · 自动批准本话题的操作，关闭后恢复逐次确认" onClick={() => toggle("fullAccess")}><Icon name="shield" size={16}/><span className="bl">完全访问</span></button>
+          <button className="btn sm gh chat-mode" aria-label="完全访问" aria-pressed={modes.fullAccess} title="完全访问 · 自动批准本话题的其他工具请求" onClick={() => toggle("fullAccess")}><Icon name="shield" size={16}/><span className="bl">完全访问</span></button>
           <ThinkToggle pref={think} setPref={updateThink} caps={caps} />
         </div>
         {active && <button className="btn sm pri bt-send chat-stop" disabled={stopping} title="停止当前话题的任务（Esc）" onClick={stop}><Icon name="stop" size={16}/>{stopping ? "停止中" : "停止"}</button>}
@@ -1074,7 +1074,6 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
       <div className="tx">
         <div className="h"><span className={`pd ${live ? "or" : ""}`} />交代给 Loop · {phone?.name ?? "手机"}{errand && <span className="task-st">{queued ? "已排队" : ERRAND_STATUS[errand.status]}</span>}</div>
         <h4>{a.goal}</h4>
-        {a.allow?.some((word) => word === "点赞" || word === "赞") && <p className="task-allow">本次允许点赞</p>}
         {!errand && !a.errandId && <p className="dim" style={{ fontSize: 12 }}>点开始后 Loop 会占用这部手机，正在跑的事先让一让；缺什么会在这里问你。</p>}
         {!errand && !a.errandId && (
           <div className="acts">
@@ -1090,10 +1089,10 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
                 {shown.map((x, i) => <span key={i} className="task-step">{x}</span>)}
               </div>
             )}
-            {errand.status === "asking" && errand.question && (!hasAsk || errand.question.kind === "commit") && <>
+            {errand.status === "asking" && errand.question && !hasAsk && <>
               <p style={{ whiteSpace: "pre-wrap" }}>{errand.question.text}</p>
               <div className="acts">{errand.question.options?.map((option) => (
-                <button key={option} className="btn sm" disabled={busy} onClick={run(() => loop.errandAnswer(errand.id, option, errand.question?.pendingActionId))}>{option === "点" ? "确认执行" : option === "不点" ? "取消" : option}</button>
+                <button key={option} className="btn sm" disabled={busy} onClick={run(() => loop.errandAnswer(errand.id, option))}>{option}</button>
               ))}</div>
             </>}
             {live && <WaitBack phone={phone} />}
@@ -1104,9 +1103,9 @@ function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest
               {userFacingError(errand.error) !== errand.error && <details><summary>查看原因</summary><code>{errand.error}</code></details>}
             </div>}
             <div className="acts">
-              {live && !(errand.mode === "sma" && errand.status === "asking" && errand.question) && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
-              {latest && errand.retryMetrics && errand.status === "failed" && <button className="btn sm pri" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>重新登记采集</button>}
-              {errand.mode !== "sma" && !/已点击提交|提交结果未确认|引擎没有提供可核验/.test(errand.error ?? "") && (errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
+              {live && <button className="btn sm" disabled={busy} onClick={run(() => loop.errandStop(errand.id))}>停止</button>}
+              {latest && errand.retryMetrics && errand.status === "failed" && <button className="btn sm pri" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>重新采集</button>}
+              {errand.mode !== "sma" && (errand.status === "stopped" || errand.status === "failed") && <button className="btn sm gh" disabled={busy} onClick={run(() => loop.errandContinue(errand.id))}>接着做</button>}
               {phone && <button className="btn sm gh" onClick={() => ctx.pip(phone.id)}>看一眼手机</button>}
               {errand.runId && <button className="btn sm gh" onClick={() => ctx.trace(errand.runId!)}>每一步</button>}
               <span className="sp" />

@@ -49,8 +49,6 @@ pub struct ReplyContext {
     pub rules: Vec<String>,
     pub memories: Vec<String>,
     pub examples: Vec<Example>,
-    /// Words the user's 公约 forbid in what is written for this account (`charter.rs`): the model process checks the answer against them.
-    pub charter_words: Vec<String>,
 }
 
 /// An account memory the user's own actions produced (confirming or dropping a draft, flagging a
@@ -81,9 +79,7 @@ pub fn delete(store: &Store, memory_id: &str) -> Result<()> {
 
 /// Build the reply context. `comment` drives the full-text search for related lessons.
 pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<ReplyContext> {
-    // Before the connection is held below: the 公约 are read through the same one.
     let references = crate::references::excerpts(store, account_id, comment)?;
-    let charter_words = crate::charter::words_for(store, account_id).unwrap_or_default();
     let c = store.conn();
     let (handle, goal, persona_id): (String, String, String) = c.query_row(
         "SELECT handle, goal, persona_id FROM account WHERE id=?1 AND removed_at IS NULL",
@@ -139,7 +135,6 @@ pub fn reply_context(store: &Store, account_id: &str, comment: &str) -> Result<R
         rules,
         memories,
         examples,
-        charter_words,
     })
 }
 

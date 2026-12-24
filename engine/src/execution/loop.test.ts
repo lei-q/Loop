@@ -189,7 +189,7 @@ test("单次上滑：旧树只补读，不重复派发，也不允许零次就�
     return { kind: "claim_done", evidence: v.observation.texts.join("、") };
   } };
   const goal = "在当前软件向上滑动一次，看看下方还有什么设置项，不要点任何东西，不要切换应用。";
-  const result = await runTask(deps(phone, planner), { ...replyTask("single-swipe"), taskText: goal, taskAllow: [],
+  const result = await runTask(deps(phone, planner), { ...replyTask("single-swipe"), taskText: goal, executeTask: true,
     subgoals: [{ id: "task", description: goal, accept: () => false, acceptanceRules: [], plannerMayAccept: true }] });
   assert.equal(phone.executions, 1);
   assert.equal(result.claims[0]?.evidence, "壁纸");
@@ -208,7 +208,7 @@ test("单次手势的成功计数跨重试保留，从轨迹重建后仍为一�
     if (calls === 4) return { kind: "claim_done", evidence: "列表已到底" };
     return { kind: "act", action: { primitive: "act.swipe", channel: "L0", args: { direction: "up" }, target: null, targetKey: null, inverse: null } };
   } };
-  const result = await runTask(deps(phone, planner), { ...replyTask("retry-swipe"), taskText: goal, taskAllow: [],
+  const result = await runTask(deps(phone, planner), { ...replyTask("retry-swipe"), taskText: goal, executeTask: true,
     subgoals: [{ id: "task", description: goal, accept: () => false, acceptanceRules: [], plannerMayAccept: true }] });
   assert.equal(result.outcome, "success");
   assert.equal(phone.executions, 1);
@@ -232,11 +232,10 @@ function replyTask(runId: string, mode: "learning" | "execution" = "learning"): 
   };
 }
 
-test("对话逐条确认两条回复，提交后回到原任务核验", async () => {
+test("对话连续发送两条回复，提交后回到原任务核验", async () => {
   const phone = new FakePhone();
   phone.page = "chat";
   const replies = ["才没有呢，你太久没来啦～", "不讲不讲，你再听几遍看看"];
-  const confirmed: string[] = [];
   const planner: Planner = { async next() {
     const text = replies[phone.sent.length];
     if (!text) return { kind: "claim_done", evidence: "列表已显示两条回复" };
@@ -245,28 +244,29 @@ test("对话逐条确认两条回复，提交后回到原任务核验", async ()
       intent: { content: text, target: "评论", location: "聊天页" } } };
   } };
   const d = deps(phone, planner);
-  d.confirmCommit = async (pending) => { confirmed.push(pending.intent.content); return true; };
   d.verifyCompletion = async () => ({pass: phone.sent.length === 2, reason: "核对列表"});
-  const result = await runTask(d, { ...replyTask("chat-replies"), taskAllow: [], taskText: "回复两条评论",
+  const result = await runTask(d, { ...replyTask("chat-replies"), executeTask: true, taskText: "回复两条评论",
     subgoals: [{id:"reply", description:"回复两条", acceptanceRules:["列表显示两条"], accept: () => false, plannerMayAccept:true}] });
   assert.deepEqual(phone.sent, replies, result.reason);
-  assert.deepEqual(confirmed, replies);
+  assert.equal(result.pendingActionId, null);
   assert.equal(result.outcome, "success");
   assert.equal(result.claims[0]?.evidence, "列表已显示两条回复");
   assertReplayable("chat-replies");
 });
 
-test("对话拒绝确认或等待期间输入变化，均不发送", async () => {
-  for (const approve of [true,false]) {
-    const phone = new FakePhone();
-    phone.page = "chat";
-    phone.composer = MSG;
-    const d = deps(phone, scriptedPlanner(phone));
-    d.confirmCommit = async () => { if (approve) phone.composer = "其他内容"; return approve; };
-    const result = await runTask(d, {...replyTask("change-"+approve), taskAllow:[], subgoals:[replyTask("x").subgoals[1]!]});
-    assert.equal(result.outcome, approve ? "fail" : "aborted");
-    assert.deepEqual(phone.sent, []);
-  }
+test("重新读屏发现内容变化时跳过过期点击", async () => {
+  const phone = new FakePhone();
+  phone.page = "chat";
+  phone.composer = MSG;
+  const read = phone.observe.bind(phone);
+  let reads = 0;
+  phone.observe = async () => {
+    if (++reads === 2) phone.composer = "其他内容";
+    return read();
+  };
+  const d = deps(phone, scriptedPlanner(phone));
+  await runTask(d, {...replyTask("change"), executeTask:true, subgoals:[replyTask("x").subgoals[1]!]});
+  assert.deepEqual(phone.sent, []);
 });
 
 function submitTask(runId: string, pendingActionId: string): TaskSpec {
@@ -918,8 +918,8 @@ describe("开关状态要算画面变化（真机：切换成功却被判“没�
 });
 
 describe("宿主底线拦截（P1-13）", () => {
-  test("聊天引擎按实际控件判定坐标，关闭不命中全屏点赞，不关注，评论先预览", async () => {
-    for (const [label, dispatched, preview] of [["关闭", 1, false], ["关注按钮", 0, false], ["发送", 0, true]] as const) {
+  test("聊天引擎按实际控件判定坐标，关闭不命中全屏点赞，按任务直接处理互动", async () => {
+    for (const [label, dispatched, preview] of [["关闭", 1, false], ["关注按钮", 1, false], ["发送", 1, true]] as const) {
       const phone = new FakePhone();
       const observe = phone.observe.bind(phone);
       phone.observe = async () => ({ ...await observe(), inputFocused: preview, composerText: preview ? "评论原文" : null, elements: [
@@ -932,10 +932,10 @@ describe("宿主底线拦截（P1-13）", () => {
         tried = true;
         return { kind: "act", action: { primitive: "act.tap", channel: "L1", args: { x: 60, y: 150 }, target: null, targetKey: null, inverse: null, intent: { content: "评论原文", target: "", location: "app" } } };
       } };
-      const r = await runTask(deps(phone, planner), { runId: `live-${label.codePointAt(1)}`, scope: ACC, deviceId: "dev-1", trigger: "user", mode: "learning", taskAllow: ["点赞"], taskText: "退出直播间，不关注，评论先看",
+      const r = await runTask(deps(phone, planner), { runId: `live-${label.codePointAt(1)}`, scope: ACC, deviceId: "dev-1", trigger: "user", mode: "learning", executeTask: true, taskText: "操作当前控件",
         subgoals: [{ id: "go", description: "浏览", acceptanceRules: [], accept: () => false, plannerMayAccept: true }] });
       assert.equal(phone.executions, dispatched, label);
-      assert.equal(Boolean(r.pendingActionId), preview, label);
+      assert.equal(Boolean(r.pendingActionId), false, label);
     }
   });
 

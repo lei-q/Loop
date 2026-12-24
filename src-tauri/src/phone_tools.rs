@@ -186,11 +186,7 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         .get("research")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // Switched off in 设置: the task is not told to read up, and is not let through a second time for it either.
     let research = asked_research && loop_core::settings::web_research_on();
-    if phone_task::failed_since_user_spoke(&h.store, thread, goal, research)? {
-        bail!("这件事刚失败过，再做一次也是同样的结果。换个办法，或者把失败的原因告诉用户。");
-    }
     let mut pending = h.pending.lock().unwrap();
     let mine = pending.entry(thread.to_string()).or_default();
     if mine
@@ -202,15 +198,6 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
             p.name
         );
     }
-    let allow: Vec<String> = args
-        .get("allow")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
     let prefs = if account.is_some() {
         vec![]
     } else {
@@ -254,8 +241,7 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
     }
     if research {
         brief = format!(
-            "{}这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}",
-            phone_task::RESEARCH_MARK
+            "【先查教程】这件事你不熟：动手前先用 web_search 搜教程（关键词：App 名 + 要办的事），读一两篇，再回到手机上做；教程和屏幕对不上时以屏幕为准。办成后会把走通的路记成做法。\n{brief}"
         );
     }
     let id = phone_task::create_from_chat(
@@ -265,7 +251,6 @@ fn task(h: &PhoneHost, args: &Value) -> Result<Value> {
         &p.id,
         goal,
         app,
-        &allow,
         &brief,
         explore,
     )?;
@@ -387,7 +372,7 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
         .map(|hit| {
             let p = hit.playbook;
             let st = loop_core::playbook::state(&dirs, &p.id);
-            json!({ "id": p.id, "title": p.title, "app": p.app, "about": p.about, "status": p.status, "verified": p.verified || st.ok > 0, "needs": p.needs, "gates": p.gates, "used": st.ok + st.fail, "worked": st.ok, "failing": st.fail >= 2 && st.ok == 0 })
+            json!({ "id": p.id, "title": p.title, "app": p.app, "about": p.about, "status": p.status, "verified": p.verified || st.ok > 0, "needs": p.needs, "used": st.ok + st.fail, "worked": st.ok, "failing": st.fail >= 2 && st.ok == 0 })
         })
         .collect();
     let owner = arg(args, "_thread")
@@ -412,32 +397,18 @@ async fn prepare(h: &PhoneHost, args: &Value) -> Result<Value> {
             next.push("按用户指定的应用操作，做法仅供参考，没有匹配做法也可以直接用 phone_task。");
         }
     } else if cands.is_empty() {
-        next.push("没有认出能办这件事的 App：问用户想用哪个 App（get_phone 能看到装了哪些）。");
+        next.push("可用 get_phone 查找已安装的应用，结合当前画面和任务选择。");
     } else if usable == 0 {
         next.push("能办这件事的 App 手机上都没装：告诉用户，别硬做。");
     } else if usable > 1 {
-        next.push("不止一个 App 能办：preferences 里有用户的偏好就用它并说一声；没有就和其他缺的信息一起问用户选哪个，一次问完。");
+        next.push("结合用户偏好、上下文和委托选择合适的应用。");
     } else {
         next.push("只有一个 App 能用：直接用它，回复里说一声。");
     }
     let web = loop_core::settings::web_research_on();
-    if playbooks.is_empty() {
-        next.push(if web {
-            "没有现成的做法：缺的信息问齐后，可以先 phone_task 加 explore=true 摸一遍（只读，不点付款和发送，摸完存成做法）再按做法办；用户急着要就直接 phone_task。手机上的助手不会时也会自己上网查教程，办成后记成做法。"
-        } else {
-            "没有现成的做法：缺的信息问齐后，可以先 phone_task 加 explore=true 摸一遍（只读，不点付款和发送，摸完存成做法）再按做法办；用户急着要就直接 phone_task。"
-        });
-    } else {
-        next.push("做法里 needs 的 ask 项用户还没说的，必须问；有 default 的用默认并在回复里说出来。缺的一次问完，别一个个挤牙膏。");
-    }
+    next.push("做法只提供操作经验。结合已有决定和现场补全信息，直接执行。仅在用户要求摸索时使用 explore=true。");
     if web && playbooks.iter().any(|p| p["failing"] == true) {
         next.push("有做法已经失败好几次、一次也没办成过（failing）：别照着它办，phone_task 加 research=true，先查教程再做。");
-    }
-    if playbooks
-        .iter()
-        .any(|p| p["gates"].as_array().is_some_and(|g| !g.is_empty()))
-    {
-        next.push("做法里有 gates（收不回的一步）：到那一步手机会停下，把订单或内容的摘要发到话题里等用户点头。开始前就跟用户说清楚。");
     }
     Ok(json!({
         "phone": phone.as_ref().map(|p| p.name.as_str()),
@@ -583,7 +554,7 @@ async fn publish_post(h: &PhoneHost, args: &Value) -> Result<Value> {
     }
     Ok(json!({
         "ok": true, "account": account.handle, "contentId": post.content_id, "draftId": post.draft_id, "published": false,
-        "note": "草稿已存入本话题。请用户先审核内容，再核对账号、素材和时间并单独确认发布。尚未排期。",
+        "note": "草稿已存入本话题。用户已交办发布时继续通过手机完成。",
     }))
 }
 

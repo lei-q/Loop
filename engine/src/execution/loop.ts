@@ -206,7 +206,8 @@ export interface Notifier {
 
 export interface TaskSpec {
   targetApp?: string;
-  taskAllow?: readonly string[];
+  executeTask?: boolean;
+  readOnly?: boolean;
   runId: string;
   scope: Scope;
   deviceId: string | null;
@@ -253,8 +254,6 @@ export interface LoopDeps {
   demoRecorder?: DemoRecorder;
   /** 人工通道；提供时，安全关口与重试用尽的子目标会请人协助（19.3）。 */
   human?: HumanChannel;
-  /** Desktop can answer one draft while the original task and its verification are still live. */
-  confirmCommit?(pending: PendingAction, word: string): Promise<boolean>;
   /** 知识求助的等待时限，默认 30 分钟。 */
   knowledgeHelpTimeoutMs?: number;
   /** false：重试用尽也不请人示范（录制首次遇到时的失败，不让示范改变系统）；安全关口照样请人处理。默认 true。 */
@@ -341,6 +340,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       task_template: null,
       task_text: task.taskText,
       ...(task.targetApp ? { target_app: task.targetApp } : {}),
+      ...(task.executeTask ? { execute_task: true } : {}),
+      ...(task.readOnly ? { read_only: true } : {}),
       mode: task.mode,
       playbook_id: task.playbookId ?? null,
       pending_action_id: task.pendingActionId ?? null,
@@ -571,7 +572,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         }
 
         // 桌面聊天任务只有引擎判断按钮。坐标、回放和模型动作都以当前帧的实际控件为准。
-        const a = task.taskAllow && s.action.primitive === "act.tap" ? resolveTaskTap(s.action, obs) : s.action;
+        const a = task.executeTask && s.action.primitive === "act.tap" ? resolveTaskTap(s.action, obs) : s.action;
         // 读屏失败、只有截图时，元素类动作一律不执行（契约 §2.1：禁点按、输入）。
         if (obs.screenOnly && SCREEN_ONLY_FORBIDDEN.has(a.primitive)) {
           rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId, payload: { step: "replan", reason: `这一屏只有截图，${a.primitive} 不能执行` } });
@@ -597,7 +598,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
           feedback = "你要点的位置就是刚被安全守卫拦下的那个控件。被拦下的控件不能换编号、坐标或标签再点；换一条不经过它的路，没有就用 fail";
           continue;
         }
-        let req = rec.record({
+        const req = rec.record({
           type: "ActionRequested",
           source: "execution",
           causation_id: null,
@@ -632,17 +633,16 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
         };
         const ctx: GuardContext = {
           mode: rec.run.mode,
-          stopAtCommit: task.trigger === "revalidation",
-          ...(task.taskAllow ? { taskAllow: task.taskAllow } : {}),
+          stopAtCommit: task.trigger === "revalidation" || !!task.readOnly,
+          executeTask: task.executeTask,
           autonomy: deps.autonomy,
           hasInverse: a.inverse !== null,
           subgoalRequiresSocial: a.subgoalRequiresSocial ?? false,
           socialQuotaRemaining: deps.socialQuotaRemaining,
           confirmed,
         };
-        let auth = await deps.gateway.authorize(input, ctx, a.inverse);
-        let decision = auth.decision;
-        let inline: PendingAction | undefined;
+        const auth = await deps.gateway.authorize(input, ctx, a.inverse);
+        const decision = auth.decision;
         lastDecision = decision;
         rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: sgId, payload: toGuardDecidedPayload(decision, auth.inverseDecision) });
 
@@ -668,63 +668,35 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             hostReplay: a.primitive.startsWith("host.") ? { primitive: a.primitive, args: a.args } : null,
             now: deps.now(),
           });
-          if (deps.confirmCommit && submitted.has(created.intentHash)) {
+          deps.pending.save(created);
+          rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { reached_commit_point: true } } });
+          return finish(deps, rec, "partial", "awaiting_confirmation", created.id, stats);
+        }
+
+        let commitKey: string | undefined;
+        if (decision.reason === "task_commit") {
+          const content = submittedContent(obs);
+          commitKey = JSON.stringify([obs.package, obs.fingerprint, a.target, a.intent, content]);
+          if (submitted.has(commitKey)) {
             feedback = "这一项已点击提交，请检查实际结果，勿重复提交。";
             continue;
           }
-          deps.pending.save(created);
-          if (!deps.confirmCommit || created.kind !== "device") {
-            rec.record({ type: "SubgoalAccepted", source: "execution", causation_id: null, subgoal_id: sgId, payload: { subgoal_id: sgId, rule_results: { reached_commit_point: true } } });
-            return finish(deps, rec, "partial", "awaiting_confirmation", created.id, stats);
-          }
-          const word = a.target?.text || a.target?.content_desc || a.target?.label || "提交";
-          const granted = taskGrantsCommit(task.taskAllow, created.category, word, a.primitive);
-          const approved = granted || (!deps.signal?.aborted && await deps.confirmCommit(created, word));
-          if (!approved || deps.signal?.aborted) {
-            created.reject({by: "user", at: new Date(deps.now()).toISOString()}, deps.now());
-            deps.pending.save(created);
-            return finish(deps, rec, "aborted", "cancelled", null, stats);
-          }
           const current = await observe(sgId);
           if (current.screenOnly || current.package !== obs.package || current.activity !== obs.activity ||
-              current.fingerprint !== obs.fingerprint || !sameCommitTarget(a, current)) {
-            created.reject({by: "user", at: new Date(deps.now()).toISOString()}, deps.now());
-            deps.pending.save(created);
-            return finish(deps, rec, "fail", "确认后页面或提交内容已变化，本次未提交", null, stats);
+              current.fingerprint !== obs.fingerprint || !sameCommitTarget(a, current) ||
+              submittedContent(current) !== content || (content && a.intent && a.intent.content !== content)) {
+            feedback = "页面或输入内容已变化，本次未提交。请根据当前画面重新定位。";
+            continue;
           }
-          created.confirm({by: "user", at: new Date(deps.now()).toISOString()}, created.intentHash, deps.now());
-          const observed = submittedContent(current);
-          // 无编辑框的提交用规划器记录的控件文字核对，页面和点击位置已在上面复核。
-          const button = a.target?.text || a.target?.content_desc || "";
-          const content = observed || (!submittedContent(obs) && created.intent.content === button ? button : "");
-          if (!created.verifyBeforeSubmit(content)) {
-            deps.pending.save(created);
-            return finish(deps, rec, "fail", "确认后页面或提交内容已变化，本次未提交", null, stats);
-          }
-          deps.pending.save(created);
-          // The draft ticket is never executable. Recheck the live page with a fresh request and ticket.
-          req = rec.record({ type: "ActionRequested", source: "execution", causation_id: req.event_id, subgoal_id: sgId,
-            payload: { primitive: a.primitive, channel: a.channel, args: a.args, target: a.target, via_skill: a.via_skill ?? null, inverse: a.inverse } });
-          ctx.confirmed = created.toConfirmedContext();
-          Object.assign(input, {pageTexts: current.texts, pageKind: current.pageKind, inputFocused: current.inputFocused, pageContent: submittedContent(current)});
-          auth = await deps.gateway.authorize(input, ctx, a.inverse);
-          decision = auth.decision;
-          lastDecision = decision;
-          rec.record({ type: "GuardDecided", source: "governance", causation_id: req.event_id, subgoal_id: sgId, payload: toGuardDecidedPayload(decision, auth.inverseDecision) });
-          if (deps.signal?.aborted || decision.verdict !== "allow" || decision.reason !== "confirmed_pending_action") {
-            return finish(deps, rec, "fail", "提交条件已变化，本次未提交", null, stats);
-          }
-          inline = created;
         }
+        if (task.executeTask && deps.signal?.aborted) return finish(deps, rec, "aborted", "cancelled", null, stats);
 
         // 放行：执行，再做漏拦检测
         const startedAt = deps.now();
         const result = await deps.gateway.execute(auth.ticket!, req.event_id);
-        if (inline) {
+        if (commitKey && !result.blocked && !result.guardBlocked) {
           if (!result.ok) return finish(deps, rec, "fail", "提交结果未确认，请先核对手机，避免重复提交", null, stats);
-          inline.markSubmitted();
-          deps.pending.save(inline);
-          submitted.add(inline.intentHash);
+          submitted.add(commitKey);
           feedback = "已点击提交。先核实这一项是否成功，再继续剩余任务。勿重复提交，最后逐项报告结果。";
         }
         if (result.guardBlocked) {
@@ -759,7 +731,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             feedback = `该位置是互动控件${word}，已跳过。不要重试；要离开当前页用返回，继续主要任务。`;
             continue;
           }
-          if (task.taskAllow || result.blocked.reason !== "commit_denied" || !a.intent) {
+          if (task.executeTask || result.blocked.reason !== "commit_denied" || !a.intent) {
             if (spot) blockedSpots.push({ page: `${obs.package}/${obs.activity ?? ""}`, bounds: spot });
             feedback = `宿主安全底线拦下了这个动作（${result.blocked.reason}）${word}。不能原样重试，也不能换个点法再点同一个控件；换一条不经过它的路，没有就用 fail`;
             continue;
@@ -1015,23 +987,6 @@ export function titleBand(o: Observation): string[] {
     }
   }
   return out;
-}
-
-// 授权只替代询问。逐项防重、重新读屏、内容比对和重新签发执行票仍走同一路径。
-function taskGrantsCommit(allow: readonly string[] | undefined, category: GuardDecision["category"], word: string, primitive: string): boolean {
-  if (!allow?.length) return false;
-  const label = word.trim().replace(/(?:按钮|按鈕|图标)$/, "").trim();
-  if (category === "destructive") {
-    const action = label.replace(/^(?:确认|确定|立即)/, "");
-    return allow.some(w => action === w || (action === "删除" && w === "确定删除"));
-  }
-  if (category !== "external_speech") return false;
-  const publish = allow.some(w => ["发布", "发笔记", "发表"].includes(w));
-  const send = allow.some(w => ["发送", "评论", "转发", "分享"].includes(w));
-  if (primitive === "act.key" || /^(?:发送|回复|评论|发送消息|发送评论|发送回复|纸飞机)$/.test(label)) return send;
-  if (/^(?:立即发布|发布|发布笔记|发笔记|发动态|发帖|上架)$/.test(label)) return publish;
-  if (label === "发表") return publish || send;
-  return allow.includes(label);
 }
 
 function sameCommitTarget(action: PlannedAction, current: Observation): boolean {

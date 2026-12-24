@@ -71,6 +71,8 @@ export interface Payloads {
     task_template: string | null;
     task_text: Sensitive<string>;
     target_app?: string;
+    execute_task?: boolean;
+    read_only?: boolean;
     mode: "learning" | "execution";
     playbook_id: string | null;
     pending_action_id: string | null;

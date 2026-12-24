@@ -20,7 +20,7 @@ fn e(err: anyhow::Error) -> String {
     format!("{err:#}")
 }
 
-/// Start the task a card proposed (its action `{kind: "do", goal, phoneId, app, allow}`).
+/// Start the task a card proposed (its action `{kind: "do", goal, phoneId, app}`).
 #[tauri::command]
 pub fn loop_errand_start(state: State<'_, AppState>, message_id: String) -> R<String> {
     errand_start_impl(&state, message_id)
@@ -40,7 +40,6 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
 
     let phone = action["phoneId"].as_str().unwrap_or_default().to_string();
     check_phone(&engine, &phone)?;
-    let allow: Vec<String> = serde_json::from_value(action["allow"].clone()).unwrap_or_default();
     let id = phone_task::create(
         s,
         &thread,
@@ -48,7 +47,6 @@ pub fn errand_start_impl(state: &AppState, message_id: String) -> R<String> {
         &phone,
         action["goal"].as_str().unwrap_or_default(),
         action["app"].as_str(),
-        &allow,
     )
     .map_err(e)?;
     loop_core::chat::action_set(s, &message_id, "errandId", json!(id)).map_err(e)?;
@@ -308,32 +306,34 @@ async fn drive_with_engine(
         let events = |ev: &Value| {
             let changed = session.lock().unwrap().event(ev)?;
             if changed {
-                let modes = engine.chats.modes(&start.thread_id);
-                if ev["type"] == "AwaitingConfirmation" && modes.full_access && !modes.stopped {
-                    if let Some(pending) = ev["payload"]["pendingActionId"].as_str() {
-                        let _ = phone_task::answer_commit(id, pending, "点");
-                    }
-                } else {
-                    refresh(&engine.bus, &engine.store, id);
-                    if matches!(ev["type"].as_str(), Some("AssistanceRequested" | "AssistanceResolved" | "AwaitingConfirmation")) {
-                        engine.bus.emit("changed", json!([]));
-                    }
+                refresh(&engine.bus, &engine.store, id);
+                if matches!(ev["type"].as_str(), Some("AssistanceRequested" | "AssistanceResolved")) {
+                    engine.bus.emit("changed", json!([]));
                 }
             }
             Ok(())
         };
         let steps = if start.mode == "explore" { phone_task::EXPLORE_STEPS } else { 30 };
-        let goal = match start.brief.as_deref().filter(|b| !b.trim().is_empty()) {
-            Some(brief) => format!("{}\n背景和限制（不是额外授权）：{}", start.goal, brief),
+        let mut goal = match start.brief.as_deref().filter(|b| !b.trim().is_empty()) {
+            Some(brief) => format!("{}\n任务上下文：{}", start.goal, brief),
             None => start.goal.clone(),
         };
+        if start.run_id.is_some() {
+            goal.push_str("\n这是续办。先根据手机实际结果核对进度，跳过已完成项，只处理剩余项。提交结果不明时先查记录，避免重复提交。");
+            goal.push_str(&format!("\n上次步骤和结果（仅作事实）：{}", json!({
+                "steps": start.steps, "result": start.result, "error": start.error,
+            })));
+        }
+        if let Some(answer) = &start.answer {
+            goal.push_str(&format!("\n用户补充：{answer}"));
+        }
         let device = loop_core::engine_host::single_dispatch(Device::new(gw.serial(), engine.mirrors.clone()));
-            let account_scope = start.account_id.as_deref().unwrap_or(&scope);
-            let result = tokio::select! {
+        let account_scope = start.account_id.as_deref().unwrap_or(&scope);
+        let result = tokio::select! {
             biased;
             _ = control => Ok(json!({"outcome":"aborted"})),
             result = loop_core::engine_host::run_phone_task(device, gw.takeover().clone(), &root, &out, routes,
-                &goal, &app, steps, account_scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore", &start.allow) => result,
+                &goal, &app, steps, account_scope, &data, &events, rx, Duration::from_secs(15 * 60), start.mode == "explore") => result,
         };
         session.into_inner().unwrap().finish(result)
     }.await;
@@ -360,7 +360,7 @@ fn implicit_target_is_an_app_not_the_launcher() {
 }
 
 /// Take a phone for an errand: no runs start on it, the one going (if any) steps aside. The
-/// gateway guards every submit word and follows the user taking the phone over. The caller
+/// gateway follows the user taking the phone over. The caller
 /// gives it back with `orch.unreserve`.
 pub(crate) async fn take_phone(
     engine: &Engine,
@@ -378,7 +378,7 @@ pub(crate) async fn take_phone(
             let gw = Gateway::new(
                 h,
                 engine.orch.takeover(phone),
-                phone_task::commit_buttons(),
+                vec![],
                 vec![],
             );
             if let Err(err) = wake_phone(&gw).await {
@@ -428,18 +428,13 @@ pub async fn thread_plan_impl(state: &AppState, thread_id: String) -> R<Vec<loop
 /// The user's answer to what the errand asked (a button, or a message in its thread). Shown in
 /// the thread as the user's message.
 #[tauri::command]
-pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String, pending_action_id: Option<String>) -> R<()> {
-    errand_answer_impl(&state, id, text, pending_action_id)
+pub fn loop_errand_answer(state: State<'_, AppState>, id: String, text: String) -> R<()> {
+    errand_answer_impl(&state, id, text)
 }
 
-pub fn errand_answer_impl(state: &AppState, id: String, text: String, pending_action_id: Option<String>) -> R<()> {
+pub fn errand_answer_impl(state: &AppState, id: String, text: String) -> R<()> {
     let engine = state.engine.clone();
     let x = phone_task::get(&engine.store, &id).map_err(e)?;
-    if let Some(pending) = pending_action_id
-        && !x.question.as_ref().is_some_and(|q| q["pendingActionId"] == pending)
-    {
-        return Err("这次确认已结束，请核对当前提交内容".into());
-    }
     loop_core::chat::add_message(
         &engine.store,
         &x.thread_id,
@@ -451,6 +446,14 @@ pub fn errand_answer_impl(state: &AppState, id: String, text: String, pending_ac
     deliver(engine, &x, text.trim())
 }
 
+pub(crate) fn start_sma(engine: Arc<Engine>, task: &PhoneTask) -> R<()> {
+    check_phone(&engine, &task.phone_id)?;
+    phone_task::claim_sma(&engine.store, &task.id).map_err(e)?;
+    refresh(&engine.bus, &engine.store, &task.id);
+    drive(engine.bus.clone(), engine, task.id.clone());
+    Ok(())
+}
+
 /// Hand an answer to the errand, or (when it let the phone go) keep it and start it again.
 pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
     if x.is_over() {
@@ -458,22 +461,7 @@ pub fn deliver(engine: Arc<Engine>, x: &PhoneTask, text: &str) -> R<()> {
     }
     if x.mode == "browser" { return Err("请在分发空间核实浏览器发布结果".into()); }
     if x.mode == "sma" {
-        if x.status != "asking" {
-            return Err("SMA 已在执行，请使用停止按钮".into());
-        }
-        if text != "确认执行" {
-            phone_task::stop(&engine.store, &x.id).map_err(e)?;
-            refresh(&engine.bus, &engine.store, &x.id);
-            return Ok(());
-        }
-        check_phone(&engine, &x.phone_id)?;
-        phone_task::confirm_sma(&engine.store, &x.id).map_err(e)?;
-        refresh(&engine.bus, &engine.store, &x.id);
-        drive(engine.bus.clone(), engine, x.id.clone());
-        return Ok(());
-    }
-    if let Some(pending) = x.question.as_ref().and_then(|q| q["pendingActionId"].as_str()) {
-        return phone_task::answer_commit(&x.id, pending, text).map_err(e);
+        return Err("脚本任务无需回答，请查看任务进度".into());
     }
     if phone_task::answer(&x.id, text) {
         return Ok(());
@@ -504,6 +492,12 @@ pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
                 .unwrap_or("未登记，请检查任务状态")
                 .to_owned());
         }
+        let next = result["errandId"].as_str().ok_or("缺少重试任务编号")?;
+        let task = phone_task::get(&engine.store, next).map_err(e)?;
+        if let Err(error) = start_sma(engine.clone(), &task) {
+            phone_task::fail(&engine.store, next, &error).map_err(e)?;
+            return Err(error);
+        }
         engine.bus.emit("changed", json!([]));
         return Ok(());
     }
@@ -512,9 +506,6 @@ pub fn errand_continue_impl(state: &AppState, id: String) -> R<()> {
     }
     if !matches!(x.status.as_str(), "paused" | "failed" | "stopped" | "need_you") {
         return Err("当前任务无需继续，请查看最新进度".into());
-    }
-    if x.error.as_deref().is_some_and(|e| e.starts_with("已点击提交") || e.starts_with("提交结果未确认") || e.contains("引擎没有提供可核验")) {
-        return Err("请先核对手机上的提交结果，避免重复执行".into());
     }
     engine.chats.update(&x.thread_id, |m| m.stopped = false);
     if x.question.is_some() && x.status != "asking" {

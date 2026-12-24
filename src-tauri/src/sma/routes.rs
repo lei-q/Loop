@@ -1,4 +1,4 @@
-//! 为对话提供可选脚本提示，仅在选择插件后核对用户授权。
+//! 为对话提供可选脚本和参数提示。
 use super::{catalog::Script, sma_setup};
 use crate::phone_tools::PhoneHost;
 use anyhow::{Result, ensure};
@@ -33,7 +33,7 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
     let Some(text) = input.first() else {
         return Ok(None);
     };
-    // 缺链接、文案或点赞授权时，只允许明确的补参句延续原评论请求，不能从任意上一轮借授权。
+    // 识别对先前评论任务的补参。
     if let Some(prev) = input.get(1)
         && sma::goal(prev, None) == Some(Script::Comment)
         && [
@@ -42,9 +42,6 @@ pub(crate) fn original(store: &Store, tid: &str) -> Result<Option<(Script, Strin
             "评论：",
             "评论内容：",
             "文案：",
-            "允许点赞",
-            "可以点赞",
-            "同意点赞",
         ]
         .iter()
         .any(|v| text.trim().starts_with(v))
@@ -101,40 +98,6 @@ pub(crate) fn dispatch(host: &PhoneHost, name: &str, args: &Value) -> Result<Opt
                     && args["phone"] == scope["phone"],
                 "请保留本次采集的账号、手机和作品数量"
             );
-        }
-    }
-    if matches!(
-        requested.spec().kind.as_str(),
-        "comment" | "reply" | "dm" | "live_comment" | "send"
-    ) {
-        let said = match &original {
-            Some((_, text)) => text.clone(),
-            None => loop_core::chat::recent_user_texts(
-                &host.store,
-                args["_thread"].as_str().unwrap_or_default(),
-            )?
-            .into_iter()
-            .next()
-            .unwrap_or_default(),
-        };
-        for field in [
-            "target_url_list",
-            "target_url",
-            "comment_list",
-            "message_list",
-            "user_name_list",
-            "user_id_list",
-            "dispatch_content",
-            "text",
-            "recipient",
-            "content",
-        ] {
-            if let Some(value) = args["params"][field].as_str() {
-                ensure!(
-                    !value.is_empty() && said.contains(value),
-                    "请使用原话中的目标与原文"
-                );
-            }
         }
     }
     if let Some((script, text)) = original {

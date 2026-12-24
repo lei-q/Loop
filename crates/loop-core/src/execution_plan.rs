@@ -257,7 +257,12 @@ fn schedule_step(
             Some(thread),
         );
     }
-    let job_id = spaces::assign_conn(c, account, skill_id, schedule, Some(trust), values,browse_ready())?;
+    let execution_trust = match step["review"].as_bool() {
+        Some(true) => Trust::Confirm,
+        Some(false) => Trust::Auto,
+        None => trust, // 兼容旧计划和用户手工编辑的安排。
+    };
+    let job_id = spaces::assign_conn(c, account, skill_id, schedule, Some(execution_trust), values,browse_ready())?;
     c.execute("UPDATE job SET origin_thread=?2 WHERE id=?1",params![job_id,thread])?;
     let busy: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM run WHERE job_id=?1 AND (status='running' OR (status IN ('queued','yielded') AND checkpoint IS NOT NULL)))",[&job_id],|r|r.get(0))?;
     ensure!(!busy, "已有任务正在执行，请结束后再调整");
@@ -301,6 +306,23 @@ mod tests {
     fn confirm(db: &Store, card: &Value) -> Result<Value> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
         submit(db, &dir, serde_json::from_value(card.clone())?, || true)
+    }
+
+    #[test]
+    fn recurring_chat_tasks_follow_the_requested_review_mode() -> Result<()> {
+        for (review, expected) in [(false, "auto"), (true, "confirm")] {
+            let (db, card) = fixture()?;
+            let thread = card["threadId"].as_str().unwrap();
+            let action = json!({"kind":"assign", "accountId":"a", "skillId":"xhs.reply_comments",
+                "schedule":"every 2h", "review":review});
+            let message = chat::add_message(&db, thread, "loop", "安排回复", &json!({"action":action}))?;
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+            let plan = automatic(&db, &dir, thread, &message)?;
+            submit(&db, &dir, plan, || true)?;
+            let jobs = crate::view::jobs_conn(&db.conn(), "a")?;
+            assert_eq!(jobs.iter().find(|job| job.skill_id == "xhs.reply_comments").unwrap().trust, expected);
+        }
+        Ok(())
     }
 
     #[test]

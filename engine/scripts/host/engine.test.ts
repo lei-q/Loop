@@ -835,7 +835,7 @@ describe("桌面对话：核验与学习", () => {
     assert.match(JSON.stringify(feedback), /知识写入失败/);
   });
 
-  for (const granted of [false, true]) test(granted ? "已委托的两条回复零确认并逐条核验" : "待确认回复后继续读屏核验", async (t) => {
+  test("两条回复无按钮授权也直接提交并逐条核验", async (t) => {
     const d = desktop(t);
     const backend = new FakeBackend({ screens: ["第一条", "第二条", ""].map(text => ({
       package: "com.demo.app", activity: "com.demo.app.Editor",
@@ -848,18 +848,11 @@ describe("桌面对话：核验与学习", () => {
         targetKey:null, inverse:null, intent:{content, target:"评论", location:"回复页"}} };
     }};
     const conn = await connect({backend, planner, dataDir:d.dataDir, modelRoutes:d.modelRoutes});
-    const requests: string[] = [];
-    conn.host.on("pending.request", raw => {
-      assertMessage("pending.request", raw);
-      const request = raw as {pendingActionId:string; content:string};
-      requests.push(request.content);
-      return { pendingActionId:request.pendingActionId, confirmed:true };
-    });
     d.answers.push({ verdict:"pass", reason:"逐条核验通过" });
     await conn.host.request("run.start", {runId:"reply-two", deviceId:"fake-device", scope:{kind:"account",account_id:"fake"},
-      taskText:"回复两条评论", allow:granted ? ["发送"] : [], inlineCommit:true, origin:"chat", budget:{maxSteps:6}});
+      taskText:"回复两条评论", origin:"chat", budget:{maxSteps:6}});
     const fin = await conn.nextFinished();
-    assert.deepEqual(requests, granted ? [] : ["第一条", "第二条"], String(fin["result"]));
+    assert.equal(fin["pendingActionId"], undefined);
     assert.equal(conn.actRequests.length, 2);
     assert.equal(fin["runId"], "reply-two");
     assert.equal(fin["outcome"], "success", String(fin["result"]));
@@ -867,14 +860,6 @@ describe("桌面对话：核验与学习", () => {
     assert.equal(d.requests.length, 1);
   });
 
-  test("对话到达提交点仍须人工确认，不能作为已完成流程入库", async (t) => {
-    const conn = await publishFlow("chat");
-    t.after(() => rmSync(conn.dataDir, { recursive: true, force: true }));
-    assert.equal(conn.actRequests.length, 0);
-    assert.equal(conn.events.find((e) => e.type === "RunFinished")!.payload["outcome"], "partial");
-    assert.ok(!conn.events.some((e) => e.type === "ModelCalled"));
-    assert.equal(KnowledgeStore.open(join(conn.dataDir, "knowledge")).allPlaybooks().length, 0);
-  });
 });
 
 describe("失败原因说人话", () => {

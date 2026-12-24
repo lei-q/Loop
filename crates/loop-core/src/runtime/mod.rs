@@ -54,8 +54,8 @@ pub enum Outcome {
 pub struct RunOptions {
     pub phone_id: String,
     pub trust: Trust,
-    /// Commit kinds delegated by the user for this one chat run.
-    pub chat_grants: Vec<String>,
+    /// A direct or recurring delegation from the conversation.
+    pub chat_task: bool,
     /// Commit targets the user already confirmed (the send run after 确认).
     pub confirmed: Vec<String>,
     /// Variables available to templates, e.g. a draft text.
@@ -74,7 +74,7 @@ impl Default for RunOptions {
         Self {
             phone_id: String::new(),
             trust: Trust::Confirm,
-            chat_grants: vec![],
+            chat_task: false,
             confirmed: vec![],
             vars: BTreeMap::new(),
             screenshots: false,
@@ -1760,7 +1760,6 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             "persona": ctx.persona,
                             "account": { "handle": ctx.handle, "goal": ctx.goal },
                             "rules": ctx.rules,
-                            "charterWords": ctx.charter_words,
                             "memories": ctx.memories, "references": ctx.references,
                             "examples": ctx.examples.iter().map(|e| json!({ "comment": e.comment, "draft": e.draft, "final": e.final_text, "dropReason": e.drop_reason })).collect::<Vec<_>>(),
                             "comment": input,
@@ -2246,7 +2245,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                     && (self.opts.confirmed.contains(&target)
                         || self.confirmed_send(&target).is_some()));
         let xhs_reply = self.skill.id == "xhs.reply_comments" && c.kind == "reply";
-        let delegated = self.opts.chat_grants.contains(&c.kind);
+        let delegated = self.opts.chat_task;
         let mut trust = if delegated { Trust::Auto } else { self.opts.trust };
         let delegated_reply = delegated && payload["action"] == "reply" && payload["sensitive"].is_null()
             && payload["text"].as_str().is_some_and(|text| !text.trim().is_empty());

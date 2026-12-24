@@ -1188,9 +1188,6 @@ pub fn tool(
             if m.kind == "example" || m.scope == "persona" {
                 bail!("这条记忆不能在对话里删");
             }
-            if crate::charter::is_charter(&m) {
-                bail!("这是一条公约，只能由用户在「设置 → 边界」里停用或删除：告诉用户去那里");
-            }
             crate::memory::delete_logged(store, id, "chat", s(args, "reason").unwrap_or(""))?;
             let handle = m
                 .account_id
@@ -1417,21 +1414,9 @@ fn run_skill(store: &Store, skills_dir: &std::path::Path, args: &Value) -> Resul
         .unwrap_or_else(|| json!({}));
     let bound = skill.bind(&params)?;
     let thread = s(args, "_thread");
-    let grants: Vec<String> = args.get("_grants").and_then(Value::as_array)
-        .filter(|_| thread.is_some())
-        .map(|labels| skill.commits.keys()
-            .filter(|kind| labels.contains(&json!(crate::spaces::commit_label(kind))))
-            .cloned().collect())
-        .unwrap_or_default();
-    let mut conn = store.conn();
-    let tx = conn.transaction()?;
-    let run = crate::orchestrator::queue_once_conn(
-        &tx, &skill, &phone.id, account.as_ref().map(|a| a.id.as_str()), &params, thread,
+    let run = crate::orchestrator::queue_once(
+        store, &skill, &phone.id, account.as_ref().map(|a| a.id.as_str()), &params, thread,
     )?;
-    if !grants.is_empty() {
-        tx.execute("UPDATE run SET chat_grants=?1 WHERE id=?2", rusqlite::params![serde_json::to_string(&grants)?, run])?;
-    }
-    tx.commit()?;
     Ok(json!({
         "ok": true,
         "runId": run,
@@ -1495,10 +1480,6 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
             let m =
                 crate::memory::get(store, id)?.ok_or_else(|| anyhow!("没有这条记忆（{id}）"))?;
             anyhow::ensure!(m.scope == "user", "replaces 只能是关于用户的记忆");
-            anyhow::ensure!(
-                !crate::charter::is_charter(&m),
-                "这是一条公约，只能由用户在「设置 → 边界」里改：告诉用户去那里"
-            );
             Some(m)
         }
         None => None,
@@ -1512,7 +1493,7 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
         {
             old = memory::list(store, Scope::User, &["active", "pending"])?
                 .into_iter()
-                .find(|m| m.meta["topic"] == *key && !crate::charter::is_charter(m));
+                .find(|m| m.meta["topic"] == *key);
         }
         let meta = json!({ "via": "chat", "evidence": evidence(args), "topic": topic });
         let id = if let Some(m) = &old {
@@ -1534,10 +1515,6 @@ fn remember_about_user(store: &Store, args: &Value) -> Result<Value> {
             added.id
         };
         let (op, before) = if let Some(previous) = old {
-            anyhow::ensure!(
-                !crate::charter::is_charter(&previous),
-                "公约只能在「设置 → 边界」里改"
-            );
             if previous.status == "active"
                 && previous.source == "you"
                 && previous.text == text
