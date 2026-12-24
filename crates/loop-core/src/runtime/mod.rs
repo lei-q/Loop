@@ -1758,7 +1758,7 @@ impl<'a, P: Phone, A: Agent> Runtime<'a, P, A> {
                             "account": { "handle": ctx.handle, "goal": ctx.goal },
                             "rules": ctx.rules,
                             "charterWords": ctx.charter_words,
-                            "memories": ctx.memories,
+                            "memories": ctx.memories, "references": ctx.references,
                             "examples": ctx.examples.iter().map(|e| json!({ "comment": e.comment, "draft": e.draft, "final": e.final_text, "dropReason": e.drop_reason })).collect::<Vec<_>>(),
                             "comment": input,
                             "accountId": acc,

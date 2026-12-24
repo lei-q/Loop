@@ -1,5 +1,7 @@
 //! adb device metadata (alias, group, tags, remembered remote address).
 //! Kept from the echo-hand prototype; the developer device page still uses it.
+pub mod references;
+pub mod browser;
 pub mod stats;
 pub mod transfer;
 

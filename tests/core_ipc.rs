@@ -97,6 +97,20 @@ async fn scenario(path: &Path) -> Result<()> {
         .request(json!({"type":"budget","budget":{"monthlyCny":50}}))
         .await?;
     assert_eq!(loop_core::billing::budget(&store)?.monthly_cny, 50.0);
+    let reference = worker
+        .request(json!({"type":"save_reference","doc":{
+        "title":"价目表","body":"春季报价 399","accountIds":["garden"]},"original":"YWJj"}))
+        .await?;
+    let reference = reference.as_str().unwrap();
+    assert_eq!(loop_core::references::original(&store, reference)?, b"abc");
+    assert!(loop_core::references::excerpts(&store, "other", "报价")?.is_empty());
+    let save = json!({"type":"save_idea","key":"app/one","at":123,"links":["https://example.org"],"note":"素材"});
+    assert_eq!(worker.request(save.clone()).await?, true);
+    assert_eq!(worker.request(save.clone()).await?, false);
+    let idea = store.ideas()?.pop().unwrap();
+    worker
+        .request(json!({"type":"change_idea","id":idea.id,"action":"favorite","value":"true"}))
+        .await?;
     let set = json!({"type":"assistant","name":"plan_set","args":{"_thread":thread,"steps":["查手机","生成报告"]}});
     assert_eq!(
         worker.request(set.clone()).await?["steps"][0]["status"],
@@ -119,6 +133,16 @@ async fn scenario(path: &Path) -> Result<()> {
     let receipts = worker.request(plan.clone()).await?;
     worker.close().await?;
     let mut worker = Worker::start(path).await?;
+    assert_eq!(worker.request(save).await?, false);
+    assert!(store.ideas()?[0].favorite);
+    assert_eq!(
+        loop_core::references::excerpts(&store, "garden", "报价")?.len(),
+        1
+    );
+    worker
+        .request(json!({"type":"remove_reference","id":reference,"revision":1}))
+        .await?;
+    assert!(loop_core::references::excerpts(&store, "garden", "报价")?.is_empty());
     assert_eq!(worker.request(plan).await?, receipts);
     let steps = worker
         .request(json!({"type":"thread_plan","thread":thread}))

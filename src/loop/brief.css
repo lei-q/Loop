@@ -83,11 +83,6 @@
 .insight p {margin:5px 0}
 .insight .plain {font-size:12px;color:var(--fg2)}
 
-.loop .tb .top-status {position:static;transform:none;min-width:0;max-width:none}
-.loop .quick-entry {gap:6px;white-space:nowrap}
-.loop .tb .teach-entry {white-space:nowrap}
-.loop .tb .quick-entry .kbd {color:inherit}
-@media(max-width:1060px){.loop .tb .kbd {display:none}.loop .tb {gap:5px;padding-left:12px}}
 .intent-list {display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .intent-list button {border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:18px;color:var(--fg);display:grid;gap:10px;text-align:left;cursor:pointer;font-size:15px}
 .intent-list button:hover,.intent-list button:focus-visible {border-color:var(--orange)}

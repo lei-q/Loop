@@ -1,0 +1,297 @@
+.ideas {
+  position: relative;
+  max-width: 1920px;
+  margin: auto;
+  container-type: inline-size;
+}
+.ideas header,
+.idea-tools,
+.idea-actions,
+.idea-selection {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ideas header h1,
+.ideas header h2 {
+  margin: 0;
+  flex: 1;
+  white-space: nowrap;
+}
+.ideas header h2 {
+  font-size: 19px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.idea-tools {
+  margin: 22px 0 20px;
+}
+.idea-tools select {
+  max-width: 160px;
+}
+.idea-tools label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  color: var(--fg3);
+}
+.idea-tools label svg {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+}
+.idea-tools input {
+  padding-left: 35px;
+  width: clamp(160px, 22cqw, 300px);
+}
+.idea-tools input,
+.idea-tools select {
+  background: var(--panel);
+  font-size: 13px;
+  height: 36px;
+  border: 1px solid var(--line2);
+}
+.idea-wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(225px, 100%), 1fr));
+  column-gap: 18px;
+  grid-auto-rows: 4px;
+  align-items: start;
+  padding-bottom: 65px;
+}
+.idea-card {
+  position: relative;
+  border-radius: 18px;
+  background: var(--panel);
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--line);
+  transition: box-shadow 0.15s;
+}
+.idea-card:hover {
+  box-shadow: 0 4px 18px #0002;
+}
+.idea-card.chosen,
+.idea-card:focus-within {
+  box-shadow: 0 0 0 2px var(--orange);
+}
+.idea-card button,
+.idea-url {
+  font: inherit;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+.idea-detail {
+  display: block;
+  width: 100%;
+}
+.idea-art {
+  display: block;
+  width: 100%;
+  object-fit: cover;
+  max-height: 470px;
+}
+.idea-copy {
+  display: block;
+  padding: 14px 15px;
+}
+.idea-copy strong {
+  font-weight: 550;
+  line-height: 1.55;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.idea-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  color: var(--fg3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.idea-meta b {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--fg2);
+  font-weight: 500;
+}
+.idea-meta span {
+  margin-left: auto;
+}
+.idea-card button.idea-pick,
+.idea-card button.idea-like {
+  position: absolute;
+  top: 12px;
+  display: grid;
+  place-items: center;
+  background: #fffc;
+  color: #1c1c1a;
+  width: 32px;
+  height: 32px;
+  box-shadow: 0 1px 6px #0001;
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+.idea-card button.idea-pick {
+  left: 12px;
+  border-radius: 10px;
+  width: 24px;
+  height: 24px;
+  outline: 1px solid #0001;
+}
+.idea-card button.idea-like {
+  right: 12px;
+  border-radius: 50%;
+}
+.idea-card:hover button,
+.idea-card:focus-within button,
+.idea-card button[aria-pressed="true"] {
+  opacity: 1;
+}
+.idea-card button.idea-like[aria-pressed="true"] {
+  color: #e8403c;
+  background: white;
+}
+.idea-card button.idea-pick[aria-pressed="true"] {
+  color: white;
+  background: var(--orange);
+}
+@media (hover: none) {
+  .idea-card button.idea-pick,
+  .idea-card button.idea-like {
+    opacity: 1;
+  }
+}
+.idea-selection {
+  position: sticky;
+  bottom: 16px;
+  background: var(--panel);
+  padding: 9px;
+  border-radius: 16px;
+  width: fit-content;
+  margin: -54px auto 0;
+  border: 1px solid var(--line2);
+  box-shadow: 0 4px 24px #0002;
+}
+.ideas dialog {
+  width: min(470px, 92vw);
+  max-height: 90vh;
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  padding: 21px;
+  color: var(--fg);
+  border-radius: 20px;
+  overflow: auto;
+  box-shadow: 0 22px 88px #0004;
+}
+.ideas dialog::backdrop {
+  background: #14141077;
+  backdrop-filter: blur(4px);
+}
+.idea-preview {
+  margin: 16px 0 10px;
+  border-radius: 12px;
+  background: var(--panel2);
+  overflow: hidden;
+}
+.idea-preview .idea-art {
+  object-fit: contain;
+  max-height: 31vh;
+}
+.idea-actions {
+  margin-top: 12px;
+}
+.idea-actions small {
+  margin-left: auto;
+  color: var(--fg3);
+}
+.ideas .idea-url {
+  display: block;
+  color: var(--blue);
+  font-size: 13px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.ideas textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.6;
+  margin-top: 14px;
+}
+.ideas [role="alert"] {
+  color: var(--red);
+}
+.idea-empty {
+  text-align: center;
+  padding: clamp(30px, 12vh, 130px) 0;
+}
+.idea-empty h2 {
+  font-size: 20px;
+  margin: 35px 0 8px;
+}
+.idea-empty p {
+  color: var(--fg2);
+  line-height: 1.8;
+  margin: 10px 0 20px;
+}
+
+.idea-card.text-only .idea-copy {
+  padding: 51px 20px 18px;
+}
+.idea-card.text-only strong {
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.7;
+  -webkit-line-clamp: 8;
+}
+.idea-card.text-only .idea-meta {
+  margin-top: 21px;
+}
+.idea-copy small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg3);
+  margin-top: 9px;
+}
+.idea-no-cover {
+  margin: 16px 0 4px;
+  color: var(--fg3);
+  line-height: 1.6;
+}
+@container (max-width:600px) {
+  .idea-wall {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+  }
+  .idea-tools label,
+  .idea-tools input {
+    width: 100%;
+  }
+  .idea-copy {
+    padding: 10px;
+  }
+  .idea-meta span {
+    display: none;
+  }
+}
+@container (max-width:380px) {
+  .idea-wall {
+    grid-template-columns: 1fr;
+  }
+  .ideas header h1 {
+    flex-basis: 100%;
+  }
+}

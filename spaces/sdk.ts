@@ -11,7 +11,7 @@ export interface SpaceManifest {
   order?: number;
   iconPath?: string;
   skillPrefixes?: string[];
-  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation")[];
+  capabilities: ("accounts" | "publish" | "devices" | "analytics" | "calendar" | "comments" | "skills" | "tasks" | "navigation" | "insights" | "monitor" | "adapt" | "conversation" | "creative")[];
 }
 
 export type BrowserResult = {
@@ -21,7 +21,7 @@ export type BrowserResult = {
 export type BrowserSample = { automatic:boolean; at:number; scope:string; metrics:Record<string,string> };
 export type BrowserJob = { task:string; post:Post; attempted:boolean; platform:string; handle:string };
 export interface SpaceAccount {
-  browser?: { id:string; global:boolean; identity:string; samples:BrowserSample[] };
+  browser?: { standalone?:boolean; id:string; global:boolean; identity:string; samples:BrowserSample[] };
   country?: string | null;
   publishZone?: string;
   id: string;
@@ -149,7 +149,25 @@ export interface ConversationScreen {
   empty: boolean;
 }
 
+export interface Idea {
+  id: number;
+  createdAt: number;
+  links: string[];
+  note: string;
+  feishu: boolean;
+  favorite: boolean;
+  cover: string | null;
+  customCover?: boolean;
+  pendingCover?: boolean;
+}
+
 export interface SpaceProps {
+  creative?: {
+    items(action: "list" | "add" | "remove" | "note" | "favorite" | "cover" | "retry", id?: number, value?: string): Promise<Idea[]>;
+    settings(): void;
+    open(url: string): void;
+    discuss(items: Idea[]): void;
+  };
   badge?(count: number): void;
   conversation?: {
     preview: boolean;
@@ -184,6 +202,7 @@ export interface SpaceProps {
   tasks?: { create(skill?: string, kind?: "rep" | "pub"): void };
   navigation?: { account(id: string, tab?: string, title?:string): void; previewPhone(id: string): void };
   accounts?: readonly SpaceAccount[];
+  browserAccounts?: readonly SpaceAccount[];
   addAccount?: () => void;
   insights?: {
     submit(accountId:string,key:string,kind:"idea"|"alert"|"strategy",title:string,evidence:string):Promise<void>;

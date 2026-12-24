@@ -1457,23 +1457,27 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "echo-hand"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "cc",
  "chrono",
+ "dom_query 0.28.0",
  "env_logger",
  "flate2",
  "futures-util",
+ "image",
  "log",
  "loop-core",
  "loop-device",
  "loop-e2e",
  "loop-protocol",
  "loop-rtc",
+ "prost",
  "qrcode",
  "rand 0.9.5",
+ "regex",
  "reqwest",
  "rustls",
  "serde",
@@ -1491,6 +1495,12 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
 ]
+
+[[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "embed-resource"
@@ -2556,12 +2566,23 @@ dependencies = [
  "byteorder-lite",
  "color_quant",
  "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -2635,6 +2656,15 @@ name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+
+[[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
 
 [[package]]
 name = "itoa"
@@ -2950,7 +2980,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loop-assets"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -2961,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "loop-core"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2991,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "loop-device"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3017,7 +3047,7 @@ dependencies = [
 
 [[package]]
 name = "loop-e2e"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3034,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "loop-memory"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "loop-storage",
@@ -3045,7 +3075,7 @@ dependencies = [
 
 [[package]]
 name = "loop-mobile"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3061,7 +3091,7 @@ dependencies = [
 
 [[package]]
 name = "loop-policy"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "loop-device",
@@ -3073,7 +3103,7 @@ dependencies = [
 
 [[package]]
 name = "loop-protocol"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3086,7 +3116,7 @@ dependencies = [
 
 [[package]]
 name = "loop-relay"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3101,7 +3131,7 @@ dependencies = [
 
 [[package]]
 name = "loop-rtc"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3121,7 +3151,7 @@ dependencies = [
 
 [[package]]
 name = "loop-scheduler"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "log",
@@ -3133,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "loop-storage"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "log",
@@ -3143,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "loopd"
-version = "0.2.22"
+version = "0.2.24"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4194,6 +4224,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "prost"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4"
+dependencies = [
+ "bytes",
+ "prost-derive",
+]
+
+[[package]]
+name = "prost-derive"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
+dependencies = [
+ "anyhow",
+ "itertools",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

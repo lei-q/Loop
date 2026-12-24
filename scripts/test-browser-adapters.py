@@ -85,6 +85,18 @@ def test(page, site, account, identity, composer, card, result, separate):
     assert run("ready")["status"] == "expired", site
     page.set_content(account + '<div class=captcha>Verify</div>' + composer)
     assert run("fill")["status"] == "unknown", site
+    if site == "weibo":
+        page.set_content('<article><header><a href="/u/123">author</a></header></article>')
+        assert run("probe")["status"]=="unknown"
+        page.set_content('<div class="Nav_wrap_X"><a href="/u/123"><img alt="头像"></a></div>')
+        assert run("probe")["identity"]=="123"
+        page.evaluate("history.replaceState(null,'','/u/123')")
+        page.set_content('<button>关注</button>')
+        assert run("probe")["status"]=="unknown"
+        page.set_content('<button>编辑个人资料</button>')
+        assert run("probe")["identity"]=="123"
+        assert run("probe","456")["status"]=="mismatch"
+        page.evaluate("history.replaceState(null,'','/')")
     print(site, "passed")
 
 

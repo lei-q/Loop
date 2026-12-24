@@ -201,6 +201,34 @@ impl Browser {
         .await
         .map_err(|_| anyhow!("浏览器未响应，请核实当前页面"))?
     }
+    /// Only reuse the login target created by this process, never a draft or a personal tab.
+    pub async fn login(&mut self, key: &str, url: &str) -> Result<()> {
+        if let Some(id) = self.tabs.get(key).cloned() {
+            let info = self
+                .call(None, "Target.getTargetInfo", json!({"targetId":id}))
+                .await;
+            if let Ok(info) = info {
+                let current = info["targetInfo"]["url"].as_str().unwrap_or_default();
+                let expected = tauri::Url::parse(url)?;
+                if current == "about:blank"
+                    || tauri::Url::parse(current).is_ok_and(|u| {
+                        u.origin() == expected.origin()
+                            || (key == "weibo"
+                                && u.scheme() == "https"
+                                && matches!(
+                                    u.host_str(),
+                                    Some("www.weibo.com" | "passport.weibo.com")
+                                ))
+                    })
+                {
+                    self.call(None, "Target.activateTarget", json!({"targetId":id}))
+                        .await?;
+                    return Ok(());
+                }
+            }
+        }
+        self.open(key, url).await
+    }
     pub async fn open(&mut self, key: &str, url: &str) -> Result<()> {
         let result = self
             .call(None, "Target.createTarget", json!({"url":url}))

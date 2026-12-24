@@ -27,6 +27,18 @@ struct Call {
 pub struct Gateway(mpsc::Sender<Call>);
 
 impl Gateway {
+    #[cfg(test)]
+    pub fn in_process(store: Arc<loop_core::Store>) -> Self {
+        let (send, mut calls) = mpsc::channel::<Call>(16);
+        tokio::spawn(async move {
+            while let Some(call) = calls.recv().await {
+                let result = call.command.execute(&store, std::path::Path::new("skills"));
+                let _ = call.reply.send(result.map_err(|error| error.to_string()));
+            }
+        });
+        Self(send)
+    }
+
     pub async fn call<T: serde::de::DeserializeOwned>(
         &self,
         command: Command,

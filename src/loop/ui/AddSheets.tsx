@@ -1,4 +1,5 @@
-import { AccountPlatformPicker } from "./Platform";
+import { useBrowser } from "../browser";
+import { AppIcon,platformName,AccountPlatformPicker } from "./Platform";
 import { LoginPhone, useLoginControl } from "./LoginPhone";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "../transport";
@@ -287,6 +288,12 @@ export function AddPhone({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 
 /** 添加账号: put an account (already logged in on the phone) into a phone, with its persona. */
 export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ctx; phoneId?: string; browserPlatform?:string; onClose: () => void }) {
+  const [channel,setChannel]=useState(ctx.phones.length?"phone":"browser");
+  const {data:web,error:webError}=useBrowser(0,channel==="browser");
+  const picker=<div className="web-method" role="group" aria-label="添加方式">
+    <button type="button" aria-pressed={channel==="phone"} onClick={()=>setChannel("phone")}>手机</button>
+    <button type="button" aria-pressed={channel==="browser"} onClick={()=>{setChannel("browser");setShowPhone(false)}}>浏览器</button>
+  </div>;
   const [phone, setPhone] = useState(phoneId ?? ctx.phones[0]?.id ?? "");
   const p = ctx.phones.find((x) => x.id === phone);
   const [platform, setPlatform] = useState(browserPlatform??"");
@@ -299,6 +306,18 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
   const [voice, setVoice] = useState("");
   const [rules, setRules] = useState("");
   const [busy, setBusy] = useState(false);
+  if(channel==="browser")return <Sheet icon="＋" title="添加账号" sub="选择平台，登录后可独立添加，也可以关联已有手机账号。" width={650} onClose={onClose}>
+    {picker}
+    {!web?<p>{webError||"正在读取平台…"}</p>:[false,true].map(global=><section className="web-picker" key={String(global)}>
+      <h3>{global?"海外平台":"国内平台"}{global&&!web.proxy?" · 需先配置海外代理":""}</h3>
+      <div>{web.sites.filter(s=>s.global===global).map(s=>{
+        const b=web.bindings.find(b=>b.platform===s.id);
+        return <button key={s.id} onClick={()=>{onClose();ctx.go({page:"phones",tab:"browser",focus:s.id})}}>
+          <AppIcon id={s.id} size={27}/>{platformName(s.id)}{b&&<small>已添加</small>}
+        </button>
+      })}</div>
+    </section>)}
+  </Sheet>;
   const personaChoices = [...new Map((ctx.today?.accounts ?? [])
     .filter((x) => x.personaId && x.personaId !== "dev" && x.personaName)
     .map((x) => [x.personaId, { id: x.personaId, name: x.personaName, handle: x.handle }])).values()];
@@ -327,6 +346,7 @@ export function AddAccount({ ctx, phoneId, browserPlatform, onClose }: { ctx: Ct
         <button className="btn pri" disabled={!p || !platform || !installed || !handle.trim() || busy} onClick={go}>添加</button>
       </>}
     >
+      <fieldset disabled={busy} style={{border:0,padding:0,margin:0}}>{picker}</fieldset>
       <div className="account-setup">
         <div className="account-fields">
           <div className="step">

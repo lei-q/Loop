@@ -36,6 +36,7 @@ export function AppBindings({ctx, web, choices, active, visible, nameOf, phoneSt
     select(id);
   };
   const { apps, phones, lanes, height } = layoutBindings(visible);
+  const independent=web?.bindings.filter(b=>b.standalone&&choices.some(c=>c.id===b.platform)&&(!active||active===b.platform))??[];
   const devices = new Map(ctx.phones.map(p => [p.id, p]));
   const phoneName = (id: string) => devices.get(id)?.name ?? id;
   const palette = new Map(choices.map(({id,index})=>[id, "var(--" + colors[index % colors.length] + ")"]));
@@ -60,7 +61,12 @@ export function AppBindings({ctx, web, choices, active, visible, nameOf, phoneSt
       {choices.map(({id,count}) => <button key={id} aria-pressed={active === id} title={nameOf(id)}
         onClick={() => choose(id)}>{mark(id)}<span>{nameOf(id)}</span><small>{count}</small></button>)}
     </div>
-    {!visible.length ? <p className="dim">{active ? "此 App 暂无绑定账号" : "暂无绑定账号，选择 App 可查看安装状态。"}</p> :
+    {!!independent.length && <div className="web-apps" aria-label="独立浏览器账号">
+      {independent.map(b=><button key={b.id} onClick={()=>ctx.go({page:"acct",id:b.id})}>
+        {mark(b.platform)}<span><strong>{b.handle}</strong><small>{nameOf(b.platform)} · 仅浏览器</small></span>
+      </button>)}
+    </div>}
+    {!visible.length ? independent.length?null:<p className="dim">{active ? "此 App 暂无绑定账号" : "暂无绑定账号，选择 App 可查看安装状态。"}</p> :
     <div className="card binding-scroll">
       <div className="binding-grid" style={{gridTemplateRows:`auto ${height}px`}}>
         <div>账号 <b>{lanes.length}</b></div><div>App <b>{apps.length}</b></div><div>手机 <b>{phones.length}</b></div>

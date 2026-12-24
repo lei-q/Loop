@@ -282,6 +282,14 @@ pub enum Action {
     Probe {
         platform: String,
     },
+    Watch {
+        platform: String,
+    },
+    Add {
+        platform: String,
+        identity: String,
+        handle: String,
+    },
     Bind {
         platform: String,
         account: String,
@@ -563,7 +571,11 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         None
     };
     let platform = match &action {
-        Open { platform } | Probe { platform } | Bind { platform, .. } => platform,
+        Open { platform }
+        | Watch { platform }
+        | Add { platform, .. }
+        | Probe { platform }
+        | Bind { platform, .. } => platform,
         Analytics { id } | Read { id } | Save { id, .. } => &binding(id)?.platform,
         Prepare { .. } | Fill { .. } | Resolve { .. } => &job.as_ref().unwrap().platform,
         _ => unreachable!(),
@@ -589,9 +601,38 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
         }
         return Ok(Value::Null);
     }
+    if let Watch { .. } = action {
+        ensure!(owner(state) == user, "当前 LOOP 用户已变化");
+        let Some(browser) = lock.as_mut().filter(|v| v.owner == user) else {
+            return Ok(json!({"status":"closed"}));
+        };
+        if !browser.alive() {
+            return Ok(json!({"status":"closed"}));
+        }
+        let bound = bindings.iter().find(|x| x.platform == site.id);
+        let data = inspect_tab(
+            browser,
+            site,
+            site.id,
+            site.home,
+            "probe",
+            bound.map(|x| x.identity.as_str()).unwrap_or(""),
+            Value::Null,
+            false,
+        )
+        .await
+        .unwrap_or_else(|_| json!({"status":"closed"}));
+        ensure!(owner(state) == user, "当前 LOOP 用户已变化");
+        if let Some(binding) = bound
+            && matches!(data["status"].as_str(), Some("online" | "mismatch"))
+        {
+            verify(state, &user, binding, &data)?;
+        }
+        return Ok(data);
+    }
     let b = instance(state, &user, site.global, &mut lock).await?;
     match action {
-        Open { .. } => b.open(site.id, site.home).await?,
+        Open { .. } => b.login(site.id, site.home).await?,
         Probe { .. } => {
             let bound = bindings.iter().find(|x| x.platform == site.id);
             let data = inspect_tab(
@@ -612,11 +653,20 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
             }
             return Ok(data);
         }
-        Bind {
-            platform,
-            account,
-            identity,
-        } => {
+        Bind { .. } | Add { .. } => {
+            let (platform, identity, account, handle) = match action {
+                Bind {
+                    platform,
+                    identity,
+                    account,
+                } => (platform, identity, Some(account), String::new()),
+                Add {
+                    platform,
+                    identity,
+                    handle,
+                } => (platform, identity, None, handle),
+                _ => unreachable!(),
+            };
             let data = inspect_tab(
                 b,
                 site,
@@ -637,7 +687,11 @@ async fn execute(state: &AppState, action: Action, sites: &[Site]) -> Result<Val
                 "请核对官网唯一标识"
             );
             ensure!(owner(state) == user, "当前 LOOP 用户已变更");
-            let id = db::bind(store, &user, &platform, &account, detected)?;
+            let id = if let Some(account) = account {
+                db::bind(store, &user, &platform, &account, detected)?
+            } else {
+                db::add_browser_account(store, &user, &platform, detected, &handle)?
+            };
             if let Some(bound) = db::bindings(store, &user)?.iter().find(|x| x.id == id) {
                 verify(state, &user, bound, &data)?;
             }
@@ -754,6 +808,7 @@ pub async fn loop_browser(
             | Action::Recover { .. }
             | Action::ConfirmLink { .. }
             | Action::SetProxy { .. }
+            | Action::Add { .. }
             | Action::Bind { .. }
             | Action::Unbind { .. }
             | Action::Save { .. }

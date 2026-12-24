@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { Ctx } from "../LoopApp";
+import type { Ctx, Nav } from "../LoopApp";
+import { Billing } from "./Billing";
 import { General } from "./settings/General";
 import { Skills } from "./settings/Skills";
 import { needsReview } from "./settings/skillUsage";
@@ -9,6 +10,7 @@ import { Plugins } from "./settings/Plugins";
 import { Hooks } from "./settings/Hooks";
 import { Env } from "./settings/Env";
 import { Mobile } from "./settings/Mobile";
+import { Feishu } from "./settings/Feishu";
 import { About } from "./settings/About";
 import { Boundaries } from "./settings/Boundaries";
 import { Icon, type IconName } from "../ui/icons";
@@ -17,12 +19,14 @@ import { SectionHead, Toggle } from "../ui/kit";
 /** The sections of 设置, in order. New kinds of things (MCP, 插件, Hook) get their own entry here. */
 const TABS = [
   { id: "home", label: "常用设置", icon: "home" },
+  { id: "billing", label: "账单与用量", icon: "billing" },
   { id: "general", label: "自定义模型", icon: "model" },
   { id: "skills", label: "技能", icon: "skills" },
   { id: "mcp", label: "MCP", icon: "mcp" },
   { id: "plugins", label: "插件", icon: "plugin" },
   { id: "hooks", label: "Hook", icon: "hook" },
   { id: "mobile", label: "手机 App", icon: "mobile" },
+  { id: "feishu", label: "飞书收录", icon: "link" },
   { id: "env", label: "设备与云机", icon: "devices" },
   { id: "bounds", label: "自动执行与授权", icon: "shield" },
   { id: "about", label: "关于", icon: "info" },
@@ -36,7 +40,8 @@ const valid = (t?: string | null): t is TabId => TABS.some((x) => x.id === t);
  * adb and updates are all saved in ~/.loop/settings.json; the model process picks changes up on
  * its next call. `tab` opens a section directly (e.g. 技能 from the chat's「/」menu).
  */
-export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
+export function Settings({ ctx, nav }: { ctx: Ctx; nav: Nav }) {
+  const { tab } = nav;
   const [cur, setCur] = useState<TabId>(() => (valid(tab) ? tab : valid(localStorage.getItem(KEY)) ? (localStorage.getItem(KEY) as TabId) : "home"));
   const [reviewSkills, setReviewSkills] = useState(false);
   const [idleCount, setIdleCount] = useState(0);
@@ -49,7 +54,8 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
     }).catch(() => {});
     return () => { active = false; };
   }, [cur]);
-  useEffect(() => { if (valid(tab)) setCur(tab); }, [tab]);
+  // A second shortcut click can target the same tab after a manual section switch.
+  useEffect(() => { if (valid(nav.tab)) setCur(nav.tab); }, [nav]);
   const pick = (t: TabId, review = false) => { setReviewSkills(review); setCur(t); localStorage.setItem(KEY, t); };
   const advanced = ["general","skills","mcp","plugins","hooks"];
   const entry = (t: typeof TABS[number]) => (
@@ -103,6 +109,8 @@ export function Settings({ ctx, tab }: { ctx: Ctx; tab?: string }) {
             </div>
           </section>
         </>}
+        {cur === "billing" && <Billing ctx={ctx} />}
+        {cur === "feishu" && <Feishu ctx={ctx} />}
         {cur === "general" && <General ctx={ctx} />}
         {cur === "skills" && <Skills ctx={ctx} review={reviewSkills} />}
         {cur === "mcp" && <Mcp ctx={ctx} />}

@@ -1,6 +1,6 @@
 # Loop 账号（fast-sso）
 
-Loop 用 fast-sso 的 `consumer` Realm 做账号：注册、登录、找回密码、积分、充值、签到都在 Loop 里完成，不跳到外部浏览器。代码在 `src-tauri/src/account.rs`（协议）、`account_cmds.rs`（命令），界面在 `src/loop/ui/Account.tsx` 和「账单」页。
+Loop 用 fast-sso 的 `consumer` Realm 做账号：注册、登录、找回密码、积分、充值、签到都在 Loop 里完成，不跳到外部浏览器。代码在 `src-tauri/src/account.rs`（协议）、`account_cmds.rs`（命令），界面在 `src/loop/ui/Account.tsx` 和「设置 → 账单与用量」。
 
 ## 上线前要在 fast-sso 做的（一次）
 

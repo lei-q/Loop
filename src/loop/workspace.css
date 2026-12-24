@@ -84,7 +84,7 @@
 .msg .ws-pin:is(:focus,:hover) { opacity:1; }
 .ws-type .ws-thumb { width:34px; height:38px; object-fit:cover; border-radius:6px; }
 
-.loop .tb .dock-trigger { display:inline-flex; gap:5px; align-items:center; background:var(--panel2); border:1px solid var(--line2); border-radius:8px; padding:5px 10px; white-space:nowrap; color:var(--fg); }
+.loop .tb .dock-trigger { background:var(--panel2); border:1px solid var(--line2); color:var(--fg); }
 .loop .dock-trigger svg { width:16px; height:16px; }
 .loop .dock-trigger[aria-expanded=true], .loop .dock-pin[aria-pressed=true] { color:var(--orange); }
 .loop .dock .dock-pin { position:sticky; top:0; z-index:2; background:var(--panel); font-size:11px; padding:5px 7px; }
