@@ -49,7 +49,15 @@ pub fn history(store: &Store, account: &str) -> Result<Value> {
     let job:Option<Value>=c.query_row("SELECT due,lease,error FROM research_job WHERE account_id=?1 AND due<?2",params![account,i64::MAX],|r|Ok(json!({
         "due":r.get::<_,i64>(0)?,"running":r.get::<_,Option<String>>(1)?.is_some(),"error":r.get::<_,Option<String>>(2)?
     }))).optional()?;
-    Ok(json!({"facts":facts,"snapshots":snapshots,"events":events,"research":research,"job":job}))
+    let mut reports=c.prepare("SELECT at,summary FROM research_analysis WHERE account_id=?1 ORDER BY at DESC,rowid DESC LIMIT 12")?;
+    let analyses = reports
+        .query_map([account], |r| {
+            Ok(json!({"at":r.get::<_,i64>(0)?,"summary":r.get::<_,String>(1)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(
+        json!({"facts":facts,"snapshots":snapshots,"events":events,"research":research,"job":job,"analyses":analyses}),
+    )
 }
 
 pub fn record(store: &Store, account: &str, entry: Value) -> Result<String> {
@@ -96,6 +104,14 @@ pub fn record(store: &Store, account: &str, entry: Value) -> Result<String> {
     };
     tx.execute("INSERT INTO experiment_event(id,account_id,trial,title,hypothesis,verdict,note,at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         params![id,account,trial,title,hypothesis,verdict,note,now_ms()])?;
+    if verdict == "stop" {
+        let linked = crate::research::history(&tx, account, now_ms())?;
+        for row in linked.into_iter().filter(|r| {
+            r["trial"] == trial && !matches!(r["status"].as_str(), Some("withdrawn" | "superseded"))
+        }) {
+            crate::research::revise(&tx, account, row, None, now_ms())?;
+        }
+    }
     tx.commit()?;
     Ok(id)
 }

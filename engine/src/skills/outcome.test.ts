@@ -71,3 +71,15 @@ test("模型接手后成功，走偏的技能不会晋升；旧版本结果不�
   recordSkillOutcomes(manager, [action(id, "old")], "success", NOW + 2);
   assert.equal(manager.usageOf(id)!.useCount, 1);
 });
+
+test("同一运行重复回写只记一次", () => {
+  const dir=root();
+  const m=SkillManager.open(dir);
+  const id="fix.xhs.once";
+  m.apply([{op:"create",id,content:content()}],{now:NOW,actor:"agent"});
+  const events=[{...action(id,m.get(id)!.version),run_id:"one"},
+    {type:"ActionExecuted",causation_id:"tap-1",payload:{ok:true,screen_changed:true}} as AnyTrajectoryEvent];
+  recordSkillOutcomes(m,events,"success",NOW+1);
+  recordSkillOutcomes(SkillManager.open(dir),events,"success",NOW+2);
+  assert.equal(SkillManager.open(dir).usageOf(id)!.success,1);
+});

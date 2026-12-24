@@ -295,10 +295,15 @@ impl Work {
 
 /// Connect the actual saved draft, including when a concurrent refresh imported it first.
 pub fn link_caption(s: &Store, content_id: &str, thread: &str) -> Result<()> {
-    link_research_caption(s,content_id,thread,None).map(|_|())
+    link_research_caption(s, content_id, thread, None).map(|_| ())
 }
 
-pub fn link_research_caption(s:&Store,content_id:&str,thread:&str,research_id:Option<&str>)->Result<bool>{
+pub fn link_research_caption(
+    s: &Store,
+    content_id: &str,
+    thread: &str,
+    research_id: Option<&str>,
+) -> Result<bool> {
     let mut c = s.conn();
     let tx = c.transaction()?;
     let data: String = tx.query_row(
@@ -310,9 +315,11 @@ pub fn link_research_caption(s:&Store,content_id:&str,thread:&str,research_id:Op
         "稿件已关联其他话题"
     );
     w.thread_id = thread.to_owned();
-    if let Some(id)=research_id && review::valid(&tx,&w.account_id,id,now_ms())?
-        && crate::cycle::review::owned_topic(&tx,&w.account_id,thread)? {
-        w.research_id=Some(id.to_owned());
+    if let Some(id) = research_id
+        && review::valid(&tx, &w.account_id, id, now_ms())?
+        && crate::cycle::review::owned_topic(&tx, &w.account_id, thread)?
+    {
+        w.research_id = Some(id.to_owned());
         w.trial=tx.query_row("SELECT json_extract(data,'$.trial') FROM account_research WHERE id=?1 AND account_id=?2",params![id,w.account_id],|r|r.get(0))?;
     }
     tx.execute(

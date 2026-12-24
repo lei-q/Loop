@@ -239,3 +239,36 @@ test("对标研究按需加载，用当前账号话题取证并保存可复查�
   await run(core,{...base, messages:[{role:"user",text:"研究同行报价"}],skillCatalog:[{id,name:"同行与竞品研究",description:"研究同行"}]},calls);
   expect(calls).toMatchObject([["skill",{id}],["skill_file",{id}],["account",{_thread:"T1",view:"research"}],["save_research",{_thread:"T1",reviewDays:7}]]);
 });
+
+test("本号手机研究完成后允许引用本次结果，普通自动唤醒没有研究写入工具", async () => {
+  const complete = createFauxCore({});
+  const calls:unknown[]=[];
+  const data = {question:"同行关注点",finding:"展示交付",scope:"本地",counter:"证据少",next:"核对案例",sources:["err_1"],reviewDays:7};
+  complete.setResponses([call("save_research",data),fauxAssistantMessage("已记录")]);
+  await run(complete,{...base,researchEpoch:4,wake:{last:true,depth:1,completed:["err_1"]}},calls);
+  expect(calls).toMatchObject([["save_research",{_thread:"T1",_epoch:4,_wake:["err_1"]}]]);
+  const empty=createFauxCore({});
+  empty.setResponses([fauxAssistantMessage("无需补充")]);
+  const result=await run(empty,{...base,wake:{last:true,depth:1}},[]);
+  expect(result.trace?.patches.flow.initialTools).not.toContain("save_research");
+});
+
+test("同行研究助手实际读过的公开来源可由主对话引用",async()=>{
+  const original = globalThis.fetch;
+  const url="https://example.org/studio";
+  try {
+    globalThis.fetch = (async () => ({ok:true,url,headers:new Headers(),text:async()=>"公开摄影案例"})) as unknown as typeof fetch;
+    const core=createFauxCore({});
+    const calls:unknown[]=[];
+    const id="operations.competitor-research";
+    core.setResponses([
+      call("delegate_agent",{agent:"research",task:"查询公开案例"}),
+      call("fetch_page",{url}),
+      fauxAssistantMessage("有公开案例"),
+      call("save_research",{question:"同城案例",finding:"公开交付说明",scope:"摄影",counter:"只有一例",next:"核对作品",sources:[url],reviewDays:7}),
+      fauxAssistantMessage("已记录"),
+    ]);
+    await run(core,{...base,messages:[{role:"user",text:"查同行案例"}],aiSkills:[{id,name:"同行研究",instructions:"查公开案例",tools:["fetch_page"]}]},calls);
+    expect(calls).toMatchObject([["save_research",{_urls:[url]}]]);
+  } finally {globalThis.fetch=original;}
+});

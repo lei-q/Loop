@@ -208,8 +208,14 @@ async fn analyze(
     {
         crate::chat::usage::record(store, id);
     }
-    if let Some(message) = result["error"].as_str() {
-        anyhow::bail!("{message}")
+    if let Err(error) = review::finish(store, job, &result, now_ms()) {
+        // The provider has already billed us. Invalid evidence must wait for a changed batch.
+        review::finish(
+            store,
+            job,
+            &serde_json::json!({"error":error.to_string()}),
+            now_ms(),
+        )?;
     }
-    review::finish(store, job, &result, now_ms())
+    Ok(())
 }

@@ -724,7 +724,7 @@ export function GoalPlan({
                 " · 下次 " +
                 stamp(p.nextAt) +
                 " · " +
-                (p.collect ? "允许采集" : "仅已有数据")
+                (p.collect ? "允许采集" : "仅已有数据") + (p.research ? " · 主动研究" : "")
               : "已暂停 · " + p.reason}
           </small>}
         </>

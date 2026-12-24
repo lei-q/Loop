@@ -56,7 +56,7 @@ function Research({data,account,ctx,refresh,choose}:{
   const rows = data.research ?? [];
   const current = rows.filter(r=>r.status!=="superseded");
   const job = data.job;
-  if (!job && !current.length) return null;
+  if (!job && !current.length && !data.analyses?.length) return null;
   async function save(row:ResearchEntry, correction:string|null) {
     setBusy(true);
     try {
@@ -69,7 +69,12 @@ function Research({data,account,ctx,refresh,choose}:{
   }
   return <section className="research-list">
     <h4 className="h4">账号研究</h4>
-    {job && <small role="status">{job.running ? "正在复盘" : job.error ? job.error + " · 重试于 " + when(job.due) : "等待复盘"}</small>}
+    {job && <small role="status">{job.running ? "正在复盘" : job.error ? job.error +
+      (job.due===Number.MAX_SAFE_INTEGER ? " · 有新资料后再分析" : " · 重试于 " + when(job.due)) : "等待复盘"}</small>}
+    {!!data.analyses?.length && <details>
+      <summary>近期主动复盘 · {when(data.analyses[0].at)}</summary>
+      {data.analyses.map((item,i)=><p key={i}><small>{when(item.at)}</small>　{item.summary}</p>)}
+    </details>}
     {current.map(row => {
       const older = rows.filter(v=>v.topic===row.topic && v.id!==row.id);
       const linked = ctx.today?.cycle?.work.filter(w => w.accountId===account && w.researchId===row.id) ?? [];
@@ -79,6 +84,8 @@ function Research({data,account,ctx,refresh,choose}:{
         <summary>{row.question} · <small>{statuses[state]}</small></summary>
         <p>{row.finding}</p>
         <small>观察于 {when(row.observedAt)}{active && " · 复查于 "+when(row.reviewAt)}</small>
+        {row.sameGoal===false && <p>账号目标或绑定已变化，按当前目标重新研究。</p>}
+        {row.goal && <p>当时的目标　{row.goal}</p>}
         <p>适用范围　{row.scope}</p>
         <p>反例与缺口　{row.counter}</p>
         <p>当时的建议　{row.next}</p>
@@ -90,7 +97,7 @@ function Research({data,account,ctx,refresh,choose}:{
         {active && <div className="op-actions">
           <button className="btn sm" onClick={()=>ctx.openChat({key:"review:"+row.id,accountId:account,title:row.question,
             evidence:["研究版本 "+row.id,statuses[state],row.finding,row.counter,...row.sources].join("\n"),
-            prompt:"请复查这条判断。结合新证据说明是否需要改变建议，证据足够时更新原记录。"})}>复查依据</button>
+            prompt:row.sameGoal===false ? "请按当前目标重新研究这个问题。依据充分时另建记录。" : "请复查这条判断。结合新证据说明是否需要改变建议，证据足够时更新原记录。"})}>复查依据</button>
           {row.trial && <button className="btn sm" onClick={()=>choose(row.trial!)}>查看关联试验</button>}
           <button className="btn sm" onClick={()=>{edit(row.id);setText("")}}>纠正或撤回</button>
         </div>}

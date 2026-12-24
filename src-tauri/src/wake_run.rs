@@ -228,6 +228,8 @@ async fn turn(
     engine
         .bus
         .emit("chat-start", json!({ "key": key, "threadId": tid }));
+    let completed: Vec<_> = notes.iter().filter(|n|n["status"]=="done" && n["result"].is_string())
+        .filter_map(|n|n["errandId"].as_str()).collect();
     let mut req = crate::loop_cmds::chat_request(
         engine,
         tid,
@@ -237,7 +239,7 @@ async fn turn(
         &[],
         Some(&key),
         None,
-        Some(json!({ "last": last, "depth": depth + 1 })),
+        Some(json!({ "last": last, "depth": depth + 1, "completed":completed })),
         None,
     )
     .map_err(|x| format!("{x:#}"))?;

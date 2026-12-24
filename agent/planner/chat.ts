@@ -102,6 +102,7 @@ export interface ChatRequest {
   streamKey?: string;
   /** The topic this message is in (evidence for what gets remembered). */
   threadId?: string;
+  researchEpoch?: number | null;
   /** A long topic: what it was about before the messages sent along. */
   threadSummary?: string | null;
   /** Shared memory for the project that contains this topic. */
@@ -115,7 +116,7 @@ export interface ChatRequest {
   /** Hooks that apply to this message (the user's and plugins'; already allowed). */
   hooks?: HookDef[];
   /** Set when this turn is Loop's own, after a phone task it started ended: `last` = the last turn its chain allows (the tools that start more work are not there). */
-  wake?: { last: boolean; depth: number } | null;
+  wake?: { last: boolean; depth: number; completed?: string[] } | null;
   /** The topic's 工作单, one line a step, as Loop keeps it (empty: none yet). */
   plan?: string;
 }
@@ -723,7 +724,7 @@ export function turnContext(req: ChatRequest) {
     if (/^(?:停止|取消|算了|不用了|换个任务)/.test(user.text)) break;
   }
   const said = instructions.join("\n");
-  return { fullAccess: req.fullAccess, smaEnabled: req.smaEnabled, sma: req.wake ? null : req.sma, threadId: req.threadId, streamKey: req.streamKey, quote: latest.slice(0, 200), instructions, said, target, apps, flows: req.skills };
+  return { completed: req.wake?.completed, fullAccess: req.fullAccess, smaEnabled: req.smaEnabled, sma: req.wake ? null : req.sma, threadId: req.threadId, streamKey: req.streamKey, quote: latest.slice(0, 200), instructions, said, target, apps, flows: req.skills };
 }
 
 /**
@@ -767,7 +768,7 @@ function tainting<T extends Record<string, any>>(tools: T, turn: Turn): T {
 /** On the last turn Loop may take by itself nothing that starts more work is there: the tools are taken away, not asked to be left alone. */
 const STARTS_WORK: Record<string, true> = { run_sma: true, phone_task: true, run_skill: true, publish_post: true };
 export function wakeTools<T>(tools: Record<string, T>, req: ChatRequest): Record<string, T> {
-  if (!req.threadId || req.wake) delete tools.save_research;
+  if (!req.threadId || req.researchEpoch === null || (req.wake && !req.wake.completed?.length)) delete tools.save_research;
   if (!req.smaEnabled && !req.sma) {
     delete tools.sma_search;
     delete tools.sma_describe;
@@ -832,7 +833,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const progress = rootAgent && req.goalMode ? goalProgress() : undefined;
   const runId = req.agent?.runId ?? randomUUID();
   const startedAt = Date.now();
-  const turn: Turn = { steps: [], changes: [], observedUrls: new Set(), tainted: startsTainted(req), externalSource: externalSource(req) };
+  const turn: Turn = { steps: [], changes: [], observedUrls: new Set(), researchEpoch:req.researchEpoch ?? undefined, tainted: startsTainted(req), externalSource: externalSource(req) };
   const lost = fallbackLoses(req);
   if (lost) turn.steps.push(lost);
   // Loop's own tools always; web tools when a picked skill asks for them.
@@ -886,7 +887,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
     };
     try {
       const childCap = childProfile.modelCap;
-      const childPromise = chatPi(router, childReq, childCap, host, undefined, undefined, signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
+      const childPromise = chatPi(router, childReq, childCap, host, undefined, undefined, signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, turn.observedUrls);
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`专业任务超过 ${Math.ceil(childProfile.limits.timeoutMs / 1000)} 秒，已停止`)), childProfile.limits.timeoutMs));
       const child = await Promise.race([childPromise, timeout]);
       const report = parseSpecialistReport(child.text, childProfile.output);
@@ -924,7 +925,8 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
         if (!known.has(id)) return {error:"请从当前目录选择技能"};
         const skill = await askSkill("skill", {id});
         loaded.add(id);
-        if (profile.webTools) Object.assign(tools, tainting(webTools(skill.tools ?? [], undefined, turn.observedUrls), turn));
+        const extra = (skill.tools ?? []).filter((name:string) => !(name in tools));
+        if (profile.webTools) Object.assign(tools, tainting(webTools(extra, undefined, turn.observedUrls), turn));
         return {instructions:skill.instructions,files:skill.files};
       },
     }) } : {}),
@@ -969,7 +971,8 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
       abortSignal: signal,
       model,
       system, messages,
-      prepareStep:()=>({activeTools:expanded?Object.keys(tools):initial}),
+      prepareStep:()=>({activeTools:expanded ? Object.keys(tools) : Object.keys(tools).filter(name =>
+        initial.includes(name) || name === "web_search" || name === "fetch_page")}),
       tools,
       stopWhen: isStepCount(CHAT_STEPS),
       temperature: 0.5,
@@ -1168,7 +1171,7 @@ export function skillCatalogText(cat: { id: string; name: string; description: s
   return `\n\n# 对话技能\n以下技能用户没有手选。根据当前决定和缺失证据用 use_skill 读取相关方法，参考文件用 skill_file 按需取用。研究同行、对标账号时选目录中的同行研究。诊断先检查本号数据，外部对照能改变判断时再研究同行。\n${cat.map((k) => `- ${k.id}「${k.name}」：${k.description || "（没有描述）"}`).join("\n")}`;
 }
 
-export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "reply", host?: LoopHost, stream?: Stream, given?: PiRoute, signal?: AbortSignal) {
+export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "reply", host?: LoopHost, stream?: Stream, given?: PiRoute, signal?: AbortSignal, observedUrls = new Set<string>()) {
   const profile = getAgentProfile(req.agent?.id);
   const depth = req.agent?.depth ?? 0;
   const rootAgent = profile.id === "loop" && depth === 0;
@@ -1176,7 +1179,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
   const catalog = req.skillCatalog ?? [];
   const long = (req.aiSkills ?? []).length > 0 || catalog.length > 0;
   const route = given ?? piRoute(router, cap, long ? 4000 : 3000);
-  const turn: Turn = { steps: [], changes: [], observedUrls: new Set(), tainted: startsTainted(req), externalSource: externalSource(req) };
+  const turn: Turn = { steps: [], changes: [], observedUrls, researchEpoch:req.researchEpoch ?? undefined, tainted: startsTainted(req), externalSource: externalSource(req) };
   const startedAt = Date.now();
   const runId = req.agent?.runId ?? randomUUID();
   // 思考: asked only when the switch is on and the model hasn't been found unable to.
@@ -1315,7 +1318,7 @@ export async function chatPi(router: Router, req: ChatRequest, cap: "chat" | "re
             try {
               const childCap = childProfile.modelCap;
               const childRoute = childCap === cap ? route : undefined;
-              const childPromise = chatPi(router, childReq, childCap, host, undefined, childRoute, controller.signal);
+              const childPromise = chatPi(router, childReq, childCap, host, undefined, childRoute, controller.signal, turn.observedUrls);
               const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`专业任务超过 ${Math.ceil(childProfile.limits.timeoutMs / 1000)} 秒，已停止`)), childProfile.limits.timeoutMs));
               const result = await Promise.race([childPromise, timeout]);
               const report = parseSpecialistReport(result.text, childProfile.output);

@@ -73,6 +73,7 @@ interface ScriptDescription {
   gates: string[];
 }
 export interface TurnContext {
+  completed?: string[];
   smaEnabled?: boolean;
   sma?: SmaMatch | null;
   target?: Target;
@@ -141,7 +142,7 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
         turn.tainted = true;
         turn.externalSource ??= name;
       }
-      if (name === "account" && Number.isInteger(r?.epoch)) turn.researchEpoch = r.epoch;
+      if (name === "account" && Number.isInteger(r?.epoch)) turn.researchEpoch ??= r.epoch;
       if (r?.change) turn.changes.push(r.change as Change);
       return r;
     } catch (e) {
@@ -160,14 +161,14 @@ export function loopTools(turn: Turn, host: Host = viaLoop, name: (who: string) 
       execute: () => run("phones", {}, "查看所有手机"),
     }),
     get_account: tool({
-      description: "按需查询当前账号。view=metrics 查最新数据和近期作品。research 查带时间和来源编号的快照、评论样本、改稿反馈、试验与研究版本，stale 仅作待复查线索。full 含人设、共享范围、记忆、目标、登录、发布、运行与安排。只查近30天运行记录时传 runsOffset=0，按 nextOffset 翻页。",
-      inputSchema: z.object({ account: who, view: z.enum(["metrics","full","research"]).optional(), runsOffset:z.number().int().nonnegative().optional() }),
+      description: "按需查询当前账号。view=metrics 查最新数据和近期作品。research 可传 researchId 单独取某一版本，或查带时间和来源编号的快照、评论样本、改稿反馈、试验与研究版本，stale 仅作待复查线索。full 含人设、共享范围、记忆、目标、登录、发布、运行与安排。只查近30天运行记录时传 runsOffset=0，按 nextOffset 翻页。",
+      inputSchema: z.object({ account: who, view: z.enum(["metrics","full","research"]).optional(), researchId:z.string().optional(), runsOffset:z.number().int().nonnegative().optional() }),
       execute: (args) => run("account", args, `查看 ${name(args.account)} 的人设、记忆和数据`).then(withMetrics),
     }),
     save_research: tool({
       description: "仅当前账号，记录有来源、可推翻的研究判断，保存到增长与试验。复用前核对时效。用户要求只讨论或不保存时跳过。",
       inputSchema: findingSchema,
-      execute: args => run("save_research", { ...args, _epoch:turn.researchEpoch, _urls: [...(turn.observedUrls ?? [])] }, "保存本号研究依据"),
+      execute: args => run("save_research", { ...args, _wake:ctx.completed, _epoch:turn.researchEpoch, _urls: [...(turn.observedUrls ?? [])] }, "保存本号研究依据"),
     }),
     get_phone: tool({
       description: "查看一部手机：型号和系统、电量（含过去一天的变化）、存储、网络、装了哪些 App、是否连得上（最后在线时间）、上面的账号、正在做和接下来要做的事、最近运行、暂停的账号。可以用手机名或它上面的账号来指。用户问手机的任何情况都先调用它。",

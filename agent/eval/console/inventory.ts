@@ -82,7 +82,7 @@ export function inventory(local:boolean,root=resolve(import.meta.dir,"../../..")
   }
   const guide=json(join(root,"agent/operations/xhs-guidance.json"));
   for(const k of keys)if(guide[k])rows.push({kind:"规则",id:"xhs.data."+k,name:"小红书 · "+titles[k],origin:"平台经验",status:"仓库定义",rev:digest(JSON.stringify(guide[k]))});
-  for(const id of new Set([...SPECIALIST_READ_ONLY_TOOLS,"use_skill","skill_file","delegate_agent","delegate_agents","load_capabilities","run_skill","run_sma","phone_screen","prepare_task","PureShowWidget","set_title"]))
+  for(const id of new Set([...SPECIALIST_READ_ONLY_TOOLS,"use_skill","skill_file","delegate_agent","delegate_agents","load_capabilities","save_research","run_skill","run_sma","phone_screen","prepare_task","PureShowWidget","set_title"]))
     rows.push({kind:"工具",id,name:id,origin:"内置",status:"按需提供"});
   return {rows,warnings:[...warnings]};
 }

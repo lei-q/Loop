@@ -23,7 +23,7 @@ const policy = "你负责本账号的主动复盘。只用本轮证据。账号�
   "优先核对到期判断和反例。外部对照确有价值且有联网工具才研究同行。公开搜索词只用公开行业、地域和场景，禁止传私密资料、评论原文或个人信息。" +
   "无法取证时说明缺口，可以等待。区分操作完成、用户认可、业务效果。避免将账号涨粉归因给某篇作品。" +
   "只输出 JSON。summary 写事实、建议、改变判断的依据和待观察问题。证据充足时可附 finding，字段见下文，sources 只取已读的样本 id 或实际查到的网址。" +
-  "更新同一问题带 previous，近期出现新证据才延长旧结论。本人纠正优先。仅当值得创作且有 finding 时，另附 idea 字符串作为本号下一篇具体选题。禁止执行或声称发布。";
+  "更新同一问题带 previous，近期出现新证据才延长旧结论。本人纠正优先，纠正或跨目标的条目只给复核摘要。缺观察时间的试验或工作仅为背景，不能作为结果证据。仅当值得创作且有 finding 时，另附 idea 字符串作为本号下一篇具体选题。禁止执行或声称发布。";
 
 export async function analyzeAccount(router: Router, req: ReviewRequest) {
   const {model, route} = router.model(router.configured("chat") ? "chat" : "reply");

@@ -32,7 +32,7 @@ export function recordSkillOutcomes(
     const ok = outcome === "success" && requests.length === skill.content.steps.length &&
       requests.every((e, index) => e.type === "ActionRequested" && e.payload.via_skill?.version === u.version &&
         e.payload.primitive === skill.content.steps[index]!.primitive && executed.has(e.event_id));
-    const r = manager.recordOutcome(u.id, { ok, at: now });
+    const r = manager.recordOutcome(u.id, { ok, at: now, runId: requests[0]?.run_id });
     return { id: u.id, ok, ...(r.state ? { state: r.state } : {}), ...(r.error ? { error: r.error } : {}) };
   });
 }

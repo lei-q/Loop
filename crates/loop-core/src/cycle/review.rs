@@ -10,6 +10,9 @@ pub(crate) struct Job {
     web: bool,
 }
 
+// Only used to project waiting status to the JS client, never as a date.
+const WAIT_FOR_NEW_DATA: i64 = 9_007_199_254_740_991;
+
 // Include only inputs. A generated report must never cause an immediate new model call.
 fn batch(c: &Connection, account: &str, now: i64) -> Result<Option<String>> {
     let Some(plan) = plan(c, account)?.filter(|p| p.enabled && p.research) else {
@@ -27,7 +30,7 @@ fn batch(c: &Connection, account: &str, now: i64) -> Result<Option<String>> {
         (SELECT max(created_at) FROM draft WHERE account_id=a.id AND kind='reply'),
         (SELECT max(rowid) FROM account_research WHERE account_id=a.id),
         (SELECT group_concat(b.id || ':' || b.revision) FROM business_reference b JOIN reference_access ra ON ra.reference_id=b.id WHERE ra.account_id=a.id),
-        (SELECT max(review_at) FROM account_research r WHERE r.account_id=a.id AND r.review_at<=?3 AND r.origin<>'withdraw'
+        (SELECT max(review_at) FROM account_research r WHERE r.account_id=a.id AND r.epoch=a.research_epoch AND r.review_at<=?3 AND r.origin<>'withdraw'
             AND NOT EXISTS(SELECT 1 FROM account_research n WHERE n.previous=r.id)))
         FROM account a WHERE a.id=?1 AND a.removed_at IS NULL AND a.status NOT IN ('paused','bad')
         AND a.goal=?4 AND a.handle=?5 AND a.phone_id=?6",
@@ -67,7 +70,7 @@ pub(super) fn enqueue(c: &Connection, account: &str, now: i64) -> Result<()> {
     if let Some(key) = batch(c, account, now)? {
         c.execute("INSERT INTO research_job(account_id,batch,due) VALUES(?1,?2,?3)
             ON CONFLICT(account_id) DO UPDATE SET batch=excluded.batch,due=excluded.due,lease=NULL,attempts=0,error=NULL
-            WHERE research_job.batch<>excluded.batch", params![account,key,now])?;
+            WHERE research_job.batch<>excluded.batch AND (research_job.lease IS NULL OR research_job.due<=excluded.due)", params![account,key,now])?;
     } else {
         c.execute("DELETE FROM research_job WHERE account_id=?1", [account])?;
     }
@@ -94,6 +97,10 @@ pub(crate) fn claim(store: &Store, now: i64) -> Result<Option<Job>> {
     }
     let p = plan(&tx, &account)?.context("复盘计划已移除")?;
     let mut facts = research::evidence(&tx, &account, now)?;
+    let report:Option<String>=tx.query_row("SELECT id FROM cycle_review WHERE rowid=(SELECT rowid FROM cycle_review WHERE account_id=?1 AND created_at>=?2
+        ORDER BY created_at DESC,rowid DESC LIMIT 1) AND json_extract(data,'$.analyzedAt') IS NULL",
+        params![account,p.started_at],|r|r.get(0)).optional()?;
+    facts["reviewId"] = json!(report);
     facts["focus"] = json!(p.focus);
     facts["target"] = json!(p.target);
     let lease = new_id("review");
@@ -146,8 +153,8 @@ impl Job {
 
 pub(crate) fn retry(store: &Store, job: &Job, error: &str, now: i64) -> Result<()> {
     let c = store.conn();
-    c.execute("UPDATE research_job SET error=?3,due=?4+CASE WHEN attempts=1 THEN 300000 WHEN attempts=2 THEN 1800000 ELSE 21600000 END,lease=NULL
-        WHERE account_id=?1 AND lease=?2",params![job.account,job.lease,error.chars().take(240).collect::<String>(),now])?;
+    c.execute("UPDATE research_job SET error=?3,due=CASE WHEN attempts>=3 THEN ?5 ELSE ?4+CASE WHEN attempts=1 THEN 300000 ELSE 1800000 END END,lease=NULL
+        WHERE account_id=?1 AND lease=?2",params![job.account,job.lease,error.chars().take(240).collect::<String>(),now,WAIT_FOR_NEW_DATA])?;
     Ok(())
 }
 
@@ -164,11 +171,23 @@ pub(crate) fn finish(store: &Store, job: &Job, response: &Value, now: i64) -> Re
         return Ok(());
     }
     if batch(&tx, account, now)?.as_ref() != Some(&job.batch) {
+        tx.execute(
+            "DELETE FROM research_job WHERE account_id=?1 AND lease=?2",
+            params![account, job.lease],
+        )?;
         enqueue(&tx, account, now)?;
         tx.commit()?;
         return Ok(());
     }
     let mut p = plan(&tx, account)?.context("计划已移除")?;
+    if let Some(reason) = response["error"].as_str() {
+        tx.execute(
+            "UPDATE research_job SET error=?2,due=?3,lease=NULL WHERE account_id=?1",
+            params![account, reason, WAIT_FOR_NEW_DATA],
+        )?;
+        tx.commit()?;
+        return Ok(());
+    }
     ensure!(
         !job.web || crate::settings::web_research_on(),
         "联网设置已变化，重新分析"
@@ -183,19 +202,7 @@ pub(crate) fn finish(store: &Store, job: &Job, response: &Value, now: i64) -> Re
     );
     if !response["finding"].is_null() {
         let f: research::Finding = serde_json::from_value(response["finding"].clone())?;
-        let mut at = 0;
-        for source in &f.sources {
-            let web = job.web
-                && (source.starts_with("https://") || source.starts_with("http://"))
-                && response["urls"]
-                    .as_array()
-                    .is_some_and(|urls| urls.iter().any(|url| url == source));
-            at = at.max(if web {
-                now
-            } else {
-                research::source_time(&job.facts, source).context("引用了未读取的样本")?
-            });
-        }
+        let at = research::observed_at(&f, &job.facts, job.web.then_some(&response["urls"]), now)?;
         let saved = research::append(&tx, account, &f, "background", &job.facts, at, now)?;
         retire_ideas(&tx, account, now)?;
         if let Some(topic) = response["idea"]
@@ -226,7 +233,13 @@ pub(crate) fn finish(store: &Store, job: &Job, response: &Value, now: i64) -> Re
     }
     p.strategy = summary.into();
     planner::save(&tx, &p)?;
-    tx.execute("UPDATE cycle_review SET data=json_set(data,'$.strategy',?2,'$.analyzedAt',?3) WHERE id=(SELECT id FROM cycle_review WHERE account_id=?1 AND created_at>=?4 ORDER BY created_at DESC,rowid DESC LIMIT 1)",params![account,summary,now,p.started_at])?;
+    tx.execute(
+        "UPDATE cycle_review SET data=json_set(data,'$.strategy',?2,'$.analyzedAt',?3)
+        WHERE account_id=?1 AND id=?4 AND json_extract(data,'$.analyzedAt') IS NULL",
+        params![account, summary, now, job.facts["reviewId"].as_str()],
+    )?;
+    tx.execute("INSERT INTO research_analysis(account_id,at,summary,review_id,batch) VALUES(?1,?2,?3,?4,?5)",
+        params![account,now,summary,job.facts["reviewId"].as_str(),job.batch])?;
     let key = batch(&tx, account, now)?.context("复盘已失效")?;
     tx.execute(
         "UPDATE research_job SET batch=?2,due=?3,lease=NULL,error=NULL WHERE account_id=?1",

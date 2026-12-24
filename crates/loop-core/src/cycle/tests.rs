@@ -579,49 +579,227 @@ fn waiting_for_platform_does_not_mark_failed_or_resubmit() {
 
 #[test]
 fn review_reports_observations_without_choosing_a_strategy_by_delta() -> Result<()> {
-    let s=setup();
-    crate::stats::save_snapshot(&s,"a",Some(90),&[post("旧题",100)])?;
-    let plan=configure(&s,"a",0,"本地预约","followers",24,false,true,None)?;
+    let s = setup();
+    crate::stats::save_snapshot(&s, "a", Some(90), &[post("旧题", 100)])?;
+    let plan = configure(&s, "a", 0, "本地预约", "followers", 24, false, true, None)?;
     std::thread::sleep(std::time::Duration::from_millis(5));
-    crate::stats::save_snapshot(&s,"a",Some(80),&[post("同行热门",101),post("预约咨询",2)])?;
-    tick(&s,plan.next_at+200)?;
-    let b=board(&s)?;
-    assert_eq!(b["reviews"][0]["delta"],-10);
-    assert!(!b["reviews"][0]["strategy"].as_str().unwrap().contains("降低同类选题重复度"));
-    assert!(!b["work"].as_array().unwrap().iter().any(|w|w["state"]=="idea"));
+    crate::stats::save_snapshot(
+        &s,
+        "a",
+        Some(80),
+        &[post("同行热门", 101), post("预约咨询", 2)],
+    )?;
+    tick(&s, plan.next_at + 200)?;
+    let b = board(&s)?;
+    assert_eq!(b["reviews"][0]["delta"], -10);
+    assert!(
+        !b["reviews"][0]["strategy"]
+            .as_str()
+            .unwrap()
+            .contains("降低同类选题重复度")
+    );
+    assert!(
+        !b["work"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["state"] == "idea")
+    );
     Ok(())
 }
 
 #[test]
 fn proactive_review_links_evidence_trial_and_work_once_and_rechecks_authority() -> Result<()> {
-    let s=setup();
-    let plan=configure_research(&s,"a",0,"提高预约","followers",24,false,true,None,Some((true,false)))?;
-    let at=crate::stats::save_snapshot(&s,"a",Some(25),&[post("预约咨询",2)])?;
-    let now=at+100;
-    tick(&s,now)?;
-    let job=review::claim(&s,now)?.expect("review queued");
-    assert!(review::claim(&s,now)?.is_none());
-    let response=json!({"summary":"核对客片样本","idea":"雨天客片交付说明","finding":{
+    let s = setup();
+    let plan = configure_research(
+        &s,
+        "a",
+        0,
+        "提高预约",
+        "followers",
+        24,
+        false,
+        true,
+        None,
+        Some((true, false)),
+    )?;
+    let at = crate::stats::save_snapshot(&s, "a", Some(25), &[post("预约咨询", 2)])?;
+    let now = at + 100;
+    tick(&s, now)?;
+    let job = review::claim(&s, now)?.expect("review queued");
+    assert!(review::claim(&s, now)?.is_none());
+    let response = json!({"summary":"核对客片样本","idea":"雨天客片交付说明","finding":{
         "question":"跨城费用", "finding":"低互动作品存在咨询", "scope":"本地跟拍", "counter":"缺少有效咨询数", "next":"补充服务范围",
         "sources":[format!("snapshot:{at}")], "reviewDays":7,"experiment":"同一系列观察七天有效咨询人数"}});
-    review::finish(&s,&job,&response,now)?;
-    review::finish(&s,&job,&response,now)?;
-    tick(&s,now+1)?;
-    assert!(review::claim(&s,now+1)?.is_none());
-    let board=board(&s)?;
-    assert_eq!(board["work"].as_array().unwrap().len(),1);
-    let research=crate::evolution::history(&s,"a")?;
-    assert_eq!(research["events"].as_array().unwrap().len(),1);
-    assert_eq!(board["work"][0]["trial"],research["events"][0]["trial"]);
-    assert_eq!(board["work"][0]["researchId"],research["research"][0]["id"]);
-    assert_eq!(board["reviews"][0]["strategy"],"核对客片样本");
-    let request=job.request(&s,Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills").as_path())?;
-    assert_eq!(request["web"],false);
-    assert!(request["methods"].as_array().unwrap().iter().all(|s|s["id"].as_str().is_some_and(|id|!id.starts_with("user:"))));
-    tick(&s,now+8*24*H)?;
-    let job=review::claim(&s,now+8*24*H)?.expect("expired finding queued");
-    configure(&s,"a",plan.revision,"提高预约","followers",24,false,false,None)?;
-    review::finish(&s,&job,&response,now+8*24*H)?;
-    assert_eq!(crate::evolution::history(&s,"a")?["research"].as_array().unwrap().len(),1);
+    review::finish(&s, &job, &response, now)?;
+    review::finish(&s, &job, &response, now)?;
+    tick(&s, now + 1)?;
+    assert!(review::claim(&s, now + 1)?.is_none());
+    let board = board(&s)?;
+    assert_eq!(board["work"].as_array().unwrap().len(), 1);
+    let research = crate::evolution::history(&s, "a")?;
+    assert_eq!(research["events"].as_array().unwrap().len(), 1);
+    assert_eq!(board["work"][0]["trial"], research["events"][0]["trial"]);
+    assert_eq!(
+        board["work"][0]["researchId"],
+        research["research"][0]["id"]
+    );
+    assert_eq!(board["reviews"][0]["strategy"], "核对客片样本");
+    let temp = std::env::temp_dir()
+        .join(new_id("research-draft"))
+        .with_extension("jpg");
+    std::fs::write(&temp, b"photo")?;
+    let thread = crate::chat::new_thread(&s, "异地跟拍", &["a".into()])?;
+    let post = crate::publish::post_from_chat(
+        &s,
+        "a",
+        &[temp.display().to_string()],
+        "雨天客片",
+        "跟拍交付",
+        "服务范围",
+    )?;
+    sync_drafts(&s)?;
+    assert!(link_research_caption(
+        &s,
+        &post.content_id,
+        &thread,
+        research["research"][0]["id"].as_str()
+    )?);
+    let draft = history(&s, "a")?;
+    assert_eq!(
+        draft
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["threadId"] == thread)
+            .unwrap()["trial"],
+        research["events"][0]["trial"]
+    );
+    std::fs::remove_file(temp)?;
+    let request = job.request(
+        &s,
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills")
+            .as_path(),
+    )?;
+    assert_eq!(request["web"], false);
+    assert!(
+        request["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["id"].as_str().is_some_and(|id| !id.starts_with("user:")))
+    );
+    tick(&s, now + 8 * 24 * H)?;
+    let job = review::claim(&s, now + 8 * 24 * H)?.expect("expired finding queued");
+    configure(
+        &s,
+        "a",
+        plan.revision,
+        "提高预约",
+        "followers",
+        24,
+        false,
+        false,
+        None,
+    )?;
+    review::finish(&s, &job, &response, now + 8 * 24 * H)?;
+    assert_eq!(
+        crate::evolution::history(&s, "a")?["research"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn research_coalesces_in_flight_changes_and_preserves_prior_reviews() -> Result<()> {
+    let s = setup();
+    let plan = configure_research(
+        &s,
+        "a",
+        0,
+        "提高预约",
+        "followers",
+        24,
+        false,
+        true,
+        None,
+        Some((true, false)),
+    )?;
+    let now = plan.next_at + 100;
+    tick(&s, now)?;
+    let first = review::claim(&s, now)?.unwrap();
+    let at = crate::stats::save_snapshot(&s, "a", Some(15), &[post("客片", 20)])?;
+    tick(&s, now + 60_000)?;
+    assert!(review::claim(&s, now + 60_000)?.is_none());
+    review::finish(&s, &first, &json!({"summary":"旧批次"}), now + 61_000)?;
+    let current = review::claim(&s, now + 62_000)?.unwrap();
+    let result = json!({"summary":"仍缺少实际咨询记录","idea":"雨天交付说明","finding":{
+      "question":"异地来访", "finding":"需要补充服务范围", "scope":"婚礼摄影", "counter":"样本少", "next":"核对受众",
+      "sources":[format!("snapshot:{at}")], "reviewDays":7,"experiment":"七天内比较同城咨询"}});
+    review::finish(&s, &current, &result, now + 63_000)?;
+    let h = crate::evolution::history(&s, "a")?;
+    let trial = &h["events"][0]["trial"];
+    crate::evolution::record(
+        &s,
+        "a",
+        json!({"trial":trial,"previous":trial,"verdict":"stop","note":"方向不适用"}),
+    )?;
+    assert!(crate::research::related(&s.conn(), "a", "异地来访", now + 64_000)?.is_empty());
+    let work = &board(&s)?["work"][0];
+    assert_eq!(work["state"], "closed");
+    let facts = crate::research::evidence(&s.conn(), "a", now + 64_000)?;
+    assert!(crate::research::source_time(&facts, work["id"].as_str().unwrap()).is_none());
+    tick(&s, now + 65_000)?;
+    let update = review::claim(&s, now + 66_000)?.unwrap();
+    review::finish(&s, &update, &json!({"summary":"已停止试验"}), now + 67_000)?;
+    assert_eq!(board(&s)?["reviews"][0]["strategy"], "仍缺少实际咨询记录");
+    assert_eq!(board(&s)?["plans"][0]["strategy"], "已停止试验");
+    let analyses = crate::evolution::history(&s, "a")?;
+    assert_eq!(analyses["analyses"][0]["summary"], "已停止试验");
+    assert_eq!(analyses["analyses"][1]["summary"], "仍缺少实际咨询记录");
+    Ok(())
+}
+
+#[test]
+fn only_completed_phone_evidence_in_own_account_topic_can_start_research() -> Result<()> {
+    let s = setup();
+    let t = crate::chat::new_thread(&s, "同行研究", &["a".into()])?;
+    let other = crate::chat::new_thread(&s, "其他话题", &["a".into()])?;
+    let task = crate::phone_task::create_from_chat(
+        &s,
+        &t,
+        Some("a"),
+        "ph",
+        "查同城摄影",
+        Some("com.xingin.xhs"),
+        "",
+        false,
+    )?;
+    let save = |thread: &str| {
+        crate::assistant::chat_tool(
+            &s,
+            Path::new("skills"),
+            "save_research",
+            &json!({
+      "_thread":thread,"_wake":[task],"question":"本地摄影", "finding":"同行介绍交付过程", "scope":"婚礼摄影",
+      "counter":"样本少", "next":"核对受众", "sources":[task], "reviewDays":7}),
+        )
+    };
+    assert!(save(&t).is_err());
+    crate::phone_task::record_engine_run(
+        &s,
+        &task,
+        &[],
+        "done",
+        Some("看到了交付过程".into()),
+        None,
+        0.,
+    )?;
+    assert!(save(&other).is_err());
+    assert!(save(&t)?["id"].is_string());
     Ok(())
 }

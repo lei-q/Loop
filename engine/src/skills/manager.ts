@@ -57,6 +57,7 @@ export interface SkillUsage {
   success: number;
   fail: number;
   lastOutcomeAt: number | null;
+  recentRuns?: string[];
   state: SkillState;
 }
 
@@ -440,10 +441,15 @@ export class SkillManager {
   }
 
   /** 记一次使用结果：更新统计；成功让候选/陈旧技能回到生效（active）。 */
-  recordOutcome(id: string, outcome: { ok: boolean; at: number }): { ok: boolean; state?: SkillState; error?: string } {
+  recordOutcome(id: string, outcome: { ok: boolean; at: number; runId?: string | null }): { ok: boolean; state?: SkillState; error?: string } {
     const rec = this.records.get(id);
     if (!rec) return { ok: false, error: `没有这个技能：${id}` };
     const u = this.usage[id] ?? freshUsage(initialState(rec.createdBy));
+    if (outcome.runId) {
+      const key = rec.version + ":" + outcome.runId;
+      if (u.recentRuns?.includes(key)) return { ok: true, state: u.state };
+      u.recentRuns = [...(u.recentRuns ?? []).slice(-127), key];
+    }
     u.useCount += 1;
     u.lastUsedAt = outcome.at;
     u.lastOutcomeAt = outcome.at;

@@ -13,9 +13,9 @@ export type ResearchEntry = {
   id:string; topic:string; previous?:string; trial?:string; at:number; observedAt:number;
   reviewAt:number; status:"hypothesis"|"stale"|"corrected"|"withdrawn"|"superseded";
   question:string; finding:string; scope:string; counter:string; next:string; sources:string[];
-  origin:string; sourceLabels?:string[];
+  origin:string; goal?:string; sameGoal?:boolean; sourceLabels?:string[];
 };
-export type Evolution={facts:Fact[];snapshots:Sample[];events:Decision[];research?:ResearchEntry[];
+export type Evolution={facts:Fact[];snapshots:Sample[];events:Decision[];research?:ResearchEntry[];analyses?:{at:number;summary:string}[];
   job?:{due:number;running:boolean;error?:string}};
 export const correctResearch=(accountId:string,previous:string,text:string|null)=>
   invoke<string>("loop_correct_research",{accountId,previous,text});

@@ -1887,6 +1887,9 @@ pub(crate) fn chat_request(
     if let Err(err) = loop_core::chat::usage::observe(s, &catalog) {
         log::warn!("observe chat skills: {err:#}");
     }
+    let research_epoch = owner.as_ref().map(|id| {
+        s.conn().query_row("SELECT research_epoch FROM account WHERE id=?1 AND removed_at IS NULL",[id],|r|r.get::<_,i64>(0))
+    }).transpose()?;
     let mut context =
         loop_core::chat::turn_context(s, owner.as_deref(), loop_core::chat::instruction(input))?;
     if let Some(x) =
@@ -1917,6 +1920,7 @@ pub(crate) fn chat_request(
             .collect::<Vec<_>>(),
         // What gets remembered in this turn points back at its topic.
         "threadId": tid,
+        "researchEpoch": research_epoch,
         // A long topic: what it was about before the messages the model sees.
         "threadSummary": if history.len() > 16 { loop_core::chat::summary_of(s, tid).ok().and_then(|x| x.0) } else { None },
         "project": project,

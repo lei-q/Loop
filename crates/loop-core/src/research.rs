@@ -33,7 +33,7 @@ fn entries(c: &Connection, account: &str, now: i64, versions: bool) -> Result<Ve
         CASE WHEN EXISTS(SELECT 1 FROM account_research n WHERE n.previous=r.id) THEN 'superseded'
              WHEN r.origin='withdraw' THEN 'withdrawn'
              WHEN r.epoch<>a.research_epoch OR r.review_at<=?2 THEN 'stale'
-             WHEN r.origin='correct' THEN 'corrected' ELSE 'hypothesis' END
+             WHEN r.origin='correct' THEN 'corrected' ELSE 'hypothesis' END, r.epoch=a.research_epoch
         FROM account_research r JOIN account a ON a.id=r.account_id
         WHERE r.account_id=?1 AND a.removed_at IS NULL
         AND (?3 OR (r.origin<>'withdraw' AND NOT EXISTS(SELECT 1 FROM account_research n WHERE n.previous=r.id)))
@@ -47,6 +47,7 @@ fn entries(c: &Connection, account: &str, now: i64, versions: bool) -> Result<Ve
         }
         entry["at"] = json!(row.get::<_, i64>(2)?);
         entry["reviewAt"] = json!(row.get::<_, i64>(3)?);
+        entry["sameGoal"] = json!(row.get::<_, bool>(7)?);
         out.push(entry);
     }
     Ok(out)
@@ -58,10 +59,17 @@ fn current(v: &Value) -> bool {
 
 pub fn index(c: &Connection, account: &str, now: i64) -> Result<Value> {
     let rows = entries(c, account, now, false)?;
-    let recent: Vec<_> = rows.iter().filter(|v|current(v)).take(4).map(|v|json!({
-        "id":v["id"], "question":v["question"], "status":v["status"], "reviewAt":v["reviewAt"]
-    })).collect();
-    Ok(json!({"topics":recent,"due":rows.iter().filter(|v|v["status"]=="stale").count()}))
+    let recent: Vec<_> = rows.iter().filter(|v| current(v)).take(4).map(|v| {
+        json!({"id":v["id"], "question":v["question"], "status":v["status"], "reviewAt":v["reviewAt"]})
+    }).collect();
+    let epoch: i64 = c.query_row(
+        "SELECT research_epoch FROM account WHERE id=?1",
+        [account],
+        |r| r.get(0),
+    )?;
+    Ok(
+        json!({"topics":recent,"epoch":epoch,"due":rows.iter().filter(|v|v["status"]=="stale" && v["sameGoal"]==true).count()}),
+    )
 }
 
 pub fn related(c: &Connection, account: &str, query: &str, now: i64) -> Result<Vec<String>> {
@@ -122,11 +130,12 @@ pub fn evidence(c: &Connection, account: &str, now: i64) -> Result<Value> {
             .collect();
         snapshots.push(json!({"id":format!("snapshot:{at}"),"at":at,"followers":row.get::<_,Option<i64>>(1)?,"posts":posts}));
     }
-    let works=rows(c,"SELECT json_object('id',id,'at',updated_at,'state',state,'title',json_extract(data,'$.title'),
+    let works=rows(c,"SELECT json_object('id',id,'at',CASE WHEN state='reviewed' THEN json_extract(data,'$.metrics[#-1].at')
+        WHEN state IN ('declined','closed') AND length(trim(json_extract(data,'$.feedback')))>0 THEN updated_at END,'state',state,'title',json_extract(data,'$.title'),
         'topic',json_extract(data,'$.topic'),'lesson',json_extract(data,'$.lesson'),'feedback',substr(json_extract(data,'$.feedback'),1,240),
         'trial',json_extract(data,'$.trial'),'researchId',json_extract(data,'$.researchId'),'submittedAt',json_extract(data,'$.submittedAt'))
         FROM cycle_work WHERE account_id=?1 ORDER BY updated_at DESC LIMIT 10",account)?;
-    let trials=rows(c,"SELECT json_object('id',id,'at',at,'trial',trial,'title',title,'hypothesis',substr(hypothesis,1,500),
+    let trials=rows(c,"SELECT json_object('id',id,'at',CASE WHEN verdict<>'test' THEN at END,'createdAt',at,'trial',trial,'title',title,'hypothesis',substr(hypothesis,1,500),
         'verdict',verdict,'note',substr(note,1,300)) FROM experiment_event WHERE account_id=?1 ORDER BY at DESC,rowid DESC LIMIT 12",account)?;
     let comments=rows(c,"SELECT json_object('id',id,'at',created_at,'comment',substr(json_extract(context,'$.comment.text'),1,200),
         'post',json_extract(context,'$.comment.postTitle')) FROM draft WHERE account_id=?1 AND kind='reply'
@@ -135,78 +144,131 @@ pub fn evidence(c: &Connection, account: &str, now: i64) -> Result<Value> {
         'draft',substr(json_extract(meta,'$.draft'),1,150),'final',substr(json_extract(meta,'$.finalText'),1,150),
         'reason',substr(json_extract(meta,'$.dropReason'),1,150)) FROM memory WHERE account_id=?1 AND status='active'
         AND (valid_until IS NULL OR valid_until>unixepoch('subsec')*1000) AND kind IN ('example','rule','audience') ORDER BY updated_at DESC LIMIT 10",account)?;
-    let mut research = entries(c, account, now, false)?;
-    research.sort_by_key(|row| {
-        (
-            row["status"] != "stale",
-            std::cmp::Reverse(row["reviewAt"].as_i64()),
-        )
-    });
-    research.truncate(12);
+    let (mut live, mut expired): (Vec<_>, Vec<_>) = entries(c, account, now, false)?
+        .into_iter()
+        .filter(|v| v["sameGoal"] == true)
+        .partition(current);
+    live.sort_by_key(|row| row["status"] != "corrected");
+    expired.sort_by_key(|row| std::cmp::Reverse(row["reviewAt"].as_i64()));
+    let research: Vec<_> = live
+        .into_iter()
+        .take(8)
+        .chain(expired.into_iter().take(4))
+        .collect();
     Ok(
         json!({"account":account,"goal":goal,"epoch":epoch,"platform":platform,"at":now,"snapshots":snapshots,
         "works":works,"trials":trials,"comments":comments,"feedback":feedback,"research":research}),
     )
 }
 
-fn source_labels(c: &Connection, account: &str, f: &Finding, facts: &Value) -> Result<Vec<String>> {
-    let mut labels = vec![];
-    for id in &f.sources {
-        let mut label = id.clone();
-        if let Some(at)=source_time(facts,id){
-            let date=crate::memory::date_text(at,480);
-            if let Some(snapshot)=facts["snapshots"].as_array().into_iter().flatten().find(|s|s["id"]==id.as_str()){
-                let titles=snapshot["posts"].as_array().into_iter().flatten().take(3).filter_map(|p|p["title"].as_str()).collect::<Vec<_>>();
-                label=format!("{date} 主页快照 · {}",titles.join("、"));
-            } else if let Some(item)=["comments","trials","feedback","works"].iter().flat_map(|key|facts[key].as_array().into_iter().flatten()).find(|v|v["id"]==id.as_str()){
-                let description=["comment","title","topic","text"].iter().filter_map(|k|item[k].as_str()).find(|s|!s.trim().is_empty()).unwrap_or(id);
-                label=format!("{date} · {description}");
-            }
-        } else if let Some(text)=c.query_row("SELECT substr(m.text,1,100) FROM message m JOIN thread t ON t.id=m.thread_id WHERE m.id=?1 AND t.memory_account=?2",params![id,account],|r|r.get::<_,String>(0)).optional()? {
-            label=format!("话题材料 · {text}");
-        }
-        labels.push(label.chars().take(240).collect());
-    }
-    Ok(labels)
+fn source_row<'a>(facts: &'a Value, id: &str) -> Option<&'a Value> {
+    [
+        "snapshots",
+        "works",
+        "trials",
+        "comments",
+        "feedback",
+        "messages",
+        "phone",
+    ]
+    .iter()
+    .flat_map(|key| facts[key].as_array().into_iter().flatten())
+    .find(|v| v["id"] == id)
 }
 
-pub(crate) fn source_time(evidence: &Value, id: &str) -> Option<i64> {
-    ["snapshots", "works", "trials", "comments", "feedback"]
+fn source_labels(f: &Finding, facts: &Value) -> Vec<String> {
+    f.sources
         .iter()
-        .flat_map(|key| evidence[key].as_array().into_iter().flatten())
-        .find(|v| v["id"] == id)
-        .and_then(|v| v["at"].as_i64())
+        .map(|id| {
+            let Some(item) = source_row(facts, id) else {
+                return id.clone();
+            };
+            let date = crate::memory::date_text(item["at"].as_i64().unwrap_or_default(), 480);
+            let description = if let Some(posts) = item["posts"].as_array() {
+                let titles = posts
+                    .iter()
+                    .take(3)
+                    .filter_map(|p| p["title"].as_str())
+                    .collect::<Vec<_>>();
+                format!("主页快照 · {}", titles.join("、"))
+            } else {
+                [
+                    "comment", "feedback", "lesson", "note", "title", "topic", "text",
+                ]
+                .iter()
+                .filter_map(|k| item[k].as_str())
+                .find(|s| !s.trim().is_empty())
+                .unwrap_or(id)
+                .to_owned()
+            };
+            format!("{date} · {description}")
+                .chars()
+                .take(240)
+                .collect()
+        })
+        .collect()
+}
+
+pub(crate) fn source_time(facts: &Value, id: &str) -> Option<i64> {
+    source_row(facts, id)?["at"].as_i64()
+}
+
+pub(crate) fn observed_at(
+    f: &Finding,
+    facts: &Value,
+    urls: Option<&Value>,
+    now: i64,
+) -> Result<i64> {
+    let mut observed = 0;
+    for id in &f.sources {
+        let at = if id.starts_with("https://") || id.starts_with("http://") {
+            ensure!(
+                urls.and_then(Value::as_array)
+                    .is_some_and(|v| v.iter().any(|url| url == id)),
+                "请先实际读取该网址"
+            );
+            now
+        } else {
+            source_time(facts, id)
+                .context("请引用当前账号实际观察到的样本，提案或自动关闭的建议不能作为效果证据")?
+        };
+        observed = observed.max(at);
+    }
+    Ok(observed)
 }
 
 pub fn save_chat(store: &Store, account: &str, thread: &str, args: &Value) -> Result<Value> {
     let mut conn = store.conn();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = now_ms();
-    let observed = evidence(&tx, account, now)?;
+    let mut observed = evidence(&tx, account, now)?;
     let mut finding: Finding = serde_json::from_value(args.clone())?;
-    let last:Option<(String,i64)>=tx.query_row("SELECT m.id,m.at FROM message m JOIN thread t ON t.id=m.thread_id
+    let last:Option<(String,i64,String)>=tx.query_row("SELECT m.id,m.at,substr(m.text,1,120) FROM message m JOIN thread t ON t.id=m.thread_id
         WHERE m.thread_id=?1 AND t.memory_account=?2 AND m.role='user' ORDER BY m.at DESC,m.rowid DESC LIMIT 1",
-        params![thread,account],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    let mut observed_at = 0;
-    for source in &mut finding.sources {
-        let at = if source.starts_with("https://") || source.starts_with("http://") {
-            ensure!(
-                args["_urls"]
-                    .as_array()
-                    .is_some_and(|v| v.iter().any(|u| u == source.as_str())),
-                "请先实际读取该来源"
-            );
-            now
-        } else if let Some((id, at)) = &last
-            && (source == "message" || source == id)
-        {
-            *source = id.clone();
-            *at
-        } else {
-            source_time(&observed, source).context("请引用当前账号研究视图里的来源编号")?
-        };
-        observed_at = observed_at.max(at);
+        params![thread,account],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    if let Some((id, at, text)) = last {
+        for source in &mut finding.sources {
+            if source == "message" {
+                *source = id.clone();
+            }
+        }
+        observed["messages"] = json!([{"id":id,"at":at,"text":format!("话题材料 · {}",crate::chat::instruction(&text))}]);
     }
+    let mut phone = Vec::new();
+    for id in finding.sources.iter().filter(|id| id.starts_with("err_")) {
+        let (at,goal):(i64,String)=tx.query_row("SELECT ended_at,substr(goal,1,100) FROM errand WHERE id=?1 AND thread_id=?2
+            AND account_id=?3 AND status='done' AND length(trim(result))>0 AND ended_at IS NOT NULL",params![id,thread,account],
+            |r|Ok((r.get(0)?,r.get(1)?))).context("缺少本账号、本话题已核实的手机结果")?;
+        phone.push(json!({"id":id,"at":at,"text":format!("手机核验 · {goal}")}));
+    }
+    if let Some(ids) = args["_wake"].as_array() {
+        ensure!(
+            phone.iter().any(|item| ids.contains(&item["id"])) && finding.experiment.is_none(),
+            "本轮只能记录刚核实的手机调研结果"
+        );
+    }
+    observed["phone"] = json!(phone);
+    let observed_at = observed_at(&finding, &observed, Some(&args["_urls"]), now)?;
     if let Some(epoch) = args["_epoch"].as_i64() {
         ensure!(
             observed["epoch"] == epoch,
@@ -252,13 +314,14 @@ pub(crate) fn append(
         |r| r.get(0),
     )?;
     let mut data = serde_json::to_value(f)?;
-    let latest:Option<(String,String,String,String)>=c.query_row("SELECT id,topic,data,origin FROM account_research r WHERE account_id=?1
+    let latest:Option<(String,String,String,String)>=c.query_row("SELECT id,topic,data,origin FROM account_research r WHERE account_id=?1 AND epoch=?3
         AND NOT EXISTS(SELECT 1 FROM account_research n WHERE n.previous=r.id)
-        AND (topic=(SELECT topic FROM account_research WHERE id=?2 AND account_id=?1) OR (?2 IS NULL AND epoch=?3 AND json_extract(data,'$.question')=?4))
+        AND (topic=(SELECT topic FROM account_research WHERE id=?2 AND account_id=?1) OR (?2 IS NULL AND json_extract(data,'$.question')=?4))
         ORDER BY rowid DESC LIMIT 1",params![account,f.previous,epoch,f.question],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     let id = new_id("research");
     let mut topic = id.clone();
     let mut trial = None;
+    let mut review_at = observed_at.min(now) + f.review_days * DAY;
     if let Some((last, root, raw, author)) = latest {
         let old: Value = serde_json::from_str(&raw)?;
         if author == origin
@@ -277,12 +340,14 @@ pub(crate) fn append(
                 || old["reviewAt"].as_i64().unwrap_or_default() > now,
             "旧证据已过期，请先补充证据"
         );
+        if observed_at <= old["observedAt"].as_i64().unwrap_or(0) {
+            review_at = review_at.min(old["reviewAt"].as_i64().context("缺少上一版复查时间")?);
+        }
         topic = root;
         trial = old["trial"].as_str().map(str::to_owned);
     } else {
         ensure!(f.previous.is_none(), "找不到本号研究记录");
     }
-    let review_at = observed_at.min(now) + f.review_days * DAY;
     ensure!(
         observed_at > 0 && review_at > now,
         "证据已过期，请补充新观察"
@@ -298,7 +363,8 @@ pub(crate) fn append(
             trial = Some(t);
         }
     }
-    data["sourceLabels"] = json!(source_labels(c, account, f, facts)?);
+    data["goal"] = facts["goal"].clone();
+    data["sourceLabels"] = json!(source_labels(f, facts));
     data["trial"] = json!(trial);
     data["observedAt"] = json!(observed_at);
     data["reviewAt"] = json!(review_at);
@@ -312,15 +378,37 @@ pub fn correct(store: &Store, account: &str, previous: &str, text: Option<&str>)
     let mut c = store.conn();
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = now_ms();
-    let mut last = history(&tx, account, now)?
+    let last = history(&tx, account, now)?
         .into_iter()
         .find(|v| {
             v["id"] == previous && !matches!(v["status"].as_str(), Some("superseded" | "withdrawn"))
         })
         .context("记录已更新，请刷新")?;
+    let id = revise(&tx, account, last, text, now)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(crate) fn revise(
+    tx: &Connection,
+    account: &str,
+    mut last: Value,
+    text: Option<&str>,
+    now: i64,
+) -> Result<String> {
+    let previous = last["id"].clone();
     let id = new_id("research");
     let mut origin = "withdraw";
     if let Some(text) = text {
+        if last["sameGoal"] == false {
+            last["trial"] = Value::Null;
+            last["experiment"] = Value::Null;
+            last["goal"] = json!(tx.query_row(
+                "SELECT goal FROM account WHERE id=?1",
+                [account],
+                |r| r.get::<_, String>(0)
+            )?);
+        }
         ensure!(
             !text.trim().is_empty() && text.chars().count() <= 600,
             "请输入 1 至 600 字的纠正意见"
@@ -333,13 +421,12 @@ pub fn correct(store: &Store, account: &str, previous: &str, text: Option<&str>)
         last["sourceLabels"] = last["sources"].clone();
         last["observedAt"] = json!(now);
     }
-    last["previous"] = json!(previous);
+    last["previous"] = previous.clone();
     let expires = now + last["reviewDays"].as_i64().unwrap_or(7) * DAY;
     last["reviewAt"] = json!(expires);
     tx.execute("INSERT INTO account_research(id,account_id,epoch,topic,previous,at,review_at,origin,data)
         SELECT ?1,id,research_epoch,?3,?4,?5,?6,?7,?8 FROM account WHERE id=?2 AND removed_at IS NULL",
-        params![id,account,last["topic"].as_str(),previous,now,expires,origin,last.to_string()])?;
-    crate::cycle::review::retire_ideas(&tx, account, now)?;
-    tx.commit()?;
+        params![id,account,last["topic"].as_str(),previous.as_str(),now,expires,origin,last.to_string()])?;
+    crate::cycle::review::retire_ideas(tx, account, now)?;
     Ok(id)
 }

@@ -900,6 +900,10 @@ pub fn tool(
             }
             let mut v = account_row(store, &a, &phones)?;
             if args["view"] == "research" {
+                if let Some(id)=s(args,"researchId") {
+                    return crate::research::history(&store.conn(),&a.id,now_ms())?.into_iter()
+                        .find(|item|item["id"]==id).ok_or_else(||anyhow!("当前账号没有这条研究记录"));
+                }
                 return crate::research::evidence(&store.conn(), &a.id, now_ms());
             }
             if args["view"] == "metrics" {
