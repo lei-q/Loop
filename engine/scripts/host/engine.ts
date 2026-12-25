@@ -24,9 +24,7 @@ import { startNavigatorFrom } from "../../src/execution/knowledge-adapters.ts";
 import { recoverRun } from "../../src/execution/recovery.ts";
 import { checkAcceptance } from "../../src/evolution/abstraction.ts";
 import { abstractAll, ProcessedLedger } from "../../src/evolution/evolver.ts";
-import { isStale } from "../../src/knowledge/staleness.ts";
-import { isSuspect } from "../../src/knowledge/pollution.ts";
-import { NAV_LABELS } from "../../src/feedback/cloud-profile.ts";
+import { localTrials, navigationIntent, shortNavigation } from "../../src/evolution/navigation-skills.ts";
 import { recordReuseOutcome } from "../../src/evolution/reuse-feedback.ts";
 import { ProposalQueue } from "../../src/evolution/proposals.ts";
 import { eligibleSkills, trialPlanner, trialSucceeded, type SkillTrial } from "../../src/feedback/skill-trial.ts";
@@ -54,7 +52,7 @@ import type { SignedConstitutionOptions } from "../../src/governance/constitutio
 import { loadRuleBook } from "../../src/governance/leak.ts";
 import { TrajectoryPendingActions } from "../../src/governance/pending-action.ts";
 import { KnowledgeStore } from "../../src/knowledge/store.ts";
-import { fillTemplate, templateOf } from "../../src/knowledge/playbook.ts";
+import { fillTemplate, templateKey, templateOf } from "../../src/knowledge/playbook.ts";
 import { resolveModelsConfig, type ModelsConfig } from "../../src/models/config.ts";
 import { piClient } from "../../src/models/pi-client.ts";
 import { ModelJudge } from "../../src/models/judge.ts";
@@ -137,6 +135,7 @@ export interface RunStartRequest {
   taskText: string;
   brief?: string;
   targetApp?: string;
+  appEnvironment?: TaskSpec["appEnvironment"];
   readOnly?: boolean;
   origin: "chat" | "card" | "job" | "revalidation" | "shadow";
   budget: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
@@ -244,7 +243,10 @@ export class Engine {
       if (req.trialSkillId !== undefined) {
         if(req.origin!=="revalidation" || req.demonstrationRunId || req.pendingActionId) throw new RpcError(RPC_ERRORS.refused,"复验入口不合法");
         const store=KnowledgeStore.open(join(this.hello.dataDir,"knowledge"));
-        trial=eligibleSkills(store,this.hello.dataDir,this.hello.hostVersion,"candidate").find(t=>t.skill.id===req.trialSkillId && t.playbook.id===req.playbookId);
+        const candidates = req.trialSkillId.startsWith("fix.")
+          ? localTrials(store, this.hello.dataDir, Date.now()).filter(t => !t.ready && t.playbook.app === req.targetApp)
+          : eligibleSkills(store, this.hello.dataDir, this.hello.hostVersion, "candidate");
+        trial = candidates.find(t => t.skill.id === req.trialSkillId && t.playbook.id === req.playbookId);
         if(!trial) throw new RpcError(RPC_ERRORS.refused,"技能候选不再符合复验条件");
       }
       const abort = new AbortController();
@@ -300,15 +302,17 @@ export class Engine {
     this.endpoint.on("knowledge.revalidation_queue", (raw) => {
       assertMessage("knowledge.revalidation_queue", raw);
       if (!this.hello) throw new RpcError(-32002, "还没有握手：先发 engine.hello");
-      const { limit, staleDays } = raw as { limit?: number; staleDays?: number };
+      const { limit, staleDays, localTrials: localEnabled, skillTrials } = raw as {
+        limit?: number; staleDays?: number; localTrials?: boolean; skillTrials?: boolean;
+      };
       const knowledge = KnowledgeStore.open(join(this.hello.dataDir, "knowledge"));
       const due = knowledge.revalidationDue(Date.now(), {
-        ...(limit === undefined ? {} : { limit }),
         ...(staleDays === undefined ? {} : { staleDays }),
       });
       const jobs = due
         // 前置核对不过的流程复验也跑不起来：不进队列，免得宿主白跑一次
         .filter((d) => knowledge.playbookPrecondition(d.playbook).ok)
+        .slice(0, limit)
         .map((d) => ({
           playbookId: d.playbook.id,
           taskText: fillTemplate(d.playbook.template, ["测试"]),
@@ -316,11 +320,14 @@ export class Engine {
           reasons: d.reasons,
           daysSinceSuccess: d.daysSinceSuccess,
         }));
-      const trial = (raw as {skillTrials?:boolean}).skillTrials && (limit ?? 0)>0
-        ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"candidate")[0] : undefined;
+      const cloud = skillTrials && (limit ?? 0) > 0
+        ? eligibleSkills(knowledge, this.hello.dataDir, this.hello.hostVersion, "candidate")[0] : undefined;
+      const local = localEnabled && (limit ?? 0) > 0
+        ? localTrials(knowledge, this.hello.dataDir, Date.now(), true).find(t => !t.ready) : undefined;
+      const trial = cloud ?? local;
       const reply = { jobs: trial ? [{
         trialSkillId:trial.skill.id, playbookId:trial.playbook.id, taskText:`只读复验导航技能 ${trial.skill.id}`,
-        app:trial.playbook.app,reasons:["skill_trial"],daysSinceSuccess:null,
+        app:trial.playbook.app,reasons:[trial.local ? "local_trial" : "skill_trial"],daysSinceSuccess:null,
       }, ...jobs.filter(j=>j.playbookId!==trial.playbook.id)].slice(0,limit) : jobs };
       assertMessage("knowledge.revalidation_queue.reply", reply);
       return reply;
@@ -553,9 +560,18 @@ export class Engine {
         const now=Date.now();
         const {events,corruptLines}=readRun(prep.root,req.scope,req.runId);
         const store=KnowledgeStore.open(join(this.hello!.dataDir,"knowledge"));
-        const valid=eligibleSkills(store,this.hello!.dataDir,this.hello!.hostVersion,"candidate",now).some(t=>t.bundleId===trial.bundleId && t.skill.id===trial.skill.id && t.playbook.id===trial.playbook.id);
+        const candidates = trial.local ? localTrials(store, this.hello!.dataDir, now) :
+          eligibleSkills(store, this.hello!.dataDir, this.hello!.hostVersion, "candidate", now);
+        const valid = candidates.some(t => !t.ready && t.bundleId === trial.bundleId && t.skill.id === trial.skill.id && t.playbook.id === trial.playbook.id);
         const passed=valid && !signal.aborted && result?.outcome==="success" && !corruptLines && trialSucceeded(trial,events);
-        if (!signal.aborted && result?.outcome!=="aborted") promoted=store.recordBuiltinTrial(trial.skill.id,trial.bundleId,trial.playbook.id,req.runId,passed,now) && passed;
+        if (!signal.aborted && result?.outcome !== "aborted" && valid) {
+          if (trial.local) {
+            const manager = SkillManager.open(join(this.hello!.dataDir, "skills"));
+            promoted = manager.recordOutcome(trial.skill.id, { ok: passed, at: now, runId: req.runId, trialVersion: trial.skill.version }).ok && passed;
+          } else {
+            promoted = store.recordBuiltinTrial(trial.skill.id, trial.bundleId, trial.playbook.id, req.runId, passed, now) && passed;
+          }
+        }
       } catch {failure="技能复验证据未能保存";}
       this.endpoint.notify("run.event",{runId:req.runId,event:{type:"ReuseRecorded",skillId:trial.skill.id,playbookId:trial.playbook.id,recorded:promoted?"success":"failure",reason:promoted?"技能只读复验通过，已晋升":"复验未通过，保留候选"}});
     } else if (result && !signal.aborted) await this.recordReuse(prep, req, result, review);
@@ -633,11 +649,10 @@ export class Engine {
     const usable = candidates.filter((x) => {
       if (req.targetApp && x.playbook.app !== req.targetApp) return false;
       // Only short, independently trusted navigation can precede model judgment.
-      if (req.origin !== "revalidation" && (x.state !== "trusted" || !req.targetApp ||
-          isStale(x.playbook, now) || isSuspect(x.playbook, now) ||
-          x.playbook.steps.some(({action}) => action.args["longPress"] === true) ||
-          x.playbook.steps.length > 5 || !x.playbook.steps.every(({ action, from, to }) =>
-            from !== to && action.primitive === "act.tap" && NAV_LABELS.has(action.target?.text ?? action.target?.content_desc ?? "")))) return false;
+      if (req.origin !== "revalidation" && (!req.targetApp || !shortNavigation(x.playbook, now))) return false;
+      const version = req.appEnvironment?.version;
+      if (req.origin !== "revalidation" && version && x.playbook.outcomes.some(o => o.appVersion) &&
+          !x.playbook.outcomes.some(o => o.success && o.appVersion === version)) return false;
       const check = knowledge.playbookPrecondition(x.playbook);
       if (check.ok) return true;
       this.endpoint.notify("run.event", {
@@ -658,6 +673,8 @@ export class Engine {
       taskText: req.taskText,
       brief: typeof req.brief === "string" ? req.brief : undefined,
       targetApp: req.targetApp,
+      appEnvironment: req.appEnvironment,
+      origin: req.origin,
       executeTask: req.origin === "chat" && !req.readOnly,
       readOnly: req.readOnly,
       playbookId: hit?.playbook.id ?? null,
@@ -773,7 +790,7 @@ export class Engine {
       const hit = manager
         .list()
         .find(s => s.usage.state === "active" && (s.createdBy === "user" || s.createdBy === "maintainer") &&
-          !!app && s.content.app === app && s.content.steps.length > 0 && skillTemplate(s.content) === template);
+          !!app && s.content.app === app && s.content.steps.length > 0 && templateKey(skillTemplate(s.content) ?? "") === templateKey(template));
       return hit ? { id: hit.id, version: hit.version, content: hit.content } : null;
     } catch {
       return null;
@@ -796,8 +813,16 @@ export class Engine {
     const local = !custom && !hit && req.origin === "chat" && !task.subgoals[0]?.launchOnly ? this.skillForTask(template, req.targetApp) : null;
     const promoted = !local && !custom && req.origin==="chat" && hit && this.hello
       ? eligibleSkills(knowledge,this.hello.dataDir,this.hello.hostVersion,"promoted").find(t=>t.playbook.id===hit.playbook.id) : null;
-    const skill = local ?? promoted?.skill;
-    const playback = { inner, pages: knowledge, navigator: startNavigatorFrom(knowledge), applies: (id: string) => id.startsWith("task") };
+    const intent = navigationIntent(template);
+    const learned = !custom && req.origin === "chat" && !task.subgoals[0]?.launchOnly && req.targetApp && this.hello
+      ? localTrials(knowledge, this.hello.dataDir, Date.now()).find(t => {
+          if (!t.ready || t.playbook.app !== req.targetApp) return false;
+          if (hit) return t.playbook.id === hit.playbook.id;
+          return !!intent && t.playbook.id.startsWith("fragment-") && t.playbook.template === "进入" + intent + "页" &&
+            (!req.appEnvironment || t.playbook.outcomes.some(o => o.success && o.appVersion === req.appEnvironment?.version));
+        }) : undefined;
+    const skill = local ?? learned?.skill ?? promoted?.skill;
+    const playback = { inner, pages: knowledge, navigator: startNavigatorFrom(knowledge, template), applies: (id: string) => id.startsWith("task") };
     if (skill) return new SkillPlanner({ skill, ...playback });
     if (!custom && hit) return new PlaybookPlanner({ playbook: hit.playbook, params, ...playback });
     const route = manifest.includes("act.deeplink") && !custom ? searchDestination(task) : null;
@@ -869,6 +894,7 @@ export class Engine {
       scope,
       taskText: started.task_text,
       targetApp: started.target_app,
+      appEnvironment: started.app_environment,
       origin: started.trigger === "revalidation" ? "revalidation" : started.execute_task ? "chat" : "shadow",
       readOnly: started.read_only,
       budget: { maxSteps: 15 },

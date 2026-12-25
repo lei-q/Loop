@@ -181,6 +181,15 @@ impl Device {
         Ok(())
     }
 
+    /// 一次性读取目标应用版本和系统语言。运行时以每帧实际截图判定屏幕方向。
+    pub async fn app_environment(&self, package: &str) -> Result<AppEnvironment> {
+        check_package(package)?;
+        let output = self.shell(&format!(
+            "dumpsys package {package} | grep -m1 versionName=; getprop persist.sys.locale; getprop ro.product.locale"
+        )).await?;
+        parse_app_environment(&output).context("未取得应用版本")
+    }
+
     pub async fn info(&self) -> Result<DeviceInfo> {
         let props = self
             .shell("getprop ro.product.model; getprop ro.product.brand; getprop ro.build.version.release; getprop ro.build.version.sdk; getprop persist.sys.timezone; wm size; wm density")
@@ -808,6 +817,24 @@ pub fn search_route(package: &str, keyword: Option<&str>) -> Option<String> {
     }
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AppEnvironment {
+    pub version: String,
+    pub locale: String,
+}
+
+fn parse_app_environment(output: &str) -> Option<AppEnvironment> {
+    let mut lines = output.lines().map(str::trim);
+    let version = lines.next()?.strip_prefix("versionName=")?;
+    if version.is_empty() || version == "null" || version.len() > 64
+        || !version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-_+".contains(&c)) {
+        return None;
+    }
+    let locale = lines.find(|s| !s.is_empty() && s.len() <= 32 &&
+        s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))).unwrap_or("und");
+    Some(AppEnvironment { version: version.into(), locale: locale.replace('_', "-") })
+}
+
 fn check_package(p: &str) -> Result<()> {
     if p.is_empty()
         || !p
@@ -1000,6 +1027,14 @@ mod tests {
         assert!(search_route("com.xingin.xhs", Some("词")).is_none());
         assert!(search_route("other.app", None).is_none());
         assert!(search_route("com.ss.android.ugc.aweme", Some(" ")).is_none());
+    }
+
+    #[test]
+    fn app_environment_uses_fallback_locale_and_ignores_missing_versions() {
+        assert_eq!(parse_app_environment("  versionName=9.49.0\r\n\r\nzh_CN\n"),
+            Some(AppEnvironment { version: "9.49.0".into(), locale: "zh-CN".into() }));
+        assert_eq!(parse_app_environment("zh_CN\nzh-CN"), None);
+        assert_eq!(parse_app_environment("versionName=null\nzh-CN"), None);
     }
 
     #[test]

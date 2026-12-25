@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { Confidence } from "../shared/confidence.ts";
 import { KnowledgeError, PageGraph, type PageNode } from "./page-graph.ts";
@@ -116,6 +117,44 @@ describe("知识库：唯一写入口是入库", () => {
     s.admit({ app: APP, negatives: [{ edgeId: "e-search", intent: "x" }] }, UNJUDGED, T0);
     expectK(() => s.admit({ app: APP, outcomes: [{ edgeId: "e-search", success: true }] }, UNJUDGED, T0), "not_judged");
     s.admit({ app: APP, outcomes: [{ edgeId: "e-search", success: false }] }, UNJUDGED, T0);
+  });
+
+  test("两个实例并发读改写，重复轨迹只计一次，事务中途失败无局部更新", () => {
+    const first = KnowledgeStore.open(dir);
+    const second = KnowledgeStore.open(dir);
+    first.admit(seed, JUDGED, T0);
+    for (const [store, runId] of [[first, "r1"], [second, "r2"], [first, "r2"]] as const) {
+      store.admit({ app: APP, outcomes: [{ edgeId: "e-search", success: true, runId }] }, JUDGED, T0);
+    }
+    assert.throws(() => second.transaction(draft => {
+      draft.admit({ app: APP, invalidate: { nodes: ["search"] } }, JUDGED, T0);
+      throw Error("中断");
+    }), /中断/);
+    const graph = KnowledgeStore.open(dir).graph(APP)!;
+    assert.deepEqual(graph.edge("e-search")!.outcomes.map(o => o.runId), ["r1", "r2"]);
+    assert.equal(graph.node("search")!.invalid, false);
+  });
+
+  test("进程在提交后、投影前退出，重新打开能恢复并清空待投影记录", () => {
+    KnowledgeStore.open(dir).admit(seed, JUDGED, T0);
+    const db = new DatabaseSync(join(dir, ".changes.sqlite"));
+    const snapshot = KnowledgeStore.open(dir).graph(APP)!.toSnapshot();
+    snapshot.nodes[0]!.lastVerifiedVersion = "2.0";
+    db.prepare("INSERT INTO pending VALUES (?, ?)").run(APP + ".graph.json", JSON.stringify(snapshot));
+    assert.equal(KnowledgeStore.open(dir).graph(APP)!.node("home")!.lastVerifiedVersion, "2.0");
+    assert.equal(db.prepare("SELECT * FROM pending").all().length, 0);
+    db.close();
+  });
+
+  test("实测耗时和失败样本改变选路，失效节点退出导航", () => {
+    const store = KnowledgeStore.open(dir);
+    store.admit(seed, JUDGED, T0);
+    store.admit({ app: APP, nodes: [node("menu", "fp-menu")], edges: [tapEdge("a", "home", "menu", "菜单"), tapEdge("b", "menu", "search", "搜索")],
+      outcomes: [{ edgeId: "e-search", success: false }, { edgeId: "a", success: true, durationMs: 300 },
+        { edgeId: "b", success: true, durationMs: 300 }] }, JUDGED, T0);
+    assert.deepEqual(store.graph(APP)!.pathBetween("home", "search", T0)?.map(e => e.id), ["a", "b"]);
+    store.admit({ app: APP, invalidate: { nodes: ["menu"] } }, JUDGED, T0);
+    assert.deepEqual(store.graph(APP)!.pathBetween("home", "search", T0)?.map(e => e.id), ["e-search"]);
   });
 
   test("一次变更违反任何不变量就整次拒绝，知识库保持原样", () => {

@@ -82,6 +82,8 @@ export interface Payloads {
     task_template: string | null;
     task_text: Sensitive<string>;
     target_app?: string;
+    app_environment?: import("../shared/page-features.ts").AppEnvironment;
+    origin?: "chat" | "card" | "job" | "revalidation" | "shadow";
     execute_task?: boolean;
     read_only?: boolean;
     mode: "learning" | "execution";
@@ -110,6 +112,7 @@ export interface Payloads {
 
   // 3.2 观察与模型调用
   ObservationTaken: {
+    features?: import("../shared/page-features.ts").PageFeatures;
     frame: BlobRef | null;
     frame_source: "stream" | "adb";
     frame_age_ms: number;

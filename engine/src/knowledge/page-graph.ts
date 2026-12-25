@@ -22,6 +22,7 @@ export interface EdgeAction {
 }
 
 export interface PageNode {
+  profiles?: import("./page-profile.ts").PageProfile[];
   id: string;
   name: string;
   kind: PageKind;
@@ -164,7 +165,7 @@ export class PageGraph {
     return [...this.nodes.values()].find((n) => n.isHome && !n.invalid) ?? null;
   }
 
-  /** 从首页走到目标节点的最短路径（广度优先，跳过失效的节点和边）。 */
+  /** 从首页走到目标节点，跳过失效的节点和边。 */
   pathFromHome(targetId: string): PageEdge[] | null {
     const home = this.home();
     if (!home) return null;
@@ -172,30 +173,36 @@ export class PageGraph {
   }
 
   /**
-   * 任意节点到目标节点的最短路径（有向，只沿图里记过的动作走）。
+   * 按预计耗时和近期可靠性选路。旧图没有耗时和结果时，每条边成本相同。
    * 起点不符时用它导航回流程的起点页；走不过去返回 null。
    */
-  pathBetween(fromId: string, targetId: string): PageEdge[] | null {
+  pathBetween(fromId: string, targetId: string, now = Date.now(), intent = ""): PageEdge[] | null {
     const from = this.nodes.get(fromId);
     const target = this.nodes.get(targetId);
     if (!from || from.invalid || !target || target.invalid) return null;
     if (fromId === targetId) return [];
     const prev = new Map<string, PageEdge>();
-    const seen = new Set([fromId]);
-    const queue = [fromId];
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
+    const costs = new Map([[fromId, 0]]);
+    const queue = new Set([fromId]);
+    while (queue.size) {
+      let cur = queue.values().next().value!;
+      for (const id of queue) if (costs.get(id)! < costs.get(cur)!) cur = id;
+      queue.delete(cur);
+      if (cur === targetId) {
+        const path: PageEdge[] = [];
+        for (let at = targetId; at !== fromId; at = prev.get(at)!.from) path.unshift(prev.get(at)!);
+        return path;
+      }
       for (const e of this.outgoing(cur)) {
         const to = this.nodes.get(e.to);
-        if (!to || to.invalid || seen.has(e.to)) continue;
-        seen.add(e.to);
+        if (!to || to.invalid) continue;
+        const samples = e.outcomes.slice(-20).flatMap(o => o.success && o.durationMs !== undefined ? [o.durationMs] : []);
+        const ms = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : 1000;
+        const cost = costs.get(cur)! + Math.max(250, ms) / this.edgePriority(e.id, intent, now);
+        if (!Number.isFinite(cost) || cost >= (costs.get(e.to) ?? Infinity)) continue;
+        costs.set(e.to, cost);
         prev.set(e.to, e);
-        if (e.to === targetId) {
-          const path: PageEdge[] = [];
-          for (let at = targetId; at !== fromId; at = prev.get(at)!.from) path.unshift(prev.get(at)!);
-          return path;
-        }
-        queue.push(e.to);
+        queue.add(e.to);
       }
     }
     return null;
@@ -252,7 +259,8 @@ export class PageGraph {
    */
   recordEdgeOutcome(edgeId: string, o: Outcome, version: string | null, intent?: string): void {
     const e = this.mustEdge(edgeId);
-    e.outcomes.push(o);
+    if (o.runId && e.outcomes.some(sample => sample.runId === o.runId)) return;
+    e.outcomes.push(version ? { ...o, appVersion: version } : o);
     if (o.success) {
       if (intent !== undefined) e.negatives = e.negatives.filter((m) => m.intent !== intent);
       if (version) e.lastVerifiedVersion = version;
@@ -260,7 +268,9 @@ export class PageGraph {
   }
 
   addNegative(edgeId: string, intent: string, at: number, source?: string): void {
-    this.mustEdge(edgeId).negatives.push({ intent, at, ...(source ? { source } : {}) });
+    const edge = this.mustEdge(edgeId);
+    if (source && edge.negatives.some(n => n.intent === intent && n.source === source)) return;
+    edge.negatives.push({ intent, at, ...(source ? { source } : {}) });
   }
 
   /** 移除某个来源（如反馈包 rollbackId）打上的负向标注；其他运行打的不动。 */

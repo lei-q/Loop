@@ -120,6 +120,7 @@ export interface Transition {
   subgoal: string;
   /** 动作请求事件的 seq，用于和被丢弃的动作排先后。 */
   order?: number;
+  durationMs?: number;
 }
 
 export interface Extraction {
@@ -176,7 +177,7 @@ export function extractTransitions(events: readonly AnyTrajectoryEvent[], sketch
   const transitions: Transition[] = [];
   const dropped: Extraction["dropped"] = [];
   let lastObs: ObsEvent | null = null;
-  const pending = new Map<string, { req: AnyTrajectoryEvent & { type: "ActionRequested" }; before: ObsEvent | null; allowed: boolean; executedOk: boolean; changed: boolean }>();
+  const pending = new Map<string, { req: AnyTrajectoryEvent & { type: "ActionRequested" }; before: ObsEvent | null; allowed: boolean; executedOk: boolean; changed: boolean; durationMs?: number }>();
   let awaiting: string | null = null;
 
   for (const e of events) {
@@ -188,7 +189,7 @@ export function extractTransitions(events: readonly AnyTrajectoryEvent[], sketch
         if (p.allowed && p.executedOk && p.changed) {
           const r = toTransition(p.req, p.before, e, sensitive, sk, params);
           if ("reason" in r) dropped.push({ actionEventId: p.req.event_id, reason: r.reason, order: p.req.seq ?? 0, primitive: p.req.payload.primitive });
-          else transitions.push({ ...r, order: p.req.seq ?? 0 });
+          else transitions.push({ ...r, order: p.req.seq ?? 0, durationMs: p.durationMs });
         }
       }
       lastObs = e;
@@ -199,6 +200,7 @@ export function extractTransitions(events: readonly AnyTrajectoryEvent[], sketch
     } else if (e.type === "ActionExecuted" && e.causation_id && pending.has(e.causation_id)) {
       const p = pending.get(e.causation_id)!;
       p.executedOk = e.payload.ok;
+      p.durationMs = e.payload.duration_ms;
       p.changed = e.payload.screen_changed;
       awaiting = e.causation_id;
     }
@@ -363,7 +365,7 @@ export function toChange(app: string, graph: PageGraph | undefined, transitions:
     if (from === to) continue; // 同一类页面的不同状态之间的转移，不成为边
     const id = edgeIdFor(app, from, to, t.action);
     if (!graph?.edge(id) && !edges.has(id)) edges.set(id, { id, from, to, action: t.action });
-    outcomes.push({ edgeId: id, success: true, ...(intent !== undefined ? { intent } : {}) });
+    outcomes.push({ edgeId: id, success: true, durationMs: t.durationMs, ...(intent !== undefined ? { intent } : {}) });
   }
   return { app, nodes: [...nodes.values()], fingerprints: variants, nodeUpdates: updates, edges: [...edges.values()], outcomes };
 }

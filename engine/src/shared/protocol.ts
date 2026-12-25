@@ -166,6 +166,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
       errandId: { type: S(), optional: true },
       // 宿主已确定的目标包名（含从前台解析的应用），不能从命中的经验反推。
       targetApp: { type: S(), optional: true },
+      appEnvironment: { type: obj({ version: { type: S() }, locale: { type: S() } }), optional: true },
       brief: { type: ANY, optional: true },
       readOnly: { type: B, optional: true },
       origin: { type: S(["chat", "card", "job", "revalidation", "shadow"]) },
@@ -191,7 +192,7 @@ export const HOST_TO_ENGINE: readonly MessageSchema[] = [
     // 宿主在空闲窗口来问：现在有哪些流程该重验（契约 §4.2、v1.2）
     name: "knowledge.revalidation_queue",
     direction: "host->engine",
-    fields: { limit: { type: N, optional: true }, staleDays: { type: N, optional: true }, skillTrials: { type: B, optional: true } },
+    fields: { limit: { type: N, optional: true }, staleDays: { type: N, optional: true }, skillTrials: { type: B, optional: true }, localTrials: { type: B, optional: true } },
   },
   {
     // 宿主在空闲窗口让引擎整理技能库（P3）：dryRun 只算计划；间隔与状态由引擎侧的 curator 管。
@@ -338,7 +339,7 @@ export const ENGINE_TO_HOST: readonly MessageSchema[] = [
             taskText: { type: S() },
             app: { type: S() },
             trialSkillId: { type: S(), optional: true },
-            reasons: { type: arr(S(["suspect", "stale", "skill_trial"])) },
+            reasons: { type: arr(S(["suspect", "stale", "skill_trial", "local_trial"])) },
             daysSinceSuccess: { type: nullable(N) },
           }),
         ),

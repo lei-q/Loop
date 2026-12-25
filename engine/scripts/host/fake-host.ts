@@ -244,8 +244,9 @@ if (idleMode) {
   const staleDays = staleRaw === undefined ? undefined : Number(staleRaw);
   const queue = (await endpoint.request("knowledge.revalidation_queue", {
     limit,
+    localTrials: argv.includes("--local-trials"),
     ...(staleDays === undefined ? {} : { staleDays }),
-  })) as { jobs: Array<{ playbookId: string; taskText: string; app: string; reasons: string[]; daysSinceSuccess: number | null }> };
+  })) as { jobs: Array<{ playbookId: string; trialSkillId?: string; taskText: string; app: string; reasons: string[]; daysSinceSuccess: number | null }> };
   console.log(`【空闲调度】队列 ${queue.jobs.length} 条`);
   for (const job of queue.jobs) {
     const why = job.reasons.map((x) => (x === "suspect" ? "存疑" : `过期（${job.daysSinceSuccess ?? "从未"} 天没成功）`)).join("、");
@@ -255,6 +256,10 @@ if (idleMode) {
       deviceId,
       scope: { kind: "account", account_id: "fake-account" },
       taskText: job.taskText,
+      playbookId: job.playbookId,
+      trialSkillId: job.trialSkillId,
+      targetApp: job.app,
+      readOnly: true,
       allow: [],
       origin: "revalidation",
       budget: { maxSteps: steps },
@@ -284,6 +289,8 @@ if (resumeRunId) {
     deviceId,
     scope: { kind: "account" as const, account_id: "fake-account" },
     taskText,
+    ...(flag("--app") ? { targetApp: flag("--app") } : {}),
+    ...(flag("--app-version") ? { appEnvironment: { version: flag("--app-version"), locale: flag("--locale") ?? "und" } } : {}),
     allow: [],
     origin: origin as "revalidation" | "shadow",
     budget: { maxSteps: steps },

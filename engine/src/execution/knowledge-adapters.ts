@@ -34,10 +34,10 @@ export interface StartNavigator {
   homeNodeId(app: string): string | null;
 }
 
-export function startNavigatorFrom(store: KnowledgeStore): StartNavigator {
+export function startNavigatorFrom(store: KnowledgeStore, intent = ""): StartNavigator {
   return {
     route: (app, from, target) =>
-      store.routeBetween(app, from, target)?.map(
+      store.routeBetween(app, from, target, intent)?.map(
         (a): PlannedAction => ({ primitive: a.primitive, channel: a.target ? "L1" : "L0", args: a.args, target: a.target, targetKey: null, inverse: null }),
       ) ?? null,
     homeNodeId: (app) => store.homeNodeId(app),

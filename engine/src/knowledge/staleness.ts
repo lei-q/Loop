@@ -82,8 +82,9 @@ export function revalidationDue(
     const suspectA = a.reasons.includes("suspect") ? 1 : 0;
     const suspectB = b.reasons.includes("suspect") ? 1 : 0;
     if (suspectA !== suspectB) return suspectB - suspectA;
-    if (suspectA === 1) return b.failures - a.failures;
-    return (b.daysSinceSuccess ?? Number.POSITIVE_INFINITY) - (a.daysSinceSuccess ?? Number.POSITIVE_INFINITY);
+    if (suspectA === 1 && a.failures !== b.failures) return b.failures - a.failures;
+    return (b.daysSinceSuccess ?? 0) - (a.daysSinceSuccess ?? 0) ||
+      b.playbook.outcomes.length - a.playbook.outcomes.length || a.playbook.id.localeCompare(b.playbook.id);
   });
   return opts.limit === undefined ? out : out.slice(0, opts.limit);
 }

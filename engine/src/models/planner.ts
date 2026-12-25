@@ -233,7 +233,7 @@ function describe(
       const seenChars = Math.min(DEFAULT_SEEN_CHARS, Math.max(300, Math.floor(budgetChars * 0.15)));
       lines.push("", "这个子目标里各屏看到过的文字（按出现顺序、已去重；滑出屏幕的条目也在这里，数数时要算上）：", budgetJoin(view.seenTexts, " | ", seenChars).text);
     }
-    if (view.hints?.length) lines.push("", "以往经验：", ...view.hints.map((line) => `- ${line}`));
+    if (shareTree && view.hints?.length) lines.push("", "以往经验：", ...view.hints.map((line) => `- ${line}`));
     if (view.feedback) lines.push("", `反馈：${view.feedback}`);
     if (elements.length > 0) lines.push("", "屏幕元素：", describeElementsBudget(elements, elementsChars));
     else if (o.screenOnly) lines.push("", "（这一屏读不出控件树，只有截图：不能点按、输入或按元素操作；只能看截图、上下滑动、返回或回桌面。需要点什么时先按返回，回到能读出控件树的页面）");

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { playbookState } from "../knowledge/playbook.ts";
+import { playbookState, type Playbook } from "../knowledge/playbook.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
 import {
   MAX_DESC_CHARS,
@@ -57,8 +57,8 @@ export interface Fixation {
 }
 
 /** 由可信流程算出要固化的技能（不落盘）；失败返回错误说明。 */
-export function fixatedSkill(knowledge: KnowledgeStore, playbookId: string, now: number): Fixation | { error: string } {
-  const pb = knowledge.playbook(playbookId);
+export function fixatedSkill(knowledge: KnowledgeStore, playbookId: string, now: number, fragment?: Playbook): Fixation | { error: string } {
+  const pb = fragment ?? knowledge.playbook(playbookId);
   if (!pb) return { error: `知识库里没有流程 ${playbookId}` };
   if (playbookState(pb, now) !== "trusted") return { error: "只有可信流程可以固化为技能" };
   const all = stepsFromPlaybook(pb.steps);
@@ -90,9 +90,9 @@ export function fixatePlaybook(
   manager: SkillManager,
   knowledge: KnowledgeStore,
   playbookId: string,
-  ctx: { now: number; actor?: SkillActor },
+  ctx: { now: number; actor?: SkillActor; fragment?: Playbook },
 ): { ok: boolean; id?: string; version?: string; error?: string; existing?: boolean } {
-  const built = fixatedSkill(knowledge, playbookId, ctx.now);
+  const built = fixatedSkill(knowledge, playbookId, ctx.now, ctx.fragment);
   if ("error" in built) return { ok: false, error: built.error };
   const existing = manager.get(built.id);
   if (existing) {

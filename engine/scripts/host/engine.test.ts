@@ -690,6 +690,52 @@ const done = { action: "done", reason: "看到了账号与安全" };
 const pass = { verdict: "pass", reason: "已进入设置" };
 
 describe("桌面对话：核验与学习", () => {
+  test("三次独立核验形成页面经验，空闲复验通过才能调用固化技能，版本变化交回模型", async (t) => {
+    const d = desktop(t);
+    const app = "com.demo.app";
+    const env = { version: "1.2.3", locale: "zh-CN" };
+    const run = async (runId: string, extra: Record<string, unknown> = {}) => {
+      const conn = await connect({ dataDir: d.dataDir, modelRoutes: d.modelRoutes, useModel: true });
+      await conn.host.request("run.start", { runId, deviceId: "fake-device", scope: { kind: "account", account_id: "fake" },
+        origin: "chat", targetApp: app, appEnvironment: env, taskText: "打开设置", budget: { maxSteps: 6 }, ...extra });
+      const fin = await conn.nextFinished();
+      assert.equal(fin["outcome"], "success", JSON.stringify(fin));
+      return conn;
+    };
+    for (let i = 0; i < 3; i++) {
+      d.answers.push(tap, done, pass);
+      await run("learn-" + i);
+    }
+    const knowledge = d.knowledge();
+    const graph = knowledge.graph(app)!;
+    const edge = graph.toSnapshot().edges[0]!;
+    assert.equal(edge.lastVerifiedVersion, env.version);
+    assert.equal(edge.outcomes.length, 3);
+    assert.equal(new Set(edge.outcomes.map(o => o.runId)).size, 3);
+    const fp = graph.node(edge.from)!.fingerprints[0]!;
+    const hints = (version: string) => knowledge.pageHints(app, fp, { ...env, version }, { width: 1080, height: 2400 }, "打开设置", Date.now());
+    assert.match(hints(env.version).join(""), /设置/);
+    assert.deepEqual(hints("2.0"), []);
+    assert.deepEqual(knowledge.sectionTabs(app), []);
+    const conn = await connect({ dataDir: d.dataDir });
+    const queue = await conn.host.request("knowledge.revalidation_queue", { limit: 1, localTrials: true }) as { jobs: Array<{ trialSkillId: string; playbookId: string }> };
+    const job = queue.jobs[0]!;
+    assert.match(job.trialSkillId, /^fix[.]/);
+    const usage = () => SkillManager.open(join(d.dataDir, "skills")).usageOf(job.trialSkillId)!;
+    assert.equal(usage().state, "candidate");
+    const trial = await run("verify", { origin: "revalidation", readOnly: true, ...job });
+    assert.equal(trial.events.filter(e => e.type === "ModelCalled").length, 0);
+    assert.equal(usage().state, "active");
+    assert.equal(knowledge.allPlaybooks()[0]!.outcomes.length, d.knowledge().allPlaybooks()[0]!.outcomes.length);
+    d.answers.push(done, pass);
+    const used = await run("reuse", { taskText: "帮我打开设置" });
+    const action = used.events.find(e => e.type === "ActionRequested")!;
+    assert.deepEqual(action.payload["via_skill"], { skill_id: job.trialSkillId, version: usage().verifiedVersion });
+    d.answers.push(tap, done, pass);
+    const updated = await run("upgrade", { appEnvironment: { ...env, version: "2.0" } });
+    assert.equal(updated.events.find(e => e.type === "ActionRequested")!.payload["via_skill"], null);
+  });
+
   test("只有执行路由、只授权文字：核验后才报成功，裁判计费，所有请求均不发截图", async (t) => {
     const d = desktop(t);
     d.answers.push(tap, done, pass);

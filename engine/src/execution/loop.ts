@@ -212,6 +212,8 @@ export interface Notifier {
 }
 
 export interface TaskSpec {
+  appEnvironment?: Payloads["RunStarted"]["app_environment"];
+  origin?: Payloads["RunStarted"]["origin"];
   brief?: string;
   targetApp?: string;
   executeTask?: boolean;
@@ -254,7 +256,11 @@ export interface LoopDeps {
    */
   budget?: { maxSteps?: number; maxCostCny?: number; maxMinutes?: number };
   /** app profile（P1-5）：按包名给出栏目标签，守卫据此区分「栏目导航」与「社交动作」。 */
-  appProfile?: { sectionTabs(app: string | null): readonly string[] };
+  appProfile?: {
+    sectionTabs(app: string | null): readonly string[];
+    pageHints?(app: string, fingerprint: string | null, environment: NonNullable<TaskSpec["appEnvironment"]>,
+      screen: Observation["screen"], goal: string, now: number): string[];
+  };
   /** 导航知识；提供时，子目标重试前先回到该子目标开始时的页面（19.1）。 */
   navigation?: NavigationKnowledge;
   /** 导航回退第 1 级最多按几次返回键。 */
@@ -350,6 +356,8 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
       task_template: null,
       task_text: task.taskText,
       ...(task.targetApp ? { target_app: task.targetApp } : {}),
+      ...(task.appEnvironment ? { app_environment: task.appEnvironment } : {}),
+      ...(task.origin ? { origin: task.origin } : {}),
       ...(task.executeTask ? { execute_task: true } : {}),
       ...(task.readOnly ? { read_only: true } : {}),
       mode: task.mode,
@@ -512,7 +520,7 @@ export async function runTask(deps: LoopDeps, task: TaskSpec, opts: { resume?: R
             feedback,
             lastExecution,
             ...(spec.rememberScreens ? { seenTexts: [...seen], ...(mergers.has(pageKey(obs)) ? { mergedList: mergers.get(pageKey(obs))!.result() } : {}) } : {}),
-            hints: negativeHints(deps, obs, task),
+            hints: knowledgeHints(deps, obs, task, spec.description),
             recordDeviation: (replay, reason) => {
               rec.record({ type: "Escalated", source: "execution", causation_id: null, subgoal_id: sgId,
                 payload: { step: "replan", replay, reason } });
@@ -1016,6 +1024,12 @@ async function claimAfterDemo(deps: LoopDeps, rec: RunRecorder, task: TaskSpec, 
 }
 
 /** 当前页面上对这类任务走过弯路的动作，写成给规划方看的提示。 */
+function knowledgeHints(deps: LoopDeps, obs: Observation, task: TaskSpec, goal: string): string[] {
+  const profile = task.targetApp === obs.package && task.appEnvironment && task.origin !== "shadow"
+    ? deps.appProfile?.pageHints?.(obs.package, obs.fingerprint, task.appEnvironment, obs.screen, goal, deps.now()) ?? [] : [];
+  return [...negativeHints(deps, obs, task), ...profile].slice(0, 8).map(hint => hint.slice(0, 160));
+}
+
 function negativeHints(deps: LoopDeps, obs: Observation, task: TaskSpec): string[] {
   if (!obs.nodeId || !deps.pages?.negativeHints) return [];
   return deps.pages

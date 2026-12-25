@@ -24,12 +24,11 @@ export const DEFAULT_CONFIDENCE: ConfidenceParams = {
 export interface Outcome {
   at: number;
   success: boolean;
+  durationMs?: number;
+  appVersion?: string;
   /** 失败是否涉及提交点（权重更高）。 */
   commit?: boolean;
-  /**
-   * 哪次运行给出的结果。执行模式的复用回写据此去重：同一次运行只记一次。
-   * 离线复核入库的结果没有这个字段（由处理账本去重）。
-   */
+  /** 同一运行对同一条目的证据只计一次。旧记录可能缺少该字段。 */
   runId?: string;
 }
 

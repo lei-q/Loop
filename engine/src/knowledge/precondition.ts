@@ -30,6 +30,8 @@ export function checkPrecondition(pb: Playbook, graph: PageGraph | undefined): P
         const at = missing.get(id) ?? [];
         at.push(i + 1);
         missing.set(id, at);
+      } else if (graph.node(id)?.invalid && id !== pb.steps[0]!.from) {
+        problems.push(`第 ${i + 1} 步引用的页面 ${id} 已标记失效`);
       }
     }
   });

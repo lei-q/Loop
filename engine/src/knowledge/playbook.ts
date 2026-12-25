@@ -53,6 +53,13 @@ export interface Playbook {
 
 const QUOTED = /[“"「]([^”"」]{1,})[”"」]/g;
 
+/** 只归一礼貌前缀和明确的搜索动词。保留应用、参数槽、数量和禁止条件。 */
+export function templateKey(template: string): string {
+  const bare = template.trim().replace(/^(?:请帮我|麻烦帮我|帮我|请)(?=在|打开|查找|搜索|搜一下)/, "");
+  if (!bare.includes("{参数")) return bare;
+  return bare.replace(/(?:查找|搜一下|搜索|搜)\s*(?=“\{参数\d*\}”)/g, "搜索");
+}
+
 /**
  * 任务描述 → 模板与参数。
  * 例：在小红书搜索“露营”… → 在小红书搜索“{参数}”…，["露营"]；

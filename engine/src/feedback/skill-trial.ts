@@ -11,6 +11,8 @@ import { appHashOf, canonicalJson } from "./cloud-contract.ts";
 import { NAV_LABELS } from "./cloud-profile.ts";
 
 export interface SkillTrial {
+  local?: boolean;
+  ready?: boolean;
   skill: SkillForRun;
   playbook: Playbook;
   bundleId: string;
@@ -157,6 +159,7 @@ export function trialPlanner(trial: SkillTrial, store: KnowledgeStore): Planner 
   const stop: Step = { kind: "give_up", reason: "候选技能复验未通过页面或动作核对" };
   const follower = new SkillPlanner({
     skill,
+    pages: store,
     inner: {
       async next() {
         return stop;
@@ -172,8 +175,8 @@ export function trialPlanner(trial: SkillTrial, store: KnowledgeStore): Planner 
         o.package !== pb.app ||
         o.popup ||
         o.popupDismiss ||
-        o.inputFocused ||
-        o.composerText ||
+        ((o.inputFocused || o.composerText) && !(trial.local && index === pb.steps.length && !o.composerText &&
+          (pb.steps.at(-1)?.action.target?.text ?? pb.steps.at(-1)?.action.target?.content_desc) === "搜索")) ||
         o.screenOnly ||
         !o.fingerprint
       )
@@ -182,10 +185,13 @@ export function trialPlanner(trial: SkillTrial, store: KnowledgeStore): Planner 
       if (!page || page.matchedBy !== "exact" || page.nodeId !== (index ? pb.steps[index - 1]!.to : pb.steps[0]!.from)) return stop;
       if (index && (!view.lastExecution?.ok || !view.lastExecution.screenChanged || view.lastDecision?.verdict !== "allow")) return stop;
       if (index === pb.steps.length) return { kind: "claim_done", evidence: "已逐步核对页面指纹和只读导航终点" };
-      const label = skill.content.steps[index]!.target?.text;
+      const target = skill.content.steps[index]!.target;
+      const label = target?.text ?? target?.content_desc;
       if (label) {
-        const element = o.elements?.find((e) => e.text === label);
-        if (!element?.clickable || element.editable || element.checked !== undefined || (element.desc && element.desc !== label))
+        const matches = o.elements?.filter(e => e.text === label || e.desc === label) ?? [];
+        const element = matches[0];
+        if (matches.length !== 1 || !element?.clickable || element.editable || element.checked !== undefined ||
+            (element.desc && element.desc !== label) || (element.text && element.text !== label))
           return stop;
       }
       const step = await follower.next(view);
@@ -220,6 +226,7 @@ export function trialSucceeded(trial: SkillTrial, events: readonly AnyTrajectory
       a.payload.via_skill.version === trial.bundleId &&
       a.payload.primitive === step.action.primitive &&
       a.payload.target?.text === step.action.target?.text &&
+      a.payload.target?.content_desc === step.action.target?.content_desc &&
       screens[i]!.payload.node_id === step.from &&
       screens[i + 1]!.payload.node_id === step.to &&
       guards.length === 1 &&

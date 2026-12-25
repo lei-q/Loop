@@ -1,0 +1,87 @@
+import { join } from "node:path";
+import { NAV_LABELS } from "../feedback/cloud-profile.ts";
+import type { SkillTrial } from "../feedback/skill-trial.ts";
+import { playbookState, templateKey, type Playbook, type PlaybookStep } from "../knowledge/playbook.ts";
+import { isSuspect } from "../knowledge/pollution.ts";
+import { isStale } from "../knowledge/staleness.ts";
+import type { KnowledgeStore } from "../knowledge/store.ts";
+import { SkillManager } from "../skills/manager.ts";
+import { contentVersion } from "../skills/skill-port.ts";
+import { serializeSkillContent } from "../skills/content.ts";
+import { fixatePlaybook, fixatedSkill } from "./fixate.ts";
+
+/** 自动固化与直接回放共用相同的短导航范围。 */
+export function navigationStep({ from, to, action }: PlaybookStep): boolean {
+  const t = action.target;
+  return from !== to && action.primitive === "act.tap" && !Object.keys(action.args).length &&
+    !!t && NAV_LABELS.has(t.text ?? t.content_desc ?? "") && (!t.content_desc || !t.text || t.content_desc === t.text);
+}
+
+export function shortNavigation(pb: Playbook, now: number): boolean {
+  return playbookState(pb, now) === "trusted" && !isStale(pb, now) && !isSuspect(pb, now) &&
+    pb.steps.length > 0 && pb.steps.length <= 5 && pb.steps.every(navigationStep);
+}
+
+/** 跨任务的公共前缀只允许在同一个应用、同一组页面和同一导航意图下复用。 */
+export function navigationIntent(template: string): string | null {
+  const key = templateKey(template);
+  if (/(?:不|别|禁止|仅|只|勿|无需|跳过|先|如果|除非|取消|退出|返回)/.test(key)) return null;
+  if (/^(?:在|打开|去)?(?:抖音|小红书|美团|微信)?[，, ]*搜索“\{参数(?:1)?\}”/.test(key)) return "搜索";
+  if (/^(?:打开|进入|查看)(?:通用)?设置/.test(key)) return "设置";
+  return null;
+}
+
+export function candidateNavigations(store: KnowledgeStore, now: number): Playbook[] {
+  const candidates: Playbook[] = [];
+  const prefixes = new Map<string, { steps: PlaybookStep[]; sources: Playbook[]; intent: string }>();
+  for (const pb of store.allPlaybooks()) {
+    if (!store.playbookPrecondition(pb).ok || isSuspect(pb, now) || isStale(pb, now)) continue;
+    if (shortNavigation(pb, now)) candidates.push(pb);
+    const intent = navigationIntent(pb.template);
+    if (!intent || pb.invalid) continue;
+    const steps: PlaybookStep[] = [];
+    for (const step of pb.steps.slice(0, 5)) {
+      if (!navigationStep(step)) break;
+      steps.push(step);
+      if ((step.action.target?.text ?? step.action.target?.content_desc) !== intent) continue;
+      const key = JSON.stringify([pb.app, intent, steps]);
+      const row = prefixes.get(key) ?? { steps: [...steps], sources: [], intent };
+      row.sources.push(pb);
+      prefixes.set(key, row);
+      break;
+    }
+  }
+  for (const { sources, steps, intent } of prefixes.values()) {
+    if (new Set(sources.map(p => templateKey(p.template))).size < 2) continue;
+    const app = sources[0]!.app;
+    const samples = new Map<string, Playbook["outcomes"][number]>();
+    for (const pb of sources) {
+      for (const o of pb.outcomes) if (o.runId) samples.set(o.runId, o);
+    }
+    const id = "fragment-" + contentVersion(JSON.stringify([app, intent, steps])).slice(0, 16);
+    const fragment = { id, app, steps, template: "进入" + intent + "页", outcomes: [...samples.values()], invalid: false };
+    if (shortNavigation(fragment, now)) candidates.push(fragment);
+  }
+  return candidates;
+}
+
+/** 候选只由空闲维护生成。重新计算步骤和版本，拒绝被编辑或失去可信来源的自动技能。 */
+export function localTrials(store: KnowledgeStore, dataDir: string, now: number, create = false): SkillTrial[] {
+  const manager = SkillManager.open(join(dataDir, "skills"));
+  const trials: SkillTrial[] = [];
+  for (const pb of candidateNavigations(store, now)) {
+    const built = fixatedSkill(store, pb.id, now, pb);
+    if ("error" in built) continue;
+    if (create && !manager.get(built.id)) fixatePlaybook(manager, store, pb.id, { now, fragment: pb });
+    const skill = manager.get(built.id);
+    const usage = manager.usageOf(built.id);
+    if (!skill || skill.createdBy !== "agent" || !usage || usage.state === "archived") continue;
+    const version = contentVersion(serializeSkillContent(built.content));
+    if (version !== skill.version || serializeSkillContent(skill.content) !== serializeSkillContent(built.content)) continue;
+    const ready = usage.state === "active" && usage.verifiedVersion === version;
+    if (!ready && ((usage.trialFailures ?? 0) >= 3 || (usage.lastTrialAt && now - usage.lastTrialAt < 86_400_000))) continue;
+    trials.push({ skill, playbook: pb, bundleId: version, expires: now + 600_000, local: true,
+      ready });
+  }
+  return trials;
+}

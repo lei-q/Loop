@@ -2,13 +2,16 @@
 //! phones; tests use a scripted fake, so the runtime is testable without hardware.
 
 use anyhow::Result;
-use loop_device::device::{ActResult, Action, Device, Notice, Observation, ObserveMode};
+use loop_device::device::{ActResult, Action, AppEnvironment, Device, Notice, Observation, ObserveMode};
 use std::future::Future;
 use std::pin::Pin;
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait Phone: Send + Sync {
+    fn app_environment<'a>(&'a self, _package: &'a str) -> BoxFut<'a, Option<AppEnvironment>> {
+        Box::pin(async { None })
+    }
     fn serial(&self) -> &str;
     fn observe(&self, mode: ObserveMode) -> BoxFut<'_, Observation>;
     fn act<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<ActResult>>;
@@ -41,6 +44,9 @@ pub fn observation_lost(o: &Observation, mode: ObserveMode) -> bool {
 /// (up to [`loop_device::adb::wait_back_limit`], reconnecting meanwhile) and do it once more.
 /// An action that failed that way did not happen, so doing it again is safe.
 impl Phone for Device {
+    fn app_environment<'a>(&'a self, package: &'a str) -> BoxFut<'a, Option<AppEnvironment>> {
+        Box::pin(async move { Device::app_environment(self, package).await.ok() })
+    }
     fn serial(&self) -> &str {
         &self.serial
     }
@@ -79,6 +85,9 @@ impl Phone for Device {
 }
 
 impl Phone for Box<dyn Phone> {
+    fn app_environment<'a>(&'a self, package: &'a str) -> BoxFut<'a, Option<AppEnvironment>> {
+        (**self).app_environment(package)
+    }
     fn serial(&self) -> &str {
         (**self).serial()
     }
@@ -97,6 +106,9 @@ impl Phone for Box<dyn Phone> {
 }
 
 impl<T: Phone + ?Sized> Phone for &T {
+    fn app_environment<'a>(&'a self, package: &'a str) -> BoxFut<'a, Option<AppEnvironment>> {
+        (**self).app_environment(package)
+    }
     fn serial(&self) -> &str {
         (**self).serial()
     }

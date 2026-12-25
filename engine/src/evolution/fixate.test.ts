@@ -42,6 +42,32 @@ function knowledgeWith(successes: number): KnowledgeStore {
 }
 
 describe("固化：可信流程 → 技能候选", () => {
+  test("同义搜索意图只共享已验证的导航前缀，保留数量和禁止条件", async () => {
+    const { candidateNavigations, navigationIntent } = await import("./navigation-skills.ts");
+    const store = knowledgeWith(0);
+    const JUDGED = { source: "exploration" as const, runId: "sample", judged: "dual_judge" as const };
+    store.admit({ app: APP, fingerprints: [{ nodeId: "home", fingerprint: "fp-home" }, { nodeId: "mine", fingerprint: "fp-mine" }] }, JUDGED, NOW);
+    const steps = [
+      { from: "home", action: { primitive: "act.tap", args: {}, target: { text: "搜索" } }, to: "mine" },
+      STEPS[1]!,
+    ];
+    const templates = ["在小红书搜索“{参数}”看笔记", "在小红书搜索“{参数}”看作者"];
+    for (const [i, template] of templates.entries()) {
+      const pb = { id: "pb-search-" + i, app: APP, template, steps };
+      store.admit({ app: APP, playbooks: [pb], playbookOutcomes: ["common", "r" + i].map(runId =>
+        ({ playbookId: pb.id, success: true, runId })) }, JUDGED, NOW);
+    }
+    assert.equal(store.findPlaybooks("请帮我在小红书搜一下“{参数}”看作者", NOW)[0]?.playbook.id, "pb-search-1");
+    assert.deepEqual(store.findPlaybooks("在小红书搜索“{参数}”看作者，不要打开主页", NOW), []);
+    assert.equal(navigationIntent("在小红书搜索“{参数}”禁止点击"), null);
+    const [fragment] = candidateNavigations(store, NOW);
+    assert.equal(fragment?.steps.length, 1);
+    assert.equal(fragment?.outcomes.length, 3);
+    assert.equal(fragment?.steps[0]?.action.primitive, "act.tap");
+    store.admit({ app: APP, invalidate: { nodes: ["mine"] } }, JUDGED, NOW);
+    assert.deepEqual(candidateNavigations(store, NOW), []);
+  });
+
   test("步骤转成技能步骤：保留原语、参数与文字定位；不带坐标", () => {
     const steps = stepsFromPlaybook(STEPS);
     assert.deepEqual(steps, [

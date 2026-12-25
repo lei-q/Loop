@@ -24,6 +24,9 @@ pub fn single_dispatch(device: Device) -> impl Phone {
 struct ShadowPhone(Device);
 
 impl Phone for ShadowPhone {
+    fn app_environment<'a>(&'a self, package: &'a str) -> BoxFut<'a, Option<loop_device::device::AppEnvironment>> {
+        Phone::app_environment(&self.0, package)
+    }
     fn serial(&self) -> &str {
         &self.0.serial
     }
@@ -1443,6 +1446,11 @@ async fn run_engine<P: Phone>(
     });
     let mut start = json!({"runId":run_id,"deviceId":serial,"scope":{"kind":"account","account_id":account},"taskText":goal,"targetApp":package,"origin":origin_name,"budget":{"maxSteps":max_steps}});
     start["readOnly"] = json!(read_only);
+    if !package.is_empty() && let Ok(Some(env)) = tokio::time::timeout(
+        Duration::from_secs(2), device.gateway.phone_ref().app_environment(package),
+    ).await {
+        start["appEnvironment"] = json!(env);
+    }
     if let RunOrigin::Chat { brief, errand_id } = origin {
         if let Some(brief) = brief {
             start["brief"] = json!(brief);
@@ -1777,6 +1785,9 @@ pub async fn run_idle_with_feedback(
         let mut queue_params = serde_json::Map::new();
         if let Some(limit) = queue_limit {
             queue_params.insert("limit".into(), json!(limit));
+            if limit > 0 {
+                queue_params.insert("localTrials".into(), json!(true));
+            }
         }
         if let Some(days) = stale_days {
             queue_params.insert("staleDays".into(), json!(days));
@@ -2248,6 +2259,12 @@ mod tests {
     }
 
     impl Phone for FakePhone {
+        fn app_environment<'a>(&'a self, _: &'a str) -> BoxFut<'a, Option<loop_device::device::AppEnvironment>> {
+            Box::pin(async { Some(loop_device::device::AppEnvironment {
+                version: "1.2.3".into(), locale: "zh-CN".into(),
+            }) })
+        }
+
         fn serial(&self) -> &str {
             "fixture"
         }
@@ -4109,6 +4126,7 @@ read -r hello
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
 read -r start
 case "$start" in *'"origin":"revalidation"'*) ;; *) exit 3;; esac
+case "$start" in *'"appEnvironment"'*'"locale":"zh-CN"'*'"version":"1.2.3"'*) ;; *) exit 6;; esac
 case "$start" in *'"playbookId":"pb-1"'*) ;; *) exit 4;; esac
 case "$start" in *'"taskText":"搜索“测试”"'*) ;; *) exit 5;; esac
 run=${start#*'"runId":"'}

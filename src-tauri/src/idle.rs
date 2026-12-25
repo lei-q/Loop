@@ -107,13 +107,11 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             if !phone_idle(engine, &part.phone_id) {
                 break; // 用户回来了：剩下的留给下一个空闲窗口
             }
-            if job.trial_skill_id.is_some()
-                && (job.app != part.app
-                    || !feedback
-                        .as_ref()
-                        .and_then(|f| f.config())
-                        .is_some_and(|v| v["skillTrials"] == true))
-            {
+            if job.app != part.app {
+                continue;
+            }
+            let cloud_trial = job.trial_skill_id.as_ref().is_some_and(|id| !id.starts_with("fix."));
+            if cloud_trial && !feedback.as_ref().and_then(|f| f.config()).is_some_and(|v| v["skillTrials"] == true) {
                 continue;
             }
             run_one(engine, &config, &part, &job).await;

@@ -106,7 +106,8 @@ function readSummaries(trajectoryRoot: string, limit?: number): Array<{ summary:
 export function authorizedTelemetry(root: string, sinceMs: number, now: number, samples: boolean): TelemetryPackage | null {
   const rows = readSummaries(root).filter(({summary,events}) => {
     const start = events.find(e => e.type === "RunStarted");
-    return start && start.payload.trigger !== "revalidation" && Date.parse(start.ts) >= sinceMs && Date.parse(summary.at) <= now;
+    return start && start.payload.trigger !== "revalidation" && start.payload.origin !== "shadow" &&
+      Date.parse(start.ts) >= sinceMs && Date.parse(summary.at) <= now;
   });
   if (!rows.length) return null;
   const createdAt = new Date(now).toISOString();
@@ -131,7 +132,7 @@ export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ 
   let awaitingReview = 0;
   let awaitingAttribution = 0;
   let admitted = 0;
-  if (!opts.skipAbstract && store) {
+  if (!dryRun && !opts.skipAbstract && store) {
     try {
       const reports = await abstractAll({
         trajectoryRoot: opts.trajectoryRoot,
@@ -157,6 +158,10 @@ export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<{ 
   const ledgerFile = ledgerPath(stateDir);
   const previous: AnalysisLedger = dryRun || opts.rebuild ? { runs: {} } : readJson<AnalysisLedger>(ledgerFile, { runs: {} });
   const seen = readSummaries(opts.trajectoryRoot);
+  if (dryRun && !opts.skipAbstract) {
+    const ledger = ProcessedLedger.open(join(stateDir, "processed.json"));
+    processed = seen.filter(({ summary }) => !ledger.has(summary.runId)).length;
+  }
   const runs: Record<string, RunSummary> = { ...previous.runs };
   for (const { summary } of seen) runs[summary.runId] = summary;
   const summaries = Object.values(runs).sort((a, b) => a.runId.localeCompare(b.runId));

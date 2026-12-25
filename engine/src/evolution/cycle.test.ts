@@ -46,10 +46,12 @@ describe("进化周期入口（Task 5）", () => {
     writeRun(traj, "ok1", "success", null);
     const store = KnowledgeStore.open(knowledge);
     const pkgs: TelemetryPackage[] = [];
-    const dry = await runEvolutionCycle({ trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, dryRun: true, store, reporter: fakeReporter(pkgs) });
+    const dry = await runEvolutionCycle({ trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, dryRun: true, store, review: pass, failureReviewer: failTag, reporter: fakeReporter(pkgs) });
     assert.equal(dry.report.processed, 4);
     assert.equal(dry.report.failureClusters, 1);
     assert.equal(existsSync(join(state, "snapshot.json")), false, "dry-run 不写文件");
+    assert.equal(existsSync(join(state, "processed.json")), false);
+    assert.equal(existsSync(knowledge), false);
     assert.equal(pkgs.length, 0);
 
     const { report } = await runEvolutionCycle({ trajectoryRoot: traj, knowledgeDir: knowledge, stateDir: state, now: NOW, store, review: pass, failureReviewer: failTag, reporter: fakeReporter(pkgs) });

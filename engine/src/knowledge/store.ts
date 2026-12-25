@@ -1,13 +1,16 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readSnapshot, withSnapshot } from "./persistence.ts";
 import { join } from "node:path";
 import type { PageKind } from "../shared/page-kind.ts";
 
 /** 相似匹配的默认阈值：由真机数据初步校准（同一页面不同状态 0.98，不同页面 ≤ 0.19，见进化分册）。 */
 export const DEFAULT_SIMILARITY = 0.7;
 import { KnowledgeError, NEGATIVE_HALF_LIFE_MS, PageGraph, type EdgeAction, type GraphSnapshot, type PageEdge, type PageNode } from "./page-graph.ts";
-import { playbookState, type Playbook, type PlaybookState } from "./playbook.ts";
+import { playbookState, templateKey, type Playbook, type PlaybookState } from "./playbook.ts";
 import { Confidence } from "../shared/confidence.ts";
 import { AppProfiles, type AppProfile } from "./app-profile.ts";
+import { profileHints, recordProfile, type ProfileObservation } from "./page-profile.ts";
+import { layoutOf, type AppEnvironment } from "../shared/page-features.ts";
 import { suspects as suspectOf } from "./pollution.ts";
 import { revalidationDue as dueOf } from "./staleness.ts";
 import { checkPrecondition as preconditionOf } from "./precondition.ts";
@@ -34,19 +37,19 @@ export interface Provenance {
 /** 一次入库的变更。新节点、新边、注释、通过的结果是“正面知识”；负向标注不经裁判（D-13）。 */
 export interface KnowledgeChange {
   app: string;
+  profiles?: ProfileObservation[];
   nodes?: Array<Omit<PageNode, "invalid" | "annotations"> & { annotations?: string[] }>;
   fingerprints?: Array<{ nodeId: string; fingerprint: string; sketch?: number[] }>;
   nodeUpdates?: Array<{ nodeId: string; patch: Partial<Pick<PageNode, "name" | "kind" | "deepLink" | "lastVerifiedVersion" | "isHome">> }>;
   edges?: Array<{ id: string; from: string; to: string; action: EdgeAction }>;
   annotations?: Array<{ nodeId: string; text: string }>;
   /** intent：这次经过属于哪类任务（任务模板）；成功只清除同一类任务的负向标注。 */
-  outcomes?: Array<{ edgeId: string; success: boolean; commit?: boolean; version?: string | null; intent?: string }>;
+  outcomes?: Array<{ edgeId: string; success: boolean; commit?: boolean; version?: string | null; intent?: string; durationMs?: number; runId?: string }>;
   negatives?: Array<{ edgeId: string; intent: string; source?: string }>;
   invalidate?: { nodes?: string[]; edges?: string[] };
   /** 新 playbook（已存在同 ID 的会被忽略，只记结果）。 */
   playbooks?: Array<Omit<Playbook, "outcomes" | "invalid">>;
-  /** playbook 的结果。带 runId 时表示这是某次运行给出的结果（同一次运行只记一次，由调用方保证）。 */
-  playbookOutcomes?: Array<{ playbookId: string; success: boolean; runId?: string }>;
+  playbookOutcomes?: Array<{ playbookId: string; success: boolean; runId?: string; appVersion?: string }>;
 }
 
 export interface AdmissionResult {
@@ -118,6 +121,7 @@ export class KnowledgeStore {
   private playbooks = new Map<string, Playbook>();
   private profiles = new AppProfiles();
   private builtin: BuiltinState = { candidates: [], contributions: [], proposals: [] };
+  private writes?: Map<string, string>;
   /** 相似匹配阈值。 */
   readonly similarity: number;
 
@@ -127,6 +131,10 @@ export class KnowledgeStore {
   }
 
   static open(dir: string, opts: { similarity?: number } = {}): KnowledgeStore {
+    return readSnapshot(dir, () => KnowledgeStore.load(dir, opts));
+  }
+
+  private static load(dir: string, opts: { similarity?: number }): KnowledgeStore {
     const store = new KnowledgeStore(dir, opts.similarity ?? DEFAULT_SIMILARITY);
     if (existsSync(dir)) {
       for (const f of readdirSync(dir)) {
@@ -156,6 +164,25 @@ export class KnowledgeStore {
     return store;
   }
 
+  /** 多个宿主可能同时结束。持锁后读取最新快照，整个批次验证完成才替换本实例。 */
+  transaction<T>(work: (draft: KnowledgeStore) => T): T {
+    if (this.writes) return work(this);
+    const { draft, result } = withSnapshot(this.dir, writes => {
+      const draft = KnowledgeStore.load(this.dir, { similarity: this.similarity });
+      draft.writes = writes;
+      const result = work(draft);
+      if (result instanceof Promise) throw new Error("知识事务只支持同步操作");
+      draft.writes = undefined;
+      return { draft, result };
+    });
+    this.graphs.clear();
+    for (const [app, graph] of draft.graphs) this.graphs.set(app, graph);
+    this.playbooks = draft.playbooks;
+    this.profiles = draft.profiles;
+    this.builtin = draft.builtin;
+    return result;
+  }
+
   graph(app: string): PageGraph | undefined {
     return this.graphs.get(app);
   }
@@ -165,9 +192,11 @@ export class KnowledgeStore {
    */
   admit(change: KnowledgeChange, provenance: Provenance, now: number): AdmissionResult {
     if (!APP_ID.test(change.app)) throw new KnowledgeError("bad_app", `app 包名不合法：${change.app}`);
+    if (!this.writes) return this.transaction(s => s.admit(change, provenance, now));
     // 页面、边、新流程这类新知识必须过双重裁判；执行模式的复用回写只记“这条流程又验证了一次”，
     // 由运行的完成核对直接判定，不生成任何新知识，所以单独放行（judged: run_verified）。
     const positive =
+      (change.profiles?.length ?? 0) +
       (change.nodes?.length ?? 0) +
       (change.fingerprints?.length ?? 0) +
       (change.nodeUpdates?.length ?? 0) +
@@ -190,7 +219,16 @@ export class KnowledgeStore {
     for (const u of change.nodeUpdates ?? []) g.updateNode(u.nodeId, u.patch);
     for (const e of change.edges ?? []) g.addEdge({ ...e, outcomes: [], invalid: false, lastVerifiedVersion: null, negatives: [] } satisfies PageEdge);
     for (const a of change.annotations ?? []) g.annotate(a.nodeId, a.text);
-    for (const o of change.outcomes ?? []) g.recordEdgeOutcome(o.edgeId, { at: now, success: o.success, ...(o.commit ? { commit: true } : {}) }, o.version ?? null, o.intent);
+    for (const o of change.outcomes ?? []) {
+      g.recordEdgeOutcome(o.edgeId, { at: now, success: o.success, runId: o.runId, durationMs: o.durationMs,
+        ...(o.commit ? { commit: true } : {}) }, o.version ?? null, o.intent);
+    }
+    for (const sample of change.profiles ?? []) {
+      const node = g.matchNode(sample.fingerprint);
+      if (!node || !provenance.runId) continue;
+      const source = provenance.source === "demonstration" ? "demonstration" : "exploration";
+      recordProfile(node, sample, { runId: provenance.runId, source, at: now, success: true });
+    }
     for (const m of change.negatives ?? []) g.addNegative(m.edgeId, m.intent, now, m.source);
     for (const id of change.invalidate?.nodes ?? []) g.invalidateNode(id);
     for (const id of change.invalidate?.edges ?? []) g.invalidateEdge(id);
@@ -206,7 +244,10 @@ export class KnowledgeStore {
     for (const o of change.playbookOutcomes ?? []) {
       const pb = pbs.get(o.playbookId);
       if (!pb) throw new KnowledgeError("unknown_playbook", `不存在的 playbook ${o.playbookId}`);
-      pb.outcomes.push({ at: now, success: o.success, ...(o.runId ? { runId: o.runId } : {}) });
+      if (pb.app !== change.app) throw new KnowledgeError("bad_app", "流程结果与应用不一致");
+      if (o.runId && pb.outcomes.some(prev => prev.runId === o.runId)) continue;
+      pb.outcomes.push({ at: now, success: o.success, ...(o.runId ? { runId: o.runId } : {}),
+        ...(o.appVersion ? { appVersion: o.appVersion } : {}) });
     }
 
     this.persist(g, change, provenance, now, pbs);
@@ -226,17 +267,15 @@ export class KnowledgeStore {
   }
 
   private persist(g: PageGraph, change: KnowledgeChange, provenance: Provenance, now: number, pbs: Map<string, Playbook>): void {
-    mkdirSync(this.dir, { recursive: true });
-    const file = join(this.dir, `${g.app}.graph.json`);
-    const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(g.toSnapshot()));
-    renameSync(tmp, file);
+    this.persistGraphFile(g);
     if (change.playbooks?.length || change.playbookOutcomes?.length) {
-      const pf = join(this.dir, "playbooks.json");
-      writeFileSync(`${pf}.tmp`, JSON.stringify([...pbs.values()], null, 1));
-      renameSync(`${pf}.tmp`, pf);
+      this.writes!.set("playbooks.json", JSON.stringify([...pbs.values()], null, 1));
     }
-    appendFileSync(join(this.dir, "admissions.jsonl"), JSON.stringify({ at: new Date(now).toISOString(), provenance, change }) + "\n");
+    const log = "admissions.jsonl";
+    const pending = this.writes!.get(log);
+    const audit = pending ? JSON.parse(pending) : { offset: statSync(join(this.dir, log), { throwIfNoEntry: false })?.size ?? 0, lines: "" };
+    audit.lines += JSON.stringify({ at: new Date(now).toISOString(), provenance, change }) + "\n";
+    this.writes!.set(log, JSON.stringify(audit));
   }
 
   // ---- 供任务执行使用的查询 ----
@@ -257,6 +296,13 @@ export class KnowledgeStore {
   /** 这个 app 的栏目标签（app profile，P1-5）；没有配置时为空表。 */
   sectionTabs(app: string | null): readonly string[] {
     return this.profiles.sectionTabs(app);
+  }
+
+  pageHints(app: string, fingerprint: string | null, environment: AppEnvironment,
+    screen: { width: number; height: number } | undefined, goal: string, now: number): string[] {
+    const graph = this.graphs.get(app);
+    const node = graph?.matchNode(fingerprint);
+    return node && graph ? profileHints(graph, node, environment, layoutOf(screen), goal, now) : [];
   }
 
   /** 存疑的流程（P1-6）：近期连续失败的，进复验队列。 */
@@ -290,8 +336,9 @@ export class KnowledgeStore {
   findPlaybooks(template: string, now: number): Array<{ playbook: Playbook; state: PlaybookState }> {
     // 同状态按置信度分数排序（随时间衰减、失败加权）：刚失败过的旧做法排在刚学会的新做法后面（真机发现：按次数会打平）
     const score = (pb: Playbook) => new Confidence(pb.outcomes).score(now);
+    const key = templateKey(template);
     return [...this.playbooks.values()]
-      .filter((pb) => pb.template === template)
+      .filter((pb) => templateKey(pb.template) === key)
       .map((pb) => ({ playbook: pb, state: playbookState(pb, now) }))
       .filter((x) => x.state !== "invalid")
       .sort((a, b) => (a.state === b.state ? score(b.playbook) - score(a.playbook) : a.state === "trusted" ? -1 : 1));
@@ -328,8 +375,8 @@ export class KnowledgeStore {
   }
 
   /** 当前页面 → 目标页面：沿页面图里记过的动作走的最短路径；走不过去返回 null。 */
-  routeBetween(app: string, fromNodeId: string, targetNodeId: string): EdgeAction[] | null {
-    const path = this.graphs.get(app)?.pathBetween(fromNodeId, targetNodeId);
+  routeBetween(app: string, fromNodeId: string, targetNodeId: string, intent = ""): EdgeAction[] | null {
+    const path = this.graphs.get(app)?.pathBetween(fromNodeId, targetNodeId, Date.now(), intent);
     return path ? path.map((e) => e.action) : null;
   }
 
@@ -345,6 +392,7 @@ export class KnowledgeStore {
     items: readonly { id: string; bundleId: string; rollbackId: string; kind: "knowledge" | "skill"; app: string | null; payload: unknown; installedAt: string }[],
     signed?: { id: string; bundle: unknown },
   ): { installed: string[]; skipped: string[] } {
+    if (!this.writes) return this.transaction(s => s.installBuiltinCandidates(items, signed));
     const installed: string[] = [];
     const skipped: string[] = [];
     for (const item of items) {
@@ -368,6 +416,7 @@ export class KnowledgeStore {
 
   /** 只有实际只读运行的结果可以激活自动召回；不复制到可被 curator 编辑的本地技能库。 */
   recordBuiltinTrial(id: string, bundleId: string, playbookId: string, runId: string, passed: boolean, at: number): boolean {
+    if (!this.writes) return this.transaction(s => s.recordBuiltinTrial(id, bundleId, playbookId, runId, passed, at));
     const c = this.builtin.candidates.find(c => c.id === id && c.bundleId === bundleId && c.kind === "skill" && c.state === "candidate");
     if (!c || c.validation?.runId === runId) return false;
     c.validation = {playbookId,runId,at,passed,failures: passed ? 0 : (c.validation?.failures ?? 0) + 1};
@@ -387,6 +436,7 @@ export class KnowledgeStore {
 
   /** 记录反馈包带来的提案：只保存为待审，不自动批准或安装。 */
   recordBuiltinProposals(bundleId: string, rollbackId: string, proposals: readonly BuiltinProposal[]): number {
+    if (!this.writes) return this.transaction(s => s.recordBuiltinProposals(bundleId, rollbackId, proposals));
     let added = 0;
     for (const proposal of proposals) {
       if (this.builtin.proposals.some((p) => p.proposal.id === proposal.id)) continue;
@@ -407,6 +457,7 @@ export class KnowledgeStore {
    * 技能候选只把状态标为 promoted 并把内容交回调用方（由技能登记表安装）。
    */
   promoteBuiltinCandidate(id: string, opts: { now: number }): { ok: boolean; error?: string; kind?: "knowledge" | "skill"; payload?: unknown } {
+    if (!this.writes) return this.transaction(s => s.promoteBuiltinCandidate(id, opts));
     const cand = this.builtin.candidates.find((c) => c.id === id);
     if (!cand) return { ok: false, error: `没有这个内置候选：${id}` };
     if (cand.state !== "candidate") return { ok: false, error: `候选 ${id} 当前是 ${cand.state}，不能再次晋升` };
@@ -454,6 +505,7 @@ export class KnowledgeStore {
     rollbackId: string,
     _now: number,
   ): { ok: boolean; error?: string; rolledBack: { nodes: number; edges: number; playbooks: number; negatives: number; annotations: number } } {
+    if (!this.writes) return this.transaction(s => s.rollbackBuiltinBundle(rollbackId, _now));
     const rolledBack = { nodes: 0, edges: 0, playbooks: 0, negatives: 0, annotations: 0 };
     const contribution = this.builtin.contributions.find((c) => c.rollbackId === rollbackId);
     if (!contribution) {
@@ -509,23 +561,14 @@ export class KnowledgeStore {
   }
 
   private persistBuiltin(): void {
-    mkdirSync(this.dir, { recursive: true });
-    const file = join(this.dir, "builtin.json");
-    writeFileSync(`${file}.tmp`, JSON.stringify(this.builtin, null, 1));
-    renameSync(`${file}.tmp`, file);
+    this.writes!.set("builtin.json", JSON.stringify(this.builtin, null, 1));
   }
 
   private persistGraphFile(g: PageGraph): void {
-    mkdirSync(this.dir, { recursive: true });
-    const file = join(this.dir, `${g.app}.graph.json`);
-    writeFileSync(`${file}.tmp`, JSON.stringify(g.toSnapshot()));
-    renameSync(`${file}.tmp`, file);
+    this.writes!.set(`${g.app}.graph.json`, JSON.stringify(g.toSnapshot()));
   }
 
   private persistPlaybooks(): void {
-    mkdirSync(this.dir, { recursive: true });
-    const pf = join(this.dir, "playbooks.json");
-    writeFileSync(`${pf}.tmp`, JSON.stringify([...this.playbooks.values()], null, 1));
-    renameSync(`${pf}.tmp`, pf);
+    this.writes!.set("playbooks.json", JSON.stringify([...this.playbooks.values()], null, 1));
   }
 }

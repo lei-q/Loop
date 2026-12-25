@@ -81,7 +81,8 @@ export function recordReuseOutcome(opts: {
             : `运行结果为 ${outcome}`);
 
   store.admit(
-    { app: pb.app, playbookOutcomes: [{ playbookId, success: verdict === "success", runId }] },
+    { app: pb.app, playbookOutcomes: [{ playbookId, success: verdict === "success", runId,
+      appVersion: started?.payload.target_app === pb.app ? started.payload.app_environment?.version : undefined }] },
     { source: "reuse", runId, judged: verdict === "success" ? "run_verified" : "none" },
     now,
   );

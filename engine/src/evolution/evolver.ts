@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
+import { readJson, readSnapshot, withSnapshot } from "../knowledge/persistence.ts";
 import type { AdmissionResult, KnowledgeStore } from "../knowledge/store.ts";
+import { observedProfiles } from "../knowledge/page-profile.ts";
 import type { Scope } from "../trajectory/events.ts";
 import { listRuns, listScopes, readBlob, readRun } from "../trajectory/writer.ts";
 import { attributeFailureDetailed, isFailure, type Attribution, type FailureReviewer } from "./attribution.ts";
@@ -50,7 +51,7 @@ export class ProcessedLedger {
   }
 
   static open(file: string): ProcessedLedger {
-    return new ProcessedLedger(file, existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {});
+    return readSnapshot(dirname(file), () => new ProcessedLedger(file, readJson(file, {})));
   }
 
   has(runId: string): boolean {
@@ -63,16 +64,19 @@ export class ProcessedLedger {
 
   /** 同时保存裁判记录：规则结论、模型结论与是否分歧（进化分册“裁判记录”）。 */
   add(runId: string, admitted: boolean, now: number, judgment?: Judgment, attribution?: Attribution): void {
-    this.done[runId] = {
+    const entry: LedgerEntry = {
       at: new Date(now).toISOString(),
       admitted,
       ...(attribution ? { attribution } : {}),
       ...(judgment ? { rule: judgment.rule, model: judgment.model, disagreement: judgment.disagreement, selfReported: judgment.selfReported, assistance: judgment.assistance, source: provenanceFor(judgment).source } : {}),
     };
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.done, null, 2));
-    renameSync(tmp, this.file);
+    const merged = withSnapshot(dirname(this.file), writes => {
+      const entries = readJson<Record<string, LedgerEntry>>(this.file, {});
+      if (!Object.hasOwn(entries, runId)) entries[runId] = entry;
+      writes.set(basename(this.file), JSON.stringify(entries, null, 2));
+      return entries;
+    });
+    Object.assign(this.done, merged);
   }
 }
 
@@ -98,8 +102,11 @@ export async function abstractAll(opts: {
   for (const scope of opts.only ? [opts.only.scope] : listScopes(opts.trajectoryRoot)) {
     for (const runId of opts.only ? [opts.only.runId] : listRuns(opts.trajectoryRoot, scope)) {
       if (opts.ledger.has(runId)) continue;
-      const { events } = readRun(opts.trajectoryRoot, scope, runId);
-      if (!events.some((e) => e.type === "RunFinished")) continue; // 还在进行中，以后再处理
+      const { events, corruptLines } = readRun(opts.trajectoryRoot, scope, runId);
+      const started = events.find((e) => e.type === "RunStarted");
+      const finished = events.find((e) => e.type === "RunFinished");
+      if (!started || !finished || corruptLines || started.payload.origin === "shadow" ||
+          started.payload.trigger === "revalidation" || finished.payload.outcome === "aborted") continue;
 
       const rule = judgeByRules(events);
       const reviewed = opts.review && rule.pass ? await opts.review.review(runId, events, (ref) => readBlob(opts.trajectoryRoot, scope, ref)) : null;
@@ -128,80 +135,89 @@ export async function abstractAll(opts: {
       let dropped: EvolutionReport["dropped"] = [];
       let playbook: EvolutionReport["playbook"];
       let negatives: EvolutionReport["negatives"];
-      const started = events.find((e) => e.type === "RunStarted");
-      const usedPlaybook = started && started.type === "RunStarted" ? started.payload.playbook_id : null;
-      // 执行模式的运行结束时已经把结果回写过一次（reuse-feedback）：同一次运行不在这里再记一遍
-      const reuseRecorded = usedPlaybook ? (opts.store.playbook(usedPlaybook)?.outcomes.some((o) => o.runId === runId) ?? false) : false;
-      const env = environmentIssues(events);
-      if (judgment.admit) {
-        const ex = extractTransitions(events, opts.sketchFor?.(scope));
-        dropped = ex.dropped;
-        const apps = new Set(ex.transitions.map((t) => t.app));
-        for (const app of apps) {
-          const change = toChange(app, opts.store.graph(app), ex.transitions, opts.store.similarity, intentOf(events) ?? undefined);
-          const empty = !change.nodes?.length && !change.edges?.length && !change.outcomes?.length && !change.fingerprints?.length && !change.nodeUpdates?.length;
-          if (!empty) admitted.push(opts.store.admit(change, provenanceFor(judgment), opts.now));
-        }
-        // 负向标注：弯路的第一步（见 markDetours）
-        for (const n of markDetours(opts.store, events, apps, provenanceFor(judgment), runId, opts.now, opts.sketchFor?.(scope))) (negatives ??= []).push(n);
-        // playbook：只为单个 app 的任务生成；入库后的页面图用来把指纹换成节点
-        const inApp = [...apps].filter((a) => ex.transitions.some((t) => t.app === a && t.fromFingerprint !== null));
-        if (inApp.length === 1) {
-          const app = inApp[0]!;
-          const pb = toPlaybook(app, events, extractTransitions(events, opts.sketchFor?.(scope), { allAttempts: true }), resolveOrCreateNode(opts.store, provenanceFor(judgment), opts.now));
-          if ("reason" in pb) playbook = pb;
-          else {
-            // 同一模板下动作序列完全相同的，视为同一个 playbook：页面图里同一页面常有几个相似节点，
-            // 节点 ID 不同不代表做法不同（真机：完全照做的运行被当成了新 playbook）
-            const sameActions = (x: { steps: { action: unknown }[] }) => JSON.stringify(x.steps.map((s) => s.action)) === JSON.stringify(pb.steps.map((s) => s.action));
-            // 按 ID 找到的也要核对动作：ID 相同、动作却不同时不能混为一谈
-            const byId = opts.store.playbook(pb.id);
-            const existing = (byId && sameActions(byId) ? byId : undefined) ?? opts.store.findPlaybooks(pb.template, opts.now).map((x) => x.playbook).find((x) => x.app === app && x.id !== pb.id && sameActions(x));
-            if (!existing && byId) {
-              playbook = { reason: `playbook ID ${pb.id} 已被动作不同的 playbook 占用，不入库` };
-            } else if (!existing && env.length > 0) {
-              // 有环境问题的运行，路线被环境扭曲过（如输入法不对时改打拼音），不学成新的做法
-              playbook = { reason: `运行中有环境问题，不新建 playbook：${env.join("、")}` };
-            } else {
-              const id = existing?.id ?? pb.id;
-              // 同一次运行只在执行模式回写时记一次；这里按需要补记新建的流程
-              if (!(reuseRecorded && id === usedPlaybook)) {
-                opts.store.admit({ app, ...(existing ? {} : { playbooks: [pb] }), playbookOutcomes: [{ playbookId: id, success: true }] }, provenanceFor(judgment), opts.now);
-              }
-              playbook = { id, created: !existing, success: true };
+      const usedPlaybook = started.payload.playbook_id;
+      const versionFor = (app: string) => app === started.payload.target_app ? started.payload.app_environment?.version : undefined;
+      opts.store.transaction(store => {
+        // 执行模式的运行结束时已经把结果回写过一次（reuse-feedback）：同一次运行不在这里再记一遍
+        const reuseRecorded = usedPlaybook ? (store.playbook(usedPlaybook)?.outcomes.some((o) => o.runId === runId) ?? false) : false;
+        const env = environmentIssues(events);
+        if (judgment.admit) {
+          const ex = extractTransitions(events, opts.sketchFor?.(scope));
+          dropped = ex.dropped;
+          const apps = new Set(ex.transitions.map((t) => t.app));
+          if (started.payload.target_app && started.payload.app_environment) apps.add(started.payload.target_app);
+          for (const app of apps) {
+            const change = toChange(app, store.graph(app), ex.transitions, store.similarity, intentOf(events) ?? undefined);
+            for (const o of change.outcomes ?? []) {
+              o.runId = runId;
+              o.version = versionFor(app);
             }
+            if (!env.length) change.profiles = observedProfiles(events, app);
+            const empty = !change.profiles?.length && !change.nodes?.length && !change.edges?.length && !change.outcomes?.length && !change.fingerprints?.length && !change.nodeUpdates?.length;
+            if (!empty) admitted.push(store.admit(change, provenanceFor(judgment), opts.now));
           }
-          // 照着某个 playbook 做，实际走出的步骤却不同（中途走偏，由模型补完）：原来那条没能独自完成任务，记一次失败；
-          // 走偏是环境问题造成的（如输入法被切走），换哪套做法都一样，不算在 playbook 头上
-          if (usedPlaybook && usedPlaybook !== (playbook && "id" in playbook ? playbook.id : null) && opts.store.playbook(usedPlaybook) && env.length === 0 && !reuseRecorded) {
-            opts.store.admit({ app: opts.store.playbook(usedPlaybook)!.app, playbookOutcomes: [{ playbookId: usedPlaybook, success: false }] }, { source: "exploration", runId, judged: "none" }, opts.now);
+          // 负向标注：弯路的第一步（见 markDetours）
+          for (const n of markDetours(store, events, apps, provenanceFor(judgment), runId, opts.now, opts.sketchFor?.(scope))) (negatives ??= []).push(n);
+          // playbook：只为单个 app 的任务生成；入库后的页面图用来把指纹换成节点
+          const inApp = [...apps].filter((a) => ex.transitions.some((t) => t.app === a && t.fromFingerprint !== null));
+          if (inApp.length === 1) {
+            const app = inApp[0]!;
+            const pb = toPlaybook(app, events, extractTransitions(events, opts.sketchFor?.(scope), { allAttempts: true }), resolveOrCreateNode(store, provenanceFor(judgment), opts.now));
+            if ("reason" in pb) playbook = pb;
+            else {
+              // 同一模板下动作序列完全相同的，视为同一个 playbook：页面图里同一页面常有几个相似节点，
+              // 节点 ID 不同不代表做法不同（真机：完全照做的运行被当成了新 playbook）
+              const sameActions = (x: { steps: { action: unknown }[] }) => JSON.stringify(x.steps.map((s) => s.action)) === JSON.stringify(pb.steps.map((s) => s.action));
+              // 按 ID 找到的也要核对动作：ID 相同、动作却不同时不能混为一谈
+              const byId = store.playbook(pb.id);
+              const existing = (byId && sameActions(byId) ? byId : undefined) ?? store.findPlaybooks(pb.template, opts.now).map((x) => x.playbook).find((x) => x.app === app && x.id !== pb.id && sameActions(x));
+              if (!existing && byId) {
+                playbook = { reason: `playbook ID ${pb.id} 已被动作不同的 playbook 占用，不入库` };
+              } else if (!existing && env.length > 0) {
+                // 有环境问题的运行，路线被环境扭曲过（如输入法不对时改打拼音），不学成新的做法
+                playbook = { reason: `运行中有环境问题，不新建 playbook：${env.join("、")}` };
+              } else {
+                const id = existing?.id ?? pb.id;
+                // 同一次运行只在执行模式回写时记一次；这里按需要补记新建的流程
+                if (!(reuseRecorded && id === usedPlaybook)) {
+                  store.admit({ app, ...(existing ? {} : { playbooks: [pb] }), playbookOutcomes: [{ playbookId: id, success: true, runId, appVersion: versionFor(app) }] }, provenanceFor(judgment), opts.now);
+                }
+                playbook = { id, created: !existing, success: true };
+              }
+            }
+            // 照着某个 playbook 做，实际走出的步骤却不同（中途走偏，由模型补完）：原来那条没能独自完成任务，记一次失败；
+            // 走偏是环境问题造成的（如输入法被切走），换哪套做法都一样，不算在 playbook 头上
+            if (usedPlaybook && usedPlaybook !== (playbook && "id" in playbook ? playbook.id : null) && store.playbook(usedPlaybook) && env.length === 0 && !reuseRecorded) {
+              store.admit({ app: store.playbook(usedPlaybook)!.app, playbookOutcomes: [{ playbookId: usedPlaybook, success: false, runId }] }, { source: "exploration", runId, judged: "none" }, opts.now);
+            }
+          } else playbook = { reason: inApp.length === 0 ? "app 内没有步骤" : "跨多个 app，暂不支持" };
+        }
+        // 照着 playbook 做时某一步执行失败（不是环境问题）：在那一步对应的边上标注它对这类任务走不通
+        if (usedPlaybook && env.length === 0 && store.playbook(usedPlaybook)) {
+          for (const n of failedPlaybookSteps(events, store.playbook(usedPlaybook)!, (a, fp, sk, act) => store.lookup(a, fp, sk, act)?.nodeId ?? null)) {
+            const g = store.graph(n.app);
+            const edge = g?.outgoing(n.from).find((e) => JSON.stringify(e.action) === JSON.stringify(n.action));
+            const intent = intentOf(events);
+            if (!edge || !intent) continue;
+            store.admit({ app: n.app, negatives: [{ edgeId: edge.id, intent, source: "run:" + runId }],
+              outcomes: [{ edgeId: edge.id, success: false, version: versionFor(n.app), runId }] }, { source: "exploration", runId, judged: "none" }, opts.now);
+            (negatives ??= []).push({ edgeId: edge.id, intent, label: n.action.target?.text ?? n.action.target?.content_desc ?? n.action.primitive, why: "playbook_step_failed" });
           }
-        } else playbook = { reason: inApp.length === 0 ? "app 内没有步骤" : "跨多个 app，暂不支持" };
-      }
-      // 照着 playbook 做时某一步执行失败（不是环境问题）：在那一步对应的边上标注它对这类任务走不通
-      if (usedPlaybook && env.length === 0 && opts.store.playbook(usedPlaybook)) {
-        for (const n of failedPlaybookSteps(events, opts.store.playbook(usedPlaybook)!, (a, fp, sk, act) => opts.store.lookup(a, fp, sk, act)?.nodeId ?? null)) {
-          const g = opts.store.graph(n.app);
-          const edge = g?.outgoing(n.from).find((e) => JSON.stringify(e.action) === JSON.stringify(n.action));
-          const intent = intentOf(events);
-          if (!edge || !intent) continue;
-          opts.store.admit({ app: n.app, negatives: [{ edgeId: edge.id, intent }] }, { source: "exploration", runId, judged: "none" }, opts.now);
-          (negatives ??= []).push({ edgeId: edge.id, intent, label: n.action.target?.text ?? n.action.target?.content_desc ?? n.action.primitive, why: "playbook_step_failed" });
         }
-      }
-      if (!judgment.admit && usedPlaybook && !rule.pass && opts.store.playbook(usedPlaybook)) {
-        if (env.length > 0) {
-          // 环境问题导致的失败：不算在 playbook 头上
-          playbook = { id: usedPlaybook, skipped: `环境问题，不计入：${env.join("、")}` };
-        } else if (reuseRecorded) {
-          // 执行模式结束时已经回写过这次失败
-          playbook = { id: usedPlaybook, created: false, success: false };
-        } else {
-          // 照着 playbook 做却失败了：记一次失败（失败结果不需要裁判）
-          opts.store.admit({ app: opts.store.playbook(usedPlaybook)!.app, playbookOutcomes: [{ playbookId: usedPlaybook, success: false }] }, { source: "exploration", runId, judged: "none" }, opts.now);
-          playbook = { id: usedPlaybook, created: false, success: false };
+        if (!judgment.admit && usedPlaybook && !rule.pass && store.playbook(usedPlaybook)) {
+          if (env.length > 0) {
+            // 环境问题导致的失败：不算在 playbook 头上
+            playbook = { id: usedPlaybook, skipped: `环境问题，不计入：${env.join("、")}` };
+          } else if (reuseRecorded) {
+            // 执行模式结束时已经回写过这次失败
+            playbook = { id: usedPlaybook, created: false, success: false };
+          } else {
+            // 照着 playbook 做却失败了：记一次失败（失败结果不需要裁判）
+            store.admit({ app: store.playbook(usedPlaybook)!.app, playbookOutcomes: [{ playbookId: usedPlaybook, success: false, runId }] }, { source: "exploration", runId, judged: "none" }, opts.now);
+            playbook = { id: usedPlaybook, created: false, success: false };
+          }
         }
-      }
+      });
       // 失败归因：先规则后模型；根因是知识缺口且落在页面图已有的边上时，打负向标注。
       // 规则判不了、复核又不可用时，这次不记为已处理，下次还能再归因（不伪造结论）。
       let attribution: Attribution | undefined;
@@ -315,7 +331,7 @@ export function markDetours(
       if (!from || !to || from === to) continue;
       const edgeId = edgeIdFor(app, from, to, t.action);
       if (!store.graph(app)?.edge(edgeId)) continue;
-      store.admit({ app, negatives: [{ edgeId, intent }] }, { source: "exploration", runId, judged: "none" }, now);
+      store.admit({ app, negatives: [{ edgeId, intent, source: "run:" + runId }] }, { source: "exploration", runId, judged: "none" }, now);
       out.push({ edgeId, intent, label: t.action.target?.text ?? t.action.target?.content_desc ?? t.action.primitive, why: "detour" });
     }
   }
@@ -344,7 +360,7 @@ export function markFromAttribution(
   const t = req.payload.target;
   const edge = from ? store.graph(before.payload.package)?.outgoing(from).find((e) => e.action.primitive === req.payload.primitive && (e.action.target?.text ?? null) === (t.text ?? null) && (e.action.target?.content_desc ?? null) === (t.content_desc ?? null)) : undefined;
   if (!edge) return [];
-  store.admit({ app: before.payload.package, negatives: [{ edgeId: edge.id, intent }] }, { source: "exploration", runId, judged: "none" }, now);
+  store.admit({ app: before.payload.package, negatives: [{ edgeId: edge.id, intent, source: "run:" + runId }] }, { source: "exploration", runId, judged: "none" }, now);
   return [{ edgeId: edge.id, intent, label: t.text ?? t.content_desc ?? req.payload.primitive, why: "attributed_gap" }];
 }
 

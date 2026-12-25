@@ -229,6 +229,7 @@ function checkKnowledgePayload(payload: unknown, apps: readonly string[] | undef
       if (!n || typeof n !== "object" || typeof (n as { id?: unknown }).id !== "string" || !(n as { id: string }).id) {
         return reject("bad_candidate", "节点缺少 id");
       }
+      if ("profiles" in n) return reject("bad_candidate", "下发节点不能自带本地验证记录");
       nodeIds.add((n as { id: string }).id);
     }
   }
@@ -348,9 +349,12 @@ export function installBuiltinBundle(bundle: BuiltinBundle, ctx: InstallBundleCo
     payload: c.payload,
     installedAt,
   }));
-  const { installed, skipped } = ctx.store.installBuiltinCandidates(items, {id:bundle.bundleId,bundle});
   const proposals = (bundle.proposals ?? []).filter((p) => p.state === "pending");
-  if (proposals.length > 0) ctx.store.recordBuiltinProposals(bundle.bundleId, `rb-${bundle.bundleId.slice(4, 18)}`, proposals);
+  const { installed, skipped } = ctx.store.transaction(store => {
+    const result = store.installBuiltinCandidates(items, { id: bundle.bundleId, bundle });
+    if (proposals.length > 0) store.recordBuiltinProposals(bundle.bundleId, `rb-${bundle.bundleId.slice(4, 18)}`, proposals);
+    return result;
+  });
   return { ok: true, installed, skipped, proposals };
 }
 
