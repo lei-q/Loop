@@ -16,6 +16,10 @@ static PLATFORMS: LazyLock<Vec<Platform>> = LazyLock::new(|| {
         .expect("平台清单格式错误")
 });
 
+pub(crate) fn platform_ids() -> impl Iterator<Item = &'static str> {
+    PLATFORMS.iter().map(|p| p.id.as_str())
+}
+
 pub(crate) fn platform_by_name(name: &str) -> Result<Platform> {
     match PLATFORMS.iter().find(|p| p.name == name) {
         Some(p) => Ok(p.clone()),
@@ -65,13 +69,18 @@ pub(crate) fn check_skill_conn(c: &rusqlite::Connection, account: &str, skill: &
             "请先安装社媒运营空间"
         );
     }
-    if skill.starts_with("xhs.") || skill == crate::sma::BROWSE_JOB {
+    let required = if skill.starts_with("xhs.") || skill == crate::sma::BROWSE_JOB {
+        Some("xhs")
+    } else {
+        skill.strip_suffix(".profile_sync").filter(|id| platform_ids().any(|p| p == *id))
+    };
+    if let Some(id) = required {
         let ok: bool = c.query_row(
-            "SELECT platform='xhs' FROM account WHERE id=?1",
-            [account],
+            "SELECT platform=?2 FROM account WHERE id=?1",
+            [account, id],
             |r| r.get(0),
         )?;
-        ensure!(ok, "此流程仅适用于小红书账号");
+        ensure!(ok, "此流程仅适用于{}账号", platform(id)?.name);
     }
     Ok(())
 }

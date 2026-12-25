@@ -7,6 +7,8 @@ export type Target = string | null | undefined;
 const byId = new Map(platforms.map(p => [p.id, p.package]));
 export const xhsApp = byId.get("xhs")!;
 export const accountApp = (id?: string) => id?.startsWith("app:") ? id.slice(4) : byId.get(id ?? "");
+export const isAccountSkill = (id: string) => id.startsWith("xhs.") ||
+  (id.endsWith(".profile_sync") && byId.has(id.slice(0, -".profile_sync".length)));
 export const flowApp = (flow: Flow) => flow.app || byId.get(flow.id.split(".")[0]);
 export const fits = (target: Target, app?: string) => target === undefined || target === app;
 export const asksWarmup = (text: string) => /养号|warmup/i.test(text) && !/(?:不要|不用|别|不是|禁止)\s*养号/.test(text);

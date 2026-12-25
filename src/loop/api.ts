@@ -85,7 +85,7 @@ export interface ChatAction {
   kind: "assign" | "plan" | "open" | "do" | "errand" | "skill_run"; skillId?: string | null; accountId?: string | null; schedule?: string | null; page?: string | null; label?: string; done?: boolean;
   /** plan: the skills handed over together, one per step */
   steps?: { skillId: string; accountId: string; guidedDetail?: string; schedule?: string | null; runSeconds?: number }[] | null;
-  /** do: a task card (交代一件事); errandId once started */
+  /** do: a task card (手机任务); errandId once started */
   goal?: string | null; phoneId?: string | null; app?: string | null; errandId?: string;
   /** errand: what this message from the task is (ask / need_you / done / failed / stopped), and answers to pick */
   stage?: "ask" | "need_you" | "done" | "failed" | "stopped" | "playbook"; options?: string[] | null; askKind?: string;
@@ -98,7 +98,7 @@ export interface PlanStep { seq: number; text: string; status: "todo" | "doing" 
 /** P1 desktop task executed by local Codex. */
 export interface ComputerTask { id: string; threadId: string; messageId: string; goal: string; workdir: string; status: "queued" | "running" | "waiting" | "done" | "failed" | "stopped"; codexThreadId: string | null; model: string | null; sandbox: string; network: boolean; steps: string[]; result: string | null; error: string | null; costCny: number; createdAt: number; startedAt: number | null; endedAt: number | null }
 
-/** 交代一件事 being done on a phone (loop-core phone_task/mod.rs). */
+/** 手机任务 being done on a phone (loop-core phone_task/mod.rs). */
 export interface PhoneTask {
   id: string; threadId: string; messageId: string; phoneId: string; goal: string; app: string | null;
   status: "running" | "asking" | "need_you" | "paused" | "done" | "failed" | "stopped";
@@ -326,8 +326,6 @@ export const loop = {
   calendar: (from: number) => invoke<CalItem[]>("loop_calendar", { from }),
   threads: () => invoke<ThreadView[]>("loop_threads"),
   projects: () => invoke<ProjectView[]>("loop_projects"),
-  guidedPlan: (accountId:string,skillId:string,schedule:string,projectId:string|null,detail:string) =>
-    invoke<string>("loop_guided_plan",{accountId,skillId,schedule,projectId,detail}),
   projectCreate: (name: string, description: string) => invoke<string>("loop_project_create", { name, description }),
   projectUpdate: (id: string, name: string, description: string) => invoke("loop_project_update", { id, name, description }),
   projectDelete: (id: string) => invoke("loop_project_delete", { id }),

@@ -17,7 +17,7 @@ import { Management } from "./pages/Management";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { loop, onChanged, PhoneView, setSkillNames, setSmaSpecs, SpaceDef, TodayView } from "./api";
 import { Pip } from "./ui/PhoneWindow";
-import { TeachPanel, useTeach } from "./ui/Teach";
+import { TeachPanel, TeachSheet, useTeach } from "./ui/Teach";
 import { Trace } from "./ui/Trace";
 import { Today } from "./pages/Today";
 
@@ -37,7 +37,6 @@ import { UpdateDialog, useUpdate } from "./ui/Update";
 import { SmaEnvSheet, useSmaEnv } from "./ui/SmaEnv";
 import { AdbSheet, useAdb } from "./ui/Adb";
 import { ApprovalDock, useApproval } from "./ui/Approval";
-import { QuickSheet } from "./ui/Guided";
 import { TopCommandBar } from "./ui/TopCommandBar";
 import { CodexRuntime } from "./ui/CodexRuntime";
 import { Icon, type IconName } from "./ui/icons";
@@ -50,7 +49,7 @@ export interface FilesOptions {
   mode?: "recent"|"inbox"|"album"|"history"|"qr"|"send"|"favorites";
   paths?: string[];
 }
-type SheetState = { kind:"memory"; accountId?:string; seed?:string; accountView?:boolean } | { kind: "sma" } | {kind:"quick"|"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces"; resume?:Nav } | null;
+type SheetState = { kind:"memory"; accountId?:string; seed?:string; accountView?:boolean } | { kind: "sma" } | {kind:"teach"} | { kind: "adb" } | { kind: "files"; phoneId: string; options?: FilesOptions } | { kind: "new"; newKind?: NewKind; skill?: string } | { kind: "phone" } | { kind: "account"; phoneId?: string; browserPlatform?:string } | { kind: "spaces"; resume?:Nav } | null;
 
 export interface Ctx {
   spaceBadge?: (id: string, count: number) => void;
@@ -308,9 +307,6 @@ export default function LoopApp() {
         else if (pip) closePip();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="n" && !document.querySelector("dialog[open], .sheet2")) {
-        e.preventDefault();setSheet({kind:"quick"});
-      }
       if ((e.ctrlKey || e.metaKey) && ["j","k"].includes(e.key.toLowerCase()) && !document.querySelector("dialog[open],.sheet2,.fx-panel,.apv")) {
         e.preventDefault();
         openChatDrawer();
@@ -432,7 +428,6 @@ export default function LoopApp() {
         </div>
         <TopCommandBar ctx={ctx} stale={!!loadError} />
         <div className="tb-tools">
-          <button className="btn pri quick-entry" title="交代一件事" onClick={()=>setSheet({kind:"quick"})}><Icon name="plus" size={15}/><span className="tb-label">交代一件事</span><span className="kbd">Ctrl N</span></button>
           {taken.filter(id=>id!==teaching).map(id=>remoteControl[id]?
             <button key={id} className="tbb" onClick={()=>ctx.pip(id)}>{phones.find(p=>p.id===id)?.name??id} · {remoteControl[id]}</button>:
             <button key={id} className="tbb warn" title={"交还 "+(phones.find(p=>p.id===id)?.name??id)} onClick={async()=>{
@@ -544,7 +539,7 @@ export default function LoopApp() {
       {sheet?.kind === "adb" && <AdbSheet onClose={() => setSheet(null)} onToast={(msg, err) => setToast({ msg, err })} />}
       <FileBridge ctx={ctx}/>
       {sheet?.kind === "files" && <FilesSheet key={sheet.phoneId+sheet.options?.mode} ctx={ctx} phoneId={sheet.phoneId} options={sheet.options} onClose={() => setSheet(null)} />}
-      {(sheet?.kind==="quick" || sheet?.kind==="teach") && <QuickSheet ctx={ctx} close={()=>setSheet(null)} teach={sheet.kind==="teach"}/>}
+      {sheet?.kind==="teach" && <TeachSheet ctx={ctx} close={()=>setSheet(null)} />}
       {sheet?.kind === "phone" && <AddPhone ctx={ctx} onClose={() => setSheet(null)} />}
       {sheet?.kind === "account" && <AddAccount ctx={ctx} phoneId={sheet.phoneId} browserPlatform={sheet.browserPlatform} onClose={() => setSheet(null)} />}
       {sheet?.kind === "spaces" && <SpaceStore ctx={ctx} resume={sheet.resume} catalog={spaces.catalog} installed={spaces.installed}

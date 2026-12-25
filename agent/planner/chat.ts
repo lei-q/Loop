@@ -30,7 +30,7 @@ import { runHooks, type HookDef } from "../mcp/hooks";
 import { installExtension } from "../mcp/install";
 import { type PiRoute, piRoute } from "../models/pi-models";
 import { claudeAdaptive, isRequestRefused, learnFromTurn, THINK_EXTRA_TOKENS, thinkingCaps, thinkingModel, type Learned, type ThinkLevel } from "../models/thinking";
-import { accountApp, fits, flowApp, phoneTarget, type App, type Target } from "../phone/phone-target";
+import { accountApp, fits, flowApp, isAccountSkill, phoneTarget, type App, type Target } from "../phone/phone-target";
 import { modelKey } from "../models/temperature";
 import { randomUUID } from "node:crypto";
 
@@ -609,6 +609,9 @@ export function piCan(req: ChatRequest): boolean {
   return !(req.attachments ?? []).some((a) => a.kind === "pdf" || a.kind === "video");
 }
 
+const supportsSkill = ({ id }: { id: string }) =>
+  /^(operations|learning|platforms|execution)[.]/.test(id) || isAccountSkill(id);
+
 /**
  * What a message that has to go the ai-sdk way (a PDF or a video along) cannot use: the skills the
  * model loads outside the supported groups, external tools (MCP) and hooks require pi. The user is told on the reply
@@ -617,7 +620,7 @@ export function piCan(req: ChatRequest): boolean {
 export function fallbackLoses(req: ChatRequest): string | null {
   if (piCan(req)) return null;
   const lost: string[] = [];
-  if (req.skillCatalog?.some(k => !/^(operations|learning|platforms|execution|xhs)[.]/.test(k.id))) lost.push("技能");
+  if (req.skillCatalog?.some(k => !supportsSkill(k))) lost.push("技能");
   if ((req.aiSkills ?? []).some((k) => k.tools.some(isLocalToolName))) lost.push("本机工具（文件、命令）");
   if (Object.keys(req.mcp?.servers ?? {}).length) lost.push("外部工具（MCP）");
   if ((req.hooks ?? []).length) lost.push("hook");
@@ -666,7 +669,7 @@ export async function chat(router: Router, req: ChatRequest, host?: LoopHost, st
   const task = turnContext(req);
   const legacyOwnTools = wakeTools(loopTools(turn, host, handle, task), req) as Record<string, any>;
   const mode = contextMode(req);
-  const catalog = req.skillCatalog?.filter(k => /^(operations|learning|platforms|execution|xhs)[.]/.test(k.id)) ?? [];
+  const catalog = req.skillCatalog?.filter(supportsSkill) ?? [];
   const catalogText = skillCatalogText(catalog);
   const askSkill = host ?? ((name: string, args: unknown) => callHost("tool", { name, args }));
   const known = new Set([...catalog, ...(req.aiSkills ?? [])].map(k => k.id));

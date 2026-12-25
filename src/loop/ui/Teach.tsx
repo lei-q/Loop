@@ -3,6 +3,7 @@ import { control, ControlMsg, KEY } from "../../lib/api";
 import { loop, TeachEvent, TeachState } from "../api";
 import type { Ctx } from "../LoopApp";
 import { Sheet } from "./Sheet";
+import { Icon } from "./icons";
 
 /**
  * 示范给它看 (UI_SPEC §5.12 示范): the user does a task once on a phone, Loop writes it down as a
@@ -83,6 +84,22 @@ function stop() {
   control.taps.delete(listen);
   down = null;
   set(EMPTY);
+}
+
+export function TeachSheet({ ctx, close }: { ctx: Ctx; close: () => void }) {
+  const { phoneId } = useTeach();
+  const phones = ctx.phones.filter(phone => !phone.cloud);
+  return <Sheet icon="●" title="示范给它看" width={500} onClose={close} sub="选择一部本地手机，开始记录你在投屏中的操作">
+    {phoneId ? <button className="btn" onClick={() => { close(); ctx.pip(phoneId); }}>继续当前示范</button> : <>
+      {phones.map(phone => <button key={phone.id} className="plain day-event" onClick={() => {
+        close();
+        void startTeach(ctx, phone.id);
+      }}>
+        <Icon name="phone"/><span>{phone.name}<small>{phone.model}</small></span><b>开始示范</b>
+      </button>)}
+      {!phones.length && <button className="btn" onClick={ctx.addPhone}>连接本地手机</button>}
+    </>}
+  </Sheet>;
 }
 
 /** The 示范 panel: what has been recorded, undo, finish → review the skill and save it. */

@@ -142,6 +142,14 @@ describe("router", () => {
         await expect(stale[method](input)).rejects.toThrow("重新确认");
       }
       expect(sent).toHaveLength(10);
+      const h = handlers(new Router({ providers, models: { phone }, ...current }));
+      for (const platform of ["bilibili", "douyin", "kuaishou", "weibo", "xhs"]) {
+        const skill = platform + ".profile_sync";
+        await h.skill_step({ ...input, skill, instructions: "同步本人资料" });
+        expect(sent.at(-1)).toContain(skill);
+        expect(sent.at(-1)).toContain("avatar_bounds");
+        expect(sent.at(-1)).not.toContain("当前小红书页面");
+      }
       for (const settings of [
         { models: { phone } },
         { models: { phone, locate: phone }, ...current },

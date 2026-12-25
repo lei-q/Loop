@@ -73,7 +73,7 @@ fn results(
             ensure!(data["followers"].is_i64(), "没有读到粉丝数");
             Ok(data)
         }
-        "xhs.profile_sync" => {
+        id if id.ends_with(".profile_sync") => {
             let data = fields(tree, refs, &["handle", "bio", "avatar_bounds"]);
             ensure!(
                 data["handle"].as_str().is_some_and(|s| !s.is_empty()),
@@ -102,9 +102,14 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
         let prompt = crate::chat::parse_ai_skill(id, &text)
             .filter(|k| !k.instructions.is_empty())
             .context("技能提示词为空")?;
+        let (platform_id, _) = id.split_once('.').context("技能缺少平台标识")?;
+        let platform = crate::social::platform(platform_id)?;
         let handle: Option<String> = self.log.account_id.as_ref().map(|account| {
-            self.log.store().conn().query_row("SELECT handle FROM account WHERE id=?1 AND phone_id=?2 AND platform='xhs' AND removed_at IS NULL",
-                rusqlite::params![account,self.opts.phone_id], |row| row.get(0))
+            self.log.store().conn().query_row(
+                "SELECT handle FROM account WHERE id=?1 AND phone_id=?2 AND platform=?3 AND removed_at IS NULL",
+                rusqlite::params![account, self.opts.phone_id, platform_id],
+                |row| row.get(0),
+            )
         }).transpose().context("请核对任务绑定的账号和手机")?;
         if id == "xhs.publish" {
             self.checked_publication()?;
@@ -166,7 +171,7 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
             let (mut cards, visible) = self.visible_progress(&tree, &progress);
             let frame = self.obs.as_ref().unwrap();
             let mut lines = tree.to_lines();
-            if id == "xhs.profile_sync" {
+            if id.ends_with(".profile_sync") {
                 for n in tree
                     .nodes
                     .iter()
@@ -176,7 +181,7 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                 }
             }
             let mut request = json!({
-                "skill": id, "instructions": prompt.instructions,
+                "skill": id, "instructions": prompt.instructions, "app": self.skill.app,
                 "accountId": self.log.account_id, "account": handle,
                 "tree": clip(&lines, 16000), "params": params,
                 "history": history, "progress": visible,
@@ -229,7 +234,7 @@ impl<P: Phone, A: Agent> Runtime<'_, P, A> {
                     let ask_id = self.log.ask(
                         &self.opts.phone_id,
                         kind,
-                        "请核对小红书页面",
+                        &format!("请核对{}页面", platform.name),
                         &reason,
                         None,
                     )?;

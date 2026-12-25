@@ -142,23 +142,19 @@
 .insight p {margin:5px 0}
 .insight .plain {font-size:12px;color:var(--fg2)}
 
-.intent-list {display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.intent-list button {border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:18px;color:var(--fg);display:grid;gap:10px;text-align:left;cursor:pointer;font-size:15px}
-.intent-list button:hover,.intent-list button:focus-visible {border-color:var(--orange)}
-.intent-list svg,.guided>small:first-child,.morning>small,.loop .pinned-day svg {color:var(--orange)}
-.intent-list small,.guided p,.guided small,.morning p {color:var(--fg2);line-height:1.65}
+.morning>small,.loop .pinned-day svg {color:var(--orange)}
+.morning p {color:var(--fg2);line-height:1.65}
 .loop .pinned-day {text-align:left;border:0;width:100%;background:transparent;color:var(--fg);padding:12px;display:flex;align-items:center;gap:10px;font-size:13px}
 .loop .pinned-day .ts {display:block; margin-top:3px}
-.guided,.morning {max-width:760px;margin:20px auto;padding:4px 12px;line-height:1.65}
-.guided h2,.morning h2 {font-weight:520; font-size:20px;line-height:1.7;margin:12px 0}
-.guided .op-actions,.morning>.op-actions {margin:16px 0;gap:10px}
-.guided input {color:var(--fg);background:var(--panel);border:1px solid var(--line2);padding:6px;border-radius:8px}
+.morning {max-width:760px;margin:20px auto;padding:4px 12px;line-height:1.65}
+.morning h2 {font-weight:520; font-size:20px;line-height:1.7;margin:12px 0}
+.morning>.op-actions {margin:16px 0;gap:10px}
 .morning .inbox-item {display:flex;flex-wrap:wrap;gap:14px}
 .morning .inbox-item>div:first-of-type {flex:1;min-width:160px}
 .morning .shot-thumb img {max-width:65px}
 .morning .inbox-item .op-actions {max-width:none}
 
-.loop .topic-space :is(.morning,.guided) h2 {white-space:normal;overflow:visible}
+.loop .topic-space .morning h2 {white-space:normal;overflow:visible}
 
 .returns {margin-top:18px}
 .returns summary {cursor:pointer}

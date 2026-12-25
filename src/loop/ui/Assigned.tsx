@@ -129,7 +129,7 @@ function RunNowSheet({ skill, onRun, onClose }: { skill: SkillCard; onRun: (para
 }
 
 /**
- * 我存的流程: what you saved from a finished 交代一件事 or demonstrated. Run one right now (on this
+ * 我存的流程: what you saved from a finished 手机任务 or demonstrated. Run one right now (on this
  * phone, or the account's), give it to an account on a rhythm, or delete it. Shown on both the
  * account's and the phone's 交代的事.
  */
@@ -201,10 +201,10 @@ export function AssignedPanel({ ctx, account, tick, runs=[] }: { runs?:import(".
   const [trustId, setTrustId] = useState<string>();
   const [rulesJob, setRulesJob] = useState<JobTask | null>(null);
   const [deleting, setDeleting] = useState<JobTask | null>(null);
-  const [planSkill, setPlanSkill] = useState("");
+  const [selection, setPlanSkill] = useState("");
   const load = () => loop.assigned(accountId,null).then(setA).catch((e) => ctx.toast(String(e), true));
   useEffect(() => { load(); }, [accountId, tick]);
-  const reloadSkills = () => loop.skills("").then((s) => { setSkills(s); setPlanSkill((p) => (s.some((x) => x.id === p) ? p : s.find((x) => !/publish/.test(x.id))?.id || "")); }).catch(() => {});
+  const reloadSkills = () => loop.skills("").then(setSkills).catch(() => {});
   useEffect(() => { reloadSkills(); }, [tick]);
   const act = async (f: () => Promise<unknown>, ok: string) => {
     try { await f(); ctx.toast(ok); load(); ctx.refresh(); } catch (e) { ctx.toast(String(e), true); }
@@ -245,7 +245,9 @@ export function AssignedPanel({ ctx, account, tick, runs=[] }: { runs?:import(".
       </div>
     </div>;
   };
-  const plannable = skills.filter((s) => !/publish/.test(s.id));
+  const plannable = skills.filter(s => !s.id.endsWith(".publish") &&
+    (s.id.startsWith("mine.") || s.id.startsWith(account.platform + ".")));
+  const planSkill = plannable.find(s => s.id === selection)?.id ?? plannable[0]?.id ?? "";
   const taskList = <div className="asg-s">
     <div className="asg-h"><b>已安排的工作</b></div>
     {a.jobs.map(j => jobRow(j))}

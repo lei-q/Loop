@@ -14,8 +14,6 @@
 .loop .journey-block :focus-visible,.loop .journey-target{outline:2px solid var(--orange);outline-offset:2px}
 .loop .journey-warning{color:var(--orange);font-size:13px}
 .loop .chat-drawer .op-actions{flex-wrap:wrap}
-.loop .chat-drawer .guided{max-width:100%;min-width:0}
-.loop .chat-drawer .guided input{max-width:100%}
 .loop .return-line{flex:none}
 .loop .journey-block .btn{white-space:normal}
 @media (max-height:840px){.loop:not(.rail-compact) .rail{gap:3px}.loop:not(.rail-compact) .rail .it:not(.addsp){height:54px}}

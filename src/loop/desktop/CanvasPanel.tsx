@@ -107,7 +107,7 @@ function Composer({ state: s, act }: Props) {
             }
           }}
           placeholder={
-            s.listening ? s.voiceInterim || "正在聆听…" : compact ? "交代一件事…" : "写消息或拖入素材，Enter 发送"
+            s.listening ? s.voiceInterim || "正在聆听…" : compact ? "写消息…" : "写消息或拖入素材，Enter 发送"
           }
         />
         <Mic state={s} act={act} />

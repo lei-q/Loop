@@ -589,9 +589,8 @@ pub struct FailStep {
 }
 
 pub fn prompt_files(dir: &std::path::Path) -> impl Iterator<Item = std::path::PathBuf> {
-    std::fs::read_dir(dir.join("xhs"))
-        .into_iter()
-        .flatten()
+    crate::social::platform_ids()
+        .flat_map(move |platform| std::fs::read_dir(dir.join(platform)).into_iter().flatten())
         .flatten()
         .map(|entry| entry.path().join("SKILL.md"))
         .filter(|path| path.is_file())
@@ -623,6 +622,12 @@ impl Skill {
             );
             fields.insert("steps".into(), serde_json::json!([]));
             let mut skill: Skill = serde_json::from_value(meta)?;
+            let (platform, name) = skill.id.split_once('.').context("技能缺少平台标识")?;
+            anyhow::ensure!(
+                path.ends_with(std::path::Path::new(platform).join(name).join("SKILL.md"))
+                    && crate::social::platform(platform)?.package == skill.app,
+                "技能目录、平台或应用包名不匹配"
+            );
             skill.prompt = Some(path.to_owned());
             skill.validate()?;
             return Ok(skill);
@@ -1238,16 +1243,17 @@ mod emit_tests {
 
     #[test]
     fn every_bundled_skill_still_parses() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/xhs");
-        let files = super::prompt_files(dir.parent().unwrap()).collect::<Vec<_>>();
-        assert_eq!(files.len(), 6);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let files = super::prompt_files(&dir).collect::<Vec<_>>();
+        let catalog = crate::chat::ai_skills_from(&dir, None, false);
+        assert_eq!(files.len(), 10);
         for file in files {
             let skill = Skill::load(&file).unwrap();
             assert!(skill.steps.is_empty() && skill.prompt.is_some());
-            assert_eq!(
-                file,
-                crate::orchestrator::skill_path(dir.parent().unwrap(), &skill.id)
-            );
+            assert_eq!(file, crate::orchestrator::skill_path(&dir, &skill.id));
+            let entry = catalog.iter().find(|entry| entry.id == skill.id).unwrap();
+            assert!(entry.instructions.is_empty());
+            assert!(!entry.clone().load_instructions().unwrap().instructions.is_empty());
         }
     }
 }

@@ -6,7 +6,7 @@ export const modules = {
 账号话题仅用 add_memory 保存该账号偏好。普通话题明确表达长期偏好或纠正时，本轮先用 remember_about_user(stated=true) 记录，再读外部内容，办完后简短告知。单次选择只在有复用价值时用 stated=false 静默观察。
 用户现在说的和记着的冲突，以现在为准。明确改变长期要求用 replaces，明确纠错用 delete_memory。遵守确认要求。`,
 
-  flow: `技能用 use_skill 按需读取。小红书的 xhs.* 技能由同名任务执行，一次用 run_skill，定时用 assign，发布走内容审核。按名字找到对应类型，核对应用、账号、动作、限制和提交范围。流程的「能做 / 不能做」只描述该流程。缺信息用 list_skills 查，禁止为套用流程改变需求。定时重复用 assign，修改或停用已有安排用 update_job / stop_job。`,
+  flow: `技能用 use_skill 按需读取。各平台的资料同步和小红书运营技能由同名任务执行，一次用 run_skill，定时用 assign，发布走内容审核。按名字找到对应类型，核对应用、账号、动作、限制和提交范围。流程的「能做 / 不能做」只描述该流程。缺信息用 list_skills 查，禁止为套用流程改变需求。定时重复用 assign，修改或停用已有安排用 update_job / stop_job。`,
 
   phone: `按用户点名的应用或当前前台执行，跨应用时按任务切换。搜索词和正文里的应用名不能替换目标。浏览和搜索不表示养号。只打开一个 App 也用 phone_task，限定只打开；后续操作合并交办。需要操作经验用 prepare_task，仅用户要求摸索时填 explore=true。
 只读当前画面用 phone_screen，adb_shell 仅限查询。禁止轮询、逐步指挥点击或借电脑、脚本及外部工具操作手机。用户正在接管时告知限制，交还后接续原任务，不猜测屏幕内容。

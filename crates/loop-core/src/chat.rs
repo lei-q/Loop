@@ -289,124 +289,21 @@ pub fn resolve_goal(store: &Store, message_id: &str, index: usize, accept: bool)
     Ok(())
 }
 
-/// Persist a guided conversation atomically. Only the confirmation card may
-/// submit its action later. This function never changes the scheduler.
-pub fn guided_plan(
-    store: &Store,
-    account_id: &str,
-    skill: &str,
-    schedule: &str,
-    detail: &str,
-    project: Option<&str>,
-) -> Result<String> {
-    anyhow::ensure!(
-        matches!(
-            skill,
-            "xhs.warmup" | "xhs.reply_comments" | "xhs.read_stats" | "xhs.morning_check"
-        ),
-        "请重新选择内置动作"
-    );
-    anyhow::ensure!(!schedule.is_empty(), "请选择时间");
-    crate::schedule::Schedule::parse(schedule)?;
-    let detail = detail.trim();
-    let description = match (skill, detail) {
-        (_, "") => String::new(),
-        ("xhs.warmup", _) => format!(" · 搜索话题 {detail}"),
-        ("xhs.read_stats" | "xhs.reply_comments", _) => {
-            anyhow::ensure!(
-                detail.parse::<u32>().is_ok_and(|n| (1..=50).contains(&n)),
-                "每次请选 1 至 50 条"
-            );
-            format!(" · 每次最多 {detail} 条")
-        }
-        _ => anyhow::bail!("该流程不接受附加条件"),
-    };
-    let mut conn = store.conn();
-    let tx = conn.transaction()?;
-    let handle: String = tx
-        .query_row(
-            "SELECT handle FROM account WHERE id=?1 AND platform='xhs' AND removed_at IS NULL",
-            [account_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| anyhow::anyhow!("请选择已绑定的小红书账号"))?;
-    let tid = new_id("thr");
-    let title = crate::view::skill_title(skill);
-    let when = if schedule == "manual" {
-        "仅这一次".into()
-    } else {
-        crate::assistant::schedule_text(schedule)
-    };
-    let at = now_ms();
-    tx.execute(
-        "INSERT INTO thread(id,title,refs,created_at,project_id,memory_account) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![
-            tid,
-            format!("{title} · {handle}"),
-            json!([account_id]).to_string(),
-            at,
-            project,
-            account_id
-        ],
-    )?;
-    let action = json!({"kind":"assign","accountId":account_id,"skillId":skill,"schedule":schedule,"guidedDetail":detail});
-    let turns = [
-        ("user", format!("我想安排{title}。"), Value::Null),
-        ("loop", "用哪个账号？希望什么时候执行？".into(), Value::Null),
-        (
-            "user",
-            format!("{handle} · {title} · {when}{description}"),
-            Value::Null,
-        ),
-        (
-            "loop",
-            "请核对执行范围和审核方式，确认后我再安排。".into(),
-            action,
-        ),
-    ];
-    for (i, (role, text, refs)) in turns.into_iter().enumerate() {
-        tx.execute(
-            "INSERT INTO message(id,thread_id,role,text,refs,at) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![
-                new_id("msg"),
-                tid,
-                role,
-                text,
-                refs.to_string(),
-                at + i as i64
-            ],
-        )?;
-    }
-    tx.commit()?;
-    Ok(tid)
-}
-
 #[test]
-fn guided_card_is_only_a_proposal() {
+fn plan_card_status_tracks_submission() {
     let s = Store::memory().unwrap();
-    s.conn().execute_batch("INSERT INTO persona(id,name) VALUES ('p','测试');
-        INSERT INTO phone(id,name,region,endpoint,persona_id) VALUES ('B','手机','cn','adb:one','p');
-        INSERT INTO account(id,phone_id,persona_id,platform,handle,status) VALUES ('a','B','p','xhs','@甲','ok');").unwrap();
-    assert!(guided_plan(&s, "a", "xhs.publish", "manual", "", None).is_err());
-    assert!(guided_plan(&s, "a", "xhs.warmup", "bad", "", None).is_err());
-    assert!(guided_plan(&s, "missing", "xhs.warmup", "manual", "", None).is_err());
-    let id = guided_plan(&s, "a", "xhs.reply_comments", "every 2h", "12", None).unwrap();
-    let msgs = messages(&s, &id).unwrap();
-    assert_eq!(msgs.len(), 4);
-    assert_eq!(msgs[3].action["guidedDetail"], "12");
-    assert!(guided_plan(&s, "a", "xhs.reply_comments", "manual", "-1", None).is_err());
-    assert_eq!(msgs[3].action["schedule"], "every 2h");
+    let id = new_thread(&s, "回评论", &[]).unwrap();
+    let action = json!({"kind":"assign","skillId":"xhs.reply_comments","schedule":"every 2h"});
+    let message = add_message(&s, &id, "loop", "请核对安排", &action).unwrap();
     assert_eq!(
         threads(&s).unwrap()[0].plan_status.as_deref(),
         Some("计划待核对")
     );
-    action_done(&s, &msgs[3].id).unwrap();
+    action_done(&s, &message).unwrap();
     assert_eq!(
         threads(&s).unwrap()[0].plan_status.as_deref(),
         Some("计划已提交")
     );
-    assert!(crate::view::jobs(&s, "a").unwrap().is_empty());
     assert!(crate::view::runs(&s, None, None, 0).unwrap().is_empty());
 }
 
@@ -1078,7 +975,8 @@ pub fn ai_skills_from(
 ) -> Vec<AiSkill> {
     let mut v = scan_skills(&skills_dir.join("ai"), "", "builtin", with_body);
     // General skills retain their original IDs for saved picks and disabled lists.
-    for group in ["general", "operations", "platforms", "execution", "learning", "xhs"] {
+    let groups = ["general", "operations", "platforms", "execution", "learning"];
+    for group in groups.into_iter().chain(crate::social::platform_ids()) {
         let prefix = if group == "general" { String::new() } else { format!("{group}.") };
         for skill in scan_skills(&skills_dir.join(group), &prefix, "builtin", with_body) {
             if !v.iter().any(|old| old.id == skill.id) {

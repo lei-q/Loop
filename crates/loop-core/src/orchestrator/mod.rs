@@ -516,11 +516,16 @@ impl<A: Agent + 'static> Orchestrator<A> {
             {
                 continue;
             }
-            if next.skill_id.starts_with("xhs.") && crate::chat::disabled_skill_ids().contains(&next.skill_id) {
+            if (next.skill_id.starts_with("xhs.") || next.skill_id.ends_with(".profile_sync"))
+                && crate::chat::disabled_skill_ids().contains(&next.skill_id)
+            {
                 self.store.conn().execute(
                     "UPDATE run SET status='cancelled',ended_at=?2,error='技能已停用' WHERE id=?1 AND status IN ('queued','yielded')",
                     params![next.id,now],
                 )?;
+                if next.skill_id.ends_with(".profile_sync") && let Some(account) = &next.account_id {
+                    crate::profile::mark_failed(&self.store, account, "资料同步技能已停用")?;
+                }
                 continue;
             }
             if matches!(next.skill_id.as_str(), "xhs.read_stats" | "xhs.publish")
@@ -1194,7 +1199,7 @@ pub fn skill_path(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
     }
     let folder = dir.join(app);
     let prompt = folder.join(name).join("SKILL.md");
-    if app == "xhs" && prompt.is_file() {
+    if crate::social::platform_ids().any(|platform| app == platform) && prompt.is_file() {
         return prompt;
     }
     folder.join(format!("{name}.yaml"))

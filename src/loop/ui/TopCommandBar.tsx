@@ -117,7 +117,7 @@ export function TopCommandBar({ ctx, stale }: { ctx: Ctx; stale: boolean }) {
         e.stopPropagation();
         close();
         trigger.current?.focus();
-      } else if ((e.ctrlKey || e.metaKey) && ["j", "k", "n"].includes(e.key.toLowerCase())) close();
+      } else if ((e.ctrlKey || e.metaKey) && ["j", "k"].includes(e.key.toLowerCase())) close();
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);

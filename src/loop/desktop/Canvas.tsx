@@ -161,7 +161,7 @@ export function Canvas({ ctx, approval, stale, onActive, phone, openPhone, close
       : phase === "running"
         ? running[0].title
         : phase === "idle"
-          ? "随时可以交代一件事"
+          ? "随时可以问 Loop"
           : phaseNames[phase];
   const failed = stale || unavailable;
   const dismiss = (slot: Slot) => {

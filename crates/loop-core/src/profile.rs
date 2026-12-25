@@ -25,25 +25,20 @@ pub fn save_run(
     let bio = result
         .get("bio")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
+        .map(str::trim);
     let avatar = result
         .get("avatar_bounds")
         .and_then(Value::as_str)
         .and_then(|b| crop_avatar(store, run_id, b).ok());
     let at = crate::runlog::now_ms();
     let c = store.conn();
-    if let Some(handle) = handle {
-        c.execute(
-            "UPDATE account SET handle=?2, profile_bio=?3, profile_updated_at=?4, profile_status='ok', profile_error=NULL WHERE id=?1",
-            params![account_id, handle, bio, at],
-        )?;
-    } else {
-        c.execute(
-            "UPDATE account SET profile_bio=?2, profile_updated_at=?3, profile_status='ok', profile_error=NULL WHERE id=?1",
-            params![account_id, bio, at],
-        )?;
-    }
+    // Other platforms use the screen name to verify identity and retain the local alias.
+    c.execute(
+        "UPDATE account SET handle=CASE WHEN platform='xhs' THEN coalesce(?2,handle) ELSE handle END,
+         profile_bio=coalesce(?3,profile_bio), profile_updated_at=?4, profile_status='ok', profile_error=NULL
+         WHERE id=?1",
+        params![account_id, handle, bio, at],
+    )?;
     if let Some(data) = avatar {
         c.execute(
             "UPDATE account SET avatar_data=?2 WHERE id=?1",

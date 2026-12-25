@@ -1,5 +1,5 @@
 /* Chat output only. Keep the composer, user bubbles and other pages independent. */
-:is(.msgs .msg.a, .msgs > .ncard, .msgs .inline-work, .msgs .guided, .msgs .morning,
+:is(.msgs .msg.a, .msgs > .ncard, .msgs .inline-work, .msgs .morning,
     .msgs .topic-context, .apv, .sbox:has(.draft-sheet, .plan-details),
     .m-chat-body .m-msg.loop, .m-chat-body .m-card, .m-chat-body .cycle) {
   color-scheme: var(--reply-scheme);
@@ -58,7 +58,7 @@
   }
 }
 
-:is(.msgs .msg.a, .msgs .guided, .msgs .morning, .msgs .ncard, .msgs .inline-work,
+:is(.msgs .msg.a, .msgs .morning, .msgs .ncard, .msgs .inline-work,
     .m-chat-body .m-card, .m-chat-body .cycle, .apv, .sbox:has(.draft-sheet, .plan-details)) {
   & :is(.btn, .m-btn):not(.pri, .or, .rd, .gh, .danger), & .cycle button:not(.primary) {
     border-color: var(--reply-control-line);

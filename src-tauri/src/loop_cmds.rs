@@ -848,7 +848,7 @@ pub fn health_impl(state: &AppState, days: f64) -> R<Value> {
     Ok(json!({ "report": r, "selfHealing": h }))
 }
 
-// ---- 空间 · 可用流程 · 交代一件事 · 添加手机 ----
+// ---- 空间 · 可用流程 · 安排任务 · 添加手机 ----
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -893,7 +893,7 @@ pub fn skills_impl(state: &AppState, space: String) -> R<Vec<loop_core::spaces::
     loop_core::spaces::skills(&state.engine.store, &state.engine.paths.skills, &space).map_err(e)
 }
 
-/// 交代一件事: hand a skill to an account (creates or updates its job). `now` also queues a run.
+/// 安排任务: hand a skill to an account (creates or updates its job). `now` also queues a run.
 #[tauri::command]
 pub fn loop_assign(
     state: State<'_, AppState>,
@@ -1184,32 +1184,6 @@ pub fn loop_correct_research(state: State<'_, AppState>, account_id: String, pre
 #[tauri::command]
 pub fn loop_experiment(state: State<'_, AppState>, account_id: String, entry: Value) -> R<String> {
     loop_core::evolution::record(&state.engine.store, &account_id, entry).map_err(e)
-}
-
-#[tauri::command]
-pub fn loop_guided_plan(
-    state: State<'_, AppState>,
-    account_id: String,
-    skill_id: String,
-    schedule: String,
-    detail: String,
-    project_id: Option<String>,
-) -> R<String> {
-    if !skills_impl(&state, String::new())?
-        .iter()
-        .any(|s| s.id == skill_id)
-    {
-        return Err("当前流程不可用，请重新选择".into());
-    }
-    loop_core::chat::guided_plan(
-        &state.engine.store,
-        &account_id,
-        &skill_id,
-        &schedule,
-        &detail,
-        project_id.as_deref(),
-    )
-    .map_err(e)
 }
 
 #[tauri::command]
@@ -1815,7 +1789,7 @@ pub(crate) fn chat_request(
         .collect();
     // 用存库的原话预选，既不依赖模型是否先调用 prepare_task，也不使用附件/通知文本。
     let mut sma = None;
-    let picked_account_skill = picked.iter().any(|k| k.id.starts_with("xhs."));
+    let picked_account_skill = picked.iter().any(|k| k.source == "builtin" && (k.id.starts_with("xhs.") || k.id.ends_with(".profile_sync")));
     if !picked_account_skill && wake.is_none() && crate::sma_setup::for_chat()
         && let Some((script, text)) = crate::sma::routes::original(s, tid)?
     {

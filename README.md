@@ -53,7 +53,7 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   - 你自己的对话技能放在 `~/.loop/skills/`（`*.md` 或 `<文件夹>/SKILL.md`），对话会按描述自己用。
   - 对话可以跑在 pi-agent-core 上（`harness.ts` / `pi-models.ts`）：多轮消息、按钮走工具调用、流式输出。现在默认走 pi。要退回旧实现，在 `~/.loop/settings.json` 顶层写 `"harness": "ai-sdk"`，或者设 `LOOP_HARNESS=ai-sdk`。带 PDF 或视频附件的消息自动走旧实现。路线图见 `doc/AGENT_ROADMAP.md`
   - 对话的「思考」开关（输入框旁，浅 / 中 / 深）：`agent/models/thinking.ts` 判断当前对话模型能不能思考（pi 的模型目录 → 名字规则 → 实际问一次）。Anthropic 协议用自适应思考，OpenAI 协议用 `reasoning_effort`。被拒就去掉思考重来，并在 `settings.json` 的路由上记下 `thinking`（`yes` / `no` / `always`），换模型后清掉。各网关的实际行为可以用 `cd agent && bun eval/thinking.ts` 实测
-- `skills/xhs/`：小红书账号技能。每项一个 SKILL.md，目录只读元数据，对话选用或账号任务开始时加载正文。原有 xhs.* 标识继续用于排程和回执
+- `skills/xhs/`：小红书账号技能。抖音、快手、B 站和微博的资料同步也使用 `skills/<平台>/profile_sync/SKILL.md`。目录只读元数据，对话选用或账号任务开始时加载正文。
 - `crates/loopd/`：无界面入口。W0 是设备调试命令行：
   ```bash
   cargo run -p loopd -- devices
@@ -61,7 +61,7 @@ CARGO_SOURCE_CRATES_IO_REPLACE_WITH=rsproxy CARGO_SOURCE_RSPROXY_REGISTRY=sparse
   cargo run -p loopd -- bench <serial> 10
   cargo run -p loopd -- act <serial> '{"type":"tap","x":540,"y":1200}'
   cargo run -p loopd -- probe <serial> 60 60 --package com.xingin.xhs
-  cargo run -p loopd -- check skills/xhs/*/SKILL.md
+  cargo run -p loopd -- check skills/{xhs,bilibili,douyin,kuaishou,weibo}/*/SKILL.md
   cargo run -p loopd -- run <serial> skills/xhs/morning_check/SKILL.md --agent "bun agent/src/main.ts" --db /tmp/loop-dev.db
   cargo run -p loopd -- run <serial> skills/xhs/read_stats/SKILL.md --agent "bun agent/src/main.ts" --account <账号id>   # 读数并存快照
   cargo run -p loopd -- explore <serial> <包名> "目标" --agent "bun agent/src/main.ts"   # 只读探索，起草技能

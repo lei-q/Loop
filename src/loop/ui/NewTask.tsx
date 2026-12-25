@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AccountView, loop, schedText, SkillCard, TRUST } from "../api";
 import type { Ctx } from "../LoopApp";
+import { platformName } from "./Platform";
 import { Logo } from "./Logo";
 import { Sheet } from "./Sheet";
 import { startTeach, useTeach } from "./Teach";
@@ -24,7 +25,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
   const kind = k0;
   const [extra,setExtra]=useState(false);
   const [skills, setSkills] = useState<SkillCard[]>([]);
-  const [accounts, setAccounts] = useState<AccountView[]>([]);
+  const [allAccounts, setAccounts] = useState<AccountView[]>([]);
   const [skill, setSkill] = useState<string | undefined>(s0);
   const [accts, setAccts] = useState<string[]>([]);
   const [freq, setFreq] = useState("");
@@ -43,11 +44,17 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
 
   useEffect(() => {
     loop.skills("").then(setSkills).catch(() => {});
-    loop.accounts().then((list) => { const a = list.filter(x => x.platform === "xhs"); setAccounts(a); if (a.length === 1) setAccts([a[0].id]); }).catch(() => {});
+    loop.accounts().then(setAccounts).catch(() => {});
   }, []);
 
   const repeatable = skills.filter((s) => !s.id.endsWith(".publish"));
   const cur = skills.find((s) => s.id === skill);
+  const platform = cur?.id.endsWith(".profile_sync") ? cur.id.split(".")[0] : "xhs";
+  const accounts = allAccounts.filter(a => a.platform === platform);
+  useEffect(() => {
+    const eligible = allAccounts.filter(a => a.platform === platform);
+    setAccts(eligible.length === 1 ? [eligible[0].id] : []);
+  }, [allAccounts, platform]);
   const isWarmup = cur?.id.endsWith(".warmup");
   const [useSma, setUseSma] = useState(false);
   const canTime = !!ctx.sma.state?.phase && kind === "rep" && cur?.id === "xhs.warmup" && !topics.trim();
@@ -190,7 +197,7 @@ export function NewTask({ ctx, kind: k0 = "rep", skill: s0, onClose }: { ctx: Ct
               </button>
             );
           })}
-          {accounts.length === 0 && <span className="dim">还没有小红书账号，先在「账号」里添加</span>}
+          {accounts.length === 0 && <span className="dim">还没有{platformName(platform)}账号，先在「账号」里添加</span>}
         </div>
       </div>}
 

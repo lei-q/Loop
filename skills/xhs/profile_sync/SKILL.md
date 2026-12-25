@@ -1,5 +1,5 @@
 ---
-name: 同步账号资料
+name: 同步小红书账号资料
 description: 从小红书本人主页同步账号名、简介和头像。
 runs: xhs.profile_sync
 id: xhs.profile_sync

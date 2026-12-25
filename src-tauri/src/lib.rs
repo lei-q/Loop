@@ -488,7 +488,6 @@ pub fn run() {
             loop_cmds::loop_evolution,
             loop_cmds::loop_experiment,
             loop_cmds::loop_correct_research,
-            loop_cmds::loop_guided_plan,
             loop_cmds::loop_confirm_plan,
             loop_cmds::loop_action_done,
             loop_cmds::loop_chat,

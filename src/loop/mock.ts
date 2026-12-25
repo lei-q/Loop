@@ -3,6 +3,7 @@
  * layout checks. Never loaded inside the app.
  */
 import type { CapView, PhoneEngineSettingsView, ProviderInput, RouteCfg, SettingsView, SmaEnvState, SmaPick } from "./api";
+import platforms from "./platforms.json";
 import registry from "../../sma-mcp/plugin/sma_script_specs.json";
 const sharedSpecs = registry.filter(s => s.kind !== "manual");
 
@@ -300,13 +301,18 @@ let mockRuns: any[] = [
   { id: "u3", jobId: null, accountId: "a3", handle: "@猫与书房", phoneId: "C", skillId: "xhs.morning_check", status: "queued", held: false, manual: false, plannedAt: Date.now() - 30 * H, startedAt: null, blocked: "账号已暂停：连续 3 次失败：找不到「消息」按钮" },
 ];
 
+const profileSkills = platforms.filter(p => ["bilibili", "douyin", "kuaishou", "weibo", "xhs"].includes(p.id))
+  .map(p => ({ id: p.id + ".profile_sync", title: "同步" + p.name + "账号资料", app: p.package,
+    version: 1, about: "从" + p.name + "本人主页同步账号资料。", schedule: "manual", trust: "confirm",
+    commits: [], accounts: [], runs30d: 0, ok30d: 0, params: [] }));
 let mockSkills: any[] = [
+  ...profileSkills.map(k => ({id: k.id, name: k.title, description: k.about, icon: "◇", tools: [],
+    source: "builtin", path: "skills/" + k.id.replace(".", "/") + "/SKILL.md", enabled: true, instructions: k.about})),
   ...[
     ["warmup", "养号", "按话题浏览笔记，默认只看。"],
     ["reply_comments", "回评论", "核对留言并按账号口吻拟回复。"],
     ["read_stats", "读数据", "刷新粉丝和近期作品表现。"],
     ["morning_check", "晨检", "检查登录状态和本人主页。"],
-    ["profile_sync", "同步账号资料", "同步账号名、简介和头像。"],
     ["publish", "发布", "核对素材和文案，确认发布范围。"],
   ].map(([key,name,description]) => ({id: "xhs."+key, name, description, icon: "◇", tools: [], source: "builtin", path: "skills/xhs/"+key+"/SKILL.md", enabled: true, instructions: description})),
   { id: "write-doc", name: "写文档", description: "把想法、资料或附件整理成结构清楚的文档：方案、总结、说明、清单", icon: "✎", tools: [], source: "builtin", path: "/Applications/Loop.app/skills/general/write-doc/SKILL.md", enabled: true, instructions: "把用户给的想法整理成结构清楚的文档……" },
@@ -370,7 +376,7 @@ let mockThreads: import("./api").ThreadView[] = [
   { id: "t3", title: "搜周末去哪儿", sub: "搜哪个城市的？", createdAt: now - 20 * 60000, lastAt: now - 60000, refs: [] as string[] },
 ];
 let mockProjects = [{ id: "p1", name: "账号增长", description: "持续提升小红书账号的内容和互动表现", createdAt: now - 7 * H, updatedAt: now - 30 * 60000, threadCount: 2 }];
-// 交代一件事 (thread t3): a card started, Loop asking on the way; a second card not started yet.
+// 手机任务 (thread t3): a card started, Loop asking on the way; a second card not started yet.
 let mockErrands: any[] = [{
   id: "err1", threadId: "t3", messageId: "m31", phoneId: "A", goal: "在小红书搜「周末去哪儿」，把前 5 篇笔记的标题和点赞数整理给我", app: "com.xingin.xhs",
   status: "asking", steps: ["打开小红书", "点「搜索」", "输入「周末去哪儿」", "点「搜索」"], question: { kind: "ask", text: "搜出来有「上海」和「杭州」两个方向，要哪个？", options: ["上海", "杭州", "都要"] },
@@ -645,6 +651,7 @@ const handlers: Record<string, (a: any) => any> = {
     { id: "xhs.reply_comments", title: "回评论", app: "com.xingin.xhs", version: 2, about: "回评论：「消息 → 评论和@」里逐条处理。", schedule: "every 2h jitter 15m", trust: "confirm", commits: ["reply"], accounts: ["@树语"], runs30d: 41, ok30d: 40, params: [] },
     { id: "xhs.publish", title: "发布", app: "com.xingin.xhs", version: 1, about: "发布图文笔记。", schedule: "manual", trust: "confirm", commits: ["publish"], accounts: [], runs30d: 1, ok30d: 1, params: [] },
     { id: "xhs.warmup", title: "养号", app: "com.xingin.xhs", version: 1, about: "养号：像真人一样刷同类内容。", schedule: "at 12:00,18:00 jitter 40m", trust: "confirm", commits: ["like", "follow"], accounts: [], runs30d: 0, ok30d: 0, params: [] } ,
+    ...profileSkills,
     { id: "mine.t1", title: "抖音搜视频", app: "com.ss.android.ugc.aweme", version: 1, about: "打开抖音搜一下", schedule: "manual", trust: "confirm", commits: [], accounts: [], runs30d: 3, ok30d: 3,
       params: [{ name: "keyword", title: "搜什么", example: "猫咪", default: null, required: true, type: "text" }] } ],
   loop_live: () => [{ accountId: "a2", handle: "@小鹿的厨房", phoneId: "B", note: "「周末早午餐」互动是平时的 4.2 倍 · 接管中", title: "周末早午餐", publishedAt: now - 2 * H,
@@ -715,10 +722,15 @@ const handlers: Record<string, (a: any) => any> = {
   },
   loop_skill_titles: () => [{ id: "mine.t1", title: "搜周末去哪儿", removed: false }],
   loop_delete_skill: () => ({ jobs: 0, runs: 0 }),
+  loop_refresh_account_profile: ({accountId}) => {
+    const account = accounts.find(a => a.id === accountId);
+    if (!account) throw Error("找不到这个账号");
+    return handlers.loop_run_skill_now({accountId,phoneId:account.phoneId,skillId:account.platform+".profile_sync"});
+  },
   loop_run_skill_now: (a:any) => {
     const id=handlers.loop_plan_run({...a,at:Date.now()});
     const acc=accounts.find(x=>x.id===a.accountId);
-    if(["xhs.read_stats","xhs.morning_check"].includes(a.skillId)){
+    if(["xhs.read_stats","xhs.morning_check"].includes(a.skillId) || a.skillId.endsWith(".profile_sync")){
       const start=Date.now();
       setTimeout(()=>{
         mockRuns=mockRuns.filter(r=>r.id!==id);
@@ -807,16 +819,6 @@ const handlers: Record<string, (a: any) => any> = {
       (learned[accountId]??=[]).unshift({id:"mem-"+id,createdAt:Date.now(),source:"data",kind:keep?"pattern":"lesson",
         text:"【"+(keep?"保留":"停止")+"】"+previous.title+" · "+previous.hypothesis+"。观察结果："+entry.note});
     }
-    return id;
-  },
-  loop_guided_plan: ({accountId,skillId,schedule,projectId,detail})=>{
-    const a=accounts.find(x=>x.id===accountId)!;
-    const id="preview-plan-"+Date.now(),at=Date.now();
-    const title=handlers.loop_skills({}).find((s:any)=>s.id===skillId).title;
-    mockThreads.unshift({id,title:title+" · "+a.handle,sub:"请核对执行计划",createdAt:at,lastAt:at,memoryAccount:accountId,refs:[accountId],projectId});
-    mockExtraMsgs[id]=["我想安排"+title+"。","用哪个账号？希望什么时候执行？",a.handle+" · "+title+" · "+(schedule==="manual"?"仅这一次":schedule)+(detail?" · "+detail:""),"请核对执行范围和审核方式，确认后我再安排。"].map((text,i)=>({
-      id:id+i,role:i%2?"loop":"user",text,meta:null,at:at+i,action:i===3?{kind:"assign",skillId,accountId,schedule,guidedDetail:detail}:null,
-    }));
     return id;
   },
   loop_confirm_plan: ({plan}) => {

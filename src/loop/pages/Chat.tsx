@@ -410,7 +410,7 @@ export function Chat({ ctx, data, tick, review }: { review?: ReturnType<typeof u
         {assistance.map(task => <PhoneHelp key={task.id} task={task} ctx={ctx}/>)}
         {!assistance.length && <TakenBanner ctx={ctx} send={send} />}
         <div className="qr">{QR.map((q) => <button key={q} onClick={() => {setDraft([text,q].filter(Boolean).join("\n")); input.current?.focus()}}>{q}</button>)}</div>
-        <Composer initialSkill={st.context?.skill} active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
+        <Composer active={active} stopping={stopping === sel} stop={stop} modes={modes} toggle={key => void changeModes(sel, {...modes, [key]: !modes[key]})} stage={stage} reuse={reuse} key={draftId} draftId={draftId} ctx={ctx} data={data} input={input} text={text} send={send} capsTick={`${tick}-${msgs.length}`} />
       </div>
 
       {routine&&<RoutineEditor ctx={ctx} initial={routine.draft} rows={routine.rows} done={ids=>recordRoutine({key:draftId,ids,text:routine.draft.text??""})} close={()=>propose(undefined)}/>}
@@ -795,8 +795,8 @@ type Cand = { key: string; label: string; sub: string; icon: React.ReactNode; pi
  * 「/」 picks a skill for the model (写文档, 网页搜索 …, from skills/ai), 📎 attaches local images,
  * videos and files. Enter sends, Shift+Enter is a new line.
  */
-function Composer({ initialSkill, active, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick }: {
-  initialSkill?: AiSkill; active: boolean; stopping: boolean; stop: () => void;
+function Composer({ active, stopping, stop, modes, toggle, stage, reuse, draftId, ctx, data, input, text, send, capsTick }: {
+  active: boolean; stopping: boolean; stop: () => void;
   modes: typeof defaultModes; toggle: (key: keyof typeof defaultModes) => void;
   stage:(value:{key:string;files:string[]})=>void;
   reuse:React.RefObject<((path:string)=>void)|null>;
@@ -810,7 +810,7 @@ function Composer({ initialSkill, active, stopping, stop, modes, toggle, stage, 
   const needsAccount = !account?.loggedIn || account.key !== "ok" || account.outOfCredits;
   const independent = useIndependentChat(needsAccount);
   const needsCredits = account?.loggedIn && account.key === "ok" && account.outOfCredits;
-  const [skills, setSkills] = useSessionDraft<AiSkill[]>("skills."+draftId,initialSkill ? [initialSkill] : []);
+  const [skills, setSkills] = useSessionDraft<AiSkill[]>("skills."+draftId,[]);
   const [files, setFiles, importing] = useFileDraft(draftId);
   const accountAction = (ctx.installed.includes("ops") && !files.length && !skills.length && isRoutine(text)) || !needsAccount || independent ? null : !account?.loggedIn ? "登录 Loop"
     : needsCredits ? "去充值" : "连接 AI";
@@ -1051,7 +1051,7 @@ const ERRAND_STATUS: Record<PhoneTask["status"], string> = {
 };
 
 /**
- * 交代一件事: the task Loop will do on a phone. 开始 starts it; then the card shows what it is
+ * 手机任务: the task Loop will do on a phone. 开始 starts it; then the card shows what it is
  * doing, step by step, with 停止 / 接着做 and the trace.
  */
 function TaskCard({ ctx, m, errand, hasAsk, onChange, onEdit, latest }: { latest: boolean; hasAsk: boolean; ctx: Ctx; m: MessageView; errand?: PhoneTask; onChange: () => void; onEdit: () => void }) {

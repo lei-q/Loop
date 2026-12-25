@@ -44,7 +44,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .tb-start { padding-left: 84px; }
 .tb-tools { padding-right: var(--space-4); justify-content: safe flex-end; overflow-x: auto; }
 .tb .logo { display: flex; align-items: center; gap: var(--space-2); font-size: 14px; font-weight: 600; }
-.tb :is(.tbb, .btn.quick-entry) {
+.tb .tbb {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -64,7 +64,6 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
   border-radius: var(--radius-control-sm);
 }
 .tb .kbd { display: inline-flex; align-items: center; height: 18px; padding-inline: 5px; margin: 0; line-height: 1; }
-.tb .quick-entry .kbd { color: inherit; border-color: color-mix(in srgb, currentColor 24%, transparent); }
 /* Leave the sentence and the margins draggable, including during a live task. */
 .top-command {
   position: relative;
@@ -109,11 +108,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 .top-popover > b { font-size: var(--card-title-size); font-weight: var(--card-title-weight); line-height: 1.5; }
 .top-popover .waitback { margin: 0; }
 .top-actions { flex-wrap: wrap; }
-.tb-tools:has(> :nth-child(4)) .kbd,
 .tb-tools:has(> :nth-child(4)) .dock-trigger .tb-label,
 .tb-tools:has(> :nth-child(5)) .tb-label { display: none; }
 .tb-tools:has(> :nth-child(5)) { --titlebar-padding: 6px; gap: var(--space-1); }
-.tb-tools:has(> :nth-child(5)) .btn.quick-entry { min-width: var(--icon-button-size); }
 @media (max-width: 1160px) {
   .tb { --titlebar-padding: var(--space-2); }
   .tb-start { padding-left: var(--space-3); }
@@ -122,12 +119,11 @@ input:focus, textarea:focus, select:focus { border-color: var(--fg3); }
 @media (max-width: 960px) {
   .tb-start, .tb-tools { gap: var(--space-1); }
   .tb .tb-label { display: none; }
-  .tb .btn.quick-entry { min-width: var(--icon-button-size); }
 }
 @media (max-width: 640px) {
   .tb { grid-template-columns: minmax(0, 1fr) 34vw minmax(0, 1fr); gap: 0; }
   .tb-start, .tb-tools { padding-inline: 4px; overflow-x: auto; }
-  .tb :is(.tbb.teach-entry, .btn.quick-entry, .tbb.dock-trigger) {
+  .tb :is(.tbb.teach-entry, .tbb.dock-trigger) {
     width: var(--icon-button-size);
     min-width: 0;
     height: var(--icon-button-size);
@@ -1346,7 +1342,7 @@ h3.md-h { font-size: 16px; } h4.md-h { font-size: 14.5px; } h5.md-h, h6.md-h { f
 .teach-yaml { width: 100%; min-height: 280px; resize: vertical; font: 12px/1.6 var(--mono); color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; white-space: pre; }
 .teach-how { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 12.5px; color: var(--fg2); line-height: 1.6; }
 
-/* 交代一件事: the task card in 对话 and its progress */
+/* 手机任务: the task card in 对话 and its progress */
 .ncard.task { border-color: var(--line2); background: linear-gradient(180deg, color-mix(in srgb, var(--mint) 6%, var(--panel)), var(--panel) 75%); }
 .ncard.task .h { color: var(--fg2); }
 .ncard.task .task-st { margin-left: auto; color: var(--fg3); font-weight: 400; }

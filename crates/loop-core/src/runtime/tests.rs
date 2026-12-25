@@ -1125,8 +1125,10 @@ impl Agent for Decisions {
     }
     fn call<'a>(&'a self, method: &'a str, params: Value) -> BoxFut<'a, anyhow::Result<Value>> {
         assert_eq!(method, "skill_step");
-        let name = params["skill"].as_str().unwrap().strip_prefix("xhs.").unwrap();
-        let file = bundled(name).prompt.unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let id = params["skill"].as_str().unwrap();
+        let file = crate::orchestrator::skill_path(&dir, id);
+        assert_eq!(params["app"], Skill::load(&file).unwrap().app);
         let text = std::fs::read_to_string(file).unwrap();
         assert_eq!(params["instructions"], text.split_once("\n---").unwrap().1.trim());
         assert!(!params["instructions"].as_str().unwrap().contains("steps:"));
@@ -1218,6 +1220,51 @@ async fn warmup_only_likes_when_enabled_and_skips_missing_buttons() {
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn profile_prompts_sync_the_bound_platform_and_preserve_local_names() -> Result<()> {
+    use crate::orchestrator::{Config, Orchestrator, queue_once, skill_path};
+    use std::sync::{Arc, Mutex};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let runs = std::env::temp_dir().join(crate::runlog::new_id("profile-test"));
+    for platform in ["bilibili", "douyin", "kuaishou", "weibo", "xhs"] {
+        let store = Arc::new(Store::memory()?);
+        let account = store.add_platform_account("B", "cn", "@本地名称", platform)?;
+        let skill = Skill::load(&skill_path(&dir, &format!("{platform}.profile_sync")))?;
+        let package = skill.app.clone();
+        let agent = Decisions(Mutex::new([
+            json!({"kind":"done","fields":{"handle":1,"bio":2,"avatar_bounds":3}}),
+        ].into()));
+        let orch = Orchestrator::new(store.clone(), Arc::new(agent), Arc::new(move |_| {
+            let xml = screen(&[
+                ("屏幕昵称", "", [32, 0, 100, 20], false),
+                ("本人简介", "", [32, 24, 100, 44], false),
+                ("", "", [0, 0, 30, 30], false),
+            ]).replace("com.xingin.xhs", &package)
+              .replace("text=\"\" class=\"android.widget.TextView\"", "text=\"\" class=\"android.widget.ImageView\"");
+            let phone = FakePhone::new(&[xml]);
+            phone.focus(&package);
+            let mut png = std::io::Cursor::new(vec![]);
+            image::RgbImage::new(100, 48).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            *phone.screenshot.lock().unwrap() = Some(png.into_inner());
+            Box::new(phone)
+        }), Config { skills_dir: dir.clone(), runs_dir: Some(runs.clone()), ..Default::default() });
+        let other = store.add_platform_account("B", "cn", "@另一个账号", "qq")?;
+        assert!(queue_once(&store, &skill, "B", Some(&other), &json!({}), None).is_err());
+        queue_once(&store, &skill, "B", Some(&account), &json!({}), None)?;
+        orch.tick(crate::runlog::now_ms() + 100)?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !orch.is_idle() { tokio::time::sleep(Duration::from_millis(10)).await; }
+        }).await?;
+        let saved = crate::view::accounts(&store)?.into_iter().find(|a| a.id == account).unwrap();
+        assert_eq!(saved.profile_status, "ok", "{platform}: {:?}", saved.profile_error);
+        assert_eq!(saved.profile_bio, "本人简介");
+        assert_eq!(saved.handle, if platform == "xhs" { "屏幕昵称" } else { "@本地名称" });
+        assert!(saved.avatar_data.unwrap().starts_with("data:image/png;base64,"));
+    }
+    std::fs::remove_dir_all(runs)?;
+    Ok(())
 }
 
 #[tokio::test]

@@ -172,7 +172,7 @@ export function Progress({ctx,tick,data}:{ctx:Ctx;tick:number;data:TodayView}) {
             {t.status==="asking"?"等你回答":t.status==="need_you"?"等你接管":workStatus({skillId:t.accountId?"social.publish":"",status:t.status})}
           </div>)}
         {mode==="一次性任务" && !done.length && !oneOffs.some(t=>matches(t.accountId)) && !queue.some(r=>!r.jobId && matches(r.accountId)) &&
-          <p className="dim">暂无一次性任务。可以在对话里交代一件事。</p>}
+          <p className="dim">暂无一次性任务。可以在对话里直接描述任务。</p>}
         {mode!=="一次性任务" && ctx.scheduled.filter(p=>matches(p.accountId) && (mode!=="失败" || p.error))
           .sort((a,b)=>Number(!!b.error)-Number(!!a.error) || a.plannedAt-b.plannedAt)
           .slice(0,full?undefined:3).map(p=>
