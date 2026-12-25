@@ -33,14 +33,8 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         Err(e) => return Err(anyhow::anyhow!(e)),
     };
     let cfg = IdleLearning::from_settings(&settings);
-    let config = match crate::phone_engine_settings::resolve(
-        &settings,
-        &crate::phone_engine_settings::default_root(),
-    ) {
-        Ok(Some(c)) => c,
-        Ok(None) => return Ok(()),
-        Err(e) => return Err(anyhow::anyhow!(e)),
-    };
+    let default_root = crate::phone_engine_settings::default_root();
+    let config = crate::phone_engine_settings::resolve(&settings, &default_root);
     let mut budget = if cfg.enabled {
         let day_start = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
         let usage = idle::usage_since(&engine.store, day_start)?;
@@ -56,10 +50,20 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
         let Some(serial) = serial_of(engine, &part.phone_id) else {
             continue;
         };
+        let feedback = crate::idle_feedback::for_partition(engine, &part, &settings);
+        let Ok(Some(config)) = &config else {
+            if let Some(port) = feedback {
+                let result = match crate::phone_engine_settings::local_engine(&settings, &default_root) {
+                    Ok(root) => engine_host::sync_feedback_only(&root, &part.dir, &port).await.map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                };
+                crate::idle_feedback::save_sync_status(&part.dir, &result);
+            }
+            continue;
+        };
         // 空闲维护合并成一次短生命周期的引擎进程：技能库整理（P3）+ 失败研究（P4）+ 复验队列。
         // 技能库维护不占空闲学习预算；失败研究按引擎侧 24 小时间隔门控；预算为 0 时不取队列。
         let queue_limit = (budget > 0).then(|| u32::try_from(budget).unwrap_or(u32::MAX));
-        let feedback = crate::idle_feedback::for_partition(engine, &part, &settings);
         let house = engine_host::run_idle_with_feedback(
             &config.root,
             &config.routes,
@@ -122,14 +126,24 @@ async fn tick(engine: &Arc<Engine>) -> anyhow::Result<()> {
             let today = loop_core::billing::day_start(now_ms(), crate::engine::BUDGET_TZ_MIN);
             let usage = idle::usage_since(&engine.store, today)?;
             if cfg.remaining_today(&usage) == 0 || !phone_idle(engine, &part.phone_id) { break; }
-            run_one(engine, &config, &part, &job).await;
+            let timeout = remaining_time(&cfg, &usage);
+            if timeout.is_zero() { break; }
+            let rate = exchange_rate(&settings);
+            let remaining_usd = (cfg.daily_cost_cny > 0.).then(|| (cfg.daily_cost_cny - usage.cost_cny) / rate);
+            run_one(engine, config, &part, &job, timeout, remaining_usd, rate).await;
             budget -= 1;
             if budget == 0 {
                 break;
             }
         }
     }
-    Ok(())
+    config.map(|_| ()).map_err(anyhow::Error::msg)
+}
+
+fn remaining_time(cfg: &IdleLearning, usage: &idle::Usage) -> Duration {
+    if cfg.daily_minutes == 0 { return RUN_TIMEOUT; }
+    let seconds = ((f64::from(cfg.daily_minutes) - usage.minutes) * 60.0).floor().max(0.0);
+    RUN_TIMEOUT.min(Duration::from_secs(seconds as u64))
 }
 
 fn serial_of(engine: &Arc<Engine>, phone_id: &str) -> Option<String> {
@@ -138,6 +152,10 @@ fn serial_of(engine: &Arc<Engine>, phone_id: &str) -> Option<String> {
         .into_iter()
         .find(|p| p.id == phone_id)
         .map(|p| p.serial)
+}
+
+fn exchange_rate(settings: &loop_core::settings::Settings) -> f64 {
+    if settings.usd_cny.is_finite() && settings.usd_cny > 0.0 { settings.usd_cny } else { 7.2 }
 }
 
 /// 失败研究（P4）的模型费用记入账本（cap=evolution_research）。
@@ -156,11 +174,7 @@ fn record_research_cost(
         .as_array()
         .and_then(|rows| rows.iter().find_map(|r| r["model"].as_str()))
         .unwrap_or("evolution");
-    let rate = if settings.usd_cny > 0.0 {
-        settings.usd_cny
-    } else {
-        7.2
-    };
+    let rate = exchange_rate(settings);
     if let Err(e) = loop_core::runlog::record_call(
         &engine.store,
         None,
@@ -188,6 +202,9 @@ async fn run_one(
     config: &crate::phone_engine_settings::EngineConfig,
     part: &Partition,
     job: &RevalidationJob,
+    timeout: Duration,
+    remaining_usd: Option<f64>,
+    rate: f64,
 ) {
     let started_at = now_ms();
     let gw = match crate::phone_task_cmds::take_phone(engine, &part.phone_id).await {
@@ -205,13 +222,14 @@ async fn run_one(
         .runs
         .join(format!("engine-idle-{started_at}"))
         .join(loop_core::runlog::new_id("attempt"));
-    let result = async {
+    let interrupted = takeover.clone();
+    let run = async {
         std::fs::create_dir_all(&out)?;
         let device = engine_host::single_dispatch(loop_device::device::Device::new(
             serial,
             engine.mirrors.clone(),
         ));
-        engine_host::run_revalidation_task(
+        engine_host::run_budgeted_revalidation(
             device,
             takeover,
             &config.root,
@@ -224,11 +242,16 @@ async fn run_one(
             MAX_STEPS,
             &part.scope,
             &part.dir,
-            RUN_TIMEOUT,
+            timeout,
+            remaining_usd,
         )
         .await
-    }
-    .await;
+    };
+    let result = tokio::select! {
+        biased;
+        _ = interrupted.interrupted() => Ok(serde_json::json!({"outcome":"aborted"})),
+        result = tokio::time::timeout(timeout, run) => result.unwrap_or_else(|_| Ok(serde_json::json!({"outcome":"aborted"}))),
+    };
     engine.orch.unreserve(&part.phone_id);
     let (outcome, change, cost) = match &result {
         Ok(summary) if job.trial_skill_id.is_some() => {
@@ -255,7 +278,7 @@ async fn run_one(
         reasons: job.reasons.clone(),
         outcome,
         change,
-        cost_cny: cost,
+        cost_cny: cost * rate,
         duration_ms: now_ms() - started_at,
     };
     if let Err(e) = idle::record_learned(&engine.store, &entry) {
@@ -299,8 +322,18 @@ fn verdict(summary: &serde_json::Value) -> (String, String, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::verdict;
+    use super::{Duration, IdleLearning, RUN_TIMEOUT, idle, remaining_time, verdict};
     use serde_json::json;
+
+    #[test]
+    fn remaining_daily_time_bounds_each_trial() {
+        let cfg = IdleLearning { daily_minutes: 3, ..Default::default() };
+        let mut usage = idle::Usage { minutes: 2.5, ..Default::default() };
+        assert_eq!(remaining_time(&cfg, &usage), Duration::from_secs(30));
+        usage.minutes = 3.0;
+        assert!(remaining_time(&cfg, &usage).is_zero());
+        assert_eq!(remaining_time(&IdleLearning::default(), &usage), RUN_TIMEOUT);
+    }
 
     #[test]
     fn verdict_uses_reuse_feedback_not_run_outcome() {

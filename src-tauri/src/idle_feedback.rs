@@ -609,7 +609,9 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap();
-        let dir = root.join("tmp/evolution-smoke/idle");
+        let dir = std::env::var_os("LOOP_TEST_FEEDBACK_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| root.join("tmp/evolution-smoke/idle"));
         let engine_root = std::env::var_os("LOOP_TEST_ENGINE_ROOT")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| root.join("engine"));
@@ -646,6 +648,17 @@ mod tests {
                 assert!(!dir.join("knowledge/playbooks.json").exists());
             }
         }
+        let grant = s.extra.get_mut("idleFeedback").unwrap();
+        grant["mode"] = json!("receive");
+        grant["sinceMs"] = json!(now_ms());
+        let receive = LocalFeedback::new(&s, "phone", || true).unwrap();
+        let report = loop_core::engine_host::sync_feedback_only(&engine_root, &dir, &receive).await?;
+        assert_eq!(report["ran"], true);
+        assert_eq!(report["uploads"]["uploaded"], 0);
+        assert_eq!(report["installed"], 0);
+        assert_eq!(report["warnings"], json!([]));
+        let repeat = loop_core::engine_host::sync_feedback_only(&engine_root, &dir, &receive).await?;
+        assert_eq!(repeat["reason"], "not_due");
         Ok(())
     }
 }

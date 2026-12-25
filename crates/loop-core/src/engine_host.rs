@@ -1161,6 +1161,7 @@ pub enum RunOrigin<'a> {
         playbook_id: &'a str,
         trial_skill_id: Option<&'a str>,
         manual_version: Option<&'a str>,
+        max_cost: Option<f64>,
     },
 }
 
@@ -1228,6 +1229,28 @@ pub async fn run_revalidation_task<P: Phone>(
     data_dir: &Path,
     timeout: Duration,
 ) -> Result<Value> {
+    run_budgeted_revalidation(phone, takeover, engine_root, output, routes, task_text, app,
+        playbook_id, trial_skill_id, max_steps, scope, data_dir, timeout, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_budgeted_revalidation<P: Phone>(
+    phone: P,
+    takeover: Takeover,
+    engine_root: &Path,
+    output: &Path,
+    routes: Value,
+    task_text: &str,
+    app: &str,
+    playbook_id: &str,
+    trial_skill_id: Option<&str>,
+    max_steps: u32,
+    scope: &str,
+    data_dir: &Path,
+    timeout: Duration,
+    max_cost: Option<f64>,
+) -> Result<Value> {
+    anyhow::ensure!(max_cost.is_none_or(|v| v.is_finite() && v > 0.), "本次复验费用预算无效");
     run_engine(
         phone,
         takeover,
@@ -1246,6 +1269,7 @@ pub async fn run_revalidation_task<P: Phone>(
             playbook_id,
             trial_skill_id,
             manual_version: None,
+            max_cost,
         },
         None,
         true,
@@ -1491,7 +1515,9 @@ async fn run_engine<P: Phone>(
     if !account.is_empty() {
         start["accountId"] = json!(account);
     }
-    if let RunOrigin::Revalidation { playbook_id, trial_skill_id, manual_version, .. } = &origin {
+    if let RunOrigin::Revalidation { playbook_id, trial_skill_id, manual_version, max_cost, .. } = &origin {
+        // 协议保留历史字段名，执行器与模型路由均按美元计价。
+        if let Some(limit) = max_cost { start["budget"]["maxCostCny"] = json!(limit); }
         if let Some(id) = trial_skill_id { start["trialSkillId"] = json!(id); }
         if let Some(version) = manual_version { start["manualTrialVersion"] = json!(version); }
         start["playbookId"] = json!(playbook_id);
@@ -1693,7 +1719,7 @@ pub async fn verify_local_skill<P: Phone>(phone: P, takeover: Takeover, root: &P
     part: &crate::idle::Partition, trial: &LocalTrial, limit: Duration) -> Result<Value> {
     anyhow::ensure!(trial.skill_id.starts_with("fix.") && !trial.version.is_empty(), "请选择本机导航技能");
     let origin = RunOrigin::Revalidation { data_dir:&part.dir, playbook_id:&trial.playbook_id,
-        trial_skill_id:Some(&trial.skill_id), manual_version:Some(&trial.version) };
+        trial_skill_id:Some(&trial.skill_id), manual_version:Some(&trial.version), max_cost:None };
     run_engine(phone, takeover, root, out, offline_routes(), "只读复验导航技能", &part.app, 7,
         &part.scope, ShadowPolicy::batch(&part.app), limit, false, origin, None, true).await
 }
@@ -1865,6 +1891,38 @@ pub async fn run_idle_with_feedback(
     stale_days: Option<u32>,
     feedback: Option<&dyn IdleFeedback>,
 ) -> Result<IdleHousekeeping> {
+    idle_session(engine_root, data_dir, device_id, feedback, Some(IdleMaintenance {
+        routes, research_limit, queue_limit, stale_days,
+    })).await
+}
+
+struct IdleMaintenance<'a> {
+    routes: &'a Value,
+    research_limit: u32,
+    queue_limit: Option<u32>,
+    stale_days: Option<u32>,
+}
+
+/// A selected partition may receive signed updates before any phone model has been configured.
+pub async fn sync_feedback_only(engine_root: &Path, data_dir: &Path, feedback: &dyn IdleFeedback) -> Result<Value> {
+    let house = tokio::time::timeout(Duration::from_secs(35),
+        idle_session(engine_root, data_dir, "local", Some(feedback), None))
+        .await.context("反馈同步超时")??;
+    house.sync.context("反馈授权已变更")?.map_err(anyhow::Error::msg)
+}
+
+async fn idle_session(
+    engine_root: &Path,
+    data_dir: &Path,
+    device_id: &str,
+    feedback: Option<&dyn IdleFeedback>,
+    maintenance: Option<IdleMaintenance<'_>>,
+) -> Result<IdleHousekeeping> {
+    let standalone = maintenance.is_none();
+    let offline = offline_routes();
+    let IdleMaintenance { routes, research_limit, queue_limit, stale_days } = maintenance.unwrap_or(IdleMaintenance {
+        routes: &offline, research_limit: 0, queue_limit: None, stale_days: None,
+    });
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -1922,7 +1980,7 @@ pub async fn run_idle_with_feedback(
         let mut jobs: std::result::Result<Vec<RevalidationJob>, String> = Err("引擎没有应答".into());
         let mut cycle: std::result::Result<Value, String> = Err("引擎没有应答".into());
         let mut answered = HashSet::new();
-        let total = if want_queue { 4 } else { 3 };
+        let total = if standalone { 0 } else if want_queue { 4 } else { 3 };
         while let Some(line) = lines.next_line().await? {
             if line.trim().is_empty() {
                 continue;
@@ -1931,7 +1989,7 @@ pub async fn run_idle_with_feedback(
             // 引擎发来的请求（周期里的上报包）：写入私有 outbox 并应答；其余请求不认。
             if let Some(method) = msg.get("method").and_then(Value::as_str) {
                 if let Some(id) = msg.get("id") {
-                    let result = if method == "feedback.evolution" {
+                    let result = if !standalone && method == "feedback.evolution" {
                         store_feedback_package(data_dir, &msg["params"])
                     } else {
                         json!({"accepted": false, "reason": format!("空闲维护不支持 {method}")})
@@ -1942,6 +2000,8 @@ pub async fn run_idle_with_feedback(
             }
             match msg.get("id").and_then(Value::as_u64) {
                 Some(1) => {
+                    anyhow::ensure!(msg["result"]["schemaVersion"] == 1, "引擎空闲握手失败");
+                    if standalone { break; }
                     for (id, method, params) in &calls {
                         if *id == 4 && !want_queue {
                             continue;
@@ -1953,7 +2013,7 @@ pub async fn run_idle_with_feedback(
                         .await?;
                     }
                 }
-                Some(id @ 2..=5) => {
+                Some(id @ 2..=5) if !standalone => {
                     if id == 4 && !want_queue {
                         continue;
                     }
@@ -4369,6 +4429,7 @@ read -r hello
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"schemaVersion":1}}'
 read -r start
 case "$start" in *'"origin":"revalidation"'*) ;; *) exit 3;; esac
+case "$start" in *'"maxCostCny":0.25'*) ;; *) exit 7;; esac
 case "$start" in *'"appEnvironment"'*'"locale":"zh-CN"'*'"version":"1.2.3"'*) ;; *) exit 6;; esac
 case "$start" in *'"playbookId":"pb-1"'*) ;; *) exit 4;; esac
 case "$start" in *'"taskText":"搜索“测试”"'*) ;; *) exit 5;; esac
@@ -4384,7 +4445,7 @@ exec sleep 15
         let output = TestDir::new();
         let data = TestDir::new();
         let phone = FakePhone::default();
-        let summary = run_revalidation_task(
+        let summary = run_budgeted_revalidation(
             &phone,
             Takeover::default(),
             &dir.0,
@@ -4398,6 +4459,7 @@ exec sleep 15
             "scope-1",
             &data.0,
             Duration::from_secs(5),
+            Some(0.25),
         )
         .await?;
         assert_eq!(summary["outcome"], "success", "{summary}");
@@ -4508,6 +4570,10 @@ done
                 panic!("模拟队列不应发网络请求")
             }
         }
+        std::fs::remove_file(&pkg)?;
+        let report = sync_feedback_only(&dir.0, &dir.0, &Trials).await?;
+        assert_eq!(report["ran"], false);
+        assert!(!pkg.exists(), "单独同步不运行进化周期");
         let house = run_idle_with_feedback(&dir.0, &json!({}), &dir.0, "fixture", 3, Some(1), None, Some(&Trials)).await?;
         let jobs = house.jobs.unwrap().unwrap();
         assert_eq!(jobs[0].trial_skill_id.as_deref(), Some("cloud.flow.0123456789ab"));

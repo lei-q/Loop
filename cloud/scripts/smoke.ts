@@ -55,11 +55,11 @@ function init() {
           subgoal_id: null,
         } as AnyTrajectoryEvent);
       }
-      add("RunStarted", { mode: "execution", task_text: "合成任务，不得外发", playbook_id: i === 0 ? "pb-demo" : null });
+      add("RunStarted", { mode: "learning", trigger: "user", origin: "chat", task_text: "合成任务，不得外发", playbook_id: null });
       add("ObservationTaken", { package: "com.example.demo", frame: null, tree: null });
       add("ActionRequested", { primitive: "act.tap", target: { text: "设置" }, args: {} });
       add("ActionExecuted", { ok: !i, screen_changed: !i });
-      add("RunFinished", { outcome, steps: 1, cost: 0, prelim_failure_tag: i ? "perception" : null });
+      add("RunFinished", { outcome, verification: i ? "failed" : "passed", steps: 1, cost: 0, prelim_failure_tag: i ? "perception" : null });
       return { runId, events, outcome };
     });
     const analysis = analyzeSummaries(
